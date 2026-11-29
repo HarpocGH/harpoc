@@ -758,6 +758,32 @@ function failNextBind(err: Error): void {
   });
 }
 
+/** `run`, with `TMPDIR`, `TMP` and `TEMP` on a directory too deep for the agent's socket path. */
+async function underLongTempDir(run: () => Promise<void>): Promise<void> {
+  const long = realMkdtempSync(join(tmpdir(), `harpoc-fp-${"x".repeat(100)}`));
+  const saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
+  try {
+    process.env.TMPDIR = long;
+    process.env.TMP = long;
+    process.env.TEMP = long;
+    await run();
+  } finally {
+    if (saved.TMPDIR === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = saved.TMPDIR;
+    if (saved.TMP === undefined) delete process.env.TMP;
+    else process.env.TMP = saved.TMP;
+    if (saved.TEMP === undefined) delete process.env.TEMP;
+    else process.env.TEMP = saved.TEMP;
+    rmSync(long, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
+function expectNoSlotValue(text: string): void {
+  for (const handle of SLOTS) {
+    expectAbsent(text, values[handle] as string, `the message, for ${handle}`);
+  }
+}
+
 describe("every text of the render's path is the vault's own", () => {
   beforeEach(async () => {
     values = { [KEY]: KEY_PEM, [BOT]: draw(), [API]: draw(), [DB]: draw() };
@@ -784,7 +810,7 @@ describe("every text of the render's path is the vault's own", () => {
     }
   }, 120_000);
 
-  itSsh.each([
+  const NOT_SPAWNED_EXITS = [
     {
       site: "the run: a user that is no name",
       words: ["names", "letters"] as const,
@@ -847,6 +873,16 @@ describe("every text of the render's path is the vault's own", () => {
       text: RENDER_TEXT.bound,
     },
     {
+      site: "the run: an identity file it cannot prepare",
+      words: ["temporary", "render"] as const,
+      arrange: () => {
+        failTempDir("harpoc-ssh-id-");
+        runWith((given) => given);
+      },
+      code: ErrorCode.FILE_IO_ERROR,
+      text: RENDER_TEXT.tempFile,
+    },
+    {
       site: "the run: a seal after the agent started",
       words: ["Vault", "locked"] as const,
       arrange: () => {
@@ -885,15 +921,31 @@ describe("every text of the render's path is the vault's own", () => {
       code: ErrorCode.NETWORK_ISOLATION_UNAVAILABLE,
       text: VaultError.networkIsolationUnavailable(NO_NAMESPACE).message,
     },
-  ])("$site reads letter for letter, from its record", async ({ words, arrange, code, text }) => {
-    await slotWords(words);
-    await arrange();
+  ];
 
-    const err = await expectVaultError(useRender, code);
+  itSsh.each(NOT_SPAWNED_EXITS)(
+    "$site reads letter for letter, from its record",
+    async ({ words, arrange, code, text }) => {
+      await slotWords(words);
+      await arrange();
 
-    expect(err.message).toBe(text);
-    expect(recordOf(handedToLeaveFixed())).toBeDefined();
-  });
+      const err = await expectVaultError(useRender, code);
+
+      expect(err.message).toBe(text);
+      expect(recordOf(handedToLeaveFixed())).toBeDefined();
+    },
+  );
+
+  itSsh.each(NOT_SPAWNED_EXITS)(
+    "$site holds no slot value drawn at random",
+    async ({ arrange, code }) => {
+      await arrange();
+
+      const err = await expectVaultError(useRender, code);
+
+      expectNoSlotValue(err.message);
+    },
+  );
 
   it.runIf(SSH !== null && process.platform === "win32")(
     "the spawn seam: no job wrapper for a strict tree exit reads letter for letter, from its record",
@@ -906,6 +958,18 @@ describe("every text of the render's path is the vault's own", () => {
 
       expect(err.message).toBe(VaultError.strictTreeExitUnavailable(NO_WRAPPER).message);
       expect(recordOf(handedToLeaveFixed())).toBeDefined();
+    },
+  );
+
+  it.runIf(SSH !== null && process.platform === "win32")(
+    "the spawn seam: no job wrapper for a strict tree exit holds no slot value drawn at random",
+    async () => {
+      forceJobWrapperUnavailableForTests(vaultText`no job wrapper on this host`);
+      runWith(withPolicy({ strict_tree_exit: true }));
+
+      const err = await expectVaultError(useRender, ErrorCode.STRICT_TREE_EXIT_UNAVAILABLE);
+
+      expectNoSlotValue(err.message);
     },
   );
 
@@ -925,14 +989,21 @@ describe("every text of the render's path is the vault's own", () => {
   );
 
   it.skipIf(SSH === null || process.platform === "win32")(
+    "the agent: a socket directory it cannot create holds no slot value drawn at random",
+    async () => {
+      failTempDir("harpoc-agent-");
+      runWith((given) => given);
+
+      const err = await expectVaultError(useRender, ErrorCode.SSH_AGENT_FAILED);
+
+      expectNoSlotValue(err.message);
+    },
+  );
+
+  it.skipIf(SSH === null || process.platform === "win32")(
     "the agent: a socket path over the bound reads letter for letter, from its record",
     async () => {
-      const long = realMkdtempSync(join(tmpdir(), `harpoc-fp-${"x".repeat(100)}`));
-      const saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
-      try {
-        process.env.TMPDIR = long;
-        process.env.TMP = long;
-        process.env.TEMP = long;
+      await underLongTempDir(async () => {
         const refusal = await expectVaultError(
           () => EphemeralSshAgent.start(KEY_PEM),
           ErrorCode.SSH_AGENT_FAILED,
@@ -944,15 +1015,20 @@ describe("every text of the render's path is the vault's own", () => {
 
         expect(err.message).toBe(refusal.message);
         expect(recordOf(handedToLeaveFixed())).toBeDefined();
-      } finally {
-        if (saved.TMPDIR === undefined) delete process.env.TMPDIR;
-        else process.env.TMPDIR = saved.TMPDIR;
-        if (saved.TMP === undefined) delete process.env.TMP;
-        else process.env.TMP = saved.TMP;
-        if (saved.TEMP === undefined) delete process.env.TEMP;
-        else process.env.TEMP = saved.TEMP;
-        rmSync(long, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-      }
+      });
+    },
+  );
+
+  it.skipIf(SSH === null || process.platform === "win32")(
+    "the agent: a socket path over the bound holds no slot value drawn at random",
+    async () => {
+      await underLongTempDir(async () => {
+        runWith((given) => given);
+
+        const err = await expectVaultError(useRender, ErrorCode.SSH_AGENT_FAILED);
+
+        expectNoSlotValue(err.message);
+      });
     },
   );
 

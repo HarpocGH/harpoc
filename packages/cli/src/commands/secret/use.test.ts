@@ -1274,6 +1274,15 @@ describe("secret use — git fetch and ls-remote (B9)", () => {
     );
   });
 
+  it("the description names the first login and the file written from other secrets' values", () => {
+    const program = new Command();
+    const secret = program.command("secret");
+    registerSecretUseCommand(secret);
+    const use = secret.commands.find((c) => c.name() === "use");
+    expect(use?.description()).toContain("the first login to a host by its stored password");
+    expect(use?.description()).toContain("a file written from other secrets' values");
+  });
+
   it("fetch: repeated --refspec reaches refspecs in order, git options ride --arg", async () => {
     await run([
       "secret://k",

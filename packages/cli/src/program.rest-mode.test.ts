@@ -960,6 +960,37 @@ describe("the REST mode of every REST-capable command (--url / --token-file)", (
     ]);
   });
 
+  it("secret render list over REST writes a path's space separator as a JSON escape", async () => {
+    mockClient.getInjectionPolicy.mockResolvedValue({
+      ...STORED_POLICY,
+      render: { entries: [{ ...RENDER_ENTRY, path: "/srv/app/my\u00a0env" }], approvals: [] },
+    });
+    const out = await capture([...rest, "secret", "render", "list", "secret://k"]);
+    expect(spies.logSpy.mock.calls).toHaveLength(1);
+    expect(out.stdout).toContain('"path": "/srv/app/my\\u00a0env"');
+    expect(out.stdout.includes("\u00a0")).toBe(false);
+    expect((JSON.parse(out.stdout) as { entries: { path: string }[] }).entries[0]?.path).toBe(
+      "/srv/app/my\u00a0env",
+    );
+    expect(clientCalls()).toEqual({ getInjectionPolicy: [["secret://k"]] });
+    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+  });
+
+  it("secret render remove over REST removes a stored entry whose slot is over the cap: the guard reads the stored grammar", async () => {
+    mockClient.getInjectionPolicy.mockResolvedValue({
+      ...STORED_POLICY,
+      render: {
+        entries: [{ ...RENDER_ENTRY, name: "long", template: `{{secret://${"n".repeat(256)}}}` }],
+        approvals: [],
+      },
+    });
+    await run([...rest, "secret", "render", "remove", "secret://k", "--entry", "long"]);
+    expect(clientCalls()).toEqual({
+      getInjectionPolicy: [["secret://k"]],
+      setInjectionPolicy: [["secret://k", STORED_POLICY, { acknowledge_interpreters: false }]],
+    });
+  });
+
   it("sends the value read from --from-file and wipes it after the call (secret set, secret rotate)", async () => {
     await run([...rest, "secret", "set", "k", "--from-file", valueFile]);
     await run([...rest, "secret", "rotate", "secret://k", "--from-file", valueFile]);
@@ -1044,6 +1075,102 @@ describe("the REST mode of every REST-capable command (--url / --token-file)", (
     ]);
     expect(clientCalls()).toEqual({});
     expect(loadUnlockedEngine).not.toHaveBeenCalled();
+  });
+
+  describe("secret render against an answer that holds no render policy this client reads", () => {
+    const RENDER_UNREADABLE =
+      "the server's answer holds no render policy this client reads; the server may be of another version";
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const { render: _omitted, ...withoutRender } = STORED_POLICY;
+    const ANSWERS: [string, unknown][] = [
+      ["a policy without render", withoutRender],
+      ["render: 5", { ...STORED_POLICY, render: 5 }],
+      ["null", null],
+      [
+        "an entry with a field this client does not know",
+        {
+          ...STORED_POLICY,
+          render: { entries: [{ ...RENDER_ENTRY, mode: 0o600 }], approvals: [] },
+        },
+      ],
+    ];
+    const COMMANDS: [string, string[]][] = [
+      [
+        "set",
+        [
+          "set",
+          "secret://k",
+          "--entry",
+          "env",
+          "--host",
+          "h1.example",
+          "--user",
+          "deploy",
+          "--path",
+          "/srv/app/.env",
+          "--host-key",
+          HOST_KEY,
+          "--template-file",
+          TEMPLATE_PATH,
+        ],
+      ],
+      ["remove", ["remove", "secret://k", "--entry", "env"]],
+      [
+        "approve",
+        [
+          "approve",
+          "secret://k",
+          "--key-id",
+          RENDER_KEY_ID,
+          "--entry",
+          "env",
+          "--digest",
+          RENDER_DIGEST,
+          "--confirm",
+        ],
+      ],
+      ["revoke", ["revoke", "secret://k", "--key-id", RENDER_KEY_ID, "--entry", "env"]],
+      ["list", ["list", "secret://k"]],
+      ["list --template", ["list", "secret://k", "--template", "env"]],
+    ];
+
+    it.each<[string, string, string[], unknown]>(
+      COMMANDS.flatMap(([command, args]) =>
+        ANSWERS.map(([answer, body]): [string, string, string[], unknown] => [
+          command,
+          answer,
+          args,
+          body,
+        ]),
+      ),
+    )(
+      "secret render %s against %s: INTERNAL_ERROR with the fixed text under --json, nothing written",
+      async (command, _answer, args, body) => {
+        mockClient.getInjectionPolicy.mockResolvedValue(body);
+        await expect(run([...rest, "secret", "render", ...args, "--json"])).rejects.toThrow(
+          "process.exit",
+        );
+        expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+        const lines = spies.errorSpy.mock.calls.map(([line]) => String(line));
+        expect(lines.at(-1)).toBe(
+          JSON.stringify({ error: "INTERNAL_ERROR", message: RENDER_UNREADABLE }),
+        );
+        expect(lines).toHaveLength(command === "approve" ? 4 : 1);
+        expect(mockClient.getInjectionPolicy.mock.calls).toEqual([["secret://k"]]);
+        expect(mockClient.setInjectionPolicy).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      },
+    );
+
+    it("without --json the refusal is the CLI's error line", async () => {
+      mockClient.getInjectionPolicy.mockResolvedValue(withoutRender);
+      await expect(run([...rest, "secret", "render", "list", "secret://k"])).rejects.toThrow(
+        "process.exit",
+      );
+      expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+      expect(spies.errorSpy.mock.calls).toEqual([[`Error: [INTERNAL_ERROR] ${RENDER_UNREADABLE}`]]);
+      expect(mockClient.setInjectionPolicy).not.toHaveBeenCalled();
+    });
   });
 });
 

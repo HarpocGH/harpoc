@@ -15,10 +15,12 @@ import type { SpawnCapturedResult } from "./spawn-captured.js";
 import { writeHelperFiles } from "./spawn-captured-helpers.js";
 import type { HelperFiles, HelperFilesSpec } from "./spawn-captured-helpers.js";
 import {
+  NAMES_REFUSED,
   buildSshPasswordEnv,
   isHostKeyFailure,
-  isSshName,
   knownHostsLines,
+  notSpawned,
+  sshNamesAndPortRefused,
   sshPasswordLoginArgs,
   sshPasswordPrompt,
   writeKnownHosts,
@@ -69,7 +71,6 @@ export const SSH_ASKPASS_FILES: HelperFilesSpec = {
   nullStdin: true,
 };
 
-const NAMES_REFUSED = vaultText`host and user must be names of letters, digits, '.', '_' and '-'`;
 const MARKS_UNDRAWN = vaultText`ssh bootstrap could not draw its marks`;
 const TEMP_FILE_UNPREPARED = vaultText`a temporary file of the ssh bootstrap could not be prepared`;
 
@@ -102,6 +103,22 @@ export interface SpawnAuditFields {
   descendant_sweep?: { killed: number; failed: boolean };
   tree_kill?: TreeKillMechanism;
   strict_tree_exit?: true;
+}
+
+export function spawnAuditFields(
+  seen: SpawnCapturedResult,
+  networkIsolation: boolean,
+  fsIsolation: boolean,
+): Omit<SpawnAuditFields, "exit_code" | "timed_out" | "truncated"> {
+  return {
+    network_isolation: networkIsolation,
+    ...(seen.isolation_mechanism ? { isolation_mechanism: seen.isolation_mechanism } : {}),
+    fs_isolation: fsIsolation,
+    ...(seen.fs_isolation_mechanism ? { fs_isolation_mechanism: seen.fs_isolation_mechanism } : {}),
+    ...(seen.descendant_sweep ? { descendant_sweep: seen.descendant_sweep } : {}),
+    ...(seen.tree_kill ? { tree_kill: seen.tree_kill } : {}),
+    ...(seen.strict_tree_exit ? { strict_tree_exit: true } : {}),
+  };
 }
 
 /**
@@ -265,29 +282,6 @@ function drawMark(redact: (text: string) => string): string | null {
   return null;
 }
 
-function spawnAuditFields(
-  r: SpawnCapturedResult,
-  networkIsolation: boolean,
-  fsIsolation: boolean,
-): SpawnAuditFields {
-  return {
-    exit_code: r.exit_code,
-    timed_out: r.timed_out,
-    ...(r.truncated ? { truncated: true } : {}),
-    network_isolation: networkIsolation,
-    ...(r.isolation_mechanism ? { isolation_mechanism: r.isolation_mechanism } : {}),
-    fs_isolation: fsIsolation,
-    ...(r.fs_isolation_mechanism ? { fs_isolation_mechanism: r.fs_isolation_mechanism } : {}),
-    ...(r.descendant_sweep ? { descendant_sweep: r.descendant_sweep } : {}),
-    ...(r.tree_kill ? { tree_kill: r.tree_kill } : {}),
-    ...(r.strict_tree_exit ? { strict_tree_exit: true } : {}),
-  };
-}
-
-function notSpawned(error: VaultError): BootstrapOutcome {
-  return { kind: "not_spawned", error };
-}
-
 function tempFileUnprepared(): VaultError {
   return new VaultError(ErrorCode.FILE_IO_ERROR, TEMP_FILE_UNPREPARED);
 }
@@ -303,13 +297,7 @@ export async function runBootstrap(
   call: BootstrapCall,
   signal?: AbortSignal,
 ): Promise<BootstrapOutcome> {
-  if (
-    !isSshName(call.host) ||
-    !isSshName(call.user) ||
-    !Number.isInteger(call.port) ||
-    call.port < 1 ||
-    call.port > 65_535
-  ) {
+  if (sshNamesAndPortRefused(call)) {
     return notSpawned(VaultError.invalidSshConfig(NAMES_REFUSED));
   }
   const host = asciiLowerCase(call.host);
@@ -374,7 +362,12 @@ export async function runBootstrap(
     }
     return {
       ...readBootstrapOutcome(seen, expected),
-      spawn: spawnAuditFields(seen, networkIsolation, fsIsolation),
+      spawn: {
+        exit_code: seen.exit_code,
+        timed_out: seen.timed_out,
+        ...(seen.truncated ? { truncated: true } : {}),
+        ...spawnAuditFields(seen, networkIsolation, fsIsolation),
+      },
     };
   } finally {
     helper?.dispose();

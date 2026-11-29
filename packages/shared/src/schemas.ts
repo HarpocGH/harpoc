@@ -26,6 +26,7 @@ import { isLoopbackSshHost, LOOPBACK_URL_HOSTS } from "./host-allowlist.js";
 import { isValidRecipientPattern } from "./recipient-pattern.js";
 import { isNormalRemotePath, utf8ByteLength } from "./render-entry.js";
 import { parseRenderTemplate } from "./render-template.js";
+import type { RenderTemplateGrammar } from "./render-template.js";
 import { SSH_HOST_KEY_TYPES, SSH_INSTALL_KEY_TYPES, sshKeyLineType } from "./ssh-key-line.js";
 import {
   ActionType,
@@ -1125,25 +1126,33 @@ const renderPathSchema = z.string().refine(isNormalRemotePath, {
 const renderHostKeysSchema = z.array(sshHostKeyLineSchema).min(1).max(MAX_RENDER_HOST_KEYS);
 
 /** Why a render template is refused, the first that applies; `undefined` for one the schema admits. */
-function renderTemplateRefusal(template: string): string | undefined {
+function renderTemplateRefusal(
+  template: string,
+  grammar: RenderTemplateGrammar,
+): string | undefined {
   const bytes = utf8ByteLength(template);
   if (bytes === null) return "not UTF-8 text";
   if (bytes > MAX_RENDER_TEMPLATE_BYTES) {
     return `longer than ${String(MAX_RENDER_TEMPLATE_BYTES)} bytes`;
   }
   if (template.includes("\u0000")) return "a NUL character";
-  if (parseRenderTemplate(template) === null) {
+  if (parseRenderTemplate(template, grammar) === null) {
     return `every {{ must open a slot {{secret://name}} or {{secret://project/name}}, at most ${String(MAX_RENDER_SLOT_OCCURRENCES)} slots`;
   }
   return undefined;
 }
 
-const renderTemplateSchema = z.string().superRefine((template, ctx) => {
-  const refusal = renderTemplateRefusal(template);
-  if (refusal !== undefined) {
-    ctx.addIssue({ code: "custom", message: `Invalid template: ${refusal}` });
-  }
-});
+function renderTemplateSchema(grammar: RenderTemplateGrammar) {
+  return z.string().superRefine((template, ctx) => {
+    const refusal = renderTemplateRefusal(template, grammar);
+    if (refusal !== undefined) {
+      ctx.addIssue({ code: "custom", message: `Invalid template: ${refusal}` });
+    }
+  });
+}
+
+const storedRenderTemplateSchema = renderTemplateSchema("stored");
+const takenInRenderTemplateSchema = renderTemplateSchema("taken-in");
 
 /**
  * A render entry as stored (design 5 § 6.1): the one host, port, user and
@@ -1157,7 +1166,7 @@ export const renderEntrySchema = z.strictObject({
   user: sshUserSchema,
   path: renderPathSchema,
   host_keys: renderHostKeysSchema,
-  template: renderTemplateSchema,
+  template: storedRenderTemplateSchema,
 });
 
 /** The entry as an administrator supplies it: the port defaults to 22. */
@@ -1168,7 +1177,7 @@ export const renderEntryInputSchema = z.strictObject({
   user: sshUserSchema,
   path: renderPathSchema,
   host_keys: renderHostKeysSchema,
-  template: renderTemplateSchema,
+  template: takenInRenderTemplateSchema,
 });
 
 /** A slot secret's approval of a key's entry: the key's id, the entry's name and the entry's digest as approved. */

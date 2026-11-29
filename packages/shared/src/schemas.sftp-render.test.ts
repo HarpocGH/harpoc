@@ -29,6 +29,9 @@ const E1_DIGEST = "7c6a834469ef5a6c2a4b422775e89bf38a601de3f618e3615c684734ca914
 const PATH_TEXT =
   "Invalid path: an absolute remote path of at most 4096 bytes without a control or format character, a line or paragraph separator, an empty, '.' or '..' segment or a trailing '/', its last segment at most 200 bytes and not of the render's temporary name form";
 
+const N255 = "n".repeat(255);
+const N256 = "n".repeat(256);
+
 const RENDER = { type: "sftp", operation: "render", entry: "env" } as const;
 const LIST = { type: "sftp", operation: "list", host: "h", user: "u", remote_path: "/r" } as const;
 
@@ -212,6 +215,29 @@ describe("the policy's render field", () => {
     expect(refusal(renderEntrySchema, { ...E1, template: "{{secret://a" })).toBe(
       "template: Invalid template: every {{ must open a slot {{secret://name}} or {{secret://project/name}}, at most 16 slots",
     );
+  });
+
+  it("an entry that is taken in refuses an over-long slot, a stored one admits it", () => {
+    const templates = [
+      `{{secret://${N256}}}`,
+      `{{secret://${N256}/n}}`,
+      `{{secret://${N255}/${N256}}}`,
+      `{{secret://${N256}}}{{secret://${N256}}}`,
+    ];
+    expect(
+      templates.map((template) => refusal(renderEntryInputSchema, { ...E1, template })),
+    ).toEqual(
+      templates.map(
+        () =>
+          "template: Invalid template: every {{ must open a slot {{secret://name}} or {{secret://project/name}}, at most 16 slots",
+      ),
+    );
+    expect(
+      templates.map((template) => renderEntrySchema.safeParse({ ...E1, template }).success),
+    ).toEqual(templates.map(() => true));
+    expect(
+      refusal(renderEntryInputSchema, { ...E1, template: `{{secret://${N255}/${N255}}}` }),
+    ).toBe("");
   });
 
   it("the policy: caps, unique names and pairs, the digest's form, strict", () => {

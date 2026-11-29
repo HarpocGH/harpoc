@@ -1057,3 +1057,39 @@ describe("secret allow command — each bootstrap flag alone is a set on a store
     expect(spies.stdout()).toBe("");
   });
 });
+
+describe("secret allow command — a render entry stored with an over-long slot", () => {
+  const TEMPLATE_TEXT =
+    "Invalid template: every {{ must open a slot {{secret://name}} or {{secret://project/name}}, at most 16 slots";
+  const STORED: InjectionPolicy = {
+    ...STORED_POLICY,
+    render: {
+      entries: [
+        {
+          name: "long",
+          host: "h1.example",
+          port: 22,
+          user: "deploy",
+          path: "/srv/app/.env",
+          host_keys: [HOST_KEY],
+          template: `{{secret://${"n".repeat(256)}}}`,
+        },
+      ],
+      approvals: [],
+    },
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockEngine.getInjectionPolicy.mockResolvedValue({ ...STORED });
+  });
+
+  it("a stored over-long slot refuses the write", async () => {
+    await expect(run(["secret://k", "--command", "git"])).rejects.toThrow("process.exit");
+    expect(spies.errorSpy.mock.calls).toEqual([
+      [`Error: [SCHEMA_VALIDATION_ERROR] render.entries.0.template: ${TEMPLATE_TEXT}`],
+    ]);
+    expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+    expect(mockEngine.setInjectionPolicy).not.toHaveBeenCalled();
+  });
+});

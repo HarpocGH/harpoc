@@ -15,6 +15,19 @@ export function parseSshPublicKey(line: string, types: readonly string[]): SshPu
   return { type, blob: Buffer.from(line.slice(type.length + 1), "base64"), line };
 }
 
+export function parseSshPublicKeys(
+  lines: readonly string[],
+  types: readonly string[],
+): SshPublicKey[] | null {
+  const keys: SshPublicKey[] = [];
+  for (const line of lines) {
+    const key = parseSshPublicKey(line, types);
+    if (key === null) return null;
+    keys.push(key);
+  }
+  return keys;
+}
+
 /** `ssh-keygen -l`'s SHA256 fingerprint of a public key blob — the one fact a row records about a key no secret holds. */
 export function sshKeyFingerprint(blob: Uint8Array): string {
   return `SHA256:${createHash("sha256").update(blob).digest("base64").replace(/=+$/, "")}`;

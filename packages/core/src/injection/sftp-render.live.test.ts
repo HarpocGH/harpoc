@@ -660,6 +660,33 @@ describe.skipIf(SSH === null || HOST === null)(
     );
 
     it(
+      "ssh's host-key line beside a byte of the stream: RENDER_FAILED, the key's row says connect",
+      async () => {
+        const server = await start({
+          stderr: "Host key verification failed.\r\n",
+          preamble: Buffer.from([0]),
+          faults: { INIT: "close" },
+        });
+        await arrange(server);
+
+        await expectVaultError(
+          () => engine.useSecret(KEY, RENDER, CALLER),
+          ErrorCode.RENDER_FAILED,
+        );
+
+        expect(useRows()[0]?.detail).toStrictEqual(
+          keyRow(server, {
+            written: "no",
+            reason: "connect",
+            error: ErrorCode.RENDER_FAILED,
+            ...SPAWN,
+          }),
+        );
+      },
+      ROW_TIMEOUT_MS,
+    );
+
+    it(
       "a host key the entry does not hold: RENDER_FAILED, the key's row says host_key, no authentication",
       async () => {
         const server = await start();

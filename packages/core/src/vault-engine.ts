@@ -226,7 +226,12 @@ import { hostsForHostKey } from "./injection/ssh-agent/known-hosts.js";
 import { SshReader } from "./injection/ssh-agent/ssh-wire.js";
 import { parseUserauthRequest } from "./injection/ssh-agent/userauth-request.js";
 import type { SshPublicKey } from "./injection/ssh-common-keys.js";
-import { parseSshPublicKey, sameSshKey, sshKeyFingerprint } from "./injection/ssh-common-keys.js";
+import {
+  parseSshPublicKey,
+  parseSshPublicKeys,
+  sameSshKey,
+  sshKeyFingerprint,
+} from "./injection/ssh-common-keys.js";
 import { refuseUnsupportedSshClient } from "./injection/ssh-common-version.js";
 import type { BootstrapOutcome, SpawnAuditFields } from "./injection/ssh-injector-bootstrap.js";
 import { refuseWindowsVaultHost, runBootstrap } from "./injection/ssh-injector-bootstrap.js";
@@ -766,11 +771,9 @@ function isServableNow(secret: Secret): boolean {
 
 /** The block's key lines read with their list; a line that does not parse is corruption. */
 function parseBlockKeys(lines: readonly string[], types: readonly string[]): SshPublicKey[] {
-  return lines.map((line) => {
-    const key = parseSshPublicKey(line, types);
-    if (key === null) throw VaultError.vaultCorrupted("an ssh_bootstrap key line does not parse");
-    return key;
-  });
+  const keys = parseSshPublicKeys(lines, types);
+  if (keys === null) throw VaultError.vaultCorrupted("an ssh_bootstrap key line does not parse");
+  return keys;
 }
 
 /** The block as a policy.grant row records it: every key line as its fingerprint. */
@@ -985,6 +988,377 @@ function renderContent(
   return content;
 }
 
+/** What an sftp render's call reaches of its engine: the call's arguments, the engine's holds and registered renders, and its private steps bound to the call. */
+interface RenderEngine {
+  readonly s: UnlockedState;
+  readonly handle: string;
+  readonly request: RenderRequest;
+  readonly secret: Secret;
+  readonly policy: InjectionPolicy;
+  readonly attribution: AuditAttribution | undefined;
+  readonly renderHolds: Set<string>;
+  readonly openRenders: Set<() => void>;
+  readonly holdsCallKeys: () => boolean;
+  readonly auditUse: (secretId: string, detail: Record<string, unknown>, success: boolean) => void;
+  readonly judgeSlot: (
+    slotHandle: string,
+    key: { id: string; handle: string; entry: string; digest: string },
+  ) => Promise<JudgedSlot>;
+}
+
+/** A render from its hold to its wipe: the judged entry, the hold, and what the wipe zeroes, empties and drops. */
+interface HeldRender extends RenderEngine {
+  readonly judged: JudgedEntry;
+  readonly hold: string;
+  readonly decrypted: Uint8Array[];
+  readonly redact: string[];
+  content: Buffer | undefined;
+  seal: (() => void) | undefined;
+}
+
+/** An sftp render's steps: the hold, the slots' judgement and the wipe act on the held state; from the rows' writer on, one instance holds the call's rows, control and answer. */
+class RenderCall {
+  private readonly held: HeldRender;
+  private readonly slots: JudgedSlot[];
+  private readonly handed: InjectionPolicy;
+  private readonly flags: RenderRecord["flags"];
+  private readonly slotRow: Record<string, unknown>;
+  private readonly abort: AbortController;
+  private readonly control: RenderControl;
+  private open: boolean;
+  private sealed: boolean;
+  private answer: VaultError | undefined;
+
+  static hold(engine: RenderEngine, judged: JudgedEntry): HeldRender {
+    const { entry } = judged;
+    const holdHost = asciiLowerCase(entry.host).replace(/\.+$/, "");
+    const hold = `${holdHost}:${String(entry.port)}:${entry.path}`;
+    if (engine.renderHolds.has(hold)) {
+      const err = VaultError.renderInFlight();
+      engine.auditUse(engine.secret.id, { ...judged.row, error: err.code }, false);
+      throw err;
+    }
+    engine.renderHolds.add(hold);
+    return {
+      ...engine,
+      judged,
+      hold,
+      decrypted: [],
+      redact: [],
+      content: undefined,
+      seal: undefined,
+    };
+  }
+
+  static async judgeSlots(held: HeldRender): Promise<JudgedSlot[]> {
+    const key = {
+      id: held.secret.id,
+      handle: held.handle,
+      entry: held.judged.entry.name,
+      digest: held.judged.digest,
+    };
+    const slots: JudgedSlot[] = [];
+    for (const slotHandle of held.judged.slots) {
+      slots.push(await held.judgeSlot(slotHandle, key));
+    }
+    return slots;
+  }
+
+  constructor(held: HeldRender, slots: JudgedSlot[]) {
+    this.held = held;
+    this.slots = slots;
+    const { policy } = held;
+    const { entry } = held.judged;
+    this.handed = {
+      ...policy,
+      fs_isolation: policy.fs_isolation || slots.some((slot) => slot.fsIsolation),
+      strict_tree_exit: policy.strict_tree_exit || slots.some((slot) => slot.strictTreeExit),
+    };
+    this.flags = {
+      network_isolation: this.handed.network_isolation,
+      fs_isolation: this.handed.fs_isolation,
+    };
+    this.slotRow = {
+      context: "sftp",
+      operation: "render",
+      entry: entry.name,
+      key: held.handle,
+      host: entry.host,
+      port: entry.port,
+      user: entry.user,
+      remote_path: entry.path,
+    };
+    this.abort = new AbortController();
+    this.control = { signal: this.abort.signal, written: "no" };
+    this.open = true;
+    this.sealed = false;
+  }
+
+  private writeRows(record: RenderRecord): void {
+    const { s, secret, judged } = this.held;
+    const success = record.error === undefined;
+    s.store.transaction(() => {
+      this.held.auditUse(
+        secret.id,
+        {
+          ...judged.row,
+          slots: judged.slots,
+          written: record.written,
+          ...record.flags,
+          ...record.spawn,
+          ...(record.error === undefined ? {} : { error: record.error }),
+          ...(record.reason === undefined ? {} : { reason: record.reason }),
+        },
+        success,
+      );
+      for (const slot of this.slots) {
+        const error = record.slotError?.(slot.id);
+        this.held.auditUse(
+          slot.id,
+          { ...this.slotRow, ...record.flags, ...(error === undefined ? {} : { error }) },
+          success,
+        );
+      }
+    });
+  }
+
+  private close(): boolean {
+    if (!this.open) return false;
+    this.open = false;
+    if (this.held.seal !== undefined) this.held.openRenders.delete(this.held.seal);
+    return true;
+  }
+
+  private sealRender(): void {
+    if (!this.close()) return;
+    this.sealed = true;
+    this.abort.abort();
+    try {
+      this.writeRows({
+        written: this.control.written,
+        flags: this.flags,
+        error: ErrorCode.VAULT_LOCKED,
+        slotError: () => ErrorCode.VAULT_LOCKED,
+      });
+    } catch {
+      // The wipe goes on: a failed write must not keep the keys in memory.
+    }
+  }
+
+  private exit(err: VaultError): VaultError {
+    const answer = leaveFixed(err, { handle: this.held.handle });
+    this.answer = answer;
+    return answer;
+  }
+
+  private record(outcome: RenderRecord): boolean {
+    if (!this.close()) return false;
+    try {
+      this.writeRows(outcome);
+    } catch (auditErr) {
+      throw this.exit(
+        auditErr instanceof VaultError
+          ? auditErr
+          : VaultError.internalError(vaultText`the audit write failed unexpectedly`),
+      );
+    }
+    return true;
+  }
+
+  private fail(outcome: RenderRecord, err: VaultError): VaultError {
+    this.record(outcome);
+    return this.exit(err);
+  }
+
+  private afterWait(): void {
+    if (!this.held.holdsCallKeys()) {
+      this.sealRender();
+      throw VaultError.vaultLocked();
+    }
+  }
+
+  private async decryptBound(target: string, id: string): Promise<Uint8Array> {
+    let resolved: string | undefined;
+    let value: Uint8Array;
+    try {
+      value = await this.held.s.secretManager.getSecretValue(target, (found) => {
+        resolved = found;
+      });
+    } catch (err) {
+      this.afterWait();
+      throw resolved !== undefined && resolved !== id ? VaultError.secretRevoked() : err;
+    }
+    this.held.decrypted.push(value);
+    this.afterWait();
+    if (resolved !== id) throw VaultError.secretRevoked();
+    return value;
+  }
+
+  register(): void {
+    const seal = (): void => {
+      this.sealRender();
+    };
+    this.held.seal = seal;
+    this.held.openRenders.add(seal);
+  }
+
+  async decryptKey(): Promise<Uint8Array> {
+    const { s, handle, secret, attribution } = this.held;
+    try {
+      return await this.decryptBound(handle, secret.id);
+    } catch (err) {
+      if (this.sealed) throw VaultError.vaultLocked();
+      const refused = toUseError(err);
+      this.record({ written: this.control.written, flags: this.flags, error: refused.code });
+      this.answer = refused;
+      await s.mcpRegistry.terminate(secret.id, "secret_unusable", attribution);
+      throw refused;
+    }
+  }
+
+  async decryptSlots(): Promise<Uint8Array[]> {
+    const { s, attribution } = this.held;
+    const values: Uint8Array[] = [];
+    for (const slot of this.slots) {
+      try {
+        values.push(await this.decryptBound(slot.handle, slot.id));
+      } catch (err) {
+        if (this.sealed) throw VaultError.vaultLocked();
+        const code = errorCodeOf(err);
+        const refused = this.fail(
+          {
+            written: this.control.written,
+            flags: this.flags,
+            error: ErrorCode.RENDER_SLOT_REFUSED,
+            slotError: (id) => (id === slot.id ? code : undefined),
+          },
+          VaultError.renderSlotRefused(),
+        );
+        await s.mcpRegistry.terminate(slot.id, "secret_unusable", attribution);
+        throw refused;
+      }
+    }
+    return values;
+  }
+
+  compose(keyValue: Uint8Array, values: Uint8Array[]): { keyPem: string; content: Buffer } {
+    const { judged } = this.held;
+    const single = isSingleSlotTemplate(judged.template);
+    const texts: string[] = [];
+    for (const [i, slot] of this.slots.entries()) {
+      const text = renderValueText(values[i] as Uint8Array, single);
+      if (text === undefined) {
+        throw this.fail(
+          {
+            written: this.control.written,
+            flags: this.flags,
+            error: ErrorCode.RENDER_VALUE_UNSUPPORTED,
+            slotError: (id) => (id === slot.id ? ErrorCode.RENDER_VALUE_UNSUPPORTED : undefined),
+          },
+          VaultError.renderValueUnsupported(),
+        );
+      }
+      texts.push(text);
+    }
+    const content = renderContent(judged.template, judged.slots, values);
+    this.held.content = content;
+    const keyPem = Buffer.from(keyValue.buffer, keyValue.byteOffset, keyValue.byteLength).toString(
+      "utf8",
+    );
+    this.held.redact.push(
+      keyPem,
+      ...texts.filter((text) => text.length >= MIN_REDACTABLE_FRAGMENT),
+    );
+    return { keyPem, content };
+  }
+
+  async run(keyPem: string, content: Buffer): Promise<RenderRun> {
+    const { s, request, judged } = this.held;
+    try {
+      return await s.sftpRender.run(
+        {
+          sshPath: judged.sshPath,
+          entry: judged.entry,
+          keyPem,
+          content,
+          redact: [...this.held.redact],
+          timeoutMs:
+            typeof request.timeoutMs === "number" ? request.timeoutMs : DEFAULT_SSH_TIMEOUT_MS,
+          policy: this.handed,
+        },
+        this.control,
+      );
+    } catch (err) {
+      this.afterWait();
+      if (err instanceof VaultError) {
+        throw this.fail({ written: this.control.written, flags: this.flags, error: err.code }, err);
+      }
+      throw this.fail(
+        { written: this.control.written, flags: this.flags, error: ErrorCode.INTERNAL_ERROR },
+        VaultError.internalError(vaultText`the injection context failed unexpectedly`),
+      );
+    }
+  }
+
+  read(run: RenderRun): void {
+    this.afterWait();
+    if (run.kind === "not_spawned") {
+      throw this.fail(
+        {
+          written: this.control.written,
+          flags:
+            run.spawn === undefined
+              ? this.flags
+              : {
+                  network_isolation: run.spawn.network_isolation,
+                  fs_isolation: run.spawn.fs_isolation,
+                },
+          error: run.error.code,
+        },
+        run.error,
+      );
+    }
+    const outcome: RenderRecord = {
+      written: run.outcome.written,
+      flags: {
+        network_isolation: run.spawn.network_isolation,
+        fs_isolation: run.spawn.fs_isolation,
+      },
+      spawn: renderSpawnDetail(run.spawn),
+    };
+    if (run.outcome.written !== "yes" || run.outcome.reason !== undefined) {
+      throw this.fail(
+        {
+          ...outcome,
+          error: ErrorCode.RENDER_FAILED,
+          ...(run.outcome.reason === undefined ? {} : { reason: run.outcome.reason }),
+        },
+        VaultError.renderFailed(),
+      );
+    }
+    if (!this.record(outcome)) throw VaultError.vaultLocked();
+  }
+
+  net(err: unknown): never {
+    if (this.sealed) throw this.exit(VaultError.vaultLocked());
+    if (err === this.answer) throw err;
+    this.record({ written: this.control.written, flags: this.flags, error: errorCodeOf(err) });
+    throw this.exit(
+      err instanceof VaultError
+        ? err
+        : VaultError.internalError(vaultText`the injection context failed unexpectedly`),
+    );
+  }
+
+  static wipe(held: HeldRender): void {
+    if (held.seal !== undefined) held.openRenders.delete(held.seal);
+    for (const value of held.decrypted) wipeBuffer(value);
+    held.content?.fill(0);
+    held.redact.length = 0;
+    held.renderHolds.delete(held.hold);
+  }
+}
+
 /** The certificate counterpart of {@link computeOAuthRefreshStatus}. */
 function computeCertificateRenewalStatus(row: CertificateRow): CertificateStatus["renewal_status"] {
   if (!row.certificate_pem || row.not_after === null) return "no_certificate";
@@ -1126,7 +1500,7 @@ export class VaultEngine {
     RATE_LIMIT_PER_SECRET,
     RENDER_SLOT_LIMIT_PER_MINUTE,
   );
-  /** The renders this engine runs, one per `<host, ASCII lower-cased>:<port>:<path>`: each call drops its own once its run has settled; a lock leaves them. */
+  /** The renders this engine runs, one per `<host, ASCII lower-cased, trailing dots dropped>:<port>:<path>`: each call drops its own once its run has settled; a lock leaves them. */
   private readonly renderHolds = new Set<string>();
   /** The registered renders, each its own seal — drained by `wipeKeys` before a key goes. */
   private readonly openRenders = new Set<() => void>();
@@ -3886,9 +4260,9 @@ export class VaultEngine {
         VaultError.renderEntryNotFound(),
       );
     }
-    const template = parseRenderTemplate(entry.template);
+    const template = parseRenderTemplate(entry.template, "stored");
     if (template === null) throw VaultError.vaultCorrupted("a render template does not parse");
-    if (entry.host_keys.some((line) => parseSshPublicKey(line, SSH_HOST_KEY_TYPES) === null)) {
+    if (parseSshPublicKeys(entry.host_keys, SSH_HOST_KEY_TYPES) === null) {
       throw VaultError.vaultCorrupted("a render host key line does not parse");
     }
     if (!isNormalRemotePath(entry.path)) {
@@ -4076,287 +4450,42 @@ export class VaultEngine {
     attribution: AuditAttribution | undefined,
   ): Promise<SftpRenderResult> {
     const judged = await this.judgeRenderAction(s, request, secret, policy, attribution);
-    const { entry } = judged;
     if (!this.holdsCallKeys(s)) throw VaultError.vaultLocked();
-    const hold = `${asciiLowerCase(entry.host)}:${String(entry.port)}:${entry.path}`;
-    if (this.renderHolds.has(hold)) {
-      const err = VaultError.renderInFlight();
-      this.auditUse(s, secret.id, { ...judged.row, error: err.code }, false, attribution);
-      throw err;
-    }
-    this.renderHolds.add(hold);
-
-    const decrypted: Uint8Array[] = [];
-    const redact: string[] = [];
-    let content: Buffer | undefined;
-    let seal: (() => void) | undefined;
+    const held = RenderCall.hold(
+      {
+        s,
+        handle,
+        request,
+        secret,
+        policy,
+        attribution,
+        renderHolds: this.renderHolds,
+        openRenders: this.openRenders,
+        holdsCallKeys: () => this.holdsCallKeys(s),
+        auditUse: (secretId, detail, success) =>
+          this.auditUse(s, secretId, detail, success, attribution),
+        judgeSlot: (slotHandle, key) =>
+          this.judgeRenderSlot(s, slotHandle, key, caller, attribution),
+      },
+      judged,
+    );
     try {
-      const key = { id: secret.id, handle, entry: entry.name, digest: judged.digest };
-      const slots: JudgedSlot[] = [];
-      for (const slotHandle of judged.slots) {
-        slots.push(await this.judgeRenderSlot(s, slotHandle, key, caller, attribution));
-      }
+      const slots = await RenderCall.judgeSlots(held);
       if (!this.holdsCallKeys(s)) throw VaultError.vaultLocked();
-
-      const handed: InjectionPolicy = {
-        ...policy,
-        fs_isolation: policy.fs_isolation || slots.some((slot) => slot.fsIsolation),
-        strict_tree_exit: policy.strict_tree_exit || slots.some((slot) => slot.strictTreeExit),
-      };
-      const flags = {
-        network_isolation: handed.network_isolation,
-        fs_isolation: handed.fs_isolation,
-      };
-      const slotRow = {
-        context: "sftp",
-        operation: "render",
-        entry: entry.name,
-        key: handle,
-        host: entry.host,
-        port: entry.port,
-        user: entry.user,
-        remote_path: entry.path,
-      };
-      const writeRows = (record: RenderRecord): void => {
-        const success = record.error === undefined;
-        s.store.transaction(() => {
-          this.auditUse(
-            s,
-            secret.id,
-            {
-              ...judged.row,
-              slots: judged.slots,
-              written: record.written,
-              ...record.flags,
-              ...record.spawn,
-              ...(record.error === undefined ? {} : { error: record.error }),
-              ...(record.reason === undefined ? {} : { reason: record.reason }),
-            },
-            success,
-            attribution,
-          );
-          for (const slot of slots) {
-            const error = record.slotError?.(slot.id);
-            this.auditUse(
-              s,
-              slot.id,
-              { ...slotRow, ...record.flags, ...(error === undefined ? {} : { error }) },
-              success,
-              attribution,
-            );
-          }
-        });
-      };
-
-      const abort = new AbortController();
-      const control: RenderControl = { signal: abort.signal, written: "no" };
-      let open = true;
-      let sealed = false;
-      let answer: VaultError | undefined;
-      const close = (): boolean => {
-        if (!open) return false;
-        open = false;
-        if (seal !== undefined) this.openRenders.delete(seal);
-        return true;
-      };
-      const sealRender = (): void => {
-        if (!close()) return;
-        sealed = true;
-        abort.abort();
-        try {
-          writeRows({
-            written: control.written,
-            flags,
-            error: ErrorCode.VAULT_LOCKED,
-            slotError: () => ErrorCode.VAULT_LOCKED,
-          });
-        } catch {
-          // The wipe goes on: a failed write must not keep the keys in memory.
-        }
-      };
-      const exit = (err: VaultError): VaultError => {
-        answer = leaveFixed(err, { handle });
-        return answer;
-      };
-      const record = (outcome: RenderRecord): boolean => {
-        if (!close()) return false;
-        try {
-          writeRows(outcome);
-        } catch (auditErr) {
-          throw exit(
-            auditErr instanceof VaultError
-              ? auditErr
-              : VaultError.internalError(vaultText`the audit write failed unexpectedly`),
-          );
-        }
-        return true;
-      };
-      const fail = (outcome: RenderRecord, err: VaultError): VaultError => {
-        record(outcome);
-        return exit(err);
-      };
-      const afterWait = (): void => {
-        if (!this.holdsCallKeys(s)) {
-          sealRender();
-          throw VaultError.vaultLocked();
-        }
-      };
-      const decryptBound = async (target: string, id: string): Promise<Uint8Array> => {
-        let resolved: string | undefined;
-        let value: Uint8Array;
-        try {
-          value = await s.secretManager.getSecretValue(target, (found) => {
-            resolved = found;
-          });
-        } catch (err) {
-          afterWait();
-          throw resolved !== undefined && resolved !== id ? VaultError.secretRevoked() : err;
-        }
-        decrypted.push(value);
-        afterWait();
-        if (resolved !== id) throw VaultError.secretRevoked();
-        return value;
-      };
-      seal = sealRender;
-      this.openRenders.add(seal);
-
+      const render = new RenderCall(held, slots);
+      render.register();
       try {
-        let keyValue: Uint8Array;
-        try {
-          keyValue = await decryptBound(handle, secret.id);
-        } catch (err) {
-          if (sealed) throw VaultError.vaultLocked();
-          const refused = toUseError(err);
-          record({ written: control.written, flags, error: refused.code });
-          answer = refused;
-          await s.mcpRegistry.terminate(secret.id, "secret_unusable", attribution);
-          throw refused;
-        }
-        const values: Uint8Array[] = [];
-        for (const slot of slots) {
-          try {
-            values.push(await decryptBound(slot.handle, slot.id));
-          } catch (err) {
-            if (sealed) throw VaultError.vaultLocked();
-            const code = errorCodeOf(err);
-            const refused = fail(
-              {
-                written: control.written,
-                flags,
-                error: ErrorCode.RENDER_SLOT_REFUSED,
-                slotError: (id) => (id === slot.id ? code : undefined),
-              },
-              VaultError.renderSlotRefused(),
-            );
-            await s.mcpRegistry.terminate(slot.id, "secret_unusable", attribution);
-            throw refused;
-          }
-        }
-
-        const single = isSingleSlotTemplate(judged.template);
-        const texts: string[] = [];
-        for (const [i, slot] of slots.entries()) {
-          const text = renderValueText(values[i] as Uint8Array, single);
-          if (text === undefined) {
-            throw fail(
-              {
-                written: control.written,
-                flags,
-                error: ErrorCode.RENDER_VALUE_UNSUPPORTED,
-                slotError: (id) =>
-                  id === slot.id ? ErrorCode.RENDER_VALUE_UNSUPPORTED : undefined,
-              },
-              VaultError.renderValueUnsupported(),
-            );
-          }
-          texts.push(text);
-        }
-        content = renderContent(judged.template, judged.slots, values);
-        const keyPem = Buffer.from(
-          keyValue.buffer,
-          keyValue.byteOffset,
-          keyValue.byteLength,
-        ).toString("utf8");
-        redact.push(keyPem, ...texts.filter((text) => text.length >= MIN_REDACTABLE_FRAGMENT));
-
-        let run: RenderRun;
-        try {
-          run = await s.sftpRender.run(
-            {
-              sshPath: judged.sshPath,
-              entry,
-              keyPem,
-              content,
-              redact: [...redact],
-              timeoutMs:
-                typeof request.timeoutMs === "number" ? request.timeoutMs : DEFAULT_SSH_TIMEOUT_MS,
-              policy: handed,
-            },
-            control,
-          );
-        } catch (err) {
-          afterWait();
-          if (err instanceof VaultError) {
-            throw fail({ written: control.written, flags, error: err.code }, err);
-          }
-          throw fail(
-            { written: control.written, flags, error: ErrorCode.INTERNAL_ERROR },
-            VaultError.internalError(vaultText`the injection context failed unexpectedly`),
-          );
-        }
-        afterWait();
-        if (run.kind === "not_spawned") {
-          throw fail(
-            {
-              written: control.written,
-              flags:
-                run.spawn === undefined
-                  ? flags
-                  : {
-                      network_isolation: run.spawn.network_isolation,
-                      fs_isolation: run.spawn.fs_isolation,
-                    },
-              error: run.error.code,
-            },
-            run.error,
-          );
-        }
-        const outcome: RenderRecord = {
-          written: run.outcome.written,
-          flags: {
-            network_isolation: run.spawn.network_isolation,
-            fs_isolation: run.spawn.fs_isolation,
-          },
-          spawn: renderSpawnDetail(run.spawn),
-        };
-        if (run.outcome.written !== "yes" || run.outcome.reason !== undefined) {
-          throw fail(
-            {
-              ...outcome,
-              error: ErrorCode.RENDER_FAILED,
-              ...(run.outcome.reason === undefined ? {} : { reason: run.outcome.reason }),
-            },
-            VaultError.renderFailed(),
-          );
-        }
-        if (!record(outcome)) throw VaultError.vaultLocked();
+        const keyValue = await render.decryptKey();
+        const values = await render.decryptSlots();
+        const { keyPem, content } = render.compose(keyValue, values);
+        const run = await render.run(keyPem, content);
+        render.read(run);
         return { type: "sftp_render", status: "written" };
       } catch (err) {
-        if (sealed) throw exit(VaultError.vaultLocked());
-        if (err === answer) throw err;
-        record({ written: control.written, flags, error: errorCodeOf(err) });
-        throw exit(
-          err instanceof VaultError
-            ? err
-            : VaultError.internalError(vaultText`the injection context failed unexpectedly`),
-        );
+        throw render.net(err);
       }
     } finally {
-      if (seal !== undefined) this.openRenders.delete(seal);
-      for (const value of decrypted) wipeBuffer(value);
-      content?.fill(0);
-      redact.length = 0;
-      this.renderHolds.delete(hold);
+      RenderCall.wipe(held);
     }
   }
 

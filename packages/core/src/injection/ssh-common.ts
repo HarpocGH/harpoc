@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { VaultError } from "@harpoc/shared";
+import { VaultError, vaultText } from "@harpoc/shared";
 import { outside } from "./output-sanitizer.js";
 import type { SshPublicKey } from "./ssh-common-keys.js";
 
@@ -256,6 +256,26 @@ export function startsWithDash(text: unknown): boolean {
 /** True when `text` is a name of the ssh and sftp contexts' charset (`SSH_NAME`). */
 export function isSshName(text: unknown): boolean {
   return typeof text === "string" && SSH_NAME.test(text);
+}
+
+export const NAMES_REFUSED = vaultText`host and user must be names of letters, digits, '.', '_' and '-'`;
+
+export function sshNamesAndPortRefused(target: {
+  host: string;
+  user: string;
+  port: number;
+}): boolean {
+  return (
+    !isSshName(target.host) ||
+    !isSshName(target.user) ||
+    !Number.isInteger(target.port) ||
+    target.port < 1 ||
+    target.port > 65_535
+  );
+}
+
+export function notSpawned(error: VaultError): { kind: "not_spawned"; error: VaultError } {
+  return { kind: "not_spawned", error };
 }
 
 /** Detect an ssh host-key verification failure (pinned-key mismatch or unknown host). */

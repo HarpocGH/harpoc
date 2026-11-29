@@ -15,6 +15,7 @@ import {
   parseHandle,
   renderApprovalSchema,
   renderEntryInputSchema,
+  renderPolicySchema,
   renderSchemaIssues,
   VaultError,
 } from "@harpoc/shared";
@@ -22,13 +23,13 @@ import { renderEntryDetail, renderEntryDigest } from "@harpoc/core";
 import type { VaultEngine } from "@harpoc/core";
 import type { RestClient } from "@harpoc/sdk";
 import { loadUnlockedEngine, resolveSecretId, resolveVaultDir } from "../../utils/vault-loader.js";
-import { handleError, printJson, printSuccess } from "../../utils/output.js";
+import { handleError, printSuccess } from "../../utils/output.js";
 import { parseIntOption } from "../../utils/options.js";
 import { MAX_PORT, MIN_PORT } from "../../utils/option-bounds.js";
 import { promptConfirm } from "../../utils/prompt.js";
 import { resolveTokenCallerForHandle, TOKEN_OPTION_DESCRIPTION } from "../../utils/token-caller.js";
 import { restModeOf, restModeUnsupported, runRestMode } from "../../utils/rest-mode.js";
-import { escapeForTerminal } from "../../utils/terminal-escape.js";
+import { escapeForTerminal, jsonForTerminal } from "../../utils/terminal-escape.js";
 
 interface RenderOptions {
   token?: string;
@@ -71,6 +72,8 @@ interface PolicyAccess {
 
 const WRITE_OPTIONS = { acknowledge_interpreters: false };
 const DIGEST_CHANGED = "the entry's digest changed; approvals of the old digest no longer hold";
+const RENDER_UNREADABLE =
+  "the server's answer holds no render policy this client reads; the server may be of another version";
 
 function collect(value: string, acc: string[]): string[] {
   acc.push(value);
@@ -88,9 +91,20 @@ function engineAccess(engine: VaultEngine, caller: CallerContext | undefined): P
   };
 }
 
+function readablePolicy(answer: unknown): InjectionPolicy {
+  if (
+    typeof answer === "object" &&
+    answer !== null &&
+    renderPolicySchema.safeParse((answer as { render?: unknown }).render).success
+  ) {
+    return answer as InjectionPolicy;
+  }
+  throw VaultError.internalError(RENDER_UNREADABLE);
+}
+
 function restAccess(client: RestClient): PolicyAccess {
   return {
-    read: (handle) => client.getInjectionPolicy(handle),
+    read: async (handle) => readablePolicy(await client.getInjectionPolicy(handle)),
     write: (handle, policy) => client.setInjectionPolicy(handle, policy, WRITE_OPTIONS),
   };
 }
@@ -612,15 +626,17 @@ export function registerSecretRenderCommand(secret: Command): void {
         () => judgeListOptions(options),
         async (client) => {
           if (options.key !== undefined) throw restModeUnsupported("secret render list --key");
-          const policy = await client.getInjectionPolicy(handle);
+          const policy = await restAccess(client).read(handle);
           if (options.template !== undefined) {
             writeTemplate(policy, options.template);
             return;
           }
-          printJson({
-            entries: policy.render.entries.map(renderEntryDetail),
-            approvals: policy.render.approvals,
-          });
+          console.log(
+            jsonForTerminal({
+              entries: policy.render.entries.map(renderEntryDetail),
+              approvals: policy.render.approvals,
+            }),
+          );
         },
         async (engine) => {
           const token = tokenOf(options);
@@ -646,17 +662,22 @@ export function registerSecretRenderCommand(secret: Command): void {
             writeTemplate(policy, options.template);
             return;
           }
-          const keyId = await resolveSecretId(engine, handle, listed?.caller);
+          const keyId =
+            policy.render.entries.length > 0
+              ? await resolveSecretId(engine, handle, listed?.caller)
+              : undefined;
           let approvals: ListedApproval[] = policy.render.approvals;
           if (options.key !== undefined) {
             const marked = await readKey(engine, options.key, key?.caller);
             approvals = markStale(approvals, marked.id, marked.policy.render.entries);
           }
-          printJson({
-            key_id: keyId,
-            entries: policy.render.entries.map(renderEntryDetail),
-            approvals,
-          });
+          console.log(
+            jsonForTerminal({
+              key_id: keyId,
+              entries: policy.render.entries.map(renderEntryDetail),
+              approvals,
+            }),
+          );
         },
       ),
     );

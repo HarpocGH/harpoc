@@ -40,6 +40,11 @@ describe("renderEntryDigest", () => {
       { host: "h2.example" },
       "d3b7fed3d1ad460088631f27c57ab14271f8fff5e81bd12a580dcfc89c527af7",
     ],
+    [
+      "host, a trailing dot",
+      { host: "h1.example." },
+      "c30b1b58837bc3b6d20a6c4f24dc42d1ed69ed77382718980d134f8aab5d01b2",
+    ],
     ["port", { port: 2222 }, "82ccb88c2fd441c47e21863af0a40ad41f51795126561d5af3dad3d3ea3f2aaf"],
     [
       "user",
@@ -91,6 +96,11 @@ describe("renderEntryDetail", () => {
       renderEntryDetail({ ...E1, template: "{{secret://b}}{{secret://ops/a}}{{secret://b}}" })
         .slots,
     ).toEqual(["secret://b", "secret://ops/a"]);
+  });
+
+  it("a stored template keeps the grammar it was written under: a slot name of 256 characters", () => {
+    const handle = `secret://${"n".repeat(256)}`;
+    expect(renderEntryDetail({ ...E1, template: `{{${handle}}}` }).slots).toEqual([handle]);
   });
 
   it("a stored host key line that does not parse is corruption", async () => {

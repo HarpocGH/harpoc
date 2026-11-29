@@ -116,7 +116,7 @@ export function registerSecretUseCommand(secret: Command): void {
   secret
     .command("use <handle>")
     .description(
-      "Use a secret via an HTTP request, process, MCP tool call, database query, Git operation, SSH command, SMTP send, IMAP operation, WebSocket message, SFTP transfer or Docker registry operation (value never exposed)",
+      "Use a secret via an HTTP request, process, MCP tool call, database query, Git operation, SSH command or the first login to a host by its stored password, SMTP send, IMAP operation, WebSocket message, SFTP transfer or a file written from other secrets' values, or Docker registry operation (value never exposed)",
     )
     .option(
       "--action <type>",

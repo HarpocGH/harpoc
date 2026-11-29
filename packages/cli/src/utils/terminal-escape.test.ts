@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { escapeForTerminal } from "./terminal-escape.js";
+import { escapeForTerminal, jsonForTerminal } from "./terminal-escape.js";
 
 const hex = (code: number, width: number): string => code.toString(16).padStart(width, "0");
 const codes = (...ranges: [number, number][]): [string, number][] =>
@@ -24,6 +24,11 @@ describe("escapeForTerminal", () => {
 
   it("keeps LF a line break", () => {
     expect(escapeForTerminal("a\nb\n")).toBe("a\nb\n");
+  });
+
+  it("escapes the line feed where it is asked to", () => {
+    expect(escapeForTerminal("a\nb", { lineFeed: "escape" })).toBe("a\\nb");
+    expect(escapeForTerminal("a\nb", { lineFeed: "keep" })).toBe("a\nb");
   });
 
   it.each(codes([0x7f, 0x9f]))("shows DEL and the C1 control U+%s as \\xHH", (_label, code) => {
@@ -55,21 +60,46 @@ describe("escapeForTerminal", () => {
     },
   );
 
-  it("escapes by class: no control but LF, no format character and no line or paragraph separator is shown raw", () => {
-    const hidden = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+  it.each(
+    codes(
+      [0x00a0, 0x00a0],
+      [0x1680, 0x1680],
+      [0x2000, 0x200a],
+      [0x202f, 0x202f],
+      [0x205f, 0x205f],
+      [0x3000, 0x3000],
+      [0xe000, 0xe000],
+      [0x2065, 0x2065],
+      [0xfefe, 0xfefe],
+      [0xf0000, 0xf0000],
+    ),
+  )(
+    "shows a space separator but the space, a private-use and an unassigned code point as an escape: U+%s",
+    (_label, code) => {
+      const escape = code > 0xffff ? `\\u{${code.toString(16)}}` : `\\u${hex(code, 4)}`;
+      expect(escapeForTerminal(`a ${String.fromCodePoint(code)} b`)).toBe(`a ${escape} b`);
+    },
+  );
+
+  it("shows an unpaired surrogate as an escape", () => {
+    expect(escapeForTerminal("a\ud800b")).toBe("a\\ud800b");
+    expect(escapeForTerminal("😀")).toBe("😀");
+  });
+
+  it("escapes by class: no code point of an escaped class but LF and the space is shown raw", () => {
+    const hidden = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Zs}\p{Co}\p{Cn}\p{Cs}]/u;
     const raw: string[] = [];
     let judged = 0;
     for (let code = 0; code <= 0x10ffff; code++) {
-      if (code >= 0xd800 && code <= 0xdfff) continue;
       const char = String.fromCodePoint(code);
-      if (char === "\n" || !hidden.test(char)) continue;
+      if (char === "\n" || char === " " || !hidden.test(char)) continue;
       judged += 1;
       const shown = escapeForTerminal(char);
       if (!/^\\(?:[tr]|x[0-9a-f]{2}|u[0-9a-f]{4}|u\{[0-9a-f]{5,6}\})$/.test(shown)) {
         raw.push(`U+${hex(code, 4).toUpperCase()}`);
       }
     }
-    expect(raw).toEqual([]);
+    expect({ count: raw.length, first: raw.slice(0, 16) }).toEqual({ count: 0, first: [] });
     expect(judged).toBeGreaterThan(200);
   });
 
@@ -79,8 +109,50 @@ describe("escapeForTerminal", () => {
   });
 
   it("leaves every other character as it is, the escaped ranges' neighbours included", () => {
-    const plain =
-      " ~\u00a0\u00e9\u00fc\u200a\u2010\u2027\u202f\u2065\ufefe\uff01😀{{secret://bot-token}}\"'`$";
+    const plain = " ~\u00e9\u00fc\u2010\u2027\uff01😀{{secret://bot-token}}\"'`$";
     expect(escapeForTerminal(plain)).toBe(plain);
+  });
+});
+
+describe("jsonForTerminal", () => {
+  const DATA = {
+    p: "a\u00a0b",
+    q: "\u202e",
+    r: "\u{f0000}",
+    s: "\u0085",
+    t: "x\\u00a0y\u00a0",
+    u: "😀 é",
+    v: "\u2065",
+    w: "\ud800",
+    x: "\u2028\u2029",
+    y: codes(
+      [0x1680, 0x1680],
+      [0x2000, 0x200a],
+      [0x202f, 0x202f],
+      [0x205f, 0x205f],
+      [0x3000, 0x3000],
+    )
+      .map(([, code]) => String.fromCodePoint(code))
+      .join(""),
+  };
+
+  it("writes every code point of the escaped classes as a JSON escape, and the JSON parses back to the same value", () => {
+    const out = jsonForTerminal(DATA);
+    expect(/[\u007f-\u009f\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Cs}]|(?! )\p{Zs}/u.test(out)).toBe(
+      false,
+    );
+    expect(JSON.parse(out)).toStrictEqual(DATA);
+    expect(out).toContain("a\\u00a0b");
+    expect(out).toContain("\\udb80\\udc00");
+    expect(out).toContain("x\\\\u00a0y\\u00a0");
+    expect(out).toContain("😀 é");
+    expect(out).toContain("\\u2065");
+    expect(out).toContain("\\ud800");
+    expect(out).toContain("\\u2028\\u2029");
+  });
+
+  it("writes JSON without such a code point as JSON.stringify writes it", () => {
+    const data = { a: [1, "x"], b: null };
+    expect(jsonForTerminal(data)).toBe(JSON.stringify(data, null, 2));
   });
 });

@@ -428,6 +428,18 @@ describe("the ssh2 SFTP server fixture against ssh2's own client", () => {
     },
   );
 
+  it("an open honours the mode it is handed, without a later fchmod", async () => {
+    const { server, sftp } = await session();
+
+    for (const mode of [0o600, 0o400]) {
+      const name = `/m${mode.toString(8)}`;
+      const handle = await done<Buffer>((cb) => sftp.open(name, "wx", { mode }, cb));
+      await done((cb) => sftp.close(handle, cb));
+      expect(server.permissions(name)).toBe(mode);
+    }
+    expect(server.seen.requests).toStrictEqual(["INIT", "OPEN", "CLOSE", "OPEN", "CLOSE"]);
+  });
+
   it("an exclusive open of an existing name fails, and collideOnOpen plants one", async () => {
     writeFileSync(join(root, "x"), "kept\n");
     const { sftp } = await session();

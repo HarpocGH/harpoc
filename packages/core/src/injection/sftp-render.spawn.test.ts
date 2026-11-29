@@ -208,6 +208,20 @@ function settlesFirst(raw: Partial<SpawnCapturedResult>): () => FakeChild {
   return () => (child = fakeChild(peer));
 }
 
+/** A child whose peer answers `INIT` with `chunk` alone and which settles with ssh's host-key line two turns later. */
+function settlesAfterChunk(chunk: Buffer): () => FakeChild {
+  let child: FakeChild | undefined;
+  const peer = createSftpPeer({
+    faults: {
+      init: () => {
+        void flushTicks(2).then(() => child?.settle({ exit_code: 255, stderr: HOST_KEY_FAILED }));
+        return { frame: chunk };
+      },
+    },
+  });
+  return () => (child = fakeChild(peer));
+}
+
 interface AtSpawn {
   command: string;
   argv: string[];
@@ -515,6 +529,18 @@ describe("runRender", () => {
     const run = await runRender(renderPlan(), newControl().control);
     expect(run).toEqual({ kind: "ran", outcome: { written: "no", reason }, spawn: BARE_SPAWN });
   });
+
+  it.each([
+    ["a byte", Buffer.from([0]), "connect"],
+    ["a chunk of no bytes", Buffer.alloc(0), "host_key"],
+  ] as const)(
+    "ssh's host-key line after the stream's first chunk, %s",
+    async (_name, chunk, reason) => {
+      scriptSeam(settlesAfterChunk(chunk));
+      const run = await runRender(renderPlan(), newControl().control);
+      expect(run).toEqual({ kind: "ran", outcome: { written: "no", reason }, spawn: BARE_SPAWN });
+    },
+  );
 
   it("the outcome is read with the plan's redaction", async () => {
     const words = HOST_KEY_LINE.slice(0, -1).split(" ");

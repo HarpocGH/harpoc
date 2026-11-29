@@ -179,7 +179,7 @@ describe("ssh-agent status — each consumer's socket, as ssh-add -l reads it", 
     ]);
   });
 
-  it("shows every control character an identity carries as ?, so no escape sequence reaches the terminal", async () => {
+  it("shows every control character an identity carries as an escape, so no escape sequence reaches the terminal", async () => {
     consumers({
       alice: {
         listening: true,
@@ -199,7 +199,7 @@ describe("ssh-agent status — each consumer's socket, as ssh-add -l reads it", 
     expect(spies.stdout()).toBe(
       [
         `consumer alice: listening — 1 identity (${join(dir, "alice", "ssh-agent.sock")})`,
-        `  ssh-ed25519? ${ED25519.fingerprint} secret://k?[31m?0m?`,
+        `  ssh-ed25519\\x07 ${ED25519.fingerprint} secret://k\\x1b[31m\\x9b0m\\x7f`,
       ].join("\n"),
     );
     const controls = spies.logSpy.mock.calls
@@ -210,6 +210,41 @@ describe("ssh-agent status — each consumer's socket, as ssh-add -l reads it", 
         return code < 0x20 || (code >= 0x7f && code <= 0x9f);
       });
     expect(controls).toEqual([]);
+  });
+
+  it("a comment's line feed, bidi character and backslash stay on one line", async () => {
+    consumers({ alice: { listening: true, identities: [listed(ED25519, "a\nb\u202ec\\d")] } });
+
+    await run(["--runtime-dir", dir]);
+
+    expect(spies.stdout().split("\n")).toEqual([
+      `consumer alice: listening — 1 identity (${join(dir, "alice", "ssh-agent.sock")})`,
+      `  ssh-ed25519 ${ED25519.fingerprint} a\\nb\\u202ec\\\\d`,
+    ]);
+  });
+
+  it("--json writes a peer's format character as a JSON escape", async () => {
+    const identity = listed(ED25519, "a\nb\u009b\u202ec\\d");
+    consumers({ alice: { listening: true, identities: [identity] } });
+
+    await run(["--runtime-dir", dir, "--json"]);
+
+    const printed = spies.stdout();
+    expect(spies.logSpy.mock.calls).toHaveLength(1);
+    expect(printed).toContain('"comment": "a\\nb\\u009b\\u202ec\\\\d"');
+    expect(printed.includes("\u202e")).toBe(false);
+    expect(printed.includes("\u009b")).toBe(false);
+    expect(JSON.parse(printed)).toEqual({
+      runtimeDir: dir,
+      consumers: [
+        {
+          consumer: "alice",
+          socketPath: join(dir, "alice", "ssh-agent.sock"),
+          listening: true,
+          identities: [identity],
+        },
+      ],
+    });
   });
 
   it("a runtime directory holding no consumer directory says so and exits 0; a file is no consumer", async () => {

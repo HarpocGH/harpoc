@@ -13,21 +13,21 @@ import { redactCaptured, spawnDuplex } from "./spawn-captured.js";
 import type { DuplexChild, SpawnCapturedResult } from "./spawn-captured.js";
 import { EphemeralSshAgent } from "./ssh-agent/index.js";
 import {
+  NAMES_REFUSED,
   assertNativeWin32SshClient,
   buildSshEnv,
-  isSshName,
   knownHostsLines,
+  notSpawned,
+  sshNamesAndPortRefused,
   sshSftpSubsystemArgs,
   writeIdentityFile,
   writeKnownHosts,
 } from "./ssh-common.js";
 import type { KnownHostsFiles, TempSshFile } from "./ssh-common.js";
-import { parseSshPublicKey } from "./ssh-common-keys.js";
-import type { SshPublicKey } from "./ssh-common-keys.js";
-import { hostKeyFailureSeen } from "./ssh-injector-bootstrap.js";
+import { parseSshPublicKeys } from "./ssh-common-keys.js";
+import { hostKeyFailureSeen, spawnAuditFields } from "./ssh-injector-bootstrap.js";
 import type { SpawnAuditFields } from "./ssh-injector-bootstrap.js";
 
-const NAMES_REFUSED = vaultText`host and user must be names of letters, digits, '.', '_' and '-'`;
 const TEMP_FILE_UNPREPARED = vaultText`a temporary file of the sftp render could not be prepared`;
 const HOST_KEY_UNREAD = vaultText`a render host key line does not parse`;
 
@@ -80,43 +80,24 @@ export async function resolveRenderClient(policy: InjectionPolicy): Promise<stri
 
 /**
  * The render's outcome, total and pure: a client that did not start is `connect`; a writer that
- * stopped at `connect` beside ssh's host-key failure is `host_key`; else the writer's. Nothing of
- * the stream is in a reading.
+ * stopped at `connect` beside ssh's host-key failure, no byte of the stream having arrived, is
+ * `host_key`; else the writer's. Nothing of the stream is in a reading.
  */
 export function readRenderOutcome(
   writer: SftpWriteOutcome,
   seen: SpawnCapturedResult,
   redact: (text: string) => string,
+  streamBegan: boolean,
 ): SftpWriteOutcome {
   if (seen.spawn_failed && !seen.timed_out) return { written: "no", reason: "connect" };
-  if (writer.reason === "connect" && hostKeyFailureSeen(seen.stderr, redact)) {
+  if (writer.reason === "connect" && !streamBegan && hostKeyFailureSeen(seen.stderr, redact)) {
     return { written: "no", reason: "host_key" };
   }
   return writer;
 }
 
-function notSpawned(error: VaultError): RenderRun {
-  return { kind: "not_spawned", error };
-}
-
 function tempFileUnprepared(): VaultError {
   return new VaultError(ErrorCode.FILE_IO_ERROR, TEMP_FILE_UNPREPARED);
-}
-
-function renderSpawnFields(
-  seen: SpawnCapturedResult,
-  networkIsolation: boolean,
-  fsIsolation: boolean,
-): RenderSpawnFields {
-  return {
-    network_isolation: networkIsolation,
-    ...(seen.isolation_mechanism ? { isolation_mechanism: seen.isolation_mechanism } : {}),
-    fs_isolation: fsIsolation,
-    ...(seen.fs_isolation_mechanism ? { fs_isolation_mechanism: seen.fs_isolation_mechanism } : {}),
-    ...(seen.descendant_sweep ? { descendant_sweep: seen.descendant_sweep } : {}),
-    ...(seen.tree_kill ? { tree_kill: seen.tree_kill } : {}),
-    ...(seen.strict_tree_exit ? { strict_tree_exit: true } : {}),
-  };
 }
 
 /**
@@ -133,21 +114,11 @@ export async function runRender(plan: RenderPlan, control: RenderControl): Promi
   let identity: TempSshFile | undefined;
   let detach: (() => void) | undefined;
   try {
-    if (
-      !isSshName(entry.host) ||
-      !isSshName(entry.user) ||
-      !Number.isInteger(entry.port) ||
-      entry.port < 1 ||
-      entry.port > 65_535
-    ) {
+    if (sshNamesAndPortRefused(entry)) {
       return notSpawned(VaultError.invalidSshConfig(NAMES_REFUSED));
     }
-    const hostKeys: SshPublicKey[] = [];
-    for (const line of entry.host_keys) {
-      const key = parseSshPublicKey(line, SSH_HOST_KEY_TYPES);
-      if (key === null) return notSpawned(VaultError.vaultCorrupted(HOST_KEY_UNREAD));
-      hostKeys.push(key);
-    }
+    const hostKeys = parseSshPublicKeys(entry.host_keys, SSH_HOST_KEY_TYPES);
+    if (hostKeys === null) return notSpawned(VaultError.vaultCorrupted(HOST_KEY_UNREAD));
     if (control.signal.aborted) return notSpawned(VaultError.vaultLocked());
     const host = asciiLowerCase(entry.host);
     try {
@@ -203,10 +174,12 @@ export async function runRender(plan: RenderPlan, control: RenderControl): Promi
 
     const cut = new AbortController();
     let consumerFailed = false;
+    let streamBegan = false;
     const channel: SftpChannel = {
       write: (chunk) => child.write(chunk),
       onData: (consumer) => {
         child.onData((chunk) => {
+          if (chunk.length > 0) streamBegan = true;
           if (consumerFailed) return;
           try {
             consumer(chunk);
@@ -251,8 +224,13 @@ export async function runRender(plan: RenderPlan, control: RenderControl): Promi
       : wrote;
     return {
       kind: "ran",
-      outcome: readRenderOutcome(writer, seen, (text) => redactCaptured(text, plan.redact)),
-      spawn: renderSpawnFields(seen, networkIsolation, fsIsolation),
+      outcome: readRenderOutcome(
+        writer,
+        seen,
+        (text) => redactCaptured(text, plan.redact),
+        streamBegan,
+      ),
+      spawn: spawnAuditFields(seen, networkIsolation, fsIsolation),
     };
   } finally {
     detach?.();

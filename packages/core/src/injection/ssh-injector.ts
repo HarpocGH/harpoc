@@ -13,6 +13,7 @@ import { controlledPathDirs, matchesHostAllowlist, resolveAndMatchCommand } from
 import { spawnCaptured } from "./spawn-captured.js";
 import { EphemeralSshAgent } from "./ssh-agent/index.js";
 import {
+  NAMES_REFUSED,
   assertNativeWin32SshClient,
   buildSshEnv,
   isHostKeyFailure,
@@ -55,9 +56,7 @@ export class SshInjector {
 
     if (!isSshName(action.host) || !isSshName(action.user)) {
       this.audit(action, secretId, { error: "INVALID_SSH_CONFIG" }, false, attribution);
-      throw VaultError.invalidSshConfig(
-        vaultText`host and user must be names of letters, digits, '.', '_' and '-'`,
-      );
+      throw VaultError.invalidSshConfig(NAMES_REFUSED);
     }
 
     // Host target allowlist — deny-by-default (an empty list refuses).

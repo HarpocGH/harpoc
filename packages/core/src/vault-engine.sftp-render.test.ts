@@ -769,6 +769,77 @@ describe("useSecret — one render per host, port and path (step 3)", () => {
     await expect(first).resolves.toStrictEqual(RESULT);
   });
 
+  itSsh("the host's trailing dots make no second target", async () => {
+    const dot: RenderEntry = { ...ENTRY, name: "dot", host: "h1.example." };
+    const dots: RenderEntry = { ...ENTRY, name: "dots", host: "H1.EXAMPLE.." };
+    await engine.setInjectionPolicy(KEY, {
+      ...keyPolicy([ENTRY, dot, dots]),
+      host_allowlist: ["h1.example", "h1.example.", "h1.example.."],
+    });
+    await approve([ENTRY, dot, dots]);
+    const { calls, entered, release } = waitingRun("env");
+    const first = quiet(engine.useSecret(KEY, render(), ALICE));
+    await entered;
+
+    for (const entry of [dot, dots]) {
+      const err = await expectVaultError(
+        () => engine.useSecret(KEY, render({ entry: entry.name }), ALICE),
+        ErrorCode.RENDER_IN_FLIGHT,
+      );
+      expect(err.message).toBe(TEXT.inFlight);
+    }
+    expect(details(keyId)).toStrictEqual([
+      { ...R, host: "h1.example.", entry: "dot", error: ErrorCode.RENDER_IN_FLIGHT, ...REST },
+      { ...R, host: "H1.EXAMPLE..", entry: "dots", error: ErrorCode.RENDER_IN_FLIGHT, ...REST },
+    ]);
+
+    release();
+    await expect(first).resolves.toStrictEqual(RESULT);
+    await expect(engine.useSecret(KEY, render({ entry: "dot" }), ALICE)).resolves.toStrictEqual(
+      RESULT,
+    );
+    expect(calls.map((call) => call.plan.entry.name)).toStrictEqual(["env", "dot"]);
+    expect(calls[1]?.plan.entry.host).toBe("h1.example.");
+  });
+
+  itSsh("the dots join spellings, not ports", async () => {
+    const dot: RenderEntry = { ...ENTRY, name: "dot", host: "h1.example.", port: 2222 };
+    await engine.setInjectionPolicy(KEY, {
+      ...keyPolicy([ENTRY, dot]),
+      host_allowlist: ["h1.example", "h1.example."],
+    });
+    await approve([ENTRY, dot]);
+    const { calls, entered, release } = waitingRun("env");
+    const first = quiet(engine.useSecret(KEY, render(), ALICE));
+    await entered;
+
+    await expect(engine.useSecret(KEY, render({ entry: "dot" }), ALICE)).resolves.toStrictEqual(
+      RESULT,
+    );
+    release();
+    await expect(first).resolves.toStrictEqual(RESULT);
+    expect(calls.map((call) => call.plan.entry.name)).toStrictEqual(["env", "dot"]);
+  });
+
+  itSsh("a host that differs by a dot inside it is another target", async () => {
+    const flat: RenderEntry = { ...ENTRY, name: "flat", host: "h1example" };
+    await engine.setInjectionPolicy(KEY, {
+      ...keyPolicy([ENTRY, flat]),
+      host_allowlist: ["h1.example", "h1example"],
+    });
+    await approve([ENTRY, flat]);
+    const { calls, entered, release } = waitingRun("env");
+    const first = quiet(engine.useSecret(KEY, render(), ALICE));
+    await entered;
+
+    await expect(engine.useSecret(KEY, render({ entry: "flat" }), ALICE)).resolves.toStrictEqual(
+      RESULT,
+    );
+    release();
+    await expect(first).resolves.toStrictEqual(RESULT);
+    expect(calls.map((call) => call.plan.entry.name)).toStrictEqual(["env", "flat"]);
+  });
+
   itSsh.each([
     {
       what: "a refused slot",
@@ -1615,5 +1686,88 @@ describe("useSecret — an administrator's write under a running render", () => 
     const revoked = engine.queryAudit({ eventType: AuditEventType.SECRET_REVOKE });
     expect(revoked).toHaveLength(revokes);
     expect(revoked.every((row) => row.principal_id === null)).toBe(true);
+  });
+});
+
+describe("useSecret — a stored template with an over-long slot", () => {
+  const N256 = "n".repeat(256);
+  const LONG: RenderEntry = { ...ENTRY, name: "long", template: `{{secret://${N256}}}` };
+
+  function storeLong(): void {
+    storeInjectionPolicyBlob(engine, keyId, {
+      ...injectionPolicyInputSchema.parse(keyPolicy([])),
+      render: { entries: [LONG], approvals: [] },
+    });
+  }
+
+  function grantRows(): number {
+    return engine.queryAudit({ eventType: AuditEventType.POLICY_GRANT }).length;
+  }
+
+  beforeEach(storeLong);
+
+  it("it reads", async () => {
+    const policy = await engine.getInjectionPolicy(KEY);
+    expect(policy.render).toStrictEqual({ entries: [LONG], approvals: [] });
+  });
+
+  itSsh("its render ends at the slot as before", async () => {
+    const calls = installRenderSeam(engine);
+    const decrypt = vi.spyOn(internals().secretManager, "getSecretValue");
+
+    const err = await expectVaultError(
+      () => engine.useSecret(KEY, render({ entry: "long" }), ALICE),
+      ErrorCode.RENDER_SLOT_REFUSED,
+    );
+
+    expect(err.message).toBe(TEXT.slotRefused);
+    expect(decrypt).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
+    expect(
+      useRows().map((row) => ({ secret: row.secret_id, success: row.success, detail: row.detail })),
+    ).toStrictEqual([
+      {
+        secret: null,
+        success: false,
+        detail: {
+          handle: `secret://${N256}`,
+          context: "sftp",
+          operation: "render",
+          entry: "long",
+          key: KEY,
+          error: ErrorCode.SECRET_NOT_FOUND,
+          ...REST,
+        },
+      },
+    ]);
+  });
+
+  it("a write that carries it back is refused", async () => {
+    const stored = await engine.getInjectionPolicy(KEY);
+    const before = grantRows();
+
+    const err = await expectVaultError(
+      () =>
+        engine.setInjectionPolicy(KEY, {
+          ...stored,
+          render: { entries: [LONG, ENTRY], approvals: [] },
+        }),
+      ErrorCode.SCHEMA_VALIDATION_ERROR,
+    );
+
+    expect(err.message).toBe(
+      "Invalid injection policy: render.entries.0.template: Invalid template: every {{ must open a slot {{secret://name}} or {{secret://project/name}}, at most 16 slots",
+    );
+    expect(grantRows()).toBe(before);
+  });
+
+  it("a write without it passes", async () => {
+    const replaced: RenderEntry = { ...LONG, template: ENTRY.template };
+
+    await engine.setInjectionPolicy(KEY, keyPolicy([ENTRY]));
+    expect((await engine.getInjectionPolicy(KEY)).render.entries).toStrictEqual([ENTRY]);
+    storeLong();
+    await engine.setInjectionPolicy(KEY, keyPolicy([replaced]));
+    expect((await engine.getInjectionPolicy(KEY)).render.entries).toStrictEqual([replaced]);
   });
 });

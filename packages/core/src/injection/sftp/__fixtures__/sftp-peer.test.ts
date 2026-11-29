@@ -52,6 +52,18 @@ describe("the SFTP peer", () => {
     expect(typeOf(await ask(sftpFrame(3, 2, "/srv/app/g", 0x2a, 4, 0o600)))).toBe(102);
   });
 
+  it("an open honours the mode it is handed", async () => {
+    const peer = createSftpPeer();
+    const ask = await started(peer.connect());
+
+    expect(typeOf(await ask(sftpFrame(3, 1, "/srv/app/a", 0x2a, 4, 0o640)))).toBe(102);
+    expect(typeOf(await ask(sftpFrame(3, 2, "/srv/app/b", 0x2a, 4, 0o666)))).toBe(102);
+    expect(typeOf(await ask(sftpFrame(3, 3, "/srv/app/c", 0x2a, 0)))).toBe(102);
+    expect(["a", "b", "c"].map((name) => peer.entry(`/srv/app/${name}`)?.mode)).toEqual([
+      0o640, 0o644, 0o644,
+    ]);
+  });
+
   it("a REMOVE leaves an open handle writable", async () => {
     const peer = createSftpPeer();
     const ask = await started(peer.connect());

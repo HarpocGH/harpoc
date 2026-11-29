@@ -145,6 +145,12 @@ describe("handle edge cases", () => {
     const longName = "a".repeat(500);
     expect(isValidHandle(`secret://${longName}`)).toBe(true);
   });
+
+  it("a handle has no cap of its own", () => {
+    const N256 = "n".repeat(256);
+    expect(isValidHandle("secret://" + N256)).toBe(true);
+    expect(parseHandle("secret://" + N256)).toEqual({ name: N256 });
+  });
 });
 
 describe("roundtrip", () => {

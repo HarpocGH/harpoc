@@ -4,13 +4,14 @@ import type { Command } from "commander";
 import { VaultError } from "@harpoc/shared";
 import { probeAgentSocket } from "../../utils/agent-probe.js";
 import type { AgentProbe, AgentProbeFailure } from "../../utils/agent-probe.js";
-import { handleError, printJson } from "../../utils/output.js";
+import { handleError } from "../../utils/output.js";
 import {
   agentSocketPipeName,
   assertConsumerName,
   consumerDir,
   resolveRuntimeDir,
 } from "../../utils/runtime-dir.js";
+import { escapeForTerminal, jsonForTerminal } from "../../utils/terminal-escape.js";
 
 interface SshAgentStatusOptions {
   consumer?: string;
@@ -70,17 +71,6 @@ function listingFailure(code: string | undefined): string {
 }
 
 /**
- * A peer's text on a terminal line: every C0 and C1 control character (`U+0000`–`U+001F`,
- * `U+007F`–`U+009F`) shown as `?` — a char-code scan, since `no-control-regex` flags the class.
- */
-function printable(text: string): string {
-  return Array.from(text, (char) => {
-    const code = char.charCodeAt(0);
-    return code <= 0x1f || (code >= 0x7f && code <= 0x9f) ? "?" : char;
-  }).join("");
-}
-
-/**
  * Probe each consumer's `<runtime-dir>/<consumer>/ssh-agent.sock` (win32: its pipe
  * `agentSocketPipeName(consumer)`) with one identities request —
  * what `ssh-add -l` sends — under one deadline. Opens no vault and reads no ambient
@@ -129,7 +119,7 @@ export function statusLines(statuses: ConsumerSocketStatus[], runtimeDir: string
       `consumer ${status.consumer}: listening — ${counted} ${where}`,
       ...status.identities.map(
         (identity) =>
-          `  ${printable(identity.keyType)} ${identity.fingerprint} ${printable(identity.comment)}`,
+          `  ${escapeForTerminal(identity.keyType, { lineFeed: "escape" })} ${identity.fingerprint} ${escapeForTerminal(identity.comment, { lineFeed: "escape" })}`,
       ),
     ];
   });
@@ -160,7 +150,7 @@ export function registerSshAgentStatusCommand(sshAgent: Command): void {
         }
         const statuses = await sshAgentStatus(runtimeDir.path, options.consumer);
         if (options.json) {
-          printJson({ runtimeDir: runtimeDir.path, consumers: statuses });
+          console.log(jsonForTerminal({ runtimeDir: runtimeDir.path, consumers: statuses }));
           return;
         }
         for (const line of statusLines(statuses, runtimeDir.path)) console.log(line);

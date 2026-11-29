@@ -168,12 +168,12 @@ const ENTRY_FLAGS: EntryFlags = {
   hostKeys: [HOST_KEY],
 };
 
-function setArgs(file: string, flags: EntryFlags = ENTRY_FLAGS): string[] {
+function setArgs(file: string, flags: EntryFlags = ENTRY_FLAGS, entry = "env"): string[] {
   return [
     "set",
     "secret://k",
     "--entry",
-    "env",
+    entry,
     ...(flags.host === undefined ? [] : ["--host", flags.host]),
     ...(flags.user === undefined ? [] : ["--user", flags.user]),
     ...(flags.path === undefined ? [] : ["--path", flags.path]),
@@ -469,6 +469,16 @@ describe("secret render approve", () => {
       });
       await run(APPROVE);
       expect(shownTemplate()).toBe("DIR=C:\\\\data\\\\x1b\n");
+    });
+
+    it("approve shows a path's space separator as an escape", async () => {
+      storePolicies({
+        "secret://key": withEntries({ ...E1, path: "/srv/app/my\u00a0env" }),
+        "secret://slot": SLOT,
+      });
+      await run(APPROVE);
+      expect(spies.errorSpy).toHaveBeenCalledWith("path: /srv/app/my\\u00a0env");
+      expect(spies.stderr().includes("\u00a0")).toBe(false);
     });
 
     it("shows a plain template byte for byte", async () => {
@@ -784,6 +794,25 @@ describe("secret render list", () => {
     expect((JSON.parse(spies.stdout()) as { key_id: string }).key_id).toBe(KEY_ID);
   });
 
+  it("a secret without entries and approvals lists neither id nor call", async () => {
+    storePolicies({ "secret://k": STORED });
+    await run(["list", "secret://k"]);
+    expect(spies.stdout()).toBe(JSON.stringify({ entries: [], approvals: [] }, null, 2));
+    expect(resolveSecretId).not.toHaveBeenCalled();
+  });
+
+  it("list writes a path's space separator as a JSON escape", async () => {
+    storePolicies({ "secret://k": withEntries({ ...E1, path: "/srv/app/my\u00a0env" }) });
+    await run(["list", "secret://k"]);
+    const printed = spies.stdout();
+    expect(spies.logSpy.mock.calls).toHaveLength(1);
+    expect(printed).toContain('"path": "/srv/app/my\\u00a0env"');
+    expect(printed.includes("\u00a0")).toBe(false);
+    expect((JSON.parse(printed) as { entries: { path: string }[] }).entries[0]?.path).toBe(
+      "/srv/app/my\u00a0env",
+    );
+  });
+
   it("list --template prints the template's bytes alone", async () => {
     storePolicies({ "secret://k": withEntries(B, E1) });
     await run(["list", "secret://k", "--template", "env"]);
@@ -832,7 +861,6 @@ describe("secret render list", () => {
       expect(stdout).toBe(
         JSON.stringify(
           {
-            key_id: SLOT_ID,
             entries: [],
             approvals: [CURRENT, { ...CHANGED, stale: true }, { ...GONE, stale: true }, OTHER_KEY],
           },
@@ -847,15 +875,9 @@ describe("secret render list", () => {
     it("without --key nothing is marked and no read of the key happens", async () => {
       await run(["list", "secret://slot"]);
       expect(mockEngine.getInjectionPolicy.mock.calls).toEqual([["secret://slot", undefined]]);
-      expect(vi.mocked(resolveSecretId).mock.calls).toEqual([
-        [mockEngine, "secret://slot", undefined],
-      ]);
+      expect(resolveSecretId).not.toHaveBeenCalled();
       expect(spies.stdout()).toBe(
-        JSON.stringify(
-          { key_id: SLOT_ID, entries: [], approvals: [CURRENT, CHANGED, GONE, OTHER_KEY] },
-          null,
-          2,
-        ),
+        JSON.stringify({ entries: [], approvals: [CURRENT, CHANGED, GONE, OTHER_KEY] }, null, 2),
       );
     });
 
@@ -893,5 +915,56 @@ describe("secret render list", () => {
       expect(spies.errorSpy.mock.calls).toEqual([[line]]);
       expect(loadUnlockedEngine).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe("a stored template with an over-long slot", () => {
+  const LONG_HANDLE = `secret://${"n".repeat(256)}`;
+  const LONG: RenderEntry = { ...E1, name: "long", template: `{{${LONG_HANDLE}}}` };
+
+  it("list shows it", async () => {
+    storePolicies({ "secret://k": withEntries(LONG) });
+    await run(["list", "secret://k"]);
+    const listed = JSON.parse(spies.stdout()) as { entries: unknown[] };
+    expect(listed.entries).toEqual([
+      expect.objectContaining({
+        name: "long",
+        slots: [LONG_HANDLE],
+        digest: renderEntryDigest(LONG),
+      }),
+    ]);
+  });
+
+  it("approve --key shows it and stores the approval", async () => {
+    storePolicies({ "secret://key": withEntries(LONG), "secret://slot": SLOT });
+    mockPromptConfirm.mockResolvedValue(true);
+    await run(["approve", "secret://slot", "--key", "secret://key", "--entry", "long"]);
+    expect(spies.errorSpy).toHaveBeenCalledWith(`slots: ${LONG_HANDLE}`);
+    expect(spies.errorSpy).toHaveBeenCalledWith(`digest: ${renderEntryDigest(LONG)}`);
+    expect(writtenPolicies()).toEqual([
+      withApprovals({ key: KEY_ID, entry: "long", digest: renderEntryDigest(LONG) }),
+    ]);
+  });
+
+  it("set of another entry is refused before any write", async () => {
+    storePolicies({ "secret://k": withEntries(LONG) });
+    await expect(run(setArgs(templateFile(E1_TEMPLATE)))).rejects.toThrow("process.exit");
+    expect(spies.errorSpy.mock.calls).toEqual([
+      [`Error: [SCHEMA_VALIDATION_ERROR] render.entries.0.template: ${TEMPLATE_TEXT}`],
+    ]);
+    expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+    expect(mockEngine.setInjectionPolicy).not.toHaveBeenCalled();
+  });
+
+  it("remove removes it", async () => {
+    storePolicies({ "secret://k": withEntries(LONG, B) });
+    await run(["remove", "secret://k", "--entry", "long"]);
+    expect(writtenPolicies()).toEqual([withEntries(B)]);
+  });
+
+  it("set of its name replaces it", async () => {
+    storePolicies({ "secret://k": withEntries(LONG, B) });
+    await run(setArgs(templateFile(E1_TEMPLATE), ENTRY_FLAGS, "long"));
+    expect(writtenPolicies()).toEqual([withEntries({ ...E1, name: "long" }, B)]);
   });
 });
