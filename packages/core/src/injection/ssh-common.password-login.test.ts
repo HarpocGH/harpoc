@@ -18,8 +18,21 @@ const KNOWN_HOSTS = {
   globalFile: "/t/harpoc-ssh-x/global_known_hosts",
 };
 
+const BS = String.fromCharCode(92);
+const SHARE = `${BS}${BS}srv${BS}share${BS}d`;
+
 const AMBIENT = "HARPOC_T3_AMBIENT";
 const NOT_LISTED = "HARPOC_T3_NOT_LISTED";
+
+function onPlatform<T>(platform: NodeJS.Platform, run: () => T): T {
+  const real = process.platform;
+  Object.defineProperty(process, "platform", { value: platform, configurable: true });
+  try {
+    return run();
+  } finally {
+    Object.defineProperty(process, "platform", { value: real, configurable: true });
+  }
+}
 
 describe("sshPasswordLoginArgs", () => {
   it("the argv, letter for letter", () => {
@@ -76,6 +89,45 @@ describe("sshPasswordLoginArgs", () => {
       "EscapeChar=none",
       "-o",
       "LogLevel=ERROR",
+    ]);
+  });
+
+  it("on win32 its two known-hosts values are written with forward slashes", () => {
+    const argv = onPlatform("win32", () =>
+      sshPasswordLoginArgs(
+        { file: `${SHARE}${BS}known_hosts`, globalFile: `${SHARE}${BS}global_known_hosts` },
+        SSH_BOOTSTRAP_CONNECT_TIMEOUT_SEC,
+      ),
+    );
+
+    expect(argv.slice(0, 8)).toEqual([
+      "-F",
+      "none",
+      "-o",
+      "StrictHostKeyChecking=yes",
+      "-o",
+      'UserKnownHostsFile="//srv/share/d/known_hosts"',
+      "-o",
+      'GlobalKnownHostsFile="//srv/share/d/global_known_hosts"',
+    ]);
+    expect(argv.slice(8)).toEqual(
+      sshPasswordLoginArgs(KNOWN_HOSTS, SSH_BOOTSTRAP_CONNECT_TIMEOUT_SEC).slice(8),
+    );
+  });
+
+  it("off win32 its two known-hosts values are written as they are", () => {
+    const argv = onPlatform("linux", () =>
+      sshPasswordLoginArgs(
+        { file: `/t/a${BS}b/known_hosts`, globalFile: `/t/a${BS}b/global_known_hosts` },
+        SSH_BOOTSTRAP_CONNECT_TIMEOUT_SEC,
+      ),
+    );
+
+    expect(argv.slice(4, 8)).toEqual([
+      "-o",
+      `UserKnownHostsFile="/t/a${BS}b/known_hosts"`,
+      "-o",
+      `GlobalKnownHostsFile="/t/a${BS}b/global_known_hosts"`,
     ]);
   });
 

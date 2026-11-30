@@ -89,8 +89,9 @@ export function runKeystoreHelper(
 
     child.stderr.on("data", (chunk: Buffer) => {
       if (stderrBytes < MAX_STDERR_BYTES) {
-        stderrChunks.push(chunk);
-        stderrBytes += chunk.length;
+        const kept = chunk.subarray(0, MAX_STDERR_BYTES - stderrBytes);
+        stderrChunks.push(kept);
+        stderrBytes += kept.length;
       }
     });
 

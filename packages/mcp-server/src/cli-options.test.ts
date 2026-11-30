@@ -379,7 +379,7 @@ describe("index.ts lifecycle ordering", () => {
     expect(argv).toBeGreaterThan(latch);
     expect(load).toBeGreaterThan(latch);
     // Rename-proof: index.ts registers no signal listener of its own.
-    expect(text).not.toMatch(/process\.on\("SIG(INT|TERM)"/);
+    expect(text).not.toMatch(/process\.on\("SIG(INT|TERM|BREAK)"/);
   });
 
   it("checks the latch once the session is loaded, before any transport starts", () => {

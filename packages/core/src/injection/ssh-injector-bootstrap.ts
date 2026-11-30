@@ -316,8 +316,8 @@ export async function runBootstrap(
     try {
       knownHosts = writeKnownHosts(knownHostsLines(host, call.port, call.hostKeys));
       helper = writeHelperFiles(SSH_ASKPASS_FILES, tempFileUnprepared);
-    } catch {
-      return notSpawned(tempFileUnprepared());
+    } catch (err) {
+      return notSpawned(err instanceof VaultError ? err : tempFileUnprepared());
     }
     const argv = [
       ...sshPasswordLoginArgs(knownHosts, SSH_BOOTSTRAP_CONNECT_TIMEOUT_SEC),

@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -11,10 +12,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, sep } from "node:path";
+import { basename, delimiter, dirname, join, posix, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionConfig, GitAction, InjectionPolicy } from "@harpoc/shared";
-import { ErrorCode, VaultError } from "@harpoc/shared";
+import { ErrorCode, maxUnixSocketPathBytes, VaultError } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
 import { controlledPathDirs } from "./allowlist.js";
 import { localStepWords } from "./__fixtures__/git-local-steps.js";
@@ -24,14 +25,21 @@ import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { GitInjector } from "./git-injector.js";
 import { redactCaptured, spawnCaptured } from "./spawn-captured.js";
 import type { SpawnCapturedResult } from "./spawn-captured.js";
-import { sshHardeningArgs } from "./ssh-common.js";
+import { sshHardeningArgs, writeIdentityFile } from "./ssh-common.js";
 import { system32Path } from "../win32-paths.js";
-import { expectAbsent } from "@harpoc/test-utils";
+import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("./spawn-captured.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./spawn-captured.js")>();
   return { ...actual, spawnCaptured: vi.fn() };
 });
+vi.mock("./ssh-common.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./ssh-common.js")>();
+  return { ...actual, writeIdentityFile: vi.fn(actual.writeIdentityFile) };
+});
+
+const { writeIdentityFile: realWriteIdentityFile } =
+  await vi.importActual<typeof import("./ssh-common.js")>("./ssh-common.js");
 
 // On Windows the ephemeral agent listens on a named pipe, which only the native
 // Win32-OpenSSH client consumes through SSH_AUTH_SOCK; an MSYS build (the
@@ -2031,6 +2039,154 @@ describeGitSsh("GitInjector SSH transport hardening (git + ssh resolvable)", () 
     expect(existsSync(identityPath)).toBe(false);
   });
 });
+
+/** A macOS runner's temporary root as `realpathSync` spells it, the longer of its two spellings. */
+const DARWIN_TEMP_ROOT = `/private/var/folders/xx/${"x".repeat(30)}/T`;
+
+describeGitSsh(
+  "GitInjector SSH transport: a temporary directory the ssh client would not read as written",
+  () => {
+    const spawnMock = vi.mocked(spawnCaptured);
+    let root: string;
+
+    beforeEach(() => {
+      spawnMock.mockReset();
+      spawnMock.mockResolvedValue(OK_RESULT);
+      root = mkdtempSync(join(tmpdir(), "harpoc-"));
+    });
+
+    afterEach(() => {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    });
+
+    it("keeps the agent's socket within darwin's bound under a macOS runner's temporary root", () => {
+      const socket = posix.join(
+        DARWIN_TEMP_ROOT,
+        basename(root),
+        "harpoc-agent-XXXXXX",
+        "agent.sock",
+      );
+      const bytes = Buffer.byteLength(socket);
+      expect(
+        bytes,
+        `on a macOS runner the agent's socket would be ${socket}, ${String(bytes)} bytes`,
+      ).toBeLessThanOrEqual(maxUnixSocketPathBytes("darwin"));
+    });
+
+    it("a % in its name: refused GIT_OPERATION_FAILED with the temporary-file text before any spawn, one failed row, the path in neither, nothing left", async () => {
+      const percent = join(root, "a%b");
+      mkdirSync(percent);
+      const saved = overrideTempEnv(percent);
+      try {
+        const log = vi.fn();
+        const audited = new GitInjector({ log } as unknown as AuditLogger);
+        const { privateKey: keyPem } = generateKeyPairSync("rsa", {
+          modulusLength: 2048,
+          privateKeyEncoding: { type: "pkcs1", format: "pem" },
+          publicKeyEncoding: { type: "spki", format: "pem" },
+        });
+
+        const err = await expectVaultError(
+          () =>
+            audited.executeWithSecret(
+              { type: "git", operation: "clone", repository: "git@github.com:org/repo.git" },
+              new Uint8Array(Buffer.from(keyPem)),
+              policy({ command_allowlist: [GIT as string], host_allowlist: ["github.com"] }),
+              { ssh: { known_hosts: ["github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA"] } },
+              "secret-1",
+            ),
+          ErrorCode.GIT_OPERATION_FAILED,
+        );
+
+        expect(err.message).toBe(
+          "Git operation failed: a temporary file of the git context could not be prepared",
+        );
+        expect(err.details).toBeUndefined();
+        expect(spawnMock).not.toHaveBeenCalled();
+        expect(log.mock.calls).toEqual([
+          [
+            {
+              eventType: "secret.use",
+              secretId: "secret-1",
+              detail: {
+                context: "git",
+                operation: "clone",
+                host: "github.com",
+                error: ErrorCode.GIT_OPERATION_FAILED,
+              },
+              success: false,
+            },
+          ],
+        ]);
+        expect(JSON.stringify(log.mock.calls).includes("a%b")).toBe(false);
+        expect(readdirSync(percent)).toEqual([]);
+      } finally {
+        restoreTempEnv(saved);
+      }
+    });
+
+    it("an identity file under it: refused GIT_OPERATION_FAILED with the temporary-file text before any spawn, one failed row, nothing left", async () => {
+      const percent = join(root, "a%b");
+      mkdirSync(percent);
+      const saved = overrideTempEnv(root);
+      vi.mocked(writeIdentityFile).mockImplementationOnce((line) => {
+        const outer = overrideTempEnv(percent);
+        try {
+          return realWriteIdentityFile(line);
+        } finally {
+          restoreTempEnv(outer);
+        }
+      });
+      try {
+        const log = vi.fn();
+        const audited = new GitInjector({ log } as unknown as AuditLogger);
+        const { privateKey: keyPem } = generateKeyPairSync("rsa", {
+          modulusLength: 2048,
+          privateKeyEncoding: { type: "pkcs1", format: "pem" },
+          publicKeyEncoding: { type: "spki", format: "pem" },
+        });
+
+        const err = await expectVaultError(
+          () =>
+            audited.executeWithSecret(
+              { type: "git", operation: "clone", repository: "git@github.com:org/repo.git" },
+              new Uint8Array(Buffer.from(keyPem)),
+              policy({ command_allowlist: [GIT as string], host_allowlist: ["github.com"] }),
+              { ssh: { known_hosts: ["github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA"] } },
+              "secret-1",
+            ),
+          ErrorCode.GIT_OPERATION_FAILED,
+        );
+
+        expect(err.message).toBe(
+          "Git operation failed: a temporary file of the git context could not be prepared",
+        );
+        expect(err.details).toBeUndefined();
+        expect(spawnMock).not.toHaveBeenCalled();
+        expect(log.mock.calls).toEqual([
+          [
+            {
+              eventType: "secret.use",
+              secretId: "secret-1",
+              detail: {
+                context: "git",
+                operation: "clone",
+                host: "github.com",
+                error: ErrorCode.GIT_OPERATION_FAILED,
+              },
+              success: false,
+            },
+          ],
+        ]);
+        expect(JSON.stringify(log.mock.calls).includes("a%b")).toBe(false);
+        expect(readdirSync(root)).toEqual(["a%b"]);
+        expect(readdirSync(percent)).toEqual([]);
+      } finally {
+        restoreTempEnv(saved);
+      }
+    });
+  },
+);
 
 describeGit("GitInjector network isolation (§4.5.3 layer 4)", () => {
   const spawnMock = vi.mocked(spawnCaptured);

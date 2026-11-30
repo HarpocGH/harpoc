@@ -91,7 +91,14 @@ export class SshInjector {
     }
 
     const timeoutMs = action.timeout_ms ?? DEFAULT_SSH_TIMEOUT_MS;
-    const kh = writeKnownHosts(knownHosts);
+    let kh: import("./ssh-common.js").KnownHostsFiles;
+    try {
+      kh = writeKnownHosts(knownHosts);
+    } catch (err) {
+      if (err instanceof VaultError)
+        this.audit(action, secretId, { error: err.code }, false, attribution);
+      throw err;
+    }
 
     let agent: EphemeralSshAgent;
     try {
@@ -105,7 +112,13 @@ export class SshInjector {
 
     let identity: import("./ssh-common.js").TempSshFile | null = null;
     try {
-      identity = writeIdentityFile(agent.publicKeyOpenssh);
+      try {
+        identity = writeIdentityFile(agent.publicKeyOpenssh);
+      } catch (err) {
+        if (err instanceof VaultError)
+          this.audit(action, secretId, { error: err.code }, false, attribution);
+        throw err;
+      }
       const args = [
         ...sshHardeningArgs(kh, identity.file, Math.max(1, Math.ceil(timeoutMs / 1000))),
         ...(action.port !== undefined ? ["-p", String(action.port)] : []),

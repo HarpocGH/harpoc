@@ -398,6 +398,9 @@ importers:
       '@harpoc/test-utils':
         specifier: workspace:*
         version: link:../test-utils
+      '@types/node':
+        specifier: ^26.6.4
+        version: 26.6.6
 
   packages/shared:
     dependencies:

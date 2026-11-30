@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -12,9 +12,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, sep } from "node:path";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeHelperFiles } from "./spawn-captured-helpers.js";
 import type { HelperFiles, HelperFilesSpec } from "./spawn-captured-helpers.js";
+import { system32Path } from "../win32-paths.js";
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -30,6 +32,7 @@ const { writeFileSync: realWriteFileSync } =
   await vi.importActual<typeof import("node:fs")>("node:fs");
 
 const win32 = process.platform === "win32";
+const execFileAsync = promisify(execFile);
 
 const SPEC: HelperFilesSpec = {
   prefix: "harpoc-helper-test-",
@@ -117,6 +120,23 @@ describe("writeHelperFiles", () => {
     for (const files of [plain, quiet]) expectScriptAndPrefix(files);
   });
 
+  it.runIf(win32)("the win32 launcher doubles a % of node's path and of the script's", () => {
+    const percent = join(tempRoot, "a%b%c");
+    mkdirSync(percent);
+    overrideTempEnv(percent);
+    const execPath = process.execPath;
+    process.execPath = "C:\\n%d%e\\node.exe";
+    let files: HelperFiles;
+    try {
+      files = writeHelperFiles(SPEC, identity);
+    } finally {
+      process.execPath = execPath;
+    }
+    expect(readFileSync(files.launcher, "utf8")).toBe(
+      `@"C:\\n%%d%%e\\node.exe" "${join(tempRoot, "a%%b%%c", basename(files.dir), SPEC.script)}" %*\r\n`,
+    );
+  });
+
   // Off win32 only: node refuses to spawn a .cmd file without a shell.
   it.runIf(!win32)("the launcher hands its arguments on and, where asked, the null device", () => {
     const spec = { ...SPEC, source: ECHO_SOURCE };
@@ -174,6 +194,30 @@ describe("writeHelperFiles", () => {
     expect(r.stdout).toBe("an argument");
     expect(r.status).toBe(0);
   });
+
+  it.runIf(win32)(
+    "the launcher under a directory whose name holds a %, run through cmd, hands its arguments to the script",
+    async () => {
+      const percent = join(tempRoot, "a%b");
+      mkdirSync(percent);
+      try {
+        overrideTempEnv(percent);
+        const files = writeHelperFiles(
+          { ...SPEC, source: "process.stdout.write(JSON.stringify(process.argv.slice(2)));\n" },
+          identity,
+        );
+        expect(files.dir.startsWith(percent + sep)).toBe(true);
+        const { stdout } = await execFileAsync(
+          system32Path("cmd.exe"),
+          ["/d", "/s", "/c", `""${files.launcher}" one "two words""`],
+          { windowsVerbatimArguments: true },
+        );
+        expect(JSON.parse(stdout)).toEqual(["one", "two words"]);
+      } finally {
+        rmSync(percent, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      }
+    },
+  );
 
   it("a directory that cannot be made leaves as the mapping's error", () => {
     const raw = new Error("mkdtemp injected");

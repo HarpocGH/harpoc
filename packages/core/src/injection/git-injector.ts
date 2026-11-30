@@ -897,9 +897,9 @@ export class GitInjector {
     let kh: KnownHostsFiles;
     try {
       kh = writeKnownHosts(knownHosts);
-    } catch (err) {
+    } catch {
       hooks.dispose();
-      const failure = tempFileFailure(err);
+      const failure = tempFileUnprepared();
       this.audit(action, secretId, { host, error: failure.code }, false, attribution);
       throw failure;
     }
@@ -919,8 +919,8 @@ export class GitInjector {
     try {
       try {
         identity = writeIdentityFile(agent.publicKeyOpenssh);
-      } catch (err) {
-        const failure = tempFileFailure(err);
+      } catch {
+        const failure = tempFileUnprepared();
         this.audit(action, secretId, { host, error: failure.code }, false, attribution);
         throw failure;
       }
@@ -2429,11 +2429,13 @@ function isolateGitConfig(env: Record<string, string>): Record<string, string> {
  * the context's one coded failure (C-17); a `VaultError` passes unchanged.
  */
 function tempFileFailure(err: unknown): VaultError {
-  return err instanceof VaultError
-    ? err
-    : VaultError.gitOperationFailed(
-        vaultText`a temporary file of the git context could not be prepared`,
-      );
+  return err instanceof VaultError ? err : tempFileUnprepared();
+}
+
+function tempFileUnprepared(): VaultError {
+  return VaultError.gitOperationFailed(
+    vaultText`a temporary file of the git context could not be prepared`,
+  );
 }
 
 /**

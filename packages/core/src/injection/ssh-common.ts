@@ -1,9 +1,11 @@
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { VaultError, vaultText } from "@harpoc/shared";
+import { ErrorCode, VaultError, vaultText } from "@harpoc/shared";
 import { outside } from "./output-sanitizer.js";
 import type { SshPublicKey } from "./ssh-common-keys.js";
+
+const SSH_UNREADABLE_PATH = vaultText`the temporary directory's path holds a character the ssh client does not read as written`;
 
 /** A file written for one ssh invocation, removed with its directory on dispose. */
 export interface TempSshFile {
@@ -48,14 +50,35 @@ export interface KnownHostsFiles extends TempSshFile {
 }
 
 /**
+ * True where the ssh client reads `path` as written: it holds no `"`, no `%` and no `${`, and
+ * off win32 neither `\\` nor `\'`.
+ */
+export function isSshReadablePath(
+  path: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (path.includes('"') || path.includes("%") || path.includes("${")) return false;
+  return platform === "win32" || !(path.includes("\\\\") || path.includes("\\'"));
+}
+
+function refuseUnreadable(written: TempSshFile, paths: readonly string[]): void {
+  if (paths.every((path) => isSshReadablePath(path))) return;
+  written.dispose();
+  throw new VaultError(ErrorCode.FILE_IO_ERROR, SSH_UNREADABLE_PATH);
+}
+
+/**
  * Write pinned host keys to a 0600 known_hosts file in a 0700 temp directory,
  * and beside it an empty 0600 global_known_hosts; one disposer removes both.
  * Host keys are public, so disk is acceptable (unlike the private key, which the
  * ephemeral agent keeps in memory). Shared by the SSH and Git-over-SSH contexts.
+ * A directory whose path the ssh client would not read as written is removed and
+ * refused `FILE_IO_ERROR`.
  */
 export function writeKnownHosts(knownHosts: string[]): KnownHostsFiles {
   const pinned = writeTempSshFile("harpoc-ssh-", "known_hosts", knownHosts.join("\n") + "\n");
   const globalFile = join(dirname(pinned.file), "global_known_hosts");
+  refuseUnreadable(pinned, [pinned.file, globalFile]);
   try {
     writeFileSync(globalFile, "", { mode: 0o600, flag: "wx" });
   } catch (err) {
@@ -72,10 +95,14 @@ export function writeKnownHosts(knownHosts: string[]): KnownHostsFiles {
  * in-process agent. This file is load-bearing: under IdentitiesOnly=yes ssh
  * offers only file-backed identities — without it the agent-only key is never
  * attempted and authentication fails against a host with no ~/.ssh/id_* files
- * (or worse, proceeds with the host user's ambient default keys).
+ * (or worse, proceeds with the host user's ambient default keys). A directory
+ * whose path the ssh client would not read as written is removed and refused
+ * `FILE_IO_ERROR`.
  */
 export function writeIdentityFile(publicKeyLine: string): TempSshFile {
-  return writeTempSshFile("harpoc-ssh-id-", "identity.pub", publicKeyLine + "\n");
+  const identity = writeTempSshFile("harpoc-ssh-id-", "identity.pub", publicKeyLine + "\n");
+  refuseUnreadable(identity, [identity.file]);
+  return identity;
 }
 
 /**
@@ -84,14 +111,13 @@ export function writeIdentityFile(publicKeyLine: string): TempSshFile {
  * UserKnownHostsFile path yields two filenames, so a pinned known_hosts under
  * "C:/Users/Stefan G/…" silently stops matching and strict checking refuses a
  * correctly pinned host. Double quotes are readconf's documented grouping
- * mechanism; backslashes stay literal inside them and `$` is never expanded
- * (verified live on Win32-OpenSSH 9.5p2 and OpenSSH 10.0p2). A value containing
- * a double quote itself is unrepresentable at this layer (readconf has no
- * escape), but `"` cannot appear in an NTFS path and the value is always a
- * vault-authored temp path.
+ * mechanism. Inside a quoted value the client reads `\\`, `\'` and `\"` as their
+ * second character and expands nothing of `$`; `UserKnownHostsFile` and the
+ * identity file also expand `%` tokens and `${NAME}`, so a path with one of these
+ * is refused where it is written. On win32 every `\` is written as `/`.
  */
 function quoteSshOptionValue(value: string): string {
-  return `"${value}"`;
+  return `"${process.platform === "win32" ? value.replaceAll("\\", "/") : value}"`;
 }
 
 /** No configuration file, and strict host-key checking against the vault's pin and its empty global file alone. */

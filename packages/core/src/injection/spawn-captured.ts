@@ -14,8 +14,9 @@ import type { TreeKillMechanism } from "./win32-job-wrapper.js";
 
 /**
  * Raw result of a captured subprocess spawn, before mapping to a context result.
- * `spawn_failed` covers both a synchronous spawn throw and an async `error`
- * event; the caller decides which ErrorCode to surface.
+ * `spawn_failed` covers a synchronous spawn throw, an `error` from a child that
+ * never got a pid, a pre-aborted signal and the wrapper's own failure; the
+ * caller decides which ErrorCode to surface.
  */
 export interface SpawnCapturedResult {
   exit_code: number | null;
@@ -576,7 +577,7 @@ function superviseChild(
     child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
 
     child.on("error", () => {
-      finish(null, null, true);
+      if (child.pid === undefined) finish(null, null, true);
     });
 
     // 'close' waits for every stdio stream to end — a grandchild that inherited

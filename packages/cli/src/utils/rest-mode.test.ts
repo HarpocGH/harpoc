@@ -150,13 +150,16 @@ describe("commandPath and restModeUnsupported", () => {
 });
 
 describe("runRestMode", () => {
-  const mode = { client: {} as RestClient, origin: "http://127.0.0.1:1" };
+  const mode = { client: {} as RestClient };
 
-  it("maps fetch's bare failure to CONNECTION_REFUSED naming the origin", async () => {
+  it("passes the SDK's CONNECTION_REFUSED on with the origin it names", async () => {
     const err = await expectVaultError(
       () =>
         runRestMode(mode, async () => {
-          throw new TypeError("fetch failed");
+          throw new VaultError(
+            ErrorCode.CONNECTION_REFUSED,
+            "Cannot reach the harpoc server at http://127.0.0.1:1",
+          );
         }),
       ErrorCode.CONNECTION_REFUSED,
     );

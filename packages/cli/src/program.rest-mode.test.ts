@@ -517,7 +517,7 @@ const REST_ROWS: RestRow[] = [
       "https://api.example.com/v1",
     ],
     calls: { useSecret: [["secret://k", HTTP_ACTION]] },
-    constructed: { ...CONSTRUCTED, timeoutMs: 1_860_000 },
+    constructed: CONSTRUCTED,
   },
   {
     argv: [
@@ -532,7 +532,7 @@ const REST_ROWS: RestRow[] = [
       "env",
     ],
     calls: { useSecret: [["secret://k", { type: "sftp", operation: "render", entry: "env" }]] },
-    constructed: { ...CONSTRUCTED, timeoutMs: 1_860_000 },
+    constructed: CONSTRUCTED,
   },
   {
     argv: ["secret", "allow", "secret://k", "--show"],
@@ -1042,8 +1042,10 @@ describe("the REST mode of every REST-capable command (--url / --token-file)", (
     ]);
   });
 
-  it("an unreachable server is CONNECTION_REFUSED naming the origin, not fetch's bare message", async () => {
-    mockClient.listSecrets.mockRejectedValueOnce(new TypeError("fetch failed"));
+  it("an unreachable server is the client's CONNECTION_REFUSED naming the origin, printed with its code", async () => {
+    mockClient.listSecrets.mockRejectedValueOnce(
+      new VaultError(ErrorCode.CONNECTION_REFUSED, `Cannot reach the harpoc server at ${BASE}`),
+    );
     await expect(run([...rest, "secret", "list"])).rejects.toThrow("process.exit");
     expect(spies.exitSpy.mock.calls).toEqual([[1]]);
     expect(spies.errorSpy.mock.calls).toEqual([

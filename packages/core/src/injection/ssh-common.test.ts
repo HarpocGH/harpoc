@@ -1,11 +1,68 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { sftpActionSchema, sshActionSchema } from "@harpoc/shared";
-import { isSshName, sshHardeningArgs, writeKnownHosts } from "./ssh-common.js";
+import { afterEach, describe, expect, it } from "vitest";
+import { ErrorCode, sftpActionSchema, sshActionSchema } from "@harpoc/shared";
+import { expectVaultError } from "@harpoc/test-utils";
+import {
+  isSshName,
+  isSshReadablePath,
+  sshHardeningArgs,
+  writeIdentityFile,
+  writeKnownHosts,
+} from "./ssh-common.js";
 
 const PIN = "deploy.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIApin";
 const ID = "/tmp/harpoc-ssh-id-x/identity.pub";
+const UNREADABLE =
+  "the temporary directory's path holds a character the ssh client does not read as written";
+
+const BS = String.fromCharCode(92);
+const REAL_PLATFORM = process.platform;
+
+function stubPlatform(value: NodeJS.Platform): void {
+  Object.defineProperty(process, "platform", { value, configurable: true });
+}
+
+/** A path as a quoted known-hosts value holds it: on win32 every `\` written as `/`. */
+function quotedPath(path: string): string {
+  return process.platform === "win32" ? path.replaceAll(BS, "/") : path;
+}
+
+/** The value of the `-o <name>="<value>"` word of `args`, its quotes taken off. */
+function optionValue(args: string[], name: string): string | undefined {
+  const word = args.find((a) => a.startsWith(`${name}="`));
+  return word === undefined ? undefined : word.slice(name.length + 2, -1);
+}
+
+function overrideTempEnv(dir: string): { TMPDIR?: string; TMP?: string; TEMP?: string } {
+  const saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
+  process.env.TMPDIR = dir;
+  process.env.TMP = dir;
+  process.env.TEMP = dir;
+  return saved;
+}
+
+function restoreTempEnv(saved: { TMPDIR?: string; TMP?: string; TEMP?: string }): void {
+  if (saved.TMPDIR === undefined) delete process.env.TMPDIR;
+  else process.env.TMPDIR = saved.TMPDIR;
+  if (saved.TMP === undefined) delete process.env.TMP;
+  else process.env.TMP = saved.TMP;
+  if (saved.TEMP === undefined) delete process.env.TEMP;
+  else process.env.TEMP = saved.TEMP;
+}
+
+afterEach(() => {
+  stubPlatform(REAL_PLATFORM);
+});
 
 describe("sshHardeningArgs", () => {
   it("S9: trusts the pinned known_hosts alone — the global file is an empty file of the vault's own, never `none`", () => {
@@ -14,14 +71,100 @@ describe("sshHardeningArgs", () => {
       expect(kh.globalFile).toBe(join(dirname(kh.file), "global_known_hosts"));
       expect(readFileSync(kh.globalFile, "utf8")).toBe("");
       const args = sshHardeningArgs(kh, ID);
-      const at = args.indexOf(`UserKnownHostsFile="${kh.file}"`);
+      const at = args.indexOf(`UserKnownHostsFile="${quotedPath(kh.file)}"`);
       expect(at).toBeGreaterThan(0);
       expect(args[at - 1]).toBe("-o");
-      expect(args.slice(at + 1, at + 3)).toEqual(["-o", `GlobalKnownHostsFile="${kh.globalFile}"`]);
+      expect(args.slice(at + 1, at + 3)).toEqual([
+        "-o",
+        `GlobalKnownHostsFile="${quotedPath(kh.globalFile)}"`,
+      ]);
       expect(args.some((a) => a.startsWith("GlobalKnownHostsFile=none"))).toBe(false);
       expect(args).toContain("StrictHostKeyChecking=yes");
     } finally {
       kh.dispose();
+    }
+  });
+
+  it("on win32 the two known-hosts values are written with forward slashes", () => {
+    stubPlatform("win32");
+    const share = `${BS}${BS}srv${BS}share${BS}d`;
+    const identity = `C:${BS}Users${BS}a b${BS}T${BS}harpoc-ssh-id-x${BS}identity.pub`;
+
+    const args = sshHardeningArgs(
+      { file: `${share}${BS}known_hosts`, globalFile: `${share}${BS}global_known_hosts` },
+      identity,
+    );
+    const spaced = sshHardeningArgs(
+      {
+        file: `C:${BS}Users${BS}a b${BS}T${BS}harpoc-ssh-x${BS}known_hosts`,
+        globalFile: `C:${BS}Users${BS}a b${BS}T${BS}harpoc-ssh-x${BS}global_known_hosts`,
+      },
+      identity,
+    );
+
+    expect(args.slice(0, 8)).toEqual([
+      "-F",
+      "none",
+      "-o",
+      "StrictHostKeyChecking=yes",
+      "-o",
+      'UserKnownHostsFile="//srv/share/d/known_hosts"',
+      "-o",
+      'GlobalKnownHostsFile="//srv/share/d/global_known_hosts"',
+    ]);
+    expect(args[args.indexOf("-i") + 1]).toBe(identity);
+    expect(spaced.length).toBe(args.length);
+    expect(spaced.slice(4, 8)).toEqual([
+      "-o",
+      'UserKnownHostsFile="C:/Users/a b/T/harpoc-ssh-x/known_hosts"',
+      "-o",
+      'GlobalKnownHostsFile="C:/Users/a b/T/harpoc-ssh-x/global_known_hosts"',
+    ]);
+  });
+
+  it("off win32 the values are written as they are", () => {
+    stubPlatform("linux");
+    const kh = { file: `/t/a${BS}b c/known_hosts`, globalFile: `/t/a${BS}b c/global_known_hosts` };
+
+    const args = sshHardeningArgs(kh, `/t/a${BS}b c/identity.pub`);
+
+    expect(optionValue(args, "UserKnownHostsFile")).toBe(kh.file);
+    expect(optionValue(args, "GlobalKnownHostsFile")).toBe(kh.globalFile);
+    expect(args[args.indexOf("-i") + 1]).toBe(`/t/a${BS}b c/identity.pub`);
+  });
+});
+
+describe("isSshReadablePath", () => {
+  it.each(['/t/a"b/kh', "/t/a%b/kh", "/t/a$" + "{X}b/kh"])(
+    "%s is not readable on any platform",
+    (p) => {
+      expect(isSshReadablePath(p, "linux")).toBe(false);
+      expect(isSshReadablePath(p, "win32")).toBe(false);
+    },
+  );
+
+  it("a doubled backslash and a backslash before a quote are refused off win32 alone", () => {
+    const doubled = `/t/a${BS}${BS}b`;
+    const beforeQuote = `/t/a${BS}'b`;
+    const single = `/t/a${BS}b`;
+    expect([doubled, beforeQuote, single].map((p) => Buffer.from(p).toString("hex"))).toEqual([
+      "2f742f615c5c62",
+      "2f742f615c2762",
+      "2f742f615c62",
+    ]);
+
+    expect(isSshReadablePath(doubled, "linux")).toBe(false);
+    expect(isSshReadablePath(beforeQuote, "linux")).toBe(false);
+    expect(isSshReadablePath(doubled, "win32")).toBe(true);
+    expect(isSshReadablePath(beforeQuote, "win32")).toBe(true);
+    expect(isSshReadablePath(single, "linux")).toBe(true);
+    expect(isSshReadablePath(single, "win32")).toBe(true);
+  });
+
+  it("control: a plain path, one with a space, a $ alone and a ' alone are readable on both", () => {
+    for (const p of ["/t/ab/kh", "/t/a b/kh", "/t/a$b/kh", "/t/a'b/kh"]) {
+      expect(isSshReadablePath(p, "linux"), p).toBe(true);
+      expect(isSshReadablePath(p, "win32"), p).toBe(true);
     }
   });
 });
@@ -51,6 +194,31 @@ describe("writeKnownHosts", () => {
       kh.dispose();
     }
   });
+});
+
+describe("the writers under a temporary directory the ssh client would not read as written", () => {
+  it.each([
+    { writer: "writeKnownHosts", write: () => writeKnownHosts([PIN]) },
+    { writer: "writeIdentityFile", write: () => writeIdentityFile(PIN) },
+  ])(
+    "$writer under a temporary directory with a % throws FILE_IO_ERROR and leaves no file",
+    async ({ write }) => {
+      const root = mkdtempSync(join(tmpdir(), "harpoc-ssh-pct-"));
+      const percent = join(root, "a%b");
+      mkdirSync(percent);
+      const saved = overrideTempEnv(percent);
+      try {
+        const err = await expectVaultError(write, ErrorCode.FILE_IO_ERROR);
+
+        expect(err.message).toBe(UNREADABLE);
+        expect(err.details).toBeUndefined();
+        expect(readdirSync(percent)).toEqual([]);
+      } finally {
+        restoreTempEnv(saved);
+        rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      }
+    },
+  );
 });
 
 const VALID_SSH = {

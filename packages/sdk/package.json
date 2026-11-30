@@ -27,7 +27,8 @@
     "@harpoc/cert-manager": "workspace:*",
     "@harpoc/core": "workspace:*",
     "@harpoc/oauth-proxy": "workspace:*",
-    "@harpoc/test-utils": "workspace:*"
+    "@harpoc/test-utils": "workspace:*",
+    "@types/node": "^26.6.4"
   },
   "peerDependencies": {
     "@harpoc/cert-manager": "^1.5.0",

@@ -84,6 +84,63 @@ Module._load = function (request, ...rest) {
   return loaded;
 };
 `;
+const SESSION_LOAD_STOP_MARKER = "preload: a stop arrived during the session load";
+const SESSION_LOAD_STOP_PRELOAD = `{
+  const Module = require("node:module");
+  const path = require("node:path");
+  const load = Module._load;
+  let stopped = false;
+  Module._load = function (request, ...rest) {
+    const loaded = load.call(this, request, ...rest);
+    const file = String(request);
+    const isStore =
+      file === "better-sqlite3" ||
+      (path.basename(file) === "index.js" &&
+        path.basename(path.dirname(path.dirname(file))) === "better-sqlite3");
+    if (isStore && typeof loaded === "function" && !loaded.prototype.harpocTestPragma) {
+      const pragma = loaded.prototype.pragma;
+      loaded.prototype.harpocTestPragma = pragma;
+      loaded.prototype.pragma = function (...args) {
+        if (!stopped) {
+          stopped = true;
+          console.error("preload: a stop arrived during the session load");
+          process.emit("SIGTERM");
+        }
+        return pragma.apply(this, args);
+      };
+    }
+    return loaded;
+  };
+}
+`;
+const BRIDGE_CLOSE_MARKER = "preload: the bridge's close rejected";
+const BRIDGE_CLOSE_WRAPPER = `import { writeSync } from "node:fs";
+import { serveStdio as serve } from STDIO_URL;
+export * from STDIO_URL;
+export function serveStdio(factory, options) {
+  const handle = serve(factory, options);
+  return {
+    async close() {
+      await handle.close();
+      writeSync(2, ${JSON.stringify(`${BRIDGE_CLOSE_MARKER}\n`)});
+      throw Object.assign(new Error("bridge close failed"), { code: "EIO" });
+    },
+  };
+}
+`;
+const BRIDGE_CLOSE_HOOK = `export async function resolve(specifier, context, nextResolve) {
+  const resolved = await nextResolve(specifier, context);
+  if (specifier !== "@modelcontextprotocol/server/stdio") return resolved;
+  const wrapper = ${JSON.stringify(BRIDGE_CLOSE_WRAPPER)}.replaceAll("STDIO_URL", JSON.stringify(resolved.url));
+  return { url: "data:text/javascript," + encodeURIComponent(wrapper), shortCircuit: true };
+}
+`;
+const BRIDGE_CLOSE_ERROR_PRELOAD = `if (require("node:worker_threads").isMainThread) {
+  require("node:module").register(${JSON.stringify(
+    `data:text/javascript,${encodeURIComponent(BRIDGE_CLOSE_HOOK)}`,
+  )});
+}
+`;
 const LISTENER_CLOSE_MARKER = "preload: the listener's close reported an error";
 const LISTENER_CLOSE_ERROR_PRELOAD = `const net = require("node:net");
 const close = net.Server.prototype.close;
@@ -713,6 +770,55 @@ describe("server lifecycle rows through the spawned harpoc-mcp binary", () => {
     expect(mcp.stderrSoFar()).not.toContain("store close failed");
     expect(closedStops()).toBe(before + 1);
     expect((engine as VaultEngine).verifyAuditChain().valid).toBe(true);
+  }, 60_000);
+
+  it("a stop during the session load whose destroy fails exits 0 without a Fatal line", async () => {
+    const starts = (): number =>
+      (engine as VaultEngine).queryAudit({ eventType: AuditEventType.SERVER_START }).length;
+    const before = starts();
+    const mcp = spawnMcp(
+      preloadEnv(
+        "session-load-stop-preload.cjs",
+        `${SESSION_LOAD_STOP_PRELOAD}${STORE_CLOSE_ERROR_PRELOAD}`,
+      ),
+    );
+    let code: number | null;
+    try {
+      ({ code } = await mcp.closed());
+    } finally {
+      await mcp.stop();
+    }
+    const stderr = mcp.stderrSoFar();
+    expect(stderr).toContain(SESSION_LOAD_STOP_MARKER);
+    expect(stderr).toContain(STORE_CLOSE_MARKER);
+    expect({ code, failures: failureLines(stderr) }).toEqual({ code: 0, failures: [] });
+    expect(stderr).not.toContain("store close failed");
+    expect(stderr).not.toContain("Harpoc MCP server running on stdio");
+    expect(mcp.stdoutSoFar()).toBe("");
+    expect(starts()).toBe(before);
+  }, 60_000);
+
+  it("a bridge whose close rejects exits 0", async () => {
+    const bridge = startNode(
+      [MCP_ENTRY, "--url", "http://127.0.0.1:1", "--token-file", tokenFile],
+      {
+        stdin: "pipe",
+        env: preloadEnv("bridge-close-error-preload.cjs", BRIDGE_CLOSE_ERROR_PRELOAD),
+      },
+    );
+    let code: number | null;
+    try {
+      await bridge.waitForStderr(/Harpoc MCP bridge → http:\/\/127\.0\.0\.1:1 \(stdio\)/, 30_000);
+      bridge.child.stdin?.end();
+      ({ code } = await bridge.closed());
+    } finally {
+      await bridge.stop();
+    }
+    const stderr = bridge.stderrSoFar();
+    expect(stderr).toContain(BRIDGE_CLOSE_MARKER);
+    expect({ code, failures: failureLines(stderr) }).toEqual({ code: 0, failures: [] });
+    expect(stderr).not.toContain("bridge close failed");
+    expect(bridge.stdoutSoFar()).toBe("");
   }, 60_000);
 
   // win32 delivers no signal to a handler (the SIGTERM row above).

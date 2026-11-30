@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -10,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, sep } from "node:path";
+import { basename, delimiter, dirname, join, sep } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionConfig, InjectionPolicy, SftpAction } from "@harpoc/shared";
 import { ErrorCode, VaultError } from "@harpoc/shared";
@@ -141,6 +142,37 @@ const TOO_LONG = "sftp paths are too long for one batch command";
 const NO_BACKSLASH = "sftp remote path must not contain a backslash";
 const TRAILING_BACKSLASH = "sftp path must not end with '\\' (would merge with the closing quote)";
 
+const UNREADABLE =
+  "the temporary directory's path holds a character the ssh client does not read as written";
+
+/** A path as a quoted known-hosts value holds it: on win32 every `\` written as `/`. */
+function quotedPath(path: string): string {
+  return process.platform === "win32" ? path.replaceAll("\\", "/") : path;
+}
+
+/** The value of the `-o <name>="<value>"` word of `args`, its quotes taken off. */
+function optionValue(args: string[], name: string): string {
+  const word = args.find((a) => a.startsWith(`${name}="`)) ?? "";
+  return word.slice(name.length + 2, -1);
+}
+
+function overrideTempEnv(dir: string): { TMPDIR?: string; TMP?: string; TEMP?: string } {
+  const saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
+  process.env.TMPDIR = dir;
+  process.env.TMP = dir;
+  process.env.TEMP = dir;
+  return saved;
+}
+
+function restoreTempEnv(saved: { TMPDIR?: string; TMP?: string; TEMP?: string }): void {
+  if (saved.TMPDIR === undefined) delete process.env.TMPDIR;
+  else process.env.TMPDIR = saved.TMPDIR;
+  if (saved.TMP === undefined) delete process.env.TMP;
+  else process.env.TMP = saved.TMP;
+  if (saved.TEMP === undefined) delete process.env.TEMP;
+  else process.env.TEMP = saved.TEMP;
+}
+
 const TRANSFERS = ["upload", "download"] as const;
 const BACKSLASH_REMOTES = ["dir\\file", "a\\\\b"] as const;
 const GLOB_REMOTES = ["/srv/report*.pdf", "/srv/report?.pdf", "/srv/report[1].pdf"] as const;
@@ -259,6 +291,62 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
     expect(opts.env.SSH_AUTH_SOCK).toBeTruthy();
     expect(args.every((a) => !a.includes(PEM_ARMOR))).toBe(true);
     expect(opts.redact).toContain(keyPem);
+  });
+
+  it("names the written known-hosts files through the quoting rule and the identity as written", async () => {
+    let atSpawn: { args: string[]; pin: string } | undefined;
+    spawnMock.mockImplementation((_cmd, args) => {
+      atSpawn = {
+        args: [...args],
+        pin: readFileSync(optionValue(args, "UserKnownHostsFile"), "utf8"),
+      };
+      return Promise.resolve(OK_RESULT);
+    });
+
+    await executeSftpAction(
+      LIST_ACTION,
+      new Uint8Array(Buffer.from(makeKeyPem())),
+      allowedPolicy(),
+      SFTP_CONFIG,
+    );
+
+    const { args, pin } = atSpawn as { args: string[]; pin: string };
+    const knownHosts = optionValue(args, "UserKnownHostsFile");
+    const written = join(tmpdir(), basename(dirname(knownHosts)));
+    expect(knownHosts).toBe(quotedPath(join(written, "known_hosts")));
+    expect(optionValue(args, "GlobalKnownHostsFile")).toBe(
+      quotedPath(join(written, "global_known_hosts")),
+    );
+    const identity = args[args.indexOf("-i") + 1] as string;
+    expect(identity).toBe(join(tmpdir(), basename(dirname(identity)), "identity.pub"));
+    expect(pin).toBe(`${SFTP_CONFIG.ssh?.known_hosts[0] as string}\n`);
+  });
+
+  it("a temporary directory with a % in its name: refused FILE_IO_ERROR before any spawn, the path not in the error, nothing left", async () => {
+    const root = mkdtempSync(join(tmpdir(), "harpoc-sp-"));
+    const percent = join(root, "a%b");
+    mkdirSync(percent);
+    const saved = overrideTempEnv(percent);
+    try {
+      const err = await expectVaultError(
+        () =>
+          executeSftpAction(
+            LIST_ACTION,
+            new Uint8Array(Buffer.from(makeKeyPem())),
+            allowedPolicy(),
+            SFTP_CONFIG,
+          ),
+        ErrorCode.FILE_IO_ERROR,
+      );
+
+      expect(err.message).toBe(UNREADABLE);
+      expect(err.details).toBeUndefined();
+      expect(spawnMock).not.toHaveBeenCalled();
+      expect(readdirSync(percent)).toEqual([]);
+    } finally {
+      restoreTempEnv(saved);
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   });
 
   it("spawns sftp with a built environment, not the vault's own", async () => {

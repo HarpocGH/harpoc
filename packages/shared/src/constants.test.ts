@@ -62,6 +62,7 @@ import {
   RATE_LIMIT_USE_SECRET,
   RENDER_CONNECT_TIMEOUT_SEC,
   RENDER_SLOT_LIMIT_PER_MINUTE,
+  REST_USE_CLIENT_TIMEOUT_MS,
   SESSION_CLEANUP_INTERVAL_MS,
   SESSION_FILE_NAME,
   SESSION_SLIDE_INTERVAL_MS,
@@ -364,6 +365,10 @@ describe("vault defaults", () => {
 
   it("DEFAULT_HTTP_TIMEOUT_MS is 30 seconds", () => {
     expect(DEFAULT_HTTP_TIMEOUT_MS).toBe(30_000);
+  });
+
+  it("REST_USE_CLIENT_TIMEOUT_MS is 31 minutes — the docker budget's 30 and one for the route", () => {
+    expect(REST_USE_CLIENT_TIMEOUT_MS).toBe(1_860_000);
   });
 
   it("MAX_HTTP_RESPONSE_BYTES is 4 MiB", () => {

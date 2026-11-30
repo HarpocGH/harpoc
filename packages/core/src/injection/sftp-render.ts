@@ -123,8 +123,8 @@ export async function runRender(plan: RenderPlan, control: RenderControl): Promi
     const host = asciiLowerCase(entry.host);
     try {
       knownHosts = writeKnownHosts(knownHostsLines(host, entry.port, hostKeys));
-    } catch {
-      return notSpawned(tempFileUnprepared());
+    } catch (err) {
+      return notSpawned(err instanceof VaultError ? err : tempFileUnprepared());
     }
     try {
       agent = await EphemeralSshAgent.start(plan.keyPem);
@@ -134,8 +134,8 @@ export async function runRender(plan: RenderPlan, control: RenderControl): Promi
     }
     try {
       identity = writeIdentityFile(agent.publicKeyOpenssh);
-    } catch {
-      return notSpawned(tempFileUnprepared());
+    } catch (err) {
+      return notSpawned(err instanceof VaultError ? err : tempFileUnprepared());
     }
     if (control.signal.aborted) return notSpawned(VaultError.vaultLocked());
 

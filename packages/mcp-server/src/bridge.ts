@@ -33,7 +33,7 @@ export interface CreateBridgeServerOptions {
    * a token file rewritten by the issuer-side rotation is read on every request.
    */
   client: () => VaultClient;
-  /** The REST base URL, named when the server cannot be reached (never a credential). */
+  /** The REST base URL, named when a call fails with an error that is no `VaultError` (never a credential). */
   baseUrl: string;
 }
 
@@ -94,7 +94,7 @@ export function createBridgeServer(options: CreateBridgeServerOptions): McpServe
       return await run(client);
     } catch (err) {
       if (err instanceof VaultError) throw err;
-      // `RestClient` re-throws fetch's own failure (`fetch failed`) unwrapped.
+      // A transport failure leaves `RestClient` as a `VaultError`; any other throw lands here.
       throw new VaultError(
         ErrorCode.CONNECTION_REFUSED,
         `Harpoc REST server unreachable: ${options.baseUrl}`,

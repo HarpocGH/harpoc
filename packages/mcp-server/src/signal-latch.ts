@@ -1,19 +1,25 @@
 import type { ServerStopTrigger } from "@harpoc/shared";
 
-/** The two signals a launcher stops `harpoc-mcp` with. */
-const STOP_SIGNALS = ["SIGINT", "SIGTERM"] as const satisfies readonly ServerStopTrigger[];
+/** The three signals a launcher stops `harpoc-mcp` with. */
+const STOP_SIGNALS = [
+  "SIGINT",
+  "SIGTERM",
+  "SIGBREAK",
+] as const satisfies readonly ServerStopTrigger[];
 
 export type StopSignal = (typeof STOP_SIGNALS)[number];
 
 /**
  * The exit code of a second stop signal before readiness: the shell
- * convention `128 + signo` (SIGINT 2, SIGTERM 15) — the code a process ends
- * with under the signal's default disposition, which is what the second
- * signal restores (2026-09-07).
+ * convention `128 + signo` (SIGINT 2, SIGTERM 15; SIGBREAK 21, its number on
+ * Windows, which POSIX does not define) — for SIGINT and SIGTERM on POSIX the
+ * code a process ends with under the signal's default disposition, which is
+ * what the second signal restores (2026-09-07).
  */
 export const REPEAT_EXIT_CODES: Readonly<Record<StopSignal, number>> = Object.freeze({
   SIGINT: 130,
   SIGTERM: 143,
+  SIGBREAK: 149,
 });
 
 /** The one stderr line the default escalation writes before it exits. */
@@ -40,7 +46,7 @@ export interface SignalLatch {
    * delivered synchronously, before `arm` returns.
    */
   arm(handler: (trigger: StopSignal) => void): void;
-  /** Detach both listeners (a test seam; `main()` never disposes). */
+  /** Detach the three listeners (a test seam; `main()` never disposes). */
   dispose(): void;
 }
 

@@ -2,6 +2,8 @@ import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { installSignalLatch, REPEAT_EXIT_CODES, repeatStopLine } from "./signal-latch.js";
 
+const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGBREAK"] as const;
+
 // The latch is pinned over a bare EventEmitter, never over `process`: no
 // spawn, no real signal, no race, and nothing a test runner's own handlers
 // could intercept — the same on win32, where the kernel delivers no SIGTERM.
@@ -48,29 +50,63 @@ describe("installSignalLatch (D8)", () => {
     expect(onRepeat).not.toHaveBeenCalled();
   });
 
-  it("dispose detaches both listeners", () => {
+  it("listens on three signals and hands SIGBREAK to the armed handler", () => {
     const source = new EventEmitter();
     const onRepeat = vi.fn();
     const latch = installSignalLatch(source, onRepeat);
-    expect(source.listenerCount("SIGINT") + source.listenerCount("SIGTERM")).toBe(2);
+    expect(source.eventNames()).toEqual(["SIGINT", "SIGTERM", "SIGBREAK"]);
+    expect(STOP_SIGNALS.map((signal) => source.listenerCount(signal))).toEqual([1, 1, 1]);
+
+    const seen: string[] = [];
+    latch.arm((trigger) => seen.push(trigger));
+    source.emit("SIGBREAK");
+
+    expect(seen).toEqual(["SIGBREAK"]);
+    expect(onRepeat).not.toHaveBeenCalled();
+  });
+
+  it("a second SIGBREAK before arm goes to onRepeat", () => {
+    const source = new EventEmitter();
+    const onRepeat = vi.fn();
+    const latch = installSignalLatch(source, onRepeat);
+
+    source.emit("SIGBREAK");
+    expect(latch.pending()).toBe("SIGBREAK");
+    expect(onRepeat).not.toHaveBeenCalled();
+    source.emit("SIGBREAK");
+
+    expect(onRepeat).toHaveBeenCalledTimes(1);
+    expect(onRepeat).toHaveBeenCalledWith("SIGBREAK");
+    expect(latch.pending()).toBe("SIGBREAK");
+  });
+
+  it("dispose detaches the three listeners", () => {
+    const source = new EventEmitter();
+    const onRepeat = vi.fn();
+    const latch = installSignalLatch(source, onRepeat);
+    expect(STOP_SIGNALS.map((signal) => source.listenerCount(signal))).toEqual([1, 1, 1]);
 
     latch.dispose();
 
-    expect(source.listenerCount("SIGINT") + source.listenerCount("SIGTERM")).toBe(0);
+    expect(STOP_SIGNALS.map((signal) => source.listenerCount(signal))).toEqual([0, 0, 0]);
     source.emit("SIGTERM");
     source.emit("SIGTERM");
+    source.emit("SIGBREAK");
     expect(latch.pending()).toBeNull();
     expect(onRepeat).not.toHaveBeenCalled();
   });
 
   it("the default escalation's codes and line: 128 + signo, one line naming the signal and the code", () => {
-    expect(REPEAT_EXIT_CODES).toEqual({ SIGINT: 130, SIGTERM: 143 });
+    expect(REPEAT_EXIT_CODES).toEqual({ SIGINT: 130, SIGTERM: 143, SIGBREAK: 149 });
     expect(Object.isFrozen(REPEAT_EXIT_CODES)).toBe(true);
     expect(repeatStopLine("SIGINT")).toBe(
       "harpoc-mcp: a second SIGINT arrived during start-up, stopping now (exit 130)\n",
     );
     expect(repeatStopLine("SIGTERM")).toBe(
       "harpoc-mcp: a second SIGTERM arrived during start-up, stopping now (exit 143)\n",
+    );
+    expect(repeatStopLine("SIGBREAK")).toBe(
+      "harpoc-mcp: a second SIGBREAK arrived during start-up, stopping now (exit 149)\n",
     );
   });
 

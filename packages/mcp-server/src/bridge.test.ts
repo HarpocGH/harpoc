@@ -25,6 +25,7 @@ silenceAuditLines();
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const BASE_URL = "http://127.0.0.1:1";
+const NET_MARKER = "bridge-net-marker-5c1e";
 
 const SECRETS: SecretInfo[] = [
   {
@@ -659,15 +660,39 @@ describe("the bridge's audit resource leaves read rows out of its window (TW-R2)
 });
 
 describe("the bridge's client failures (B1)", () => {
-  it("an unreachable REST server is a descriptive error, never fetch's own message", async () => {
+  it("an unreachable REST server is the client's coded error, passed on as it is", async () => {
     const client = {
-      listSecrets: vi.fn().mockRejectedValue(new TypeError("fetch failed")),
+      listSecrets: vi
+        .fn()
+        .mockRejectedValue(
+          new VaultError(
+            ErrorCode.CONNECTION_REFUSED,
+            "Cannot reach the harpoc server at http://127.0.0.1:1",
+          ),
+        ),
     } as unknown as VaultClient;
     const bridge = await connectInMemoryClient(
       createBridgeServer({ client: () => client, baseUrl: BASE_URL }),
     );
     try {
       const result = await bridge.callTool("list_secrets", {});
+      expect(result.isError).toBe(true);
+      expect(text(result)).toBe("Cannot reach the harpoc server at http://127.0.0.1:1");
+    } finally {
+      await bridge.close();
+    }
+  });
+
+  it("a client failure that is no VaultError is the net's fixed text, none of the error's words", async () => {
+    const client = {
+      listSecrets: vi.fn().mockRejectedValue(new Error(`socket torn down: ${NET_MARKER}`)),
+    } as unknown as VaultClient;
+    const bridge = await connectInMemoryClient(
+      createBridgeServer({ client: () => client, baseUrl: BASE_URL }),
+    );
+    try {
+      const result = await bridge.callTool("list_secrets", {});
+      expectAbsent(text(result), NET_MARKER, "the tool's text");
       expect(result.isError).toBe(true);
       expect(text(result)).toBe(`Harpoc REST server unreachable: ${BASE_URL}`);
     } finally {

@@ -37,6 +37,11 @@ function resolveVaultDir(vaultDirOption?: string): string {
   return join(homedir(), VAULT_DIR_NAME);
 }
 
+const settle = (step: () => unknown): Promise<unknown> =>
+  Promise.resolve()
+    .then(step)
+    .catch(() => undefined);
+
 async function main(): Promise<void> {
   // First, before argv: a stop that lands anywhere in the start-up meets a
   // handler, never the signal's default disposition (D8, 2026-09-07).
@@ -219,7 +224,7 @@ async function main(): Promise<void> {
   // A stop that arrived while the session loaded: nothing has started and
   // nothing is recorded, so the start is skipped rather than begun.
   if (latch.pending() !== null) {
-    await engine.destroy();
+    await settle(() => engine.destroy());
     process.exit(0);
   }
 
@@ -233,11 +238,6 @@ async function main(): Promise<void> {
   let boundPort: number | undefined;
   let banner: string;
   let shuttingDown = false;
-
-  const settle = (step: () => unknown): Promise<unknown> =>
-    Promise.resolve()
-      .then(step)
-      .catch(() => undefined);
 
   // The stop row mirrors the start row (R4/D67). A sealed vault cannot take
   // it, and a stop that cannot be recorded must not block the stop.
@@ -330,7 +330,7 @@ async function serveBridge(url: URL, tokenFile: string, latch: SignalLatch): Pro
   const stop = async (): Promise<void> => {
     if (stopping) return;
     stopping = true;
-    await bridge.close();
+    await settle(() => bridge.close());
     process.exit(0);
   };
   process.stdin.once("end", () => void stop());

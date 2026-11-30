@@ -1,7 +1,9 @@
 import { generateKeyPairSync } from "node:crypto";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -9,21 +11,30 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join, posix } from "node:path";
+import type { Mock } from "vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionConfig, InjectionPolicy, SshAction } from "@harpoc/shared";
-import { ErrorCode, VaultError } from "@harpoc/shared";
+import { ErrorCode, maxUnixSocketPathBytes, VaultError } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
 import { controlledPathDirs } from "./allowlist.js";
 import { agentSocketAccepts } from "./__fixtures__/agent-socket.js";
 import { resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { spawnCaptured } from "./spawn-captured.js";
 import type { SpawnCapturedResult } from "./spawn-captured.js";
+import { writeIdentityFile } from "./ssh-common.js";
 import { SshInjector } from "./ssh-injector.js";
 import { system32Path } from "../win32-paths.js";
-import { expectAbsent } from "@harpoc/test-utils";
+import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("./spawn-captured.js", () => ({ spawnCaptured: vi.fn() }));
+vi.mock("./ssh-common.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./ssh-common.js")>();
+  return { ...actual, writeIdentityFile: vi.fn(actual.writeIdentityFile) };
+});
+
+const { writeIdentityFile: realWriteIdentityFile } =
+  await vi.importActual<typeof import("./ssh-common.js")>("./ssh-common.js");
 
 // On Windows the ephemeral agent listens on a named pipe, which only the native
 // Win32-OpenSSH client consumes through SSH_AUTH_SOCK; an MSYS build (the
@@ -96,6 +107,36 @@ const SSH_CONFIG: ConnectionConfig = {
   ssh: { known_hosts: ["deploy.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA"] },
 };
 const PEM_ARMOR = "PRIVATE KEY";
+const UNREADABLE =
+  "the temporary directory's path holds a character the ssh client does not read as written";
+
+/** A path as a quoted known-hosts value holds it: on win32 every `\` written as `/`. */
+function quotedPath(path: string): string {
+  return process.platform === "win32" ? path.replaceAll("\\", "/") : path;
+}
+
+/** The value of the `-o <name>="<value>"` word of `args`, its quotes taken off. */
+function optionValue(args: string[], name: string): string {
+  const word = args.find((a) => a.startsWith(`${name}="`)) ?? "";
+  return word.slice(name.length + 2, -1);
+}
+
+function overrideTempEnv(dir: string): { TMPDIR?: string; TMP?: string; TEMP?: string } {
+  const saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
+  process.env.TMPDIR = dir;
+  process.env.TMP = dir;
+  process.env.TEMP = dir;
+  return saved;
+}
+
+function restoreTempEnv(saved: { TMPDIR?: string; TMP?: string; TEMP?: string }): void {
+  if (saved.TMPDIR === undefined) delete process.env.TMPDIR;
+  else process.env.TMPDIR = saved.TMPDIR;
+  if (saved.TMP === undefined) delete process.env.TMP;
+  else process.env.TMP = saved.TMP;
+  if (saved.TEMP === undefined) delete process.env.TEMP;
+  else process.env.TEMP = saved.TEMP;
+}
 
 // Positive-path assertions on the spawned ssh command (code review 2026-07-07,
 // M13): the hardening args, the agent-socket env and the key-redaction contract
@@ -160,6 +201,35 @@ describeSsh("SshInjector spawn hardening (ssh resolvable)", () => {
     expect(Object.values(opts.env).every((v) => !v.includes(PEM_ARMOR))).toBe(true);
     // and it is redacted from any captured output.
     expect(opts.redact).toContain(keyPem);
+  });
+
+  it("names the written known-hosts files through the quoting rule and the identity as written", async () => {
+    let atSpawn: { args: string[]; pin: string } | undefined;
+    spawnMock.mockImplementation((_cmd, args) => {
+      atSpawn = {
+        args: [...args],
+        pin: readFileSync(optionValue(args, "UserKnownHostsFile"), "utf8"),
+      };
+      return Promise.resolve(OK_RESULT);
+    });
+
+    await injector.executeWithSecret(
+      ACTION,
+      new Uint8Array(Buffer.from(makeKeyPem())),
+      policy({ host_allowlist: ["deploy.example.com"], command_allowlist: [SSH as string] }),
+      SSH_CONFIG,
+    );
+
+    const { args, pin } = atSpawn as { args: string[]; pin: string };
+    const knownHosts = optionValue(args, "UserKnownHostsFile");
+    const written = join(tmpdir(), basename(dirname(knownHosts)));
+    expect(knownHosts).toBe(quotedPath(join(written, "known_hosts")));
+    expect(optionValue(args, "GlobalKnownHostsFile")).toBe(
+      quotedPath(join(written, "global_known_hosts")),
+    );
+    const identity = args[args.indexOf("-i") + 1] as string;
+    expect(identity).toBe(join(tmpdir(), basename(dirname(identity)), "identity.pub"));
+    expect(pin).toBe(`${SSH_CONFIG.ssh?.known_hosts[0] as string}\n`);
   });
 
   it("passes a non-22 port as -p ahead of -l, leaving the positional tail intact", async () => {
@@ -784,6 +854,111 @@ describeSsh("SshInjector output sanitization on the row (Wave 2, E70)", () => {
     const row = log.mock.calls.at(-1)?.[0] as { detail: Record<string, unknown> };
     expect("sanitized" in row.detail).toBe(false);
     expect("descendant_sweep" in row.detail).toBe(false);
+  });
+});
+
+/** A macOS runner's temporary root as `realpathSync` spells it, the longer of its two spellings. */
+const DARWIN_TEMP_ROOT = `/private/var/folders/xx/${"x".repeat(30)}/T`;
+
+describeSsh("SshInjector: a temporary directory the ssh client would not read as written", () => {
+  const spawnMock = vi.mocked(spawnCaptured);
+  let root: string;
+  let percent: string;
+  let saved: { TMPDIR?: string; TMP?: string; TEMP?: string };
+
+  beforeEach(() => {
+    spawnMock.mockReset();
+    spawnMock.mockResolvedValue(OK_RESULT);
+    root = mkdtempSync(join(tmpdir(), "harpoc-"));
+    percent = join(root, "a%b");
+    mkdirSync(percent);
+    saved = overrideTempEnv(root);
+  });
+
+  afterEach(() => {
+    restoreTempEnv(saved);
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  it("keeps the agent's socket within darwin's bound under a macOS runner's temporary root", () => {
+    const socket = posix.join(
+      DARWIN_TEMP_ROOT,
+      basename(root),
+      "harpoc-agent-XXXXXX",
+      "agent.sock",
+    );
+    const bytes = Buffer.byteLength(socket);
+    expect(
+      bytes,
+      `on a macOS runner the agent's socket would be ${socket}, ${String(bytes)} bytes`,
+    ).toBeLessThanOrEqual(maxUnixSocketPathBytes("darwin"));
+  });
+
+  async function refusedUse(): Promise<{ err: VaultError; log: Mock }> {
+    const log = vi.fn();
+    const audited = new SshInjector({ log } as unknown as AuditLogger);
+    const err = await expectVaultError(
+      () =>
+        audited.executeWithSecret(
+          ACTION,
+          new Uint8Array(Buffer.from(makeKeyPem())),
+          policy({ host_allowlist: ["deploy.example.com"], command_allowlist: [SSH as string] }),
+          SSH_CONFIG,
+          "secret-1",
+        ),
+      ErrorCode.FILE_IO_ERROR,
+    );
+    return { err, log };
+  }
+
+  function expectOneFailedRow(log: Mock): void {
+    expect(log.mock.calls).toEqual([
+      [
+        {
+          eventType: "secret.use",
+          secretId: "secret-1",
+          detail: {
+            context: "ssh",
+            host: "deploy.example.com",
+            user: "deploy",
+            error: ErrorCode.FILE_IO_ERROR,
+          },
+          success: false,
+        },
+      ],
+    ]);
+    expect(JSON.stringify(log.mock.calls).includes("a%b")).toBe(false);
+  }
+
+  it("a % in its name: refused FILE_IO_ERROR before any spawn, one failed row, the path in neither, nothing left", async () => {
+    overrideTempEnv(percent);
+
+    const { err, log } = await refusedUse();
+
+    expect(err.message).toBe(UNREADABLE);
+    expect(err.details).toBeUndefined();
+    expect(spawnMock).not.toHaveBeenCalled();
+    expectOneFailedRow(log);
+    expect(readdirSync(percent)).toEqual([]);
+  });
+
+  it("an identity file under it: refused FILE_IO_ERROR before any spawn, one failed row, the known-hosts files and the agent's directory gone", async () => {
+    vi.mocked(writeIdentityFile).mockImplementationOnce((line) => {
+      const outer = overrideTempEnv(percent);
+      try {
+        return realWriteIdentityFile(line);
+      } finally {
+        restoreTempEnv(outer);
+      }
+    });
+
+    const { err, log } = await refusedUse();
+
+    expect(err.message).toBe(UNREADABLE);
+    expect(spawnMock).not.toHaveBeenCalled();
+    expectOneFailedRow(log);
+    expect(readdirSync(root)).toEqual(["a%b"]);
+    expect(readdirSync(percent)).toEqual([]);
   });
 });
 

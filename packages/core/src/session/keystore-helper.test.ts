@@ -39,6 +39,36 @@ describe("runKeystoreHelper — generic guards", () => {
     });
   });
 
+  it("the standard-error buffer holds 4 096 bytes exactly", async () => {
+    const r = await runKeystoreHelper(
+      NODE,
+      [
+        "-e",
+        'process.stderr.write("a".repeat(4095), () => setTimeout(() => process.stderr.write("b".repeat(2049), () => process.exit(3)), 50));',
+      ],
+      "",
+      { label: "probe", expectZeroExit: false },
+    );
+    expect(Buffer.byteLength(r.stderr)).toBe(4096);
+    expect(r.stderr.endsWith("ab")).toBe(true);
+  });
+
+  it("a silent helper and one that writes 4 096 bytes are unchanged", async () => {
+    const silent = await runKeystoreHelper(NODE, ["-e", "process.exit(3)"], "", {
+      label: "probe",
+      expectZeroExit: false,
+    });
+    expect(silent.stderr).toBe("");
+    const full = await runKeystoreHelper(
+      NODE,
+      ["-e", 'process.stderr.write("c".repeat(4096), () => process.exit(3))'],
+      "",
+      { label: "probe", expectZeroExit: false },
+    );
+    expect(Buffer.byteLength(full.stderr)).toBe(4096);
+    expect(full.stderr).toBe("c".repeat(4096));
+  });
+
   it("a non-zero exit names the label and the exit status, nothing the helper wrote", async () => {
     const err = await expectVaultError(
       () =>

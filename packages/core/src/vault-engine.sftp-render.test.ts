@@ -1,7 +1,8 @@
 import { randomBytes, randomInt } from "node:crypto";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   CallerContext,
@@ -34,6 +35,7 @@ import { BLOCK, BOOT } from "./injection/__fixtures__/ssh-public-keys.js";
 import { controlledPathDirs } from "./injection/allowlist.js";
 import type { RenderPlan, RenderRun, RenderSpawnFields } from "./injection/sftp-render.js";
 import { runRender } from "./injection/sftp-render.js";
+import { spawnDuplex } from "./injection/spawn-captured.js";
 import { EphemeralSshAgent } from "./injection/ssh-agent/index.js";
 import type { SecretManager } from "./secrets/secret-manager.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
@@ -48,6 +50,10 @@ import { system32Path } from "./win32-paths.js";
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
 );
+vi.mock("./injection/spawn-captured.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./injection/spawn-captured.js")>();
+  return { ...actual, spawnDuplex: vi.fn() };
+});
 
 // From step 2.3 on a render resolves `ssh` as the product does; on Windows only the native
 // Win32-OpenSSH client is accepted, so its directory leads the PATH. A host without one skips.
@@ -60,6 +66,17 @@ if (process.platform === "win32") {
 }
 const SSH = resolveNativeSshClient("ssh");
 const itSsh = it.skipIf(SSH === null);
+
+const KEY_PEM = readFileSync(
+  join(
+    dirname(fileURLToPath(import.meta.url)),
+    "injection",
+    "__fixtures__",
+    "ssh",
+    "ed25519_openssh",
+  ),
+  "utf8",
+);
 
 const KEY = "secret://deploy-key";
 const BOT = "secret://bot-token";
@@ -106,6 +123,8 @@ const TEXT = {
   useFailed: "the use failed unexpectedly",
   injectionFailed: "the injection context failed unexpectedly",
   auditFailed: "the audit write failed unexpectedly",
+  pathUnreadable:
+    "the temporary directory's path holds a character the ssh client does not read as written",
 };
 
 let tempDir: string;
@@ -170,6 +189,23 @@ function quiet<T>(promise: Promise<T>): Promise<T> {
 
 function allZero(array: Uint8Array): boolean {
   return array.every((byte) => byte === 0);
+}
+
+function overrideTempEnv(dir: string): { TMPDIR?: string; TMP?: string; TEMP?: string } {
+  const saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
+  process.env.TMPDIR = dir;
+  process.env.TMP = dir;
+  process.env.TEMP = dir;
+  return saved;
+}
+
+function restoreTempEnv(saved: { TMPDIR?: string; TMP?: string; TEMP?: string }): void {
+  if (saved.TMPDIR === undefined) delete process.env.TMPDIR;
+  else process.env.TMPDIR = saved.TMPDIR;
+  if (saved.TMP === undefined) delete process.env.TMP;
+  else process.env.TMP = saved.TMP;
+  if (saved.TEMP === undefined) delete process.env.TEMP;
+  else process.env.TEMP = saved.TEMP;
 }
 
 async function makeSecret(handle: string, value: string): Promise<string> {
@@ -1657,6 +1693,37 @@ describe("useSecret — a render's rows and answer (step 7)", () => {
 
       expect(err.message).toBe(text);
       expectFailedRows({ error: ErrorCode.SSH_AGENT_FAILED });
+    },
+  );
+
+  itSsh(
+    "the injector's own run under a temporary directory with a % in its name: refused before any spawn, FILE_IO_ERROR with the writers' fixed text, one failed row on the key, the path in neither",
+    async () => {
+      await engine.rotateSecret(KEY, bytes(KEY_PEM));
+      values[KEY] = KEY_PEM;
+      installRenderSeam(engine, undefined, { run: runRender });
+      vi.mocked(spawnDuplex).mockClear();
+      const root = mkdtempSync(join(tmpdir(), "harpoc-rp-"));
+      const percent = join(root, "a%b");
+      mkdirSync(percent);
+      const saved = overrideTempEnv(percent);
+      try {
+        const err = await expectVaultError(
+          () => engine.useSecret(KEY, render(), ALICE),
+          ErrorCode.FILE_IO_ERROR,
+        );
+
+        expectNoValue([err.message]);
+        expect(err.message).toBe(TEXT.pathUnreadable);
+        expect(err.details).toBeUndefined();
+        expect(vi.mocked(spawnDuplex)).not.toHaveBeenCalled();
+        expectFailedRows({ error: ErrorCode.FILE_IO_ERROR });
+        expect(JSON.stringify(details()).includes("a%b")).toBe(false);
+        expect(readdirSync(percent)).toEqual([]);
+      } finally {
+        restoreTempEnv(saved);
+        rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      }
     },
   );
 });

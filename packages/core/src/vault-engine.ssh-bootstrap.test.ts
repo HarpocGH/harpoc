@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -33,6 +33,7 @@ import {
   SSH_PUBLIC_KEY_VECTORS,
 } from "./injection/__fixtures__/ssh-public-keys.js";
 import { controlledPathDirs, resolveExecutable } from "./injection/allowlist.js";
+import { spawnCaptured } from "./injection/spawn-captured.js";
 import { parseSshPublicKey } from "./injection/ssh-common-keys.js";
 import { refuseUnsupportedSshClient } from "./injection/ssh-common-version.js";
 import type {
@@ -53,6 +54,10 @@ import { VaultEngine } from "./vault-engine.js";
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
 );
+vi.mock("./injection/spawn-captured.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./injection/spawn-captured.js")>();
+  return { ...actual, spawnCaptured: vi.fn() };
+});
 
 // From the allowlist on, a bootstrap resolves `ssh` on the vault's PATH; a host without one skips.
 const SSH_ON_PATH = resolveExecutable("ssh", controlledPathDirs());
@@ -89,6 +94,8 @@ const TEXT = {
   revoked: "Secret revoked: secret://pw",
   internal: "the injection context failed unexpectedly",
   auditFailed: "the audit write failed unexpectedly",
+  pathUnreadable:
+    "the temporary directory's path holds a character the ssh client does not read as written",
 };
 
 // Fixed on purpose: a drawn password is part of no message, and these are words and a letter of the messages above.
@@ -145,6 +152,23 @@ function deferred<T>(): {
 function quiet<T>(promise: Promise<T>): Promise<T> {
   promise.catch(() => undefined);
   return promise;
+}
+
+function overrideTempEnv(dir: string): { TMPDIR?: string; TMP?: string; TEMP?: string } {
+  const saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
+  process.env.TMPDIR = dir;
+  process.env.TMP = dir;
+  process.env.TEMP = dir;
+  return saved;
+}
+
+function restoreTempEnv(saved: { TMPDIR?: string; TMP?: string; TEMP?: string }): void {
+  if (saved.TMPDIR === undefined) delete process.env.TMPDIR;
+  else process.env.TMPDIR = saved.TMPDIR;
+  if (saved.TMP === undefined) delete process.env.TMP;
+  else process.env.TMP = saved.TMP;
+  if (saved.TEMP === undefined) delete process.env.TEMP;
+  else process.env.TEMP = saved.TEMP;
 }
 
 type Run = (call: BootstrapCall) => BootstrapOutcome | Promise<BootstrapOutcome>;
@@ -1104,6 +1128,47 @@ describe.skipIf(SSH_ON_PATH === null)("useSecret — a bootstrap that reaches th
     installSeam(engine);
     await expect(engine.useSecret(HANDLE, BOOT)).resolves.toStrictEqual(RESULT);
     expect(calls).toHaveLength(1);
+  });
+
+  it("the injector's own run under a temporary directory with a % in its name: refused before any spawn, FILE_IO_ERROR with the writers' fixed text, one failed row, the path in neither", async () => {
+    await storeSecret();
+    const calls = installSeam(engine, (call) => runBootstrap(call));
+    vi.mocked(spawnCaptured).mockClear();
+    const root = mkdtempSync(join(tmpdir(), "harpoc-bp-"));
+    const percent = join(root, "a%b");
+    mkdirSync(percent);
+    const saved = overrideTempEnv(percent);
+    try {
+      const err = await expectVaultError(
+        () => engine.useSecret(HANDLE, BOOT),
+        ErrorCode.FILE_IO_ERROR,
+      );
+
+      expectAbsent(err.message, password);
+      expect(err.message).toBe(TEXT.pathUnreadable);
+      expect(err.details).toBeUndefined();
+      expect(calls).toHaveLength(1);
+      expect(vi.mocked(spawnCaptured)).not.toHaveBeenCalled();
+      const uses = useRows();
+      expect(uses).toStrictEqual([
+        { detail: { ...B0, began: true }, success: true },
+        {
+          detail: {
+            ...B0,
+            outcome: "not_spawned",
+            error: ErrorCode.FILE_IO_ERROR,
+            secret_ended: false,
+          },
+          success: false,
+        },
+      ]);
+      expect(JSON.stringify(uses).includes("a%b")).toBe(false);
+      expect(readdirSync(percent)).toEqual([]);
+      expect(statusOf()).toBe(SecretStatus.ACTIVE);
+    } finally {
+      restoreTempEnv(saved);
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   });
 
   it("the outcome's row takes the seam's ten fields by name, last: a field of another name neither overwrites nor joins the engine's", async () => {

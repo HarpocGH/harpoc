@@ -1,12 +1,5 @@
 import type { Command } from "commander";
-import {
-  ErrorCode,
-  MAX_DOCKER_TIMEOUT_MS,
-  parseHandle,
-  parseRestBaseUrl,
-  type RestBaseUrlRefusal,
-  VaultError,
-} from "@harpoc/shared";
+import { parseHandle, parseRestBaseUrl, type RestBaseUrlRefusal, VaultError } from "@harpoc/shared";
 import type { RestClient } from "@harpoc/sdk";
 import { handleError } from "./output.js";
 
@@ -19,8 +12,6 @@ import { handleError } from "./output.js";
  */
 export interface RestMode {
   client: RestClient;
-  /** The --url origin: the one part of the URL a message may name. */
-  origin: string;
 }
 
 interface RestModeRootOptions {
@@ -90,12 +81,6 @@ export const REST_MODE_COMMANDS: ReadonlySet<string> = new Set([
   "proxy env",
   "ssh-agent status",
 ]);
-
-/**
- * The client deadline of `secret use`: the longest action budget the use schema admits (docker,
- * 30 min) plus a minute for the route's own work. Every other command keeps the SDK's 30 s.
- */
-export const REST_MODE_USE_TIMEOUT_MS = MAX_DOCKER_TIMEOUT_MS + 60_000;
 
 const restModes = new WeakMap<Command, RestMode>();
 
@@ -225,11 +210,7 @@ async function resolveRestMode(
   }
   const { RestClient } = await import("@harpoc/sdk");
   const baseUrl = `${url.origin}${url.pathname}`;
-  const client =
-    path === "secret use"
-      ? new RestClient({ baseUrl, token: read.token, timeoutMs: REST_MODE_USE_TIMEOUT_MS })
-      : new RestClient({ baseUrl, token: read.token });
-  return { client, origin: url.origin };
+  return { client: new RestClient({ baseUrl, token: read.token }) };
 }
 
 /**
@@ -255,22 +236,11 @@ export function restModeOf(command: Command): RestMode | undefined {
 
 /**
  * A command's REST branch, run inside the command's own `try` so its `catch` renders a refusal
- * as the in-process path does; an unreachable server becomes CONNECTION_REFUSED naming the
- * origin instead of fetch's bare "fetch failed".
+ * as the in-process path does.
  */
 export async function runRestMode(
   mode: RestMode,
   body: (client: RestClient) => Promise<void>,
 ): Promise<void> {
-  try {
-    await body(mode.client);
-  } catch (err) {
-    if (err instanceof TypeError && err.message === "fetch failed") {
-      throw new VaultError(
-        ErrorCode.CONNECTION_REFUSED,
-        `Cannot reach the harpoc server at ${mode.origin}`,
-      );
-    }
-    throw err;
-  }
+  await body(mode.client);
 }

@@ -38,7 +38,9 @@ export function writeHelperFiles(
     if (process.platform === "win32") {
       launcher = join(dir, spec.launcher.win32);
       const nul = spec.nullStdin ? " <NUL" : "";
-      writeFileSync(launcher, `@"${node}" "${script}" %*${nul}\r\n`, { mode: 0o700 });
+      const cmdNode = node.replaceAll("%", "%%");
+      const cmdScript = script.replaceAll("%", "%%");
+      writeFileSync(launcher, `@"${cmdNode}" "${cmdScript}" %*${nul}\r\n`, { mode: 0o700 });
     } else {
       launcher = join(dir, spec.launcher.posix);
       const devNull = spec.nullStdin ? " </dev/null" : "";
