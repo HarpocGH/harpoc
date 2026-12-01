@@ -18,7 +18,7 @@ export interface ServerOptions {
   /** Bind address. Loopback by default (thesis §4.1); override for shared/team deployments. */
   hostname?: string;
   /**
-   * Host names clients reach this listener by (R11/D61). Required for a
+   * Host names clients reach this listener by. Required for a
    * non-loopback bind; additive on loopback, where 127.0.0.1, ::1 and
    * localhost are always allowed.
    */
@@ -68,7 +68,7 @@ export async function startServer(options: ServerOptions): Promise<ReturnType<ty
     throw VaultError.vaultLocked();
   }
 
-  // A non-loopback bind is refused without an allowed host (R11/D61) — the
+  // A non-loopback bind is refused without an allowed host — the
   // former warning was the only notice, and a launcher's log pipe swallowed it.
   assertBindAllowed(hostname, options.allowedHosts ?? []);
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
@@ -80,7 +80,7 @@ export async function startServer(options: ServerOptions): Promise<ReturnType<ty
 
   const server = serve({ fetch: app.fetch, port, hostname });
   // `serve` returns before the socket is listening and reports a failed bind
-  // only as an `error` event on the server it already handed back (R26/D9).
+  // only as an `error` event on the server it already handed back.
   // Without this the process died on an unhandled EADDRINUSE — and the start
   // row had already been written for a listener that never came up.
   const boundPort = await new Promise<number>((resolve, reject) => {
@@ -95,7 +95,7 @@ export async function startServer(options: ServerOptions): Promise<ReturnType<ty
   });
 
   try {
-    // One row per listener start (R4/B22), after the bind so it carries the
+    // One row per listener start, after the bind so it carries the
     // bound port — `port: 0` records the port the kernel gave. An unwritable
     // row undoes the bind: no record, no listener.
     engine.auditServerStart({

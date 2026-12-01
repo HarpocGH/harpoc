@@ -104,9 +104,9 @@ describe("auth token --principal-type", () => {
     });
   });
 
-  // I28 (test-review-2026-10-09): getting-started documents `--project` and
+  // getting-started documents `--project` and
   // `--ttl <minutes>`; with no --scope the token carries the default use,list.
-  it("--project and an accepted --ttl reach createToken; no --scope mints use,list (I28)", async () => {
+  it("--project and an accepted --ttl reach createToken; no --scope mints use,list", async () => {
     await run(["--agent", "bot-1", "--project", "api", "--ttl", "480"]);
     expect(mockEngine.createToken).toHaveBeenCalledTimes(1);
     expect(mockEngine.createToken).toHaveBeenCalledWith("bot-1", ["use", "list"], 480 * 60_000, {
@@ -135,7 +135,7 @@ describe("auth token --principal-type", () => {
     expect(output).toContain("Valid: agent, tool, user");
   });
 
-  it("refuses a non-integer --ttl as an INVALID_INPUT envelope under --json (P1cF-3)", async () => {
+  it("refuses a non-integer --ttl as an INVALID_INPUT envelope under --json", async () => {
     await expect(run(["--ttl", "1e3", "--json"])).rejects.toThrow("process.exit");
     expect(JSON.parse(String(spies.errorSpy.mock.calls[0]?.[0]))).toEqual({
       error: "INVALID_INPUT",
@@ -144,7 +144,7 @@ describe("auth token --principal-type", () => {
     expect(mockEngine.createToken).not.toHaveBeenCalled();
   });
 
-  it("--ttl is parsed before the vault opens: a typo on a locked vault reports INVALID_INPUT (D1d-5)", async () => {
+  it("--ttl is parsed before the vault opens: a typo on a locked vault reports INVALID_INPUT", async () => {
     vi.mocked(loadUnlockedEngine).mockRejectedValueOnce(
       new VaultError(ErrorCode.VAULT_LOCKED, "Vault is locked"),
     );
@@ -161,7 +161,7 @@ describe("auth token --principal-type", () => {
     }
   });
 
-  it("a --ttl over the cap is refused as an INVALID_INPUT envelope under --json (P1cF-3)", async () => {
+  it("a --ttl over the cap is refused as an INVALID_INPUT envelope under --json", async () => {
     const maxTtlMinutes = Math.floor(MAX_TOKEN_TTL_MS / 60_000);
     await expect(run(["--ttl", String(maxTtlMinutes + 1), "--json"])).rejects.toThrow(
       "process.exit",
@@ -173,7 +173,7 @@ describe("auth token --principal-type", () => {
     expect(mockEngine.createToken).not.toHaveBeenCalled();
   });
 
-  it("an unknown --scope permission is refused as an INVALID_INPUT envelope under --json (P1cF-3)", async () => {
+  it("an unknown --scope permission is refused as an INVALID_INPUT envelope under --json", async () => {
     await expect(run(["--scope", "bogus", "--json"])).rejects.toThrow("process.exit");
     expect(JSON.parse(String(spies.errorSpy.mock.calls[0]?.[0]))).toEqual({
       error: "INVALID_INPUT",
@@ -182,7 +182,7 @@ describe("auth token --principal-type", () => {
     expect(mockEngine.createToken).not.toHaveBeenCalled();
   });
 
-  it("an invalid --principal-type is refused as an INVALID_INPUT envelope under --json (P1cF-3)", async () => {
+  it("an invalid --principal-type is refused as an INVALID_INPUT envelope under --json", async () => {
     await expect(run(["--principal-type", "project", "--json"])).rejects.toThrow("process.exit");
     expect(JSON.parse(String(spies.errorSpy.mock.calls[0]?.[0]))).toEqual({
       error: "INVALID_INPUT",
@@ -244,7 +244,7 @@ describe("auth token --label", () => {
 
 /**
  * `--out` is the launch-token channel `harpoc server start --mcp --token-file`
- * and `harpoc-mcp --token-file` read (R9/A10): argv is world-readable for the
+ * and `harpoc-mcp --token-file` read: argv is world-readable for the
  * server's whole lifetime, so the token travels on disk at 0600 and never
  * through stdout, where a log pipe or a shell history would keep it.
  */

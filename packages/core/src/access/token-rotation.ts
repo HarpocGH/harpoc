@@ -12,7 +12,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { ErrorCode, MAX_TOKEN_TTL_MS, VaultError } from "@harpoc/shared";
 import type { Permission, TokenPrincipalType } from "@harpoc/shared";
 
-/** `token.jwt`'s mode (DB-14): the vault user writes, the consumer's group reads. */
+/** `token.jwt`'s mode: the vault user writes, the consumer's group reads. */
 const TOKEN_FILE_MODE = 0o640;
 
 /** The `label` of every rotated token — `harpoc auth list` tells them from `auth token`'s. */
@@ -31,7 +31,7 @@ export const WIN32_RENAME_RETRY_MS = 25;
 const WIN32_RENAME_RETRIED = new Set(["EPERM", "EBUSY", "EACCES"]);
 
 /**
- * One `server start --issue-token` spec (DB-13): the registered agent the
+ * One `server start --issue-token` spec: the registered agent the
  * token names, the file it is written to, the token's scope and secret-name
  * patterns, its lifetime in whole minutes (1–1440).
  */
@@ -82,8 +82,8 @@ interface SpecState {
 }
 
 /**
- * The issuer-side token rotation of deployment model B (design § 3 M2,
- * DB-13): for each spec the daemon mints an agent token at `start()` and again
+ * The issuer-side token rotation of deployment model B (design § 3 M2): for
+ * each spec the daemon mints an agent token at `start()` and again
  * at 50 % of its lifetime, every time, and writes it atomically to the spec's
  * file — `0640`, the group of the set-group-ID consumer directory — where the
  * consumer re-reads it per call. A stolen file still dies at its `exp`
@@ -237,7 +237,7 @@ export class TokenRotationScheduler {
   }
 }
 
-/** 50 % of the token's lifetime (DB-13) — no jitter: one daemon, one timer per consumer. */
+/** 50 % of the token's lifetime — no jitter: one daemon, one timer per consumer. */
 function rotationDelayMs(ttlMinutes: number): number {
   return Math.floor((ttlMinutes * 60_000) / 2);
 }
@@ -325,7 +325,7 @@ interface PendingTokenFile {
  * Create the temporary `<path>.<12 hex>.tmp` beside `path` (a rename never
  * crosses a file system): `wx`, mode `0640`, on POSIX `fchmod(0640)` before
  * any byte because the umask may have narrowed the mode at the open. The
- * group is the directory's — the consumer directory is set-group-ID (R-E1a),
+ * group is the directory's — the consumer directory is set-group-ID,
  * and `chown(2)` would refuse the vault user any group it is not in. On
  * win32 the mode is advisory and no `icacls` runs: the temporary inherits the
  * consumer directory's ACEs (the daemon, SYSTEM and Administrators full, the

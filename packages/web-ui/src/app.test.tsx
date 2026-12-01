@@ -322,8 +322,8 @@ describe("App session signals", () => {
     );
     render(<App />);
     await waitFor(() => expect(screen.getByText(/harpoc unlock/)).toBeTruthy());
-    // Sealed is not unauthorized: the token survives the re-unlock (spec § 3.4
-    // keeps the two degraded screens distinct in remedy, not just in wording).
+    // Sealed is not unauthorized: the token survives the re-unlock (the two
+    // degraded screens stay distinct in remedy, not just in wording).
     expect(getToken()).toBe("keep-me");
   });
 
@@ -468,7 +468,7 @@ describe("App shell v1.4 routes", () => {
   });
 });
 
-describe("App route decode (Q8)", () => {
+describe("App route decode", () => {
   it.each([
     ["#/secrets/100%", "getSecret"],
     ["#/agents/100%", "getAgent"],
@@ -498,7 +498,7 @@ describe("App route decode (Q8)", () => {
   });
 });
 
-describe("App launch token on hashchange (Q9)", () => {
+describe("App launch token on hashchange", () => {
   const pasteLaunchUrl = (jwt: string): void => {
     window.location.hash = `#token=${jwt}`;
     window.dispatchEvent(new HashChangeEvent("hashchange"));

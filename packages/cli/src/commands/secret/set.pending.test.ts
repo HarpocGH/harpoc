@@ -188,7 +188,7 @@ function setValueRow(handle: string): TrailRow {
   };
 }
 
-describe("secret set gives a pending secret its value (F2)", () => {
+describe("secret set gives a pending secret its value", () => {
   it("(a) sets the value of a pending secret: active, the value's bytes, one set_value secret.create row after the create's, the plain line exact", async () => {
     const id = await pendingSecret("pend-a");
 
@@ -411,7 +411,7 @@ describe("secret set gives a pending secret its value (F2)", () => {
   });
 });
 
-describe("secret set with a token on a pending secret (F2)", () => {
+describe("secret set with a token on a pending secret", () => {
   it("a create-scoped token holding no grant on the pending secret: DUPLICATE_SECRET as today, no set_value row", async () => {
     const id = await pendingSecret("tok-none");
     const jwt = await agentToken("agent-none", id, []);

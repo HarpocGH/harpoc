@@ -31,7 +31,7 @@ const run = buildCli(
   ["secret", "use"],
 );
 
-describe("secret use — token-scoped path (D1)", () => {
+describe("secret use — token-scoped path", () => {
   let spies: CliSpies;
 
   beforeEach(() => {
@@ -78,13 +78,13 @@ describe("secret use — token-scoped path (D1)", () => {
     });
   });
 
-  it("reads an ambient HARPOC_TOKEN when no flag is given (D8)", async () => {
+  it("reads an ambient HARPOC_TOKEN when no flag is given", async () => {
     process.env.HARPOC_TOKEN = "env-jwt";
     await run(["secret://api-key", ...HTTP_ARGS]);
     expect(mockEngine.verifyToken).toHaveBeenCalledWith("env-jwt");
   });
 
-  it("an explicit --token wins over an ambient HARPOC_TOKEN (D8 precedence)", async () => {
+  it("an explicit --token wins over an ambient HARPOC_TOKEN", async () => {
     process.env.HARPOC_TOKEN = "env-jwt";
     await run(["secret://api-key", ...HTTP_ARGS, "--token", "flag-jwt"]);
     expect(mockEngine.verifyToken).toHaveBeenCalledWith("flag-jwt");
@@ -578,7 +578,7 @@ describe("secret use — buildAction covers the five v1.3 contexts", () => {
     });
   });
 
-  it("imap: --uid refuses a non-decimal integer literal (W1-29)", async () => {
+  it("imap: --uid refuses a non-decimal integer literal", async () => {
     await expect(
       run([
         "secret://k",
@@ -812,10 +812,10 @@ describe("secret use — buildAction covers the five v1.3 contexts", () => {
   });
 });
 
-// I14, I15, I24 (test-review-2026-10-09): the documented `secret use` flags
+// The documented `secret use` flags
 // on the interface the documentation names — each flag parsed by the command
 // and asserted as the exact action the engine mock receives.
-describe("secret use — the query and basic_auth injection modes (I14)", () => {
+describe("secret use — the query and basic_auth injection modes", () => {
   const TARGET_URL = "https://127.0.0.1/v1";
   let spies: CliSpies;
 
@@ -864,7 +864,7 @@ describe("secret use — the query and basic_auth injection modes (I14)", () => 
   });
 });
 
-describe("secret use — --response-mode (I15)", () => {
+describe("secret use — --response-mode", () => {
   const TARGET_URL = "https://127.0.0.1/v1";
   let spies: CliSpies;
 
@@ -884,7 +884,7 @@ describe("secret use — --response-mode (I15)", () => {
     return call[1] as Record<string, unknown>;
   }
 
-  // Serves I24's --response-mode row too.
+  // Serves the documented-flag mapping's --response-mode row too.
   it("--response-mode status_only builds the action's response_mode", async () => {
     await run(["secret://k", "--url", TARGET_URL, "--response-mode", "status_only"]);
     expect(actionOf()).toEqual({
@@ -918,7 +918,7 @@ describe("secret use — --response-mode (I15)", () => {
   });
 });
 
-describe("secret use — buildAction maps each documented flag (I24)", () => {
+describe("secret use — buildAction maps each documented flag", () => {
   const TARGET_URL = "https://127.0.0.1/v1";
   const SMTP_ARGS = [
     "--action",
@@ -1208,9 +1208,9 @@ describe("secret use — buildAction maps each documented flag (I24)", () => {
   });
 });
 
-// B9 (M6): the git operations fetch and ls-remote and the repeatable --refspec,
+// M6: the git operations fetch and ls-remote and the repeatable --refspec,
 // each asserted as the whole action the engine mock receives.
-describe("secret use — git fetch and ls-remote (B9)", () => {
+describe("secret use — git fetch and ls-remote", () => {
   const REPOSITORY = "https://127.0.0.1/team/repo.git";
   const LISTING =
     "89e6c64ea37d3a40c03b05d08ea2c8c39c68944d\tHEAD\n" +
@@ -1506,7 +1506,7 @@ describe("secret use — --action-file", () => {
     expect(actionOf()).toEqual(action);
   });
 
-  // I24: the CLI has no flag for a redis or mongodb `command` — --action-file
+  // The CLI has no flag for a redis or mongodb `command` — --action-file
   // is the one way the CLI reaches those engines.
   it.each([
     {
@@ -1525,16 +1525,13 @@ describe("secret use — --action-file", () => {
       database: "app",
       command: { find: "users", filter: { active: true }, limit: 1 },
     },
-  ])(
-    "a $engine database action with its command reaches the engine verbatim (I24)",
-    async (action) => {
-      const filePath = join(tempDir, "action.json");
-      writeFileSync(filePath, JSON.stringify(action));
-      await run(["secret://k", "--action-file", filePath]);
-      expect(mockEngine.useSecret).toHaveBeenCalledTimes(1);
-      expect(mockEngine.useSecret).toHaveBeenCalledWith("secret://k", action, undefined);
-    },
-  );
+  ])("a $engine database action with its command reaches the engine verbatim", async (action) => {
+    const filePath = join(tempDir, "action.json");
+    writeFileSync(filePath, JSON.stringify(action));
+    await run(["secret://k", "--action-file", filePath]);
+    expect(mockEngine.useSecret).toHaveBeenCalledTimes(1);
+    expect(mockEngine.useSecret).toHaveBeenCalledWith("secret://k", action, undefined);
+  });
 
   it("conflicts with an action-shaping flag, naming both in an INVALID_INPUT refusal", async () => {
     const filePath = join(tempDir, "action.json");
@@ -1621,7 +1618,7 @@ describe("secret use — --action-file", () => {
     expect(JSON.parse(out)).toEqual({ type: "imap", operation: "expunge", affected: 0 });
   });
 
-  it("--action-file: an unknown key inside the action is refused, naming it (R10/A5)", async () => {
+  it("--action-file: an unknown key inside the action is refused, naming it", async () => {
     const filePath = join(tempDir, "action.json");
     writeFileSync(
       filePath,
@@ -1679,7 +1676,7 @@ describe("secret use — --action is a closed set", () => {
   });
 });
 
-describe("secret use — the flag refusals are INVALID_INPUT envelopes under --json (T4)", () => {
+describe("secret use — the flag refusals are INVALID_INPUT envelopes under --json", () => {
   let spies: CliSpies;
 
   beforeEach(() => {

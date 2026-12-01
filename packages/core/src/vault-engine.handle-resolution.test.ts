@@ -82,7 +82,7 @@ function storeOf(e: VaultEngine): SqliteStore {
   return (e as unknown as { store: SqliteStore }).store;
 }
 
-// Step-4 R-f residue: the routes that resolve a handle before an id-addressed
+// The routes that resolve a handle before an id-addressed
 // call did so caller-less and unaudited, so an unknown-handle probe through
 // them left no row where the same probe through the secrets routes left one.
 describe("an unknown-handle probe is audited on every resolving surface", () => {
@@ -118,7 +118,7 @@ describe("an unknown-handle probe is audited on every resolving surface", () => 
     });
   });
 
-  // D3: a probe through a route whose semantics are not a read left a
+  // A probe through a route whose semantics are not a read left a
   // `secret.read` row, so `harpoc audit --event secret.read` showed six routes'
   // probes and `--event cert.renew` showed none of them.
   it("resolveSecretId carries the route's own event type into the failed row", async () => {
@@ -224,7 +224,7 @@ describe("an unknown-handle probe is audited on every resolving surface", () => 
   );
 });
 
-// R5 applied to ambiguity (ruled 2026-09-02): a bare name resolving to more
+// The existence rule applied to ambiguity: a bare name resolving to more
 // than one secret — only possible once every match is revoked, since a second
 // live secret of one name is refused at creation — answered 409 to any caller,
 // telling a grantless token that two or more revoked secrets of that name
@@ -424,10 +424,10 @@ describe("a raw throw at a concealment site leaves as INTERNAL_ERROR", () => {
   );
 });
 
-// R16(a): a caller-ful wrapped method resolved the handle twice — once in
+// A caller-ful wrapped method resolved the handle twice — once in
 // `enforceCallerPolicy`, once inside the manager — so every `--allow-tokenless`
 // stdio call paid a second name-HMAC lookup for a record it already held.
-describe("the gate's resolved secret is reused by the wrapped method (R16)", () => {
+describe("the gate's resolved secret is reused by the wrapped method", () => {
   const REUSE: Array<{
     name: string;
     permission: Permission;
@@ -457,10 +457,10 @@ describe("the gate's resolved secret is reused by the wrapped method (R16)", () 
   );
 });
 
-// R16(b): the vault-wide form refused every caller, so the synthetic
+// The vault-wide form refused every caller, so the synthetic
 // `tokenless-stdio` caller lost a listing the absent caller it replaces had.
-// It is an admin-user caller (R7); only a genuinely scoped token is refused.
-describe("the vault-wide listPolicies form admits the admin-user classes (R16)", () => {
+// It is an admin-user caller; only a genuinely scoped token is refused.
+describe("the vault-wide listPolicies form admits the admin-user classes", () => {
   it("the tokenless-stdio caller lists vault-wide, keeps its secret.read count and writes one vault.read row", async () => {
     const id = await makeSecret("vault-wide");
     grant(id, "alice", ["read"]);
@@ -495,7 +495,7 @@ describe("the vault-wide listPolicies form admits the admin-user classes (R16)",
   });
 });
 
-describe("secretNameTaken writes its vault.read row (A4)", () => {
+describe("secretNameTaken writes its vault.read row", () => {
   const CHECKER: CallerContext = {
     principal_type: "agent",
     principal_id: "bob",
@@ -541,7 +541,7 @@ describe("secretNameTaken writes its vault.read row (A4)", () => {
     }
   });
 
-  it("a project the vault does not hold is recorded as its presence only (TW-R1)", async () => {
+  it("a project the vault does not hold is recorded as its presence only", async () => {
     const typed = "typed-not-held-7c1";
     expect(await engine.secretNameTaken("ledger", typed, CHECKER)).toBe(false);
 

@@ -65,7 +65,7 @@ describe("writeSession raw-key wiping on protector failure", () => {
     expect(protector.captured).toBeInstanceOf(Uint8Array);
     expect((protector.captured as Uint8Array).every((b) => b === 0)).toBe(true);
 
-    // Fail closed (R8/D54): nothing is written, unwrapped or otherwise.
+    // Fail closed: nothing is written, unwrapped or otherwise.
     expect(existsSync(sessionPath)).toBe(false);
   });
 });

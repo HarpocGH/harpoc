@@ -5,11 +5,11 @@ import type { DbCommandAdapter, DbConnectOptions, DbQueryResult } from "./db-ada
 import { DB_CLOSE_GRACE_MS, identityCheckerFor } from "./db-adapters.js";
 
 /**
- * Mongo command adapter (request-mediated injection, thesis §4.5.5 extension,
- * v1.3 T11). `mongodb` is lazy-imported so a vault that never runs a mongodb
+ * Mongo command adapter (request-mediated injection, thesis §4.5.5 extension).
+ * `mongodb` is lazy-imported so a vault that never runs a mongodb
  * action never loads the driver (mirrors the pg/mysql2/RedisAdapter pattern).
  *
- * SSRF pinning (spec §10.7) — two distinct concerns, both closed here:
+ * SSRF pinning — two distinct concerns, both closed here:
  *
  * 1. Server discovery. Unlike the SQL/Redis adapters, the mongodb driver by
  *    default runs full topology discovery (SDAM) on connect: it "hello"s the
@@ -85,7 +85,7 @@ export class MongoAdapter implements DbCommandAdapter {
     const uri = `mongodb://${seedHost}:${String(opts.port)}/${encodeURIComponent(opts.database)}`;
 
     const client = new MongoClient(uri, {
-      // §10.7 rule 1: forces a single, non-discovering topology — the driver
+      // Forces a single, non-discovering topology — the driver
       // dials exactly this seed and never any peer it claims to have.
       directConnection: true,
       auth: { username: opts.user, password: opts.password },
@@ -167,7 +167,7 @@ function withMaxTimeMS(
 }
 
 /**
- * Normalizes a `db.command()` response per spec §10.7: a cursor-shaped
+ * Normalizes a `db.command()` response: a cursor-shaped
  * response (`{ cursor: { firstBatch: [...] } }` — e.g. `find`/`aggregate`
  * style commands) unpacks to its batch; any other response document (e.g.
  * `count`, `ping`, `dbStats`) is wrapped as the single row it is.

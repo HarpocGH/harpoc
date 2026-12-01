@@ -42,7 +42,7 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 }
 
 /**
- * The fleet's `sshd-pinned` in process (RD-B6-3), as core's
+ * The fleet's `sshd-pinned` in process, as core's
  * `agent-socket-live.test.ts` builds it: an `ssh2` server with the fixture
  * `hostkey_pinned_ed25519` host key on a free loopback port, accepting the
  * fixture client key's public half alone and only by a signature it verifies,

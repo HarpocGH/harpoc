@@ -148,7 +148,7 @@ describe("KeystoreWrappedSessionKeyProtector", () => {
     await expectSessionFileError(protector.protect(new Uint8Array(randomBytes(32))));
   });
 
-  it("resolves toward the stored winner when a concurrent creation displaces the fresh key (review T8)", async () => {
+  it("resolves toward the stored winner when a concurrent creation displaces the fresh key", async () => {
     // Another process's key wins the first-creation race: the store keeps
     // ITS key, not the one this protector just generated. The wrap must land
     // under the winner — returning the displaced local candidate would

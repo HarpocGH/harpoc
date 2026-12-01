@@ -46,12 +46,12 @@ let engine: VaultEngine;
 let server: Server;
 let baseUrl: string;
 let requestCount = 0;
-// I9: a request to /hold records its Authorization header on arrival and is
+// A request to /hold records its Authorization header on arrival and is
 // answered only once the test resolves `holdGate`.
 const holdArrivals: string[] = [];
 let holdGate: Promise<void> | null = null;
 let onHoldArrival: (() => void) | null = null;
-// I14, M-P2-18: a request to /echo is recorded as it arrived and echoed back
+// A request to /echo is recorded as it arrived and echoed back
 // as JSON — the wire and the redaction of the echo, side by side.
 interface EchoArrival {
   method: string;
@@ -109,7 +109,7 @@ beforeAll(async () => {
       return;
     }
     if (req.url?.startsWith("/big")) {
-      // M-P2-18: one byte past the cap, streamed with no Content-Length, so
+      // One byte past the cap, streamed with no Content-Length, so
       // only the bounded read can refuse it.
       res.writeHead(200, { "Content-Type": "text/plain" });
       res.end(Buffer.alloc(MAX_HTTP_RESPONSE_BYTES + 1, 0x61));
@@ -572,9 +572,9 @@ describe("audit trail for failed useSecret", () => {
   });
 });
 
-// C5 (test-review-2026-10-09): useSecret's `finally { wipeBuffer(value) }`.
+// useSecret's `finally { wipeBuffer(value) }`.
 // The seam keeps the buffer the secret manager hands the engine, by reference.
-describe("useSecret wipes the decrypted plaintext when it settles (C5)", () => {
+describe("useSecret wipes the decrypted plaintext when it settles", () => {
   const PLAINTEXT = "c5-plaintext-credential";
   const allZero = (buf: Uint8Array): boolean => buf.every((b) => b === 0);
   let retained: Uint8Array[];
@@ -656,9 +656,9 @@ describe("useSecret wipes the decrypted plaintext when it settles (C5)", () => {
   });
 });
 
-// I9 (test-review-2026-10-09): "a request already in flight at the moment of
-// rotation completes with the pre-rotation credential" (thesis 04:236).
-describe("rotation while a use is in flight (I9)", () => {
+// "a request already in flight at the moment of rotation completes with the
+// pre-rotation credential" (thesis 04).
+describe("rotation while a use is in flight", () => {
   beforeEach(async () => {
     await engine.initVault("password");
     await engine.createSecret({
@@ -713,10 +713,10 @@ describe("rotation while a use is in flight (I9)", () => {
   });
 });
 
-// I14 (test-review-2026-10-09): the header, query and basic_auth modes through
+// The header, query and basic_auth modes through
 // the engine — the credential where the mode puts it on the wire, and redacted
 // in the echoed result.
-describe("HTTP injection modes on the wire (I14)", () => {
+describe("HTTP injection modes on the wire", () => {
   const VALUE = "i14-user:i14-wire-credential";
 
   beforeEach(async () => {
@@ -795,9 +795,9 @@ describe("HTTP injection modes on the wire (I14)", () => {
   });
 });
 
-// M-P2-18 (test-review-2026-10-09): the HTTP context's methods with a body,
+// The HTTP context's methods with a body,
 // request headers, the response cap and the scheme floor through the engine.
-describe("HTTP bodies, request headers, the response cap and the scheme floor (M-P2-18)", () => {
+describe("HTTP bodies, request headers, the response cap and the scheme floor", () => {
   beforeEach(async () => {
     await engine.initVault("password");
     await engine.createSecret({
@@ -901,7 +901,7 @@ describe("HTTP bodies, request headers, the response cap and the scheme floor (M
   });
 });
 
-describe("the SSRF floor and the header sink through the engine (S8, S11)", () => {
+describe("the SSRF floor and the header sink through the engine", () => {
   beforeEach(async () => {
     await engine.initVault("password");
     await engine.createSecret({
@@ -917,7 +917,7 @@ describe("the SSRF floor and the header sink through the engine (S8, S11)", () =
       .map((row) => ({ success: row.success, detail: row.detail ?? null }));
   }
 
-  it("refuses an allowlisted https://[::]/api SSRF_BLOCKED with a failed secret.use row (S8)", async () => {
+  it("refuses an allowlisted https://[::]/api SSRF_BLOCKED with a failed secret.use row", async () => {
     await engine.setInjectionPolicy("secret://floor", { url_allowlist: ["https://[::]/*"] });
     await expectVaultError(
       () =>
@@ -942,7 +942,7 @@ describe("the SSRF floor and the header sink through the engine (S8, S11)", () =
     ]);
   });
 
-  it("refuses header_name __proto__ INVALID_INJECTION_CONFIG with a failed row, nothing sent (S11)", async () => {
+  it("refuses header_name __proto__ INVALID_INJECTION_CONFIG with a failed row, nothing sent", async () => {
     await engine.setInjectionPolicy("secret://floor", { url_allowlist: [`${baseUrl}/*`] });
     const before = requestCount;
     await expectVaultError(

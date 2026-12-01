@@ -6,7 +6,7 @@ import { registerAgents } from "./__fixtures__/engine-seams.js";
 import { readRow, runSql, useOAuthEngine } from "./__fixtures__/oauth-engine.js";
 
 /**
- * S7 (review 2026-10-15): a refresh reads the secret's status first, through
+ * A refresh reads the secret's status first, through
  * the use path's ladder — a REVOKED or EXPIRED secret's refresh token is never
  * POSTed, and the refusal is a failed `oauth.refresh` row.
  */
@@ -85,7 +85,7 @@ function tokenColumns(secretId: string): unknown {
   );
 }
 
-describe("refreshOAuthToken — a revoked or expired secret is not refreshed (S7)", () => {
+describe("refreshOAuthToken — a revoked or expired secret is not refreshed", () => {
   it("a revoked secret's refresh is refused SECRET_REVOKED with no token-endpoint request and its tokens unchanged", async () => {
     const secretId = await activeSecret();
     await ctx.engine.revokeSecret("secret://gh");
@@ -164,7 +164,7 @@ describe("refreshOAuthToken — a revoked or expired secret is not refreshed (S7
   });
 });
 
-describe("refreshOAuthToken — a revoke during the token-endpoint round trip stores nothing (S7, R11)", () => {
+describe("refreshOAuthToken — a revoke during the token-endpoint round trip stores nothing", () => {
   async function revokeWhileInFlight(
     secretId: string,
     call: () => Promise<unknown> = () => ctx.engine.refreshOAuthToken(secretId),

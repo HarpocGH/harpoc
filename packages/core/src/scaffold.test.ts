@@ -17,7 +17,7 @@ describe("core", () => {
   describeCrossPackageImports({ "@harpoc/shared": () => import("@harpoc/shared") });
   describeWorkspaceDeps(pkgRoot, ["@harpoc/shared"]);
 
-  it("builds the win32 job wrapper after tsc (D3, 2026-09-10)", () => {
+  it("builds the win32 job wrapper after tsc", () => {
     const pkg = JSON.parse(readFileSync(resolve(pkgRoot, "package.json"), "utf8")) as {
       scripts: Record<string, string>;
     };
@@ -25,7 +25,7 @@ describe("core", () => {
     expect(existsSync(resolve(pkgRoot, "scripts", "build-win32-helper.mjs"))).toBe(true);
   });
 
-  it("the build helper exits 0 on every platform — it never fails the build (R8, 2026-09-10)", () => {
+  it("the build helper exits 0 on every platform — it never fails the build", () => {
     const res = spawnSync(
       process.execPath,
       [resolve(pkgRoot, "scripts", "build-win32-helper.mjs")],

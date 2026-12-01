@@ -22,7 +22,7 @@ import { expectAbsent, expectVaultError, silenceAuditLines } from "@harpoc/test-
 silenceAuditLines();
 
 /**
- * Certificate lifecycle across the wired surfaces (Phase 10): REST import →
+ * Certificate lifecycle across the wired surfaces: REST import →
  * status, the same status through both SDK clients, REST CSR generation, the
  * MCP renewal refusal on a non-ACME certificate, and the encrypted-key import
  * refusal on REST and in the SDK, then the attach step: a CSR-pending secret
@@ -305,13 +305,13 @@ describe("certificate lifecycle across REST, SDK and MCP", () => {
     expect(body.message).toContain("harpoc cert issue");
     await expect(vault.engine.resolveSecretId("secret://auto-renew-refused")).rejects.toThrow();
 
-    // Wave 1 made auto_renew ACME-only; the refusal is ahead of every write, so
+    // auto_renew is ACME-only; the refusal is ahead of every write, so
     // the vault still holds exactly what case 5 left.
     const names = (await vault.engine.listSecrets()).map((s) => s.name).sort();
     expect(names).toEqual([CSR_NAME, IMPORTED_NAME].sort());
   });
 
-  // M-P3-11 (test-review-2026-10-09): the attach step on the real engine — a
+  // The attach step on the real engine — a
   // pending secret completed through each SDK client (DirectClient in process,
   // RestClient over the served route with the `rotate`-scoped token), and the
   // key-mismatch refusal on both legs.

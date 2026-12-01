@@ -7,7 +7,7 @@ import { registerAgents } from "./__fixtures__/engine-seams.js";
 import { readRow, useOAuthEngine } from "./__fixtures__/oauth-engine.js";
 
 /**
- * S2 (review 2026-10-15, TC-6): resuming a PENDING OAuth flow rewrites the
+ * Resuming a PENDING OAuth flow rewrites the
  * row's token endpoint and client — so a token caller must hold `rotate` (or
  * `admin`) on the secret, the gate `refreshOAuthToken` applies to the same row.
  * A refused resume answers what an ACTIVE collision answers.
@@ -63,7 +63,7 @@ function storedEndpoint(secretId: string): unknown {
   );
 }
 
-describe("createOAuthSecret — the resume of a PENDING flow is gated on rotate (S2)", () => {
+describe("createOAuthSecret — the resume of a PENDING flow is gated on rotate", () => {
   it("a grantless token caller's resume is refused DUPLICATE_SECRET, byte-identical to the ACTIVE collision on the same name", async () => {
     const { secretId } = await ctx.engine.createOAuthSecret("gh", operatorConfig());
 
@@ -184,7 +184,7 @@ describe("createOAuthSecret — the resume of a PENDING flow is gated on rotate 
     expect(rows[0]?.detail).toMatchObject({ resumed: true, interface: "rest" });
   });
 
-  it("control: an admin-scoped user-type token (R7) resumes without a grant", async () => {
+  it("control: an admin-scoped user-type token resumes without a grant", async () => {
     const { secretId } = await ctx.engine.createOAuthSecret("gh", operatorConfig());
     const operator: CallerContext = {
       principal_type: PrincipalType.USER,

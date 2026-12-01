@@ -131,7 +131,7 @@ function parityClient(): VaultClient {
   } as unknown as VaultClient;
 }
 
-describe("the bridge advertises the in-process server's surface (B1 parity pin)", () => {
+describe("the bridge advertises the in-process server's surface (parity pin)", () => {
   let inProcess: InMemoryMcpClient;
   let bridge: InMemoryMcpClient;
 
@@ -215,7 +215,7 @@ describe("the bridge advertises the in-process server's surface (B1 parity pin)"
   });
 });
 
-describe("the bridge collects no value and drives no browser leg (B1)", () => {
+describe("the bridge collects no value and drives no browser leg", () => {
   let client: VaultClient;
   let bridge: InMemoryMcpClient;
 
@@ -278,19 +278,16 @@ describe("the bridge collects no value and drives no browser leg (B1)", () => {
       args: { name: "new-key", type: "certificate", project: "prod" },
       command: "harpoc secret set new-key --type certificate --project prod",
     },
-  ])(
-    "$label: the pending hint is the command that sets the value (F2)",
-    async ({ args, command }) => {
-      const result = await bridge.callTool("create_secret", args);
-      expect(result.isError).toBeUndefined();
-      expect(JSON.parse(text(result))).toEqual({
-        handle: "secret://new-key",
-        status: "pending",
-        message: `Secret created. Set the value with: ${command}`,
-      });
-      expect(client.createSecret).toHaveBeenCalledWith(args);
-    },
-  );
+  ])("$label: the pending hint is the command that sets the value", async ({ args, command }) => {
+    const result = await bridge.callTool("create_secret", args);
+    expect(result.isError).toBeUndefined();
+    expect(JSON.parse(text(result))).toEqual({
+      handle: "secret://new-key",
+      status: "pending",
+      message: `Secret created. Set the value with: ${command}`,
+    });
+    expect(client.createSecret).toHaveBeenCalledWith(args);
+  });
 
   it.each([
     {
@@ -319,7 +316,7 @@ describe("the bridge collects no value and drives no browser leg (B1)", () => {
       command: 'harpoc secret set --type certificate --project proj "--" -p',
     },
   ])(
-    '$label: a name that begins with - is printed after a quoted "--", the options first (C-5, M2-R1)',
+    '$label: a name that begins with - is printed after a quoted "--", the options first',
     async ({ args, command }) => {
       const result = await bridge.callTool("create_secret", args);
       expect(result.isError).toBeUndefined();
@@ -349,7 +346,7 @@ describe("the bridge collects no value and drives no browser leg (B1)", () => {
       command: 'harpoc secret set --type certificate --project "--" "--" "--"',
     },
   ])(
-    '$label: a name or project that is exactly -- is printed as "--" (C-14)',
+    '$label: a name or project that is exactly -- is printed as "--"',
     async ({ args, command }) => {
       const result = await bridge.callTool("create_secret", args);
       expect(result.isError).toBeUndefined();
@@ -388,7 +385,7 @@ describe("the bridge collects no value and drives no browser leg (B1)", () => {
     expect(client.startOAuthFlow).not.toHaveBeenCalled();
   });
 
-  describe("start_oauth_flow's hints (C-5)", () => {
+  describe("start_oauth_flow's hints", () => {
     const GRANTS = [
       { grant: "authorization_code", flags: "--provider github" },
       { grant: "client_credentials", flags: "--client-credentials --provider github" },
@@ -441,7 +438,7 @@ describe("the bridge collects no value and drives no browser leg (B1)", () => {
         { ...g, secretName: "--help", clientId: "a b", printed: "<client-id>" },
       ]),
     )(
-      '$grant: a name of $secretName that begins with - is printed after a quoted "--", the options first (M2-R1)',
+      '$grant: a name of $secretName that begins with - is printed after a quoted "--", the options first',
       async ({ grant, flags, secretName, clientId, printed }) => {
         expect(await refusalOf(grant, secretName, clientId)).toBe(
           `${lead(grant)} ${flags} --client-id ${printed} "--" ${secretName}`,
@@ -543,7 +540,7 @@ describe("the bridge collects no value and drives no browser leg (B1)", () => {
           },
         ].map((row) => ({ ...g, ...row }));
       }),
-    )("$grant: $label prints every option the flow set (C-14)", async ({ grant, extra, tail }) => {
+    )("$grant: $label prints every option the flow set", async ({ grant, extra, tail }) => {
       const result = await bridge.callTool("start_oauth_flow", {
         name: "gh",
         provider: "github",
@@ -581,7 +578,7 @@ describe("the bridge collects no value and drives no browser leg (B1)", () => {
   });
 });
 
-describe("the bridge refuses at its own boundary what the shared tool schemas refuse (M1-R1)", () => {
+describe("the bridge refuses at its own boundary what the shared tool schemas refuse", () => {
   let fetchSpy: Mock;
 
   beforeEach(() => {
@@ -621,7 +618,7 @@ describe("the bridge refuses at its own boundary what the shared tool schemas re
   });
 });
 
-describe("the bridge's audit resource leaves read rows out of its window (TW-R2)", () => {
+describe("the bridge's audit resource leaves read rows out of its window", () => {
   let fetchSpy: Mock;
 
   beforeEach(() => {
@@ -659,7 +656,7 @@ describe("the bridge's audit resource leaves read rows out of its window (TW-R2)
   });
 });
 
-describe("the bridge's client failures (B1)", () => {
+describe("the bridge's client failures", () => {
   it("an unreachable REST server is the client's coded error, passed on as it is", async () => {
     const client = {
       listSecrets: vi
@@ -746,7 +743,7 @@ describe("the bridge's client failures (B1)", () => {
   });
 });
 
-describe("the bridge against a REST app on a loopback port (B1 round trip)", () => {
+describe("the bridge against a REST app on a loopback port (round trip)", () => {
   const AGENT = token("bridge-agent", ["use", "list"]);
   const LIST_ONLY = token("bridge-agent", ["list"]);
   const ACTION: UseSecretAction = {

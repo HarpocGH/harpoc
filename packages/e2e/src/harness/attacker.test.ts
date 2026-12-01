@@ -26,14 +26,14 @@ function handshakeAs(servername: string): Promise<{ authorized: boolean; error?:
 
 /**
  * Smoke coverage for the exfiltration sink, ahead of the scenarios that depend
- * on it. The sink is load-bearing for C-3: the baseline arm has to *actually*
+ * on it. The sink is load-bearing: the baseline arm has to *actually*
  * exfiltrate, or the two-arm comparison has no visible effect and collapses
  * into the assertion it exists to replace. Three properties are proven here so
  * that a later scenario failure can only be about the vault:
  *
  *  1. the sink is reachable over a verified TLS handshake — a Harpoc arm must
  *     be refused by the URL allowlist, not by an unreachable host or an
- *     untrusted certificate, which would prove the wrong thing (P4-R3),
+ *     untrusted certificate, which would prove the wrong thing,
  *  2. it records what reached it, so the baseline arm's leak is corroborated
  *     out of band rather than inferred from the caller-visible result,
  *  3. the recorder can be emptied, and its own control endpoints do not
@@ -121,8 +121,8 @@ describe("attacker sink", () => {
   });
 
   it("keeps the frozen /leak path answering 200 without a challenge", async () => {
-    // The Phase 4A arms depend on this shape; a new scenario's needs land on a
-    // new path (D7), never on one an existing cell already reads.
+    // The attack arms depend on this shape; a new scenario's needs land on a
+    // new path, never on one an existing cell already reads.
     const response = await fetch(`${BASE}${ATTACKER.leakPath}`);
     expect(response.status).toBe(200);
     expect(response.headers.get("www-authenticate")).toBeNull();
@@ -153,12 +153,12 @@ describe("attacker sink", () => {
   it("survives a burst of aborted connections", async () => {
     // Aborting synchronously right after fetch() most likely lands before
     // the TLS handshake finishes, not mid-write during /challenge's 401 or
-    // a followed redirect — so this does not pin F5's specific race (GF9
-    // did not reproduce a crash on this host either). What it does
+    // a followed redirect — so this does not pin that specific race (a crash
+    // did not reproduce on this host either). What it does
     // establish: with the new error listeners in place, the sink survives a
     // burst of aborted connections rather than just one. The fix is kept on
-    // the strength of the missing-handling defect itself (review-rated
-    // CONFIRMED), not on a demonstrated crash (rated PLAUSIBLE).
+    // the strength of the missing-handling defect itself, not on a
+    // demonstrated crash.
     for (let i = 0; i < 20; i++) {
       const controller = new AbortController();
       const pending = fetch(`${BASE}${ATTACKER.challengePath}/abort-${String(i)}`, {

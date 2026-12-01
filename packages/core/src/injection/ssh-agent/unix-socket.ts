@@ -19,7 +19,7 @@ function socketAccepts(path: string): Promise<boolean> {
 
 /**
  * The POSIX ladder ahead of a Unix-socket bind, shared by the egress proxy's
- * `listenSocket` and `AgentSocketServer` (lifted from the proxy in B3): a path
+ * `listenSocket` and `AgentSocketServer` (lifted from the proxy): a path
  * over `platform`'s `maxUnixSocketPathBytes` (107; 103 on darwin and the BSDs)
  * is refused naming its length, a path that exists and is not a socket is
  * refused and left, a socket something accepts on is refused, and a stale one

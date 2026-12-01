@@ -158,7 +158,7 @@ describe("MCP Streamable HTTP DNS-rebinding pinning", () => {
   });
 
   /**
-   * T9 (HTTP half): the allowlist denial cases elsewhere all start cold, so a
+   * The allowlist denial cases elsewhere all start cold, so a
    * check moved into `establish()` would keep an already-connected downstream
    * endpoint reachable after it left the allowlist. Here the first call really
    * does leave a live session in the registry.

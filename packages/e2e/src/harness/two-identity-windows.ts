@@ -40,7 +40,7 @@ export const ARGON2_TIMEOUT_MS = 110_000;
 const SSH_AGENT_READY = /\[harpoc\] ssh-agent listening on /;
 const API_KEY_HANDLE = "secret://api-key";
 const SSH_KEY_HANDLE = "secret://deploy-key";
-/** What `harpoc proxy env --json` may hand the agent's environment (no `HARPOC_PROXY_SOCKET`: Windows has no `proxy.sock`, RP-B7-7). */
+/** What `harpoc proxy env --json` may hand the agent's environment (no `HARPOC_PROXY_SOCKET`: Windows has no `proxy.sock`). */
 export const AGENT_ENV_NAMES_WINDOWS: readonly string[] = [
   "HARPOC_PROXY_URL",
   "HARPOC_PROXY_BASE",
@@ -108,7 +108,7 @@ export function cliArgv(cliEntry: string, args: string[]): string[] {
 export interface WindowsConsumerPaths {
   dir: string;
   tokenFile: string;
-  /** `\\.\pipe\harpoc-<consumer>-ssh-agent` (RP-B7-2: `agentSocketPipeName` in `cli/src/utils/runtime-dir.ts`). */
+  /** `\\.\pipe\harpoc-<consumer>-ssh-agent` (`agentSocketPipeName` in `cli/src/utils/runtime-dir.ts`). */
   agentPipe: string;
 }
 
@@ -161,7 +161,7 @@ export function consumerPathsWindows(runtimeDir: string, consumer: string): Wind
   };
 }
 
-/** `%ProgramData%\harpoc\run`: RP-B7-3's default, refused when `ProgramData` is unset. */
+/** `%ProgramData%\harpoc\run`: the default, refused when `ProgramData` is unset. */
 export function defaultRuntimeDirWindows(programData = process.env["ProgramData"]): string {
   if (programData === undefined || programData === "") {
     throw new Error("defaultRuntimeDirWindows: ProgramData is not set");
@@ -261,7 +261,7 @@ export function forwardSlashes(path: string): string {
 }
 
 /**
- * Deployment model B on Windows (RE-B7-3): the built CLI daemon as the vault
+ * Deployment model B on Windows: the built CLI daemon as the vault
  * account, started headless in memory mode from a DPAPI-sealed unlock key, with
  * REST, the proxy's loopback listener, the agent's pipe and its token file in
  * the recipe's consumer directory; the agent account's programs hold only the

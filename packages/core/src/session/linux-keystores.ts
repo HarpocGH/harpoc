@@ -59,7 +59,7 @@ export interface SecretServiceWrappingKeyStoreOptions {
  * desktop tier on Linux. Bridges via `secret-tool`; the hex wrapping key
  * crosses on stdin (store) / stdout (lookup), never argv. A locked or absent
  * keyring throws: the session write then fails with
- * `SESSION_KEYSTORE_UNAVAILABLE` (R8/D54) and a read falls closed to a fresh
+ * `SESSION_KEYSTORE_UNAVAILABLE` and a read falls closed to a fresh
  * unlock — never a silent downgrade to `none`.
  */
 export class SecretServiceWrappingKeyStore implements WrappingKeyStore {

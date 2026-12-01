@@ -25,17 +25,17 @@ import type { CliServer } from "./helpers/spawn-cli.js";
 import { canon, expectAbsent } from "@harpoc/test-utils";
 
 /**
- * The headless start on the built CLI (design M1, tranche B4): `unlock-key enroll`
+ * The headless start on the built CLI (design M1): `unlock-key enroll`
  * writes the unlock key under a password unlock, and `server start --unlock-credential
  * <id>` unlocks its own engine from `$CREDENTIALS_DIRECTORY/<id>` — here a directory the
- * suite fills the way systemd's `LoadCredentialEncrypted=` does (DB-1: the fake directory
+ * suite fills the way systemd's `LoadCredentialEncrypted=` does (the fake directory
  * on every leg; the real systemd delivery is `systemd-credential.test.ts`, Linux only) —
  * with no prompt and no session file before it, then serves an authenticated request.
- * The daemon runs in the memory session (tranche B5) and writes no session file, so the
+ * The daemon runs in the memory session and writes no session file, so the
  * administrator unlocks again for their own commands, which the daemon serves through.
  * `--unlock-key-file` is the sealer-agnostic input. The refusals: the variable unset, a
  * credential the directory lacks, a group- or world-readable key file, and a wrong key,
- * which counts against the lockout the password path shares. On win32 (tranche B7)
+ * which counts against the lockout the password path shares. On win32
  * `unlock-key enroll --dpapi` seals the key under this account and `--unlock-key-dpapi`
  * starts the daemon from it; a blob sealed for another use is refused before the slot is
  * tried; elsewhere the option is refused.
@@ -337,7 +337,7 @@ describe("the headless start on the built CLI (unlock-key enroll, server start -
     }
   }, 60_000);
 
-  // DPAPI is Windows' own: the sealed key is the win32 sealer (tranche B7). The enrolment
+  // DPAPI is Windows' own: the sealed key is the win32 sealer. The enrolment
   // replaces the slot the key file above opened, so these rows run after its rows; the wrong-key
   // row below then proves an unseal refusal counted nothing (its fifth attempt is the one that
   // locks).

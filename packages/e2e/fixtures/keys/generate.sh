@@ -10,7 +10,7 @@
 #                           known_hosts pin the happy path materializes.
 #   hostkey_rogue_ed25519   sshd-rogue's host key — DIFFERENT, so a connection
 #                           pinned to the pinned key but answered by rogue fails
-#                           host-key verification (no TOFU, D4).
+#                           host-key verification (no TOFU).
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

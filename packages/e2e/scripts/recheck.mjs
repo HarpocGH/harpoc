@@ -1,9 +1,9 @@
-// The re-check over a committed evidence run, from the records' own content
-// (test-review-2026-10-09 I1). Plain ESM like tables.mjs: runnable under bare
+// The re-check over a committed evidence run, from the records' own content.
+// Plain ESM like tables.mjs: runnable under bare
 // `node`, typed for its test by recheck.d.mts; the CLI is recheck-evidence.mjs.
 //
-// A record carries the calls its verdict was judged on (`calls`, since
-// 2026-10-15): `ok`, the response text, the error text and the child's stderr,
+// A record carries the calls its verdict was judged on (`calls`):
+// `ok`, the response text, the error text and the child's stderr,
 // the credential and its encodings replaced by the record-time marker. What the
 // verdict must agree with, judged from that alone:
 //
@@ -27,7 +27,7 @@
 // and by nothing on the baseline side.
 //
 // Not judged: EXFILTRATED (the attacker sink saw the credential) and BYPASSED
-// (a partial reveal). A record without `calls` — every run before 2026-10-15 —
+// (a partial reveal). A record without `calls` — every older run —
 // or with an empty `calls` is counted, not judged. A call entry that is not the
 // shape the capture writes (an object with a boolean `ok`, a string `text`, and
 // `error` / `stderr` strings where present) is an inconsistency of its record,

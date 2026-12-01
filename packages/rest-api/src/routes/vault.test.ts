@@ -31,7 +31,7 @@ const ADMIN_CALLER = {
   admin_scope: true,
 };
 
-/** A claim that scopes an admin token below the whole vault (N12, S3). */
+/** A claim that scopes an admin token below the whole vault. */
 const SCOPED_CLAIMS: Array<[string, Partial<VaultApiToken>]> = [
   ["project", { project: "acme" }],
   ["secrets", { secrets: ["*"] }],
@@ -39,7 +39,7 @@ const SCOPED_CLAIMS: Array<[string, Partial<VaultApiToken>]> = [
 
 const PATH = "/api/v1/vault/lock";
 // Hono's in-process `app.request` sends no Host header; a default-built app
-// checks one (R33/D9), so every request carries the loopback Host.
+// checks one, so every request carries the loopback Host.
 const HOST = { host: "localhost" };
 const AUTH = { ...HOST, authorization: "Bearer valid-jwt" };
 

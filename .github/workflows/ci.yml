@@ -65,7 +65,7 @@ jobs:
         # it - the probe step below prints which) - the second tier's live
         # proof, and the route getting-started.md documents for operators who
         # will not relax the restriction host-wide.
-        # 2026-11-06: ubuntu-latest moved to a newer ubuntu image and
+        # ubuntu-latest moved to a newer ubuntu image and
         # the bare profile stopped working there (bwrap: loopback: Failed
         # RTM_NEWADDR: Operation not permitted - the loopback setup inside the
         # new network namespace lost CAP_NET_ADMIN under the image's AppArmor).
@@ -158,8 +158,8 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm lint
       # The leg's first DPAPI protect under the gate measured 5-36 s on every
-      # Windows row from 2026-09-10 to 2026-09-14 and 0.6-0.9 s on every leg whose
-      # probe step had run before the gate; probe P (run 34862717372, 2026-09-14)
+      # Windows row and 0.6-0.9 s on every leg whose probe step had run before
+      # the gate; the probe of run 34862717372
       # isolated the call: the bare host's legs at 1412 / 1332 ms (attempt 2;
       # 3334 ms on attempt 1's Node 22 leg) against the standing legs' 8387 /
       # 19128 ms. The call's own duration is printed for the record; nothing is
@@ -188,7 +188,7 @@ jobs:
       # HARPOC_REQUIRE_PLATFORM_TESTS turns a failed availability probe on a
       # provisioned tier into a test FAILURE instead of a silent skip — a
       # regressed provisioning step above must not drop real-path coverage to
-      # zero while the leg stays green (review T3).
+      # zero while the leg stays green.
       # --concurrency=1 serializes the per-package test suites: the macOS
       # runners have 7 GB against 16 GB on ubuntu/windows, and the real-Argon2id
       # suites (integration at maxWorkers 2 = 4 GiB peak, the cli compiled-binary

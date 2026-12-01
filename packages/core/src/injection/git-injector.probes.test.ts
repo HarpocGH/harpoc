@@ -39,7 +39,7 @@ it("ssh-live tier: required legs fail instead of skipping when git is unresolvab
 
 // The hook runs fourteen real git processes and every row more, so both budgets are 120 s.
 describeGit(
-  "Git working-tree probes read unredacted — real git over smart HTTP (RG-6)",
+  "Git working-tree probes read unredacted — real git over smart HTTP",
   { timeout: 120_000 },
   () => {
     const injector = new GitInjector(null);
@@ -366,7 +366,7 @@ describeGit(
       expect(row.detail.error).toBe("INVALID_GIT_CONFIG");
     });
 
-    describe("the clone reads the remote's HEAD through the parse seam (F2-E10, W7)", () => {
+    describe("the clone reads the remote's HEAD through the parse seam", () => {
       const log = vi.fn();
       let own: Listener | undefined;
       const traces = ["GIT_TRACE", "GIT_TRACE_PACKET"];
@@ -494,7 +494,7 @@ describeGit(
         expectAbsent(JSON.stringify(log.mock.calls), TOKEN, "the audit calls");
       });
 
-      it("a clone under a credential whose token is its user half, its remote HEAD naming a branch carrying the token with master at the same commit, lands on master: the token stays redacted inside the parse (C-15)", async () => {
+      it("a clone under a credential whose token is its user half, its remote HEAD naming a branch carrying the token with master at the same commit, lands on master: the token stays redacted inside the parse", async () => {
         const tokened = bareRepo("user-token-head.git");
         git(tokened, "branch", "master", "main");
         git(tokened, "branch", `${TOKEN}-main`, "main");
@@ -563,7 +563,7 @@ describeGit(
         expectAbsent(JSON.stringify(log.mock.calls), TOKEN, "the audit calls");
       });
 
-      it("a clone whose remote-HEAD read passes the output cap parses the seam's copy: a default branch named with the credential's user name is learned, and neither the result nor the audit row carries the user name or the token (C-16)", async () => {
+      it("a clone whose remote-HEAD read passes the output cap parses the seam's copy: a default branch named with the credential's user name is learned, and neither the result nor the audit row carries the user name or the token", async () => {
         const filled = bareRepo("filled-head.git");
         git(filled, "branch", `${USER}-main`, "main");
         git(filled, "symbolic-ref", "HEAD", `refs/heads/${USER}-main`);

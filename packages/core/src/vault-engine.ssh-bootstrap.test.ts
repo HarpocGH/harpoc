@@ -340,7 +340,7 @@ describe("the engine's bootstrap seam", () => {
   );
 });
 
-describe("useSecret — the bootstrap's refusals before the decrypt (B3)", () => {
+describe("useSecret — the bootstrap's refusals before the decrypt", () => {
   it("no block", async () => {
     await storeSecret(undefined, { command_allowlist: ["ssh"] });
     const calls = installSeam(engine);
@@ -541,7 +541,7 @@ describe("useSecret — the bootstrap's refusals before the decrypt (B3)", () =>
   });
 });
 
-describe("useSecret — the refusals keep B3's order", () => {
+describe("useSecret — the refusals before the decrypt keep their order", () => {
   it.skipIf(SSH_ON_PATH === null)(
     "a call that fails checks 2 to 8 at once reports the first, and each next one in turn",
     async () => {
@@ -1761,7 +1761,7 @@ describe.skipIf(SSH_ON_PATH === null)("useSecret — two engines on one vault", 
 });
 
 describe.skipIf(SSH_ON_PATH === null)(
-  "useSecret — an administrator's write under a running call (Review Focus 2)",
+  "useSecret — an administrator's write under a running call",
   () => {
     beforeEach(async () => {
       await storeSecret();

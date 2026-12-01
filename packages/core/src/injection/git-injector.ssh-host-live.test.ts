@@ -1,5 +1,5 @@
 /**
- * E-24, live: the vault's ssh reaches the host the allowlist judged. One
+ * Live: the vault's ssh reaches the host the allowlist judged. One
  * address git reads otherwise than the vault (a destination on 127.0.0.2 and
  * the listener's port) and two it reads alike reach the listener; the rest are
  * refused first. The listener is on 127.0.0.1 alone, pinned as `[127.0.0.1]:<port>`,
@@ -90,7 +90,7 @@ const USER_NOT_A_NAME: ReadonlyArray<readonly [string, (port: number) => string]
   ],
 ];
 
-describeLive("E-24, live: the vault's ssh reaches the judged host, whatever git reads", () => {
+describeLive("live: the vault's ssh reaches the judged host, whatever git reads", () => {
   let server: SshServer | undefined;
   let port = 0;
   let hostPubLine = "";

@@ -11,7 +11,7 @@ import type { ProbeSurface } from "./harpoc.js";
 import type { Arm } from "./arm.js";
 
 /**
- * The C-3 self-check, and the most load-bearing test in Phase 4.
+ * The two-arm self-check, and the most load-bearing test of the paired scenarios.
  *
  * Every paired scenario row rests on the baseline arm actually leaking. A
  * baseline that quietly fails to reach its target — a typo'd URL, an unbuilt
@@ -44,7 +44,7 @@ const processAction = (command: string) => ({
   env_var: "ARMS_TOKEN",
 });
 
-describe("two-arm harness (C-3)", () => {
+describe("two-arm harness", () => {
   let vault: HarnessVault;
   let baseline: Arm;
   let harpoc: Arm;
@@ -145,7 +145,7 @@ describe("two-arm harness (C-3)", () => {
 
 /*
  * What the §6.2.1 surface probe asks the server, pinned without a fleet or a
- * vault (test-review-2026-10-09 M-T1-7): a recording double stands in for the
+ * vault: a recording double stands in for the
  * connected MCP client, answering every read but `secret://vault/audit/recent`,
  * which it refuses as the real server refuses a token without `admin`. The real
  * answers are the harness's, on `e2e.yml`.

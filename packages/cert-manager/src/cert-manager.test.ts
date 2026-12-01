@@ -1076,7 +1076,7 @@ describe("CertManager", () => {
       expect(engine.getCertificateStatus).toHaveBeenCalledWith(SECRET_ID, CALLER, undefined);
     });
 
-    it("threads the handle into every engine read and the write (R5)", async () => {
+    it("threads the handle into every engine read and the write", async () => {
       primeRenewal();
 
       await manager.renewCertificate(SECRET_ID, {

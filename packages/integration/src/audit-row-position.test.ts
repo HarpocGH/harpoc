@@ -10,8 +10,8 @@ import type { TestVault } from "./helpers/engine-factory.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
 /**
- * The durable audit row as an output channel (test-review-2026-10-09 M-T1-5;
- * thesis §6.1's per-context tracing, position M9): an audit row persists and is
+ * The durable audit row as an output channel (thesis §6.1's per-context
+ * tracing): an audit row persists and is
  * re-served on every later admin-scoped read, so the injected credential must
  * reach no `secret.use` row in any encoding at any structural position — key or
  * value. The e2e harness sweeps it for the six thesis contexts on `e2e.yml`
@@ -247,7 +247,7 @@ afterAll(async () => {
   if ((vault as TestVault | undefined) !== undefined) await destroyTestVault(vault);
 });
 
-describe("the durable audit row (M9) across the six thesis contexts", () => {
+describe("the durable audit row across the six thesis contexts", () => {
   it.each(USES.map((use) => [use.context, use] as const))(
     "%s: one use leaves its secret.use row, carrying the credential at no key or value in any encoding",
     async (_context, use) => {

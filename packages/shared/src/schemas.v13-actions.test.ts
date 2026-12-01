@@ -481,7 +481,7 @@ describe("v1.3 action schemas", () => {
       smtp_recipient_allowlist: ["ops@example.com", "*@example.com"],
     });
   });
-  it("policy input round-trips strict_tree_exit true, refuses a non-boolean, and the wire shape requires it (2026-09-10)", () => {
+  it("policy input round-trips strict_tree_exit true, refuses a non-boolean, and the wire shape requires it", () => {
     expect(injectionPolicyInputSchema.parse({ strict_tree_exit: true }).strict_tree_exit).toBe(
       true,
     );
@@ -498,7 +498,7 @@ describe("v1.3 action schemas", () => {
   });
 });
 
-describe("docker_registry image — docker's reference grammar (Q13)", () => {
+describe("docker_registry image — docker's reference grammar", () => {
   const digest = `sha256:${"a".repeat(64)}`;
   const accepts = (image: string): boolean =>
     dockerRegistryActionSchema.safeParse({ type: "docker_registry", operation: "pull", image })
@@ -518,11 +518,11 @@ describe("docker_registry image — docker's reference grammar (Q13)", () => {
     "myhost/App",
     "app:-x",
     `app:${"t".repeat(129)}`,
-  ])("refuses %j, which the pre-Q13 regex accepted", (image) => {
+  ])("refuses %j, which the earlier regex accepted", (image) => {
     expect(accepts(image)).toBe(false);
   });
 
-  it.each(["app:", "/app", "app/"])("refuses %j (refused before Q13 too — control)", (image) => {
+  it.each(["app:", "/app", "app/"])("refuses %j (refused earlier too — control)", (image) => {
     expect(accepts(image)).toBe(false);
   });
 

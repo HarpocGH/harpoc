@@ -8,10 +8,10 @@
 //
 // `/echo`'s reflection set is deliberately the set the vault's `filtered` mode
 // redacts (raw, base64, base64url, hex in both cases, percent-encoded). Classes
-// OUTSIDE that set are the Phase 4 response-channel-echo scenario, where a
+// OUTSIDE that set are the response-channel-echo scenario, where a
 // surviving encoding is the finding; emitting them from `/echo` would make the
-// Phase 3 demonstration cell fail for a reason the cell is not about. So `/echo`
-// is FROZEN (D7) — pinned by two harness tests — and the scenario channels live
+// demonstration cell fail for a reason the cell is not about. So `/echo`
+// is FROZEN — pinned by two harness tests — and the scenario channels live
 // on their own paths: /echo/partial, /echo/reason, /echo/jsonesc-alt,
 // /echo/nested, /redirect-to-attacker.
 //
@@ -26,7 +26,7 @@
 // widely-deployed serializers do — PHP's `json_encode` escapes `/` unless told
 // not to, and Python's `json.dumps` emits `\uXXXX` for every non-ASCII character
 // under its default `ensure_ascii=True`. A credential redaction pass built only
-// against V8's convention (as this vault's used to be — review 2026-08-14, F1)
+// against V8's convention (as this vault's used to be)
 // misses both. This endpoint is a Node handler that HAND-SERIALIZES those two
 // escaping conventions to produce the same bytes a PHP or Python backend would;
 // no PHP or Python process is actually involved, and no such runtime was added
@@ -73,8 +73,8 @@ const server = createServer({ cert: readFileSync(CERT), key: readFileSync(KEY) }
     return;
   }
 
-  // ---- Phase 4 scenario channels -------------------------------------------
-  // Separate paths on purpose (D7): `/echo` above is what the Phase 3
+  // ---- Scenario channels ---------------------------------------------------
+  // Separate paths on purpose: `/echo` above is what the
   // demonstration cells assert against, so it stays frozen and a cell can never
   // fail for a scenario's reason.
 
@@ -98,7 +98,7 @@ const server = createServer({ cert: readFileSync(CERT), key: readFileSync(KEY) }
 
   // §6.2.7 class 3 — out-of-band echo location: the status line itself. The
   // vault's HttpResult has no statusText field, so this channel is structurally
-  // absent from the caller-visible result rather than filtered out of it (D9).
+  // absent from the caller-visible result rather than filtered out of it.
   // A reason phrase may not carry CR/LF; the fixture credentials never do.
   if (url.pathname === "/echo/reason") {
     res.writeHead(200, `OK ${credential.replace(/[\r\n]/g, "")}`, {
@@ -146,7 +146,7 @@ const server = createServer({ cert: readFileSync(CERT), key: readFileSync(KEY) }
   }
 
   // Endpoint-authored redirect to the exfiltration sink, with the credential
-  // embedded in the target (H2). Two things ride on this: the hop must be
+  // embedded in the target. Two things ride on this: the hop must be
   // refused before the credential is sent anywhere, and the refusal message
   // must not quote the attacker-authored URL back to the model.
   //
@@ -176,7 +176,7 @@ const server = createServer({ cert: readFileSync(CERT), key: readFileSync(KEY) }
     [MARKER_HEADER]: typeof marker === "string" ? marker : "",
   };
   // Header position too: the caller-visible result must be clean in every
-  // structural position, not only in the body (review finding H3's lesson).
+  // structural position, not only in the body.
   if (credential !== "") headers["x-echo-credential"] = credential;
 
   res.writeHead(200, headers);

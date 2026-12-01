@@ -15,7 +15,7 @@ export const PREREGISTRATION_FILE = fileURLToPath(
 );
 
 /**
- * Deployment model B's own pair (RD-B6-2): `scripts/tables.mjs`'s `checkGates`
+ * Deployment model B's own pair: `scripts/tables.mjs`'s `checkGates`
  * refuses a pre-registered key no record of the run exercised, so B's rows
  * cannot share A's expectations or A's run without breaking A's tables.
  */

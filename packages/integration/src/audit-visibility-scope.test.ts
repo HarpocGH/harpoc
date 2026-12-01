@@ -16,13 +16,13 @@ interface AuditRow {
 }
 
 /**
- * L10 end-to-end over the real REST stack: the audit surface enforced only the
+ * End-to-end over the real REST stack: the audit surface enforced only the
  * permission dimension of the 3-dimensional token scope, so a project- or
  * name-pattern-scoped admin token read audit detail — handles, principals,
  * configuration changes — for every secret in the vault, with `?secret_id=`
  * as a targeted oracle over the one surface that returns decrypted detail.
  */
-describe("audit visibility scope end-to-end (L10)", () => {
+describe("audit visibility scope end-to-end", () => {
   let vault: TestVault;
   let app: ReturnType<typeof createApp>;
   let dbId: string;
@@ -108,7 +108,7 @@ describe("audit visibility scope end-to-end (L10)", () => {
     expect(ids).not.toContain(apiId);
   });
 
-  it("vault-level rows stay visible — they carry no per-secret metadata (D2)", async () => {
+  it("vault-level rows stay visible — they carry no per-secret metadata", async () => {
     const token = vault.engine.createToken("pattern-admin-3", ["admin"], undefined, {
       secrets: ["db-*"],
     });
@@ -131,13 +131,13 @@ describe("audit visibility scope end-to-end (L10)", () => {
 });
 
 /**
- * S6 (review 2026-10-15) over the real REST stack: a failed row without a
- * `secret_id` can still name a handle in its detail — a D2g scope refusal's
- * operation, a resolution failure's handle, and until Q14 the failed re-revoke —
+ * Over the real REST stack: a failed row without a
+ * `secret_id` can still name a handle in its detail — a scope refusal's
+ * operation, a resolution failure's handle, and formerly the failed re-revoke —
  * so a scoped reader no longer sees such rows; the re-revoke row carries the
  * secret's id and follows that secret's visibility.
  */
-describe("failed rows that name an out-of-scope handle (S6, Q14)", () => {
+describe("failed rows that name an out-of-scope handle", () => {
   let vault: TestVault;
   let app: ReturnType<typeof createApp>;
   let hrId: string;
@@ -224,7 +224,7 @@ describe("failed rows that name an out-of-scope handle (S6, Q14)", () => {
     });
   });
 
-  it("the unrestricted reader's per-secret read returns the failed re-revoke (Q14)", async () => {
+  it("the unrestricted reader's per-secret read returns the failed re-revoke", async () => {
     const reader = vault.engine.createToken("full-admin", ["admin"]);
     const rows = await readAudit(reader, `?secret_id=${hrId}`);
     expect(

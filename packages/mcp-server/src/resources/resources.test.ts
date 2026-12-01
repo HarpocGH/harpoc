@@ -54,7 +54,7 @@ const LISTED_SECRETS: SecretInfo[] = [
 
 function mockEngine(secrets: SecretInfo[] = LISTED_SECRETS): VaultEngine {
   return {
-    // W2/D5: the by-name resource reads through getSecretInfo (per-secret
+    // The by-name resource reads through getSecretInfo (per-secret
     // `read` gate) instead of answering out of the listing.
     getSecretInfo: vi.fn(async (handle: string) => {
       const found = secrets.find((s) => s.handle === handle);
@@ -364,7 +364,7 @@ describe("MCP Resources", () => {
       expect(data[0].event_type).toBe("vault.unlock");
     });
 
-    // M-T2b-13 (test-review-2026-10-09): the tokenless waiver bypasses audit
+    // The tokenless waiver bypasses audit
     // scope filtering — this describe registers the resource under
     // `new ScopeGuard(null)`, and the engine is asked for the last 50 rows with
     // no visibility scope (a scoped guard passes its project / name patterns).
@@ -384,7 +384,7 @@ describe("MCP Resources", () => {
       );
     });
 
-    it("asks the engine for its 50-row window with vault.read rows excluded, and says so (TW-R2)", async () => {
+    it("asks the engine for its 50-row window with vault.read rows excluded, and says so", async () => {
       const { client } = await inMemoryClientFor(server);
       const listed = (await client.listResources()).resources.find(
         (r) => r.uri === "secret://vault/audit/recent",
@@ -563,7 +563,7 @@ describe("MCP Resources", () => {
       expect(data[0]?.project).toBe("prod");
     });
 
-    // L10: the audit resource enforced the permission dimension alone, so a
+    // The audit resource enforced the permission dimension alone, so a
     // project- or name-scoped admin token read every secret's audit detail.
     it("audit resource passes the token's project/name scope to the engine", async () => {
       const scoped = new ScopeGuard(makeScopedToken({ project: "prod", secrets: ["db-*"] }));
@@ -701,7 +701,7 @@ describe("MCP Resources", () => {
     });
   });
 
-  describe("every resource callback consults the global rate limiter (A-7)", () => {
+  describe("every resource callback consults the global rate limiter", () => {
     interface LimitedCallback {
       label: string;
       register: (srv: McpServer, vault: VaultEngine, limiter: RateLimiter) => void;

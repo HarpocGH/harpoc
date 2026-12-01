@@ -1,6 +1,6 @@
 // Fleet preflight: fail loudly BEFORE docker compose where the host provably
-// cannot bind the fleet's addresses, with the recovery in the message (R-5:
-// fail-loud provisioning, never a silent skip).
+// cannot bind the fleet's addresses, with the recovery in the message
+// (fail-loud provisioning, never a silent skip).
 //
 // The sshd services publish on the loopback aliases 127.0.0.2:22 / 127.0.0.3:22
 // (the ssh context is port-22-only, so two servers need two addresses). Linux

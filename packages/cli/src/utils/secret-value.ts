@@ -79,7 +79,7 @@ export async function resolveSecretValue(options: ResolveSecretValueOptions): Pr
   }
   if (kind === "encrypted-key-bundle") {
     // Refused before the passphrase prompt: decrypting would store only the
-    // key and silently drop the certificate blocks (review fix F3).
+    // key and silently drop the certificate blocks.
     wipeBuffer(value);
     throw VaultError.keyBundleUnsupported();
   }

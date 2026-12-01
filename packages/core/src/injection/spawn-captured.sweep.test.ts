@@ -165,7 +165,7 @@ describe("spawnCaptured → descendant sweep wiring", () => {
 
   // RED before the backstop started the sweep: a kill whose exit never landed
   // inside KILL_SETTLE_MS settled without one, so the row carried no
-  // descendant_sweep and read like a POSIX timeout — the ride of 2026-09-08.
+  // descendant_sweep and read like a POSIX timeout.
   it.runIf(process.platform === "win32")(
     "a kill whose exit never lands is swept from the settle backstop and reads unconfirmed",
     async () => {

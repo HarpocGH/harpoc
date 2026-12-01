@@ -1,7 +1,7 @@
 /**
  * DDL constants for the vault database — the v1.5 baseline at schema 12 and
  * the steps past it. The 1.0–1.4 line's migrations 001–012 were collapsed into
- * the baseline on 2026-08-30 (compromise audit R2). Every table is a SQLite
+ * the baseline. Every table is a SQLite
  * STRICT table; every timestamp is milliseconds.
  */
 
@@ -128,7 +128,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_principal_active
   ON audit_log (principal_type, principal_id, timestamp) WHERE event_type != 'vault.read';
 `;
 
-/** `expires_at` is milliseconds like every other timestamp (R2/C36). */
+/** `expires_at` is milliseconds like every other timestamp. */
 export const CREATE_REVOKED_TOKENS = `
 CREATE TABLE IF NOT EXISTS revoked_tokens (
   jti        TEXT PRIMARY KEY,

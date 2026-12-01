@@ -1,7 +1,7 @@
 // Runs fixtures/<name>/generate.sh through a bash that can actually open a
 // Windows script path. A bare `bash` in the package.json script resolved to the
 // System32 WSL launcher on a Windows dev host, which cannot exec the generator
-// (`execvpe(/bin/bash) failed`, live-hit 2026-08-12) — so this wrapper resolves
+// (`execvpe(/bin/bash) failed`, live-hit) — so this wrapper resolves
 // Git-for-Windows' own bash, exactly like the harness' resolveBash()
 // (src/harness/fixtures.ts, its typed twin: provisioning must stay dist-free,
 // so the resolution is duplicated here rather than imported). `bin\bash.exe` —

@@ -9,7 +9,7 @@ import { createTestVault, destroyTestVault } from "./helpers/engine-factory.js";
 import type { TestVault } from "./helpers/engine-factory.js";
 import { LOOPBACK_CERT_PEM, LOOPBACK_HOST, LOOPBACK_KEY_PEM } from "./helpers/loopback-cert.js";
 
-describe("http.ca_pem pins a private CA for the HTTP context (D2h)", () => {
+describe("http.ca_pem pins a private CA for the HTTP context", () => {
   let vault: TestVault;
   let server: Server;
   let base: string;
@@ -70,7 +70,7 @@ describe("http.ca_pem pins a private CA for the HTTP context (D2h)", () => {
   });
 
   it.skipIf(typeof tls.setDefaultCACertificates !== "function")(
-    "pinned: a second CA the default store trusts is refused TLS_ERROR (C6; tls.setDefaultCACertificates needs Node >= 22.19 / 24.5)",
+    "pinned: a second CA the default store trusts is refused TLS_ERROR (tls.setDefaultCACertificates needs Node >= 22.19 / 24.5)",
     async () => {
       const saved = tls.getCACertificates("default");
       tls.setDefaultCACertificates([...saved, SECOND_CA_CERT_PEM]);

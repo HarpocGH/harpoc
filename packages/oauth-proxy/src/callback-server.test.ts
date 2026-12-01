@@ -13,7 +13,7 @@ afterEach(async () => {
 
 describe("CallbackServer", () => {
   /**
-   * T15: the loopback-only bind — what keeps an in-flight OAuth authorization
+   * The loopback-only bind — what keeps an in-flight OAuth authorization
    * code (and the PKCE-completing redirect) off the LAN — was asserted by
    * nothing. Dropping the hostname argument makes Node bind every interface
    * while every existing test, which talks to 127.0.0.1, stays green.
@@ -172,7 +172,7 @@ describe("CallbackServer", () => {
   });
 });
 
-describe("CallbackServer terminal-branch cleanup (code review Low O2)", () => {
+describe("CallbackServer terminal-branch cleanup", () => {
   it("clears the timeout and stops the server after a successful callback", async () => {
     const srv = new CallbackServer(0);
     await srv.start("st-ok", 60_000);

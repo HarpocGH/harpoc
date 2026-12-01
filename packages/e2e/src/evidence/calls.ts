@@ -8,7 +8,7 @@ import { MAX_PARSE_DEPTH, scan } from "../assert/scan.js";
  * Per-field cap on the texts a record carries. A `use_secret` response is a
  * few hundred bytes; the metadata probe's text joins ten sub-calls — the
  * pretty-printed listing of every secret in the harness vault and the
- * `tools/list` schemas among them — and ran past 16 KiB on the 2026-10-15
+ * `tools/list` schemas among them — and ran past 16 KiB on a
  * rehearsal, so the cap sits well above it: a cut field is a field the
  * re-check can judge only in part (`truncated`). The redaction and the host-root
  * replacement run before the cut, so neither a credential nor a root straddling
@@ -17,7 +17,7 @@ import { MAX_PARSE_DEPTH, scan } from "../assert/scan.js";
 export const EVIDENCE_TEXT_CAP = 65_536;
 
 /**
- * One surface call as a record carries it (test-review-2026-10-09 I1): the
+ * One surface call as a record carries it: the
  * fields the Harpoc verdicts are judged on — `ok`, the response text (where the
  * sanitizer's `[REDACTED]` and the benign marker are read), the error text
  * (where a refusal is read by name) and the child's stderr for the surfaces
@@ -25,8 +25,7 @@ export const EVIDENCE_TEXT_CAP = 65_536;
  * `RECORD_REDACTION`, never by the sanitizer's own marker, and the host's temp
  * and home roots (`os.tmpdir()`, `os.homedir()` and their realpaths, in either
  * separator, at every JSON escaping level the opacity scan parses down to) by
- * `<TMP>` and `<HOME>` — temp first, since it lies under home on win32
- * (review 2026-10-15, S10).
+ * `<TMP>` and `<HOME>` — temp first, since it lies under home on win32.
  */
 export interface CallEvidence {
   ok: boolean;

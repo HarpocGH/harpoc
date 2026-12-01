@@ -23,8 +23,8 @@ import {
 } from "../der.js";
 
 /*
- * A local RFC 8555 CA double for the composed issuance and renewal cases
- * (test-review-2026-10-09 M-P3-5): a loopback node:http server speaking the
+ * A local RFC 8555 CA double for the composed issuance and renewal cases:
+ * a loopback node:http server speaking the
  * subset the in-house AcmeClient uses, and a CA that signs each CSR it is
  * handed with its own P-256 key. Every JWS signature is verified against the
  * account's key, every nonce is single-use and every order is bound to its

@@ -1,5 +1,5 @@
 // The pre-gate warm-up on the Windows legs (ci.yml "Warm-up before the gate"): the
-// call probe P isolated on 2026-09-14 — a PowerShell host that exits.
+// call the probe of run 34862717372 isolated — a PowerShell host that exits.
 // The product's spawn shape; one stdout line, nothing asserted, exit 0
 // whatever the figures.
 import { spawn } from "node:child_process";

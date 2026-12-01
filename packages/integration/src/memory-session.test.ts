@@ -30,7 +30,7 @@ import type { CliServer } from "./helpers/spawn-cli.js";
 import { expectAbsent } from "@harpoc/test-utils";
 
 /**
- * The memory session on the built CLI (design M2, tranche B5): `server start --session
+ * The memory session on the built CLI (design M2): `server start --session
  * memory` keeps the keys of its unlock in the daemon alone — it writes no session file, a
  * session it loads at start is read once and left to the administrator, and its lock is
  * `POST /api/v1/vault/lock` or SIGTERM, while `harpoc lock` as the vault user reaches only
@@ -41,7 +41,7 @@ import { expectAbsent } from "@harpoc/test-utils";
  * with no restart, and a revoked token is never re-minted. A one-minute TTL keeps the
  * rotation rows at thirty seconds a re-mint; their exact instants under fake timers are
  * core's `token-rotation.test.ts`. The two-UID rows (the consumer's group reading the file)
- * are B6's.
+ * are the model-B e2e suite's.
  */
 
 const PASSWORD = "memory-session-master-pw-1";
@@ -286,7 +286,7 @@ describe("the memory session on the built CLI (server start --session memory, th
     expect(existsSync(noVault)).toBe(false);
   }, 60_000);
 
-  // The token file's access list on Windows is B7's: the option is accepted there as on POSIX (RA-B5-4's refusal lifted) — the start reaches the vault and is refused there, not at the option.
+  // On Windows the token file lives in an access-listed consumer directory: the option is accepted there as on POSIX (the earlier refusal lifted) — the start reaches the vault and is refused there, not at the option.
   it.runIf(process.platform === "win32")(
     "--issue-token on Windows is accepted past the option checks: the start reaches the locked vault and is refused there, not at the option",
     async () => {
@@ -362,7 +362,7 @@ describe("the memory session on the built CLI (server start --session memory, th
     expect(await secretsStatus(originOf(credentialed))).toBe(200);
   }, 60_000);
 
-  // The rotation rows run on the POSIX legs: on Windows the token file lives in an access-listed consumer directory under %ProgramData% (B7), measured by the two-identity-windows e2e job.
+  // The rotation rows run on the POSIX legs: on Windows the token file lives in an access-listed consumer directory under %ProgramData%, measured by the two-identity-windows e2e job.
   it.skipIf(process.platform === "win32")(
     "--issue-token: the token file is in place, 0640, before the first request; the consumer's per-command read observes the re-mint at half the TTL with no restart, and the earlier token still verifies",
     async () => {
@@ -371,7 +371,7 @@ describe("the memory session on the built CLI (server start --session memory, th
       const origin = originOf(rotating);
       expect(existsSync(tokenFile)).toBe(true);
       expect((statSync(tokenFile).mode & 0o777).toString(8)).toBe("640");
-      // The set-group-ID directory's group; that the group is the consumer's is B6's two-UID row.
+      // The set-group-ID directory's group; that the group is the consumer's is the model-B e2e suite's two-UID row.
       expect(statSync(tokenFile).gid).toBe(statSync(tokenDir).gid);
       firstToken = readFileSync(tokenFile, "utf8");
       issued.push(firstToken);

@@ -47,7 +47,7 @@ describe("sdk", () => {
   });
 
   /**
-   * D4: the OAuth and certificate peers follow @harpoc/core — optional peers,
+   * The OAuth and certificate peers follow @harpoc/core — optional peers,
    * loaded by `import()` only when an OAuth/cert method is actually called, so
    * a REST-mode (or plain secrets) embedding resolves neither. Their specifiers
    * *do* appear as strings in dist (that is what a dynamic import compiles to),

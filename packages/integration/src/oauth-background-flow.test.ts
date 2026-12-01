@@ -18,16 +18,16 @@ import { expectAbsent, silenceAuditLines } from "@harpoc/test-utils";
 silenceAuditLines();
 
 /**
- * REST background authorization-code flow (Phase 10, D2): `POST /oauth/authorize`
+ * REST background authorization-code flow: `POST /oauth/authorize`
  * returns the auth URL immediately and the browser leg finishes behind the
  * request. The manager is injected so the flow the app started is the flow this
  * file can observe and cancel; the callback server and the token endpoint are
  * both real loopback servers, so the redirect and the code exchange are
  * observable from outside the vault. Case 5 revokes a secret while its browser
  * leg is pending and then drives the redirect: the late completion must not
- * revive it (code-review-2026-10-15 S4). Case 6 re-POSTs a PENDING name with a
+ * revive it. Case 6 re-POSTs a PENDING name with a
  * token holding no `rotate` on it: the REST interface answers what an ACTIVE
- * collision answers and the first flow stands (S2).
+ * collision answers and the first flow stands.
  */
 
 const PASSWORD = "oauth-background-pw";
@@ -140,7 +140,7 @@ describe("REST background authorization-code flow", () => {
     okAuthUrl = body.data.auth_url;
 
     // The internal secretId and the background `completion` promise stay off the
-    // wire (D2) — the response is exactly these four fields.
+    // wire — the response is exactly these four fields.
     expect(Object.keys(body.data).sort()).toEqual(["auth_url", "handle", "message", "status"]);
 
     // The start resolved before any redirect, so nothing has been exchanged yet.
@@ -266,7 +266,7 @@ describe("REST background authorization-code flow", () => {
     expect(backgroundErrors).toEqual([]);
   });
 
-  it("5. a callback after the secret was revoked does not revive it: the completion refuses SECRET_REVOKED and the secret stays revoked (S4)", async () => {
+  it("5. a callback after the secret was revoked does not revive it: the completion refuses SECRET_REVOKED and the secret stays revoked", async () => {
     const res = await postAuthorize(REVOKED_NAME);
     expect(res.status).toBe(201);
     const started = (await res.json()) as { data: { handle: string; auth_url: string } };

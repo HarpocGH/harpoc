@@ -162,7 +162,7 @@ describe("register", () => {
     expect(err.message).toContain("name");
   });
 
-  it("refuses an unknown key on register — the shared schema is strict, off the wire too (R10/A5)", async () => {
+  it("refuses an unknown key on register — the shared schema is strict, off the wire too", async () => {
     const err = await expectVaultError(
       () => registry.register({ name: "bot", extra: 1 } as never),
       ErrorCode.INVALID_INPUT,

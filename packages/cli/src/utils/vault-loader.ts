@@ -15,8 +15,7 @@ export type EngineOptions = Pick<VaultEngineOptions, "sessionMode">;
  * Resolve the vault directory. Checks --vault-dir option, then cwd, then home;
  * an empty or whitespace-only --vault-dir refuses INVALID_INPUT, and so does a
  * value starting with `-`: Commander takes the next flag as the path
- * (`--vault-dir --http`); a path that starts with a dash is given as `./-name`
- * (2026-10-22).
+ * (`--vault-dir --http`); a path that starts with a dash is given as `./-name`.
  */
 export function resolveVaultDir(vaultDirOption?: string): string {
   if (vaultDirOption !== undefined) {
@@ -49,7 +48,7 @@ export function refuseEmptyVaultDir(program: Command, actionCommand: Command): v
 
 /**
  * Create a VaultEngine instance pointed at the resolved vault directory. Without `options` the
- * engine is built exactly as before B5 — no `sessionMode` key, the engine's file default.
+ * engine is built with no `sessionMode` key — the engine's file default.
  */
 export function createEngine(vaultDir: string, options?: EngineOptions): VaultEngine {
   const dbPath = join(vaultDir, VAULT_DB_NAME);
@@ -73,7 +72,7 @@ export function createEngine(vaultDir: string, options?: EngineOptions): VaultEn
  * Resolve a secret handle to its internal UUID. A token-bearing command passes
  * the caller it resolved and, where its semantics are not a read, its own event
  * type, so a failed probe is attributed and lands where an operator filtering
- * that command's events will see it — the REST routes' shape (D2b, 2026-09-23).
+ * that command's events will see it — the REST routes' shape.
  */
 export async function resolveSecretId(
   engine: VaultEngine,

@@ -140,7 +140,7 @@ describe("MysqlAdapter connection config", () => {
     expect(setNoDelay).toHaveBeenCalledWith(true);
   });
 
-  // M3: an IP-literal target used to skip both the stream factory and
+  // An IP-literal target used to skip both the stream factory and
   // `verifyIdentity` — and without the latter mysql2 replaces
   // checkServerIdentity with a no-op, so the certificate name was never checked
   // at all. Identity verification is unconditional now, and the socket carries

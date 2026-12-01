@@ -53,8 +53,7 @@ function opts(port: number): DbConnectOptions {
 }
 
 /**
- * U3-k of test-review-2026-10-09's coverage program (fixed after U3's close):
- * an endpoint that drops the socket during the handshake. node-redis emits
+ * An endpoint that drops the socket during the handshake. node-redis emits
  * `error` on the client for every socket failure; with no listener the emit
  * throws inside the socket's own event handler — an uncaught exception, which
  * would end the vault process — and on a FIN that throw also strands the

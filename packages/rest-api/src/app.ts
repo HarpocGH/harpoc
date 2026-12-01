@@ -36,11 +36,11 @@ export interface CreateAppOptions {
    */
   uiDir?: string;
   /**
-   * The host names this listener answers to (R11/D61). `startServer` builds
+   * The host names this listener answers to. `startServer` builds
    * the set from the bind address and `--allowed-host`. An embedder that
    * passes none gets the loopback set — `buildAllowedHostSet("127.0.0.1", [])`,
    * i.e. `{127.0.0.1, ::1, localhost}` — so an app built the default way still
-   * refuses a rebinding Host with 421 (R33/D9, 2026-09-06). An explicit
+   * refuses a rebinding Host with 421. An explicit
    * **empty** set is the documented opt-out: no check is mounted, for an
    * embedder whose own front end validates the Host.
    */
@@ -56,7 +56,7 @@ export interface CreateAppOptions {
  */
 export function createDefaultOAuthManager(engine: VaultEngine): OAuthManager {
   return new OAuthManager(engine, {
-    // REST never runs the browser leg (D2): the client follows auth_url itself.
+    // REST never runs the browser leg: the client follows auth_url itself.
     openBrowser: async () => {},
     // A long-lived server runs concurrent flows for different secrets, and a
     // re-POSTed resume flow starts a second callback server for the same
@@ -76,8 +76,8 @@ export function createApp(engine: VaultEngine, options?: CreateAppOptions): Hono
   // Global error handler
   app.onError(errorHandler);
 
-  // The listener's host allowlist answers first, health included (R11/D61).
-  // Absent means loopback, not unchecked (R33/D9); only an explicit empty set
+  // The listener's host allowlist answers first, health included.
+  // Absent means loopback, not unchecked; only an explicit empty set
   // mounts nothing.
   const allowedHostSet = options?.allowedHostSet ?? buildAllowedHostSet("127.0.0.1", []);
   if (allowedHostSet.size > 0) {
@@ -139,7 +139,7 @@ export function createApp(engine: VaultEngine, options?: CreateAppOptions): Hono
 
   // Governance, the lock and the audit chain's verification are vault-wide: a
   // project- or secrets-claimed token is refused on these paths before any
-  // route reads a body (R11/N12, C-12).
+  // route reads a body.
   app.use("/api/v1/agents/*", unscopedTokenMiddleware);
   app.use("/api/v1/tokens/*", unscopedTokenMiddleware);
   app.use("/api/v1/vault/*", unscopedTokenMiddleware);

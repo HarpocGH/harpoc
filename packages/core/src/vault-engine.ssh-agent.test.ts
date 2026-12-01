@@ -121,7 +121,7 @@ const boundTo = (hostKeyBlob: Buffer, sessionId = SESSION): AgentBinding => ({
   sessionId,
 });
 
-/** The sign request lane P's responder hands the engine: by default the data is the userauth request ssh signs for `keyBlob` in session `SESSION`. */
+/** The sign request the responder hands the engine: by default the data is the userauth request ssh signs for `keyBlob` in session `SESSION`. */
 function signRequest(
   keyBlob: Buffer,
   binding: AgentBinding | null,
@@ -207,7 +207,7 @@ describe("listAgentSocketIdentities — the keys a consumer's socket lists", () 
     ]);
   });
 
-  it("bound: only the keys whose secret pins the bound host key (R-P3)", async () => {
+  it("bound: only the keys whose secret pins the bound host key", async () => {
     expect(await engine.listAgentSocketIdentities(caller(), boundTo(HOST_A))).toEqual([
       { publicKeyBlob: ED_KEY, comment: "secret://deploy-ed" },
     ]);
@@ -217,7 +217,7 @@ describe("listAgentSocketIdentities — the keys a consumer's socket lists", () 
     expect(await engine.listAgentSocketIdentities(caller(), boundTo(HOST_C))).toEqual([]);
   });
 
-  it("bound to a pinned host the allowlist does not admit: the key is still listed — the sign judges the allowlist and records the refusal (RT-1)", async () => {
+  it("bound to a pinned host the allowlist does not admit: the key is still listed — the sign judges the allowlist and records the refusal", async () => {
     await engine.setInjectionPolicy("secret://deploy-ed", {
       host_allowlist: ["elsewhere.test"],
       ssh_agent_socket: true,
@@ -362,7 +362,7 @@ describe("listAgentSocketIdentities — the keys a consumer's socket lists", () 
   });
 });
 
-describe("listAgentSocketIdentities — the listing's vault.read row and its bucket (A6)", () => {
+describe("listAgentSocketIdentities — the listing's vault.read row and its bucket", () => {
   const HOST_A_FINGERPRINT = "SHA256:bP78DfpGjDBVPrHoEx6Q+ZZrTMW6YdkiLJaMDLnQSvU";
   const HOST_C_FINGERPRINT = "SHA256:x0wqZripSfHc9nQIqNx1c05R9Fpe0qmpL2Vg/S8iAh8";
   const NAMES = ["deploy-ed", "deploy-ec", "api-token", "ec-optout", "rsa-other", CONSUMER];
@@ -566,7 +566,7 @@ describe("listAgentSocketIdentities — the listing's vault.read row and its buc
     },
   );
 
-  it("an admin scoped to a project finds no listing row on the trail; an unscoped read finds it (A-2)", async () => {
+  it("an admin scoped to a project finds no listing row on the trail; an unscoped read finds it", async () => {
     await engine.listAgentSocketIdentities(caller(), null);
 
     const scoped = engine.queryAudit({}, { project: "web" });
@@ -903,7 +903,7 @@ describe("signForAgentSocket — the secret refusals, in use_secret's order", ()
     expect(useRows(ids["ec-optout"])).toHaveLength(0);
   });
 
-  it("another consumer's key: unknown until its own socket derived it, then the concealed refusal with the real id (R5)", async () => {
+  it("another consumer's key: unknown until its own socket derived it, then the concealed refusal with the real id", async () => {
     await expectVaultError(
       () => engine.signForAgentSocket(caller(), signRequest(OTHER_KEY, boundTo(HOST_A))),
       ErrorCode.SECRET_NOT_FOUND,

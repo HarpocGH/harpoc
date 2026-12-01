@@ -29,7 +29,7 @@ describe("fixture PKI", () => {
     expect(caPem()).toMatch(/^-----BEGIN CERTIFICATE-----/);
   });
 
-  it("issues DNS-only SANs so an IP-literal target has no name to verify (M3)", () => {
+  it("issues DNS-only SANs so an IP-literal target has no name to verify", () => {
     const text = execFileSync(
       OPENSSL,
       ["x509", "-in", join(PKI_DIR, "out", "postgres-tls.crt"), "-noout", "-text"],

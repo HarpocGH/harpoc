@@ -2,7 +2,7 @@
 # Fixture PKI for the E2E harness. Generated, never committed (see .gitignore).
 #
 # Server certificates carry DNS SANs ONLY. The happy path connects to
-# "localhost" (in the SAN, verifies) and the M3 arm connects to the IP literal
+# "localhost" (in the SAN, verifies) and the IP-literal arm connects to
 # 127.0.0.1, which no SAN covers and which therefore has no name to verify
 # against. That reproduces the documented defect without touching /etc/hosts.
 set -euo pipefail
@@ -87,7 +87,7 @@ issue mysql-tls
 issue echo-https "IP:127.0.0.1"
 # The exfiltration sink is trusted on purpose: a Harpoc arm must be refused by
 # the secret's URL allowlist, so the refusal cannot be allowed to come from an
-# untrusted certificate instead (P4-R3). IP SAN for the same reason as
+# untrusted certificate instead. IP SAN for the same reason as
 # echo-https — the scenarios address the literal the container is bound to.
 issue attacker "IP:127.0.0.1"
 

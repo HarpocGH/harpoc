@@ -65,7 +65,7 @@ export function registerSecretListCommand(secret: Command): void {
               options.token ?? process.env.HARPOC_TOKEN,
               "secret list",
             );
-            // H4: for a token-bearing call, absent and empty are the same request (REST
+            // For a token-bearing call, absent and empty are the same request (REST
             // parity). Tokenless, an explicit --project "" keeps its fail-closed empty
             // filter exactly as before token support.
             const project = resolved ? options.project || undefined : options.project;

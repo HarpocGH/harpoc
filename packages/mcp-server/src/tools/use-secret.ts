@@ -22,7 +22,7 @@ export function registerUseSecret(
     scopeGuard.checkAccess(PERMISSION, parsed.project, parsed.name, "use_secret");
 
     // Keyed on the handle, not a resolved id: resolving before the audited
-    // engine path let an unknown-handle probe leave no row (N3).
+    // engine path let an unknown-handle probe leave no row.
     rateLimiter.checkLimit(`use:${parsed.project ?? ""}/${parsed.name}`, true);
 
     const response = await engine.useSecret(args.handle, args.action, scopeGuard.caller);

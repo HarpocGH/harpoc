@@ -25,14 +25,14 @@ silenceAuditLines();
 
 /**
  * The v1.3 contexts' `use_secret` through the gated interfaces against a real
- * engine (test-review-2026-10-09 I13, M-P2-26): one vault, the in-process REST
+ * engine: one vault, the in-process REST
  * app and the MCP server over Streamable HTTP, a scoped token per interface and
  * one secret per cell, so every `secret.use` row is attributable to its cell.
  * smtp, imap and websocket run end to end against the integration fakes on
  * 127.0.0.1 (a sent message, a searched mailbox, an exchanged frame); sftp and
  * docker_registry have no backend in the gate, so their cells are the audited
  * allowlist refusal through the interface — the real engine's refusal path, the
- * credit database, git and ssh carry (TU-11); the positive round trips stay the
+ * credit database, git and ssh carry; the positive round trips stay the
  * harness's. Every cell asserts the interface's rendering, the credential absent
  * from it, and the row with `interface` set and the action's fields whole.
  */
@@ -352,7 +352,7 @@ describe("use_secret through REST and MCP Streamable HTTP — the v1.3 contexts 
   });
 });
 
-describe("use_secret smtp through REST — the vault's own files are no attachment source (B1)", () => {
+describe("use_secret smtp through REST — the vault's own files are no attachment source", () => {
   it("refuses the vault database as an attachment 400 ATTACHMENT_REJECTED, unsent, with one failed row", async () => {
     const name = "uif-smtp-vault-file";
     const handle = `secret://${name}`;

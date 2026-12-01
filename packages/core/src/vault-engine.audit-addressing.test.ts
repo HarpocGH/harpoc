@@ -14,8 +14,8 @@ vi.mock("./crypto/argon2.js", async (importOriginal) =>
 
 /**
  * What an audit row carries and who may read it: secret_id on the lifecycle
- * rows (L4), the create row's attribution (L3), the token-scoped visibility
- * filter (L10) and the chain across them.
+ * rows, the create row's attribution, the token-scoped visibility filter and
+ * the chain across them.
  */
 
 let tempDir: string;
@@ -57,10 +57,10 @@ async function makeSecret(name: string, project?: string, expiresAt?: number): P
 }
 
 // ---------------------------------------------------------------------------
-// L4 — the six credential-lifecycle success rows carry secret_id
+// The six credential-lifecycle success rows carry secret_id
 // ---------------------------------------------------------------------------
 
-describe("L4 — lifecycle success rows are addressable by secret_id", () => {
+describe("lifecycle success rows are addressable by secret_id", () => {
   it("stamps secret_id on create, read, get_value, set, rotate and revoke", async () => {
     await engine.createSecret({ name: "pending-key", type: SecretType.API_KEY });
     const pendingId = await engine.resolveSecretId("secret://pending-key");
@@ -131,7 +131,7 @@ describe("L4 — lifecycle success rows are addressable by secret_id", () => {
     expect(row?.secret_id).toBeNull();
   });
 
-  it("a failed re-revoke on the trusted path carries the secret's id, so a per-secret read returns it (Q14)", async () => {
+  it("a failed re-revoke on the trusted path carries the secret's id, so a per-secret read returns it", async () => {
     const id = await makeSecret("re-revoke");
     await engine.revokeSecret("secret://re-revoke");
     await expectVaultError(
@@ -221,10 +221,10 @@ describe("L4 — lifecycle success rows are addressable by secret_id", () => {
 });
 
 // ---------------------------------------------------------------------------
-// L3 — createSecret is attributed to its caller
+// createSecret is attributed to its caller
 // ---------------------------------------------------------------------------
 
-describe("L3 — create attribution", () => {
+describe("create attribution", () => {
   it("attributes the create row to the requesting principal and interface", async () => {
     await engine.createSecret(
       { name: "made-by-agent", type: SecretType.API_KEY, value: new Uint8Array(VALUE) },
@@ -251,13 +251,13 @@ describe("L3 — create attribution", () => {
 });
 
 // ---------------------------------------------------------------------------
-// L10 — audit reads honour the token's project / name-pattern scope
+// Audit reads honour the token's project / name-pattern scope
 // ---------------------------------------------------------------------------
 
-describe("L10 — audit visibility scope", () => {
+describe("audit visibility scope", () => {
   beforeEach(async () => {
     // Rows carrying a secret_id, produced by a path that stamped it long before
-    // L4 — so this suite pins the visibility filter alone.
+    // the lifecycle rows did — so this suite pins the visibility filter alone.
     for (const [name, project] of [
       ["db-prod", undefined],
       ["api-key", undefined],
@@ -306,7 +306,7 @@ describe("L10 — audit visibility scope", () => {
     expect(ids).not.toContain(dbId);
   });
 
-  it("keeps vault-level rows, which carry no per-secret metadata (D2)", () => {
+  it("keeps vault-level rows, which carry no per-secret metadata", () => {
     const visible = engine.queryAudit({}, { secrets: ["db-*"] });
     expect(visible.some((r) => r.event_type === AuditEventType.VAULT_UNLOCK)).toBe(true);
   });
@@ -326,7 +326,7 @@ describe("L10 — audit visibility scope", () => {
     expect(visible.map((r) => r.secret_id)).not.toContain(apiId);
   });
 
-  it("hides a failed handle-resolution row and an access.denied row from a scoped read; the unscoped read keeps both (S6)", async () => {
+  it("hides a failed handle-resolution row and an access.denied row from a scoped read; the unscoped read keeps both", async () => {
     await expectVaultError(
       () => engine.getSecretInfo("secret://hr-salaries"),
       ErrorCode.SECRET_NOT_FOUND,
@@ -355,7 +355,7 @@ describe("L10 — audit visibility scope", () => {
   });
 });
 
-describe("L5/L10 sanity", () => {
+describe("audit chain sanity", () => {
   it("the audit chain stays valid across the attributed and scoped rows", async () => {
     await makeSecret("chain-check");
     await engine.getSecretInfo("secret://chain-check");

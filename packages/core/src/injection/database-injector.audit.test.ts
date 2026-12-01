@@ -15,10 +15,10 @@ import {
 
 const DB_PASSWORD = "s3cr3t";
 
-// E81: the audited TLS opt-out is a per-use fact — the connection config
+// The audited TLS opt-out is a per-use fact — the connection config
 // records the operator's choice, the use row records that the credential
 // actually crossed a plaintext leg (the SMTP arm's `tls_opt_out` convention).
-describe("DatabaseInjector tls_opt_out audit detail (E81)", () => {
+describe("DatabaseInjector tls_opt_out audit detail", () => {
   function loggerSpy(): { log: ReturnType<typeof vi.fn>; logger: AuditLogger } {
     const log = vi.fn();
     return { log, logger: { log } as unknown as AuditLogger };
@@ -129,10 +129,10 @@ describe("DatabaseInjector tls_opt_out audit detail (E81)", () => {
   });
 });
 
-// E70: the redaction the injector already performed is invisible in the wire
+// The redaction the injector already performed is invisible in the wire
 // result (that is the point), so the success row is the only place a reader can
 // learn that something was scrubbed out of it.
-describe("DatabaseInjector sanitized audit detail (E70)", () => {
+describe("DatabaseInjector sanitized audit detail", () => {
   function loggerSpy(): { log: ReturnType<typeof vi.fn>; logger: AuditLogger } {
     const log = vi.fn();
     return { log, logger: { log } as unknown as AuditLogger };

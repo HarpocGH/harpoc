@@ -5,7 +5,7 @@ import { checkScope } from "../middleware/scope.js";
 import { callerOf } from "../utils/caller.js";
 import { schemaValidationError } from "../utils/schema-error.js";
 
-/** A query number read as `1*DIGIT`, or its text handed on for the schema to refuse (C-12). */
+/** A query number read as `1*DIGIT`, or its text handed on for the schema to refuse. */
 function decimalQuery(value: string | undefined): number | string | undefined {
   if (!value) return undefined;
   return isDecimalInteger(value) ? Number(value) : value;
@@ -56,7 +56,7 @@ export function createAuditRoutes(): Hono<HarpocEnv> {
 
     // The permission dimension alone is not the token's scope: a project- or
     // name-pattern-scoped admin token must not read audit detail for secrets it
-    // cannot address (L10).
+    // cannot address.
     const events = engine.queryAudit(
       {
         secretId: parsed.data.secret_id,

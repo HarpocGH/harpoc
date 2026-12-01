@@ -216,27 +216,27 @@ describe("AuditEventType agent governance values (v1.4)", () => {
   });
 });
 
-describe("ErrorCode deployment model B values (B1)", () => {
+describe("ErrorCode deployment model B values (REST mode and session mode)", () => {
   it("ErrorCode carries the REST-mode refusal and the reserved session-mode conflict", () => {
     expect(ErrorCode.REST_MODE_UNSUPPORTED).toBe("REST_MODE_UNSUPPORTED");
     expect(ErrorCode.SESSION_MODE_CONFLICT).toBe("SESSION_MODE_CONFLICT");
   });
 });
 
-describe("ErrorCode deployment model B values (B2)", () => {
+describe("ErrorCode deployment model B values (egress proxy placeholder and upstream)", () => {
   it("ErrorCode carries the egress proxy's placeholder refusal and upstream failure", () => {
     expect(ErrorCode.PROXY_PLACEHOLDER_DENIED).toBe("PROXY_PLACEHOLDER_DENIED");
     expect(ErrorCode.PROXY_UPSTREAM_FAILED).toBe("PROXY_UPSTREAM_FAILED");
   });
 });
 
-describe("ErrorCode deployment model B values (B3)", () => {
+describe("ErrorCode deployment model B values (agent socket)", () => {
   it("ErrorCode carries the agent socket's unbound-signature refusal", () => {
     expect(ErrorCode.SSH_AGENT_UNBOUND).toBe("SSH_AGENT_UNBOUND");
   });
 });
 
-describe("AuditEventType deployment model B values (B4)", () => {
+describe("AuditEventType deployment model B values", () => {
   it("AuditEventType carries the unlock-key slot's enrol and revoke events", () => {
     expect(AuditEventType.VAULT_UNLOCK_KEY_ENROLL).toBe("vault.unlock_key.enroll");
     expect(AuditEventType.VAULT_UNLOCK_KEY_REVOKE).toBe("vault.unlock_key.revoke");
@@ -249,7 +249,7 @@ describe("AuditEventType backup values", () => {
   });
 });
 
-describe("ErrorCode deployment model B values (B4)", () => {
+describe("ErrorCode deployment model B values (unlock-key slot)", () => {
   it("ErrorCode carries the unlock-key slot's four refusals", () => {
     expect(ErrorCode.INVALID_UNLOCK_KEY).toBe("INVALID_UNLOCK_KEY");
     expect(ErrorCode.UNLOCK_KEY_NOT_ENROLLED).toBe("UNLOCK_KEY_NOT_ENROLLED");
@@ -258,13 +258,13 @@ describe("ErrorCode deployment model B values (B4)", () => {
   });
 });
 
-describe("ErrorCode deployment model B values (B8)", () => {
+describe("ErrorCode deployment model B values (proxy CONNECT)", () => {
   it("ErrorCode carries the CONNECT refusal of a host outside the Harpoc CA", () => {
     expect(ErrorCode.PROXY_CONNECT_DENIED).toBe("PROXY_CONNECT_DENIED");
   });
 });
 
-describe("AuditEventType audit completeness values (A1)", () => {
+describe("AuditEventType audit completeness values", () => {
   it("AuditEventType carries the vault's read event", () => {
     expect(AuditEventType.VAULT_READ).toBe("vault.read");
   });

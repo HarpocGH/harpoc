@@ -32,13 +32,13 @@ import {
 silenceAuditLines();
 
 /**
- * Security posture of the OAuth and certificate surfaces (Phase 10): the two
- * secret kinds this tranche wired both hold material an LLM must never see — a
+ * Security posture of the OAuth and certificate surfaces: the two
+ * secret kinds both hold material an LLM must never see — a
  * client secret, a refresh token, a certificate's private key. The pins here
  * are about what leaves the vault rather than what it stores:
  *
  * 1. the MCP tool contract offers no place to put a client secret — nor an
- *    http-01 bind port (D1) — and a smuggled client secret is dropped rather
+ *    http-01 bind port — and a smuggled client secret is dropped rather
  *    than exchanged. The port half is pinned here as the advertised key set
  *    only; that a smuggled `http_port` is dropped rather than bound is
  *    mcp-server's own `renew-certificate.test.ts`, which can observe the
@@ -49,7 +49,7 @@ silenceAuditLines();
  *    vault's own key accessor as the positive controls that prove the needles
  *    are the live values;
  * 3. the audit trail gets the same sweep;
- * 4. the two expiring-status projections (D5) hand out exactly their metadata
+ * 4. the two expiring-status projections hand out exactly their metadata
  *    key set, over the engine and over `check_secret_health`, which is the one
  *    wired surface that serializes them;
  * 5. an MCP client_credentials flow collects the client secret out of band
@@ -98,7 +98,7 @@ const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 86_400_000;
 
 /**
- * The `start_oauth_flow` input contract as Task 6 shipped it: ten keys, all of
+ * The `start_oauth_flow` input contract: ten keys, all of
  * them public metadata. `client_secret` is absent by construction — a
  * confidential client's secret is collected out-of-band — while the REST
  * authorize schema does accept one, because REST is the trusted admin path.
@@ -150,7 +150,7 @@ function windowDaysCovering(certPem: string): number {
 }
 
 /**
- * `EXPIRED_CERT_PEM`, not the long-lived `CERT_PEM` above, drives this: the D5
+ * `EXPIRED_CERT_PEM`, not the long-lived `CERT_PEM` above, drives this: the
  * certificate projection only reports rows inside their own renewal window,
  * and the store casts a 366-day net before that filter — so a decade-out
  * fixture can never land in it, whatever `renew_before_days` says. The
@@ -325,7 +325,7 @@ describe("OAuth and certificate security posture across the wired surfaces", () 
     expect(renew).toBeDefined();
     expect(Object.keys(renew?.inputSchema.properties ?? {})).toEqual(["handle"]);
 
-    // Since 2026-09-02 (B23) the REST renew route reads no body either: the
+    // The REST renew route reads no body either: the
     // http-01 responder's port is chosen on the CLI alone (`cert renew
     // --http-port`, `server start --cert-renew-port`) — what an agent may ask
     // for and what a REST client may ask for are now the same thing.
@@ -615,7 +615,7 @@ describe("OAuth and certificate security posture across the wired surfaces", () 
     expect(leaks).toEqual([]);
   });
 
-  it("5. the expiring-status projections are metadata only (D5)", () => {
+  it("5. the expiring-status projections are metadata only", () => {
     const oauthItems = vault.engine.getExpiringOAuthTokenStatuses(HOUR_MS);
     // The smuggle flow created no secret, so nothing of it is expiring.
     expect(oauthItems.map((i) => i.name).sort()).toEqual([AC_NAME, CC_NAME].sort());
@@ -656,14 +656,13 @@ describe("OAuth and certificate security posture across the wired surfaces", () 
     expect(health.certificates_nearing_renewal).toEqual(certItems);
   });
 
-  // I33 (test-review-2026-10-09), S2 (code-review-2026-10-15): the MCP
-  // client_credentials path completed on the real engine — the client secret is
-  // collected out of band through the one-time loopback form a URL-mode
+  // The MCP client_credentials path completed on the real engine — the client
+  // secret is collected out of band through the one-time loopback form a URL-mode
   // elicitation names, then the manager creates the secret once, exchanges and
   // completes. The one `oauth.authorize` row carries the launch token's
   // principal and the in-process / stdio interface `mcp` (Streamable HTTP would
   // be `mcp-http`).
-  it("6. an MCP client_credentials flow collects the secret first and completes with one attributed oauth.authorize row (S2)", async () => {
+  it("6. an MCP client_credentials flow collects the secret first and completes with one attributed oauth.authorize row", async () => {
     mock.setNextTokens({ access_token: MCP_CC_ACCESS_TOKEN, expires_in: 86_400 });
     const providerCalls = mock.requests.length;
     const session = await connectInMemoryClient(
@@ -748,7 +747,7 @@ describe("OAuth and certificate security posture across the wired surfaces", () 
     });
   });
 
-  it("7. a declined MCP client_credentials collection creates nothing: no secret, no oauth.authorize row, no provider call (S2)", async () => {
+  it("7. a declined MCP client_credentials collection creates nothing: no secret, no oauth.authorize row, no provider call", async () => {
     const providerCalls = mock.requests.length;
     const session = await connectInMemoryClient(
       createMcpServer({ engine: vault.engine, launchToken: token }),
@@ -790,8 +789,8 @@ describe("OAuth and certificate security posture across the wired surfaces", () 
 });
 
 /**
- * Renewal-daemon scope (10F): the `auto_renew: false → skipped` tick is already
- * pinned by `packages/cert-manager/src/renewal-scheduler.test.ts:92` ("tick
+ * Renewal-daemon scope: the `auto_renew: false → skipped` tick is already
+ * pinned by `packages/cert-manager/src/renewal-scheduler.test.ts` ("tick
  * renews only auto_renew rows inside their per-row window") — four
  * `CertificateRow`-shaped rows through one `tick()`, the `auto_renew: false`
  * row one day from expiry, and the spy renewer called for the auto-renew rows
@@ -799,16 +798,16 @@ describe("OAuth and certificate security posture across the wired surfaces", () 
  */
 
 /**
- * Injection-boundary scope (10F): that response redaction covers the *freshly
+ * Injection-boundary scope: that response redaction covers the *freshly
  * fetched* OAuth access token — the one `use_secret` actually injects — is
- * pinned by `oauth-lifecycle.test.ts:227-229`, where the refreshed token
+ * pinned by `oauth-lifecycle.test.ts`, where the refreshed token
  * reaches the sink's `Authorization` header while neither it nor the token it
  * replaced appears in the REST response body. That test owns the injection
  * path end to end (policy, sink, refresh accounting); not duplicated here.
  */
 
 /**
- * SDK status scope (10F): the certificate-status projection is swept for PEM
+ * SDK status scope: the certificate-status projection is swept for PEM
  * armor over both SDK clients in `cert-lifecycle.test.ts` (test 2, "both SDK
  * clients report the same status REST does, and neither leaks PEM"), which also
  * pins them equal to the REST payload. The sweeps here cover the SDK only where

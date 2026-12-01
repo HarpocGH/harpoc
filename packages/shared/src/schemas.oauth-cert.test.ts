@@ -405,7 +405,7 @@ describe("certificateImportSchema", () => {
 // attachCertificateRequestSchema
 // ---------------------------------------------------------------------------
 
-// M-P3-11 (test-review-2026-10-09): the attach step's body — the issued
+// The attach step's body — the issued
 // certificate and its optional chain; the private key stays in the vault.
 describe("attachCertificateRequestSchema", () => {
   const certPem = "-----BEGIN CERTIFICATE-----\nMIIEvQ...\n-----END CERTIFICATE-----";

@@ -33,7 +33,7 @@ vi.mock("node:fs", async (importOriginal) => {
 // On Windows the ephemeral agent listens on a named pipe, which only the native
 // Win32-OpenSSH client consumes through SSH_AUTH_SOCK; an MSYS build (the
 // Git-bundled ssh a Git-Bash PATH resolves first) finds no agent and is refused
-// before any spawn (D58). The sftp injector resolves the bare name against the process
+// before any spawn. The sftp injector resolves the bare name against the process
 // PATH itself, so the native directory has to lead there, not only in the allowlist
 // entry this suite pins (ssh-live-auth.test.ts pins the same client for the same reason).
 preferNativeSsh();
@@ -432,7 +432,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
     expect(existsSync(batchPath)).toBe(false);
   });
 
-  // I8: the agent's socket is serving at spawn and gone once the call settles.
+  // The agent's socket is serving at spawn and gone once the call settles.
   it("disposes the agent's socket once the call resolves", async () => {
     let sock = "";
     let servingAtSpawn = false;
@@ -568,7 +568,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
       expect(content).toBe('ls -l "/srv/reports"\n');
     });
 
-    // Guard-flip pin (brief Step 4): dropping the quote-refusal in
+    // Guard-flip pin: dropping the quote-refusal in
     // `quotePath` makes this test red — the batch file would otherwise
     // carry an unescapable, desync-able quote inside a quoted token.
     it("refuses a double-quote inside a path before any temp file is written", async () => {
@@ -583,7 +583,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
       expect(spawnMock).not.toHaveBeenCalled();
     });
 
-    // Review finding (Important 1): quoting alone does not neutralize a
+    // Quoting alone does not neutralize a
     // leading '-'. OpenSSH sftp's batch reader (makeargv) strips the
     // surrounding quotes during tokenization, and only THEN does
     // parse_getput_flags/parse_ls_flags run getopt(3) over the result — so a
@@ -628,7 +628,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
       expect(spawnMock).not.toHaveBeenCalled();
     });
 
-    // Review finding (Important 1), same tokenizer-desync family the quote
+    // The same tokenizer-desync family the quote
     // refusal exists to prevent: a trailing '\' immediately before the
     // closing '"' consumes that quote inside a double-quoted batch token,
     // merging this token with whatever follows and silently retargeting the
@@ -645,7 +645,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
       expect(spawnMock).not.toHaveBeenCalled();
     });
 
-    // Review finding (Important 1): core never re-validates a caller-supplied
+    // Core never re-validates a caller-supplied
     // action against the schema inside `useSecret` — this makes the
     // injector's own control-character/newline defense symmetric with the
     // quote and leading-dash checks rather than relying solely on the schema
@@ -858,7 +858,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
     expect(result.result).not.toHaveProperty("descendant_sweep");
   });
 
-  it("carries the spawn tier on the envelope as treeKill (2026-09-10)", async () => {
+  it("carries the spawn tier on the envelope as treeKill", async () => {
     spawnMock.mockResolvedValue({ ...OK_RESULT, tree_kill: "job" });
 
     const result = await executeSftpAction(
@@ -886,7 +886,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
     expect("treeKill" in result).toBe(false);
   });
 
-  it("threads the policy's strict tree exit into the seam and onto the envelope (D2, 2026-09-10)", async () => {
+  it("threads the policy's strict tree exit into the seam and onto the envelope", async () => {
     spawnMock.mockResolvedValue({ ...OK_RESULT, strict_tree_exit: true });
 
     const result = await executeSftpAction(
@@ -916,7 +916,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
     expect("strictTreeExit" in result).toBe(false);
   });
 
-  it("carries the isolation tiers the spawn ran under on the envelope, never the wire result (2026-10-14)", async () => {
+  it("carries the isolation tiers the spawn ran under on the envelope, never the wire result", async () => {
     spawnMock.mockResolvedValue({
       ...OK_RESULT,
       isolation_mechanism: "unshare",
@@ -1094,7 +1094,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
 });
 
 describe.runIf(process.platform === "win32")(
-  "executeSftpAction refuses an MSYS/Cygwin sftp client (D58)",
+  "executeSftpAction refuses an MSYS/Cygwin sftp client",
   () => {
     const spawnMock = vi.mocked(spawnCaptured);
     let fixtureDir: string;

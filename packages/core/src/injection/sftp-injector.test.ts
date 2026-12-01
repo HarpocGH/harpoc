@@ -324,7 +324,7 @@ describe("a non-string remote_path or local_path of an unparsed caller is refuse
 });
 
 describe("buildSftpAuditDetails", () => {
-  it("names host, operation and remote/local paths from the action (design §7.2)", () => {
+  it("names host, operation and remote/local paths from the action", () => {
     expect(
       buildSftpAuditDetails(
         {
@@ -365,7 +365,7 @@ describe("buildSftpAuditDetails", () => {
     expect(buildSftpAuditDetails(ACTION, policy()).port).toBeNull();
   });
 
-  it("carries the policy's isolation flags on every row — the posture the other spawned contexts record (2026-10-14)", () => {
+  it("carries the policy's isolation flags on every row — the posture the other spawned contexts record", () => {
     expect(
       buildSftpAuditDetails(ACTION, policy({ network_isolation: true, fs_isolation: true })),
     ).toMatchObject({ network_isolation: true, fs_isolation: true });

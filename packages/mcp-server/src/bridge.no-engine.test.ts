@@ -4,7 +4,7 @@ import { VaultState } from "@harpoc/shared";
 import { createBridgeServer } from "./bridge.js";
 import { connectInMemoryClient } from "@harpoc/test-utils";
 
-// The bridge's module graph never loads the engine (B1): any import of
+// The bridge's module graph never loads the engine: any import of
 // `@harpoc/core` — by `bridge.ts` or anything it imports — runs this factory,
 // and the factory's throw fails this file's import before a case runs. The
 // built binary's twin is `index.spawn.test.ts`'s resolve-hook tripwire.
@@ -12,7 +12,7 @@ vi.mock("@harpoc/core", () => {
   throw new Error("@harpoc/core was loaded on the bridge path");
 });
 
-describe("createBridgeServer without @harpoc/core (B1)", () => {
+describe("createBridgeServer without @harpoc/core", () => {
   it("serves tools and resources with the engine module unloadable", async () => {
     const client = {
       listSecrets: vi.fn().mockResolvedValue([]),

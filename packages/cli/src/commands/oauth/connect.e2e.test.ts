@@ -9,7 +9,7 @@ import { createEngine, loadUnlockedEngine } from "../../utils/vault-loader.js";
 import { registerOAuthConnectCommand } from "./connect.js";
 import { buildCli, spyCli, type CliSpies } from "../../__fixtures__/cli-harness.js";
 
-// Only defaultOpenBrowser is replaced (F9 tests); everything else stays real.
+// Only defaultOpenBrowser is replaced (the --open tests); everything else stays real.
 const openBrowserMock = vi.hoisted(() => vi.fn());
 vi.mock("@harpoc/oauth-proxy", async (importOriginal) => {
   const original = await importOriginal<typeof import("@harpoc/oauth-proxy")>();
@@ -277,7 +277,7 @@ describe("oauth connect e2e (real engine, real OAuthManager, loopback fake provi
     expect(stderrText).toContain("OAUTH_CALLBACK_TIMEOUT");
   });
 
-  it("re-running connect after a failed flow resumes the PENDING secret (review fix F6)", async () => {
+  it("re-running connect after a failed flow resumes the PENDING secret", async () => {
     tokenHandler = (_req, res) => {
       res.writeHead(401, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: "invalid_client" }));
@@ -328,7 +328,7 @@ describe("oauth connect e2e (real engine, real OAuthManager, loopback fake provi
     }
   });
 
-  it("--timeout bounds the device wait: exit 1, poll cancelled, secret PENDING (review fix F7)", async () => {
+  it("--timeout bounds the device wait: exit 1, poll cancelled, secret PENDING", async () => {
     deviceHandler = (_req, res) => {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(
@@ -394,7 +394,7 @@ describe("oauth connect e2e (real engine, real OAuthManager, loopback fake provi
     }
   }, 15_000);
 
-  it("--open browser failure warns and the flow still completes (review fix F9)", async () => {
+  it("--open browser failure warns and the flow still completes", async () => {
     openBrowserMock.mockRejectedValue(new Error("xdg-open missing"));
 
     await run([

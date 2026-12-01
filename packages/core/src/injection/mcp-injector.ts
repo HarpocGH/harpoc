@@ -61,10 +61,10 @@ interface McpSdk {
 }
 
 /**
- * What the stdio transport spawns (thesis §4.5.3 layer 4, D51): the
+ * What the stdio transport spawns (thesis §4.5.3 layer 4): the
  * allowlist-resolved command bare, or the platform isolation wrapper carrying
- * it as the payload, with the win32 job wrapper around whatever that produced
- * (D4, 2026-09-10). `isolation` is the posture the child is spawned with,
+ * it as the payload, with the win32 job wrapper around whatever that produced.
+ * `isolation` is the posture the child is spawned with,
  * recorded on the registry entry so a dimension demanded later — from this
  * process or another — is noticed on the next call; `treeKill` is the tier
  * that ends the child's tree, absent where neither applies (off win32). On an
@@ -72,7 +72,7 @@ interface McpSdk {
  * the child, as before" — the transport's close is `stdin.end` → `SIGTERM` →
  * `SIGKILL` on the child alone, and it runs no taskkill and no sweep.
  * `strictTreeExit` is set when the policy's strict tree exit applied to the
- * launch (D2, 2026-09-10) — the mode the wrapper ran in on win32, the detached
+ * launch — the mode the wrapper ran in on win32, the detached
  * group on POSIX.
  */
 interface StdioLaunch {
@@ -331,7 +331,7 @@ export class McpInjector {
       stdioTransport?.killSync();
       void client.close().catch(() => undefined);
       dispose?.();
-      // The wrapper's own failure is a spawn that never ran (note 1, 2026-09-10):
+      // The wrapper's own failure is a spawn that never ran:
       // the ENOENT twin, not a crash — the transport recorded the marker line
       // before onclose fired, so it is readable here.
       const wrapperFailure = stdioTransport?.exitInfo?.wrapper_failure;
@@ -342,8 +342,7 @@ export class McpInjector {
             // chooses it. Bounded where it is built (the transport) and given
             // the crash row's own treatment here — exact-value redaction plus
             // the guard's pattern pass — because this message reaches the model
-            // as tool-result text and the REST client as an error body (I4; I1,
-            // 2026-09-10).
+            // as tool-result text and the REST client as an error body.
             wrapperFailureDetail(wrapperFailure, valueStr),
           )
         : err;
@@ -420,7 +419,7 @@ export class McpInjector {
     }
 
     // The spawn is the credential-injection moment — attributed to the
-    // invocation that triggered it (D5). Crash/terminate rows stay
+    // invocation that triggered it. Crash/terminate rows stay
     // unattributed: no requesting principal exists for those paths.
     this.auditLogger?.log(
       withAttribution(
@@ -435,7 +434,7 @@ export class McpInjector {
                   // The configured command stays the audited one; the pid is
                   // the process the vault holds — under bwrap the monitor's,
                   // under the job wrapper the wrapper's — which is the kill
-                  // target (D51; 2026-09-10).
+                  // target.
                   command: config.command,
                   pid: stdioTransport?.pid ?? null,
                   ...(launch?.networkMechanism
@@ -475,8 +474,8 @@ export class McpInjector {
 
   /**
    * The stdio launch argv — bare, or wrapped in the platform isolation
-   * wrappers when the policy demands a dimension (thesis §4.5.3 layer 4,
-   * D51). Resolved on every call right after the allowlist match, like the
+   * wrappers when the policy demands a dimension (thesis §4.5.3 layer 4).
+   * Resolved on every call right after the allowlist match, like the
    * match itself (complete mediation; a successful probe is cached by the
    * resolvers), and applied at the spawn. Fail closed: a host that cannot
    * deliver a demanded dimension refuses before any acquire — and a live
@@ -486,7 +485,7 @@ export class McpInjector {
    * keeps precedence on the terminate; the audit row carries every demanded
    * flag; the error code is the composer's (the filesystem dimension is
    * resolved first off darwin). The win32 job wrapper then goes around
-   * whatever that produced (D4, 2026-09-10) — the outermost layer on every
+   * whatever that produced — the outermost layer on every
    * launch path, the un-isolated one included, so `close()` takes the whole
    * tree; where the tier is unavailable the launch records the `taskkill`
    * tier on win32 and nothing off it.
@@ -538,9 +537,9 @@ export class McpInjector {
         throw err;
       }
     }
-    // The job wrapper is the outermost layer (D4, 2026-09-10): killing it
+    // The job wrapper is the outermost layer: killing it
     // takes the isolation monitor and the payload alike, in the mode the
-    // policy asks for (D2). Off win32 it is a miss.
+    // policy asks for. Off win32 it is a miss.
     const strict = policy.strict_tree_exit === true;
     const job = await wrapInJob(launch.command, launch.args, strict ? "strict" : "keep");
     if (job.mechanism === "job") {
@@ -554,7 +553,7 @@ export class McpInjector {
     }
     if (process.platform === "win32") {
       if (strict) {
-        // No job, no strict launch (D2): refused before the spawn, audited
+        // No job, no strict launch: refused before the spawn, audited
         // like the isolation refusals above; a live keep-mode child is taken
         // down first so the demand is not left half-met.
         await this.registry.terminate(secretId, "strict_tree_exit_enabled", attribution);
@@ -632,7 +631,7 @@ export class McpInjector {
         if (entry.crashed) {
           const exit = entry.stdioTransport?.exitInfo ?? null;
           if (exit?.wrapper_failure !== undefined)
-            // Bounded at the transport, then the crash row's treatment (I1).
+            // Bounded at the transport, then the crash row's treatment.
             return VaultError.mcpConnectFailed(
               server,
               wrapperFailureDetail(exit.wrapper_failure, valueStr),

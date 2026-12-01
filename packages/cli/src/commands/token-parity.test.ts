@@ -198,7 +198,7 @@ interface Row {
   callerArg?: Partial<Record<keyof typeof mockEngine, number>>;
 }
 
-// No "secret use" row: use predates this tranche and is pinned in secret/use.test.ts.
+// No "secret use" row: use is pinned in secret/use.test.ts.
 const ROWS: Row[] = [
   { argv: ["secret", "list"], permission: "list", call: "listSecrets" },
   { argv: ["secret", "get", "secret://k"], permission: "read", call: "getSecretInfo" },
@@ -371,7 +371,7 @@ const ROWS: Row[] = [
     call: "renewCertificate",
     resolve: AuditEventType.CERT_RENEW,
   },
-  // M-P3-11 (test-review-2026-10-09): the attach step writes through the engine
+  // The attach step writes through the engine
   // directly — `rotate` on the handle, the cert.issue event type, the caller on
   // the write and on the status read.
   {
@@ -479,7 +479,7 @@ const FIXTURE_PATH_TITLES = new Map([
 const titled = (rows: Row[]): [string, Row][] =>
   rows.map((row) => [row.argv.map((arg) => FIXTURE_PATH_TITLES.get(arg) ?? arg).join(" "), row]);
 
-describe("token permission map (Task 9 pin)", () => {
+describe("token permission map", () => {
   let spies: CliSpies;
   let stdoutWriteSpy: MockInstance;
 
@@ -595,7 +595,7 @@ describe("token permission map (Task 9 pin)", () => {
         expect(PROBES[call]).not.toHaveBeenCalled();
       });
 
-      it("writes the refusal's access.denied row once, under the command's path (A8)", async () => {
+      it("writes the refusal's access.denied row once, under the command's path", async () => {
         mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: [] }));
         await expect(run([...argv, "--token", "jwt-value"])).rejects.toThrow("process.exit");
         expect(mockEngine.auditScopeRefusal.mock.calls).toEqual([
@@ -615,7 +615,7 @@ describe("token permission map (Task 9 pin)", () => {
       });
 
       if (resolve !== undefined) {
-        it("resolves the handle with the token's caller and the command's event type (D2b)", async () => {
+        it("resolves the handle with the token's caller and the command's event type", async () => {
           mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: [permission] }));
           await run([...argv, "--token", "jwt-value"]);
           const caller = expect.objectContaining({
@@ -636,7 +636,7 @@ describe("token permission map (Task 9 pin)", () => {
   describe.each(titled(ROWS.filter((row) => row.callerArg !== undefined)))(
     "token caller threading: %s",
     (_title, { argv, permission, callerArg }) => {
-      it("passes the token's caller to every engine call the command makes (I26)", async () => {
+      it("passes the token's caller to every engine call the command makes", async () => {
         mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: [permission] }));
         await run([...argv, "--token", "jwt-value"]);
         const entries = Object.entries(callerArg ?? {}) as [keyof typeof mockEngine, number][];

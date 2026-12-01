@@ -37,7 +37,7 @@ import type { TempSshFile } from "./ssh-common.js";
 import type { TreeKillMechanism } from "./win32-job-wrapper.js";
 
 /**
- * Metadata-only audit projection of an SFTP operation (design §7.2) — never a
+ * Metadata-only audit projection of an SFTP operation — never a
  * credential or file content. Every field the builder writes is request- or
  * policy-derived (available before the operation runs), so the same projection
  * covers both a successful use and a denial: `buildSftpAuditDetails` needs only
@@ -56,7 +56,7 @@ export interface SftpAuditDetails {
   port: number | null;
   remote_path?: string;
   local_path: string | null;
-  /** The policy's network-isolation demand — on every row, like git's and ssh's (2026-10-14). */
+  /** The policy's network-isolation demand — on every row, like git's and ssh's. */
   network_isolation: boolean;
   /** Present on a spawned row when the network tier delivered the demand. */
   isolation_mechanism?: NetworkIsolationMechanism;
@@ -64,13 +64,13 @@ export interface SftpAuditDetails {
   fs_isolation: boolean;
   /** Present on a spawned row when the filesystem tier delivered the demand. */
   fs_isolation_mechanism?: FsIsolationMechanism;
-  /** Present only when the credential redaction changed the captured output (E70). */
+  /** Present only when the credential redaction changed the captured output. */
   sanitized?: true;
-  /** Present only when the win32 descendant sweep ran after a timed-out spawn (2026-09-08). */
+  /** Present only when the win32 descendant sweep ran after a timed-out spawn. */
   descendant_sweep?: { killed: number; failed: boolean };
-  /** The win32 spawn tier (2026-09-10): the job wrapper, or the taskkill + sweep path behind it. */
+  /** The win32 spawn tier: the job wrapper, or the taskkill + sweep path behind it. */
   tree_kill?: TreeKillMechanism;
-  /** Present when the policy's strict tree exit applied to the spawn (D2, 2026-09-10). */
+  /** Present when the policy's strict tree exit applied to the spawn. */
   strict_tree_exit?: true;
 }
 
@@ -89,9 +89,9 @@ export interface SftpExecution {
   descendantSweep?: { killed: number; failed: boolean };
   /** Set only on win32 — the spawn tier; rides the audit row, never the wire result. */
   treeKill?: TreeKillMechanism;
-  /** Present when the policy's strict tree exit applied to the spawn (D2, 2026-09-10). */
+  /** Present when the policy's strict tree exit applied to the spawn. */
   strictTreeExit?: true;
-  /** The network tier that delivered the policy's demand — rides the audit row, never the wire result (2026-10-14). */
+  /** The network tier that delivered the policy's demand — rides the audit row, never the wire result. */
   isolationMechanism?: NetworkIsolationMechanism;
   /** The filesystem tier that delivered the policy's demand — rides the audit row, never the wire result. */
   fsIsolationMechanism?: FsIsolationMechanism;
@@ -122,7 +122,7 @@ const LOCAL_FILE_OPERATIONS: readonly string[] = ["upload", "download"];
 
 /**
  * Write the single scripted sftp command to a 0600 batch file in a 0700 temp
- * directory (design §6.4) — sftp's own argv carries no path at all beyond the
+ * directory — sftp's own argv carries no path at all beyond the
  * batch file itself, so the vault-authored command is the only thing that
  * reaches the transfer.
  */
@@ -204,7 +204,7 @@ function requireLocalPath(action: SftpAction): string {
 }
 
 /**
- * The single scripted sftp command for the action's operation (design §6.4);
+ * The single scripted sftp command for the action's operation;
  * an upload or download names `resolvedLocal`, the path `resolveSftpLocalPath`
  * judged, never the caller's spelling.
  */
@@ -310,7 +310,7 @@ export async function executeSftpAction(
   }
 
   // Pinned host keys are required — no trust-on-first-use. SFTP reuses the
-  // SSH known_hosts list unchanged (design §5.5).
+  // SSH known_hosts list unchanged.
   const knownHosts = config?.ssh?.known_hosts;
   if (!knownHosts || knownHosts.length === 0) {
     throw VaultError.sshNotConfigured();

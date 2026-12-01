@@ -70,7 +70,7 @@ function useRealEngine(): void {
   });
 }
 
-describe("B26: client_secret_basic with no client secret is refused at flow start", () => {
+describe("client_secret_basic with no client secret is refused at flow start", () => {
   useRealEngine();
 
   const MESSAGE =
@@ -311,7 +311,7 @@ describe("OAuthManager.startDeviceCode", () => {
   });
 });
 
-describe("OAuthManager device-code background poll lifecycle (code review Low O3)", () => {
+describe("OAuthManager device-code background poll lifecycle", () => {
   useRealEngine();
 
   function pendingDeviceHandlers(): { tokenHits: () => number; release: () => void } {
@@ -470,7 +470,7 @@ describe("OAuthManager device-code background poll lifecycle (code review Low O3
 });
 
 // ---------------------------------------------------------------------------
-// Deferred authorization-code start (D9) + caller threading
+// Deferred authorization-code start + caller threading
 // ---------------------------------------------------------------------------
 
 describe("OAuthManager.startAuthorizationCodeDeferred", () => {
@@ -526,8 +526,8 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
     );
   });
 
-  // I34 (test-review-2026-10-09): `oauth connect --redirect-uri` reaches the
-  // config as `redirect_uri` (U4); the manager tells the provider exactly that
+  // `oauth connect --redirect-uri` reaches the
+  // config as `redirect_uri`; the manager tells the provider exactly that
   // URL — in the authorization URL and in the code exchange. An http loopback
   // override is where the callback server itself listens (its port and path);
   // any other override is a forwarder's address, and the callback server keeps
@@ -561,7 +561,7 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
     expect(res.status).toBe(200);
   }
 
-  it("a non-loopback redirect_uri override is exactly the URL in the authorization URL and the code exchange while the callback server keeps its own port and path (I34; the forwarder contract)", async () => {
+  it("a non-loopback redirect_uri override is exactly the URL in the authorization URL and the code exchange while the callback server keeps its own port and path (the forwarder contract)", async () => {
     const override = "https://relay.example/cb";
     const tokenBodies = recordTokenRequestBodies();
     const startSpy = vi.spyOn(CallbackServer.prototype, "start");
@@ -698,7 +698,7 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
     }
   });
 
-  it("without an override, both legs carry the default http://localhost:<bound port>/oauth/callback (I34 control)", async () => {
+  it("without an override, both legs carry the default http://localhost:<bound port>/oauth/callback (control)", async () => {
     const tokenBodies = recordTokenRequestBodies();
     const startSpy = vi.spyOn(CallbackServer.prototype, "start");
     try {
@@ -847,7 +847,7 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
   });
 });
 
-describe("OAuthManager caller threading (D9)", () => {
+describe("OAuthManager caller threading", () => {
   const caller: CallerContext = {
     principal_type: "agent",
     principal_id: "agent-7",

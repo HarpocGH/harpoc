@@ -100,7 +100,7 @@ describe("health routes", () => {
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.INVALID_TOKEN);
   });
 
-  it("GET /api/v1/health/expiring on a sealed vault is 503 VAULT_LOCKED — the auth middleware refuses before the route (B19)", async () => {
+  it("GET /api/v1/health/expiring on a sealed vault is 503 VAULT_LOCKED — the auth middleware refuses before the route", async () => {
     const { app, engine } = createTestApp(VaultState.SEALED);
     engine.verifyToken.mockImplementation(() => {
       throw VaultError.vaultLocked();
@@ -201,7 +201,7 @@ describe("health routes", () => {
 
     const res = await app.request("/api/v1/health/expiring", { headers: AUTH });
     expect(res.status).toBe(200);
-    // W2: the caller rides along so the engine can drop policy-gated secrets
+    // The caller rides along so the engine can drop policy-gated secrets
     // the token may not enumerate; the project stays the token-scope floor.
     expect(engine.listSecrets).toHaveBeenCalledWith("proj-a", {
       principal_type: "agent",

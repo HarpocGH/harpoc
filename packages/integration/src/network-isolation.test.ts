@@ -25,7 +25,7 @@ import { expectAbsent } from "@harpoc/test-utils";
  * Network isolation e2e (thesis §4.5.3 layer 4).
  *
  * The real-kernel proof: a credentialed child spawned under an isolation
- * policy must not reach even a loopback listener (D5 — loopback stays
+ * policy must not reach even a loopback listener (loopback stays
  * blocked), while the identical un-isolated control does. Linux exercises
  * `unshare -rn` (or the bwrap tier behind it, whose fresh namespace carries an
  * empty loopback of its own — the connect is refused instead of unreachable,
@@ -121,7 +121,7 @@ describe.skipIf(!posixWithIsolation)("network isolation — real kernel (Linux/m
     }
   });
 
-  it("isolated: the credentialed child cannot reach even loopback (D5)", async (ctx) => {
+  it("isolated: the credentialed child cannot reach even loopback", async (ctx) => {
     if (!available) return ctx.skip();
     const { vault, handle } = await setupVault(true);
     try {
@@ -146,14 +146,14 @@ describe.skipIf(!posixWithIsolation)("network isolation — real kernel (Linux/m
   });
 });
 
-// M-P2-20 (test-review-2026-10-09): git, ssh and sftp spawn their own clients
+// git, ssh and sftp spawn their own clients
 // through the same seam, and under network_isolation that client must not
 // reach a loopback listener the identical un-isolated action does reach. The
 // listener accepts and closes, so the control fails on the protocol (git: an
 // empty reply; ssh and sftp: the banner exchange cut) and the isolated client
 // on the kernel: told apart by the listener's connection count, the client's
 // own connect-failure line and the row's isolation posture — every row carries
-// the policy's flags (sftp's since 2026-10-14); git's and ssh's result rows the
+// the policy's flags; git's and ssh's result rows the
 // mechanism too, while sftp's connect refusal is thrown after the spawn, so its
 // row is the engine's refusal row: the flags, no mechanism, and the error
 // SSH_CONNECT_FAILED either way.
@@ -213,154 +213,149 @@ const CELLS: IsolationCell[] = [
   },
 ];
 
-describe.skipIf(!posixWithIsolation)(
-  "network isolation — real kernel, git / ssh / sftp (M-P2-20)",
-  () => {
-    let listener: TcpServer;
-    let port: number;
-    let connections = 0;
-    let available = false;
-    let localDir: string;
+describe.skipIf(!posixWithIsolation)("network isolation — real kernel, git / ssh / sftp", () => {
+  let listener: TcpServer;
+  let port: number;
+  let connections = 0;
+  let available = false;
+  let localDir: string;
 
-    beforeAll(async () => {
-      localDir = realpathSync(mkdtempSync(join(tmpdir(), "harpoc-netiso-sftp-")));
-      let probeError: unknown;
-      try {
-        await requireNetworkIsolation("/bin/true", []);
-        available = true;
-      } catch (err) {
-        probeError = err;
-        available = false;
-      }
-      assertTierAvailable("isolation", available, probeError);
-      // Every leg that exports the ssh-live tier ships the three clients.
-      if ((GIT === null || SSH === null || SFTP === null) && tierRequired("ssh-live")) {
-        throw new Error(
-          'HARPOC_REQUIRE_PLATFORM_TESTS demands the "ssh-live" tier but a supported git, ssh or sftp is unresolvable',
-        );
-      }
-      listener = createTcpServer((socket) => {
-        connections++;
-        socket.destroy();
-      });
-      await new Promise<void>((resolve, reject) => {
-        listener.once("error", reject);
-        listener.listen(0, "127.0.0.1", resolve);
-      });
-      const addr = listener.address();
-      if (addr === null || typeof addr === "string") throw new Error("no port");
-      port = addr.port;
-    });
-
-    afterAll(async () => {
-      if (listener !== undefined)
-        await new Promise<void>((resolve) => listener.close(() => resolve()));
-      rmSync(localDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    });
-
-    beforeEach(() => {
-      connections = 0;
-    });
-
-    /** A vault whose one secret — an SSH private key — may drive all three clients at the listener. */
-    async function clientVault(
-      networkIsolation: boolean,
-    ): Promise<{ vault: TestVault; handle: string; keyLine: string }> {
-      const vault = createTestVault();
-      await vault.engine.initVault(PASSWORD);
-      const { privateKey } = generateKeyPairSync("rsa", {
-        modulusLength: 2048,
-        privateKeyEncoding: { type: "pkcs1", format: "pem" },
-        publicKeyEncoding: { type: "spki", format: "pem" },
-      });
-      const created = await vault.engine.createSecret({
-        name: "netiso-client-key",
-        type: "api_key",
-        value: new Uint8Array(Buffer.from(privateKey, "utf8")),
-      });
-      await vault.engine.setInjectionPolicy(created.handle, {
-        url_allowlist: [`http://127.0.0.1:${String(port)}/*`],
-        command_allowlist: [GIT as string, SSH as string, SFTP as string],
-        host_allowlist: ["127.0.0.1"],
-        network_isolation: networkIsolation,
-        local_dirs: [localDir],
-      });
-      await vault.engine.setConnectionConfig(created.handle, {
-        ssh: { known_hosts: ["127.0.0.1 ssh-ed25519 AAAA"] },
-      });
-      return { vault, handle: created.handle, keyLine: privateKey.split("\n")[1] as string };
+  beforeAll(async () => {
+    localDir = realpathSync(mkdtempSync(join(tmpdir(), "harpoc-netiso-sftp-")));
+    let probeError: unknown;
+    try {
+      await requireNetworkIsolation("/bin/true", []);
+      available = true;
+    } catch (err) {
+      probeError = err;
+      available = false;
     }
-
-    /** The use's `error` and stderr, whether the context returns its failure or throws it. */
-    async function attempt(
-      vault: TestVault,
-      handle: string,
-      action: UseSecretAction,
-    ): Promise<{ error: string | undefined; stderr: string }> {
-      try {
-        const res = await vault.engine.useSecret(handle, action);
-        return {
-          error: "error" in res ? res.error : undefined,
-          stderr: "stderr" in res ? res.stderr : "",
-        };
-      } catch (err) {
-        if (!(err instanceof VaultError)) throw err;
-        return { error: err.code, stderr: "" };
-      }
+    assertTierAvailable("isolation", available, probeError);
+    // Every leg that exports the ssh-live tier ships the three clients.
+    if ((GIT === null || SSH === null || SFTP === null) && tierRequired("ssh-live")) {
+      throw new Error(
+        'HARPOC_REQUIRE_PLATFORM_TESTS demands the "ssh-live" tier but a supported git, ssh or sftp is unresolvable',
+      );
     }
+    listener = createTcpServer((socket) => {
+      connections++;
+      socket.destroy();
+    });
+    await new Promise<void>((resolve, reject) => {
+      listener.once("error", reject);
+      listener.listen(0, "127.0.0.1", resolve);
+    });
+    const addr = listener.address();
+    if (addr === null || typeof addr === "string") throw new Error("no port");
+    port = addr.port;
+  });
 
-    it.for(CELLS.map((cell) => [cell.context, cell] as const))(
-      "%s control: the un-isolated client reaches the loopback listener",
-      async ([, cell], ctx) => {
-        if (!available || GIT === null || SSH === null || SFTP === null)
-          return ctx.skip("isolation unavailable, or git / ssh / sftp unresolvable");
-        const { vault, handle, keyLine } = await clientVault(false);
-        try {
-          const outcome = await attempt(vault, handle, cell.action(port, vault.tmpDir, localDir));
-          expect(connections).toBeGreaterThan(0);
-          expect(outcome.error).toBe(cell.error);
-          expectAbsent(outcome.stderr, keyLine);
-          if (cell.refused !== null) expect(outcome.stderr).not.toMatch(cell.refused);
-          const [row] = vault.engine.queryAudit({ eventType: AuditEventType.SECRET_USE, limit: 1 });
-          expect(row?.detail).toMatchObject({ context: cell.context, network_isolation: false });
-          if (cell.context === "sftp")
-            expect(row?.detail).toMatchObject({ error: ErrorCode.SSH_CONNECT_FAILED });
+  afterAll(async () => {
+    if (listener !== undefined)
+      await new Promise<void>((resolve) => listener.close(() => resolve()));
+    rmSync(localDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  beforeEach(() => {
+    connections = 0;
+  });
+
+  /** A vault whose one secret — an SSH private key — may drive all three clients at the listener. */
+  async function clientVault(
+    networkIsolation: boolean,
+  ): Promise<{ vault: TestVault; handle: string; keyLine: string }> {
+    const vault = createTestVault();
+    await vault.engine.initVault(PASSWORD);
+    const { privateKey } = generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: "pkcs1", format: "pem" },
+      publicKeyEncoding: { type: "spki", format: "pem" },
+    });
+    const created = await vault.engine.createSecret({
+      name: "netiso-client-key",
+      type: "api_key",
+      value: new Uint8Array(Buffer.from(privateKey, "utf8")),
+    });
+    await vault.engine.setInjectionPolicy(created.handle, {
+      url_allowlist: [`http://127.0.0.1:${String(port)}/*`],
+      command_allowlist: [GIT as string, SSH as string, SFTP as string],
+      host_allowlist: ["127.0.0.1"],
+      network_isolation: networkIsolation,
+      local_dirs: [localDir],
+    });
+    await vault.engine.setConnectionConfig(created.handle, {
+      ssh: { known_hosts: ["127.0.0.1 ssh-ed25519 AAAA"] },
+    });
+    return { vault, handle: created.handle, keyLine: privateKey.split("\n")[1] as string };
+  }
+
+  /** The use's `error` and stderr, whether the context returns its failure or throws it. */
+  async function attempt(
+    vault: TestVault,
+    handle: string,
+    action: UseSecretAction,
+  ): Promise<{ error: string | undefined; stderr: string }> {
+    try {
+      const res = await vault.engine.useSecret(handle, action);
+      return {
+        error: "error" in res ? res.error : undefined,
+        stderr: "stderr" in res ? res.stderr : "",
+      };
+    } catch (err) {
+      if (!(err instanceof VaultError)) throw err;
+      return { error: err.code, stderr: "" };
+    }
+  }
+
+  it.for(CELLS.map((cell) => [cell.context, cell] as const))(
+    "%s control: the un-isolated client reaches the loopback listener",
+    async ([, cell], ctx) => {
+      if (!available || GIT === null || SSH === null || SFTP === null)
+        return ctx.skip("isolation unavailable, or git / ssh / sftp unresolvable");
+      const { vault, handle, keyLine } = await clientVault(false);
+      try {
+        const outcome = await attempt(vault, handle, cell.action(port, vault.tmpDir, localDir));
+        expect(connections).toBeGreaterThan(0);
+        expect(outcome.error).toBe(cell.error);
+        expectAbsent(outcome.stderr, keyLine);
+        if (cell.refused !== null) expect(outcome.stderr).not.toMatch(cell.refused);
+        const [row] = vault.engine.queryAudit({ eventType: AuditEventType.SECRET_USE, limit: 1 });
+        expect(row?.detail).toMatchObject({ context: cell.context, network_isolation: false });
+        if (cell.context === "sftp")
+          expect(row?.detail).toMatchObject({ error: ErrorCode.SSH_CONNECT_FAILED });
+        expect(row?.detail?.isolation_mechanism).toBeUndefined();
+      } finally {
+        await destroyTestVault(vault);
+      }
+    },
+  );
+
+  it.for(CELLS.map((cell) => [cell.context, cell] as const))(
+    "%s isolated: the kernel refuses the client's connect",
+    async ([, cell], ctx) => {
+      if (!available || GIT === null || SSH === null || SFTP === null)
+        return ctx.skip("isolation unavailable, or git / ssh / sftp unresolvable");
+      const { vault, handle, keyLine } = await clientVault(true);
+      try {
+        const outcome = await attempt(vault, handle, cell.action(port, vault.tmpDir, localDir));
+        expect(connections).toBe(0);
+        expect(outcome.error).toBe(cell.error);
+        expectAbsent(outcome.stderr, keyLine);
+        if (cell.refused !== null) expect(outcome.stderr).toMatch(cell.refused);
+        const [row] = vault.engine.queryAudit({ eventType: AuditEventType.SECRET_USE, limit: 1 });
+        expect(row?.detail).toMatchObject({ context: cell.context, network_isolation: true });
+        if (cell.context === "sftp") {
+          expect(row?.detail).toMatchObject({ error: ErrorCode.SSH_CONNECT_FAILED });
           expect(row?.detail?.isolation_mechanism).toBeUndefined();
-        } finally {
-          await destroyTestVault(vault);
+        } else {
+          expect(["unshare", "sandbox-exec", "bwrap"]).toContain(row?.detail?.isolation_mechanism);
         }
-      },
-    );
-
-    it.for(CELLS.map((cell) => [cell.context, cell] as const))(
-      "%s isolated: the kernel refuses the client's connect",
-      async ([, cell], ctx) => {
-        if (!available || GIT === null || SSH === null || SFTP === null)
-          return ctx.skip("isolation unavailable, or git / ssh / sftp unresolvable");
-        const { vault, handle, keyLine } = await clientVault(true);
-        try {
-          const outcome = await attempt(vault, handle, cell.action(port, vault.tmpDir, localDir));
-          expect(connections).toBe(0);
-          expect(outcome.error).toBe(cell.error);
-          expectAbsent(outcome.stderr, keyLine);
-          if (cell.refused !== null) expect(outcome.stderr).toMatch(cell.refused);
-          const [row] = vault.engine.queryAudit({ eventType: AuditEventType.SECRET_USE, limit: 1 });
-          expect(row?.detail).toMatchObject({ context: cell.context, network_isolation: true });
-          if (cell.context === "sftp") {
-            expect(row?.detail).toMatchObject({ error: ErrorCode.SSH_CONNECT_FAILED });
-            expect(row?.detail?.isolation_mechanism).toBeUndefined();
-          } else {
-            expect(["unshare", "sandbox-exec", "bwrap"]).toContain(
-              row?.detail?.isolation_mechanism,
-            );
-          }
-        } finally {
-          await destroyTestVault(vault);
-        }
-      },
-    );
-  },
-);
+      } finally {
+        await destroyTestVault(vault);
+      }
+    },
+  );
+});
 
 describe("network isolation — fail-closed refusal", () => {
   // Windows exercises the real unsupported-platform path; elsewhere the

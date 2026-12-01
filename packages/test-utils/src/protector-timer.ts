@@ -1,7 +1,7 @@
 /**
- * Times a session-key protector's calls for the CI log (D3, 2026-09-08): the
+ * Times a session-key protector's calls for the CI log: the
  * two DPAPI cases run under budgets a loaded windows-latest runner has
- * exceeded (45 s tripped three times, 2026-09-02 → 07), so each protect and
+ * exceeded (45 s tripped three times), so each protect and
  * unprotect is measured and printed — durations and outcomes only, never key
  * material — and the series decides whether a budget moves.
  * Typed structurally so this package never imports `@harpoc/core`.

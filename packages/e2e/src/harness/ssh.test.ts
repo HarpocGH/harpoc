@@ -82,7 +82,7 @@ describe("fixture ssh keys", () => {
     );
   });
 
-  it("pins the pinned and rogue host keys to DIFFERENT material (no TOFU, D4)", () => {
+  it("pins the pinned and rogue host keys to DIFFERENT material (no TOFU)", () => {
     const pinned = knownHostPin("127.0.0.3", "pinned");
     const rogue = knownHostPin("127.0.0.3", "rogue");
     // Same address, different key — this is what makes the mismatch arm a real

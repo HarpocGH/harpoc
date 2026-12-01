@@ -50,7 +50,7 @@ const NOT_AFTER_ISO = "2036-11-06T10:33:14.000Z";
 const ROOT_NOT_AFTER = Date.UTC(2036, 10, 6, 10, 33, 15);
 const ROOT_NOT_AFTER_ISO = "2036-11-06T10:33:15.000Z";
 
-/** The issuer's refusal text, as `normalizeHost` throws it (lane X's grammar is its own suite's). */
+/** The issuer's refusal text, as `normalizeHost` throws it (the issuer's grammar is its own suite's). */
 const HOST_REFUSAL = "host must be an ASCII DNS name or an IP literal";
 const CA_KEY_BODY = "fixturecaKEYbody";
 
@@ -211,7 +211,7 @@ describe("proxy ca init — a name-constrained CA", () => {
   });
 });
 
-// RD-B8-13: --unconstrained names the certificates alone; the host list still bounds the proxy.
+// --unconstrained names the certificates alone; the host list still bounds the proxy.
 describe("proxy ca init --unconstrained — the fallback", () => {
   it("issues without constraints for 7 days, stores the hosts with the flag, and warns on stderr", async () => {
     await run(["init", "--name-constraints", "api.github.com", "--unconstrained"]);

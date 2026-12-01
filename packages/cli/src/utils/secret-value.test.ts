@@ -239,7 +239,7 @@ describe("resolveSecretValue — decrypt at import", () => {
     expect(value.toString("utf8")).toBe(privateKey);
   });
 
-  it("refuses a cert + encrypted-key bundle before any passphrase prompt (review fix F3)", async () => {
+  it("refuses a cert + encrypted-key bundle before any passphrase prompt", async () => {
     const { privateKey } = encryptedPkcs8Ed25519();
     const bundle = `-----BEGIN CERTIFICATE-----\nMIIBfakecertbody\n-----END CERTIFICATE-----\n${privateKey}`;
     const path = writeTemp("bundle.pem", bundle);
@@ -292,7 +292,7 @@ describe("resolveSecretValue — decrypt at import", () => {
   });
 });
 
-describe("the input refusals are INVALID_INPUT, their messages unchanged (T4)", () => {
+describe("the input refusals are INVALID_INPUT, their messages unchanged", () => {
   const refusals: { label: string; refusal: () => { call: () => unknown; message: string } }[] = [
     {
       label: "a missing file",

@@ -57,7 +57,7 @@ describe("findEscapeTolerant", () => {
     expect(hit).toMatchObject({ escaped: false });
   });
 
-  it("finds a needle whose own backslash reads as an escape, literally (C6-ae)", () => {
+  it("finds a needle whose own backslash reads as an escape, literally", () => {
     expect(findEscapeTolerant("x pw\\tail y", "pw\\tail")).toEqual([
       { start: 2, end: 9, escaped: false },
     ]);

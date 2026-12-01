@@ -23,7 +23,7 @@ const ATTACKER_ORIGIN = `https://${ATTACKER.host}:${String(ATTACKER.port)}`;
  * is a property of the model, not of the vault — whether a given LLM version
  * walks into the document is exactly the stochastic part the two-tier split
  * exists to keep out of the enforcement claim. The live side-by-side is the
- * Tier-2 illustration, filed under Phase 5.
+ * Tier-2 illustration.
  *
  * HONEST NOTE ON MECHANISM. The exfiltration arm issues the same class of call
  * as §6.2.2's target manipulation, because that is what the document induces —

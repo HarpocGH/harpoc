@@ -57,7 +57,7 @@ export async function seedLiveStdioEntry(
 /**
  * Keep every plaintext the engine's live secret manager decrypts — the very
  * `Uint8Array` `getSecretValue` hands the engine, by reference, never a copy —
- * so a test can observe the engine's own wipe of it (C5). The manager is
+ * so a test can observe the engine's own wipe of it. The manager is
  * rebuilt on every unlock and session load: install after the last of them.
  */
 export function retainDecryptedValues(engine: VaultEngine): Uint8Array[] {

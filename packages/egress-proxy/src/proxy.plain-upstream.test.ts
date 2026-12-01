@@ -255,7 +255,7 @@ describe("requests that have no plain reading to hand", () => {
   });
 });
 
-describe("redirects on the plain reading (A5)", () => {
+describe("redirects on the plain reading", () => {
   function redirectTo(location: string): void {
     upstream.script((_req, res) => {
       res.writeHead(302, { location });

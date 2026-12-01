@@ -21,9 +21,9 @@ import { nonReadAuditCount, registerAgents } from "./__fixtures__/engine-seams.j
 import { expectAbsent } from "@harpoc/test-utils";
 
 /**
- * D5 — the expiring-status projections hand out metadata only: no encrypted
+ * The expiring-status projections hand out metadata only: no encrypted
  * column ever leaves core, and the result is policy-filtered exactly like
- * `listSecrets` (W2), silently.
+ * `listSecrets`, silently.
  */
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -537,7 +537,7 @@ describe("projection/accessor agreement", () => {
   });
 });
 
-describe("the expiring reads' vault.read rows (A4)", () => {
+describe("the expiring reads' vault.read rows", () => {
   const READER: CallerContext = {
     principal_type: "agent",
     principal_id: "alice",

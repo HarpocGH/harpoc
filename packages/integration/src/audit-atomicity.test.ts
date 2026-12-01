@@ -18,7 +18,7 @@ afterEach(async () => {
   await destroyTestVault(vault);
 });
 
-// NM3 composition proof: every audited mutation now commits inside one SQLite
+// Composition proof: every audited mutation now commits inside one SQLite
 // transaction with its audit row(s). A mixed lifecycle across the real
 // database file must leave a linear, anchorable HMAC chain with every detail
 // blob still row-bound decryptable.

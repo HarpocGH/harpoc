@@ -115,7 +115,7 @@ describe("at-rest opacity (thesis: encrypted at rest)", () => {
   });
 
   /**
-   * T17: the secret value/name path was scanned, the OAuth path never — yet
+   * The secret value/name path was scanned, the OAuth path never — yet
    * `oauth_tokens` holds the longest-lived material in the vault (a refresh
    * token mints access tokens indefinitely) plus the client secret. Storing a
    * rotated refresh_token verbatim would have kept every test green.

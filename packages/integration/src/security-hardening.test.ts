@@ -710,7 +710,7 @@ describe("No-Logging Static Audit", () => {
     return results;
   }
 
-  it("the walker takes web-ui's .tsx sources and leaves its .test.tsx files out (D3 a)", () => {
+  it("the walker takes web-ui's .tsx sources and leaves its .test.tsx files out", () => {
     const webUiSrc = join(REPO_ROOT, "packages", "web-ui", "src");
     const files = collectTsFiles(webUiSrc).map((f) => relative(webUiSrc, f).split(sep).join("/"));
     expect(files).toContain("main.tsx");
@@ -756,15 +756,15 @@ describe("No-Logging Static Audit", () => {
   });
 
   /**
-   * T18: the audit covered core, mcp-server and rest-api but skipped the three
+   * The audit covered core, mcp-server and rest-api but skipped the three
    * remaining library packages — including `oauth-proxy`, the one package that
    * holds plaintext client secrets, authorization codes and refresh tokens in
    * memory. A `console.error("tokens", body)` added to a flow kept the suite
    * green. All three are console-free today, so they carry the strict rule
    * (any diagnostic they need goes through an injected callback, as core does
    * with `onSessionFilePermissionRepairFailure`).
-   * `web-ui` joined them with the `.tsx` widening (D3 a, 2026-09): the SPA is
-   * console-free too. `egress-proxy` (2026-11, B2) holds the swapped credential
+   * `web-ui` joined them with the `.tsx` widening: the SPA is
+   * console-free too. `egress-proxy` holds the swapped credential
    * of every brokered request: it reports through the caller's `onError`, never
    * a console or a stream.
    */
@@ -950,11 +950,11 @@ describe("No-Logging Static Audit", () => {
     expect(offenders).toEqual([]);
   });
 
-  // E77 tripwire: `admin_scope` is a plain optional field any in-process
+  // Tripwire: `admin_scope` is a plain optional field any in-process
   // embedder could set, and a caller carrying it is exempt from per-secret
   // policy. The two writers are callerFromToken and tokenlessStdioCaller; a
   // third anywhere in product source is a new exemption path.
-  it("admin_scope is written at exactly two sites in product source — both in shared/src/caller.ts (E77)", () => {
+  it("admin_scope is written at exactly two sites in product source — both in shared/src/caller.ts", () => {
     const packages = [
       "cert-manager",
       "cli",
@@ -991,7 +991,7 @@ describe("No-Logging Static Audit", () => {
     expect(new Set(writes).size).toBe(2);
   });
 
-  it("the loopback host set is declared once, in @harpoc/shared (CM-2 tripwire)", () => {
+  it("the loopback host set is declared once, in @harpoc/shared (tripwire)", () => {
     const packagesDir = join(REPO_ROOT, "packages");
     const declarationPattern = /new Set\(\[[^\]]*"localhost"/;
     const declarations: string[] = [];
@@ -1126,7 +1126,7 @@ describe("SSRF E2E via useSecret", () => {
   });
 });
 
-describe("Concurrent REST create (security review 2026-03-05 follow-up)", () => {
+describe("Concurrent REST create", () => {
   silenceAuditLines();
 
   let vault: TestVault;

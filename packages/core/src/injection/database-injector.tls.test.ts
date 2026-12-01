@@ -9,7 +9,7 @@ import { DatabaseInjector } from "./database-injector.js";
 // live connection is made. Unlike database-injector.test.ts (MockAdapter seam,
 // which stops at the injector→adapter boundary), this suite composes the
 // injector with the REAL adapters so the default TLS posture is asserted where
-// it matters: in the driver config (code review 2026-07-07, M13).
+// it matters: in the driver config.
 const pgClientConfigs: unknown[] = [];
 vi.mock("pg", () => ({
   default: {
@@ -149,7 +149,7 @@ describe("DatabaseInjector default TLS posture through the real adapters", () =>
 });
 
 /**
- * M3. Server-identity verification was conditional on the target being a
+ * Server-identity verification was conditional on the target being a
  * hostname (`opts.address !== opts.host`). For an IP-literal target mysql2
  * received no `verifyIdentity`, swapped `checkServerIdentity` for a no-op and
  * never verified the certificate name — so any certificate from any trusted CA
@@ -157,7 +157,7 @@ describe("DatabaseInjector default TLS posture through the real adapters", () =>
  * holding a cert from this CA". `rejectUnauthorized` alone only checks the
  * chain, never the name.
  */
-describe("database TLS server-identity binding (M3)", () => {
+describe("database TLS server-identity binding", () => {
   const injector = new DatabaseInjector(null);
   let echo: Server;
   let echoPort: number;

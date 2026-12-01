@@ -60,14 +60,14 @@ async function openAgent(authSock: string): Promise<AgentConnection> {
   };
 }
 
-/** The I11 contract: the request is answered SSH_AGENT_FAILURE and the connection still lists the identity. */
+/** The request is answered SSH_AGENT_FAILURE and the connection still lists the identity. */
 async function expectFailureThenServed(conn: AgentConnection, raw: Buffer): Promise<void> {
   expect([...(await conn.request(raw))]).toEqual([SSH_AGENT_FAILURE]);
   const list = await conn.request(frame(writeByte(SSH_AGENTC_REQUEST_IDENTITIES)));
   expect(list[0]).toBe(SSH_AGENT_IDENTITIES_ANSWER);
 }
 
-describe("agent protocol: every foreign or malformed request is answered SSH_AGENT_FAILURE over the live socket (I11)", () => {
+describe("agent protocol: every foreign or malformed request is answered SSH_AGENT_FAILURE over the live socket", () => {
   let agent: EphemeralSshAgent;
 
   beforeAll(async () => {
@@ -132,7 +132,7 @@ describe("agent protocol: every foreign or malformed request is answered SSH_AGE
   });
 
   // ssh >= 8.9 sends this bind ahead of every identities request (measured on Win32-OpenSSH
-  // 9.5p2); the ephemeral agent binds nothing — the persistent socket's extension only (B3).
+  // 9.5p2); the ephemeral agent binds nothing — the persistent socket's extension only.
   it("SSH_AGENTC_EXTENSION (27) session-bind@openssh.com, a verifying bind included", async () => {
     const host = loadPrivateKey(readFileSync(join(FIXTURES, "ed25519_openssh"), "utf8"));
     const sessionId = Buffer.alloc(32, 7);

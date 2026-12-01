@@ -19,7 +19,7 @@ import type { HelperFiles, HelperFilesSpec } from "../spawn-captured-helpers.js"
 import type { TreeKillMechanism } from "../win32-job-wrapper.js";
 
 /**
- * The bundled docker credential helper (design §5.4). Docker resolves it as
+ * The bundled docker credential helper. Docker resolves it as
  * `docker-credential-harpoc` on PATH (named by the `credHelpers` entry the
  * vault writes into DOCKER_CONFIG/config.json) and invokes it per the
  * credential-helper protocol: argv is `[helper, <action>]`, and for `get` the
@@ -82,7 +82,7 @@ const DOCKER_HELPER_FILES: HelperFilesSpec = {
 };
 
 /**
- * Metadata-only audit projection of a docker-registry operation (spec §7.2) —
+ * Metadata-only audit projection of a docker-registry operation —
  * never a credential. Every field the builder writes is request-derived (the
  * registry is parsed from the image reference), so the same projection covers
  * both a successful use and a denial, exactly like the SFTP context. Optional
@@ -96,13 +96,13 @@ export interface DockerAuditDetails {
   registry?: string;
   image?: string;
   operation: string;
-  /** Present only when the credential redaction changed the captured output (E70). */
+  /** Present only when the credential redaction changed the captured output. */
   sanitized?: true;
-  /** Present only when the win32 descendant sweep ran after a timed-out spawn (2026-09-08). */
+  /** Present only when the win32 descendant sweep ran after a timed-out spawn. */
   descendant_sweep?: { killed: number; failed: boolean };
-  /** The win32 spawn tier (2026-09-10): the job wrapper, or the taskkill + sweep path behind it. */
+  /** The win32 spawn tier: the job wrapper, or the taskkill + sweep path behind it. */
   tree_kill?: TreeKillMechanism;
-  /** Present when the policy's strict tree exit applied to the spawn (D2, 2026-09-10). */
+  /** Present when the policy's strict tree exit applied to the spawn. */
   strict_tree_exit?: true;
 }
 
@@ -120,7 +120,7 @@ export interface DockerExecution {
   descendantSweep?: { killed: number; failed: boolean };
   /** Set only on win32 — the spawn tier; rides the audit row, never the wire result. */
   treeKill?: TreeKillMechanism;
-  /** Present when the policy's strict tree exit applied to the spawn (D2, 2026-09-10). */
+  /** Present when the policy's strict tree exit applied to the spawn. */
   strictTreeExit?: true;
 }
 
@@ -142,7 +142,7 @@ const DEFAULT_REGISTRY_TEXT = vaultText`registry-1.docker.io`;
 /**
  * The key docker consults in `credHelpers` — and hands the helper on stdin —
  * for every Docker Hub reference (docker/cli `configfile.getAuthConfigKey`),
- * never the registry host itself (2026-09-23).
+ * never the registry host itself.
  */
 export const DOCKER_HUB_AUTH_KEY = "https://index.docker.io/v1/";
 const DOCKER_HUB_DOMAINS = new Set(["docker.io", "index.docker.io"]);
@@ -278,7 +278,7 @@ function toDockerResult(action: DockerRegistryAction, r: SpawnCapturedResult): D
 
 /**
  * Executes a Docker registry pull/push, authenticating through a vault-authored
- * credential helper (design §5.4). The vault spawns the real `docker` CLI;
+ * credential helper. The vault spawns the real `docker` CLI;
  * the credential is served to it only for the one registry the image resolves
  * to, via `docker-credential-harpoc`, and never appears on argv, in a stored
  * config, or in the captured output.
@@ -294,7 +294,7 @@ function toDockerResult(action: DockerRegistryAction, r: SpawnCapturedResult): D
  *
  * Isolation is deliberately NOT wired here: a `docker_registry` action on a
  * secret demanding network/fs isolation is refused at the engine BEFORE
- * dispatch (design §5.4 — the daemon, not the spawned CLI, performs the egress
+ * dispatch (the daemon, not the spawned CLI, performs the egress
  * and writes the layers), so this injector never runs under isolation.
  */
 export async function executeDockerRegistryAction(

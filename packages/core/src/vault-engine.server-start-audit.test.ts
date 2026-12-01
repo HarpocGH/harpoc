@@ -27,7 +27,7 @@ afterEach(async () => {
   rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-describe("auditServerStart (W6)", () => {
+describe("auditServerStart", () => {
   it("writes exactly one server.start row carrying the waiver detail", () => {
     engine.auditServerStart({ transport: "stdio", tokenless: true, ttyPrompt: true });
 
@@ -71,7 +71,7 @@ describe("auditServerStart (W6)", () => {
     expect(row?.detail && "error" in (row.detail as object)).toBe(false);
   });
 
-  it("keeps the row unattributed but session-stamped (D5 pin)", () => {
+  it("keeps the row unattributed but session-stamped", () => {
     engine.auditServerStart({ transport: "stdio", tokenless: true });
 
     const row = engine.queryAudit({ eventType: AuditEventType.SERVER_START })[0];
@@ -111,7 +111,7 @@ describe("auditServerStart (W6)", () => {
     );
   });
 
-  it("propagates a failed audit write instead of swallowing it (D4 fail-closed)", () => {
+  it("propagates a failed audit write instead of swallowing it (fail-closed)", () => {
     const store = (engine as unknown as { store: { insertAuditEvent: () => number } }).store;
     const original = store.insertAuditEvent;
     store.insertAuditEvent = () => {
@@ -128,7 +128,7 @@ describe("auditServerStart (W6)", () => {
   });
 });
 
-describe("auditServerStart on every transport (R4/B22)", () => {
+describe("auditServerStart on every transport", () => {
   it("a token-bearing stdio start writes tokenless: false with the subject, unattributed", () => {
     engine.auditServerStart({
       transport: "stdio",
@@ -181,7 +181,7 @@ describe("auditServerStart on every transport (R4/B22)", () => {
     });
   });
 
-  it("an agent-socket start carries its consumer, tokenless: true, no port or host (B3)", () => {
+  it("an agent-socket start carries its consumer, tokenless: true, no port or host", () => {
     engine.auditServerStart({ transport: "ssh-agent", tokenless: true, consumer: "ci-bot" });
     const [row] = engine.queryAudit({ eventType: AuditEventType.SERVER_START });
     expect(row?.principal_type).toBeNull();
@@ -208,7 +208,7 @@ describe("auditServerStart on every transport (R4/B22)", () => {
   });
 });
 
-describe("auditServerStop (R4/D67)", () => {
+describe("auditServerStop", () => {
   it("writes an unattributed server.stop row after the start, chain intact", () => {
     engine.auditServerStart({
       transport: "http",
@@ -257,7 +257,7 @@ describe("auditServerStop (R4/D67)", () => {
     });
   });
 
-  it("an agent-socket stop names its consumer, so two sockets' stops tell apart (B3)", () => {
+  it("an agent-socket stop names its consumer, so two sockets' stops tell apart", () => {
     for (const consumer of ["ci-bot", "deploy-bot"]) {
       engine.auditServerStop({
         transport: "ssh-agent",

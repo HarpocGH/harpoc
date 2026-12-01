@@ -199,7 +199,7 @@ export function consumerPaths(runtimeDir: string, consumer: string): ConsumerPat
   };
 }
 
-/** The agent's `--issue-token` spec: a use-only token for the two handles (DB-13's grammar). */
+/** The agent's `--issue-token` spec: a use-only token for the two handles. */
 export function issueTokenSpec(agent: string, file: string, ttlMinutes: number): string {
   return `agent=${agent},file=${file},scope=use,secrets=api-key+deploy-key,ttl=${String(ttlMinutes)}`;
 }

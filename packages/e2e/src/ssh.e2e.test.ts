@@ -60,7 +60,7 @@ describe("ssh context — live OpenSSH over the fixture host keys", () => {
     assertFleetUp("sshd-pinned");
     assertFleetUp("sshd-rogue");
     // Put the native OpenSSH client first on PATH so the vault resolves and
-    // allowlists the same binary (F-6). No-op on Linux.
+    // allowlists the same binary. No-op on Linux.
     preferNativeSsh();
     const sshBin = resolveSsh();
     sshKey = clientKeyPem();
@@ -105,7 +105,7 @@ describe("ssh context — live OpenSSH over the fixture host keys", () => {
       ssh: { known_hosts: [knownHostPin(SSHD_PINNED.host, "pinned")] },
     });
 
-    // The same pinned server on 127.0.0.1:55022 (D59): the pin is stored in
+    // The same pinned server on 127.0.0.1:55022: the pin is stored in
     // OpenSSH's bracketed `[host]:port` form, which the vault writes verbatim
     // — it never rewrites a pin to match the action's port.
     altPortHandle = await storeSecret(vault, "ssh-alt-port", sshKey);
@@ -122,7 +122,7 @@ describe("ssh context — live OpenSSH over the fixture host keys", () => {
     // The correct key pinned under the BARE host. OpenSSH looks `[host]:port`
     // up first and, finding no such entry, falls back to the bare-host line
     // when its key matches ("found matching key w/out port" — verified against
-    // OpenSSH 9.6 on Ubuntu 24.04 and Win32-OpenSSH 9.5, 2026-08-29), so this
+    // OpenSSH 9.6 on Ubuntu 24.04 and Win32-OpenSSH 9.5), so this
     // pin is ACCEPTED. The arm's original expectation (a refusal) was wrong
     // and failed on its first Linux run.
     altPortBarePinHandle = await storeSecret(vault, "ssh-alt-port-bare-pin", sshKey);

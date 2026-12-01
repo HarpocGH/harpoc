@@ -102,7 +102,7 @@ describe("audit routes", () => {
         until: 2000,
         limit: 10,
       },
-      // Unrestricted admin token: no scope filter is applied (L10).
+      // Unrestricted admin token: no scope filter is applied.
       undefined,
       ADMIN_CALLER,
     );
@@ -140,7 +140,7 @@ describe("audit routes", () => {
     );
   });
 
-  // L10: the route enforced the permission dimension only, so a project- or
+  // The route enforced the permission dimension only, so a project- or
   // name-pattern-scoped admin token read audit detail for every secret in the
   // vault — with `?secret_id=` as a targeted oracle.
   it("passes a name-pattern-scoped token's scope to the engine", async () => {
@@ -269,7 +269,7 @@ describe("audit routes", () => {
     );
   });
 
-  it("passes exclude_event_type to engine.queryAudit as excludeEventType (A-9)", async () => {
+  it("passes exclude_event_type to engine.queryAudit as excludeEventType", async () => {
     const res = await app.request("/api/v1/audit?exclude_event_type=vault.read", {
       headers: AUTH,
     });
@@ -325,7 +325,7 @@ describe("POST /api/v1/audit/verify", () => {
   });
 });
 
-describe("the chain's verification and the trail's listing through createApp (C-12)", () => {
+describe("the chain's verification and the trail's listing through createApp", () => {
   silenceAuditLines();
 
   const SCOPED_CLAIMS: Array<[string, Partial<VaultApiToken>]> = [

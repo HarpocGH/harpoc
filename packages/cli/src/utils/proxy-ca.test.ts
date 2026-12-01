@@ -122,7 +122,7 @@ describe("the startup line's CONNECT clause", () => {
     expect(fingerprintPrefix(FP)).toBe("AB:CD:EF:01:23:45:67:89…");
   });
 
-  it("a constrained CA: the host count in lane T's form", async () => {
+  it("a constrained CA: the host count in the form integration's CONNECT rows match", async () => {
     const wiring = await loadProxyCaWiring({ loadProxyCa: vi.fn().mockResolvedValue(material()) });
 
     expect(connectSummary(wiring as NonNullable<typeof wiring>)).toBe(

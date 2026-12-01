@@ -27,14 +27,14 @@ const realSetTimeout: typeof setTimeout = setTimeout;
 const realDateNow: typeof Date.now = Date.now;
 
 /**
- * R8/D56: a tokenless server start on engine B fires a slide that holds
+ * A tokenless server start on engine B fires a slide that holds
  * `session.json.lock` across its read, and engine A's erase waits for that
- * lock. Since the standing-rides tranche (2026-09-06, D7) `withSessionLock`
- * polls on a module-captured `setTimeout`/`Date.now`, so that wait no longer
- * depends on this file's fake timers being advanced — the erase would settle
- * on its own. The yield stays as a belt-and-braces pin: it keeps the two
- * engines' order explicit (the slide releases, then the erase starts) and
- * fails loudly, naming the lock path, if the product ever loses that capture.
+ * lock. `withSessionLock` polls on a module-captured `setTimeout`/`Date.now`,
+ * so that wait no longer depends on this file's fake timers being advanced —
+ * the erase would settle on its own. The yield stays as a belt-and-braces
+ * pin: it keeps the two engines' order explicit (the slide releases, then the
+ * erase starts) and fails loudly, naming the lock path, if the product ever
+ * loses that capture.
  */
 async function awaitSessionLockRelease(sessionPath: string): Promise<void> {
   const lockPath = `${sessionPath}.lock`;
@@ -256,7 +256,7 @@ describe("Lock Coordination", () => {
   });
 
   // ---- Test 8: the REST lock seals the serving engine and Engine2 ---------
-  // B1: `POST /api/v1/vault/lock` on the file-mode engine erases the shared
+  // `POST /api/v1/vault/lock` on the file-mode engine erases the shared
   // session file as `harpoc lock` does, so Engine2 seals at its next tick.
   it("POST /api/v1/vault/lock seals the REST app's engine at once and Engine2 at its next tick", async () => {
     const engine1 = new VaultEngine({ dbPath: vault.dbPath, sessionPath: vault.sessionPath });

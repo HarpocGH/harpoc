@@ -3,7 +3,7 @@ import { buildSshEnv } from "./ssh-common.js";
 import { buildCleanEnv } from "./clean-env.js";
 
 /**
- * T14: §4.5.3 layer 3 (a child inherits nothing but PATH, the credential and
+ * §4.5.3 layer 3 (a child inherits nothing but PATH, the credential and
  * the explicitly allowlisted variables) is double-pinned for the process
  * context and asserted nowhere for Git and SSH — replacing either initializer's
  * body with `{ ...process.env }` kept the suite green, while handing every
@@ -27,7 +27,7 @@ afterEach(() => {
   for (const name of Object.keys(AMBIENT)) Reflect.deleteProperty(process.env, name);
 });
 
-describe("SSH child environment is built, not inherited (T14)", () => {
+describe("SSH child environment is built, not inherited", () => {
   it("carries only the agent socket, PATH and the allowlist", () => {
     const env = buildSshEnv("/tmp/harpoc-agent.sock", []);
 
@@ -66,7 +66,7 @@ describe("SSH child environment is built, not inherited (T14)", () => {
   );
 });
 
-describe("process/MCP child environment (T14 control group)", () => {
+describe("process/MCP child environment (control group)", () => {
   it("buildCleanEnv drops ambient variables the same way", () => {
     const env = buildCleanEnv("TOKEN", "value", []);
     expect(env.TOKEN).toBe("value");

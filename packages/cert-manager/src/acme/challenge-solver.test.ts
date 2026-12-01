@@ -117,7 +117,7 @@ describe("Http01Solver", () => {
     solver = new Http01Solver();
     try {
       // details: undefined pins the whole object, not just code/message — the
-      // errno and interface are deliberately discarded (D6, 2026-08-18 tranche);
+      // errno and interface are deliberately discarded;
       // this key catches a future change that starts attaching a details cause.
       await expect(solver.start(TOKEN, KEY_AUTHORIZATION, port)).rejects.toMatchObject({
         code: ErrorCode.CERT_ACME_FAILED,

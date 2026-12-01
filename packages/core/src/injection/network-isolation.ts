@@ -134,7 +134,7 @@ async function resolveIsolation(seams?: NetworkIsolationSeams): Promise<Resolved
       }
       primaryReason = vaultText`unprivileged user namespaces unavailable (unshare -rn probe failed)`;
     }
-    // Second tier (D50): consulted only once the primary is out. bwrap needs
+    // Second tier: consulted only once the primary is out. bwrap needs
     // the same userns grant, so it rarely rescues a network demand on its
     // own; the tier exists for the filesystem dimension and for hosts that
     // grant `userns` to bwrap alone.

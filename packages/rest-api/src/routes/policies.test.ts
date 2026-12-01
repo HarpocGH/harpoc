@@ -119,7 +119,7 @@ describe("policy routes", () => {
       expect(body.data.id).toBe("policy-1");
     });
 
-    it("probes the handle as policy.grant, not secret.read (D3)", async () => {
+    it("probes the handle as policy.grant, not secret.read", async () => {
       await app.request("/api/v1/secrets/test-key/policies", {
         method: "POST",
         headers: { ...AUTH, "content-type": "application/json" },
@@ -169,7 +169,7 @@ describe("policy routes", () => {
       expect(res.status).toBe(400);
     });
 
-    it("refuses an agent principal_id that is not a valid agent name (C34)", async () => {
+    it("refuses an agent principal_id that is not a valid agent name", async () => {
       const res = await app.request("/api/v1/secrets/test-key/policies", {
         method: "POST",
         headers: { ...AUTH, "content-type": "application/json" },
@@ -201,7 +201,7 @@ describe("policy routes", () => {
       expect(engine.listPolicies).not.toHaveBeenCalled();
     });
 
-    it("probes the handle as policy.revoke, not secret.read (D3)", async () => {
+    it("probes the handle as policy.revoke, not secret.read", async () => {
       await app.request("/api/v1/secrets/test-key/policies/policy-1", {
         method: "DELETE",
         headers: AUTH,
@@ -260,14 +260,14 @@ describe("policy routes", () => {
     });
   });
 
-  // W1: the policy surface itself is engine-gated (read for the listing,
+  // The policy surface itself is engine-gated (read for the listing,
   // admin for grant/revoke) — the routes must therefore hand over the caller.
   describe("engine-level policy enforcement wiring", () => {
     const EXPECTED_CALLER = {
       principal_type: "agent",
       principal_id: "admin-agent",
       interface: "rest",
-      // R7 (v1.4.1): callerFromToken marks every admin-scoped token. The mark
+      // callerFromToken marks every admin-scoped token. The mark
       // exempts user-type callers only — this agent-type caller stays gated.
       admin_scope: true,
     };

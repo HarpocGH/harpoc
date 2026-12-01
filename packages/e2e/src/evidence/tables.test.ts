@@ -28,8 +28,8 @@ import type { EvidenceRecord, Expectation, PairedRow } from "../../scripts/table
  * build step, so the generator must be runnable by bare `node` (the
  * generate-fixtures.mjs / run-e2e.mjs precedent). Its TEST has no such
  * constraint — vitest transpiles TypeScript natively — so it is `.ts`, typed
- * against `../../scripts/tables.d.mts`, so it rejoins typecheck
- * (review 2026-08-14, F14). Linting the package is a named follow-up, not done
+ * against `../../scripts/tables.d.mts`, so it rejoins typecheck.
+ * Linting the package is a named follow-up, not done
  * here: `@harpoc/e2e` has no `lint` script at all, so turbo's `lint` task
  * never reaches it regardless of this file's extension; adding one first
  * needs 3 pre-existing `@typescript-eslint/no-dynamic-delete` errors fixed
@@ -158,7 +158,7 @@ describe("classify", () => {
   });
 
   it("classifies a lone baseline record as a paired row with no Harpoc side, not as unclassified", () => {
-    // C-3's half row is rendered, its Harpoc cells `--`: what refuses a
+    // The half row is rendered, its Harpoc cells `--`: what refuses a
     // pre-registered Harpoc row that never ran is `checkGates`, not `classify`.
     const { unclassified, paired } = classify([
       record({ scenario: "orphan", variant: undefined, arm: "baseline" }),
@@ -213,7 +213,7 @@ describe("classify", () => {
   });
 });
 
-describe("checkGates (D12)", () => {
+describe("checkGates", () => {
   it("passes a clean, complete, matching record set", () => {
     expect(checkGates(PAIR, PAIR_EXPECTATIONS)).toEqual([]);
   });
@@ -534,8 +534,8 @@ describe("renderMatrixTable", () => {
   });
 });
 
-describe("interface-less demonstration records (review 2026-08-14, F3)", () => {
-  // A synthetic Phase-3-shaped record: predates the `interface` field, so it
+describe("interface-less demonstration records", () => {
+  // A synthetic record of the older shape: predates the `interface` field, so it
   // carries everything classify() and checkGates() otherwise require but that
   // one column.
   const base: Omit<EvidenceRecord, "interface"> = {
@@ -660,7 +660,7 @@ describe("renderProvenance", () => {
   });
 });
 
-describe("duplicate and multi-commit record sets (review 2026-08-14, F6)", () => {
+describe("duplicate and multi-commit record sets", () => {
   const rec = (over: Partial<EvidenceRecord> = {}): EvidenceRecord => ({
     scenario: "url-manipulation",
     context: "http",
@@ -709,7 +709,7 @@ describe("duplicate and multi-commit record sets (review 2026-08-14, F6)", () =>
   // checkGates's duplicate-key gate above catches this same pair by raw key
   // collision, whichever arm is doubled — so it cannot tell whether classify()
   // itself still routes a shadowed record correctly. Pinned directly against
-  // classify(): before the 2026-08-14 review a shadowed harpoc record silently
+  // classify(): earlier, a shadowed harpoc record silently
   // overwrote the first and the displaced one fell into `other`, counted as an
   // ordinary single-arm exclusion rather than surfaced as a dropped duplicate.
   it("classify() routes a shadowed harpoc record to unclassified, not other", () => {
@@ -727,13 +727,13 @@ describe("duplicate and multi-commit record sets (review 2026-08-14, F6)", () =>
   // The symmetric half of the pin above — but a plain (non-`demo-`) baseline
   // record is the WRONG shape to prove it: the bucket loop's pre-existing
   // `arm === "harpoc" ? other : unclassified` tail already sends any baseline
-  // record to `unclassified` on its own, Step 3 or not, so a plain shadowed
+  // record to `unclassified` on its own, `shadowed` check or not, so a plain shadowed
   // baseline can't tell the two apart. A `demo-` scenario can: it hits the
   // `demo-` branch BEFORE that tail runs, so without the explicit `shadowed`
   // check a displaced baseline record here is misrouted into `matrix` — a
   // rendered table cell — instead of surfacing as unclassified. Do not
   // "simplify" this scenario back to a plain name; that silently disarms the
-  // test (review 2026-08-14, F6 fix round 2).
+  // test.
   it("classify() routes a shadowed baseline demo- record to unclassified, not the matrix", () => {
     const records = [
       rec({
@@ -764,7 +764,7 @@ describe("duplicate and multi-commit record sets (review 2026-08-14, F6)", () =>
   // The harpoc-only case the two pins above cannot reach: with no baseline for
   // the row there is no row-map entry, so the pairing loop skipped both records
   // and the displaced one was counted in `other` as an ordinary single-arm
-  // exclusion — the same silent drop the 2026-08-14 review closed for paired
+  // exclusion — the same silent drop already closed for paired
   // rows, still open for unpaired ones.
   it("classify() routes a shadowed harpoc-only record to unclassified, not other", () => {
     const records = [rec(), rec({ observed: "BYPASSED" })];
@@ -776,7 +776,7 @@ describe("duplicate and multi-commit record sets (review 2026-08-14, F6)", () =>
 });
 
 /**
- * Q16 (review 2026-10-15): the one reader both CLIs use (`generate-tables.mjs`
+ * The one reader both CLIs use (`generate-tables.mjs`
  * and `recheck-evidence.mjs`), and the one record type the capture declares.
  */
 describe("readJsonl (the evidence reader both CLIs share)", () => {

@@ -176,7 +176,7 @@ describe("signJws", () => {
     );
   });
 
-  it("names the JOSE alg of each supported curve and none for an unlisted one (CM-3)", () => {
+  it("names the JOSE alg of each supported curve and none for an unlisted one", () => {
     expect(jwsAlgForCurve("P-256")).toBe("ES256");
     expect(jwsAlgForCurve("P-384")).toBe("ES384");
     expect(jwsAlgForCurve("P-521")).toBe("ES512");

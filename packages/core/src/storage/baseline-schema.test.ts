@@ -60,7 +60,7 @@ function insertBareOAuthRow(secretId: string, authMethodClause: string): void {
     .run(secretId, blob, blob, blob);
 }
 
-describe("v1.5 baseline DDL (R2)", () => {
+describe("v1.5 baseline DDL", () => {
   it("creates the twelve tables; the baseline stays frozen at schema 12 and a fresh store ends at the latest, 13", () => {
     expect(baselineSchema.version).toBe(12);
     expect(LATEST_SCHEMA_VERSION).toBe(13);

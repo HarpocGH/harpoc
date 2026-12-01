@@ -1,5 +1,5 @@
 # Docker registry backend for the v1.3 docker-registry context, with htpasswd
-# auth BAKED into the image (the Task 14 rider): anonymous access answers 401,
+# auth BAKED into the image: anonymous access answers 401,
 # so a pull that succeeds through the vault proves the vault-authored
 # credential helper was genuinely consulted rather than the registry being
 # open. The bcrypt entry is generated at build time by httpd's htpasswd —

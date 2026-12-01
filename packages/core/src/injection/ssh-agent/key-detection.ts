@@ -16,7 +16,7 @@ export const LEGACY_ENCRYPTED_HEADER = /Proc-Type:\s*4\s*,\s*ENCRYPTED/i;
 /**
  * True when the PEM text carries an encrypted PKCS#8 armor or a legacy
  * encryption header. Delegates to `@harpoc/shared`'s `isEncryptedPrivateKeyPem`,
- * which is the single source of truth for this predicate (Phase 10, D5) —
+ * which is the single source of truth for this predicate —
  * kept as a re-export here so core call sites are untouched.
  */
 export function hasEncryptedPemMarker(pem: string): boolean {

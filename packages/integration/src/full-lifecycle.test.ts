@@ -487,7 +487,7 @@ describe("Full Lifecycle", () => {
     );
   });
 
-  // ---- Write parity (M-P1-7): the fourteen members on the real engine -----
+  // ---- Write parity: the fourteen members on the real engine --------------
   describe.each([
     ["DirectClient", "d", (): VaultClient => new DirectClient(vault.engine)],
     ["RestClient", "r", (): VaultClient => new RestClient({ baseUrl: restServer.baseUrl, token })],
@@ -518,7 +518,7 @@ describe("Full Lifecycle", () => {
     );
   });
 
-  // ---- REST write routes (M-P1-8): the wire body and the engine state -----
+  // ---- REST write routes: the wire body and the engine state --------------
   describe("REST write routes over the real engine", () => {
     async function route(
       method: string,

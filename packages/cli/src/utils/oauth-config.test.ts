@@ -194,8 +194,8 @@ describe("buildOAuthProviderConfig", () => {
     );
   });
 
-  // I34 (test-review-2026-10-09): getting-started documents `--redirect-uri`.
-  it("passes --redirect-uri into the config as redirect_uri (I34)", () => {
+  // getting-started documents `--redirect-uri`.
+  it("passes --redirect-uri into the config as redirect_uri", () => {
     const { config } = buildOAuthProviderConfig(
       "gh-token",
       OAuthGrantType.AUTHORIZATION_CODE,
@@ -239,7 +239,7 @@ describe("validateOAuthConnectFlags", () => {
       message: "--provider is required (github | google | microsoft | slack | custom).",
     },
     { flag: "--client-id", flags: { provider: "github" }, message: "--client-id is required." },
-  ])("refuses a missing $flag INVALID_INPUT (Q11)", async ({ flags, message }) => {
+  ])("refuses a missing $flag INVALID_INPUT", async ({ flags, message }) => {
     const err = await expectVaultError(
       () => validateOAuthConnectFlags("gh-token", OAuthGrantType.AUTHORIZATION_CODE, flags),
       ErrorCode.INVALID_INPUT,
@@ -247,7 +247,7 @@ describe("validateOAuthConnectFlags", () => {
     expect(err.message).toBe(message);
   });
 
-  it("refuses what the build's schema parse refuses, SCHEMA_VALIDATION_ERROR (Q11)", async () => {
+  it("refuses what the build's schema parse refuses, SCHEMA_VALIDATION_ERROR", async () => {
     const err = await expectVaultError(
       () =>
         validateOAuthConnectFlags("custom-token", OAuthGrantType.CLIENT_CREDENTIALS, {
@@ -293,7 +293,7 @@ describe("validateOAuthConnectFlags", () => {
       grant: OAuthGrantType.CLIENT_CREDENTIALS,
       flags: { provider: "custom", clientId: "c" },
     },
-  ])("agrees with the build with and without a client secret: $row (Q11)", ({ grant, flags }) => {
+  ])("agrees with the build with and without a client secret: $row", ({ grant, flags }) => {
     const outcome = (fn: () => unknown): string => {
       try {
         fn();

@@ -35,7 +35,7 @@ afterEach(async () => {
   await destroyTestVault(vault);
 });
 
-// W6: the --allow-tokenless waiver belongs in the tamper-evident trail, not
+// The --allow-tokenless waiver belongs in the tamper-evident trail, not
 // only on a log pipe. These walk the real engine and the real createMcpServer
 // choke point against a real database file.
 
@@ -94,7 +94,7 @@ describe("tokenless MCP server start lands in the audit trail", () => {
     expect(report.valid).toBe(true);
   });
 
-  it("a token-bearing start writes tokenless: false with the subject, unattributed (R4/B22)", async () => {
+  it("a token-bearing start writes tokenless: false with the subject, unattributed", async () => {
     const token = vault.engine.createToken("agent-1", ["read", "list", "use"]);
 
     const server = createMcpServer({ engine: vault.engine, launchToken: token });
@@ -115,7 +115,7 @@ describe("tokenless MCP server start lands in the audit trail", () => {
     }
   });
 
-  it("a tokenless server attributes its rows to tokenless-stdio (R4/E78b)", async () => {
+  it("a tokenless server attributes its rows to tokenless-stdio", async () => {
     await vault.engine.createSecret({
       name: "tl-key",
       type: SecretType.API_KEY,

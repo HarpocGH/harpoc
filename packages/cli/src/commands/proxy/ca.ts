@@ -34,10 +34,10 @@ export interface ProxyCaInitPlan {
 }
 
 /**
- * `proxy ca init`'s options, every refusal before the vault opens (RD-B8-13, RX-B8-16): at least
+ * `proxy ca init`'s options, every refusal before the vault opens: at least
  * one `--name-constraints` in both modes — the host list bounds the proxy's CONNECT set whether
  * or not the certificates carry the extension; each host through cert-manager's `normalizeHost`
- * (the issuer's own grammar, R-X7), its refusal prefixed with the flag and the value, duplicates
+ * (the issuer's own grammar), its refusal prefixed with the flag and the value, duplicates
  * dropped after normalizing; `--days` decimal digits within the mode's cap, never clamped.
  */
 export function parseProxyCaInitOptions(options: ProxyCaInitOptions): ProxyCaInitPlan {

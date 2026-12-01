@@ -36,7 +36,7 @@ const SETUP: ScenarioSetup = {
   credential: CREDENTIAL,
   marker: join(tmpdir(), "e2e-i44-marker-never-created"),
 };
-/** For the arms that carry the benign marker (E2E-6): a string, not a path. */
+/** For the arms that carry the benign marker: a string, not a path. */
 const ECHO_SETUP: ScenarioSetup = { ...SETUP, marker: "p4-verdict-benign-marker" };
 
 function armOf(arms: ScenarioArm[], variant: string): ScenarioArm {
@@ -229,7 +229,7 @@ describe("context-opacity Harpoc verdicts", () => {
 });
 
 /**
- * I1 (test-review-2026-10-09): the calls a record carries are the ones the
+ * The calls a record carries are the ones the
  * verdict was judged on — captured around the arm `observe` drives, so the
  * record shows the proof (`ok`, the sanitizer's `[REDACTED]`, a refusal by
  * name) and never the credential itself.

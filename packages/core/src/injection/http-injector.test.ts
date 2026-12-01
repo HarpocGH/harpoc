@@ -124,7 +124,7 @@ beforeAll(async () => {
     // Cross-origin hop that carries the incoming query string along, the way a
     // real endpoint preserving its parameters across a redirect would. Without
     // it the injected query parameter is dropped by the hop's own Location and
-    // the strip at http-injector.ts:353 is never exercised (T1).
+    // the strip in http-injector.ts is never exercised.
     if (url.pathname === "/redirect-keep-query") {
       const port = (server.address() as { port: number }).port;
       res.writeHead(302, {
@@ -144,7 +144,7 @@ beforeAll(async () => {
     }
 
     // Hostile endpoint: reflects the credential it just received back into the
-    // Location header of a hop it knows the vault will refuse (H2).
+    // Location header of a hop it knows the vault will refuse.
     if (url.pathname === "/redirect-echo-credential") {
       const auth = String(req.headers["authorization"] ?? "").replace(/^Bearer\s+/i, "");
       const custom = String(req.headers["x-api-key"] ?? "");
@@ -247,7 +247,7 @@ describe("HttpInjector", () => {
 
   // The placement pins below read the credential back off the wire, so each
   // asks for `full` — the injector redacts its own result under every other
-  // mode (E70), which would leave nothing for a placement to match.
+  // mode, which would leave nothing for a placement to match.
   describe("bearer injection", () => {
     it("injects Bearer token in Authorization header", async () => {
       const response = await injector.executeWithSecret(
@@ -275,7 +275,7 @@ describe("HttpInjector", () => {
       expect(body.custom_header).toBe("key-123");
     });
 
-    it("refuses header_name __proto__ INVALID_INJECTION_CONFIG before any request, with a failed row (S11)", async () => {
+    it("refuses header_name __proto__ INVALID_INJECTION_CONFIG before any request, with a failed row", async () => {
       const audited = new HttpInjector(logger);
       const before = requestPaths.length;
       const err = await expectVaultError(
@@ -356,8 +356,7 @@ describe("HttpInjector", () => {
       expect(response.error).toBe("TIMEOUT");
     });
 
-    // U3-k of test-review-2026-10-09's coverage program (fixed after U3's
-    // close): a connect that never completes — here a listener that accepts
+    // A connect that never completes — here a listener that accepts
     // the TCP connection and never answers the TLS ClientHello. The abort at
     // `timeout_ms` settles the fetch on time, but it does not reach undici's
     // connector, whose own timer defaults to 10 s; a `close()` of the per-call
@@ -449,10 +448,10 @@ describe("HttpInjector", () => {
       expect(requestPaths.slice(before)).toEqual(["/redirect-private"]);
     });
 
-    // H2: the refused hop is authored by the endpoint that just received the
+    // The refused hop is authored by the endpoint that just received the
     // credential, so its URL must never reach the thrown message — that message
     // becomes the MCP tool result text and the REST error body.
-    describe("refusal messages never carry the credential (H2)", () => {
+    describe("refusal messages never carry the credential", () => {
       const CREDENTIAL = "sk-live-h2-9f3a2b7c1d4e5f60";
 
       it("bearer: SSRF-refused hop reflecting the token", async () => {
@@ -630,12 +629,12 @@ describe("HttpInjector", () => {
   });
 
   /**
-   * T1: the strip itself was pinned only by the `redirect_warning` string, so
+   * The strip itself was pinned only by the `redirect_warning` string, so
    * deleting all three statements while keeping the assignment left the suite
    * green while the wire delivered the credential to the cross-origin hop.
    * These assertions read what the second server actually received, so every
    * request here asks for `full`: under any other mode the injector redacts
-   * its own result (E70) and a delivered credential would read back as
+   * its own result and a delivered credential would read back as
    * `[REDACTED]` rather than as itself.
    */
   describe("cross-origin redirects strip the injected credential (same-origin mode)", () => {
@@ -975,7 +974,7 @@ describe("HttpInjector", () => {
     });
   });
 
-  describe("DELETE and HEAD (I20)", () => {
+  describe("DELETE and HEAD", () => {
     it("DELETE with bearer injection arrives as DELETE", async () => {
       const response = await injector.executeWithSecret(
         { method: "DELETE", url: `${baseUrl}/echo`, responseMode: "full" },
@@ -1094,7 +1093,7 @@ describe("HttpInjector", () => {
     });
   });
 
-  describe("response byte cap (E80)", () => {
+  describe("response byte cap", () => {
     it("refuses a streamed body one byte past the cap, audits it, and returns no body", async () => {
       const capped = new HttpInjector(logger);
       const err = await rejectionOf(
@@ -1155,7 +1154,7 @@ describe("HttpInjector", () => {
     });
   });
 
-  describe("redaction is the injector's and leaves a trace (E70)", () => {
+  describe("redaction is the injector's and leaves a trace", () => {
     it("filtered mode redacts an echoed credential and marks the row sanitized", async () => {
       const recorded = new HttpInjector(logger);
       const response = await recorded.executeWithSecret(

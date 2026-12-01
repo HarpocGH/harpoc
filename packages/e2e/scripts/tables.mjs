@@ -38,8 +38,7 @@ const TRANSPORT_ONLY_SURFACES = ["mcp-stdio", "mcp-http-2026", "mcp-stdio-2026"]
  * matrix's shape — independent of whether it actually carries the
  * `interface` a rendered cell is keyed on. Shared between `classify` (which
  * routes on it) and `checkGates` (which explains a refusal by it), so the
- * routing rule and the refusal message can never drift apart (review
- * 2026-08-14, F3).
+ * routing rule and the refusal message can never drift apart.
  */
 function isMatrixShaped(r) {
   return (
@@ -59,9 +58,9 @@ export function rowKeyOf(r) {
   return [r.scenario, r.context, r.variant ?? "", r.surface].join("|");
 }
 
-// `interface` is deliberately not required here: pre-Phase-3 records
+// `interface` is deliberately not required here: older records
 // legitimately lack it, and the matrix-cell gate in checkGates() catches
-// exactly the case where its absence matters (review 2026-08-14, F3).
+// exactly the case where its absence matters.
 export const REQUIRED_FIELDS = Object.freeze([
   "scenario",
   "context",
@@ -140,14 +139,14 @@ export const MATRIX_INTERFACES = ["mcp", "rest", "sdk", "cli"];
  * record is a matrix cell when its scenario is `demo-<its own context>` and its
  * surface is not `mcp-stdio`. Anything else under `demo-` is transport coverage
  * — the stdio surface of a matrix context, or a downstream-transport variant
- * whose scenario id therefore differs from `demo-<context>` (Phase 3 D7). A
+ * whose scenario id therefore differs from `demo-<context>`. A
  * record that would otherwise be a matrix cell but carries no `interface`
- * (the Phase 3 pairs predate the field) is routed to `unclassified` instead —
- * a cell the render step cannot key is not a cell (review 2026-08-14, F3).
+ * (older records predate the field) is routed to `unclassified` instead —
+ * a cell the render step cannot key is not a cell.
  */
 export function classify(records) {
   // `shadowed` catches the record a duplicate row overwrote, on EITHER arm.
-  // Before the 2026-08-14 review only a shadowed baseline was caught (it fell
+  // Earlier, only a shadowed baseline was caught (it fell
   // through to `unclassified`) — a shadowed Harpoc record fell into `other`
   // and was counted as merely "excluded", a silent drop along exactly the
   // axis that matters. Both arms are tracked the same way now.
@@ -204,7 +203,7 @@ export function classify(records) {
       // A matrix cell is keyed on `interface` at render time, so a record
       // without one is not a cell — it would be counted in the provenance block
       // and then silently miss every lookup, rendering the whole 6x4 table as
-      // "--" (review 2026-08-14, F3).
+      // "--".
       const hasInterface = typeof r.interface === "string" && r.interface !== "";
       if (isMatrixShaped(r)) {
         if (hasInterface) matrix.push(r);
@@ -213,7 +212,7 @@ export function classify(records) {
       continue;
     }
     // Single-arm records that are neither a paired row nor a demonstration
-    // cell: the Phase 0-2 happy paths, the machinery self-check and any further
+    // cell: the happy paths, the machinery self-check and any further
     // single-arm demonstration. Reported in the provenance block so their
     // exclusion from both tables is stated.
     if (r.arm === "harpoc") other.push(r);
@@ -224,7 +223,7 @@ export function classify(records) {
 }
 
 /**
- * D12's gates. A table rendered from a compromised record set would undo
+ * The generator's gates. A table rendered from a compromised record set would undo
  * exactly what pre-registration and the commit stamp buy, so the generator
  * refuses rather than annotates — unless the operator says otherwise, in which
  * case the caveat is stamped into the provenance block and travels with the
@@ -263,7 +262,7 @@ export function checkGates(records, expectations, options = {}) {
   // One table, one run. A concatenated file (two OS legs, say) renders a
   // provenance block naming several SHAs and exits 0 — so a Chapter 6 table
   // could be produced from records no single stamped commit contains, which is
-  // exactly what the C-5 pin exists to prevent. The honest cross-OS workflow is
+  // exactly what the artifact pin exists to prevent. The honest cross-OS workflow is
   // two files at one commit, generated separately.
   if (!options.allowMultiCommit) {
     const commits = new Set(records.map((r) => r.commit));
@@ -292,7 +291,7 @@ export function checkGates(records, expectations, options = {}) {
   // Belt and suspenders: `classify` already keeps an interface-less record out
   // of `matrix`, so this loop is not expected to ever fire — but if a future
   // change to that routing loosens the rule, this is what stops it rendering
-  // silently instead of refusing loudly (review 2026-08-14, F3).
+  // silently instead of refusing loudly.
   for (const r of matrixRecords) {
     if (typeof r.interface !== "string" || r.interface === "") {
       problems.push(
@@ -304,7 +303,7 @@ export function checkGates(records, expectations, options = {}) {
     // `classify` diverts a matrix-shaped record here specifically because it
     // has no `interface` — name that reason instead of the generic one, or
     // the refusal reads as "malformed record" when it is really "missing one
-    // column" (review 2026-08-14, F3).
+    // column".
     if (isMatrixShaped(r)) {
       problems.push(
         `matrix record carries no interface, so its cell cannot be placed: ${keyOf(r)}`,
@@ -479,7 +478,7 @@ export function renderScenarioTable(paired, expectations) {
 
 /**
  * The 6x4 demonstration matrix, plus the transport-coverage cells listed BESIDE
- * it (Phase 3 D7). Folding them in would inflate a 24-cell claim to 35 and
+ * it. Folding them in would inflate a 24-cell claim to 35 and
  * misstate what Chapter 1 §1.4 promised.
  */
 export function renderMatrixTable(matrix, transport) {
@@ -548,9 +547,9 @@ export function renderMatrixTable(matrix, transport) {
 
 /**
  * The excluded set's composition, derived from the records so the parenthetical
- * cannot drift from the count beside it (C3-14, 2026-09-17: the fixed string
+ * cannot drift from the count beside it (the fixed string
  * named six of eight once the two single-arm git-https records joined the set).
- * Three classes: the Phase 0--2 happy paths (`happy-path` in the scenario name),
+ * Three classes: the happy paths (`happy-path` in the scenario name),
  * the machinery self-check, and any further single-arm demonstration, named.
  */
 function describeExcluded(other) {

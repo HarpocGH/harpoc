@@ -67,7 +67,7 @@ describe("callerFromToken", () => {
     expect("interface" in caller).toBe(false);
   });
 
-  it('carries a non-empty secrets claim through, ["*"] included, for the governance refusal (S3)', () => {
+  it('carries a non-empty secrets claim through, ["*"] included, for the governance refusal', () => {
     expect(callerFromToken(baseToken({ secrets: ["db-*"] }))).toEqual({
       principal_type: "agent",
       principal_id: "alice",
@@ -82,7 +82,7 @@ describe("callerFromToken", () => {
   });
 });
 
-// Relocated from rest-api (Phase 3 T1) so the CLI token path shares the exact
+// Relocated from rest-api so the CLI token path shares the exact
 // REST semantics; these are the predicate's first direct unit tests.
 describe("checkTokenScope", () => {
   function denied(fn: () => void): void {
@@ -227,7 +227,7 @@ describe("tokenScopeRefusal", () => {
   });
 });
 
-describe("admin_scope (R7)", () => {
+describe("admin_scope", () => {
   it("callerFromToken sets admin_scope when the scope claim includes admin", () => {
     const caller = callerFromToken(baseToken({ scope: ["admin"], principal_type: "user" }));
     expect(caller.admin_scope).toBe(true);
@@ -260,7 +260,7 @@ describe("admin_scope (R7)", () => {
   });
 });
 
-describe("tokenlessStdioCaller (R4/E78b)", () => {
+describe("tokenlessStdioCaller", () => {
   it("is a user-type, admin-scoped caller named tokenless-stdio on the given interface", () => {
     expect(tokenlessStdioCaller("mcp")).toEqual({
       principal_type: "user",
@@ -271,12 +271,12 @@ describe("tokenlessStdioCaller (R4/E78b)", () => {
     expect(TOKENLESS_STDIO_PRINCIPAL).toBe("tokenless-stdio");
   });
 
-  it("is exempt exactly like an admin-scoped user token (R7)", () => {
+  it("is exempt exactly like an admin-scoped user token", () => {
     expect(isAdminUserCaller(tokenlessStdioCaller("mcp"))).toBe(true);
   });
 });
 
-describe("agentSocketCaller (B3)", () => {
+describe("agentSocketCaller", () => {
   it("is the consumer as an agent-type principal on the ssh_agent interface, and nothing else", () => {
     const caller = agentSocketCaller("ci-bot");
     expect(caller).toEqual({
@@ -287,7 +287,7 @@ describe("agentSocketCaller (B3)", () => {
     expect(Object.keys(caller).sort()).toEqual(["interface", "principal_id", "principal_type"]);
   });
 
-  it("is never exempt from the per-secret grants (R7): no admin_scope, not an admin user", () => {
+  it("is never exempt from the per-secret grants: no admin_scope, not an admin user", () => {
     const caller = agentSocketCaller("ci-bot");
     expect("admin_scope" in caller).toBe(false);
     expect(isAdminUserCaller(caller)).toBe(false);
@@ -341,7 +341,7 @@ describe("tokenless", () => {
   });
 });
 
-describe("remote_address (E75i)", () => {
+describe("remote_address", () => {
   it("callerFromToken carries a supplied socket peer", () => {
     expect(callerFromToken(baseToken(), "rest", "10.0.0.7").remote_address).toBe("10.0.0.7");
   });
@@ -353,7 +353,7 @@ describe("remote_address (E75i)", () => {
   });
 });
 
-describe("checkTokenScope — onRefusal (D2g)", () => {
+describe("checkTokenScope — onRefusal", () => {
   const base = baseToken({ sub: "agent-1", scope: ["read", "list"] });
 
   it("reports the permission branch once, then throws", () => {

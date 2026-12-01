@@ -52,7 +52,7 @@ import {
 import { importPeer } from "./import-peer.js";
 
 /**
- * The optional OAuth/certificate peers (D4) reach this file as types only —
+ * The optional OAuth/certificate peers reach this file as types only —
  * both aliases erase, so nothing here makes them a load-time dependency.
  */
 type OAuthManagerT = import("@harpoc/oauth-proxy").OAuthManager;
@@ -313,7 +313,7 @@ export class DirectClient implements VaultClient {
     // Manager first: a closed client must refuse before paying the peer import.
     const manager = await this.loadOAuthManager();
     // The grant dispatch and its wire-safe projections (never secretId, never
-    // a completion promise — D2) live in oauth-proxy, shared with REST.
+    // a completion promise) live in oauth-proxy, shared with REST.
     const { startOAuthFlowResult } = await importPeer(
       "@harpoc/oauth-proxy",
       () => import("@harpoc/oauth-proxy"),
@@ -340,7 +340,7 @@ export class DirectClient implements VaultClient {
     name: string,
     input: Omit<CertificateImportRequestInput, "name">,
   ): Promise<CertificateRef> {
-    // Parsed like REST (`certificates.ts:30-38`): the schema's defaults are
+    // Parsed like REST (`certificates.ts`): the schema's defaults are
     // the wire contract.
     const parsed = certificateImportSchema.safeParse({ name, ...input });
     if (!parsed.success) {

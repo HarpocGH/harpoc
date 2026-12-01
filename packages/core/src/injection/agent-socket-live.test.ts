@@ -44,7 +44,7 @@ vi.mock("../crypto/argon2.js", async (importOriginal) =>
 );
 
 /**
- * The persistent agent socket end to end (design M5, tranche B3): the real
+ * The persistent agent socket end to end (design M5): the real
  * OpenSSH client, with the production hardening argv, authenticates against a
  * real SSH server through `AgentSocketServer` on a real engine — the key held
  * only by the vault, `session-bind@openssh.com` binding the connection to the
@@ -61,7 +61,7 @@ vi.mock("../crypto/argon2.js", async (importOriginal) =>
  * — distinct from both user keys — so the pinned line is the fixture's `.pub`.
  * The socket is a named pipe on win32 and a Unix socket in a 0700 temporary
  * directory elsewhere; the consumer directory, its mode and the two-UID
- * exposure rows are the CLI's and B6's.
+ * exposure rows are the CLI's and the model-B e2e suite's.
  */
 
 const { Server, utils } = ssh2;

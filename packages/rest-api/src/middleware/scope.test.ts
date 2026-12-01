@@ -33,7 +33,7 @@ function createMockEngine() {
   };
 }
 
-describe("recordScopeRefusal records a token-shaped path segment as <token> (C-10)", () => {
+describe("recordScopeRefusal records a token-shaped path segment as <token>", () => {
   it("a use-only token's DELETE /api/v1/tokens/<a whole token> hands auditScopeRefusal DELETE /api/v1/tokens/<token>", async () => {
     const engine = createMockEngine();
     const res = await createApp(engine as never).request(`/api/v1/tokens/${PASTED_TOKEN}`, {

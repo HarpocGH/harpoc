@@ -78,7 +78,7 @@ describe("createMcpServer", () => {
     }
   });
 
-  it("audits the tokenless waiver exactly once (W6)", () => {
+  it("audits the tokenless waiver exactly once", () => {
     const engine = mockEngine();
     const stderrSpy = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     try {
@@ -95,7 +95,7 @@ describe("createMcpServer", () => {
     });
   });
 
-  it("a token-bearing stdio start writes tokenless: false with the subject (R4/B22)", () => {
+  it("a token-bearing stdio start writes tokenless: false with the subject", () => {
     const engine = mockEngine();
     createMcpServer({
       engine,
@@ -149,7 +149,7 @@ describe("createMcpServer", () => {
     });
   });
 
-  it("fails closed when the waiver cannot be recorded — no warning, no server (D4)", () => {
+  it("fails closed when the waiver cannot be recorded — no warning, no server", () => {
     const engine = mockEngine({
       auditServerStart: vi.fn().mockImplementation(() => {
         throw new Error("audit log unwritable");
@@ -329,7 +329,7 @@ describe("createMcpServer", () => {
   });
 });
 
-// H7: the launch token is verified once here, so the running server must
+// The launch token is verified once here, so the running server must
 // re-consult revocation — otherwise `harpoc auth revoke` cannot restrain it.
 describe("createMcpServer — launch-token revocation wiring", () => {
   it("verifies the launch token once at construction; the revocation lookup waits for the first call", () => {

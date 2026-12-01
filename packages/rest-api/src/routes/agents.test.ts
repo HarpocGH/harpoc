@@ -62,7 +62,7 @@ const ADMIN_CALLER = {
   principal_type: "agent",
   principal_id: "admin-agent",
   interface: "rest",
-  // R7 (v1.4.1): callerFromToken marks every admin-scoped token. The mark
+  // callerFromToken marks every admin-scoped token. The mark
   // exempts user-type callers only — this agent-type caller stays gated.
   admin_scope: true,
 };
@@ -540,7 +540,7 @@ describe("PUT /api/v1/agents/:name/secrets/:handle/permissions", () => {
   // The cell touches one named secret, so the token's project/name dimensions
   // apply on top of the governance `admin` check. At the route level the
   // cell's own scope check refuses; in createApp the group middleware refuses
-  // every governance route first (app.test.ts, R11/N12).
+  // every governance route first (app.test.ts).
   it("refuses a handle outside a project-scoped admin token", async () => {
     engine = createMockEngine({ ...ADMIN_TOKEN, project: "p" });
     app = buildApp(engine);

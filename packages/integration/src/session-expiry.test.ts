@@ -97,7 +97,7 @@ describe("Session Expiry", () => {
   // ---- Test 2: MCP refuses to be built on an already-expired session ------
   // Both construction paths now touch the sealed engine: the token path
   // verifies the launch token, the tokenless path writes its server.start
-  // waiver row (W6). So a server can no longer be built at all against a
+  // waiver row. So a server can no longer be built at all against a
   // session that expired before load — it fails earlier than the tool call.
   // The "tool calls fail once the session expires" property is covered by
   // test 1, which builds while unlocked and expires mid-flight (the realistic

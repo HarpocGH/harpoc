@@ -179,7 +179,7 @@ vi.mock("@harpoc/core", async (importOriginal) => {
     readUnlockCredential: mockUnlockKeySource.readUnlockCredential,
     readUnlockKeyDpapi: mockUnlockKeySource.readUnlockKeyDpapi,
     isLinkPath: actual.isLinkPath,
-    // runtime-dir.ts's win32 access-list read (B7): a listing that fails, so the real ladder on
+    // runtime-dir.ts's win32 access-list read: a listing that fails, so the real ladder on
     // win32 refuses fail-closed unless a row stubs the ladder.
     listWindowsAclSync: vi.fn(() => {
       throw new Error("ACL listing failed (exit 1)");
@@ -244,14 +244,14 @@ const run = buildCli(registerServerCommand, ["server", "start"]);
 const REAL_PLATFORM = process.platform;
 
 /**
- * The platform server.ts and runtime-dir.ts read, stubbed so that every row runs on every leg
- * (RA-B5-6): Linux by default, win32 in the Windows rows (B7's branches).
+ * The platform server.ts and runtime-dir.ts read, stubbed so that every row runs on every leg:
+ * Linux by default, win32 in the Windows rows.
  */
 function stubPlatform(value: NodeJS.Platform): void {
   Object.defineProperty(process, "platform", { value, configurable: true });
 }
 
-/** The memory session's line, printed once the engine opens (B5). */
+/** The memory session's line, printed once the engine opens. */
 const MEMORY_SESSION =
   "[harpoc] memory session: the vault stays unlocked in this process alone (no session file, no idle seal) until POST /api/v1/vault/lock or SIGTERM";
 const CA_KEY_BODY = "fixturecaKEYbody";
@@ -350,7 +350,7 @@ describe("server start", () => {
     );
   });
 
-  it("D61: refuses a non-loopback --host without --allowed-host before the vault opens", async () => {
+  it("refuses a non-loopback --host without --allowed-host before the vault opens", async () => {
     const { loadUnlockedEngine } = await import("../utils/vault-loader.js");
     await expect(run(["--rest", "--host", "0.0.0.0"])).rejects.toThrow("process.exit");
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
@@ -358,7 +358,7 @@ describe("server start", () => {
     expect(loadUnlockedEngine).not.toHaveBeenCalled();
   });
 
-  it("D61: hands every --allowed-host to startServer with the bind address", async () => {
+  it("hands every --allowed-host to startServer with the bind address", async () => {
     const { startServer } = await import("@harpoc/rest-api");
     await run([
       "--rest",
@@ -377,7 +377,7 @@ describe("server start", () => {
     );
   });
 
-  it("D61: --allowed-host on a loopback bind is accepted and additive", async () => {
+  it("--allowed-host on a loopback bind is accepted and additive", async () => {
     const { startServer } = await import("@harpoc/rest-api");
     await run(["--rest", "--allowed-host", "vault.example"]);
     expect(startServer).toHaveBeenCalledWith(
@@ -388,7 +388,7 @@ describe("server start", () => {
     );
   });
 
-  it("D61: --allowed-host requires --rest, and an entry with a port is refused", async () => {
+  it("--allowed-host requires --rest, and an entry with a port is refused", async () => {
     await expect(run(["--mcp", "--allowed-host", "vault.example"])).rejects.toThrow("process.exit");
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("--allowed-host requires --rest"),
@@ -768,7 +768,7 @@ describe("server start", () => {
       },
     );
 
-    // B7 flips B1's RD-3 refusal: the directory is judged by its access list; a listing that
+    // On win32 the directory is judged by its access list; a listing that
     // cannot be read refuses fail-closed (core's listing is mocked to fail in this suite).
     it("on Windows --runtime-dir is judged by its access list before the vault opens; an unreadable list refuses", async () => {
       const { loadUnlockedEngine } = await import("../utils/vault-loader.js");
@@ -796,7 +796,7 @@ describe("server start", () => {
     });
   });
 
-  // ── --proxy (the egress credential proxy, B2) ──────────────────
+  // ── --proxy (the egress credential proxy) ──────────────────────
 
   describe("--proxy", () => {
     let dir: string;
@@ -923,8 +923,9 @@ describe("server start", () => {
       expect(createEgressProxy).not.toHaveBeenCalled();
     });
 
-    // RD-1: --proxy is the first per-consumer feature, so systemd's variable is its default.
-    // A drive-less absolute path: on win32 a drive letter's colon would read as RD-2's list.
+    // --proxy is the first per-consumer feature, so systemd's variable is its default.
+    // A drive-less absolute path: on win32 a drive letter's colon would read as a list of
+    // several directories.
     it("under --proxy the ambient RUNTIME_DIRECTORY is read and asserted before the vault opens", async () => {
       const { loadUnlockedEngine } = await import("../utils/vault-loader.js");
       const missing = "/harpoc-b2-no-such-runtime-dir";
@@ -941,7 +942,7 @@ describe("server start", () => {
       expect(loadUnlockedEngine).not.toHaveBeenCalled();
     });
 
-    // --runtime-dir is refused on win32 (RD-3): the socket half is POSIX-only.
+    // --runtime-dir is refused on win32: the socket half is POSIX-only.
     it.skipIf(process.platform === "win32")(
       "opens one proxy.sock per consumer directory, by name, after the TCP listener (POSIX)",
       async () => {
@@ -993,7 +994,7 @@ describe("server start", () => {
       },
     );
 
-    // B1's --rest --runtime-dir start reads no consumer directory.
+    // A --rest --runtime-dir start reads no consumer directory.
     it.skipIf(process.platform === "win32")(
       "without --proxy no consumer directory is read: --rest --runtime-dir starts (POSIX)",
       async () => {
@@ -1069,7 +1070,7 @@ describe("server start", () => {
       onSpy.mockRestore();
     });
 
-    it("SIGTERM while the proxy's bind is pending writes no proxy stop row and closes nothing (RA-4)", async () => {
+    it("SIGTERM while the proxy's bind is pending writes no proxy stop row and closes nothing", async () => {
       const onSpy = vi.spyOn(process, "on");
       spies.exitSpy.mockImplementation(() => undefined as never);
       let releaseBind: (bound: { port: number }) => void = () => undefined;
@@ -1836,9 +1837,9 @@ describe("server start", () => {
     });
   });
 
-  // ── --proxy with the Harpoc CA (B8) ─────────────────────────────
+  // ── --proxy with the Harpoc CA ──────────────────────────────────
 
-  describe("--proxy with the Harpoc CA (B8)", () => {
+  describe("--proxy with the Harpoc CA", () => {
     const CERT_PEM =
       "-----BEGIN CERTIFICATE-----\nMIIBfixtureINTERMEDIATE\n-----END CERTIFICATE-----\n";
     const ROOT_PEM = "-----BEGIN CERTIFICATE-----\nMIIBfixtureROOT\n-----END CERTIFICATE-----\n";
@@ -1875,7 +1876,7 @@ describe("server start", () => {
       return path;
     }
 
-    it("hands the proxy the intermediate, its key bytes and the stored hosts (lane P's ca option); names CONNECT in the line", async () => {
+    it("hands the proxy the intermediate, its key bytes and the stored hosts (the ca option); names CONNECT in the line", async () => {
       const { createEgressProxy } = await import("@harpoc/egress-proxy");
 
       await run(["--session", "memory", "--proxy"]);
@@ -1913,7 +1914,7 @@ describe("server start", () => {
       expect(caLoaded).toBeLessThan(rest);
     });
 
-    // RD-B8-13: the fallback's certificates are unconstrained; the proxy's set is the host list.
+    // The fallback's certificates are unconstrained; the proxy's set is the host list.
     it("an unconstrained CA still bounds CONNECT by its host list; the line names the certificates and their expiry", async () => {
       const { createEgressProxy } = await import("@harpoc/egress-proxy");
       mockEngine.loadProxyCa.mockImplementation(async () => loaded(true));
@@ -2148,7 +2149,7 @@ describe("server start", () => {
     });
   });
 
-  // ── --ssh-agent (the persistent agent socket, B3) ──────────────
+  // ── --ssh-agent (the persistent agent socket) ──────────────────
 
   describe("--ssh-agent", () => {
     const REQUIRES =
@@ -2182,7 +2183,7 @@ describe("server start", () => {
 
     /**
      * The runtime-directory ladder stubbed for one start, so a start row runs on every platform
-     * (--runtime-dir is refused on win32 — RD-3; the real ladder's rows are runtime-dir.test.ts's,
+     * (--runtime-dir is refused on win32; the real ladder's rows are runtime-dir.test.ts's,
      * the --proxy describe's and the POSIX rows below): the directory passes, and the listing
      * names `<dir>/<consumer>/<socket>` for each consumer, by name.
      */
@@ -2228,8 +2229,9 @@ describe("server start", () => {
       expect(mockAgentSocketServer.start).not.toHaveBeenCalled();
     });
 
-    // RD-1: the socket is a per-consumer feature, so systemd's variable is its default.
-    // A drive-less absolute path: on win32 a drive letter's colon would read as RD-2's list.
+    // The socket is a per-consumer feature, so systemd's variable is its default.
+    // A drive-less absolute path: on win32 a drive letter's colon would read as a list of
+    // several directories.
     it("under --ssh-agent the ambient RUNTIME_DIRECTORY is read and asserted before the vault opens", async () => {
       const { loadUnlockedEngine } = await import("../utils/vault-loader.js");
       const missing = "/harpoc-b3-no-such-runtime-dir";
@@ -2315,7 +2317,7 @@ describe("server start", () => {
         expect(loadUnlockedEngine).not.toHaveBeenCalled();
       });
 
-      it("without --runtime-dir --ssh-agent refuses an unset %ProgramData% with RP-B7-3's message, before the vault opens", async () => {
+      it("without --runtime-dir --ssh-agent refuses an unset %ProgramData%, naming --runtime-dir, before the vault opens", async () => {
         const { loadUnlockedEngine } = await import("../utils/vault-loader.js");
         vi.stubEnv("ProgramData", undefined);
 
@@ -2566,7 +2568,7 @@ describe("server start", () => {
       onSpy.mockRestore();
     });
 
-    it("SIGTERM while a socket's start is pending stops only the sockets already serving (E-11)", async () => {
+    it("SIGTERM while a socket's start is pending stops only the sockets already serving", async () => {
       const onSpy = vi.spyOn(process, "on");
       spies.exitSpy.mockImplementation(() => undefined as never);
       stubConsumers("alice", "bob");
@@ -3089,7 +3091,7 @@ describe("server start", () => {
     });
 
     // The real ladder: mkdtemp creates the directory 0700, owned by this user (mkdtemp(3)), and
-    // --runtime-dir is refused on win32 (RD-3).
+    // --runtime-dir is refused on win32.
     it.skipIf(process.platform === "win32")(
       "opens one ssh-agent.sock per real consumer directory, by name; a plain file is no consumer (POSIX)",
       async () => {
@@ -3127,7 +3129,7 @@ describe("server start", () => {
       },
     );
 
-    describe("a link entry under the runtime directory (E-95)", () => {
+    describe("a link entry under the runtime directory", () => {
       const links: string[] = [];
 
       afterEach(() => {
@@ -3215,7 +3217,7 @@ describe("server start", () => {
     });
   });
 
-  // ── --unlock-key-file / --unlock-credential (the unlock key, B4) ──
+  // ── --unlock-key-file / --unlock-credential (the unlock key) ──────
 
   describe("--unlock-key-file / --unlock-credential", () => {
     const KEY_FILE = "/etc/harpoc/unlock.key";
@@ -3565,7 +3567,7 @@ describe("server start", () => {
       expect(spies.errorSpy).not.toHaveBeenCalled();
     });
 
-    describe("--unlock-key-dpapi (the DPAPI-sealed key, B7-U3)", () => {
+    describe("--unlock-key-dpapi (the DPAPI-sealed key)", () => {
       const DPAPI_FILE = "C:\\ProgramData\\harpoc\\vault\\unlock-key.dpapi";
 
       beforeEach(() => {
@@ -3692,7 +3694,7 @@ describe("server start", () => {
     });
   });
 
-  // ── --session and the B-flag conflict (the memory session, B5) ──
+  // ── --session and the B-flag conflict (the memory session) ──────
 
   describe("--session and the B-flag conflict", () => {
     const KEY_FILE = "/etc/harpoc/unlock.key";
@@ -3780,7 +3782,7 @@ describe("server start", () => {
       },
     );
 
-    // Review Focus 5: each B flag in file mode is refused at parse, before the flag's own checks
+    // Each B flag in file mode is refused at parse, before the flag's own checks
     // (the spec grammar, the readers, the runtime directory's empty-path refusal, the ssh-agent
     // requirement) and before the vault opens.
     it.each([
@@ -3848,7 +3850,7 @@ describe("server start", () => {
     });
   });
 
-  // ── --issue-token (the issuer-side token rotation, B5) ─────────
+  // ── --issue-token (the issuer-side token rotation) ─────────────
 
   describe("--issue-token", () => {
     const platform = process.platform;
@@ -4205,7 +4207,7 @@ describe("server start", () => {
       },
     );
 
-    // B7 lifts RA-B5-4's refusal: the token file inherits the consumer directory's access list.
+    // Not refused on win32: the token file inherits the consumer directory's access list.
     it("on Windows --issue-token builds and starts the scheduler as on Linux", async () => {
       const { TokenRotationScheduler } = await import("@harpoc/core");
       stubPlatform("win32");
@@ -4932,7 +4934,7 @@ describe("server start", () => {
     await run(["--rest"]);
 
     // The owner of the app's background flows must be the CLI, not createApp:
-    // an internally-constructed manager has no dispose path on shutdown (D4).
+    // an internally-constructed manager has no dispose path on shutdown.
     expect(createDefaultOAuthManager).toHaveBeenCalledTimes(1);
     expect(createDefaultOAuthManager).toHaveBeenCalledWith(mockEngine);
   });
@@ -5066,7 +5068,7 @@ describe("server start", () => {
     );
   });
 
-  it("the port options are parsed by parseIntOption, not an exit-in-place helper (P1F-3 tripwire)", () => {
+  it("the port options are parsed by parseIntOption, not an exit-in-place helper (tripwire)", () => {
     const source = readFileSync(new URL("./server.ts", import.meta.url), "utf8");
     expect(source).not.toContain("function parsePort");
     expect(source).toContain("parseIntOption(");
@@ -5163,7 +5165,7 @@ describe("server start", () => {
     expect(mockScheduler.start).not.toHaveBeenCalled();
   });
 
-  // D9/R26: startServer binds first and writes its row after, so a bind that
+  // startServer binds first and writes its row after, so a bind that
   // fails rejects instead of killing the process on an unhandled 'error'
   // event. The command's own fatal path is what the operator sees.
   it("a rejected REST bind reaches the fatal path: the error on stderr, exit 1, engine destroyed", async () => {
@@ -5197,7 +5199,7 @@ describe("server start", () => {
     );
   });
 
-  it("onRefreshError is suppressed once shutdown began (review T6)", async () => {
+  it("onRefreshError is suppressed once shutdown began", async () => {
     const onSpy = vi.spyOn(process, "on");
     spies.exitSpy.mockImplementation(() => undefined as never);
 
@@ -5240,7 +5242,7 @@ describe("server start", () => {
     onSpy.mockRestore();
   });
 
-  it("shutdown awaits the scheduler drain before destroying the engine (review fix F2)", async () => {
+  it("shutdown awaits the scheduler drain before destroying the engine", async () => {
     const onSpy = vi.spyOn(process, "on");
     spies.exitSpy.mockImplementation(() => undefined as never);
     let releaseDrain: () => void = () => {};
@@ -5499,7 +5501,7 @@ describe("server start", () => {
     onSpy.mockRestore();
   });
 
-  it("SIGINT shutdown writes one server.stop per started listener, each before its close, all before destroy (R4/D67)", async () => {
+  it("SIGINT shutdown writes one server.stop per started listener, each before its close, all before destroy", async () => {
     const onSpy = vi.spyOn(process, "on");
     spies.exitSpy.mockImplementation(() => undefined as never);
 

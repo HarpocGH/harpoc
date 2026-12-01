@@ -4,7 +4,7 @@ const KEY = "harpoc.ui.token";
  * Adopt the launch token from the URL fragment (`/ui#token=<jwt>`). The
  * fragment never reaches server logs; scrub it from the address bar
  * immediately so it survives neither history nor copy-paste. Session storage
- * only — the token dies with the tab (spec § 3.3); the persistent web-storage
+ * only — the token dies with the tab; the persistent web-storage
  * area is deliberately never written, and `posture.test.ts` pins that.
  */
 export function adoptLaunchToken(): boolean {

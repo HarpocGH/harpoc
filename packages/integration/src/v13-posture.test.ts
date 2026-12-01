@@ -10,7 +10,7 @@ import { LOOPBACK_HOST } from "./helpers/loopback-cert.js";
 import { expectAbsent } from "@harpoc/test-utils";
 
 /**
- * v1.3 Extended Injection Contexts — the opacity sweep (Task 17), the thesis's
+ * v1.3 Extended Injection Contexts — the opacity sweep, the thesis's
  * central claim carried onto the five new contexts: no context leaks the
  * credential it injects through any observable channel. A distinctive
  * credential is planted behind each of the five fakes, the full `useSecret`

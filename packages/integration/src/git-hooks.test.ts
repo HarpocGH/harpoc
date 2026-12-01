@@ -25,7 +25,7 @@ import { resolveSupportedGit } from "./helpers/supported-git.js";
 import { expectAbsent, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
 /**
- * N11 (R11, 2026-09-04): a `git pull` into a caller-supplied working tree
+ * A `git pull` into a caller-supplied working tree
  * used to run that tree's own `.git/hooks/post-merge` with the credential in
  * the child environment. The vault now forces `core.hooksPath` to an empty
  * directory it authors. The fixture proves the hook fires under a direct
@@ -37,7 +37,7 @@ import { expectAbsent, gitEnv as gitTestEnv } from "@harpoc/test-utils";
  * this process's event loop, so a synchronous `execFileSync` git would block
  * the very handler its own transfer needs and deadlock the suite.
  *
- * S1 (code review 2026-10-15): the vault's git reads no system config. The
+ * The vault's git reads no system config. The
  * policies allowlist GIT_CONFIG_SYSTEM, pointed at a scratch file whose
  * credential helper logs every call, so the suite never reaches the host's
  * own system config (Git for Windows names its credential manager there) and
@@ -51,7 +51,7 @@ const HOOKS_TOKEN = "hooks-test-token";
 const PUSH_TOKEN = "push-test-token-5e4d3c2b";
 const GIT_TIMEOUT_MS = 30_000;
 
-// A leg that exports the ssh-live tier ships git as well (TM-11): where no supported git resolves
+// A leg that exports the ssh-live tier ships git as well: where no supported git resolves
 // on such a leg, this guard fails the file instead of letting the suite below skip silently.
 it("ssh-live tier: required legs fail instead of skipping when git is unresolvable", () => {
   if (GIT === null && tierRequired("ssh-live")) {
@@ -61,7 +61,7 @@ it("ssh-live tier: required legs fail instead of skipping when git is unresolvab
   }
 });
 
-describeGit("Git context — hooks of the caller's tree never run (N11)", () => {
+describeGit("Git context — hooks of the caller's tree never run", () => {
   let root: string;
   let bare: string;
   let seed: string;
@@ -197,14 +197,14 @@ describeGit("Git context — hooks of the caller's tree never run (N11)", () => 
     expect(existsSync(helperLog)).toBe(false);
   });
 
-  // I18 (test-review-2026-10-09): a push through the vault. Dumb HTTP cannot
+  // A push through the vault. Dumb HTTP cannot
   // take a push, so the same bare repository is served again over git's smart
   // HTTP protocol — `git http-backend` as a CGI behind a second listener on
   // 127.0.0.1 — which admits git-receive-pack only with the Basic credential
   // the push secret holds (http-backend enables receive-pack once REMOTE_USER
   // is set): the push succeeds only if the vault-authored askpass helper
   // hands git the credential.
-  describe("a push through the vault (I18)", () => {
+  describe("a push through the vault", () => {
     const PUSH_USER = "git-pusher";
     let smart: Server;
     let smartUrl: string;
@@ -350,7 +350,7 @@ describeGit("Git context — hooks of the caller's tree never run (N11)", () => 
     });
   });
 
-  // M6 (B9): a fetch through the vault. Its credential-free local step updates
+  // M6: a fetch through the vault. Its credential-free local step updates
   // refs in the caller's tree, and git runs the tree's reference-transaction
   // hook for every ref update a direct fetch commits — the control shows it
   // fires — so the forced core.hooksPath must hold for that step too.

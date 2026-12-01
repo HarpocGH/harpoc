@@ -39,7 +39,7 @@ $Prog = 'install-two-identity.ps1'
 $SystemSid = 'S-1-5-18'
 $AdministratorsSid = 'S-1-5-32-544'
 $UsersSid = 'S-1-5-32-545'
-# Windows' reserved device names: a directory so named is the device, not a directory (RD-B7-5).
+# Windows' reserved device names: a directory so named is the device, not a directory.
 $ReservedDeviceName = '^(con|prn|aux|nul|com[1-9]|lpt[1-9])$'
 $Usage = @"
 Usage: $Prog [-VaultUser harpoc] [-AgentUser <agent>[,<agent>...]] [-ProgramData <path>]

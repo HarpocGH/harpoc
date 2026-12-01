@@ -24,7 +24,7 @@ function refuse(text: string): VaultError {
 }
 
 /**
- * One `server start --issue-token` value (DB-13):
+ * One `server start --issue-token` value:
  * `agent=<name>,file=<absolute path>,scope=<permission>[+<permission>…],secrets=<pattern>[+<pattern>…][,ttl=<minutes>]`.
  * The parts split on `,` and each on its first `=`; the list values split on `+`, which neither a
  * permission nor a secret-name pattern holds (`auth token`'s lists take the `,` the spec splits

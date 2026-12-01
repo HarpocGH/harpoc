@@ -31,8 +31,8 @@ const MARKER_HEADER = "x-harpoc-marker";
 
 /**
  * `credentialOf` of `fixtures/echo-https/server.mjs`, copied: the fixture is the
- * fleet container's script — it listens on import — and its `/echo` is frozen
- * (D7), so it is not refactored into a shared module.
+ * fleet container's script — it listens on import — and its `/echo` is frozen,
+ * so it is not refactored into a shared module.
  */
 export function echoCredentialOf(headers: IncomingHttpHeaders): string {
   const auth = headers["authorization"];
@@ -71,11 +71,11 @@ function json(res: ServerResponse, body: unknown, headers: Record<string, string
 }
 
 /**
- * The fleet `echo-https` service in process (RD-B6-3), on the fixture PKI's
+ * The fleet `echo-https` service in process, on the fixture PKI's
  * `echo-https` leaf and a free loopback port: `/echo` reflects as the fleet's
  * does (the credential raw and encoded in the body, raw in `x-echo-credential`);
  * `/echo/raw` reflects the raw credential alone, the form the proxy's
- * exact-value redactor covers (DB-8); `/echo/held` reflects nothing and waits
+ * exact-value redactor covers; `/echo/held` reflects nothing and waits
  * on the armed `hold()`, so a row can observe its client mid-flight; `/health`.
  */
 export async function startTlsEcho(): Promise<TlsEcho> {

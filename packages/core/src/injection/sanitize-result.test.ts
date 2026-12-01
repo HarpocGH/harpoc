@@ -18,7 +18,7 @@ describe("sanitizeUseSecretResult", () => {
     expect(result.body).toContain("[REDACTED]");
   });
 
-  // H3: a hostile downstream MCP server chooses its own key names, and the
+  // A hostile downstream MCP server chooses its own key names, and the
   // boundary guard is the last layer before JSON.stringify hands the result to
   // the model. Key position must be sanitized like value position.
   it("sanitizes a credential-shaped string in an MCP structured_content key", () => {
@@ -56,12 +56,12 @@ describe("sanitizeUseSecretResult", () => {
   });
 
   /**
-   * T10: three of the six context branches were unpinned — replacing the
+   * Three of the six context branches were unpinned — replacing the
    * `database`, `git` and `ssh` cases with a bare `return;` kept the whole
    * suite green, so the boundary layer (the last one before the result is
    * stringified for the model) could silently stop covering half the contexts.
    */
-  describe("every context shape is sanitized (T10)", () => {
+  describe("every context shape is sanitized", () => {
     const BEARERISH = "Bearer abcdefghijklmnopqrstuvwxyz012345";
 
     it("database: row values, error text and the echoed command", () => {

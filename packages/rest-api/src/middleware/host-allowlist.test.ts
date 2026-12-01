@@ -13,7 +13,7 @@ function app(allowed: ReadonlySet<string>): Hono<HarpocEnv> {
   return instance;
 }
 
-describe("hostAllowlistMiddleware (R11/D61)", () => {
+describe("hostAllowlistMiddleware", () => {
   const allowed = buildAllowedHostSet("127.0.0.1", ["vault.example"]);
 
   it("admits an allowed Host with any port", async () => {

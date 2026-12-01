@@ -86,7 +86,7 @@ function failedUseRows(vault: VaultEngine): (Record<string, unknown> | null)[] {
     .map((row) => row.detail);
 }
 
-describe("useSecret (smtp) — the engine's injector refuses the vault's own files (B1)", () => {
+describe("useSecret (smtp) — the engine's injector refuses the vault's own files", () => {
   for (const file of ["test.vault.db", "session.json"]) {
     it(`refuses ${file} as an attachment with a failed secret.use row`, async () => {
       const dir = join(tempDir, "vault");

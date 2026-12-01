@@ -258,7 +258,7 @@ describe("ssh-agent status — each consumer's socket, as ssh-add -l reads it", 
   });
 
   // The command runs in the consumer's context, where a unit's $RUNTIME_DIRECTORY is that unit's
-  // own directory, not the daemon's (RA-10): the path is taken from --runtime-dir alone.
+  // own directory, not the daemon's: the path is taken from --runtime-dir alone.
   it("reads no ambient RUNTIME_DIRECTORY: without --runtime-dir it is refused", async () => {
     vi.stubEnv("RUNTIME_DIRECTORY", dir);
 
@@ -272,7 +272,7 @@ describe("ssh-agent status — each consumer's socket, as ssh-add -l reads it", 
   });
 });
 
-// B7 (RP-B7-2): on Windows each consumer directory's agent is its pipe, derived from the name.
+// On Windows each consumer directory's agent is its pipe, derived from the name.
 describe("ssh-agent status on Windows (the platform stubbed)", () => {
   it("probes \\\\.\\pipe\\harpoc-<consumer>-ssh-agent for every consumer directory, by name", async () => {
     for (const name of ["bob", "alice"]) mkdirSync(join(dir, name));

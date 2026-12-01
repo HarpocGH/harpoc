@@ -12,10 +12,10 @@ import { VaultEngine } from "./vault-engine.js";
 import { nonReadAuditCount, registerAgents } from "./__fixtures__/engine-seams.js";
 
 /**
- * W2 — `list` as live policy vocabulary: enumeration is filtered by the
+ * `list` as live policy vocabulary: enumeration is filtered by the
  * secret's own policies, so a read-gated secret's metadata row cannot be
- * recovered from a listing. Same explicit-grant semantics as V1's point
- * checks (R1, 2026-09-01), evaluated in batch.
+ * recovered from a listing. Same explicit-grant semantics as the point
+ * checks, evaluated in batch.
  */
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -85,7 +85,7 @@ function listingRows(): DecryptedAuditEvent[] {
     .filter((row) => row.detail?.operation === "list_secrets");
 }
 
-describe("explicit grant (R1)", () => {
+describe("explicit grant", () => {
   it("a vault without policy rows enumerates nothing for a token caller", async () => {
     await makeSecret("alpha");
     await makeSecret("beta");
@@ -132,7 +132,7 @@ describe("permission granularity", () => {
     expect(listedNames(agent("alice"))).toEqual(["db-prod"]);
   });
 
-  it("a `use`-only grant does NOT reveal the row — the strict D2 rule", async () => {
+  it("a `use`-only grant does NOT reveal the row — only `list` or `admin` does", async () => {
     const id = await makeSecret("db-prod");
     grant(id, "agent", "alice", ["use"]);
 
@@ -274,7 +274,7 @@ describe("audit", () => {
   });
 });
 
-describe("the listing's vault.read row (A4)", () => {
+describe("the listing's vault.read row", () => {
   const NAMES = ["ledger", "payroll", "invoices", "budget", "forecast"];
   const LISTER: CallerContext = {
     principal_type: "agent",
@@ -346,7 +346,7 @@ describe("the listing's vault.read row (A4)", () => {
     }
   });
 
-  it("a project the vault does not hold is recorded as its presence only; a held project stays verbatim though the filter withholds all of it (TW-R1)", async () => {
+  it("a project the vault does not hold is recorded as its presence only; a held project stays verbatim though the filter withholds all of it", async () => {
     const typed = "typed-not-held-7c1";
     await makeSecret("ledger", "finance");
 
@@ -407,7 +407,7 @@ describe("the listing's vault.read row (A4)", () => {
     },
   );
 
-  it("a caller of one project lists; an admin scoped to another project finds no vault.read row on the trail, an unscoped read finds it (A-2)", async () => {
+  it("a caller of one project lists; an admin scoped to another project finds no vault.read row on the trail, an unscoped read finds it", async () => {
     const id = await makeSecret("ledger", "finance");
     grant(id, "project", "finance", ["list"]);
     const financeAgent: CallerContext = {

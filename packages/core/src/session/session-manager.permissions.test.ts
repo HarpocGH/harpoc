@@ -115,11 +115,11 @@ describe("session file permissions (owner-only from creation)", () => {
     });
   });
 
-  // L9: the ACL step used execSync with a cmd.exe string carrying the vault
+  // The ACL step used execSync with a cmd.exe string carrying the vault
   // path — against the project's own "never a shell; args are data" doctrine —
   // and swallowed every failure, on the very path whose stated protection is
   // file permissions (the `HARPOC_SESSION_KEYSTORE=off` opt-out).
-  describe("Windows ACL step (L9)", () => {
+  describe("Windows ACL step", () => {
     it("invokes the pinned System32 icacls with the path as an argument, no shell", async () => {
       await withPlatform("win32", async () => {
         vi.mocked(spawnSync).mockReturnValue({
@@ -274,9 +274,9 @@ describe("session file permissions (owner-only from creation)", () => {
   );
 });
 
-// M-T2b-12 (test-review-2026-10-09): the session file is replaced atomically —
-// written whole to a temp file beside it, then renamed into place.
-describe("session file atomic replace (M-T2b-12)", () => {
+// The session file is replaced atomically — written whole to a temp file
+// beside it, then renamed into place.
+describe("session file atomic replace", () => {
   it("writes a temp file beside session.json and renames it into place, never writing session.json directly", async () => {
     const manager = new SessionManager(sessionPath);
     await manager.writeSession(makeValidSession());
@@ -299,7 +299,7 @@ describe("session file atomic replace (M-T2b-12)", () => {
   });
 });
 
-describe("session file errors name the errno code alone (L9)", () => {
+describe("session file errors name the errno code alone", () => {
   it("a failed temp write is SESSION_FILE_ERROR naming ENOSPC, not node's text", async () => {
     const actualFs = await vi.importActual<typeof import("node:fs")>("node:fs");
     vi.mocked(writeFileSync).mockImplementation((path, data, options) => {

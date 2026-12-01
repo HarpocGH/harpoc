@@ -16,7 +16,7 @@ const NO_RUNTIME_DIR =
   "# no --runtime-dir: the HARPOC_PROXY_TOKEN_FILE and HARPOC_PROXY_SOCKET lines are omitted";
 
 /**
- * The five variables a client's TLS stack reads its trust from (B8, RD-B8-14), each pointed at
+ * The five variables a client's TLS stack reads its trust from, each pointed at
  * the consumer's `ca.pem` — the Harpoc CA's root, written there by the daemon's start.
  */
 export const CLIENT_CA_VARIABLES = [
@@ -30,14 +30,14 @@ export const CLIENT_CA_VARIABLES = [
 const NO_RUNTIME_DIR_CA =
   "# no --runtime-dir: the HARPOC_PROXY_CA_FILE line and the five client CA variables are omitted (harpoc proxy ca export writes the root)";
 
-/** win32 (DB-14): the proxy is the loopback TCP listener alone — no proxy.sock to name. */
+/** win32: the proxy is the loopback TCP listener alone — no proxy.sock to name. */
 export const NO_SOCKET_ON_WINDOWS =
   "# Windows: the proxy serves no socket — the HARPOC_PROXY_SOCKET line is omitted (the TCP listener with the token file's token)";
 
 /**
  * The placeholder a consumer's client sends where the credential would go: the handle's own
  * path, `harpoc:<name>` for the project-less `secret://<name>` and `harpoc://<project>/<name>`
- * for `secret://<project>/<name>` (RC-8: no default-project resolution).
+ * for `secret://<project>/<name>` (no default-project resolution).
  */
 export function placeholderFor(handle: string): string {
   const { project, name } = parseHandle(handle);
@@ -95,7 +95,7 @@ export function proxyEnvironment(
 }
 
 /**
- * win32 (R-X9): curl on Schannel and git on its default schannel backend take no trust from the
+ * win32: curl on Schannel and git on its default schannel backend take no trust from the
  * five variables — two comment lines name what they take instead (no `GIT_CONFIG_*` variable:
  * it would collide with the consumer's own `GIT_CONFIG_COUNT` list of the token recipe).
  */
@@ -107,7 +107,7 @@ export function windowsTrustComments(caFile: string): string[] {
 }
 
 /**
- * The `HTTPS_PROXY` form, as a comment (R-C8, lane C's recommendation): the variable carries
+ * The `HTTPS_PROXY` form, as a comment: the variable carries
  * the consumer's token as the proxy URL's password, and `proxy env` prints no token — the
  * client's launcher reads the token file.
  */

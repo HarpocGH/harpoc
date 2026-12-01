@@ -23,7 +23,7 @@ describe("web-ui launch flow (spawned CLI)", () => {
     vaultDir = mkdtempSync(join(tmpdir(), "harpoc-launch-"));
     // Init in-process (mocked-free real engine), then let the real CLI write
     // the session the spawned server will read — the piped hidden prompt is
-    // itself pinned behavior (2026-07-06).
+    // itself pinned behavior.
     const engine = new VaultEngine({
       dbPath: join(vaultDir, VAULT_DB_NAME),
       sessionPath: join(vaultDir, SESSION_FILE_NAME),

@@ -31,7 +31,7 @@ describe("scan", () => {
     expect(hits[0]).toMatchObject({ encoding: "raw", position: "value", path: "$.a.b[0]" });
   });
 
-  it("finds the credential in an OBJECT KEY (H3/L1)", () => {
+  it("finds the credential in an OBJECT KEY", () => {
     const hits = scan(SECRET, { rows: [{ [SECRET]: "value" }] });
     expect(hits).toHaveLength(1);
     expect(hits[0]).toMatchObject({ position: "key" });
@@ -78,7 +78,7 @@ describe("scan", () => {
   });
 });
 
-describe("scan — escape tolerance and serialized depth (review 2026-08-14, F1/F4)", () => {
+describe("scan — escape tolerance and serialized depth", () => {
   const SECRET = 'tok/en"x';
 
   it("finds a value the PHP convention escaped", () => {
@@ -129,8 +129,8 @@ describe("scan — escape tolerance and serialized depth (review 2026-08-14, F1/
 
     // +6 wraps = 7 total escape layers, needing exactly 6 JSON.parse calls
     // (depth 0->1->2->3->4->5->6) to reach 1 layer — exactly MAX_PARSE_DEPTH
-    // (raised to 6 in Task 4, nested-json-redaction plan, so the harness stays
-    // strictly deeper than the vault's own 4-parse cap — decision D2). Found.
+    // (raised to 6 so the harness stays
+    // strictly deeper than the vault's own 4-parse cap). Found.
     const atCap = wrapLayers(singlyEscaped, MAX_PARSE_DEPTH);
     expect(scan(credential, { body: atCap }).length).toBeGreaterThan(0);
 
@@ -167,7 +167,7 @@ describe("scan — escape tolerance and serialized depth (review 2026-08-14, F1/
   });
 });
 
-describe("scan — a credential whose own backslash reads as a JSON escape (C6-ae)", () => {
+describe("scan — a credential whose own backslash reads as a JSON escape", () => {
   const credential = "pw\\tail";
   const nest = (layers: number): string =>
     new Array<null>(layers).fill(null).reduce((out) => JSON.stringify({ next: out }), credential);
@@ -196,7 +196,7 @@ describe("scan — a credential whose own backslash reads as a JSON escape (C6-a
   });
 });
 
-describe("scan — Error objects nested in a result (review 2026-10-01, I46)", () => {
+describe("scan — Error objects nested in a result", () => {
   const raw = (path: string) => ({ encoding: "raw", path, position: "value" });
 
   it("finds the credential in an Error's message and stack", () => {

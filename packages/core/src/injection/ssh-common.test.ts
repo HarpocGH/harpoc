@@ -49,7 +49,7 @@ afterEach(() => {
 });
 
 describe("sshHardeningArgs", () => {
-  it("S9: trusts the pinned known_hosts alone — the global file is an empty file of the vault's own, never `none`", () => {
+  it("trusts the pinned known_hosts alone — the global file is an empty file of the vault's own, never `none`", () => {
     const kh = writeKnownHosts([PIN]);
     try {
       expect(kh.globalFile).toBe(join(dirname(kh.file), "global_known_hosts"));

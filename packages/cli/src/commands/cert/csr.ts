@@ -25,9 +25,9 @@ interface CertCsrOptions {
 }
 
 /**
- * Parsed before the vault opens, as `parseDomains` is (the `secret set` F4
+ * Parsed before the vault opens, as `parseDomains` is (the `secret set`
  * lesson): an empty entry is an operator typo, and an IPv6 zone id has no place
- * in a certificate — the builder refuses it too (CM-1/CM-7, 2026-09-23).
+ * in a certificate — the builder refuses it too.
  */
 function parseSans(value: string | undefined): string[] | undefined {
   if (value === undefined) return undefined;
@@ -61,7 +61,7 @@ export function registerCertCsrCommand(cert: Command): void {
     .action(async (name: string, options: CertCsrOptions, cmd: Command) => {
       const vaultDir = resolveVaultDir(cmd.optsWithGlobals().vaultDir);
       try {
-        // Parsed before the vault opens (the `secret set` F4 lesson): an
+        // Parsed before the vault opens (the `secret set` lesson): an
         // operator typo must not spend a key-pair generation or reach the
         // engine.
         const algorithm = parseAlgorithm(options.algorithm);
@@ -96,7 +96,7 @@ export function registerCertCsrCommand(cert: Command): void {
           // Creation is governed by token scope alone (`create` is not
           // grantable per secret), but the resolved caller still rides along
           // as attribution so the secret.create row names the principal — the
-          // same V2 parity `cert import` applies.
+          // same parity `cert import` applies.
           const resolved = resolveTokenCaller(
             engine,
             { permission: "create", project: options.project, name },

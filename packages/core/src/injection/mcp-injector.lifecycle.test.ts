@@ -20,7 +20,7 @@ const SECRET = "sk-mcp-crash-supersecret-abcdef123456";
 
 /**
  * Downstream server that echoes its injected credential to STDERR before
- * exiting — the "debug-logging accident" of M9. `stderr_tail` lands in the
+ * exiting — a debug-logging accident. `stderr_tail` lands in the
  * durable `mcp.crash` audit row, which admin-scoped MCP clients can read and
  * which otherwise carries no path to any secret value.
  */
@@ -120,7 +120,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-describe("McpInjector — crash audit detail redaction (M9)", () => {
+describe("McpInjector — crash audit detail redaction", () => {
   it("strips the injected credential from the stderr tail recorded on crash", async () => {
     const { logger, events } = recordingLogger();
     registry = new McpConnectionRegistry(logger);
@@ -148,7 +148,7 @@ describe("McpInjector — crash audit detail redaction (M9)", () => {
   }, 20_000);
 
   /**
-   * T16: the 2 KiB cap on the recorded tail had never executed — both crash
+   * The 2 KiB cap on the recorded tail had never executed — both crash
    * cases used a downstream writing a handful of bytes — so a chatty (or
    * deliberately verbose) downstream could push an unbounded blob into a
    * durable audit row that admin-scoped MCP clients read.
@@ -208,10 +208,10 @@ rl.on("line", (line) => {
 
 // The wrapper's own failure line is bounded where it is built (the transport,
 // MAX_MCP_WRAPPER_FAILURE_CHARS) and then given the crash row's treatment on
-// its way into a VaultError message (I1, 2026-09-10). That treatment slices the
+// its way into a VaultError message. That treatment slices the
 // TAIL at MAX_MCP_CRASH_STDERR_TAIL_CHARS, so the head-anchored marker survives
 // only while the line's cap stays at or under the tail's — the chain shared pins.
-describe("sanitizeDownstreamStderr — the wrapper-failure line at its cap survives whole (2026-09-11)", () => {
+describe("sanitizeDownstreamStderr — the wrapper-failure line at its cap survives whole", () => {
   const MARKER = "harpoc-job: ";
 
   it("the tail slice is a no-op on a head-anchored line of exactly MAX_MCP_WRAPPER_FAILURE_CHARS code units", () => {
@@ -228,7 +228,7 @@ describe("sanitizeDownstreamStderr — the wrapper-failure line at its cap survi
   });
 });
 
-describe("McpConnectionRegistry — connect racing a seal (M8)", () => {
+describe("McpConnectionRegistry — connect racing a seal", () => {
   it("tears the child down instead of publishing it into a cleared registry", async () => {
     registry = new McpConnectionRegistry(null);
     const reg = registry;
@@ -298,9 +298,9 @@ describe("McpConnectionRegistry — connect racing a seal (M8)", () => {
   });
 });
 
-describe("McpInjector — post-spawn failure (M8)", () => {
+describe("McpInjector — post-spawn failure", () => {
   it("kills the credential-bearing child when the spawn audit write fails", async () => {
-    // Audit is fail-closed (NM3): an unwritable log throws AFTER the child has
+    // Audit is fail-closed: an unwritable log throws AFTER the child has
     // been spawned with the plaintext credential in its environment, and before
     // the entry reaches the registry — so no seal, terminate or crash path
     // could ever reach that child again.

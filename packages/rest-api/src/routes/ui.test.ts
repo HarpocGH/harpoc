@@ -125,7 +125,7 @@ describe("createApp uiDir wiring", () => {
     expect((await bare.request("/ui", { headers: HOST })).status).toBe(404);
   });
 
-  // M-P3-7 (test-review-2026-10-09): the listener's host check covers /ui —
+  // The listener's host check covers /ui —
   // the allowlist is mounted on every path, ahead of the static handler.
   it("refuses /ui to a Host outside the allowed set: 421 MISDIRECTED_REQUEST naming the parsed hostname", async () => {
     const wired = createApp(engineStub, { uiDir, allowedHostSet: new Set(["vault.example"]) });

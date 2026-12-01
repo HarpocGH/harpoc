@@ -146,7 +146,7 @@ describe.skipIf(!posixWithIsolation)("filesystem isolation — real kernel (Linu
     // handled access class needs at least one rule); bwrap mounts a fresh
     // devtmpfs (`--dev /dev`) over the read-only root bind; the sandbox-exec
     // write profiles end in an allow clause for the literal "/dev/null", the
-    // last rule winning (D49, 2026-09-05 — the macOS asymmetry is gone). Any
+    // last rule winning (the macOS asymmetry is gone). Any
     // constant edited to say otherwise trips this test.
     const { vault, handle } = await setupVault(true);
     try {

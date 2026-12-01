@@ -7,8 +7,8 @@ import { assertTierAvailable } from "./helpers/platform-tiers.js";
 import { expectAbsent } from "@harpoc/test-utils";
 
 /**
- * Stdio MCP downstreams under an isolation policy (thesis §4.5.3 layer 4,
- * compromise audit D51): the child is spawned through the same wrappers as the
+ * Stdio MCP downstreams under an isolation policy (thesis §4.5.3 layer 4):
+ * the child is spawned through the same wrappers as the
  * process contexts instead of being refused. The real-kernel proof: the
  * downstream answers through the wrapper, the spawn row names the mechanism,
  * the credential still never reaches the caller, and the vault's lock takes

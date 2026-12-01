@@ -197,12 +197,12 @@ describe("Process execution context (I2b / output-channel leakage)", () => {
     ).rejects.toMatchObject({ code: ErrorCode.COMMAND_NOT_ALLOWED });
   });
 
-  // M-T2b-10 (test-review-2026-10-09): the ladder proper — thesis 05:302's
-  // second allowlist composition. A non-interpreter binary (printenv) takes no
-  // acknowledgement, runs with the credential, and its echo comes back
-  // redacted. Skipped only where no printenv resolves (the guard above).
+  // The ladder proper — thesis 05's second allowlist composition. A
+  // non-interpreter binary (printenv) takes no acknowledgement, runs with the
+  // credential, and its echo comes back redacted. Skipped only where no
+  // printenv resolves (the guard above).
   it.skipIf(PRINTENV === null)(
-    "L4: an allowlisted non-interpreter binary runs with the credential and its echo is redacted (M-T2b-10)",
+    "L4: an allowlisted non-interpreter binary runs with the credential and its echo is redacted",
     async () => {
       const printenv = PRINTENV as string;
       await vault.engine.setInjectionPolicy(handle, {
@@ -262,11 +262,11 @@ describe("Process execution context (I2b / output-channel leakage)", () => {
     expect(acked[0]?.detail?.interpreters).toEqual([NODE]);
   });
 
-  // --- Exec wrappers (§4.5.3's second tier; M-T2a-7) -----------------------
+  // --- Exec wrappers (§4.5.3's second tier) ---------------------------------
   // `find` is an EXEC_WRAPPERS entry: `-exec` runs any program it names, so the
   // binary the allowlist admits hands the credential to one it never named.
   // Allowlisting it takes the interpreters' acknowledgement; acknowledged, the
-  // ladder collapses — the residual thesis 04:355 names, demonstrated.
+  // ladder collapses — the residual thesis 04 names, demonstrated.
 
   it("§4.5.3: refuses to allowlist the exec wrapper find without acknowledgement and audits the refusal", async () => {
     const created = await vault.engine.createSecret({
@@ -367,7 +367,7 @@ describe("Process execution context (I2b / output-channel leakage)", () => {
   });
 
   it.runIf(process.platform === "win32")(
-    "win32: the secret.use row names the spawn tier (2026-09-10)",
+    "win32: the secret.use row names the spawn tier",
     async () => {
       const client = new DirectClient(vault.engine);
       await client.useSecret(handle, procAction("process.exit(0)"));
@@ -382,7 +382,7 @@ describe("Process execution context (I2b / output-channel leakage)", () => {
     },
   );
 
-  it("the secret.use row carries strict_tree_exit when the policy demands it (D2, 2026-09-10)", async () => {
+  it("the secret.use row carries strict_tree_exit when the policy demands it", async () => {
     await vault.engine.setInjectionPolicy(
       handle,
       { url_allowlist: [], command_allowlist: [NODE], env_allowlist: [], strict_tree_exit: true },

@@ -1,6 +1,6 @@
 /**
- * One agent conversation of the native Win32-OpenSSH client, recorded on 2026-11-06 by a
- * stand-in agent on a named pipe (B3 research, lane P): `OpenSSH_for_Windows_9.5p2,
+ * One agent conversation of the native Win32-OpenSSH client, recorded by a
+ * stand-in agent on a named pipe: `OpenSSH_for_Windows_9.5p2,
  * LibreSSL 3.8.2` authenticating as `testuser` to an `ssh2` 1.17.0 test server on
  * loopback that held the fixture `ecdsa256_openssh` as its host key, with
  * `IdentitiesOnly=yes` and `-i ed25519_openssh.pub`. On one agent connection the client

@@ -58,7 +58,7 @@ export interface AuditQueryOptions {
   success?: boolean;
   principalType?: PrincipalType;
   principalId?: string;
-  /** Secret ids a scoped caller may see (L10) — applied inside the query, ahead of `limit`. */
+  /** Secret ids a scoped caller may see — applied inside the query, ahead of `limit`. */
   visibleSecretIds?: string[];
 }
 
@@ -99,7 +99,7 @@ export class AuditQuery {
   /**
    * Verify the audit HMAC chain. Every row carries a link — the column has
    * been written by every logger since migration 010 and no vault created
-   * before it can open under v1.5 (audit C30) — so a NULL link is an erased
+   * before it can open under v1.5 — so a NULL link is an erased
    * link and breaks the chain at that row. The row after a missing link is
    * verified against genesis — what the writer chains from over an unlinked
    * tail — so rows appended after the break still verify, while a mid-chain

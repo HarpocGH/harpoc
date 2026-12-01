@@ -39,7 +39,7 @@ interface CertIssueOptions {
 /**
  * An empty entry is refused rather than dropped: `--domains example.com,` is an
  * operator typo, and silently issuing for a shorter list than was asked for is
- * exactly the kind of quiet divergence the `secret set` F4 lesson rules out.
+ * exactly the kind of quiet divergence the `secret set` lesson rules out.
  */
 function parseDomains(value: string): string[] {
   const domains = value.split(",").map((domain) => domain.trim());
@@ -55,7 +55,7 @@ function parseDomains(value: string): string[] {
  * The dns-01 solver. The record goes to stderr so a `--json` run keeps stdout
  * machine-readable, and the wait uses the same single-line reader every other
  * CLI prompt uses. A non-interactive run never reaches it: `--dns` is refused
- * on a non-TTY stdin before any ACME request (R11/E86e), because a piped or
+ * on a non-TTY stdin before any ACME request, because a piped or
  * closed stdin would answer the prompt at once and burn a validation.
  */
 async function publishDnsRecord(domain: string, txtValue: string): Promise<void> {
@@ -87,7 +87,7 @@ export function registerCertIssueCommand(cert: Command): void {
       const vaultDir = resolveVaultDir(cmd.optsWithGlobals().vaultDir);
       try {
         // Everything below is range-checked before the vault opens (the
-        // `secret set` F4 lesson, as in `cert import`/`cert csr`): an operator
+        // `secret set` lesson, as in `cert import`/`cert csr`): an operator
         // typo must not cost a key-pair generation, an ACME account or a
         // rate-limited order.
         const domains = parseDomains(options.domains);
@@ -133,7 +133,7 @@ export function registerCertIssueCommand(cert: Command): void {
           // Creation is governed by token scope alone (`create` is not
           // grantable per secret), but the resolved caller still rides along as
           // attribution so the secret.create and cert.issue rows name the
-          // principal — the same V2 parity `cert import`/`cert csr` apply.
+          // principal — the same parity `cert import`/`cert csr` apply.
           const resolved = resolveTokenCaller(
             engine,
             { permission: "create", project: options.project, name },

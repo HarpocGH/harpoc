@@ -114,7 +114,7 @@ function toolData(result: ToolResult): Record<string, unknown> {
 }
 
 describe("renew_certificate", () => {
-  it("advertises exactly one input property: handle (D1 — no http_port)", async () => {
+  it("advertises exactly one input property: handle (no http_port)", async () => {
     const { server } = harness();
     const tool = (await listTools(server)).find((t) => t.name === "renew_certificate");
     expect(tool).toBeDefined();
@@ -151,7 +151,7 @@ describe("renew_certificate", () => {
     });
   });
 
-  // D1: the bind port is no longer an MCP-side choice, so a smuggled one is
+  // The bind port is no longer an MCP-side choice, so a smuggled one is
   // dropped the way any undeclared argument is — the renewal still runs, on the
   // http-01 default port, and the manager is never told which port to try.
   it("drops a smuggled http_port rather than refusing it, and never forwards it to the manager", async () => {

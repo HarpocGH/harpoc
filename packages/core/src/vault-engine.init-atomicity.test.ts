@@ -47,7 +47,7 @@ afterEach(async () => {
   rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-describe("initVault commits its metadata in one transaction (B4)", () => {
+describe("initVault commits its metadata in one transaction", () => {
   it("a write failing after vault_id leaves no vault metadata behind", async () => {
     failOnMetaKey("wrapped_kek_iv");
 

@@ -78,7 +78,7 @@ describe("assertAlgorithmPairing", () => {
   });
 });
 
-describe("the refusals are INVALID_INPUT, their messages unchanged (T4)", () => {
+describe("the refusals are INVALID_INPUT, their messages unchanged", () => {
   it.each([
     {
       label: "parseAlgorithm",

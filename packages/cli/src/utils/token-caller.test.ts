@@ -118,7 +118,7 @@ describe("refuseEmptyToken", () => {
   });
 });
 
-describe("the empty-token refusal is INVALID_INPUT, its message unchanged (T4)", () => {
+describe("the empty-token refusal is INVALID_INPUT, its message unchanged", () => {
   it.each([
     { label: "refuseEmptyToken", call: () => refuseEmptyToken("") },
     {
@@ -193,7 +193,7 @@ describe("resolveTokenCallerForHandle", () => {
   });
 });
 
-describe("a scope refusal writes the engine's access.denied row (A8)", () => {
+describe("a scope refusal writes the engine's access.denied row", () => {
   it.each([
     {
       reason: "permission",
@@ -253,7 +253,7 @@ describe("a scope refusal writes the engine's access.denied row (A8)", () => {
     expect(engine.auditScopeRefusal).not.toHaveBeenCalled();
   });
 
-  it("a token that fails verification writes no row (U-7)", async () => {
+  it("a token that fails verification writes no row", async () => {
     const engine = engineWith(payload());
     engine.verifyToken.mockImplementation(() => {
       throw VaultError.tokenExpired();
@@ -266,7 +266,7 @@ describe("a scope refusal writes the engine's access.denied row (A8)", () => {
   });
 });
 
-describe("a scope refusal on a real engine (A8)", () => {
+describe("a scope refusal on a real engine", () => {
   let dir: string;
   let engine: VaultEngine;
 

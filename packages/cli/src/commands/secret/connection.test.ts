@@ -181,7 +181,7 @@ describe("mergeConnectionConfig — mail TLS group (v1.3)", () => {
   });
 });
 
-describe("mergeConnectionConfig — git CA group (D64)", () => {
+describe("mergeConnectionConfig — git CA group", () => {
   it("--git-ca pins a CA for the Git-HTTPS transport, other groups untouched", () => {
     const caPath = join(tempDir, "git-ca.pem");
     writeFileSync(caPath, CA_PEM);
@@ -211,7 +211,7 @@ describe("mergeConnectionConfig — git CA group (D64)", () => {
   });
 });
 
-describe("mergeConnectionConfig — http CA group (D2h)", () => {
+describe("mergeConnectionConfig — http CA group", () => {
   it("--http-ca pins a CA for the HTTP context, other groups untouched", () => {
     const caPath = join(tempDir, "http-ca.pem");
     writeFileSync(caPath, CA_PEM);
@@ -222,7 +222,7 @@ describe("mergeConnectionConfig — http CA group (D2h)", () => {
     expect(merged.mail).toEqual(STORED.mail);
   });
 
-  it("a stored http group rides through a write that names another group (P1c-6)", () => {
+  it("a stored http group rides through a write that names another group", () => {
     const caPath = join(tempDir, "git-ca.pem");
     writeFileSync(caPath, CA_PEM);
     const merged = mergeConnectionConfig(
@@ -250,10 +250,10 @@ describe("mergeConnectionConfig — http CA group (D2h)", () => {
   });
 });
 
-// I25 (test-review-2026-10-09), I16's CLI pin: `--db-servername` parsed by
-// the command lands in the engine call as `database.servername`, the field
-// the four database drivers honor as the TLS identity since U3.
-describe("secret connection command — --db-servername (I25)", () => {
+// `--db-servername` parsed by the command lands in the engine call as
+// `database.servername`, the field the four database drivers honor as the
+// TLS identity.
+describe("secret connection command — --db-servername", () => {
   let spies: CliSpies;
 
   const run = buildCli(
@@ -321,7 +321,7 @@ describe("mergeConnectionConfig against a real engine", () => {
   });
 });
 
-describe("secret connection command — each of the 10 input flags alone is a set (T5)", () => {
+describe("secret connection command — each of the 10 input flags alone is a set", () => {
   const KNOWN_HOST = "h ssh-ed25519 AAAA";
   const DB: ConnectionConfig = { database: { tls_mode: "require" } };
   const MERGE_READ = ["secret://k", undefined, { forPermission: "rotate" }];

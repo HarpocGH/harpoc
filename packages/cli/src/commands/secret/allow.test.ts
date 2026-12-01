@@ -461,7 +461,7 @@ describe("secret allow command — imap read-only flag (v1.3)", () => {
   });
 });
 
-describe("secret allow command — strict tree exit flag (2026-09-10)", () => {
+describe("secret allow command — strict tree exit flag", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockEngine.getInjectionPolicy.mockResolvedValue({ ...STORED_POLICY, strict_tree_exit: true });
@@ -510,7 +510,7 @@ describe("secret allow command — strict tree exit flag (2026-09-10)", () => {
     ).toBe(true);
   });
 
-  it("a bare `secret allow <handle>` is a show: the stored policy printed, nothing set (2026-09-12)", async () => {
+  it("a bare `secret allow <handle>` is a show: the stored policy printed, nothing set", async () => {
     await run(["secret://k"]);
     expect(mockEngine.getInjectionPolicy).toHaveBeenCalledTimes(1);
     expect(mockEngine.setInjectionPolicy).not.toHaveBeenCalled();
@@ -520,7 +520,7 @@ describe("secret allow command — strict tree exit flag (2026-09-10)", () => {
   });
 });
 
-describe("secret allow command — egress proxy opt-in (B2)", () => {
+describe("secret allow command — egress proxy opt-in", () => {
   const GITHUB = ["https://api.github.com/*"];
 
   beforeEach(() => {
@@ -582,7 +582,7 @@ describe("secret allow command — egress proxy opt-in (B2)", () => {
   });
 });
 
-describe("secret allow command — ssh-agent socket opt-in (B3)", () => {
+describe("secret allow command — ssh-agent socket opt-in", () => {
   const PINNED: ConnectionConfig = {
     ssh: {
       known_hosts: [
@@ -689,9 +689,9 @@ describe("secret allow command — ssh-agent socket opt-in (B3)", () => {
   });
 });
 
-// I25 (test-review-2026-10-09): getting-started documents `--host <pattern>`
+// getting-started documents `--host <pattern>`
 // and `--env <name>`; each parsed by the command lands in the engine call.
-describe("secret allow command — host and env allowlist flags (I25)", () => {
+describe("secret allow command — host and env allowlist flags", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockEngine.getInjectionPolicy.mockResolvedValue({ ...STORED_POLICY });
@@ -718,7 +718,7 @@ describe("secret allow command — host and env allowlist flags (I25)", () => {
   });
 });
 
-describe("secret allow command — local directories (S1)", () => {
+describe("secret allow command — local directories", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockEngine.getInjectionPolicy.mockResolvedValue({
@@ -771,7 +771,7 @@ describe("secret allow command — local directories (S1)", () => {
   });
 });
 
-describe("secret allow command — the ssh bootstrap block (4b B1)", () => {
+describe("secret allow command — the ssh bootstrap block", () => {
   const STORED_BLOCK: InjectionPolicy = { ...STORED_POLICY, ssh_bootstrap: BLOCK };
   const blocksWritten = (): unknown[] =>
     mockEngine.setInjectionPolicy.mock.calls.map(
@@ -960,7 +960,7 @@ describe("secret allow command — the ssh bootstrap block (4b B1)", () => {
   );
 });
 
-describe("secret allow command — each of the 16 flag groups alone is a set (T5)", () => {
+describe("secret allow command — each of the 16 flag groups alone is a set", () => {
   const STORED: InjectionPolicy = { ...STORED_POLICY, imap_read_only: false };
 
   beforeEach(() => {
@@ -1021,7 +1021,7 @@ describe("secret allow command — each of the 16 flag groups alone is a set (T5
   });
 });
 
-describe("secret allow command — each bootstrap flag alone is a set on a stored block (4b B1)", () => {
+describe("secret allow command — each bootstrap flag alone is a set on a stored block", () => {
   const STORED: InjectionPolicy = { ...STORED_POLICY, ssh_bootstrap: BLOCK };
 
   beforeEach(() => {

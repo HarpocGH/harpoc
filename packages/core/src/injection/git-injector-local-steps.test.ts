@@ -96,7 +96,7 @@ const UNLISTED_NAMES = [
   "branch.main.rebase",
 ];
 
-describe("the listing of a repository's own configuration (A7)", () => {
+describe("the listing of a repository's own configuration", () => {
   it("the pattern is one lower-case expression", () => {
     expect(OWN_CONFIG_PATTERN).toBe(PATTERN);
     expect(OWN_CONFIG_PATTERN === OWN_CONFIG_PATTERN.toLowerCase()).toBe(true);
@@ -179,7 +179,7 @@ describe("the read of the repository's ref storage", () => {
   });
 });
 
-describe("the judgement of the listing (A7, G3-4)", () => {
+describe("the judgement of the listing", () => {
   it.each([
     ["hook.x.command\0", HOOK],
     ["hook..command\0", HOOK],
@@ -296,7 +296,7 @@ describe("the judgement of the listing (A7, G3-4)", () => {
   });
 });
 
-describe("what a repository's own configuration can no longer start (A8)", () => {
+describe("what a repository's own configuration can no longer start", () => {
   it("git's hook events as Documentation/githooks.adoc has them at v2.56.1", () => {
     expect(GIT_HOOK_EVENTS).toEqual(HOOK_EVENTS_AT_V2_56_1);
   });

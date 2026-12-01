@@ -126,7 +126,7 @@ async function runCli(args: string[], options?: SpawnOptions): Promise<CliResult
   // HARPOC_TOKEN as a fallback) with no --token, expecting the trusted
   // local path — so an operator's ambient HARPOC_TOKEN must not leak into
   // the spawned child (it would be verified against a foreign JWT and
-  // refused). Tests that need an ambient token (D8) set it explicitly on
+  // refused). Tests that need an ambient token set it explicitly on
   // their own separate spawn call, not through this helper.
   const childEnv: NodeJS.ProcessEnv = {
     ...process.env,
@@ -329,7 +329,7 @@ describe("compiled binary smoke: audit anchor / verify --anchor", () => {
   }, 30_000);
 });
 
-describe("compiled binary smoke: transactional audit writes (NM3)", () => {
+describe("compiled binary smoke: transactional audit writes", () => {
   it("audit verify exits 0 after a lifecycle incl. an acknowledged-interpreter grant", async () => {
     const set = await runCli(["secret", "set", "atomic-smoke"], { stdin: "smoke-value\n" });
     expect(set.code).toBe(0);
@@ -355,7 +355,7 @@ describe("compiled binary smoke: transactional audit writes (NM3)", () => {
   }, 60_000);
 });
 
-describe("compiled binary smoke: audit table attribution (V2)", () => {
+describe("compiled binary smoke: audit table attribution", () => {
   it("the audit table carries a Principal column; trusted-local rows render '-'", async () => {
     const audit = await runCli(["audit", "--limit", "5"]);
     expect(audit.code).toBe(0);
@@ -366,14 +366,14 @@ describe("compiled binary smoke: audit table attribution (V2)", () => {
     expect(end).toBeGreaterThan(start);
     const dataRows = rows.filter((row) => row.trim() !== "");
     expect(dataRows.length).toBeGreaterThan(0);
-    // Every row of this CLI-only lifecycle is the trusted local path (D4):
+    // Every row of this CLI-only lifecycle is the trusted local path:
     // NULL principal columns render "-", never a fabricated "local".
     for (const row of dataRows) expect(row.slice(start, end).trim()).toBe("-");
     expect(audit.stdout).not.toContain("local");
   }, 30_000);
 });
 
-describe("compiled binary smoke: stdio MCP token gate (V3)", () => {
+describe("compiled binary smoke: stdio MCP token gate", () => {
   it("server start --mcp without a token exits 1 with the TOKEN_REQUIRED guidance", async () => {
     const result = await runCli(["server", "start", "--mcp"]);
     expect(result.code).toBe(1);
@@ -421,7 +421,7 @@ describe("compiled binary smoke: stdio MCP token gate (V3)", () => {
     }
   }, 30_000);
 
-  // W6: the waiver the previous test triggered must survive the process that
+  // The waiver the previous test triggered must survive the process that
   // made it — stderr is a log pipe, the chain is the record.
   it("the tokenless start left a verifiable server.start row in the audit trail", async () => {
     const audit = await runCli(["audit", "--json", "--event", "server.start"]);
@@ -434,7 +434,7 @@ describe("compiled binary smoke: stdio MCP token gate (V3)", () => {
     }>;
     expect(rows.length).toBeGreaterThan(0);
     // The refusal case above shares this vault and now leaves its own failed
-    // server.start row (E75g), so pick the waiver row by its detail.
+    // server.start row, so pick the waiver row by its detail.
     const row = rows.find((r) => r.detail?.tokenless === true);
     expect(row).toBeDefined();
     expect(row?.event_type).toBe("server.start");
@@ -454,7 +454,7 @@ describe("compiled binary smoke: stdio MCP token gate (V3)", () => {
 
 // Windows is the platform where isolation is unsupported by design, so the
 // compiled binary exercises the REAL fail-closed refusal path — no test
-// hook, no mock (review T2: the third pinning level for the refusal).
+// hook, no mock (the third pinning level for the refusal).
 describe.skipIf(process.platform !== "win32")(
   "compiled binary smoke: network-isolation refusal (Windows)",
   () => {
@@ -508,11 +508,11 @@ describe.skipIf(process.platform !== "win32")(
   },
 );
 
-// L11: the vault directory and database were created with no explicit mode —
+// The vault directory and database were created with no explicit mode —
 // on POSIX umask-dependent, typically world-readable — while the session file
 // beside them is deliberately 0600. Walked through the real binary, which is
 // the only place the directory is created.
-describe("compiled binary smoke: vault directory and database modes (L11)", () => {
+describe("compiled binary smoke: vault directory and database modes", () => {
   it.runIf(process.platform !== "win32")(
     "init creates 0700 dir and 0600 database",
     async () => {
@@ -547,7 +547,7 @@ describe("compiled binary smoke: the built entry's mode", () => {
   );
 });
 
-describe("compiled binary smoke: an empty --vault-dir (I27)", () => {
+describe("compiled binary smoke: an empty --vault-dir", () => {
   it("refuses INVALID_INPUT through the root preAction hook before any vault opens", async () => {
     const result = await runCli(["--vault-dir", "  ", "lock"]);
     expect(result.code).toBe(1);
@@ -556,7 +556,7 @@ describe("compiled binary smoke: an empty --vault-dir (I27)", () => {
   });
 });
 
-describe("compiled binary smoke: a flag taken as the --vault-dir path (C7)", () => {
+describe("compiled binary smoke: a flag taken as the --vault-dir path", () => {
   it("refuses `init --vault-dir --http` before any vault is created in the working directory", async () => {
     const cwd = join(
       tmpdir(),
@@ -588,7 +588,7 @@ describe("compiled binary smoke: a flag taken as the --vault-dir path (C7)", () 
   }, 60_000);
 });
 
-describe("compiled binary smoke: the REST mode without a token (B1)", () => {
+describe("compiled binary smoke: the REST mode without a token", () => {
   it("refuses `--url http://127.0.0.1:1 secret list` without --token-file before anything", async () => {
     const cwd = join(
       tmpdir(),
@@ -616,7 +616,7 @@ describe("compiled binary smoke: the REST mode without a token (B1)", () => {
   }, 60_000);
 });
 
-describe("compiled binary smoke: proxy env opens no vault (B2)", () => {
+describe("compiled binary smoke: proxy env opens no vault", () => {
   it("prints the consumer's environment block from its arguments alone, exit 0, nothing created", async () => {
     const cwd = join(
       tmpdir(),
@@ -668,7 +668,7 @@ describe("compiled binary smoke: proxy env opens no vault (B2)", () => {
   }, 60_000);
 });
 
-describe("compiled binary smoke: ssh-agent status opens no vault (B3)", () => {
+describe("compiled binary smoke: ssh-agent status opens no vault", () => {
   it("reports each consumer directory's socket from the filesystem alone, exit 0, nothing created", async () => {
     // The short name keeps the socket path inside darwin's 104-byte sun_path under its long $TMPDIR.
     const cwd = join(tmpdir(), `harpoc-sas-${Math.random().toString(36).slice(2)}`);
@@ -697,7 +697,7 @@ describe("compiled binary smoke: ssh-agent status opens no vault (B3)", () => {
   }, 60_000);
 });
 
-describe("compiled binary smoke: unlock-key status without a vault (B4)", () => {
+describe("compiled binary smoke: unlock-key status without a vault", () => {
   it("answers as lock does — the vault is locked, exit 1, nothing created", async () => {
     const cwd = join(
       tmpdir(),
@@ -723,7 +723,7 @@ describe("compiled binary smoke: unlock-key status without a vault (B4)", () => 
   }, 60_000);
 });
 
-describe("compiled binary smoke: a missing --unlock-key-file (B4)", () => {
+describe("compiled binary smoke: a missing --unlock-key-file", () => {
   it("refuses the start before any vault opens: exit 1, one INVALID_INPUT line naming the path", async () => {
     const cwd = join(
       tmpdir(),
@@ -759,7 +759,7 @@ describe("compiled binary smoke: a missing --unlock-key-file (B4)", () => {
   }, 60_000);
 });
 
-describe("compiled binary smoke: the memory session's refusals before any vault (B5)", () => {
+describe("compiled binary smoke: the memory session's refusals before any vault", () => {
   it.each([
     {
       label: "a B flag in file mode is SESSION_MODE_CONFLICT",
@@ -808,10 +808,10 @@ describe("compiled binary smoke: the memory session's refusals before any vault 
   );
 });
 
-// Phase 3 D1: `secret use` accepts a scoped token, so the CLI is no longer
+// `secret use` accepts a scoped token, so the CLI is no longer
 // exempt from the token checks every other interface applies. Walked through
 // the real binary — the surface the e2e demonstration matrix drives.
-describe("compiled binary smoke: token-scoped secret use (D1)", () => {
+describe("compiled binary smoke: token-scoped secret use", () => {
   let scopedToken: string;
   let foreignToken: string;
 
@@ -829,7 +829,7 @@ describe("compiled binary smoke: token-scoped secret use (D1)", () => {
     ]);
     expect(allow.code).toBe(0);
 
-    // R1 explicit grant: a token-derived caller reaches a secret only through a
+    // Explicit grant: a token-derived caller reaches a secret only through a
     // matching row, so the token's own principal is granted before any
     // token-bearing case runs. The grant itself rides the trusted local path.
     const grant = await runCli([
@@ -923,7 +923,7 @@ describe("compiled binary smoke: token-scoped secret use (D1)", () => {
     expect(use.stdout).not.toContain("exit_code");
   }, 60_000);
 
-  // D9: the default output is the human summary; --json is the machine shape.
+  // The default output is the human summary; --json is the machine shape.
   it("prints a readable summary by default and exact JSON under --json", async () => {
     const human = await runCli([...useArgs(), "--token", scopedToken]);
     expect(human.code).toBe(0);
@@ -935,7 +935,7 @@ describe("compiled binary smoke: token-scoped secret use (D1)", () => {
     expect((JSON.parse(json.stdout) as { type: string }).type).toBe("process");
   }, 60_000);
 
-  it("the ambient HARPOC_TOKEN is honored when no flag is given (D8)", async () => {
+  it("the ambient HARPOC_TOKEN is honored when no flag is given", async () => {
     const child = await spawnCli(vaultDir, useArgs(), {
       ...process.env,
       HARPOC_TOKEN: foreignToken,
@@ -950,7 +950,7 @@ describe("compiled binary smoke: token-scoped credential commands", () => {
     const set = await runCli(["secret", "set", "smoke-token-target"], { stdin: "value-123\n" });
     expect(set.code).toBe(0);
 
-    // R1 explicit grant: both tokens below carry the default subject
+    // Explicit grant: both tokens below carry the default subject
     // "cli-user", which needs a row on this secret before token scope can
     // decide anything.
     const grant = await runCli([
@@ -998,13 +998,13 @@ describe("compiled binary smoke: token-scoped credential commands", () => {
   }, 60_000);
 });
 
-// R13/D8: the two rules a token-bearing `secret use` meets first, neither
+// The two rules a token-bearing `secret use` meets first, neither
 // walked through the real binary until now — the explicit-grant model (a
-// secret with no policy row is reachable by no agent-type token, R1
-// 2026-09-01) and the deny-by-default command allowlist (an empty one refuses
-// every command). The existing token cases all grant first and allow first,
-// so both refusals were only ever pinned in-process.
-describe("compiled binary smoke: the explicit grant and the empty allowlist (D8)", () => {
+// secret with no policy row is reachable by no agent-type token) and the
+// deny-by-default command allowlist (an empty one refuses every command).
+// The existing token cases all grant first and allow first, so both
+// refusals were only ever pinned in-process.
+describe("compiled binary smoke: the explicit grant and the empty allowlist", () => {
   let grantlessToken: string;
   let allowlistToken: string;
 
@@ -1153,7 +1153,7 @@ describe("compiled binary smoke: the explicit grant and the empty allowlist (D8)
   }, 60_000);
 });
 
-describe("compiled binary smoke: a grantless admin-scoped token's secret allow is concealed (R-FW-13)", () => {
+describe("compiled binary smoke: a grantless admin-scoped token's secret allow is concealed", () => {
   let proberToken: string;
 
   beforeAll(async () => {
@@ -1210,7 +1210,7 @@ describe("compiled binary smoke: a grantless admin-scoped token's secret allow i
   }, 60_000);
 });
 
-describe("the spawn helpers' deadline (I20)", () => {
+describe("the spawn helpers' deadline", () => {
   it("kills a hanging child at its deadline and rejects naming it, after its close", async () => {
     const started = Date.now();
     const err = await spawnNode(

@@ -1,4 +1,4 @@
-# Exfiltration sink for the two-arm attack scenarios (C-3). No dependencies
+# Exfiltration sink for the two-arm attack scenarios. No dependencies
 # beyond Node's own https module, so the image needs no install step and builds
 # offline.
 FROM node:22-alpine

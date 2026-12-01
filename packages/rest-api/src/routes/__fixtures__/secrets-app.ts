@@ -9,7 +9,7 @@ import { createSecretRoutes } from "../secrets.js";
 import type { HarpocEnv } from "../../types.js";
 
 // The readJsonBody non-object clause: every JSON scalar and the array are
-// refused before any route reads a field (D2, 2026-08-20).
+// refused before any route reads a field.
 export const NON_OBJECT_BODIES = [
   ["a string", '"hi"'],
   ["a number", "42"],
@@ -18,7 +18,7 @@ export const NON_OBJECT_BODIES = [
   ["an array", "[1,2]"],
 ] as const;
 
-// R3: the PUT body is the whole policy — every field, no defaults.
+// The PUT body is the whole policy — every field, no defaults.
 export const FULL_POLICY = {
   url_allowlist: ["https://api.github.com/*"],
   command_allowlist: ["gh"],

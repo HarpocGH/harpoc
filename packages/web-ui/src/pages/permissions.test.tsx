@@ -317,7 +317,7 @@ describe("PermissionsPage", () => {
 
   it("names the grant command when a loaded secret's cell write is refused 404", async () => {
     // The engine conceals a policy refusal on a secret the caller holds no row
-    // on as SECRET_NOT_FOUND (R5), so on a handle the page is still listing the
+    // on as SECRET_NOT_FOUND, so on a handle the page is still listing the
     // remedy is the same grant the 403 branch already names.
     window.sessionStorage.setItem(
       "harpoc.ui.token",

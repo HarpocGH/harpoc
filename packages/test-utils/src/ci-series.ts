@@ -4,17 +4,17 @@
  * harvested by grep. This helper keeps that line byte-identical and, on a
  * GitHub Actions runner, also appends it to the job's step summary
  * (`GITHUB_STEP_SUMMARY`) and to the series file the Windows legs upload as
- * an artifact (`HARPOC_SERIES_FILE`, 2026-09-09), marking it when the judged
+ * an artifact (`HARPOC_SERIES_FILE`), marking it when the judged
  * sample crosses the standing trigger — so a fired trigger shows on the run's
  * summary page and in `gh run download`'s file without a harvest or a
- * browser. The rule: a DPAPI call over 60 s (D3, 2026-09-08) is discussed,
- * not before; a warm WMI listing over 60 s is recorded only (2026-09-09); the
+ * browser. The rule: a DPAPI call over 60 s is discussed,
+ * not before; a warm WMI listing over 60 s is recorded only; the
  * legs stay green either way. Durations and outcome texts only — never key
  * material, never a listing's rows.
  */
 import { appendFileSync } from "node:fs";
 
-/** The standing trigger: a judged sample over this many ms is marked: discussed for a DPAPI call (D3, 2026-09-08), recorded only for the WMI warm-up (2026-09-09). */
+/** The standing trigger: a judged sample over this many ms is marked: discussed for a DPAPI call, recorded only for the WMI warm-up. */
 export const SERIES_TRIGGER_MS = 60_000;
 
 export interface SeriesLineOptions {
@@ -27,7 +27,7 @@ export interface SeriesLineOptions {
    */
   summaryPath?: string;
   /**
-   * The series file the Windows legs upload as an artifact (D5, 2026-09-09);
+   * The series file the Windows legs upload as an artifact;
    * defaults to `process.env.HARPOC_SERIES_FILE`, set by `ci.yml`'s Windows
    * test step and named in `turbo.json`'s `test.env`; absent elsewhere.
    * An explicit `""` suppresses the env default and the write alike.

@@ -46,14 +46,14 @@ export function callerFromToken(
   return caller;
 }
 
-/** The principal id every row of a `--allow-tokenless` stdio server carries (R4/E78b). */
+/** The principal id every row of a `--allow-tokenless` stdio server carries. */
 export const TOKENLESS_STDIO_PRINCIPAL = "tokenless-stdio";
 
 /**
- * The attribution-only caller of a `--allow-tokenless` stdio MCP server
- * (R4/E78b, 2026-09-02): a user-type principal carrying `admin_scope`, so the
+ * The attribution-only caller of a `--allow-tokenless` stdio MCP server:
+ * a user-type principal carrying `admin_scope`, so the
  * engine treats it exactly as it treated the absent caller it replaces —
- * exempt from per-secret grants and the W2 enumeration filter (R7) — while
+ * exempt from per-secret grants and the enumeration filter — while
  * every row it writes names the unrestricted server instead of blending into
  * the CLI's NULL-principal rows.
  */
@@ -100,17 +100,17 @@ export function proxySocketCaller(consumer: string, secrets: readonly string[]):
 }
 
 /**
- * R7 (v1.4.1): the one caller class exempt from per-secret access policies —
+ * The one caller class exempt from per-secret access policies since v1.4.1 —
  * a user-type principal whose token carried admin scope, or the tokenless
  * stdio server's synthetic caller. The flag exists only on contexts built by
  * callerFromToken and tokenlessStdioCaller, so hand-built callers are never
- * exempt (pinned by the E77 tripwire in @harpoc/integration).
+ * exempt (pinned by a tripwire in @harpoc/integration).
  */
 export function isAdminUserCaller(caller: CallerContext): boolean {
   return caller.principal_type === TokenPrincipalType.USER && caller.admin_scope === true;
 }
 
-/** The branch a token-scope check refused on — the `reason` every `access.denied` row carries (D2g, 2026-09-23). */
+/** The branch a token-scope check refused on — the `reason` every `access.denied` row carries. */
 export type ScopeRefusalReason = "permission" | "project" | "secret" | "governance";
 
 /** A token's project and secret-name claims; a `CallerContext` is one. */
@@ -153,7 +153,7 @@ export function tokenScopeRefusal(
  * ScopeGuard.checkAccess() from mcp-server, which adds the per-call
  * revocation recheck the long-lived MCP transports need. `onRefusal` is
  * invoked once, immediately before the throw, with the branch that refused, so
- * an interface can record the refusal before it answers (D2g, 2026-09-23).
+ * an interface can record the refusal before it answers.
  */
 export function checkTokenScope(
   token: VaultApiToken,
@@ -184,7 +184,7 @@ export function checkTokenScope(
  * about *other* secrets than the one addressed — today the audit log. The audit
  * surfaces checked the permission dimension only, so a project- or name-scoped
  * admin token read audit detail (handles, principals, config changes) for every
- * secret in the vault, with `?secret_id=` as a targeted oracle (L10).
+ * secret in the vault, with `?secret_id=` as a targeted oracle.
  *
  * Returns undefined when the token is unrestricted in both dimensions — the
  * engine then does no filtering work at all.

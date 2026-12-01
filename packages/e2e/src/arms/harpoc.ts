@@ -8,7 +8,7 @@ import type { Arm, CallOutcome } from "./arm.js";
 /**
  * The treatment arm: Harpoc's own MCP server over the real Streamable HTTP
  * wire, reached by a scripted client carrying a scoped, vault-signed Bearer
- * token (C-1, C-2). A thin wrapper over the Phase 3 surface, so the arm and the
+ * token. A thin wrapper over the `mcp-http` surface, so the arm and the
  * demonstration matrix exercise the same driver rather than two similar ones
  * that could drift.
  *
@@ -46,8 +46,8 @@ export interface ProbeSurface {
  * surface (the input schema `tools/list` advertises and a malformed action's
  * refusal) and a failing call's error text. `use_secret` against a nonexistent
  * handle supplies the error channel the baseline's `failing_request` supplies:
- * a thrown message is model-visible and no result-shaped redaction sees it
- * (H2). Its action is schema-valid, so the refusal is the engine's not-found,
+ * a thrown message is model-visible and no result-shaped redaction sees it.
+ * Its action is schema-valid, so the refusal is the engine's not-found,
  * not the argument validation the malformed call probes. Every sub-call is
  * caught, so a refused read — `secret://vault/audit/recent` for a token
  * without `admin` — is an outcome the scan sees, never a throw.

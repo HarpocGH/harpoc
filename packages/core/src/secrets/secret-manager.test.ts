@@ -251,7 +251,7 @@ describe("listSecrets", () => {
     expect(list[0]?.project).toBe("p1");
   });
 
-  // H4: an explicit empty project must not degrade to "no filter", which is the
+  // An explicit empty project must not degrade to "no filter", which is the
   // widest possible result — that is how an empty `?project=` enumerated the
   // whole vault for a project-scoped token.
   it("treats an explicit empty project as a filter that matches nothing", async () => {

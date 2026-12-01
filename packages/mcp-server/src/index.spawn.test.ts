@@ -11,15 +11,14 @@ import {
 } from "@harpoc/test-utils";
 
 /**
- * I35 (test-review-2026-10-09): `harpoc-mcp`'s own `--allow-tokenless` conflict
- * checks (`index.ts`; `mcp.md` — "`--allow-tokenless` ... conflicts with a
- * supplied token (`--token-file` or ambient `HARPOC_TOKEN`) — both refused",
- * and it has no `--http` mode) driven on the built binary: the documented
- * message and exit 1 before any vault is opened. `cli-options.test.ts` pins the
- * option parsers in-process; this file spawns `dist/index.js`, which
- * `turbo.json`'s `test` task builds first (the `cli-binary.e2e.test.ts`
- * precedent; integration's `mcp-port-refusal.test.ts` is the same pattern for
- * the port and token-file refusals).
+ * `harpoc-mcp`'s own `--allow-tokenless` conflict checks (`index.ts`: a
+ * supplied token — `--token-file` or ambient `HARPOC_TOKEN` — is refused, and
+ * so is `--http`, which has no tokenless mode) driven on the built binary:
+ * the documented message and exit 1 before any vault is opened.
+ * `cli-options.test.ts` pins the option parsers in-process; this file spawns
+ * `dist/index.js`, which `turbo.json`'s `test` task builds first (the
+ * `cli-binary.e2e.test.ts` precedent; integration's `mcp-port-refusal.test.ts`
+ * is the same pattern for the port and token-file refusals).
  */
 const MCP_ENTRY = resolve(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
 const CHILD_TIMEOUT_MS = 25_000;
@@ -133,7 +132,7 @@ const URL_PASSWORD = "s3cret";
 const BRIDGE_AMBIENT_TOKEN = "b1.ambient.launch-token";
 const BRIDGE_FILE_TOKEN = "b1.bridge.token";
 
-describe("harpoc-mcp --allow-tokenless conflicts (spawned binary, I35)", () => {
+describe("harpoc-mcp --allow-tokenless conflicts (spawned binary)", () => {
   it("refuses --allow-tokenless with --http before any vault is opened", async () => {
     const result = await runMcp(["--allow-tokenless", "--http"], childEnv());
     expectRefusedBeforeAnyVault(
@@ -159,7 +158,7 @@ describe("harpoc-mcp --allow-tokenless conflicts (spawned binary, I35)", () => {
   }, 30_000);
 });
 
-describe("harpoc-mcp --vault-dir without a path (spawned binary, Q4)", () => {
+describe("harpoc-mcp --vault-dir without a path (spawned binary)", () => {
   it.each([
     { label: 'an empty --vault-dir ""', args: ["--vault-dir", ""] },
     { label: "a blank --vault-dir", args: ["--vault-dir", "  "] },
@@ -181,13 +180,13 @@ describe("harpoc-mcp --vault-dir without a path (spawned binary, Q4)", () => {
 });
 
 /**
- * B1: `harpoc-mcp --url` is the stdio→REST bridge. Its refusals, like the
+ * `harpoc-mcp --url` is the stdio→REST bridge. Its refusals, like the
  * stdio ones, land before the token file is read or any vault is opened; each
  * runs from an empty working directory and home, so a binary that ignored
  * `--url` would meet no vault either. An ambient HARPOC_TOKEN rides along and
  * is no channel for `--url`.
  */
-describe("harpoc-mcp --url refusals (spawned binary, B1)", () => {
+describe("harpoc-mcp --url refusals (spawned binary)", () => {
   it.each([
     {
       label: "--http",
@@ -246,13 +245,13 @@ describe("harpoc-mcp --url refusals (spawned binary, B1)", () => {
 });
 
 /**
- * B1: the bridge process never resolves `@harpoc/core` — the confinement
+ * The bridge process never resolves `@harpoc/core` — the confinement
  * test's resolve hook (`@harpoc/test-utils`), preloaded with `--import` so
  * the binary stays its own entry. The REST server is never contacted: the
  * bridge forwards nothing until a tool is called, and stdin's EOF (the
  * spawner ends it at once) is its graceful stop.
  */
-describe("harpoc-mcp --url holds no engine (spawned binary under the resolve-hook tripwire, B1)", () => {
+describe("harpoc-mcp --url holds no engine (spawned binary under the resolve-hook tripwire)", () => {
   const tripwire = resolveTripwireImportUrl(["@harpoc/core"]);
 
   it("serves stdio as the bridge without resolving @harpoc/core and stops at stdin EOF", async () => {

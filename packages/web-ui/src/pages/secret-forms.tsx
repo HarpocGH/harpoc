@@ -202,7 +202,7 @@ export function RotateForm({
       {error && <p class="error-text">{error.message}</p>}
       <p>
         {/* The form's guard disables Rotate on an empty value, and the API
-            refuses one too (400, SCHEMA_VALIDATION_ERROR — TC-18). */}
+            refuses one too (400, SCHEMA_VALIDATION_ERROR). */}
         <button type="submit" disabled={busy || value === ""}>
           Rotate
         </button>

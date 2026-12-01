@@ -3,7 +3,7 @@ import type { KeystoreHelperResult } from "./keystore-helper.js";
 import { expectAbsent } from "@harpoc/test-utils";
 
 /**
- * T12: the property that makes the keystore bridges safe — "key material
+ * The property that makes the keystore bridges safe — "key material
  * crosses on stdin/stdout, never argv" — was pinned by nothing. The gated
  * real-path suites only check that a key round-trips, which a bridge passing
  * the hex key as a command-line argument does just as well, while making the
@@ -55,7 +55,7 @@ function commandLine(call: { executablePath: string; args: string[] }): string {
   return [call.executablePath, ...call.args].join(" ");
 }
 
-describe("keystore bridges keep key material off the command line (T12)", () => {
+describe("keystore bridges keep key material off the command line", () => {
   it("DPAPI protect: the key crosses on stdin, base64-encoded", async () => {
     nextResult = { stdout: KEY_B64, stderr: "", exitCode: 0 };
     const protector = new DpapiSessionKeyProtector({ executablePath: "powershell.exe" });

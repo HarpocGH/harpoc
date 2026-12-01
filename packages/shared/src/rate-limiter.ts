@@ -12,7 +12,7 @@ interface Bucket {
  * the REST middleware (`checkGlobal` per request, `checkSecret` per route), the
  * MCP tools (`checkLimit` — both tiers in one call) and the egress proxy
  * (`checkSecret(handle, true)` per brokered request): the REST and MCP twins
- * this replaces had drifted once already (L8, the eviction sweep).
+ * this replaces had drifted once already (the eviction sweep).
  */
 export class RateLimiter {
   private readonly globalBucket: Bucket;
@@ -68,7 +68,7 @@ export class RateLimiter {
     // per-secret limiting — and the refill must be *computed*, since stored
     // tokens never reach the limit (every access decrements after refill) and
     // idle buckets are never refilled, so testing the stored value alone
-    // evicted nothing, ever (L8).
+    // evicted nothing, ever.
     if (this.secretBuckets.size > 1000) {
       const sweepLimit = Math.max(this.perSecretLimit, this.useSecretLimit);
       for (const [id, b] of this.secretBuckets) {

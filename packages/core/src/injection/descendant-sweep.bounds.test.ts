@@ -22,9 +22,9 @@ function hangingChild(): ReturnType<typeof spawn> {
  * full parallel gate a PowerShell 5.1 host plus the CIM listing took longer
  * than 10 s on every run since a7ec9fc (locally: ~250 ms), so the live orphan
  * test's own pre-listing timed out and the product sweep on such a host would
- * have silently failed open. Ruled 2026-08-29: helper 20 s, whole sweep 30 s.
+ * have silently failed open. Hence helper 20 s, whole sweep 30 s.
  */
-describe("descendant sweep bounds (ruled 2026-08-29)", () => {
+describe("descendant sweep bounds", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     spawnMock.mockImplementation(() => hangingChild());

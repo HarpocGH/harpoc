@@ -47,11 +47,11 @@ describe("option-bounds", () => {
     expect(MAX_RENEW_BEFORE_DAYS).toBe(365);
   });
 
-  it("names the egress proxy's default port (DB-14)", () => {
+  it("names the egress proxy's default port", () => {
     expect(DEFAULT_PROXY_PORT).toBe(3128);
   });
 
-  it("names the Harpoc CA's lifetime bounds: 1–3650 days, 3650 by default; the fallback 1–30, 7 by default (B8)", () => {
+  it("names the Harpoc CA's lifetime bounds: 1–3650 days, 3650 by default; the fallback 1–30, 7 by default", () => {
     expect(MIN_CA_DAYS).toBe(1);
     expect(MAX_CA_DAYS).toBe(3650);
     expect(DEFAULT_CA_DAYS).toBe(3650);
@@ -73,7 +73,7 @@ describe("option-bounds", () => {
     expect(MAX_PROXY_TIMEOUT_SECONDS).toBe(3600);
   });
 
-  it("no command declares a bound of its own (CM-5 tripwire)", () => {
+  it("no command declares a bound of its own (tripwire)", () => {
     const declaration =
       /^\s*(?:export )?const (?:MIN|MAX|DEFAULT)_(?:PORT|RENEW_BEFORE_DAYS|CA_DAYS|UNCONSTRAINED_CA_DAYS|BACKUP_INTERVAL_MINUTES|BACKUP_KEEP|PROXY_TIMEOUT_SECONDS)\b/m;
     const offenders = collectSources(new URL("../commands/", import.meta.url))

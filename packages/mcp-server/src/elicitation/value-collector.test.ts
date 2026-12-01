@@ -22,7 +22,7 @@ import {
 } from "./value-collector.js";
 import type { ValueCollector } from "./value-collector.js";
 
-// M-T2b-12 (test-review-2026-10-09): the collector's token compare, observed —
+// The collector's token compare, observed —
 // node:crypto's timingSafeEqual wrapped as a pass-through spy for the file.
 vi.mock("node:crypto", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:crypto")>();
@@ -155,14 +155,14 @@ describe("startValueCollector", () => {
 });
 
 /**
- * M10. (a) `timingSafeEqual` throws ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH on
+ * (a) `timingSafeEqual` throws ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH on
  * unequal lengths, and the length guard in matchesToken was the only thing
  * standing between a short URL token and an unhandled throw out of a
  * synchronous node:http handler — which takes the whole vault process down.
  * (b) Nothing bounded how many collectors could be live at once, each pinning
  * a loopback listener and a five-minute timer.
  */
-describe("startValueCollector — request-handler robustness (M10a)", () => {
+describe("startValueCollector — request-handler robustness", () => {
   const tokenLengths = [0, 1, 20, 42, 44, 200];
 
   it("answers 404 for every wrong token length and stays serving", async () => {
@@ -199,7 +199,7 @@ describe("startValueCollector — request-handler robustness (M10a)", () => {
   });
 });
 
-describe("startValueCollector — concurrency ceiling (M10b)", () => {
+describe("startValueCollector — concurrency ceiling", () => {
   it("refuses to open more collectors than the ceiling, and recovers as they close", async () => {
     const open: Awaited<ReturnType<typeof startValueCollector>>[] = [];
     try {
@@ -319,12 +319,12 @@ describe("startValueCollector — concurrency ceiling (M10b)", () => {
 });
 
 /**
- * M-T2b-12 (test-review-2026-10-09): the collector's stated values — it expires
- * five minutes after it opens, every answer carries `Cache-Control: no-store`,
- * and the URL token is compared in constant time (the docblock above
- * `startValueCollector`: "a 256-bit single-use token (timing-safe compared)").
+ * The collector's stated values — it expires five minutes after it opens,
+ * every answer carries `Cache-Control: no-store`, and the URL token is
+ * compared in constant time (the docblock above `startValueCollector`: "a
+ * 256-bit single-use token (timing-safe compared)").
  */
-describe("startValueCollector — the stated values (M-T2b-12)", () => {
+describe("startValueCollector — the stated values", () => {
   it("expires five minutes after it opens, not before", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let collector: ValueCollector | undefined;
@@ -621,11 +621,10 @@ describe("URL-mode elicitation end-to-end (InMemory transport)", () => {
     }
   });
 
-  // M-T2a-9 (test-review-2026-10-09): the priority "URL-mode > CLI stdin >
-  // deferred" (`04:250`) as an ordering — a URL-capable client on a server with
-  // the terminal prompt enabled collects through the form, and the terminal
-  // prompt is never consulted.
-  it("a URL-capable client collects through the form while the enabled terminal prompt is never consulted (M-T2a-9)", async () => {
+  // The priority "URL-mode > CLI stdin > deferred" (thesis 04) as an ordering — a
+  // URL-capable client on a server with the terminal prompt enabled collects
+  // through the form, and the terminal prompt is never consulted.
+  it("a URL-capable client collects through the form while the enabled terminal prompt is never consulted", async () => {
     const engine = mockEngine();
     const tty = vi
       .spyOn(ttyPrompt, "collectValueFromTty")
@@ -671,11 +670,11 @@ describe("URL-mode elicitation end-to-end (InMemory transport)", () => {
     }
   });
 
-  // M-P3-6 (test-review-2026-10-09): the terminal-prompt fallback entered on
-  // the legacy (2025-11-25) leg — a client without elicitation.url, a server
-  // with the prompt enabled — for create_secret and start_oauth_flow; the value
-  // reaches the engine (or the OAuth manager) and never the tool result.
-  it("create_secret's legacy leg falls to the terminal prompt for a client without elicitation.url (M-P3-6)", async () => {
+  // The terminal-prompt fallback entered on the legacy (2025-11-25) leg — a
+  // client without elicitation.url, a server with the prompt enabled — for
+  // create_secret and start_oauth_flow; the value reaches the engine (or the
+  // OAuth manager) and never the tool result.
+  it("create_secret's legacy leg falls to the terminal prompt for a client without elicitation.url", async () => {
     const engine = mockEngine();
     const tty = vi
       .spyOn(ttyPrompt, "collectValueFromTty")
@@ -736,7 +735,7 @@ describe("URL-mode elicitation end-to-end (InMemory transport)", () => {
     }
   });
 
-  it("start_oauth_flow's client-credentials leg falls to the terminal prompt for a client without elicitation.url (M-P3-6)", async () => {
+  it("start_oauth_flow's client-credentials leg falls to the terminal prompt for a client without elicitation.url", async () => {
     const engine = mockEngine({
       createOAuthSecret: vi.fn().mockResolvedValue({ handle: "secret://m2m", secretId: "uuid-1" }),
     });
@@ -1327,8 +1326,8 @@ describe("URL-mode elicitation end-to-end (InMemory transport)", () => {
       }
     });
 
-    // M-P3-6 (test-review-2026-10-09): the same fallback for rotate_secret.
-    it("rotate_secret falls to the terminal prompt when a modern retry declines (M-P3-6)", async () => {
+    // The same fallback for rotate_secret.
+    it("rotate_secret falls to the terminal prompt when a modern retry declines", async () => {
       const engine = mockEngine();
       const tty = vi
         .spyOn(ttyPrompt, "collectValueFromTty")

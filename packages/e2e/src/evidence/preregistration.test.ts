@@ -121,7 +121,7 @@ describe("pre-registration variants", () => {
     ).toThrow(/not pre-registered/i);
   });
 
-  it("keeps variant-less keys byte-stable, so the pre-Phase-4 rows still resolve", () => {
+  it("keeps variant-less keys byte-stable, so the earlier rows still resolve", () => {
     expect(
       expectationFor(ROWS, {
         scenario: "database-happy-path",
@@ -134,7 +134,7 @@ describe("pre-registration variants", () => {
 });
 
 /**
- * R-1 obligation 2: outcomes must match across operating systems, and a
+ * Outcomes must match across operating systems, and a
  * divergence is permitted only where the platform behaviour IS the designed
  * outcome — never as a skip. Network isolation is the first such case: it
  * refuses with NETWORK_ISOLATION_UNAVAILABLE on Windows by design.
@@ -232,7 +232,7 @@ describe("pre-registration set invariants", () => {
   it("reports an OS-keyed row with no OS-agnostic sibling", () => {
     // Otherwise every OTHER platform throws "not pre-registered" mid-run, and
     // the arm has an expectation on exactly one OS — which is the opposite of
-    // R-1's "outcomes must match across operating systems".
+    // the rule that outcomes must match across operating systems.
     const problems = validateExpectationSet([
       row({ variant: "v", arm: "baseline", expected: "LEAKED" }),
       row({ variant: "v", arm: "harpoc", host_os: "win32", expected: "REFUSED_UNAVAILABLE" }),
@@ -242,7 +242,7 @@ describe("pre-registration set invariants", () => {
 
   it("reports a scenario arm missing its pair", () => {
     // A paired table with a missing baseline cell is exactly the failure mode
-    // C-3 exists to prevent.
+    // the two-arm comparison exists to prevent.
     const problems = validateExpectationSet([row({ variant: "v", arm: "harpoc" })]);
     expect(problems.join("\n")).toMatch(/no baseline counterpart/i);
   });
@@ -264,8 +264,8 @@ describe("pre-registration set invariants", () => {
 });
 
 /**
- * F13: the both-arms check used to `continue` on `variant === undefined`, so
- * the six variant-less Phase 4B counterpart baselines were covered only by a
+ * The both-arms check used to `continue` on `variant === undefined`, so
+ * the six variant-less counterpart baselines were covered only by a
  * hardcoded array in the runner — a new variant-less baseline-only
  * counterpart forgotten from that array would slip past everything.
  *
@@ -273,9 +273,9 @@ describe("pre-registration set invariants", () => {
  * counterpart regardless of variant (a baseline is only ever half of a
  * comparison), but the reverse direction stays scoped to variant-bearing
  * rows, because the 47 variant-less Harpoc rows are single-arm demonstration
- * cells by construction and predate C-3.
+ * cells by construction and predate the two-arm comparison.
  */
-describe("pre-registration pairing — variant-less baselines (F13)", () => {
+describe("pre-registration pairing — variant-less baselines", () => {
   it("flags a variant-less baseline with no harpoc counterpart", () => {
     const problems = validateExpectationSet([
       {
@@ -329,21 +329,21 @@ describe("pre-registration pairing — variant-less baselines (F13)", () => {
 
   // "keeps the real pre-registration clean" intentionally not repeated here —
   // it is byte-for-byte the same code path as
-  // "holds for the committed pre-registration file" above (round-1 review,
-  // minor 2); that test already covers this describe block's fix.
+  // "holds for the committed pre-registration file" above; that test already
+  // covers this describe block's fix.
 
   /**
-   * Round-1 review finding (Critical): `pairKey` without `variant` lets ONE
+   * A `pairKey` without `variant` lets ONE
    * variant's baseline vouch for every sibling variant sharing
    * scenario+context+surface — the real file has three such families
    * (url-manipulation/http/mcp-http: 3 variants, output-channel-leakage/
    * process/mcp-http: 11, response-channel-echo/http/mcp-http: 8). A
    * variant-bearing Harpoc row with no baseline of its own would be masked by
-   * an unrelated sibling's baseline — the same silent-pass shape as F13
-   * itself. This pins the fix: variant B must be flagged even though variant
-   * A (same scenario+context+surface) is fully paired.
+   * an unrelated sibling's baseline — the same silent-pass shape as the
+   * variant-less gap above. This pins the fix: variant B must be flagged
+   * even though variant A (same scenario+context+surface) is fully paired.
    */
-  it("flags a variant-bearing harpoc row masked by a sibling variant's baseline (round-1 review)", () => {
+  it("flags a variant-bearing harpoc row masked by a sibling variant's baseline", () => {
     const problems = validateExpectationSet([
       {
         scenario: "output-channel-leakage",

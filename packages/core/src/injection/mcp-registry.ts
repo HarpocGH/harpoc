@@ -49,19 +49,19 @@ export interface McpConnectionEntry {
   credentialFingerprint: string;
   configFingerprint: string;
   /**
-   * The isolation posture the child was spawned with (D51): compared against
+   * The isolation posture the child was spawned with: compared against
    * the policy on every call, so a dimension demanded after the spawn — from
    * this process or another — terminates and respawns the child wrapped.
    * HTTP entries carry both false; the flags do not apply to them.
    */
   isolation: IsolationDimensions;
-  /** Whether the child was spawned under the policy's strict tree exit (D2, 2026-09-10) — the same backstop shape as `isolation`. */
+  /** Whether the child was spawned under the policy's strict tree exit — the same backstop shape as `isolation`. */
   strictTreeExit: boolean;
   spawnedAt: number;
   /**
    * Epoch ms of the last `acquire` that returned this entry — stamped by the
-   * registry at publish and on every reuse hit, the clock the idle sweep reads
-   * (E73). A factory's value is overwritten at publish.
+   * registry at publish and on every reuse hit, the clock the idle sweep reads.
+   * A factory's value is overwritten at publish.
    */
   lastUsedAt: number;
 }
@@ -76,7 +76,7 @@ export interface McpRegistryOptions {
 /**
  * In-memory lifecycle table for downstream MCP servers (thesis §4.5.4):
  * spawn on first use, reuse across calls, terminate on session end — and,
- * since E73 (2026-09-02), on idleness: an entry no use has touched for the
+ * on idleness: an entry no use has touched for the
  * idle bound is terminated, so a credential-holding child never outlives its
  * last use by more than that bound plus one sweep interval. On unexpected
  * exit the entry is removed and the crash audit-logged; respawn happens only
@@ -120,7 +120,7 @@ export class McpConnectionRegistry {
    * Return the live connection for a secret, or establish one via `factory`.
    * Concurrent callers coalesce onto the same connect; a failed connect frees
    * its own slot — never a successor's — so the next invocation retries fresh,
-   * and a connect publishes only while the slot is still its own (2026-09-12).
+   * and a connect publishes only while the slot is still its own.
    */
   async acquire(
     secretId: string,
@@ -142,12 +142,13 @@ export class McpConnectionRegistry {
     try {
       return await promise;
     } catch (err) {
-      // Only this connect's own slot is freed (2026-09-11). A `terminate`
+      // Only this connect's own slot is freed. A `terminate`
       // that landed while the connect was in flight already deleted it, and
       // a later `acquire` may have seated its successor there; deleting by
-      // key alone evicted that successor — C1's class (2026-09-10) through
-      // the other remover: the next call missed, spawned a third child and
-      // overwrote `live`, leaving a credential-bearing child in neither map.
+      // key alone evicted that successor — the class of a late close in
+      // `handleClose`, through the other remover: the next call missed,
+      // spawned a third child and overwrote `live`, leaving a
+      // credential-bearing child in neither map.
       if (this.connections.get(secretId) === promise) this.connections.delete(secretId);
       throw err;
     }
@@ -228,7 +229,7 @@ export class McpConnectionRegistry {
    * The synchronous hard teardown of one entry — the seal paths' idiom: marked
    * closing so no later hook or terminate writes a row for it, the child
    * killed, the client's close swallowed, the transport resources disposed.
-   * Never awaits and writes no row (2026-09-14).
+   * Never awaits and writes no row.
    */
   private killEntrySync(entry: McpConnectionEntry): void {
     entry.state = "closing";
@@ -257,8 +258,8 @@ export class McpConnectionRegistry {
     }
     if (superseded()) {
       // A `terminate` freed this connect's slot while it was in flight and a
-      // later `acquire` seated a successor there, which completed first
-      // (2026-09-12). Publishing would overwrite the successor in `live` and
+      // later `acquire` seated a successor there, which completed first.
+      // Publishing would overwrite the successor in `live` and
       // leave it in `connections` only, where neither the seal paths nor the
       // idle sweep walk — its child, the credential in its environment, would
       // outlive the seal. The seal branch's teardown; the pending terminate
@@ -276,7 +277,7 @@ export class McpConnectionRegistry {
     entry.client.onclose = () => this.handleClose(secretId, entry);
     const exit = entry.stdioTransport?.exitInfo;
     if (exit) {
-      // The child exited between the handshake and this publish (2026-09-12):
+      // The child exited between the handshake and this publish:
       // the transport recorded its exit and the SDK ran a close hook nobody
       // had installed yet. Published, the entry would answer every call "Not
       // connected" until the idle sweep, with no crash row. The crash path
@@ -301,18 +302,18 @@ export class McpConnectionRegistry {
     if (this.live.get(secretId) === entry) {
       this.live.delete(secretId);
     }
-    // Only an UNEXPECTED close frees the slot (C1, 2026-09-10). Every
+    // Only an UNEXPECTED close frees the slot. Every
     // deliberate teardown already removed it before this hook can run
     // (`terminate`; `closeAll` / `killAllSync`, which clear the map a connect
     // on the generation branch then finds empty; `sweepIdle` goes through
     // `terminate`), and a terminated child's 'close' can land arbitrarily
     // late — a grandchild holding its inherited pipes withholds it for its
-    // whole life, which is exactly why close() settles on 'exit' (note 7).
+    // whole life, which is exactly why close() settles on 'exit'.
     // Deleting then would evict the SUCCESSOR's slot: the next call would
     // miss, spawn a third child and overwrite `live`, leaving a
     // credential-bearing child in neither map, reachable by no terminate,
     // seal or sweep path. `connect` calls this hook itself for a child already
-    // dead at publish (2026-09-12); that slot is the connect's own or empty.
+    // dead at publish; that slot is the connect's own or empty.
     if (entry.state !== "closing") this.connections.delete(secretId);
     this.stopSweepIfIdle();
     entry.dispose?.();
@@ -341,8 +342,7 @@ export class McpConnectionRegistry {
 
   /**
    * The row is written before the entry is forgotten and the teardown runs in a
-   * finally, so a throwing write still tears the child down and surfaces (D2a,
-   * 2026-09-23).
+   * finally, so a throwing write still tears the child down and surfaces.
    */
   private async terminateEntry(
     entry: McpConnectionEntry,
@@ -401,7 +401,7 @@ export class McpConnectionRegistry {
   }
 
   /**
-   * The idle bound (E73): a ready entry no `acquire` has returned for
+   * The idle bound: a ready entry no `acquire` has returned for
    * `idleTtlMs` is terminated with reason `idle`, unattributed — a
    * vault-initiated teardown like session end. A call in flight is never
    * older than the per-invocation ceiling (300 s), well inside the
@@ -440,7 +440,7 @@ function serverOf(entry: McpConnectionEntry): string | TextPart {
  * path does; the pattern pass and the cap then still apply.
  *
  * Exported because the injector's two wrapper-failure sites put downstream
- * stderr into a thrown `VaultError` message (I1, 2026-09-10), which reaches
+ * stderr into a thrown `VaultError` message, which reaches
  * the model as tool-result text and the REST client as an error body — a
  * surface no result-shaped redaction sees. They give it this same treatment
  * rather than a third variant of it.

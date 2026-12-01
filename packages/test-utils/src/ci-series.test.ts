@@ -23,7 +23,7 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-describe("recordSeriesLine (D4, 2026-09-08)", () => {
+describe("recordSeriesLine", () => {
   it("prints the line byte-identical and writes no summary when none is configured", () => {
     const printed: string[] = [];
     const outcome = recordSeriesLine(LINE, {
@@ -96,7 +96,7 @@ describe("recordSeriesLine (D4, 2026-09-08)", () => {
     expect(printed[1]).toMatch(/^\[series\] summary write failed: /);
   });
 
-  it("appends the identical entry to the series file beside the summary (D5, 2026-09-09)", () => {
+  it("appends the identical entry to the series file beside the summary", () => {
     const summary = join(dir, "summary.md");
     const series = join(dir, "series.md");
     const printed: string[] = [];

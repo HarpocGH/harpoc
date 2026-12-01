@@ -31,7 +31,7 @@ describe("KeychainWrappingKeyStore construction", () => {
 // A CI leg that provisions a tier exports HARPOC_REQUIRE_PLATFORM_TESTS with
 // that tier's name: the probe failing is then a FAILURE, not a skip — a
 // regressed provisioning step must not silently drop real-path coverage to
-// zero while the leg stays green (review T3). Local dev (var unset) skips.
+// zero while the leg stays green. Local dev (var unset) skips.
 // Thesis §4.6 real platform path. Runs on macOS only, and only where a usable
 // keychain answers (CI provisions a disposable unlocked keychain and exports
 // HARPOC_TEST_KEYCHAIN; a locked/headless keychain skips — unless the tier is

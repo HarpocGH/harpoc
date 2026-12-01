@@ -33,20 +33,19 @@ export class ScopeGuard {
     /**
      * Revocation lookup, consulted on every check. The stdio transport verifies
      * its launch token once at construction, so without this a revoked token
-     * kept its full scope for the life of the server (H7). The HTTP transport
+     * kept its full scope for the life of the server. The HTTP transport
      * re-verifies per request anyway, where this is a redundant second line.
      */
     private readonly isRevoked?: (jti: string) => boolean,
-    /** Socket peer of the session's connection — Streamable HTTP only (E75i). */
+    /** Socket peer of the session's connection — Streamable HTTP only. */
     private readonly remoteAddress?: string,
     /**
      * Invoked once, immediately before a scope refusal throws, with the operation
      * the caller named and the branch that refused — the server factory binds it
-     * to the engine's `access.denied` writer (D2g, 2026-09-23). Expiry and
+     * to the engine's `access.denied` writer. Expiry and
      * revocation are not scope refusals and never reach it. A callback that
      * throws replaces the refusal — the server factory's limiter check answers
-     * RATE_LIMIT_EXCEEDED past the global budget and no row is written (D1d-1,
-     * 2026-09-24).
+     * RATE_LIMIT_EXCEEDED past the global budget and no row is written.
      */
     private readonly onRefusal?: (operation: string, reason: ScopeRefusalReason) => void,
   ) {}
@@ -130,8 +129,8 @@ export class ScopeGuard {
   /**
    * Caller identity for engine-level policy enforcement and audit attribution
    * (thesis §4.6, §4.3.4): the token's, stamped with this transport and — on
-   * Streamable HTTP — the socket peer (E75i); without a token, the synthetic
-   * `tokenless-stdio` caller (R4/E78b): attribution-only and exempt like an
+   * Streamable HTTP — the socket peer; without a token, the synthetic
+   * `tokenless-stdio` caller: attribution-only and exempt like an
    * admin-scoped user token, so an unrestricted server's rows name it instead
    * of blending into the CLI's NULL-principal rows.
    */
@@ -144,7 +143,7 @@ export class ScopeGuard {
   /**
    * The token's project / secret-name dimensions for surfaces that return rows
    * about secrets other than the one addressed — the audit resource, which
-   * enforced the permission dimension alone (L10). Undefined without a token
+   * enforced the permission dimension alone. Undefined without a token
    * (trusted local mode) and for a token unrestricted in both dimensions.
    */
   get auditScope(): AuditVisibilityScope | undefined {

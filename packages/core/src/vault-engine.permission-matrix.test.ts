@@ -8,17 +8,18 @@ import { VaultEngine } from "./vault-engine.js";
 import { registerAgents } from "./__fixtures__/engine-seams.js";
 
 /**
- * T7: which permission each caller-gated method demands was pinned only
+ * Which permission each caller-gated method demands was pinned only
  * against a `use` grant, so the literal at any single gate could be swapped
  * for another and the suite stayed green — including the `admin` gate on
- * `grantPolicy`/`revokePolicy`, which W1 made load-bearing: config
- * administrators hold `rotate`, and a `rotate`-shaped grant gate there would
- * let them grant themselves `admin` and walk past every V1/W1 check.
+ * `grantPolicy`/`revokePolicy`, which the configuration gates made
+ * load-bearing: config administrators hold `rotate`, and a `rotate`-shaped
+ * grant gate there would let them grant themselves `admin` and walk past
+ * every credential and configuration check.
  *
  * The matrix drives every gated method with a caller holding exactly one
  * permission and asserts the operation is refused unless that permission is
  * the required one (or `admin`, which implies all). `create` is not in the
- * per-secret vocabulary — `grantPolicy` refuses it (W2) — and `list` governs
+ * per-secret vocabulary — `grantPolicy` refuses it — and `list` governs
  * enumeration, which filters rather than throwing, so it is covered by its own
  * case below.
  */
@@ -190,7 +191,7 @@ const METHODS: GatedMethod[] = [
   },
 ];
 
-describe("per-secret permission matrix (T7)", () => {
+describe("per-secret permission matrix", () => {
   it.each(METHODS)("$name demands exactly '$required'", async ({ required, invoke }) => {
     for (const held of GRANTABLE) {
       const { handle, id } = await secretGranting(held);
@@ -211,8 +212,8 @@ describe("per-secret permission matrix (T7)", () => {
   });
 
   /**
-   * The escalation the matrix exists to prevent: W1 gives configuration
-   * administrators `rotate`, so if the grant gate ever demanded `rotate` the
+   * The escalation the matrix exists to prevent: configuration
+   * administrators hold `rotate`, so if the grant gate ever demanded `rotate` the
    * config administrator could write itself an `admin` row and from there read
    * the value, use it and rewrite every allowlist.
    */
@@ -243,7 +244,7 @@ describe("per-secret permission matrix (T7)", () => {
 
   /**
    * `list` is the one permission whose enforcement filters instead of throwing
-   * (W2, D6: a per-row denial audit would scale with vault size), so it needs
+   * (a per-row denial audit would scale with vault size), so it needs
    * its own shape of assertion — but it belongs to the same vocabulary and the
    * same question: does holding one permission imply another?
    */
@@ -268,7 +269,7 @@ describe("per-secret permission matrix (T7)", () => {
 
   /**
    * Control: with no policy rows at all a token-derived caller reaches nothing
-   * (R1 explicit grant), so *every* one of these calls is refused — which is
+   * (explicit grant), so *every* one of these calls is refused — which is
    * what proves the matrix above is not passing for the wrong reason: the
    * grants it writes are the only thing letting a call through.
    * `revokePolicy` is excluded because its precondition *is* a policy row.

@@ -1,5 +1,5 @@
 /**
- * CI guard against silent platform-suite skips (review T3).
+ * CI guard against silent platform-suite skips.
  *
  * A CI leg that provisions a real platform tier (keychain, secret-service,
  * keyring, isolation, fs-isolation) exports HARPOC_REQUIRE_PLATFORM_TESTS
@@ -19,10 +19,10 @@
  *  - `fs-isolation` (filesystem isolation) — macOS (`sandbox-exec`
  *    deny-write) and Linux: ubuntu-24.04 ships util-linux 2.39, whose
  *    `setpriv` has no `--landlock-*` options, so the leg installs bubblewrap
- *    and the tier is delivered by `bwrap --ro-bind / /` (Wave 3 step 9,
- *    2026-09-05). The list only decides whether a failed probe is fatal; the
- *    live probe gates the enforcement describe.
- *  - `ssh-live` — every leg; it covers git as well (TM-11, 2026-10): every
+ *    and the tier is delivered by `bwrap --ro-bind / /`. The list only
+ *    decides whether a failed probe is fatal; the live probe gates the
+ *    enforcement describe.
+ *  - `ssh-live` — every leg; it covers git as well: every
  *    leg that exports it ships git, so the integration git suites —
  *    `git-context`, `git-fetch`, `git-hooks`, `git-ls-remote`,
  *    `network-isolation`, `egress-proxy`, `egress-proxy-connect` — fail

@@ -84,7 +84,7 @@ describe("mcpServerConfigSchema", () => {
     expect(() => mcpServerConfigSchema.parse({ ...validStdio, env_var: "has-dash" })).toThrow();
   });
 
-  it("refuses env_var __proto__ with the name message (S11)", () => {
+  it("refuses env_var __proto__ with the name message", () => {
     const parsed = mcpServerConfigSchema.safeParse({ ...validStdio, env_var: "__proto__" });
     expect(parsed.success ? "" : renderSchemaIssues(parsed.error)).toBe(
       "env_var: Invalid environment variable name",

@@ -229,14 +229,14 @@ describe("Session Sharing", () => {
 // Tests above run with HARPOC_SESSION_KEYSTORE=off; this suite opts back in with
 // explicit DPAPI protectors and therefore only runs on Windows.
 //
-// The product keeps its 15 s helper bound and fails closed past it (R8/D54:
-// SESSION_KEYSTORE_UNAVAILABLE out of initVault, never a `none` file). Here
+// The product keeps its 15 s helper bound and fails closed past it
+// (SESSION_KEYSTORE_UNAVAILABLE out of initVault, never a `none` file). Here
 // the protector gets 90 s and the case 240 s — two protector calls plus two
 // Argon2id inits — so a loaded windows-latest runner (the 45 s budget tripped
-// three times, 2026-09-02 → 07) stretches the case instead of failing it;
+// three times) stretches the case instead of failing it;
 // every call's duration is printed for the CI log — and, on a runner, to the
 // job summary with the 60 s trigger judged on the slowest call; a call over
-// 60 s is the trigger to discuss the budget (D3 and D4, 2026-09-08).
+// 60 s is the trigger to discuss the budget.
 const DPAPI_PROTECT_BUDGET_MS = 90_000;
 const DPAPI_CASE_BUDGET_MS = 240_000;
 

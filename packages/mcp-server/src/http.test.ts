@@ -21,7 +21,7 @@ import {
   isIpv6BindUnavailable,
 } from "@harpoc/test-utils";
 
-// I10 (test-review-2026-10-09): the listener builds its rate limiter and its
+// The listener builds its rate limiter and its
 // injection guard itself, so both modules are wrapped — every instance is
 // recorded, and a case may set the limiter's global tier (default: the
 // product's own tiers, so every other case here runs unchanged).
@@ -248,7 +248,7 @@ describe("startMcpHttpServer", () => {
     expect(engine.listSecrets).toHaveBeenCalledTimes(1);
   });
 
-  it("writes exactly one server.start row at the bind — none per session (R4/B22)", async () => {
+  it("writes exactly one server.start row at the bind — none per session", async () => {
     const engine = mockEngine();
     const { port } = await start(engine);
     expect(engine.auditServerStart).toHaveBeenCalledTimes(1);
@@ -281,7 +281,7 @@ describe("startMcpHttpServer", () => {
     });
   });
 
-  it("stamps the socket peer on the session's caller (E75i)", async () => {
+  it("stamps the socket peer on the session's caller", async () => {
     const engine = mockEngine();
     const { port } = await start(engine);
     const { client } = await connectClient(port, TOKEN);
@@ -299,16 +299,16 @@ describe("startMcpHttpServer", () => {
   });
 
   /**
-   * D9: a dual-stack listener (`::`) reports an IPv4 client as
+   * A dual-stack listener (`::`) reports an IPv4 client as
    * `::ffff:127.0.0.1`, so the same client would occupy two
    * `audit_log.ip_address` values depending on which address the operator
    * bound. The peer is read out of the session's caller — the only place this
    * server exposes it — and skipped only where the host has no IPv6 stack (the
    * bind refuses EAFNOSUPPORT / EADDRNOTAVAIL) or binds `::` v6-only (the IPv4
    * connect is refused), so the shape cannot arise at all; every other failure
-   * is this test's to report (R6, 2026-09-07).
+   * is this test's to report.
    */
-  it("records a dual-stack IPv4 peer in dotted form (D9)", async (ctx) => {
+  it("records a dual-stack IPv4 peer in dotted form", async (ctx) => {
     const engine = mockEngine();
     let started: McpHttpServer;
     try {
@@ -344,11 +344,10 @@ describe("startMcpHttpServer", () => {
     );
   });
 
-  // The two skips in the D9 case are the only skips this file may take, each
-  // gated on a named errno from @harpoc/test-utils: a blanket catch would turn
-  // a refused audit row, an occupied port or a rejected handshake into a green
-  // run with one more skip, and nothing in the tree counts skips (R6,
-  // 2026-09-07).
+  // The two skips in the dual-stack case are the only skips this file may
+  // take, each gated on a named errno from @harpoc/test-utils: a blanket catch
+  // would turn a refused audit row, an occupied port or a rejected handshake
+  // into a green run with one more skip, and nothing in the tree counts skips.
   it("carries no blanket catch that could downgrade a failure to a skip", () => {
     const text = readFileSync(new URL("./http.test.ts", import.meta.url), "utf8");
     expect(text).not.toMatch(/\.catch\(\(\)\s*=>\s*null\)/);
@@ -425,7 +424,7 @@ describe("startMcpHttpServer", () => {
   });
 
   // The modern (2026-07-28) leg has no session, so the four session cases
-  // below have no modern twin: each request authorizes itself (design § 6.1).
+  // below have no modern twin: each request authorizes itself.
   it("pins the session to the token presented at initialize", async () => {
     const { port } = await start(mockEngine());
 
@@ -566,7 +565,7 @@ describe("startMcpHttpServer", () => {
     expect(res.status).toBe(403);
   });
 
-  it("D61: refuses a non-loopback bind without an allowed host before anything is bound", async () => {
+  it("refuses a non-loopback bind without an allowed host before anything is bound", async () => {
     const engine = mockEngine();
     await expect(startMcpHttpServer({ engine, port: 0, host: "0.0.0.0" })).rejects.toMatchObject({
       code: ErrorCode.INVALID_INPUT,
@@ -574,7 +573,7 @@ describe("startMcpHttpServer", () => {
     expect(engine.auditServerStart).not.toHaveBeenCalled();
   });
 
-  it("D61: an allowed host admits its name with any port and refuses the rest — ahead of the token gate", async () => {
+  it("an allowed host admits its name with any port and refuses the rest — ahead of the token gate", async () => {
     server = await startMcpHttpServer({
       engine: mockEngine(),
       port: 0,
@@ -627,7 +626,7 @@ describe("startMcpHttpServer", () => {
     expect(loopback.status).toBe(200);
   });
 
-  it("D61: the Host check covers GET and DELETE as well as POST", async () => {
+  it("the Host check covers GET and DELETE as well as POST", async () => {
     const { port } = await start(mockEngine());
     for (const method of ["POST", "GET", "DELETE"]) {
       const res = await rawRequest(
@@ -982,7 +981,7 @@ describe("startMcpHttpServer — a refused bind and a failed listener", () => {
 });
 
 /**
- * M6. A session left the map only on an explicit `DELETE /mcp` or on shutdown:
+ * A session left the map only on an explicit `DELETE /mcp` or on shutdown:
  * no idle TTL, and sessions whose pinned token had expired or been revoked were
  * refused per request but never evicted. Clients that die without a DELETE
  * (crash, sleep, network drop) leaked a slot each, and the least-privileged
@@ -990,7 +989,7 @@ describe("startMcpHttpServer — a refused bind and a failed listener", () => {
  * initializes and lock out every other principal — `admin` included — until the
  * daemon was restarted.
  */
-describe("startMcpHttpServer — session reclamation (M6)", () => {
+describe("startMcpHttpServer — session reclamation", () => {
   let server: McpHttpServer | undefined;
 
   afterEach(async () => {
@@ -1165,12 +1164,12 @@ describe("startMcpHttpServer — session reclamation (M6)", () => {
   }, 20_000);
 });
 
-// I10 (test-review-2026-10-09): `05-implementation.tex:211` — "the rate limiter
+// `05-implementation.tex` — "the rate limiter
 // and injection guard are shared process-wide rather than per session, so that
 // opening a fresh session cannot reset a rate-limit budget". One listener, a
 // global tier of one: spent by one 2025-11-25 session, then refused to a fresh
 // session and to a 2026-07-28 request on their first call.
-describe("startMcpHttpServer — one rate limiter and one injection guard per listener (I10)", () => {
+describe("startMcpHttpServer — one rate limiter and one injection guard per listener", () => {
   let server: McpHttpServer | undefined;
   const clients: Client[] = [];
 
@@ -1295,7 +1294,7 @@ describe("startMcpHttpServer — one rate limiter and one injection guard per li
   });
 });
 
-describe("the 2026-07-28 leg (dual-era, design R1)", () => {
+describe("the 2026-07-28 leg (dual-era)", () => {
   let server: McpHttpServer;
   let engine: VaultEngine;
 
@@ -1446,7 +1445,7 @@ describe("the 2026-07-28 leg (dual-era, design R1)", () => {
     }
   });
 
-  it("answers a modern client_credentials start_oauth_flow as not_created, creates nothing and leaves no collector live (S2)", async () => {
+  it("answers a modern client_credentials start_oauth_flow as not_created, creates nothing and leaves no collector live", async () => {
     vi.mocked(engine.verifyToken).mockReturnValue(
       tokenPayload(["create"]) as unknown as VaultApiToken,
     );

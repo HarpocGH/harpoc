@@ -6,7 +6,7 @@ import { isAlive, sleep, untilWritten } from "./__fixtures__/spawn-children.js";
 import { spawnCaptured } from "./spawn-captured.js";
 
 /**
- * M4. The timeout killed only the immediate child (no process group, no job
+ * The timeout killed only the immediate child (no process group, no job
  * object) and the promise settled only from `'close'` — which Node emits once
  * every stdio stream is closed. A grandchild that inherited stdout/stderr keeps
  * them open, so the promise stayed pending with no second timer: the caller's
@@ -83,7 +83,7 @@ async function untilGone(pid: number): Promise<boolean> {
   return true;
 }
 
-describe("spawnCaptured lifecycle (M4)", () => {
+describe("spawnCaptured lifecycle", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
@@ -117,13 +117,12 @@ describe("spawnCaptured lifecycle (M4)", () => {
   // 5 s timeout fires on a faked clock advanced only once the pid file exists,
   // so the child's boot and its spawn are inside by construction. Survival is
   // pinned by liveness after settlement, not by a marker on the grandchild's
-  // own clock, which raced taskkill's delivery under load (the forced gate's
-  // sole miss at three tranches, 2026-08-30 → 09-01): the grandchild holds far
+  // own clock, which raced taskkill's delivery under load: the grandchild holds far
   // longer than any settlement bound, so one alive here escaped the kill
   // whatever the delivery latency, and one gone was killed. On win32 a
   // non-detached grandchild sits in the child's libuv job object, which ends
-  // it with the child whether or not taskkill's /T reached it (probed
-  // 2026-09-07); the /T-only shape is a detached grandchild, the sweep's case.
+  // it with the child whether or not taskkill's /T reached it (probed); the
+  // /T-only shape is a detached grandchild, the sweep's case.
   // On POSIX the group signal is the whole mechanism.
   it("the timeout kills the whole process tree, not just the direct child", async () => {
     await spawnCaptured(process.execPath, ["-e", ""], { env: {}, timeoutMs: 10_000 });

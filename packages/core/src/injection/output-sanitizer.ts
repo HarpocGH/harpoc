@@ -37,7 +37,7 @@ function setOwnProperty(target: Record<string, unknown>, key: string, value: unk
  *
  * Object **keys** are mapped as well as values: a downstream MCP server (or a
  * database column alias) chooses its own key names, and a result whose key is
- * the credential reaches the model verbatim if only values are redacted (H3).
+ * the credential reaches the model verbatim if only values are redacted.
  * Redaction can collapse two distinct keys onto one name, so a collision keeps
  * the later entry under a suffixed key rather than silently dropping it.
  */
@@ -109,9 +109,8 @@ export function mapStringLeavesTracked(
  * nesting the walk will parse into: a string leaf that trims to `{` or `[`
  * is parsed and walked recursively while the budget is positive, decrementing
  * by one per level, and re-serialized only if something inside it changed.
- * Defaults to `0` — no descent, matching the walker's pre-2026-08-15
- * behaviour: a string leaf is passed to `fn` and returned as-is, even if it
- * is itself a serialized JSON document.
+ * Defaults to `0` — no descent: a string leaf is passed to `fn` and returned
+ * as-is, even if it is itself a serialized JSON document.
  */
 export function mapStringLeaves(
   value: unknown,
@@ -130,7 +129,7 @@ export function mapStringLeaves(
  *
  * The V8 `JSON.stringify(secret).slice(1, -1)` needle is gone: it covered one
  * escaping convention, and the tolerant scan covers the class it belongs
- * to — including the conventions V8 does not use (review 2026-08-14, F1).
+ * to — including the conventions V8 does not use.
  */
 function needlesFor(secret: string): string[] {
   const secretBytes = Buffer.from(secret, "utf8");
@@ -159,7 +158,7 @@ function needlesFor(secret: string): string[] {
  * is one; an MCP result carrying an `HttpResult` carrying a body is two to
  * three. Four is slack, and bounded on purpose: the harness's matcher parses
  * six, so a band remains in which the measurement can still detect what the
- * vault does not redact (review 2026-08-14 follow-up, decision D2).
+ * vault does not redact.
  */
 const MAX_JSON_PARSES = 4;
 
@@ -596,7 +595,7 @@ export function outside(text: string, values: readonly string[]): TextPart {
  * text, and the REST error handler returns `err.message`. An injector error
  * message can carry attacker-authored text — a redirect target the receiving
  * endpoint chose, a driver message quoting the connection string — so the value
- * is stripped on the way out regardless of which code wrote the message (H2).
+ * is stripped on the way out regardless of which code wrote the message.
  *
  * `details` travels the same channels as the message (the REST error body
  * serializes it, the MCP tool result quotes it), so its string leaves and keys

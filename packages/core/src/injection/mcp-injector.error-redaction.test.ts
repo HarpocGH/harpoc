@@ -12,11 +12,11 @@ import { McpConnectionRegistry } from "./mcp-registry.js";
 import { expectAbsent } from "@harpoc/test-utils";
 
 /**
- * T4: the MCP injector's three error-channel redaction sites had no test —
+ * The MCP injector's three error-channel redaction sites had no test —
  * every MCP error assertion in the suite checks only `code`, so replacing the
  * redaction with the raw `err.message` stayed green. A thrown message becomes
  * the MCP tool-result text and the REST error body, neither of which passes
- * any result-shaped redaction (the H2 property, on the MCP contexts).
+ * any result-shaped redaction.
  *
  * The downstream server is the adversary here: it holds the credential (env
  * var for stdio, bearer header for HTTP) and chooses its own error text.
@@ -123,7 +123,7 @@ function expectNoCredential(message: string): void {
   expectAbsent(message, HEX.toUpperCase());
 }
 
-describe("McpInjector — the error channel never carries the credential (T4)", () => {
+describe("McpInjector — the error channel never carries the credential", () => {
   it("redacts a credential reflected into a tools/call JSON-RPC error", async () => {
     const err = await failure(stdioConfig("tools/call"), "anything");
 
@@ -149,7 +149,7 @@ describe("McpInjector — the error channel never carries the credential (T4)", 
   });
 });
 
-describe("McpInjector — HTTP transport error channel (T4)", () => {
+describe("McpInjector — HTTP transport error channel", () => {
   let httpServer: Server | undefined;
   let port: number;
 

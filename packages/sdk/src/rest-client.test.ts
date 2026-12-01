@@ -94,7 +94,7 @@ const HTTP_ACTION = {
   injection: { type: "bearer" as const },
   follow_redirects: "none" as const,
 };
-// I13 (test-review-2026-10-09): a valid action per v1.3 context, every
+// A valid action per v1.3 context, every
 // schema default spelled out — the client sends what it is given, no more.
 // Every host is a loopback literal; nothing connects.
 const V13_ACTIONS: UseSecretAction[] = [
@@ -138,7 +138,7 @@ const V13_ACTIONS: UseSecretAction[] = [
     timeout_ms: 300_000,
   },
 ];
-// B9 (M6): the git operations fetch (with its refspecs) and ls-remote.
+// M6: the git operations fetch (with its refspecs) and ls-remote.
 const GIT_B9_ACTIONS: UseSecretAction[] = [
   {
     type: "git",
@@ -155,7 +155,7 @@ const GIT_B9_ACTIONS: UseSecretAction[] = [
     args: ["--symref"],
   },
 ];
-// I26 (test-review-2026-10-09): the three connection-config groups the SDK
+// The three connection-config groups the SDK
 // had never sent, one config apiece (no group carries a schema default).
 const CONFIG_GROUPS: { group: string; config: ConnectionConfig }[] = [
   {
@@ -496,7 +496,7 @@ function mockFetchResponse(data: unknown, status = 200) {
 const USE_PATH = `/api/v1/secrets/${ENCODED}/use`;
 const USE_RESULT = { type: "http", status: 200, body: "ok" };
 // Core's fixture CA: self-signed with SAN `IP:127.0.0.1`, so a loopback https server verifies
-// under it once the default store trusts it (http-injector.tls.test.ts's C6 idiom).
+// under it once the default store trusts it (http-injector.tls.test.ts's idiom).
 const CORE_CERTS = new URL("../../core/src/__fixtures__/certs/", import.meta.url);
 const FIXTURE_CA_PEM = readFileSync(new URL("second-ca-cert.pem", CORE_CERTS), "utf8");
 const FIXTURE_KEY_PEM = readFileSync(new URL("second-ca-key.pem", CORE_CERTS), "utf8");
@@ -753,21 +753,18 @@ describe("RestClient", () => {
       expect(body.action.command).toBe("gh");
     });
 
-    it.each(V13_ACTIONS)(
-      "posts a $type action verbatim as the body's action (I13)",
-      async (action) => {
-        await useClient.useSecret(HANDLE, action);
+    it.each(V13_ACTIONS)("posts a $type action verbatim as the body's action", async (action) => {
+      await useClient.useSecret(HANDLE, action);
 
-        expect(server.seen).toHaveLength(1);
-        const { url, method, body } = server.seen[0] as SeenRequest;
-        expect(url).toBe(`/api/v1/secrets/${ENCODED}/use`);
-        expect(method).toBe("POST");
-        expect(JSON.parse(body)).toStrictEqual({ action });
-      },
-    );
+      expect(server.seen).toHaveLength(1);
+      const { url, method, body } = server.seen[0] as SeenRequest;
+      expect(url).toBe(`/api/v1/secrets/${ENCODED}/use`);
+      expect(method).toBe("POST");
+      expect(JSON.parse(body)).toStrictEqual({ action });
+    });
 
     it.each(GIT_B9_ACTIONS)(
-      "posts a git $operation action verbatim as the body's action (B9)",
+      "posts a git $operation action verbatim as the body's action",
       async (action) => {
         await useClient.useSecret(HANDLE, action);
 
@@ -830,7 +827,7 @@ describe("RestClient", () => {
       expect(body.fs_isolation).toBe(true);
     });
 
-    it("compile-time pin: setInjectionPolicy takes the whole policy — a partial is refused by the type (R3)", async () => {
+    it("compile-time pin: setInjectionPolicy takes the whole policy — a partial is refused by the type", async () => {
       mockFetchResponse({ updated: true });
       // @ts-expect-error — InjectionPolicy requires every field
       await client.setInjectionPolicy("secret://k", { url_allowlist: [] });
@@ -860,14 +857,14 @@ describe("RestClient", () => {
       expect(body.imap_read_only).toBe(true);
     });
 
-    it("setInjectionPolicy forwards strict_tree_exit (2026-09-10)", async () => {
+    it("setInjectionPolicy forwards strict_tree_exit", async () => {
       mockFetchResponse({ updated: true });
       await client.setInjectionPolicy("secret://k", { ...FULL_POLICY, strict_tree_exit: true });
       const call = fetchSpy.mock.calls[0] as [string, RequestInit];
       expect(JSON.parse(call[1].body as string).strict_tree_exit).toBe(true);
     });
 
-    it("setInjectionPolicy sends proxy in the whole-policy body (B2)", async () => {
+    it("setInjectionPolicy sends proxy in the whole-policy body", async () => {
       mockFetchResponse({ updated: true });
       await client.setInjectionPolicy("secret://k", { ...FULL_POLICY, proxy: true });
       const call = fetchSpy.mock.calls[0] as [string, RequestInit];
@@ -878,7 +875,7 @@ describe("RestClient", () => {
       });
     });
 
-    it("setInjectionPolicy sends ssh_agent_socket in the whole-policy body (B3)", async () => {
+    it("setInjectionPolicy sends ssh_agent_socket in the whole-policy body", async () => {
       mockFetchResponse({ updated: true });
       await client.setInjectionPolicy("secret://k", { ...FULL_POLICY, ssh_agent_socket: true });
       const call = fetchSpy.mock.calls[0] as [string, RequestInit];
@@ -889,7 +886,7 @@ describe("RestClient", () => {
       });
     });
 
-    it("setInjectionPolicy sends local_dirs in the whole-policy body (S1)", async () => {
+    it("setInjectionPolicy sends local_dirs in the whole-policy body", async () => {
       mockFetchResponse({ updated: true });
       await client.setInjectionPolicy("secret://k", {
         ...FULL_POLICY,
@@ -903,7 +900,7 @@ describe("RestClient", () => {
       });
     });
 
-    it("setInjectionPolicy sends ssh_bootstrap in the whole-policy body (4b B1)", async () => {
+    it("setInjectionPolicy sends ssh_bootstrap in the whole-policy body", async () => {
       mockFetchResponse({ updated: true });
       await client.setInjectionPolicy("secret://k", {
         ...FULL_POLICY,
@@ -1041,7 +1038,7 @@ describe("RestClient", () => {
     });
 
     it.each(CONFIG_GROUPS)(
-      "setConnectionConfig sends the $group group verbatim as the PUT body (I26)",
+      "setConnectionConfig sends the $group group verbatim as the PUT body",
       async ({ config }) => {
         mockFetchResponse({ updated: true });
         await client.setConnectionConfig(HANDLE, config);
@@ -1065,7 +1062,7 @@ describe("RestClient", () => {
       expect(call[1].method).toBe("DELETE");
     });
 
-    it("revokePolicy sends a policy id carrying reserved characters encoded (Q12)", async () => {
+    it("revokePolicy sends a policy id carrying reserved characters encoded", async () => {
       mockFetchResponse({ revoked: true });
       await client.revokePolicy("secret://k", "p/1?x");
 
@@ -1482,7 +1479,7 @@ describe("RestClient", () => {
       });
     });
 
-    // M-P3-11 (test-review-2026-10-09): the attach step of a `cert csr` secret —
+    // The attach step of a `cert csr` secret —
     // the issued certificate and its chain posted to the attach route, the
     // route's status returned as the member's result.
     it("attachCertificate posts the certificate and chain to the attach route and returns the status", async () => {
@@ -1514,7 +1511,7 @@ describe("RestClient", () => {
       expect(JSON.parse(call[1].body as string)).toStrictEqual({ certificate_pem: LEAF_PEM });
     });
 
-    it("renewCertificate posts to the renew route with no body (B23/B24)", async () => {
+    it("renewCertificate posts to the renew route with no body", async () => {
       const status = {
         secret_id: "uuid-1",
         subject: "CN=web.example.com",
@@ -1586,7 +1583,7 @@ describe("RestClient", () => {
       );
     });
 
-    it("rotateSecret sends an empty value as an empty string and surfaces the route's 400 (TC-18)", async () => {
+    it("rotateSecret sends an empty value as an empty string and surfaces the route's 400", async () => {
       fetchSpy.mockResolvedValueOnce({
         ok: false,
         status: 400,
@@ -1650,7 +1647,7 @@ describe("RestClient", () => {
     });
   });
 
-  describe("every member — verb, path, headers, body and unwrapped data (I28, I29)", () => {
+  describe("every member — verb, path, headers, body and unwrapped data", () => {
     const OVER_NODE_HTTP: ReadonlySet<keyof RestClient> = new Set(["useSecret"]);
 
     it.each(MEMBERS.filter((row) => OVER_NODE_HTTP.has(row.method)))(
@@ -1706,7 +1703,7 @@ describe("RestClient", () => {
   });
 });
 
-describe("request timeout (code review Low O0)", () => {
+describe("request timeout", () => {
   it("aborts a request against a server that never responds", async () => {
     vi.unstubAllGlobals(); // this test needs the real fetch against a real hung server
 

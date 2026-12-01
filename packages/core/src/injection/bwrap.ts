@@ -1,6 +1,6 @@
 /**
- * bubblewrap (`bwrap`) — the second Linux isolation tier (compromise audit
- * D50, Wave 3 step 9). Consulted only after a dimension's primary is absent
+ * bubblewrap (`bwrap`) — the second Linux isolation tier.
+ * Consulted only after a dimension's primary is absent
  * or its live probe failed: `unshare -rn` for the network, `setpriv
  * --landlock-*` for the filesystem. Every argv here is a vault constant, one
  * token per element, never interpolated; the payload follows the trailing

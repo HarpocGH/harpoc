@@ -58,13 +58,13 @@ const certFor = (name: string): PeerCertificate =>
   ({ subject: { CN: name }, subjectaltname: `DNS:${name}` }) as unknown as PeerCertificate;
 
 /**
- * I16 (test-review-2026-10-09): `database.servername` is the TLS identity —
+ * `database.servername` is the TLS identity —
  * the SNI name and the certificate-verification name — in place of the
  * logical host, through all four real drivers. A `node:tls` `connect` spy
  * reads what each driver hands Node; the loopback listener presents a leaf
  * for the override only and records the SNI it received.
  */
-describe("database.servername — the TLS identity override (I16)", () => {
+describe("database.servername — the TLS identity override", () => {
   const injector = new DatabaseInjector(null);
   const servers = new Map<DbTlsEngine, DbTlsServer>();
   let connectSpy: MockInstance<typeof tls.connect>;

@@ -161,7 +161,7 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
     }
   });
 
-  it("two concurrent client-credentials starts for one name: the first never stores, the second does (P1bF-1)", async () => {
+  it("two concurrent client-credentials starts for one name: the first never stores, the second does", async () => {
     let exchangeParked = false;
     let releaseExchange: () => void = () => undefined;
     const held = createServer((_req, res) => {
@@ -204,7 +204,7 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
     }
   });
 
-  it("a client-credentials restart over a parked authorization-code exchange supersedes it (P1bF-1)", async () => {
+  it("a client-credentials restart over a parked authorization-code exchange supersedes it", async () => {
     let exchangeParked = false;
     let releaseExchange: () => void = () => undefined;
     const held = createServer((_req, res) => {
@@ -260,7 +260,7 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
     }
   });
 
-  it("cancelFlow reaches a parked client-credentials exchange, which then never stores (P1bF-1)", async () => {
+  it("cancelFlow reaches a parked client-credentials exchange, which then never stores", async () => {
     let exchangeParked = false;
     let releaseExchange: () => void = () => undefined;
     const held = createServer((_req, res) => {
@@ -299,7 +299,7 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
     }
   });
 
-  it("a device-code restart supersedes a parked client-credentials exchange before it aborts it — the exchange never stores (P1bF-1)", async () => {
+  it("a device-code restart supersedes a parked client-credentials exchange before it aborts it — the exchange never stores", async () => {
     let exchangeParked = false;
     let releaseExchange: () => void = () => undefined;
     const held = createServer((_req, res) => {
@@ -705,10 +705,10 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Pending-flow cap (D3): concurrent socket-holding authorization-code flows
+// Pending-flow cap: concurrent socket-holding authorization-code flows
 // ---------------------------------------------------------------------------
 
-describe("OAuthManager pending-flow cap (D3)", () => {
+describe("OAuthManager pending-flow cap", () => {
   it("refuses an authorization-code start once the cap of socket-holding flows is reached", async () => {
     const fake = makePerNameFakeEngine();
     const manager = fakeEngineManager(fake, { callbackPort: 0, maxPendingAuthorizations: 2 });
@@ -825,7 +825,7 @@ describe("OAuthManager pending-flow cap (D3)", () => {
       // second listener, no second timeout timer.
       expect(startSpy).toHaveBeenCalledTimes(1);
       // The vault row was created first, so the refused start leaves a
-      // resumable PENDING secret (D3 — that is what `create` scope buys).
+      // resumable PENDING secret (that is what `create` scope buys).
       expect(fake.createOAuthSecret).toHaveBeenCalledTimes(2);
 
       manager.cancelFlow(a.secretId);

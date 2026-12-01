@@ -389,7 +389,7 @@ const DEPENDENCY_BLOCKS = [
   "optionalDependencies",
 ] as const;
 
-describe("manifest dependency blocks are sorted (TU-2, 2026-09-29)", () => {
+describe("manifest dependency blocks are sorted", () => {
   const manifests = MANIFESTS;
 
   it("finds the root manifest and every package's", () => {
@@ -409,13 +409,12 @@ describe("manifest dependency blocks are sorted (TU-2, 2026-09-29)", () => {
 });
 
 // RED before turbo.json named them: turbo 2 runs tasks in strict env mode, so
-// the variables ci.yml sets for the test step — the required-tier gate (review
-// T3, 2026-07-16) and the provisioned macOS keychain, two at the 2026-09-08 RED
-// (D5), the series file the Windows legs upload joining them 2026-09-09 — never
-// reached a vitest worker under `pnpm test`; the gate was inert and the
-// keychain suites ran against the runner's login keychain. The two-UID suite's
-// users (tranche B1) ride the same list.
-describe("turbo env pass-through (D5, 2026-09-08; the series file 2026-09-09)", () => {
+// the variables ci.yml sets for the test step — the required-tier gate and the
+// provisioned macOS keychain, two at the RED, the series file the Windows legs
+// upload joining them later — never reached a vitest worker under `pnpm test`;
+// the gate was inert and the keychain suites ran against the runner's login
+// keychain. The two-UID suite's users ride the same list.
+describe("turbo env pass-through", () => {
   it("the test task names the five variables ci.yml sets for it", () => {
     const raw = readFileSync(resolve(monorepoRoot, "turbo.json"), "utf-8");
     const turbo = JSON.parse(raw) as {
@@ -441,7 +440,7 @@ describe("turbo env pass-through (D5, 2026-09-08; the series file 2026-09-09)", 
   });
 });
 
-describe("ci.yml's triggers (L13)", () => {
+describe("ci.yml's triggers", () => {
   it("ci.yml starts on a push to main, a pull request to main and a manual start, and on nothing else", () => {
     const ci = readFileSync(resolve(monorepoRoot, ".github", "workflows", "ci.yml"), "utf-8");
     expect(yamlBlock(ci, "on")).toEqual([
@@ -454,7 +453,7 @@ describe("ci.yml's triggers (L13)", () => {
   });
 });
 
-describe("turbo's global hash names the root files every package's tasks read (T7)", () => {
+describe("turbo's global hash names the root files every package's tasks read", () => {
   it("globalDependencies names tsconfig.base.json and eslint.config.js", () => {
     const turbo = JSON.parse(readFileSync(resolve(monorepoRoot, "turbo.json"), "utf-8")) as {
       globalDependencies?: string[];
@@ -463,7 +462,7 @@ describe("turbo's global hash names the root files every package's tasks read (T
   });
 });
 
-describe("the base lib is ES2022 without DOM (U-4, C-24)", () => {
+describe("the base lib is ES2022 without DOM", () => {
   it("tsconfig.base.json's lib is ES2022 alone and only web-ui's tsconfig.json names a DOM lib", () => {
     const base = JSON.parse(readFileSync(resolve(monorepoRoot, "tsconfig.base.json"), "utf-8")) as {
       compilerOptions: { lib?: string[] };
@@ -509,7 +508,7 @@ describe("the base lib is ES2022 without DOM (U-4, C-24)", () => {
     expect(uses).toEqual([]);
   });
 
-  it("eslint.config.js refuses the same names in shared's product code, require, node: imports, Node's builtin modules by their bare names, globalThis.process and globalThis.Buffer included (C-3)", async () => {
+  it("eslint.config.js refuses the same names in shared's product code, require, node: imports, Node's builtin modules by their bare names, globalThis.process and globalThis.Buffer included", async () => {
     type FlatConfig = { files?: unknown; ignores?: unknown; rules?: Record<string, unknown> };
     const { default: configs } = (await import(
       pathToFileURL(resolve(monorepoRoot, "eslint.config.js")).href
@@ -540,7 +539,7 @@ describe("the base lib is ES2022 without DOM (U-4, C-24)", () => {
     });
   });
 
-  it("eslint.config.js refuses .not.toContain(<name>) in test files for every constant name the redaction sweep checks for absence (C-8)", async () => {
+  it("eslint.config.js refuses .not.toContain(<name>) in test files for every constant name the redaction sweep checks for absence", async () => {
     type FlatConfig = { files?: unknown; ignores?: unknown; rules?: Record<string, unknown> };
     const { default: configs } = (await import(
       pathToFileURL(resolve(monorepoRoot, "eslint.config.js")).href
@@ -564,7 +563,7 @@ describe("the base lib is ES2022 without DOM (U-4, C-24)", () => {
     });
   });
 
-  it("the root config reports .not.toContain on a listed name in a test file and passes a literal needle and expectAbsent (C-8)", async () => {
+  it("the root config reports .not.toContain on a listed name in a test file and passes a literal needle and expectAbsent", async () => {
     const { ESLint } = await import("eslint");
     const linter = new ESLint({
       cwd: monorepoRoot,
@@ -595,7 +594,7 @@ const OUT_OF_PACKAGE_INPUTS = [
   "!$TURBO_ROOT$/**/NUL",
 ];
 
-describe("integration's test task names the files it reads outside its package (W10)", () => {
+describe("integration's test task names the files it reads outside its package", () => {
   type PackageTurbo = {
     extends?: string[];
     tasks: Record<string, { inputs?: string[]; env?: string[]; dependsOn?: string[] }>;
@@ -625,7 +624,7 @@ describe("integration's test task names the files it reads outside its package (
   });
 });
 
-describe("the root test script and the lockfile's formatting (DR, 2026-10-27)", () => {
+describe("the root test script and the lockfile's formatting", () => {
   it("pnpm test runs turbo with --continue=dependencies-successful, so a red package never cancels the others", () => {
     const root = JSON.parse(readFileSync(resolve(monorepoRoot, "package.json"), "utf-8")) as {
       scripts: Record<string, string>;
@@ -689,12 +688,12 @@ describe("ciTestEnvNames reads a test step's own env and every $GITHUB_ENV expor
   });
 });
 
-// I5 (test-review-2026-10-09): pnpm runs a dependency's install script only
-// where the workspace allows it — onlyBuiltDependencies under pnpm 10 (the
-// pinned packageManager), allowBuilds under pnpm 11 — and since DEP-9
-// (2026-10-07) both allow argon2 alone: better-sqlite3 13 loads its prebuilt
-// binary with its script refused (thesis 05:26 and its dated correction).
-describe("install-time build scripts (I5)", () => {
+// pnpm runs a dependency's install script only where the workspace allows it
+// — onlyBuiltDependencies under pnpm 10 (the pinned packageManager),
+// allowBuilds under pnpm 11 — and both allow argon2 alone: better-sqlite3 13
+// loads its prebuilt binary with its script refused (thesis 05 and its dated
+// correction).
+describe("install-time build scripts", () => {
   const workspaceYaml = readFileSync(resolve(monorepoRoot, "pnpm-workspace.yaml"), "utf-8");
 
   it("onlyBuiltDependencies names argon2 alone", () => {
@@ -736,13 +735,12 @@ describe("yamlBlock reads one top-level key's lines", () => {
   });
 });
 
-// M-T2a-10 (test-review-2026-10-09): thesis 04:54 — Argon2id through the
-// argon2 binding is the only third-party code performing cryptographic
-// operations, every other primitive node:crypto. The denylist names the
-// crypto-implementing packages a manifest could pull in instead (fixed at
-// U6's opening); argon2 is the one allowed, declared by core alone. The claim
-// is the vault process's: ssh2, core's test-only devDependency (the SSH server
-// of ssh-live-auth.test.ts), is not on the list.
+// Thesis 04 — Argon2id through the argon2 binding is the only third-party
+// code performing cryptographic operations, every other primitive
+// node:crypto. The denylist names the crypto-implementing packages a manifest
+// could pull in instead; argon2 is the one allowed, declared by core alone.
+// The claim is the vault process's: ssh2, core's test-only devDependency (the
+// SSH server of ssh-live-auth.test.ts), is not on the list.
 const CRYPTO_DENYLIST = [
   "node-forge",
   "tweetnacl",
@@ -770,7 +768,7 @@ function declarationsOf(name: string): string[] {
   });
 }
 
-describe("no third-party crypto library beside argon2 (M-T2a-10)", () => {
+describe("no third-party crypto library beside argon2", () => {
   it.each(CRYPTO_DENYLIST)("no manifest declares %s", (name) => {
     expect(declarationsOf(name)).toEqual([]);
   });

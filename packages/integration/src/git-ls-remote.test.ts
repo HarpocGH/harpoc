@@ -16,7 +16,7 @@ import { resolveSupportedGit } from "./helpers/supported-git.js";
 import { expectAbsent, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
 /**
- * M6 (deployment model B, tranche B9): `ls-remote` through the vault on a real
+ * M6 (deployment model B): `ls-remote` through the vault on a real
  * engine with the real git, against a smart-HTTP remote on 127.0.0.1 that
  * answers only the Basic credential the secret holds. The one
  * credential-bearing step runs against a vault-written relay, with no working
@@ -36,7 +36,7 @@ const USER = "ls-user";
 const TOKEN = "ls-remote-token-2d4f6b8a";
 const BASIC = Buffer.from(`${USER}:${TOKEN}`).toString("base64");
 
-// A leg that exports the ssh-live tier ships git as well (TM-11): where no supported git resolves
+// A leg that exports the ssh-live tier ships git as well: where no supported git resolves
 // on such a leg, this guard fails the file instead of letting the suite below skip silently.
 it("ssh-live tier: required legs fail instead of skipping when git is unresolvable", () => {
   if (GIT === null && tierRequired("ssh-live")) {

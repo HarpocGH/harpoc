@@ -25,7 +25,7 @@ const spawnMock = vi.mocked(spawnCaptured);
 // On Windows the ephemeral agent listens on a named pipe, which only the native
 // Win32-OpenSSH client consumes through SSH_AUTH_SOCK; an MSYS build (the
 // Git-bundled ssh a Git-Bash PATH resolves first) finds no agent and is refused
-// before any spawn (D58). The git injector resolves ssh for GIT_SSH_COMMAND against
+// before any spawn. The git injector resolves ssh for GIT_SSH_COMMAND against
 // the process PATH, so the native directory has to lead there
 // (ssh-live-auth.test.ts pins the same client for the same reason).
 preferNativeSsh();
@@ -81,7 +81,7 @@ describe("GitInjector enforcement (no git binary required)", () => {
   );
 
   it.each(["clone", "fetch", "ls-remote"] as const)(
-    "refuses a %s of an scp-form repository whose user part holds a colon: git would contact the host before that colon, not the one the vault judges (E-20)",
+    "refuses a %s of an scp-form repository whose user part holds a colon: git would contact the host before that colon, not the one the vault judges",
     async (operation) => {
       await expectVaultError(
         () =>
@@ -113,7 +113,7 @@ describe("GitInjector enforcement (no git binary required)", () => {
     ).rejects.toMatchObject({ code: ErrorCode.INVALID_GIT_CONFIG });
   });
 
-  // H1: git resolves any unambiguous prefix of a long option, so name matching
+  // Git resolves any unambiguous prefix of a long option, so name matching
   // against the full option let `--templ=` reach --template (clone-time hook
   // execution) and `--conf=` reach --config. Verified against real git 2.51:
   // `git clone --templ=<dir>` installs hooks from <dir> and runs post-checkout.
@@ -179,11 +179,11 @@ describe("GitInjector enforcement (no git binary required)", () => {
     ).rejects.toMatchObject({ code: ErrorCode.INVALID_GIT_CONFIG });
   });
 
-  // C1 final fix X1: a relayed push cannot record an upstream in the caller's
+  // A relayed push cannot record an upstream in the caller's
   // tree — git writes `[branch "<b>"]` into the relay's config instead, which
   // the after-check then reports as a failed push although the remote moved.
   // The flag is refused (cluster-aware, git's abbreviations included).
-  describe("X1: a push refuses -u / --set-upstream", () => {
+  describe("a push refuses -u / --set-upstream", () => {
     it.each(["-u", "--set-upstream", "--set-up", "-fu"])("refuses %s", async (arg) => {
       const err = await expectVaultError(
         () =>
@@ -220,9 +220,9 @@ describe("GitInjector enforcement (no git binary required)", () => {
     });
   });
 
-  // C1 final fix X3: git reads `-xyz` as -x -y -z until the first short option
+  // Git reads `-xyz` as -x -y -z until the first short option
   // that takes a value, so a denied letter inside a cluster is reached too.
-  describe("X3: a denied short option inside a cluster is refused", () => {
+  describe("a denied short option inside a cluster is refused", () => {
     it.each([
       { operation: "clone" as const, arg: "-4u" },
       { operation: "clone" as const, arg: "-4uprog" },
@@ -265,8 +265,8 @@ describe("GitInjector enforcement (no git binary required)", () => {
     );
   });
 
-  // C1 final fix X4a: --bundle-uri fetches an arbitrary URI the URL allowlist never saw.
-  describe("X4: a clone refuses --bundle-uri", () => {
+  // --bundle-uri fetches an arbitrary URI the URL allowlist never saw.
+  describe("a clone refuses --bundle-uri", () => {
     it.each(["--bundle-uri=https://8.8.8.8/b.bundle", "--bundle-uri", "--bundle=x"])(
       "refuses %s",
       async (arg) => {
@@ -284,11 +284,11 @@ describe("GitInjector enforcement (no git binary required)", () => {
     );
   });
 
-  // M6 (B9): a fetch's options reach its credential-free local step verbatim, an
+  // M6: a fetch's options reach its credential-free local step verbatim, an
   // ls-remote's its credential-bearing step; git's abbreviations measured on Git
   // for Windows 2.51 and git 2.39 (`--m` is `--multiple`, `--u` an ls-remote's
   // `--upload-pack`, `--prune` an option of its own beside `--prune-tags`).
-  describe("B9: the fetch and ls-remote tables", () => {
+  describe("the fetch and ls-remote tables", () => {
     const run = (operation: "fetch" | "ls-remote", args: string[]) =>
       injector.executeWithSecret(
         gitAction({
@@ -358,7 +358,7 @@ describe("GitInjector enforcement (no git binary required)", () => {
       expect(err.message === `disallowed git argument: ${entry}`).toBe(true);
     });
 
-    it("a clone's --upload-pack=MARKER-7f3a is refused naming the vault's table entry, never the caller's argument (C-18)", async () => {
+    it("a clone's --upload-pack=MARKER-7f3a is refused naming the vault's table entry, never the caller's argument", async () => {
       const err = await expectVaultError(
         () =>
           injector.executeWithSecret(
@@ -373,7 +373,7 @@ describe("GitInjector enforcement (no git binary required)", () => {
       expect(err.message === "disallowed git argument: --upload-pack").toBe(true);
     });
 
-    it("fetch refuses -o -u: a separated value is judged as a token of its own, so a dash-led one that spells a denied option is refused (F1-R1)", async () => {
+    it("fetch refuses -o -u: a separated value is judged as a token of its own, so a dash-led one that spells a denied option is refused", async () => {
       const err = await expectVaultError(
         () => run("fetch", ["-o", "-u"]),
         ErrorCode.INVALID_GIT_CONFIG,
@@ -544,7 +544,7 @@ describe("GitInjector enforcement (no git binary required)", () => {
     ).rejects.toMatchObject({ code: ErrorCode.COMMAND_NOT_ALLOWED });
   });
 
-  // T6: the dangerous-argument matrix above only ever feeds `args`, but
+  // The dangerous-argument matrix above only ever feeds `args`, but
   // `working_directory` reaches git's argv too — as the clone destination —
   // so without its own guard it is a second smuggling channel for exactly the
   // options that matrix rejects. Deny-by-default on the command allowlist is
@@ -589,11 +589,11 @@ describe("GitInjector enforcement (no git binary required)", () => {
     });
   });
 
-  // S5 (code review 2026-10-15): without working_directory git reads a second
+  // Without working_directory git reads a second
   // positional as the destination, so `clone <arg> -- <repository>` clones
   // `<arg>` — a host the allowlist never saw — into a directory named after
   // the validated URL. The refusal comes before the command allowlist.
-  describe("S5: a clone without working_directory takes no positional argument", () => {
+  describe("a clone without working_directory takes no positional argument", () => {
     it.each([
       "https://8.8.8.8/org/other.git",
       "/tmp/local-repo",
@@ -621,11 +621,11 @@ describe("GitInjector enforcement (no git binary required)", () => {
     });
   });
 
-  // S1 (fix round 1, F-1): a clone's transfer runs into the vault's relay in
+  // A clone's transfer runs into the vault's relay in
   // full and the caller's clone is made from it, so a partial-clone filter
   // would leave a promisor origin whose lazy fetches run without the
   // credential. A clone refuses the filter family before any spawn.
-  describe("S1: a clone takes no partial-clone filter", () => {
+  describe("a clone takes no partial-clone filter", () => {
     it.each([
       "--filter=blob:none",
       "--filter",
@@ -658,11 +658,11 @@ describe("GitInjector enforcement (no git binary required)", () => {
     });
   });
 
-  // C1 final fix X2: a pull's positional would be git's repository for the
+  // A pull's positional would be git's repository for the
   // credential-free local pull, with the vault's `-- <repository>` demoted to a
   // refspec — an scp-form URL is a valid refspec, so the local pull connects to
   // the positional's host. A pull takes option-shaped arguments only.
-  describe("X2: a pull takes no positional argument", () => {
+  describe("a pull takes no positional argument", () => {
     it.each(["git@evil.example:x/y.git", "origin", "main", "-", "--", "--end-of-options"])(
       "refuses %s",
       async (arg) => {
@@ -696,11 +696,11 @@ describe("GitInjector enforcement (no git binary required)", () => {
     });
   });
 
-  // S5 (fix round 1, F-2): a positional in a push's args would be git's
+  // A positional in a push's args would be git's
   // repository and the vault's trailing `-- <repository>` a refspec. git aborts
   // on that refspec before connecting today, but only by accident, so the push
   // takes option-shaped arguments only, as a clone without working_directory does.
-  describe("S5: a push takes no positional argument", () => {
+  describe("a push takes no positional argument", () => {
     it.each([
       "https://8.8.8.8/org/other.git",
       "main",
@@ -738,9 +738,9 @@ describe("GitInjector enforcement (no git binary required)", () => {
     });
   });
 
-  // A4, A8, A9: the vault makes no repository without a work tree, a clone borrows
+  // The vault makes no repository without a work tree, a clone borrows
   // objects from no local repository, and a pull opens no editor.
-  describe("A4, A8, A9: a clone's and a pull's further denied arguments", () => {
+  describe("a clone's and a pull's further denied arguments", () => {
     const REPOSITORY = "https://8.8.8.8/org/repo.git";
     let log: Mock;
 
@@ -994,7 +994,7 @@ describeGit("GitInjector target enforcement (git resolvable)", () => {
   it.each([
     ["git@github.com:org/repo.git", "github.com"],
     ["user.name@host.example:path", "host.example"],
-  ])("still reads %s as SSH and judges the host %s (E-20 controls)", async (repository) => {
+  ])("still reads %s as SSH and judges the host %s (controls)", async (repository) => {
     const err = await expectVaultError(
       () =>
         injector.executeWithSecret(

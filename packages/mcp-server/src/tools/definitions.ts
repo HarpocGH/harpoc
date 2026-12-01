@@ -13,7 +13,7 @@ import type { StartOAuthFlowInput } from "@harpoc/shared";
  * The nine tools' advertised contract — name, description and input schema —
  * in one core-free module: the in-process server (`server.ts`) and the REST
  * bridge (`bridge.ts`) register from the same objects, so `tools/list` cannot
- * drift between them (B1; pinned in `bridge.test.ts`).
+ * drift between them (pinned in `bridge.test.ts`).
  */
 export const LIST_SECRETS_TOOL = {
   name: "list_secrets",
@@ -186,7 +186,7 @@ export const START_OAUTH_FLOW_TOOL = {
     inputSchema: z.object({
       // The shared field schemas, so the advertised contract IS the enforced
       // one (name-length cap, HTTPS-or-loopback endpoints) — `client_secret`
-      // is deliberately absent (D1: config-then-defer).
+      // is deliberately absent (config-then-defer).
       name: startOAuthFlowInputSchema.shape.name.describe("Secret name"),
       provider: startOAuthFlowInputSchema.shape.provider.describe("Provider preset (or custom)"),
       grant_type: startOAuthFlowInputSchema.shape.grant_type.describe("OAuth grant type"),

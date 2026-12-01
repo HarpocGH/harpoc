@@ -24,7 +24,7 @@ import { GitInjector } from "./git-injector.js";
 import { expectAbsent, expectVaultError, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
 /**
- * S1 (C1.2 fix round 1, F-1): a clone's credential-bearing steps run against a
+ * A clone's credential-bearing steps run against a
  * vault-written relay repository and the caller's clone is made from it by a
  * credential-free local step, so no credential-bearing git reads configuration
  * in the destination. These cases pin that today's clone semantics survive the
@@ -48,7 +48,7 @@ it("ssh-live tier: required legs fail instead of skipping when git is unresolvab
   }
 });
 
-describeGit("Git clone through the relay — today's clone semantics on real git (S1, F-1)", () => {
+describeGit("Git clone through the relay — today's clone semantics on real git", () => {
   const injector = new GitInjector(null);
   let root: string;
   let srv: string;
@@ -231,7 +231,7 @@ describeGit("Git clone through the relay — today's clone semantics on real git
     expect(git(dest, "rev-parse", "HEAD").trim()).toBe(git(direct, "rev-parse", "HEAD").trim());
   });
 
-  it("an empty remote clones with exit 0 onto master (the remote's unborn branch is not learned — C1.2 fix round 1, Q1)", async () => {
+  it("an empty remote clones with exit 0 onto master (the remote's unborn branch is not learned)", async () => {
     const dest = join(out, "e");
     const result = await clone("empty.git", { working_directory: dest });
     expect(result.exit_code, result.stderr).toBe(0);

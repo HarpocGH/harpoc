@@ -86,7 +86,7 @@ describe("executeWebsocketAction — handshake credential injection", () => {
     expect(seenUrl).toContain(`token=${SECRET}`);
   });
 
-  it("carries a basic_auth credential in the Authorization header at the handshake (I19)", async () => {
+  it("carries a basic_auth credential in the Authorization header at the handshake", async () => {
     const fake = await start({});
     const action = baseAction({
       url: `ws://127.0.0.1:${fake.port}/`,
@@ -102,7 +102,7 @@ describe("executeWebsocketAction — handshake credential injection", () => {
     );
   });
 
-  it("offers the action's subprotocols in Sec-WebSocket-Protocol and completes when the server selects one (I19)", async () => {
+  it("offers the action's subprotocols in Sec-WebSocket-Protocol and completes when the server selects one", async () => {
     const fake = await start({ subprotocol: "chat.v1" });
     const action = baseAction({
       url: `ws://127.0.0.1:${fake.port}/`,
@@ -115,7 +115,7 @@ describe("executeWebsocketAction — handshake credential injection", () => {
     expect(result).toEqual({ type: ActionType.WEBSOCKET, messages: [], close_code: 1000 });
   });
 
-  it("refuses WEBSOCKET_CONNECT_FAILED when the server selects none of the offered subprotocols (I19)", async () => {
+  it("refuses WEBSOCKET_CONNECT_FAILED when the server selects none of the offered subprotocols", async () => {
     const fake = await start({});
     const action = baseAction({
       url: `ws://127.0.0.1:${fake.port}/`,
@@ -239,7 +239,7 @@ describe("executeWebsocketAction — response_mode shaping", () => {
     expect(result.messages[0]).toContain("[REDACTED]");
   });
 
-  // E70: the redaction is invisible in the wire result, so the execution
+  // The redaction is invisible in the wire result, so the execution
   // reports it and the engine stamps its success row from that.
   it("reports sanitized when a frame carried the credential", async () => {
     const fake = await start({ messages: [`echo: ${SECRET}`] });
@@ -357,7 +357,7 @@ describe("executeWebsocketAction — non-101 / connection failure", () => {
     ).rejects.toMatchObject({ code: ErrorCode.WEBSOCKET_CONNECT_FAILED });
   });
 
-  // The HTTP injector's U3-k sibling (fixed after U3's close): a connect that
+  // The sibling of the HTTP injector's case: a connect that
   // never completes — a listener that accepts the TCP connection and never
   // answers the TLS ClientHello. `waitForOpen` gives up at `timeout_ms`, but
   // neither it nor `ws.close()` reaches undici's connector, whose own timer
@@ -437,7 +437,7 @@ describe("buildWsAuditDetails", () => {
   });
 });
 
-describe("executeWebsocketAction — URL allowlist (deny-by-default, R1)", () => {
+describe("executeWebsocketAction — URL allowlist (deny-by-default)", () => {
   it("refuses an empty url_allowlist before any socket work", async () => {
     const fake = await start({});
     const action = baseAction({ url: `ws://127.0.0.1:${fake.port}/` });

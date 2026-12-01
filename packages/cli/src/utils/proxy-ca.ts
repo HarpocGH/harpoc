@@ -12,7 +12,7 @@ import { basename, dirname, join } from "node:path";
 import { ErrorCode, VaultError } from "@harpoc/shared";
 import type { ProxyCaMaterial } from "@harpoc/core";
 
-/** The trust anchor's name in a consumer directory, beside `token.jwt` (DB-14). */
+/** The trust anchor's name in a consumer directory, beside `token.jwt`. */
 export const CONSUMER_CA_FILE = "ca.pem";
 
 /**
@@ -39,7 +39,7 @@ const EXPIRED_AT = / expired at ([^\s;]+);/;
 /**
  * The Harpoc CA as `server start --proxy` uses it: `options` is what `createEgressProxy` takes
  * (the intermediate, its key's PEM bytes — zero-filled by the daemon once the proxy is created —
- * and the host list that bounds CONNECT in both modes, RD-B8-13); the root is written into the
+ * and the host list that bounds CONNECT in both modes); the root is written into the
  * consumer directories; the rest names the CA in the startup line.
  */
 export interface ProxyCaWiring {
@@ -52,7 +52,7 @@ export interface ProxyCaWiring {
 
 /**
  * The engine's one load, shaped for the daemon; undefined when the vault holds no CA, and when
- * it holds an expired one (R-C6): the line on stderr, the daemon started without CONNECT.
+ * it holds an expired one: the line on stderr, the daemon started without CONNECT.
  */
 export async function loadProxyCaWiring(engine: {
   loadProxyCa(): Promise<ProxyCaMaterial | null>;
@@ -84,9 +84,9 @@ export function fingerprintPrefix(fingerprint256: string): string {
 }
 
 /**
- * The startup line's CONNECT clause: ` — CONNECT for <n> host(s)` (the form lane T's rows match)
- * and the CA's short fingerprint; the fallback says its certificates are unconstrained and when
- * they expire.
+ * The startup line's CONNECT clause: ` — CONNECT for <n> host(s)` (the form integration's
+ * CONNECT rows match) and the CA's short fingerprint; the fallback says its certificates are
+ * unconstrained and when they expire.
  */
 export function connectSummary(ca: ProxyCaWiring): string {
   const head = ` — CONNECT for ${String(ca.options.hosts.length)} host(s)`;

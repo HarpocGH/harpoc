@@ -21,7 +21,7 @@ export function registerAuditResource(
       scopeGuard.checkAccess("admin", undefined, undefined, `resources/read ${uri.href}`);
       rateLimiter.checkLimit();
 
-      // Scoped admin tokens see only rows about secrets they can address (L10).
+      // Scoped admin tokens see only rows about secrets they can address.
       const events = engine.queryAudit(
         { limit: 50, excludeEventType: AuditEventType.VAULT_READ },
         scopeGuard.auditScope,

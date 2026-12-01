@@ -641,7 +641,7 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
     expect(useRows(secretId).map((row) => row.success)).toEqual([true, false]);
   });
 
-  it("tells a caller without the use grant SECRET_NOT_FOUND (R5); its row keeps ACCESS_DENIED with the real id and the live child ends (E73)", async () => {
+  it("tells a caller without the use grant SECRET_NOT_FOUND; its row keeps ACCESS_DENIED with the real id and the live child ends", async () => {
     const terminate = vi.spyOn(registryOf(engine), "terminate");
 
     const err = await expectVaultError(

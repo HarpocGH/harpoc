@@ -38,7 +38,7 @@ const { writeIdentityFile: realWriteIdentityFile } =
 // On Windows the ephemeral agent listens on a named pipe, which only the native
 // Win32-OpenSSH client consumes through SSH_AUTH_SOCK; an MSYS build (the
 // Git-bundled ssh a Git-Bash PATH resolves first) finds no agent and is refused
-// before any spawn (D58). The ssh injector resolves the bare name against the process
+// before any spawn. The ssh injector resolves the bare name against the process
 // PATH itself, so the native directory has to lead there, not only in the allowlist
 // entry this suite pins (ssh-live-auth.test.ts pins the same client for the same reason).
 preferNativeSsh();
@@ -114,9 +114,9 @@ function optionValue(args: string[], name: string): string {
   return word.slice(name.length + 2, -1);
 }
 
-// Positive-path assertions on the spawned ssh command (code review 2026-07-07,
-// M13): the hardening args, the agent-socket env and the key-redaction contract
-// are load-bearing security behavior that the rejection tests never reach.
+// Positive-path assertions on the spawned ssh command: the hardening args, the
+// agent-socket env and the key-redaction contract are load-bearing security
+// behavior that the rejection tests never reach.
 describeSsh("SshInjector spawn hardening (ssh resolvable)", () => {
   const injector = new SshInjector(null);
   const spawnMock = vi.mocked(spawnCaptured);
@@ -282,7 +282,7 @@ describeSsh("SshInjector spawn hardening (ssh resolvable)", () => {
     expect(existsSync(identityPath)).toBe(false);
   });
 
-  // I8: the agent's socket lives for the one command — serving at spawn, gone once the call settles.
+  // The agent's socket lives for the one command — serving at spawn, gone once the call settles.
   it("disposes the agent's socket once the call resolves", async () => {
     let sock = "";
     let servingAtSpawn = false;
@@ -346,7 +346,7 @@ describeSsh("SshInjector spawn hardening (ssh resolvable)", () => {
     },
   );
 
-  // T14: §4.5.3 layer 3 for the SSH context — the child gets a built
+  // §4.5.3 layer 3 for the SSH context — the child gets a built
   // environment, never the vault process's own.
   it("spawns ssh with a built environment, not the vault's own", async () => {
     process.env.HARPOC_T14_SSH_AMBIENT = "ambient-value";
@@ -473,7 +473,7 @@ describeSsh("SshInjector network isolation (§4.5.3 layer 4)", () => {
     );
   });
 
-  it("the host-key-mismatch denial carries the isolation posture (review fix F8)", async () => {
+  it("the host-key-mismatch denial carries the isolation posture", async () => {
     const log = vi.fn();
     const audited = new SshInjector({ log } as unknown as AuditLogger);
     spawnMock.mockResolvedValue({
@@ -642,7 +642,7 @@ describeSsh("SshInjector filesystem isolation (§4.5.3 layer 4)", () => {
   });
 });
 
-describeSsh("SshInjector output sanitization on the row (Wave 2, E70)", () => {
+describeSsh("SshInjector output sanitization on the row", () => {
   const spawnMock = vi.mocked(spawnCaptured);
 
   beforeEach(() => {
@@ -750,7 +750,7 @@ describeSsh("SshInjector output sanitization on the row (Wave 2, E70)", () => {
     },
   );
 
-  it("carries the spawn tier onto the row as tree_kill (2026-09-10)", async () => {
+  it("carries the spawn tier onto the row as tree_kill", async () => {
     const log = vi.fn();
     const audited = new SshInjector({ log } as unknown as AuditLogger);
     spawnMock.mockResolvedValue({ ...OK_RESULT, tree_kill: "job" });
@@ -780,7 +780,7 @@ describeSsh("SshInjector output sanitization on the row (Wave 2, E70)", () => {
     expect("tree_kill" in row.detail).toBe(false);
   });
 
-  it("threads the policy's strict_tree_exit into the spawn seam and onto the row (D2, 2026-09-10)", async () => {
+  it("threads the policy's strict_tree_exit into the spawn seam and onto the row", async () => {
     const log = vi.fn();
     const audited = new SshInjector({ log } as unknown as AuditLogger);
     spawnMock.mockResolvedValue({ ...OK_RESULT, tree_kill: "job", strict_tree_exit: true });
@@ -939,7 +939,7 @@ describeSsh("SshInjector: a temporary directory the ssh client would not read as
 });
 
 describe.runIf(process.platform === "win32")(
-  "SshInjector refuses an MSYS/Cygwin ssh client (D58)",
+  "SshInjector refuses an MSYS/Cygwin ssh client",
   () => {
     const spawnMock = vi.mocked(spawnCaptured);
     let fixtureDir: string;

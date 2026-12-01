@@ -1,5 +1,5 @@
 /**
- * Hard rule 7 (RX-B9-12), the SSH transport's own pre-spawn refusal: when no
+ * Hard rule 7, the SSH transport's own pre-spawn refusal: when no
  * ssh resolves on the controlled PATH, `runSsh` refuses with one failed
  * `secret.use` row in its neighbours' form (`{ context, operation, host,
  * error }`). The allowlist module is mocked so that `ssh` alone does not
@@ -59,7 +59,7 @@ function expectAttributed(row: AuditLogOptions): void {
   expect(row.detail?.interface).toBe("rest");
 }
 
-describeGit("RX-B9-12: no ssh on the controlled PATH writes one failed row", () => {
+describeGit("no ssh on the controlled PATH writes one failed row", () => {
   it("push over SSH: { host, error }, nothing spawned", async () => {
     const log = vi.fn();
     const injector = new GitInjector({ log } as unknown as AuditLogger);

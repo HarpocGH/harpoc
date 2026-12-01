@@ -8,9 +8,9 @@ import { fakeEntry, fakeStdio, recordingLogger } from "./__fixtures__/mcp-downst
 
 // The slot (`connections`) has four removers. `terminate` reads and deletes
 // synchronously, `closeAll` / `killAllSync` clear it under a generation bump,
-// and `handleClose` is state-guarded (C1, 2026-09-10). `acquire`'s catch was
+// and `handleClose` is state-guarded. `acquire`'s catch was
 // the one remover that deleted by key alone.
-describe("McpConnectionRegistry — a failed connect frees only its own slot (2026-09-11)", () => {
+describe("McpConnectionRegistry — a failed connect frees only its own slot", () => {
   it("a connect that fails after a terminate seated its successor leaves the successor alone", async () => {
     const registry = new McpConnectionRegistry(null);
     let rejectFirst: (err: Error) => void = () => undefined;
@@ -62,10 +62,10 @@ describe("McpConnectionRegistry — a failed connect frees only its own slot (20
   });
 });
 
-// The success-path sibling (2026-09-12): `connect` publishes only while the
+// The success-path sibling: `connect` publishes only while the
 // slot holds no OTHER connect for the secret. An empty slot still publishes —
 // the terminate that freed it awaits this connect and closes it with its row.
-describe("McpConnectionRegistry — a connect publishes only while its slot is its own (2026-09-12)", () => {
+describe("McpConnectionRegistry — a connect publishes only while its slot is its own", () => {
   it("a connect that resolves after a terminate seated its successor is torn down, never published", async () => {
     const { logger, rows } = recordingLogger();
     const registry = new McpConnectionRegistry(logger);
@@ -192,7 +192,7 @@ describe("McpConnectionRegistry — a connect publishes only while its slot is i
 // The transport assigns `exitInfo` before its close hook fires, and the SDK
 // runs the client hook nobody had installed yet: a child that exits between
 // the handshake and the publish leaves an exit record and a dead client.
-describe("McpConnectionRegistry — a child already dead at publish takes the crash path (2026-09-12)", () => {
+describe("McpConnectionRegistry — a child already dead at publish takes the crash path", () => {
   it("the connect rejects MCP_SERVER_CRASHED with the forensics, one mcp.crash row is written, nothing is published, and the next acquire connects fresh", async () => {
     const { logger, rows } = recordingLogger();
     const registry = new McpConnectionRegistry(logger);
@@ -225,7 +225,7 @@ describe("McpConnectionRegistry — a child already dead at publish takes the cr
     await registry.closeAll("test_cleanup");
   });
 
-  // M-T2b-12 (test-review-2026-10-09): the crash row's uptime is the child's
+  // The crash row's uptime is the child's
   // age at the close, read on a fake clock.
   it("the mcp.crash row's uptime_ms is the time from the spawn to the close", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -256,8 +256,8 @@ describe("McpConnectionRegistry — a child already dead at publish takes the cr
 // cannot await, so each live entry is marked closing, its child killed, its
 // client's close swallowed and its resources disposed — once each — and both
 // tables are empty afterwards. The same idiom `connect`'s generation and
-// superseded branches take (`killEntrySync`, 2026-09-14).
-describe("McpConnectionRegistry — killAllSync tears every live entry down synchronously (2026-09-14)", () => {
+// superseded branches take (`killEntrySync`).
+describe("McpConnectionRegistry — killAllSync tears every live entry down synchronously", () => {
   function expectTornDown(
     entry: McpConnectionEntry,
     kill: () => void,

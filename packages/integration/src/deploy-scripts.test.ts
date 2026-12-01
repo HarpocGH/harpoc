@@ -426,7 +426,7 @@ describe("deploy PowerShell scripts (deployment model B on Windows)", () => {
     });
   });
 
-  // RD-B7-5: a directory named after a device (nul, com1 ...) is the device, not a directory.
+  // A directory named after a device (nul, com1 ...) is the device, not a directory.
   it("windows/install-two-identity.ps1 refuses Windows' reserved device names, as a usage error before its administrator check", () => {
     const text = psText("windows/install-two-identity.ps1");
     expect(text).toContain("$ReservedDeviceName = '^(con|prn|aux|nul|com[1-9]|lpt[1-9])$'");

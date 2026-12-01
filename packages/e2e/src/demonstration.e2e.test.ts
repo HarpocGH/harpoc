@@ -32,10 +32,10 @@ import type { ContextFixture } from "./demonstration/contexts.js";
  *
  * Six contexts × four interfaces = 24 cells, each one successful,
  * opacity-checked `use_secret` call through a real surface carrying a scoped
- * token (C-2). MCP is one interface with two transports on two protocol eras,
+ * token. MCP is one interface with two transports on two protocol eras,
  * so `mcp-http` represents it in the matrix and the other three MCP drivers are
  * reported beside it as transport coverage; the `mcp` context additionally runs
- * a stdio-DOWNSTREAM variant (D10) and a 2026-07-28 downstream variant,
+ * a stdio-DOWNSTREAM variant and a 2026-07-28 downstream variant,
  * likewise reported as coverage rather than as matrix cells. Eight context arms
  * × seven surfaces = 56 pre-registered, evidence-emitting cells.
  *
@@ -163,7 +163,7 @@ describe("demonstration matrix — six contexts × four interfaces", () => {
     }
     await fixture.assertReached(outcome, action);
 
-    // C-6: every structural position, on every channel this surface exposes —
+    // Every structural position, on every channel this surface exposes —
     // including a real child's own streams for the surfaces that spawn one.
     const auditRows = vault.engine.queryAudit({ eventType: "secret.use" });
     const observation = {

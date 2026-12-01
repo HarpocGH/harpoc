@@ -68,13 +68,13 @@ describe("parseIntOption", () => {
     },
   );
 
-  it("never exits the process itself — the command's error path renders the refusal (CM-6)", () => {
+  it("never exits the process itself — the command's error path renders the refusal", () => {
     expect(refusalOf(() => parseIntOption("abc", "timeout", 1, 86400))).toBeInstanceOf(VaultError);
     expect(exitSpy).not.toHaveBeenCalled();
   });
 });
 
-describe("parsePositiveInteger (P1bF-2)", () => {
+describe("parsePositiveInteger", () => {
   it.each(["5abc", "1.5", "1e3", "0", "", " 7", "-1", "0x10"])(
     "refuses %j as INVALID_INPUT with the caller's message",
     (value) => {

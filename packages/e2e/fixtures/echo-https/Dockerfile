@@ -1,4 +1,4 @@
-# TLS echo backend: the http context's demonstration target and the Phase 4
+# TLS echo backend: the http context's demonstration target and the
 # response-channel-echo scenario's server. No dependencies beyond Node's own
 # https module, so the image needs no install step and builds offline.
 FROM node:22-alpine

@@ -25,7 +25,7 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-describe("VaultEngine — the job-wrapper warning seam (note 2, 2026-09-10)", () => {
+describe("VaultEngine — the job-wrapper warning seam", () => {
   it("installs onJobWrapperUnavailable at construction, and null when the option is absent", () => {
     const warn = vi.fn();
     new VaultEngine({

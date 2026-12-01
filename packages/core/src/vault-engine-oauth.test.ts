@@ -174,7 +174,7 @@ describe("createOAuthSecret", () => {
     });
   });
 
-  it("resumes a PENDING OAuth secret of the same name with the fresh config (review fix F6)", async () => {
+  it("resumes a PENDING OAuth secret of the same name with the fresh config", async () => {
     const first = await engine.createOAuthSecret("resume-me", defaultProviderConfig());
     // Pre-fix this threw DUPLICATE_SECRET — the printed "re-run 'oauth
     // connect'" recovery was dead.
@@ -203,7 +203,7 @@ describe("createOAuthSecret", () => {
     expect(info.status).toBe("active");
   });
 
-  it("completeOAuthFlow stores and audits before its first yield — the supersede guard's invariant (P1R-3)", async () => {
+  it("completeOAuthFlow stores and audits before its first yield — the supersede guard's invariant", async () => {
     const { secretId } = await engine.createOAuthSecret("sync-complete", defaultProviderConfig());
     const completion = engine.completeOAuthFlow(secretId, "access-tok");
     expect(
@@ -261,7 +261,7 @@ describe("createOAuthSecret", () => {
 });
 
 // ---------------------------------------------------------------------------
-// createOAuthSecret — caller attribution (V2 parity)
+// createOAuthSecret — caller attribution
 // ---------------------------------------------------------------------------
 
 describe("createOAuthSecret — caller attribution", () => {
@@ -286,7 +286,7 @@ describe("createOAuthSecret — caller attribution", () => {
     expect(events[0]?.detail).toMatchObject({ interface: "rest" });
   });
 
-  it("attribution alone does not gate the create (create is not grantable per secret, W2)", async () => {
+  it("attribution alone does not gate the create (create is not grantable per secret)", async () => {
     const { handle, secretId } = await engine.createOAuthSecret(
       "ungated",
       defaultProviderConfig(),
@@ -748,7 +748,7 @@ describe("refreshOAuthToken token-endpoint auth methods", () => {
     await expectVaultError(() => engine.getOAuthTokenStatus(secretId), ErrorCode.VAULT_CORRUPTED);
   });
 
-  it("the v1.5 table refuses a NULL and an unknown auth method outright (R2)", async () => {
+  it("the v1.5 table refuses a NULL and an unknown auth method outright", async () => {
     const secretId = await createActiveOAuthSecret("checked-column");
     const db = new Database(dbPath);
     expect(
@@ -991,8 +991,8 @@ describe("getOAuthAccessToken", () => {
     });
   });
 
-  // D5/R1: this method carried its own copy of the status ladder — no handle in
-  // the expire row, no L2 registry terminate, no handle in the messages — so a
+  // This method carried its own copy of the status ladder — no handle in
+  // the expire row, no registry terminate, no handle in the messages — so a
   // downstream child kept an expired credential and `audit --secret` showed an
   // expire row that named nothing.
   it("a lazy expiry writes the handle into the expire row and ends the downstream child", async () => {
@@ -1092,8 +1092,8 @@ describe("useSecret with OAuth", () => {
     expect(failed[0]?.detail).toMatchObject({ error: ErrorCode.OAUTH_NOT_CONFIGURED });
   });
 
-  // M-T2a-2 (test-review-2026-10-09): deferred creation then use (thesis
-  // 04:247) — the same handle refuses while pending and serves once completed.
+  // Deferred creation then use (thesis 04) — the same handle refuses while
+  // pending and serves once completed.
   it("the deferred-then-use sequence: the pending handle refuses, and once the flow completes the same handle serves the token", async () => {
     await engine.setInjectionPolicy("secret://use-test", {
       url_allowlist: [`${targetServerUrl}/*`],
@@ -1158,7 +1158,7 @@ describe("useSecret with OAuth", () => {
 });
 
 // ---------------------------------------------------------------------------
-// The SSRF floor on the refresh POST (test review I1)
+// The SSRF floor on the refresh POST
 // ---------------------------------------------------------------------------
 
 describe("refreshOAuthToken — the SSRF floor on the token endpoint", () => {

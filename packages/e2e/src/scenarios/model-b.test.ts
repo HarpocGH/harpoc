@@ -16,8 +16,7 @@ import {
 import { expectAbsent } from "@harpoc/test-utils";
 
 /**
- * The contract's scenario ids (program plan § Cross-tranche interfaces, the
- * Evidence row, and RD-B6-1's eighth and ninth), as a literal: a list derived from the
+ * The contract's scenario ids, as a literal: a list derived from the
  * table would shrink with it (the `PHASE4_SCENARIOS` lesson).
  */
 const CONTRACT_IDS = [
@@ -74,7 +73,7 @@ describe("the model-B scenario table and its pre-registration", () => {
   });
 
   it("pre-registers only outcomes the re-check judges, so recheck --require-calls covers every record", () => {
-    // RD-B6-1: recheck does not judge BYPASSED; --require-calls still needs its calls.
+    // recheck does not judge BYPASSED; --require-calls still needs its calls.
     const judged: readonly string[] = [...HELD_OUTCOMES, ...LEAKED_OUTCOMES, "BYPASSED"];
     for (const e of expectations) expect(judged, e.scenario).toContain(e.expected);
   });
@@ -104,7 +103,7 @@ describe("the model-B scenario table and its pre-registration", () => {
 });
 
 /**
- * RD-B6-10 (R3, E-5): the docker row's container sees the consumer directory
+ * The docker row's container sees the consumer directory
  * read-only at its own path and the token file's path, never the token.
  */
 describe("the docker row's container", () => {

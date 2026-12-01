@@ -16,7 +16,7 @@ export const PENDING_AUTHORIZATION_MESSAGE =
  * SDK's `startOAuthFlow`: wire input → provider config → manager call →
  * wire-safe {@link OAuthFlowResult}. Field-by-field projections are the
  * contract — neither the internal `secretId` nor a flow's `completion`
- * promise ever serializes (D2), and holding them here keeps the surfaces
+ * promise ever serializes, and holding them here keeps the surfaces
  * from diverging copy by copy.
  */
 export async function startOAuthFlowResult(

@@ -211,7 +211,7 @@ describe("POST /api/v1/oauth/authorize — device_code", () => {
   });
 });
 
-describe("POST /api/v1/oauth/authorize — authorization_code (D2: background flow)", () => {
+describe("POST /api/v1/oauth/authorize — authorization_code (background flow)", () => {
   it("returns 201 pending_authorization with the auth URL without awaiting completion", async () => {
     const res = await authorize(AUTH_CODE_BODY);
     expect(res.status).toBe(201);
@@ -308,7 +308,7 @@ describe("POST /api/v1/oauth/authorize — validation and scope", () => {
     expect(oauthManager.startClientCredentials).not.toHaveBeenCalled();
   });
 
-  // The manager caps concurrently pending authorization-code flows (D3): each
+  // The manager caps concurrently pending authorization-code flows: each
   // holds a loopback listener for the whole callback window, so an unbounded
   // `create`-scoped caller could pin sockets at will. The refusal is a plain
   // VaultError travelling the existing error handler — no route branch.
@@ -398,7 +398,7 @@ describe("POST /api/v1/oauth/:handle/refresh", () => {
     );
   });
 
-  it("probes the handle as oauth.refresh, not secret.read (D3)", async () => {
+  it("probes the handle as oauth.refresh, not secret.read", async () => {
     await app.request("/api/v1/oauth/gh-app/refresh", { method: "POST", headers: AUTH });
     expect(engine.resolveSecretId).toHaveBeenCalledWith(
       "secret://gh-app",

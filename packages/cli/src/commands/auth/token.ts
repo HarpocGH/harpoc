@@ -117,7 +117,7 @@ export function registerAuthTokenCommand(auth: Command): void {
 
           const engine = await loadUnlockedEngine(vaultDir);
           try {
-            // Opened before the mint as well (R3, 2026-09-07): 0600 at
+            // Opened before the mint as well: 0600 at
             // creation, like the session file beside it — open(2) applies the
             // mode and umask can only tighten it — and "wx" (O_EXCL) refuses
             // any existing path, a symlink included, so the check before the

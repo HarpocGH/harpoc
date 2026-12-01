@@ -36,7 +36,7 @@ export interface WsAuditDetails {
   url: string;
   sent: number;
   received: number;
-  /** Present only when the credential redaction changed a returned frame (E70). */
+  /** Present only when the credential redaction changed a returned frame. */
   sanitized?: true;
 }
 
@@ -53,7 +53,7 @@ export interface WebsocketExecution {
 
 /**
  * Builds the metadata-only audit projection for a WebSocket exchange. Pure —
- * the engine (Task 12) calls it once the result is known.
+ * the engine calls it once the result is known.
  */
 export function buildWsAuditDetails(
   action: WebsocketAction,
@@ -277,7 +277,7 @@ async function dialAndCollect(
 }
 
 /**
- * WebSocket injector (request-mediated, v1.3 design). A one-shot exchange:
+ * WebSocket injector (request-mediated, v1.3). A one-shot exchange:
  * connect with the credential injected at the upgrade handshake — never in a
  * frame — send at most one message, collect frames bounded by `collect`
  * (`max_messages`, default 1, and `window_ms`, default 30s — whichever bound
@@ -286,8 +286,7 @@ async function dialAndCollect(
  * Enforcement order, load-bearing: (1) the tighten-only `response_mode`
  * override, checked before any network activity; (2) the per-secret URL
  * allowlist — deny-by-default, so an unconfigured secret refuses every
- * endpoint before any DNS or socket work (R1, 2026-09-01; the v1.3 design
- * named `url_allowlist` for this context and the check was never wired);
+ * endpoint before any DNS or socket work;
  * (3) SSRF pre-flight via the same `validateUrl` the HTTP injector uses (here
  * parameterized with {@link WS_SCHEMES} — `wss:` anywhere, `ws:` loopback-only,
  * matching the schema); (4) the DNS-rebinding pinned dispatcher, so the

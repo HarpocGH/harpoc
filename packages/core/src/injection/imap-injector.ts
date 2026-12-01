@@ -28,9 +28,9 @@ import { validateHostPort } from "./url-validator.js";
 /**
  * Per-secret mail TLS connection config, reused verbatim from the SMTP
  * injector (same `mail` connection-config group). IMAP is implicit-TLS only
- * (design §4.2 / imap-client.ts), so only the `{ ca }` override is meaningful.
+ * (imap-client.ts), so only the `{ ca }` override is meaningful.
  * A `tls: false` opt-out is **refused by the engine before this injector is
- * reached** (Task 12): a config the vault cannot honor refuses rather than
+ * reached**: a config the vault cannot honor refuses rather than
  * being silently reinterpreted. The defensive drop below stands for a direct
  * `executeImapAction` caller that bypasses the engine — it can only ever
  * strengthen TLS, never weaken it.
@@ -67,7 +67,7 @@ export interface ImapAuditDetails {
   uid_count: number;
   /** XOAUTH2 identity from the action's `account` — present on the OAuth arm only. */
   auth_account?: string;
-  /** Present only when the credential redaction changed the fetched content (E70). */
+  /** Present only when the credential redaction changed the fetched content. */
   sanitized?: true;
 }
 
@@ -115,7 +115,7 @@ export interface ImapInjectorDeps {
 }
 
 /** The four operation kinds that mutate mailbox state — refused outright
- * under `imap_read_only` (design §5.3 / policy field). */
+ * under `imap_read_only` (policy field). */
 const MUTATION_KINDS = new Set<ImapAction["operation"]["kind"]>([
   "store",
   "move",
@@ -139,7 +139,7 @@ function resultUidCount(result: ImapOperationFields): number {
 
 /**
  * Builds the metadata-only audit projection for an IMAP operation. Pure — the
- * engine (Task 12) or the injector itself calls it once the result is known.
+ * engine or the injector itself calls it once the result is known.
  * Takes only the operation-shaped half, so the engine's zeroed refusal
  * projections (`{ affected: 0 }`) need no discriminants to describe an attempt
  * that produced no result at all.
@@ -163,7 +163,7 @@ export function buildImapAuditDetails(
 }
 
 /**
- * IMAP injector (request-mediated, design §5.3). Turns a schema-validated
+ * IMAP injector (request-mediated). Turns a schema-validated
  * `ImapAction` into a sequence of IMAP commands over a fresh connection,
  * enforcing — in this exact, load-bearing order — the `imap_read_only` policy
  * gate (BEFORE any socket opens, since a refused mutation must never touch the
@@ -345,7 +345,7 @@ export class ImapInjector {
 
 /**
  * Executes a schema-validated IMAP action with an injected credential. The
- * engine (Task 12) resolves the OAuth token (when the secret is OAuth-typed)
+ * engine resolves the OAuth token (when the secret is OAuth-typed)
  * and the mail TLS connection config, then calls this. Returns the wire
  * result; the audit projection is available via {@link buildImapAuditDetails}
  * or the richer {@link ImapInjector.run}.

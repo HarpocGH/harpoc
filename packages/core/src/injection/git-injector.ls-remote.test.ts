@@ -14,7 +14,7 @@ import { GitInjector } from "./git-injector.js";
 import { expectAbsent, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
 /**
- * M6 (B9): an ls-remote is one credential-bearing step against an empty relay
+ * M6: an ls-remote is one credential-bearing step against an empty relay
  * the vault wrote and no local step; the remote's listing comes back through
  * the spawn seam's redaction and output cap — real git against a smart-HTTP
  * listener on 127.0.0.1 that answers every request 401 without the credential.

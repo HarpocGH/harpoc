@@ -12,7 +12,7 @@ export interface RedactingTransform extends Transform {
 }
 
 /**
- * Best-effort exact-value redaction of a brokered response (DB-8): every
+ * Best-effort exact-value redaction of a brokered response: every
  * occurrence of a needle becomes {@link REDACTION_MARKER}, leftmost first and
  * the longest needle at one position. A write holds back at most the last
  * `maxNeedleLength − 1` bytes of what it scanned and, where no needle holds a

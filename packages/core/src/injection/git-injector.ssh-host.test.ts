@@ -1,5 +1,5 @@
 /**
- * E-24: for a git-over-SSH use the host the allowlist judges and the audit row
+ * For a git-over-SSH use the host the allowlist judges and the audit row
  * names is the host the vault's ssh dials. `-o HostName=<judged host>` and a named user's
  * `-o User=<judged user>` lead GIT_SSH_COMMAND on every credential-bearing step, so the
  * destination git derives from the address by its own rules names the port at most; a judged
@@ -168,7 +168,7 @@ const NOT_A_HOST: ReadonlyArray<readonly [string, string]> = [
   ["a host name of 256 characters", `git@${"a".repeat(240)}.allowed.invalid:p`],
 ];
 
-describeGit("E-24: a judged host ssh would not read back as itself is refused", () => {
+describeGit("a judged host ssh would not read back as itself is refused", () => {
   const spawnMock = vi.mocked(spawnCaptured);
 
   beforeEach(() => {
@@ -262,7 +262,7 @@ const NOT_A_USER: ReadonlyArray<readonly [string, string, string]> = [
   ["a URL user of 256 characters", `ssh://${"a".repeat(256)}@allowed.invalid/p`, "a".repeat(256)],
 ];
 
-describeGit("C-14: an SSH user part that is no name is refused before the allowlist", () => {
+describeGit("an SSH user part that is no name is refused before the allowlist", () => {
   const spawnMock = vi.mocked(spawnCaptured);
 
   beforeEach(() => {
@@ -416,7 +416,7 @@ const NETWORK_STEPS: Record<(typeof OPERATIONS)[number], number> = {
 };
 
 describeGitSsh(
-  "E-24: `-o HostName=<judged host>` leads GIT_SSH_COMMAND on every credential-bearing step",
+  "`-o HostName=<judged host>` leads GIT_SSH_COMMAND on every credential-bearing step",
   () => {
     const spawnMock = vi.mocked(spawnCaptured);
     let scratch: string;
@@ -543,7 +543,7 @@ describeGitSsh(
 );
 
 describeGitSshPosix(
-  "E-24: real git and a stand-in ssh — the host the real client would dial is the judged host",
+  "real git and a stand-in ssh — the host the real client would dial is the judged host",
   () => {
     const spawnMock = vi.mocked(spawnCaptured);
     const savedPath = process.env.PATH;

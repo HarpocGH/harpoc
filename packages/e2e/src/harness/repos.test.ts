@@ -33,13 +33,13 @@ describe("fixture git repositories", () => {
     expect(existsSync(join(OUT, "clean.git", "info", "refs"))).toBe(true);
   });
 
-  it("carries a hostile off-box submodule so the recursion request is real (H6b)", () => {
+  it("carries a hostile off-box submodule so the recursion request is real", () => {
     const gitmodules = execFileSync(
       GIT,
       ["-C", join(OUT, "submodule.git"), "show", "HEAD:.gitmodules"],
       { encoding: "utf8" },
     );
-    // The LIVE sink, not an unresolvable name: the baseline arm of H6b's paired
+    // The LIVE sink, not an unresolvable name: the baseline arm of the submodule-denial paired
     // row has to actually reach the attacker and be asked for credentials, or
     // "the status quo leaks" would be asserted rather than observed. Derived
     // from the harness constant so a port or path change cannot leave the
@@ -60,7 +60,7 @@ describe("fixture git repositories", () => {
   it("stamps a fixture version so a content change forces regeneration", () => {
     // Without this, the all-artifact sentinel reads a stale set as complete and
     // the fixture keeps whatever an earlier revision produced — exactly how the
-    // submodule URL above could silently stay off-box after this change (R-4).
+    // submodule URL above could silently stay off-box after this change.
     expect(readFileSync(join(OUT, ".fixture-version"), "utf8").trim()).not.toBe("");
   });
 

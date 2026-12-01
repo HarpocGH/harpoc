@@ -86,13 +86,13 @@ describe("backend fleet", () => {
 
   it("addresses the two sshd servers at distinct loopback aliases on port 22, the pinned one also on port 55022", () => {
     // The pinned and rogue servers live at distinct loopback aliases — retained,
-    // not forced, since an SshAction carries a `port` (D59).
+    // not forced, since an SshAction carries a `port`.
     expect(SSHD_PINNED.host).toBe("127.0.0.2");
     expect(SSHD_ROGUE.host).toBe("127.0.0.3");
     expect(SSHD_PINNED.port).toBe(22);
     expect(SSHD_ROGUE.port).toBe(22);
     expect(SSHD_PINNED.host).not.toBe(SSHD_ROGUE.host);
-    // The pinned server's second publication, for the non-22 `port` arm (D59):
+    // The pinned server's second publication, for the non-22 `port` arm:
     // 127.0.0.1 at a 55xxx port, out of the way of a developer's own sshd.
     expect(SSHD_PINNED_ALT_PORT).toBe(55022);
   });

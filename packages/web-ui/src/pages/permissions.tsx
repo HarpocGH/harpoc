@@ -79,7 +79,7 @@ function liveGrant(grant: AgentPolicy | undefined, now: number): AgentPolicy | u
  * The command that lifts a refusal on a secret. Every token caller needs a
  * grant of its own on every secret it touches — an agent- or tool-type admin
  * token included — and only the trusted local CLI path or a user-type admin
- * token can write the first one (R1). The principal is read off the session's
+ * token can write the first one. The principal is read off the session's
  * own bearer; every verified token carries the `principal_type` claim, so the
  * `agent` fallback below covers only an un-decodable bearer, where web-ui's
  * local decode yields no claims at all.
@@ -137,7 +137,7 @@ function CellEditor({
   /**
    * Whether a refusal carrying this code is the missing-grant one the hint
    * remedies. Owned by the page: `SECRET_NOT_FOUND` is the concealed form of
-   * the same refusal (R5) on a secret the page is still listing, and the plain
+   * the same refusal on a secret the page is still listing, and the plain
    * 404 of a secret that has since gone.
    */
   hintsGrant: (code: string | null) => boolean;

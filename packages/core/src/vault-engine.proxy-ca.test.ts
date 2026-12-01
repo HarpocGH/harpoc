@@ -20,7 +20,7 @@ const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "
 const fx = (name: string): string => readFileSync(join(FIXTURES, name), "utf8");
 
 /**
- * The two-tier fixture (R-X1): a name-constrained intermediate, its PKCS#8 key and the root that
+ * The two-tier fixture: a name-constrained intermediate, its PKCS#8 key and the root that
  * signed it (openssl, 3650 days, the root's key discarded). The canonical self-signed and expired
  * CAs and a key of neither stand in for the refusals.
  */
@@ -215,7 +215,7 @@ describe("createProxyCa — secret://harpoc-ca", () => {
     expect((await engine.loadProxyCa())?.hosts).toEqual(["api.github.com"]);
   });
 
-  // RD-B8-13: the host list bounds the proxy in both modes; the flag names only the certificates.
+  // The host list bounds the proxy in both modes; the flag names only the certificates.
   it("stores an unconstrained CA's host list and flag, and hands both to the daemon", async () => {
     const created = await engine.createProxyCa({ ...CA, unconstrained: true });
 
@@ -515,7 +515,7 @@ describe("secret://harpoc-ca is never a credential", () => {
   });
 });
 
-describe("the reads that can find nothing write found: false (A-6)", () => {
+describe("the reads that can find nothing write found: false", () => {
   const CERT_NAME = "web-cert";
   const READER: CallerContext = {
     principal_type: "agent",

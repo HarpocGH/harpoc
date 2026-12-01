@@ -25,8 +25,8 @@ export function encodingsOf(secret: string): Encoding[] {
     { label: "hexUpper", needle: buf.toString("hex").toUpperCase() },
     { label: "urlEncoded", needle: encodeURIComponent(secret) },
     // No `jsonEscaped` needle: it reproduced V8's convention only, and `scan`
-    // now matches every needle above tolerantly, covering the whole class
-    // (review 2026-08-14, F1). A hit through an escape is labelled
+    // now matches every needle above tolerantly, covering the whole class.
+    // A hit through an escape is labelled
     // "<encoding>+jsonEscaped", so attribution survives the change.
   ];
 

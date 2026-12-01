@@ -24,7 +24,7 @@ import {
 import { renderSchemaIssues } from "./schema-issues.js";
 
 // ---------------------------------------------------------------------------
-// Request-body strictness (compromise audit R10/A5): every object reachable
+// Request-body strictness: every object reachable
 // from a REST request-body schema refuses unknown keys; records stay open by
 // construction. The walker pins the rule once instead of one sample per object.
 // ---------------------------------------------------------------------------
@@ -95,7 +95,7 @@ const REQUEST_BODY_SCHEMAS: Array<[string, z.ZodType]> = [
   ["startOAuthFlowInputSchema", startOAuthFlowInputSchema],
 ];
 
-describe("request-body schemas refuse unknown keys at every level (R10/A5)", () => {
+describe("request-body schemas refuse unknown keys at every level", () => {
   it.each(REQUEST_BODY_SCHEMAS)("%s: every reachable object is strict", (_name, schema) => {
     const objects: Array<[string, z.ZodObject]> = [];
     collectObjects(schema, "$", objects);
@@ -173,7 +173,7 @@ describe("request-body schemas refuse unknown keys at every level (R10/A5)", () 
   });
 });
 
-describe("stored JSON column schemas (P3-11)", () => {
+describe("stored JSON column schemas", () => {
   it("permissionListSchema accepts a permission list and refuses an unknown value, value-free", () => {
     expect(permissionListSchema.safeParse(["read", "use"]).success).toBe(true);
     const refused = permissionListSchema.safeParse(["read", "fly"]);

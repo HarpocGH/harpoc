@@ -9,8 +9,8 @@ import { LOOPBACK_CERT_PEM, LOOPBACK_KEY_PEM } from "./loopback-cert.js";
  * integration package cannot import a module out of core's `src/` (the
  * `rootDir: "src"` cross-package tripwire the typecheck gate enforces; core's
  * cert PEMs are reached only by a runtime `readFileSync`, never a module
- * import), and core does not export the fake, so the brief permits a local
- * copy. It is a trimmed copy, not a mirror: it serves the loopback pair (CN
+ * import), and core does not export the fake. It is a trimmed copy, not a
+ * mirror: it serves the loopback pair (CN
  * `harpoc-loopback`, SAN `DNS:localhost, IP:127.0.0.1`) so the real
  * `VaultEngine` can dial it through the SSRF floor with TLS identity intact,
  * and it carries only the script options the integration suites use — the

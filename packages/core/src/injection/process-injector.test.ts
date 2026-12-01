@@ -227,7 +227,7 @@ describe("ProcessInjector — config validation", () => {
     }
   });
 
-  it("runs the child in working_directory: the cwd it prints is that directory (I23)", async () => {
+  it("runs the child in working_directory: the cwd it prints is that directory", async () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "harpoc-proc-cwd-")));
     try {
       const result = await run(
@@ -355,7 +355,7 @@ describe("ProcessInjector — filesystem isolation (§4.5.3 layer 4)", () => {
   });
 });
 
-describe("ProcessInjector — dedicated-context binaries (C1)", () => {
+describe("ProcessInjector — dedicated-context binaries", () => {
   // The Git and SSH contexts must allowlist their binary, and command_allowlist
   // is context-agnostic — so the process context, which inspects no argument,
   // could re-spawn git/ssh and bypass the vault's own hardening for them.
@@ -403,7 +403,7 @@ describe("ProcessInjector — dedicated-context binaries (C1)", () => {
 
   // A file named ssh is enough: the classification reads the resolved basename,
   // and the refusal lands before any spawn, so the stub is never executed.
-  it("refuses ssh in the process context and audits the denial (M-P2-19)", async () => {
+  it("refuses ssh in the process context and audits the denial", async () => {
     const ssh = join(tmpRoot, process.platform === "win32" ? "ssh.exe" : "ssh");
     writeFileSync(ssh, "");
     const log = vi.fn();
@@ -488,7 +488,7 @@ describe("ProcessInjector — dedicated-context binaries (C1)", () => {
     expect(err.message).toMatch(/action\.type 'git'/);
   });
 
-  // Permanent pin of the C1 exploit shape: `git -c alias.x=!<command>` executes
+  // Permanent pin of the alias exploit shape: `git -c alias.x=!<command>` executes
   // an arbitrary command with the credential in its environment. The refusal must
   // land BEFORE any spawn — the absent marker directory is the proof.
   it("refuses the git alias-alias exploit shape without spawning anything", async () => {
@@ -508,7 +508,7 @@ describe("ProcessInjector — dedicated-context binaries (C1)", () => {
   });
 
   // Skips on win32 (creating a symlink needs Developer Mode or elevation) and on a host with no
-  // git to alias; the Linux and macOS legs run it — git is tier-required there (CORE-G-6).
+  // git to alias; the Linux and macOS legs run it — git is tier-required there.
   it.skipIf(process.platform === "win32" || GIT_PATH === null)(
     "refuses a symlink that resolves to git (resolved path is what is classified)",
     async () => {

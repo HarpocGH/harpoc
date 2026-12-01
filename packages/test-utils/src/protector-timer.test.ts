@@ -8,7 +8,7 @@ const reversing = (scheme: string) => ({
   unprotect: (blob: Uint8Array) => Promise.resolve(Uint8Array.from(blob).reverse()),
 });
 
-describe("protectorTimer (D3, 2026-09-08)", () => {
+describe("protectorTimer", () => {
   it("delegates both calls, keeps the scheme, and reports them in order with (ok)", async () => {
     const timer = protectorTimer("t");
     const timed = timer.wrap(reversing("fake"));

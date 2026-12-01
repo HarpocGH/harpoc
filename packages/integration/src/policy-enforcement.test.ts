@@ -229,12 +229,13 @@ describe("per-secret access policy enforcement end-to-end", () => {
   });
 
   /**
-   * W1: secret-scoped *configuration* was outside the gate — `allowed-agent`
-   * holds read+use on db-prod (never rotate), so V1 already denies its rotate;
-   * before this fix the same principal could still rewrite the allowlist that
-   * bounds where the credential may be sent, and read the policy rows.
+   * Secret-scoped *configuration* was outside the gate — `allowed-agent`
+   * holds read+use on db-prod (never rotate), so the per-secret policy
+   * already denies its rotate; before this fix the same principal could still
+   * rewrite the allowlist that bounds where the credential may be sent, and
+   * read the policy rows.
    */
-  describe("secret-scoped configuration under the gate (W1)", () => {
+  describe("secret-scoped configuration under the gate", () => {
     it("REST: a policy-denied-rotate principal cannot rewrite the allowlist", async () => {
       await vault.engine.setInjectionPolicy("secret://db-prod", {
         url_allowlist: ["https://api.example.com/*"],
@@ -377,12 +378,12 @@ describe("per-secret access policy enforcement end-to-end", () => {
   });
 
   /**
-   * W2: enumeration was outside the gate — `db-prod` is read-denied to
+   * Enumeration was outside the gate — `db-prod` is read-denied to
    * `other-agent` (404 above), yet its complete metadata row still came back
    * from every listing surface, which is the payload `get_secret_info`
    * refuses. Enumeration now follows the `list` permission.
    */
-  describe("enumeration under the gate (W2)", () => {
+  describe("enumeration under the gate", () => {
     let w2GatedId: string;
 
     beforeAll(async () => {

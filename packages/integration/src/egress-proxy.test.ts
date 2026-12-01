@@ -20,7 +20,7 @@ import { resolveSupportedGit } from "./helpers/supported-git.js";
 import { expectAbsent } from "@harpoc/test-utils";
 
 /**
- * The egress credential proxy end to end (design M4 (i), tranche B2): the built
+ * The egress credential proxy end to end (design M4 (i)): the built
  * CLI's `server start --proxy` on a real vault, and a real `git` and `curl` that
  * hold only a placeholder and a use-only token, through the proxy's loopback TCP
  * listener to a smart-HTTP git server behind TLS. git reaches the proxy as its
@@ -30,7 +30,8 @@ import { expectAbsent } from "@harpoc/test-utils";
  * (`GIT_CONFIG_COUNT`), never argv, and curl reads its proxy header from stdin.
  * git first probes without a credential (a pass-through the fixture answers
  * 401), then sends the placeholder; only the requests carrying it are brokered
- * and audited. The two-UID exposure rows through the proxy are B6's.
+ * and audited. The two-UID exposure rows through the proxy are the model-B e2e
+ * suite's.
  */
 
 const GIT = resolveSupportedGit([2, 31]);
@@ -85,7 +86,7 @@ function rawGet(
   });
 }
 
-// A leg that exports the ssh-live tier ships git as well (TM-11): where no supported git resolves
+// A leg that exports the ssh-live tier ships git as well: where no supported git resolves
 // on such a leg, this guard fails the file instead of letting the suite below skip silently.
 it("ssh-live tier: required legs fail instead of skipping when git is unresolvable", () => {
   if (GIT === null && tierRequired("ssh-live")) {
@@ -242,7 +243,7 @@ describe.skipIf(GIT === null)(
 
       // A pass-through (git's credential-less probe) carries no CA pin, so the daemon trusts the
       // fixture's CA by default, as it trusts a public upstream's. --proxy runs in the memory
-      // session (B5): the daemon loads the session init wrote once and leaves it to the CLI below.
+      // session: the daemon loads the session init wrote once and leaves it to the CLI below.
       const started = await startCliServerOnFreePort(
         (port) => [
           "server",
@@ -284,8 +285,8 @@ describe.skipIf(GIT === null)(
         ["clone", "-q", `https://${fixtureHost()}/repo.git`, checkout],
         proxiedGitEnv(),
       );
-      // DB-8's blind spot, pinned: the value inside git's zlib-compressed pack is no
-      // literal byte run the redactor can match, so the checkout holds it.
+      // The proxy redaction's blind spot, pinned: the value inside git's zlib-compressed
+      // pack is no literal byte run the redactor can match, so the checkout holds it.
       expect(readFileSync(join(checkout, "README.md"), "utf8") === SEED_README).toBe(true);
       expect((await git(checkout, ["config", "remote.origin.url"])).trim()).toBe(
         `https://${fixtureHost()}/repo.git`,

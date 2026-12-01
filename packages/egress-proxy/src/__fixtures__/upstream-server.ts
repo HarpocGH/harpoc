@@ -27,7 +27,7 @@ export const CAN_SET_DEFAULT_CA = typeof tls.setDefaultCACertificates === "funct
 
 /**
  * A pass-through carries no lease and so no CA pin: the fixture CA joins the
- * default store for those rows (http-injector.tls.test.ts's C6 idiom). Returns
+ * default store for those rows (http-injector.tls.test.ts's idiom). Returns
  * the restore, for the matching `afterAll`.
  */
 export function trustFixtureCaByDefault(): () => void {

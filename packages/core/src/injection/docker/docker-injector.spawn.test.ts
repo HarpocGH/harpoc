@@ -370,7 +370,7 @@ it("carries the descendant sweep's outcome on the envelope, never the wire resul
   expect(result.result).not.toHaveProperty("descendant_sweep");
 });
 
-it("carries the spawn tier on the envelope as treeKill (2026-09-10)", async () => {
+it("carries the spawn tier on the envelope as treeKill", async () => {
   vi.mocked(spawnCaptured).mockResolvedValue({ ...OK_RESULT, tree_kill: "job" });
 
   const result = await executeDockerRegistryAction(PULL_ACTION, SECRET, allowed());
@@ -388,7 +388,7 @@ it("leaves treeKill off the envelope when the result carries none (POSIX)", asyn
   expect("treeKill" in result).toBe(false);
 });
 
-it("threads the policy's strict tree exit into the seam and onto the envelope (D2, 2026-09-10)", async () => {
+it("threads the policy's strict tree exit into the seam and onto the envelope", async () => {
   vi.mocked(spawnCaptured).mockResolvedValue({ ...OK_RESULT, strict_tree_exit: true });
 
   const result = await executeDockerRegistryAction(

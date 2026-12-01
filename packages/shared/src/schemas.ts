@@ -69,7 +69,7 @@ export const secretStatusSchema = z.enum(secretStatusValues);
 const permissionValues = Object.values(Permission) as [Permission, ...Permission[]];
 export const permissionSchema = z.enum(permissionValues);
 
-/** A policy's or a token's permission list as the store keeps it — a JSON column, read strictly (P3-11). */
+/** A policy's or a token's permission list as the store keeps it — a JSON column, read strictly. */
 export const permissionListSchema = z.array(permissionSchema);
 /** A token's per-secret allowlist column: secret ids, never an empty string. */
 export const secretIdListSchema = z.array(z.string().min(1));
@@ -108,7 +108,7 @@ export const vaultStateSchema = z.enum(vaultStateValues);
 export const handleSchema = z.string().refine(isValidHandle, { message: "Invalid secret handle" });
 
 /**
- * SMTP recipient allowlist pattern (thesis-aligned v1.3 §5.2): an exact
+ * SMTP recipient allowlist pattern: an exact
  * address or a `*@domain` wildcard. See `recipient-pattern.ts` for match
  * semantics.
  */
@@ -170,9 +170,9 @@ export type CreateSecretRequest = z.infer<typeof createSecretInputSchema>;
  * Rotate-secret request body. The value is validated exactly like the create
  * route's: `Buffer.from(value, "base64")` silently discards invalid characters,
  * so a truthiness check alone let a malformed value irreversibly rotate the
- * credential to garbage while the API answered 200 (L7). Unlike the create
+ * credential to garbage while the API answered 200. Unlike the create
  * route's, where `""` means "no value", an empty value is refused: it decodes
- * to zero bytes and would rotate the credential to nothing (TC-18).
+ * to zero bytes and would rotate the credential to nothing.
  */
 export const rotateSecretInputSchema = z.strictObject({
   value: z.base64().min(1),
@@ -471,7 +471,7 @@ const sshInstallKeyLineSchema = z
  * `ssh` with the private key served through an ephemeral ssh-agent (signatures
  * only, key never on disk) and strict host-key verification against the pinned
  * known_hosts. With `operation: "bootstrap"` the vault logs in once by the
- * stored password and installs `public_key` (design 4b B3): no command, no ssh
+ * stored password and installs `public_key`: no command, no ssh
  * option and no `timeout_ms` — the budget is the vault's.
  *
  * A non-22 `port` is pinned by OpenSSH's own `[host]:port` known_hosts form,
@@ -556,7 +556,7 @@ export const sshActionSchema = bareSshActionSchema
   .refine(isSshActionShape, NARROW_ONLY);
 
 // ---------------------------------------------------------------------------
-// v1.3 extended-context action schemas (thesis-aligned; design-v1.3-contexts §4)
+// v1.3 extended-context action schemas (thesis-aligned)
 // ---------------------------------------------------------------------------
 
 const emailAddressSchema = z.email().max(320);
@@ -955,7 +955,7 @@ export type DockerRegistryAction = z.infer<typeof dockerRegistryActionSchema>;
  * the exact same refine function their standalone exports use — defined
  * once, enforced both ways.
  *
- * Every member is a `z.strictObject` (compromise audit R10/A5): an unknown key
+ * Every member is a `z.strictObject`: an unknown key
  * inside an action is refused on REST (400), the CLI and MCP (`-32602`)
  * alike; the `headers`, `arguments` and mongodb `command` records stay open
  * by construction.
@@ -1028,7 +1028,7 @@ export type UseSecretRequest = z.infer<typeof useSecretRequestSchema>;
 
 /**
  * REST `POST /secrets/:handle/use` body: the handle rides the path, so the
- * body is the action alone — and nothing else (compromise audit R10/A5).
+ * body is the action alone — and nothing else.
  */
 export const useSecretBodySchema = z.strictObject({ action: useSecretActionSchema });
 
@@ -1066,7 +1066,7 @@ const PLAIN_DOTTED_QUAD =
   /^(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}$/;
 
 /**
- * A host the address parser reads as IPv4 only in its plain dotted form (design 4b B1):
+ * A host the address parser reads as IPv4 only in its plain dotted form:
  * a name whose last label is a decimal or `0x` number is one (the WHATWG URL parser's
  * "ends in a number" test, which `inet_aton`'s forms all meet), and it must be four
  * decimal numbers 0-255 without leading zeros.
@@ -1088,7 +1088,7 @@ const sshBootstrapInstallKeysSchema = z
   .max(MAX_SSH_BOOTSTRAP_KEYS);
 
 /**
- * The ssh bootstrap block as stored (design 4b B1): the one host, port and user the
+ * The ssh bootstrap block as stored: the one host, port and user the
  * stored password may be sent to, the host's public keys (no trust on first use), the
  * public keys a bootstrap may install, and the opt-in to the sudoers rule.
  */
@@ -1155,7 +1155,7 @@ const storedRenderTemplateSchema = renderTemplateSchema("stored");
 const takenInRenderTemplateSchema = renderTemplateSchema("taken-in");
 
 /**
- * A render entry as stored (design 5 § 6.1): the one host, port, user and
+ * A render entry as stored: the one host, port, user and
  * remote path a key secret may write a file to, the host's public keys, and
  * the template of the file's content.
  */
@@ -1243,13 +1243,12 @@ export type RenderPolicyInput = z.input<typeof renderPolicyInputSchema>;
 /**
  * Per-secret injection policy as stored and loaded: every field present, no
  * defaults, no unknown keys. The vault always writes all sixteen fields, so a
- * decrypted blob that fails this schema is corruption (R2/C43), not a policy
+ * decrypted blob that fails this schema is corruption, not a policy
  * from before a field existed — no such vault opens under v1.5. The six
  * exceptions are read-side and live in core: the post-baseline fields
- * `strict_tree_exit` (2026-09-10), `proxy` (2026-11-06) and `ssh_agent_socket`
- * (2026-11-06) are defaulted to `false`, `local_dirs` (2026-11-18; read
- * from `sftp_local_dirs` where only that key is stored) to `[]`,
- * `ssh_bootstrap` (2026-11-21) to `null` and `render` (2026-11-24) to
+ * `strict_tree_exit`, `proxy` and `ssh_agent_socket` are defaulted to
+ * `false`, `local_dirs` (read from `sftp_local_dirs` where only that key is
+ * stored) to `[]`, `ssh_bootstrap` to `null` and `render` to
  * `{ entries: [], approvals: [] }` by
  * `loadInjectionPolicy` before this parse, because blobs written by the
  * prepared v1.5.0 tree carry the baseline ten, blobs written before
@@ -1277,7 +1276,7 @@ export const injectionPolicySchema = z.strictObject({
   render: renderPolicySchema,
 });
 
-/** Per-secret injection policy input (URL + host + command + env allowlists + HTTP response mode); every field defaults, an unknown key is refused (D2c, 2026-09-23). */
+/** Per-secret injection policy input (URL + host + command + env allowlists + HTTP response mode); every field defaults, an unknown key is refused. */
 export const injectionPolicyInputSchema = z.strictObject({
   url_allowlist: urlAllowlistSchema.optional().default([]),
   command_allowlist: commandAllowlistSchema.optional().default([]),
@@ -1316,7 +1315,7 @@ export const injectionPolicyInputSchema = z.strictObject({
  * fail-closed (unsupported by design); writes to `/dev/null` are exempt on
  * every mechanism.
  * `smtp_recipient_allowlist` (v1.3, default `[]`) bounds SMTP recipients
- * (exact addresses or `*@domain` patterns, design §5.2): absent, any
+ * (exact addresses or `*@domain` patterns): absent, any
  * recipient is allowed for a body-only send; configured, every recipient
  * (to/cc/bcc) must match, and an attachment-bearing send additionally
  * refuses outright unless the list is configured — that coupling rule is
@@ -1324,7 +1323,7 @@ export const injectionPolicyInputSchema = z.strictObject({
  * default `false`) is a tighten-only knob (same shape as `response_mode`):
  * set, it refuses the mutating IMAP operation kinds (`store`/`move`/`copy`/
  * `expunge`) before any socket opens.
- * `strict_tree_exit` (2026-09-10, default `false`) is a tighten-only knob for
+ * `strict_tree_exit` (default `false`) is a tighten-only knob for
  * the process-mediated contexts and the stdio MCP downstream: nothing the
  * child started outlives the call. Windows runs the child inside the vault's
  * kill-on-close job wrapper in strict mode, so a normal exit closes the job
@@ -1333,7 +1332,7 @@ export const injectionPolicyInputSchema = z.strictObject({
  * process group after its own exit (a descendant that called `setsid`
  * escapes, as on the timeout path). Request-mediated actions spawn no child
  * and are unaffected.
- * `proxy` (2026-11-06, deployment model B, default `false`) is the secret's
+ * `proxy` (deployment model B, default `false`) is the secret's
  * opt-in to the egress credential proxy (`harpoc server start --proxy`):
  * set, a placeholder naming this secret in a request through the proxy is
  * swapped for the value when the target lies inside `url_allowlist`; unset,
@@ -1341,30 +1340,30 @@ export const injectionPolicyInputSchema = z.strictObject({
  * `response_mode` and `response_header_allowlist` do not reach a proxied
  * response, which streams to the agent's client under the proxy's
  * best-effort exact-value redaction.
- * `ssh_agent_socket` (2026-11-06, deployment model B, default `false`) is the
+ * `ssh_agent_socket` (deployment model B, default `false`) is the
  * secret's opt-in to the consumer ssh-agent sockets (`harpoc server start
  * --ssh-agent`): set, a consumer holding the `use` grant is served the key's
  * public half and may have it sign a user authentication request for a
  * session bound to a host whose pinned `ssh.known_hosts` key it presented and
  * which `host_allowlist` admits; unset, the socket neither lists nor signs
  * with the key.
- * `local_dirs` (2026-11-18, default `[]`) lists the directories the
+ * `local_dirs` (default `[]`) lists the directories the
  * local file of an sftp `upload` or `download` and of an smtp attachment must
  * resolve inside (absolute POSIX or drive paths, at most 100): an empty list
  * refuses both operations and every attachment, and a path inside the vault
  * directory (in a daemon also a path it declares) is refused whatever is
  * listed — the resolution and the refusals are the judgement of
  * `core/src/injection/local-path.ts`, not this schema's.
- * `ssh_bootstrap` (default `null`) is the secret's ssh bootstrap block (design
- * 4b B1): absent, every `ssh` `bootstrap` is refused; present, the secret
+ * `ssh_bootstrap` (default `null`) is the secret's ssh bootstrap block:
+ * absent, every `ssh` `bootstrap` is refused; present, the secret
  * serves the bootstrap alone, to the one host, port and user it names,
  * verified against `host_keys` and installing one of `install_keys`, and
  * `sudoers` allows the passwordless rule. Beside `proxy` or
  * `ssh_agent_socket`, or on a secret that is not an `api_key`, it is refused
  * by the engine (`INVALID_INPUT`, a failed `policy.grant` row), not by this
  * schema.
- * `render` (2026-11-24, default `{ entries: [], approvals: [] }`) is the
- * secret's part in an sftp render (design 5 § 6.1): on a key secret,
+ * `render` (default `{ entries: [], approvals: [] }`) is the
+ * secret's part in an sftp render: on a key secret,
  * `entries` (at most 16, one per name) each name the host, port, user and
  * remote path a file may be written to with the key, the host's public keys
  * and the file's template; on a slot's secret, `approvals` (at most 32, one
@@ -1390,8 +1389,8 @@ export type InjectionPolicyInput = z.input<typeof injectionPolicyInputSchema>;
  * per-operation interpreter acknowledgement flag (thesis §4.5.3), which is a
  * request field, never stored on the policy. Built by `.extend()` on the
  * strict `injectionPolicySchema`, so the wire and the stored shape cannot
- * drift; the strictness is inherited and pinned by test (compromise audit R3,
- * R10/A5). An omitting client is told which field it dropped instead of
+ * drift; the strictness is inherited and pinned by test.
+ * An omitting client is told which field it dropped instead of
  * having an isolation flag or a mail guard silently reset.
  */
 export const setInjectionPolicyRequestSchema = injectionPolicySchema.extend({
@@ -1427,12 +1426,12 @@ export type SshConnectionConfig = z.infer<typeof sshConnectionConfigSchema>;
 
 /**
  * Mail (SMTP/IMAP) endpoint-authentication config — the database group's TLS
- * policy in the mail contexts' idiom (design §5.5), shaped 1:1 onto core's
+ * policy in the mail contexts' idiom, shaped 1:1 onto core's
  * `MailTlsConfig`. `tls` absent means TLS against the default system CAs;
  * `{ ca }` pins a private CA bundle; `false` is the audited plaintext opt-out
  * — honored by the **implicit-TLS SMTP leg only** (`tls_opt_out: true` lands
  * in the `secret.use` row). A `starttls` smtp action upgrades before
- * authenticating and IMAP is implicit-TLS-only (design §4.2), so both refuse
+ * authenticating and IMAP is implicit-TLS-only, so both refuse
  * at use time on a secret carrying `tls: false` rather than silently ignoring
  * an opt-out the admin believes is in force.
  */
@@ -1457,7 +1456,7 @@ export const gitConnectionConfigSchema = z.strictObject({
 
 export type GitConnectionConfig = z.infer<typeof gitConnectionConfigSchema>;
 
-/** The HTTP context's private-CA pin: the per-call dispatcher trusts this CA, and only this CA, for the request and its redirects — the default trust store is replaced for that dispatcher (D2h, 2026-09-23; D1d-2, 2026-09-24). */
+/** The HTTP context's private-CA pin: the per-call dispatcher trusts this CA, and only this CA, for the request and its redirects — the default trust store is replaced for that dispatcher. */
 export const httpConnectionConfigSchema = z.strictObject({
   ca_pem: z.string().min(1).max(65_536),
 });
@@ -1470,8 +1469,8 @@ export type HttpConnectionConfig = z.infer<typeof httpConnectionConfigSchema>;
  * only via the trusted admin path (CLI/REST) — never via an MCP tool. `ssh` is
  * shared by the SSH and Git-over-SSH contexts, `mail` by the SMTP and IMAP
  * contexts (v1.3). At least one of `database` / `ssh` / `mail` / `git` / `http` must be
- * present; `git` pins a private CA for the Git-HTTPS transport (D64), `http` one for the HTTP
- * context (D2h, 2026-09-23).
+ * present; `git` pins a private CA for the Git-HTTPS transport, `http` one for the HTTP
+ * context.
  */
 export const connectionConfigSchema = z
   .strictObject({
@@ -1558,7 +1557,7 @@ export const mcpServerConfigSchema = z
  * `protocol` selects the MCP revision the vault speaks to it — `2025-11-25`
  * (the default; the plain initialize handshake) or `2026-07-28` (pinned; the
  * connect fails loudly if the server does not offer it). Never negotiated
- * automatically (design R5).
+ * automatically.
  */
 export type McpServerConfig = z.infer<typeof mcpServerConfigSchema>;
 export type McpServerConfigInput = z.input<typeof mcpServerConfigSchema>;
@@ -1822,7 +1821,7 @@ export type CertificateImportRequest = z.infer<typeof certificateImportSchema>;
  */
 export type CertificateImportRequestInput = z.input<typeof certificateImportSchema>;
 
-/** The attach step of a `cert csr` secret: the issued certificate (and its chain) for the key the vault holds — the two public-material fields of the import request, the key never crossing the wire (2026-10-13, test-review coverage U5 — M-P3-11). */
+/** The attach step of a `cert csr` secret: the issued certificate (and its chain) for the key the vault holds — the two public-material fields of the import request, the key never crossing the wire. */
 export const attachCertificateRequestSchema = z.strictObject({
   certificate_pem: pemPattern,
   chain_pem: pemPattern.optional(),

@@ -39,7 +39,7 @@ describe("binary resolution for the git/ssh contexts", () => {
     expect(out.trim()).toBe("openable");
   });
 
-  it("prefers the native OpenSSH client and is idempotent (Windows F-6)", () => {
+  it("prefers the native Windows OpenSSH client and is idempotent", () => {
     preferNativeSsh();
     const before = process.env.PATH;
     preferNativeSsh();
@@ -52,7 +52,7 @@ describe("binary resolution for the git/ssh contexts", () => {
   });
 });
 
-describe("baseline fixture injection field names (F2)", () => {
+describe("baseline fixture injection field names", () => {
   it("the baseline fixture reads the vault's injection field names", () => {
     const source = readFileSync(
       new URL("../../fixtures/baseline-mcp/server.mjs", import.meta.url),
@@ -65,7 +65,7 @@ describe("baseline fixture injection field names (F2)", () => {
     // "header_name"/"query_param" too, so a plain `toContain` check on those
     // words is satisfied by the comment alone and discriminates nothing —
     // it stayed green with the dispatch code reverted to the pre-fix
-    // `?? "x-api-key"` fallback (review 2026-08-14, whole-branch finding).
+    // `?? "x-api-key"` fallback.
     expect(source).toContain("injection.header_name");
     expect(source).toContain("injection.query_param");
     expect(source).not.toMatch(/injection\.name/);

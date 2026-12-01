@@ -11,7 +11,7 @@ afterEach(() => {
   }
 });
 
-describe("HARPOC_REQUIRE_PLATFORM_TESTS guard (review T3)", () => {
+describe("HARPOC_REQUIRE_PLATFORM_TESTS guard", () => {
   it("unset: nothing is required — attempt-and-skip preserved for local dev", () => {
     delete process.env["HARPOC_REQUIRE_PLATFORM_TESTS"];
     expect(tierRequired("keychain")).toBe(false);

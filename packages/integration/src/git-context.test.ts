@@ -16,7 +16,7 @@ import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
  * validation is transport-independent, so a redirected push cannot slip through
  * over SSH after being blocked over HTTPS. Tier-1 enforcement — no live remote.
  *
- * RX-B9-12 (B9): every refusal the git injector throws before the spawn writes
+ * Every refusal the git injector throws before the spawn writes
  * one failed `secret.use` row naming the context, the operation and the code —
  * never the refused argument, refspec or path.
  */
@@ -28,7 +28,7 @@ const GIT = resolveSupportedGit();
 
 const describeGit = describe.skipIf(GIT === null);
 
-// A leg that exports the ssh-live tier ships git as well (TM-11): where no supported git resolves
+// A leg that exports the ssh-live tier ships git as well: where no supported git resolves
 // on such a leg, this guard fails the file instead of letting the suite below skip silently.
 it("ssh-live tier: required legs fail instead of skipping when git is unresolvable", () => {
   if (GIT === null && tierRequired("ssh-live")) {
@@ -130,7 +130,7 @@ describeGit("Git context (both mechanisms, §4.5.6)", () => {
     );
   });
 
-  // M6 (B9): `-u` is `--update-head-ok` on fetch and no option of ls-remote,
+  // M6: `-u` is `--update-head-ok` on fetch and no option of ls-remote,
   // refused on both, as `--upload-pack` is on every operation. Each value is
   // attached, so no positional stands in for the refusal; the repository is a
   // literal IP outside the allowlist, so a refusal that went missing surfaces
@@ -155,11 +155,11 @@ describeGit("Git context (both mechanisms, §4.5.6)", () => {
     );
   });
 
-  // M6 (B9): the engine path parses no schema (DirectClient hands the action to
+  // M6: the engine path parses no schema (DirectClient hands the action to
   // VaultEngine.useSecret as it is), so the injector itself refuses refspecs on
   // an operation other than fetch, a working tree on ls-remote and an
-  // operation that is not one of the five (RX-B9-13: before B9 the engine ran
-  // a pull for it).
+  // operation that is not one of the five (the engine used to run a pull for
+  // it).
   it("M6: a pull carrying refspecs is refused", async () => {
     await expectAuditedRefusal(
       {
@@ -205,7 +205,7 @@ describeGit("Git context (both mechanisms, §4.5.6)", () => {
     );
   });
 
-  // E-19 (B9): a repository that begins with `-` would be read as an option —
+  // A repository that begins with `-` would be read as an option —
   // with a value-taking `-o` in args, git takes `--` as that value and runs the
   // scp-shaped `--upload-pack=x@<host>:p` as an upload-pack program. Refused in
   // the pre-flight before any git process; with the check missing, the host
@@ -217,23 +217,20 @@ describeGit("Git context (both mechanisms, §4.5.6)", () => {
     ["ls-remote", false],
   ];
 
-  it.each(DASH_LED)(
-    "E-19: %s refuses a repository that begins with '-'",
-    async (operation, tree) => {
-      await expectAuditedRefusal(
-        {
-          type: "git",
-          operation,
-          repository: "--upload-pack=x@github.com:p",
-          args: ["-o"],
-          ...(tree ? { working_directory: vault.tmpDir } : {}),
-        },
-        ["--upload-pack", "x@github.com"],
-      );
-    },
-  );
+  it.each(DASH_LED)("%s refuses a repository that begins with '-'", async (operation, tree) => {
+    await expectAuditedRefusal(
+      {
+        type: "git",
+        operation,
+        repository: "--upload-pack=x@github.com:p",
+        args: ["-o"],
+        ...(tree ? { working_directory: vault.tmpDir } : {}),
+      },
+      ["--upload-pack", "x@github.com"],
+    );
+  });
 
-  // E-20 (B9): the scp form's user part admits no colon, so
+  // The scp form's user part admits no colon, so
   // `evil.invalid:x@github.com:p` is no SSH repository — the vault would judge
   // `github.com` while git hands ssh `evil.invalid`. Refused as an unsupported
   // transport before any git process; with only `detectTransport`'s pattern
@@ -247,7 +244,7 @@ describeGit("Git context (both mechanisms, §4.5.6)", () => {
   ];
 
   it.each(COLON_USER)(
-    "E-20: %s refuses an scp-form repository whose user part holds a colon",
+    "%s refuses an scp-form repository whose user part holds a colon",
     async (operation, tree) => {
       await expectAuditedRefusal(
         {
@@ -262,7 +259,7 @@ describeGit("Git context (both mechanisms, §4.5.6)", () => {
     },
   );
 
-  // E-24: a git-over-SSH host that is no host name — an `@`, a `%`, a space,
+  // A git-over-SSH host that is no host name — an `@`, a `%`, a space,
   // a letter outside ASCII — is refused before the allowlist is consulted,
   // with the pre-flight's row: the text never becomes a row's `host`. With
   // the check missing, each meets the allowlist instead (HOST_NOT_ALLOWED,
@@ -276,7 +273,7 @@ describeGit("Git context (both mechanisms, §4.5.6)", () => {
   ];
 
   it.each(NOT_A_HOST)(
-    "E-24: %s refuses a repository whose SSH host is no host name",
+    "%s refuses a repository whose SSH host is no host name",
     async (operation, tree, repository, judged) => {
       await expectAuditedRefusal(
         {

@@ -43,7 +43,7 @@ describe.each(DRIVERS)("%s surface", (name, start) => {
     return handle;
   }
 
-  it("carries a scoped token to a real listener and returns the result (C-2)", async () => {
+  it("carries a scoped token to a real listener and returns the result", async () => {
     const printenv = resolvePrintenv();
     const handle = await setup([printenv]);
     const harness = vault as HarnessVault;

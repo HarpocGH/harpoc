@@ -216,7 +216,7 @@ describe("TokenRefreshScheduler", () => {
   });
 });
 
-describe("TokenRefreshScheduler stop() drain (review fix F2)", () => {
+describe("TokenRefreshScheduler stop() drain", () => {
   let scheduler: TokenRefreshScheduler;
 
   afterEach(async () => {
@@ -397,7 +397,7 @@ describe("TokenRefreshScheduler onRefreshError", () => {
   });
 });
 
-describe("TokenRefreshScheduler failure quarantine (code review Low O4)", () => {
+describe("TokenRefreshScheduler failure quarantine", () => {
   let scheduler: TokenRefreshScheduler;
 
   afterEach(() => {
@@ -514,7 +514,7 @@ describe("TokenRefreshScheduler failure quarantine (code review Low O4)", () => 
   });
 });
 
-describe("TokenRefreshScheduler rows no refresh can renew (code review Q7)", () => {
+describe("TokenRefreshScheduler rows no refresh can renew", () => {
   let scheduler: TokenRefreshScheduler;
 
   afterEach(() => {

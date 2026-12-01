@@ -5,7 +5,7 @@ import { expectVaultError } from "@harpoc/test-utils";
 
 const VALUE = "S3CRET-TOKEN-xyz";
 
-describe("buildCleanEnv refuses an env_var a plain object cannot hold (S11)", () => {
+describe("buildCleanEnv refuses an env_var a plain object cannot hold", () => {
   it("refuses __proto__ INVALID_INJECTION_CONFIG with a value-free message", async () => {
     const err = await expectVaultError(
       () => buildCleanEnv("__proto__", VALUE, []),

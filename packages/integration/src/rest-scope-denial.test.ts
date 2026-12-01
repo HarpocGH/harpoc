@@ -23,7 +23,7 @@ function decodeJti(token: string): string {
 
 // End-to-end REST authorization: real VaultEngine, real signed tokens, full
 // middleware stack — no mocks. Complements the route-level denial matrix in
-// rest-api/src/routes/secrets.test.ts (code review 2026-07-07, M12).
+// rest-api/src/routes/secrets.test.ts.
 describe("REST scope enforcement end-to-end", () => {
   let vault: TestVault;
   let app: ReturnType<typeof createApp>;
@@ -121,10 +121,10 @@ describe("REST scope enforcement end-to-end", () => {
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.TOKEN_REVOKED);
   });
 
-  // D6/R14: both config PUTs are deliberately `rotate`, not `admin` (the
+  // Both config PUTs are deliberately `rotate`, not `admin` (the
   // asymmetry the route file documents). The denial matrix pinned the refusals
   // only, so nothing proved a rotate-only holder can actually complete them.
-  // TC-14 (2026-10-20): `rotate` pins endpoints; a stdio launch needs `admin`.
+  // `rotate` pins endpoints; a stdio launch needs `admin`.
   it("a rotate-only agent completes both config PUTs end to end when the MCP config launches nothing new", async () => {
     await vault.engine.setMcpServerConfig("secret://db-prod", {
       server_name: "admin-set-mcp",

@@ -131,7 +131,7 @@ describe("getScopesSeparator", () => {
   });
 });
 
-describe("the scope separator is shared's one table (code review Q7)", () => {
+describe("the scope separator is shared's one table", () => {
   it("every preset's scopes_separator equals shared's oauthScopesSeparator", () => {
     for (const [name, preset] of Object.entries(PROVIDER_PRESETS)) {
       expect(preset.scopes_separator ?? " ", name).toBe(
@@ -150,7 +150,7 @@ describe("the scope separator is shared's one table (code review Q7)", () => {
   });
 });
 
-describe("provider preset completeness (code review Low O5)", () => {
+describe("provider preset completeness", () => {
   it("google preset resolves a device_authorization_endpoint for device_code", () => {
     const resolved = resolveProvider({
       provider: "google",

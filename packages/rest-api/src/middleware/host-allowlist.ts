@@ -3,7 +3,7 @@ import { checkRequestHost, VaultError } from "@harpoc/shared";
 import type { HarpocEnv } from "../types.js";
 
 /**
- * Listener host allowlist (R11/D61): every request's Host — and Origin, when
+ * Listener host allowlist: every request's Host — and Origin, when
  * present — must parse to a name in the listener's set, health included. A
  * DNS-rebinding request is answered 421 MISDIRECTED_REQUEST here, before the
  * limiter, the audit line and the token gate, naming the parsed hostname only.

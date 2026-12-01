@@ -338,7 +338,7 @@ describe("ImapClient — move (UID MOVE, COPY+STORE+UID EXPUNGE under UIDPLUS, r
     expect(srv.commands()[5]?.text).toContain("UID EXPUNGE 1,2");
   });
 
-  it("(c) without MOVE and without UIDPLUS: refused before any COPY — no blanket EXPUNGE (E83)", async () => {
+  it("(c) without MOVE and without UIDPLUS: refused before any COPY — no blanket EXPUNGE", async () => {
     const srv = await fake({ capabilities: ["IMAP4rev1"], expungeCount: 5 });
     const client = await connect(srv);
 
@@ -366,7 +366,7 @@ describe("ImapClient — move (UID MOVE, COPY+STORE+UID EXPUNGE under UIDPLUS, r
     expect(cmd?.text).toContain('UID MOVE 1,2 "Archive"');
   });
 
-  it("(e) UIDPLUS advertised pre-login but withdrawn after it is refused before any COPY (E83)", async () => {
+  it("(e) UIDPLUS advertised pre-login but withdrawn after it is refused before any COPY", async () => {
     const srv = await fake({
       capabilities: ["IMAP4rev1", "UIDPLUS"],
       postLoginCapabilities: [],

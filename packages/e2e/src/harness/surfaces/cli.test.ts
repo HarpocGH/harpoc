@@ -55,7 +55,7 @@ describe("cli surface", () => {
     });
 
     expect(outcome.ok).toBe(true);
-    // A real child's own streams, not just the parsed result (C-6).
+    // A real child's own streams, not just the parsed result.
     assertOpaque(SECRET, {
       result: outcome.result,
       stdout: outcome.stdout,

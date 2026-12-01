@@ -24,7 +24,7 @@ import { GitInjector } from "./git-injector.js";
 import { expectAbsent, expectVaultError, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
 /**
- * M6 (B9): a fetch runs its one credential-bearing step into a vault-written
+ * M6: a fetch runs its one credential-bearing step into a vault-written
  * relay and lands the result in the caller's tree by a credential-free local
  * `fetch` — branches under `refs/remotes/<remote>/`, tags under `refs/tags/` —
  * on real git against a smart-HTTP listener on 127.0.0.1 that answers every
@@ -286,7 +286,7 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
     expect(oid(wd, "refs/remotes/up.stream/x/new")).toBe(oid(join(srv, "repo.git"), "new"));
   });
 
-  it("a `remote.<repository>.fetch` of the tree's config moves and creates no local branch: the local fetch takes the vault's refspecs alone (E-18)", async () => {
+  it("a `remote.<repository>.fetch` of the tree's config moves and creates no local branch: the local fetch takes the vault's refspecs alone", async () => {
     git(wd, "config", `remote.${url("repo.git")}.fetch`, "+refs/heads/*:refs/heads/*");
     git(wd, "checkout", "-q", "-b", "work");
     const localMain = oid(wd, "main");
@@ -320,7 +320,7 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
     expect(refsOf()).toEqual(before);
   });
 
-  it("no hook of the caller's tree runs during the fetch, while git's own fetch runs its reference-transaction hook (N11)", async () => {
+  it("no hook of the caller's tree runs during the fetch, while git's own fetch runs its reference-transaction hook", async () => {
     const marker = join(root, `hook-${String(Date.now())}`);
     const hook = join(wd, ".git", "hooks", "reference-transaction");
     writeFileSync(hook, `#!/bin/sh\necho ran >> "${marker.replace(/\\/g, "/")}"\ncat >/dev/null\n`);
@@ -333,7 +333,7 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
     expect(existsSync(marker)).toBe(true);
   });
 
-  it("a repository URL carrying the credential's username is still found as the tree's remote (RX-B9-14)", async () => {
+  it("a repository URL carrying the credential's username is still found as the tree's remote", async () => {
     moveRemote();
     quiet(() =>
       rmSync(join(srv, USER), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }),
@@ -357,7 +357,7 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
     expect(oid(wd, "refs/remotes/origin/new")).toBe(remoteNew);
   });
 
-  it("a remote whose name carries the credential's username is found like any other (RG-6)", async () => {
+  it("a remote whose name carries the credential's username is found like any other", async () => {
     quiet(() => git(wd, "remote", "rename", "origin", `${USER}-fork`));
     moveRemote();
     const result = await fetchThroughInjector({});
@@ -368,7 +368,7 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
     expectAbsent(JSON.stringify(result), TOKEN);
   });
 
-  it("a submodule whose pointer the fetched commits move is left to the caller: the local fetch does not recurse (RX-B9-16)", async () => {
+  it("a submodule whose pointer the fetched commits move is left to the caller: the local fetch does not recurse", async () => {
     const subSeed = join(root, `sub-seed-${String(Date.now())}`);
     git(root, "init", "-q", "-b", "main", subSeed);
     writeFileSync(join(subSeed, "a.txt"), "1\n");

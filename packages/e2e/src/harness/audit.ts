@@ -49,7 +49,7 @@ function matches(row: AuditRow, want: AttributionExpectation): boolean {
 }
 
 /**
- * The V2 attribution pin every context arm asserts: a successful `secret.use`
+ * The attribution pin every context arm asserts: a successful `secret.use`
  * row exists for the expectation, and the HMAC chain still verifies. Throws
  * (the opacity-helper convention) so it works outside vitest too.
  */

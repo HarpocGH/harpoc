@@ -145,7 +145,7 @@ export function runCommand(command: string, argv: string[], opts: RunOptions): P
 /**
  * `argv` run as `user` through `sudo -n -u`, under `runCommand`'s deadline. The deadline's signals
  * are delivered to the command as `user` through `sudo -n -u <user> kill`, because the setuid
- * `sudo` process is not the invoking user's to signal (integration's `spawn-cli.ts:215–216`
+ * `sudo` process is not the invoking user's to signal (integration's `spawn-cli.ts`
  * precedent); a command that outlives both is swept by the deployment's teardown
  * (`pkill -KILL -u <user> -f harpoc-b6`).
  */

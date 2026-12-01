@@ -25,7 +25,7 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-describe("database file mode at creation (D55)", () => {
+describe("database file mode at creation", () => {
   it.runIf(process.platform !== "win32")(
     "is 0600 on disk even when the trailing chmod is a no-op",
     () => {
@@ -64,7 +64,7 @@ describe("database file mode at creation (D55)", () => {
     expect(existsSync(":memory:")).toBe(false);
   });
 
-  // R5: the empty path is not the in-memory sentinel — the 0600 pre-create
+  // The empty path is not the in-memory sentinel — the 0600 pre-create
   // opens `""`, which is ENOENT, and the store refuses. Pinned so the refusal
   // cannot quietly become SQLite's anonymous on-disk temporary database.
   it("refuses an empty path as a database error", async () => {

@@ -118,7 +118,7 @@ function hintArgv(message: string): string[] {
     );
 }
 
-describe("create_secret's pending hint parses as the create it answers (C-5)", () => {
+describe("create_secret's pending hint parses as the create it answers", () => {
   let vault: TestVault;
   let session: InMemoryMcpClient | undefined;
 
@@ -187,7 +187,7 @@ describe("create_secret's pending hint parses as the create it answers (C-5)", (
       args: { name: "--", type: "certificate", project: "--" },
     },
   ])(
-    "$label: harpoc secret set parses the quoted -- as the name and project created (C-14)",
+    "$label: harpoc secret set parses the quoted -- as the name and project created",
     async ({ args }) => {
       const result = await (session as InMemoryMcpClient).callTool("create_secret", args);
       const payload = JSON.parse(result.content[0]?.text ?? "") as {
@@ -207,7 +207,7 @@ describe("create_secret's pending hint parses as the create it answers (C-5)", (
   );
 });
 
-describe("start_oauth_flow's hints parse as the flow they answer (C-14)", () => {
+describe("start_oauth_flow's hints parse as the flow they answer", () => {
   const AUTH = "https://127.0.0.1:8443/authorize";
   const TOKEN = "https://127.0.0.1:8443/token";
   const DEVICE = "https://127.0.0.1:8443/device";

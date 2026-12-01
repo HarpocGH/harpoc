@@ -319,7 +319,7 @@ describe.skipIf(process.platform === "win32" || SSH === null)(
       ROW_TIMEOUT_MS,
     );
 
-    // § 19's limit: text the account prints after the script's status line ends the secret, although the key is installed.
+    // A limit: text the account prints after the script's status line ends the secret, although the key is installed.
     it(
       "text after the status line ends the secret",
       async () => {

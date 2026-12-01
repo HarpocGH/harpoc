@@ -7,7 +7,7 @@ const NODE = process.execPath;
 const HELPER_TEXT = "helper-text-marker-3f9c";
 
 /**
- * Direct pins for the generic bridge-runner guards (review T7): output caps,
+ * Direct pins for the generic bridge-runner guards: output caps,
  * settle-once, EPIPE tolerance, timeout. The platform bridges (DPAPI,
  * Keychain, secret-tool, keyctl) are thin wrappers over this seam, so a
  * regression here would surface on every platform — the fake "bridge" is

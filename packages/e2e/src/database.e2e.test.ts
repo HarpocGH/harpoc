@@ -84,7 +84,7 @@ describe("database context — live PostgreSQL over fixture TLS", () => {
   });
 });
 
-describe("database context — M3: IP-literal targets have no name to verify", () => {
+describe("database context — IP-literal targets have no name to verify", () => {
   let vault: HarnessVault;
   let surface: McpHttpSurface;
   let handle: string;

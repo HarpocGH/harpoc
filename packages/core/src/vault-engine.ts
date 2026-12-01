@@ -277,7 +277,7 @@ export interface VaultEngineOptions {
    * Surface a failed owner-only permission repair on the session file — the
    * POSIX chmod or the Windows icacls step (default: silent — core never
    * logs). A keystore failure is not reported here: it fails the unlock with
-   * `SESSION_KEYSTORE_UNAVAILABLE` (R8/D54).
+   * `SESSION_KEYSTORE_UNAVAILABLE`.
    */
   onSessionFilePermissionRepairFailure?: (error: Error) => void;
   /**
@@ -286,7 +286,7 @@ export interface VaultEngineOptions {
    * Fires at most once per process; meanwhile every win32 spawn runs on the
    * taskkill + sweep tier and a `strict_tree_exit` secret refuses
    * (`STRICT_TREE_EXIT_UNAVAILABLE`). Installed process-wide at construction;
-   * the last engine constructed wins (2026-09-10).
+   * the last engine constructed wins.
    */
   onJobWrapperUnavailable?: (reason: string) => void;
   /** Sliding session TTL in ms (default DEFAULT_SESSION_TTL_MS, capped at MAX_SESSION_TTL_MS). Operator knob / test seam. */
@@ -344,7 +344,7 @@ export interface ProxyLease {
 export const PROXY_CA_HANDLE = "secret://harpoc-ca";
 
 /**
- * `createProxyCa`'s input, as `cert-manager`'s `createCa` returns it (R-X1, two-tier): the
+ * `createProxyCa`'s input, as `cert-manager`'s `createCa` returns it (two-tier): the
  * intermediate that signs the leaves, its PKCS#8 key, and the root that signed it — the root's
  * key was discarded at creation.
  */
@@ -353,7 +353,7 @@ export interface CreateProxyCaInput {
   keyPem: string;
   rootPem: string;
   /**
-   * The hosts the proxy may terminate CONNECT for (RD-B8-13): required in both modes, stored with
+   * The hosts the proxy may terminate CONNECT for: required in both modes, stored with
    * the CA — the certificates carry them as `nameConstraints` unless `unconstrained`.
    */
   hosts: readonly string[];
@@ -403,7 +403,7 @@ const PROXY_CA_NAME = "harpoc-ca";
 const PROXY_CA_ACTION = "proxy_ca_init";
 
 /**
- * The `vault_meta` row holding the CA's host list beside its certificate row (RD-B8-13):
+ * The `vault_meta` row holding the CA's host list beside its certificate row:
  * `{ secret_id, hosts, unconstrained }` as JSON, written in the certificate row's transaction and
  * replaced by the next `--force`. Additive, as M1's rows: an older binary ignores it.
  */
@@ -627,8 +627,8 @@ function attemptedAttachments(action: SmtpAction): SmtpResolvedAttachment[] {
  * Every throw out of the SMTP injector is already a redacted `VaultError`
  * except a raw `node:fs` error from the attachment `realpath`/`stat`/`readFile` calls,
  * whose message carries the filesystem path. Remapped path-free here so no raw
- * error message reaches an interface boundary (design §7.1 reuses
- * `FILE_IO_ERROR` for an unreadable attachment); a throw that carries no
+ * error message reaches an interface boundary (`FILE_IO_ERROR` for an
+ * unreadable attachment); a throw that carries no
  * system error `code` is not an attachment failure and goes to {@link toVaultError}.
  */
 function mapSmtpThrow(err: unknown): VaultError {
@@ -949,7 +949,7 @@ function renderSpawnDetail(spawn: RenderSpawnFields): Record<string, unknown> {
 }
 
 /**
- * A slot value's text, where the value fits the template (design 5 § 6.6): 1 to
+ * A slot value's text, where the value fits the template: 1 to
  * `MAX_RENDER_VALUE_BYTES` bytes of UTF-8 without a NUL, and beside other text
  * only of the mixed class; `undefined` for a value that does not.
  */
@@ -1375,12 +1375,12 @@ const TOKEN_STATUS_FILTERS: ReadonlySet<string> = new Set([
   "all",
 ]);
 
-/** A filter value as a `vault.read` row records it: verbatim when its vocabulary holds it, else by its presence (A-3). */
+/** A filter value as a `vault.read` row records it: verbatim when its vocabulary holds it, else by its presence. */
 function closedFilter(value: string, vocabulary: ReadonlySet<string>): string | true {
   return vocabulary.has(value) ? value : true;
 }
 
-/** The filters a trail query applied, as its `vault.read` row records them: a closed vocabulary verbatim, any other filter by its presence (A-3). */
+/** The filters a trail query applied, as its `vault.read` row records them: a closed vocabulary verbatim, any other filter by its presence. */
 function auditQueryFilters(options: AuditQueryOptions | undefined): Record<string, unknown> {
   const filters: Record<string, unknown> = {};
   if (options?.eventType) filters.event_type = closedFilter(options.eventType, AUDIT_EVENT_TYPES);
@@ -1427,7 +1427,7 @@ export class VaultEngine {
    * Suspends the session-file identity check while this engine's own fresh
    * write (initVault / unlock / changePassword) is between the id assignment
    * and the rename, so the monitor and the slide sustain the engine through
-   * its own write on the scheme check alone (D7 fix round, 2026-09-06).
+   * its own write on the scheme check alone.
    */
   private sessionWriteInFlight = false;
 
@@ -1584,7 +1584,7 @@ export class VaultEngine {
 
     this.initManagers();
 
-    // Write session — fail closed (R8/D54): the vault exists on disk, but an
+    // Write session — fail closed: the vault exists on disk, but an
     // engine whose session could not be written protected does not stay
     // unlocked in memory on the keys it just installed.
     try {
@@ -1608,8 +1608,8 @@ export class VaultEngine {
 
   /**
    * The fail-closed version guard every entry path shares: a missing stamp,
-   * one newer than this binary supports, or one below the v1.5 floor (R2 —
-   * the 1.0–1.4 line cannot be upgraded) all refuse as VAULT_CORRUPTED.
+   * one newer than this binary supports, or one below the v1.5 floor
+   * (the 1.0–1.4 line cannot be upgraded) all refuse as VAULT_CORRUPTED.
    * Numeric per-component compare: a lexicographic string compare orders
    * "1.10.0" before "1.2.0" and defeats the guard.
    */
@@ -1745,7 +1745,7 @@ export class VaultEngine {
       try {
         await this.writeNewSession();
       } catch (err) {
-        // Fail closed (R8/D54): no protected session file, no unlocked engine.
+        // Fail closed: no protected session file, no unlocked engine.
         // The seal closes the store this call holds; the catch below must not
         // close it a second time.
         this.sealAfterFailedSessionWrite();
@@ -1793,7 +1793,7 @@ export class VaultEngine {
 
     // The same fail-closed guard `unlock` enforces. Without it, every entry
     // path that reuses a session file — i.e. all of them except init/unlock —
-    // let an older binary open and write a newer-format vault (L5). Thrown
+    // let an older binary open and write a newer-format vault. Thrown
     // rather than reported as "no session": falling through would prompt for a
     // password and then raise this very error from `unlock`.
     this.assertVaultVersionOpenable(store, isNewStore);
@@ -1924,9 +1924,9 @@ export class VaultEngine {
 
   /**
    * Create a secret. `caller` is attribution only — `create` is not grantable
-   * per secret (there is no secret to carry the row yet, W2), so token scope
+   * per secret (there is no secret to carry the row yet), so token scope
    * governs it; without the caller every REST/MCP create wrote a NULL-principal
-   * row, which is the documented marker for the *trusted local path* (L3).
+   * row, which is the documented marker for the *trusted local path*.
    */
   async createSecret(
     input: {
@@ -1940,7 +1940,7 @@ export class VaultEngine {
   ): Promise<CreateSecretResponse> {
     const s = this.assertUnlocked();
     try {
-      // Audit row committed in the same transaction as the secret row (NM3):
+      // Audit row committed in the same transaction as the secret row:
       // a crash cannot yield a created-but-unaudited secret, and an unwritable
       // audit log rolls the create back.
       return await s.secretManager.createSecret(input, (result, secretId) => {
@@ -1975,7 +1975,7 @@ export class VaultEngine {
     );
     // The resolved id, reported by the manager's read hook: without it the
     // success rows left `audit_log.secret_id` NULL, so `audit --secret <id>`
-    // omitted exactly the successful reads of that secret (L4).
+    // omitted exactly the successful reads of that secret.
     //
     // On the catch arm it is still undefined in every reachable case — the
     // manager's getSecretInfo throws only out of handle resolution, which runs
@@ -1983,7 +1983,7 @@ export class VaultEngine {
     // failed, i.e. a corrupted vault). It is passed anyway so this arm stays
     // identical in shape to getSecretValue's, where the id genuinely is set by
     // the time the throw happens: the cert-value refusal and the usability check
-    // both sit after the hook there (secret-manager.ts:303-328).
+    // both sit after the hook there (secret-manager.ts).
     let secretId: string | undefined;
     let info: SecretInfo;
     try {
@@ -2041,12 +2041,12 @@ export class VaultEngine {
    * List secrets (metadata only). A token-derived caller sees only what its
    * principals may enumerate (thesis §4.6 `list`): a secret is listed only
    * when a grant to one of the caller's principals carries `list` or `admin`
-   * (R1, 2026-09-01: a secret with no rows is listed to no token caller), so a
+   * (a secret with no rows is listed to no token caller), so a
    * read-gated secret's metadata row cannot be recovered from the listing.
    * Filtering is silent per secret; the listing's one `vault.read` row counts
    * what it withheld. An absent caller is the trusted local path (CLI,
    * in-process SDK) and sees everything; so does an
-   * admin-scoped user-type token since R7 (v1.4.1), the one caller class the
+   * admin-scoped user-type token since v1.4.1, the one caller class the
    * per-secret gate exempts — a gated secret must not vanish from the
    * operator's own listing while they may still address it.
    */
@@ -2136,7 +2136,7 @@ export class VaultEngine {
    * Whether an active secret of this name exists in the project — the
    * duplicate check `createSecret` makes, without the create, recorded as one
    * `vault.read` row that holds `found` and no name: the modern MCP leg asks
-   * before it opens a value form (P3-35).
+   * before it opens a value form.
    */
   async secretNameTaken(name: string, project?: string, caller?: CallerContext): Promise<boolean> {
     const s = this.assertUnlocked();
@@ -2164,8 +2164,8 @@ export class VaultEngine {
   /**
    * The rotate pre-flight: resolves the handle and enforces the caller's
    * `rotate` grant exactly as `rotateSecret` will — a failure is audited as a
-   * denied `secret.rotate` and concealed per R5 — so a refusal lands before
-   * any value is collected (P3-35, both eras). With no caller the trusted
+   * denied `secret.rotate` and concealed per the existence rule — so a refusal
+   * lands before any value is collected (both eras). With no caller the trusted
    * local path resolves the handle alone.
    */
   async assertRotateAllowed(handle: string, caller?: CallerContext): Promise<void> {
@@ -2215,7 +2215,7 @@ export class VaultEngine {
     // A downstream stdio MCP child spawned with this credential outlives the
     // revocation otherwise — it keeps running with the revoked plaintext in its
     // environment until lock/destroy/TTL-seal, and use-driven slides push that
-    // out indefinitely (L2). Terminated after the revoke commits, so a failed
+    // out indefinitely. Terminated after the revoke commits, so a failed
     // teardown cannot roll the revocation back.
     if (revokedId) {
       await this.endRevokedChild(s, revokedId, caller);
@@ -2328,7 +2328,7 @@ export class VaultEngine {
 
       // Per-secret policy enforcement (thesis §4.6) — before the injection
       // policy is read, any OAuth refresh runs, or the value is decrypted. A
-      // refusal also ends this secret's live downstream child (E73): the grant
+      // refusal also ends this secret's live downstream child: the grant
       // it was spawned under no longer covers the caller, so the credential in
       // its environment must not outlive the refusal.
       try {
@@ -2357,7 +2357,7 @@ export class VaultEngine {
 
       policy = this.loadInjectionPolicy(s, secret.id);
 
-      // Status before the architectural guards below (B21): an expired, revoked
+      // Status before the architectural guards below: an expired, revoked
       // or pending secret reports its own status — and the lazy EXPIRED
       // transition runs — instead of the INVALID_INPUT a guard would raise
       // first. Same failure semantics as the value block: the denial row, then
@@ -2449,7 +2449,7 @@ export class VaultEngine {
         this.assertCallKeys(s);
       }
 
-      // Docker × isolation (design §5.4) — fail closed BEFORE the dispatch arm,
+      // Docker × isolation — fail closed BEFORE the dispatch arm,
       // before any spawn, and before the credential is even decrypted. The
       // spawned `docker` CLI is a thin client: the daemon the vault never
       // spawned performs the registry egress and writes the layers, and its Unix
@@ -2517,7 +2517,7 @@ export class VaultEngine {
           caller,
           use,
         );
-        // Backstop for the out-of-process case (L2): a CLI `secret revoke`, or a
+        // Backstop for the out-of-process case: a CLI `secret revoke`, or a
         // lazy expiry detected in another process, cannot reach this process's
         // registry. The credential is no longer usable here, so any downstream
         // child still holding it is torn down before the refusal returns.
@@ -2782,8 +2782,8 @@ export class VaultEngine {
           const mail = imapConnection?.mail;
 
           // A failed row's details describe the attempt with the
-          // result-derived counter at zero: `uid_count` is "what was touched"
-          // (Task 8's decided semantic), and a refusal touched nothing.
+          // result-derived counter at zero: `uid_count` is "what was touched",
+          // and a refusal touched nothing.
           const failedDetail = {
             context: "imap",
             ...buildImapAuditDetails(action, { affected: 0 }),
@@ -2879,10 +2879,11 @@ export class VaultEngine {
           }
           const config = this.loadConnectionConfig(s, secret.id, value);
           // Every SftpAuditDetails field the builder writes is request- or
-          // policy-derived (design §7.2: host, operation, remote/local paths; the
+          // policy-derived (host, operation, remote/local paths; the
           // policy's two isolation flags — no result-derived counter to zero on a
           // denial), so the same projection covers the attempt and the outcome
-          // (Task 12's rule, applied where nothing needs zeroing). The six
+          // (the zero-counter rule of a failed row, applied where nothing needs
+          // zeroing). The six
           // result-derived keys (`sanitized`, `descendant_sweep`, `tree_kill`,
           // `strict_tree_exit`, `isolation_mechanism`, `fs_isolation_mechanism`) are folded in
           // below onto a row whose spawn returned a result — a success, or a
@@ -2979,14 +2980,14 @@ export class VaultEngine {
           return assertNever(action, vaultText`action type`, echoField(action, "type"));
       }
     } catch (err) {
-      // The choke point (E69): every thrown error leaves this method as a
+      // The choke point: every thrown error leaves this method as a
       // VaultError, a recorded one written from its record and the action as
       // copied at the door, any other with the credential stripped from
       // message and details. The injector-authored arms audit the VaultErrors
-      // they throw; a raw throw provably had no row, so it gets the engine's
-      // (N16). An audit write that fails here is itself routed through the
+      // they throw; a raw throw provably had no row, so it gets the engine's.
+      // An audit write that fails here is itself routed through the
       // same throw — the failure to record replaces the original error,
-      // redacted (D1a-3). A bootstrap's error is never scanned: a recorded one
+      // redacted. A bootstrap's error is never scanned: a recorded one
       // leaves from its record, any other with its code and one fixed text,
       // since a password stripped from a text the reader knows shows where it
       // occurs.
@@ -3335,8 +3336,8 @@ export class VaultEngine {
    * (or `admin`), whose policy opts into the socket (`ssh_agent_socket`) and
    * holds no render entry and no bootstrap block, which carries no bootstrap
    * mark and which is active, each under its handle — and on a bound connection
-   * only those whose pinned `ssh.known_hosts` holds the bound host key (R-P3,
-   * RT-1: the pin alone — `host_allowlist` is judged at the signature, so ssh
+   * only those whose pinned `ssh.known_hosts` holds the bound host key (the
+   * pin alone — `host_allowlist` is judged at the signature, so ssh
    * offers the key and a refusal is recorded). It draws on the consumer's
    * listing bucket, then writes one `vault.read` row; a deactivated or
    * unregistered consumer is served nothing (a failed row), a value that is no
@@ -3392,13 +3393,13 @@ export class VaultEngine {
   }
 
   /**
-   * Sign one request on a consumer's ssh-agent socket (deployment model B, M5,
-   * R-P2). `use_secret`'s ladder for the consumer: the registry gate (the
+   * Sign one request on a consumer's ssh-agent socket (deployment model B,
+   * M5). `use_secret`'s ladder for the consumer: the registry gate (the
    * socket has no token to revoke, so a deactivation takes effect here), the
    * key blob to the secret holding it, the `use` grant, the status, a render
    * entry, the bootstrap block, a bootstrap mark, the `ssh_agent_socket` opt-in
    * — then the binding, on the engine's own parse of the bytes it signs
-   * (RC-B3-9: the responder parses nothing): not refused for forwarding, bound
+   * (the responder parses nothing): not refused for forwarding, bound
    * (`session-bind@openssh.com`), the data a userauth request (`not_userauth`
    * else) for this key of the bound session — its session identifier, its key
    * and a hostbound host key the bound ones (`session_mismatch` else) — and the
@@ -3524,7 +3525,7 @@ export class VaultEngine {
       if (forwarding) throw unbound("forwarding");
       if (binding === null) throw unbound("unbound");
       const { sessionId: boundSessionId, hostKeyBlob: boundHostKey } = binding;
-      // The engine's own parse of the bytes it signs (RC-B3-9).
+      // The engine's own parse of the bytes it signs.
       const userauth = parseUserauthRequest(data);
       if (userauth === null) throw unbound("not_userauth");
       if (
@@ -3662,7 +3663,7 @@ export class VaultEngine {
 
   /**
    * The host a binding's host key names through the secret's pinned
-   * `ssh.known_hosts` lines (the SSH context's own no-TOFU pin; lane P's
+   * `ssh.known_hosts` lines (the SSH context's own no-TOFU pin;
    * `hostsForHostKey`, in pin order): the first named host `host_allowlist`
    * admits, else the first named host, not allowed — or null when no pinned
    * line names one (none holds the key, or a `@revoked` line does).
@@ -3691,8 +3692,8 @@ export class VaultEngine {
   }
 
   /**
-   * Refuse a `docker_registry` action on a secret demanding process isolation
-   * (design §5.4). Engine-level and pre-dispatch: unlike the platform-capability
+   * Refuse a `docker_registry` action on a secret demanding process isolation.
+   * Engine-level and pre-dispatch: unlike the platform-capability
    * refusals, this one is architectural — the Docker daemon, not the spawned
    * CLI, performs the registry egress and writes the layers, and the daemon
    * socket survives `unshare -rn`. Fail closed, audited like every denial.
@@ -3740,7 +3741,7 @@ export class VaultEngine {
 
   /**
    * Refuse an `smtp` action whose STARTTLS leg cannot honor the mail
-   * connection config's `tls: false` opt-out (N4). The opt-out is an
+   * connection config's `tls: false` opt-out. The opt-out is an
    * implicit-TLS-mode instruction — the SMTP client ignores it for STARTTLS,
    * which upgrades before authenticating regardless — so honoring it here was
    * never possible; the arm below merely stamped `tls_opt_out: true` on a row
@@ -3754,7 +3755,7 @@ export class VaultEngine {
    * `attachment_total_bytes` at zero because nothing was read. It carries no
    * `tls_opt_out`: nothing was sent in the clear, so nothing may claim it was.
    *
-   * Runs after `useSecret`'s status check (B21), so an expired, revoked or
+   * Runs after `useSecret`'s status check, so an expired, revoked or
    * pending secret has already reported its own status by the time this
    * architectural refusal is reached.
    */
@@ -3792,9 +3793,9 @@ export class VaultEngine {
    * Refuse an `imap` action the vault can never serve, and hand the imap arm
    * the connection config it loaded on the way. Three refusals, in this order:
    *
-   * - Ruling 3: the IMAP client is implicit-TLS-only (design §4.2), so a mail
+   * - The IMAP client is implicit-TLS-only, so a mail
    *   `tls: false` opt-out cannot be honored on this leg.
-   * - Ruling 4 (narrowed 2026-08-20): XOAUTH2 needs the mailbox account name,
+   * - XOAUTH2 needs the mailbox account name,
    *   which the OAuth row does not store — the imap action's `account` field
    *   carries it now, so only an OAuth secret *without* that field refuses.
    *   The mirror image refuses too: `account` on a username:password secret
@@ -3810,7 +3811,7 @@ export class VaultEngine {
    * a persisted rotation and its `oauth.refresh` row) for the OAuth case, and
    * decrypt the value for the TLS case, both for a use that is then refused.
    *
-   * Runs after `useSecret`'s status check (B21), so an expired, revoked or
+   * Runs after `useSecret`'s status check, so an expired, revoked or
    * pending secret has already reported its own status by the time this
    * architectural refusal is reached.
    *
@@ -3831,14 +3832,14 @@ export class VaultEngine {
     const mail = connection?.mail;
 
     // A failed row's details describe the attempt with the result-derived
-    // counter at zero: `uid_count` is "what was touched" (Task 8's decided
-    // semantic), and a refusal touched nothing.
+    // counter at zero: `uid_count` is "what was touched", and a refusal
+    // touched nothing.
     const failedDetail = {
       context: "imap",
       ...buildImapAuditDetails(action, { affected: 0 }),
     };
 
-    // Ruling 3: refused before any socket rather than silently ignored — a
+    // The opt-out is refused before any socket rather than silently ignored — a
     // silent no-op would leave the admin believing an opt-out is live, with no
     // trail.
     if (mail?.tls === false) {
@@ -3852,7 +3853,7 @@ export class VaultEngine {
       throw err;
     }
 
-    // Ruling 4 (narrowed): the SMTP context reads the account name off the
+    // The SMTP context reads the account name off the
     // envelope sender; the imap action's `account` field is its counterpart.
     // Without it the access token has no user to bind to — refused rather
     // than falling through to the password arm, which would put the access
@@ -3925,7 +3926,7 @@ export class VaultEngine {
     throw err;
   }
 
-  /** B2: writes `{ ...row, error: "SSH_BOOTSTRAP_NOT_ALLOWED" }` (failed) and throws, where the policy holds the block. */
+  /** Writes `{ ...row, error: "SSH_BOOTSTRAP_NOT_ALLOWED" }` (failed) and throws, where the policy holds the block. */
   private refuseBootstrapOnly(
     s: UnlockedState,
     secretId: string,
@@ -4001,7 +4002,7 @@ export class VaultEngine {
   }
 
   /**
-   * B3 for an ssh bootstrap, before the decrypt and in its order: the block's four tests, the
+   * Judges an ssh bootstrap, before the decrypt and in its order: the block's four tests, the
    * mark, the Windows vault host, `ssh` on `command_allowlist`, the client's version. Each refusal
    * is a failed `secret.use` row of the bootstrap's form `B`, the block's four with a `reason`.
    * The plan carries the block's parsed keys: the action's line only selects one of them.
@@ -4073,7 +4074,7 @@ export class VaultEngine {
   }
 
   /**
-   * B7 for a judged bootstrap, from the dispatch, whose choke point wipes the value and writes a
+   * Runs a judged bootstrap, from the dispatch, whose choke point wipes the value and writes a
    * bootstrap's recorded error from its record and any other as its code and one fixed text, so
    * every `VaultError` thrown here is assembled from parts and holds no byte of the host's or of
    * the value: the value's shape; the mark claimed with the row that began, in one transaction that
@@ -4234,8 +4235,9 @@ export class VaultEngine {
    * Step 2 of an sftp render, before the hold and every decrypt, in this order: the entry by
    * name; the stored entry read (a template, a host key line or a path that does not parse is
    * corruption, without a row); its host under `host_allowlist`; `ssh` resolved; the client's
-   * version. Each refusal is one failed row on the key, `R0` before the entry is found, `R` after;
-   * a raw throw is left to the net's row.
+   * version. Each refusal is one failed row on the key: before the entry is found it carries the
+   * context, the operation and a well-formed entry name alone, after it the entry's host, port,
+   * user and remote path too; a raw throw is left to the net's row.
    */
   private async judgeRenderAction(
     s: UnlockedState,
@@ -4300,7 +4302,7 @@ export class VaultEngine {
   }
 
   /**
-   * Step 4 for one slot handle, in design 5 § 6.5's order: the token's scope on the handle's
+   * Step 4 for one slot handle, in this order: the token's scope on the handle's
    * text, the resolution, the `use` grant, the slot's secret and policy, the approval of the
    * entry as this call loaded it, and last the slot limiter. A refusal of the first five is one
    * failed row `J` with its real code — on the slot's secret from the resolution on — with the
@@ -4427,7 +4429,7 @@ export class VaultEngine {
   }
 
   /**
-   * An sftp render after the handle's own ladder (design 5 § 6.4 steps 2 to 7): the entry's
+   * An sftp render after the handle's own ladder (steps 2 to 7): the entry's
    * judgement; the hold on its host, port and path; every slot judged before anything is
    * decrypted; the registration; the key's decrypt and each slot's, bound to the judged ids;
    * each value's shape and the content in one buffer; the one spawn; then `K` and every `S` in
@@ -4542,7 +4544,7 @@ export class VaultEngine {
   /**
    * Write the `secret.use` row for a context whose injector returns a
    * metadata-only projection instead of logging its own row (the v1.3
-   * mail/WebSocket contexts, design §7.2). Same envelope the injector-written
+   * mail/WebSocket contexts). Same envelope the injector-written
    * rows use, so attribution and the encrypted detail stay identical.
    */
   private auditUse(
@@ -4562,10 +4564,10 @@ export class VaultEngine {
 
   /**
    * Load a secret's injection policy, decrypting the allowlists. Returns empty
-   * allowlists when no policy is set — and every allowlist denies by default
-   * (R1, 2026-09-01), so an unconfigured secret is usable in no target context
-   * until an administrator writes its policy. A stored blob is parsed strictly
-   * (R2/C43): the writer always emits all sixteen fields, so a miss (other
+   * allowlists when no policy is set — and every allowlist denies by default,
+   * so an unconfigured secret is usable in no target context
+   * until an administrator writes its policy. A stored blob is parsed strictly:
+   * the writer always emits all sixteen fields, so a miss (other
    * than the post-baseline `strict_tree_exit`, `proxy`, `ssh_agent_socket`,
    * `local_dirs`, `ssh_bootstrap` and `render`, defaulted below) or an extra key (other
    * than `local_dirs`'s first name `sftp_local_dirs` standing alone, moved
@@ -4606,15 +4608,14 @@ export class VaultEngine {
     } catch {
       throw VaultError.vaultCorrupted(`injection policy for secret ${secretId} is not JSON`);
     }
-    // The post-baseline fields (D1, 2026-09-10; B2 and B3, 2026-11-06; S1,
-    // 2026-11-18; 4b B1, 2026-11-21; 5 § 6.1, 2026-11-24): blobs written by the
+    // The post-baseline fields: blobs written by the
     // prepared v1.5.0 tree carry the baseline ten, blobs written before the
     // egress proxy eleven, blobs written before the agent socket twelve, blobs
     // written before the local directories thirteen, blobs written before the
     // bootstrap block fourteen, blobs written before the render field fifteen,
     // so these six fields — and only these — default on read; no rewrite
     // (policy writes are POLICY_GRANT events). The writer writes all sixteen;
-    // any other miss stays corruption (R2/C43).
+    // any other miss stays corruption.
     if (
       typeof raw === "object" &&
       raw !== null &&
@@ -4717,8 +4718,8 @@ export class VaultEngine {
     const input = validated.data;
 
     const s = this.assertUnlocked();
-    // Configuration of a secret is itself gated (W1) and the injection policy
-    // is the widening half of it (R1): the allowlists bound where the
+    // Configuration of a secret is itself gated and the injection policy
+    // is the widening half of it: the allowlists bound where the
     // credential may go, so loosening them needs the same grant as writing a
     // policy row — `admin`, at the interface and per secret. Before the stored
     // policy is decrypted, before the interpreter gate, before any registry
@@ -4796,8 +4797,8 @@ export class VaultEngine {
     const stored = new Set(before.command_allowlist);
     const pathDirs = controlledPathDirs();
     const added = [...new Set(input.command_allowlist.filter((entry) => !stored.has(entry)))];
-    // Two tiers, one flag (R6(ii)): the raw name first, then the entry
-    // resolved on the controlled PATH (a symlink to `sh` is `sh`, E71i). An
+    // Two tiers, one flag: the raw name first, then the entry
+    // resolved on the controlled PATH (a symlink to `sh` is `sh`). An
     // entry is counted in exactly one tier.
     const tierOf = (entry: string): "interpreter" | "wrapper" | null => {
       if (knownInterpreterName(entry) !== null) return "interpreter";
@@ -4834,7 +4835,7 @@ export class VaultEngine {
       AAD_INJECTION_POLICY(secret.id),
     );
     const now = Date.now();
-    // Policy write + audit row(s) in one transaction (NM3): the acknowledged-
+    // Policy write + audit row(s) in one transaction: the acknowledged-
     // interpreter row commits with the grant it acknowledges.
     s.store.transaction(() => {
       s.store.upsertInjectionPolicy({
@@ -4893,9 +4894,9 @@ export class VaultEngine {
     // isolation demand and holds the credential with full egress (and with
     // write access to the filesystem) — leaving it to the next invocation
     // would keep it running until then. A strict-tree-exit demand is the same
-    // shape (D2, 2026-09-10): the live child was spawned under --keep, so its
+    // shape: the live child was spawned under --keep, so its
     // survivors would outlive it. Idempotent no-op when nothing is live; the
-    // next use respawns the child wrapped as demanded (D51), and the posture
+    // next use respawns the child wrapped as demanded, and the posture
     // recorded on the registry entry is McpInjector's backstop for a policy
     // tightened from a separate process, whose engine cannot reach this
     // registry; the bootstrap block's is the use path's refusal. A first
@@ -5262,7 +5263,7 @@ export class VaultEngine {
    * `options.forPermission` overrides the default `read` gate for a caller
    * reading the stored config as part of its own write — `secret connection`
    * merges before it replaces, and gating that read on `read` would refuse the
-   * `rotate` grant that authorises the write (D8/R25). The success row is
+   * `rotate` grant that authorises the write. The success row is
    * unchanged either way; a refusal's `required_permission` names the
    * permission actually required.
    */
@@ -5331,13 +5332,13 @@ export class VaultEngine {
    * DUPLICATE_SECRET.
    *
    * On the fresh path `caller` is attribution only, exactly as on
-   * `createSecret`: `create` is not grantable per secret (W2), so token scope
+   * `createSecret`: `create` is not grantable per secret, so token scope
    * governs it — but without the caller a token-bearing connect wrote
    * NULL-principal rows, which is the documented marker for the *trusted local
-   * path* (L3), so a REST/MCP/CLI-token connect was indistinguishable from a
-   * local one in the trail (V2 attribution parity). The resume is gated: a
+   * path*, so a REST/MCP/CLI-token connect was indistinguishable from a
+   * local one in the trail. The resume is gated: a
    * token caller resumes a PENDING secret only holding `rotate` (or `admin`) on
-   * it, or as an admin-scoped user token (R7); a refused resume answers
+   * it, or as an admin-scoped user token; a refused resume answers
    * `DUPLICATE_SECRET`, as an ACTIVE collision does, and writes the policy
    * helper's one failed `oauth.authorize` row. `oauth.authorize` is this
    * operation's own row and carries the attribution on both paths; every other
@@ -5388,7 +5389,7 @@ export class VaultEngine {
     caller?: CallerContext,
   ): Promise<{ handle: string; secretId: string }> {
     // On the fresh path the base row, OAuth row and the `oauth.authorize`
-    // row commit together (NM3, N10) — a crash cannot leave a PENDING secret
+    // row commit together — a crash cannot leave a PENDING secret
     // without its provider row; on the resume path the base row already
     // exists, and the old OAuth row's delete, its replacement and the
     // `oauth.authorize` row commit together. Runs inside the caller's
@@ -5475,7 +5476,8 @@ export class VaultEngine {
       // the only one that can attribute a denial row to a secret id. Nothing
       // below yields: the OAuth manager marks the predecessor superseded in
       // the microtask drain this return settles in, and an `await` added here
-      // would reopen the window P10-7 named (P1R-3, 2026-09-23).
+      // would reopen the supersede window, in which a superseded flow completes
+      // into the restarted row.
       const existingId = existing.id;
       onResolved(existingId);
       try {
@@ -5514,7 +5516,7 @@ export class VaultEngine {
    * Synchronous from entry through the transaction — no `await` precedes the
    * store write — so the manager's supersede check immediately before this call
    * cannot be split from the write; an `await` added above the transaction
-   * reopens P10-7 (P1R-3, 2026-09-23; pinned in vault-engine-oauth.test.ts).
+   * reopens the supersede window (pinned in vault-engine-oauth.test.ts).
    */
   async completeOAuthFlow(
     secretId: string,
@@ -5581,7 +5583,7 @@ export class VaultEngine {
       };
     }
 
-    // Token write, ACTIVE transition and audit row in one transaction (NM3) —
+    // Token write, ACTIVE transition and audit row in one transaction —
     // previously a crash between them could leave tokens on a PENDING secret.
     s.store.transaction(() => {
       s.store.updateOAuthToken(secretId, tokenUpdate);
@@ -5603,7 +5605,7 @@ export class VaultEngine {
 
   /**
    * The token-endpoint client authentication a stored OAuth row prescribes.
-   * The column is checked at the table (R2), so anything but the two methods
+   * The column is checked at the table, so anything but the two methods
    * is corruption, not a degradation target: silently POSTing the client
    * secret to a provider that expects something else is a credential
    * disclosure, so it fails closed.
@@ -5628,7 +5630,7 @@ export class VaultEngine {
    * rotation treat a replay as theft and revoke the whole token family.
    *
    * `handle` is the string the interface resolved the id from — it lets a
-   * concealed refusal read exactly like an unknown handle (R5); absent, the
+   * concealed refusal read exactly like an unknown handle; absent, the
    * refusal reads "Secret not found".
    */
   async refreshOAuthToken(
@@ -5654,7 +5656,7 @@ export class VaultEngine {
   /**
    * The in-flight join behind refreshOAuthToken, without its policy check —
    * the auto-refresh inside a use joins here so its row names the using
-   * principal while a use-scoped caller still refreshes (D1a-3).
+   * principal while a use-scoped caller still refreshes.
    */
   private async joinOrStartRefresh(
     secretId: string,
@@ -5851,7 +5853,7 @@ export class VaultEngine {
       };
     }
 
-    // Rotated tokens and their audit row commit together (NM3): a possibly
+    // Rotated tokens and their audit row commit together: a possibly
     // rotated-away refresh_token is never stored unaudited.
     s.store.transaction(() => {
       if (s.store.getSecret(secretId)?.status === SecretStatus.REVOKED) {
@@ -5878,7 +5880,7 @@ export class VaultEngine {
    * Get OAuth token status without decrypting sensitive fields.
    *
    * `handle` is the string the interface resolved the id from — it lets a
-   * concealed refusal read exactly like an unknown handle (R5); absent, the
+   * concealed refusal read exactly like an unknown handle; absent, the
    * refusal reads "Secret not found".
    */
   getOAuthTokenStatus(secretId: string, caller?: CallerContext, handle?: string): OAuthTokenStatus {
@@ -5922,14 +5924,14 @@ export class VaultEngine {
   }
 
   /**
-   * Get the decrypted OAuth access token for injection (private since
-   * 2026-09-23 — the comment-enforced "only caller is useSecret" is now the
+   * Get the decrypted OAuth access token for injection (private — the
+   * comment-enforced "only caller is useSecret" is now the
    * type's). Auto-refreshes if expired or within 60s of expiry. NEVER return
    * this to the LLM — only use within the injection pipeline. `handle` is the
    * one the caller already resolved (`useSecret` holds it); without it the
    * handle is rebuilt from the secret's own name, so a lazy expiry here writes
    * the same `secret.expire { handle }` row and queues the same downstream
-   * terminate as every other lazy-expiry path (D5).
+   * terminate as every other lazy-expiry path.
    */
   private async getOAuthAccessToken(
     secretId: string,
@@ -5939,7 +5941,7 @@ export class VaultEngine {
   ): Promise<string> {
     // No denial row here: the callers are `useSecret` and `resolveForProxy`,
     // whose own catch writes the attributed `secret.use` refusal — a second,
-    // unattributed `secret.read` row would double-count one refused use (E75h).
+    // unattributed `secret.read` row would double-count one refused use.
     const secret = s.store.getSecret(secretId);
     if (!secret) throw VaultError.secretNotFound();
     if (secret.type !== SecretType.OAUTH_TOKEN) {
@@ -5952,7 +5954,7 @@ export class VaultEngine {
         decryptName(s.kek, secret.name_encrypted, secret.name_iv, secret.name_tag, secret.id),
         secret.project ?? undefined,
       );
-    // The one status ladder (B21): the lazy EXPIRED transition writes its row
+    // The one status ladder: the lazy EXPIRED transition writes its row
     // and ends the live downstream child in the same place every other value
     // path does, and the PENDING error stays this method's own.
     s.secretManager.assertUsable(secret, forHandle, {
@@ -6042,12 +6044,12 @@ export class VaultEngine {
   }
 
   /**
-   * Metadata-only projection of the expiring OAuth rows (D5): the row shape
+   * Metadata-only projection of the expiring OAuth rows: the row shape
    * carries the encrypted client/token columns, so no interface outside core
    * may see it — health surfaces get handle/name/project plus the derived
    * refresh state and nothing else.
    *
-   * Policy-filtered like `listSecrets` (W2) and silent per secret for the same
+   * Policy-filtered like `listSecrets` and silent per secret for the same
    * reason: a gated secret must not be recoverable from an expiry census; the
    * read's one `vault.read` row counts what it withheld. An absent caller is
    * the trusted local path.
@@ -6104,11 +6106,11 @@ export class VaultEngine {
    * needs to show. The row carries the secret id only once one exists.
    *
    * `caller` is attribution only, exactly as on `createSecret`: `create` is not
-   * grantable per secret (there is no secret to carry the row yet, W2), so
+   * grantable per secret (there is no secret to carry the row yet), so
    * token scope governs it — but without the caller a token-bearing import
    * wrote NULL-principal rows, which is the documented marker for the *trusted
-   * local path* (L3), so a REST/MCP/CLI-token import was indistinguishable from
-   * a local one in the trail (V2 attribution parity).
+   * local path*, so a REST/MCP/CLI-token import was indistinguishable from
+   * a local one in the trail.
    */
   async importCertificate(
     name: string,
@@ -6211,7 +6213,7 @@ export class VaultEngine {
       throw VaultError.certInvalid("either certificatePem or csrPem+subject is required");
     }
 
-    // The secret row and its secret.create audit row commit together (NM3),
+    // The secret row and its secret.create audit row commit together,
     // like every other create path.
     const { handle } = await s.secretManager.createSecret(
       {
@@ -6253,12 +6255,12 @@ export class VaultEngine {
           );
 
     // Certificate row, the ACTIVE transition and the cert.issue audit row
-    // commit together (NM3) — the row is unconditional, `acme` only records
+    // commit together — the row is unconditional, `acme` only records
     // which path produced it. The base secret row committed in the manager's
     // own transaction above — a crash between the two leaves a visibly
     // incomplete PENDING secret with no certificate row, not a completed-but-
     // unaudited import. The ACME account, when the issuance carries one, is
-    // encrypted and inserted in this same transaction (E86b) — a certificate
+    // encrypted and inserted in this same transaction — a certificate
     // can no longer commit without the account that renews it.
     s.store.transaction(() => {
       s.store.insertCertificate({
@@ -6326,7 +6328,7 @@ export class VaultEngine {
    * rejected renewal is as visible as an accepted one.
    *
    * `opts.handle` is the string the interface resolved the id from — it lets a
-   * concealed refusal read exactly like an unknown handle (R5); absent, the
+   * concealed refusal read exactly like an unknown handle; absent, the
    * refusal reads "Secret not found".
    */
   async updateCertificate(
@@ -6385,8 +6387,8 @@ export class VaultEngine {
     }
     const notAfter = new Date(cert.validTo).getTime();
 
-    // Certificate row, secret expiry/status and the audit row commit together
-    // (NM3): a crash between them would leave a secret claiming a validity
+    // Certificate row, secret expiry/status and the audit row commit together:
+    // a crash between them would leave a secret claiming a validity
     // window its stored certificate does not have. The CSR is kept — renewal
     // reuses it.
     s.store.transaction(() => {
@@ -6428,7 +6430,7 @@ export class VaultEngine {
    * metadata a policy-gated caller is being gated on.
    *
    * `handle` is the string the interface resolved the id from — it lets a
-   * concealed refusal read exactly like an unknown handle (R5); absent, the
+   * concealed refusal read exactly like an unknown handle; absent, the
    * refusal reads "Secret not found".
    */
   getCertificateStatus(
@@ -6475,14 +6477,14 @@ export class VaultEngine {
   /**
    * The certificate's public material, stored verbatim: leaf, chain and the
    * pending CSR. A granted read is audited like every other configuration
-   * read (E75a, 2026-09-02) — the material is public, the fact that a
+   * read — the material is public, the fact that a
    * principal read it is not; the private key is `getCertificatePrivateKey`.
-   * The `read` gate applies: policy enforcement lives in the engine (V1), so a
+   * The `read` gate applies: policy enforcement lives in the engine, so a
    * gated secret cannot have its material read out by an interface that
    * happens to reach this method, and the refusal is audited like every other.
    *
    * `handle` is the string the interface resolved the id from — it lets a
-   * concealed refusal read exactly like an unknown handle (R5); absent, the
+   * concealed refusal read exactly like an unknown handle; absent, the
    * refusal reads "Secret not found".
    */
   getCertificatePem(
@@ -6531,10 +6533,10 @@ export class VaultEngine {
    * (`CERT_VALUE_UNSUPPORTED`). NEVER return this to the LLM. Every successful
    * read writes its own `secret.read` row: `checkResolvedCallerPolicy` audits
    * denials only, so without this the granted reads of the most sensitive
-   * field in the vault would be the ones missing from the trail (V2).
+   * field in the vault would be the ones missing from the trail.
    *
    * `handle` is the string the interface resolved the id from — it lets a
-   * concealed refusal read exactly like an unknown handle (R5); absent, the
+   * concealed refusal read exactly like an unknown handle; absent, the
    * refusal reads "Secret not found".
    */
   async getCertificatePrivateKey(
@@ -6591,7 +6593,7 @@ export class VaultEngine {
    * certificate (CSR-only) and non-active secrets are excluded by the store.
    *
    * Rows carry encrypted private-key/ACME columns — in-process use only;
-   * project to metadata before any REST/MCP serialization (Phase 10 obligation).
+   * project to metadata before any REST/MCP serialization.
    */
   getExpiringCertificates(withinDays: number): CertificateRow[] {
     const s = this.assertUnlocked();
@@ -6599,8 +6601,8 @@ export class VaultEngine {
   }
 
   /**
-   * Metadata-only projection of the certificates inside their renewal window
-   * (D5) — the certificate counterpart of `getExpiringOAuthTokenStatuses`, and
+   * Metadata-only projection of the certificates inside their renewal window —
+   * the certificate counterpart of `getExpiringOAuthTokenStatuses`, and
    * policy-filtered the same silent way.
    *
    * There is no window argument: the query casts the scheduler's wide net and
@@ -6654,11 +6656,11 @@ export class VaultEngine {
    * The stored ACME account, or null when the certificate was never
    * ACME-issued. The blob carries the account's private key, so it reads under
    * the same `read` gate and writes the same explicit `secret.read` row as
-   * `getCertificatePrivateKey` (V2) — the absent-account case decrypts nothing
+   * `getCertificatePrivateKey` — the absent-account case decrypts nothing
    * and records one `vault.read` row, `found: false`.
    *
    * `handle` is the string the interface resolved the id from — it lets a
-   * concealed refusal read exactly like an unknown handle (R5); absent, the
+   * concealed refusal read exactly like an unknown handle; absent, the
    * refusal reads "Secret not found".
    */
   async getAcmeAccount(
@@ -6718,11 +6720,11 @@ export class VaultEngine {
   // ---------------------------------------------------------------------------
 
   /**
-   * Governance is vault-wide by definition (R11/N12, 2026-09-04): a token
+   * Governance is vault-wide by definition: a token
    * carrying a `project` claim or a non-empty `secrets` claim — `["*"]`
-   * included (S3, 2026-10-20) — administers nothing here. The trusted path
-   * passes no caller and is exempt; R7's admin_scope does not waive it. Since
-   * R32 (2026-09-06) the refusal is audited before it throws — the standing
+   * included — administers nothing here. The trusted path
+   * passes no caller and is exempt; admin_scope does not waive it. The
+   * refusal is audited before it throws — the standing
    * "interface scope refusals are unaudited" rule keeps holding for every
    * other route, but a probe across the governance surface must leave a trace.
    */
@@ -6743,7 +6745,7 @@ export class VaultEngine {
    * governance-scope middleware refuses before the engine assertion is ever
    * reached and writes the same row from there — so a project-scoped token
    * probing `/api/v1/agents/*` leaves exactly one row whichever layer refuses
-   * it; the engine's own row is the SDK/direct-mode row. Since 2026-09-23 the
+   * it; the engine's own row is the SDK/direct-mode row. It is the
    * governance case of `auditScopeRefusal` (`reason: "governance"`).
    */
   auditGovernanceRefusal(caller: CallerContext | undefined, operation: string): void {
@@ -6755,7 +6757,7 @@ export class VaultEngine {
    * secret id, the refusing principal's columns, the operation as the interface
    * names it (`<METHOD> <path>` on REST, the tool or resource on MCP, the command
    * path on the CLI, the engine method for governance) and the branch that
-   * refused (D2g, 2026-09-23). The row commits standalone before the interface
+   * refused. The row commits standalone before the interface
    * throws; a sealed engine throws `VAULT_LOCKED` from here instead.
    */
   auditScopeRefusal(
@@ -6799,12 +6801,12 @@ export class VaultEngine {
   }
 
   /**
-   * Register an agent — the named identity a token may later be issued to
-   * (design §5.1). Governance operations have no per-secret referent, so the
+   * Register an agent — the named identity a token may later be issued to.
+   * Governance operations have no per-secret referent, so the
    * `admin` check lives at the interface (REST route / CLI token path); the
-   * engine adds the one vault-wide rule — a project-claimed caller is refused
-   * (N12) — and otherwise treats the `caller` as audit attribution only
-   * (§5.6): NULL principal columns mark the trusted local path.
+   * engine adds the one vault-wide rule — a project-claimed caller is refused —
+   * and otherwise treats the `caller` as audit attribution only:
+   * NULL principal columns mark the trusted local path.
    */
   registerAgent(input: RegisterAgentInput, caller?: CallerContext): Agent {
     const s = this.assertUnlocked();
@@ -6833,7 +6835,7 @@ export class VaultEngine {
     }
   }
 
-  /** Governance read: one `vault.read` row on success (U-3); the caller meets the unscoped-token rule (N12) and attributes the row. */
+  /** Governance read: one `vault.read` row on success; the caller meets the unscoped-token rule and attributes the row. */
   getAgent(name: string, caller?: CallerContext): Agent {
     const s = this.assertUnlocked();
     this.assertUnscopedGovernanceCaller(caller, "getAgent");
@@ -6850,7 +6852,7 @@ export class VaultEngine {
     return agent;
   }
 
-  /** Governance read: one `vault.read` row on success (U-3); the caller meets the unscoped-token rule (N12) and attributes the row. */
+  /** Governance read: one `vault.read` row on success; the caller meets the unscoped-token rule and attributes the row. */
   listAgents(status: AgentStatus | "all" = AgentStatus.ACTIVE, caller?: CallerContext): Agent[] {
     const s = this.assertUnlocked();
     this.assertUnscopedGovernanceCaller(caller, "listAgents");
@@ -7021,7 +7023,7 @@ export class VaultEngine {
    * issued-token row. Run inside the agent-lifecycle transactions, so the
    * revocations commit with the status change that caused them. `revoked_tokens`
    * stays the revocation truth `verifyToken` consults — each entry carries its
-   * token's own registry expiry (R9/C33-A), which outlives the token by
+   * token's own registry expiry, which outlives the token by
    * construction.
    */
   private revokeLiveTokensForAgent(
@@ -7055,7 +7057,7 @@ export class VaultEngine {
   /**
    * Grant a per-secret access policy. Administrative operation: a
    * token-derived caller needs an `admin` grant on the secret — the first row
-   * included (R1, 2026-09-01), which is why the first grant on every secret
+   * included, which is why the first grant on every secret
    * comes from the trusted local path (CLI, in-process SDK) or an admin-scoped
    * user-type token; otherwise a principal denied every other permission could
    * grant itself one.
@@ -7064,7 +7066,7 @@ export class VaultEngine {
    * permission to *add* secrets has no per-secret referent and is enforced
    * where it is decidable — the token's own scope at the interface layer.
    *
-   * An `agent` principal must be registered and active (v1.4 §5.2): the
+   * An `agent` principal must be registered and active: the
    * registry is the identity authority, so a grant cannot name an identity the
    * vault does not know. `tool`, `user` and `project` principals are unaffected.
    */
@@ -7167,16 +7169,16 @@ export class VaultEngine {
 
   /**
    * `handle` is the string the interface resolved the id from — it lets a
-   * concealed refusal read exactly like an unknown handle (R5); absent, the
+   * concealed refusal read exactly like an unknown handle; absent, the
    * refusal reads "Secret not found".
    */
   listPolicies(secretId?: string, caller?: CallerContext, handle?: string): AccessPolicy[] {
     const s = this.assertUnlocked();
     // A scoped token caller must name the secret it is asking about: the
     // vault-wide listing cannot be checked against a single secret's policies.
-    // The exempt class (R7) is not scoped — an admin-scoped user token and the
+    // The exempt class is not scoped — an admin-scoped user token and the
     // `--allow-tokenless` stdio server's synthetic caller list vault-wide
-    // exactly as the absent caller they stand in for does (R16).
+    // exactly as the absent caller they stand in for does.
     if (caller && !isAdminUserCaller(caller) && !secretId) {
       throw VaultError.invalidInput("A secret id is required to list access policies");
     }
@@ -7202,7 +7204,7 @@ export class VaultEngine {
 
   /**
    * Write one cell of the permission matrix — replace semantics for the
-   * (agent, secret) pair (design §5.3). The existing grant/revoke pair is two
+   * (agent, secret) pair. The existing grant/revoke pair is two
    * calls against a schema that permits duplicate rows, so a matrix edit built
    * from them can leave a cell holding two grants or none; this removes every
    * row the agent holds on the secret and writes at most one back, in a single
@@ -7210,7 +7212,7 @@ export class VaultEngine {
    *
    * Empty `permissions` clears the cell. `gated_before`/`gated_after` report
    * whether any principal held an active row on the secret before and after the write,
-   * both read inside the transaction — under R1 (2026-09-01) they describe the
+   * both read inside the transaction — under explicit grant they describe the
    * matrix, not an enforcement mode: a secret with no cells is reachable by no
    * agent- or tool-type token. `create` is refused exactly as in
    * {@link grantPolicy} — same reason, same message — and the per-secret
@@ -7294,8 +7296,8 @@ export class VaultEngine {
 
   /**
    * The agent's row of the matrix: its non-expired grants with the secret
-   * handle resolved. Governance read — one `vault.read` row on success (U-3);
-   * the caller meets the unscoped-token rule (N12) and attributes the row.
+   * handle resolved. Governance read — one `vault.read` row on success;
+   * the caller meets the unscoped-token rule and attributes the row.
    * Registration is checked with `getByName`, not `assertActive`: deactivation
    * keeps an agent's grants (see {@link deactivateAgent}), so hiding them would
    * misreport what a reactivation would restore. A grant whose secret no longer
@@ -7352,10 +7354,10 @@ export class VaultEngine {
    * scope dimensions (project, secret-name patterns): rows about a secret the
    * token may not address are dropped, so a project- or name-scoped admin token
    * can no longer read every secret's audit detail — nor use `secret_id` as a
-   * targeted oracle (L10). Rows without a `secret_id` (vault lifecycle, token
+   * targeted oracle. Rows without a `secret_id` (vault lifecycle, token
    * issuance, server start) stay visible, except a failed row of a per-secret
-   * event type or `access.denied`, whose detail may name a handle (S6), and a
-   * `vault.read` row (A-2).
+   * event type or `access.denied`, whose detail may name a handle, and a
+   * `vault.read` row.
    *
    * The visibility filter is applied inside the query, ahead of `limit`, so a
    * scoped token gets up to `limit` rows it may see. An absent scope is the
@@ -7392,8 +7394,7 @@ export class VaultEngine {
 
   /**
    * Record a server start in the tamper-evident trail — one row per process
-   * or listener start on every transport (R4/B22, 2026-09-02; review finding
-   * W6 introduced the row for the tokenless waiver alone). The stdio MCP
+   * or listener start on every transport. The stdio MCP
    * server writes it before its guard and server are constructed: the waiver
    * (`tokenless: true`), the token-bearing start (`tokenless: false` plus the
    * launch token's `subject`) and the refused start (`success: false` with
@@ -7411,7 +7412,7 @@ export class VaultEngine {
    * Fail-closed by omission: this method does not swallow write failures, so a
    * caller that cannot record the start must not proceed to serve. On the
    * refusal branch that means an audit-write failure replaces `TOKEN_REQUIRED`
-   * as the thrown error — both outcomes refuse the start (D5).
+   * as the thrown error — both outcomes refuse the start.
    */
   auditServerStart(options: {
     transport: ServerTransport;
@@ -7443,7 +7444,7 @@ export class VaultEngine {
   }
 
   /**
-   * The graceful counterpart of `auditServerStart` (R4/D67, 2026-09-02): one
+   * The graceful counterpart of `auditServerStart`: one
    * row per started listener, written by the process's shutdown path before
    * `destroy()`. Unattributed like the start. Throws on a sealed vault exactly
    * as the start does — the caller decides that a stop it cannot record must
@@ -7475,7 +7476,7 @@ export class VaultEngine {
 
   /**
    * Record a scheduled renewal that failed after its retries — the daemon's
-   * one path with no engine write of its own (N5). NULL principal: the
+   * one path with no engine write of its own. NULL principal: the
    * scheduler is the trusted local path, like `auditServerStart`. Throws on
    * a sealed engine; the scheduler swallows that (the audit write must not
    * halt the loop).
@@ -7559,7 +7560,7 @@ export class VaultEngine {
    * is always minted (default agent). `project` is not issuable; project
    * principals derive from the token's project claim.
    *
-   * An agent-typed subject must be a registered, active agent (v1.4 §5.2) —
+   * An agent-typed subject must be a registered, active agent —
    * the registration gate is what makes the registry authoritative rather than
    * advisory. The claims metadata of every issued token is recorded in
    * `issued_tokens` in the same transaction as its `token.create` row; the JWT
@@ -7749,7 +7750,7 @@ export class VaultEngine {
    * there is no per-request re-verification as on the HTTP transport — so a
    * long-lived server needs a cheap way to re-consult the revocation store on
    * every call. Without it `harpoc auth revoke` could not restrain the server
-   * its token launched (H7).
+   * its token launched.
    */
   isTokenRevoked(jti: string): boolean {
     const s = this.assertUnlocked();
@@ -7757,7 +7758,7 @@ export class VaultEngine {
   }
 
   /**
-   * Revoke a JWT token by JTI — registry-authoritative (R9/C33-A): the
+   * Revoke a JWT token by JTI — registry-authoritative: the
    * issued-token registry supplies the token's expiry, so the denylist entry
    * lives exactly as long as the token it names, and a jti the registry does
    * not know is refused with `INVALID_INPUT` (an input check ahead of any
@@ -7768,7 +7769,7 @@ export class VaultEngine {
    * repeat revocation is idempotent; an already-expired token is accepted
    * (its mirror stamps, its entry prunes).
    *
-   * `caller` is attribution only (v1.4 R6): a token-derived revocation — REST
+   * `caller` is attribution only: a token-derived revocation — REST
    * `DELETE /tokens/:jti`, and the Web UI through it — names its principal on
    * the `token.revoke` row. The trusted local paths (`harpoc auth revoke`, the
    * in-process SDK) pass none and keep the NULL principal columns.
@@ -7811,8 +7812,8 @@ export class VaultEngine {
    * never a JWT. Status is derived, not stored: a revocation stamp wins over
    * an elapsed expiry, so a token revoked before it lapsed reads `revoked`.
    *
-   * Governance read: one `vault.read` row on success (U-3); the caller meets
-   * the unscoped-token rule (N12) and attributes the row.
+   * Governance read: one `vault.read` row on success; the caller meets
+   * the unscoped-token rule and attributes the row.
    */
   listIssuedTokens(
     filter?: { agent?: string; status?: IssuedTokenStatusFilter },
@@ -7911,7 +7912,7 @@ export class VaultEngine {
     }
 
     // Salt, wrapped-KEK triple, lockout reset and the audit row commit in one
-    // transaction (NM3) — a crash between the salt and wrapped-KEK writes would
+    // transaction — a crash between the salt and wrapped-KEK writes would
     // otherwise leave them from different generations, bricking master-password
     // unlock for both the old and the new password.
     s.store.transaction(() => {
@@ -7931,7 +7932,7 @@ export class VaultEngine {
       });
     });
 
-    // Write new session with updated keys — fail closed (R8/D54), exactly as
+    // Write new session with updated keys — fail closed, exactly as
     // initVault and unlock do. The salt and the wrapped-KEK triple are already
     // committed, so an engine whose new session could not be written must not
     // stay unlocked on keys no session file describes.
@@ -8010,7 +8011,7 @@ export class VaultEngine {
 
   /**
    * Whether the unlock-key slot is enrolled, and since when. One `vault.read`
-   * row, as the listings write (U-3): a presence read that touches no key.
+   * row, as the listings write: a presence read that touches no key.
    */
   async unlockKeyStatus(
     caller?: CallerContext,
@@ -8227,7 +8228,7 @@ export class VaultEngine {
    * changes. A CA already stored refuses `DUPLICATE_SECRET` unless `force`,
    * which revokes it (its `secret.revoke` row) before the new one is imported —
    * one CA at a time. Every refusal is a failed `cert.issue` row. The host
-   * list — the proxy's CONNECT set in both modes (RD-B8-13) — is the
+   * list — the proxy's CONNECT set in both modes — is the
    * `proxy_ca` meta row, written in the certificate row's transaction and
    * named in the `cert.issue` row (`hosts`, `unconstrained`).
    */
@@ -8437,8 +8438,8 @@ export class VaultEngine {
    * audited as a failed row under `eventType` — `secret.read { handle }` by
    * default, the row `getSecretInfo` writes for an unknown handle, so a probe
    * through a route that resolves before an id-addressed call leaves the trace
-   * a probe through the secrets routes leaves (2026-09-02); a route whose
-   * semantics are not a read passes its own event type (D3, 2026-09-06) so the
+   * a probe through the secrets routes leaves; a route whose
+   * semantics are not a read passes its own event type so the
    * probe lands where an operator filtering that route's events will see it.
    * An ambiguous handle is concealed for a grantless token caller
    * (concealHandleError).
@@ -8463,7 +8464,7 @@ export class VaultEngine {
   // ---------------------------------------------------------------------------
 
   /**
-   * The success row of a per-secret configuration read (E75a, 2026-09-02) —
+   * The success row of a per-secret configuration read —
    * the row `getSecretInfo` writes, with the read's `config` kind in the
    * detail: unconditional, so the trusted local path leaves the same
    * NULL-principal trace it leaves for `harpoc secret info`. The detail is
@@ -8498,7 +8499,7 @@ export class VaultEngine {
   }
 
   /**
-   * R5's existence rule applied to an ambiguous handle (ruled 2026-09-02): a
+   * The existence rule applied to an ambiguous handle: a
    * bare name that resolves to more than one secret answered AMBIGUOUS_HANDLE
    * to any caller — for a token caller holding none of read/list/admin on any
    * candidate, that 409 said "two or more secrets of this name exist" where
@@ -8574,11 +8575,11 @@ export class VaultEngine {
   /**
    * Every secret the caller may enumerate, keyed by internal id — the join
    * table the row-shaped expiry accessors project through. Same filter as
-   * `listSecrets` (W2): a secret is listed only when a grant to one of the
-   * caller's principals carries `list` or `admin` (R1, 2026-09-01: a secret
+   * `listSecrets`: a secret is listed only when a grant to one of the
+   * caller's principals carries `list` or `admin` (a secret
    * with no rows is listed to no token caller), silent, and an absent caller
-   * (trusted local path) — or an admin-scoped user-type token, exempt since R7
-   * (v1.4.1) — sees everything.
+   * (trusted local path) — or an admin-scoped user-type token, exempt since
+   * v1.4.1 — sees everything.
    *
    * Certificate and OAuth rows are keyed by secret id and carry no handle or
    * name, so the metadata has to come from here; a missing entry means the
@@ -8624,20 +8625,20 @@ export class VaultEngine {
 
   /**
    * Per-secret access-policy enforcement on an already-resolved secret
-   * (thesis §4.6). Explicit-grant (R1, 2026-09-01): a token-derived caller
+   * (thesis §4.6). Explicit-grant: a token-derived caller
    * needs a matching, unexpired grant — checked against the caller's
    * principal set (the token subject under its issued principal type, plus a
    * derived project principal when the token is project-scoped; `admin`
    * implies every permission) — and a secret without policy rows is reachable
    * by no such caller. An absent caller is the trusted local path (thesis
-   * §4.7) and is never checked. R7 (v1.4.1) adds one further exempt class: an
+   * §4.7) and is never checked. Since v1.4.1 there is one further exempt class: an
    * admin-scoped user-type token, the operator's own proxy, passes without a
    * per-secret grant — agent- and tool-type callers stay gated whatever their
    * token scope.
    * Denials are audited under the operation's event type with the requesting
    * principal before anything is decrypted, injected or mutated — always as
    * `ACCESS_DENIED` with the real secret id. What the caller is told follows
-   * R5: holding none of `read`/`list`/`admin` on the secret it gets
+   * the existence rule: holding none of `read`/`list`/`admin` on the secret it gets
    * `SECRET_NOT_FOUND` naming `handle`, byte-identical to the unknown-handle
    * refusal, so a right name and a wrong one are indistinguishable on the
    * wire — except on a policy-write (`admin`) check, which stays
@@ -8655,7 +8656,7 @@ export class VaultEngine {
     handle: string | undefined,
   ): void {
     if (!caller) return;
-    // R7 (v1.4.1): an admin-scoped user-type token is the operator's proxy —
+    // Since v1.4.1 an admin-scoped user-type token is the operator's proxy —
     // exempt from per-secret rows, still bound by 3-dim token scope upstream.
     if (isAdminUserCaller(caller)) return;
 
@@ -8683,8 +8684,8 @@ export class VaultEngine {
   }
 
   /**
-   * The audited resolve every secret-scoped configuration accessor performs
-   * (W1, R1), as one call: resolve the handle; audit a failed resolution under
+   * The audited resolve every secret-scoped configuration accessor performs,
+   * as one call: resolve the handle; audit a failed resolution under
    * the operation's own event type and conceal an ambiguity for a grantless
    * token caller; then run the per-secret gate — before anything is decrypted,
    * written, or terminated. Nine callers, byte-identical in behavior — the
@@ -8716,11 +8717,11 @@ export class VaultEngine {
    * methods whose secret manager call resolves internally. With no caller
    * (trusted local path) this is a no-op — no extra handle resolution,
    * byte-identical behavior; with a caller — the tokenless stdio server's
-   * synthetic caller included (R4/E78b) — a resolution failure is audited as
+   * synthetic caller included — a resolution failure is audited as
    * the denied operation (with the requesting principal), concealed for a
    * grantless token caller when ambiguous, and rethrown. The resolved record is
    * returned so the wrapped method does not resolve the same handle a second
-   * time (R16); `undefined` marks the caller-less path, which never resolved
+   * time; `undefined` marks the caller-less path, which never resolved
    * here at all.
    */
   private async enforceCallerPolicy(
@@ -8806,9 +8807,9 @@ export class VaultEngine {
         // Read at the write: an unlock writes the session after the managers are built.
         sessionId: this.sessionId ?? undefined,
       });
-      // An expired credential must not stay live in a downstream child (L2).
+      // An expired credential must not stay live in a downstream child.
       // Queued rather than awaited: this hook runs inside the status-write
-      // transaction (NM3), so the terminate — which writes its own audit row —
+      // transaction, so the terminate — which writes its own audit row —
       // runs after that transaction has committed.
       queueMicrotask(() => {
         void registry.terminate(secretId, "secret_expired").catch(() => undefined);
@@ -8826,7 +8827,7 @@ export class VaultEngine {
     this.sshInjector = new SshInjector(logger);
     this.gitInjector = new GitInjector(logger);
     // The v1.3 mail injectors take no AuditLogger: they return a metadata-only
-    // projection and the engine writes the `secret.use` row (design §7.2).
+    // projection and the engine writes the `secret.use` row.
     this.smtpInjector = new SmtpInjector({
       vaultFiles: [this.options.dbPath, this.options.sessionPath],
       daemon: () => this.daemonPaths,
@@ -8971,7 +8972,7 @@ export class VaultEngine {
    * idle-but-running engine process reaches expiry and seals instead of
    * keeping the session alive to the absolute ceiling by mere liveness.
    *
-   * It also enforces identity, not merely presence (D7): a file carrying a
+   * It also enforces identity, not merely presence: a file carrying a
    * different `session_id` was written by another process's unlock, and one
    * whose `key_protection` is not this protector's scheme is a downgraded
    * copy. Either way the keys in memory belong to a session that is gone, so
@@ -8984,7 +8985,7 @@ export class VaultEngine {
     } catch {
       // The session file exists but could not be read (EMFILE, EIO, …). That
       // is not evidence the session ended — skip this tick rather than seal a
-      // live vault on a transient filesystem failure (L6). Expiry is still
+      // live vault on a transient filesystem failure. Expiry is still
       // enforced synchronously by assertUnlocked and by the next tick.
       return;
     }
@@ -9016,8 +9017,8 @@ export class VaultEngine {
   }
 
   /**
-   * Seal after a session write that failed once the keys were installed
-   * (R8/D54): the engine must not stay unlocked with no protected session
+   * Seal after a session write that failed once the keys were installed:
+   * the engine must not stay unlocked with no protected session
    * file behind it. The same wipe-close-seal as sealExpired, so the SDK
    * direct client and the CLI see exactly the sealed engine the thrown
    * SESSION_KEYSTORE_UNAVAILABLE describes.
@@ -9030,7 +9031,7 @@ export class VaultEngine {
    * What this engine believes its session file is: the session it holds keys
    * for, under the tag its own protector writes. The slide and the monitor
    * compare against the same object, so they can never disagree about whose
-   * session the file describes (D7). During this engine's own write the
+   * session the file describes. During this engine's own write the
    * expectation carries the scheme only, because the file on disk is
    * legitimately either the old session or the new one.
    */
@@ -9069,7 +9070,7 @@ export class VaultEngine {
         // Track the new expiry; a null result means the file this engine holds
         // keys for is gone — erased by another process's lock, or replaced by
         // another process's unlock (a different session_id) or a downgraded
-        // key_protection tag (D7) — so mark expired and let the next op seal.
+        // key_protection tag — so mark expired and let the next op seal.
         this.sessionExpiresAt = updated ? updated.expires_at : 0;
       })
       .catch(() => undefined)

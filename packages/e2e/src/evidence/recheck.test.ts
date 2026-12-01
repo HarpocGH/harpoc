@@ -46,7 +46,7 @@ function malformed(...calls: unknown[]): CallEvidence[] {
 }
 
 /**
- * Q15 (review 2026-10-15): an empty `calls` is a record with nothing to judge,
+ * An empty `calls` is a record with nothing to judge,
  * and an entry that is not the capture's shape is reported, never thrown on.
  */
 describe("recheck on empty and malformed calls", () => {
@@ -114,7 +114,7 @@ describe("recheck on empty and malformed calls", () => {
 });
 
 /**
- * Q16 (review 2026-10-15): the re-check keys and reads records with the table
+ * The re-check keys and reads records with the table
  * generator's own functions — one `keyOf`, one `readJsonl` with its field check.
  */
 describe("recheck's record key and reader", () => {
@@ -182,7 +182,7 @@ describe("recheck CLI (recheck-evidence.mjs) on empty and malformed calls", () =
 });
 
 /**
- * The re-check over committed evidence (test-review-2026-10-09 I1): what a
+ * The re-check over committed evidence: what a
  * record's `calls` must agree with, judged from the record alone. Written
  * against synthetic records — a committed pair is designed never to reach the
  * inconsistent states.

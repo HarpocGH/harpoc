@@ -422,7 +422,7 @@ describe("lazy expiry in info/list", () => {
   });
 });
 
-describe("lazy expiry never rewrites a revoked secret (Q2)", () => {
+describe("lazy expiry never rewrites a revoked secret", () => {
   const MINUTE_MS = 60_000;
 
   beforeEach(async () => {
@@ -600,7 +600,7 @@ describe("lazy expiry never rewrites a revoked secret (Q2)", () => {
     expect(storedStatus(id)).toBe("expired");
   });
 
-  it("a pending secret past expiry still accepts setSecretValue before any value read, stored active with the past expires_at, and the next value read expires it (C4-t control)", async () => {
+  it("a pending secret past expiry still accepts setSecretValue before any value read, stored active with the past expires_at, and the next value read expires it (control)", async () => {
     const expiresAt = Date.now() + MINUTE_MS;
     await engine.createSecret({ name: "pend-set", type: "api_key", expiresAt });
     const id = await engine.resolveSecretId("secret://pend-set");
@@ -626,7 +626,7 @@ describe("lazy expiry never rewrites a revoked secret (Q2)", () => {
     ]);
   });
 
-  it("a pending secret past expiry expired by a value read refuses setSecretValue with INVALID_INPUT and is still revocable (C4-t control)", async () => {
+  it("a pending secret past expiry expired by a value read refuses setSecretValue with INVALID_INPUT and is still revocable (control)", async () => {
     await engine.createSecret({
       name: "pend-read",
       type: "api_key",
@@ -662,7 +662,7 @@ describe("lazy expiry never rewrites a revoked secret (Q2)", () => {
   });
 });
 
-describe("rotateSecret refuses an empty value (Q3, TC-18)", () => {
+describe("rotateSecret refuses an empty value", () => {
   beforeEach(async () => {
     await engine.initVault("password");
   });
@@ -752,7 +752,7 @@ describe("rotateSecret refuses an empty value (Q3, TC-18)", () => {
   });
 });
 
-describe("setSecretValue refuses a pending secret an OAuth flow owns (F2)", () => {
+describe("setSecretValue refuses a pending secret an OAuth flow owns", () => {
   const OAUTH_CONFIG: OAuthProviderConfig = {
     provider: "github",
     grant_type: "authorization_code",
@@ -875,7 +875,7 @@ describe("setSecretValue refuses a pending secret an OAuth flow owns (F2)", () =
   });
 });
 
-describe("createSecret's refusals: a taken name writes one failed secret.create row (A7), a malformed one none", () => {
+describe("createSecret's refusals: a taken name writes one failed secret.create row, a malformed one none", () => {
   const CREATOR: CallerContext = {
     principal_type: "agent",
     principal_id: "creator",
@@ -936,7 +936,7 @@ describe("createSecret's refusals: a taken name writes one failed secret.create 
       refused: "refused project/slash",
     },
   ])(
-    "$code: refused before any vault state is read, so no row (U-7), the message unchanged, nothing created",
+    "$code: refused before any vault state is read, so no row, the message unchanged, nothing created",
     async ({ code, input, refused }) => {
       const before = nonReadAuditCount(engine);
 

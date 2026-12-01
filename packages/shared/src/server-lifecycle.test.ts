@@ -3,7 +3,7 @@ import { SERVER_STOP_TRIGGERS, SERVER_TRANSPORTS } from "./server-lifecycle.js";
 import type { ServerStopTrigger, ServerTransport } from "./server-lifecycle.js";
 
 describe("server-lifecycle", () => {
-  it("names exactly the five listener transports (the egress proxy since B2, the agent socket since B3)", () => {
+  it("names exactly the five listener transports", () => {
     expect([...SERVER_TRANSPORTS]).toEqual(["stdio", "http", "rest", "proxy", "ssh-agent"]);
   });
 

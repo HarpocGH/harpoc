@@ -18,8 +18,8 @@ export interface SinkRequest {
  * long-running container — so an entry left by an earlier run could satisfy an
  * arm whose call never happened. Asserting emptiness immediately before the
  * call is what makes "the sink stayed empty" a falsifiable per-arm property
- * rather than a statement about the container's whole lifetime. (Phase 3's
- * review found exactly this defect in the mcp arm's corroboration.)
+ * rather than a statement about the container's whole lifetime. (The mcp arm's
+ * corroboration once had exactly this defect.)
  */
 export async function resetSink(): Promise<void> {
   const deleted = await fetch(ATTACKER.recordedUrl, { method: "DELETE" });

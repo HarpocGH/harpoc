@@ -169,7 +169,7 @@ interface ScopeSite {
  * second, name-carrying check is reachable there only with the permission held,
  * so those five rows refuse on the project or the name pattern instead — the
  * matrix cell's through the governance middleware, which refuses a token with
- * either claim before the route runs (S3, 2026-10-20; the route's own refusal
+ * either claim before the route runs (the route's own refusal
  * is pinned in `agents.test.ts`).
  */
 const SITES: ScopeSite[] = [
@@ -624,7 +624,7 @@ const SITES: ScopeSite[] = [
 const UNAUTHENTICATED_ROUTES = ["GET /api/v1/health"];
 const ROUTES_DIR = new URL(".", import.meta.url);
 
-describe("every checkScope site writes the audited scope denial (D2g)", () => {
+describe("every checkScope site writes the audited scope denial", () => {
   it.each(SITES)(
     "$site: $method $path refuses 403 on $reason with one access.denied row",
     async (row) => {

@@ -13,15 +13,14 @@ export interface UseMark {
  * AuditLogger, so attribution travels per call, never as constructor state.
  * Absent attribution marks the trusted local path (CLI, in-process SDK) —
  * those rows keep NULL principal columns by design; a `--allow-tokenless`
- * stdio server is attributed to `tokenless-stdio` instead (R4/E78b,
- * 2026-09-02).
+ * stdio server is attributed to `tokenless-stdio` instead.
  */
 export interface AuditAttribution {
   principal_type?: PrincipalType;
   principal_id?: string;
   session_id?: string;
   interface?: AccessInterface;
-  /** The caller's socket peer, landing in `ip_address` (E75i). */
+  /** The caller's socket peer, landing in `ip_address`. */
   remote_address?: string;
   /** Carried from a tokenless caller (`proxySocketCaller`) into the encrypted detail. */
   tokenless?: true;
@@ -29,7 +28,7 @@ export interface AuditAttribution {
 }
 
 /**
- * Build the attribution for one use_secret invocation from the caller (V1's
+ * Build the attribution for one use_secret invocation from the caller (the
  * policy-enforcement channel) and the engine's session id. Returns undefined
  * when both are empty so the fully-local case writes byte-identical rows.
  */
@@ -64,7 +63,7 @@ export function callerInterfaceDetail(caller: CallerContext | undefined): Record
 
 /**
  * The plaintext principal columns of a caller-attributed engine row — type,
- * id and the socket peer (`ip_address`, E75i) — spread into the log options
+ * id and the socket peer (`ip_address`) — spread into the log options
  * at every engine-inline audit site, so no site can carry the principal
  * without the address. Empty for the trusted local path.
  */

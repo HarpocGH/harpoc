@@ -69,7 +69,7 @@ function expectAttributed(row: AuditLogOptions): void {
   expect(row.detail?.interface).toBe("rest");
 }
 
-/** I7: the refusal wrote exactly one row — a failed secret.use carrying the code. */
+/** The refusal wrote exactly one row — a failed secret.use carrying the code. */
 function expectOneFailedUse(log: ReturnType<typeof vi.fn>, code: string): AuditLogOptions {
   const all = rows(log);
   expect(all).toHaveLength(1);
@@ -330,7 +330,7 @@ describe("HttpInjector attribution", () => {
     }
   });
 
-  // D3 (Phase 3 plan): the http context must stamp detail.context on every row it
+  // The http context must stamp detail.context on every row it
   // writes, like the other five injectors — success and both failure paths.
   it("stamps context on the VaultError failure row", async () => {
     const { log, logger } = captureLogger();
@@ -379,7 +379,7 @@ describe("HttpInjector attribution", () => {
   });
 });
 
-describe("McpInjector attribution (incl. D5 lifecycle pins)", () => {
+describe("McpInjector attribution (incl. lifecycle pins)", () => {
   // Minimal newline-delimited JSON-RPC downstream: initialize, echo, crash.
   const TEST_SERVER = `
 const readline = require("node:readline");
@@ -505,7 +505,7 @@ rl.on("line", (line) => {
     expectAttributed(spawn as AuditLogOptions);
     expectAttributed(use as AuditLogOptions);
 
-    // Crash mid-call: the child-exit row has no requesting principal (D5).
+    // Crash mid-call: the child-exit row has no requesting principal.
     await expect(
       injector.executeWithSecret(
         mcpAction("crash"),
@@ -521,7 +521,7 @@ rl.on("line", (line) => {
     expectUnattributed(crash as AuditLogOptions);
 
     // Vault-initiated (closeAll) terminate: unattributed; a caller-driven
-    // terminate is attributed (E75c).
+    // terminate is attributed.
     await injector.executeWithSecret(
       mcpAction("echo"),
       SECRET,

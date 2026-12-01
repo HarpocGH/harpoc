@@ -34,8 +34,8 @@ describe("schemaValidationError", () => {
     );
   });
 
-  /** D5: an enum refusal names the options, never the value the caller sent. zod 4 renders `Invalid option: expected one of …` without the value, but the vault's own `must be one of` wording is what audit, CLI and REST pin, so the renderer never relies on zod's default. */
-  it("an enum issue names the options and never the rejected value (D5)", () => {
+  /** An enum refusal names the options, never the value the caller sent. zod 4 renders `Invalid option: expected one of …` without the value, but the vault's own `must be one of` wording is what audit, CLI and REST pin, so the renderer never relies on zod's default. */
+  it("an enum issue names the options and never the rejected value", () => {
     const parsed = enumSchema.safeParse({ response_mode: "1BAD" });
     if (parsed.success) throw new Error("expected a refusal");
     const { message } = schemaValidationError(parsed.error);

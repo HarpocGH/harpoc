@@ -50,7 +50,7 @@ function smallFs(): Required<Pick<SmtpInjectorDeps, "realpath" | "stat" | "readF
   };
 }
 
-describe("SmtpInjector — recipient allowlist coupling (design §5.2)", () => {
+describe("SmtpInjector — recipient allowlist coupling", () => {
   it("body-only send with an EMPTY allowlist is allowed (optional-atop-floor)", async () => {
     const { fn, calls } = makeFakeSend();
     const injector = new SmtpInjector({ sendSmtp: fn });

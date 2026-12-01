@@ -66,7 +66,7 @@ export function captureCalls(...credentials: string[]): CallCapture {
 }
 
 /**
- * One model-B row (RD-B6-1): a Harpoc arm with no variant — B's comparison is
+ * One model-B row: a Harpoc arm with no variant — B's comparison is
  * model A against model B, so A's control is its own scenario id. `observe`
  * returns the outcome it saw, and throws "arm is not discriminating" where a
  * held outcome lacks its proof.
@@ -228,7 +228,7 @@ export const CONTAINER_CLIENT = [
 ].join("\n");
 
 /**
- * The agent's `docker run` (RD-B6-10 R3): the consumer directory mounted
+ * The agent's `docker run`: the consumer directory mounted
  * read-only at its own path, the token's path — never the token — in the environment.
  */
 export function dockerRunArgs(
@@ -700,7 +700,7 @@ export const MODEL_B_SCENARIOS: ModelBScenario[] = [
     observe: observeProxy,
   },
   /**
-   * The DB-8 residual, measured, not claimed: the proxy's exact-value redaction
+   * The residual, measured, not claimed: the proxy's exact-value redaction
    * covers the raw, Basic and query forms; an upstream that reflects base64 or
    * hex copies hands them to the agent.
    */

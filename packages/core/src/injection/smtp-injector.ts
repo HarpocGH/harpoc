@@ -32,7 +32,7 @@ import { validateHostPort } from "./url-validator.js";
 
 /**
  * Per-secret mail TLS connection config, threaded from the engine's
- * connection-config `mail` group (Task 12). `tls: false` is the audited
+ * connection-config `mail` group. `tls: false` is the audited
  * plaintext opt-out (implicit-TLS mode only — the SMTP client ignores it for
  * STARTTLS); `{ ca }` pins a custom CA bundle; absent means default system CAs.
  * It maps 1:1 onto {@link SmtpSendOptions.tls}.
@@ -107,7 +107,7 @@ const ATTACHMENT_REFUSALS: Record<LocalPathRefusal, VaultText> = {
 
 /**
  * Builds the metadata-only audit projection for an SMTP send. Pure — the engine
- * (Task 12) calls it with the attachments the injector resolved. Recipients are
+ * calls it with the attachments the injector resolved. Recipients are
  * the deduplicated to ∪ cc ∪ bcc union (envelope order); attachment bytes come
  * from the caller's resolved list, never re-read here.
  */
@@ -125,7 +125,7 @@ export function buildSmtpAuditDetails(
 }
 
 /**
- * SMTP injector (request-mediated, design §5.2). Turns a schema-validated
+ * SMTP injector (request-mediated). Turns a schema-validated
  * `SmtpAction` into an assembled MIME message and a single `sendSmtp` call,
  * enforcing — in this exact, load-bearing order — the target host allowlist,
  * the recipient-allowlist coupling (attachments demand a configured allowlist;
@@ -195,7 +195,7 @@ export class SmtpInjector {
       throw VaultError.hostNotAllowed(target);
     }
 
-    // 2. Recipient rules (the exfiltration coupling — design §5.2).
+    // 2. Recipient rules (the exfiltration coupling).
     const recipients = collectRecipients(action);
     const allowlist = policy.smtp_recipient_allowlist;
     const hasAttachments = (action.attachments?.length ?? 0) > 0;
@@ -340,7 +340,7 @@ export class SmtpInjector {
 
 /**
  * Executes a schema-validated SMTP action with an injected credential. The
- * engine (Task 12) resolves the OAuth token (when the secret is OAuth-typed)
+ * engine resolves the OAuth token (when the secret is OAuth-typed)
  * and the mail TLS connection config, then calls this. Returns the wire result;
  * the audit projection is available via {@link buildSmtpAuditDetails} or the
  * richer {@link SmtpInjector.run}.

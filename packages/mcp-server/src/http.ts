@@ -69,7 +69,7 @@ export interface McpHttpServerOptions {
   port?: number;
   host?: string;
   /**
-   * Host names clients reach this listener by (R11/D61). Required for a
+   * Host names clients reach this listener by. Required for a
    * non-loopback bind; additive on loopback, where 127.0.0.1, ::1 and
    * localhost are always allowed. Matched on the parsed hostname of Host and
    * Origin, port-agnostic.
@@ -143,14 +143,13 @@ interface McpHttpSession {
  * expiry and revocation take effect mid-session, matching the REST API.
  *
  * Every request's Host (and Origin, when present) is checked against the
- * listener's allowed-host set before anything else — the vault's own check
- * since 2026-09-04 (R11/D61), the SDK's deprecated transport options no longer
- * used.
+ * listener's allowed-host set before anything else — the vault's own check,
+ * the SDK's deprecated transport options no longer used.
  *
- * Since 2026-09-15 the listener also serves the 2026-07-28 revision: a request
+ * The listener also serves the 2026-07-28 revision: a request
  * carrying the per-request envelope is answered by a handler that builds the
  * vault's server per request from that request's token (no session, no
- * Mcp-Session-Id); the 2025-11-25 session path above is unchanged (design R1).
+ * Mcp-Session-Id); the 2025-11-25 session path above is unchanged.
  */
 export async function startMcpHttpServer(options: McpHttpServerOptions): Promise<McpHttpServer> {
   const { engine, onListenerError } = options;
@@ -173,7 +172,7 @@ export async function startMcpHttpServer(options: McpHttpServerOptions): Promise
   // fresh vault server per request from the token that request carried — the
   // pre-gate below verified it; the SDK verifies nothing itself. The legacy
   // (2025-11-25) leg keeps the session table; isLegacyRequest routes between
-  // them (design § 6.1, R1).
+  // them.
   const modernContext = new AsyncLocalStorage<ModernRequestContext>();
   const modernHandler = createMcpHandler(
     () => {
@@ -250,7 +249,7 @@ export async function startMcpHttpServer(options: McpHttpServerOptions): Promise
   }
 
   async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    // The listener's host allowlist answers first (R11/D61): a DNS-rebinding
+    // The listener's host allowlist answers first: a DNS-rebinding
     // request never reaches the path, the token gate or a session, and the
     // refusal names the parsed hostname only — the SDK's own wording, kept.
     const hostCheck = checkRequestHost(
@@ -376,7 +375,7 @@ export async function startMcpHttpServer(options: McpHttpServerOptions): Promise
         certManager,
         accessInterface: "mcp-http",
         // A dual-stack listener reports an IPv4 peer as `::ffff:127.0.0.1`;
-        // the row records the dotted form so one client is one value (D9).
+        // the row records the dotted form so one client is one value.
         ...(req.socket.remoteAddress !== undefined
           ? { remoteAddress: normalizeSocketPeer(req.socket.remoteAddress) }
           : {}),
@@ -451,7 +450,7 @@ export async function startMcpHttpServer(options: McpHttpServerOptions): Promise
   if (sweepTimer.unref) sweepTimer.unref();
 
   try {
-    // One row per listener (R4/B22), after the bind so it carries the bound
+    // One row per listener, after the bind so it carries the bound
     // port; an unwritable row undoes the bind — no record, no listener.
     engine.auditServerStart({
       transport: "http",

@@ -46,7 +46,7 @@ const ADMIN_CALLER = {
   principal_type: "agent",
   principal_id: "admin-agent",
   interface: "rest",
-  // R7 (v1.4.1): callerFromToken marks every admin-scoped token. The mark
+  // callerFromToken marks every admin-scoped token. The mark
   // exempts user-type callers only — this agent-type caller stays gated.
   admin_scope: true,
 };
@@ -152,9 +152,9 @@ describe("DELETE /api/v1/tokens/:jti", () => {
   });
 
   /**
-   * No expiry argument — the engine reads it from the issued-token registry
-   * (R9/C33-A). The caller follows the jti so the `token.revoke` row names the
-   * principal that asked for the revocation (R6).
+   * No expiry argument — the engine reads it from the issued-token registry.
+   * The caller follows the jti so the `token.revoke` row names the
+   * principal that asked for the revocation.
    */
   it("passes no expiry and attributes the revocation to the caller", async () => {
     await app.request("/api/v1/tokens/jti-1", { method: "DELETE", headers: AUTH });

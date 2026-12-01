@@ -21,7 +21,7 @@ import { GitInjector } from "./git-injector.js";
 import { expectAbsent, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
 /**
- * S1 (code review 2026-10-15): the caller's repository config — and the host's
+ * The caller's repository config — and the host's
  * system and global config — never sees the credential. Real git against a
  * smart-HTTP listener on 127.0.0.1 that answers every request 401 without the
  * Basic credential, so each pull and push here succeeds only when the
@@ -47,7 +47,7 @@ it("ssh-live tier: required legs fail instead of skipping when git is unresolvab
 
 // A dozen real git processes per row, so the budget is 120 s.
 describeGit(
-  "Git context — repository, system and global config never see the credential (S1)",
+  "Git context — repository, system and global config never see the credential",
   { timeout: 120_000 },
   () => {
     const injector = new GitInjector(null);
@@ -230,7 +230,7 @@ describeGit(
       }
     });
 
-    describe("pull (face b)", () => {
+    describe("pull", () => {
       it("no credential helper and no fsmonitor of the tree runs; its smudge filter and merge driver run without the credential", async () => {
         writeFileSync(join(wt, "m.evil"), "local\n");
         git(wt, "commit", "-q", "-am", "local");
@@ -306,7 +306,7 @@ describeGit(
       });
     });
 
-    describe("push (face b)", () => {
+    describe("push", () => {
       it("no credential helper or fsmonitor of the tree runs, and its http.proxy and extraHeader never see the push", async () => {
         git(wt, "pull", "-q", "--ff-only", bare, "main");
         writeFileSync(join(wt, "c.txt"), "pushed\n");
@@ -341,7 +341,7 @@ describeGit(
       });
     });
 
-    describe("push through the relay's after-check (C1 final fix X1)", () => {
+    describe("push through the relay's after-check", () => {
       it("a plain push passes the after-check end to end; -u is refused before any spawn and the remote does not move", async () => {
         git(wt, "fetch", "-q", bare, "main");
         git(wt, "reset", "-q", "--hard", "FETCH_HEAD");
@@ -371,7 +371,7 @@ describeGit(
       });
     });
 
-    describe("the credential-free local pull speaks no transport but file (C1 final fix X2)", () => {
+    describe("the credential-free local pull speaks no transport but file", () => {
       it("the local pull attempts no submodule fetch the tree's config asks for: it merges the remote, and the submodule's other host sees nothing", async () => {
         const subsrc = join(root, `subsrc-${String(Date.now())}`);
         git(root, "init", "-q", "-b", "main", subsrc);
@@ -402,7 +402,7 @@ describeGit(
       });
     });
 
-    describe("system and global config (face a)", () => {
+    describe("system and global config", () => {
       it("neither the system config nor a HOME .gitconfig — helper or proxy — is read, even with every name allowlisted", async () => {
         const home = mkdtempSync(join(root, "home-"));
         writeFileSync(

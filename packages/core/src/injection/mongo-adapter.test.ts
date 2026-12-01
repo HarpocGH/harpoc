@@ -165,7 +165,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("MongoAdapter connection config (SSRF pinning, spec §10.7)", () => {
+describe("MongoAdapter connection config (SSRF pinning)", () => {
   it("forces directConnection: true so the driver never dials undiscovered replica-set peers", async () => {
     await new MongoAdapter().execute(opts(), { ping: 1 });
     expect(mongoClientCalls[0]?.options.directConnection).toBe(true);
@@ -270,7 +270,7 @@ describe("MongoAdapter connection config (SSRF pinning, spec §10.7)", () => {
   });
 });
 
-describe("MongoAdapter timeouts (Task 10 carry-forward: bound the command, not just connect)", () => {
+describe("MongoAdapter timeouts (bound the command, not just connect)", () => {
   it("bounds the connect phase with connectTimeoutMS + serverSelectionTimeoutMS", async () => {
     await new MongoAdapter().execute(opts({ timeoutMs: 4242 }), { ping: 1 });
     const cfg = mongoClientCalls[0]?.options;
@@ -560,7 +560,7 @@ describe("MongoAdapter one budget from client construction to the command's end,
   });
 });
 
-describe("MongoAdapter command execution + result normalization (spec §10.7)", () => {
+describe("MongoAdapter command execution + result normalization", () => {
   it("runs the command document via db.command() on the named database", async () => {
     await new MongoAdapter().execute(opts({ database: "app_db" }), { ping: 1 });
     expect(dbCalls).toEqual(["app_db"]);

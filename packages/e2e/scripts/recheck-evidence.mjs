@@ -3,7 +3,7 @@
 // INIT_CWD; the process cwd under bare node), and defaults to this package's
 // evidence/run.jsonl. Exits 1 on an inconsistency, and — under --require-calls —
 // when any record carries no `calls` or carries a truncated or elided one: a
-// committed pair since 2026-10-15 must be re-checkable whole on every record.
+// committed pair must now be re-checkable whole on every record.
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readJsonl, recheck, renderRecheck } from "./recheck.mjs";

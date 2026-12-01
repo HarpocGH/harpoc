@@ -440,7 +440,7 @@ describe("DatabaseInjector", () => {
     expect(JSON.stringify(res.rows)).toContain("[REDACTED]");
   });
 
-  // L1: column names and the command tag are endpoint-authored, so an alias
+  // Column names and the command tag are endpoint-authored, so an alias
   // (`SELECT 1 AS "<credential>"`) put the value where no redactor looked while
   // the same string in a row value was redacted.
   it("redacts the credential from a column name", async () => {
@@ -541,7 +541,7 @@ describe("DatabaseInjector", () => {
     expect(JSON.stringify(res.rows)).toContain("a value about nothing");
   });
 
-  it("an explicit port overrides the port embedded in host — allowlisted and dialed at it (I22)", async () => {
+  it("an explicit port overrides the port embedded in host — allowlisted and dialed at it", async () => {
     const mock = new MockAdapter({ rows: [] });
     await injector(mock).executeWithSecret(
       action({ host: "8.8.8.8:1111", port: 2222 }),
@@ -578,7 +578,7 @@ describe("DatabaseInjector", () => {
     ).rejects.toMatchObject({ code: ErrorCode.INVALID_DATABASE_CONFIG });
   });
 
-  describe("SQL params reach the driver's query call by value (I21)", () => {
+  describe("SQL params reach the driver's query call by value", () => {
     const params = [42, "o'brien", null, true];
 
     it("postgresql: the params array is pg's second query argument", async () => {
@@ -619,10 +619,10 @@ describe("DatabaseInjector", () => {
     expect(res.rows.length).toBeLessThanOrEqual(10_000);
   });
 
-  // H5: the byte-cap loop halved with Math.ceil, so a single row larger than the
+  // The byte-cap loop halved with Math.ceil, so a single row larger than the
   // cap never shrank and the loop spun forever. It is synchronous, so this hung
   // the whole vault process — reachable with one agent-chosen query.
-  describe("byte cap always terminates (H5)", () => {
+  describe("byte cap always terminates", () => {
     const oversized = (n: number): string => "x".repeat(MAX_DB_RESULT_BYTES + n);
 
     it("drops a single row that exceeds the byte cap on its own", async () => {

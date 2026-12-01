@@ -27,16 +27,16 @@ export interface CreateMcpServerOptions {
   launchToken?: string;
   /**
    * Explicitly accept the unrestricted local full-access mode when no launch
-   * token is provided (thesis alignment V3: the handle+token pair is the
+   * token is provided (the handle+token pair is the
    * access model, so tokenless operation must be a deliberate operator
    * decision, never a silent default). Without a token and without this flag,
    * construction throws TOKEN_REQUIRED. Set only by the stdio entry points'
    * --allow-tokenless flag — the Streamable HTTP transport always carries a
    * per-request token and never sets it.
    *
-   * Taking this branch writes the `tokenless: true` `server.start` row (W6) and
+   * Taking this branch writes the `tokenless: true` `server.start` row and
    * fails closed if that row cannot be written; a token-bearing stdio start
-   * writes the `tokenless: false` row the same way (R4/B22).
+   * writes the `tokenless: false` row the same way.
    */
   allowTokenless?: boolean;
   /** Shared across per-session servers (Streamable HTTP) so limits span sessions. */
@@ -66,14 +66,14 @@ export interface CreateMcpServerOptions {
   /**
    * Socket peer of the session's connection — set by the Streamable HTTP
    * listener per session, stamped on the derived caller as `remote_address`
-   * and landing in `ip_address` (E75i). Never set for stdio.
+   * and landing in `ip_address`. Never set for stdio.
    */
   remoteAddress?: string;
 }
 
 /**
- * The OAuth manager an MCP host runs with: MCP never drives the browser leg
- * (D1) — the CLI does — and a background flow's failure is reported on stderr,
+ * The OAuth manager an MCP host runs with: MCP never drives the browser leg —
+ * the CLI does — and a background flow's failure is reported on stderr,
  * never through the model's channel. Exported so the Streamable HTTP transport
  * can share ONE instance across its per-session servers: the manager owns the
  * in-flight device-code polls, which must stay cancellable across sessions.
@@ -127,7 +127,7 @@ function resolveScopeGuard(options: CreateMcpServerOptions, rateLimiter: RateLim
       throw err;
     }
     if (accessInterface === "mcp") {
-      // One row per stdio process start (R4/B22), before the guard and the
+      // One row per stdio process start, before the guard and the
       // server like the waiver: no record, no server. The Streamable HTTP
       // listener writes its own row at bind and builds a server per session,
       // none of which is a start.
@@ -140,7 +140,7 @@ function resolveScopeGuard(options: CreateMcpServerOptions, rateLimiter: RateLim
     }
     // Revocation is re-consulted per call: this token is verified once, here,
     // and the server it launches can outlive the operator's decision to revoke
-    // it (H7). The HTTP transport re-verifies per request and needs no hook.
+    // it. The HTTP transport re-verifies per request and needs no hook.
     const guard = new ScopeGuard(
       token,
       accessInterface,
@@ -155,7 +155,7 @@ function resolveScopeGuard(options: CreateMcpServerOptions, rateLimiter: RateLim
   }
   if (options.allowTokenless) {
     // The waiver goes into the tamper-evident trail before anything else
-    // happens (W6): a failed write must leave neither a warning on stderr nor
+    // happens: a failed write must leave neither a warning on stderr nor
     // a constructed server behind — no record, no unrestricted server.
     engine.auditServerStart({
       transport: "stdio",
@@ -249,7 +249,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
  * The stdio launchers' factory: the launch gate runs once, here, and every
  * call builds a fresh instance over the same guard and shared parts — so the
  * SDK's stdio entry can discard its discover-probe instance and pin a fresh
- * one without closing and reconnecting a singleton (P3-24).
+ * one without closing and reconnecting a singleton.
  */
 export function createStdioServerFactory(options: CreateMcpServerOptions): () => McpServer {
   const rateLimiter = options.rateLimiter ?? new RateLimiter();

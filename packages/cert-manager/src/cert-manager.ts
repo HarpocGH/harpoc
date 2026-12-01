@@ -108,7 +108,7 @@ export interface RenewOptions {
   /**
    * The handle the interface resolved `secretId` from. Threaded into every
    * engine read and the write so a policy refusal names it exactly as an
-   * unknown handle would (R5).
+   * unknown handle would.
    */
   handle?: string;
 }
@@ -192,14 +192,14 @@ export class CertManager {
    * A rate-limited or unavailable CA surfaces as a terminal CERT_ACME_FAILED:
    * backoff belongs to the RenewalScheduler, not to a single issuance. Every
    * issuance registers its own ACME account (one per certificate, kept
-   * encrypted beside it — C44 KEEP), which meets Let's Encrypt's "10 new
+   * encrypted beside it), which meets Let's Encrypt's "10 new
    * accounts per IP per 3 hours" limit at the eleventh issuance from one host
    * in that window; a shared, KEK-wrapped account per directory URL is
    * deferred until multi-certificate issuance from one host is a demonstrated
    * use case.
    *
    * The ACME account travels inside the certificate import and commits in the
-   * same transaction as the certificate row (E86b): a crash, or a session TTL
+   * same transaction as the certificate row: a crash, or a session TTL
    * expiring during a long order, leaves either a complete ACME-issued
    * certificate or nothing — never a certificate the renewal daemon can no
    * longer re-order.
@@ -281,7 +281,7 @@ export class CertManager {
    * half-attempted — only http-01 can be solved without an operator.
    *
    * `options.caller` threads a token-derived identity into every engine read
-   * and the write, so per-secret access policies apply (V1); omitting it is the
+   * and the write, so per-secret access policies apply; omitting it is the
    * trusted local path the scheduler uses.
    */
   async renewCertificate(secretId: string, options?: RenewOptions): Promise<CertificateStatus> {

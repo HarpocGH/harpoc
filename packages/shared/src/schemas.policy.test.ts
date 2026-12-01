@@ -49,7 +49,7 @@ describe("injectionPolicyInputSchema", () => {
     );
   });
 
-  it("ssh_agent_socket defaults to false, round-trips true and refuses a non-boolean (B3)", () => {
+  it("ssh_agent_socket defaults to false, round-trips true and refuses a non-boolean", () => {
     expect(injectionPolicyInputSchema.parse({}).ssh_agent_socket).toBe(false);
     const enabled = injectionPolicyInputSchema.parse({ ssh_agent_socket: true });
     expect(enabled.ssh_agent_socket).toBe(true);
@@ -60,7 +60,7 @@ describe("injectionPolicyInputSchema", () => {
     expect(injectionPolicyInputSchema.safeParse({ ssh_agent_socket: 1 }).success).toBe(false);
   });
 
-  it("proxy defaults to false, round-trips true and refuses a non-boolean (B2)", () => {
+  it("proxy defaults to false, round-trips true and refuses a non-boolean", () => {
     expect(injectionPolicyInputSchema.parse({}).proxy).toBe(false);
     const enabled = injectionPolicyInputSchema.parse({ proxy: true });
     expect(enabled.proxy).toBe(true);
@@ -135,7 +135,7 @@ describe("injectionPolicyInputSchema", () => {
     expect(() => injectionPolicyInputSchema.parse({ response_header_allowlist: [""] })).toThrow();
   });
 
-  it("refuses __proto__ in env_allowlist and in response_header_allowlist, naming the entry (S11)", () => {
+  it("refuses __proto__ in env_allowlist and in response_header_allowlist, naming the entry", () => {
     const env = injectionPolicyInputSchema.safeParse({ env_allowlist: ["PATH", "__proto__"] });
     expect(env.success ? "" : renderSchemaIssues(env.error)).toBe(
       "env_allowlist.1: Invalid environment variable name",
@@ -158,7 +158,7 @@ describe("injectionPolicyInputSchema", () => {
     expect(parsed.response_header_allowlist).toEqual(names);
   });
 
-  it("refuses an unknown key, naming it (strict — D2c)", () => {
+  it("refuses an unknown key, naming it (strict)", () => {
     const parsed = injectionPolicyInputSchema.safeParse({ network_isolaton: true });
     expect(parsed.success).toBe(false);
     if (!parsed.success) {
@@ -177,7 +177,7 @@ describe("injectionPolicyInputSchema", () => {
   });
 });
 
-describe("injectionPolicySchema (the stored-blob shape, R2/C43)", () => {
+describe("injectionPolicySchema (the stored-blob shape)", () => {
   const complete = {
     url_allowlist: ["https://api.example.com/*"],
     command_allowlist: ["/usr/bin/gh"],
@@ -211,7 +211,7 @@ describe("injectionPolicySchema (the stored-blob shape, R2/C43)", () => {
     }
   });
 
-  it("refuses a missing proxy, naming it — the read-side default lives in core, never here (B2)", () => {
+  it("refuses a missing proxy, naming it — the read-side default lives in core, never here", () => {
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     const { proxy: _dropped, ...partial } = complete;
     const result = injectionPolicySchema.safeParse(partial);
@@ -221,7 +221,7 @@ describe("injectionPolicySchema (the stored-blob shape, R2/C43)", () => {
     }
   });
 
-  it("refuses a missing ssh_agent_socket, naming it — the read-side default lives in core, never here (B3)", () => {
+  it("refuses a missing ssh_agent_socket, naming it — the read-side default lives in core, never here", () => {
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     const { ssh_agent_socket: _dropped, ...partial } = complete;
     const result = injectionPolicySchema.safeParse(partial);
@@ -355,7 +355,7 @@ describe("setInjectionPolicyRequestSchema", () => {
   });
 
   it.each(Object.keys(injectionPolicySchema.shape))(
-    "refuses a body omitting %s, naming the field (R3)",
+    "refuses a body omitting %s, naming the field",
     (field) => {
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
       const { [field]: _omitted, ...partial } = complete as Record<string, unknown>;
@@ -367,7 +367,7 @@ describe("setInjectionPolicyRequestSchema", () => {
     },
   );
 
-  it("requires proxy on the wire — a body without it is refused naming proxy alone (R3, B2)", () => {
+  it("requires proxy on the wire — a body without it is refused naming proxy alone", () => {
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     const { proxy: _omitted, ...elevenFields } = complete;
     const wire = setInjectionPolicyRequestSchema.safeParse(elevenFields);
@@ -375,7 +375,7 @@ describe("setInjectionPolicyRequestSchema", () => {
     if (!wire.success) expect(wire.error.issues.map((i) => i.path.join("."))).toEqual(["proxy"]);
   });
 
-  it("requires ssh_agent_socket on the wire — a body without it is refused naming ssh_agent_socket alone (R3, B3)", () => {
+  it("requires ssh_agent_socket on the wire — a body without it is refused naming ssh_agent_socket alone", () => {
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     const { ssh_agent_socket: _omitted, ...twelveFields } = complete;
     const wire = setInjectionPolicyRequestSchema.safeParse(twelveFields);
@@ -525,7 +525,7 @@ describe("accessPolicyInputSchema", () => {
     ).toThrow();
   });
 
-  it("refuses an agent-type principal_id that is not a valid agent name (C34)", () => {
+  it("refuses an agent-type principal_id that is not a valid agent name", () => {
     const base = { permissions: ["read"] as const, principal_type: "agent" as const };
     expect(accessPolicyInputSchema.safeParse({ ...base, principal_id: "a b" }).success).toBe(false);
     expect(accessPolicyInputSchema.safeParse({ ...base, principal_id: "svc-1" }).success).toBe(
@@ -552,13 +552,13 @@ describe("connectionConfigSchema", () => {
     expect(connectionConfigSchema.safeParse({ git: {} }).success).toBe(false);
   });
 
-  it("accepts an http group carrying a CA PEM alone (D2h)", () => {
+  it("accepts an http group carrying a CA PEM alone", () => {
     const parsed = connectionConfigSchema.safeParse({ http: { ca_pem: CA } });
     expect(parsed.success).toBe(true);
     if (parsed.success) expect(parsed.data.http).toEqual({ ca_pem: CA });
   });
 
-  it("refuses an http group without ca_pem (D2h)", () => {
+  it("refuses an http group without ca_pem", () => {
     expect(connectionConfigSchema.safeParse({ http: {} }).success).toBe(false);
   });
 

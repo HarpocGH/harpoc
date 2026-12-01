@@ -436,7 +436,7 @@ describe("audit trail completeness", () => {
   });
 });
 
-describe("the trail's own reads write their vault.read row (A3)", () => {
+describe("the trail's own reads write their vault.read row", () => {
   const VALUE = new Uint8Array(Buffer.from("v"));
   const READER: CallerContext = {
     principal_type: "agent",
@@ -652,7 +652,7 @@ describe("the trail's own reads write their vault.read row (A3)", () => {
     },
   );
 
-  it("a foreign anchor is refused INVALID_INPUT before the row: the refusal writes none (U-7)", async () => {
+  it("a foreign anchor is refused INVALID_INPUT before the row: the refusal writes none", async () => {
     const anchor = engine.getAuditChainTail(READER);
     const foreign = { ...(anchor as NonNullable<typeof anchor>), vault_id: "someone-elses-vault" };
     const before = rowCount();
@@ -664,7 +664,7 @@ describe("the trail's own reads write their vault.read row (A3)", () => {
     expect(rowCount()).toBe(before);
   });
 
-  it("a scoped reader sees no vault.read row, another reader's or its own, while the unscoped reader's next page holds them (A-2)", () => {
+  it("a scoped reader sees no vault.read row, another reader's or its own, while the unscoped reader's next page holds them", () => {
     engine.queryAudit({}, undefined, UNSCOPED);
     const nameReader: CallerContext = {
       principal_type: "agent",

@@ -33,7 +33,7 @@ vi.mock("redis", () => ({
   }),
 }));
 
-// v1.3 T11: a functional (not throwing) mongodb fake — used both for the
+// A functional (not throwing) mongodb fake — used both for the
 // lazy-load pin (asserting it is NEVER constructed for a non-mongodb action)
 // and for a real end-to-end dispatch test proving `defaultDbCommandAdapters()`
 // now routes engine `mongodb` through the wired `MongoAdapter`, not just a
@@ -133,9 +133,9 @@ vi.mock("pg", () => ({
   },
 }));
 
-// v1.3 T10: redis dispatch routes engine `redis` through the DbCommandAdapter
+// The redis dispatch routes engine `redis` through the DbCommandAdapter
 // seam (`action.command`) rather than the SQL adapter's connect().query()
-// path — this REPLACES Task 1's interim shim (which threw INVALID_DATABASE_CONFIG
+// path — this REPLACES the interim shim (which threw INVALID_DATABASE_CONFIG
 // for every engine, since no engine could carry a schema-valid `command` yet).
 describe("DatabaseInjector redis dispatch", () => {
   it("routes engine redis to the command adapter with the action's command array, never touching the SQL adapters", async () => {
@@ -373,11 +373,11 @@ describe("DatabaseInjector — an unparsed caller's redis action is judged befor
   );
 });
 
-// v1.3 T11: mongodb dispatch mirrors the redis dispatch above, but exercised
+// The mongodb dispatch mirrors the redis dispatch above, but exercised
 // against the REAL `defaultDbCommandAdapters()` (i.e. no hand-registered mock
 // command adapter) to prove the actual wiring: `defaultDbCommandAdapters()`
 // now constructs a `MongoAdapter` for engine `mongodb`, and the shared
-// dispatch logic (COMMAND_ENGINES already included mongodb since Task 10)
+// dispatch logic (COMMAND_ENGINES already included mongodb)
 // reaches it end to end.
 const NON_DOCUMENT_COMMANDS: ReadonlyArray<readonly [string, unknown]> = [
   ["null", null],
@@ -386,7 +386,7 @@ const NON_DOCUMENT_COMMANDS: ReadonlyArray<readonly [string, unknown]> = [
   ["an array", ["ping"]],
 ];
 
-describe("DatabaseInjector mongodb dispatch (Task 11 wiring)", () => {
+describe("DatabaseInjector mongodb dispatch wiring", () => {
   function mongoAction(overrides: Partial<DatabaseAction> = {}): DatabaseAction {
     return {
       type: "database",

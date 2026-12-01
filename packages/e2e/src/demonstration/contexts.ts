@@ -338,7 +338,7 @@ const MCP_HTTP_DOWNSTREAM_2026_ARM: ContextArm = {
   },
 };
 
-/** mcp (stdio downstream) — the D10 variant: real framing, interpreter gate. */
+/** mcp (stdio downstream) — the stdio variant: real framing, interpreter gate. */
 const STDIO_DOWNSTREAM_SERVER = "e2e-stdio-downstream";
 /**
  * Kept byte-identical in `fixtures/mcp/downstream-server.mjs`, which cannot
@@ -556,7 +556,7 @@ const SSH_ARM: ContextArm = {
 
 /**
  * The eight context arms the demonstration loop runs against every surface.
- * Six are the matrix's contexts; the other two are the D10 stdio-downstream
+ * Six are the matrix's contexts; the other two are the stdio-downstream
  * variant of `mcp` and its 2026-07-28 http variant, reported as transport
  * coverage rather than as matrix cells.
  */

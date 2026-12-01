@@ -33,7 +33,7 @@ function declared(contentLength: string, body: string | null): Context<HarpocEnv
 const TOO_LARGE = { error: ErrorCode.INVALID_INPUT, message: "Request body too large" };
 const TOO_LARGE_THROWN = { code: ErrorCode.INVALID_INPUT, message: "Request body too large" };
 
-describe("readJsonBody — the request-body cap (P1F-7)", () => {
+describe("readJsonBody — the request-body cap", () => {
   it("refuses a declared Content-Length over the cap before reading", async () => {
     await expect(
       readJsonBody(declared(String(MAX_REQUEST_BODY_BYTES + 1), "{}")),
@@ -132,7 +132,7 @@ function postChunked(
   });
 }
 
-describe("readJsonBody — the cap over a real socket (P1c-30)", () => {
+describe("readJsonBody — the cap over a real socket", () => {
   it("refuses a chunked body one byte over the cap", async () => {
     const listener = await listen();
     try {

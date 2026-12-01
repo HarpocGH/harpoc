@@ -114,7 +114,7 @@ export const SQLITE_PRAGMAS = {
 
 export const VAULT_VERSION = "1.5.0";
 /**
- * The oldest `vault_version` this binary opens (R2, 2026-08-30): v1.5 runs on
+ * The oldest `vault_version` this binary opens: v1.5 runs on
  * a single baseline schema and cannot upgrade a vault from the 1.0–1.4 line.
  * Stays at 1.5.0 while VAULT_VERSION advances through 1.5.x — a one-time
  * reset, not a stamp that must match.
@@ -135,8 +135,8 @@ export const VAULT_AUDIT_ENABLED = true;
 
 export const DEFAULT_HTTP_TIMEOUT_MS = 30_000; // 30 seconds
 export const MAX_HTTP_RESPONSE_BYTES = 4_194_304; // 4 MiB — equals core's MAX_STRUCTURAL_CHARS, so a capped body never skips the structural redaction pass
-export const MAX_REQUEST_BODY_BYTES = 4_194_304; // 4 MiB — the REST and MCP listeners' request-body cap (P1F-7, 2026-09-23)
-export const MAX_UNIX_SOCKET_PATH_BYTES = 107; // unix(7): Linux's sun_path is 108 bytes, the terminating NUL included — maxUnixSocketPathBytes's bound for every platform string but darwin and the three BSDs (RA-6, X-3)
+export const MAX_REQUEST_BODY_BYTES = 4_194_304; // 4 MiB — the REST and MCP listeners' request-body cap
+export const MAX_UNIX_SOCKET_PATH_BYTES = 107; // unix(7): Linux's sun_path is 108 bytes, the terminating NUL included — maxUnixSocketPathBytes's bound for every platform string but darwin and the three BSDs
 export const MAX_UNIX_SOCKET_PATH_BYTES_DARWIN = 103; // unix(4) on darwin, FreeBSD, OpenBSD and NetBSD: sun_path is 104 bytes, the terminating NUL included
 
 // -- Process execution / use_secret defaults ---------------------------------
@@ -150,13 +150,13 @@ export const MAX_PROCESS_ARGS = 256;
 export const DEFAULT_MCP_TIMEOUT_MS = 30_000; // per tools/call
 export const MCP_INIT_TIMEOUT_MS = 15_000; // connect + initialize handshake
 export const MCP_SHUTDOWN_TIMEOUT_MS = 5_000; // graceful close budget on session end
-export const MCP_IDLE_TTL_MS = 10 * 60 * 1_000; // a downstream child no use has touched (E73)
-export const MCP_IDLE_SWEEP_INTERVAL_MS = 30 * 1_000; // idle-sweep cadence (E73)
+export const MCP_IDLE_TTL_MS = 10 * 60 * 1_000; // a downstream child no use has touched
+export const MCP_IDLE_SWEEP_INTERVAL_MS = 30 * 1_000; // idle-sweep cadence
 export const MAX_MCP_RESULT_BYTES = 1_048_576; // 1 MiB serialized tool result
 export const MAX_MCP_STDERR_BYTES = 65_536; // capped downstream stderr ring (audit only)
 // Two slices of the ring's text, in UTF-16 code units (`String.prototype.slice`).
 // They chain — line ≤ tail ≤ ring — because the wrapper-failure line reaches a
-// VaultError message through the crash row's treatment (I1, 2026-09-10), whose
+// VaultError message through the crash row's treatment, whose
 // tail slice must stay a no-op on that head-anchored line. The third link crosses
 // units (the ring is bytes), conservative: a string decoded from the ring has at
 // most as many code units as the ring has bytes. The line is the tightest of the
@@ -211,7 +211,7 @@ export function AAD_OAUTH_REFRESH_TOKEN(secretId: string): string {
   return `oauth-refresh-token:${secretId}`;
 }
 
-// -- AAD for certificate encrypted fields (v1.1 Phase 9) ----------------------
+// -- AAD for certificate encrypted fields (v1.1) ------------------------------
 
 export function AAD_CERT_PRIVATE_KEY(secretId: string): string {
   return `cert-private-key:${secretId}`;
@@ -270,7 +270,7 @@ export const DEFAULT_SMTP_STARTTLS_PORT = 587;
 export const DEFAULT_IMAP_PORT = 993;
 export const MAX_IMAP_FETCH_UIDS = 100;
 
-// -- SFTP render (2026-11-24) --------------------------------------------------
+// -- SFTP render ---------------------------------------------------------------
 
 export const MAX_RENDER_ENTRIES = 16;
 export const MAX_RENDER_TEMPLATE_BYTES = 16_384;

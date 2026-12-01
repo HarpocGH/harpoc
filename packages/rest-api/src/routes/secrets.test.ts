@@ -37,7 +37,7 @@ describe("secret routes", () => {
       expect(engine.listSecrets).toHaveBeenCalledWith("myproj", expect.anything());
     });
 
-    // W2: enumeration is engine-gated by the `list` permission, so the route
+    // Enumeration is engine-gated by the `list` permission, so the route
     // must hand over the caller — without it a policy-gated secret's metadata
     // row stays enumerable to any list-scoped token.
     it("passes the token-derived caller to listSecrets", async () => {
@@ -234,7 +234,7 @@ describe("secret routes", () => {
       expect(res.status).toBe(400);
     });
 
-    // L7: `Buffer.from(x, "base64")` discards invalid characters silently, so a
+    // `Buffer.from(x, "base64")` discards invalid characters silently, so a
     // malformed value irreversibly rotated the credential to garbage while the
     // route answered 200 {rotated:true}. The create route validated; this did not.
     it("rejects a non-base64 value before the engine is touched", async () => {
@@ -259,7 +259,7 @@ describe("secret routes", () => {
       expect(engine.rotateSecret).not.toHaveBeenCalled();
     });
 
-    it("refuses an empty value with a 400 naming value before the engine is touched (TC-18)", async () => {
+    it("refuses an empty value with a 400 naming value before the engine is touched", async () => {
       const res = await app.request("/api/v1/secrets/test-key/rotate", {
         method: "POST",
         headers: { ...AUTH, "content-type": "application/json" },

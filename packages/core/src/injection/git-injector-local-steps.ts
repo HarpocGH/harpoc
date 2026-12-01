@@ -34,9 +34,9 @@ export const GIT_HOOK_EVENTS: readonly string[] = [
 export const NO_ALTERNATE_REFS = ": no alternate refs";
 
 /**
- * A8's `-c` block, behind the forced configuration on the local fetch, the
- * local pull and a clone's local step alone: four of its keys would list
- * themselves in A7's listing.
+ * The local steps' `-c` block, behind the forced configuration on the local
+ * fetch, the local pull and a clone's local step alone: four of its keys would
+ * list themselves in the configuration listing.
  */
 export function localStepConfig(nullDevice: string): string[] {
   return [
@@ -79,7 +79,7 @@ export const LOCAL_PULL_SWITCHES = [
 
 /**
  * git's `local_repo_env` at v2.32.0 and v2.56.1, the names that name a
- * program or a file for git, and `GIT_REFERENCE_BACKEND` (G3-10, P-3).
+ * program or a file for git, and `GIT_REFERENCE_BACKEND`.
  */
 const REPOSITORY_VARIABLES = new Set([
   "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -122,7 +122,7 @@ export function removeRepositoryVariables(env: Record<string, string>): Record<s
   return env;
 }
 
-/** Writes A8's six variables of the local environment over whatever stands there; returns `env`. */
+/** Writes the six variables of the local environment over whatever stands there; returns `env`. */
 export function writeLocalStepVariables(env: Record<string, string>): Record<string, string> {
   env.GIT_ALLOW_PROTOCOL = "file";
   env.GIT_ASKPASS = "";
@@ -135,7 +135,7 @@ export function writeLocalStepVariables(env: Record<string, string>): Record<str
 
 /**
  * The keys of a repository's own configuration that start a program or
- * redirect the local step (A7), holding no text of the caller. Lower case
+ * redirect the local step, holding no text of the caller. Lower case
  * alone: git lower-cases a pattern only up to its first dot and from its last.
  */
 export const OWN_CONFIG_PATTERN =

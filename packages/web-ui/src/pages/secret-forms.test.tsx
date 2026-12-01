@@ -236,8 +236,8 @@ describe("RotateForm", () => {
   });
 
   it("refuses to rotate to an empty value", () => {
-    // The API refuses an empty value too (400, SCHEMA_VALIDATION_ERROR —
-    // TC-18); the form disables Rotate so it never sends one.
+    // The API refuses an empty value too (400, SCHEMA_VALIDATION_ERROR); the
+    // form disables Rotate so it never sends one.
     render(
       <RotateForm
         api={{ rotateSecret: vi.fn() } as unknown as ApiClient}
@@ -482,7 +482,7 @@ describe("PolicyEditor", () => {
     expect(body["imap_read_only"]).toBe(true);
   });
 
-  it("edits strict_tree_exit as a checkbox and sends it on save (2026-09-10)", async () => {
+  it("edits strict_tree_exit as a checkbox and sends it on save", async () => {
     const put = vi.fn().mockResolvedValue(undefined);
     render(
       <PolicyEditor
@@ -500,7 +500,7 @@ describe("PolicyEditor", () => {
     expect((put.mock.calls[0]?.[1] as Record<string, unknown>)["strict_tree_exit"]).toBe(true);
   });
 
-  it("edits proxy as a checkbox from the stored value and sends it in the whole policy (B2)", async () => {
+  it("edits proxy as a checkbox from the stored value and sends it in the whole policy", async () => {
     const put = vi.fn().mockResolvedValue(undefined);
     render(
       <PolicyEditor
@@ -538,7 +538,7 @@ describe("PolicyEditor", () => {
     ]);
   });
 
-  it("an absent proxy reads as unchecked and is saved as false (B2)", async () => {
+  it("an absent proxy reads as unchecked and is saved as false", async () => {
     const put = vi.fn().mockResolvedValue(undefined);
     render(
       <PolicyEditor
@@ -555,7 +555,7 @@ describe("PolicyEditor", () => {
     expect((put.mock.calls[0]?.[1] as Record<string, unknown>)["proxy"]).toBe(false);
   });
 
-  it("edits ssh_agent_socket as a checkbox from the stored value and sends it in the whole policy (B3)", async () => {
+  it("edits ssh_agent_socket as a checkbox from the stored value and sends it in the whole policy", async () => {
     const put = vi.fn().mockResolvedValue(undefined);
     render(
       <PolicyEditor
@@ -593,7 +593,7 @@ describe("PolicyEditor", () => {
     ]);
   });
 
-  it("an absent ssh_agent_socket reads as unchecked and is saved as false (B3)", async () => {
+  it("an absent ssh_agent_socket reads as unchecked and is saved as false", async () => {
     const put = vi.fn().mockResolvedValue(undefined);
     render(
       <PolicyEditor

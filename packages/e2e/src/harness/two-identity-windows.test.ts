@@ -204,7 +204,7 @@ describe("what either account runs carries the marker, so the teardown's sweep r
     expect(agentDriverArgv(driverFile)).toEqual([process.execPath, driverFile, B7_MARKER]);
   });
 
-  it("removes the run's root as the vault account with one node one-liner — rmSync in the X-1 form on its argument, the marker last", () => {
+  it("removes the run's root as the vault account with one node one-liner — a retrying rmSync on its argument, the marker last", () => {
     const root = "C:\\ProgramData\\harpoc\\vault\\harpoc-b7-ab12";
     expect(nodeOneLiner(REMOVE_TREE, root)).toEqual([
       process.execPath,

@@ -158,7 +158,7 @@ export class SshInjector {
       // A pinned-key mismatch (or unknown host) is a security rejection, not a result.
       if (isHostKeyFailure(r.stderr)) {
         // Carries the isolation posture like every other post-spawn row —
-        // filtering the trail on it must not miss the denials (review fix F8).
+        // filtering the trail on it must not miss the denials.
         this.audit(
           action,
           secretId,

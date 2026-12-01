@@ -151,7 +151,7 @@ export interface HttpInjectorRequest {
    * follow_redirects mode is active.
    */
   urlAllowlist?: string[];
-  /** A private CA (PEM) the per-call dispatcher trusts — and the only one it trusts — for this request and its redirects; the default store is replaced for that dispatcher — `http.ca_pem` (D2h, 2026-09-23; D1d-2, 2026-09-24). */
+  /** A private CA (PEM) the per-call dispatcher trusts — and the only one it trusts — for this request and its redirects; the default store is replaced for that dispatcher — `http.ca_pem`. */
   caPem?: string;
 }
 
@@ -267,7 +267,7 @@ export class HttpInjector {
       }
 
       // Value + encodings redaction (I2a) — the injector's own, so the flag
-      // lands on the row it writes (E70); skipped only under the policy-gated
+      // lands on the row it writes; skipped only under the policy-gated
       // `full` opt-out.
       let sanitized = false;
       if ((request.responseMode ?? "filtered") !== "full") {
@@ -297,7 +297,7 @@ export class HttpInjector {
 
       return response;
     } catch (rawErr) {
-      // No injector-thrown message may carry the credential to the agent (H2):
+      // No injector-thrown message may carry the credential to the agent:
       // redirect targets and driver messages are attacker-influenced text, and
       // a thrown message reaches the model through the MCP tool result and the
       // REST error body without passing any result-shaped redaction.
@@ -438,7 +438,7 @@ export class HttpInjector {
         } catch {
           // Origin only, never the full URL: the hop is authored by the endpoint
           // that just received the credential, so its path and query are
-          // attacker-controlled and can carry the value back (H2).
+          // attacker-controlled and can carry the value back.
           throw new VaultError(
             ErrorCode.REDIRECT_POLICY_VIOLATION,
             vaultText`Redirect target blocked: ${outside(redirectUrl.origin, subject.values)}`,
@@ -519,7 +519,7 @@ export class HttpInjector {
       responseHeaders[key] = value;
     });
 
-    // Bounded read (E80): past `MAX_HTTP_RESPONSE_BYTES` the body is refused,
+    // Bounded read: past `MAX_HTTP_RESPONSE_BYTES` the body is refused,
     // never truncated — a cut mid-string can split an echoed credential past
     // the redactor. The thrown VaultError lands in `executeWithSecret`'s own
     // catch, which writes the failed row.

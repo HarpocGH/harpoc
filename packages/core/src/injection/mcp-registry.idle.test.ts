@@ -7,18 +7,18 @@ import { fakeEntry, recordingLogger } from "./__fixtures__/mcp-downstream.js";
 const TTL = 1_000;
 const SWEEP = 100;
 
-describe("McpConnectionRegistry — idle TTL defaults (E73)", () => {
+describe("McpConnectionRegistry — idle TTL defaults", () => {
   it("defaults: ten minutes idle, a thirty-second sweep", () => {
     expect(MCP_IDLE_TTL_MS).toBe(600_000);
     expect(MCP_IDLE_SWEEP_INTERVAL_MS).toBe(30_000);
   });
 });
 
-// E73: a downstream child holds the injected credential in its environment for
+// A downstream child holds the injected credential in its environment for
 // as long as it lives. Nothing bounded that lifetime between uses — a child
 // spawned once stayed until the session ended. These run on fake timers: the
 // sweep is an unref'd interval and Date.now() is the clock it reads.
-describe("McpConnectionRegistry — idle TTL (E73)", () => {
+describe("McpConnectionRegistry — idle TTL", () => {
   let registry: McpConnectionRegistry;
 
   beforeEach(() => {

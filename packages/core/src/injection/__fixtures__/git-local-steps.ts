@@ -1,5 +1,5 @@
 /**
- * The pinned copy of A8's switches: the 28 section headings of git's
+ * The pinned copy of the local steps' switches: the 28 section headings of git's
  * `Documentation/githooks.adoc` at tag v2.56.1, in the file's order; the 76
  * words every local step carries behind the forced configuration; the nine
  * names the vault writes into the local environment, with their values.
@@ -140,7 +140,7 @@ export const LOCAL_STEP_VARIABLES = [
   "GIT_NO_LAZY_FETCH",
 ];
 
-/** git's repository variables (G3-10 as § 12 amends it): 25 names. */
+/** git's repository variables: 25 names. */
 export const REPOSITORY_VARIABLES = [
   "GIT_ALTERNATE_OBJECT_DIRECTORIES",
   "GIT_CONFIG",

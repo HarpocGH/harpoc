@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCode, VaultError } from "./errors.js";
 import { RateLimiter } from "./rate-limiter.js";
 
-/** The limiter's private bucket map, read through the cast the L8 rows use. */
+/** The limiter's private bucket map, read through the cast the eviction-sweep rows use. */
 function bucketsOf(limiter: RateLimiter): Map<string, unknown> {
   return (limiter as unknown as { secretBuckets: Map<string, unknown> }).secretBuckets;
 }

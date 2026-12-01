@@ -30,7 +30,7 @@ function get(echo: TlsEcho, path: string, headers: Record<string, string> = {}):
 }
 
 /**
- * The in-process TLS echo the model-B proxy rows broker to (RD-B6-3): the fleet
+ * The in-process TLS echo the model-B proxy rows broker to: the fleet
  * `echo-https` service's `/echo` reflection, served from the fixture PKI's
  * `echo-https` leaf on a loopback port, plus the two paths the rows add.
  */

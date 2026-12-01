@@ -71,7 +71,7 @@ export function nonReadAuditCount(engine: VaultEngine): number {
 
 /**
  * Grant `permissions` on `handle` to a principal through the trusted path. The
- * explicit-grant model (R1, 2026-09-01) lets a token-derived caller reach a
+ * explicit-grant model lets a token-derived caller reach a
  * secret only through a row, so every suite that mints an agent- or tool-type
  * token writes one first. Registers an agent principal as a side effect.
  */

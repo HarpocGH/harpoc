@@ -471,7 +471,7 @@ describeWindows("Windows batch file exclusion", () => {
 
 // On Windows only a PE file is spawnable: CreateProcess refuses everything else
 // (ERROR_BAD_EXE_FORMAT), and Docker Desktop 4.87 ships a POSIX shell shim named
-// `docker` beside `docker.exe`, which the bare-name probe found first (2026-09-17).
+// `docker` beside `docker.exe`, which the bare-name probe found first.
 describeWindows("Windows executable extensions", () => {
   let dir: string;
 

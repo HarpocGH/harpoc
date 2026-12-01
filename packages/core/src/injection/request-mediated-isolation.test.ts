@@ -52,10 +52,10 @@ function expectNoSpawnSeamTouched(): void {
   expect(vi.mocked(spawn)).not.toHaveBeenCalled();
 }
 
-// "Request-mediated actions spawn no child and are unaffected" by the isolation flags
-// (isolation-spawn.md, M-T2a-6): both tiers are forced unavailable, so a context that
+// http, database and MCP over HTTP "spawn no child and ignore" the isolation flags
+// (isolation-spawn.md): both tiers are forced unavailable, so a context that
 // consulted the composer would refuse, and the spawn seams are spies over the real ones.
-describe("request-mediated contexts spawn no child under the isolation flags (M-T2a-6; MCP-over-HTTP in mcp-injector.isolation.test.ts)", () => {
+describe("request-mediated contexts spawn no child under the isolation flags (MCP-over-HTTP in mcp-injector.isolation.test.ts)", () => {
   beforeEach(() => {
     vi.mocked(requireIsolation).mockClear();
     vi.mocked(spawnCaptured).mockClear();

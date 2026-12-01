@@ -11,7 +11,7 @@ import { createVault, wipeBuffer } from "./lib/vault-fixture.mjs";
 
 const SAMPLES = 15;
 const WARMUP = 2;
-// Measured 2026-11-08 on the eval host: ≈33 ms median, ≈19 ms of it the session
+// Measured on the eval host: ≈33 ms median, ≈19 ms of it the session
 // write's icacls spawn (1.6 ms with no session write). A keystore round-trip on
 // the key path lands near 200 ms (DPAPI) and a KDF near the password path's
 // median, so 100 ms — the password path's floor — catches both on any host.
@@ -28,8 +28,8 @@ export async function run() {
         beforeEach: () => fx.engine.lock(),
       }),
     );
-    // Floor recalibrated 2026-08-11 for the RFC 9106 high-security profile
-    // (2 GiB/t=1/p=4, T-3 decision): ≈550 ms per derivation on the eval host.
+    // Floor recalibrated for the RFC 9106 high-security profile
+    // (2 GiB/t=1/p=4): ≈550 ms per derivation on the eval host.
     // A mocked or gutted KDF returns in single-digit ms — 100 ms catches that
     // failure mode with wide margin on any hardware that can run the profile.
     assertSane(

@@ -1056,7 +1056,7 @@ describe("useSecret — a render's decrypts (step 5)", () => {
   });
 });
 
-describe("useSecret — a render's values (step 5, § 6.6)", () => {
+describe("useSecret — a render's values (step 5)", () => {
   const filled = (length: number): Uint8Array => {
     let text = "";
     while (text.length < length) text += draw();

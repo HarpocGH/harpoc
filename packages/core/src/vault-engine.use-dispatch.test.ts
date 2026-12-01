@@ -116,7 +116,7 @@ describe("useSecret (process injection)", () => {
       ).rejects.toMatchObject({ code: ErrorCode.NETWORK_ISOLATION_UNAVAILABLE });
 
       // The refusal is audited with the error code — no silent degrade,
-      // no invisible denial (the M8 posture).
+      // no invisible denial.
       const useEvents = engine.queryAudit({ eventType: AuditEventType.SECRET_USE });
       expect(useEvents.some((e) => e.detail?.error === "NETWORK_ISOLATION_UNAVAILABLE")).toBe(true);
     } finally {
@@ -146,7 +146,7 @@ describe("useSecret (process injection)", () => {
     }
   });
 
-  // M-P2-22 (test-review-2026-10-09): the process context's secondary behaviours
+  // The process context's secondary behaviours
   // through the engine — env passthrough, stderr, the exit code, the output cap.
   async function allowNode(envAllowlist: string[] = []): Promise<void> {
     await engine.setInjectionPolicy(
@@ -179,7 +179,7 @@ describe("useSecret (process injection)", () => {
     return { success: rows[0]?.success as boolean, detail: rows[0]?.detail ?? null };
   }
 
-  it("passes an allowlisted variable through to the child and no other (M-P2-22)", async () => {
+  it("passes an allowlisted variable through to the child and no other", async () => {
     vi.stubEnv("HARPOC_P222_ALLOWED", "p222-allowed");
     vi.stubEnv("HARPOC_P222_OTHER", "p222-other");
     try {
@@ -194,7 +194,7 @@ describe("useSecret (process injection)", () => {
     }
   });
 
-  it("captures stderr apart from stdout, redacted (M-P2-22)", async () => {
+  it("captures stderr apart from stdout, redacted", async () => {
     await allowNode();
     const res = await runNode(
       'process.stdout.write("out"); process.stderr.write("err:" + process.env.TOKEN)',
@@ -209,7 +209,7 @@ describe("useSecret (process injection)", () => {
     });
   });
 
-  it("maps a non-zero exit onto the result's exit_code and the row's detail (M-P2-22)", async () => {
+  it("maps a non-zero exit onto the result's exit_code and the row's detail", async () => {
     await allowNode();
     const res = await runNode("process.exit(3)");
 
@@ -221,7 +221,7 @@ describe("useSecret (process injection)", () => {
     });
   });
 
-  it("keeps the first MAX_PROCESS_OUTPUT_BYTES of each stream and drops the rest (M-P2-22)", async () => {
+  it("keeps the first MAX_PROCESS_OUTPUT_BYTES of each stream and drops the rest", async () => {
     await allowNode();
     const res = await runNode(
       `const over = "HEAD" + "a".repeat(${MAX_PROCESS_OUTPUT_BYTES + 262_144}) + "TAIL";` +
@@ -237,7 +237,7 @@ describe("useSecret (process injection)", () => {
     expect(processRow()).toMatchObject({ success: true, detail: { truncated: true } });
   });
 
-  it("refuses env_var __proto__ INVALID_INJECTION_CONFIG with a failed row, nothing spawned (S11)", async () => {
+  it("refuses env_var __proto__ INVALID_INJECTION_CONFIG with a failed row, nothing spawned", async () => {
     await allowNode();
     const marker = join(tempDir, "spawned.txt");
     await expectVaultError(
@@ -525,7 +525,7 @@ describe("useSecret (MCP proxy)", () => {
     expect(terminates[0]?.detail?.reason).toBe("vault_lock");
   });
 
-  // M-P2-23 (test-review-2026-10-09): the downstream teardown on the seal paths
+  // The downstream teardown on the seal paths
   // beside lock — destroy, the monitor's expiry seal and the lazy expiry seal.
   async function spawnLiveDownstream(): Promise<number> {
     await engine.setInjectionPolicy(
@@ -591,11 +591,11 @@ describe("useSecret (MCP proxy)", () => {
     expect(terminateReasons()).toEqual([]);
   });
 
-  // I17 (test-review-2026-10-09): replacing or deleting the downstream config
+  // Replacing or deleting the downstream config
   // terminates the live connection (api-reference "the next invocation
   // connects with the new config" — the injector's respawn is
   // mcp-injector.test.ts "terminates and respawns when the config changes").
-  it("a changed server config terminates the live downstream child and audits config_changed (I17)", async () => {
+  it("a changed server config terminates the live downstream child and audits config_changed", async () => {
     const pid = await spawnLiveDownstream();
     const secretId = await engine.resolveSecretId("secret://mcpuse");
 
@@ -614,7 +614,7 @@ describe("useSecret (MCP proxy)", () => {
     expect(terminateReasons()).toEqual(["config_changed"]);
   });
 
-  it("a deleted server config terminates the live downstream child and audits config_removed (I17)", async () => {
+  it("a deleted server config terminates the live downstream child and audits config_removed", async () => {
     const pid = await spawnLiveDownstream();
     const secretId = await engine.resolveSecretId("secret://mcpuse");
 

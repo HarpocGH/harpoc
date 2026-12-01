@@ -230,7 +230,7 @@ describe("MCP proxy context — stdio transport (thesis §4.5.4)", () => {
     expect(terminates).toHaveLength(1);
     expect(terminates[0]?.detail?.reason).toBe("network_isolation_enabled");
 
-    // Follow-through (D51, 2026-09-05): where the platform delivers the
+    // Follow-through: where the platform delivers the
     // isolation, the next invocation respawns the child WRAPPED and the spawn
     // row names the mechanism; where it cannot (Windows by design, a POSIX
     // host with no working tier) the invocation is refused fail-closed.

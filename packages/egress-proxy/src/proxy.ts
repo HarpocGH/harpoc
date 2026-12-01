@@ -461,7 +461,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
     try {
       const relayed = relayResponseHeaders(upstream.headers, target, needles);
       // A body that disagrees with a relayed Content-Length errors instead of
-      // desyncing a kept-alive connection (lane P's P-5).
+      // desyncing a kept-alive connection.
       res.strictContentLength = true;
       res.writeHead(upstream.statusCode, relayed.headers);
       // The status reaches the client now, not when the redactor first releases
@@ -504,8 +504,8 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
     };
     let lease: ProxyLease;
     try {
-      // Token scope is the interface's (shared.md: "per-secret name scope
-      // stays checkTokenScope's"); the refusal's access.denied row first (D2g).
+      // Token scope is the interface's (the per-secret name scope stays
+      // checkTokenScope's); the refusal's access.denied row first.
       const refused = (reason: ScopeRefusalReason): void => {
         engine.auditScopeRefusal(
           auth.caller,
@@ -617,7 +617,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
       const refusal = gate(auth.caller, operation);
       if (refusal !== undefined) return refuse(res, refusal);
     }
-    // Lane P's scan reads node's req.headers (never headersDistinct) and skips
+    // The placeholder scan reads node's req.headers (never headersDistinct) and skips
     // the fields that never go upstream.
     const scan = findPlaceholder(req.headers, parsed.target.url);
     if (scan.outcome === "multiple") {
@@ -663,7 +663,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
   }
 
   /**
-   * `CONNECT <host>:<port>` (B8): authenticate (Bearer or Basic) → the refusal
+   * `CONNECT <host>:<port>`: authenticate (Bearer or Basic) → the refusal
    * budget → the target → the CA's hosts → the host's leaf → `200` and the TLS
    * tunnel, whose requests the ladder serves with the target fixed to the
    * tunnel's origin. Every refusal precedes the 200 and closes the connection;

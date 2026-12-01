@@ -237,13 +237,13 @@ describe("audit HMAC chain: every bound column is pinned", () => {
 });
 
 /**
- * M2. `row_hmac IS NULL` marked a pre-migration-010 row, which verification
+ * `row_hmac IS NULL` marked a pre-migration-010 row, which verification
  * counted and skipped. Nothing enforced that such rows may only be a PREFIX, so
  * a database-writing attacker (the exact adversary the chain exists for — they
  * hold no audit key) could null the column on any suffix and then insert,
  * delete and edit those rows with `harpoc audit verify` reporting OK.
- * Since Wave 2 (C30) a NULL link anywhere — prefix included — is a break.
- * Since v1.5 (R2) the column is NOT NULL, so these cases first rebuild the
+ * A NULL link anywhere — prefix included — is a break.
+ * Since v1.5 the column is NOT NULL, so these cases first rebuild the
  * table without the constraint — the attacker's own move — while the
  * describe below pins that the shipped table refuses the write.
  */
@@ -349,7 +349,7 @@ describe("audit chain: NULL links are not a free pass", () => {
   });
 });
 
-describe("audit chain: the v1.5 table refuses an erased link (R2)", () => {
+describe("audit chain: the v1.5 table refuses an erased link", () => {
   it("UPDATE … SET row_hmac = NULL fails on the constraint and the chain stays valid", () => {
     const id = logger.log({ eventType: AuditEventType.SECRET_READ, detail: { a: 1 } });
     expect(
@@ -388,7 +388,7 @@ describe("audit chain: the v1.5 table refuses an erased link (R2)", () => {
       session_id: null,
       success: true,
     };
-    // @ts-expect-error — a link-less insert no longer typechecks (R2)
+    // @ts-expect-error — a link-less insert no longer typechecks
     const call = (): number => store.insertAuditEvent(eventRow);
     expect(typeof call).toBe("function");
   });

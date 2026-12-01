@@ -58,11 +58,11 @@ function readsFor(secretId: string) {
   return engine.queryAudit({ eventType: AuditEventType.SECRET_READ, secretId });
 }
 
-// E75a: the config getters audited only the denial; getSecretInfo audits the
+// The config getters audited only the denial; getSecretInfo audits the
 // grant too. Every read that audits a denial as `secret.read { config }` now
 // audits the grant — the same row, unconditionally (a caller-less read leaves
 // the NULL-principal trace `harpoc secret info` leaves).
-describe("a granted configuration read is audited (E75a)", () => {
+describe("a granted configuration read is audited", () => {
   interface ReadCase {
     name: string;
     config: string;
@@ -261,11 +261,11 @@ describe("a granted configuration read is audited (E75a)", () => {
   );
 });
 
-// E75a fallout: `listPolicies(secretId)` writes a row on every call, so the
+// `listPolicies(secretId)` writes a row on every call, so the
 // caller-less membership guard the REST and CLI revoke paths ran left a
 // NULL-principal `secret.read` row beside their attributed `policy.revoke`.
 // The check moved into the engine, where the expected secret id is a parameter.
-describe("revokePolicy's membership check is inside the engine (E75a fallout)", () => {
+describe("revokePolicy's membership check is inside the engine", () => {
   async function policyOn(name: string): Promise<{ secretId: string; policyId: string }> {
     const secretId = await makeSecret(name);
     registerAgents(engine, "alice");

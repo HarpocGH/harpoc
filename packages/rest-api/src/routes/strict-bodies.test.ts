@@ -237,7 +237,7 @@ function send(app: ReturnType<typeof build>["app"], method: string, path: string
   });
 }
 
-describe("every JSON-body route refuses an unknown key (R10/A5)", () => {
+describe("every JSON-body route refuses an unknown key", () => {
   it.each(BODY_ROUTES)(
     "%s %s: a stray key is a 400 naming it",
     async (method, path, _label, body) => {
@@ -260,7 +260,7 @@ describe("every JSON-body route refuses an unknown key (R10/A5)", () => {
   );
 });
 
-describe("the injection-policy PUT requires local_dirs (S1)", () => {
+describe("the injection-policy PUT requires local_dirs", () => {
   it("a PUT without local_dirs is 400 SCHEMA_VALIDATION_ERROR", async () => {
     const { app, engine } = build();
     const partial = Object.fromEntries(
@@ -288,7 +288,7 @@ describe("the injection-policy PUT requires local_dirs (S1)", () => {
   });
 });
 
-describe("the injection-policy PUT requires ssh_bootstrap (4b B1)", () => {
+describe("the injection-policy PUT requires ssh_bootstrap", () => {
   it("a PUT without ssh_bootstrap is 400 SCHEMA_VALIDATION_ERROR naming it", async () => {
     const { app, engine } = build();
     const partial = Object.fromEntries(

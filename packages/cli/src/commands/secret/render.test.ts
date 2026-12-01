@@ -203,7 +203,7 @@ describe("secret render set", () => {
     expect(spies.errorSpy).toHaveBeenLastCalledWith("OK: Render entry set (secret://k)");
   });
 
-  it("set writes the key's id to standard error and the digest alone to standard output (P-3)", async () => {
+  it("set writes the key's id to standard error and the digest alone to standard output", async () => {
     storePolicies({ "secret://k": STORED });
     await run(setArgs(templateFile(E1_TEMPLATE)));
     expect(vi.mocked(resolveSecretId).mock.calls).toEqual([
@@ -784,7 +784,7 @@ describe("secret render list", () => {
     );
   });
 
-  it("list names the listed secret's id as key_id, resolved after the read (P-3)", async () => {
+  it("list names the listed secret's id as key_id, resolved after the read", async () => {
     storePolicies({ "secret://k": withEntries(E1) });
     await run(["list", "secret://k"]);
     expect(vi.mocked(resolveSecretId).mock.calls).toEqual([[mockEngine, "secret://k", undefined]]);

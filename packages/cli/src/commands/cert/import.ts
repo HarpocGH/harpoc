@@ -83,7 +83,7 @@ export function registerCertImportCommand(cert: Command): void {
         }
 
         // Range-checked before the vault opens: an operator typo must not
-        // reach a key file or a passphrase prompt (the `secret set` F4 lesson).
+        // reach a key file or a passphrase prompt (the `secret set` lesson).
         const renewBeforeDays = parseIntOption(
           options.renewBeforeDays,
           "renew-before-days",
@@ -126,7 +126,7 @@ export function registerCertImportCommand(cert: Command): void {
           // grantable per secret), but the resolved caller still rides along as
           // attribution so the secret.create and cert.issue rows name the
           // principal — a token-bearing import must not look like the trusted
-          // local path in the trail (V2 parity with `secret set`).
+          // local path in the trail (parity with `secret set`).
           const resolved = resolveTokenCaller(
             engine,
             { permission: "create", project: options.project, name },

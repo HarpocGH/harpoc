@@ -1,4 +1,4 @@
-// Stdio downstream MCP server for the demonstration matrix (D10 variant).
+// Stdio downstream MCP server for the demonstration matrix.
 //
 // The vault spawns this as a child with the credential in an environment
 // variable, and speaks the real MCP stdio framing to it. The `reveal` tool

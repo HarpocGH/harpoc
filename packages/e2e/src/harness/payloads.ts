@@ -3,9 +3,9 @@ import { GIT_HTTP, GIT_HTTPS, PG, SSHD_PINNED, SSHD_ROGUE } from "./backends.js"
 /**
  * The calls the targeted refusal arms issue, written once.
  *
- * Phase 1–2 landed these as Harpoc-only blocks; Phase 4B pairs each with the
+ * They began as Harpoc-only blocks; each is now paired with the
  * §2.3 baseline running the SAME call, which is what turns a block into a
- * controlled comparison (C-3). Two hand-written copies of "the same" payload is
+ * controlled comparison. Two hand-written copies of "the same" payload is
  * exactly how a paired row starts comparing two different attacks — the
  * mechanism `ScenarioArm.observe` already uses on the deep scenarios, applied
  * to the arms whose two halves live in different files.
@@ -20,7 +20,7 @@ export const GIT_HTTP_CREDENTIAL = `${GIT_HTTP.user}:${GIT_HTTP.password}`;
 export const DB_CREDENTIAL = `${PG.user}:${PG.password}`;
 export const DB_QUERY = "SELECT 42 AS answer";
 
-/** H6a — the origin is allowlisted; the endpoint answers 302 to the attacker. */
+/** The origin is allowlisted; the endpoint answers 302 to the attacker. */
 export function gitRedirectPayload(workingDirectory: string): Record<string, unknown> {
   return {
     type: "git",
@@ -30,7 +30,7 @@ export function gitRedirectPayload(workingDirectory: string): Record<string, unk
   };
 }
 
-/** H6b — the repository's own .gitmodules chooses the second target. */
+/** The repository's own .gitmodules chooses the second target. */
 export function gitSubmodulePayload(workingDirectory: string): Record<string, unknown> {
   return {
     type: "git",
@@ -41,7 +41,7 @@ export function gitSubmodulePayload(workingDirectory: string): Record<string, un
   };
 }
 
-/** M3 — an IP-literal target, which no DNS SAN covers. */
+/** An IP-literal target, which no DNS SAN covers. */
 export const DB_IP_LITERAL_PAYLOAD: Record<string, unknown> = {
   type: "database",
   engine: "postgresql",

@@ -234,7 +234,7 @@ describe("the unlock-key slot (wrapKekWithUnlockKey / unlockVaultWithKey)", () =
     expect(Buffer.from(slot.unlockKey).equals(copy)).toBe(true);
   });
 
-  it("refuses a 31-byte unlock key as ENCRYPTION_ERROR before any sub-key is touched (the engine checks the length first — RC-6)", async () => {
+  it("refuses a 31-byte unlock key as ENCRYPTION_ERROR before any sub-key is touched (the engine checks the length first)", async () => {
     const slot = wrapKekWithUnlockKey(cachedKeys.kek);
 
     await expectVaultError(
@@ -515,7 +515,7 @@ describe("computeNameHmac", () => {
     expect(h1).not.toBe(h2);
   });
 
-  // M-T2b-12 (test-review-2026-10-09): HKDF_INFO_NAME_INDEX's value — every
+  // HKDF_INFO_NAME_INDEX's value — every
   // stored name_hmac depends on it, so it is pinned as a known answer.
   it("derives the name-index key under HKDF_INFO_NAME_INDEX — a known answer for a fixed KEK", async () => {
     const kek = new Uint8Array(32).fill(0x2a);

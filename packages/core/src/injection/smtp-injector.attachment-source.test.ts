@@ -141,7 +141,7 @@ async function expectRejected(
   expect(c.sends).toEqual([]);
 }
 
-describe("SmtpInjector — attachments never come from the vault directory (B1)", () => {
+describe("SmtpInjector — attachments never come from the vault directory", () => {
   it("refuses the vault database file before any stat or read", async () => {
     const c = counted();
     await expectRejected(
@@ -557,7 +557,7 @@ describe("SmtpInjector — attachments never come from a git directory", () => {
   });
 });
 
-describe("SmtpInjector — attachments never come from a device or a network share (B1)", () => {
+describe("SmtpInjector — attachments never come from a device or a network share", () => {
   const win32Devices = [
     `${B}${B}.${B}NUL`,
     "//./NUL",

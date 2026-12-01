@@ -20,11 +20,11 @@ let cachedB: Expectation[] | null = null;
  *
  * `interface` is carried beside the pre-registration key rather than inside it:
  * it is a property of the surface, not a dimension the outcome was registered
- * against, and pre-registration keys must stay byte-stable across tranches.
+ * against, and pre-registration keys must stay byte-stable.
  *
  * `calls` are the surface calls the verdict was judged on (`callEvidence` /
  * `recordingArm` in evidence/calls.ts), written into the record so it can be
- * re-checked from its own content (I1, test-review-2026-10-09).
+ * re-checked from its own content.
  */
 export function recordArm(
   key: ExpectationKey & { interface: string },
@@ -42,7 +42,7 @@ export function recordArm(
 }
 
 /**
- * `recordArm` for deployment model B (RD-B6-2): the outcome looked up in B's
+ * `recordArm` for deployment model B: the outcome looked up in B's
  * own pre-registration, the record appended to B's own evidence file. `calls`
  * are required and non-empty — a committed B file is re-checked whole with
  * `recheck --require-calls`, which refuses a record without them — and an

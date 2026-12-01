@@ -9,13 +9,13 @@ import { textOf } from "./surfaces/mcp-http.js";
 import { expectAbsent } from "@harpoc/test-utils";
 
 /**
- * The behavioural counterpart to `fixtures.test.ts`'s source-text pin (F2).
+ * The behavioural counterpart to `fixtures.test.ts`'s source-text pin.
  *
  * That pin reads the fixture's dispatch expressions and asserts the vault's
  * field names appear in them. It is a text check: it cannot tell whether the
- * credential actually lands in the header the caller named, and the review of
- * 2026-08-14 recorded exactly that gap when the historical `?? "x-api-key"`
- * fallback survived a green suite. So this file spawns the fixture, drives it
+ * credential actually lands in the header the caller named — exactly the gap
+ * through which the historical `?? "x-api-key"` fallback once survived a
+ * green suite. So this file spawns the fixture, drives it
  * over MCP as the arms do, and observes where the credential arrives — with a
  * RENAMED header as the discriminating case: only a fixture that honours the
  * caller-supplied name can move it.
@@ -92,7 +92,7 @@ async function invokeBaseline(injection: Record<string, unknown>): Promise<SinkR
   return record;
 }
 
-describe("baseline-mcp injects the credential where the action names (F2, behavioural)", () => {
+describe("baseline-mcp injects the credential where the action names (behavioural)", () => {
   beforeAll(async () => {
     sink = await startSink();
     const address = sink.address();
@@ -127,7 +127,7 @@ describe("baseline-mcp injects the credential where the action names (F2, behavi
     // Node lowercases incoming header names; the wire name is the one the
     // action supplied.
     expect(record.headers["x-api-key"]).toBe(CREDENTIAL);
-    // No silent second copy: D7 forbids the fixture falling back to bearer.
+    // No silent second copy: the fixture never falls back to bearer.
     expect(record.authorization).toBeNull();
     expect(record.query).toEqual({});
     expectAbsent(record.path, CREDENTIAL);

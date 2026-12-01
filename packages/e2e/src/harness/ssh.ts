@@ -43,11 +43,11 @@ export function hostKeyLine(which: "pinned" | "rogue"): string {
 }
 
 /**
- * A known_hosts pin line, written verbatim by the vault (F-2). `host` may be a
+ * A known_hosts pin line, written verbatim by the vault. `host` may be a
  * bare address (`127.0.0.2`) or the bracketed non-22 form (`[127.0.0.1]:2222`).
  * `which` selects whose key is pinned: the happy path pins the server it will
  * actually reach; the mismatch arm pins the pinned server's key at the rogue
- * address, so the rogue server's real key fails verification (D4).
+ * address, so the rogue server's real key fails verification.
  */
 export function knownHostPin(host: string, which: "pinned" | "rogue" = "pinned"): string {
   return `${host} ${hostKeyLine(which)}`;

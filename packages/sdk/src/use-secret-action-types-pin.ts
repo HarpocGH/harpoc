@@ -14,7 +14,7 @@ import type {
 import type { VaultClient } from "./client.js";
 
 /**
- * Compile-level pin (v1.3 T16, design §7.3): `VaultClient.useSecret`'s
+ * Compile-level pin: `VaultClient.useSecret`'s
  * `action` parameter is schema-derived — `UseSecretAction` is
  * `z.infer<typeof useSecretActionSchema>` (`packages/shared/src/schemas.ts`)
  * — so every arm the shared discriminated union carries is accepted
@@ -45,7 +45,7 @@ type Pin<T extends true> = T;
 /** The type `VaultClient.useSecret` actually declares for its `action` parameter. */
 type UseSecretActionParam = Parameters<VaultClient["useSecret"]>[1];
 
-// The brief's literal ask: VaultClient.useSecret accepts an SmtpAction.
+// VaultClient.useSecret accepts an SmtpAction.
 export type _PinSmtpActionAcceptedByUseSecret = Pin<Extends<SmtpAction, UseSecretActionParam>>;
 
 // The other four v1.3 arms, pinned the same way for completeness.

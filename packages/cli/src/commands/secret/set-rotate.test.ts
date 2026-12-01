@@ -56,7 +56,7 @@ const run = buildCli(
   ["secret"],
 );
 
-describe("secret set/rotate — sealed vault fails before the value is resolved (review fix F4)", () => {
+describe("secret set/rotate — sealed vault fails before the value is resolved", () => {
   beforeEach(() => {
     loadEngineMock.mockRejectedValue(VaultError.vaultLocked());
   });
@@ -87,7 +87,7 @@ describe("secret set/rotate — sealed vault fails before the value is resolved 
   });
 });
 
-describe("secret set/rotate — value wiped even when the engine call throws (review fix F4)", () => {
+describe("secret set/rotate — value wiped even when the engine call throws", () => {
   it("set: the resolved buffer is zeroed after createSecret rejects", async () => {
     const value = Buffer.from("super-secret-material", "utf8");
     mockResolveSecretValue.mockResolvedValue(value);
@@ -128,7 +128,7 @@ describe("secret set/rotate — value wiped even when the engine call throws (re
   });
 });
 
-describe("secret set — type validation precedes any prompt (review fix F4)", () => {
+describe("secret set — type validation precedes any prompt", () => {
   it("an invalid --type fails before the value is resolved", async () => {
     await run(["set", "k", "--type", "not-a-type"]);
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
@@ -137,7 +137,7 @@ describe("secret set — type validation precedes any prompt (review fix F4)", (
   });
 });
 
-describe("secret set — the --type refusal is an INVALID_INPUT envelope under --json (T4)", () => {
+describe("secret set — the --type refusal is an INVALID_INPUT envelope under --json", () => {
   beforeEach(() => {
     spies.exitSpy.mockImplementation(() => {
       throw new Error("process.exit");
@@ -162,9 +162,9 @@ describe("secret set — the --type refusal is an INVALID_INPUT envelope under -
   });
 });
 
-// I30 (test-review-2026-10-09): getting-started documents `secret set --type`
+// getting-started documents `secret set --type`
 // with its valid values and `--json`; the invalid value is pinned above.
-describe("secret set — a valid --type and --json (I30)", () => {
+describe("secret set — a valid --type and --json", () => {
   it("--type certificate reaches createSecret as the secret's type", async () => {
     await run(["set", "k", "--type", "certificate"]);
     expect(mockEngine.createSecret).toHaveBeenCalledTimes(1);
@@ -185,7 +185,7 @@ describe("secret set — a valid --type and --json (I30)", () => {
   });
 });
 
-describe("secret set/rotate — --no-decrypt and --from-file Commander mapping (review T5)", () => {
+describe("secret set/rotate — --no-decrypt and --from-file Commander mapping", () => {
   // The classic Commander negation trap: `--no-decrypt` materializes as
   // options.decrypt === false, NOT options.noDecrypt. Reading the wrong
   // property would silently decrypt anyway — pinned against real Commander.

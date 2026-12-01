@@ -161,7 +161,7 @@ describe("McpInjector — isolation: refused on a host that cannot deliver (§4.
     );
   });
 
-  it("refuses with the filesystem code when both flags are demanded (the composer's order, R-f), one terminate under the network reason, both flags on the row", async () => {
+  it("refuses with the filesystem code when both flags are demanded (the composer's order), one terminate under the network reason, both flags on the row", async () => {
     const terminateSpy = vi.spyOn(registry, "terminate");
     const log = vi.fn();
     const auditedInjector = new McpInjector({ log } as unknown as AuditLogger, registry);
@@ -212,7 +212,7 @@ describe("McpInjector — isolation: refused on a host that cannot deliver (§4.
   });
 });
 
-describe("McpInjector — isolation: the stdio child spawns wrapped (D51)", () => {
+describe("McpInjector — isolation: the stdio child spawns wrapped", () => {
   beforeEach(() => {
     composerMock.mockClear();
     composerMock.mockImplementation((command, args, dims) => monitorWrap(command, args, dims));
@@ -254,7 +254,7 @@ describe("McpInjector — isolation: the stdio child spawns wrapped (D51)", () =
     expect(spawnRow !== undefined && "fs_isolation_mechanism" in spawnRow.detail).toBe(false);
     // The vault holds the wrapper's pid; the payload reports its own — under
     // a monitor-style wrapper they differ. Spawning the bare command instead
-    // of the wrapper would make them equal (the guard-flip for this task).
+    // of the wrapper would make them equal (the guard-flip).
     expect(typeof spawnRow?.detail.pid).toBe("number");
     expect(payloadPidOf(pidResult)).toBeGreaterThan(0);
     expect(payloadPidOf(pidResult)).not.toBe(spawnRow?.detail.pid);

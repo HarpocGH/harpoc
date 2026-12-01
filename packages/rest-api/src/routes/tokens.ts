@@ -39,7 +39,7 @@ export function createTokenRoutes(): Hono<HarpocEnv> {
     checkScope(c, "admin");
 
     const engine = c.get("engine");
-    // The issued-token registry supplies the expiry (R9/C33-A), and a jti it
+    // The issued-token registry supplies the expiry, and a jti it
     // does not know is refused by the engine as INVALID_INPUT (400) — this is
     // no longer a blind denylist write.
     engine.revokeToken(c.req.param("jti"), callerOf(c));

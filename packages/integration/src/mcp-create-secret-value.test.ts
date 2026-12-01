@@ -89,7 +89,7 @@ function lastAuditId(engine: VaultEngine): number {
   return Math.max(0, ...engine.queryAudit({}).map((row) => row.id));
 }
 
-describe("create_secret collects the value, then creates the secret (C-4)", () => {
+describe("create_secret collects the value, then creates the secret", () => {
   let vault: TestVault;
 
   beforeAll(async () => {

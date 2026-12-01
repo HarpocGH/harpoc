@@ -97,7 +97,7 @@ describe("isPrivateIp", () => {
     },
   );
 
-  it("classifies an expanded IPv6 literal as its compressed twin (S8)", () => {
+  it("classifies an expanded IPv6 literal as its compressed twin", () => {
     expect(isPrivateIp("0000:0000:0000:0000:0000:0000:0000:0001")).toBe(true);
     expect(isPrivateIp("::1")).toBe(true);
   });
@@ -180,7 +180,7 @@ describe("isPrivateIp", () => {
   );
 
   it.each(["fdroid.org", "fcc.gov"])(
-    "control: hostname %s is not private — true at HEAD under the fc / fd text prefixes, false since the C7 masks, false still",
+    "control: hostname %s is not private — true at HEAD under the fc / fd text prefixes, false since the block masks, false still",
     (host) => {
       expect(isPrivateIp(host)).toBe(false);
     },
@@ -206,7 +206,7 @@ describe("isPrivateIp", () => {
   });
 });
 
-describe("the SSRF floor canonicalises IPv6 literals and blocks :: (S8)", () => {
+describe("the SSRF floor canonicalises IPv6 literals and blocks ::", () => {
   it.each([
     "::",
     "[::]",
@@ -221,7 +221,7 @@ describe("the SSRF floor canonicalises IPv6 literals and blocks :: (S8)", () => 
   });
 
   it.each(["::ffff:7f00:1", "::FFFF:127.0.0.1", "::ffff:0.0.0.0", "::ffff:0:0"])(
-    "isPrivateIp(%j) is true — a compressed mapped form classified before S8 too (control)",
+    "isPrivateIp(%j) is true — a compressed mapped form classified before the canonicalisation too (control)",
     (ip) => {
       expect(isPrivateIp(ip)).toBe(true);
     },
@@ -239,7 +239,7 @@ describe("the SSRF floor canonicalises IPv6 literals and blocks :: (S8)", () => 
     expect(isPrivateIp("fe80::1%eth0")).toBe(true);
   });
 
-  it('isPrivateIp("fd00::1]@[2001:db8::1") is false since C7.6-a — no IPv6 literal by net.isIPv6, so no block mask classifies it (true before, by the fd prefix); validateHostPort refuses it SSRF_BLOCKED as a malformed host before the floor classifies anything', async () => {
+  it('isPrivateIp("fd00::1]@[2001:db8::1") is false — no IPv6 literal by net.isIPv6, so no block mask classifies it (true before, by the fd prefix); validateHostPort refuses it SSRF_BLOCKED as a malformed host before the floor classifies anything', async () => {
     expect(isPrivateIp("fd00::1]@[2001:db8::1")).toBe(false);
     const err = await expectVaultError(
       () => validateHostPort("fd00::1]@[2001:db8::1", 993),

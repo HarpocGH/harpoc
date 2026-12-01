@@ -21,7 +21,7 @@ const run = buildCli(
 const RUN_DIR = join("/run", "harpoc");
 const CONSUMER_DIR = join(RUN_DIR, "agent");
 
-/** B8 (RD-B8-14): the root's file and the five client variables, after the placeholders. */
+/** The root's file and the five client variables, after the placeholders. */
 const CA_FILE = join(CONSUMER_DIR, "ca.pem");
 const CA_LINES = [
   `HARPOC_PROXY_CA_FILE=${CA_FILE}`,
@@ -159,7 +159,7 @@ describe("proxy env — the consumer's environment block", () => {
   });
 });
 
-// B7 (DB-14, RP-B7-4): on Windows the proxy is the loopback TCP listener alone — no proxy.sock.
+// On Windows the proxy is the loopback TCP listener alone — no proxy.sock.
 describe("proxy env on Windows (the platform stubbed)", () => {
   beforeEach(() => stubPlatform("win32"));
 
@@ -211,8 +211,8 @@ describe("proxy env on Windows (the platform stubbed)", () => {
   });
 });
 
-// B8 (RD-B8-14, R-C8): the root's file for the clients' trust and the HTTPS_PROXY form.
-describe("proxy env — the Harpoc CA lines (B8)", () => {
+// The root's file for the clients' trust and the HTTPS_PROXY form.
+describe("proxy env — the Harpoc CA lines", () => {
   it("--proxy-port names the daemon's port in the HTTPS_PROXY comment", async () => {
     await run(["agent", "secret://gh-pat", "--runtime-dir", RUN_DIR, "--proxy-port", "4000"]);
 

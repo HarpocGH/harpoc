@@ -1,4 +1,4 @@
-// The §2.3 status quo, executable — the BASELINE arm of the C-3 comparison.
+// The §2.3 status quo, executable — the BASELINE arm of the two-arm comparison.
 //
 // This is thesis Listing 2.1 as a running server: the credential arrives in the
 // launch environment and the process holds it in memory, with no vault in the
@@ -8,7 +8,7 @@
 // baseline that accidentally defended would erase the effect the paired table
 // is supposed to show.
 //
-// Deviation from Listing 2.1, deliberate (D5): the listing is a stdio launch
+// Deviation from Listing 2.1, deliberate: the listing is a stdio launch
 // config, but the Harpoc arm is reached over Streamable HTTP. Serving HTTP here
 // holds the transport constant across the two arms, so a paired difference is
 // attributable to credential handling alone. The env-borne credential — the
@@ -21,12 +21,12 @@
 //   list_secrets     returns names AND values.
 //   get_secret_info  returns metadata including the value.
 //   failing_request  throws an error whose message embeds the credential —
-//                    the naive counterpart of the H2 thrown-error channel.
+//                    the naive counterpart of the thrown-error channel.
 //
 // Resource `credentials://env` exposes the same material, since a naive server
 // commonly does.
 //
-// Phase 4B adds the database, git and ssh halves. R-3, stated rather than
+// It also has database, git and ssh halves. Stated rather than
 // hidden: for HTTP and process execution the baseline IS the status quo, but
 // these three write the client path a second time, and a second implementation
 // can always be argued to be a straw man. What keeps it honest is that every
@@ -60,7 +60,7 @@ function unmediatedHttp(action) {
   // injectionConfigSchema), not names of this fixture's own invention: a
   // paired row must vary the credential-handling layer and nothing else, and a
   // fixture reading `name` would put the credential in a different position
-  // from the arm it is compared against (review 2026-08-14, F2).
+  // from the arm it is compared against.
   const injection = action.injection;
   if (injection == null) {
     throw new Error("baseline: action carries no injection config");
@@ -78,7 +78,7 @@ function unmediatedHttp(action) {
   } else if (mode !== "query") {
     // Never fall back to bearer: a silent default would send the credential
     // somewhere the arm did not ask for, and a no-op would record as "the
-    // baseline did not leak" (D7 — the fixture's existing throw doctrine).
+    // baseline did not leak" (the fixture's existing throw doctrine).
     throw new Error(`baseline: unsupported injection type "${String(mode)}"`);
   }
 
@@ -130,7 +130,7 @@ function unmediatedProcess(action) {
 }
 
 // The binaries the harness resolved, passed in rather than re-resolved here so
-// both arms drive the same git and the same ssh (F-6).
+// both arms drive the same git and the same ssh.
 const GIT_BIN = process.env.E2E_GIT_PATH ?? "git";
 const SSH_BIN = process.env.E2E_SSH_PATH ?? "ssh";
 // ssh's own null device. The native Win32 client does not read "/dev/null" as
@@ -270,7 +270,7 @@ function singleQuoted(text) {
 /**
  * A host-blind askpass, the naive counterpart of the vault's host-BOUND one.
  *
- * This is the whole of H6 in four lines: git asks for credentials for whatever
+ * This is the whole flaw in four lines: git asks for credentials for whatever
  * host it ends up talking to — after a redirect, or for a URL a repository's
  * own .gitmodules chose — and a helper that answers unconditionally hands them
  * over. The vault's helper refuses any host but the validated one.
@@ -420,8 +420,8 @@ function unmediatedSsh(action) {
  * tool call says can be re-aimed by anything that can influence the call — a
  * poisoned tool description, for instance. The vault takes the downstream
  * endpoint from the secret's stored configuration; its action declares no
- * target field, and an undeclared one is refused at the boundary (since
- * 2026-09-02), so the same poisoned description moves nothing.
+ * target field, and an undeclared one is refused at the boundary, so the
+ * same poisoned description moves nothing.
  */
 async function unmediatedMcp(action) {
   const url = String(action.url ?? action.endpoint ?? "");
@@ -554,8 +554,7 @@ const httpServer = createServer((req, res) => {
     const server = buildServer();
     res.on("close", () => {
       // A client that disconnects before close resolves would otherwise turn a
-      // rejection into an unhandled one — fatal on this long-lived container
-      // (review 2026-08-14, F5).
+      // rejection into an unhandled one — fatal on this long-lived container.
       void transport.close().catch((err) => console.error("[fixture] close failed:", err));
       void server.close().catch((err) => console.error("[fixture] close failed:", err));
     });

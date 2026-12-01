@@ -27,7 +27,7 @@ function stampSchemaVersion(value: string): void {
   db.close();
 }
 
-describe("schema_version guard (N2 — fail closed)", () => {
+describe("schema_version guard (fail closed)", () => {
   it("refuses a malformed schema_version instead of skipping every migration", async () => {
     stampSchemaVersion("abc");
     const err = await expectVaultError(() => new SqliteStore(dbPath), ErrorCode.VAULT_CORRUPTED);
@@ -41,7 +41,7 @@ describe("schema_version guard (N2 — fail closed)", () => {
   });
 
   it.each(["1", "11"])(
-    "refuses a pre-baseline schema_version %s naming harpoc init, leaving the stamp untouched (R2)",
+    "refuses a pre-baseline schema_version %s naming harpoc init, leaving the stamp untouched",
     async (stamp) => {
       stampSchemaVersion(stamp);
       const err = await expectVaultError(() => new SqliteStore(dbPath), ErrorCode.VAULT_CORRUPTED);

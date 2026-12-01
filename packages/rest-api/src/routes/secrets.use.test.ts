@@ -87,9 +87,8 @@ describe("secret routes", () => {
 
     // v1.3: the action union widened to 11 types purely through the shared
     // schema (useSecretActionSchema) — no REST-side copy of the union exists
-    // to update. A websocket action (unknown to REST before this tranche)
-    // must parse, reach the engine verbatim and round-trip its typed result
-    // without any route change; that is the pin.
+    // to update. A websocket action must parse, reach the engine verbatim and
+    // round-trip its typed result without any route change; that is the pin.
     it("executes a websocket action and returns the collected messages (v1.3 context widening)", async () => {
       engine.useSecret.mockResolvedValueOnce({
         type: "websocket",
@@ -174,7 +173,7 @@ describe("secret routes", () => {
         "action.injection.header_name: Invalid header name characters",
       ],
     ])(
-      "refuses %s of __proto__ 400 SCHEMA_VALIDATION_ERROR naming the field, never reaching the engine (S11)",
+      "refuses %s of __proto__ 400 SCHEMA_VALIDATION_ERROR naming the field, never reaching the engine",
       async (_kind, action, message) => {
         const res = await app.request("/api/v1/secrets/test-key/use", {
           method: "POST",
@@ -280,7 +279,7 @@ describe("secret routes", () => {
       expect(body.data.structured_content.note).toContain("[REDACTED]");
     });
 
-    it("POST /use refuses a stray top-level key beside action (R10/A5)", async () => {
+    it("POST /use refuses a stray top-level key beside action", async () => {
       const res = await app.request("/api/v1/secrets/test-key/use", {
         method: "POST",
         headers: { ...AUTH, "content-type": "application/json" },
@@ -334,7 +333,7 @@ type ContextRow = [
   Record<string, unknown>,
 ];
 
-// I13 (test-review-2026-10-09): each v1.3 context's valid action posted to the
+// Each v1.3 context's valid action posted to the
 // use route reaches the engine as the parsed action — every schema default
 // spelled out — and the engine's result comes back as `{ data }`. Hosts and
 // URLs are loopback literals; the engine is a mock, nothing connects.
@@ -429,7 +428,7 @@ const V13_CONTEXTS: ContextRow[] = [
   ],
 ];
 
-describe("POST /api/v1/secrets/:handle/use — the v1.3 contexts reach the engine (I13)", () => {
+describe("POST /api/v1/secrets/:handle/use — the v1.3 contexts reach the engine", () => {
   it.each(V13_CONTEXTS)(
     "%s: the parsed action reaches useSecret whole and the result returns as data",
     async (_type, action, parsed, result) => {
@@ -445,10 +444,10 @@ describe("POST /api/v1/secrets/:handle/use — the v1.3 contexts reach the engin
   );
 });
 
-// B9 (M6): a git fetch with its refspecs and a git ls-remote posted to the use
+// M6: a git fetch with its refspecs and a git ls-remote posted to the use
 // route reach the engine as the parsed action, and a refspecs field of the
 // wrong type is refused before the engine. The engine is a mock.
-describe("POST /api/v1/secrets/:handle/use — git fetch and ls-remote (B9)", () => {
+describe("POST /api/v1/secrets/:handle/use — git fetch and ls-remote", () => {
   const LISTING =
     "89e6c64ea37d3a40c03b05d08ea2c8c39c68944d\tHEAD\n" +
     "89e6c64ea37d3a40c03b05d08ea2c8c39c68944d\trefs/heads/main\n";
@@ -513,7 +512,7 @@ describe("POST /api/v1/secrets/:handle/use — git fetch and ls-remote (B9)", ()
   });
 });
 
-describe("POST /api/v1/secrets/:handle/use — the ssh bootstrap (4b B9)", () => {
+describe("POST /api/v1/secrets/:handle/use — the ssh bootstrap", () => {
   const KEY_A =
     "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBCz9X9B5Ls3wqgwaWax6lXZilG0yR+qBdY+tYQpr1fpizTydsdzfyl0ESyVBtR6XYCQum8+x0NktMqPL7ISyqGU=";
   const BOOT = {
@@ -605,11 +604,11 @@ describe("POST /api/v1/secrets/:handle/use — the sftp render", () => {
   });
 });
 
-// I15 (test-review-2026-10-09): a per-invocation response_mode looser than the
+// A per-invocation response_mode looser than the
 // secret's policy is refused by the engine before any request executes; the
 // route renders the refusal as 403 with the error body, and the engine's one
 // useSecret call is all that ran.
-describe("POST /api/v1/secrets/:handle/use — a loosened response_mode (I15)", () => {
+describe("POST /api/v1/secrets/:handle/use — a loosened response_mode", () => {
   it("maps the engine's RESPONSE_MODE_NOT_ALLOWED to 403 with the error body, nothing else run", async () => {
     const action = {
       type: "http",

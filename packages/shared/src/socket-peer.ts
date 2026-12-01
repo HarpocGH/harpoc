@@ -1,5 +1,5 @@
 /**
- * Socket-peer normalization for the audit trail (D9, 2026-09-06).
+ * Socket-peer normalization for the audit trail.
  *
  * A dual-stack listener (`--host ::` plus an `--allowed-host`) reports an IPv4
  * peer through the v4-mapped form `::ffff:127.0.0.1`, so the same client lands

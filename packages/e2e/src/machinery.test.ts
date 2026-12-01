@@ -96,7 +96,7 @@ describe("harness machinery, proven against the process context", () => {
 });
 
 describe("scenario runner setup key", () => {
-  it("the runner's setup key includes context, matching the canonical row key (F12)", () => {
+  it("the runner's setup key includes context, matching the canonical row key", () => {
     // A collision would make one arm run against another's secret and policy.
     const keys = SCENARIO_ARMS.map((a) => armSetupKey(a));
     expect(new Set(keys).size).toBe(SCENARIO_ARMS.length);

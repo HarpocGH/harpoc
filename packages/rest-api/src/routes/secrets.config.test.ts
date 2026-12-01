@@ -90,7 +90,7 @@ describe("secret routes", () => {
     });
 
     it.each(Object.keys(FULL_POLICY))(
-      "PUT omitting %s is a 400 naming the field, engine untouched (R3)",
+      "PUT omitting %s is a 400 naming the field, engine untouched",
       async (field) => {
         const partial = Object.fromEntries(
           Object.entries(FULL_POLICY).filter(([key]) => key !== field),
@@ -115,7 +115,7 @@ describe("secret routes", () => {
       },
     );
 
-    it("PUT with an unknown key is a 400 naming it, engine untouched (R10/A5)", async () => {
+    it("PUT with an unknown key is a 400 naming it, engine untouched", async () => {
       const res = await app.request("/api/v1/secrets/test-key/injection-policy", {
         method: "PUT",
         headers: { ...AUTH, "content-type": "application/json" },
@@ -273,7 +273,7 @@ describe("secret routes", () => {
       expect(body.error).toBe(ErrorCode.INTERPRETER_NOT_ACKNOWLEDGED);
     });
 
-    // R3: smtp_recipient_allowlist / imap_read_only follow the same rule as
+    // smtp_recipient_allowlist / imap_read_only follow the same rule as
     // every other policy field — the PUT body is the whole policy, so each is
     // required and a body omitting one is a 400 naming it (the it.each
     // omission table above), never a silent reset to a default.
@@ -305,7 +305,7 @@ describe("secret routes", () => {
       expect((call[1] as { imap_read_only: boolean }).imap_read_only).toBe(true);
     });
 
-    it("PUT forwards strict_tree_exit: true to the engine (2026-09-10)", async () => {
+    it("PUT forwards strict_tree_exit: true to the engine", async () => {
       const res = await app.request("/api/v1/secrets/test-key/injection-policy", {
         method: "PUT",
         headers: { ...AUTH, "content-type": "application/json" },
@@ -316,7 +316,7 @@ describe("secret routes", () => {
       expect((call[1] as { strict_tree_exit: boolean }).strict_tree_exit).toBe(true);
     });
 
-    it("PUT forwards proxy: true to the engine in the whole policy (B2)", async () => {
+    it("PUT forwards proxy: true to the engine in the whole policy", async () => {
       const res = await app.request("/api/v1/secrets/test-key/injection-policy", {
         method: "PUT",
         headers: { ...AUTH, "content-type": "application/json" },
@@ -331,7 +331,7 @@ describe("secret routes", () => {
       ]);
     });
 
-    it("PUT forwards ssh_agent_socket: true to the engine in the whole policy (B3)", async () => {
+    it("PUT forwards ssh_agent_socket: true to the engine in the whole policy", async () => {
       const res = await app.request("/api/v1/secrets/test-key/injection-policy", {
         method: "PUT",
         headers: { ...AUTH, "content-type": "application/json" },
@@ -346,7 +346,7 @@ describe("secret routes", () => {
       ]);
     });
 
-    it("the round trip returns the list (S1)", async () => {
+    it("the round trip returns the local_dirs list", async () => {
       const dirs = ["/srv/out", "C:\\data"];
       const put = await app.request("/api/v1/secrets/test-key/injection-policy", {
         method: "PUT",
@@ -370,7 +370,7 @@ describe("secret routes", () => {
       expect(body.data.local_dirs).toEqual(dirs);
     });
 
-    it("PUT stores a bootstrap block and GET returns it unchanged (4b B1)", async () => {
+    it("PUT stores a bootstrap block and GET returns it unchanged", async () => {
       const put = await app.request("/api/v1/secrets/test-key/injection-policy", {
         method: "PUT",
         headers: { ...AUTH, "content-type": "application/json" },
@@ -562,7 +562,7 @@ describe("secret routes", () => {
       expect(call[0]).toBe("secret://test-key");
     });
 
-    // I26 (test-review-2026-10-09): the mail, git and http groups on the
+    // The mail, git and http groups on the
     // interface the reference documents — each PUT's parsed config reaches
     // setConnectionConfig whole.
     const CA_PEM = "-----BEGIN CERTIFICATE-----\nMIIFakeCa\n-----END CERTIFICATE-----\n";
@@ -572,22 +572,19 @@ describe("secret routes", () => {
       ["mail, the plaintext opt-out", { mail: { tls: false } }],
       ["git", { git: { ca_pem: CA_PEM } }],
       ["http", { http: { ca_pem: CA_PEM } }],
-    ])(
-      "PUT sets the %s group, reaching setConnectionConfig whole (I26)",
-      async (_group, config) => {
-        const res = await app.request("/api/v1/secrets/test-key/connection-config", {
-          method: "PUT",
-          headers: { ...AUTH, "content-type": "application/json" },
-          body: JSON.stringify(config),
-        });
-        expect(res.status).toBe(200);
-        expect(await res.json()).toStrictEqual({ data: { updated: true } });
-        expect(engine.setConnectionConfig).toHaveBeenCalledTimes(1);
-        const call = engine.setConnectionConfig.mock.calls[0] as unknown[];
-        expect(call[0]).toBe("secret://test-key");
-        expect(call[1]).toStrictEqual(config);
-      },
-    );
+    ])("PUT sets the %s group, reaching setConnectionConfig whole", async (_group, config) => {
+      const res = await app.request("/api/v1/secrets/test-key/connection-config", {
+        method: "PUT",
+        headers: { ...AUTH, "content-type": "application/json" },
+        body: JSON.stringify(config),
+      });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toStrictEqual({ data: { updated: true } });
+      expect(engine.setConnectionConfig).toHaveBeenCalledTimes(1);
+      const call = engine.setConnectionConfig.mock.calls[0] as unknown[];
+      expect(call[0]).toBe("secret://test-key");
+      expect(call[1]).toStrictEqual(config);
+    });
 
     it("PUT rejects an empty config", async () => {
       const res = await app.request("/api/v1/secrets/test-key/connection-config", {

@@ -24,7 +24,7 @@ export function registerInitCommand(program: Command): void {
 
         // 0700, like the session file's 0600: the directory was created with no
         // explicit mode, so on POSIX it was umask-dependent — typically
-        // world-readable and traversable (L11). Applied at creation (umask can
+        // world-readable and traversable. Applied at creation (umask can
         // only tighten it) with a chmod repair for a pre-existing directory.
         if (!existsSync(vaultDir)) {
           mkdirSync(vaultDir, { recursive: true, mode: 0o700 });

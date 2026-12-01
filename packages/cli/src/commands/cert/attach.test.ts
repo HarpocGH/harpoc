@@ -26,7 +26,7 @@ import { loadUnlockedEngine, resolveSecretId } from "../../utils/vault-loader.js
 import { buildProgram } from "../../program.js";
 import { spyCli, tokenFixture, type CliSpies } from "../../__fixtures__/cli-harness.js";
 
-// M-P3-11 (test-review-2026-10-09): the attach step `getting-started.md` and
+// The attach step `getting-started.md` and
 // the API reference describe for a `cert csr` secret — the issued certificate
 // (and a separate chain) read from files and handed to the engine's
 // updateCertificate as a non-renewal. Driven through the shipped command tree.
@@ -183,7 +183,7 @@ describe("cert attach", () => {
       message: "--chain requires a path to a chain PEM file, or omit it entirely.",
     },
   ])(
-    "refuses $label as an INVALID_INPUT envelope under --json, its message unchanged (T4)",
+    "refuses $label as an INVALID_INPUT envelope under --json, its message unchanged",
     async ({ flags, message }) => {
       await expect(run(["secret://web", ...flags, "--json"])).rejects.toThrow("process.exit");
 

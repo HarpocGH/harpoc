@@ -512,7 +512,7 @@ describe("AcmeClient key authorization and account key algorithm", () => {
     ).toThrow(acmeFailed);
   });
 
-  it("carries no curve table of its own — the alg comes from jws.ts (CM-3 tripwire)", () => {
+  it("carries no curve table of its own — the alg comes from jws.ts (tripwire)", () => {
     const source = readFileSync(new URL("./acme-client.ts", import.meta.url), "utf8");
     expect(source).not.toMatch(/"P-(256|384|521)"/);
     expect(source).toContain("jwsAlgForCurve(");

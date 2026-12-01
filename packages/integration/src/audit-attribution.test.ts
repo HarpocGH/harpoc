@@ -20,7 +20,7 @@ const NODE = process.execPath;
 
 /**
  * Credential-access audit attribution end-to-end (thesis §4.3.4 "by whom" /
- * "through which interface", alignment V2): a token-authenticated use_secret
+ * "through which interface"): a token-authenticated use_secret
  * over the real REST stack and the real MCP Streamable HTTP wire must leave a
  * SUCCESS row carrying the requesting principal in the plaintext columns, the
  * session id, and the interface in the encrypted detail — with the HMAC chain
@@ -138,7 +138,7 @@ describe("credential-access audit attribution end-to-end", () => {
     expect(vault.engine.verifyAuditChain().valid).toBe(true);
   });
 
-  it("trusted local path: a direct engine use stays principal-NULL with no interface (D4)", async () => {
+  it("trusted local path: a direct engine use stays principal-NULL with no interface", async () => {
     await vault.engine.useSecret("secret://attr-key", {
       type: "process",
       command: NODE,

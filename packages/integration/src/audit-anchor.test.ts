@@ -42,7 +42,7 @@ function truncateTail(fromId: number): void {
   }
 }
 
-/** Same attacker, erasing the chain links instead of the rows (M2). */
+/** Same attacker, erasing the chain links instead of the rows. */
 function nullLinks(fromId: number): void {
   const store = new SqliteStore(vault.dbPath);
   try {
@@ -100,11 +100,11 @@ describe("audit-chain anchor across the real database file", () => {
     expect(detected.anchor).toEqual({ lastId: later.last_id, status: "row_missing" });
   });
 
-  // M2: the same DB-write attacker can also erase the LINKS instead of the
+  // The same DB-write attacker can also erase the LINKS instead of the
   // rows. Nulling row_hmac made rows read as pre-migration legacy, which
   // verification skipped — so the suffix could then be rewritten at will and
   // `harpoc audit verify` still exited 0. No anchor is needed to catch this.
-  // Since R2 the column is NOT NULL, so the attacker first rebuilds the table
+  // In the v1.5 table the column is NOT NULL, so the attacker first rebuilds the table
   // without it (nullLinks does), and the last test pins that the shipped table
   // refuses the plain UPDATE.
   it("detects erased chain links without any anchor", async () => {
@@ -194,7 +194,7 @@ describe("audit-chain anchor across the real database file", () => {
     }
   });
 
-  it("the v1.5 table refuses an erased link outright (R2)", async () => {
+  it("the v1.5 table refuses an erased link outright", async () => {
     await createSecrets(["alpha"]);
     const store = new SqliteStore(vault.dbPath);
     try {

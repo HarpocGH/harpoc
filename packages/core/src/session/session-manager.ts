@@ -41,11 +41,11 @@ export interface SessionManagerOptions {
    * mode 0o600 from the first instant — and when the session mutex could not
    * be taken for a reason other than contention (an EACCES on the lock
    * directory, say), so the bounded wait proceeded without it, or the expiry
-   * slide was skipped, rather than failing silently (R30; the slide since R5,
-   * 2026-09-07). The error message is self-descriptive.
+   * slide was skipped, rather than failing silently. The error message is
+   * self-descriptive.
    * Default: silent — core never logs; interactive entry points (the CLI)
    * supply a callback that surfaces the warning. A keystore failure is not a
-   * warning: `writeSession` throws `SESSION_KEYSTORE_UNAVAILABLE` (R8/D54).
+   * warning: `writeSession` throws `SESSION_KEYSTORE_UNAVAILABLE`.
    */
   onPermissionRepairFailure?: (error: Error) => void;
   /**
@@ -71,8 +71,8 @@ function failureReason(err: unknown): string {
  * What a caller believes the session file on disk is. An absent field matches
  * anything; a `session_id` that differs means another process unlocked over
  * the file, and a `key_protection` that differs means the copy on disk is not
- * the one this protector writes — R8/D54's downgrade, seen from the slide
- * instead of the load path (D7).
+ * the one this protector writes — a downgraded copy, seen from the slide
+ * instead of the load path.
  */
 export interface SessionExpectation {
   sessionId?: string;
@@ -83,7 +83,7 @@ export interface SessionExpectation {
  * The lock wait's clock, captured at module load and used by nothing else. A
  * cross-process wait another process is expected to end must not be stallable
  * by a suite that installed fake timers — the never-hang bound is the whole
- * point of the wait (R31). Session expiry itself stays on the global clock:
+ * point of the wait. Session expiry itself stays on the global clock:
  * tests fake time to expire sessions, and must keep being able to.
  */
 const realSetTimeout: typeof setTimeout = setTimeout;
@@ -100,7 +100,7 @@ type SessionLockMode<T> = { mode: "wait" } | { mode: "try"; onContention: () => 
  * - Secure erase: overwrite with random bytes, fsync, unlink.
  * - Sliding window TTL with absolute ceiling.
  * - A `session.json.lock` directory beside the file serialises the slide, the
- *   fresh write and the erase across processes (R8/D56): `mkdir` is atomic
+ *   fresh write and the erase across processes: `mkdir` is atomic
  *   on every platform, so no native addon is needed.
  * - At rest, `session_key` is wrapped by the platform key store where one is
  *   implemented (thesis §4.6 off-host hardening); `key_protection` records the
@@ -143,7 +143,7 @@ export class SessionManager {
   /**
    * Write a new session file atomically with `session_key` wrapped by the
    * configured protector. The input's `session_key` must be the raw key. A
-   * protector failure is fatal (R8/D54): nothing is written and the caller
+   * protector failure is fatal: nothing is written and the caller
    * gets `SESSION_KEYSTORE_UNAVAILABLE`, whose message names
    * `HARPOC_SESSION_KEYSTORE=off` as the explicit opt-out — the file never
    * silently downgrades to `key_protection: "none"`.
@@ -182,13 +182,13 @@ export class SessionManager {
    * Read and validate the session file, unwrapping `session_key`. Returns null
    * if the file is missing, expired, corrupted, wrapped under a scheme the
    * configured protector does not handle, tagged `none` while a keystore
-   * protector is configured (R8/D54 — a downgrade, not a session), or if
+   * protector is configured (a downgrade, not a session), or if
    * unwrapping fails — fail closed; a fresh unlock is the recovery path.
    */
   async readSession(): Promise<SessionFile | null> {
     // A load attempt tears nothing down, so a transient read failure degrades
     // to "no session" here — unlike the monitor and the slide, which must not
-    // read an EMFILE as proof the session is gone (L6).
+    // read an EMFILE as proof the session is gone.
     let stored: SessionFile | null;
     try {
       stored = await this.readStoredSession();
@@ -201,7 +201,7 @@ export class SessionManager {
     if (scheme === "none") {
       // Legitimate only where no keystore is selected — no platform tier, or
       // HARPOC_SESSION_KEYSTORE=off chose the none protector at construction.
-      // Under a keystore protector it is the sticky downgrade N7 described.
+      // Under a keystore protector it is a sticky downgrade.
       return this.protector.scheme === "none" ? stored : null;
     }
     if (scheme !== this.protector.scheme) {
@@ -230,7 +230,7 @@ export class SessionManager {
    * (EMFILE, EIO, EACCES, EBUSY, …). Only an ENOENT-class failure means the
    * session is gone: both consumers treat null as proof of that and tear the
    * engine down — a transient error used to seal a live vault, wipe the KEK
-   * and kill downstream children while the on-disk session was intact (L6).
+   * and kill downstream children while the on-disk session was intact.
    */
   async readStoredSession(): Promise<SessionFile | null> {
     let raw: string;
@@ -277,9 +277,9 @@ export class SessionManager {
    * `session_id` or `key_protection` differs belongs to another process's
    * session (or is a downgraded copy of this one), and the slide returns null
    * without writing rather than pushing a stranger's expiry out — the null is
-   * the caller's signal to seal (D7).
+   * the caller's signal to seal.
    *
-   * The read, the check and the rename run under the session mutex (R8/D56),
+   * The read, the check and the rename run under the session mutex,
    * so a lock or a fresh unlock in another process cannot interleave. A slide
    * is expendable: on contention the file is returned as stored and the next
    * throttled slide retries — a skip is never a "session gone" signal.
@@ -396,7 +396,7 @@ export class SessionManager {
       }
 
       // Under the session mutex this check cannot race a cross-process erase
-      // any more (R8/D56); it stays as the guard for a writer that reached
+      // any more; it stays as the guard for a writer that reached
       // here without the lock — the bounded wait that proceeded unlocked.
       if (requireExisting && !existsSync(this.sessionPath)) {
         unlinkSync(tmpPath);
@@ -437,7 +437,7 @@ export class SessionManager {
    * Reduce the session file's ACL to the current user (the Windows counterpart
    * of the POSIX 0600 chmod — `restrictWindowsAclToOwner`). The ACL is the
    * file's on-host protection beside the DPAPI wrap, so a failed restriction is
-   * reported through the permission-repair callback, not swallowed (L9).
+   * reported through the permission-repair callback, not swallowed.
    */
   private restrictWindowsAcl(): void {
     try {
@@ -452,14 +452,14 @@ export class SessionManager {
   }
 
   /**
-   * The cross-process session mutex (R8/D56): `session.json.lock` is a
+   * The cross-process session mutex: `session.json.lock` is a
    * directory, because `mkdir` fails atomically on EEXIST on every platform.
    * The directory carries the holder's nonce in `owner`: release removes only
    * its own lock (a reclaimed-and-recreated lock is left standing), ignores a
    * missing lock alone (ENOENT, or ENOTDIR — no directory of ours is there)
    * and reports any other errno through the seam; a stale lock is renamed
    * away before it is removed, so of two waiters that judged it stale only
-   * the rename's winner reclaims (D1a-2, 2026-09-23).
+   * the rename's winner reclaims.
    * `try` gives up at once and runs `onContention` (the slide is expendable);
    * `wait` polls until the lock is free or a holder older than `lockStaleMs`
    * is reclaimed, and past that bound proceeds without it — the fresh write
@@ -467,8 +467,8 @@ export class SessionManager {
    * other `mkdir` failure counts as "not acquired": the write that follows
    * reports the real error, and both the proceed-unlocked step and the skipped
    * slide report the lock failure itself through the permission seam, so an
-   * EACCES on the lock directory is silent on neither path (R30, R5). The poll
-   * runs on the module-captured real clock (R31).
+   * EACCES on the lock directory is silent on neither path. The poll
+   * runs on the module-captured real clock.
    */
   private async withSessionLock<T>(lock: SessionLockMode<T>, body: () => Promise<T>): Promise<T> {
     let nonce = this.tryAcquireLock();
@@ -476,7 +476,7 @@ export class SessionManager {
       if (lock.mode === "try") {
         // Contention (EEXIST) is the slide's designed steady state and stays
         // silent; any other mkdir failure is the fault the wait path reports
-        // below, recorded here and — until R5 (2026-09-07) — dropped unread.
+        // below, and is reported here too.
         if (this.lastLockError) {
           this.onPermissionRepairFailure(
             new Error(
@@ -523,7 +523,7 @@ export class SessionManager {
         }
         // The holder released between our own mkdir and this check: the lock
         // is free, not held, so the one retry takes it instead of reporting
-        // contention over a directory that is no longer there (R30).
+        // contention over a directory that is no longer there.
         if (this.lockVanished()) continue;
         if (!this.isLockStale()) return null;
         try {
@@ -582,7 +582,7 @@ export class SessionManager {
    * win32), leaves it behind. Nothing reads a renamed directory again and both
    * removals are forced and swallow their errors, so a sweep racing a reclaim's
    * own removal is a no-op for whichever side comes second. Runs after every
-   * successful acquisition (P1R-2, 2026-09-23).
+   * successful acquisition.
    */
   private sweepStaleLocks(): void {
     const dir = dirname(this.lockPath);

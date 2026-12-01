@@ -39,7 +39,7 @@ const ALLOWED: Record<string, { count: number; reason: string }> = {
   },
 };
 
-describe("the CLI's input refusals are VaultError.invalidInput (T4 tripwire)", () => {
+describe("the CLI's input refusals are VaultError.invalidInput (tripwire)", () => {
   it("no command or utility throws a raw Error outside the reasoned allowlist, per-file counts pinned", () => {
     const sources = [
       ...collectSources(new URL("../commands/", import.meta.url), "commands/"),

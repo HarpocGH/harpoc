@@ -1,7 +1,7 @@
 import type { IncomingHttpHeaders } from "node:http";
 import { injectionConfigSchema, isValidHandle, parseHandle } from "@harpoc/shared";
 
-/** A credential placeholder the agent's client sends where the credential would go (B2-U1). */
+/** A credential placeholder the agent's client sends where the credential would go. */
 export interface Placeholder {
   /** The `<project>` of `harpoc://<project>/<name>`; absent for the bare `harpoc:<name>`. */
   project?: string;
@@ -29,7 +29,7 @@ export interface PlaceholderMatch {
   placement: Placement;
 }
 
-/** One request's scan: no placeholder (pass-through), exactly one, or more than one (refused, R-P1). */
+/** One request's scan: no placeholder (pass-through), exactly one, or more than one (refused). */
 export type PlaceholderScan =
   { outcome: "none" } | { outcome: "found"; match: PlaceholderMatch } | { outcome: "multiple" };
 

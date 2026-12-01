@@ -10,7 +10,7 @@ import type { CallOutcome, Surface } from "./surface.js";
 export interface McpHttp2026Surface extends Surface {
   name: "mcp-http-2026";
   /**
-   * The connected client, exposed so the Phase 4 Harpoc arm can drive the
+   * The connected client, exposed so the two-arm scenarios' Harpoc arm can drive the
    * metadata surfaces (`list_secrets`, `get_secret_info`, resources) that
    * §6.2.1 probes alongside `use_secret`. Kept off the base `Surface` type: the
    * demonstration matrix only ever calls `use_secret`, and widening the

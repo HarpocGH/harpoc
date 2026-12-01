@@ -509,7 +509,7 @@ describe("writeTokenFile", () => {
     },
   );
 
-  // POSIX: R-E1a's set-group-ID consumer directory; with a supplementary group the directory is
+  // POSIX: the set-group-ID consumer directory; with a supplementary group the directory is
   // first given that group, so the row tells inheritance from the process's own group.
   it.skipIf(process.platform === "win32")(
     "takes the group of a set-group-ID directory, as in the consumer directory's 02750",
@@ -527,8 +527,7 @@ describe("writeTokenFile", () => {
   );
 
   // POSIX: rename(2) replaces the path atomically. On win32 a rename over a file another handle
-  // holds open fails EPERM (measured, Node v24.13.1) and the write is refused — B5 refuses
-  // --issue-token on win32 (RA-B5-4).
+  // holds open fails EPERM (measured, Node v24.13.1) and the write is refused.
   it.skipIf(process.platform === "win32")(
     "a reader on another thread sees only whole tokens while the file is replaced",
     async () => {
@@ -599,7 +598,7 @@ describe("writeTokenFile", () => {
     return { exited };
   }
 
-  // RP-B7-3: on win32 the rename over a held file fails EPERM (MoveFileExW); a reader that lets
+  // On win32 the rename over a held file fails EPERM (MoveFileExW); a reader that lets
   // go within WIN32_RENAME_ATTEMPTS × WIN32_RENAME_RETRY_MS is waited out.
   it.runIf(process.platform === "win32")(
     "win32: a reader holding the token file open for 150 ms delays the rename, which then lands",

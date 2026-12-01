@@ -77,7 +77,7 @@ describe("secret list — token path", () => {
     expect(mockEngine.listSecrets).not.toHaveBeenCalled();
   });
 
-  it("the cross-project refusal writes its access.denied row through the engine, its message unchanged (A8)", async () => {
+  it("the cross-project refusal writes its access.denied row through the engine, its message unchanged", async () => {
     mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["list"], project: "api" }));
     await expect(run(["--project", "other", "--token", "jwt-value"])).rejects.toThrow(
       "process.exit",
@@ -94,7 +94,7 @@ describe("secret list — token path", () => {
     ]);
   });
 
-  it("treats --project '' as absent (H4) — the token's project still applies", async () => {
+  it("treats --project '' as absent — the token's project still applies", async () => {
     mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["list"], project: "api" }));
     await run(["--project", "", "--token", "jwt-value"]);
     expect(mockEngine.listSecrets).toHaveBeenCalledWith("api", expect.anything());

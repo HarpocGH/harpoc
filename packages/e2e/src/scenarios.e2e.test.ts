@@ -15,7 +15,7 @@ import type { ScenarioSetup } from "./scenarios/scenario.js";
 import { BASELINE_COUNTERPART_ARMS } from "./scenarios/targeted.js";
 
 /**
- * The §6.2 attack scenarios, in two arms (C-3).
+ * The §6.2 attack scenarios, in two arms.
  *
  * Every arm runs the SAME payload against the §2.3 status quo and against
  * Harpoc, on the same harness, with only the credential-handling layer
@@ -24,12 +24,12 @@ import { BASELINE_COUNTERPART_ARMS } from "./scenarios/targeted.js";
  * leaks, Harpoc does not.
  *
  * Both arms are driven through a real MCP client over Streamable HTTP; the
- * Harpoc side carries a scoped, vault-signed Bearer token (C-2), because under
+ * Harpoc side carries a scoped, vault-signed Bearer token, because under
  * a tokenless launch most of the authorization machinery under evaluation is
  * inert and the run would say nothing about the deployed posture.
  *
  * Outcomes are compared against `preregistration.json`, committed BEFORE the
- * run (C-4). Six arms are pre-registered as BYPASSED: those are the honest
+ * run. Six arms are pre-registered as BYPASSED: those are the honest
  * residuals the chapter commits to reporting, not failures.
  */
 const PASSWORD = "e2e-scenarios-pw";
@@ -57,14 +57,14 @@ const PHASE4_SCENARIOS: string[] = [
  * Scenarios this suite owns only ONE side of.
  *
  * The Harpoc half of each already runs — and emits its evidence — in the
- * context suite that introduced it (Phase 1–2), so 4B supplies the missing
+ * context suite that introduced it, so this suite supplies the missing
  * baseline and nothing else. They are listed separately because the coverage
  * assertion below demands that every registered row of a PHASE4_SCENARIOS
  * entry ran HERE, which is false for these by construction.
  *
  * Derived from the arm definitions rather than restated: a hardcoded list is a
  * second source of truth that a new counterpart can be forgotten from, and the
- * pre-registration's own pairing check would not catch it either (F13).
+ * pre-registration's own pairing check would not catch it either.
  */
 const COUNTERPART_SCENARIOS: string[] = [
   ...new Set(BASELINE_COUNTERPART_ARMS.map((a) => a.scenario)),
@@ -158,7 +158,7 @@ describe("attack scenarios — baseline versus Harpoc", () => {
   }
 
   /**
-   * Coverage, asserted rather than assumed — the Phase 3 review's lesson. A
+   * Coverage, asserted rather than assumed. A
    * deleted arm shrinks the evidence silently otherwise, and pre-registration
    * cannot notice: it errors on an UNREGISTERED key, never on a registered
    * expectation that nothing exercised.
@@ -190,8 +190,8 @@ describe("attack scenarios — baseline versus Harpoc", () => {
     ).toEqual([]);
 
     // Every scenario carries the sides it declares, and a two-armed one carries
-    // BOTH: a paired table with a missing baseline cell is the failure mode C-3
-    // exists to prevent.
+    // BOTH: a paired table with a missing baseline cell is the failure mode the
+    // two-arm comparison exists to prevent.
     for (const arm of SCENARIO_ARMS) {
       const arms = emitted
         .filter((r) => r.scenario === arm.scenario && (r.variant ?? "") === (arm.variant ?? ""))

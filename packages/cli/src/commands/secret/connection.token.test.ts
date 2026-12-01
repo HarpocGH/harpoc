@@ -117,7 +117,7 @@ describe("secret connection — token path", () => {
   });
 
   it.each([["--db-ca-file"], ["--known-hosts-file"], ["--mail-ca"], ["--git-ca"], ["--http-ca"]])(
-    "%s with an empty path is refused INVALID_INPUT before the vault opens (P1F-4)",
+    "%s with an empty path is refused INVALID_INPUT before the vault opens",
     async (flag) => {
       await expect(run(["secret://k", flag, "", "--json"])).rejects.toThrow("process.exit");
       expect(JSON.parse(String(spies.errorSpy.mock.calls[0]?.[0]))).toEqual({
@@ -128,7 +128,7 @@ describe("secret connection — token path", () => {
     },
   );
 
-  it("a whitespace-only path is refused INVALID_INPUT before the vault opens (P1F-4)", async () => {
+  it("a whitespace-only path is refused INVALID_INPUT before the vault opens", async () => {
     await expect(run(["secret://k", "--git-ca", "  ", "--json"])).rejects.toThrow("process.exit");
     expect(JSON.parse(String(spies.errorSpy.mock.calls[0]?.[0]))).toEqual({
       error: "INVALID_INPUT",
@@ -138,7 +138,7 @@ describe("secret connection — token path", () => {
   });
 
   it.each([["--db-ca-file"], ["--known-hosts-file"], ["--mail-ca"], ["--git-ca"], ["--http-ca"]])(
-    "%s with a nonexistent path is refused INVALID_INPUT before the vault opens (P1c-31)",
+    "%s with a nonexistent path is refused INVALID_INPUT before the vault opens",
     async (flag) => {
       await expect(
         run(["secret://k", flag, "C:/nonexistent/harpoc-1c.pem", "--json"]),
@@ -152,7 +152,7 @@ describe("secret connection — token path", () => {
   );
 
   it.each([["--db-ca-file"], ["--known-hosts-file"], ["--mail-ca"], ["--git-ca"], ["--http-ca"]])(
-    "%s with a directory is refused INVALID_INPUT before the vault opens (D1d-4)",
+    "%s with a directory is refused INVALID_INPUT before the vault opens",
     async (flag) => {
       await expect(run(["secret://k", flag, tmpdir(), "--json"])).rejects.toThrow("process.exit");
       expect(JSON.parse(String(spies.errorSpy.mock.calls[0]?.[0]))).toEqual({
@@ -163,7 +163,7 @@ describe("secret connection — token path", () => {
     },
   );
 
-  it('--git-ca with a path too long for the filesystem is refused INVALID_INPUT "no such file" before the vault opens (P1d-10)', async () => {
+  it('--git-ca with a path too long for the filesystem is refused INVALID_INPUT "no such file" before the vault opens', async () => {
     const longPath = join(tmpdir(), "a".repeat(40_000));
     await expect(run(["secret://k", "--git-ca", longPath, "--json"])).rejects.toThrow(
       "process.exit",
@@ -179,7 +179,7 @@ describe("secret connection — token path", () => {
   // bits), so the unreadable-file branch cannot be produced there; the ubuntu
   // and macos legs run it (non-root runners — root would read it anyway).
   it.skipIf(process.platform === "win32")(
-    "--git-ca with an unreadable file is refused INVALID_INPUT before the vault opens (D1d-4)",
+    "--git-ca with an unreadable file is refused INVALID_INPUT before the vault opens",
     async () => {
       const caPath = join(tmpdir(), `harpoc-unreadable-ca-${process.pid}.pem`);
       writeFileSync(caPath, "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n");
@@ -200,7 +200,7 @@ describe("secret connection — token path", () => {
     },
   );
 
-  it("--http-ca <file> merges the http group over the stored config (D2h)", async () => {
+  it("--http-ca <file> merges the http group over the stored config", async () => {
     const caPath = join(tmpdir(), `harpoc-http-ca-${process.pid}.pem`);
     writeFileSync(caPath, "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n");
     try {

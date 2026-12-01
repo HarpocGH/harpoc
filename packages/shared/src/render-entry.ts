@@ -1,7 +1,7 @@
 import { MAX_RENDER_PATH_BYTES, MAX_RENDER_PATH_SEGMENT_BYTES } from "./constants.js";
 import type { RenderEntry } from "./schemas.js";
 
-/** The characters a value may hold beside other text in a render template (design 5 § 6.6). */
+/** The characters a value may hold beside other text in a render template. */
 export const RENDER_MIXED_VALUE_REGEX = /^[A-Za-z0-9._~+/=:@%-]+$/;
 
 const UNPRINTED_CHARACTER = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
@@ -50,7 +50,7 @@ export function isRenderTempName(segment: string, lastSegment?: string): boolean
 }
 
 /**
- * A remote path in normal form (design 5 § 6.1): absolute, at most
+ * A remote path in normal form: absolute, at most
  * `MAX_RENDER_PATH_BYTES` bytes of UTF-8, no control or format character and no
  * line or paragraph separator (a listing or an audit row would show the path
  * other than it is), no empty, `.` or `..` segment, no trailing `/`, and a last
@@ -72,7 +72,7 @@ export function isNormalRemotePath(path: string): boolean {
 }
 
 /**
- * The bytes an approval's digest is taken over (design 5 § 6.1): a
+ * The bytes an approval's digest is taken over: a
  * version tag, then the host, the port, the user, the path, the host key lines
  * sorted by UTF-16 code unit with their count, and the template — each string
  * as a 4-byte big-endian length and its UTF-8 bytes, the port and the count as

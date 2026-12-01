@@ -234,7 +234,7 @@ describe.runIf(process.platform === "win32")(
       expect(listWindowsAclSync(dir, { account: "everyone" }).account).toBeNull();
     });
 
-    // RP-B7-3: the token file needs no icacls — its temporary inherits the consumer directory's ACEs.
+    // The token file needs no icacls — its temporary inherits the consumer directory's ACEs.
     it("a file Node creates wx in a consumer directory carries exactly the directory's four grants, inherited", () => {
       const consumer = join(dir, "agent1");
       mkdirSync(consumer);

@@ -10,7 +10,7 @@ import { runKeystoreHelper } from "./keystore-helper.js";
  * `icacls` is invoked through the pinned System32 path with `shell:false` and
  * the path as an *argument* — the session manager's earlier `execSync` built a
  * cmd.exe string with the path interpolated into it, against the project's own
- * "never a shell; args are data" doctrine (L9). `%USERNAME%` was a cmd.exe
+ * "never a shell; args are data" doctrine. `%USERNAME%` was a cmd.exe
  * expansion and cannot survive the shell's removal, so the account name comes
  * from the process itself. Throws when the step fails: the session file
  * reports it and keeps the file, the unlock key file refuses before a byte of

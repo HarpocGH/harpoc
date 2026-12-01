@@ -123,7 +123,7 @@ function storedSecretStatus(secretId: string): string {
 }
 
 /**
- * Fault injection for the NM3 atomicity claims: let the first `passes` audit
+ * Fault injection for the atomicity claims: let the first `passes` audit
  * inserts through, then break the next one. `passes` skips the rows a method
  * legitimately writes before the transaction under test (updateCertificate
  * reads the private key first, which audits).
@@ -291,7 +291,7 @@ describe("importCertificate", () => {
     expect((storedCert(secretId) as StoredCertRow).renew_before_days).toBe(365);
   });
 
-  it("refuses auto_renew on a non-ACME import before any write (E86c)", async () => {
+  it("refuses auto_renew on a non-ACME import before any write", async () => {
     await expectVaultError(
       () =>
         engine.importCertificate("manual-auto", fx("rsa-key.pem"), {
@@ -515,7 +515,7 @@ describe("importCertificate", () => {
   });
 
   // -------------------------------------------------------------------------
-  // V2 attribution parity: `create` is not grantable per secret, so the caller
+  // Attribution parity: `create` is not grantable per secret, so the caller
   // is attribution only — but a token-bearing import must not be
   // indistinguishable from the trusted local path in the trail.
   // -------------------------------------------------------------------------
@@ -736,8 +736,8 @@ describe("certificate secrets are refused on the generic value paths", () => {
  * `certificate` has always been a legal type on the generic create paths
  * (`secret set -t certificate`, REST createSecretSchema, the MCP create-secret
  * tool), and those secrets carry a real payload. They have no `certificates`
- * row, so the refusal must not touch them — otherwise this tranche strands
- * every credential created that way before it existed.
+ * row, so the refusal must not touch them — otherwise it strands every
+ * credential created that way.
  */
 describe("generic certificate-typed secrets keep working", () => {
   // Single-line: a multi-line PEM is not a legal HTTP header value, and the
@@ -939,7 +939,7 @@ describe("certificate accessors", () => {
     expect(st.issuer).toBeNull();
   });
 
-  it("getCertificateStatus on the trusted (caller-less) path writes one NULL-principal secret.read row (E75a)", () => {
+  it("getCertificateStatus on the trusted (caller-less) path writes one NULL-principal secret.read row", () => {
     engine.getCertificateStatus(secretId);
     const reads = engine.queryAudit({
       eventType: AuditEventType.SECRET_READ,
@@ -977,7 +977,7 @@ describe("certificate accessors", () => {
     expect(await engine.getCertificatePrivateKey(ecId)).toBe(fx("ec-key.pem"));
   });
 
-  it("getCertificatePem returns cert, chain and csr and audits the read (E75a)", () => {
+  it("getCertificatePem returns cert, chain and csr and audits the read", () => {
     const pems = engine.getCertificatePem(secretId);
     expect(pems.certificatePem).toBe(fx("rsa-cert.pem"));
     expect(pems.chainPem).toBeNull();

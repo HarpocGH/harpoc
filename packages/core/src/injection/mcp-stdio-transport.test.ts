@@ -101,9 +101,9 @@ describe("StdioChildTransport — pinned modern revision", () => {
   });
 });
 
-// M-P2-9: the era pin through the injector over stdio, both directions (the http twin is
+// The era pin through the injector over stdio, both directions (the http twin is
 // mcp-injector.http.test.ts's "modern-only downstream" pair).
-describe("McpInjector over stdio — the 2026-07-28 era (M-P2-9)", () => {
+describe("McpInjector over stdio — the 2026-07-28 era", () => {
   const fixturePath = fileURLToPath(
     new URL("./__fixtures__/modern-stdio-server.mjs", import.meta.url),
   );
@@ -137,12 +137,12 @@ describe("McpInjector over stdio — the 2026-07-28 era (M-P2-9)", () => {
   });
 });
 
-describe("StdioChildTransport — close() settles on exit or close, whichever lands first (note 7, 2026-09-10)", () => {
+describe("StdioChildTransport — close() settles on exit or close, whichever lands first", () => {
   it("a grandchild holding the inherited pipes cannot withhold the vault's teardown", async () => {
     // The server starts an unref'd grandchild that inherits its stdio ('inherit'),
     // reports the grandchild's pid on stderr, and exits on stdin end; the
     // grandchild keeps the pipes open for 30 s. `detached` is load-bearing on
-    // win32 (I3, 2026-09-10): libuv assigns every non-detached child to its
+    // win32: libuv assigns every non-detached child to its
     // parent's kill-on-close job, so an attached grandchild would die with the
     // server and 'close' would land with 'exit' — the pin would be vacuous on
     // both Windows CI legs. Detached, it keeps the inherited handles and
@@ -179,11 +179,11 @@ describe("StdioChildTransport — close() settles on exit or close, whichever la
     }
   }, 20_000);
 
-  it("settles at once when the server already exited, its pipes still held (I2)", async () => {
+  it("settles at once when the server already exited, its pipes still held", async () => {
     // The server dies on its own timer, never on stdin end, so the transport's
     // own 'close' listener has not run and `this.child` is still set — there is
     // no future 'exit' left for close() to observe. 'whichever lands first'
-    // includes one that landed before the call (note 7).
+    // includes one that landed before the call.
     const script = `
       const g = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "inherit", detached: true, windowsHide: true });
       g.unref();
@@ -219,7 +219,7 @@ describe("StdioChildTransport — close() settles on exit or close, whichever la
 });
 
 describe.runIf(process.platform !== "win32")(
-  "StdioChildTransport — the POSIX arm of strict_tree_exit (D2, 2026-09-10)",
+  "StdioChildTransport — the POSIX arm of strict_tree_exit",
   () => {
     it("a strict server leads its own process group, killed when the server exits", async () => {
       const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
@@ -278,7 +278,7 @@ describe.runIf(process.platform !== "win32")(
 );
 
 describe.runIf(process.platform === "win32")(
-  "StdioChildTransport — the wrapper's own failure (note 1, 2026-09-10)",
+  "StdioChildTransport — the wrapper's own failure",
   () => {
     it("under the job tier, a reserved code plus the marker is a null exit with the marker line", async () => {
       const transport = new StdioChildTransport({
@@ -322,9 +322,9 @@ describe.runIf(process.platform === "win32")(
   },
 );
 
-// M-T2a-8: "direct invocation without shell interpretation" (shell: false) — the argv
+// "direct invocation without shell interpretation" (shell: false) — the argv
 // canary of process-injector.test.ts, reported on stderr (stdout is the JSON-RPC channel).
-describe("StdioChildTransport — direct invocation, no shell (M-T2a-8)", () => {
+describe("StdioChildTransport — direct invocation, no shell", () => {
   it("delivers every metacharacter-laden argument verbatim as exactly one argv entry and executes none of them", async () => {
     const { existsSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
@@ -399,7 +399,7 @@ describe("StdioChildTransport — exit forensics", () => {
     expect(transport.stderrTail.toString()).toContain("diagnostic noise");
   });
 
-  // T16: the case above writes a handful of bytes, so the cap itself never
+  // The case above writes a handful of bytes, so the cap itself never
   // ran — a downstream server streaming stderr could grow the buffer without
   // bound in the vault process.
   it("bounds the stderr ring at MAX_MCP_STDERR_BYTES", async () => {
@@ -480,7 +480,7 @@ describe("StdioChildTransport — dead stdin pipe", () => {
 });
 
 /**
- * M5. Downstream stdout was buffered with no size cap (stderr has one, results
+ * Downstream stdout was buffered with no size cap (stderr has one, results
  * have one), and the drain loop `continue`d on a readMessage failure — so a
  * failure thrown BEFORE the buffer advanced (a line too large to even
  * stringify) spun a synchronous loop inside the 'data' handler and blocked the
@@ -624,11 +624,11 @@ describe("StdioChildTransport — untrusted downstream stdout framing", () => {
   }, 20_000);
 });
 
-// D4 (2026-09-10): the job wrapper is what the vault holds, so close()'s
+// The job wrapper is what the vault holds, so close()'s
 // escalation reaches every descendant the downstream server created — the
 // window taskkill /T's one-time snapshot leaves open.
 describe.runIf(process.platform === "win32")(
-  "StdioChildTransport — close() takes the tree under the job wrapper (2026-09-10)",
+  "StdioChildTransport — close() takes the tree under the job wrapper",
   () => {
     it("a grandchild of the downstream server dies with the wrapper", async () => {
       const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
@@ -657,7 +657,7 @@ describe.runIf(process.platform === "win32")(
       await transport.start();
       let pid = 0;
       let alive = true;
-      // A red run must leave nothing standing (the 2026-09-07 rule): a pid that never
+      // A red run must leave nothing standing: a pid that never
       // appears or a throwing close() would otherwise skip the teardown below.
       try {
         const deadline = Date.now() + 20_000;

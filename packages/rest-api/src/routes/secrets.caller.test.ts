@@ -92,7 +92,7 @@ describe("engine-level policy enforcement wiring (thesis §4.6)", () => {
     expect(body.error).toBe(ErrorCode.ACCESS_DENIED);
   });
 
-  it("an engine SECRET_NOT_FOUND on a policy-concealed refusal maps to 404 like an unknown handle (R5)", async () => {
+  it("an engine SECRET_NOT_FOUND on a policy-concealed refusal maps to 404 like an unknown handle", async () => {
     engine.getSecretValue.mockRejectedValue(VaultError.secretNotFound("secret://test-key"));
     const res = await app.request("/api/v1/secrets/test-key/value", { headers: AUTH });
     expect(res.status).toBe(404);
@@ -101,7 +101,7 @@ describe("engine-level policy enforcement wiring (thesis §4.6)", () => {
     expect(body.message).toBe("Secret not found: secret://test-key");
   });
 
-  // W1: the secret-scoped configuration routes sat outside the policy layer —
+  // The secret-scoped configuration routes sat outside the policy layer —
   // a policy-denied-rotate principal could still rewrite the allowlists.
   const configCallerCases: {
     title: string;

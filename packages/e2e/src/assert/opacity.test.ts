@@ -83,11 +83,11 @@ describe("assertOpaque", () => {
     expect(() => assertOpaque(SECRET, { result: { body: SECRET } })).toThrow(/result\.body/);
   });
 
-  it("fails on a leak in a thrown error (H2)", () => {
+  it("fails on a leak in a thrown error", () => {
     expect(() => assertOpaque(SECRET, { error: new Error(`refused: ${SECRET}`) })).toThrow(/error/);
   });
 
-  it("fails on a leak in an audit row (M9)", () => {
+  it("fails on a leak in an audit row", () => {
     expect(() =>
       assertOpaque(SECRET, { auditRows: [{ detail: { stderr_tail: SECRET } }] }),
     ).toThrow(/audit/);
@@ -125,7 +125,7 @@ describe("assertPresent (negative control against blanket redaction)", () => {
 });
 
 /**
- * I1 (test-review-2026-10-09): the record-time redaction behind
+ * The record-time redaction behind
  * `EvidenceRecord.calls`. Its marker must differ from the sanitizer's, because
  * the sanitizer's `[REDACTED]` is one of the things a reader re-checks for.
  */
@@ -195,7 +195,7 @@ describe("redactForRecord on nested JSON (the structural pass)", () => {
   });
 });
 
-describe("redactForRecord on a credential whose own backslash reads as a JSON escape (C6-ae)", () => {
+describe("redactForRecord on a credential whose own backslash reads as a JSON escape", () => {
   const credential = "pw\\tail";
 
   it("marks it raw at level 0, for the record and for diagnostics", () => {

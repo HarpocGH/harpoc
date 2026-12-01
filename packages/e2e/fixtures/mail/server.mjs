@@ -1,7 +1,7 @@
 // SMTP + IMAP mail backend for the v1.3 smtp and imap injection contexts.
 //
 // A pair of TLS servers — SMTPS on 8465, IMAPS on 8993 — implementing the
-// protocol subset the vault's in-house SMTP/IMAP clients drive (design §4.2):
+// protocol subset the vault's in-house SMTP/IMAP clients drive:
 // SMTP EHLO → AUTH (PLAIN or LOGIN) → MAIL/RCPT/DATA → QUIT, and IMAP
 // greeting → CAPABILITY → LOGIN → EXAMINE/SELECT → UID SEARCH/FETCH → LOGOUT.
 // It accepts any credential and never reflects it: the vault's opacity claim is
@@ -12,7 +12,7 @@
 // (mounted at /pki), so trust rides the fixture CA via NODE_EXTRA_CA_CERTS, the
 // same lever the http and database TLS paths use. No new PKI leaf is generated.
 //
-// Provisional (D8): the protocol subset is validated at the owed Linux fleet
+// Provisional: the protocol subset is validated at the owed Linux fleet
 // run, not on the Windows collection-verify pass. Keep it minimal and forgiving.
 import { readFileSync } from "node:fs";
 import { createServer } from "node:tls";

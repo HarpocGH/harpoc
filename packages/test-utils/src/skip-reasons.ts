@@ -1,6 +1,6 @@
 /**
- * The two host conditions a dual-stack listener test may legitimately skip on
- * (D7, 2026-09-07): a host with no IPv6 stack refuses the `::` bind, and a host
+ * The two host conditions a dual-stack listener test may legitimately skip on:
+ * a host with no IPv6 stack refuses the `::` bind, and a host
  * that binds `::` v6-only refuses the IPv4 connect that follows. Everything
  * else — an occupied port, a refused audit row, a rejected handshake, a
  * malformed body — is a failure the test must report, never skip. The lists

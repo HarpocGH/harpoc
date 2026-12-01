@@ -19,13 +19,13 @@ const UNSCOPED: CallerContext = {
   admin_scope: true,
 };
 
-/** The same caller with a project claim: R7's admin_scope does not waive N12. */
+/** The same caller with a project claim: its admin_scope does not waive the vault-wide governance rule. */
 const PROJECT_SCOPED: CallerContext = { ...UNSCOPED, project: "acme" };
 
-/** The same caller with a secret-name claim (S3): R7's admin_scope does not waive it either. */
+/** The same caller with a secret-name claim: its admin_scope does not waive it either. */
 const NAME_SCOPED: CallerContext = { ...UNSCOPED, secrets: ["db-*"] };
 
-/** `["*"]` is a present claim and counts as scoped (TC-7, the auditScopeFromToken precedent). */
+/** `["*"]` is a present claim and counts as scoped (the auditScopeFromToken precedent). */
 const STAR_SCOPED: CallerContext = { ...UNSCOPED, secrets: ["*"] };
 
 const MESSAGE = "Access denied: governance requires an unscoped admin token";
@@ -85,7 +85,7 @@ const CASES: Array<[string, (caller: CallerContext | undefined) => unknown]> = [
   ["revokeToken", (c) => engine.revokeToken(jti, c)],
 ];
 
-describe("N12: governance is vault-wide — a project-claimed caller is refused", () => {
+describe("governance is vault-wide — a project-claimed caller is refused", () => {
   it.each(CASES)(
     "%s refuses ACCESS_DENIED and mutates no governance state",
     async (_name, call) => {
@@ -107,7 +107,7 @@ describe("N12: governance is vault-wide — a project-claimed caller is refused"
     await expect(Promise.resolve().then(() => call(undefined))).resolves.not.toThrow();
   });
 
-  // R32: the refusal threw and wrote nothing, so a project-scoped token could
+  // The refusal used to throw and write nothing, so a project-scoped token could
   // probe every governance operation and leave no trace. `access.denied` has
   // existed since v1.0 with no product writer; this is the first.
   it.each(CASES)("%s writes one access.denied row naming the operation", async (name, call) => {
@@ -136,7 +136,7 @@ describe("N12: governance is vault-wide — a project-claimed caller is refused"
     expect(engine.queryAudit({ eventType: AuditEventType.ACCESS_DENIED })).toHaveLength(0);
   });
 
-  it("auditScopeRefusal writes one access.denied row carrying the reason and no secret id (D2g)", () => {
+  it("auditScopeRefusal writes one access.denied row carrying the reason and no secret id", () => {
     const reader: CallerContext = {
       principal_type: "agent",
       principal_id: "reader-1",
@@ -169,7 +169,7 @@ const SECRETS_CASES: Array<[string, string, CallerContext, GovernanceCall]> = CA
   ],
 );
 
-describe("S3: governance is vault-wide — a secrets-claimed caller is refused", () => {
+describe("governance is vault-wide — a secrets-claimed caller is refused", () => {
   it.each(SECRETS_CASES)(
     "%s refuses a secrets: %s caller ACCESS_DENIED, mutates no governance state and writes one access.denied row",
     async (name, _claim, caller, call) => {

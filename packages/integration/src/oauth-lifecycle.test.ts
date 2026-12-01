@@ -23,7 +23,7 @@ import { expectAbsent, silenceAuditLines } from "@harpoc/test-utils";
 silenceAuditLines();
 
 /**
- * OAuth lifecycle across the wired surfaces (Phase 10): REST authorize →
+ * OAuth lifecycle across the wired surfaces: REST authorize →
  * status → refresh → use_secret → audit, plus the MCP deferred
  * authorization-code path. Every provider leg runs against a real loopback
  * token endpoint, so what reaches the provider and what comes back over
@@ -157,7 +157,7 @@ describe("OAuth lifecycle across REST, engine and MCP", () => {
     expect(body.data.has_refresh_token).toBe(false);
   });
 
-  it("3a. REST refresh on a client_credentials secret re-exchanges its client credentials (Q7, TC-11)", async () => {
+  it("3a. REST refresh on a client_credentials secret re-exchanges its client credentials", async () => {
     mock.setNextTokens({ access_token: "at-2", expires_in: 3600 });
     const before = mock.requests.length;
 
@@ -313,7 +313,7 @@ describe("OAuth lifecycle across REST, engine and MCP", () => {
     expect(useRows[0]?.detail?.context).toBe("http");
 
     // The seeded authorization-code secret was created on the trusted local
-    // path (no caller), which stays principal-NULL and interface-less (D4).
+    // path (no caller), which stays principal-NULL and interface-less.
     const acAuthorize = vault.engine.queryAudit({
       eventType: AuditEventType.OAUTH_AUTHORIZE,
       secretId: acSecretId,

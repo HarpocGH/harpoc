@@ -21,7 +21,7 @@ vi.mock("../elicitation/value-collector.js", async () => {
 });
 
 /**
- * D1 (config-then-defer): the tool must expose exactly these inputs — the
+ * Config-then-defer: the tool must expose exactly these inputs — the
  * absence of `client_secret` is the property under test, not an omission.
  */
 const EXPECTED_INPUT_PROPERTIES = [
@@ -133,7 +133,7 @@ function oauthConfigOf(engine: VaultEngine): Record<string, unknown> {
 }
 
 describe("start_oauth_flow", () => {
-  it("accepts no client_secret input property (D1)", async () => {
+  it("accepts no client_secret input property", async () => {
     const { server } = harness();
     const tool = (await listTools(server)).find((t) => t.name === "start_oauth_flow");
     expect(tool).toBeDefined();
@@ -245,7 +245,7 @@ describe("start_oauth_flow", () => {
     expect("completion" in data).toBe(false);
   });
 
-  it("client_credentials without an out-of-band channel creates nothing: no engine call, no manager call, a not_created answer naming the CLI command (S2)", async () => {
+  it("client_credentials without an out-of-band channel creates nothing: no engine call, no manager call, a not_created answer naming the CLI command", async () => {
     const { server, engine, oauthManager } = harness();
 
     const result = await callTool(server, "start_oauth_flow", {
@@ -268,7 +268,7 @@ describe("start_oauth_flow", () => {
     });
   });
 
-  it("client_credentials with an unusable configuration refuses before any collection and creates nothing (S2)", async () => {
+  it("client_credentials with an unusable configuration refuses before any collection and creates nothing", async () => {
     vi.mocked(collectValueViaUrlElicitation).mockClear();
     const { server, engine, oauthManager } = harness();
 
@@ -286,7 +286,7 @@ describe("start_oauth_flow", () => {
     expect(oauthManager.startClientCredentials).not.toHaveBeenCalled();
   });
 
-  it("client_credentials collects the secret first, then creates exactly once through the manager, zeroes the bytes and returns metadata only (S2)", async () => {
+  it("client_credentials collects the secret first, then creates exactly once through the manager, zeroes the bytes and returns metadata only", async () => {
     const secret = "cc-collected-secret";
     const bytes = new TextEncoder().encode(secret);
     vi.mocked(collectValueViaUrlElicitation).mockResolvedValueOnce(bytes);

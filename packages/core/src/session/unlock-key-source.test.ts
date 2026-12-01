@@ -170,7 +170,7 @@ describe("readUnlockKeyFile", () => {
 
   // Faked as Linux on macOS too; win32 has no geteuid for the POSIX owner check the ladder runs.
   it.skipIf(process.platform === "win32")(
-    "hands the mount warning for a key file on a vfat mount to onWarning, the key still read (B4-U1)",
+    "hands the mount warning for a key file on a vfat mount to onWarning, the key still read",
     async () => {
       const path = join(dir, "unlock.key");
       await writeUnlockKeyFile(path, KEY);
@@ -572,7 +572,7 @@ describe("writeUnlockKeyFile", () => {
     expect(existsSync(path)).toBe(false);
   });
 
-  it("the access-list step's refusal names its exit status, never icacls' output (L9)", async () => {
+  it("the access-list step's refusal names its exit status, never icacls' output", async () => {
     const path = join(dir, "unlock.key");
     vi.mocked(spawnSync).mockReturnValueOnce({
       status: 5,
@@ -593,7 +593,7 @@ describe("writeUnlockKeyFile", () => {
     expect(existsSync(path)).toBe(false);
   });
 
-  it("a failed fsync names its errno code, never node's text (L9)", async () => {
+  it("a failed fsync names its errno code, never node's text", async () => {
     const path = join(dir, "unlock.key");
     vi.mocked(fsyncSync).mockImplementationOnce(() => {
       const err = new Error(`EIO: i/o error, fsync '${HELPER_TEXT}'`) as NodeJS.ErrnoException;

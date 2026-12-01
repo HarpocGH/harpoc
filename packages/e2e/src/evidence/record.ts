@@ -8,7 +8,7 @@ export interface EvidenceRecord {
   context: string;
   /**
    * Which arm of a multi-arm scenario this is. Omitted where a scenario has a
-   * single arm, so records emitted before Phase 4 keep their exact shape.
+   * single arm, so the earlier records keep their exact shape.
    * Mirrors `Expectation.variant`, which is part of the pre-registration key.
    */
   variant?: string;
@@ -30,7 +30,7 @@ export interface EvidenceRecord {
   host_os: string;
   /**
    * Whether the working tree carried uncommitted changes when this record was
-   * emitted. Without it the C-5 pin is defeatable in silence: a run against a
+   * emitted. Without it the artifact pin is defeatable in silence: a run against a
    * dirty tree stamps a SHA that does not contain the code that produced the
    * evidence, and reads exactly like a clean run.
    */
@@ -39,10 +39,9 @@ export interface EvidenceRecord {
    * The surface calls the verdict was judged on, in order — `ok`, the response
    * text, the error text and the child's stderr, the credential and its
    * encodings replaced by `[CREDENTIAL]`, the host's temp and home roots by
-   * `<TMP>` and `<HOME>` (S10, review 2026-10-15), and each field capped (I1,
-   * test-review-2026-10-09). A record that carries it can be re-checked from
-   * its own content (`scripts/recheck.mjs`); absent on the runs before
-   * 2026-10-15 and on a record whose emitter captured none.
+   * `<TMP>` and `<HOME>`, and each field capped. A record that carries it can
+   * be re-checked from its own content (`scripts/recheck.mjs`); absent on the
+   * older runs and on a record whose emitter captured none.
    */
   calls?: CallEvidence[];
 }
@@ -51,7 +50,7 @@ let cached: string | null = null;
 let cachedDirty: boolean | null = null;
 let warnedDirty = false;
 
-/** The artifact pin (C-5). Results that carry their own SHA cannot drift. */
+/** The artifact pin. Results that carry their own SHA cannot drift. */
 export function commitSha(): string {
   if (cached === null) {
     try {
@@ -71,7 +70,7 @@ export function commitSha(): string {
  * The failure is NOT cached. A momentary failure — an index.lock held by a
  * concurrent git operation during the first emit — would otherwise stamp every
  * later record of a clean checkout dirty, and the table generator would refuse
- * the whole run until someone passed --allow-dirty (review 2026-08-14, F15).
+ * the whole run until someone passed --allow-dirty.
  */
 export function treeDirty(): boolean {
   if (cachedDirty !== null) return cachedDirty;
@@ -97,7 +96,7 @@ export function resetDirtyCacheForTests(): void {
 }
 
 /**
- * R-1: the vault side runs on the native OS while the backends stay Linux
+ * The vault side runs on the native OS while the backends stay Linux
  * containers, so a committed Windows/macOS run and the CI Linux run must be
  * distinguishable in the evidence. Expectations stay OS-agnostic (outcomes
  * match across OSes); this stamp is forensic, keyed off nothing.

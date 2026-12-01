@@ -5,14 +5,14 @@ import type { CaSigner, LeafCertificate, LeafOptions } from "@harpoc/cert-manage
 
 /** The CA the CONNECT mode terminates TLS with: `secret://harpoc-ca` as the daemon loaded it. */
 export interface ProxyCaOptions {
-  /** The CA that signs the leaves — the constrained intermediate under the trusted root (R-X1); served after every leaf. */
+  /** The CA that signs the leaves — the constrained intermediate under the trusted root; served after every leaf. */
   certPem: string;
   /** Its private key (the root's was discarded at creation). */
   keyPem: string | Buffer;
   /**
    * The hosts a CONNECT may name — DNS names and IP literals (`harpoc proxy ca init
    * --name-constraints`); they bound the set under every CA, the unconstrained
-   * fallback's included (RD-B8-13: `--unconstrained` drops only the certificates'
+   * fallback's included (`--unconstrained` drops only the certificates'
    * nameConstraints extension).
    */
   hosts: readonly string[];
@@ -92,7 +92,7 @@ export function createLeafCache(options: LeafCacheOptions): LeafCache {
  * the name constraints encode (cert-manager's `hostPermitted`, RFC 5280
  * § 4.2.1.10: a DNS entry permits itself and every subdomain, an IP entry that
  * address, a DNS entry never an IP literal nor the reverse, case-insensitive),
- * whether or not the CA's certificates carry the extension (RD-B8-13). `host`
+ * whether or not the CA's certificates carry the extension. `host`
  * is the CONNECT line's, brackets stripped.
  */
 export function hostPermitted(ca: Pick<ProxyCaOptions, "hosts">, host: string): boolean {

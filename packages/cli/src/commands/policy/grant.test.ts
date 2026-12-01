@@ -84,7 +84,7 @@ describe("policy grant --principal-type validation", () => {
     );
   });
 
-  it("refuses a non-integer --expires as an INVALID_INPUT envelope under --json (P1cF-2)", async () => {
+  it("refuses a non-integer --expires as an INVALID_INPUT envelope under --json", async () => {
     await expect(
       run([
         "secret://k",
@@ -106,7 +106,7 @@ describe("policy grant --principal-type validation", () => {
     expect(mockEngine.grantPolicy).not.toHaveBeenCalled();
   });
 
-  it("--expires is parsed before the vault opens: a typo on a locked vault reports INVALID_INPUT (D1d-5)", async () => {
+  it("--expires is parsed before the vault opens: a typo on a locked vault reports INVALID_INPUT", async () => {
     vi.mocked(loadUnlockedEngine).mockRejectedValueOnce(
       new VaultError(ErrorCode.VAULT_LOCKED, "Vault is locked"),
     );
@@ -136,7 +136,7 @@ describe("policy grant --principal-type validation", () => {
     }
   });
 
-  it("an invalid --principal-type is refused as an INVALID_INPUT envelope under --json (P1cF-2)", async () => {
+  it("an invalid --principal-type is refused as an INVALID_INPUT envelope under --json", async () => {
     await expect(
       run([
         "secret://k",
@@ -156,7 +156,7 @@ describe("policy grant --principal-type validation", () => {
     expect(mockEngine.grantPolicy).not.toHaveBeenCalled();
   });
 
-  it("an unknown permission is refused as an INVALID_INPUT envelope under --json (P1cF-2)", async () => {
+  it("an unknown permission is refused as an INVALID_INPUT envelope under --json", async () => {
     await expect(
       run([
         "secret://k",
@@ -176,7 +176,7 @@ describe("policy grant --principal-type validation", () => {
     expect(mockEngine.grantPolicy).not.toHaveBeenCalled();
   });
 
-  it("an unknown permission beside an invalid --principal-type reports the permission (T5)", async () => {
+  it("an unknown permission beside an invalid --principal-type reports the permission", async () => {
     await expect(
       run([
         "secret://k",
@@ -202,7 +202,7 @@ describe("policy grant --principal-type validation", () => {
   });
 });
 
-describe("policy grant — an unknown handle with a bad permission, on a real engine (T5)", () => {
+describe("policy grant — an unknown handle with a bad permission, on a real engine", () => {
   let spies: CliSpies;
   let vaultDir: string;
 
@@ -261,9 +261,9 @@ describe("policy grant — an unknown handle with a bad permission, on a real en
   });
 });
 
-// I31 (test-review-2026-10-09): getting-started documents `policy grant
+// getting-started documents `policy grant
 // --expires <minutes>`; the refusals above were its only pins.
-describe("policy grant --expires (I31)", () => {
+describe("policy grant --expires", () => {
   let spies: CliSpies;
 
   beforeEach(() => {

@@ -93,8 +93,8 @@ export function actionToFlags(action: unknown): string[] {
  * call, over the unlocked session the harness vault wrote.
  *
  * The scoped token rides in the child's ENVIRONMENT rather than argv (argv is
- * readable by other local processes), and it is what makes this surface satisfy
- * C-2 like the other four: the CLI verifies it, enforces its scope and
+ * readable by other local processes), and it is what makes this surface carry
+ * a scoped token like the other four: the CLI verifies it, enforces its scope and
  * attributes the call to its principal. Passing no token would fall back to the
  * trusted local path, which is a different claim.
  *

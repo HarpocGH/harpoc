@@ -12,7 +12,7 @@ const STARTUP_TIMEOUT_MS = 30_000;
 
 /**
  * The git and ssh the HARNESS resolved, handed to the baseline rather than
- * re-resolved inside it, so both arms drive the same binary (F-6). Resolution
+ * re-resolved inside it, so both arms drive the same binary. Resolution
  * failures are tolerated: a host without ssh must still be able to run the
  * http and process arms, and the ssh arms fail on their own terms when they
  * spawn a binary that is not there.
@@ -77,7 +77,7 @@ export interface BaselineServer {
 
 /**
  * The §2.3 baseline fixture, running: a real MCP server holding the credential
- * in its launch environment, with no vault in the path (D2, D5).
+ * in its launch environment, with no vault in the path.
  *
  * Spawned rather than containerised because it is the analogue of the vault's
  * own MCP server, which the Harpoc arm runs in-process — a container would put

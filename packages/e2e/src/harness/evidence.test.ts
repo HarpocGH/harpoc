@@ -66,7 +66,7 @@ function written(file = paths.evidence): EvidenceRecord[] {
 }
 
 /**
- * I1 (test-review-2026-10-09): `recordArm` carries the calls into the record
+ * `recordArm` carries the calls into the record
  * it emits, and adds no `calls` key when a caller captured none.
  */
 describe("recordArm", () => {
@@ -88,7 +88,7 @@ describe("recordArm", () => {
 });
 
 /**
- * RD-B6-2: model B's records go to their own file against their own
+ * Model B's records go to their own file against their own
  * pre-registration, so A's table generation never sees them; and a B record
  * is re-checkable whole (`recheck --require-calls`) or not written at all.
  */

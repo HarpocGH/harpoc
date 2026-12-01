@@ -298,7 +298,7 @@ describe("grantedPermissionsBySecret", () => {
   });
 });
 
-describe("filterPermitted (explicit grant, R1)", () => {
+describe("filterPermitted (explicit grant)", () => {
   beforeEach(() => {
     for (const id of [
       "granted",

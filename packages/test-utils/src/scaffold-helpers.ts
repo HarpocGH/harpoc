@@ -109,7 +109,7 @@ function resolveTripwireHookUrl(forbidden: readonly string[]): string {
  * The same tripwire as a `node --import <url>` preload, for a spawned binary
  * that must stay its own entry (`process.argv[1]` — `harpoc-mcp`'s direct-run
  * guard): every forbidden specifier the process resolves writes
- * {@link FORBIDDEN_MODULE_MARKER} to its stderr (B1).
+ * {@link FORBIDDEN_MODULE_MARKER} to its stderr.
  */
 export function resolveTripwireImportUrl(forbidden: readonly string[]): string {
   const register = `import { register } from "node:module";\nregister(${JSON.stringify(resolveTripwireHookUrl(forbidden))});\n`;

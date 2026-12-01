@@ -16,7 +16,7 @@ vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
 );
 
-// NM3 fail-closed audit: every durable-state mutation commits in the same
+// Fail-closed audit: every durable-state mutation commits in the same
 // SQLite transaction as its audit row. These tests force the audit INSERT to
 // fail and assert the paired state write rolled back — and that the vault
 // stays healthy for a retry once the audit log is writable again.
@@ -127,7 +127,7 @@ describe("fail-closed audit: secret CRUD", () => {
     expect(err.message).toBe(RESOLUTION_FAILED);
 
     expect((await engine.getSecretInfo("secret://pending-key")).status).toBe(SecretStatus.PENDING);
-    // Successful rows only: the rolled-back attempt writes its own denial row (E75f).
+    // Successful rows only: the rolled-back attempt writes its own denial row.
     expect(auditCount(AuditEventType.SECRET_CREATE, true)).toBe(1); // the create only
 
     await engine.setSecretValue("secret://pending-key", new Uint8Array(Buffer.from("v1")));
@@ -153,7 +153,7 @@ describe("fail-closed audit: secret CRUD", () => {
     expect(Buffer.from(await engine.getSecretValue("secret://rotate-key")).toString()).toBe(
       "old-value",
     );
-    // Successful rows only: the rolled-back attempt writes its own denial row (E75f).
+    // Successful rows only: the rolled-back attempt writes its own denial row.
     expect(auditCount(AuditEventType.SECRET_ROTATE, true)).toBe(0);
     expect(auditCount(AuditEventType.SECRET_ROTATE, false)).toBe(1);
 
@@ -177,7 +177,7 @@ describe("fail-closed audit: secret CRUD", () => {
     expect(err.message).toBe(RESOLUTION_FAILED);
 
     expect((await engine.getSecretInfo("secret://revoke-key")).status).toBe(SecretStatus.ACTIVE);
-    // Successful rows only: the rolled-back attempt writes its own denial row (E75f).
+    // Successful rows only: the rolled-back attempt writes its own denial row.
     expect(auditCount(AuditEventType.SECRET_REVOKE, true)).toBe(0);
 
     await engine.revokeSecret("secret://revoke-key");
@@ -448,7 +448,7 @@ describe("fail-closed audit: tokens, OAuth flow, password change", () => {
     expect(auditCount(AuditEventType.TOKEN_REVOKE)).toBe(1);
   });
 
-  it("createOAuthSecret rolls the base row back with the OAuth row and the audit row (N10)", async () => {
+  it("createOAuthSecret rolls the base row back with the OAuth row and the audit row", async () => {
     vi.spyOn(liveStore(), "insertOAuthToken").mockImplementationOnce(() => {
       throw new Error("oauth row unavailable");
     });
@@ -457,9 +457,10 @@ describe("fail-closed audit: tokens, OAuth flow, password change", () => {
       "oauth row unavailable",
     );
 
-    // Base row, OAuth row and the success audit row roll back together — the
-    // D4 window is closed. What survives is the denial row the outer catch
-    // writes after the rollback (E75f): a raw failure reads INTERNAL_ERROR.
+    // Base row, OAuth row and the success audit row roll back together — no
+    // PENDING secret is left without its OAuth row. What survives is the denial
+    // row the outer catch writes after the rollback: a raw failure reads
+    // INTERNAL_ERROR.
     expect(auditCount(AuditEventType.OAUTH_AUTHORIZE, true)).toBe(0);
     const denied = engine.queryAudit({ eventType: AuditEventType.OAUTH_AUTHORIZE });
     expect(denied).toHaveLength(1);
@@ -506,7 +507,7 @@ describe("fail-closed audit: tokens, OAuth flow, password change", () => {
     );
 
     // Same rollback shape as the OAuth-row failure: nothing durable survives.
-    // Successful rows only: the rolled-back attempt writes its own denial row (E75f).
+    // Successful rows only: the rolled-back attempt writes its own denial row.
     expect(auditCount(AuditEventType.OAUTH_AUTHORIZE, true)).toBe(0);
     await expect(engine.resolveSecretId("secret://oauth-audit")).rejects.toMatchObject({
       code: ErrorCode.SECRET_NOT_FOUND,
@@ -551,7 +552,7 @@ describe("fail-closed audit: tokens, OAuth flow, password change", () => {
     expect(Buffer.from(after?.access_token_encrypted ?? new Uint8Array())).toEqual(
       Buffer.from(before?.access_token_encrypted ?? new Uint8Array()),
     );
-    // Successful rows only: the rolled-back attempt writes its own denial row (E75f).
+    // Successful rows only: the rolled-back attempt writes its own denial row.
     expect(auditCount(AuditEventType.OAUTH_REFRESH, true)).toBe(0);
 
     await engine.refreshOAuthToken(secretId);

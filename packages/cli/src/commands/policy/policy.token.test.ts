@@ -162,19 +162,16 @@ describe("policy commands — token path", () => {
       token: "",
       line: "Error: [INVALID_INPUT] --token (or HARPOC_TOKEN) was supplied but empty. Provide a token, or omit it entirely to use the trusted local path.",
     },
-  ])(
-    "revoke: refuses $label INVALID_INPUT, its message unchanged (T4)",
-    async ({ token, line }) => {
-      mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["admin"] }));
-      await expect(run(["revoke", "pol-1", "--token", token])).rejects.toThrow("process.exit");
-      expect(spies.errorSpy.mock.calls).toEqual([[line]]);
-      expect(spies.exitSpy.mock.calls).toEqual([[1]]);
-      expect(mockEngine.verifyToken).not.toHaveBeenCalled();
-      expect(mockEngine.revokePolicy).not.toHaveBeenCalled();
-    },
-  );
+  ])("revoke: refuses $label INVALID_INPUT, its message unchanged", async ({ token, line }) => {
+    mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["admin"] }));
+    await expect(run(["revoke", "pol-1", "--token", token])).rejects.toThrow("process.exit");
+    expect(spies.errorSpy.mock.calls).toEqual([[line]]);
+    expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+    expect(mockEngine.verifyToken).not.toHaveBeenCalled();
+    expect(mockEngine.revokePolicy).not.toHaveBeenCalled();
+  });
 
-  it("revoke: a locked vault reports VAULT_LOCKED before the --secret refusal (T4)", async () => {
+  it("revoke: a locked vault reports VAULT_LOCKED before the --secret refusal", async () => {
     vi.mocked(loadUnlockedEngine).mockRejectedValueOnce(VaultError.vaultLocked());
     try {
       await expect(run(["revoke", "pol-1", "--token", "jwt-value"])).rejects.toThrow(
@@ -210,7 +207,7 @@ describe("policy commands — token path", () => {
     );
   });
 
-  it("list: handle-less, a token without read writes the refusal's access.denied row under its command path (A8)", async () => {
+  it("list: handle-less, a token without read writes the refusal's access.denied row under its command path", async () => {
     mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["use"] }));
     await expect(run(["list", "--token", "jwt-value"])).rejects.toThrow("process.exit");
     expect(spies.stderr()).toBe(

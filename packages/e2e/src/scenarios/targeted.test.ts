@@ -9,7 +9,7 @@ import { expectAbsent } from "@harpoc/test-utils";
 const PEM_KEY_BODY = "MIIBVgIBADAN";
 const DB_COUNTERPART_PASSWORD = "db-counterpart-password";
 
-describe("thrown verdict diagnostics (F10)", () => {
+describe("thrown verdict diagnostics", () => {
   it("strips a PEM private key from an excerpt", () => {
     const key = "-----BEGIN PRIVATE KEY-----\nMIIBVgIBADAN\n-----END PRIVATE KEY-----";
     const text = `ssh failed loading ${key} at line 3`;
@@ -32,13 +32,13 @@ describe("thrown verdict diagnostics (F10)", () => {
 });
 
 /**
- * Wiring pins (F10 fix round 1): `redactForDiagnostics` being correct is not
+ * Wiring pins: `redactForDiagnostics` being correct is not
  * the same property as every call site actually using it. These drive the
  * real `targetedVerdict`/`counterpartVerdict` throw branches directly — the
  * only way to falsify a site that forgot to redact, since a green fleet run
  * never executes a broken-fixture throw path.
  */
-describe("thrown verdict wiring (F10 fix round 1)", () => {
+describe("thrown verdict wiring", () => {
   const CREDENTIAL =
     "-----BEGIN PRIVATE KEY-----\nMIIBVgIBADANBgkqhkiG9w0BAQEFAASCAQAB\n-----END PRIVATE KEY-----";
 
@@ -87,7 +87,7 @@ describe("thrown verdict wiring (F10 fix round 1)", () => {
   });
 
   it("targetedVerdict (non-discriminating refusal) redacts the credential from its thrown diagnostic", () => {
-    // Fix round 2: the third `redactForDiagnostics` call site — the
+    // The third `redactForDiagnostics` call site — the
     // non-baseline "arm is not discriminating" branch, which interpolates
     // `errorText` rather than `text`.
     const outcome = {

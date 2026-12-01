@@ -73,12 +73,12 @@ export interface AuditFilter {
   principalType?: PrincipalType;
   principalId?: string;
   /**
-   * The secret ids a scoped caller may see (L10). Applied inside the query,
+   * The secret ids a scoped caller may see. Applied inside the query,
    * ahead of `limit`, so a scoped read gets up to `limit` rows it may see
    * instead of the visible remainder of the newest `limit` rows. Rows without
    * a `secret_id` stay visible, except a failed row of a per-secret event type
    * or `access.denied`, whose detail may name a handle the caller may not
-   * address (S6), and a `vault.read` row (A-2).
+   * address, and a `vault.read` row.
    */
   visibleSecretIds?: string[];
 }
@@ -92,7 +92,7 @@ const MAX_SQL_VARIABLES = 32_000;
 
 /**
  * The event types whose failed rows without a `secret_id` a scoped caller does
- * not see (S6): the per-secret families and `access.denied`.
+ * not see: the per-secret families and `access.denied`.
  */
 const HIDDEN_SECRETLESS_FAILURE_TYPES: ReadonlySet<string> = new Set(
   Object.values(AuditEventType).filter(
@@ -987,7 +987,7 @@ export class SqliteStore {
       .run(revokedAt, jti);
   }
 
-  /** One issued-token row by jti, or null — the registry is authoritative for revocation (R9/C33-A). */
+  /** One issued-token row by jti, or null — the registry is authoritative for revocation. */
   getIssuedToken(jti: string): IssuedTokenRow | null {
     const row = this.db.prepare("SELECT * FROM issued_tokens WHERE jti = ?").get(jti) as
       Record<string, unknown> | undefined;

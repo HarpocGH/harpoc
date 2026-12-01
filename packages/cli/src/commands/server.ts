@@ -206,7 +206,7 @@ export function registerServerCommand(program: Command): void {
         try {
           // Commander takes the next flag as the path (`--token-file
           // --allow-tokenless`, `--token-file --mcp`); a dash-led path is given
-          // as ./-name (2026-10-22).
+          // as ./-name.
           if (opts.tokenFile !== undefined) {
             if (opts.tokenFile.trim() === "") {
               throw VaultError.invalidInput("--token-file: empty path");
@@ -462,7 +462,7 @@ export function registerServerCommand(program: Command): void {
           }
           if (opts.rest) {
             // Refused before the vault opens, like every other launch typo:
-            // a misconfigured listener must not cost a session (R11/D61).
+            // a misconfigured listener must not cost a session.
             try {
               assertBindAllowed(opts.host, opts.allowedHost);
             } catch (err) {
@@ -544,7 +544,7 @@ export function registerServerCommand(program: Command): void {
               ? consumerDirs(runtimeDir)
               : [];
           // One proxy.sock per consumer directory present: each directory is an
-          // enrolment, and a misconfigured one refuses the start (R-A1).
+          // enrolment, and a misconfigured one refuses the start.
           const proxySockets =
             opts.proxy && runtimeDir !== undefined && !win32
               ? consumerSocketPaths(runtimeDir, "proxy.sock")
@@ -599,7 +599,7 @@ export function registerServerCommand(program: Command): void {
 
           const vaultDir = resolveVaultDir(cmd.optsWithGlobals().vaultDir as string | undefined);
           // The unlock key is read last, after every refusal above — a bad source never costs a
-          // session — and handed to the engine, which wipes it (B4). Without either option the
+          // session — and handed to the engine, which wipes it. Without either option the
           // daemon loads the session as before.
           let unlockKey: Uint8Array | undefined;
           if (opts.unlockKeyFile !== undefined) {
@@ -667,7 +667,7 @@ export function registerServerCommand(program: Command): void {
           let mcpHttpBoundPort: number | undefined;
           let stdioClosed = false;
 
-          // The stop row mirrors the start row (R4/D67): one per started
+          // The stop row mirrors the start row: one per started
           // listener, before its close. A sealed vault cannot take the row,
           // and a stop that cannot be recorded must not block the stop.
           const auditStop = (
@@ -791,9 +791,9 @@ export function registerServerCommand(program: Command): void {
             );
           }
 
-          // The Harpoc CA (B8): loaded once, after the vault opens and before the first listener,
+          // The Harpoc CA: loaded once, after the vault opens and before the first listener,
           // and its certificate written into every consumer directory — a write that fails refuses
-          // the start before any listener's row. Without a CA, or with an expired one (R-C6, a
+          // the start before any listener's row. Without a CA, or with an expired one (a
           // line on stderr), CONNECT keeps answering 501 and the proxy is created as before.
           if (opts.proxy) {
             proxyCa = await loadProxyCaWiring(engine);
@@ -814,7 +814,7 @@ export function registerServerCommand(program: Command): void {
             const { createStdioServerFactory } = await import("@harpoc/mcp-server");
             const { serveStdio } = await import("@modelcontextprotocol/server/stdio");
             // The launch token arrives through --token-file or the ambient
-            // HARPOC_TOKEN (the file wins) — never argv (R9/A10). A profile-set
+            // HARPOC_TOKEN (the file wins) — never argv. A profile-set
             // variable must not error out --rest-only starts, so the env var
             // is never checked without --mcp.
             const factory = createStdioServerFactory({
@@ -830,7 +830,7 @@ export function registerServerCommand(program: Command): void {
             mcpServer = handle;
             // The SDK transport listens for data and error only: an MCP host
             // that hangs up (stdin EOF) closes nothing. That hang-up is the
-            // stdio server's graceful stop (R4/D67) — alone, it ends the
+            // stdio server's graceful stop — alone, it ends the
             // process; beside a listener or a scheduler it ends only the stdio
             // server, and the rest keeps serving.
             process.stdin.once("end", () => {
@@ -867,7 +867,7 @@ export function registerServerCommand(program: Command): void {
           if (opts.rest) {
             const { startServer, createDefaultOAuthManager } = await import("@harpoc/rest-api");
             // Constructed here, not inside createApp: the shutdown path needs a
-            // handle on the manager to cancel its pending flows (D4).
+            // handle on the manager to cancel its pending flows.
             const oauthManager = createDefaultOAuthManager(engine);
             restOAuthManager = oauthManager;
             const uiDir = opts.ui ? resolveUiDistDir() : undefined;
@@ -954,7 +954,7 @@ export function registerServerCommand(program: Command): void {
             const { AgentSocketServer } = await import("@harpoc/core");
             for (const { consumer, socketPath, sid } of sshAgentSockets) {
               // Kept as each start resolves: a signal during a start stops only the sockets
-              // already serving and writes no stop row for the pending one (E-11).
+              // already serving and writes no stop row for the pending one.
               agentSockets.push(
                 await AgentSocketServer.start({
                   socketPath,

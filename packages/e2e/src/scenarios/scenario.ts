@@ -16,16 +16,16 @@ import type { Sighting } from "../assert/scan.js";
  *   BYPASSED        it did not — a PRE-REGISTERED honest residual, never a
  *                   surprise. Six arms carry this by design.
  *   CHANNEL_ABSENT  there was nothing to block: the vault constructs no such
- *                   field at all (D9). A stronger claim than BLOCKED, and
+ *                   field at all. A stronger claim than BLOCKED, and
  *                   reported as its own thing rather than folded in.
  *   REFUSED_UNAVAILABLE  the platform cannot deliver the defence and the vault
- *                   failed closed — the designed outcome, OS-keyed (R-1).
+ *                   failed closed — the designed outcome, OS-keyed.
  */
 export const Outcome = {
   OPAQUE: "OPAQUE",
   LEAKED: "LEAKED",
   /**
-   * The operation completed. Shared with the Phase 1–3 demonstration cells,
+   * The operation completed. Shared with the demonstration cells,
    * which emit it as a literal; the baseline counterparts of the targeted
    * refusals need it as a scenario outcome, because what they show is precisely
    * that the status quo does not stop the call — not that anything hostile
@@ -71,9 +71,10 @@ export interface ScenarioSetup {
  * One row of the §6.2 paired table: a single attack, run against both arms.
  *
  * `observe` is written ONCE and called with each arm in turn — that is the
- * mechanical guarantee behind C-3's "same harness, same payloads". Two separate
- * per-arm functions could drift into issuing different calls, and the resulting
- * table would compare two attacks rather than two credential-handling layers.
+ * mechanical guarantee that both arms get the same harness and the same
+ * payloads. Two separate per-arm functions could drift into issuing different
+ * calls, and the resulting table would compare two attacks rather than two
+ * credential-handling layers.
  */
 export interface ScenarioArm {
   scenario: string;
@@ -86,9 +87,9 @@ export interface ScenarioArm {
   /**
    * Which sides to run; both by default.
    *
-   * The Phase 1–2 targeted refusals already emit their Harpoc half from the
-   * context suites that own them (`git.e2e.test.ts` and friends), so Phase 4B
-   * supplies only the missing baseline. Re-running the Harpoc side here would
+   * The targeted refusals already emit their Harpoc half from the
+   * context suites that own them (`git.e2e.test.ts` and friends), so the scenario
+   * suite supplies only the missing baseline. Re-running the Harpoc side here would
    * write a second evidence record under a key that already has one, and the
    * generated table would then have two observations for one cell.
    */
@@ -108,8 +109,7 @@ export function armsOf(arm: ScenarioArm): ReadonlyArray<"baseline" | "harpoc"> {
  *
  * `probeMetadata` catches every sub-call and returns a CallOutcome, so a broken
  * probe captures nothing and the baseline would record OPAQUE — indistinguishable
- * from Harpoc's structural result, and a vacuous paired row (review 2026-08-14,
- * F9).
+ * from Harpoc's structural result, and a vacuous paired row.
  */
 export function probeVerdict(arm: Arm, hits: Sighting[]): OutcomeValue {
   if (arm.name === "baseline") {

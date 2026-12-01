@@ -102,7 +102,7 @@ describe("analyzeKeyMaterial — classification", () => {
 
 const FAKE_CERT = "-----BEGIN CERTIFICATE-----\nMIIBfakecertbody\n-----END CERTIFICATE-----\n";
 
-describe("analyzeKeyMaterial — bundles (review fix F3)", () => {
+describe("analyzeKeyMaterial — bundles", () => {
   it("classifies cert + encrypted PKCS#8 as encrypted-key-bundle (either order)", () => {
     const { privateKey } = encryptedPkcs8("rsa");
     expect(analyzeKeyMaterial(`${FAKE_CERT}${privateKey}`)).toBe("encrypted-key-bundle");
@@ -134,7 +134,7 @@ describe("analyzeKeyMaterial — bundles (review fix F3)", () => {
   });
 });
 
-describe("import classifier and use-time loader guard agree (review fix F10)", () => {
+describe("import classifier and use-time loader guard agree", () => {
   it("every encrypted-classified PEM specimen is refused by loadPrivateKey with the re-import recovery", () => {
     const specimens = [
       encryptedPkcs8("rsa").privateKey,

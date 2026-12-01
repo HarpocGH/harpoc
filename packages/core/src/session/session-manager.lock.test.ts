@@ -101,7 +101,7 @@ afterEach(() => {
   rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-describe("session.json.lock (R8/D56)", () => {
+describe("session.json.lock", () => {
   it("a held lock makes the slide skip: nothing written, the stored file returned unchanged", async () => {
     const manager = new SessionManager(sessionPath);
     await manager.writeSession(sessionExpiringSoon());
@@ -181,7 +181,7 @@ describe("session.json.lock (R8/D56)", () => {
     expect(readdirSync(tempDir)).toEqual([]);
   });
 
-  it("the wait poll runs on the real clock: an erase settles under fake timers (R31)", async () => {
+  it("the wait poll runs on the real clock: an erase settles under fake timers", async () => {
     const manager = new SessionManager(sessionPath, { lockStaleMs: 200 });
     await manager.writeSession(sessionExpiringSoon());
     mkdirSync(lockPath);
@@ -200,7 +200,7 @@ describe("session.json.lock (R8/D56)", () => {
       expect(realDateNow() - started).toBeGreaterThanOrEqual(200);
       expect(existsSync(sessionPath)).toBe(false);
       // The foreign lock is never reclaimed: isLockStale keeps the fakeable
-      // clock (D7 captures the real one for the poll only), so the erase takes
+      // clock (the module captures the real one for the poll only), so the erase takes
       // the documented proceed-unlocked path out of the bounded wait.
       expect(existsSync(lockPath)).toBe(true);
     } finally {
@@ -208,7 +208,7 @@ describe("session.json.lock (R8/D56)", () => {
     }
   });
 
-  it("a non-EEXIST mkdir errno proceeds unlocked and is reported through the seam (R30)", async () => {
+  it("a non-EEXIST mkdir errno proceeds unlocked and is reported through the seam", async () => {
     const failures: Error[] = [];
     const manager = new SessionManager(sessionPath, {
       lockStaleMs: 50,
@@ -228,7 +228,7 @@ describe("session.json.lock (R8/D56)", () => {
     expect(lockFailures[0]?.message).toContain("session lock");
   });
 
-  it("a non-EEXIST mkdir errno on the slide path is reported through the seam and the slide skipped (R5)", async () => {
+  it("a non-EEXIST mkdir errno on the slide path is reported through the seam and the slide skipped", async () => {
     const failures: Error[] = [];
     const manager = new SessionManager(sessionPath, {
       lockStaleMs: 200,
@@ -251,7 +251,7 @@ describe("session.json.lock (R8/D56)", () => {
     expect(lockFailures[0]?.message).toContain("skipping the session slide");
   });
 
-  it("control: plain EEXIST contention on the slide path reports nothing (R5)", async () => {
+  it("control: plain EEXIST contention on the slide path reports nothing", async () => {
     const failures: Error[] = [];
     const manager = new SessionManager(sessionPath, {
       lockStaleMs: 5_000,
@@ -265,7 +265,7 @@ describe("session.json.lock (R8/D56)", () => {
     expect(failures).toEqual([]);
   });
 
-  it("a lock released between the mkdir and the stat is acquired on the retry (R30)", async () => {
+  it("a lock released between the mkdir and the stat is acquired on the retry", async () => {
     const manager = new SessionManager(sessionPath, { lockStaleMs: 5_000 });
     await manager.writeSession(sessionExpiringSoon());
     const before = JSON.parse(readFileSync(sessionPath, "utf8")) as SessionFile;
@@ -358,7 +358,7 @@ describe("session.json.lock (R8/D56)", () => {
     expect(readdirSync(tempDir).filter((f) => f.includes(".stale-"))).toEqual([]);
   });
 
-  it("the stale-<uuid> directories a reclaim left behind are swept on the next acquisition, whatever their age (P1R-2)", async () => {
+  it("the stale-<uuid> directories a reclaim left behind are swept on the next acquisition, whatever their age", async () => {
     const manager = new SessionManager(sessionPath);
     const old = `${lockPath}.stale-00000000-0000-4000-8000-000000000001`;
     const young = `${lockPath}.stale-00000000-0000-4000-8000-000000000002`;
@@ -393,7 +393,7 @@ describe("session.json.lock (R8/D56)", () => {
   });
 });
 
-describe("the lock warnings name the errno code alone (L9)", () => {
+describe("the lock warnings name the errno code alone", () => {
   it("the skipped slide's warning ends (EACCES), not node's text", async () => {
     const failures: Error[] = [];
     const manager = new SessionManager(sessionPath, {

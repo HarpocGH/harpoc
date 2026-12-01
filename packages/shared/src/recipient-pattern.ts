@@ -1,5 +1,5 @@
 /**
- * SMTP recipient allowlist patterns (thesis-aligned §5.2 v1.3 SMTP guardrail).
+ * SMTP recipient allowlist patterns (v1.3 SMTP guardrail).
  *
  * A pattern is either an exact address (`local@domain`) or a domain-wide
  * wildcard (`*@domain`, where `*` covers the whole local part only — never a
@@ -26,7 +26,7 @@ function splitAddress(address: string): { local: string; domain: string } {
  * True if `recipient` matches at least one of `patterns`. An empty pattern
  * list matches nothing — callers that treat "no patterns configured" as
  * unrestricted must check `patterns.length === 0` themselves before calling
- * (the SMTP policy coupling rule in design §5.2 distinguishes "absent" from
+ * (the SMTP policy coupling rule distinguishes "absent" from
  * "configured but non-matching").
  */
 export function matchesRecipientPattern(recipient: string, patterns: readonly string[]): boolean {

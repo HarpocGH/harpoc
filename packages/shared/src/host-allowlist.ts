@@ -1,7 +1,7 @@
 import { VaultError } from "./errors.js";
 
 /**
- * Listener host allowlist (R11/D61, 2026-09-04). Both HTTP listeners — the
+ * Listener host allowlist. Both HTTP listeners — the
  * MCP Streamable HTTP transport and the REST API — validate every request's
  * `Host` (and, when present, `Origin`) against one set: the operator's
  * `--allowed-host` entries plus, on a loopback bind, the three loopback
@@ -21,7 +21,7 @@ export const LOOPBACK_BIND_HOSTS: ReadonlySet<string> = new Set(["127.0.0.1", ":
  * bracketed — for every "plain http(s)/ws for loopback only" URL refinement
  * (the OAuth endpoint and WebSocket schemas, the ACME directory check, core's
  * `isLoopback`) but `isPlainUpstreamHost`, which leaves `localhost` out: the
- * one declaration since 2026-09-23 (CM-2).
+ * one declaration.
  */
 export const LOOPBACK_URL_HOSTS: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
@@ -41,8 +41,8 @@ export function isPlainUpstreamHost(hostname: string): boolean {
 const IPV4_LOOPBACK = /^127(?:\.\d{1,3}){3}$/;
 
 /**
- * The vault host's own loopback as an sftp render entry's host may spell it
- * (design 5 § 6.1): `localhost` in any case and with trailing dots, a
+ * The vault host's own loopback as an sftp render entry's host may spell it:
+ * `localhost` in any case and with trailing dots, a
  * `*.localhost` name (RFC 6761), `127.0.0.0/8` and `0.0.0.0`, which Linux
  * connects to the local host. For a host that passed the ssh host charset,
  * which is ASCII.

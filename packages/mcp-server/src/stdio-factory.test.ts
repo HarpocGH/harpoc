@@ -52,7 +52,7 @@ function pipe(): {
   };
 }
 
-describe("createStdioServerFactory over one stdio pipe (P3-24)", () => {
+describe("createStdioServerFactory over one stdio pipe", () => {
   it("a discover then a claim-less initialize land on two distinct instances, one server.start row", async () => {
     const engine = makeEngine();
     const inner = createStdioServerFactory({ engine, allowTokenless: true });

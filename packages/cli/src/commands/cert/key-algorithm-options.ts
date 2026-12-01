@@ -30,7 +30,7 @@ function isEcCurve(value: string): value is EcCurve {
 
 /**
  * Range-checked at parse time; the callers run these before the vault opens
- * (the `secret set` F4 lesson, also applied to `cert import`'s
+ * (the `secret set` lesson, also applied to `cert import`'s
  * --renew-before-days) so an operator typo spends no key-pair generation and
  * never reaches the engine.
  */

@@ -30,7 +30,7 @@ describe("parseHttpPortOption", () => {
     expect(parseHttpPortOption(raw)).toEqual({ ok: true, port: Number(raw) });
   });
 
-  // The message is byte-identical to the pre-tranche `Number()` parser's, so a
+  // The message is byte-identical to the earlier `Number()` parser's, so a
   // launcher matching on it sees no change; only the accepted forms narrow.
   it.each(["0", "65536", "abc", "0x10", "1e2", " 5 ", "5.0", "+5", ""])(
     "refuses %j with the unchanged message",
@@ -54,7 +54,7 @@ describe("parseHttpPortOption", () => {
   });
 });
 
-describe("readLaunchTokenFile (R9/A10)", () => {
+describe("readLaunchTokenFile", () => {
   let dir: string;
 
   beforeEach(() => {
@@ -205,7 +205,7 @@ describe("parseVaultDirOption", () => {
   });
 });
 
-describe("parseUrlOption (B1)", () => {
+describe("parseUrlOption", () => {
   it("returns undefined when --url is absent", () => {
     expect(parseUrlOption(undefined)).toEqual({ ok: true, value: undefined });
   });
@@ -369,7 +369,7 @@ describe("index.ts lifecycle ordering", () => {
 
   // The latch is the first act of main(): a stop that lands while argv is
   // parsed, the session loads or the transport comes up meets a handler, not
-  // the signal's default disposition (D8, 2026-09-07).
+  // the signal's default disposition.
   it("installs the signal latch before parsing argv and loading the session", () => {
     const text = source();
     const latch = text.indexOf("installSignalLatch()");
@@ -393,7 +393,7 @@ describe("index.ts lifecycle ordering", () => {
 
   // The banner is the readiness signal a launcher keys on: a stop sent on
   // seeing it must find the handlers armed — the race the Linux CI leg caught
-  // at 0100d3e (P32); and arming after the transport start is what pairs a
+  // at 0100d3e; and arming after the transport start is what pairs a
   // start row written during the setup with its stop row.
   it("arms the latch after the transport is up and before writing the readiness banner", () => {
     const text = source();
@@ -406,7 +406,7 @@ describe("index.ts lifecycle ordering", () => {
   });
 
   // stdout is the stdio transport; a session-file or job-wrapper warning goes
-  // where the banner goes (R5 / D4, 2026-09-07).
+  // where the banner goes.
   it("wires both warning seams to stderr and never writes to stdout", () => {
     const text = source();
     expect(text).toContain("onSessionFilePermissionRepairFailure");

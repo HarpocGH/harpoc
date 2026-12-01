@@ -21,7 +21,7 @@ vi.mock("./crypto/argon2.js", async (importOriginal) =>
 );
 
 // The session key the engine wraps the live keys with (writeNewSession) and
-// unwraps them with (loadSession), kept by reference for the C5 wipe pins.
+// unwraps them with (loadSession), kept by reference for the wipe pins.
 const sessionKeys = vi.hoisted(() => ({
   wrapping: [] as Uint8Array[],
   unwrapping: [] as Uint8Array[],
@@ -127,7 +127,7 @@ describe("vault version guard", () => {
   });
 
   it.each(["0.9.0", "1.0.0", "1.4.1"])(
-    "refuses a vault stamped %s — below the v1.5 floor — naming harpoc init (R2)",
+    "refuses a vault stamped %s — below the v1.5 floor — naming harpoc init",
     async (stamp) => {
       await engine.initVault("password");
       await engine.lock();
@@ -159,7 +159,7 @@ describe("vault version guard", () => {
     await engine2.destroy();
   });
 
-  it("refuses to unlock a vault whose vault_version row is missing (N2)", async () => {
+  it("refuses to unlock a vault whose vault_version row is missing", async () => {
     await engine.initVault("password");
     await engine.lock();
     const db = new Database(dbPath);
@@ -310,9 +310,9 @@ describe("key-buffer wiping on re-unlock / re-load", () => {
   });
 });
 
-// C5 (test-review-2026-10-09): every seal path's wipeKeys() call and the
+// Every seal path's wipeKeys() call and the
 // session key's two wipes, observed on the live buffers.
-describe("key-buffer wiping on the seal paths and of the session key (C5)", () => {
+describe("key-buffer wiping on the seal paths and of the session key", () => {
   const allZero = (buf: Uint8Array): boolean => buf.every((b) => b === 0);
 
   function liveKeys(e: VaultEngine): Uint8Array[] {
@@ -564,10 +564,10 @@ describe("double lock / double destroy edge cases", () => {
   });
 });
 
-// M-T2b-12 (test-review-2026-10-09): a no-toString tripwire for the long-lived
+// A no-toString tripwire for the long-lived
 // keys — the live KEK, JWT key and audit key themselves, and any Buffer holding
 // the same bytes, throw if stringified while a workflow runs over them.
-describe("long-lived key buffers are never stringified (M-T2b-12)", () => {
+describe("long-lived key buffers are never stringified", () => {
   it("a workflow over the live keys stringifies none of them", async () => {
     await engine.initVault("password");
     const live = engine as unknown as { kek: Uint8Array; jwtKey: Uint8Array; auditKey: Uint8Array };

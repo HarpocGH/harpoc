@@ -18,7 +18,7 @@ export interface SdkSurface extends Surface {
  * `DirectClient` is deliberately NOT the SDK surface. It is a one-line
  * pass-through to `VaultEngine` with no token, so a cell driven through it
  * would silently skip the token checks the demonstration exists to exercise
- * (C-2) — it would report a pass that says nothing about the deployed posture.
+ * — it would report a pass that says nothing about the deployed posture.
  * The trusted-local path it represents is covered by the `cli` surface, where
  * it is an asserted property rather than an accident.
  *

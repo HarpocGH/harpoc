@@ -205,7 +205,7 @@ const REFUSALS: RefusalCase[] = [
   ),
 ];
 
-describe("every MCP tool consults the scope guard (C3)", () => {
+describe("every MCP tool consults the scope guard", () => {
   it.each(REFUSALS)(
     "$tool refuses a token on $reason before the engine",
     async ({ tool, args, register, token, reason }) => {

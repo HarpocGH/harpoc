@@ -185,7 +185,7 @@ describe("AuthorizationCodeFlow.handleCallback", () => {
   });
 });
 
-describe("PKCE code_verifier at token exchange (code review Low T5)", () => {
+describe("PKCE code_verifier at token exchange", () => {
   const flow = new AuthorizationCodeFlow();
   const redirectUri = "http://localhost:19876/oauth/callback";
 

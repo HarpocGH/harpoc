@@ -21,7 +21,7 @@ export function createOAuthRoutes(): Hono<HarpocEnv> {
     const caller = callerOf(c);
     const manager = c.get("oauthManager");
     // The grant dispatch and its wire-safe projections (never secretId, never
-    // a completion promise — D2) live in oauth-proxy, shared with the SDK.
+    // a completion promise) live in oauth-proxy, shared with the SDK.
     const result = await startOAuthFlowResult(manager, parsed.data, caller);
     return c.json({ data: result }, 201);
   });

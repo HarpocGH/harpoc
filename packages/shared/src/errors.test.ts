@@ -163,7 +163,7 @@ const STATUS_CASES = [
   [ErrorCode.MISSING_DEPENDENCY, 501],
   // Rate limiting
   [ErrorCode.RATE_LIMIT_EXCEEDED, 429],
-  // Listener host allowlist (D61)
+  // Listener host allowlist
   [ErrorCode.MISDIRECTED_REQUEST, 421],
   // Deployment model B
   [ErrorCode.REST_MODE_UNSUPPORTED, 501],

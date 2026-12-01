@@ -6,7 +6,7 @@ import { createTestVault, destroyTestVault, registerAgents } from "./helpers/eng
 import type { TestVault } from "./helpers/engine-factory.js";
 import { callTool, readResource } from "./helpers/mcp-helpers.js";
 
-describe("every MCP scope refusal writes an access.denied row (D2g)", () => {
+describe("every MCP scope refusal writes an access.denied row", () => {
   let vault: TestVault;
   let token: string;
 
@@ -57,7 +57,7 @@ describe("every MCP scope refusal writes an access.denied row (D2g)", () => {
     }
   });
 
-  it("past the global rate limit a refusal answers RATE_LIMIT_EXCEEDED and writes no row (D1d-1)", async () => {
+  it("past the global rate limit a refusal answers RATE_LIMIT_EXCEEDED and writes no row", async () => {
     const before = denied().length;
     const mcp = createMcpServer({
       engine: vault.engine,
@@ -81,7 +81,7 @@ describe("every MCP scope refusal writes an access.denied row (D2g)", () => {
     }
   });
 
-  it("a resource read past the global rate limit is refused without a row (D1d-1)", async () => {
+  it("a resource read past the global rate limit is refused without a row", async () => {
     const before = denied().length;
     const mcp = createMcpServer({
       engine: vault.engine,
@@ -109,7 +109,7 @@ describe("every MCP scope refusal writes an access.denied row (D2g)", () => {
   });
 });
 
-describe("the MCP reads write their vault.read row on a real engine (A3-R2, A4)", () => {
+describe("the MCP reads write their vault.read row on a real engine", () => {
   const NAMES = ["ledger", "payroll", "fresh-key"];
   let vault: TestVault;
   let auditor: string;

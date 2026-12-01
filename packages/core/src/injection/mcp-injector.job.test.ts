@@ -75,7 +75,7 @@ afterEach(async () => {
   freshInjector();
 });
 
-describe("McpInjector — the stdio child spawns inside the job wrapper (2026-09-10)", () => {
+describe("McpInjector — the stdio child spawns inside the job wrapper", () => {
   /**
    * A node-scripted stand-in for `harpoc-job.exe`: it keeps the wrapper's argv
    * shape (`--keep|--strict <payload> <args...>`), stays as a monitor and
@@ -160,7 +160,7 @@ child.on("exit", (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
     else expect(spawnRow !== undefined && "tree_kill" in spawnRow.detail).toBe(false);
   });
 
-  it("asks for strict mode when the policy demands it and marks mcp.spawn (D2, 2026-09-10)", async () => {
+  it("asks for strict mode when the policy demands it and marks mcp.spawn", async () => {
     const log = vi.fn();
     const auditedInjector = new McpInjector({ log } as unknown as AuditLogger, registry);
     await auditedInjector.executeWithSecret(
@@ -222,7 +222,7 @@ child.on("exit", (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
 
   /**
    * A downstream server that leaves a detached grandchild holding its inherited
-   * pipes (C1, 2026-09-10). The vault's close() settles on 'exit', so the
+   * pipes. The vault's close() settles on 'exit', so the
    * child's own 'close' — and the registry hook riding it — lands seconds
    * later, long after the terminate that ended it and after its successor was
    * published.
@@ -255,7 +255,7 @@ process.stderr.write("gpid=" + String(g.pid) + "\\n");
     }
   }
 
-  it("a late close from a terminated child never evicts its successor's registry slot (C1)", async () => {
+  it("a late close from a terminated child never evicts its successor's registry slot", async () => {
     const log = vi.fn();
     const auditedInjector = new McpInjector({ log } as unknown as AuditLogger, registry);
     const tails: (() => string)[] = [];
@@ -313,7 +313,7 @@ process.stderr.write("gpid=" + String(g.pid) + "\\n");
       ).toHaveLength(2);
       expect(registry.get("secret-1")).toBe(second);
     } finally {
-      // A red run leaves nothing standing (2026-09-07): every grandchild any
+      // A red run leaves nothing standing: every grandchild any
       // spawn of this case produced is ended here.
       await registry.closeAll("test_cleanup");
       for (const tail of tails) killGrandchildren(tail());
@@ -375,7 +375,7 @@ process.stderr.write("gpid=" + String(g.pid) + "\\n");
   );
 
   it.runIf(process.platform === "win32")(
-    "a payload the wrapper cannot start is MCP_CONNECT_FAILED 'spawn failed', never a crash (note 1)",
+    "a payload the wrapper cannot start is MCP_CONNECT_FAILED 'spawn failed', never a crash",
     async () => {
       jobMock.mockImplementation(() =>
         Promise.resolve({
@@ -405,7 +405,7 @@ process.stderr.write("gpid=" + String(g.pid) + "\\n");
   );
 
   /**
-   * I1 (2026-09-10): the marker line is downstream stderr and D4 accepts a
+   * The marker line is downstream stderr and the wrapper-failure check accepts a
    * payload faking the reserved pair, so the payload CHOOSES it — and the
    * thrown message is served to the model as tool-result text and to a REST
    * client as an error body, a surface no result-shaped redaction sees. The
@@ -413,7 +413,7 @@ process.stderr.write("gpid=" + String(g.pid) + "\\n");
    * row's own treatment (exact-value redaction, then the guard's patterns).
    */
   it.runIf(process.platform === "win32")(
-    "the wrapper-failure line in the message is bounded, exact-redacted and pattern-guarded (I1)",
+    "the wrapper-failure line in the message is bounded, exact-redacted and pattern-guarded",
     async () => {
       const markerHead = "harpoc-job: CreateProcess failed";
       const fakedLine =
@@ -457,12 +457,12 @@ process.stderr.write("gpid=" + String(g.pid) + "\\n");
 
   /**
    * A downstream server that completes the SDK handshake and only then fakes
-   * the wrapper's own failure (I2, 2026-09-10) — derived from TEST_SERVER's
+   * the wrapper's own failure — derived from TEST_SERVER's
    * `initialize` arm. `establish` therefore succeeds and the entry is
    * published ready, so the branch under test is the IN-FLIGHT mapping
    * (`mapCallError`), not the connect-time one, and the registry's crash row
    * is written from the same exit. The faked line carries the credential the
-   * vault injected into this very child (ledger L128) and a token the guard's
+   * vault injected into this very child and a token the guard's
    * patterns recognize.
    */
   const WRAPPER_FAILURE_ON_CALL_SERVER = `
@@ -488,7 +488,7 @@ rl.on("line", (line) => {
   };
 
   it.runIf(process.platform === "win32")(
-    "an in-flight wrapper failure is MCP_CONNECT_FAILED 'spawn failed', and mcp.crash carries a null exit with spawn_failed (I2)",
+    "an in-flight wrapper failure is MCP_CONNECT_FAILED 'spawn failed', and mcp.crash carries a null exit with spawn_failed",
     async () => {
       const log = vi.fn();
       // The crash row is the REGISTRY's, written through the registry's own

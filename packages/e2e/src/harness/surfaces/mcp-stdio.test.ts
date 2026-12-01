@@ -121,7 +121,7 @@ describe("mcp-stdio surface", () => {
     }
   }, 60_000);
 
-  it("refuses to start tokenless (V3) — the surface never waives the gate", async () => {
+  it("refuses to start tokenless — the surface never waives the gate", async () => {
     vault = await createHarnessVault(PASSWORD);
     const harness = vault;
     const result = await runNodeChild([resolveMcpServerEntry(), "--vault-dir", harness.tmpDir], {
@@ -131,7 +131,7 @@ describe("mcp-stdio surface", () => {
     });
 
     expect(result.code).toBe(1);
-    // The bin reports the V3 gate as its guidance text, not as the error code
+    // The bin reports the token gate as its guidance text, not as the error code
     // (the code appears on the CLI's `server start --mcp` path). Both
     // recoveries must be named, or a blocked client has nowhere to go.
     expect(result.stderr).toMatch(/launch token is required/i);

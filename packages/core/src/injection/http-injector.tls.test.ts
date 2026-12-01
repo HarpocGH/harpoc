@@ -39,7 +39,7 @@ const SECOND_CA_CERT_PEM = readFileSync(join(CERTS, "second-ca-cert.pem"), "utf8
 const SECOND_CA_KEY_PEM = readFileSync(join(CERTS, "second-ca-key.pem"), "utf8");
 const SECRET = new Uint8Array(Buffer.from("tok"));
 
-describe("HTTP private-CA pin (http.ca_pem, D2h)", () => {
+describe("HTTP private-CA pin (http.ca_pem)", () => {
   let server: Server;
   let base: string;
   let baseB: string;
@@ -137,7 +137,7 @@ describe("HTTP private-CA pin (http.ca_pem, D2h)", () => {
   });
 
   describe.skipIf(typeof tls.setDefaultCACertificates !== "function")(
-    "the pin replaces the default store: a second CA the store trusts is refused (C6; tls.setDefaultCACertificates needs Node >= 22.19 / 24.5)",
+    "the pin replaces the default store: a second CA the store trusts is refused (tls.setDefaultCACertificates needs Node >= 22.19 / 24.5)",
     () => {
       let serverB: Server;
       let saved: string[];

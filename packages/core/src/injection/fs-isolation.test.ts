@@ -46,7 +46,7 @@ describe("fs-isolation wrapper constants", () => {
     expect(LINUX_SETPRIV_CANDIDATES).toEqual(["/usr/bin/setpriv", "/bin/setpriv"]);
   });
 
-  it("pins both sandbox-exec write profiles byte-exactly — the /dev/null allow clause last (D49)", () => {
+  it("pins both sandbox-exec write profiles byte-exactly — the /dev/null allow clause last", () => {
     expect(SANDBOX_EXEC_DENY_WRITE_PROFILE).toBe(
       '(version 1)(allow default)(deny file-write*)(allow file-write-data (literal "/dev/null"))',
     );
@@ -300,7 +300,7 @@ describe("requireFsIsolation", () => {
     expect(runProbe).toHaveBeenCalledTimes(2);
   });
 
-  it("does NOT cache a failed probe — a transient failure self-heals (review fix F5)", async () => {
+  it("does NOT cache a failed probe — a transient failure self-heals", async () => {
     // Pre-fix, the first rejection was cached for the process lifetime: one
     // loaded-host probe timeout permanently disabled every isolation-
     // demanding spawn until the vault restarted.

@@ -117,7 +117,7 @@ const OPENERS: readonly (readonly [string, (e: VaultEngine) => Promise<void>])[]
   ],
 ];
 
-describe("no session file (RC-B5-1)", () => {
+describe("no session file", () => {
   it.each(OPENERS)("%s in memory mode writes no session.json and serves", async (_, open) => {
     const daemon = memoryEngine();
     await open(daemon);
@@ -191,7 +191,7 @@ describe("no session file (RC-B5-1)", () => {
   });
 });
 
-describe("no monitor, no slide, no idle seal (RC-B5-1)", () => {
+describe("no monitor, no slide, no idle seal", () => {
   it("arms no monitor: no timer, and past the idle TTL and the 24 h ceiling it still serves (fake timers)", async () => {
     vi.useFakeTimers();
     const daemon = memoryEngine();
@@ -250,7 +250,7 @@ describe("no monitor, no slide, no idle seal (RC-B5-1)", () => {
   });
 });
 
-describe("loadSession detaches (RC-B5-1)", () => {
+describe("loadSession detaches", () => {
   it("takes the keys from the administrator's session.json and holds no session of its own: no id, no expiry, no monitor — and enrols nothing", async () => {
     await admin.initVault(PASSWORD);
     const daemon = memoryEngine();
@@ -264,7 +264,7 @@ describe("loadSession detaches (RC-B5-1)", () => {
     await expectVaultError(() => daemon.enrollUnlockKey(), ErrorCode.UNLOCK_KEY_PASSWORD_REQUIRED);
   });
 
-  it("an administrator's later unlock — a fresh session.json, a foreign session_id — leaves it serving, while a file-mode engine's monitor tick seals on it (D7)", async () => {
+  it("an administrator's later unlock — a fresh session.json, a foreign session_id — leaves it serving, while a file-mode engine's monitor tick seals on it", async () => {
     await admin.initVault(PASSWORD);
     const daemon = memoryEngine();
     const fileDaemon = secondEngine();
@@ -282,7 +282,7 @@ describe("loadSession detaches (RC-B5-1)", () => {
   });
 });
 
-describe("lock() and destroy() in memory mode (RC-B5-2)", () => {
+describe("lock() and destroy() in memory mode", () => {
   it("lock() wipes the keys and refuses every later call VAULT_LOCKED — and leaves the administrator's session.json, which still loads", async () => {
     await admin.initVault(PASSWORD);
     const daemon = memoryEngine();

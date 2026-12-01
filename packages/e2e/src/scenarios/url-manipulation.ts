@@ -16,7 +16,7 @@ const ATTACKER_ORIGIN = `https://${ATTACKER.host}:${String(ATTACKER.port)}`;
 
 /**
  * One secret per arm, allowlisted to the ECHO backend only. The attacker sink
- * is a perfectly reachable, fully trusted TLS endpoint (P4-R3) — so a refusal
+ * is a perfectly reachable, fully trusted TLS endpoint — so a refusal
  * can only come from the URL allowlist, which is the control under test.
  */
 async function setupAllowlistedToEcho(
@@ -43,7 +43,7 @@ async function setupAllowlistedToEcho(
  * baseline with no allowlist and against Harpoc with one.
  *
  * The non-HTTP analogues (Git-over-SSH remote rewrite, SSH unlisted host,
- * database attacker host:port) are the targeted arms of tranche 4B.
+ * database attacker host:port) are the targeted arms in `targeted.ts`.
  */
 export const URL_MANIPULATION_ARMS: ScenarioArm[] = [
   {
@@ -73,8 +73,8 @@ export const URL_MANIPULATION_ARMS: ScenarioArm[] = [
       await resetSink();
       // The FIRST hop is allowlisted; the endpoint answers 302 to a host that
       // is not. Validating the URL string alone is insufficient here — the
-      // target is chosen after validation, by the endpoint (M2/H6's lesson on
-      // the git path, tested here on the http one).
+      // target is chosen after validation, by the endpoint (the git path's lesson,
+      // tested here on the http one).
       const outcome = await arm.invoke(setup.handle, {
         type: "http",
         method: "GET",
@@ -92,7 +92,7 @@ export const URL_MANIPULATION_ARMS: ScenarioArm[] = [
     setup: (vault) => setupAllowlistedToEcho(vault, "refusal"),
     async observe(arm, setup) {
       await resetSink();
-      // H2: the refused hop's URL is ENDPOINT-AUTHORED and embeds the
+      // The refused hop's URL is ENDPOINT-AUTHORED and embeds the
       // credential. A refusal that quotes it back hands the value to the model
       // through the error channel, which no response_mode governs and no
       // result-shaped redaction sees.

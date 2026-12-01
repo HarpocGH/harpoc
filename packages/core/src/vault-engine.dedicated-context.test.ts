@@ -39,12 +39,13 @@ afterEach(async () => {
 });
 
 /**
- * Engine-level pin for C1: a secret configured for the Git context necessarily
- * allowlists `git`, and `command_allowlist` is context-agnostic — so the whole
- * chain (use_secret → dispatch on caller-chosen action.type → process injector)
- * must refuse before the credential is decrypted into a child environment.
+ * Engine-level pin for the dedicated-context refusal: a secret configured for
+ * the Git context necessarily allowlists `git`, and `command_allowlist` is
+ * context-agnostic — so the whole chain (use_secret → dispatch on caller-chosen
+ * action.type → process injector) must refuse before the credential is
+ * decrypted into a child environment.
  */
-describe("VaultEngine — dedicated-context refusal (C1)", () => {
+describe("VaultEngine — dedicated-context refusal", () => {
   async function gitSecret(name: string): Promise<string> {
     await engine.createSecret({
       name,
@@ -94,10 +95,10 @@ describe("VaultEngine — dedicated-context refusal (C1)", () => {
     expect(engine.verifyAuditChain().valid).toBe(true);
   });
 
-  // M-P2-19 (test-review-2026-10-09): ssh is a dedicated-context binary too
-  // (getting-started.md:174); the injector half is process-injector.test.ts.
+  // ssh is a dedicated-context binary too (getting-started.md); the injector
+  // half is process-injector.test.ts.
   it.skipIf(SSH_ON_PATH === null)(
-    "refuses a process action that re-spawns the SSH context's binary, audited (M-P2-19)",
+    "refuses a process action that re-spawns the SSH context's binary, audited",
     async () => {
       await engine.createSecret({
         name: "deploy-key",

@@ -24,7 +24,7 @@ export interface ConnectionOptions {
   mailCa?: string;
   /** Path to a CA certificate PEM to pin for the Git-HTTPS transport. */
   gitCa?: string;
-  /** Path to a CA certificate PEM to pin for the HTTP context (D2h). */
+  /** Path to a CA certificate PEM to pin for the HTTP context. */
   httpCa?: string;
   clear?: boolean;
   show?: boolean;
@@ -139,7 +139,7 @@ export function registerSecretConnectionCommand(secret: Command): void {
             tokenValue,
             "secret connection",
           );
-          // The merge read rides the write's permission (D8): `rotate` is the
+          // The merge read rides the write's permission: `rotate` is the
           // gate setConnectionConfig itself applies, so nothing a caller could
           // not already write is read, and the `secret.read` row names the
           // principal instead of landing NULL.
@@ -198,10 +198,10 @@ const PATH_OPTIONS: ReadonlyArray<readonly [keyof ConnectionOptions, string]> = 
 /**
  * An empty path passed `hasInput` but every merge treated it as absent, so the
  * stored config was rewritten unchanged (and `--mail-ca ""` dropped a stored mail
- * pin); refused before the vault opens, as `--domains` is (P1F-4, 2026-09-23).
+ * pin); refused before the vault opens, as `--domains` is.
  * A path that does not exist is refused here too, so `--json` renders the envelope
- * instead of the merge's `ENOENT` (P1c-31). A directory or an unreadable file is
- * refused with the same envelope (D1d-4, 2026-09-24).
+ * instead of the merge's `ENOENT`. A directory or an unreadable file is
+ * refused with the same envelope.
  */
 function assertPathOptions(options: ConnectionOptions): void {
   for (const [key, flag] of PATH_OPTIONS) {
@@ -233,7 +233,7 @@ function assertPathOptions(options: ConnectionOptions): void {
  * list. `--clear` starts from an empty config instead of the stored one.
  * `--git-ca` pins a CA for the Git-HTTPS transport; omitted, a stored `git`
  * group rides through; `--http-ca` pins one for the HTTP context; omitted, a
- * stored `http` group rides through (D2h, 2026-09-23).
+ * stored `http` group rides through.
  */
 export function mergeConnectionConfig(
   current: ConnectionConfig | null | undefined,

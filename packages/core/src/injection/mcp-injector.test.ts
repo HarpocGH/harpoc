@@ -95,7 +95,7 @@ describe("McpInjector — validation", () => {
   });
 
   /**
-   * T9: every denial case above starts from a cold registry, so moving target
+   * Every denial case above starts from a cold registry, so moving target
    * validation into `establish()` — a plausible optimization, since that is
    * where the command is used — would keep a *live* connection serving calls
    * whose target the policy no longer allows. Complete mediation means the
@@ -393,9 +393,9 @@ describe("McpInjector — a failed spawn names its code and no file", () => {
   });
 });
 
-// E70: the downstream echo is scrubbed out of the wire result, so the success
+// The downstream echo is scrubbed out of the wire result, so the success
 // row is the only surface on which the scrub is observable.
-describe("McpInjector — sanitized rides the success row (E70)", () => {
+describe("McpInjector — sanitized rides the success row", () => {
   function lastDetail(log: ReturnType<typeof vi.fn>): Record<string, unknown> {
     const calls = log.mock.calls;
     const row = calls[calls.length - 1]?.[0] as { detail?: Record<string, unknown> };

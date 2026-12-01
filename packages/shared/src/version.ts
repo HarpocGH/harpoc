@@ -52,7 +52,7 @@ export function meetsVaultVersionFloor(stored: string, floor: string): boolean {
 
 /**
  * Whether `version` parses as a dotted decimal at all — the corruption case
- * the ceiling check would otherwise report as "newer" (2026-09-23).
+ * the ceiling check would otherwise report as "newer".
  */
 export function isWellFormedVaultVersion(version: string): boolean {
   return parseVersion(version) !== null;

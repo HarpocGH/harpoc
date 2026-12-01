@@ -234,7 +234,7 @@ describe("file permissions", () => {
 
 describe("secure erase", () => {
   /**
-   * T11: both cases below assert only that the file is gone, so replacing the
+   * Both cases below assert only that the file is gone, so replacing the
    * random-byte overwrite with a bare `unlinkSync` stayed green while `harpoc
    * lock` left the raw session key recoverable from the freed blocks — the one
    * property the erase exists for.

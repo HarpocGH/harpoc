@@ -48,7 +48,7 @@ export async function run({ cli = false } = {}) {
       scenario: "session-load",
       thesis: "(d) session-load overhead: DPAPI vs. none",
       skipped: true,
-      reason: "DPAPI is Windows-only; the §4.6 file-permission fallback applies on this platform.",
+      reason: "DPAPI is Windows-only; the file-permission fallback applies on this platform.",
     };
   }
 
@@ -118,7 +118,7 @@ export async function run({ cli = false } = {}) {
   }
   if (cli) {
     notes.push(
-      "CLI rows wall-clock a full `secret list --json` (Node startup + engine init + session load), reproducing the decisions.md end-to-end figures.",
+      "CLI rows wall-clock a full `secret list --json` (Node startup + engine init + session load).",
     );
   }
 

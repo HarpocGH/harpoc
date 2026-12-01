@@ -279,7 +279,7 @@ describe("cert csr", () => {
       message: "--curve only applies with --algorithm ec.",
     },
   ])(
-    "refuses $label as an INVALID_INPUT envelope under --json, its message unchanged (T4)",
+    "refuses $label as an INVALID_INPUT envelope under --json, its message unchanged",
     async ({ flags, message }) => {
       await expect(
         run(["csr", "web", "--subject", "example.com", ...flags, "--json"]),

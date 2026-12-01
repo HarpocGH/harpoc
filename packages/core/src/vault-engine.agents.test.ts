@@ -203,7 +203,7 @@ describe("getAgent / listAgents", () => {
     expect(engine.getAgent("alpha")).toMatchObject({ active_tokens: 1, grants: 1 });
   });
 
-  it("an agent's listing does not move its last_active_at; a later non-read row of the same agent does (TW-R3)", async () => {
+  it("an agent's listing does not move its last_active_at; a later non-read row of the same agent does", async () => {
     const secretId = await makeSecret("db-password");
     engine.registerAgent({ name: "alpha" });
     engine.grantPolicy(
@@ -361,7 +361,7 @@ describe("deactivateAgent", () => {
     expect(liveStore().listIssuedTokens()[0]?.revoked_at).toBeNull();
   });
 
-  it("a deactivated agent's token is refused by verifyToken, whose prune runs first (R9/C33-A: the entry carries the token's own registry expiry, in ms)", async () => {
+  it("a deactivated agent's token is refused by verifyToken, whose prune runs first (the entry carries the token's own registry expiry, in ms)", async () => {
     engine.registerAgent({ name: "alpha" });
     const token = engine.createToken("alpha", ["read"]);
     const { exp } = engine.verifyToken(token);
@@ -602,7 +602,7 @@ describe("createToken registration gate", () => {
     expect(rows(AuditEventType.TOKEN_CREATE)[0]?.detail).not.toHaveProperty("label");
   });
 
-  it("refuses a label over the maximum length before any vault state is read: no row (U-7), no token", async () => {
+  it("refuses a label over the maximum length before any vault state is read: no row, no token", async () => {
     engine.registerAgent({ name: "ghost" });
     const label = `refused-label-${"x".repeat(256)}`;
     const before = nonReadAuditCount(engine);
@@ -847,7 +847,7 @@ describe("revokeToken attribution", () => {
   });
 });
 
-describe("the registry reads' vault.read rows (A5)", () => {
+describe("the registry reads' vault.read rows", () => {
   const NAMES = ["ledger-bot", "payroll-bot"];
 
   function storedJtis(): string[] {
@@ -1010,7 +1010,7 @@ describe("the registry reads' vault.read rows (A5)", () => {
     },
   );
 
-  it("an admin scoped to a project finds none of these rows on the trail; an unscoped read finds them (A-2)", () => {
+  it("an admin scoped to a project finds none of these rows on the trail; an unscoped read finds them", () => {
     engine.registerAgent({ name: "ledger-bot" });
     engine.getAgent("ledger-bot", CALLER);
     engine.listAgents("all", CALLER);
@@ -1025,7 +1025,7 @@ describe("the registry reads' vault.read rows (A5)", () => {
   });
 });
 
-describe("the registry's refusals write one failed row of the operation's own type (A7)", () => {
+describe("the registry's refusals write one failed row of the operation's own type", () => {
   const UNKNOWN = "unknown-ledger-bot";
 
   it.each([
@@ -1093,7 +1093,7 @@ describe("the registry's refusals write one failed row of the operation's own ty
     },
   );
 
-  it("createToken with a principal type outside agent, tool and user is refused before any vault state is read: no row (U-7), no token", async () => {
+  it("createToken with a principal type outside agent, tool and user is refused before any vault state is read: no row, no token", async () => {
     const before = nonReadAuditCount(engine);
 
     await expectVaultError(
@@ -1109,7 +1109,7 @@ describe("the registry's refusals write one failed row of the operation's own ty
     expect(liveStore().listIssuedTokens()).toHaveLength(0);
   });
 
-  it("a schema refusal before any read stays row-less (U-7): an invalid name on registerAgent and updateAgent", async () => {
+  it("a schema refusal before any read stays row-less: an invalid name on registerAgent and updateAgent", async () => {
     engine.registerAgent({ name: "ledger-bot" });
     const before = nonReadAuditCount(engine);
 

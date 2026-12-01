@@ -1,7 +1,7 @@
 /**
- * The DirectClient suites' shared doubles (SDK-7): a mock VaultEngine, fake OAuth and
+ * The DirectClient suites' shared doubles: a mock VaultEngine, fake OAuth and
  * certificate managers, the full injection policy and four PEM stand-ins. Test-only —
- * excluded from the build by `tsconfig.json` (TM-10).
+ * excluded from the build by `tsconfig.json`.
  */
 import { vi } from "vitest";
 import type { Mock } from "vitest";

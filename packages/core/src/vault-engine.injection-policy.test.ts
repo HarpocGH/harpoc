@@ -154,7 +154,7 @@ describe("injection policy", () => {
     expect(p.response_header_allowlist).toEqual([]);
   });
 
-  it("refuses an unknown key as SCHEMA_VALIDATION naming it, and stores nothing (D2c)", async () => {
+  it("refuses an unknown key as SCHEMA_VALIDATION naming it, and stores nothing", async () => {
     const err = await expectVaultError(
       () =>
         engine.setInjectionPolicy("secret://pol", {
@@ -169,7 +169,7 @@ describe("injection policy", () => {
     expect(grants).toHaveLength(0);
   });
 
-  it("stores the schema's defaults for an empty input (D2c)", async () => {
+  it("stores the schema's defaults for an empty input", async () => {
     await engine.setInjectionPolicy("secret://pol", {});
     expect(await engine.getInjectionPolicy("secret://pol")).toEqual(
       injectionPolicyInputSchema.parse({}),
@@ -246,7 +246,7 @@ describe("injection policy", () => {
     expect(grant?.detail?.imap_read_only).toBe(true);
   });
 
-  it("round-trips strict_tree_exit and defaults it to false when omitted (2026-09-10)", async () => {
+  it("round-trips strict_tree_exit and defaults it to false when omitted", async () => {
     await engine.setInjectionPolicy("secret://pol", { strict_tree_exit: true });
     const granted = engine.queryAudit({ eventType: AuditEventType.POLICY_GRANT })[0];
     expect(granted?.detail?.strict_tree_exit).toBe(true);
@@ -257,7 +257,7 @@ describe("injection policy", () => {
     expect(grant?.detail?.strict_tree_exit).toBe(false);
   });
 
-  it("round-trips proxy, defaults it to false when omitted, and audits it in the POLICY_GRANT detail (B2)", async () => {
+  it("round-trips proxy, defaults it to false when omitted, and audits it in the POLICY_GRANT detail", async () => {
     await engine.setInjectionPolicy("secret://pol", { proxy: true });
     expect((await engine.getInjectionPolicy("secret://pol")).proxy).toBe(true);
     expect(engine.queryAudit({ eventType: AuditEventType.POLICY_GRANT })[0]?.detail?.proxy).toBe(
@@ -270,7 +270,7 @@ describe("injection policy", () => {
     );
   });
 
-  it("round-trips ssh_agent_socket, defaults it to false when omitted, and audits it in the POLICY_GRANT detail (B3)", async () => {
+  it("round-trips ssh_agent_socket, defaults it to false when omitted, and audits it in the POLICY_GRANT detail", async () => {
     await engine.setInjectionPolicy("secret://pol", { ssh_agent_socket: true });
     expect((await engine.getInjectionPolicy("secret://pol")).ssh_agent_socket).toBe(true);
     expect(
@@ -736,7 +736,7 @@ describe("injection policy", () => {
     ]);
   });
 
-  it("loads a twelve-field blob written before ssh_agent_socket existed as false — the third post-baseline read default (B3)", async () => {
+  it("loads a twelve-field blob written before ssh_agent_socket existed as false — the third post-baseline read default", async () => {
     const secretId = await engine.resolveSecretId("secret://pol");
     const { store } = engine as unknown as { store: SqliteStore };
     const twelveFields = {
@@ -934,7 +934,7 @@ describe("injection policy", () => {
     expect(JSON.stringify(row?.detail).includes("/srv/in")).toBe(false);
   });
 
-  it("loads an eleven-field blob written before proxy existed as proxy: false — the second post-baseline read default (B2)", async () => {
+  it("loads an eleven-field blob written before proxy existed as proxy: false — the second post-baseline read default", async () => {
     const secretId = await engine.resolveSecretId("secret://pol");
     const { store } = engine as unknown as { store: SqliteStore };
     const elevenFields = {
@@ -959,7 +959,7 @@ describe("injection policy", () => {
     expect(store.getInjectionPolicy(secretId)?.updated_at).toBe(now);
   });
 
-  it("loads a ten-field blob written before strict_tree_exit existed as false — a post-baseline read default (D1)", async () => {
+  it("loads a ten-field blob written before strict_tree_exit existed as false — a post-baseline read default", async () => {
     const secretId = await engine.resolveSecretId("secret://pol");
     const { store } = engine as unknown as { store: SqliteStore };
     const tenFields = {
@@ -982,7 +982,7 @@ describe("injection policy", () => {
     expect(store.getInjectionPolicy(secretId)?.updated_at).toBe(now);
   });
 
-  it("refuses a stored policy blob missing a key as VAULT_CORRUPTED, naming the path (R2/C43)", async () => {
+  it("refuses a stored policy blob missing a key as VAULT_CORRUPTED, naming the path", async () => {
     const secretId = await engine.resolveSecretId("secret://pol");
     const legacy = {
       url_allowlist: [],
@@ -1042,7 +1042,7 @@ describe("injection policy", () => {
     expect(p.env_allowlist).toEqual([]);
   });
 
-  // D5/R7: zod's `invalid_enum_value` message quotes the rejected value back,
+  // zod's `invalid_enum_value` message quotes the rejected value back,
   // so a refusal echoed whatever the caller sent. The shared renderer names the
   // legal set instead; the value never reaches the message.
   it("names the legal enum values without echoing the rejected one", async () => {
@@ -1094,7 +1094,7 @@ describe("injection policy", () => {
     expect(terminates[0]?.detail?.reason).toBe("fs_isolation_enabled");
   });
 
-  it("terminates a live stdio child when strict_tree_exit is enabled (D2, 2026-09-10)", async () => {
+  it("terminates a live stdio child when strict_tree_exit is enabled", async () => {
     const secretId = await engine.resolveSecretId("secret://pol");
     await seedLiveStdioEntry(engine, secretId);
     const terminate = vi.spyOn(registryOf(engine), "terminate");
@@ -1309,7 +1309,7 @@ describe("interpreter acknowledgement (thesis §4.5.3)", () => {
     expect(engine.queryAudit({ eventType: AuditEventType.POLICY_GRANT })).toHaveLength(1);
   });
 
-  it("R6(ii): refuses an exec wrapper without acknowledgement and audits the tier", async () => {
+  it("refuses an exec wrapper without acknowledgement and audits the tier", async () => {
     const err = await expectVaultError(
       () =>
         engine.setInjectionPolicy("secret://interp", {
@@ -1350,7 +1350,7 @@ describe("interpreter acknowledgement (thesis §4.5.3)", () => {
     },
   );
 
-  it("R6(ii): names both tiers when one write adds an interpreter and a wrapper", async () => {
+  it("names both tiers when one write adds an interpreter and a wrapper", async () => {
     const err = await expectVaultError(
       () =>
         engine.setInjectionPolicy("secret://interp", {
@@ -1370,7 +1370,7 @@ describe("interpreter acknowledgement (thesis §4.5.3)", () => {
     expect(refused[0]?.detail?.exec_wrappers).toEqual(["/usr/bin/tar"]);
   });
 
-  it("R6(ii): accepts an acknowledged exec wrapper under the same flag and audits it", async () => {
+  it("accepts an acknowledged exec wrapper under the same flag and audits it", async () => {
     await engine.setInjectionPolicy(
       "secret://interp",
       { url_allowlist: [], command_allowlist: ["xargs"], env_allowlist: [] },
@@ -1453,7 +1453,7 @@ describe("interpreter acknowledgement (thesis §4.5.3)", () => {
     expect(refused[0]?.detail?.interpreters).toEqual(["bash"]);
   });
 
-  it("gates a symlink whose resolved target is a known interpreter (E71 — resolved-path parity with the use-time gate)", async (ctx) => {
+  it("gates a symlink whose resolved target is a known interpreter (resolved-path parity with the use-time gate)", async (ctx) => {
     const target =
       process.platform === "win32"
         ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe")

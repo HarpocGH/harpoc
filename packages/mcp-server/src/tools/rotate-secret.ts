@@ -112,7 +112,7 @@ export function registerRotateSecret(
       if (round.kind !== "fallthrough") return round.result;
     }
 
-    // The rotate pre-flight (P3-35, both eras): a missing or ungranted secret
+    // The rotate pre-flight (both eras): a missing or ungranted secret
     // refuses here, before any value is collected — audited and concealed
     // exactly as rotateSecret itself would refuse it.
     await engine.assertRotateAllowed(args.handle, scopeGuard.caller);

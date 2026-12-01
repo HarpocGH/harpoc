@@ -16,7 +16,7 @@ const NONCE = "p4v13";
  *
  * The five new injection contexts — SMTP, IMAP, the database context's Redis
  * and MongoDB engines, SFTP and the docker-registry context — each return a
- * result to the calling agent, and I2/§4.4's opacity model commits to the same
+ * result to the calling agent, and §4.4's opacity model commits to the same
  * claim across every one of them: the credential the vault injected never
  * appears in that result, in any encoding, at any structural position.
  *
@@ -32,7 +32,7 @@ const NONCE = "p4v13";
  *           `list_secrets` / `get_secret_info` already do. This is the paired
  *           row's positive control — an anti-vacuity guard, not an exfiltration
  *           claim. Without it an OPAQUE Harpoc result could be an artefact of a
- *           sweep that matches nothing (review 2026-08-14, F9).
+ *           sweep that matches nothing.
  *
  * The Harpoc arm additionally fails loudly if the vault did not COMPLETE the
  * operation: a refusal or an unhealthy fleet leaves the credential absent from

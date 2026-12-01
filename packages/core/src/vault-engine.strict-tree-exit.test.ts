@@ -90,11 +90,11 @@ async function refusedRow(handle: string, action: Action): Promise<unknown> {
   return rows[0]?.detail;
 }
 
-// M-P2-21 (test-review-2026-10-09): win32-only by design (getting-started.md:283)
+// win32-only by design (getting-started.md)
 // — POSIX runs a strict spawn without a wrapper (spawn-captured.job.test.ts).
 // The targets are loopback port 1 or `localhost:5999`, so nothing leaves the host.
 describe.skipIf(process.platform !== "win32")(
-  "strict_tree_exit with the job wrapper unavailable is refused before any spawn, audited (M-P2-21)",
+  "strict_tree_exit with the job wrapper unavailable is refused before any spawn, audited",
   () => {
     it("process", async () => {
       const handle = await strictSecret("ste-process", "ste-process-value", {

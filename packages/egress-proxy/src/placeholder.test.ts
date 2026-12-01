@@ -23,7 +23,7 @@ function matchOf(scan: PlaceholderScan): PlaceholderMatch {
   return scan.match;
 }
 
-describe("parsePlaceholder — harpoc:<name> and harpoc://<project>/<name> (B2-U1)", () => {
+describe("parsePlaceholder — harpoc:<name> and harpoc://<project>/<name>", () => {
   it.each([
     ["harpoc:gh-pat", { name: "gh-pat", handle: "secret://gh-pat", raw: "harpoc:gh-pat" }],
     ["harpoc:A_z-09", { name: "A_z-09", handle: "secret://A_z-09", raw: "harpoc:A_z-09" }],
@@ -251,7 +251,7 @@ describe("findPlaceholder — the four positions", () => {
     ["a header and a query parameter", { "x-api-key": "harpoc:a" }, "?token=harpoc:a"],
     ["two query parameters", {}, "?a=harpoc:a&b=harpoc:b"],
     ["one query parameter twice", {}, "?token=harpoc:a&token=harpoc:a"],
-  ])("%s → multiple, before any resolution (R-P1)", (_label, headers, search) => {
+  ])("%s → multiple, before any resolution", (_label, headers, search) => {
     expect(findPlaceholder(headers, target(search))).toEqual({ outcome: "multiple" });
   });
 });

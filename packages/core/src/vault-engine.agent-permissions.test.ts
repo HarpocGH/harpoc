@@ -453,7 +453,7 @@ describe("listAgentPolicies", () => {
   });
 });
 
-describe("the grant listings' vault.read rows (A5)", () => {
+describe("the grant listings' vault.read rows", () => {
   const OPERATOR: CallerContext = {
     principal_type: "user",
     principal_id: "operator",
@@ -558,7 +558,7 @@ describe("the grant listings' vault.read rows (A5)", () => {
     ).toEqual([[ledger, "operator", { config: "access_policies", interface: "rest" }]]);
   });
 
-  it("listPolicies refuses a scoped caller without a secret id INVALID_INPUT before any read, with no row (U-7)", async () => {
+  it("listPolicies refuses a scoped caller without a secret id INVALID_INPUT before any read, with no row", async () => {
     await grantedVault();
     const before = nonReadAuditCount(engine);
 

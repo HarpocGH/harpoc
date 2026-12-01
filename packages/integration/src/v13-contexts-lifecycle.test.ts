@@ -12,11 +12,11 @@ import { startFakeWsServer } from "./helpers/fake-ws-server.js";
 import { LOOPBACK_HOST } from "./helpers/loopback-cert.js";
 
 /**
- * v1.3 Extended Injection Contexts — the cross-package lifecycle proof (Task
- * 17). Each of the five new contexts runs through the REAL `VaultEngine`
+ * v1.3 Extended Injection Contexts — the cross-package lifecycle proof. Each
+ * of the five new contexts runs through the REAL `VaultEngine`
  * (real KEK-encrypted policy + connection-config round-trip, real Argon2id
  * vault, no injector stubbing) and the per-context `secret.use` audit-detail
- * shape Tasks 12–14 wrote is asserted from the decrypted audit row.
+ * shape is asserted from the decrypted audit row.
  *
  * smtp, imap and websocket are exercised end to end against in-process fakes
  * on loopback (the SSRF floor permits loopback; the mail fakes present the
@@ -77,7 +77,7 @@ async function makeSecret(name: string, value: string): Promise<string> {
 }
 
 describe("v1.3 contexts — lifecycle through the real engine", () => {
-  it("smtp: sends over implicit TLS and writes the §7.2 audit detail", async () => {
+  it("smtp: sends over implicit TLS and writes the audit detail", async () => {
     const fake = await startFakeSmtp({
       starttls: false,
       implicitTls: true,
@@ -175,7 +175,7 @@ describe("v1.3 contexts — lifecycle through the real engine", () => {
     });
   });
 
-  it("imap: searches over implicit TLS and writes the §7.2 audit detail", async () => {
+  it("imap: searches over implicit TLS and writes the audit detail", async () => {
     const fake = await startFakeImap({ auth: "ok", searchResults: [101, 102] });
     cleanups.push(fake.close);
 
@@ -208,7 +208,7 @@ describe("v1.3 contexts — lifecycle through the real engine", () => {
     });
   });
 
-  it("imap: refuses a mutation under imap_read_only, writing a failed §7.2 row", async () => {
+  it("imap: refuses a mutation under imap_read_only, writing a failed row", async () => {
     const handle = await makeSecret("v13-imap-ro", "imap-user:imap-pass-ro");
     await vault.engine.setInjectionPolicy(handle, { imap_read_only: true });
     await vault.engine.setConnectionConfig(handle, { mail: { tls: { ca: FIXTURE_CA_PEM } } });
@@ -236,7 +236,7 @@ describe("v1.3 contexts — lifecycle through the real engine", () => {
     });
   });
 
-  it("websocket: exchanges a message and writes the §7.2 audit detail", async () => {
+  it("websocket: exchanges a message and writes the audit detail", async () => {
     const fake = await startFakeWsServer({ messages: ["pong"] });
     cleanups.push(fake.close);
 
@@ -268,7 +268,7 @@ describe("v1.3 contexts — lifecycle through the real engine", () => {
     expect(row.detail).toEqual({ context: "websocket", url, sent: 1, received: 1 });
   });
 
-  it("sftp: reaches the injector and writes the §7.2 shape on a fail-safe deny", async () => {
+  it("sftp: reaches the injector and writes the audit shape on a fail-safe deny", async () => {
     // No in-process SFTP backend on this host: pin the engine→injector→audit
     // wiring through the injector's fail-safe host deny (empty host_allowlist),
     // which reaches `executeSftpAction` before any binary or socket and still
@@ -303,7 +303,7 @@ describe("v1.3 contexts — lifecycle through the real engine", () => {
     });
   });
 
-  it("docker: reaches the injector and writes the §7.2 shape on a fail-safe deny", async () => {
+  it("docker: reaches the injector and writes the audit shape on a fail-safe deny", async () => {
     // No in-process Docker daemon/registry: pin engine→injector→audit through
     // the injector's fail-safe registry deny (empty host_allowlist). The
     // isolation refusal below is the other docker pin (engine-level).

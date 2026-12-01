@@ -877,7 +877,7 @@ describe("the REST mode of every REST-capable command (--url / --token-file)", (
     },
   );
 
-  it("audit verify --json over REST prints the client's chain report, no tail key (R-A3)", async () => {
+  it("audit verify --json over REST prints the client's chain report, no tail key", async () => {
     const exitCode = process.exitCode;
     process.exitCode = undefined;
     try {
@@ -895,7 +895,7 @@ describe("the REST mode of every REST-capable command (--url / --token-file)", (
     }
   });
 
-  it("audit verify over REST reports a broken chain on stderr and sets exit code 1 (R-A3)", async () => {
+  it("audit verify over REST reports a broken chain on stderr and sets exit code 1", async () => {
     mockClient.verifyAuditChain.mockResolvedValueOnce({
       valid: false,
       checked: 3,
@@ -917,7 +917,7 @@ describe("the REST mode of every REST-capable command (--url / --token-file)", (
     }
   });
 
-  it("secret mcp-server --delete over REST prints the in-process line when no config was set (R-A4)", async () => {
+  it("secret mcp-server --delete over REST prints the in-process line when no config was set", async () => {
     mockEngine.deleteMcpServerConfig.mockResolvedValueOnce(false);
     mockClient.deleteMcpServerConfig.mockResolvedValueOnce(false);
     const argv = ["secret", "mcp-server", "secret://k", "--delete"];
@@ -936,7 +936,7 @@ describe("the REST mode of every REST-capable command (--url / --token-file)", (
     });
   });
 
-  it("secret allow --proxy over REST prints the empty-allowlist note before the OK line (B2)", async () => {
+  it("secret allow --proxy over REST prints the empty-allowlist note before the OK line", async () => {
     await capture([...rest, "secret", "allow", "secret://k", "--proxy"]);
     expect(spies.errorSpy.mock.calls).toEqual([
       [
@@ -946,7 +946,7 @@ describe("the REST mode of every REST-capable command (--url / --token-file)", (
     ]);
   });
 
-  it("secret allow --ssh-agent-socket over REST reads the pin through the route and prints both notes before the OK line (B3)", async () => {
+  it("secret allow --ssh-agent-socket over REST reads the pin through the route and prints both notes before the OK line", async () => {
     await capture([...rest, "secret", "allow", "secret://k", "--ssh-agent-socket"]);
     expect(mockClient.getConnectionConfig.mock.calls).toEqual([["secret://k"]]);
     expect(spies.errorSpy.mock.calls).toEqual([
@@ -1000,7 +1000,7 @@ describe("the REST mode of every REST-capable command (--url / --token-file)", (
     expect([...created.value, ...rotated]).toEqual([0, 0]);
   });
 
-  it("secret set over REST still sends createSecret alone and asks for no listing, a pending secret of the name on the server (F2)", async () => {
+  it("secret set over REST still sends createSecret alone and asks for no listing, a pending secret of the name on the server", async () => {
     mockClient.listSecrets.mockResolvedValue([{ ...INFO, status: "pending" }]);
     await run([...rest, "secret", "set", "k", "--from-file", valueFile]);
     expect(clientCalls()).toEqual({
@@ -1176,7 +1176,7 @@ describe("the REST mode of every REST-capable command (--url / --token-file)", (
   });
 });
 
-describe("the rendering twins print the same bytes in-process and under --url (C4)", () => {
+describe("the rendering twins print the same bytes in-process and under --url", () => {
   const MODES = ["in-process", "--url"] as const;
   type Mode = (typeof MODES)[number];
   type Printed = ["stdout" | "stderr", string];
@@ -1409,7 +1409,7 @@ describe("the rendering twins print the same bytes in-process and under --url (C
   );
 });
 
-describe("the input refusals of the REST-capable commands under --url (T4)", () => {
+describe("the input refusals of the REST-capable commands under --url", () => {
   const refusals: { label: string; refusal: () => { argv: string[]; message: string } }[] = [
     {
       label: "cert attach with an empty --cert",
@@ -1467,7 +1467,7 @@ describe("the input refusals of the REST-capable commands under --url (T4)", () 
   );
 });
 
-describe("audit's filters under --url are judged before any request (C-11)", () => {
+describe("audit's filters under --url are judged before any request", () => {
   it.each([
     {
       kind: "unknown",
@@ -1509,7 +1509,7 @@ describe("audit's filters under --url are judged before any request (C-11)", () 
     ["--event", "eventType"],
     ["--exclude-event", "excludeEventType"],
   ] as const)(
-    "every AuditEventType member passes %s and reaches the client as %s (Review Focus 7)",
+    "every AuditEventType member passes %s and reaches the client as %s",
     async (option, key) => {
       const members = Object.values(AuditEventType);
       for (const member of members) {
@@ -1532,7 +1532,7 @@ describe("audit's filters under --url are judged before any request (C-11)", () 
   });
 });
 
-describe("secret allow under --url: each of the 16 flag groups alone is a set (T5)", () => {
+describe("secret allow under --url: each of the 16 flag groups alone is a set", () => {
   it.each<{ flag: string; args: string[]; set: Record<string, unknown> }>([
     { flag: "--command", args: ["--command", "git"], set: { command_allowlist: ["git"] } },
     {
@@ -1586,7 +1586,7 @@ describe("secret allow under --url: each of the 16 flag groups alone is a set (T
   });
 });
 
-describe("secret allow under --url: each bootstrap flag alone is a set on a stored block (4b B1)", () => {
+describe("secret allow under --url: each bootstrap flag alone is a set on a stored block", () => {
   const STORED = { ...STORED_POLICY, ssh_bootstrap: BOOTSTRAP_BLOCK };
 
   beforeEach(() => {
@@ -1622,7 +1622,7 @@ describe("secret allow under --url: each bootstrap flag alone is a set on a stor
   });
 });
 
-describe("secret allow under --url: the bootstrap flags are judged as in-process (4b B1)", () => {
+describe("secret allow under --url: the bootstrap flags are judged as in-process", () => {
   it.each<[string, string[], string]>([
     [
       "--clear-bootstrap beside a bootstrap flag",
@@ -1664,7 +1664,7 @@ describe("secret allow under --url: the bootstrap flags are judged as in-process
   });
 });
 
-describe("secret connection under --url: each of the 10 input flags alone is a set (T5)", () => {
+describe("secret connection under --url: each of the 10 input flags alone is a set", () => {
   const CA = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
   const KNOWN_HOST = "h ssh-ed25519 AAAA";
   let paths: Record<string, string>;
@@ -1745,7 +1745,7 @@ describe("secret connection under --url: each of the 10 input flags alone is a s
   });
 });
 
-describe("the flag refusals of agent permissions and policy grant under --url, as in-process (T5)", () => {
+describe("the flag refusals of agent permissions and policy grant under --url, as in-process", () => {
   const PERMISSIONS = ["agent", "permissions", "bot", "secret://k"];
   const GRANT = ["policy", "grant", "secret://k", "--principal-id", "bot"];
   const refusals: { command: string; label: string; argv: string[]; message: string }[] = [

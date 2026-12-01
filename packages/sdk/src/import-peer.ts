@@ -1,5 +1,5 @@
 /**
- * Loader for the optional OAuth/certificate peers (D4). A missing peer reaches
+ * Loader for the optional OAuth/certificate peers. A missing peer reaches
  * an embedder as Node's raw `ERR_MODULE_NOT_FOUND` otherwise — an untyped
  * `Error` no VaultError-shaped handler recognises.
  *

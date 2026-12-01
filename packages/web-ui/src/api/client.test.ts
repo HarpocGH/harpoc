@@ -95,7 +95,7 @@ describe("api client", () => {
     expect(callOf(fetchFn).init.body).toBeUndefined();
   });
 
-  it("expiringReport reads the three lists from data (B19)", async () => {
+  it("expiringReport reads the three lists from data", async () => {
     const api = createApiClient(
       () => "t",
       stubFetch(200, {
@@ -251,7 +251,7 @@ describe("api client", () => {
     expect(headersOf(init)["Content-Type"]).toBeUndefined();
   });
 
-  it("renewCertificate POSTs with no body — the route reads none (B23/B24)", async () => {
+  it("renewCertificate POSTs with no body — the route reads none", async () => {
     const fetchFn = stubFetch(200, { data: { subject: "CN=x" } });
     const api = createApiClient(() => "jwt-1", fetchFn);
     const status = await api.renewCertificate("secret://web-cert");

@@ -3,10 +3,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-// M-P3-8 (test-review-2026-10-09): the light theme and the OS default are
-// CSS-only — jsdom applies no stylesheet and evaluates no media query — so the
-// contract is pinned on the stylesheet's source and the entry HTML, located the
-// way posture.test.ts locates them.
+// The light theme and the OS default are CSS-only — jsdom applies no stylesheet
+// and evaluates no media query — so the contract is pinned on the stylesheet's
+// source and the entry HTML, located the way posture.test.ts locates them.
 const SRC = dirname(fileURLToPath(import.meta.url));
 const CSS = readFileSync(join(SRC, "styles", "app.css"), "utf-8").replace(/\/\*[\s\S]*?\*\//g, "");
 const ENTRY_HTML = readFileSync(join(dirname(SRC), "index.html"), "utf-8");
@@ -70,7 +69,7 @@ function osLightRules(): Rule[] {
   return rulesOf(only(top, OS_LIGHT_MEDIA).body);
 }
 
-describe("the theme's CSS contract (M-P3-8)", () => {
+describe("the theme's CSS contract", () => {
   it("the OS default: one prefers-color-scheme: light block, guarded against an explicit dark choice", () => {
     const osLight = osLightRules();
     expect(osLight.map((rule) => rule.selector)).toEqual([GUARD]);

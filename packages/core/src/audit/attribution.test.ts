@@ -110,7 +110,7 @@ describe("callerInterfaceDetail", () => {
   });
 });
 
-describe("remote_address → ip_address (E75i)", () => {
+describe("remote_address → ip_address", () => {
   it("attributionFromCaller carries the caller's socket peer", () => {
     expect(attributionFromCaller({ ...CALLER, remote_address: "10.0.0.7" }, "sess-1")).toEqual({
       principal_type: "agent",

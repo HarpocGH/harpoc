@@ -18,8 +18,8 @@ import { registerStartOauthFlow } from "./start-oauth-flow.js";
 import { registerCheckHealth } from "./check-health.js";
 
 /**
- * T8 (MCP half): `RATE_LIMIT_EXCEEDED` was asserted only inside the rate
- * limiter's own unit test and, since M10b, for `create_secret`. Deleting the
+ * On the MCP side, `RATE_LIMIT_EXCEEDED` was asserted only inside the rate
+ * limiter's own unit test and for `create_secret`. Deleting the
  * `checkLimit` call from any other tool left the suite green — the guard that
  * bounds how fast an agent can drive the credential surface was effectively
  * untested at the tool boundary.
@@ -171,7 +171,7 @@ const CASES: ToolCase[] = [
   },
 ];
 
-describe("every MCP tool consults the rate limiter (T8)", () => {
+describe("every MCP tool consults the rate limiter", () => {
   it.each(CASES)(
     "$tool refuses once the global tier is exhausted",
     async ({ tool, args, register }) => {
@@ -236,11 +236,10 @@ describe("every MCP tool consults the rate limiter (T8)", () => {
   });
 
   /**
-   * I32 (test-review-2026-10-09): `start_oauth_flow` is keyed per requested
-   * `project/name` under `create:` — the key it shares with `create_secret`
-   * (`mcp.md`: "rate-limit key `create:${project}/${name}`"). The cases send
+   * `start_oauth_flow` is keyed per requested `project/name` under `create:` —
+   * the key it shares with `create_secret`. The cases send
    * `authorization_code`: it reaches the limiter and then `createOAuthSecret`
-   * without opening a value collector (`start-oauth-flow.ts:56-70`). The
+   * without opening a value collector (`start-oauth-flow.ts`). The
    * limiter refuses before the engine is reached.
    */
   const OAUTH_ARGS = {
@@ -249,7 +248,7 @@ describe("every MCP tool consults the rate limiter (T8)", () => {
     client_id: "client-1",
   };
 
-  it("start_oauth_flow buckets per requested project/name, not vault-wide (I32)", async () => {
+  it("start_oauth_flow buckets per requested project/name, not vault-wide", async () => {
     const server = track(new McpServer({ name: "t", version: "0.0.0" }));
     const limiter = new RateLimiter(10_000, 1);
     registerStartOauthFlow(server, engine, scopeGuard, limiter, oauthManager);
@@ -285,7 +284,7 @@ describe("every MCP tool consults the rate limiter (T8)", () => {
     expect(engine.createOAuthSecret).toHaveBeenCalledTimes(3);
   });
 
-  it("start_oauth_flow shares the create: bucket with create_secret for the same project/name (I32)", async () => {
+  it("start_oauth_flow shares the create: bucket with create_secret for the same project/name", async () => {
     const server = track(new McpServer({ name: "t", version: "0.0.0" }));
     const limiter = new RateLimiter(10_000, 1);
     registerCreateSecret(server, engine, scopeGuard, limiter);

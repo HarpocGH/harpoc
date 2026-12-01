@@ -29,7 +29,7 @@ function peerApp(): Hono<HarpocEnv> {
   return app;
 }
 
-describe("socketPeer / callerOf (E75i)", () => {
+describe("socketPeer / callerOf", () => {
   it("is undefined under app.request — no connection, a NULL ip_address", async () => {
     const res = await peerApp().request("/peer", {
       headers: { "x-forwarded-for": "203.0.113.9" },
@@ -72,13 +72,13 @@ describe("socketPeer / callerOf (E75i)", () => {
   });
 
   /**
-   * A dual-stack listener (`::`) reports an IPv4 peer as `::ffff:127.0.0.1`
-   * (D9): one client would then occupy two `audit_log.ip_address` values
+   * A dual-stack listener (`::`) reports an IPv4 peer as `::ffff:127.0.0.1`:
+   * one client would then occupy two `audit_log.ip_address` values
    * depending on which address the operator bound. Null where the host has no
    * IPv6 stack (the bind refuses EAFNOSUPPORT / EADDRNOTAVAIL), or binds `::`
    * v6-only (the IPv4 connect is refused), so the shape cannot arise at all —
-   * and only there: any other failure is the test's to report (R6,
-   * 2026-09-07). `fetchImpl` is the seam for the pin that says so.
+   * and only there: any other failure is the test's to report.
+   * `fetchImpl` is the seam for the pin that says so.
    */
   async function dualStackPeerBody(
     fetchImpl: typeof fetch = fetch,
@@ -116,7 +116,7 @@ describe("socketPeer / callerOf (E75i)", () => {
     }
   }
 
-  it("records a dual-stack IPv4 peer in dotted form (D9)", async (ctx) => {
+  it("records a dual-stack IPv4 peer in dotted form", async (ctx) => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     const body = await dualStackPeerBody();
     if (body === null) return ctx.skip();
@@ -133,7 +133,7 @@ describe("socketPeer / callerOf (E75i)", () => {
 
   // A post-bind failure is a failure, not a skip: the helper's tolerant
   // catches are gated on the two host conditions the docblock names, and
-  // nothing else (R6, 2026-09-07).
+  // nothing else.
   it("a failure after the bind rejects instead of skipping", async () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     await expect(dualStackPeerBody(() => Promise.reject(new Error("boom")))).rejects.toThrow(

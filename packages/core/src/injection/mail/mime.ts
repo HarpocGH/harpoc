@@ -216,7 +216,7 @@ function renderAttachmentPart(attachment: MimeAttachment): string {
  * outer `multipart/mixed` wrapping that alternative (or the single text/html
  * part) followed by the base64 attachment parts. CRLF line endings
  * throughout, crypto-random boundaries and Message-ID. Dot-stuffing is
- * deliberately NOT performed here — that is the SMTP client's job (Task 7);
+ * deliberately NOT performed here — that is the SMTP client's job;
  * a body line beginning with "." survives this function verbatim.
  */
 export function assembleMessage(input: MimeInput): { message: string; messageId: string } {

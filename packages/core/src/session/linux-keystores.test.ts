@@ -51,7 +51,7 @@ describe("Linux store construction", () => {
 // that tier's name: the probe failing is then a FAILURE, not a skip — a
 // regressed provisioning step (missing keyutils/libsecret-tools, lost keyring
 // possession, dead D-Bus) must not silently drop real-path coverage to zero
-// while the leg stays green (review T3). Local dev (var unset) skips.
+// while the leg stays green. Local dev (var unset) skips.
 function assertTierAvailable(tier: string, available: boolean, probeError: unknown): void {
   if (!available && tierRequired(tier)) {
     throw new Error(

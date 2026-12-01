@@ -28,7 +28,7 @@ import {
 import { canon, expectAbsent, keyNeedles } from "@harpoc/test-utils";
 
 /**
- * The persistent agent socket on the built CLI (design M5, tranche B3):
+ * The persistent agent socket on the built CLI (design M5):
  * `server start --ssh-agent --runtime-dir <dir>` on a real vault serves one
  * `ssh-agent.sock` per consumer directory, and a hand-built client — the
  * frames a real `ssh` sends, which core's live suite drives against a real
@@ -38,7 +38,7 @@ import { canon, expectAbsent, keyNeedles } from "@harpoc/test-utils";
  * gives it: `secret set --from-file`, `secret connection --known-host`,
  * `secret allow --host --ssh-agent-socket`, `policy grant`; the consumer's is
  * `ssh-agent status`. The consumer directory's `02750` group and the two-UID
- * exposure rows are the deployment recipe's and B6's.
+ * exposure rows are the deployment recipe's and the model-B e2e suite's.
  */
 
 const PASSWORD = "agent-socket-master-pw-1";
@@ -68,8 +68,8 @@ interface StatusReport {
   }>;
 }
 
-// --runtime-dir is refused on win32 (the owner and mode of a directory cannot be checked there —
-// RD-3), so `server start --ssh-agent` cannot start on the Windows legs until B7's pipe layout.
+// --runtime-dir is refused on win32 (the owner and mode of a directory cannot be checked there),
+// so `server start --ssh-agent` cannot start on the Windows legs until the named-pipe layout.
 describe.skipIf(process.platform === "win32")(
   "the agent socket on the built CLI (server start --ssh-agent, session-bind, ssh-agent status)",
   () => {
@@ -159,7 +159,7 @@ describe.skipIf(process.platform === "win32")(
       ]);
 
       // No port and no /health: the readiness signal is the socket line the CLI prints once
-      // every consumer socket is bound. --ssh-agent runs in the memory session (B5): the daemon
+      // every consumer socket is bound. --ssh-agent runs in the memory session: the daemon
       // loads the session init wrote once and leaves it to the CLI below.
       daemon = startCliServer(
         ["server", "start", "--ssh-agent", "--runtime-dir", runtimeDir, "--session", "memory"],

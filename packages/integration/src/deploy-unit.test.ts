@@ -7,10 +7,10 @@ import { getPkgRoot } from "@harpoc/test-utils";
 import { assertTierAvailable } from "./helpers/platform-tiers.js";
 
 /**
- * The systemd unit of deployment model B (tranche B4): `deploy/systemd/harpoc.service`
+ * The systemd unit of deployment model B: `deploy/systemd/harpoc.service`
  * runs the daemon as `harpoc` and unlocks it at boot from the unlock key sealed by
  * `deploy/linux/enroll-unlock-key.sh` — no human, no password — in the memory session
- * (tranche B5: no session file is written or read). Its text is pinned here;
+ * (no session file is written or read). Its text is pinned here;
  * `systemd-analyze verify` judges it where systemd is installed (the ubuntu legs and the
  * dev container), on a copy whose `ExecStart=` names an executable that exists, since
  * the operator's install path (`/usr/local/bin/harpoc`) does not exist on a test host.

@@ -249,7 +249,7 @@ export class SecretManager {
    * throw) so the engine can address its audit row by `secret_id` without a
    * second handle resolution — the read-side counterpart of `onCommit`.
    * `resolved` is the record the engine's caller gate already resolved from
-   * this same handle (R16): given, it replaces the resolution outright.
+   * this same handle: given, it replaces the resolution outright.
    */
   async getSecretInfo(
     handle: string,
@@ -331,7 +331,7 @@ export class SecretManager {
   listSecretsWithIds(project?: string): SecretListEntry[] {
     // Fail closed on an explicit empty project: a truthiness test here turned
     // `""` into "no filter at all" — the widest possible result — for any caller
-    // that let an empty query parameter through (H4).
+    // that let an empty query parameter through.
     const secrets = this.store.listSecrets(project !== undefined ? { project } : undefined);
 
     return secrets.map((s) => {
@@ -359,7 +359,7 @@ export class SecretManager {
    * `onCommit` runs inside the update transaction (see createSecret);
    * `onResolved` reports the resolved secret id (see setSecretValue).
    * `resolved` is the record the engine's caller gate already resolved from
-   * this same handle (R16): given, it replaces the resolution outright.
+   * this same handle: given, it replaces the resolution outright.
    */
   async rotateSecret(
     handle: string,
@@ -416,8 +416,8 @@ export class SecretManager {
    * Revoke a secret (sets status to REVOKED).
    * `onCommit` runs inside the update transaction (see createSecret).
    * `resolved` is the record the engine already resolved from this same
-   * handle — its caller gate's (R16) or, on the trusted path, its own, so the
-   * failed row carries the id (S6): given, it replaces the resolution outright.
+   * handle — its caller gate's or, on the trusted path, its own, so the
+   * failed row carries the id: given, it replaces the resolution outright.
    */
   async revokeSecret(
     handle: string,
@@ -459,7 +459,7 @@ export class SecretManager {
   /**
    * Every secret a handle names — the non-revoked matches when any exist,
    * otherwise the revoked ones (the preference `resolveHandle` applies). The
-   * engine's ambiguity concealment (R5, 2026-09-02) needs the set the
+   * engine's ambiguity concealment needs the set the
    * resolver discards when it throws AMBIGUOUS_HANDLE.
    */
   async findByHandle(handle: string): Promise<Secret[]> {
@@ -521,7 +521,7 @@ export class SecretManager {
   }
 
   /**
-   * Status ladder shared by the value paths and, since Wave 2 (B21), by
+   * Status ladder shared by the value paths and by
    * `useSecret`'s pre-decrypt guards: the lazy EXPIRED transition (status write
    * + the engine's `secret.expire` row via `onLazyExpire`, one transaction) of a
    * secret neither expired nor revoked — REVOKED is terminal — then EXPIRED /

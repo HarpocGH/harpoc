@@ -28,7 +28,7 @@ afterEach(async () => {
   rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-describe("target allowlists deny by default (R1, 2026-09-01)", () => {
+describe("target allowlists deny by default", () => {
   async function secret(name: string): Promise<string> {
     const created = await engine.createSecret({
       name,

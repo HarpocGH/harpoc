@@ -20,12 +20,12 @@ function borrowDb(vault: TestVault): SqliteHandle {
 
 /**
  * A v1.4 vault file — the v1.2/v1.3/v1.4 line's last schema, 11 — against the
- * v1.5 runner (R2): the two v1.4 tables and the audit principal index dropped,
+ * v1.5 runner: the two v1.4 tables and the audit principal index dropped,
  * `schema_version` set back to 11, and a fresh engine asked to open it. The
  * ladder that used to upgrade it is gone; the open refuses before any DDL,
  * naming the remedy, and leaves the file exactly as it found it.
  */
-describe("a pre-baseline vault file is refused, not upgraded (R2)", () => {
+describe("a pre-baseline vault file is refused, not upgraded", () => {
   let vaultDir = "";
   let refused: TestVault;
 

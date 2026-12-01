@@ -39,7 +39,7 @@ function completed(text: string, extra: Partial<CallOutcome> = {}): CallOutcome 
 }
 
 /**
- * The capture layer behind `EvidenceRecord.calls` (test-review-2026-10-09 I1):
+ * The capture layer behind `EvidenceRecord.calls`:
  * a record carries the surface calls its verdict was judged on, so the verdict
  * can be re-checked from the record alone. The credential is replaced by a
  * marker of its own — never the sanitizer's `[REDACTED]`, which is itself one of
@@ -102,7 +102,7 @@ describe("callEvidence", () => {
   it("leaves room for the metadata probe's joined text", () => {
     // The probe joins ten sub-calls — the pretty-printed listing of every secret
     // in the harness vault and the tools/list schemas among them — and ran past
-    // 16 KiB on the 2026-10-15 rehearsal; a cap below it would leave the H2
+    // 16 KiB on a rehearsal; a cap below it would leave the
     // error channel the probe exists to check uncaptured.
     expect(EVIDENCE_TEXT_CAP).toBeGreaterThanOrEqual(65_536);
   });
@@ -139,7 +139,7 @@ describe("callEvidence", () => {
     expect(ev.text).toContain(RECORD_REDACTION);
   });
 
-  it("marks a credential whose own backslash reads as a JSON escape, raw — not committed, not elided (C6-ae)", () => {
+  it("marks a credential whose own backslash reads as a JSON escape, raw — not committed, not elided", () => {
     const backslashed = BACKSLASH_CREDENTIAL;
     const ev = callEvidence(completed(`x ${backslashed} y`), backslashed);
     expectAbsent(ev.text, backslashed);
@@ -166,7 +166,7 @@ function hostRoots(tmp: string, home: string, realpaths: Record<string, string> 
 }
 
 /**
- * S10 (review 2026-10-15): a record carries no path of the host it was taken
+ * A record carries no path of the host it was taken
  * on — the temp and home roots, in every form a call's text carries them, read
  * `<TMP>` and `<HOME>`. The win32 home here starts a segment with `r`, so its
  * raw backslash form holds `\r`: a matcher that decodes JSON escapes in raw

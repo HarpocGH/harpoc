@@ -276,7 +276,7 @@ describe("harpoc agent group", () => {
           "Nothing to update. Pass --description, --owner, --clear-description or --clear-owner.",
       },
     ])(
-      "refuses $label as an INVALID_INPUT envelope under --json, its message unchanged (T4)",
+      "refuses $label as an INVALID_INPUT envelope under --json, its message unchanged",
       async ({ flags, message }) => {
         await expect(run(["update", "bot", ...flags, "--json"])).rejects.toThrow("process.exit");
         expect(spies.errorSpy.mock.calls).toEqual([
@@ -288,7 +288,7 @@ describe("harpoc agent group", () => {
       },
     );
 
-    it("a locked vault reports VAULT_LOCKED before the flag refusal (T4)", async () => {
+    it("a locked vault reports VAULT_LOCKED before the flag refusal", async () => {
       vi.mocked(loadUnlockedEngine).mockRejectedValueOnce(VaultError.vaultLocked());
       try {
         await expect(
@@ -304,7 +304,7 @@ describe("harpoc agent group", () => {
       }
     });
 
-    it("a bad token reports its refusal before the flag refusal (T4)", async () => {
+    it("a bad token reports its refusal before the flag refusal", async () => {
       mockEngine.verifyToken.mockImplementation(() => {
         throw new VaultError(ErrorCode.INVALID_TOKEN, "Invalid token");
       });
@@ -476,7 +476,7 @@ describe("harpoc agent group", () => {
       expect(mockEngine.setAgentPermissions).not.toHaveBeenCalled();
     });
 
-    it("refuses a non-integer --expires as an INVALID_INPUT envelope under --json (P1bF-2)", async () => {
+    it("refuses a non-integer --expires as an INVALID_INPUT envelope under --json", async () => {
       await expect(
         run([
           "permissions",
@@ -496,7 +496,7 @@ describe("harpoc agent group", () => {
       expect(mockEngine.setAgentPermissions).not.toHaveBeenCalled();
     });
 
-    it("--expires is parsed before the vault opens: a typo on a locked vault reports INVALID_INPUT (D1d-5)", async () => {
+    it("--expires is parsed before the vault opens: a typo on a locked vault reports INVALID_INPUT", async () => {
       vi.mocked(loadUnlockedEngine).mockRejectedValueOnce(
         new VaultError(ErrorCode.VAULT_LOCKED, "Vault is locked"),
       );
@@ -524,7 +524,7 @@ describe("harpoc agent group", () => {
       }
     });
 
-    it("refuses an empty --expires instead of writing a grant with no expiry (P1bF-2)", async () => {
+    it("refuses an empty --expires instead of writing a grant with no expiry", async () => {
       await expect(
         run(["permissions", "bot", "secret://k", "--permissions", "use", "--expires", ""]),
       ).rejects.toThrow("process.exit");
@@ -532,7 +532,7 @@ describe("harpoc agent group", () => {
       expect(mockEngine.setAgentPermissions).not.toHaveBeenCalled();
     });
 
-    it("--permissions with --clear is refused as an INVALID_INPUT envelope under --json (P1bF-2)", async () => {
+    it("--permissions with --clear is refused as an INVALID_INPUT envelope under --json", async () => {
       await expect(
         run(["permissions", "bot", "secret://k", "--permissions", "use", "--clear", "--json"]),
       ).rejects.toThrow("process.exit");
@@ -543,7 +543,7 @@ describe("harpoc agent group", () => {
       expect(mockEngine.setAgentPermissions).not.toHaveBeenCalled();
     });
 
-    it("neither --permissions nor --clear is refused as an INVALID_INPUT envelope under --json (P1bF-2)", async () => {
+    it("neither --permissions nor --clear is refused as an INVALID_INPUT envelope under --json", async () => {
       await expect(run(["permissions", "bot", "secret://k", "--json"])).rejects.toThrow(
         "process.exit",
       );
@@ -554,7 +554,7 @@ describe("harpoc agent group", () => {
       expect(mockEngine.setAgentPermissions).not.toHaveBeenCalled();
     });
 
-    it("--expires with --clear is refused as an INVALID_INPUT envelope under --json (P1bF-2)", async () => {
+    it("--expires with --clear is refused as an INVALID_INPUT envelope under --json", async () => {
       await expect(
         run(["permissions", "bot", "secret://k", "--clear", "--expires", "5", "--json"]),
       ).rejects.toThrow("process.exit");
@@ -565,7 +565,7 @@ describe("harpoc agent group", () => {
       expect(mockEngine.setAgentPermissions).not.toHaveBeenCalled();
     });
 
-    it("an unknown permission is refused as an INVALID_INPUT envelope under --json (P1bF-2)", async () => {
+    it("an unknown permission is refused as an INVALID_INPUT envelope under --json", async () => {
       await expect(
         run(["permissions", "bot", "secret://k", "--permissions", "bogus", "--json"]),
       ).rejects.toThrow("process.exit");
@@ -577,7 +577,7 @@ describe("harpoc agent group", () => {
       expect(mockEngine.setAgentPermissions).not.toHaveBeenCalled();
     });
 
-    it("--permissions with --clear is refused before --expires, the permission names and resolveSecretId (T5)", async () => {
+    it("--permissions with --clear is refused before --expires, the permission names and resolveSecretId", async () => {
       await expect(
         run([
           "permissions",

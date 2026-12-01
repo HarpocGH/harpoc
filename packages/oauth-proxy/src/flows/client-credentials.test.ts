@@ -119,7 +119,7 @@ describe("ClientCredentialsFlow", () => {
   });
 });
 
-describe("ClientCredentialsFlow token endpoint auth methods (code review Low O5)", () => {
+describe("ClientCredentialsFlow token endpoint auth methods", () => {
   const flow = new ClientCredentialsFlow();
 
   it("client_secret_basic sends Authorization: Basic and keeps credentials out of the body", async () => {

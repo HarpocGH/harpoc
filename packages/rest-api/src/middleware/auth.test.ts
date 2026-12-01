@@ -110,7 +110,7 @@ describe("authMiddleware", () => {
     expect(engine.verifyToken).toHaveBeenCalledWith("my-jwt-value");
   });
 
-  it("stores no remote address under app.request, and the socket peer off a real listener (E75i)", async () => {
+  it("stores no remote address under app.request, and the socket peer off a real listener", async () => {
     const { app } = createTestApp(MOCK_TOKEN);
     const local = await app.request("/test", {
       headers: { Authorization: "Bearer any" },

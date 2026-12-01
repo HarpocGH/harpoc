@@ -44,7 +44,7 @@ const { writeIdentityFile: realWriteIdentityFile } =
 // On Windows the ephemeral agent listens on a named pipe, which only the native
 // Win32-OpenSSH client consumes through SSH_AUTH_SOCK; an MSYS build (the
 // Git-bundled ssh a Git-Bash PATH resolves first) finds no agent and is refused
-// before any spawn (D58). The git injector resolves ssh for GIT_SSH_COMMAND against
+// before any spawn. The git injector resolves ssh for GIT_SSH_COMMAND against
 // the process PATH, so the native directory has to lead there
 // (ssh-live-auth.test.ts pins the same client for the same reason).
 preferNativeSsh();
@@ -55,9 +55,9 @@ const SSH = resolveNativeSshClient("ssh");
 const describeGit = describe.skipIf(GIT === null);
 const describeGitSsh = describe.skipIf(GIT === null || SSH === null);
 
-// A leg that exports the ssh-live tier ships git as well (TM-11): where no supported git resolves
-// on such a leg, this guard fails the file instead of letting the HTTPS, H6 and isolation
-// suites below skip silently.
+// A leg that exports the ssh-live tier ships git as well: where no supported git resolves
+// on such a leg, this guard fails the file instead of letting the HTTPS, target-control
+// and isolation suites below skip silently.
 it("ssh-live tier: required legs fail instead of skipping when git is unresolvable", () => {
   if (GIT === null && tierRequired("ssh-live")) {
     throw new Error(
@@ -146,10 +146,10 @@ type SpawnCall = [
   { env: Record<string, string>; cwd?: string; redact?: string[] },
 ];
 
-// Positive-path assertions on the spawned git command (code review 2026-07-07,
-// M13): the credential must reach git via the vault-authored GIT_ASKPASS helper
-// through the child environment — never argv — and the SSH transport must carry
-// the hardening args in GIT_SSH_COMMAND.
+// Positive-path assertions on the spawned git command: the credential must
+// reach git via the vault-authored GIT_ASKPASS helper through the child
+// environment — never argv — and the SSH transport must carry the hardening
+// args in GIT_SSH_COMMAND.
 describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
   const injector = new GitInjector(null);
   const spawnMock = vi.mocked(spawnCaptured);
@@ -178,7 +178,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
     expect(result.exit_code).toBe(0);
     const calls = spawnMock.mock.calls as SpawnCall[];
     // The clone's two credential-bearing steps (ls-remote, fetch) run in the
-    // relay; the third makes the clone from it (F-1).
+    // relay; the third makes the clone from it.
     expect(calls.map(([, a]) => gitSubcommand(a))).toEqual(["ls-remote", "fetch", "clone"]);
     for (const [command, args, opts] of calls.slice(0, 2)) {
       expect(command).toBe(GIT);
@@ -212,7 +212,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
     }
   });
 
-  it("push: the network step is the forced config, --git-dir of the relay, the operation, the caller's options, `--`, then the repository; the working-tree steps carry no credential (I18, S1)", async () => {
+  it("push: the network step is the forced config, --git-dir of the relay, the operation, the caller's options, `--`, then the repository; the working-tree steps carry no credential", async () => {
     const wd = initRepo();
     relayWithRealProbes();
     try {
@@ -275,7 +275,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
     }
   });
 
-  // T14: the child environment is built, not inherited (§4.5.3 layer 3). Both
+  // The child environment is built, not inherited (§4.5.3 layer 3). Both
   // git transports were unpinned here, so `{ ...process.env }` in either
   // initializer would have handed the vault process's whole environment —
   // proxy settings, operator-exported tokens, GIT_* overrides — to git.
@@ -317,7 +317,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
     }
   });
 
-  it("S1: no git run reads a system or global config, and an allowlist entry cannot reintroduce either", async () => {
+  it("no git run reads a system or global config, and an allowlist entry cannot reintroduce either", async () => {
     const saved = {
       nosystem: process.env.GIT_CONFIG_NOSYSTEM,
       global: process.env.GIT_CONFIG_GLOBAL,
@@ -357,7 +357,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
     }
   });
 
-  it("T14 on the local steps: every spawn of a pull gets a built environment", async () => {
+  it("every spawn of a pull, the local steps included, gets a built environment", async () => {
     process.env.HARPOC_T14_GIT_AMBIENT = "ambient-value";
     process.env.HARPOC_T14_GIT_ALLOWED = "allowed-value";
     const wd = initRepo();
@@ -411,7 +411,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
     }
   });
 
-  it("S5: the clone repository rides behind `--`, after every caller argument", async () => {
+  it("the clone repository rides behind `--`, after every caller argument", async () => {
     const dest = join(tmpdir(), "harpoc-s5-dest");
     await injector.executeWithSecret(
       {
@@ -444,7 +444,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
     }
   });
 
-  it("S1: a clone's credential-bearing steps — ls-remote, then fetch — run in the relay, never the destination; the clone itself runs from the relay without the credential (F-1)", async () => {
+  it("a clone's credential-bearing steps — ls-remote, then fetch — run in the relay, never the destination; the clone itself runs from the relay without the credential", async () => {
     const dest = join(tmpdir(), "harpoc-f1-dest");
     const result = await injector.executeWithSecret(
       {
@@ -502,7 +502,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
     const fileRelay = relay.replace(/\\/g, "/");
     expect(cloneArgs).toEqual([
       ...FORCED,
-      // X2: the credential-free local hop speaks no transport but file.
+      // The credential-free local hop speaks no transport but file.
       ...localStepWords(NULL_GIT_CONFIG),
       "-c",
       `url.file://${fileRelay.startsWith("/") ? "" : "/"}${fileRelay}.insteadOf=https://8.8.8.8/org/repo.git`,
@@ -524,7 +524,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
     expect(existsSync(relay)).toBe(false);
   });
 
-  it("S1: the clone options that shape the transfer reach the relay's fetch, normalized; the rest stay with the local clone (F-1)", async () => {
+  it("the clone options that shape the transfer reach the relay's fetch, normalized; the rest stay with the local clone", async () => {
     const args = [
       "--dep",
       "2",
@@ -606,7 +606,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
       sha256: false,
       extraRefspec: [],
     },
-    // X4b: a symref that is no well-formed refname is not written into the relay;
+    // A symref that is no well-formed refname is not written into the relay;
     // the advertised oid is taken as a detached HEAD instead.
     {
       remote: "a HEAD symref that is no well-formed refname",
@@ -617,7 +617,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
       extraRefspec: ["+HEAD:refs/harpoc/remote-head"],
     },
   ])(
-    "S1: the relay follows $remote as ls-remote reports it (F-1)",
+    "the relay follows $remote as ls-remote reports it",
     async ({ listing, fetchHead, cloneHead, sha256, extraRefspec }) => {
       const seen: {
         lsRelay?: string;
@@ -667,7 +667,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
     },
   );
 
-  it("S1: a pull's one credential-bearing step fetches the remote's HEAD into the relay; the final pull reads the relay without the credential", async () => {
+  it("a pull's one credential-bearing step fetches the remote's HEAD into the relay; the final pull reads the relay without the credential", async () => {
     const wd = initRepo();
     relayWithRealProbes();
     try {
@@ -716,7 +716,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
       const [, pullArgs, pullOpts] = calls[7] as SpawnCall;
       expect(pullArgs).toEqual([
         ...FORCED,
-        // X2: the credential-free local hop speaks no transport but file.
+        // The credential-free local hop speaks no transport but file.
         ...localStepWords(NULL_GIT_CONFIG),
         "-c",
         `url.${relay.replace(/\\/g, "/")}.insteadOf=https://8.8.8.8/org/repo.git`,
@@ -748,7 +748,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
     }
   });
 
-  it("S1: the relay is vault-written — its own config, the caller's objects as an alternate, the caller's refs as tips — and gone after the call", async () => {
+  it("the relay is vault-written — its own config, the caller's objects as an alternate, the caller's refs as tips — and gone after the call", async () => {
     const wd = initRepo();
     execFileSync(GIT as string, ["-C", wd, "commit", "-q", "--allow-empty", "-m", "tip"], {
       env: {
@@ -826,12 +826,12 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
     }
   });
 
-  it("S1: the pull options that shape the fetch reach the network step too, normalized; the rest stay with the local pull", async () => {
+  it("the pull options that shape the fetch reach the network step too, normalized; the rest stay with the local pull", async () => {
     const wd = initRepo();
     relayWithRealProbes();
     const args = [
       "--tags",
-      // A separate value would be a positional, which a pull refuses (X2).
+      // A separate value would be a positional, which a pull refuses.
       "--depth=3",
       "-4",
       "--rebase",
@@ -883,7 +883,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
   it.each([
     ["-rt", false],
     ["-t", true],
-  ])("S1b: pull %s forwards --tags to the network fetch: %s", async (arg, forwarded) => {
+  ])("pull %s forwards --tags to the network fetch: %s", async (arg, forwarded) => {
     const wd = initRepo();
     relayWithRealProbes();
     try {
@@ -992,7 +992,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
     [1, "deploy7"],
     [2, GIT_USERNAME],
   ])(
-    "a Basic header of the credential in the clone's returned listing, redacted by the parse list and then the full list, is redacted whole (a user name of length %i mod 3; K3-R2)",
+    "a Basic header of the credential in the clone's returned listing, redacted by the parse list and then the full list, is redacted whole (a user name of length %i mod 3)",
     async (residue, user) => {
       expect(user.length % 3).toBe(residue);
       const calls = await cloneWith(`${user}:${GIT_TOKEN}`);
@@ -1026,7 +1026,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
         JSON.stringify(list) === JSON.stringify([`x-access-token:${GIT_TOKEN}`, GIT_TOKEN]),
     ],
   ])(
-    "the clone's ls-remote is parsed with the token redacted wherever the stored shape puts it (C-15): %s",
+    "the clone's ls-remote is parsed with the token redacted wherever the stored shape puts it: %s",
     async (_title, stored, holds) => {
       const [, , listOpts] = (await cloneWith(stored))[0] as SpawnCall;
       expect(holds(listOpts.redact ?? [])).toBe(true);
@@ -1038,7 +1038,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
     expectAbsent(listOpts.redact, SHORT_USERNAME);
   });
 
-  it("a successful but truncated ls-remote listing is parsed from the seam's copy: the relay's HEAD at the fetch names the default branch that carries the credential's user name (C-16)", async () => {
+  it("a successful but truncated ls-remote listing is parsed from the seam's copy: the relay's HEAD at the fetch names the default branch that carries the credential's user name", async () => {
     let headAtFetch: string | undefined;
     spawnMock.mockImplementation((_cmd, args) => {
       const sub = gitSubcommand(args);
@@ -1069,11 +1069,11 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
   });
 });
 
-// H6: target control for Git-over-HTTPS must survive past the initially supplied
+// Target control for Git-over-HTTPS must survive past the initially supplied
 // URL string. git asks askpass for whatever host it ends up talking to (after a
 // 3xx, or for a submodule URL the cloned repo chose), so the credential is bound
 // to the validated host and redirect following is turned off.
-describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () => {
+describeGit("GitInjector HTTPS target control beyond the URL string", () => {
   const injector = new GitInjector(null);
   const spawnMock = vi.mocked(spawnCaptured);
 
@@ -1186,7 +1186,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
     expect(args.join(" ")).not.toContain("http.schannelCheckRevoke=");
   });
 
-  it("N11: forces core.hooksPath to an empty vault-authored directory that exists only for the run", async () => {
+  it("forces core.hooksPath to an empty vault-authored directory that exists only for the run", async () => {
     let hooksDir: string | undefined;
     let entriesAtSpawn: string[] | undefined;
     const seenDirs = new Set<string>();
@@ -1217,7 +1217,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
     expect(existsSync(hooksDir as string)).toBe(false);
   });
 
-  it("N11: every step of a pull into a caller-supplied working tree carries the forced hooksPath", async () => {
+  it("every step of a pull into a caller-supplied working tree carries the forced hooksPath", async () => {
     const wd = initRepo();
     relayWithRealProbes();
     try {
@@ -1343,7 +1343,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
     });
   });
 
-  it("carries the spawn tier onto the https row as tree_kill (2026-09-10)", async () => {
+  it("carries the spawn tier onto the https row as tree_kill", async () => {
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
     spawnMock.mockResolvedValue({ ...OK_RESULT, tree_kill: "job" });
@@ -1373,7 +1373,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
     expect("tree_kill" in row.detail).toBe(false);
   });
 
-  it("threads the policy's strict_tree_exit into the https spawn seam and onto the row (D2, 2026-09-10)", async () => {
+  it("threads the policy's strict_tree_exit into the https spawn seam and onto the row", async () => {
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
     spawnMock.mockResolvedValue({ ...OK_RESULT, tree_kill: "job", strict_tree_exit: true });
@@ -1533,7 +1533,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
       ],
     },
   ] as const)(
-    "$operation: the credential-bearing step is handed the URL the vault judged; every other step keeps the caller's spelling (C-19)",
+    "$operation: the credential-bearing step is handed the URL the vault judged; every other step keeps the caller's spelling",
     async ({ operation, tree, steps }) => {
       const wd = tree ? initRepo() : undefined;
       try {
@@ -1627,7 +1627,7 @@ describeGitSsh("GitInjector SSH transport hardening (git + ssh resolvable)", () 
 
     expect(result.exit_code).toBe(0);
     const calls = spawnMock.mock.calls as SpawnCall[];
-    // ls-remote and fetch run over the agent in the relay; the clone is made from it (F-1).
+    // ls-remote and fetch run over the agent in the relay; the clone is made from it.
     expect(calls.map(([, a]) => gitSubcommand(a))).toEqual(["ls-remote", "fetch", "clone"]);
     const [, lsArgs] = calls[0] as SpawnCall;
     expect(lsArgs).toEqual([
@@ -1672,7 +1672,7 @@ describeGitSsh("GitInjector SSH transport hardening (git + ssh resolvable)", () 
     }
   });
 
-  it("push: the network step is the forced config, --git-dir of the relay, the operation, the caller's options, `--`, then the repository, over the agent; the working-tree steps have no agent (I18, S1)", async () => {
+  it("push: the network step is the forced config, --git-dir of the relay, the operation, the caller's options, `--`, then the repository, over the agent; the working-tree steps have no agent", async () => {
     const { privateKey: keyPem } = generateKeyPairSync("rsa", {
       modulusLength: 2048,
       privateKeyEncoding: { type: "pkcs1", format: "pem" },
@@ -1775,7 +1775,7 @@ describeGitSsh("GitInjector SSH transport hardening (git + ssh resolvable)", () 
     }
   });
 
-  it("N11: the SSH transport forces core.hooksPath as well, and removes the directory after the run", async () => {
+  it("the SSH transport forces core.hooksPath as well, and removes the directory after the run", async () => {
     const { privateKey: keyPem } = generateKeyPairSync("rsa", {
       modulusLength: 2048,
       privateKeyEncoding: { type: "pkcs1", format: "pem" },
@@ -1837,14 +1837,14 @@ describeGitSsh("GitInjector SSH transport hardening (git + ssh resolvable)", () 
     // Git-for-Windows runs GIT_SSH_COMMAND through sh, which treats a backslash
     // as an escape: on win32 the real ssh binary and the temp identity /
     // known_hosts paths are backslashed and must be normalized or the command
-    // fails to exec (harness-discovered, Phase 2). POSIX paths have none, so the
+    // fails to exec (harness-discovered). POSIX paths have none, so the
     // assertion holds on every platform and guards the win32 fix from regressing.
     expect(sshCommand).not.toContain("\\");
     expect(sshCommand).toContain("UserKnownHostsFile=");
     expect(sshCommand).toMatch(/ -i "?'?[^"']*identity\.pub'?"?/);
   });
 
-  // Review 2026-08-12: the win32 forward-slash fix still broke for paths sh or
+  // The win32 forward-slash fix still broke for paths sh or
   // ssh re-split — sh word-splits unquoted whitespace and expands `$`/backtick
   // even inside double quotes, and ssh's readconf re-tokenizes the
   // UserKnownHostsFile VALUE on whitespace after sh has built the argv. Parts
@@ -1964,7 +1964,7 @@ describeGitSsh("GitInjector SSH transport hardening (git + ssh resolvable)", () 
     let identityContentAtSpawn = "";
     spawnMock.mockImplementation((_cmd, _args, opts) => {
       const sshCommand = (opts as { env?: Record<string, string> }).env?.GIT_SSH_COMMAND ?? "";
-      // The clone's local step runs without ssh (F-1); the network steps carry it.
+      // The clone's local step runs without ssh; the network steps carry it.
       if (sshCommand === "") return Promise.resolve(OK_RESULT);
       // The identity path may be single-quoted for sh, double-quoted, or bare —
       // `toGitSshCommand` quotes only the parts that are not shell-neutral. A
@@ -2341,8 +2341,8 @@ describeGit("GitInjector filesystem isolation (§4.5.3 layer 4)", () => {
 
 // The SSH transport has its own isolation wiring (flag hand-off, refusal
 // catch, success/denial audit rows) — per-callsite, so it needs its own pin:
-// pre-fix only 3 of the 4 spawnCaptured callsites were covered (review T1).
-describeGitSsh("GitInjector SSH-transport network isolation (review fixes T1/F8)", () => {
+// pre-fix only 3 of the 4 spawnCaptured callsites were covered.
+describeGitSsh("GitInjector SSH-transport network isolation", () => {
   const spawnMock = vi.mocked(spawnCaptured);
 
   const { privateKey: sshKeyPem } = generateKeyPairSync("rsa", {
@@ -2427,7 +2427,7 @@ describeGitSsh("GitInjector SSH-transport network isolation (review fixes T1/F8)
     });
   });
 
-  it("carries the spawn tier onto the ssh-transport row as tree_kill (2026-09-10)", async () => {
+  it("carries the spawn tier onto the ssh-transport row as tree_kill", async () => {
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
     spawnMock.mockResolvedValue({ ...OK_RESULT, tree_kill: "job" });
@@ -2457,7 +2457,7 @@ describeGitSsh("GitInjector SSH-transport network isolation (review fixes T1/F8)
     expect("tree_kill" in row.detail).toBe(false);
   });
 
-  it("threads the policy's strict_tree_exit into the ssh-transport spawn seam and onto the row (D2, 2026-09-10)", async () => {
+  it("threads the policy's strict_tree_exit into the ssh-transport spawn seam and onto the row", async () => {
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
     spawnMock.mockResolvedValue({ ...OK_RESULT, tree_kill: "job", strict_tree_exit: true });
@@ -2543,7 +2543,7 @@ describeGitSsh("GitInjector SSH-transport network isolation (review fixes T1/F8)
     );
   });
 
-  it("the host-key-mismatch denial carries the isolation posture (review fix F8)", async () => {
+  it("the host-key-mismatch denial carries the isolation posture", async () => {
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
     spawnMock.mockResolvedValue({
@@ -2574,7 +2574,7 @@ describeGitSsh("GitInjector SSH-transport network isolation (review fixes T1/F8)
 });
 
 // The Git-over-SSH callsite threads filesystem isolation independently of the
-// HTTPS one — same per-callsite reasoning as review T1 above.
+// HTTPS one — same per-callsite reasoning as the network isolation above.
 describeGitSsh("GitInjector SSH-transport filesystem isolation (§4.5.3 layer 4)", () => {
   const spawnMock = vi.mocked(spawnCaptured);
 
@@ -2708,7 +2708,7 @@ const describeGitSshWin32 = describe.skipIf(
   GIT === null || SSH === null || process.platform !== "win32",
 );
 
-describeGitSshWin32("GitInjector refuses an MSYS/Cygwin ssh client (D58)", () => {
+describeGitSshWin32("GitInjector refuses an MSYS/Cygwin ssh client", () => {
   const spawnMock = vi.mocked(spawnCaptured);
 
   const { privateKey: msysKeyPem } = generateKeyPairSync("rsa", {
@@ -2782,7 +2782,7 @@ describeGitSshWin32("GitInjector refuses an MSYS/Cygwin ssh client (D58)", () =>
       msysPolicy(),
       msysConfig,
     );
-    // The clone's two network steps run over the stub; the local clone has no ssh (F-1).
+    // The clone's two network steps run over the stub; the local clone has no ssh.
     expect(spawnMock).toHaveBeenCalledTimes(3);
     for (const [command, , opts] of (spawnMock.mock.calls as SpawnCall[]).slice(0, 2)) {
       expect(command).toBe(GIT);

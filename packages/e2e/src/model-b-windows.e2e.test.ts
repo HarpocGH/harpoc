@@ -21,12 +21,12 @@ import { win32 } from "node:path";
 import { expectAbsent } from "@harpoc/test-utils";
 
 /**
- * Deployment model B on Windows (tranche B7): the built CLI daemon as the vault
+ * Deployment model B on Windows: the built CLI daemon as the vault
  * account — headless from a DPAPI-sealed key, memory mode — and the agent
  * account's own programs driving REST, the proxy's loopback listener and the
  * agent pipe; the control is the harness's own marked child, whose command line
  * the same listing carries. Outcomes are compared against
- * `preregistration-model-b-windows.json`, committed before the run (DB-15), and
+ * `preregistration-model-b-windows.json`, committed before the run, and
  * every record goes to `evidence/run-b-windows.jsonl` with the calls it was
  * judged on.
  *

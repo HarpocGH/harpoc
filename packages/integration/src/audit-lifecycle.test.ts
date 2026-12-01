@@ -182,8 +182,9 @@ function serverRowsOf(
     .map((row) => [row.event_type, row.detail]);
 }
 
-// R4/D67 and E75i through the real binary: the CLI process writes the rows,
-// an in-process engine on the same vault reads them back.
+// The server lifecycle rows and the REST peer's ip_address through the real
+// binary: the CLI process writes the rows, an in-process engine on the same
+// vault reads them back.
 describe("server lifecycle rows through the spawned CLI", () => {
   let vaultDir: string;
   let engine: VaultEngine | undefined;
@@ -258,7 +259,7 @@ describe("server lifecycle rows through the spawned CLI", () => {
     expect((engine as VaultEngine).verifyAuditChain().valid).toBe(true);
   }, 60_000);
 
-  it("a REST request's socket peer lands in ip_address (E75i)", async () => {
+  it("a REST request's socket peer lands in ip_address", async () => {
     registerAgents(engine as VaultEngine, "ip-agent");
     await (engine as VaultEngine).createSecret({
       name: "ip-key",
@@ -305,7 +306,7 @@ describe("server lifecycle rows through the spawned CLI", () => {
     }
   }, 60_000);
 
-  // D9/R26: the start row is written after the bind now, so a bind that fails
+  // The start row is written after the bind now, so a bind that fails
   // leaves nothing behind and the operator gets the error instead of an
   // unhandled 'error' event killing the process mid-start.
   it("a REST start on an occupied port exits 1 with the one line Error: [INVALID_INPUT] REST API: another process is listening on 127.0.0.1:<port> (EADDRINUSE) and leaves no start row", async () => {
@@ -438,7 +439,7 @@ describe("server lifecycle rows through the spawned CLI", () => {
   }, 60_000);
 });
 
-// D7 over the REST wire: an unknown-handle probe on a route that resolves
+// Over the REST wire: an unknown-handle probe on a route that resolves
 // before its id-addressed call leaves an attributed row; an ambiguous handle
 // reads like an unknown one to a grantless token and stays 409 to a holder.
 describe("unknown-handle probes and ambiguity over the REST wire", () => {
@@ -475,7 +476,7 @@ describe("unknown-handle probes and ambiguity over the REST wire", () => {
     });
   });
 
-  // D3/R19: the six routes whose semantics are not a read pass their own event
+  // The six routes whose semantics are not a read pass their own event
   // type to resolveSecretId, so an operator filtering `--event secret.read` no
   // longer sees a renewal attempt, and `--event cert.renew` finally does.
   it("an unknown handle on the certificate renew route writes a failed cert.renew row, not a read", async () => {
@@ -539,7 +540,7 @@ describe("unknown-handle probes and ambiguity over the REST wire", () => {
     expect(row?.detail?.error).toBe(ErrorCode.AMBIGUOUS_HANDLE);
   });
 
-  it("a policy revoke leaves no NULL-principal access_policies read row (E75a fallout)", async () => {
+  it("a policy revoke leaves no NULL-principal access_policies read row", async () => {
     await vault.engine.createSecret({
       name: "revocable",
       type: SecretType.API_KEY,
@@ -602,7 +603,7 @@ const MCP_ENTRY = join(
   "index.js",
 );
 
-// R23/D9: `harpoc server start --mcp` has had its stdin-EOF twin since R4/D67,
+// `harpoc server start --mcp` has had its stdin-EOF twin,
 // but the standalone `harpoc-mcp` binary — the entry an MCP host actually
 // launches — had no test of its own at all. Same shape as the CLI twin above:
 // the built binary, the real banner, the row read back by an in-process engine.
@@ -611,7 +612,7 @@ describe("server lifecycle rows through the spawned harpoc-mcp binary", () => {
   let engine: VaultEngine | undefined;
   let tokenFile: string;
 
-  // Both pipes are drained from the first tick (R4, 2026-09-07): an undrained
+  // Both pipes are drained from the first tick: an undrained
   // stdout blocks the child once the pipe buffer fills and `close` then never
   // fires — the twin would hang to its timeout instead of failing. The bytes
   // are kept: a shutdown twin sends no request, so its stdout must stay empty.
@@ -897,7 +898,7 @@ interface ChildExit {
   stderr: string;
 }
 
-describe("the trail's own reads write one vault.read row per call on every interface (A3)", () => {
+describe("the trail's own reads write one vault.read row per call on every interface", () => {
   let vaultDir: string;
   let engine: VaultEngine | undefined;
   let server: TestServer | undefined;
@@ -1067,7 +1068,7 @@ describe("the trail's own reads write one vault.read row per call on every inter
     ]);
   });
 
-  it("a project-claimed admin's GET /api/v1/audit holds no vault.read row after an unscoped admin's query (A-2)", async () => {
+  it("a project-claimed admin's GET /api/v1/audit holds no vault.read row after an unscoped admin's query", async () => {
     await getAudit(adminToken, "?limit=1");
 
     const pages = [await getAudit(financeToken, ""), await getAudit(financeToken, "")];
@@ -1175,7 +1176,7 @@ describe("the trail's own reads write one vault.read row per call on every inter
   });
 });
 
-describe("the MCP server's refusals write their failed rows on a real engine (A7)", () => {
+describe("the MCP server's refusals write their failed rows on a real engine", () => {
   let vault: TestVault;
 
   beforeAll(async () => {

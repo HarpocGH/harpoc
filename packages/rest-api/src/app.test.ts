@@ -18,7 +18,7 @@ const MOCK_TOKEN: VaultApiToken = {
 };
 
 // Hono's in-process `app.request` sends no Host header; a default-built app
-// checks one (R33/D9), so every request below carries the loopback Host.
+// checks one, so every request below carries the loopback Host.
 const HOST = { host: "localhost" };
 
 function createMockEngine() {
@@ -252,7 +252,7 @@ describe("createApp integration", () => {
   });
 });
 
-describe("listener host allowlist (R11/D61)", () => {
+describe("listener host allowlist", () => {
   it("refuses a Host outside the set on every route, health included", async () => {
     const app = createApp(createMockEngine() as never, {
       allowedHostSet: new Set(["vault.example"]),
@@ -272,7 +272,7 @@ describe("listener host allowlist (R11/D61)", () => {
   });
 
   /**
-   * Inverted 2026-09-06 (R33/D9). An embedder that passed no set used to get
+   * Inverted. An embedder that passed no set used to get
    * no Host check at all; it now gets the loopback set, so an app built the
    * default way refuses a rebinding Host exactly as the listener `startServer`
    * builds does. The opt-out is explicit and empty.
@@ -308,7 +308,7 @@ describe("listener host allowlist (R11/D61)", () => {
   });
 });
 
-describe("governance requires an unscoped token (R11/N12)", () => {
+describe("governance requires an unscoped token", () => {
   it.each(["/api/v1/agents", "/api/v1/tokens"])(
     "%s refuses a project-claimed admin token before the engine is reached",
     async (path) => {
@@ -338,13 +338,13 @@ describe("governance requires an unscoped token (R11/N12)", () => {
   });
 
   /**
-   * D4: the middleware refuses before the engine's own governance assertion
+   * The middleware refuses before the engine's own governance assertion
    * can, so without this call a project-scoped probe of the governance surface
    * left no trace at all — `access.denied` had no product writer. One row
    * whichever layer refuses.
    */
   it.each(["/api/v1/agents", "/api/v1/tokens"])(
-    "%s writes one access.denied row before the 403 (D4)",
+    "%s writes one access.denied row before the 403",
     async (path) => {
       const engine = createMockEngine();
       engine.verifyToken.mockReturnValue({ ...MOCK_TOKEN, project: "acme" });
@@ -370,7 +370,7 @@ describe("governance requires an unscoped token (R11/N12)", () => {
   );
 });
 
-describe("governance refuses a secrets-claimed admin token (S3)", () => {
+describe("governance refuses a secrets-claimed admin token", () => {
   const ROUTES: Array<[string, string, string[]]> = [
     ["/api/v1/agents", '["db-*"]', ["db-*"]],
     ["/api/v1/agents", '["*"]', ["*"]],
@@ -423,7 +423,7 @@ describe("governance refuses a secrets-claimed admin token (S3)", () => {
     expect(engine.auditGovernanceRefusal.mock.calls[0]?.[1]).toBe("POST /api/v1/agents");
   });
 
-  it("the permission-matrix cell refuses a name-scoped admin token whose pattern matches the handle (TC-7)", async () => {
+  it("the permission-matrix cell refuses a name-scoped admin token whose pattern matches the handle", async () => {
     const engine = {
       ...createMockEngine(),
       setAgentPermissions: vi.fn().mockReturnValue({ agent: "deploy-bot", permissions: ["read"] }),
@@ -485,7 +485,7 @@ describe("createDefaultOAuthManager", () => {
     };
     // Concurrent and re-POSTed flows would EADDRINUSE-collide on a fixed port.
     expect(internals.callbackPort).toBe(0);
-    // REST never runs the browser leg (D2): the client follows auth_url itself.
+    // REST never runs the browser leg: the client follows auth_url itself.
     expect(internals.openBrowser).not.toBe(defaultOpenBrowser);
   });
 

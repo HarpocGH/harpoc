@@ -120,7 +120,7 @@ describe("ProcessInjector filesystem isolation (§4.5.3 layer 4)", () => {
   });
 });
 
-describe("ProcessInjector output sanitization on the row (Wave 2, E70)", () => {
+describe("ProcessInjector output sanitization on the row", () => {
   const spawnMock = vi.mocked(spawnCaptured);
 
   beforeEach(() => {
@@ -193,7 +193,7 @@ describe("ProcessInjector output sanitization on the row (Wave 2, E70)", () => {
     expect("descendant_sweep" in row.detail).toBe(false);
   });
 
-  it("carries the spawn tier onto the row as tree_kill (2026-09-10)", async () => {
+  it("carries the spawn tier onto the row as tree_kill", async () => {
     const log = vi.fn();
     const audited = new ProcessInjector({ log } as unknown as AuditLogger);
     spawnMock.mockResolvedValue({ ...OK_RESULT, tree_kill: "job" });
@@ -221,7 +221,7 @@ describe("ProcessInjector output sanitization on the row (Wave 2, E70)", () => {
     expect("tree_kill" in row.detail).toBe(false);
   });
 
-  it("threads the policy's strict_tree_exit into the spawn seam and onto the row (D2, 2026-09-10)", async () => {
+  it("threads the policy's strict_tree_exit into the spawn seam and onto the row", async () => {
     const log = vi.fn();
     const audited = new ProcessInjector({ log } as unknown as AuditLogger);
     spawnMock.mockResolvedValue({ ...OK_RESULT, tree_kill: "job", strict_tree_exit: true });
@@ -256,14 +256,14 @@ describe("ProcessInjector output sanitization on the row (Wave 2, E70)", () => {
   });
 
   /**
-   * The crossed pin (L106, 2026-09-10): the policy demanded strict tree exit
+   * The crossed pin: the policy demanded strict tree exit
    * and the seam was told so, but the result carries no `strict_tree_exit`
    * key — the seam refused it, or ran on a build that never sets it. The row
    * reports what the SPAWN did, never what the policy asked for, so the key
    * must stay off. The two cases above vary policy and result together and
    * cannot tell a policy copy from a result copy apart.
    */
-  it("the row's strict_tree_exit is copied from the result, never from the policy (L106)", async () => {
+  it("the row's strict_tree_exit is copied from the result, never from the policy", async () => {
     const log = vi.fn();
     const audited = new ProcessInjector({ log } as unknown as AuditLogger);
     spawnMock.mockResolvedValue(OK_RESULT);

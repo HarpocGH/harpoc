@@ -29,7 +29,7 @@ export type UnlockKeySourceVerdict =
 export interface ReadUnlockKeyFileOptions {
   /**
    * Advice that is not a refusal — on Linux, a key file on a filesystem whose
-   * modes come from its mount options (B4-U1). Default: silent — core never
+   * modes come from its mount options. Default: silent — core never
    * logs; the CLI prints it.
    */
   onWarning?: (warning: string) => void;
@@ -164,7 +164,7 @@ export function mountFilesystemType(mountinfo: string, path: string): string | u
 }
 
 /**
- * B4-U1's warning for `path` (resolved) against `mountinfo`, naming `shown` — the path as
+ * The mount warning for `path` (resolved) against `mountinfo`, naming `shown` — the path as
  * the operator gave it — or undefined where the filesystem stores modes per file.
  */
 export function mountWarningFor(

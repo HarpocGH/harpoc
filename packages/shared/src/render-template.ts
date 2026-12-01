@@ -21,7 +21,7 @@ function isSlotHandle(handle: string, grammar: RenderTemplateGrammar): boolean {
 }
 
 /**
- * A render template (design 5 § 6.2): a slot is `{{secret://name}}` or
+ * A render template: a slot is `{{secret://name}}` or
  * `{{secret://project/name}}`, any other `{{` refuses the template, `}}` alone is
  * text, and nothing is normalized. `null` for a refused template or one of more
  * than `MAX_RENDER_SLOT_OCCURRENCES` slots, a repeated handle counted each time.

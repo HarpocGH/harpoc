@@ -13,7 +13,7 @@ import { registerHealthResource } from "./resources/health.js";
 import { registerProjectsResource } from "./resources/projects.js";
 
 /**
- * W2 — every MCP enumeration surface hands the token-derived caller to the
+ * Every MCP enumeration surface hands the token-derived caller to the
  * engine, so per-secret `list` policies apply; and the by-name resource reads
  * through the gated `getSecretInfo` instead of answering out of the listing.
  */

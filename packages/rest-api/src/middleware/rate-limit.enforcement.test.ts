@@ -14,7 +14,7 @@ import { RateLimiter } from "./rate-limit.js";
 import { expectAbsent } from "@harpoc/test-utils";
 
 /**
- * T8 (REST half): rate limiting was enforced nowhere in the tests — removing
+ * REST rate limiting was enforced nowhere in the tests — removing
  * all four `app.use(createRateLimitMiddleware(...))` registrations and all
  * five `limiter.checkSecret(...)` calls left rest-api fully green, because the
  * route suites build their own app without the middleware. These cases drive
@@ -120,7 +120,7 @@ afterEach(() => {
 });
 
 // A row that drains the global bucket sends a thousand requests, so its budget is 30 s.
-describe("REST rate limiting is enforced on the wired app (T8)", () => {
+describe("REST rate limiting is enforced on the wired app", () => {
   it("the global tier bounds an authenticated route", async () => {
     const instance = app();
 
@@ -163,7 +163,7 @@ describe("REST rate limiting is enforced on the wired app (T8)", () => {
   });
 
   /**
-   * T10 (REST half): the route's own `limiter.checkSecret(...)` call runs
+   * The route's own `limiter.checkSecret(...)` call runs
    * regardless of whether `createRateLimitMiddleware` is registered for the
    * prefix — it would still 429 a lone handle hammered past
    * `RATE_LIMIT_PER_SECRET` even with the `app.use(...)` registration
@@ -197,7 +197,7 @@ describe("REST rate limiting is enforced on the wired app (T8)", () => {
   }, 30_000);
 
   /**
-   * The vault prefix's own registration, ahead of authentication (B1): once
+   * The vault prefix's own registration, ahead of authentication: once
    * the global bucket is drained the lock route answers 429 — to a request
    * without a token rather than 401, and to an admin token before the lock.
    */
@@ -270,7 +270,7 @@ describe("REST rate limiting is enforced on the wired app (T8)", () => {
   });
 });
 
-describe("/use draws its own bucket apart from the read routes (T-(2))", () => {
+describe("/use draws its own bucket apart from the read routes", () => {
   it("sixty GETs of a handle at one instant leave its /use answered", async () => {
     const instance = app();
 
@@ -308,10 +308,10 @@ describe("/use draws its own bucket apart from the read routes (T-(2))", () => {
   });
 });
 
-// I27 (test-review-2026-10-09): the per-secret tier on the three routes the
+// The per-secret tier on the three routes the
 // hammer above does not reach — each charges the handle's bucket before its
 // engine call — and the global tier on /health/expiring, its own registration.
-describe("the per-secret tier on /value, DELETE and rotate; the global tier on /health/expiring (I27)", () => {
+describe("the per-secret tier on /value, DELETE and rotate; the global tier on /health/expiring", () => {
   let checkSecret: MockInstance<RateLimiter["checkSecret"]>;
 
   beforeEach(() => {
@@ -372,10 +372,10 @@ describe("the per-secret tier on /value, DELETE and rotate; the global tier on /
   }, 30_000);
 });
 
-// M-T2b-11 (test-review-2026-10-09): the limiter answers before the token
+// The limiter answers before the token
 // gate (rate-limit, audit, auth on every protected group) — past the drained
 // global bucket an unauthenticated request is a 429, not a 401.
-describe("rate limiting runs before authentication (M-T2b-11)", () => {
+describe("rate limiting runs before authentication", () => {
   it("an unauthenticated request past the drained global bucket answers 429, not 401", async () => {
     const instance = app();
 
@@ -391,12 +391,12 @@ describe("rate limiting runs before authentication (M-T2b-11)", () => {
   }, 30_000);
 });
 
-// M-P3-3 (test-review-2026-10-09): the request-audit line — its content, the
+// The request-audit line — its content, the
 // 401 path (the middleware wraps auth, so a refused token is still logged, as
 // anonymous), the oauth and certificates groups, /health/expiring's exemption.
 const AUDIT_FORMAT = "[audit] %s %s → %d principal=%s ip=%s";
 
-describe("the REST request-audit line (M-P3-3)", () => {
+describe("the REST request-audit line", () => {
   beforeEach(() => {
     auditLineSpy.mockClear();
   });
@@ -474,7 +474,7 @@ describe("the REST request-audit line (M-P3-3)", () => {
   });
 });
 
-describe("the request-audit line writes a token-shaped path segment as <token> (C-10)", () => {
+describe("the request-audit line writes a token-shaped path segment as <token>", () => {
   const PASTED_TOKEN = [
     "eyJhbGciOiJFZERTQSJ9",
     "eyJzdWIiOiJ0ZXN0LWFnZW50In0",

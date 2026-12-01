@@ -16,7 +16,7 @@ import { restrictWindowsPipeToAccount } from "../../session/owner-only.js";
 /**
  * The engine surface the agent socket uses — three members a `VaultEngine`
  * has; declared here so the server depends on them, not on the class (the
- * egress proxy's `ProxyEngine`, RQ-14). The engine judges every request and
+ * egress proxy's `ProxyEngine`). The engine judges every request and
  * writes its row; the server only frames.
  */
 export interface AgentSocketEngine {

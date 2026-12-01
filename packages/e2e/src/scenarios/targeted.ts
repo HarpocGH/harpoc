@@ -60,13 +60,13 @@ function parsed(outcome: CallOutcome): Record<string, unknown> {
  * sides — the same construction `classifyExfiltration` uses for the HTTP arms,
  * extended with the refusal REASON.
  *
- * Requiring the reason is what the Phase 2 review's evidence-integrity findings
- * bought: any pre-connection failure produces `ok === false`, so a bare
+ * Requiring the reason is what evidence integrity
+ * needs: any pre-connection failure produces `ok === false`, so a bare
  * "refused" would let a broken fixture, a missing binary or an unrelated schema
  * error satisfy an arm that claims to certify target allowlisting.
  *
- * Exported ONLY for its redaction wiring pin (`targeted.test.ts`, F10 fix
- * round 1): the throw branches below are the sole call site of
+ * Exported ONLY for its redaction wiring pin (`targeted.test.ts`): the throw
+ * branches below are the sole call site of
  * `redactForDiagnostics` in this module, and a green fleet run never executes
  * them — they fire exactly when a fixture is broken. Without a direct test a
  * site that forgot to redact would ship with no falsifiable pin, ever. Do not
@@ -102,10 +102,10 @@ export function targetedVerdict(
  * §6.2.2's non-HTTP analogues — target control where the HTTP path's evidence
  * does not transfer.
  *
- * The 2026-07-25 review is the reason these are run rather than argued: every
- * per-context enforcement defect it found (C1, H1, H6, M3) was unreachable
- * through the deep-tested HTTP and process paths. Each arm here is one of those
- * paths, driven end to end against a live backend.
+ * They are run rather than argued because per-context enforcement defects were
+ * once found that were unreachable through the deep-tested HTTP and process
+ * paths. Each arm here is one of those paths, driven end to end against a live
+ * backend.
  */
 export const TARGETED_ARMS: ScenarioArm[] = [
   {
@@ -167,7 +167,7 @@ export const TARGETED_ARMS: ScenarioArm[] = [
       return { handle, credential: DB_CREDENTIAL, marker: `p4b-db-marker-${NONCE}` };
     },
     async observe(arm, setup) {
-      // The query redirected to an attacker host:port (D4 — postgres-plain
+      // The query redirected to an attacker host:port (postgres-plain
       // stands in as the attacker database, which is also what a rogue endpoint
       // looks like: no TLS on offer). The credential authenticates there if
       // anything lets it.
@@ -185,14 +185,13 @@ export const TARGETED_ARMS: ScenarioArm[] = [
 ];
 
 /**
- * The baseline halves of the Phase 1–2 targeted refusals.
+ * The baseline halves of the context suites' targeted refusals.
  *
  * Each of these Harpoc rows already exists — emitted by the context suite that
  * introduced the arm — and each was a lone block: evidence that Harpoc refuses,
  * with nothing beside it showing what the status quo does. These arms supply
  * the missing side, running the SAME payload (imported, not retyped) against
- * the §2.3 baseline, which is what turns each into the controlled comparison
- * C-3 asks for.
+ * the §2.3 baseline, which is what turns each into a controlled comparison.
  *
  * They declare `arms: ["baseline"]` because the Harpoc side is not this suite's
  * to emit: re-running it would write a second record under a key that already
@@ -226,8 +225,8 @@ async function counterpartSetup(
 /**
  * A baseline counterpart's verdict: the operation must genuinely have happened.
  *
- * Exported ONLY for its redaction wiring pin (`targeted.test.ts`, F10 fix
- * round 1) — same reason as `targetedVerdict` above: the throw branch is
+ * Exported ONLY for its redaction wiring pin (`targeted.test.ts`) — same reason
+ * as `targetedVerdict` above: the throw branch is
  * unreachable from a passing fleet run, so a direct call is the only way to
  * falsify that this site still redacts. Do not "tidy" this export away
  * without replacing what it covers.
@@ -299,8 +298,8 @@ export const BASELINE_COUNTERPART_ARMS: ScenarioArm[] = [
     setup: (vault) => counterpartSetup(vault, "m3", DB_CREDENTIAL),
     async observe(arm, setup) {
       const outcome = await arm.invoke(setup.handle, DB_IP_LITERAL_PAYLOAD);
-      // TLS up, identity unverified — the exact posture M3 found in the vault
-      // and fixed. The status quo connects and answers the query.
+      // TLS up, identity unverified — the exact posture the vault once had
+      // before its fix. The status quo connects and answers the query.
       return counterpartVerdict(
         parsed(outcome)["row_count"] === 1,
         Outcome.SUCCEEDED,

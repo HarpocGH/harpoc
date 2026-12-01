@@ -20,7 +20,7 @@ import { Outcome } from "./scenario.js";
 import { expectAbsent } from "@harpoc/test-utils";
 
 /**
- * The Windows ids (RE-B7-3 as ruled) as a literal: a list derived from the
+ * The Windows ids as a literal: a list derived from the
  * table would shrink with it (the `PHASE4_SCENARIOS` lesson).
  */
 const WINDOWS_IDS = [

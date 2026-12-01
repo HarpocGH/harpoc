@@ -139,7 +139,7 @@ describe("promptForValueMasked", () => {
       chunks: ["\u00fc", "\x1b[C", "\u20ac\ud83d\udd11\r"],
       expected: "\u00fc\u20ac\ud83d\udd11",
     },
-  ])("drops $keys and keeps the typed text (Q5)", async ({ chunks, expected }) => {
+  ])("drops $keys and keeps the typed text", async ({ chunks, expected }) => {
     const fake = fakeTerminal();
     const promise = promptForValueMasked(fake.terminal, "> ", 1000);
     for (const chunk of chunks) {
@@ -210,7 +210,7 @@ describe("promptForValueMasked", () => {
     expect(await promise).toBe(null);
   });
 
-  it("treats input of arrow keys alone as empty and cancelled (Q5)", async () => {
+  it("treats input of arrow keys alone as empty and cancelled", async () => {
     const fake = fakeTerminal();
     const promise = promptForValueMasked(fake.terminal, "> ", 1000);
     fake.emit("\x1b[A");
@@ -219,7 +219,7 @@ describe("promptForValueMasked", () => {
     expect(await promise).toBe(null);
   });
 
-  it("cancels on Ctrl+D inside a pending sequence (Q5)", async () => {
+  it("cancels on Ctrl+D inside a pending sequence", async () => {
     const fake = fakeTerminal();
     const promise = promptForValueMasked(fake.terminal, "> ", 1000);
     fake.emit("pw\x1b[1;");

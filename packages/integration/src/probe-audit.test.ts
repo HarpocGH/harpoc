@@ -19,12 +19,12 @@ const USE_ACTION = {
 };
 
 /**
- * N3 / E76 (probes half): the rate limiter used to key on a pre-resolved
+ * The rate limiter used to key on a pre-resolved
  * secret id, so resolving the handle before the engine's own audited path ran
  * meant an unknown-handle probe threw before any audit row was written — a
  * blind spot for exactly the traffic the audit trail exists to catch.
  */
-describe("unknown-handle probes write an attributed denial row (N3)", () => {
+describe("unknown-handle probes write an attributed denial row", () => {
   let vault: TestVault;
   let app: ReturnType<typeof createApp>;
   let token: string;

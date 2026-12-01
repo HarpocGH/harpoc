@@ -22,7 +22,7 @@ const wrapped = (cause: unknown): Error => {
   return err;
 };
 
-describe("isIpv6BindUnavailable (D7)", () => {
+describe("isIpv6BindUnavailable", () => {
   it.each(["EAFNOSUPPORT", "EADDRNOTAVAIL"])("is true for a `::` bind refused with %s", (code) => {
     expect(isIpv6BindUnavailable(errno(code))).toBe(true);
   });
@@ -72,7 +72,7 @@ describe("isIpv6BindUnavailable (D7)", () => {
   });
 });
 
-describe("isConnectionRefused (D7)", () => {
+describe("isConnectionRefused", () => {
   it("is true for a bare ECONNREFUSED", () => {
     expect(isConnectionRefused(errno("ECONNREFUSED"))).toBe(true);
   });
@@ -104,8 +104,7 @@ describe("isConnectionRefused (D7)", () => {
 });
 
 // One walk under both predicates; its cycle guard covers the `errors[]`
-// branch as well as `cause` (2026-09-07 — the previous cases cycled through
-// `cause` only).
+// branch as well as `cause` (the previous cases cycled through `cause` only).
 describe("errnoCodes walk — cycles through errors[]", () => {
   it("does not loop on an AggregateError that contains itself, and still reads the code beside the loop", () => {
     const loop = new AggregateError([], "loop");

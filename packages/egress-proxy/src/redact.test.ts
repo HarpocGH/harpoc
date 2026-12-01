@@ -83,7 +83,7 @@ function xorshift(seed: number): () => number {
   };
 }
 
-describe("createRedactingTransform — exact-value redaction of a response stream (DB-8)", () => {
+describe("createRedactingTransform — exact-value redaction of a response stream", () => {
   it("replaces with the project's marker, the string core's redactSecretEncodings writes", () => {
     const redacted = redactSecretEncodings(SECRET_TOKEN, SECRET_TOKEN);
     expectAbsent(redacted, SECRET_TOKEN);

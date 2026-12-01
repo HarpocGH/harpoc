@@ -15,7 +15,7 @@ afterAll(() => {
   rmSync(paths.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-/** The vitest globalSetup: one run, one evidence file — A's and, since B6, B's. */
+/** The vitest globalSetup: one run, one evidence file — A's and B's. */
 describe("the evidence reset", () => {
   it("removes A's and B's evidence files", () => {
     mkdirSync(paths.dir, { recursive: true });

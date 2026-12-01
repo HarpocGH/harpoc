@@ -15,7 +15,7 @@ export interface Expectation {
   arm: "baseline" | "harpoc";
   /**
    * Set ONLY where the platform behaviour is itself the designed outcome
-   * (R-1 obligation 2) — network isolation refusing with
+   * — network isolation refusing with
    * NETWORK_ISOLATION_UNAVAILABLE on Windows is the first such case. An
    * OS-keyed row wins over the OS-agnostic row of the same key; everything
    * else stays OS-agnostic, because "outcomes match on every OS" is the
@@ -77,8 +77,8 @@ export function validateExpectationSet(expectations: Expectation[]): string[] {
 
   // 2. An OS-keyed row with no OS-agnostic sibling. Every other platform would
   //    then fail to resolve mid-run, and the arm would carry an expectation on
-  //    exactly one OS — the opposite of R-1's "outcomes must match across
-  //    operating systems, except where the platform behaviour IS the outcome".
+  //    exactly one OS — the opposite of the rule that outcomes must match across
+  //    operating systems, except where the platform behaviour IS the outcome.
   const agnostic = new Set(
     expectations.filter((e) => e.host_os === undefined).map((e) => keyOf(e)),
   );
@@ -88,26 +88,26 @@ export function validateExpectationSet(expectations: Expectation[]): string[] {
     }
   }
 
-  // 3. Half a comparison — the failure mode C-3 exists to prevent.
+  // 3. Half a comparison — the failure mode the two-arm comparison exists to prevent.
   //
   //    Two directions, deliberately asymmetric. A BASELINE row always needs its
   //    Harpoc counterpart: a baseline exists only as one half of a paired row,
-  //    whatever its variant, and the six Phase 4B counterparts are variant-less
-  //    (their Harpoc halves run in the Phase 1-2 context suites). Before the
-  //    2026-08-14 review this direction was skipped for variant-less rows and
-  //    covered only by a hardcoded array in the runner (F13).
+  //    whatever its variant, and the six counterparts are variant-less
+  //    (their Harpoc halves run in the context suites). Earlier this direction
+  //    was skipped for variant-less rows and covered only by a hardcoded
+  //    array in the runner.
   //
   //    The reverse direction stays scoped to variant-bearing rows: the 47
   //    variant-less Harpoc rows are single-arm demonstration cells by
-  //    construction and predate C-3.
+  //    construction and predate the two-arm comparison.
   //
   //    The key includes `variant` (`?? ""` so a variant-less row keys the same
   //    on both directions rather than colliding with a different sentinel). A
   //    scenario family sharing scenario+context+surface across several variants
   //    — output-channel-leakage runs 11 — would otherwise let ONE variant's
   //    baseline vouch for every sibling variant, masking a variant-bearing
-  //    Harpoc row that has no baseline of its own (round-1 review finding: a
-  //    variant-less key regressed exactly the class of bug F13 fixed).
+  //    Harpoc row that has no baseline of its own (a variant-less key
+  //    regressed exactly the class of bug the baseline direction above fixed).
   const pairKey = (e: Expectation): string =>
     `${e.scenario}|${e.context}|${e.variant ?? ""}|${e.surface}`;
   const harpocPairs = new Set(

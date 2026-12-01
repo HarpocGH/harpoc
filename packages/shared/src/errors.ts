@@ -153,7 +153,7 @@ export enum ErrorCode {
   // Rate limiting
   RATE_LIMIT_EXCEEDED = "RATE_LIMIT_EXCEEDED",
 
-  // Listener host allowlist (D61)
+  // Listener host allowlist
   MISDIRECTED_REQUEST = "MISDIRECTED_REQUEST",
 
   // Deployment model B
@@ -326,7 +326,7 @@ const STATUS_MAP: Record<ErrorCode, number> = {
   // Rate limiting
   [ErrorCode.RATE_LIMIT_EXCEEDED]: 429,
 
-  // Listener host allowlist (D61)
+  // Listener host allowlist
   [ErrorCode.MISDIRECTED_REQUEST]: 421,
 
   // Deployment model B
@@ -386,7 +386,7 @@ const UNLOCK_KEY_SOURCE_UNSAFE_TEXT: Record<UnlockKeySourceUnsafeReason, string>
   acl_unverified: "has an access list that could not be read",
 };
 
-/** Why a use was refused by a secret's bootstrap block (design 4b B2, B3) — a closed vocabulary, never a host, user, port or key (hard rule 4, H1 E-2). */
+/** Why a use was refused by a secret's bootstrap block — a closed vocabulary, never a host, user, port or key (hard rule 4). */
 export type SshBootstrapRefusalReason =
   "no_block" | "target" | "key" | "sudoers" | "bootstrap_only";
 
@@ -1275,7 +1275,7 @@ export class VaultError extends Error {
   }
 
   /**
-   * A CONNECT to a host outside the proxy CA's host list (deployment model B, M4(ii); RX-B8-15):
+   * A CONNECT to a host outside the proxy CA's host list (deployment model B, M4(ii)):
    * the host and port only, an IPv6 literal bracketed.
    */
   static proxyConnectDenied(host: string, port: number): VaultError {

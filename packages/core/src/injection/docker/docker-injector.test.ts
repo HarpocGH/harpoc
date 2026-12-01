@@ -346,7 +346,7 @@ describe("parseImageReference", () => {
 });
 
 describe("buildDockerAuditDetails", () => {
-  it("names registry (parsed), image and operation (spec §7.2)", () => {
+  it("names registry (parsed), image and operation", () => {
     expect(buildDockerAuditDetails(PULL_ACTION)).toEqual({
       registry: "registry.example.com",
       image: "registry.example.com/app:1.0",

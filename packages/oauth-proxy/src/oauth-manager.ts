@@ -30,7 +30,7 @@ export interface OAuthManagerOptions {
   maxPendingAuthorizations?: number;
 }
 
-/** Default ceiling on socket-holding authorization-code flows (D3). */
+/** Default ceiling on socket-holding authorization-code flows. */
 export const DEFAULT_MAX_PENDING_AUTHORIZATIONS = 32;
 
 /**
@@ -44,7 +44,7 @@ interface PendingFlow {
   /** Set by the completer before it unregisters: this flow can no longer run. */
   settled: boolean;
   /** Set at a restart's re-insert: the row now carries the successor's config, so this flow's
-   * tokens must never be stored (D1a-8, 2026-09-23). */
+   * tokens must never be stored. */
   superseded: boolean;
   /** Settles once a socket-holding flow's callback server has closed (its port free again). */
   released?: Promise<void>;
@@ -126,7 +126,7 @@ function waitForCallbackOrAbort(
  * `client_secret_basic` puts the client credentials in an Authorization
  * header; without a secret there is nothing to put there and the helper would
  * fall through to a public-client body — an RFC-consistent fall-through for
- * refresh, but a configuration mistake at flow start (R11/B26, 2026-09-04).
+ * refresh, but a configuration mistake at flow start.
  * Checked on the resolved config, after the preset merge and before the
  * pending secret is created, so no row and no network precede the refusal.
  */
@@ -180,9 +180,9 @@ export class OAuthManager {
   /**
    * Every flow that can still run. The per-secret map holds only the newest
    * flow for each secret; a superseded predecessor is aborted on every exit of
-   * the restart (D1a-8, 2026-09-23), but between the re-insert and that abort
+   * the restart, but between the re-insert and that abort
    * it is marked, unnamed by the map and still live — only this set lets the
-   * dispose reach it (D6) — and an authorization-code predecessor aborted
+   * dispose reach it — and an authorization-code predecessor aborted
    * mid-exchange pins its listener until its completion settles, so the cap
    * counts it from here.
    */
@@ -265,12 +265,11 @@ export class OAuthManager {
     // The mark lands in the microtask drain `createOAuthSecret`'s return
     // settles in: the engine's resume path yields to no I/O between its
     // row-replacing transaction and its return (its comment states the
-    // invariant), so no predecessor completion can interleave here
-    // (P1R-3, 2026-09-23).
+    // invariant), so no predecessor completion can interleave here.
     const predecessor = this.pendingFlows.get(secretId);
     if (predecessor) predecessor.superseded = true;
 
-    // Cap the concurrently pinned loopback listeners (D3). Checked here — the
+    // Cap the concurrently pinned loopback listeners. Checked here — the
     // secretId is known, so a supersede (same secret, its predecessor already
     // holding a socket that this start replaces) is exempt — and before the
     // CallbackServer exists, so a refusal binds no socket and arms no timer.
@@ -284,15 +283,15 @@ export class OAuthManager {
       throw new VaultError(ErrorCode.RATE_LIMIT_EXCEEDED, "Too many pending authorization flows");
     }
 
-    // Reserve the slot before the bind (D9): a fresh start counts toward the
+    // Reserve the slot before the bind: a fresh start counts toward the
     // cap from here, and cancelFlow during the bind window aborts this very
     // controller. A supersede overwrites the predecessor's entry but aborts it
     // only once the successor is bound, so two starts never race one port —
     // except under an http loopback override, whose fixed port the predecessor
     // may still hold: there the predecessor is aborted and its listener awaited
-    // closed before the bind (2026-10-13). A failed bind never restores the
+    // closed before the bind. A failed bind never restores the
     // predecessor: the re-insert already replaced the row's config, so its
-    // tokens could no longer be stored correctly (D1a-8).
+    // tokens could no longer be stored correctly.
     const controller = new AbortController();
     const pending: PendingFlow = {
       controller,
@@ -467,7 +466,7 @@ export class OAuthManager {
    * 1. Create OAuth secret in vault (PENDING)
    * 2. Exchange client_id + client_secret for access token
    * 3. Complete OAuth flow (secret → ACTIVE)
-   * The flow is registered like the other two, so a restart for the same name supersedes it and `cancelFlow` reaches it (P1bF-1, 2026-09-23).
+   * The flow is registered like the other two, so a restart for the same name supersedes it and `cancelFlow` reaches it.
    */
   async startClientCredentials(
     name: string,
@@ -483,7 +482,7 @@ export class OAuthManager {
       project,
       caller,
     );
-    // The same invariant as the authorization-code mark above (P1R-3, 2026-09-23).
+    // The same invariant as the authorization-code mark above.
     const predecessor = this.pendingFlows.get(secretId);
     if (predecessor) predecessor.superseded = true;
     predecessor?.controller.abort();
@@ -540,7 +539,7 @@ export class OAuthManager {
       project,
       caller,
     );
-    // The same invariant as the authorization-code mark above (P1R-3, 2026-09-23).
+    // The same invariant as the authorization-code mark above.
     const predecessor = this.pendingFlows.get(secretId);
     if (predecessor) predecessor.superseded = true;
 

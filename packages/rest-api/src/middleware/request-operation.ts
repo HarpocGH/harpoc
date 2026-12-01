@@ -12,7 +12,7 @@ function isTokenShaped(segment: string): boolean {
 /**
  * The request's path as Hono decodes it (no query), a segment holding a
  * token-shaped text written as `<token>` and every control character as its
- * percent-escape (C-10).
+ * percent-escape.
  */
 export function requestPath(c: Context): string {
   return c.req.path

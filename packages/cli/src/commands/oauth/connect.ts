@@ -115,7 +115,7 @@ export function registerOAuthConnectCommand(oauth: Command): void {
                 if (options.open) {
                   // A failed launch (headless host, WSL, no xdg-open) must
                   // not abort a flow the printed URL can still complete —
-                  // the callback server keeps waiting (review fix F9).
+                  // the callback server keeps waiting.
                   try {
                     await defaultOpenBrowser(url);
                   } catch {
@@ -144,7 +144,7 @@ export function registerOAuthConnectCommand(oauth: Command): void {
               console.error("Waiting for authorization...");
               // --timeout bounds the device wait too, not only the auth-code
               // callback — a scripted connect must be boundable instead of
-              // blocking until the provider's expires_in (review fix F7).
+              // blocking until the provider's expires_in.
               // On timeout the poll is cancelled; the secret stays PENDING
               // and a re-run resumes it.
               let deviceTimer: NodeJS.Timeout | undefined;

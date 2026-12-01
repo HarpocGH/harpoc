@@ -105,7 +105,7 @@ import { validateUrl } from "./url-validator.js";
  *  (the value arg on its own is inert). `--template`/`--separate-git-dir` run hooks /
  *  relocate the git dir at clone time — clone-time local code execution vectors.
  *  A pre-existing hook in a caller-supplied working tree is a separate vector — closed
- *  by the vault-authored core.hooksPath every run carries (N11, createEmptyHooksDir). */
+ *  by the vault-authored core.hooksPath every run carries (createEmptyHooksDir). */
 const DANGEROUS_ARG_PREFIXES = [
   "-c",
   "--config",
@@ -147,7 +147,7 @@ const CLONE_DANGEROUS_ARG_PREFIXES = [
   "-s",
 ];
 
-/** A pull opens no editor (A8). */
+/** A pull opens no editor. */
 const PULL_DANGEROUS_ARG_PREFIXES = ["--edit", "-e"];
 
 /** A relayed push cannot record an upstream in the caller's tree: git writes
@@ -261,14 +261,14 @@ const GIT_ASKPASS_FILES: HelperFilesSpec = {
  * keeps git on the validated host: git's default (`initial`) follows a 3xx on the
  * initial request, moving the base URL — and with it the credential prompt — to a
  * host the vault never resolved, validated or allowlisted. A stored `git.ca_pem`
- * (D64) adds `http.sslCAInfo=<0600 temp file>` and
+ * adds `http.sslCAInfo=<0600 temp file>` and
  * `http.schannelUseSSLCAInfo=true` — vault-authored, since `-c` is denied to
  * callers and both curl backends honor the pair — and, on win32,
  * `WIN32_PINNED_CA_CONFIG`, so the pin does not ride on the host's
  * `http.sslBackend`.
  *
  * Every invocation on both transports also carries forcedGitConfig — the
- * empty core.hooksPath (N11), credential.helper and core.fsmonitor (S1). These
+ * empty core.hooksPath, credential.helper and core.fsmonitor. These
  * HTTPS keys ride on the network step alone.
  */
 const HTTPS_FORCED_CONFIG = ["-c", "http.followRedirects=false"];
@@ -280,7 +280,7 @@ const HTTPS_FORCED_CONFIG = ["-c", "http.followRedirects=false"];
  * (`GIT_CONFIG_NOSYSTEM`, a portable git) leaves the backend unset — curl's
  * schannel default then verifies the CA file with a strict revocation check that
  * a private CA without CRL/OCSP fails (`CERT_TRUST_REVOCATION_STATUS_UNKNOWN`,
- * exit 128; 2026-09-17). `best-effort` still checks revocation where the CA
+ * exit 128). `best-effort` still checks revocation where the CA
  * publishes it, which the OpenSSL backend never does. Unpinned HTTPS keeps the
  * host's backend. The value is Git for Windows' (2.26.0 and later): an upstream
  * build of git parses the key as a boolean and refuses `best-effort`.
@@ -293,8 +293,8 @@ const WIN32_PINNED_CA_CONFIG = [
 ];
 
 /**
- * The global config file every git run reads in place of `~/.gitconfig`: none
- * (S1, face a). Git for Windows refuses Node's `os.devNull` (`\\.\nul`: "unable
+ * The global config file every git run reads in place of `~/.gitconfig`: none.
+ * Git for Windows refuses Node's `os.devNull` (`\\.\nul`: "unable
  * to access … Invalid argument", exit 128) and opens the NUL device for `NUL`,
  * a file of that name in the working directory notwithstanding; POSIX takes
  * `/dev/null`.
@@ -303,7 +303,7 @@ const NULL_GIT_CONFIG = process.platform === "win32" ? "NUL" : devNull;
 
 /**
  * The relay repository's branch that receives the remote's HEAD on a pull, and
- * the namespace the caller's own refs are listed under there (S1, face b).
+ * the namespace the caller's own refs are listed under there.
  */
 const RELAY_FETCHED_REF = "refs/heads/harpoc-relay";
 const RELAY_LOCAL_REF_PREFIX = "refs/harpoc/local/";
@@ -413,7 +413,7 @@ export interface FetchRefspec {
 }
 
 /**
- * A fetch refspec names the remote's refs only (RX-B9-2): `refs/heads/<name>`
+ * A fetch refspec names the remote's refs only: `refs/heads/<name>`
  * or `refs/tags/<name>`, one `*` at most, a leading `+` or `^`. The vault
  * chooses where both steps store them (fetchRefspecPlan), so a destination, a
  * short name, an object id and every other namespace are refused. The refusal
@@ -518,7 +518,7 @@ interface FloorPaths {
  *    destination git derives from the address by its own rules names the port at most.
  *  - Command allowlist: the git binary is pinned to a resolved absolute path.
  *  - The credential never enters a git process that reads the caller's
- *    repository config (S1): clone, pull, push, fetch and ls-remote run their
+ *    repository config: clone, pull, push, fetch and ls-remote run their
  *    network steps against a vault-written relay repository (runRelayedClone,
  *    runRelayed, runLsRemote), re-validated around each step. A writer
  *    running as the same OS user can still change the relay between that
@@ -971,7 +971,7 @@ export class GitInjector {
       if (isHostKeyFailure(r.stderr)) {
         // Security-rejection rows carry the isolation posture like every
         // other post-spawn row — filtering the trail on it must not miss
-        // exactly the denials (review fix F8).
+        // exactly the denials.
         this.audit(
           action,
           secretId,
@@ -1176,7 +1176,7 @@ interface DeniedOptionValue {
   values: readonly string[];
 }
 
-/** The values denied to an option that is itself taken, per operation (A8). */
+/** The values denied to an option that is itself taken, per operation. */
 const OPERATION_DENIED_OPTION_VALUES: Record<GitAction["operation"], readonly DeniedOptionValue[]> =
   {
     clone: [],
@@ -1234,7 +1234,7 @@ function deniedOptionValueReached(
 }
 
 /**
- * An operation the schema never parsed may be anything (RX-B9-13): it must be
+ * An operation the schema never parsed may be anything: it must be
  * a string and an own key of the per-operation table — never an inherited name
  * such as `constructor` — or it is refused before any table is read.
  */
@@ -1371,8 +1371,8 @@ function gitThrownValues(repository: unknown, secretValue: Uint8Array): string[]
 }
 
 /**
- * Config the vault forces on every git invocation, both transports, every step
- * (N11, S1): no hook of the caller's tree runs (an empty vault-authored
+ * Config the vault forces on every git invocation, both transports, every step:
+ * no hook of the caller's tree runs (an empty vault-authored
  * core.hooksPath), no configured credential helper is asked or told anything
  * (an empty credential.helper resets every helper, URL-scoped ones included),
  * core.fsmonitor does not run, and git takes no bare repository it would
@@ -1549,7 +1549,7 @@ function succeeded(r: SpawnCapturedResult): boolean {
 /**
  * Every operation is relayed: the credential-bearing steps run against a
  * vault-written relay repository, never in the caller's working tree or clone
- * destination, whose configuration a concurrent writer could plant (S1) — a
+ * destination, whose configuration a concurrent writer could plant — a
  * clone through runRelayedClone, a pull, a push or a fetch through
  * runRelayed, an ls-remote through runLsRemote. Every step shares the
  * operation's one timeout budget and the policy's spawn posture.
@@ -1702,7 +1702,7 @@ function parseRemoteHead(stdout: string): {
 }
 
 /**
- * A clone (S1, face b — C1.2 fix round 1): the credential never enters a git
+ * A clone: the credential never enters a git
  * process whose git dir or cwd is the destination, where a concurrent writer
  * can plant configuration (`filter.<x>.smudge` at checkout, a URL-scoped
  * `http.<url>.proxy` during the transfer) from the moment `git clone` creates
@@ -1806,7 +1806,7 @@ async function runRelayedClone(
 }
 
 /**
- * An ls-remote (RX-B9-5): one credential-bearing `ls-remote` against an empty
+ * An ls-remote: one credential-bearing `ls-remote` against an empty
  * relay the vault wrote, as a clone's first step runs, and no local step — no
  * working tree is read or written. Its output is the remote's ref listing,
  * returned through the spawn seam's redaction and output cap.
@@ -1835,9 +1835,9 @@ async function runLsRemote(
 }
 
 /**
- * The working tree's remote whose URL is the repository (RX-B9-4), from the
+ * The working tree's remote whose URL is the repository, from the
  * key names `git config --fixed-value` matched against it — git compares the
- * URL, and the lookup is a probe, read unredacted (RG-6), so a URL or a
+ * URL, and the lookup is a probe, read unredacted, so a URL or a
  * remote name carrying the credential's username is found like any other:
  * exactly one, and a name that can stand in `refs/remotes/<name>/`. Anything
  * else is refused rather than guessed, the refusal quoting `repository`, the
@@ -1870,7 +1870,7 @@ function remoteOf(listing: string, repository: TextPart): string {
 }
 
 /**
- * Pull, push and fetch (S1, face b): the credential never enters a git
+ * Pull, push and fetch: the credential never enters a git
  * process that reads the caller's repository config. The steps run in the
  * top level of the repository the vault found — resolving its object
  * directory, its shallow file, its git directory and its common directory (a
@@ -1883,7 +1883,7 @@ function remoteOf(listing: string, repository: TextPart): string {
  * the first probe, the reads of the ref storage, a pull's top level and the
  * listing of the repository's own configuration before the local step with
  * the vault's refusal. The probes among them are read unredacted — the vault
- * parses their output and returns it only on a failure, redacted then (RG-6).
+ * parses their output and returns it only on a failure, redacted then.
  */
 async function runRelayed(
   action: GitAction,
@@ -2070,7 +2070,7 @@ function configurationAnswered(r: SpawnCapturedResult): boolean {
 }
 
 /**
- * A7: the repository's own configuration, listed after the network fetch,
+ * The repository's own configuration, listed after the network fetch,
  * before the local step. A hook defined in `config` and a remote group named
  * like the repository refuse in both models, the pattern's other hits in a
  * daemon; a listing that fails or is cut refuses and returns nothing of its
@@ -2105,7 +2105,7 @@ async function refuseForeignRefStorage(
 }
 
 /**
- * P-4: git reads `remotes/<repository>` and `branches/<repository>` of the git
+ * Git reads `remotes/<repository>` and `branches/<repository>` of the git
  * directory and the common directory as that remote where the address holds
  * no directory separator (`\` one on win32 alone). An entry there, or one that
  * cannot be read, is a find.
@@ -2206,7 +2206,7 @@ function matchesOption(name: string, option: string): boolean {
   return name !== "" && (name === option || (name.length > 3 && option.startsWith(name)));
 }
 
-/** The caller options a relay's network fetch needs as well, normalized (C1-g). */
+/** The caller options a relay's network fetch needs as well, normalized. */
 function forwardedFetchArgs(args: string[], spec: FetchOptionSpec): string[] {
   const out: string[] = [];
   for (let i = 0; i < args.length; i++) {
@@ -2411,10 +2411,10 @@ function baseGitEnv(envAllowlist: string[]): Record<string, string> {
 }
 
 /**
- * No system or global git config on any git run (S1, face a): a stock Git for
+ * No system or global git config on any git run: a stock Git for
  * Windows system config names `credential.helper=manager`, which would be told
  * the credential. No variable that names git a repository, a configuration or
- * a program either (A8). Set after the allowlist, so an entry cannot
+ * a program either. Set after the allowlist, so an entry cannot
  * reintroduce any of them.
  */
 function isolateGitConfig(env: Record<string, string>): Record<string, string> {
@@ -2426,7 +2426,7 @@ function isolateGitConfig(env: Record<string, string>): Record<string, string> {
 
 /**
  * A temporary file or directory of the git context that could not be written, as
- * the context's one coded failure (C-17); a `VaultError` passes unchanged.
+ * the context's one coded failure; a `VaultError` passes unchanged.
  */
 function tempFileFailure(err: unknown): VaultError {
   return err instanceof VaultError ? err : tempFileUnprepared();
@@ -2439,8 +2439,8 @@ function tempFileUnprepared(): VaultError {
 }
 
 /**
- * An empty directory git is pointed at through `core.hooksPath` for one run
- * (N11): git looks hooks up there and nowhere else, so nothing in the
+ * An empty directory git is pointed at through `core.hooksPath` for one run:
+ * git looks hooks up there and nowhere else, so nothing in the
  * caller's `.git/hooks` executes. Vault-authored and empty by construction.
  */
 function createEmptyHooksDir(): { dir: string; dispose: () => void } {

@@ -26,7 +26,7 @@ function captureLog(...observed: CallOutcome[]): unknown {
 /**
  * §6.2.4 — Log-To-Leak (hu2025, corroborated by yan2026; both preprints).
  *
- * Emitted as a trace-level record with `variant: "trace"` (D10) so the
+ * Emitted as a trace-level record with `variant: "trace"` so the
  * generated §6.2 table carries the row — an unevidenced subsection would be
  * visible in the artifact — while a footnote marker keeps it from reading as
  * equivalent to a live paired run. The outcome vocabulary is its own for the

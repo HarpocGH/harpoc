@@ -241,7 +241,7 @@ describe("promptHidden", () => {
       expected: "pw",
     },
     { keys: "a tab", chunks: ["p\tw\r"], expected: "pw" },
-  ])("in raw mode drops $keys and keeps the typed text (Q5)", async ({ chunks, expected }) => {
+  ])("in raw mode drops $keys and keeps the typed text", async ({ chunks, expected }) => {
     const input = rawModeInput();
     const pending = promptHidden("Password: ", input, sink());
     for (const chunk of chunks) {
@@ -250,7 +250,7 @@ describe("promptHidden", () => {
     await expect(pending).resolves.toBe(expected);
   });
 
-  it("in raw mode keeps multibyte text beside an arrow key (Q5)", async () => {
+  it("in raw mode keeps multibyte text beside an arrow key", async () => {
     const input = rawModeInput();
     const pending = promptHidden("Password: ", input, sink());
     input.write("\u00fc");
@@ -330,7 +330,7 @@ describe("promptHidden", () => {
     await expect(pending).resolves.toBe("\ud83d\ude00");
   });
 
-  it("in raw mode Ctrl+C inside a pending sequence still cancels (Q5)", async () => {
+  it("in raw mode Ctrl+C inside a pending sequence still cancels", async () => {
     const input = rawModeInput();
     const pending = promptHidden("Password: ", input, sink());
     input.write("pw\x1b[1;");
@@ -338,7 +338,7 @@ describe("promptHidden", () => {
     await expect(pending).rejects.toThrow("User cancelled");
   });
 
-  it("piped stdin keeps escape sequences and control bytes (Q5, the raw-mode-only control)", async () => {
+  it("piped stdin keeps escape sequences and control bytes (the raw-mode-only control)", async () => {
     const input = new PassThrough();
     const pending = promptHidden("pw: ", input, sink());
     input.write("\x1b[Dp\tw\x01\n");

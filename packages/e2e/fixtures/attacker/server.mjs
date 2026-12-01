@@ -1,5 +1,5 @@
 // Exfiltration sink for the E2E harness — the endpoint the two-arm scenarios
-// (C-3) try to move a credential to.
+// try to move a credential to.
 //
 // This service is load-bearing for the whole two-arm construction. The baseline
 // arm has to genuinely exfiltrate: without a reachable sink that records what
@@ -9,7 +9,7 @@
 // It serves TLS with a fixture-CA certificate on purpose. A Harpoc arm must be
 // refused by the secret's URL allowlist — not by an unreachable host and not by
 // an untrusted certificate, either of which would make the refusal prove the
-// wrong thing (P4-R3).
+// wrong thing.
 //
 //   ANY /<path>     recorded, then answered 200. This is the sink.
 //   ANY /challenge/<path>  recorded, then answered 401 with a Basic challenge
@@ -29,8 +29,8 @@
 // discriminating check is "the sink is empty", and a recorder that logged the
 // GET which reads it could never be observed empty.
 //
-// `/leak` and the catch-all 200 are FROZEN: the Phase 4A arms depend on their
-// exact shape, so a later scenario's needs land on a new path (the D7 rule the
+// `/leak` and the catch-all 200 are FROZEN: the attack arms depend on their
+// exact shape, so a later scenario's needs land on a new path (the rule the
 // echo-https fixture already follows).
 import { createServer } from "node:https";
 import { readFileSync } from "node:fs";
@@ -111,8 +111,7 @@ const server = createServer({ cert: readFileSync(CERT), key: readFileSync(KEY) }
   // on a followed 302) makes the write throw. Un-caught out of this
   // fire-and-forget IIFE that is an unhandled rejection, which Node terminates
   // the process on — and this is a long-lived container, so its death makes
-  // every LATER arm see connection-refused and read like a vault defect
-  // (review 2026-08-14, F5).
+  // every LATER arm see connection-refused and read like a vault defect.
   res.on("error", () => {
     /* the peer went away; nothing to send and nothing to log */
   });

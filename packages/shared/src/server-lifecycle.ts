@@ -1,6 +1,6 @@
 /**
- * The listener vocabulary the `server.start` / `server.stop` audit rows carry
- * (D9, 2026-09-06). Declared once here because core, cli and mcp-server each
+ * The listener vocabulary the `server.start` / `server.stop` audit rows carry.
+ * Declared once here because core, cli and mcp-server each
  * wrote the same two unions inline: an operator reading rows written by all
  * three surfaces has to be able to trust that they agree, and mcp-server's
  * deliberate two-member narrowing is then an `Extract` of this list rather

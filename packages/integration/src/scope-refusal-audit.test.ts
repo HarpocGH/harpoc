@@ -10,7 +10,7 @@ silenceAuditLines();
 
 const PASSWORD = "scope-refusal-audit-pw";
 
-describe("every REST scope refusal writes an access.denied row (D2g)", () => {
+describe("every REST scope refusal writes an access.denied row", () => {
   let vault: TestVault;
   let server: TestServer;
   let projectScoped: string;
@@ -86,7 +86,7 @@ describe("every REST scope refusal writes an access.denied row (D2g)", () => {
     expect(rows[0]?.detail).toMatchObject({ reason: "permission", interface: "rest" });
   });
 
-  it("a project-claimed admin token on POST /api/v1/audit/verify: 403 and one governance row with its principal (C-12)", async () => {
+  it("a project-claimed admin token on POST /api/v1/audit/verify: 403 and one governance row with its principal", async () => {
     const res = await call("POST", "/api/v1/audit/verify", claimedAdmin);
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.ACCESS_DENIED);

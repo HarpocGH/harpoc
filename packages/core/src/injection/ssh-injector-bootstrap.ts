@@ -202,7 +202,7 @@ function refused(error: VaultError): BootstrapReading {
 }
 
 /**
- * B7's table over what the spawn seam returned, in its order; total and pure. Every reading that
+ * The outcome's table over what the spawn seam returned, in its order; total and pure. Every reading that
  * keeps the secret rests on something definite: nothing spawned, the script's failed step, no word
  * of the helper, or its word once with exit 255 and ssh's own refusal as the last line; anything
  * the reader cannot place is `unconfirmed`.

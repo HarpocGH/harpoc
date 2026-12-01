@@ -340,7 +340,7 @@ function expectReadsUnderBaseEnv(count: number): void {
 }
 
 describe.skipIf(GIT === null)(
-  "U-2: a git older than 2.32 is refused on every use, on both transports (skipped where git does not resolve)",
+  "a git older than 2.32 is refused on every use, on both transports (skipped where git does not resolve)",
   () => {
     it.each(overOperations(FLOOR_HTTPS))(
       "%s over %s with git 2.31.9: GIT_OPERATION_FAILED with the 2.32 floor's message, one failed row of context, operation, error and git_version, nothing spawned, no temporary directory",
@@ -391,7 +391,7 @@ describe.skipIf(GIT === null)(
 );
 
 describe.skipIf(GIT === null)(
-  "U-3: a git from 2.32 and below 2.37 is refused for HTTPS to a host the vault resolved (skipped where git does not resolve)",
+  "a git from 2.32 and below 2.37 is refused for HTTPS to a host the vault resolved (skipped where git does not resolve)",
   () => {
     it.each(OPERATIONS)(
       "%s over HTTPS to a host the vault resolved with git 2.36.9: refused after exactly one validateUrl call, GIT_OPERATION_FAILED with the 2.37 floor's message, one failed row of context, operation, error and git_version, nothing spawned, no temporary directory",
@@ -437,7 +437,7 @@ describe.skipIf(GIT === null)(
 );
 
 describe.skipIf(GIT === null)(
-  "W-1: on Windows a pull, a push and a fetch need git 2.37.1 (skipped where git does not resolve)",
+  "on Windows a pull, a push and a fetch need git 2.37.1 (skipped where git does not resolve)",
   () => {
     it.runIf(WIN32).each(WIN32_FLOORED)(
       "%s over HTTP to a loopback address with git 2.37.0: GIT_OPERATION_FAILED with the Windows floor's message, one failed row of context, operation, error and git_version, nothing spawned, no temporary directory (win32 only)",
@@ -685,7 +685,7 @@ describe.skipIf(GIT === null)(
 );
 
 describe.skipIf(GIT === null)(
-  "C-13: the version is read on every use, from the resolved git, under the use's own base environment (skipped where git does not resolve)",
+  "the version is read on every use, from the resolved git, under the use's own base environment (skipped where git does not resolve)",
   () => {
     it("two HTTPS uses of one injector read the version twice, each from the resolved git under the policy's allowlisted variable and no askpass or credential variable", async () => {
       readVersion.mockResolvedValue(gitVersion(2, 37, 0));

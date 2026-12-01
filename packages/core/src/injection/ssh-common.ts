@@ -20,8 +20,8 @@ export interface TempSshFile {
  * mkdtempSync → writeFileSync(mode 0600) → rmSync(recursive, force)
  * shape is defined — shared by every SSH-family per-invocation temp file:
  * the pinned known_hosts, the ephemeral agent's public identity, and (core's
- * sftp-injector) the vault-authored batch file — and, since Wave 2, the git
- * injector's HTTPS CA pin (D64), the one consumer outside the SSH family.
+ * sftp-injector) the vault-authored batch file — and the git
+ * injector's HTTPS CA pin, the one consumer outside the SSH family.
  */
 export function writeTempSshFile(prefix: string, name: string, content: string): TempSshFile {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -136,7 +136,7 @@ function sshHostKeyArgs(knownHosts: Pick<KnownHostsFiles, "file" | "globalFile">
 
 /**
  * Hardened ssh options (thesis §4.5.7): strict host-key verification against the
- * pinned known_hosts alone (no TOFU, and no host-wide `ssh_known_hosts` — S9:
+ * pinned known_hosts alone (no TOFU, and no host-wide `ssh_known_hosts` —
  * the global file is the empty one `writeKnownHosts` writes beside the pin),
  * agent-only auth, and no user ssh config. Shared
  * verbatim by the SSH context (as argv) and the Git-over-SSH context (folded
@@ -365,8 +365,8 @@ export function buildSshPasswordEnv(
 const NON_NATIVE_RUNTIME_DLLS = ["msys-2.0.dll", "cygwin1.dll"];
 
 /**
- * Refuse an MSYS or Cygwin ssh/sftp build on Windows before it is spawned
- * (R11/D58). Only the native Win32-OpenSSH client can open the agent's named
+ * Refuse an MSYS or Cygwin ssh/sftp build on Windows before it is spawned.
+ * Only the native Win32-OpenSSH client can open the agent's named
  * pipe; an MSYS build (the Git-bundled `ssh.exe`) finds no agent, offers the
  * one identity it cannot sign for and dies as exit 255 "Permission denied
  * (publickey)" — a misleading SSH_CONNECT_FAILED. The runtime DLL sits beside

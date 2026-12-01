@@ -5,11 +5,11 @@ import { SqliteStore } from "../storage/sqlite-store.js";
 import { AuditLogger } from "./audit-logger.js";
 import { AuditQuery } from "./audit-query.js";
 
-// Mechanism pins for transactional audit writes (NM3): the plan composes an
+// Mechanism pins for transactional audit writes: the engine composes an
 // operation's state write and its audit row inside one outer store.transaction,
 // relying on better-sqlite3 running a nested transaction function (the one
 // inside AuditLogger.log) as a SAVEPOINT on the same connection. These tests
-// pin that behavior before any production code depends on it.
+// pin that behavior.
 
 let store: SqliteStore;
 let auditKey: Uint8Array;
@@ -87,7 +87,7 @@ describe("audit log inside an outer transaction (savepoint nesting)", () => {
   });
 
   it("rolls back the state write when the audit insert fails (fail-closed)", () => {
-    // The fault-injection instrument every later phase reuses: force the audit
+    // The fault-injection instrument the atomicity suites reuse: force the audit
     // INSERT itself to fail and assert the paired state write never commits.
     vi.spyOn(store, "insertAuditEvent").mockImplementationOnce(() => {
       throw new Error("audit write failed");

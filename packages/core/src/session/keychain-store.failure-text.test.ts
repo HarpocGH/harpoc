@@ -32,7 +32,7 @@ const READ_MISS = {
     "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.",
   exitCode: 44,
 };
-/** The shape of `security -i`'s line for a failed `add-generic-password`, measured on CI's macOS legs (R0). */
+/** The shape of `security -i`'s line for a failed `add-generic-password`, measured on CI's macOS legs. */
 const WRITE_FAILURE_STDERR =
   `security: SecKeychainItemCreateFromContent (/Users/runner/Library/Keychains/${HELPER_TEXT}.keychain-db): ` +
   "The specified item already exists in the keychain.\nadd-generic-password: returned -25299\n";

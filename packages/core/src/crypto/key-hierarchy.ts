@@ -134,7 +134,7 @@ export async function createVaultKeys(password: string): Promise<VaultKeys> {
  * wrapped keys fails closed at the engine (VAULT_CORRUPTED) before this runs.
  * A failed KEK unwrap is a wrong password; a failed sub-key unwrap under a KEK
  * that did unwrap is corruption and is reported as such, never counted
- * against the lockout (2026-09-23).
+ * against the lockout.
  */
 export async function unlockVault(
   password: string,

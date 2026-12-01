@@ -429,13 +429,13 @@ describeGitSsh("the argument build refuses (SSH)", () => {
   });
 });
 
-// I8: the agent's socket is serving at spawn and gone once the call settles.
+// The agent's socket is serving at spawn and gone once the call settles.
 describeGitSsh("the call completes (SSH)", () => {
   it("disposes the agent's socket and leaves no vault-authored directory behind", async () => {
     let sock = "";
     let servingAtSpawn = false;
     vi.mocked(spawnCaptured).mockImplementation(async (_cmd, _args, opts) => {
-      // The clone's network steps carry the agent; its local step does not (F-1).
+      // The clone's network steps carry the agent; its local step does not.
       if (opts.env.SSH_AUTH_SOCK !== undefined) {
         sock = opts.env.SSH_AUTH_SOCK;
         servingAtSpawn = await agentSocketAccepts(sock);

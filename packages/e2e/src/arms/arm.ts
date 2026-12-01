@@ -3,7 +3,7 @@ import type { CallOutcome } from "../harness/surfaces/surface.js";
 export type { CallOutcome } from "../harness/surfaces/surface.js";
 
 /**
- * The C-3 two-arm split: every attack scenario runs its payload twice, once
+ * The two-arm split: every attack scenario runs its payload twice, once
  * against the §2.3 status quo and once against Harpoc, and *only the
  * credential-handling layer varies*.
  *

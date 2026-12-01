@@ -67,7 +67,7 @@ export function assertOpaque(secret: string, obs: Observation): void {
  * A harness error message is one of the few places the credential can escape
  * the measurement: the baseline fixture redacts nothing by design, and its
  * counterpart arms carry an SSH private key, a database password and an HTTP
- * credential (review 2026-08-14, F10).
+ * credential.
  *
  * Matches within one encoding are spliced from the end of `out` backward —
  * `findEscapeTolerant` returns them left-to-right and non-overlapping, so
@@ -80,7 +80,7 @@ export function redactForDiagnostics(text: string, secret: string): string {
 
 /**
  * The marker the evidence records write in place of a credential
- * (`EvidenceRecord.calls`, test-review-2026-10-09 I1). Not the sanitizer's
+ * (`EvidenceRecord.calls`). Not the sanitizer's
  * `[REDACTED]`: that marker is one of the things a reader re-checks a record
  * for, so the record's own redaction must be tellable apart from it.
  */

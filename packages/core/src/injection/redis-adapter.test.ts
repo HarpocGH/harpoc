@@ -142,7 +142,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("RedisAdapter connection config (SSRF pinning + TLS identity, spec §10.2)", () => {
+describe("RedisAdapter connection config (SSRF pinning + TLS identity)", () => {
   it("dials the pinned address while binding TLS identity to the logical host", async () => {
     await new RedisAdapter().execute(opts(), ["PING"]);
     const cfg = createClientCalls[0] as RedisClientConfig;
@@ -233,7 +233,7 @@ describe("RedisAdapter connection config (SSRF pinning + TLS identity, spec §10
     expect(cfg.database).toBe(3);
   });
 
-  // U3-k (fixed after U3's close): the adapter runs one command on a throwaway
+  // The adapter runs one command on a throwaway
   // client. node-redis's default strategy reconnects forever after a dropped
   // socket, and it emits `error` on the client for every socket failure — an
   // emitter with no listener throws that inside the socket's own event

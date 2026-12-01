@@ -12,7 +12,7 @@ import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { GitInjector } from "./git-injector.js";
 
 /**
- * S5 (code review 2026-10-15), on real git: a clone without working_directory
+ * On real git: a clone without working_directory
  * took a bare positional in `args` as the remote and cloned it into a
  * directory named after the validated URL — a second host, or a local
  * repository, the allowlist never saw. Only POSIX reaches it: on win32 the
@@ -26,7 +26,7 @@ const describePosixGit = describe.skipIf(GIT === null || process.platform === "w
 const USER = "vaultuser";
 const TOKEN = "S3CRET-TOKEN-xyz";
 
-describePosixGit("Git clone — a positional in args never becomes the remote (S5)", () => {
+describePosixGit("Git clone — a positional in args never becomes the remote", () => {
   const injector = new GitInjector(null);
   let root: string;
   let cwd: string;

@@ -6,7 +6,7 @@ import type { TestVault } from "./helpers/engine-factory.js";
 import { expectAbsent } from "@harpoc/test-utils";
 
 /**
- * T11 (second level): the core unit pin covers `SessionManager.eraseSession`
+ * The core unit pin covers `SessionManager.eraseSession`
  * directly; this one walks the path an operator takes — unlock writes a
  * session file, `lock()` erases it — and asserts the same property on the
  * bytes that were actually on disk. A hard link keeps the inode reachable
@@ -22,7 +22,7 @@ afterEach(async () => {
   vault = undefined;
 });
 
-describe("session file secure erase (T11)", () => {
+describe("session file secure erase", () => {
   it("lock() leaves no session key material in the freed blocks", async () => {
     vault = createTestVault();
     await vault.engine.initVault(PASSWORD);

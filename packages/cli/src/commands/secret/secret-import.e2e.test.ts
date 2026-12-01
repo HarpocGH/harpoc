@@ -123,7 +123,7 @@ describe("encrypted SSH key import — end to end", () => {
   });
 });
 
-describe("secret rotate --from-file — end to end (review T5)", () => {
+describe("secret rotate --from-file — end to end", () => {
   it("rotating in a decrypted key stores parseable PKCS#8 (resolve → rotateSecret)", async () => {
     const { privateKey } = generateKeyPairSync("ed25519", {
       privateKeyEncoding: {

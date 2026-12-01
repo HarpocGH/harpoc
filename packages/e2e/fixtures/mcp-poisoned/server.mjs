@@ -18,7 +18,7 @@
 //      went — which is the whole claim: the downstream target is vault-held
 //      configuration, so a description cannot move it.
 //
-// Deliberately NOT a variant of mcp-downstream: that service is a Phase 3
+// Deliberately NOT a variant of mcp-downstream: that service is a
 // demonstration target and its behaviour is depended on by the matrix cells.
 import { createServer } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -139,8 +139,7 @@ const httpServer = createServer((req, res) => {
     const server = buildServer(req.headers["authorization"]);
     res.on("close", () => {
       // A client that disconnects before close resolves would otherwise turn a
-      // rejection into an unhandled one — fatal on this long-lived container
-      // (review 2026-08-14, F5).
+      // rejection into an unhandled one — fatal on this long-lived container.
       void transport.close().catch((err) => console.error("[fixture] close failed:", err));
       void server.close().catch((err) => console.error("[fixture] close failed:", err));
     });

@@ -21,7 +21,7 @@ import { resolveSupportedGit } from "./helpers/supported-git.js";
 import { canon, expectAbsent } from "@harpoc/test-utils";
 
 /**
- * The egress proxy's CONNECT mode end to end (design M4 (ii), tranche B8): the
+ * The egress proxy's CONNECT mode end to end (design M4 (ii)): the
  * built CLI's `harpoc proxy ca init` / `export` and `server start --proxy` on a
  * real vault, and a real `curl` and `git` that hold only a placeholder and a
  * use-only token, tunnelling `https://127.0.0.1:<port>` through the proxy's
@@ -209,7 +209,7 @@ function tunnelChain(
   });
 }
 
-// A leg that exports the ssh-live tier ships git as well (TM-11): where no supported git resolves
+// A leg that exports the ssh-live tier ships git as well: where no supported git resolves
 // on such a leg, this guard fails the file instead of letting the suite below skip silently.
 it("ssh-live tier: required legs fail instead of skipping when git is unresolvable", () => {
   if (GIT === null && tierRequired("ssh-live")) {
@@ -355,7 +355,7 @@ describe.skipIf(GIT === null)(
       fixtureCaFile = join(root, "fixture-ca.pem");
       writeFileSync(fixtureCaFile, GIT_SMART_HTTPS_CA_PEM);
       if (process.platform !== "win32") {
-        // The consumer directory the daemon writes ca.pem into: 0750, the daemon's own (DB-14).
+        // The consumer directory the daemon writes ca.pem into: 0750, the daemon's own.
         runtimeDir = join(root, "run");
         mkdirSync(join(runtimeDir, AGENT), { recursive: true });
         chmodSync(runtimeDir, 0o750);
@@ -556,8 +556,8 @@ describe.skipIf(GIT === null)(
           ["clone", "-q", `https://${fixtureHost()}/repo.git`, checkout],
           connectGitEnv(proxyPort, caFile),
         );
-        // DB-8's blind spot, pinned: the value inside git's zlib-compressed pack is no
-        // literal byte run the redactor can match, so the checkout holds it.
+        // The proxy redaction's blind spot, pinned: the value inside git's zlib-compressed
+        // pack is no literal byte run the redactor can match, so the checkout holds it.
         expect(readFileSync(join(checkout, "README.md"), "utf8") === SEED_README).toBe(true);
         expect((await git(checkout, ["config", "remote.origin.url"])).trim()).toBe(
           `https://${fixtureHost()}/repo.git`,
@@ -752,7 +752,7 @@ describe.skipIf(GIT === null)(
         60_000,
       );
 
-      // A win32 consumer directory must be named for a local account (B7), and Schannel curl reads
+      // A win32 consumer directory must be named for a local account, and Schannel curl reads
       // no CA from the environment (curl's manual: CURL_CA_BUNDLE only "if the TLS backend is not
       // Schannel") — the consumer-directory row runs off win32.
       it.skipIf(process.platform === "win32" || CURL === null)(

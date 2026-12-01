@@ -140,9 +140,9 @@ describe("oauth connect", () => {
     expect(config.client_secret).toBe("env-secret");
   });
 
-  // I34 (test-review-2026-10-09): the flag reaches the manager's config; the
-  // manager's use of it (the authorization URL, the code exchange) is U5's.
-  it("--redirect-uri reaches the manager's config as redirect_uri (I34)", async () => {
+  // The flag reaches the manager's config; the manager's use of it (the
+  // authorization URL, the code exchange) is pinned in oauth-proxy's tests.
+  it("--redirect-uri reaches the manager's config as redirect_uri", async () => {
     await run([
       "gh-token",
       "--provider",
@@ -176,7 +176,7 @@ describe("oauth connect", () => {
     expect(mockManager.startAuthorizationCode).not.toHaveBeenCalled();
   });
 
-  it("client_credentials without a client secret exits with guidance after the vault loads, the engine released (negative control, TC-12)", async () => {
+  it("client_credentials without a client secret exits with guidance after the vault loads, the engine released (negative control)", async () => {
     vi.mocked(promptHidden).mockResolvedValue("");
 
     await expect(
@@ -192,7 +192,7 @@ describe("oauth connect", () => {
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
   });
 
-  it("loads the vault before prompting for the client secret (Q11, TC-12)", async () => {
+  it("loads the vault before prompting for the client secret", async () => {
     await run(["gh-token", "--provider", "github", "--client-id", "client-1"]);
 
     const [loaded] = vi.mocked(loadUnlockedEngine).mock.invocationCallOrder;
@@ -215,7 +215,7 @@ describe("oauth connect", () => {
       message: "--client-id is required.",
     },
   ])(
-    "a missing $flag is refused INVALID_INPUT before the vault loads and before the prompt (Q11)",
+    "a missing $flag is refused INVALID_INPUT before the vault loads and before the prompt",
     async ({ args, message }) => {
       await expect(run([...args, "--json"])).rejects.toThrow("process.exit");
 
@@ -263,7 +263,7 @@ describe("oauth connect", () => {
         'token_endpoint_auth_method: Invalid option: expected one of "client_secret_post"|"client_secret_basic"',
     },
   ])(
-    "$refusal is refused SCHEMA_VALIDATION_ERROR before the vault loads and before the prompt (Q11)",
+    "$refusal is refused SCHEMA_VALIDATION_ERROR before the vault loads and before the prompt",
     async ({ args, message }) => {
       vi.mocked(promptHidden).mockResolvedValue("S3CRET-TOKEN-xyz");
 
@@ -278,7 +278,7 @@ describe("oauth connect", () => {
     },
   );
 
-  it("a cancelled client-secret prompt releases the loaded engine (Q11)", async () => {
+  it("a cancelled client-secret prompt releases the loaded engine", async () => {
     vi.mocked(promptHidden).mockRejectedValue(new Error("User cancelled"));
 
     await expect(
@@ -309,7 +309,7 @@ describe("oauth connect", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("mutually exclusive"));
   });
 
-  it("--device with --client-credentials under --json is refused as an INVALID_INPUT envelope (P1bF-2)", async () => {
+  it("--device with --client-credentials under --json is refused as an INVALID_INPUT envelope", async () => {
     await expect(
       run([
         "x-token",
@@ -329,7 +329,7 @@ describe("oauth connect", () => {
     expect(loadUnlockedEngine).not.toHaveBeenCalled();
   });
 
-  it("client_credentials without a client secret under --json is refused as an INVALID_INPUT envelope (P1cF-1)", async () => {
+  it("client_credentials without a client secret under --json is refused as an INVALID_INPUT envelope", async () => {
     vi.mocked(promptHidden).mockResolvedValue("");
 
     await expect(

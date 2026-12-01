@@ -1,6 +1,6 @@
 /**
  * Errors hide their payload from a structural walk: `message` and `stack` are
- * non-enumerable, so `Object.entries(err)` yields nothing. Review finding H2
+ * non-enumerable, so `Object.entries(err)` yields nothing. The vault once
  * leaked exactly there — a thrown message becomes the MCP tool-result text and
  * the REST error body. Flatten every own property plus the cause chain.
  */

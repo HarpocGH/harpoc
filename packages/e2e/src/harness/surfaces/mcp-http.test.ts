@@ -21,7 +21,7 @@ describe("mcp-http surface", () => {
     vault = undefined;
   });
 
-  it("carries a scoped token over the real transport (C-2)", async () => {
+  it("carries a scoped token over the real transport", async () => {
     const printenv = resolvePrintenv();
     vault = await createHarnessVault(PASSWORD);
     const handle = await storeSecret(vault, "surface-key", SECRET);

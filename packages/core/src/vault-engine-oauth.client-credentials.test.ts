@@ -5,7 +5,7 @@ import { expectVaultError } from "@harpoc/test-utils";
 import { useOAuthEngine } from "./__fixtures__/oauth-engine.js";
 
 /**
- * Q7 (review 2026-10-15, TC-11): a `client_credentials` secret has no refresh
+ * A `client_credentials` secret has no refresh
  * token; its renewal is the client-credentials exchange itself, re-run by the
  * engine's refresh path with the stored client — so the scheduler's
  * `refreshOAuthToken(secretId)` and the use path's auto-refresh renew it.
@@ -35,7 +35,7 @@ async function activeCc(overrides?: Partial<OAuthProviderConfig>): Promise<strin
   return secretId;
 }
 
-describe("refreshOAuthToken — a client_credentials secret re-exchanges its client credentials (Q7)", () => {
+describe("refreshOAuthToken — a client_credentials secret re-exchanges its client credentials", () => {
   it("the scheduler's call (no caller) POSTs grant_type=client_credentials with the stored client and scopes, and stores the new access token", async () => {
     const secretId = await activeCc();
 
@@ -138,7 +138,7 @@ describe("refreshOAuthToken — a client_credentials secret re-exchanges its cli
   });
 });
 
-describe("getOAuthAccessToken — the use path renews an expired client_credentials token (Q7)", () => {
+describe("getOAuthAccessToken — the use path renews an expired client_credentials token", () => {
   it("a use on an expired client_credentials token re-exchanges once and serves the new token", async () => {
     const secretId = await activeCc();
 

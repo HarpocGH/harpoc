@@ -71,7 +71,7 @@ describe("secret allow — token path", () => {
     );
   });
 
-  it("--ssh-agent-socket reads the connection config with the merge read's caller (RA-B3-1)", async () => {
+  it("--ssh-agent-socket reads the connection config with the merge read's caller", async () => {
     mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["admin"] }));
     await run(["secret://k", "--ssh-agent-socket", "--token", "jwt-value"]);
     expect(mockEngine.getConnectionConfig).toHaveBeenCalledTimes(1);
@@ -94,7 +94,7 @@ describe("secret allow — token path", () => {
     expect(mockEngine.setInjectionPolicy).not.toHaveBeenCalled();
   });
 
-  it("a rotate-scoped token cannot set either — the injection policy is the widening half (R1)", async () => {
+  it("a rotate-scoped token cannot set either — the injection policy is the widening half", async () => {
     mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["rotate"] }));
     await expect(
       run(["secret://k", "--url", "https://api.example.com/*", "--token", "jwt-value"]),

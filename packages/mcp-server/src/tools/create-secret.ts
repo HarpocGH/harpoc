@@ -45,7 +45,7 @@ export function registerCreateSecret(
       let answer: { handle: string; status: string; message: string };
       if (collected.value) {
         try {
-          // The value is part of creation, not a later access (N17): one
+          // The value is part of creation, not a later access: one
           // create carries it, under the caller's attribution (`create` is
           // interface-scoped), in one transaction with its one row.
           const result = await engine.createSecret(

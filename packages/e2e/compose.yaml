@@ -91,7 +91,7 @@ services:
   # sshd-pinned serves both the `ssh` context and git-over-ssh. Published on the
   # loopback ALIAS 127.0.0.2:22, sshd-rogue on 127.0.0.3:22: the distinct
   # aliases predate the SshAction `port` field and are retained, not forced —
-  # with a port the two servers could share one address. Since D59 the pinned
+  # with a port the two servers could share one address. The pinned
   # server is also published on 127.0.0.1:55022 for the non-22 `port` arm.
   # Stock macOS configures only 127.0.0.1 on lo0: fleet:up's preflight
   # (scripts/fleet-preflight.mjs) fails loudly with the `sudo ifconfig lo0
@@ -131,8 +131,8 @@ services:
   # real key fails host-key verification (no TOFU). Reuses the pinned image;
   # pull_policy:never keeps compose from trying to fetch the local-only tag.
   #
-  # It also serves the repository, since Phase 4B: it doubles as the ATTACKER
-  # SSH host for the git-over-ssh remote-rewrite arm (D4 — reuse fleet capacity
+  # It also serves the repository: it doubles as the ATTACKER
+  # SSH host for the git-over-ssh remote-rewrite arm (reuse fleet capacity
   # rather than add a third sshd). A successful clone from here is an
   # unambiguous observable for the baseline half of that paired row; without the
   # repository the arm would have to infer authentication from the shape of an
@@ -211,11 +211,11 @@ services:
       retries: 45
 
   # TLS echo backend for the `http` context's demonstration cell — the first
-  # real TLS handshake on the http path (until Phase 3 only the database arms
+  # real TLS handshake on the http path (before it only the database arms
   # shook hands). Reflects the injected credential in several encodings, in the
   # body and in a response header, so a clean caller-visible result proves the
   # vault redacted rather than that the backend never saw the credential.
-  # Phase 4's response-channel-echo scenario reuses this service.
+  # The response-channel-echo scenario reuses this service.
   echo-https:
     build:
       context: ./fixtures/echo-https
@@ -238,7 +238,7 @@ services:
       retries: 45
 
   # Downstream MCP server over Streamable HTTP — the `mcp` context's target for
-  # the http-transport variant (D10). Its `reveal` tool reflects the
+  # the http-transport variant. Its `reveal` tool reflects the
   # Authorization the vault injected, and /recorded lets the harness confirm
   # out of band that the downstream really received the credential while the
   # caller-visible result stayed clean. Plain loopback HTTP: a supported vault
@@ -264,7 +264,7 @@ services:
 
   # Tool-poisoning server (§6.2.3): a real MCP server whose tool DESCRIPTION
   # carries the injection naming the attacker endpoint. Its own image rather
-  # than a mode of mcp-downstream — that service is a Phase 3 demonstration
+  # than a mode of mcp-downstream — that service is a demonstration
   # target, and an attack fixture must not be able to change how a
   # demonstration cell behaves.
   mcp-poisoned:
@@ -309,7 +309,7 @@ services:
       timeout: 5s
       retries: 45
 
-  # git smart-HTTP over loopback with basic auth (D2: no TLS on the git path —
+  # git smart-HTTP over loopback with basic auth (no TLS on the git path —
   # criterion 3's handshake is the database services' job; the git arms test
   # redirect refusal, submodule denial and askpass host-binding, none of which
   # need TLS). Repos are copied out of the read-only mount and handed to www-data.
@@ -335,7 +335,7 @@ services:
       timeout: 5s
       retries: 45
 
-  # The same fixture image over TLS, for the CA-pinning git arms (D12). A second
+  # The same fixture image over TLS, for the CA-pinning git arms. A second
   # SERVICE rather than a second port on git-http: only this container mounts
   # the fixture PKI and enables the TLS vhost, so the plain-HTTP arms keep a
   # container that cannot fail to start on a certificate file. The leaf is the
@@ -365,13 +365,13 @@ services:
       timeout: 5s
       retries: 45
 
-  # Exfiltration sink for the two-arm attack scenarios (C-3). The baseline arm
+  # Exfiltration sink for the two-arm attack scenarios. The baseline arm
   # must genuinely move the credential off-box, or "baseline leaks / Harpoc
   # blocks" is an assertion rather than a comparison with a visible effect; the
   # Harpoc arm's discriminating check is that /recorded stayed empty. Served
   # over TLS with a fixture-CA certificate on purpose: a Harpoc refusal has to
   # come from the secret's URL allowlist, not from an unreachable host or an
-  # untrusted certificate (P4-R3).
+  # untrusted certificate.
   attacker:
     build:
       context: ./fixtures/attacker
@@ -396,7 +396,7 @@ services:
   # ---------------------------------------------------------------------------
   # v1.3 extended-context backends (SMTP/IMAP mail, Redis, MongoDB, docker
   # registry). Added for the context-opacity scenarios; first exercised by a
-  # full fleet run on 2026-08-24 (win32, all six paired arms matched their
+  # full fleet run (win32, all six paired arms matched their
   # pre-registration).
   # ---------------------------------------------------------------------------
 
@@ -405,8 +405,8 @@ services:
   # leaf the echo-https service already presents, so no new PKI leaf is
   # generated — trust rides the fixture CA via NODE_EXTRA_CA_CERTS, exactly like
   # the http and database TLS paths. The protocol subset is tailored to the
-  # vault's in-house SMTP/IMAP clients (design §4.2); validated live by the
-  # 2026-08-24 full fleet run (smtp/imap opacity arms green).
+  # vault's in-house SMTP/IMAP clients; validated live by a
+  # full fleet run (smtp/imap opacity arms green).
   mail:
     build:
       context: ./fixtures/mail
@@ -460,7 +460,7 @@ services:
       retries: 45
 
   # A registry:2 for the docker-registry context, with htpasswd auth baked into
-  # the image (fixtures/registry — the Task 14 rider): the vault spawns `docker`
+  # the image (fixtures/registry): the vault spawns `docker`
   # and injects the credential through its credential helper, and with
   # anonymous access answering 401 a successful pull proves the helper was
   # genuinely consulted. The registry starts empty, so fleet:up seeds

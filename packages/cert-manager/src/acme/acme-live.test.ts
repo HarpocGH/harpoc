@@ -37,10 +37,10 @@ function spkiOf(pem: string): Buffer {
   return new X509Certificate(pem).publicKey.export({ type: "spki", format: "der" });
 }
 
-// M-P3-5 (test-review-2026-10-09): ACME issuance and renewal composed end to
-// end — the real AcmeClient, the real http-01 responder and a real engine —
-// against a local CA double, where every other suite stubs one of the three.
-describe("CertManager against a local ACME CA double (M-P3-5)", () => {
+// ACME issuance and renewal composed end to end — the real AcmeClient, the
+// real http-01 responder and a real engine — against a local CA double, where
+// every other suite stubs one of the three.
+describe("CertManager against a local ACME CA double", () => {
   let tempDir: string;
   let engine: VaultEngine;
   let double: AcmeDouble;

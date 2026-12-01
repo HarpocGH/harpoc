@@ -213,7 +213,7 @@ describe("MCP server config", () => {
     expect(err.message).not.toContain("not json");
   });
 
-  it("refuses an MCP server config with an extra key before writing, naming the path (P3-11)", async () => {
+  it("refuses an MCP server config with an extra key before writing, naming the path", async () => {
     await expect(
       engine.setMcpServerConfig("secret://mcp", {
         server_name: "srv",
@@ -252,7 +252,7 @@ describe("connection config", () => {
     expect(config?.ssh?.known_hosts).toEqual(["db.example.com ssh-ed25519 AAAA..."]);
   });
 
-  it("a stored database.servername is read at use: the SNI name and the verified identity (I16)", async () => {
+  it("a stored database.servername is read at use: the SNI name and the verified identity", async () => {
     await engine.createSecret({
       name: "db",
       type: "api_key",
@@ -366,7 +366,7 @@ describe("connection config", () => {
     expect(grants[0]?.detail?.has_mail).toBe(false);
   });
 
-  it("audits the http group's presence as has_http (D2h)", async () => {
+  it("audits the http group's presence as has_http", async () => {
     await engine.setConnectionConfig("secret://conn", {
       http: { ca_pem: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n" },
     });
@@ -410,7 +410,7 @@ describe("connection config", () => {
     });
   };
 
-  it("refuses a connection config the schema refuses before writing, naming the path (P3-11)", async () => {
+  it("refuses a connection config the schema refuses before writing, naming the path", async () => {
     await expect(
       engine.setConnectionConfig("secret://conn", {
         database: { tls_mode: "require" },
@@ -446,7 +446,7 @@ describe("connection config", () => {
   });
 });
 
-describe("the value tools' pre-flights (P3-35)", () => {
+describe("the value tools' pre-flights", () => {
   beforeEach(async () => {
     await engine.initVault("password");
     await engine.createSecret({
@@ -482,7 +482,7 @@ describe("the value tools' pre-flights (P3-35)", () => {
     expect(denied[0]?.detail).toMatchObject({ handle: "secret://missing" });
   });
 
-  it("assertRotateAllowed passes a granted caller and refuses a grantless one as SECRET_NOT_FOUND (R5)", async () => {
+  it("assertRotateAllowed passes a granted caller and refuses a grantless one as SECRET_NOT_FOUND", async () => {
     registerAgents(engine, "rotator", "bystander");
     const granted = callerFor("rotator", ["rotate"], "agent");
     const secretId = await engine.resolveSecretId("secret://taken");

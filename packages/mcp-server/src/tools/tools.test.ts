@@ -292,7 +292,7 @@ describe("MCP Tools", () => {
       expect(data.body).toBe('{"ok":true}');
     });
 
-    it("refuses an unknown key inside the action — the shared schema is strict (R10/A5)", async () => {
+    it("refuses an unknown key inside the action — the shared schema is strict", async () => {
       const result = await callTool(server, "use_secret", {
         handle: "secret://k",
         action: {
@@ -360,7 +360,7 @@ describe("MCP Tools", () => {
         },
       });
 
-      // Tokenless (local full-access) mode passes the synthetic tokenless-stdio caller (R4/E78b) — attribution-only, exempt like an admin-scoped user token.
+      // Tokenless (local full-access) mode passes the synthetic tokenless-stdio caller — attribution-only, exempt like an admin-scoped user token.
       expect(engine.useSecret).toHaveBeenCalledWith(
         "secret://my-key",
         expect.objectContaining({
@@ -380,9 +380,9 @@ describe("MCP Tools", () => {
       );
     });
 
-    // I14 (test-review-2026-10-09): the query and basic_auth injection modes
-    // reach the engine as the client sent them, beside the header case above.
-    it("passes a query-mode action to engine.useSecret verbatim (I14)", async () => {
+    // The query and basic_auth injection modes reach the engine as the client
+    // sent them, beside the header case above.
+    it("passes a query-mode action to engine.useSecret verbatim", async () => {
       const action: UseSecretAction = {
         type: "http",
         method: "GET",
@@ -396,7 +396,7 @@ describe("MCP Tools", () => {
       expect(vi.mocked(engine.useSecret).mock.calls[0]?.[1]).toStrictEqual(action);
     });
 
-    it("passes a basic_auth-mode action to engine.useSecret verbatim (I14)", async () => {
+    it("passes a basic_auth-mode action to engine.useSecret verbatim", async () => {
       const action: UseSecretAction = {
         type: "http",
         method: "GET",
@@ -493,7 +493,7 @@ describe("MCP Tools", () => {
     });
 
     // v1.3: `action: useSecretActionSchema.describe(...)` IS the shared
-    // schema (design §7.3) — nothing here hand-copies the action union, so
+    // schema — nothing here hand-copies the action union, so
     // MCP's advertised tools/list schema must widen automatically the moment
     // the shared schema gains an arm. These pins read the actual advertised
     // JSON schema (via tools/list), not the Zod source, so a regression to a
@@ -626,7 +626,7 @@ describe("MCP Tools", () => {
         );
       });
 
-      it("advertises the git arm's exact key set, refspecs among them, and its five operations (B9)", async () => {
+      it("advertises the git arm's exact key set, refspecs among them, and its five operations", async () => {
         const arm = armFor(await actionArms(), "git");
         expect(Object.keys(arm.properties ?? {}).sort()).toEqual(
           [
@@ -644,7 +644,7 @@ describe("MCP Tools", () => {
         );
       });
 
-      it("describes the git arm with its five operations, a fetch's refspecs and the working directory a clone needs behind a daemon (B9)", async () => {
+      it("describes the git arm with its five operations, a fetch's refspecs and the working directory a clone needs behind a daemon", async () => {
         const tool = (await listTools(server)).find((t) => t.name === "use_secret");
         const action = (tool as InMemoryToolDescriptor).inputSchema.properties?.action as
           { description?: string } | undefined;
@@ -759,7 +759,7 @@ describe("MCP Tools", () => {
       expect(engine.useSecret).not.toHaveBeenCalled();
     });
 
-    it("refuses a process env_var of __proto__ at the schema boundary (validation refusal, S11)", async () => {
+    it("refuses a process env_var of __proto__ at the schema boundary (validation refusal)", async () => {
       const result = await callTool(server, "use_secret", {
         handle: "secret://my-key",
         action: { type: "process", command: "gh", env_var: "__proto__" },
@@ -827,12 +827,12 @@ describe("MCP Tools", () => {
       expect(data.messages[0]).toContain("[REDACTED]");
     });
 
-    // I13 (test-review-2026-10-09): a valid action per v1.3 context reaches the
+    // A valid action per v1.3 context reaches the
     // engine as the client sent it — every schema default spelled out, so the
     // parsed action equals the input — and the sanitized result keeps its
     // context's shape: no value field, the endpoint-authored strings redacted.
     // Every host is a loopback literal; the mock engine never connects.
-    describe("v1.3 contexts dispatched verbatim (I13)", () => {
+    describe("v1.3 contexts dispatched verbatim", () => {
       const LEAK = "Bearer eyJhbGciOiJIUzI1NiJ9.i13-leak.signature";
 
       async function dispatch(
@@ -979,10 +979,10 @@ describe("MCP Tools", () => {
       });
     });
 
-    // B9 (M6): the git operations fetch and ls-remote reach the engine as the
+    // M6: the git operations fetch and ls-remote reach the engine as the
     // client sent them, a fetch's refspecs included; the listing an ls-remote
     // returns comes back unchanged. The mock engine never connects.
-    describe("git fetch and ls-remote dispatched verbatim (B9)", () => {
+    describe("git fetch and ls-remote dispatched verbatim", () => {
       const LISTING =
         "89e6c64ea37d3a40c03b05d08ea2c8c39c68944d\tHEAD\n" +
         "89e6c64ea37d3a40c03b05d08ea2c8c39c68944d\trefs/heads/main\n";
@@ -1083,15 +1083,12 @@ describe("MCP Tools", () => {
         args: { name: "new-key", type: "certificate", project: "prod" },
         command: "harpoc secret set new-key --type certificate --project prod",
       },
-    ])(
-      "$label: the pending hint is the command that sets the value (F2)",
-      async ({ args, command }) => {
-        const result = await callTool(server, "create_secret", args);
-        const data = JSON.parse(getToolText(result));
-        expect(data.status).toBe("pending");
-        expect(data.message).toBe(`Secret created. Set the value with: ${command}`);
-      },
-    );
+    ])("$label: the pending hint is the command that sets the value", async ({ args, command }) => {
+      const result = await callTool(server, "create_secret", args);
+      const data = JSON.parse(getToolText(result));
+      expect(data.status).toBe("pending");
+      expect(data.message).toBe(`Secret created. Set the value with: ${command}`);
+    });
 
     it.each([
       {
@@ -1120,7 +1117,7 @@ describe("MCP Tools", () => {
         command: 'harpoc secret set --type certificate --project proj "--" -p',
       },
     ])(
-      '$label: a name that begins with - is printed after a quoted "--", the options first (C-5, M2-R1)',
+      '$label: a name that begins with - is printed after a quoted "--", the options first',
       async ({ args, command }) => {
         const result = await callTool(server, "create_secret", args);
         const data = JSON.parse(getToolText(result));
@@ -1146,7 +1143,7 @@ describe("MCP Tools", () => {
         command: 'harpoc secret set --type certificate --project "--" "--" "--"',
       },
     ])(
-      '$label: a name or project that is exactly -- is printed as "--" (C-14)',
+      '$label: a name or project that is exactly -- is printed as "--"',
       async ({ args, command }) => {
         const result = await callTool(server, "create_secret", args);
         const data = JSON.parse(getToolText(result));
@@ -1155,7 +1152,7 @@ describe("MCP Tools", () => {
       },
     );
 
-    it("passes project to engine; the MCP SDK strips an undeclared top-level key such as a legacy injection config (REST refuses it — R10/A5)", async () => {
+    it("passes project to engine; the MCP SDK strips an undeclared top-level key such as a legacy injection config (REST refuses it)", async () => {
       await callTool(server, "create_secret", {
         name: "new-key",
         type: "api_key",
@@ -1165,7 +1162,7 @@ describe("MCP Tools", () => {
 
       expect(engine.createSecret).toHaveBeenCalledWith(
         expect.objectContaining({ name: "new-key", type: "api_key", project: "prod" }),
-        // Tokenless (local full-access) mode passes the synthetic tokenless-stdio caller (R4/E78b) — attribution-only, exempt like an admin-scoped user token.
+        // Tokenless (local full-access) mode passes the synthetic tokenless-stdio caller — attribution-only, exempt like an admin-scoped user token.
         expect.objectContaining({
           principal_type: "user",
           principal_id: "tokenless-stdio",
@@ -1208,7 +1205,7 @@ describe("MCP Tools", () => {
       expect(engine.createSecret).toHaveBeenCalledTimes(1);
     });
 
-    // M10b: every call opens a URL-mode value collector (a loopback listener
+    // Every call opens a URL-mode value collector (a loopback listener
     // plus a timer). Only the very generous global tier applied, so the
     // per-secret tier is now bucketed by the requested name.
     it("is bucketed by name in the per-secret rate-limit tier", () => {
@@ -1275,7 +1272,7 @@ describe("MCP Tools", () => {
     it.each(
       GRANTS.flatMap((g) => ["a b", "x;y", "$(z)", "-x"].map((clientId) => ({ ...g, clientId }))),
     )(
-      "$grant: a client_id of $clientId is not a plain word and is printed as <client-id> (C-5)",
+      "$grant: a client_id of $clientId is not a plain word and is printed as <client-id>",
       async ({ grant, lead, flags, clientId }) => {
         expect(await hintOf(grant, "gh", clientId)).toBe(
           `${lead} gh ${flags} --client-id <client-id>`,
@@ -1304,7 +1301,7 @@ describe("MCP Tools", () => {
         { ...g, secretName: "--help", clientId: "a b", printed: "<client-id>" },
       ]),
     )(
-      '$grant: a name of $secretName that begins with - is printed after a quoted "--", the options first (C-5, M2-R1)',
+      '$grant: a name of $secretName that begins with - is printed after a quoted "--", the options first',
       async ({ grant, lead, flags, secretName, clientId, printed }) => {
         expect(await hintOf(grant, secretName, clientId)).toBe(
           `${lead} ${flags} --client-id ${printed} "--" ${secretName}`,
@@ -1406,22 +1403,19 @@ describe("MCP Tools", () => {
           },
         ].map((row) => ({ ...g, ...row }));
       }),
-    )(
-      "$grant: $label prints every option the flow set (C-14)",
-      async ({ grant, lead, extra, tail }) => {
-        const result = await callTool(server, "start_oauth_flow", {
-          name: "gh",
-          provider: "github",
-          grant_type: grant,
-          client_id: "cid",
-          ...extra,
-        });
-        expect(result.isError ?? false).toBe(false);
-        expect((JSON.parse(getToolText(result)) as { message: string }).message).toBe(
-          `${lead} ${tail}`,
-        );
-      },
-    );
+    )("$grant: $label prints every option the flow set", async ({ grant, lead, extra, tail }) => {
+      const result = await callTool(server, "start_oauth_flow", {
+        name: "gh",
+        provider: "github",
+        grant_type: grant,
+        client_id: "cid",
+        ...extra,
+      });
+      expect(result.isError ?? false).toBe(false);
+      expect((JSON.parse(getToolText(result)) as { message: string }).message).toBe(
+        `${lead} ${tail}`,
+      );
+    });
   });
 
   describe("rotate_secret", () => {
@@ -1636,7 +1630,7 @@ describe("MCP Tools", () => {
       };
     }
 
-    it("includes oauth_refresh_needed and certificates_nearing_renewal with the exact D5 key sets", async () => {
+    it("includes oauth_refresh_needed and certificates_nearing_renewal with their exact key sets", async () => {
       (engine.getExpiringOAuthTokenStatuses as ReturnType<typeof vi.fn>).mockReturnValue([
         oauthItem(),
       ]);
@@ -1856,7 +1850,7 @@ describe("MCP Tools", () => {
 
       const allowed = await callTool(srv, "create_secret", { name: "api-new", type: "api_key" });
       expect(allowed.isError).not.toBe(true);
-      // L3: the create row is attributed to the requesting principal — it read
+      // The create row is attributed to the requesting principal — it read
       // as a NULL-principal trusted-local operation before.
       expect(engine.createSecret).toHaveBeenCalledWith(
         expect.objectContaining({ name: "api-new" }),

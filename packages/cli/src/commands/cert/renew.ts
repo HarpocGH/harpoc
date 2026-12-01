@@ -71,7 +71,7 @@ export function registerCertRenewCommand(cert: Command): void {
 
           const manager = new CertManager(engine);
           // The caller threads into every engine read and the write, so
-          // per-secret access policies apply to a token-bearing renewal (V1);
+          // per-secret access policies apply to a token-bearing renewal;
           // omitting it is the trusted local path the scheduler uses.
           const status = await manager.renewCertificate(secretId, {
             httpPort,

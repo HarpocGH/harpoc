@@ -1,6 +1,6 @@
 // The package's library entry (`exports["."]`): `index.ts` is the `harpoc-mcp`
 // binary only, so `harpoc-mcp --url` loads none of the engine modules these
-// re-exports pull in (B1).
+// re-exports pull in.
 export { createMcpServer, createStdioServerFactory } from "./server.js";
 export type { CreateMcpServerOptions } from "./server.js";
 export { startMcpHttpServer, DEFAULT_MCP_HTTP_PORT } from "./http.js";

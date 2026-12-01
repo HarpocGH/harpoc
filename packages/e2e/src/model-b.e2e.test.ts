@@ -17,12 +17,12 @@ import {
 import { expectAbsent } from "@harpoc/test-utils";
 
 /**
- * Deployment model B's evidence (design § 6 ch6 rows, tranche B6): the built
+ * Deployment model B's evidence (design § 6 ch6 rows): the built
  * CLI daemon as the vault user — headless, memory mode, a fake
  * `$CREDENTIALS_DIRECTORY` — and the agent user's own curl, ssh and container
  * driving REST, the egress proxy and the agent socket; the negative control is
  * model A in process. Outcomes are compared against
- * `preregistration-model-b.json`, committed before the run (DB-15), and every
+ * `preregistration-model-b.json`, committed before the run, and every
  * record goes to `evidence/run-b.jsonl` with the calls it was judged on.
  *
  * Linux only: `sudo -n -u`, `/proc/<pid>/environ` and POSIX ownership. The

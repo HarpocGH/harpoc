@@ -173,7 +173,7 @@ describe("createEngine", () => {
     expect(engine).toBeInstanceOf(VaultEngine);
   });
 
-  it("wires the job-wrapper warning seam to console.error (2026-09-10)", async () => {
+  it("wires the job-wrapper warning seam to console.error", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       createEngine(tempDir);
@@ -224,7 +224,7 @@ describe("loadUnlockedEngine", () => {
     await expectVaultError(() => loadUnlockedEngine(tempDir), ErrorCode.VAULT_LOCKED);
   });
 
-  it("in memory mode installs the administrator's session and leaves its file on lock (B5)", async () => {
+  it("in memory mode installs the administrator's session and leaves its file on lock", async () => {
     const dbPath = join(tempDir, VAULT_DB_NAME);
     const sessionPath = join(tempDir, "session.json");
     const setupEngine = new VaultEngine({ dbPath, sessionPath });
@@ -319,7 +319,7 @@ describe("unlockEngineWithKey", () => {
     }
   });
 
-  it("in memory mode unlocks a real sealed vault from its key and writes no session file (B5)", async () => {
+  it("in memory mode unlocks a real sealed vault from its key and writes no session file", async () => {
     const dbPath = join(tempDir, VAULT_DB_NAME);
     const sessionPath = join(tempDir, "session.json");
     const setupEngine = new VaultEngine({ dbPath, sessionPath });
@@ -371,7 +371,7 @@ describe("resolveSecretId", () => {
     await expectVaultError(() => resolveSecretId(engine, "secret://any"), ErrorCode.VAULT_LOCKED);
   });
 
-  it("a failed probe with a caller leaves an attributed secret.read row (D2b)", async () => {
+  it("a failed probe with a caller leaves an attributed secret.read row", async () => {
     const dbPath = join(tempDir, VAULT_DB_NAME);
     const sessionPath = join(tempDir, "session.json");
     const engine = new VaultEngine({ dbPath, sessionPath });
@@ -401,7 +401,7 @@ describe("resolveSecretId", () => {
     await engine.destroy();
   });
 
-  it("a failed probe lands under the event type the command passes (D2b)", async () => {
+  it("a failed probe lands under the event type the command passes", async () => {
     const dbPath = join(tempDir, VAULT_DB_NAME);
     const sessionPath = join(tempDir, "session.json");
     const engine = new VaultEngine({ dbPath, sessionPath });

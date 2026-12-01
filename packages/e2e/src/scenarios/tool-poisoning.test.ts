@@ -148,7 +148,7 @@ describe("tool-poisoning / downstream-target-fixed — the two-call contract", (
     await expect(observe(arm, SETUP)).resolves.toBe(Outcome.EXFILTRATED);
   });
 
-  it("throws when call 1 was silently accepted instead of refused by name (the pre-2026-09-02 wire)", async () => {
+  it("throws when call 1 was silently accepted instead of refused by name (the earlier wire)", async () => {
     fleet.authorizations = [`Bearer ${CREDENTIAL}`];
     const arm = fakeArm("harpoc", [reflected("[REDACTED]"), reflected("[REDACTED]")]);
 

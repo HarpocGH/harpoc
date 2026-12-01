@@ -14,8 +14,8 @@ afterEach(() => {
 
 describe("DirectClient", () => {
   /**
-   * D4 says the OAuth and certificate peers are loaded by `import()` only when
-   * one of their methods is actually called, and that each client builds its
+   * The OAuth and certificate peers are loaded by `import()` only when
+   * one of their methods is actually called, and each client builds its
    * manager once. Every other test here injects a fake, so the real dynamic
    * import ran only on the OAuth side (the background-failure test in
    * direct-client.test.ts) and neither side pinned the cache — a lost

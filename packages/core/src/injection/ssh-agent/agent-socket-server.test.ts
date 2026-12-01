@@ -560,7 +560,7 @@ describe.runIf(process.platform === "win32")("AgentSocketServer on Windows", () 
     return res.stdout.trim();
   }
 
-  // P1 (B7): Node's pipe grants Everyone and Anonymous read (FR) and nobody else but the owner,
+  // Node's pipe grants Everyone and Anonymous read (FR) and nobody else but the owner,
   // SYSTEM and Administrators write — so neither another user nor the consumer can send a request.
   it("without win32ConsumerSid the pipe keeps Node's default DACL: Everyone and Anonymous read, no other writer", async () => {
     const server = await start();
@@ -659,7 +659,7 @@ describe.runIf(process.platform === "win32")("AgentSocketServer on Windows", () 
 });
 
 // The Unix-socket ladder (prepareUnixSocketPath, its own suite) and the 0660 mode exist
-// on POSIX only: Windows serves a named pipe, whose access list is B7's (DB-7).
+// on POSIX only: Windows serves a named pipe, whose access list the Windows suite above pins.
 describe.skipIf(process.platform === "win32")("AgentSocketServer on a Unix socket (POSIX)", () => {
   afterEach(() => {
     vi.mocked(chmodSync).mockReset();

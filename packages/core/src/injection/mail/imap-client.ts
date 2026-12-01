@@ -18,7 +18,7 @@ import type { SmtpAuth } from "./smtp-client.js";
  * client-authored tokens (command names, flags) only and is refused if it
  * carries whitespace or control bytes.
  *
- * IMAP is implicit-TLS only (spec §4.2): the socket is TLS from the first byte,
+ * IMAP is implicit-TLS only: the socket is TLS from the first byte,
  * dialing the SSRF-pinned `address` while verifying the certificate against the
  * logical `host`. The reader is a state machine toggling between line mode and
  * literal-countdown mode; per-line, per-literal and per-session byte caps bound
@@ -709,7 +709,7 @@ export class ImapClient {
    * capability set and reads CAPABILITY a second time. RFC 3501 6.1.1 lets a
    * server's capability set change once the session is authenticated (Gmail
    * advertises MOVE and UIDPLUS only post-login), so the pre-authentication
-   * set is not the set `move` may decide on: E83's refusal would otherwise
+   * set is not the set `move` may decide on: its refusal would otherwise
    * claim a server "advertises neither" on evidence it had already
    * superseded. The cost is one extra round trip per connection; parsing the
    * `[CAPABILITY ...]` response code of the tagged LOGIN/AUTHENTICATE OK
@@ -849,7 +849,7 @@ export class ImapClient {
    * <set>`, scoped to exactly the just-copied UIDs. Both decisions read the
    * authenticated capability set `connect` re-reads after login, never the
    * greeting's. A server advertising neither capability there is refused
-   * before any command (E83, 2026-09-04): IMAP
+   * before any command: IMAP
    * has no way to scope a plain `EXPUNGE`, and a blanket one would destroy
    * every `\Deleted` message in the mailbox — the caller's own or a concurrent
    * session's — as collateral damage. The refusal points at `copy`, which the

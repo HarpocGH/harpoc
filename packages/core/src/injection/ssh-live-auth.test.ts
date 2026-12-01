@@ -15,7 +15,7 @@ import { buildSshEnv, sshHardeningArgs, writeIdentityFile, writeKnownHosts } fro
  * Live SSH authentication e2e (thesis §4.5.7): the real OpenSSH client, driven
  * with the exact production hardening argv and clean environment, authenticates
  * against a real SSH server with the key held ONLY by the in-process ephemeral
- * agent. The M13 spawn suites pin the argv the injectors assemble; this suite
+ * agent. The spawn suites pin the argv the injectors assemble; this suite
  * pins that the argv actually authenticates — the two failure modes it exists
  * for (IdentitiesOnly=yes starving an agent-only identity; ssh.exe dying
  * without ProgramData) were invisible to every argv-level assertion.
@@ -41,8 +41,8 @@ const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "
 const USER_KEY_PEM = readFileSync(join(FIXTURES, "ed25519_openssh"), "utf8");
 
 // A CI leg that provisions an ssh client exports HARPOC_REQUIRE_PLATFORM_TESTS
-// including "ssh-live": the client going missing is then a FAILURE, not a skip
-// (review T3 pattern). Local dev without ssh on PATH skips.
+// including "ssh-live": the client going missing is then a FAILURE, not a skip.
+// Local dev without ssh on PATH skips.
 it("ssh-live tier: required legs fail instead of skipping when ssh is unresolvable", () => {
   if (SSH === null && tierRequired("ssh-live")) {
     throw new Error(

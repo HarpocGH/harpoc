@@ -66,7 +66,7 @@ describe("AuditQuery", () => {
     expect(events[0]?.event_type).toBe("vault.unlock");
   });
 
-  it("excludeEventType drops the rows of that type (A-9)", () => {
+  it("excludeEventType drops the rows of that type", () => {
     logger.log({ eventType: AuditEventType.VAULT_READ });
     logger.log({ eventType: AuditEventType.VAULT_UNLOCK });
 

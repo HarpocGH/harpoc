@@ -65,7 +65,7 @@ const PROCESS_ACTION: UseSecretAction = {
   env_var: "SECRET",
 };
 
-describe("use_secret success-row attribution (V2 end-to-end)", () => {
+describe("use_secret success-row attribution (end-to-end)", () => {
   it("a caller-attributed use stamps principal, session and interface on the injector-written success row", async () => {
     await makeProcessSecret("attr-proc");
     await grantTo("attr-proc", "alice", ["use"]);
@@ -82,7 +82,7 @@ describe("use_secret success-row attribution (V2 end-to-end)", () => {
     expect(row?.detail?.context).toBe("process");
   });
 
-  it("a trusted-local use keeps NULL principal columns and no interface, but carries the session (D4 pin)", async () => {
+  it("a trusted-local use keeps NULL principal columns and no interface, but carries the session", async () => {
     await makeProcessSecret("local-proc");
     await engine.useSecret("secret://local-proc", PROCESS_ACTION);
 
@@ -152,7 +152,7 @@ describe("engine-row interface stamping", () => {
   });
 });
 
-describe("interface is never load-bearing for policy matching (D3 pin)", () => {
+describe("interface is never load-bearing for policy matching", () => {
   it("grant and deny outcomes are identical with and without the interface tag", async () => {
     await makeProcessSecret("iface-neutral");
     const secretId = await engine.resolveSecretId("secret://iface-neutral");
@@ -184,7 +184,7 @@ describe("interface is never load-bearing for policy matching (D3 pin)", () => {
   });
 });
 
-describe("ip_address from the caller's socket peer (E75i)", () => {
+describe("ip_address from the caller's socket peer", () => {
   const PEER_CALLER: CallerContext = {
     ...REST_CALLER,
     remote_address: "10.0.0.7",

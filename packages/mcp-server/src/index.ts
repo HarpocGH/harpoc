@@ -27,7 +27,7 @@ import { installSignalLatch } from "./signal-latch.js";
 import type { SignalLatch } from "./signal-latch.js";
 
 // The `harpoc-mcp` binary only — the library entry is `lib.ts`. Nothing on
-// this static graph loads the engine: `--url` runs without it (B1).
+// this static graph loads the engine: `--url` runs without it.
 export {};
 
 function resolveVaultDir(vaultDirOption?: string): string {
@@ -44,7 +44,7 @@ const settle = (step: () => unknown): Promise<unknown> =>
 
 async function main(): Promise<void> {
   // First, before argv: a stop that lands anywhere in the start-up meets a
-  // handler, never the signal's default disposition (D8, 2026-09-07).
+  // handler, never the signal's default disposition.
   const latch = installSignalLatch();
   const { values } = parseArgs({
     options: {
@@ -62,7 +62,7 @@ async function main(): Promise<void> {
   });
 
   // `--token` is declared only to be refused: under `strict: false` an
-  // undeclared flag would be swallowed and the JWT silently ignored (R9/A10).
+  // undeclared flag would be swallowed and the JWT silently ignored.
   if (values.token !== undefined) {
     process.stderr.write(
       "Error: --token was removed: pass the launch token via the HARPOC_TOKEN environment variable or --token-file <path> — command-line arguments are visible to other local processes.\n",
@@ -90,7 +90,7 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  // `--url` is the REST bridge (B1): stdio in, REST out, no engine — so the
+  // `--url` is the REST bridge: stdio in, REST out, no engine — so the
   // flags that reach for a vault, a listener or the waiver are refused here.
   const urlOption = parseUrlOption(values.url);
   if (!urlOption.ok) {
@@ -156,7 +156,7 @@ async function main(): Promise<void> {
   }
   const host = (values.host as string | undefined) ?? "127.0.0.1";
   // Refused here, before the vault opens, for the same reason as the port:
-  // a misconfigured listener must not cost a session (R11/D61).
+  // a misconfigured listener must not cost a session.
   if (values.http) {
     try {
       assertBindAllowed(host, parsedHosts.hosts);
@@ -195,7 +195,7 @@ async function main(): Promise<void> {
   const sessionPath = join(vaultDir, SESSION_FILE_NAME);
 
   // The engine path's modules load here, past every refusal — never on the
-  // bridge path, whose process must not resolve `@harpoc/core` (B1).
+  // bridge path, whose process must not resolve `@harpoc/core`.
   const [{ VaultEngine }, { startMcpHttpServer }, { createStdioServerFactory }] = await Promise.all(
     [import("@harpoc/core"), import("./http.js"), import("./server.js")],
   );
@@ -232,14 +232,14 @@ async function main(): Promise<void> {
   const tokenless = allowTokenless;
   let close: () => Promise<void>;
   // `harpoc-mcp` serves two of the three transports; `rest` is the CLI's.
-  // The narrowing is deliberate (R21/D1) — the union is shared, the subset
+  // The narrowing is deliberate — the union is shared, the subset
   // is local.
   let transport: Extract<ServerTransport, "stdio" | "http">;
   let boundPort: number | undefined;
   let banner: string;
   let shuttingDown = false;
 
-  // The stop row mirrors the start row (R4/D67). A sealed vault cannot take
+  // The stop row mirrors the start row. A sealed vault cannot take
   // it, and a stop that cannot be recorded must not block the stop.
   const shutdown = async (trigger: ServerStopTrigger, code = 0): Promise<void> => {
     if (shuttingDown) return;
@@ -280,7 +280,7 @@ async function main(): Promise<void> {
     banner = `Harpoc MCP server listening on http://${host}:${httpServer.port}${httpServer.endpoint} (Streamable HTTP)\n`;
   } else {
     // The launch token arrives through --token-file or the ambient
-    // HARPOC_TOKEN (the file wins) — never argv (R9/A10). It is only read for
+    // HARPOC_TOKEN (the file wins) — never argv. It is only read for
     // stdio — a profile-set variable must not affect --http, which
     // authenticates per request.
     const factory = createStdioServerFactory({
@@ -314,7 +314,7 @@ async function main(): Promise<void> {
 }
 
 /**
- * `harpoc-mcp --url <base> --token-file <path>` (B1): the stdio transport in
+ * `harpoc-mcp --url <base> --token-file <path>`: the stdio transport in
  * front of the REST server, holding no engine and no session — so it writes
  * no `server.start` row; the REST server's own rows record every request it
  * forwards. The stop is the stdio server's: stdin EOF or a stop signal, then

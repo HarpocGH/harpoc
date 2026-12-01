@@ -21,8 +21,7 @@ export function captureEnv() {
   // Without this the commit stamp is defeatable in silence: a run against a
   // modified tree stamps a SHA that does not contain the code it measured and
   // reads exactly like a clean run. Same reasoning as the evidence records'
-  // `dirty` field (E2E Phase 3 review, F8); an unanswerable question reports
-  // the unsafe answer.
+  // `dirty` field; an unanswerable question reports the unsafe answer.
   let repoDirty = true;
   try {
     repoDirty =

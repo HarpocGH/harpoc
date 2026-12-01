@@ -201,7 +201,7 @@ describe("ScopeGuard", () => {
     });
   });
 
-  describe("onRefusal (D2g)", () => {
+  describe("onRefusal", () => {
     const build = (
       overrides: Partial<VaultApiToken>,
       seen: Mock<(operation: string, reason: ScopeRefusalReason) => void>,
@@ -350,7 +350,7 @@ describe("caller (engine-level policy enforcement)", () => {
     expect(guard.caller?.interface).toBe("mcp-http");
   });
 
-  it("without a token is the synthetic tokenless-stdio caller — attribution-only, admin-scoped (R4/E78b)", () => {
+  it("without a token is the synthetic tokenless-stdio caller — attribution-only, admin-scoped", () => {
     const guard = new ScopeGuard(null);
     expect(guard.caller).toEqual({
       principal_type: "user",
@@ -360,7 +360,7 @@ describe("caller (engine-level policy enforcement)", () => {
     });
   });
 
-  it("carries the socket peer into the caller, only when given (E75i)", () => {
+  it("carries the socket peer into the caller, only when given", () => {
     const token = makeToken({ sub: "alice" });
     const withPeer = new ScopeGuard(token, "mcp-http", undefined, "127.0.0.1");
     expect(withPeer.caller.remote_address).toBe("127.0.0.1");
@@ -377,7 +377,7 @@ describe("caller (engine-level policy enforcement)", () => {
   });
 });
 
-// H7 + T5: the stdio transport verifies its launch token once, at construction.
+// The stdio transport verifies its launch token once, at construction.
 // Both mid-session rechecks — expiry and revocation — therefore live here, and
 // each must be able to stop a call on a running server.
 describe("ScopeGuard mid-session token rechecks", () => {

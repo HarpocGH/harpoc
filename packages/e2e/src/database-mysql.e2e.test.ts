@@ -14,9 +14,10 @@ const PASSWORD = "e2e-mysql-pw";
 const DB_SECRET = `${MYSQL.user}:${MYSQL.password}`;
 
 /**
- * A second engine, because M3 is specifically a `mysql2` behaviour: it replaces
- * `checkServerIdentity` with a no-op unless `verifyIdentity` is set. A mocked
- * driver cannot exhibit that — only a real handshake can.
+ * A second engine, because the skipped identity check is specifically a
+ * `mysql2` behaviour: it replaces `checkServerIdentity` with a no-op unless
+ * `verifyIdentity` is set. A mocked driver cannot exhibit that — only a real
+ * handshake can.
  */
 describe("database context — live MySQL over fixture TLS", () => {
   let vault: HarnessVault;

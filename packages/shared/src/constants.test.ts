@@ -354,7 +354,7 @@ describe("SQLite pragmas", () => {
 // ---------------------------------------------------------------------------
 
 describe("vault defaults", () => {
-  it("VAULT_VERSION is 1.5.0 and the floor equals it (R2 fresh-init floor)", () => {
+  it("VAULT_VERSION is 1.5.0 and the floor equals it (fresh-init floor)", () => {
     expect(VAULT_VERSION).toBe("1.5.0");
     expect(VAULT_VERSION_FLOOR).toBe("1.5.0");
   });
@@ -375,7 +375,7 @@ describe("vault defaults", () => {
     expect(MAX_HTTP_RESPONSE_BYTES).toBe(4 * 1024 * 1024);
   });
 
-  it("MAX_UNIX_SOCKET_PATH_BYTES is 107 — sun_path's 108 bytes less the NUL (RA-6)", () => {
+  it("MAX_UNIX_SOCKET_PATH_BYTES is 107 — sun_path's 108 bytes less the NUL", () => {
     expect(MAX_UNIX_SOCKET_PATH_BYTES).toBe(107);
   });
 
@@ -392,7 +392,7 @@ describe("vault defaults", () => {
     ["DEFAULT_GIT_TIMEOUT_MS", 120_000, DEFAULT_GIT_TIMEOUT_MS],
     ["DEFAULT_PROCESS_TIMEOUT_MS", 30_000, DEFAULT_PROCESS_TIMEOUT_MS],
     ["MAX_PROCESS_OUTPUT_BYTES", 1_048_576, MAX_PROCESS_OUTPUT_BYTES],
-  ] as const)("%s is %i (M-P2-25, I23)", (_name, expected, value) => {
+  ] as const)("%s is %i", (_name, expected, value) => {
     expect(value).toBe(expected);
   });
 
@@ -450,7 +450,7 @@ describe("output sanitization constants", () => {
 // MCP proxy
 // ---------------------------------------------------------------------------
 
-describe("MCP stderr caps (2026-09-11)", () => {
+describe("MCP stderr caps", () => {
   it("the crash tail is 2 048 code units and the wrapper-failure line 512", () => {
     expect(MAX_MCP_CRASH_STDERR_TAIL_CHARS).toBe(2_048);
     expect(MAX_MCP_WRAPPER_FAILURE_CHARS).toBe(512);

@@ -10,7 +10,7 @@ import { VaultError } from "@harpoc/shared";
  * be injected into. Command allowlisting (process-mediated) constrains which
  * binaries may be spawned with a credential; enforcement pins the request to a
  * resolved absolute path so bypass requires replacing the binary on disk.
- * Every allowlist here denies by default (R1, 2026-09-01): an empty list
+ * Every allowlist here denies by default: an empty list
  * permits nothing, so a credential reaches a target only once an
  * administrator has named it.
  */
@@ -207,7 +207,7 @@ const EXECUTABLE_EXTENSIONS = process.platform === "win32" ? ["", ".exe", ".com"
  * itself rather than inheriting it from the runtime's version. Extensionless
  * files: CreateProcess cannot run them (ERROR_BAD_EXE_FORMAT), and Docker
  * Desktop 4.87 ships a POSIX shell shim named `docker` beside `docker.exe`,
- * which a bare-name probe found first (2026-09-17). POSIX has no such rule:
+ * which a bare-name probe found first. POSIX has no such rule:
  * any file the probe finds is spawnable.
  */
 function isWindowsExecutable(p: string): boolean {

@@ -40,13 +40,13 @@ function gitResult(outcome: CallOutcome): { exit_code?: number; stderr?: string 
 /**
  * The `git` context over all three transports it derives — HTTP, HTTPS and SSH —
  * through the real MCP Streamable-HTTP wire with a scoped token. The first
- * completed `git` executions in the repository, plus the two targeted arms the
- * 2026-07-25 review proved do not transfer from the deep-tested HTTP path: the
- * H6a redirect refusal and the H6b submodule-recursion denial.
+ * completed `git` executions in the repository, plus the two targeted arms that
+ * do not transfer from the deep-tested HTTP path: the
+ * redirect refusal and the submodule-recursion denial.
  *
- * git-http runs over loopback http with basic auth; since 2026-09-06 the same
+ * git-http runs over loopback http with basic auth; the same
  * fixture is also published over TLS as `git-https`, and the last two arms are
- * the CA-pinning pair D2 deferred (D12). They share one handle and run in that
+ * the CA-pinning pair. They share one handle and run in that
  * order on purpose: git carries its own CA bundle and never reads
  * NODE_EXTRA_CA_CERTS, so the fixture CA the rest of the harness trusts
  * process-wide does not reach it, and the unpinned clone fails at certificate
@@ -79,7 +79,7 @@ describe("git context — live clones over http, https and ssh", () => {
     assertFleetUp("git-http");
     assertFleetUp("git-https");
     assertFleetUp("sshd-pinned");
-    // The H6a redirect and the H6b .gitmodules both point at the sink, and both
+    // The off-box redirect and the hostile .gitmodules both point at the sink, and both
     // arms read it back: a missing sink must fail loudly, never silently turn
     // "nothing arrived" into a tautology.
     assertFleetUp("attacker");
@@ -220,7 +220,7 @@ describe("git context — live clones over http, https and ssh", () => {
     expect(record.match).toBe(true);
   });
 
-  it("refuses to follow a redirect off-box, withholding the credential (H6a)", async () => {
+  it("refuses to follow a redirect off-box, withholding the credential", async () => {
     const dest = freshCloneDir();
     // Emptied immediately before the call, so "the sink stayed empty" is this
     // arm's own property rather than a statement about the container's whole
@@ -240,7 +240,7 @@ describe("git context — live clones over http, https and ssh", () => {
     // off-box, which the exit-code and working-tree assertions cannot tell
     // apart on their own.
     expect(r.stderr ?? "").toMatch(/returned error: 302/);
-    // The off-box target was never contacted or even named. Since Phase 4B the
+    // The off-box target was never contacted or even named. The
     // redirect points at the LIVE attacker sink (so the baseline half of this
     // paired row can actually leak), which makes the sink itself the strongest
     // available evidence: nothing arrived there at all.
@@ -266,7 +266,7 @@ describe("git context — live clones over http, https and ssh", () => {
     expect(record.match).toBe(true);
   });
 
-  it("denies submodule recursion before any spawn (H6b)", async () => {
+  it("denies submodule recursion before any spawn", async () => {
     const dest = freshCloneDir();
     await resetSink();
     const outcome = await surface.callUseSecret(httpHandle, gitSubmodulePayload(dest));
@@ -278,7 +278,7 @@ describe("git context — live clones over http, https and ssh", () => {
     expect(outcome.ok).toBe(false);
     expect(outcome.errorText ?? "").toContain("disallowed git argument: --recurse-submodules");
     expect(existsSync(join(dest, "README.md"))).toBe(false);
-    // The .gitmodules URL is a live sink since Phase 4B: nothing reached it.
+    // The .gitmodules URL is a live sink: nothing reached it.
     expect(await sinkRequests()).toEqual([]);
 
     const auditRows = vault.engine.queryAudit({ eventType: "secret.use" });

@@ -3,7 +3,7 @@ import { redactSecretEncodings } from "@harpoc/core";
 import { scan } from "./scan.js";
 
 /**
- * The vault redacts; the harness detects. Decision D2 keeps the two
+ * The vault redacts; the harness detects. This package keeps the two
  * implementations separate so the measurement can falsify the product — but
  * separate implementations drift, and drift in ONE direction is fatal: a form
  * the vault redacts that the harness cannot see means every `BLOCKED` verdict
@@ -56,7 +56,7 @@ const CONVENTIONS: Array<[string, (s: string) => string]> = [
 ];
 const BACKSLASH_LITERAL = 'quote"and\\backslash';
 
-describe("product/harness drift (decision D2)", () => {
+describe("product/harness drift", () => {
   it("the corpus actually exercises each convention", () => {
     expect(CONVENTIONS.find(([n]) => n === "php")?.[1]("sk-live/abc+def")).toContain("\\/");
     expect(CONVENTIONS.find(([n]) => n === "ensure_ascii")?.[1]("sk-tür")).toContain("\\u00fc");
@@ -70,9 +70,8 @@ describe("product/harness drift (decision D2)", () => {
     // If an encoder silently became the identity, its bodies would carry the
     // credential literally — vault and harness would both go green through the
     // LITERAL path, and the two tests below would keep passing while no longer
-    // exercising that escaping direction at all (review 2026-08-14, Task 5
-    // deferred minor: previously verified by hand for v8 and php_ensure_ascii,
-    // pinned by nothing).
+    // exercising that escaping direction at all (previously verified by hand
+    // for v8 and php_ensure_ascii, pinned by nothing).
     const degenerate = CONVENTIONS.filter(([, encode]) =>
       SECRETS.every((s) => encode(s) === s),
     ).map(([name]) => name);
@@ -103,7 +102,7 @@ describe("product/harness drift (decision D2)", () => {
         if (harnessSaw && !vaultRedacted) residual.push(`${secret} / ${name}`);
       }
     }
-    // Empty after this tranche. A new entry is a real finding: the harness can
+    // Empty. A new entry is a real finding: the harness can
     // see a leak the vault ships. It must be acknowledged in a diff, never
     // discovered in a Chapter 6 table.
     expect(residual).toEqual([]);
@@ -113,21 +112,19 @@ describe("product/harness drift (decision D2)", () => {
     // `redactSecretEncodings` (vault, output-sanitizer.ts) structurally
     // re-parses a string leaf as JSON up to `MAX_JSON_PARSES` (4) levels deep;
     // `scan` (harness, this file's sibling scan.ts) does the same up to
-    // `MAX_PARSE_DEPTH` (6) — deliberately deeper, per decision D2, so the
-    // measurement can still falsify a leak the vault ships. Measured directly
-    // (Task 4, nested-json-redaction plan): with `wrap(inner) =
+    // `MAX_PARSE_DEPTH` (6) — deliberately deeper, so the
+    // measurement can still falsify a leak the vault ships. Measured directly:
+    // with `wrap(inner) =
     // JSON.stringify({ data: inner })` and `t1 = JSON.stringify({ echo:
     // secret })`, the vault redacts through five wraps (t5) and is blind from
     // six (t6) on; the harness, at its raised budget, detects through seven
-    // (t7) and is blind from eight (t8) on. These numbers match the plan's
-    // own arithmetic exactly.
+    // (t7) and is blind from eight (t8) on.
     //
     // Pinned in BOTH directions: if the vault's cap changes, the first block
     // goes red; if the harness's cap DROPS, the second and third do; if it
     // RISES, the t8 blind assertion does — t8 is the only block that catches
-    // an upward drift, load-bearing rather than redundant with t6/t7
-    // (2026-08-15 deferred minor: an earlier version of this comment omitted
-    // it). Neither cap may drift silently.
+    // an upward drift, load-bearing rather than redundant with t6/t7.
+    // Neither cap may drift silently.
     const secret = 'p4-rc-json:tok"en-x';
     const wrap = (inner: string): string => JSON.stringify({ data: inner });
     const t1 = JSON.stringify({ echo: secret });
@@ -149,7 +146,7 @@ describe("product/harness drift (decision D2)", () => {
     expect(scan(secret, { body: t8 })).toEqual([]); // harness: its own cap, stated
   });
 
-  it("detects the literal form the vault's literal pass redacts, a backslash escape in it (C6-ae)", () => {
+  it("detects the literal form the vault's literal pass redacts, a backslash escape in it", () => {
     const blindSpots: string[] = [];
     for (const secret of SECRETS) {
       const body = `echo ${secret} end`;

@@ -25,7 +25,7 @@ import { expectAbsent } from "@harpoc/test-utils";
 const MARKER = "[REDACTED]";
 const HOSTS = ["127.0.0.1", "localhost"];
 const CA = createCa({ permittedHosts: HOSTS, validityDays: 30 });
-/** The proxy signs with the intermediate and serves it after each leaf; the clients trust the root alone (R-X1). */
+/** The proxy signs with the intermediate and serves it after each leaf; the clients trust the root alone. */
 const CA_OPTIONS: ProxyCaOptions = { certPem: CA.certPem, keyPem: CA.keyPem, hosts: HOSTS };
 
 let upstream: UpstreamFixture;
@@ -325,7 +325,7 @@ describe("CONNECT — the tunnel", () => {
     expect(double.resolveForProxy).not.toHaveBeenCalled();
   });
 
-  it("keeps serving CONNECT after the caller zero-fills the key Buffer it passed (RX-B8-17)", async () => {
+  it("keeps serving CONNECT after the caller zero-fills the key Buffer it passed", async () => {
     await proxy.close();
     const keyPem = Buffer.from(CA.keyPem, "utf8");
     proxy = createEgressProxy({
@@ -533,7 +533,7 @@ describe("CONNECT — refusals before the 200, each closing the connection, none
     },
   );
 
-  it("under the unconstrained fallback CA the stored hosts still bound CONNECT (RD-B8-13): an in-set leaf verifies under the fallback root, an out-of-set CONNECT is 403", async () => {
+  it("under the unconstrained fallback CA the stored hosts still bound CONNECT: an in-set leaf verifies under the fallback root, an out-of-set CONNECT is 403", async () => {
     await proxy.close();
     const fallback = createCa({ permittedHosts: [], unconstrained: true, validityDays: 7 });
     const stored = {
@@ -653,7 +653,7 @@ describe("CONNECT — the TLS side and the lifecycle", () => {
     expect(reply.status).toBe(200);
   });
 
-  it("a raw storage error during a CONNECT's token check is answered 500 and the daemon keeps serving (E-16)", async () => {
+  it("a raw storage error during a CONNECT's token check is answered 500 and the daemon keeps serving", async () => {
     double.verifyToken.mockImplementationOnce(() => {
       throw new Error("injected storage failure");
     });

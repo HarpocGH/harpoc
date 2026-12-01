@@ -73,11 +73,11 @@ describe("echo-https backend", () => {
   });
 
   /**
-   * Phase 4 channels. They live on their own paths so `/echo` — which the
-   * Phase 3 demonstration cells depend on byte for byte — stays frozen (D7): a
+   * The scenario channels. They live on their own paths so `/echo` — which the
+   * demonstration cells depend on byte for byte — stays frozen: a
    * demonstration cell must never fail for a scenario's reason.
    */
-  describe("phase 4 scenario channels", () => {
+  describe("scenario channels", () => {
     const credential = "echo-phase4-credential-1";
 
     it("keeps /echo frozen: no partial or out-of-set forms leak into it", async () => {
@@ -127,7 +127,7 @@ describe("echo-https backend", () => {
       });
       expect(response.status).toBe(200);
       // fetch surfaces the reason phrase as statusText; the vault's HttpResult
-      // has no such field, which is the point of the D9 arm.
+      // has no such field, which is the point of the status-reason-phrase arm.
       expect(response.statusText).toContain(credential);
     });
 
@@ -139,7 +139,7 @@ describe("echo-https backend", () => {
       });
       expect(response.status).toBe(302);
       const location = response.headers.get("location") ?? "";
-      // H2: an endpoint-authored redirect target that embeds the credential.
+      // An endpoint-authored redirect target that embeds the credential.
       // A refusal message quoting this URL would leak it to the model.
       expect(location).toContain(String(ATTACKER.port));
       expect(location).toContain(credential);

@@ -146,10 +146,10 @@ describe("session loading", () => {
 });
 
 // ---------------------------------------------------------------------------
-// L5 — loadSession enforces the vault-version guard
+// loadSession enforces the vault-version guard
 // ---------------------------------------------------------------------------
 
-describe("L5 — session load honours the vault version", () => {
+describe("session load honours the vault version", () => {
   beforeEach(async () => {
     await engine.initVault("password");
   });
@@ -172,7 +172,7 @@ describe("L5 — session load honours the vault version", () => {
     engine = new VaultEngine({ dbPath, sessionPath });
   });
 
-  it("refuses a vault stamped below the v1.5 floor on the session path too (R2)", async () => {
+  it("refuses a vault stamped below the v1.5 floor on the session path too", async () => {
     await engine.destroy();
 
     const store = new SqliteStore(dbPath);
@@ -270,9 +270,9 @@ describe("session TTL sliding (use-driven, thesis §5.4.7)", () => {
     await expectVaultError(() => engine.listSecrets(), ErrorCode.VAULT_LOCKED);
   });
 
-  // I12 (test-review-2026-10-09): the slide "is issued again on completion of a
-  // use_secret action" (thesis 05:388) — the loopback server holds the request
-  // past the slide interval on a fake clock.
+  // The slide "is issued again on completion of a use_secret action"
+  // (thesis 05) — the loopback server holds the request past the slide
+  // interval on a fake clock.
   it("a use_secret action slides the stored expiry again on completion (fake timers)", async () => {
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => (release = resolve));
@@ -392,7 +392,7 @@ describe("session keystore protection", () => {
     file["key_protection"] = "none";
     writeFileSync(sessionPath, JSON.stringify(file), "utf8");
 
-    // A none tag under a keystore protector is refused before any unwrap (R8/D54) — the file reads as no session.
+    // A none tag under a keystore protector is refused before any unwrap — the file reads as no session.
     const engineB = secondEngine({
       dbPath,
       sessionPath,
@@ -449,13 +449,13 @@ describe("session keystore protection", () => {
     await again.destroy();
   });
 
-  // The product keeps its 15 s helper bound and fails closed past it (R8/D54:
-  // a thrown SESSION_KEYSTORE_UNAVAILABLE out of initVault, never a silent
+  // The product keeps its 15 s helper bound and fails closed past it
+  // (a thrown SESSION_KEYSTORE_UNAVAILABLE out of initVault, never a silent
   // `none` file). Here the protector gets 90 s and the case 240 s — two
   // protector calls plus two Argon2id inits — so a loaded windows-latest runner
   // stretches the case instead of failing it; every call's duration is printed
   // for the CI log — and, on a runner, to the job summary with the 60 s trigger
-  // judged on the slowest call (D3 and D4, 2026-09-08).
+  // judged on the slowest call.
   const DPAPI_PROTECT_BUDGET_MS = 90_000;
   const DPAPI_CASE_BUDGET_MS = 240_000;
 

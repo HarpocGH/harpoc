@@ -257,7 +257,7 @@ async function servedRepository(resolvedDir: string): Promise<ServedRepository> 
 
 /**
  * The repository a resolved directory lies in, found by the vault and not by
- * git (A2, A3): the first directory upwards with a `.git` entry is its top, a
+ * git: the first directory upwards with a `.git` entry is its top, a
  * directory with a git directory's shape met before it refuses, and the git
  * directory the entry names must have that shape and hold no `.git` entry of
  * its own, so a work tree named `.git` is never served. Every failure is the
@@ -289,7 +289,7 @@ function ownPrimaryGroup(): number | undefined {
   }
 }
 
-/** The paths A5 judges, in their order; an optional one may be absent. */
+/** The paths `assertRepositoryOwned` judges, in their order; an optional one may be absent. */
 function judgedPaths(repo: ServedRepository): { path: string; optional: boolean }[] {
   return [
     { path: repo.top, optional: false },
@@ -370,7 +370,7 @@ async function targetHeld(link: string, ownGroup: number | undefined): Promise<b
 }
 
 /**
- * A5: off win32 the repository belongs to the effective user — `top`, its
+ * Off win32 the repository belongs to the effective user — `top`, its
  * `.git` entry, the git directory, its `config`, `config.worktree` and
  * `commondir`, and the common directory with its `config`, a link read itself
  * and where it leads. In a daemon no other account may write one of them (a

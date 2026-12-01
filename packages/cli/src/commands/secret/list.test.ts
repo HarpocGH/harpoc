@@ -44,9 +44,9 @@ const MIXED_VAULT = [
   info("cert-revoked", "certificate", "revoked"),
 ];
 
-// I30 (test-review-2026-10-09): getting-started documents `secret list --type`
+// getting-started documents `secret list --type`
 // and `--status`; the command filters the engine's listing client-side.
-describe("secret list — the --type and --status filters (I30)", () => {
+describe("secret list — the --type and --status filters", () => {
   let spies: CliSpies;
 
   beforeEach(() => {

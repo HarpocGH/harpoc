@@ -90,7 +90,7 @@ describe("audit --since validation", () => {
     );
   });
 
-  it("refuses a non-decimal --limit as an INVALID_INPUT envelope under --json (P1cF-4)", async () => {
+  it("refuses a non-decimal --limit as an INVALID_INPUT envelope under --json", async () => {
     await expect(run(["--limit", "0x10", "--json"])).rejects.toThrow("process.exit");
     expect(JSON.parse(String(spies.errorSpy.mock.calls[0]?.[0]))).toEqual({
       error: "INVALID_INPUT",
@@ -99,7 +99,7 @@ describe("audit --since validation", () => {
     expect(mockEngine.queryAudit).not.toHaveBeenCalled();
   });
 
-  it("--limit is parsed before the vault opens: a typo on a locked vault reports INVALID_INPUT (D1d-5)", async () => {
+  it("--limit is parsed before the vault opens: a typo on a locked vault reports INVALID_INPUT", async () => {
     vi.mocked(loadUnlockedEngine).mockRejectedValueOnce(
       new VaultError(ErrorCode.VAULT_LOCKED, "Vault is locked"),
     );
@@ -116,7 +116,7 @@ describe("audit --since validation", () => {
     }
   });
 
-  it("an invalid --since is refused as an INVALID_INPUT envelope under --json (P1cF-4)", async () => {
+  it("an invalid --since is refused as an INVALID_INPUT envelope under --json", async () => {
     await expect(run(["--since", "bogus", "--json"])).rejects.toThrow("process.exit");
     expect(JSON.parse(String(spies.errorSpy.mock.calls[0]?.[0]))).toEqual({
       error: "INVALID_INPUT",
@@ -125,7 +125,7 @@ describe("audit --since validation", () => {
     expect(mockEngine.queryAudit).not.toHaveBeenCalled();
   });
 
-  it("refuses an empty --since instead of treating it as no filter (P1c-32)", async () => {
+  it("refuses an empty --since instead of treating it as no filter", async () => {
     await expect(run(["--since", "", "--json"])).rejects.toThrow("process.exit");
     expect(JSON.parse(String(spies.errorSpy.mock.calls[0]?.[0]))).toEqual({
       error: "INVALID_INPUT",
@@ -135,8 +135,8 @@ describe("audit --since validation", () => {
   });
 });
 
-// I29 (test-review-2026-10-09): getting-started documents `audit --secret <id>`.
-describe("audit --secret (I29)", () => {
+// getting-started documents `audit --secret <id>`.
+describe("audit --secret", () => {
   let spies: CliSpies;
 
   beforeEach(() => {
@@ -165,7 +165,7 @@ describe("audit --secret (I29)", () => {
   });
 });
 
-describe("audit --exclude-event (A-9)", () => {
+describe("audit --exclude-event", () => {
   let spies: CliSpies;
 
   beforeEach(() => {
@@ -229,7 +229,7 @@ const FILTER_REFUSALS = [
   },
 ];
 
-describe("audit's filters are judged before the vault opens (C-11)", () => {
+describe("audit's filters are judged before the vault opens", () => {
   let spies: CliSpies;
 
   beforeEach(() => {
@@ -279,7 +279,7 @@ describe("audit's filters are judged before the vault opens (C-11)", () => {
     ["--event", "eventType"],
     ["--exclude-event", "excludeEventType"],
   ] as const)(
-    "every AuditEventType member passes %s and reaches queryAudit as %s (Review Focus 7)",
+    "every AuditEventType member passes %s and reaches queryAudit as %s",
     async (option, key) => {
       const members = Object.values(AuditEventType);
       for (const member of members) {
@@ -343,11 +343,11 @@ describe("audit table Principal column (by whom, thesis §4.3.4)", () => {
 });
 
 /**
- * D8/R18: `ip_address` has been on the row since E75i (2026-09-02) and in
- * `--json` since, but the table showed seven of the eight "who and from where"
- * columns. The Web UI table gains the same column in the same position.
+ * `ip_address` was on the row and in `--json`, but the table showed seven of
+ * the eight "who and from where" columns. The Web UI table gains the same
+ * column in the same position.
  */
-describe("audit table IP column (from where, E75i)", () => {
+describe("audit table IP column (from where)", () => {
   let spies: CliSpies;
 
   beforeEach(() => {
@@ -602,7 +602,7 @@ describe("audit anchor / verify --anchor", () => {
     expect(spies.stderr()).toContain("No anchorable audit chain tail");
   });
 
-  it("a tail without a link is refused as a VAULT_CORRUPTED envelope under --json (C-13)", async () => {
+  it("a tail without a link is refused as a VAULT_CORRUPTED envelope under --json", async () => {
     mockEngine.getAuditChainTail.mockReturnValue(null);
     await expect(run(["anchor", "--json"])).rejects.toThrow("process.exit");
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
@@ -688,7 +688,7 @@ describe("audit anchor / verify --anchor", () => {
     expect(mockEngine.verifyAuditChain).not.toHaveBeenCalled();
   });
 
-  it("a missing anchor file is refused as an INVALID_INPUT envelope under --json (P1cF-4)", async () => {
+  it("a missing anchor file is refused as an INVALID_INPUT envelope under --json", async () => {
     const file = join(tempDir, "nope.anchor");
     await expect(run(["verify", "--anchor", file, "--json"])).rejects.toThrow("process.exit");
     expect(JSON.parse(String(spies.errorSpy.mock.calls[0]?.[0]))).toEqual({
@@ -698,7 +698,7 @@ describe("audit anchor / verify --anchor", () => {
     expect(mockEngine.verifyAuditChain).not.toHaveBeenCalled();
   });
 
-  it("a non-JSON anchor file is refused as an INVALID_INPUT envelope under --json (P1cF-4)", async () => {
+  it("a non-JSON anchor file is refused as an INVALID_INPUT envelope under --json", async () => {
     const file = join(tempDir, "bad.anchor");
     writeFileSync(file, "not json {", "utf8");
     await expect(run(["verify", "--anchor", file, "--json"])).rejects.toThrow("process.exit");
@@ -709,7 +709,7 @@ describe("audit anchor / verify --anchor", () => {
     expect(mockEngine.verifyAuditChain).not.toHaveBeenCalled();
   });
 
-  it("JSON that is not a harpoc anchor is refused as an INVALID_INPUT envelope under --json (P1cF-4)", async () => {
+  it("JSON that is not a harpoc anchor is refused as an INVALID_INPUT envelope under --json", async () => {
     const file = join(tempDir, "wrong.anchor");
     writeFileSync(file, JSON.stringify({ hello: "world" }), "utf8");
     await expect(run(["verify", "--anchor", file, "--json"])).rejects.toThrow("process.exit");
@@ -738,73 +738,68 @@ const CHAIN_COMMANDS: Array<[string, () => Mock]> = [
   ["anchor", () => mockEngine.getAuditChainTail],
 ];
 
-describe.each(CHAIN_COMMANDS)(
-  "audit %s --token: the chain is vault-wide (C-12)",
-  (command, reads) => {
-    let spies: CliSpies;
+describe.each(CHAIN_COMMANDS)("audit %s --token: the chain is vault-wide", (command, reads) => {
+  let spies: CliSpies;
 
-    beforeEach(() => {
-      vi.clearAllMocks();
-      mockEngine.verifyAuditChain.mockReturnValue({
-        valid: true,
-        checked: 3,
-        firstBrokenId: null,
-        tail: validAnchor,
-      });
-      mockEngine.getAuditChainTail.mockReturnValue(validAnchor);
-      spies = spyCli();
-      process.exitCode = undefined;
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockEngine.verifyAuditChain.mockReturnValue({
+      valid: true,
+      checked: 3,
+      firstBrokenId: null,
+      tail: validAnchor,
     });
+    mockEngine.getAuditChainTail.mockReturnValue(validAnchor);
+    spies = spyCli();
+    process.exitCode = undefined;
+  });
 
-    afterEach(() => {
-      spies.restore();
-      process.exitCode = undefined;
-    });
+  afterEach(() => {
+    spies.restore();
+    process.exitCode = undefined;
+  });
 
-    it.each(SCOPED_CLAIMS)(
-      "refuses a %s-claimed admin token ACCESS_DENIED with one governance row before the chain is read",
-      async (_claim, claims) => {
-        mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["admin"], ...claims }));
+  it.each(SCOPED_CLAIMS)(
+    "refuses a %s-claimed admin token ACCESS_DENIED with one governance row before the chain is read",
+    async (_claim, claims) => {
+      mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["admin"], ...claims }));
 
-        await expect(run([command, "--token", "jwt-value"])).rejects.toThrow("process.exit");
+      await expect(run([command, "--token", "jwt-value"])).rejects.toThrow("process.exit");
 
-        expect(spies.exitSpy).toHaveBeenCalledWith(1);
-        expect(spies.stderr()).toContain(
-          "[ACCESS_DENIED] Access denied: governance requires an unscoped admin token",
-        );
-        expect(mockEngine.auditGovernanceRefusal).toHaveBeenCalledTimes(1);
-        expect(mockEngine.auditGovernanceRefusal).toHaveBeenCalledWith(
-          { ...ADMIN_CALLER, ...claims },
-          `audit ${command}`,
-        );
-        expect(reads()).not.toHaveBeenCalled();
-        expect(spies.logSpy).not.toHaveBeenCalled();
-      },
-    );
-
-    it("renders the refusal as the ACCESS_DENIED envelope under --json", async () => {
-      mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["admin"], project: "acme" }));
-
-      await expect(run([command, "--token", "jwt-value", "--json"])).rejects.toThrow(
-        "process.exit",
+      expect(spies.exitSpy).toHaveBeenCalledWith(1);
+      expect(spies.stderr()).toContain(
+        "[ACCESS_DENIED] Access denied: governance requires an unscoped admin token",
       );
-
-      expect(JSON.parse(String(spies.errorSpy.mock.calls[0]?.[0]))).toEqual({
-        error: "ACCESS_DENIED",
-        message: "Access denied: governance requires an unscoped admin token",
-      });
       expect(mockEngine.auditGovernanceRefusal).toHaveBeenCalledTimes(1);
+      expect(mockEngine.auditGovernanceRefusal).toHaveBeenCalledWith(
+        { ...ADMIN_CALLER, ...claims },
+        `audit ${command}`,
+      );
       expect(reads()).not.toHaveBeenCalled();
+      expect(spies.logSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  it("renders the refusal as the ACCESS_DENIED envelope under --json", async () => {
+    mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["admin"], project: "acme" }));
+
+    await expect(run([command, "--token", "jwt-value", "--json"])).rejects.toThrow("process.exit");
+
+    expect(JSON.parse(String(spies.errorSpy.mock.calls[0]?.[0]))).toEqual({
+      error: "ACCESS_DENIED",
+      message: "Access denied: governance requires an unscoped admin token",
     });
+    expect(mockEngine.auditGovernanceRefusal).toHaveBeenCalledTimes(1);
+    expect(reads()).not.toHaveBeenCalled();
+  });
 
-    it("still reads the chain for an unscoped admin token, with no governance row", async () => {
-      mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["admin"] }));
+  it("still reads the chain for an unscoped admin token, with no governance row", async () => {
+    mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["admin"] }));
 
-      await run([command, "--token", "jwt-value"]);
+    await run([command, "--token", "jwt-value"]);
 
-      expect(reads()).toHaveBeenCalledTimes(1);
-      expect(mockEngine.auditGovernanceRefusal).not.toHaveBeenCalled();
-      expect(spies.exitSpy).not.toHaveBeenCalled();
-    });
-  },
-);
+    expect(reads()).toHaveBeenCalledTimes(1);
+    expect(mockEngine.auditGovernanceRefusal).not.toHaveBeenCalled();
+    expect(spies.exitSpy).not.toHaveBeenCalled();
+  });
+});

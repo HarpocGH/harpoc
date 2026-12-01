@@ -332,7 +332,7 @@ describe("POST /api/v1/certificates/:handle/renew", () => {
     });
   });
 
-  it("probes the handle as cert.renew, not secret.read (D3)", async () => {
+  it("probes the handle as cert.renew, not secret.read", async () => {
     await post("/api/v1/certificates/my-cert/renew", {});
     expect(engine.resolveSecretId).toHaveBeenCalledWith(
       "secret://my-cert",
@@ -358,7 +358,7 @@ describe("POST /api/v1/certificates/:handle/renew", () => {
     expect(certManager.renewCertificate).not.toHaveBeenCalled();
   });
 
-  it("a bodyless POST renews (the route reads no body — B23/B24)", async () => {
+  it("a bodyless POST renews (the route reads no body)", async () => {
     const res = await app.request("/api/v1/certificates/my-cert/renew", {
       method: "POST",
       headers: AUTH,
@@ -370,7 +370,7 @@ describe("POST /api/v1/certificates/:handle/renew", () => {
     });
   });
 
-  it("a body carrying http_port is ignored — the port is a CLI affordance (B23)", async () => {
+  it("a body carrying http_port is ignored — the port is a CLI affordance", async () => {
     const res = await post("/api/v1/certificates/my-cert/renew", {
       http_port: 8080,
     });
@@ -419,7 +419,7 @@ describe("GET /api/v1/certificates/:handle/status", () => {
   });
 });
 
-// M-P3-11 (test-review-2026-10-09): the attach step of a `cert csr` secret —
+// The attach step of a `cert csr` secret —
 // the issued certificate (and its chain) handed to the engine's
 // updateCertificate; every refusal is the engine's own, mapped by the handler.
 const CHAIN_PEM = "-----BEGIN CERTIFICATE-----\nMIIFakeChain\n-----END CERTIFICATE-----\n";

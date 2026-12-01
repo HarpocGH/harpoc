@@ -97,7 +97,7 @@ afterEach(() => {
   forceJobWrapperUnavailableForTests(null);
 });
 
-describe("spawnCaptured — the job wrapper seam (D4)", () => {
+describe("spawnCaptured — the job wrapper seam", () => {
   it("consults the wrapper once with the resolved command and args, and spawns the WRAPPER", async () => {
     monitorWrap();
     const r = await spawnCaptured(NODE, ["-e", "process.stdout.write('hi'); process.exit(3)"], {
@@ -120,7 +120,7 @@ describe("spawnCaptured — the job wrapper seam (D4)", () => {
     expect(r).toMatchObject({ exit_code: 3, stdout: "hi", tree_kill: "job", spawn_failed: false });
   });
 
-  it("asks for strict mode when the policy demands it, and marks the result (D2, 2026-09-10)", async () => {
+  it("asks for strict mode when the policy demands it, and marks the result", async () => {
     monitorWrap();
     const r = await spawnCaptured(NODE, ["-e", "process.exit(0)"], {
       env: ENV,
@@ -181,7 +181,7 @@ describe("spawnCaptured — the job wrapper seam (D4)", () => {
   it("a timeout on the job path kills the wrapper directly — no taskkill helper, no sweep", async () => {
     monitorWrap();
     // 3 s, not 30: on win32 the node stand-in has no job, so this payload
-    // outlives the case's kill (note 6, 2026-09-10) — it must expire inside
+    // outlives the case's kill — it must expire inside
     // the suite's budget.
     const r = await spawnCaptured(NODE, ["-e", "setTimeout(() => {}, 3000)"], {
       env: ENV,
@@ -264,14 +264,14 @@ describe("spawnCaptured — the job wrapper seam (D4)", () => {
   });
 
   /**
-   * The SYNCHRONOUS spawn-throw arm (L81, 2026-09-10) — the one result the
+   * The SYNCHRONOUS spawn-throw arm — the one result the
    * 'error' event never reaches. A NUL byte in an argument is the seam-free
    * way to provoke it: node's own `spawn` validates its argv before it forks
    * and throws `ERR_INVALID_ARG_VALUE` inline. The result must carry the
    * policy that was in force, exactly as `tree_kill` carries the tier — the
    * isolation booleans on the rows are copied from the policy the same way.
    */
-  it("the synchronous spawn-throw result carries strict_tree_exit beside tree_kill (L81)", async () => {
+  it("the synchronous spawn-throw result carries strict_tree_exit beside tree_kill", async () => {
     monitorWrap();
     const strictResult = await spawnCaptured(NODE, ["a\u0000b"], {
       env: ENV,
@@ -375,7 +375,7 @@ describe.runIf(process.platform === "win32")("spawnCaptured — the real wrapper
     expect(isAlive(pid)).toBe(true);
   }, 60_000);
 
-  it("strict: a grandchild dies with the wrapper's normal exit (D2, 2026-09-10)", async (ctx) => {
+  it("strict: a grandchild dies with the wrapper's normal exit", async (ctx) => {
     if (!jobWrapped) return ctx.skip("the job wrapper is unavailable and not required here");
     const pidFile = join(dir, "g.pid");
     const r = await spawnCaptured(NODE, nodeTree(pidFile, true), {
@@ -459,7 +459,7 @@ describe.runIf(process.platform === "win32")("spawnCaptured — the real wrapper
 });
 
 describe.runIf(process.platform !== "win32")(
-  "spawnCaptured — the POSIX arm of strict_tree_exit (D2, 2026-09-10)",
+  "spawnCaptured — the POSIX arm of strict_tree_exit",
   () => {
     let dir: string;
     let survivor: number | undefined;

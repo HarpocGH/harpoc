@@ -1,5 +1,5 @@
 /**
- * M6 (B9): the step plan of a fetch and an ls-remote — every step's argv, cwd
+ * M6: the step plan of a fetch and an ls-remote — every step's argv, cwd
  * and environment, which one carries the credential, the refspec grammar and
  * the one deadline the steps share. The working-tree probes run real git; the
  * network steps and the local fetch answer through a mocked spawn seam.
@@ -85,7 +85,7 @@ function policy(): InjectionPolicy {
   };
 }
 
-describe("fetch refspec grammar (RX-B9-2): the remote's refs only, the vault's destinations", () => {
+describe("fetch refspec grammar: the remote's refs only, the vault's destinations", () => {
   it.each([
     ["refs/heads/main", "+refs/heads/main:refs/heads/main", "refs/heads/main:refs/remotes/o/main"],
     [
@@ -269,7 +269,7 @@ describeGit("fetch and ls-remote step plans (M6)", () => {
     }
   });
 
-  it("fetch: every option of the fetch's forwarded table reaches the network fetch, normalized and in order; the others stay with the local fetch, which takes the caller's arguments as given (E-36)", async () => {
+  it("fetch: every option of the fetch's forwarded table reaches the network fetch, normalized and in order; the others stay with the local fetch, which takes the caller's arguments as given", async () => {
     const args = [
       "--tags",
       "--no-tags",
@@ -371,7 +371,7 @@ describeGit("fetch and ls-remote step plans (M6)", () => {
     expect((local as SpawnCall)[1].slice(-1)).toEqual(["+refs/heads/*:refs/remotes/origin/*"]);
   });
 
-  it("fetch: the local step receives what the earlier steps left of the one budget (RX-B9-8)", async () => {
+  it("fetch: the local step receives what the earlier steps left of the one budget", async () => {
     let now = 1_000_000;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     spawnMock.mockImplementation((cmd, args, opts) => {
@@ -398,7 +398,7 @@ describeGit("fetch and ls-remote step plans (M6)", () => {
     ]);
   });
 
-  it("fetch: a remote listing past the output cap is GIT_OPERATION_FAILED before any credential-bearing step (RX-B9-15)", async () => {
+  it("fetch: a remote listing past the output cap is GIT_OPERATION_FAILED before any credential-bearing step", async () => {
     spawnMock.mockImplementation((cmd, args, opts) => {
       if (args.includes("extensions.refStorage")) {
         return Promise.resolve({ ...OK_RESULT, exit_code: 1 });
@@ -424,7 +424,7 @@ describeGit("fetch and ls-remote step plans (M6)", () => {
     expect(calls().map(([, a]) => gitSubcommand(a))).toEqual(["rev-parse", "config", "config"]);
   });
 
-  it("fetch: a failed remote lookup is returned redacted and flagged, before any credential-bearing step (RG-6)", async () => {
+  it("fetch: a failed remote lookup is returned redacted and flagged, before any credential-bearing step", async () => {
     const user = Buffer.from(secret()).toString("utf8").split(":")[0] as string;
     spawnMock.mockImplementation((cmd, args, opts) => {
       if (args.includes("extensions.refStorage")) {
@@ -518,7 +518,7 @@ describeGit("fetch and ls-remote step plans (M6)", () => {
       ],
     ],
   ] as const)(
-    "%s: the working-tree probes carry no redaction list; the network step and the final local step carry the operation's (RG-6)",
+    "%s: the working-tree probes carry no redaction list; the network step and the final local step carry the operation's",
     async (operation, plan) => {
       spawnMock.mockImplementation((cmd, args, opts) =>
         ["fetch", "push", "pull"].includes(gitSubcommand(args) ?? "")
@@ -606,7 +606,7 @@ describeGit("fetch and ls-remote step plans (M6)", () => {
   });
 });
 
-describeGitSsh("the fetch step plan over SSH (RX-B9-17)", () => {
+describeGitSsh("the fetch step plan over SSH", () => {
   const injector = new GitInjector(null);
   const spawnMock = vi.mocked(spawnCaptured);
   const SSH_REPO = "git@github.com:org/repo.git";

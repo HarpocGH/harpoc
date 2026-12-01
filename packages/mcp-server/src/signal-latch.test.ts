@@ -9,7 +9,7 @@ const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGBREAK"] as const;
 // could intercept — the same on win32, where the kernel delivers no SIGTERM.
 // `onRepeat` is injected here, except in the one case that spies
 // `process.exit`: the default exits the process.
-describe("installSignalLatch (D8)", () => {
+describe("installSignalLatch", () => {
   it("remembers the first stop signal until armed, escalates every further one, then delivers the first at once", () => {
     const source = new EventEmitter();
     const onRepeat = vi.fn();

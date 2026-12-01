@@ -99,7 +99,7 @@ describe("startServer", () => {
   });
 
   /**
-   * Inverted 2026-09-06 (R26/D9). The row is the record that a listener came
+   * Inverted. The row is the record that a listener came
    * up: written before the bind it recorded listeners that never existed, and
    * the port it carried was the requested one rather than the bound one.
    */
@@ -280,7 +280,7 @@ describe("startServer", () => {
     expect(bind.closes).toBe(1);
   });
 
-  it("D61: refuses a non-loopback bind without an allowed host before the app is built", async () => {
+  it("refuses a non-loopback bind without an allowed host before the app is built", async () => {
     const auditServerStart = vi.fn();
     const engine = { getState: () => VaultState.UNLOCKED, auditServerStart } as never;
 
@@ -293,7 +293,7 @@ describe("startServer", () => {
     expect(auditServerStart).not.toHaveBeenCalled();
   });
 
-  it("D61: hands the listener's allowed-host set to createApp and no longer warns", async () => {
+  it("hands the listener's allowed-host set to createApp and no longer warns", async () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const engine = {
@@ -316,7 +316,7 @@ describe("startServer", () => {
     ).toEqual(["127.0.0.1", "::1", "localhost"]);
   });
 
-  it("a sealed engine refuses before the app is built (D1)", async () => {
+  it("a sealed engine refuses before the app is built", async () => {
     const auditServerStart = vi.fn();
     const engine = { getState: () => VaultState.SEALED, auditServerStart } as never;
 

@@ -445,7 +445,7 @@ describe("cert import", () => {
 
     expect(mockEngine.verifyToken).toHaveBeenCalledWith("jwt-value");
     expect(mockEngine.importCertificate).toHaveBeenCalledTimes(1);
-    // V2 parity with `secret set`: without this the secret.create and
+    // Parity with `secret set`: without this the secret.create and
     // cert.issue rows are NULL-principal, i.e. indistinguishable from the
     // trusted local path.
     expect(mockEngine.importCertificate.mock.calls[0]?.[4]).toEqual({
@@ -480,7 +480,7 @@ function unreadableCertificate(): string {
   return path;
 }
 
-describe("cert import — the input refusals are INVALID_INPUT envelopes under --json (T4)", () => {
+describe("cert import — the input refusals are INVALID_INPUT envelopes under --json", () => {
   afterEach(() => {
     vi.mocked(readFileSync).mockReset();
   });
@@ -570,7 +570,7 @@ describe("cert import — the input refusals are INVALID_INPUT envelopes under -
   });
 });
 
-describe("readPemFile — the refusals are INVALID_INPUT, their messages unchanged (T4)", () => {
+describe("readPemFile — the refusals are INVALID_INPUT, their messages unchanged", () => {
   afterEach(() => {
     vi.mocked(readFileSync).mockReset();
   });
@@ -623,7 +623,7 @@ describe("readPemFile — the refusals are INVALID_INPUT, their messages unchang
   });
 });
 
-describe("cert import — the PEM reads stay after the vault and the token check (T4)", () => {
+describe("cert import — the PEM reads stay after the vault and the token check", () => {
   it("a locked vault reports VAULT_LOCKED before a missing certificate file", async () => {
     vi.mocked(loadUnlockedEngine).mockRejectedValueOnce(VaultError.vaultLocked());
     try {

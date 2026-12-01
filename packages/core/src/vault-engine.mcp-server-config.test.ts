@@ -81,7 +81,7 @@ async function expectStored(expected: McpServerConfig | undefined): Promise<void
   expect(await engine.getMcpServerConfig(HANDLE)).toEqual(expected);
 }
 
-describe("setMcpServerConfig — rotate pins endpoints, admin launches (TC-14)", () => {
+describe("setMcpServerConfig — rotate pins endpoints, admin launches", () => {
   it("refuses a rotate-only token's first stdio config with one access.denied row and stores nothing", async () => {
     const rotator = agentWith("rotator", ["rotate"]);
 
@@ -248,7 +248,7 @@ describe("setMcpServerConfig — rotate pins endpoints, admin launches (TC-14)",
     await expectStored(undefined);
   });
 
-  it("accepts a launch-field write from an admin-scoped user token without a grant (R7)", async () => {
+  it("accepts a launch-field write from an admin-scoped user token without a grant", async () => {
     const operator: CallerContext = {
       principal_type: "user",
       principal_id: "operator",

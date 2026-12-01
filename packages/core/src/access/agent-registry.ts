@@ -14,7 +14,7 @@ function formatIssues(issues: { path: PropertyKey[]; message: string }[]): strin
 }
 
 /**
- * The agent registry (v1.4 § 5.1): the named identities a token may be issued
+ * The agent registry: the named identities a token may be issued
  * to, and the only place their lifecycle is decided.
  *
  * Thin over the storage layer by design — it owns input validation (the same
@@ -24,7 +24,7 @@ function formatIssues(issues: { path: PropertyKey[]; message: string }[]): strin
  * a stored row onto the shared `Agent` wire type with its derived counts.
  * Everything transactional — the deactivation and deletion cascades and their
  * audit rows — belongs to the engine: only the engine can commit a state change
- * and its audit row together (NM3).
+ * and its audit row together.
  */
 export class AgentRegistry {
   constructor(private readonly store: SqliteStore) {}

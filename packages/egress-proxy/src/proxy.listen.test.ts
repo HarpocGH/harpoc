@@ -325,7 +325,7 @@ describe("listenTcp", () => {
 });
 
 describe.runIf(process.platform === "win32")("listenSocket on Windows", () => {
-  it("is refused INVALID_INPUT (no socket directory mode to rely on; the named pipe is a later tranche's)", async () => {
+  it("is refused INVALID_INPUT (no socket directory mode to rely on)", async () => {
     const err = await expectVaultError(
       () => proxy.listenSocket("C:\\harpoc\\run\\agent\\proxy.sock"),
       ErrorCode.INVALID_INPUT,
@@ -352,7 +352,7 @@ describe.runIf(process.platform === "win32")("listenSocket on Windows", () => {
 });
 
 // The Unix-socket listener exists on POSIX only: Windows has no Unix socket
-// directory whose mode is the second factor (DB-14) — the refusal above is its arm.
+// directory whose mode is the second factor — the refusal above is its arm.
 describe.skipIf(process.platform === "win32")("listenSocket (POSIX)", () => {
   let upstream: UpstreamFixture;
   let dir: string;
@@ -380,7 +380,7 @@ describe.skipIf(process.platform === "win32")("listenSocket (POSIX)", () => {
 
     expect(lstatSync(path).isSocket()).toBe(true);
     expect(statSync(path).mode & 0o777).toBe(0o660);
-    // A proxy.sock rides the TCP listener's server.start / server.stop pair (RA-4).
+    // A proxy.sock rides the TCP listener's server.start / server.stop pair.
     expect(double.auditServerStart).not.toHaveBeenCalled();
 
     upstream.script((req, res) => {

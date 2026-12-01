@@ -32,7 +32,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// I13 (test-review-2026-10-09): a valid action per v1.3 context, every
+// A valid action per v1.3 context, every
 // schema default spelled out — the client sends what it is given, no more.
 // Every host is a loopback literal; nothing connects.
 const V13_ACTIONS: UseSecretAction[] = [
@@ -77,7 +77,7 @@ const V13_ACTIONS: UseSecretAction[] = [
   },
 ];
 
-// B9 (M6): the git operations fetch (with its refspecs) and ls-remote.
+// M6: the git operations fetch (with its refspecs) and ls-remote.
 const GIT_B9_ACTIONS: UseSecretAction[] = [
   {
     type: "git",
@@ -95,7 +95,7 @@ const GIT_B9_ACTIONS: UseSecretAction[] = [
   },
 ];
 
-// I26 (test-review-2026-10-09): the three connection-config groups the SDK
+// The three connection-config groups the SDK
 // had never sent, one config apiece (no group carries a schema default).
 const CONFIG_GROUPS: { group: string; config: ConnectionConfig }[] = [
   {
@@ -124,7 +124,7 @@ describe("DirectClient", () => {
     expect(engine.listSecrets).toHaveBeenCalledWith("proj");
   });
 
-  // W2: the in-process client is the trusted local path — it must forward no
+  // The in-process client is the trusted local path — it must forward no
   // caller, or enumeration would start filtering for embedders that never
   // authenticated through a token in the first place.
   it("listSecrets forwards no caller (trusted local path)", async () => {
@@ -178,7 +178,7 @@ describe("DirectClient", () => {
     expect(engine.rotateSecret).toHaveBeenCalledWith("secret://key", new Uint8Array([1, 2, 3]));
   });
 
-  it("rotateSecret to an empty value is refused by a real engine with INVALID_INPUT, the value kept (TC-18)", async () => {
+  it("rotateSecret to an empty value is refused by a real engine with INVALID_INPUT, the value kept", async () => {
     const dir = mkdtempSync(join(tmpdir(), "harpoc-sdk-rotate-"));
     const engine = new VaultEngine({
       dbPath: join(dir, "vault.db"),
@@ -247,7 +247,7 @@ describe("DirectClient", () => {
   });
 
   it.each(V13_ACTIONS)(
-    "useSecret forwards a $type action to the engine verbatim (I13)",
+    "useSecret forwards a $type action to the engine verbatim",
     async (action) => {
       const engine = createMockEngine();
       const client = new DirectClient(engine as never);
@@ -260,7 +260,7 @@ describe("DirectClient", () => {
   );
 
   it.each(GIT_B9_ACTIONS)(
-    "useSecret forwards a git $operation action to the engine verbatim (B9)",
+    "useSecret forwards a git $operation action to the engine verbatim",
     async (action) => {
       const engine = createMockEngine();
       const client = new DirectClient(engine as never);
@@ -383,7 +383,7 @@ describe("DirectClient", () => {
   });
 
   it.each(CONFIG_GROUPS)(
-    "setConnectionConfig hands the engine the $group group verbatim (I26)",
+    "setConnectionConfig hands the engine the $group group verbatim",
     async ({ config }) => {
       const engine = createMockEngine();
       const client = new DirectClient(engine as never);
@@ -479,7 +479,7 @@ describe("DirectClient", () => {
     expect(engine.queryAudit).toHaveBeenCalledWith({ limit: 10 });
   });
 
-  it("queryAudit hands excludeEventType to the engine in the options object, with no caller (A-9)", async () => {
+  it("queryAudit hands excludeEventType to the engine in the options object, with no caller", async () => {
     const engine = createMockEngine();
     const client: VaultClient = new DirectClient(engine as never);
 
@@ -844,7 +844,7 @@ describe("DirectClient", () => {
       expect(result.message).not.toContain("refresh_status");
     });
 
-    // D2 parity with the REST route: the background browser leg's promise and
+    // Parity with the REST route: the background browser leg's promise and
     // the internal secret ID are the host's, not the caller's.
     it("startOAuthFlow authorization_code exposes neither completion nor secretId", async () => {
       const engine = createMockEngine();
@@ -1279,7 +1279,7 @@ describe("DirectClient", () => {
       );
     });
 
-    it("renewCertificate resolves the handle and calls the manager with the id alone (B23)", async () => {
+    it("renewCertificate resolves the handle and calls the manager with the id alone", async () => {
       const engine = createMockEngine();
       const certManager = createFakeCertManager();
       const client = new DirectClient(engine as never, {
@@ -1304,7 +1304,7 @@ describe("DirectClient", () => {
       expect(engine.getCertificateStatus).toHaveBeenCalledWith("uuid-1");
     });
 
-    // M-P3-11 (test-review-2026-10-09): the attach step — the engine's
+    // The attach step — the engine's
     // updateCertificate as a non-renewal (a cert.issue row), no caller on the
     // trusted local path, the body schema-gated before the engine is reached.
     it("attachCertificate resolves the handle, attaches as a non-renewal and returns the status", async () => {

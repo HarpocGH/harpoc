@@ -383,7 +383,7 @@ describe("useSecret (smtp) — engine dispatch", () => {
     expect(calls.smtp[0]?.policy.smtp_recipient_allowlist).toEqual(["dev@example.com"]);
   });
 
-  it("writes a successful secret.use row carrying the spec §7.2 smtp details", async () => {
+  it("writes a successful secret.use row carrying the smtp details", async () => {
     installSeams(engine, {
       smtp: {
         result: { type: "smtp", accepted: 2, message_id: "<id@harpoc>" },
@@ -542,7 +542,7 @@ describe("useSecret (smtp) — OAuth arm", () => {
   });
 });
 
-describe("useSecret (smtp) — STARTTLS cannot honor the mail TLS opt-out (N4)", () => {
+describe("useSecret (smtp) — STARTTLS cannot honor the mail TLS opt-out", () => {
   const STARTTLS_ACTION: SmtpAction = { ...SMTP_ACTION, security: "starttls" };
 
   beforeEach(async () => {
@@ -685,7 +685,7 @@ describe("useSecret (imap) — engine dispatch", () => {
     expect(res).toEqual({ type: "imap", operation: "store", affected: 3 });
   });
 
-  it("writes a successful secret.use row carrying the spec §7.2 imap details", async () => {
+  it("writes a successful secret.use row carrying the imap details", async () => {
     installSeams(engine, {
       imap: {
         result: { type: "imap", operation: "search", uids: [3, 9] },
@@ -1100,7 +1100,7 @@ describe("useSecret (websocket) — engine dispatch", () => {
     expect(calls.websocket[0]?.policy.url_allowlist).toEqual(["wss://stream.example.com/*"]);
   });
 
-  it("writes a successful secret.use row carrying the spec §7.2 websocket details", async () => {
+  it("writes a successful secret.use row carrying the websocket details", async () => {
     installSeams(engine, {
       websocket: { type: "websocket", messages: ["a", "b"], close_code: 1000 },
     });
@@ -1158,9 +1158,9 @@ describe("useSecret (websocket) — engine dispatch", () => {
   });
 });
 
-// M-P2-17 (test-review-2026-10-09): response_mode and timeout_ms through the
+// response_mode and timeout_ms through the
 // engine and the real executor against loopback servers — no seam installed.
-describe("useSecret (websocket) — response_mode and timeout_ms on a loopback server (M-P2-17)", () => {
+describe("useSecret (websocket) — response_mode and timeout_ms on a loopback server", () => {
   const VALUE = "p217-ws-credential";
 
   beforeEach(async () => {
@@ -1266,7 +1266,7 @@ describe("useSecret (sftp) — engine dispatch", () => {
     expect(res).toEqual({ type: "sftp", exit_code: 0, stdout: "file1\nfile2\n", stderr: "" });
   });
 
-  it("writes a successful secret.use row carrying the spec §7.2 sftp details", async () => {
+  it("writes a successful secret.use row carrying the sftp details", async () => {
     installSeams(engine, { sftp: { type: "sftp", exit_code: 0, stdout: "", stderr: "" } });
 
     await engine.useSecret("secret://deploy", {
@@ -1374,7 +1374,7 @@ describe("useSecret (sftp) — engine dispatch", () => {
     });
   });
 
-  it("carries the spawn tier and the strict flag onto the row (2026-09-10)", async () => {
+  it("carries the spawn tier and the strict flag onto the row", async () => {
     installSeams(engine, { sftpTreeKill: "job", sftpStrictTreeExit: true });
     await engine.useSecret("secret://deploy", SFTP_ACTION);
     const rows = useRows(true);
@@ -1417,7 +1417,7 @@ describe("useSecret (sftp) — engine dispatch", () => {
     });
   });
 
-  it("threads the connection ssh known_hosts group to the executor (reused unchanged, design §5.5)", async () => {
+  it("threads the connection ssh known_hosts group to the executor (reused unchanged)", async () => {
     await engine.setConnectionConfig("secret://deploy", {
       ssh: { known_hosts: ["deploy.example.com ssh-ed25519 AAAA"] },
     });
@@ -1430,7 +1430,7 @@ describe("useSecret (sftp) — engine dispatch", () => {
     });
   });
 
-  // Ruling 2: isolation flags pass through to the injector's spawnCaptured
+  // Isolation flags pass through to the injector's spawnCaptured
   // options exactly like ssh — there is no engine-level refusal for sftp
   // (that refusal is docker-only, see below). The fake executor never
   // reaches a real spawn, so this pins only the engine's own dispatch path.
@@ -1448,7 +1448,7 @@ describe("useSecret (sftp) — engine dispatch", () => {
     expect(calls.sftp[0]?.policy.fs_isolation).toBe(true);
   });
 
-  it("the row carries the isolation posture — the policy's flags, and the tiers the spawn reported (2026-10-14)", async () => {
+  it("the row carries the isolation posture — the policy's flags, and the tiers the spawn reported", async () => {
     await engine.setInjectionPolicy("secret://deploy", {
       network_isolation: true,
       fs_isolation: true,
@@ -1784,7 +1784,7 @@ describe("docker_registry × isolation — refused before the dispatch arm", () 
       ErrorCode.NETWORK_ISOLATION_UNAVAILABLE,
     );
 
-    // The T14 stub arm must never be reached: it throws INTERNAL_ERROR.
+    // The stub arm must never be reached: it throws INTERNAL_ERROR.
     expect(err.code).not.toBe(ErrorCode.INTERNAL_ERROR);
     expect(err.message).toContain("Docker daemon boundary");
     expect(err.message).toContain("--no-network-isolation");
@@ -1904,7 +1904,7 @@ describe("docker_registry × isolation — refused before the dispatch arm", () 
 });
 
 // ---------------------------------------------------------------------------
-// Docker registry — engine dispatch (isolation-free path, T14)
+// Docker registry — engine dispatch (isolation-free path)
 // ---------------------------------------------------------------------------
 
 describe("useSecret (docker_registry) — engine dispatch", () => {
@@ -1946,7 +1946,7 @@ describe("useSecret (docker_registry) — engine dispatch", () => {
     expect(calls.docker[0]?.policy.strict_tree_exit).toBe(true);
   });
 
-  it("writes a successful secret.use row carrying the spec §7.2 docker details", async () => {
+  it("writes a successful secret.use row carrying the docker details", async () => {
     installSeams(engine, {});
 
     await engine.useSecret("secret://reg", DOCKER_ACTION);
@@ -2035,7 +2035,7 @@ describe("useSecret (docker_registry) — engine dispatch", () => {
     });
   });
 
-  it("carries the spawn tier and the strict flag onto the row (2026-09-10)", async () => {
+  it("carries the spawn tier and the strict flag onto the row", async () => {
     installSeams(engine, { dockerTreeKill: "job", dockerStrictTreeExit: true });
     await engine.useSecret("secret://reg", DOCKER_ACTION);
     const rows = useRows(true);
@@ -2076,7 +2076,7 @@ describe("useSecret (docker_registry) — engine dispatch", () => {
 
   // The isolation guard fires BEFORE this arm: a docker × isolation secret is
   // refused and the injector fake must never be reached (pins the ordering that
-  // keeps the Task 12 refusal in front of the T14 dispatch).
+  // keeps the isolation refusal in front of the docker dispatch).
   it("never reaches the injector fake when isolation is set on the secret", async () => {
     await engine.setInjectionPolicy("secret://reg", { network_isolation: true });
     const calls = installSeams(engine, {});
@@ -2423,7 +2423,7 @@ describe("useSecret (imap) — a non-string host of an unparsed caller is refuse
 });
 
 // ---------------------------------------------------------------------------
-// Redis/Mongo route through the EXISTING database arm (Ruling 1 — no new arm)
+// Redis/Mongo route through the EXISTING database arm (no new arm)
 // ---------------------------------------------------------------------------
 
 describe("redis/mongodb route through the existing database arm", () => {
@@ -2466,10 +2466,10 @@ describe("redis/mongodb route through the existing database arm", () => {
 });
 
 // ---------------------------------------------------------------------------
-// The thrown-error choke point (E69 + N16)
+// The thrown-error choke point
 // ---------------------------------------------------------------------------
 
-describe("useSecret — thrown-error choke point (E69 + N16)", () => {
+describe("useSecret — thrown-error choke point", () => {
   const VALUE = "tok-4b1d-secret-value";
 
   const throwCarryingValue = (): never => {
@@ -2582,7 +2582,7 @@ describe("useSecret — thrown-error choke point (E69 + N16)", () => {
   });
 });
 
-describe("useSecret — status precedes the pre-decrypt guards (Wave 2, B21)", () => {
+describe("useSecret — status precedes the pre-decrypt guards", () => {
   it("an expired-but-untransitioned secret × imap tls:false reports SECRET_EXPIRED and transitions", async () => {
     await engine.initVault("password");
     await engine.createSecret({
@@ -2629,8 +2629,8 @@ describe("useSecret — status precedes the pre-decrypt guards (Wave 2, B21)", (
     expect(calls.imap).toHaveLength(0);
   });
 
-  // M-T2a-2 (test-review-2026-10-09): deferred creation (thesis 04:247) — "a
-  // use_secret invocation against a pending handle fails", for a non-OAuth type.
+  // Deferred creation (thesis 04) — "a use_secret invocation against a
+  // pending handle fails", for a non-OAuth type.
   it("a PENDING non-OAuth secret × smtp reports SECRET_VALUE_REQUIRED with one failed secret.use row", async () => {
     await engine.initVault("password");
     await engine.createSecret({ name: "deferred", type: "api_key" });
@@ -2721,7 +2721,7 @@ describe("useSecret — status precedes the pre-decrypt guards (Wave 2, B21)", (
   });
 });
 
-describe("useSecret — sanitized rides the success row (Wave 2, E70)", () => {
+describe("useSecret — sanitized rides the success row", () => {
   it("sftp: the row carries sanitized: true when the executor redacted", async () => {
     await initWithSecret("deploy", "FAKE-PRIVATE-KEY-PEM");
     installSeams(engine, {

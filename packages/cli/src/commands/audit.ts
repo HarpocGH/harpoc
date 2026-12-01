@@ -53,7 +53,7 @@ function tailLine(tail: AuditChainAnchor | null): string {
   return `Tail link: row ${tail.last_id} · hmac ${tail.row_hmac} · ${formatTimestamp(tail.timestamp)}`;
 }
 
-/** An event-type option judged against the enum; the refusal names the option, never the value (C-11). */
+/** An event-type option judged against the enum; the refusal names the option, never the value. */
 function parseEventTypeOption(
   value: string | undefined,
   option: string,
@@ -64,7 +64,7 @@ function parseEventTypeOption(
   return parsed.data;
 }
 
-/** A claimed token is refused the vault-wide chain, its governance row written first (C-12). */
+/** A claimed token is refused the vault-wide chain, its governance row written first. */
 function refuseClaimedToken(
   engine: Pick<VaultEngine, "auditGovernanceRefusal">,
   resolved: ResolvedToken | undefined,

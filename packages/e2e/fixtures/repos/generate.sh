@@ -18,7 +18,7 @@ OUT="$DIR/out"
 # Bump whenever the CONTENT of a generated repo changes. Without it the
 # all-artifact sentinel below reads a stale set as complete and the fixture
 # silently keeps whatever an earlier revision produced — the drift class the
-# Phase 3 pki generator was already bitten by (R-4).
+# pki generator was already bitten by.
 VERSION="3-real-gitlink-submodule"
 
 # The sentinel checks the LAST artifact of each repo (info/refs is written by

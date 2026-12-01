@@ -1,10 +1,10 @@
 # git smart-HTTP backend for the E2E harness. Apache + git-http-backend behind
 # basic auth so the vault's GIT_ASKPASS credential injection is genuinely
 # exercised — a 401 on the /git/ location triggers the helper. A /redirect
-# location 302s off-box for the H6a redirect-refusal arm. The credential baked
+# location 302s off-box for the redirect-refusal arm. The credential baked
 # into the htpasswd matches the harness GIT_HTTP constant. The image also ships
 # a TLS vhost (git-https.conf, conf-available) which only the `git-https`
-# compose service enables — one image, two publications (D12).
+# compose service enables — one image, two publications.
 FROM debian:stable-slim
 
 RUN apt-get update \

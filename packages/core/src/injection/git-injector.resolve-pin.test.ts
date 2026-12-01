@@ -106,7 +106,7 @@ const PLANS = [
 const IP_PLANS = PLANS.filter(([operation]) => operation !== "ls-remote");
 
 describe.skipIf(GIT === null)(
-  "git over HTTPS is handed the judged addresses (P-1; skipped where no supported git resolves)",
+  "git over HTTPS is handed the judged addresses (skipped where no supported git resolves)",
   () => {
     const injector = new GitInjector(null);
     const spawnMock = vi.mocked(spawnCaptured);
@@ -217,7 +217,7 @@ describe.skipIf(GIT === null)(
         ),
       ),
     )(
-      "%s: %s, a host http.curloptResolve would read as an instruction, is refused with one failed row before the validator and any spawn (K2-R2)",
+      "%s: %s, a host http.curloptResolve would read as an instruction, is refused with one failed row before the validator and any spawn",
       async (operation, repository) => {
         const log = vi.fn();
         const validateMock = vi.mocked(validateUrl);
@@ -252,7 +252,7 @@ describe.skipIf(GIT === null)(
     );
 
     it.each(IP_PLANS)(
-      "%s: --ipv6 against a host the vault judged at IPv4 addresses alone is refused with one failed row before any spawn (K2-R6)",
+      "%s: --ipv6 against a host the vault judged at IPv4 addresses alone is refused with one failed row before any spawn",
       async (operation) => {
         DNS.gitExample = ["93.184.216.34"];
         const repository = "https://git.example/org/repo.git";
@@ -291,7 +291,7 @@ describe.skipIf(GIT === null)(
         [operation, "--ipv4", ["2606:2800:220:1::1"]] as const,
       ]),
     )(
-      "%s: %s against a host the vault judged at %j alone is refused with one failed row before any spawn (K2-R6)",
+      "%s: %s against a host the vault judged at %j alone is refused with one failed row before any spawn",
       async (operation, option, addresses) => {
         DNS.gitExample = [...addresses];
         const repository = "https://git.example/org/repo.git";
@@ -331,7 +331,7 @@ describe.skipIf(GIT === null)(
         [operation, "--ipv6", BOTH_VERSIONS, PIN_443, plan] as const,
       ]),
     )(
-      "%s: %s against a host judged at %j is dialled with the pin (K2-R6 control)",
+      "%s: %s against a host judged at %j is dialled with the pin (control)",
       async (operation, option, addresses, pin, plan) => {
         DNS.gitExample = [...addresses];
         expect(await stepsOf(operation, "https://git.example/org/repo.git", [option])).toEqual(
@@ -346,7 +346,7 @@ describe.skipIf(GIT === null)(
     );
 
     it.each(["-4", "-6", "--ipv4", "--ipv6"])(
-      "ls-remote refuses %s by the argument denylist, before the validator and any spawn (K2-R7)",
+      "ls-remote refuses %s by the argument denylist, before the validator and any spawn",
       async (option) => {
         const repository = "https://git.example/org/repo.git";
         const log = vi.fn();

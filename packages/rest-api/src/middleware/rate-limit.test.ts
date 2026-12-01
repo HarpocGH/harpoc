@@ -54,11 +54,11 @@ describe("RateLimiter", () => {
     limiter.checkSecret("secret-2", false);
   });
 
-  // L8: the twin of a bug already fixed in mcp-server. The sweep deleted the
+  // The twin of a bug already fixed in mcp-server. The sweep deleted the
   // *in-flight* bucket before `bucket.tokens--`, so past 1000 buckets per-secret
   // limiting silently stopped being enforced — and it tested the stored token
   // count, which never reaches the limit, so the map never actually shrank.
-  describe("bucket eviction past the 1000-bucket bound (L8)", () => {
+  describe("bucket eviction past the 1000-bucket bound", () => {
     beforeEach(() => {
       vi.useFakeTimers();
     });

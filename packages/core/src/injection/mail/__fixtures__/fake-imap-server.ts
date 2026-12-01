@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 /**
  * Scripted fake IMAP server for the in-house client's wire-level tests.
  *
- * IMAP is implicit-TLS only (spec §4.2), so this server presents TLS from the
+ * IMAP is implicit-TLS only, so this server presents TLS from the
  * first byte — the reused RSA fixture certificate (`packages/core/src/__fixtures__/certs`,
  * CN/SAN `fixture.example.com`). It is a *proper* IMAP literal reader: a client
  * command whose line ends in `{n}` (a synchronizing literal) is answered with a

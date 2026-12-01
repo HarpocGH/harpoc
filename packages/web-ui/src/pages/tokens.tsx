@@ -33,7 +33,7 @@ function countdown(expiresAt: number, now: number): string {
 /**
  * The issued-token registry: what is currently authenticating against this
  * vault, and the one control that changes it — revoke. No token is minted from
- * here (spec § 9); the registry itself stores claims metadata only, never a
+ * here; the registry itself stores claims metadata only, never a
  * JWT, so every column below is metadata the API already held.
  */
 export function TokensPage({ api }: { api: ApiClient }) {

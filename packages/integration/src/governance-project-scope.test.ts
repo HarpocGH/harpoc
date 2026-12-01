@@ -13,7 +13,7 @@ silenceAuditLines();
 const PASSWORD = "governance-scope-integration-pw";
 const MESSAGE = "governance requires an unscoped admin token";
 
-describe("Governance refuses a project-claimed admin token (R11/N12)", () => {
+describe("Governance refuses a project-claimed admin token", () => {
   let vault: TestVault;
   let server: TestServer;
   let unscoped: string;
@@ -81,7 +81,7 @@ describe("Governance refuses a project-claimed admin token (R11/N12)", () => {
     expect(admitted.stdout).toContain("gov-admin");
   }, 60_000);
 
-  // D4/R32: `access.denied` has existed since v1.0 with no product writer. The
+  // `access.denied` has existed since v1.0 with no product writer. The
   // governance refusal is its first: whichever layer answers — this middleware
   // at the REST edge, the engine assertion in direct mode — the trail carries
   // exactly one row naming the principal and the operation.
@@ -103,12 +103,12 @@ describe("Governance refuses a project-claimed admin token (R11/N12)", () => {
       reason: "governance",
       interface: "rest",
     });
-    // The listener is loopback, so D9's peer normaliser is what makes a
+    // The listener is loopback, so the peer normaliser is what makes a
     // dual-stack `::ffff:127.0.0.1` read as the dotted form here.
     expect(row?.ip_address).toBe("127.0.0.1");
   });
 
-  it("REST: a whole token pasted as the jti is recorded as <token> in the access.denied row's operation, a minted jti as before (C-10)", async () => {
+  it("REST: a whole token pasted as the jti is recorded as <token> in the access.denied row's operation, a minted jti as before", async () => {
     const masked = "DELETE /api/v1/tokens/<token>";
     const minted = `DELETE /api/v1/tokens/${scopedJti}`;
     const count = (operation: string): number =>
@@ -133,7 +133,7 @@ describe("Governance refuses a project-claimed admin token (R11/N12)", () => {
   });
 });
 
-describe("Governance refuses a secrets-claimed admin token (S3)", () => {
+describe("Governance refuses a secrets-claimed admin token", () => {
   let vault: TestVault;
   let server: TestServer;
   let unscoped: string;
@@ -200,8 +200,8 @@ describe("Governance refuses a secrets-claimed admin token (S3)", () => {
     expect(vault.engine.isTokenRevoked(victimJti)).toBe(false);
   });
 
-  // A user-type admin is exempt from per-secret grants (R7), so before S3 the
-  // name-gated cell admitted this token and wrote the grant.
+  // A user-type admin is exempt from per-secret grants, so the name-gated
+  // cell used to admit this token and write the grant.
   it("REST: the permission-matrix cell refuses a name-scoped user admin token whose pattern matches the handle, and no grant is written", async () => {
     const res = await fetch(
       `${server.baseUrl}/api/v1/agents/matrix-target/secrets/db-main/permissions`,

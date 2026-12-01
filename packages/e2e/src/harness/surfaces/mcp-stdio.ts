@@ -18,9 +18,9 @@ export interface McpStdioSurface extends Surface {
  * Two properties of this driver are load-bearing.
  *
  * The launch token travels in the child's ENVIRONMENT, never argv — argv is
- * readable by any local process, which is why the CLI's own help says so. Since
- * V3 the token is also mandatory: without it the child exits with
- * TOKEN_REQUIRED, and `--allow-tokenless` is never passed (C-2).
+ * readable by any local process, which is why the CLI's own help says so. The
+ * token is also mandatory: without it the child exits with
+ * TOKEN_REQUIRED, and `--allow-tokenless` is never passed.
  *
  * The whole parent environment is forwarded explicitly, because
  * StdioClientTransport otherwise applies its own allowlist and silently drops
@@ -60,8 +60,8 @@ export async function startMcpStdioSurface(
   await client.connect(transport);
 
   // The child's stderr must be READ, for two reasons. It is a channel
-  // `assertOpaque` claims to cover ("stdout and stderr of any spawned child",
-  // design §3.4) and this surface spawns a real vault process, whose warnings
+  // `assertOpaque` claims to cover (the stdout and stderr of any spawned
+  // child) and this surface spawns a real vault process, whose warnings
   // and unhandled errors land there. And `stderr: "pipe"` hands the stream to
   // the caller rather than draining it, so an unread pipe blocks the child once
   // the OS buffer fills — a hang instead of a failure.

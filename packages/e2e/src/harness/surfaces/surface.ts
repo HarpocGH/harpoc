@@ -1,7 +1,7 @@
 /**
  * The access surfaces the demonstration matrix drives. Seven drivers over four
  * access interfaces: MCP is one interface with two transports on two protocol
- * eras (design §3.5), so `mcp-http` represents it in the 6 × 4 = 24-cell matrix
+ * eras, so `mcp-http` represents it in the 6 × 4 = 24-cell matrix
  * and the other three MCP drivers are reported beside it as transport coverage.
  *
  * `interfaceId` is what the matrix counts; `name` is what the evidence record

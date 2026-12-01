@@ -14,7 +14,7 @@ function nodeWriting(text: string): string[] {
   return ["-e", `process.stdout.write(${JSON.stringify(text)})`];
 }
 
-describe("spawnCaptured — the redacted flag (E70)", () => {
+describe("spawnCaptured — the redacted flag", () => {
   it("is true only when a redaction changed the captured output", async () => {
     const echo = await spawnCaptured(process.execPath, nodeWriting("token=s3cret-value"), {
       env: ENV,

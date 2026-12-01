@@ -54,8 +54,8 @@ function execOnce(
 }
 
 /**
- * The in-process SSH server the agent-socket row authenticates against
- * (RD-B6-3): the fixture `hostkey_pinned_ed25519` host key, the fixture client
+ * The in-process SSH server the agent-socket row authenticates against:
+ * the fixture `hostkey_pinned_ed25519` host key, the fixture client
  * key's public half the one it accepts — signature verified — and an exec
  * answered with a fixed line, held when a row asks.
  */

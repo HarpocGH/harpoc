@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 /**
  * Canonical certificate fixtures, read from @harpoc/core — a declared
  * dependency of this package, so the read follows the dependency graph.
- * Single source: the inline copies these replace drifted silently before
- * (Phase 10 ledger item 2). Test-only cross-package reads are deliberate.
+ * Single source: the inline copies these replace drifted silently before.
+ * Test-only cross-package reads are deliberate.
  */
 const CORE_CERTS = new URL("../../../core/src/__fixtures__/certs/", import.meta.url);
 

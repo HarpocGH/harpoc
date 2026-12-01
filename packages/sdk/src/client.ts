@@ -77,7 +77,7 @@ export interface AuditChainReport {
 
 /**
  * Declared here rather than imported from `@harpoc/cert-manager`: that package
- * is an optional peer (D4), and `client.ts` must stay loadable — and its
+ * is an optional peer, and `client.ts` must stay loadable — and its
  * declarations emittable — without it installed.
  */
 export interface CertificateRef {

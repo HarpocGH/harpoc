@@ -14,7 +14,7 @@ export interface ChildExitInfo {
   code: number | null;
   signal: string | null;
   /**
-   * The wrapper's own failure line (2026-09-10): the reserved exit code plus
+   * The wrapper's own failure line: the reserved exit code plus
    * the `harpoc-job: ` marker under the job tier — the server never started.
    * `code` and `signal` are null then, as for a Node-level spawn failure.
    */
@@ -24,17 +24,17 @@ export interface ChildExitInfo {
 export interface StdioChildParams {
   /**
    * The pinned resolved path, or the vault-authored isolation wrapper carrying
-   * it as the payload (D51) — spawned verbatim either way.
+   * it as the payload — spawned verbatim either way.
    */
   resolvedCommand: string;
   args: string[];
   /** Clean environment (buildCleanEnv output) carrying the injected credential. */
   env: Record<string, string>;
   cwd?: string;
-  /** The tier the launch runs under (2026-09-10); under `job` a reserved exit is checked for the wrapper's marker. */
+  /** The tier the launch runs under; under `job` a reserved exit is checked for the wrapper's marker. */
   treeKill?: TreeKillMechanism;
   /**
-   * The policy's strict tree exit (D2, 2026-09-10): on POSIX the server is
+   * The policy's strict tree exit: on POSIX the server is
    * spawned `detached` — its own process group — and the group is killed when
    * the server exits, on its own or under close(). Off POSIX the job does it.
    */
@@ -139,7 +139,7 @@ export class StdioChildTransport implements Transport {
 
       if (this.params.strictTreeExit === true && process.platform !== "win32") {
         child.on("exit", () => {
-          // The POSIX arm (D2): the server led its own group; nothing it
+          // The POSIX arm: the server led its own group; nothing it
           // started outlives it. ESRCH means nobody was left.
           if (child.pid === undefined) return;
           try {
@@ -192,10 +192,10 @@ export class StdioChildTransport implements Transport {
     if (!child) return;
 
     await new Promise<void>((resolve) => {
-      // An exit that ALREADY fired is the one that landed first (I2,
-      // 2026-09-10): a server that died on its own while a grandchild held the
-      // pipes never ran the 'close' listener, so `this.child` is still set and
-      // there is no future 'exit' left to observe. Waiting on 'close' alone
+      // An exit that ALREADY fired is the one that landed first: a server
+      // that died on its own while a grandchild held the pipes never ran the
+      // 'close' listener, so `this.child` is still set and there is no future
+      // 'exit' left to observe. Waiting on 'close' alone
       // would block the caller — and burn the shutdown budget — for the
       // grandchild's life, while the escalation timers signalled a dead pid.
       if (child.exitCode !== null || child.signalCode !== null) {
@@ -209,7 +209,7 @@ export class StdioChildTransport implements Transport {
       if (term.unref) term.unref();
       if (kill.unref) kill.unref();
 
-      // 'exit' or 'close', whichever lands first (note 7, 2026-09-10): a
+      // 'exit' or 'close', whichever lands first: a
       // grandchild holding the inherited pipes can withhold 'close' for its
       // whole life on the unwrapped tier; after SIGKILL 'exit' is certain.
       let done = false;

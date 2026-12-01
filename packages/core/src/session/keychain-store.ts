@@ -36,7 +36,7 @@ export interface KeychainWrappingKeyStoreOptions {
  * full command — including the hex-encoded wrapping key on `add-generic-password
  * -w` — crosses on stdin, never argv, so key material is invisible to `ps`.
  * A locked keychain (headless SSH, `errSecInteractionNotAllowed`) throws: the
- * session write then fails with `SESSION_KEYSTORE_UNAVAILABLE` (R8/D54) and a
+ * session write then fails with `SESSION_KEYSTORE_UNAVAILABLE` and a
  * read falls closed to a fresh unlock — never a silent downgrade to `none`;
  * the timeout guards a hung UI unlock prompt.
  */

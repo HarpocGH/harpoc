@@ -33,7 +33,7 @@ export function createSecretRoutes(): Hono<HarpocEnv> {
     const engine = c.get("engine");
     // `?project=` arrives as the empty string, which is falsy but NOT nullish:
     // it slipped past the cross-project check below and then survived `??`, so a
-    // project-scoped token enumerated the whole vault (H4). Absent and empty are
+    // project-scoped token enumerated the whole vault. Absent and empty are
     // the same request.
     const project = c.req.query("project") || undefined;
 
@@ -92,7 +92,7 @@ export function createSecretRoutes(): Hono<HarpocEnv> {
     const engine = c.get("engine");
     const handle = buildHandle(c.req.param("handle"));
     // Keyed on the handle, not a resolved id: resolving before the audited
-    // engine path let an unknown-handle probe leave no row (N3).
+    // engine path let an unknown-handle probe leave no row.
     c.get("limiter").checkSecret(handle);
     const info = await engine.getSecretInfo(handle, callerOf(c));
 
@@ -140,7 +140,7 @@ export function createSecretRoutes(): Hono<HarpocEnv> {
 
     // Validated, not merely truthy: Buffer.from(x, "base64") drops invalid
     // characters silently, so a malformed value rotated the credential to
-    // garbage — irreversibly — and the route answered 200 (L7).
+    // garbage — irreversibly — and the route answered 200.
     const parsedBody = rotateSecretInputSchema.safeParse(body);
     if (!parsedBody.success) {
       throw schemaValidationError(parsedBody.error);
@@ -189,7 +189,7 @@ export function createSecretRoutes(): Hono<HarpocEnv> {
   });
 
   // Set injection policy — the widening half of a secret's configuration, so
-  // it takes `admin` at the interface and per secret (R1); the endpoint pins
+  // it takes `admin` at the interface and per secret; the endpoint pins
   // (mcp-server, connection-config) stay `rotate`.
   router.put("/:handle/injection-policy", async (c) => {
     const { project, name } = parseHandleParam(c.req.param("handle"));

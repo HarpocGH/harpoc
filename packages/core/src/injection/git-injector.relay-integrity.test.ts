@@ -1,8 +1,8 @@
 /**
  * The relay repository a pull's, push's, fetch's or ls-remote's
  * credential-bearing step runs against is re-validated by the vault
- * immediately before that step and again after it
- * (S1, C1.2 fix round 1, F-3): every file the vault wrote byte-equal, nothing
+ * immediately before that step and again after it:
+ * every file the vault wrote byte-equal, nothing
  * else at the relay's top level beforehand, and afterwards no file through which
  * git would read configuration from elsewhere. A same-user writer can still win
  * the window between the check and git's read — a recorded limit; these cases
@@ -103,7 +103,7 @@ function policy(): InjectionPolicy {
 }
 
 describeGit(
-  "Git relay integrity — the vault re-validates the relay around the network step (S1)",
+  "Git relay integrity — the vault re-validates the relay around the network step",
   () => {
     const injector = new GitInjector(null);
     const spawnMock = vi.mocked(spawnCaptured);
@@ -228,14 +228,14 @@ describeGit(
         undefined,
       );
 
-    it("a relay config changed before a clone's first network step refuses the clone with no spawn at all (F-1)", async () => {
+    it("a relay config changed before a clone's first network step refuses the clone with no spawn at all", async () => {
       tamperAtCreation((relay) => appendFileSync(join(relay, "config"), PLANTED));
       await expectVaultError(runClone, ErrorCode.GIT_OPERATION_FAILED);
       expect(subcommands()).toEqual([]);
       expect(relaysLeft()).toEqual([]);
     });
 
-    it("a relay config changed during the clone's ls-remote refuses the clone before its fetch (F-1)", async () => {
+    it("a relay config changed during the clone's ls-remote refuses the clone before its fetch", async () => {
       tamperDuringNetworkStep("ls-remote", (relay) =>
         appendFileSync(join(relay, "config"), PLANTED),
       );
@@ -244,7 +244,7 @@ describeGit(
       expect(relaysLeft()).toEqual([]);
     });
 
-    it("a commondir planted during the clone's fetch reports the clone failed, and the local clone never runs (F-1)", async () => {
+    it("a commondir planted during the clone's fetch reports the clone failed, and the local clone never runs", async () => {
       tamperDuringNetworkStep("fetch", (relay) =>
         writeFileSync(join(relay, "commondir"), `${wd}/.git\n`),
       );
@@ -359,7 +359,7 @@ describeGit(
       },
     );
 
-    it("a .git/shallow that is a directory refuses the pull GIT_OPERATION_FAILED with one failed row, and no network step runs (F2-E7)", async () => {
+    it("a .git/shallow that is a directory refuses the pull GIT_OPERATION_FAILED with one failed row, and no network step runs", async () => {
       mkdirSync(join(wd, ".git", "shallow"));
       const log = vi.fn();
       const audited = new GitInjector({ log } as unknown as AuditLogger);
@@ -397,7 +397,7 @@ describeGit(
 
     // POSIX non-root only: win32 ignores the mode bits, and root reads a 0o000 file.
     it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-      "a .git/shallow the vault cannot read refuses the pull GIT_OPERATION_FAILED, the tree's path in no message (F2-E7)",
+      "a .git/shallow the vault cannot read refuses the pull GIT_OPERATION_FAILED, the tree's path in no message",
       async () => {
         const shallow = join(wd, ".git", "shallow");
         writeFileSync(shallow, "");

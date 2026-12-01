@@ -307,7 +307,7 @@ describe("agent governance end to end", () => {
       expect((await bodyOf<ErrorBody>(refused)).error).toBe(ErrorCode.SECRET_NOT_FOUND);
     });
 
-    it("an agent-type admin token cannot write the first cell on a fresh secret (R1's universal consequence)", async () => {
+    it("an agent-type admin token cannot write the first cell on a fresh secret (the explicit-grant model's universal consequence)", async () => {
       const freshId = await createSecret("matrix-fresh");
       const refused = await api(`/agents/other/secrets/matrix-fresh/permissions`, {
         method: "PUT",
@@ -335,8 +335,8 @@ describe("agent governance end to end", () => {
     });
 
     it("the gate then applies to the matrix editor itself, as grantPolicy's does", async () => {
-      // Design § 5.3: the per-secret `admin` check runs exactly as in
-      // grantPolicy — every cell write, the first included (R1). A second
+      // The per-secret `admin` check runs exactly as in
+      // grantPolicy — every cell write, the first included. A second
       // agent-type admin token holding no cell of its own on this secret is a
       // token-derived caller like any other; the trusted local path (no
       // caller) is what seeded `gov-admin`'s.
@@ -501,7 +501,7 @@ describe("agent governance end to end", () => {
   });
 
   // -------------------------------------------------------------------------
-  // (6) R7: an admin-scoped user token is exempt from the per-secret gate
+  // (6) an admin-scoped user token is exempt from the per-secret gate
   // -------------------------------------------------------------------------
   describe("an admin-scoped user token is exempt from the per-secret gate", () => {
     const handle = "r7-gated";
@@ -556,7 +556,7 @@ describe("agent governance end to end", () => {
       expect([...(flip.policy?.permissions ?? [])].sort()).toEqual(["read", "use"]);
     });
 
-    it("still enumerates the gated secret (the W2 half of the same exemption)", async () => {
+    it("still enumerates the gated secret (the enumeration half of the same exemption)", async () => {
       expect(await listedNames(userAdminToken)).toContain(handle);
     });
 

@@ -399,7 +399,7 @@ describe("ImapInjector — fetched content sanitization", () => {
     expect(execution.sanitized).toBe(true);
   });
 
-  // E70: the redaction is invisible in the wire result, so the execution
+  // The redaction is invisible in the wire result, so the execution
   // reports it and the engine stamps its success row from that.
   it("reports sanitized when a fetched message carried the credential", async () => {
     const messages: ImapMessage[] = [

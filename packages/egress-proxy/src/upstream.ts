@@ -155,7 +155,7 @@ export function upstreamRequestHeaders(
 
 /**
  * Every occurrence of a needle's bytes in `text` replaced by the project's
- * marker (lane P's `redactBytes`) — header values in `latin1` (node's header
+ * marker (`redactBytes`) — header values in `latin1` (node's header
  * decoding), messages in `utf8`.
  */
 export function redactText(
@@ -169,7 +169,7 @@ export function redactText(
 
 /**
  * A `Location` on a path-prefixed (base-URL) request, rewritten into the
- * proxy's own form `/<host>[:<port>]/<path>?<query>` (RT-1): resolved against
+ * proxy's own form `/<host>[:<port>]/<path>?<query>`: resolved against
  * the target first, so a relative one keeps its host, and an `http:` one too —
  * otherwise the client would follow it straight to that origin carrying its
  * `Proxy-Authorization` token. The follow-up comes back through the proxy and
@@ -198,7 +198,7 @@ export function mapLocation(value: string, target: ParsedTarget): string {
 /**
  * The upstream response fields as the client gets them: hop-by-hop fields
  * removed, every value redacted by exact needle match when `needles` is set
- * (a brokered request — DB-8), `Content-Length` dropped then (the redaction may
+ * (a brokered request), `Content-Length` dropped then (the redaction may
  * change the body's length, so node frames the body itself), and `Location`
  * mapped back into the client's form — redacted before the mapping (whose URL
  * parser may re-encode a value) and again after it (whatever the resolution
@@ -303,7 +303,7 @@ export async function forwardUpstream(req: UpstreamRequest): Promise<UpstreamRes
 }
 
 /**
- * The class a failed upstream request is named by in its 502 (RQ-14), keyed on
+ * The class a failed upstream request is named by in its 502, keyed on
  * the error's `code` alone — a fixed vocabulary, never the error's text.
  */
 export function failureClass(err: unknown): ProxyUpstreamFailureReason | undefined {

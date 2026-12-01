@@ -134,7 +134,7 @@ describe("startCliServerOnFreePort", () => {
   }, 60_000);
 });
 
-describe("child deadlines (SG-33, W1-11, DM26-11)", () => {
+describe("child deadlines", () => {
   it("runNode kills a hanging child at its deadline and rejects naming it", async () => {
     const started = Date.now();
     const err = await runNode(["-e", "setInterval(() => {}, 1e6)"], { timeoutMs: 200 }).then(

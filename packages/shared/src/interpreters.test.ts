@@ -127,7 +127,7 @@ describe("KNOWN_INTERPRETERS", () => {
 });
 
 // ---------------------------------------------------------------------------
-// execWrapperName / EXEC_WRAPPERS (R6(ii))
+// execWrapperName / EXEC_WRAPPERS
 // ---------------------------------------------------------------------------
 
 describe("execWrapperName", () => {
@@ -167,7 +167,7 @@ describe("execWrapperName", () => {
     "D:\\WINDOWS\\SysWOW64\\Find.EXE",
     "C:\\Windows\\System32\\timeout",
     "C:/Windows\\System32/find.exe",
-  ])("exempts the Windows system-directory entry %j (D10)", (entry) => {
+  ])("exempts the Windows system-directory entry %j", (entry) => {
     expect(execWrapperName(entry)).toBeNull();
   });
 });
@@ -186,7 +186,7 @@ describe("EXEC_WRAPPERS", () => {
     }
   });
 
-  it("covers the ruling's examples on every host and the vault's own wrapper binaries", () => {
+  it("covers the common exec wrappers of every host and the vault's own wrapper binaries", () => {
     for (const name of [
       "xargs",
       "find",
@@ -203,7 +203,7 @@ describe("EXEC_WRAPPERS", () => {
     ]) {
       expect(EXEC_WRAPPERS.has(name), name).toBe(true);
     }
-    // The D10 exemption is keyed on the entry's path, never on the name.
+    // The system-directory exemption is keyed on the entry's path, never on the name.
     expect(execWrapperName("find")).toBe("find");
     expect(execWrapperName("timeout")).toBe("timeout");
     // The vault's own win32 wrapper: the version-suffix rule strips digits, so a

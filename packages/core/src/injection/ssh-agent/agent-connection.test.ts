@@ -165,7 +165,7 @@ describe("createAgentConnectionResponder — identities and the session-bind@ope
     );
   });
 
-  it("refuses a forwarding bind (R-P4): the connection then lists no identity without asking the provider", async () => {
+  it("refuses a forwarding bind: the connection then lists no identity without asking the provider", async () => {
     const rec = recordingProvider();
     const c = connection(rec.provider);
     const reply = await c.send(sessionBindBody(bind("ecdsa256_openssh", SID, true)));

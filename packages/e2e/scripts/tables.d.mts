@@ -1,7 +1,7 @@
 // Types for the plain-ESM table generator. `tables.mjs` must run under bare
 // `node` (the package has no build step), so it cannot be TypeScript — but its
 // TEST has no such constraint, and leaving it as .mjs put the package's largest
-// test file outside both typecheck and lint (review 2026-08-14, F14).
+// test file outside both typecheck and lint.
 //
 // Named tables.d.mts, not tables.d.ts: TypeScript pairs a `.mjs` module with a
 // `.d.mts` declaration file specifically (the `.d.ts` extension is for `.js`).
@@ -24,7 +24,7 @@ export interface EvidenceRecord {
   at: string;
   host_os: string;
   dirty: boolean;
-  /** The calls the verdict was judged on (since 2026-10-15); the generator carries it, never reads it. */
+  /** The calls the verdict was judged on; the generator carries it, never reads it. */
   calls?: CallEvidence[];
 }
 

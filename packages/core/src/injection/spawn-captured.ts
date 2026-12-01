@@ -43,7 +43,7 @@ export interface SpawnCapturedResult {
    */
   descendant_sweep?: { killed: number; failed: boolean };
   /**
-   * The tier a win32 spawn ran under (2026-09-10): `job` — inside the vault's
+   * The tier a win32 spawn ran under: `job` — inside the vault's
    * kill-on-close job wrapper, a timeout kill taking the whole tree with no
    * taskkill, listing or sweep; `taskkill` — today's taskkill + descendant
    * sweep path, because the wrapper was unavailable on this host. Set on every
@@ -51,8 +51,8 @@ export interface SpawnCapturedResult {
    */
   tree_kill?: TreeKillMechanism;
   /**
-   * Present only when the policy's `strict_tree_exit` applied to this spawn
-   * (D2, 2026-09-10): on win32 the job closed on the whole tree at the
+   * Present only when the policy's `strict_tree_exit` applied to this spawn:
+   * on win32 the job closed on the whole tree at the
    * child's exit; on POSIX its process group was killed after it. Absent
    * otherwise, on every platform.
    */
@@ -81,7 +81,7 @@ export interface SpawnCapturedOptions {
    */
   fsIsolation?: boolean;
   /**
-   * The policy's `strict_tree_exit` (D2, 2026-09-10): nothing the child
+   * The policy's `strict_tree_exit`: nothing the child
    * started outlives the call. win32 — the job wrapper in strict mode; a host
    * without the wrapper refuses the spawn (STRICT_TREE_EXIT_UNAVAILABLE)
    * before it starts. POSIX — the child's process group is killed after its
@@ -111,7 +111,7 @@ const STREAM_FLUSH_GRACE_MS = 1_000;
  * exit nor close lands. Armed once `killTree` resolves, not at dispatch — a
  * backstop that raced the kill itself settled the spawn before the child's
  * exit under load, and with it skipped the descendant sweep. On win32 the
- * backstop starts the sweep itself before settling (2026-09-08), so a late or
+ * backstop starts the sweep itself before settling, so a late or
  * missing exit no longer means no sweep.
  */
 const KILL_SETTLE_MS = 2_000;
@@ -222,7 +222,7 @@ export function redactCaptured(text: string, secrets: readonly string[] | undefi
  * and no sweep: timeout + KILL_SETTLE_MS — a pending SIGKILL is delivered
  * before a process returns to user mode, so a child that outlives the group
  * kill by KILL_SETTLE_MS is in an uninterruptible wait and never executes
- * again; the credential it holds is inert (struck 2026-09-08, D3).
+ * again; the credential it holds is inert.
  * A pending promise here would strand the caller's `finally` — the plaintext
  * wipe, the ephemeral ssh-agent socket and the identity/known-hosts temp
  * files all hang off it.
@@ -406,7 +406,7 @@ async function prepareSpawn(
     fsIsolationMechanism = wrapped.fsMechanism;
   }
   // Every win32 spawn runs inside the job wrapper when the host can build and
-  // run it (D4), in the mode the policy asks for (D2, 2026-09-10); off win32
+  // run it, in the mode the policy asks for; off win32
   // wrapInJob answers a miss without probing.
   const strict = opts.strictTreeExit === true;
   let treeKill: TreeKillMechanism | undefined;
@@ -456,7 +456,7 @@ function superviseChild(
       ...(treeKill ? { tree_kill: treeKill } : {}),
       // The policy that was in force for this spawn, like the isolation
       // booleans on the rows — copied from the policy, not from what the
-      // child did (L81, 2026-09-10). Nothing started, so nothing survived.
+      // child did. Nothing started, so nothing survived.
       ...(strict ? { strict_tree_exit: true as const } : {}),
     };
     if (opts.signal?.aborted) {
@@ -586,7 +586,7 @@ function superviseChild(
     // microseconds and settles immediately with the complete output.
     child.on("exit", (code, signal) => {
       exited = true;
-      // POSIX strict tree exit (D2, 2026-09-10): the child left on its own —
+      // POSIX strict tree exit: the child left on its own —
       // take the process group it led (`detached`) with it. The timeout path
       // killed the group already; ESRCH means nobody was left. A descendant
       // that called `setsid`, or one running as another user (EPERM), escapes
@@ -596,7 +596,7 @@ function superviseChild(
           process.kill(-child.pid, "SIGKILL");
         } catch {
           // The group is empty, already gone — or EPERM: a member running as
-          // another user, which the escape clause above names (L82).
+          // another user, which the escape clause above names.
         }
       }
       if (settled) return;

@@ -42,7 +42,7 @@ jobs:
         # platform cannot deliver. That is correct fail-closed behaviour — and
         # it is why the §6.2.6 network-isolation arm, which pre-registers
         # BLOCKED on Linux, observed REFUSED_UNAVAILABLE on every run of this
-        # workflow before 2026-08-13 and took the leg down with it.
+        # workflow before this step and took the leg down with it.
         #
         # ci.yml already relaxes the restriction for the integration suite; the
         # harness needs the same, or this leg measures the runner's hardening
@@ -58,7 +58,7 @@ jobs:
           }
       - name: Bring up the backend fleet
         # `fleet:up`, never `up`: `up` is a builtin pnpm alias for `pnpm update`,
-        # which shadows a package script of the same name (review 2026-08-11, C2).
+        # which shadows a package script of the same name.
         run: pnpm --filter @harpoc/e2e fleet:up
       - name: Run the harness
         # A missing backend fails loudly inside the suite (assertFleetUp), so a
@@ -271,7 +271,7 @@ jobs:
           HARPOC_REQUIRE_PLATFORM_TESTS: two-account-windows
         run: pnpm --filter @harpoc/e2e test:e2e src/model-b-windows.e2e.test.ts
       - name: Register, start and stop the daemon as a startup task (the Password-logon cell)
-        # The cell of B7-U2's service model no row of the suite reaches: register-service.ps1
+        # The cell of the service model no row of the suite reaches: register-service.ps1
         # registers the real Harpoc task as the vault account harpoc (logon type Password, the
         # account's password a SecureString in this process, never on a command line), the Task
         # Scheduler starts it, and the daemon must unseal the unlock key DPAPI-sealed under that
@@ -282,7 +282,7 @@ jobs:
         # 2 s apart, no byte-order mark (Process.Start writes one under console code page 65001),
         # then stdin closed 2 s later (the CLI waits on it). The task is then stopped (a kill: no
         # server.stop row) and unregistered, and the scratch vault's files are removed. A red
-        # here is the signal for B7-U2's fallback (a WinSW service with the same account, sealer
+        # here is the signal for the fallback (a WinSW service with the same account, sealer
         # and layout), not a defect of the suite. It runs whenever the suite ran, green or red (a
         # red row does not hide the cell); a failure before the suite skips both.
         # The measurement of the cell's cause: the recipe grants the vault account Log on as a

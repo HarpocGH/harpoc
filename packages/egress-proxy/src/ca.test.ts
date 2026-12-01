@@ -58,7 +58,7 @@ describe("hostPermitted — the rule the CA's name constraints encode (RFC 5280 
     expect(hostPermitted({ hosts: ["127.0.0.1"] }, "localhost")).toBe(false);
   });
 
-  it("the stored hosts bound the set under the unconstrained fallback CA too (RD-B8-13); an empty list permits none", () => {
+  it("the stored hosts bound the set under the unconstrained fallback CA too; an empty list permits none", () => {
     const fallback = createCa({ permittedHosts: [], unconstrained: true, validityDays: 7 });
     const stored = {
       certPem: fallback.certPem,

@@ -102,8 +102,8 @@ describe("AuditPage", () => {
     );
   });
 
-  // M-P1-6 (test-review-2026-10-09): the event-type and limit filters reach the
-  // query the page sends — `api/client.test.ts` pins the query string they become.
+  // The event-type and limit filters reach the query the page sends —
+  // `api/client.test.ts` pins the query string they become.
   it("forwards the event-type filter, and omits it once emptied", async () => {
     const fake = api();
     render(<AuditPage api={fake} />);

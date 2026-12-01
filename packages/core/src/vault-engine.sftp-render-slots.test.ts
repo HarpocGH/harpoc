@@ -575,7 +575,7 @@ describeSsh("a slot's secret and policy (4.4)", () => {
         return id;
       },
     },
-  ])("two of § 6.5's tests met at once, the earlier answers — $pair", async ({ code, arrange }) => {
+  ])("two slot tests met at once, the earlier answers — $pair", async ({ code, arrange }) => {
     const id = await arrange();
     const before = useRows().length;
 
@@ -794,7 +794,7 @@ describeSsh("the order of the slots' judgements", () => {
     ]);
   });
 
-  it("one slot's refusals keep § 6.5's order", async () => {
+  it("one slot's refusals keep the slot judgement's order", async () => {
     for (const handle of [KEY, API, DB]) grant(engine, ids[handle] as string, "bob", ["use"]);
     await engine.setInjectionPolicy(BOT, {
       network_isolation: true,

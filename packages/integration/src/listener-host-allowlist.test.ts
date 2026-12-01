@@ -33,7 +33,7 @@ function rawGet(
   });
 }
 
-describe("harpoc server start --rest and the listener host allowlist (R11/D61)", () => {
+describe("harpoc server start --rest and the listener host allowlist", () => {
   let vault: TestVault;
 
   beforeAll(async () => {

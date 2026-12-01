@@ -244,15 +244,15 @@ describe("secret routes", () => {
   });
 
   /**
-   * R14/D6: both endpoint-configuration routes gate on `rotate`, not `admin`.
+   * Both endpoint-configuration routes gate on `rotate`, not `admin`.
    * The denial table above only proves that a token *missing* `rotate` is
    * refused — a route re-gated on `admin` would satisfy it too. This is the
    * other half, and the only place the tree states the endpoint scope
-   * positively. Since 2026-10-20 (TC-14) the engine adds `admin` for an MCP
+   * positively. The engine adds `admin` for an MCP
    * configuration that launches anything new; the route passes the caller
    * through and answers the engine's refusal.
    */
-  describe("a rotate-only token passes both configuration routes to the engine (R14/D6)", () => {
+  describe("a rotate-only token passes both configuration routes to the engine", () => {
     const ROTATE_CALLER = {
       principal_type: "agent",
       principal_id: "test-agent",
@@ -370,7 +370,7 @@ describe("secret routes", () => {
   });
 });
 
-// H4 + the untested project dimension of checkTokenScope: `?project=` arrives as
+// The untested project dimension of checkTokenScope: `?project=` arrives as
 // the empty string, which is falsy but not nullish — it skipped the cross-project
 // check and then survived `??`, so the engine was asked for every project.
 describe("GET /secrets — project scope", () => {

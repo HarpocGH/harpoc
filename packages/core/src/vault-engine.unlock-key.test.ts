@@ -235,7 +235,7 @@ describe("enrolment (enrollUnlockKey, unlockKeyStatus)", () => {
   });
 });
 
-describe("unlockKeyStatus' vault.read row (A5)", () => {
+describe("unlockKeyStatus' vault.read row", () => {
   const OPERATOR: CallerContext = {
     principal_type: "user",
     principal_id: "operator",
@@ -418,7 +418,7 @@ describe("unlockWithKey", () => {
   });
 });
 
-describe("the lockout the password path shares (Review Focus mode 3)", () => {
+describe("the lockout the password path shares", () => {
   it("a wrong key is INVALID_UNLOCK_KEY, counts one failed attempt and closes the store it opened", async () => {
     await enrolledVault();
     await engine.lock();

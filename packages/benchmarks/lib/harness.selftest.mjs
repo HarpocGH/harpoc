@@ -1,4 +1,4 @@
-// P0 gate: the harness times a known quantity plausibly and stats hold their invariants;
+// Self-test: the harness times a known quantity plausibly and stats hold their invariants;
 // the (c′) REST leg answers once through a scoped token.
 
 import { restLeg, startEchoServer } from "../bench-http.mjs";

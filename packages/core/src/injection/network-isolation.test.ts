@@ -272,7 +272,7 @@ describe("requireNetworkIsolation", () => {
     expect(runProbe).toHaveBeenCalledTimes(2);
   });
 
-  it("does NOT cache a failed probe — a transient failure self-heals (review fix F5)", async () => {
+  it("does NOT cache a failed probe — a transient failure self-heals", async () => {
     // Pre-fix, the first rejection was cached for the process lifetime: one
     // loaded-host probe timeout permanently disabled every isolation-
     // demanding spawn until the vault restarted.

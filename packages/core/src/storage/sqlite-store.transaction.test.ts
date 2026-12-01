@@ -10,7 +10,7 @@ import { generateRandomBytes } from "../crypto/random.js";
 import { SqliteStore } from "./sqlite-store.js";
 
 /**
- * M7. `db.transaction(fn)()` issues a plain (deferred) BEGIN. Transactions whose
+ * `db.transaction(fn)()` issues a plain (deferred) BEGIN. Transactions whose
  * first statement is a SELECT — AuditLogger.log and SecretManager.createSecret —
  * took a WAL read snapshot and only then attempted to upgrade to a write. If
  * another connection committed in between, SQLite returned SQLITE_BUSY_SNAPSHOT,
@@ -41,7 +41,7 @@ function otherConnection(): Database.Database {
   return db;
 }
 
-describe("SqliteStore.transaction write-lock acquisition (M7)", () => {
+describe("SqliteStore.transaction write-lock acquisition", () => {
   it("holds the write lock from BEGIN, so a read-then-write transaction cannot lose its snapshot", () => {
     let otherWriteCommitted = false;
 

@@ -171,7 +171,7 @@ describe("resolveJobWrapper", () => {
     });
   });
 
-  it("re-applies the owner-only ACL before adopting an exe from the home helpers dir (note 4)", async () => {
+  it("re-applies the owner-only ACL before adopting an exe from the home helpers dir", async () => {
     writeFileSync(join(dir, "dist-win32"), "a file where the dir should be");
     const exe = jobWrapperExePath(join(dir, "home-helpers"));
     mkdirSync(join(exe, ".."), { recursive: true });
@@ -218,7 +218,7 @@ describe("resolveJobWrapper", () => {
     expect(readdirSync(join(exe, ".."))).toEqual(["harpoc-job.cs", "harpoc-job.exe"]);
   });
 
-  it("a csc failure breaks the candidate loop — one compile, not one per directory (minor 2)", async () => {
+  it("a csc failure breaks the candidate loop — one compile, not one per directory", async () => {
     const r = await resolveJobWrapper(seams({ runHelper: fakeHelper(1) }));
     expect(r).toEqual({ unavailable: "compile failed: csc exited 1" });
     expect(calls.filter((c) => c.command.endsWith("csc.exe"))).toHaveLength(1);
@@ -228,7 +228,7 @@ describe("resolveJobWrapper", () => {
     ).toEqual([]);
   });
 
-  it("a csc that does not complete removes its tmp exe and source, and breaks the loop too (minor 1)", async () => {
+  it("a csc that does not complete removes its tmp exe and source, and breaks the loop too", async () => {
     const r = await resolveJobWrapper(
       seams({
         runHelper: (command, args, timeoutMs) => {
@@ -255,7 +255,7 @@ describe("resolveJobWrapper", () => {
     expect(calls.filter((c) => c.command.endsWith("csc.exe"))).toHaveLength(1);
   });
 
-  it("labels a throw outside the compile as a resolution failure (minor 3)", async () => {
+  it("labels a throw outside the compile as a resolution failure", async () => {
     const r = await resolveJobWrapper(
       seams({
         probeBinary: () => {
@@ -332,7 +332,7 @@ describe("resolveJobWrapper", () => {
     expect(r).toEqual({ unavailable: "compile failed: csc did not complete: unknown error" });
   });
 
-  it("a compiler that cannot be spawned is named by its errno code, never the spawn error's text (L9)", async () => {
+  it("a compiler that cannot be spawned is named by its errno code, never the spawn error's text", async () => {
     const r = await resolveJobWrapper(
       seams({
         runHelper: () => Promise.reject(codedError("ENOENT", `spawn ${HELPER_TEXT} ENOENT`)),
@@ -342,7 +342,7 @@ describe("resolveJobWrapper", () => {
     expect(r).toEqual({ unavailable: "compile failed: csc did not complete: ENOENT" });
   });
 
-  it("a probe run that cannot be spawned is named by its errno code, never the spawn error's text (L9)", async () => {
+  it("a probe run that cannot be spawned is named by its errno code, never the spawn error's text", async () => {
     const compile = fakeHelper() as NonNullable<JobWrapperSeams["runHelper"]>;
     const r = await resolveJobWrapper(
       seams({
@@ -356,7 +356,7 @@ describe("resolveJobWrapper", () => {
     expect(r).toEqual({ unavailable: "probe run failed: ENOENT" });
   });
 
-  it("a throw outside the compile is named by its errno code, never node's text (L9)", async () => {
+  it("a throw outside the compile is named by its errno code, never node's text", async () => {
     const r = await resolveJobWrapper(
       seams({
         probeBinary: () => {
@@ -368,7 +368,7 @@ describe("resolveJobWrapper", () => {
     expect(r).toEqual({ unavailable: "resolution failed: EACCES" });
   });
 
-  it("a cache directory that cannot be created is named by its errno code, never node's text with the path (L9)", async () => {
+  it("a cache directory that cannot be created is named by its errno code, never node's text with the path", async () => {
     const blocked = join(dir, HELPER_TEXT);
     writeFileSync(blocked, "a file where the dir should be");
     const r = await resolveJobWrapper(seams({ cacheDirs: [blocked] }));
@@ -383,7 +383,7 @@ describe("resolveJobWrapper", () => {
   });
 });
 
-describe("the unavailable handler (note 2, 2026-09-10)", () => {
+describe("the unavailable handler", () => {
   afterEach(() => setJobWrapperUnavailableHandler(null));
 
   it("fires once per process, on the first win32 unavailable verdict, with the reason", async () => {
@@ -432,7 +432,7 @@ describe("the unavailable handler (note 2, 2026-09-10)", () => {
   });
 });
 
-describe("restrictToOwner (note 3, 2026-09-10)", () => {
+describe("restrictToOwner", () => {
   const ok = { status: 0, error: undefined, stdout: Buffer.from(""), stderr: Buffer.from("") };
   it("grants the account owner-only, inheritable, through icacls pinned under System32", () => {
     const spawned: Array<{ command: string; args: string[] }> = [];
@@ -462,7 +462,7 @@ describe("restrictToOwner (note 3, 2026-09-10)", () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 
-  it("a spawn error and a non-zero exit become the step's own text, nothing of icacls' (L9)", () => {
+  it("a spawn error and a non-zero exit become the step's own text, nothing of icacls'", () => {
     expect(() =>
       restrictToOwner("C:\\cache", {
         account: "alice",
@@ -484,7 +484,7 @@ describe("restrictToOwner (note 3, 2026-09-10)", () => {
     ).toThrow(/^ACL restriction failed \(exit 5\)$/);
   });
 
-  it("reaches the wrapper's reason as the step and the exit status, never icacls' output or the spawn error (L9)", async () => {
+  it("reaches the wrapper's reason as the step and the exit status, never icacls' output or the spawn error", async () => {
     writeFileSync(join(dir, "dist-win32"), "a file where the dir should be");
     const icacls = (answer: object) => (target: string) =>
       restrictToOwner(target, {
@@ -531,7 +531,7 @@ describe("wrapInJob", () => {
     });
   });
 
-  it("prefixes --strict in strict mode; the probe run stays --keep (D2, 2026-09-10)", async () => {
+  it("prefixes --strict in strict mode; the probe run stays --keep", async () => {
     const wrap = await wrapInJob("C:\\bin\\tool.exe", ["x"], "strict", seams());
     expect(wrap).toEqual({
       command: jobWrapperExePath(join(dir, "dist-win32")),

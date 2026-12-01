@@ -8,7 +8,7 @@ function removeTempDir(dir: string): void {
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
-describe("teardown removal of a store's directory (X-1)", () => {
+describe("teardown removal of a store's directory", () => {
   it.runIf(process.platform === "win32")(
     "throws while the store still holds its database open",
     () => {

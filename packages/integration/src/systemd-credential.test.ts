@@ -9,7 +9,7 @@ import { assertTierAvailable } from "./helpers/platform-tiers.js";
 import { CLI_ENTRY, freePort, runAs, runCliAs, runCommand } from "./helpers/spawn-cli.js";
 
 /**
- * The reference sealer on a real systemd (design M1, tranche B4 — DB-1's host-mode
+ * The reference sealer on a real systemd (design M1 — the host-mode
  * round trip): a credential encrypted with `systemd-creds encrypt --with-key=host` and
  * handed to a transient unit through `LoadCredentialEncrypted=` reaches the unit's
  * `$CREDENTIALS_DIRECTORY` as the bytes that were sealed, readable by the unit's user;

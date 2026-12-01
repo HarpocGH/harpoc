@@ -158,7 +158,7 @@ export class DatabaseInjector {
       // The opt-out is stamped on every row written past this point: the config
       // records the operator's choice, the use row records that the credential
       // actually crossed a plaintext leg. The pre-connect refusals above are
-      // deliberately excluded — they resolve no connection config (D13).
+      // deliberately excluded — they resolve no connection config.
       const tlsOptOut = tlsMode === "disable" ? { tls_opt_out: true } : {};
 
       let credential: { user: string; password: string };
@@ -273,7 +273,7 @@ export class DatabaseInjector {
         const res = await connection.query(query, action.params);
         // Column names and the command tag are endpoint-authored too: an alias
         // (`SELECT 1 AS "<credential>"`) put the value in a position no redactor
-        // saw, while the same string in a row value was redacted (L1).
+        // saw, while the same string in a row value was redacted.
         const { result, truncated, sanitized } = this.toDatabaseResult(res, redactCredential);
         this.audit(
           action,

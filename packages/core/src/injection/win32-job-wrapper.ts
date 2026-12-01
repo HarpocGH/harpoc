@@ -15,7 +15,7 @@
  * handle closes and the kernel takes the tree; on a normal exit `--keep`
  * clears the flag first (survivors left exactly as before, the default) and
  * `--strict` leaves it set, so the exit closes the job on every survivor (the
- * per-secret `strict_tree_exit` policy, 2026-09-10).
+ * per-secret `strict_tree_exit` policy).
  *
  * The program is C# 5 — the `csc.exe` every Windows with PowerShell 5.1
  * carries under `%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319` — held
@@ -123,9 +123,9 @@ export const JOB_WRAPPER_SOURCE_SHA256 = createHash("sha256")
 export const JOB_WRAPPER_DIR_NAME = "harpoc-job";
 export const JOB_WRAPPER_EXE = "harpoc-job.exe";
 export const JOB_WRAPPER_KEEP_FLAG = "--keep";
-/** Strict normal-exit mode: the job closes on the whole tree when the payload exits (D2, 2026-09-10 — `strict_tree_exit`). */
+/** Strict normal-exit mode: the job closes on the whole tree when the payload exits (`strict_tree_exit`). */
 export const JOB_WRAPPER_STRICT_FLAG = "--strict";
-/** csc under the full parallel gate measured 25 s on the windows-latest legs (2026-09-09, the Add-Type compile). */
+/** csc under the full parallel gate measured 25 s on the windows-latest legs (the Add-Type compile). */
 export const JOB_WRAPPER_COMPILE_TIMEOUT_MS = 60_000;
 /** The isolation probes' bound. */
 export const JOB_WRAPPER_PROBE_TIMEOUT_MS = 5_000;
@@ -137,7 +137,7 @@ export const JOB_WRAPPER_FAILURE_EXIT_CODES: ReadonlySet<number> = new Set([9009
 
 export type TreeKillMechanism = "job" | "taskkill";
 
-/** The normal-exit semantics a wrap is asked for (D2, 2026-09-10): `keep` leaves survivors as before, `strict` closes the job on them. */
+/** The normal-exit semantics a wrap is asked for: `keep` leaves survivors as before, `strict` closes the job on them. */
 export type JobWrapMode = "keep" | "strict";
 
 export interface JobWrap {
@@ -220,7 +220,7 @@ class WrapperFailure extends Error {
   }
 }
 
-/** A compiler that ran and failed, or did not complete: host-wide, so the candidate loop stops (minor 2). */
+/** A compiler that ran and failed, or did not complete: host-wide, so the candidate loop stops. */
 class CompilerFailure extends WrapperFailure {}
 
 function exitNumber(code: number | null): TextPart {
@@ -272,9 +272,9 @@ export interface RestrictSeams {
  * The session file's icacls step (`session-manager.ts`'s `restrictWindowsAcl`), for a
  * directory: owner-only, inherited by what is created inside. The outcome is thrown, never
  * swallowed — the source is written, compiled and then *executed* from this directory, and an
- * adopted exe is re-restricted on every process (note 4, 2026-09-10), so one silently failed
+ * adopted exe is re-restricted on every process, so one silently failed
  * restriction is never permanent. The caller's catch records it as a failed candidate, skips the
- * directory and leaves the tier behind the wrapper to run. Exported for its pins (note 3).
+ * directory and leaves the tier behind the wrapper to run. Exported for its pins.
  */
 export function restrictToOwner(dir: string, seams: RestrictSeams = {}): void {
   const account = seams.account ?? userInfo().username;
@@ -295,7 +295,7 @@ export function restrictToOwner(dir: string, seams: RestrictSeams = {}): void {
   }
 }
 
-/** EPERM-tolerant: a tmp exe still mapped by a rejected helper's process cannot be unlinked on win32 (minor 1). */
+/** EPERM-tolerant: a tmp exe still mapped by a rejected helper's process cannot be unlinked on win32. */
 function removeQuietly(path: string): void {
   try {
     rmSync(path, { force: true });
@@ -311,7 +311,7 @@ async function compileInto(
 ): Promise<void> {
   const dir = dirname(exe);
   mkdirSync(dir, { recursive: true });
-  // Per-process names (note 5, 2026-09-10): a concurrent first use never
+  // Per-process names: a concurrent first use never
   // truncates a source a running csc is reading. The source write doubles as
   // the writability probe — past it, a compiler failure is host-wide.
   const source = join(dir, `harpoc-job.${String(process.pid)}.cs`);
@@ -377,8 +377,8 @@ async function resolve(seams: JobWrapperSeams): Promise<Resolution> {
     if (!probeBinary(candidate)) continue;
     if (index > 0) {
       // An exe outside the package's own dist is executed from that directory
-      // on every later process: re-apply the owner-only ACL before trusting it
-      // (note 4, 2026-09-10) — idempotent, one icacls per process.
+      // on every later process: re-apply the owner-only ACL before trusting it —
+      // idempotent, one icacls per process.
       try {
         restrictDir(dir);
       } catch {
@@ -439,7 +439,7 @@ let unavailableHandler: ((reason: string) => void) | null = null;
 let unavailableWarned = false;
 
 /**
- * Install the host's warning for an unavailable wrapper (note 2, 2026-09-10):
+ * Install the host's warning for an unavailable wrapper:
  * the engine forwards `VaultEngineOptions.onJobWrapperUnavailable` here from
  * its constructor (the last engine constructed wins — one engine per host
  * process). Fires at most once per process, on the first win32 verdict, never
@@ -508,7 +508,7 @@ export async function resolveJobWrapper(
  * Wrap an already-resolved command in the job wrapper in the requested
  * normal-exit mode, or report the miss with the resolver's reason (the caller
  * runs today's taskkill + sweep path — or, for a strict spawn on win32,
- * refuses: D2, 2026-09-10).
+ * refuses).
  */
 export async function wrapInJob(
   command: string,

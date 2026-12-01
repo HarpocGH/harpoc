@@ -3,11 +3,11 @@ import type { DbCommandAdapter, DbConnectOptions, DbQueryResult } from "./db-ada
 import { identityCheckerFor } from "./db-adapters.js";
 
 /**
- * Redis command adapter (request-mediated injection, thesis §4.5.5 extension,
- * v1.3 T10). `redis` is lazy-imported so a vault that never runs a redis
+ * Redis command adapter (request-mediated injection, thesis §4.5.5 extension).
+ * `redis` is lazy-imported so a vault that never runs a redis
  * action never loads the driver (mirrors the pg/mysql2 adapters).
  *
- * SSRF pinning (spec §10.2): node-redis's TLS socket options ARE
+ * SSRF pinning: node-redis's TLS socket options ARE
  * `tls.ConnectionOptions` verbatim — verified against @redis/client@6.2.1's
  * compiled `socket.js`, which spreads the `socket` option object straight
  * into `node:tls.connect()` with no field remapping. That means the pinning

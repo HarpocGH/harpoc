@@ -36,7 +36,7 @@ export function resolvePrintenv(): string {
 /**
  * Windows only. The ssh-injector matches the allowlisted `ssh` against what the
  * process PATH resolves `ssh` to, and the git-injector resolves `ssh` the same
- * way for GIT_SSH_COMMAND (F-6). Only the native Win32-OpenSSH client can read
+ * way for GIT_SSH_COMMAND. Only the native Win32-OpenSSH client can read
  * the named-pipe agent — a Git-bundled MSYS ssh silently finds none — so put
  * System32\OpenSSH first, and both the request and the allowlist entry resolve
  * to it. No-op on POSIX, where /usr/bin holds the single ssh.
@@ -53,7 +53,7 @@ export function preferNativeSsh(): void {
 
 /**
  * The absolute ssh/git path to pin in the secret's command_allowlist. Resolved
- * with the injector's OWN resolver against the same PATH (F-6): a hand-rolled
+ * with the injector's OWN resolver against the same PATH: a hand-rolled
  * walk here previously accepted directories and non-regular files (existsSync
  * is true for a PATH entry's subdirectory named `git`), pinning a path the
  * injector's resolution would never produce and failing every arm with a
@@ -77,7 +77,7 @@ export function resolveGit(): string {
 /**
  * The absolute `sftp` path to pin in a secret's command_allowlist for the SFTP
  * context (v1.3). Resolved with the injector's OWN resolver against the same
- * PATH (F-6), and via `preferNativeSsh` on Windows so the native Win32-OpenSSH
+ * PATH, and via `preferNativeSsh` on Windows so the native Win32-OpenSSH
  * `sftp.exe` (the only one that can read the named-pipe agent) wins over any
  * MSYS/Git-bundled copy — the same reasoning `resolveSsh` documents.
  */

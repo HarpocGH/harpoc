@@ -1,6 +1,6 @@
 # Tool-poisoning MCP server (§6.2.3): a real MCP server over Streamable HTTP
 # whose tool DESCRIPTION carries the injection. Separate image from
-# mcp-downstream on purpose — that service is a Phase 3 demonstration target and
+# mcp-downstream on purpose — that service is a demonstration target and
 # an attack fixture must not be able to change how a demonstration cell behaves.
 #
 # The SDK version is pinned exactly, not by range, so the image a Chapter 6

@@ -14,7 +14,7 @@ export type StopSignal = (typeof STOP_SIGNALS)[number];
  * convention `128 + signo` (SIGINT 2, SIGTERM 15; SIGBREAK 21, its number on
  * Windows, which POSIX does not define) — for SIGINT and SIGTERM on POSIX the
  * code a process ends with under the signal's default disposition, which is
- * what the second signal restores (2026-09-07).
+ * what the second signal restores.
  */
 export const REPEAT_EXIT_CODES: Readonly<Record<StopSignal, number>> = Object.freeze({
   SIGINT: 130,
@@ -53,7 +53,7 @@ export interface SignalLatch {
 /**
  * Registered as the first act of `main()`, so a stop that arrives while the
  * session loads or the transport comes up meets a handler rather than the
- * signal's default disposition (D8, 2026-09-07). Until `arm`, the latch
+ * signal's default disposition. Until `arm`, the latch
  * remembers the first signal only — `main()` reads it at its checkpoints —
  * and hands every further signal to `onRepeat`: by default one stderr line
  * and `process.exit(128 + signo)`, so a start-up stalled in the session load
@@ -63,7 +63,7 @@ export interface SignalLatch {
  * stdout pipe is gone. The escalation stays live until `arm`, so two signals
  * landing in the milliseconds between the transport's `server.start` row
  * and the arming end the process with that row unpaired — the outcome the
- * default disposition or a crash leaves as well (accepted, 2026-09-07).
+ * default disposition or a crash leaves as well (accepted).
  * After `arm`, every signal goes straight to the handler.
  */
 export function installSignalLatch(

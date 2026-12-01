@@ -52,7 +52,7 @@ export function ensureAgent(vault: HarnessVault, name: string): void {
 
 /**
  * Grant `permissions` on `handle` to the principal a surface mints its token
- * for. Under the explicit-grant model (R1, 2026-09-01) a token reaches a
+ * for. Under the explicit-grant model a token reaches a
  * secret only through a row, so every surface start pairs with a grant on the
  * handles it will drive. Trusted-path write; registers the agent first.
  */

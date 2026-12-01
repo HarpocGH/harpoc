@@ -21,7 +21,7 @@ const run = buildCli(
   ["auth", "revoke"],
 );
 
-describe("auth revoke (registry-authoritative, R9/C33-A)", () => {
+describe("auth revoke (registry-authoritative)", () => {
   let spies: CliSpies;
 
   beforeEach(() => {

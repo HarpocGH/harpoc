@@ -73,7 +73,7 @@ async function expectNotFound(promise: Promise<unknown>): Promise<VaultError> {
 /** A use action that, once past the policy gate, fails deterministically at the
  *  fail-safe command allowlist — no network, no spawn. Gate open ⇒
  *  COMMAND_NOT_ALLOWED; gate closed ⇒ SECRET_NOT_FOUND, or ACCESS_DENIED for a
- *  caller that holds `read` or `list` (R5). */
+ *  caller that holds `read` or `list`. */
 const PROCESS_ACTION = {
   type: "process",
   command: "definitely-not-allowlisted",
@@ -87,7 +87,7 @@ async function expectGateOpenOnUse(handle: string, caller?: CallerContext): Prom
   );
 }
 
-describe("explicit grant (R1)", () => {
+describe("explicit grant", () => {
   it("a secret without policy rows refuses every op for a token caller — as not-found on the wire", async () => {
     await makeSecret("open-secret");
     const caller = agent("anyone");
@@ -309,7 +309,7 @@ describe("createToken principal_type claim", () => {
   });
 });
 
-describe("existence oracle (R5)", () => {
+describe("existence oracle", () => {
   it("the not-found refusal is byte-identical to an unknown handle's", async () => {
     const id = await makeSecret("real-key");
     grant(id, "agent", "alice", ["use"]);

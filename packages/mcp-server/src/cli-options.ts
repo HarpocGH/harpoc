@@ -2,7 +2,7 @@ import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { isDecimalInteger, normalizeAllowedHost, parseRestBaseUrl } from "@harpoc/shared";
 import type { RestBaseUrlRefusal } from "@harpoc/shared";
 
-/** Declared here, not in `http.ts`, so the bridge path loads no engine module (B1). */
+/** Declared here, not in `http.ts`, so the bridge path loads no engine module. */
 export const DEFAULT_MCP_HTTP_PORT = 3001;
 
 export type PortParse = { ok: true; port: number } | { ok: false; message: string };
@@ -30,15 +30,15 @@ export const MAX_LAUNCH_TOKEN_FILE_BYTES = 16 * 1024;
 export type TokenFileRead = { ok: true; token: string } | { ok: false; message: string };
 
 /**
- * `--token-file <path>` — the on-disk channel for the stdio launch token
- * (R9/A10): argv is readable by every local process for the server's whole
+ * `--token-file <path>` — the on-disk channel for the stdio launch token:
+ * argv is readable by every local process for the server's whole
  * lifetime, so the token travels in a file or in `HARPOC_TOKEN`, never as an
  * argument. Read once at start, before any vault is opened; the content is
  * trimmed and never echoed — a refusal names the path only. The same result
  * shape as `parseHttpPortOption`, so `harpoc server start` and `harpoc-mcp`
  * refuse identically.
  * Read through one descriptor — opened once, fstat'ed and read bounded — so
- * the size cap and the bytes read are the same file (2026-09-23).
+ * the size cap and the bytes read are the same file.
  */
 export function readLaunchTokenFile(path: string): TokenFileRead {
   let fd: number;
@@ -91,7 +91,7 @@ export function readLaunchTokenFile(path: string): TokenFileRead {
 
 export type OptionParse<T> = { ok: true; value: T } | { ok: false; message: string };
 
-/** `--token-file` under `strict: false` parses to `true` when it carries no value; only a non-empty path passes (2026-09-23). A value starting with `-` is the next flag `parseArgs` took as the path (`--token-file --allow-tokenless`); a path that starts with a dash is given as `./-name` (2026-10-22). */
+/** `--token-file` under `strict: false` parses to `true` when it carries no value; only a non-empty path passes. A value starting with `-` is the next flag `parseArgs` took as the path (`--token-file --allow-tokenless`); a path that starts with a dash is given as `./-name`. */
 export function parseTokenFileOption(raw: unknown): OptionParse<string | undefined> {
   if (raw === undefined) return { ok: true, value: undefined };
   if (typeof raw === "string" && raw !== "" && !raw.startsWith("-")) {
@@ -100,14 +100,14 @@ export function parseTokenFileOption(raw: unknown): OptionParse<string | undefin
   return { ok: false, message: "Error: --token-file requires a path.\n" };
 }
 
-/** `--allow-tokenless=<anything>` parses to a string, which is truthy where the waiver is read and `!== true` where the stop row is written; only the bare flag passes (2026-09-23). */
+/** `--allow-tokenless=<anything>` parses to a string, which is truthy where the waiver is read and `!== true` where the stop row is written; only the bare flag passes. */
 export function parseAllowTokenlessOption(raw: unknown): OptionParse<boolean> {
   if (raw === undefined || raw === false) return { ok: true, value: false };
   if (raw === true) return { ok: true, value: true };
   return { ok: false, message: "Error: --allow-tokenless takes no value.\n" };
 }
 
-/** A value starting with `-` is the next flag `parseArgs` took as the path (`--vault-dir --http`); a path that starts with a dash is given as `./-name` (2026-10-22). */
+/** A value starting with `-` is the next flag `parseArgs` took as the path (`--vault-dir --http`); a path that starts with a dash is given as `./-name`. */
 export function parseVaultDirOption(raw: unknown): OptionParse<string | undefined> {
   if (raw === undefined) return { ok: true, value: undefined };
   if (typeof raw === "string" && raw.trim() !== "" && !raw.startsWith("-")) {
@@ -127,7 +127,7 @@ const URL_REFUSALS: Readonly<Record<RestBaseUrlRefusal, string>> = {
 };
 
 /**
- * `harpoc-mcp --url <base>` — the REST server the bridge forwards to (B1).
+ * `harpoc-mcp --url <base>` — the REST server the bridge forwards to.
  * Only an http(s) base URL passes: no credentials (the token travels in
  * `--token-file`, never in an argument), no query or fragment (the client
  * appends `/api/v1/…` to it), and plain `http:` to a loopback host only — the
@@ -147,8 +147,8 @@ export function parseUrlOption(raw: unknown): OptionParse<URL | undefined> {
 export type AllowedHostsParse = { ok: true; hosts: string[] } | { ok: false; message: string };
 
 /**
- * `--allowed-host <name>` (repeatable) for the Streamable HTTP transport
- * (R11/D61) — validated before any vault is opened, in the same result shape
+ * `--allowed-host <name>` (repeatable) for the Streamable HTTP transport —
+ * validated before any vault is opened, in the same result shape
  * as the port and token-file parsers. Entries are host names or IP literals
  * only; the listener adds the loopback names itself on a loopback bind. The
  * parameter admits the booleans `parseArgs` yields under `strict: false` — a

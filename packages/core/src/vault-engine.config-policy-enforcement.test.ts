@@ -9,14 +9,14 @@ import { VaultEngine } from "./vault-engine.js";
 import { registerAgents } from "./__fixtures__/engine-seams.js";
 
 /**
- * W1: secret-scoped *configuration* under the per-secret policy layer.
+ * Secret-scoped *configuration* under the per-secret policy layer.
  *
- * V1 gated the six credential operations; the config operations stayed on
+ * The six credential operations were gated first; the config operations stayed on
  * token scope alone, so a principal denied `rotate` could still rewrite the
  * allowlists that bound where the credential may be injected, and a principal
  * denied `read` could still read them. Read → `read`, endpoint mutations →
- * `rotate`, the injection policy and policy grant/revoke → `admin` (R1,
- * 2026-09-01), all explicit-grant exactly like V1.
+ * `rotate`, the injection policy and policy grant/revoke → `admin`, all
+ * explicit-grant exactly like the credential operations.
  */
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -107,7 +107,7 @@ async function mutateAll(handle: string, caller?: CallerContext): Promise<void> 
   await mutateEndpoints(handle, caller);
 }
 
-describe("explicit grant (R1)", () => {
+describe("explicit grant", () => {
   it("a secret without policy rows refuses every config op for a token caller", async () => {
     const handle = "secret://open";
     await makeSecret("open");
@@ -161,7 +161,7 @@ describe("explicit grant (R1)", () => {
   });
 });
 
-describe("permission granularity (D2: read→read, endpoint mutations→rotate, injection policy→admin)", () => {
+describe("permission granularity (read→read, endpoint mutations→rotate, injection policy→admin)", () => {
   it("a read grant opens the config reads but not the mutations", async () => {
     const id = await makeSecret("read-only");
     grant(id, "agent", "reader", ["read"]);
@@ -205,7 +205,7 @@ describe("permission granularity (D2: read→read, endpoint mutations→rotate, 
     await expectNotFound(() => engine.listPolicies(id, rotator));
   });
 
-  // D8/R25: `secret connection --token` merges the stored config into the
+  // `secret connection --token` merges the stored config into the
   // write, and that read used to run caller-less (a NULL-principal row) because
   // gating it on `read` would have refused the rotate grant that authorises the
   // write. The read rides the write's permission instead.
@@ -267,8 +267,8 @@ describe("permission granularity (D2: read→read, endpoint mutations→rotate, 
   });
 });
 
-describe("policy administration (D3: grant/revoke require admin)", () => {
-  it("every grant requires an admin grant — the first one included (R1)", async () => {
+describe("policy administration (grant/revoke require admin)", () => {
+  it("every grant requires an admin grant — the first one included", async () => {
     const id = await makeSecret("bootstrap");
     const bob = agent("bob");
     registerAgents(engine, "alice", "bob");
@@ -349,7 +349,7 @@ describe("policy administration (D3: grant/revoke require admin)", () => {
     );
   });
 
-  it("listPolicies without a secret id is refused for a token caller (D6)", async () => {
+  it("listPolicies without a secret id is refused for a token caller", async () => {
     expect(() => engine.listPolicies(undefined, agent("bob"))).toThrow(
       expect.objectContaining({ code: ErrorCode.INVALID_INPUT }),
     );
@@ -357,7 +357,7 @@ describe("policy administration (D3: grant/revoke require admin)", () => {
     expect(() => engine.listPolicies()).not.toThrow();
   });
 
-  it("R6(iii): acknowledging an interpreter rides the admin check — a rotate+use grant is refused before the interpreter gate", async () => {
+  it("acknowledging an interpreter rides the admin check — a rotate+use grant is refused before the interpreter gate", async () => {
     const id = await makeSecret("ack-gate");
     grant(id, "agent", "rotator", ["rotate", "use"]);
 
@@ -385,7 +385,7 @@ describe("policy administration (D3: grant/revoke require admin)", () => {
   });
 });
 
-describe("denial ordering (D4: nothing happens before the check)", () => {
+describe("denial ordering (nothing happens before the check)", () => {
   it("a denied setInjectionPolicy writes no policy and skips the interpreter gate", async () => {
     const id = await makeSecret("ordering");
     await engine.setInjectionPolicy("secret://ordering", {
@@ -464,7 +464,7 @@ describe("audit attribution", () => {
     expect(denial?.principal_id).toBe("bob");
   });
 
-  it("a granted config read is audited as secret.read naming the config (E75a)", async () => {
+  it("a granted config read is audited as secret.read naming the config", async () => {
     const id = await makeSecret("read-success-row");
     grant(id, "agent", "alice", ["read"]);
 

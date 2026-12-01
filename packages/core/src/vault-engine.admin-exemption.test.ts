@@ -13,8 +13,8 @@ import { expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 
 /**
- * R7 (v1.4.1): an admin-scoped user-type token is the operator's own proxy, so
- * it passes the per-secret presence gate and the W2 enumeration filter without
+ * Since v1.4.1 an admin-scoped user-type token is the operator's own proxy, so
+ * it passes the per-secret presence gate and the enumeration filter without
  * a grant of its own. Every other caller class — agent, tool, and a user token
  * without admin scope — stays gated exactly as before.
  */
@@ -29,7 +29,7 @@ let engine: VaultEngine;
 /**
  * Derive callers the way the interface layers do. `callerFromToken` and
  * `tokenlessStdioCaller` are the only producers of `admin_scope` (pinned by the
- * E77 tripwire in `@harpoc/integration`), so a hand-built caller literal could
+ * tripwire in `@harpoc/integration`), so a hand-built caller literal could
  * never be exempt by accident.
  */
 function callerFor(
@@ -78,14 +78,14 @@ afterEach(async () => {
   rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-describe("R7 admin-user exemption", () => {
+describe("admin-user exemption", () => {
   let secretId: string;
 
   beforeEach(async () => {
     secretId = await makeSecret("gated-key");
     engine.registerAgent({ name: "cell-agent" });
-    // Gate the secret through the trusted path — the caller-less flip R7's
-    // self-grant alternative could not cover.
+    // Gate the secret through the trusted path — the caller-less flip the
+    // exemption's self-grant alternative could not cover.
     engine.setAgentPermissions("cell-agent", secretId, ["read"], undefined, "test");
   });
 

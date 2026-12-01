@@ -96,7 +96,7 @@ function runLauncher(env: Record<string, string>, prompt: string): AskpassRun {
   return { stdout: r.stdout ?? "", stderr: r.stderr ?? "", status: r.status ?? -1 };
 }
 
-// TC-20: the askpass helper binds the credential to the validated origin — scheme,
+// The askpass helper binds the credential to the validated origin — scheme,
 // host and port — not the hostname alone: another port or scheme on the validated
 // host is another service.
 describe.skipIf(GIT === null)("GitInjector askpass binds the validated origin", () => {

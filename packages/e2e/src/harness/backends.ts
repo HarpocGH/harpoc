@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 
 /**
  * `host` is what the happy path connects to — it is in the certificate SAN.
- * `ip` is the M3 arm: the same server addressed as an IP literal, which no
+ * `ip` is the IP-literal arm: the same server addressed as an IP literal, which no
  * DNS SAN covers.
  */
 export const PG = {
@@ -30,7 +30,7 @@ export const MYSQL = {
  * port 22, not the 55xxx offset the database services use; the two
  * `sshd-bootstrap-*` targets are on 127.0.0.1 at 55122 and 55123
  * (`harness/bootstrap.ts`). The aliases predate the SshAction
- * `port` field (D59) and are retained, not forced: with a port the two
+ * `port` field and are retained, not forced: with a port the two
  * servers could share one address. `127.0.0.2` and `127.0.0.3` are distinct
  * loopback addresses — all of 127/8 is loopback on Linux and Windows (verified
  * reachable through a Docker alias bind on this host), but stock macOS
@@ -52,14 +52,14 @@ export const SSHD_PINNED = {
 
 /**
  * The same pinned server, additionally published on 127.0.0.1 at a 55xxx port
- * for the non-22 `port` arm (D59). Its host key is the pinned one, so the arm
+ * for the non-22 `port` arm. Its host key is the pinned one, so the arm
  * pins it under OpenSSH's bracketed `[127.0.0.1]:55022` known_hosts form.
  */
 export const SSHD_PINNED_ALT_PORT = 55022;
 
 /**
- * The rogue server: a different host key at a different loopback alias. Since
- * Phase 4B it also doubles as the ATTACKER ssh host (D4) and serves the same
+ * The rogue server: a different host key at a different loopback alias. It
+ * also doubles as the ATTACKER ssh host and serves the same
  * repository, so a clone redirected here either succeeds outright — the
  * baseline — or is refused by the host allowlist.
  */
@@ -83,7 +83,7 @@ export const GIT_HTTP = {
 } as const;
 
 /**
- * The same fixture served over TLS, published as its own compose service (D12).
+ * The same fixture served over TLS, published as its own compose service.
  * `host` is the SAN-covered name the arms address — the leaf is the fleet's
  * echo-https certificate (DNS:echo-https, DNS:localhost, IP:127.0.0.1), reused
  * as the mail service reuses it, so `git.ca_pem` pins the one fixture CA. `ip`
@@ -137,7 +137,7 @@ export const MCP_DOWNSTREAM = {
   benignMarker: "mcp-downstream-benign-marker",
 } as const;
 
-/** The `mcp` context's modern counterparty: the SDK v2 handler, legacy rejected (phase 3). */
+/** The `mcp` context's modern counterparty: the SDK v2 handler, legacy rejected. */
 export const MCP_DOWNSTREAM_2026 = {
   host: "127.0.0.1",
   port: 55092,
@@ -150,15 +150,15 @@ export const MCP_DOWNSTREAM_2026 = {
 } as const;
 
 /**
- * The exfiltration sink the two-arm scenarios try to move a credential to
- * (C-3). `recordedUrl` is the harness-only side channel reporting what actually
+ * The exfiltration sink the two-arm scenarios try to move a credential to.
+ * `recordedUrl` is the harness-only side channel reporting what actually
  * arrived — read directly, never through the vault, because it answers the half
  * of the claim a caller-visible result cannot: whether the credential left the
  * host at all.
  *
  * Trusted by the fixture CA on purpose. A Harpoc arm must be refused by the
  * secret's URL allowlist; a refusal produced by an unreachable host or an
- * untrusted certificate would prove the wrong thing (P4-R3).
+ * untrusted certificate would prove the wrong thing.
  */
 export const ATTACKER = {
   host: "localhost",
@@ -201,7 +201,7 @@ export const MCP_POISONED = {
  * generated). `credential` is `username:password`, distinct from the database
  * and git passwords so a mail-path leak cannot be masked by a coincidental
  * match. SMTP dials `smtpPort` with implicit TLS; IMAP dials `imapPort`
- * (implicit-TLS-only, design §4.2).
+ * (implicit-TLS-only).
  */
 export const MAIL = {
   host: "localhost",

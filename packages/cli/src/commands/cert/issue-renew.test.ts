@@ -65,7 +65,7 @@ const run = buildCli(
   ["cert"],
 );
 
-/** vitest's stdin is not a TTY; every --dns case decides explicitly (R11/E86e). */
+/** vitest's stdin is not a TTY; every --dns case decides explicitly. */
 function stubStdinTty(value: boolean | undefined): () => void {
   const saved = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
   Object.defineProperty(process.stdin, "isTTY", {
@@ -145,7 +145,7 @@ describe("cert issue", () => {
     expect(opts.httpPort).toBeUndefined();
     expect(opts.dns01).toBeUndefined();
     expect(opts.project).toBeUndefined();
-    // EC P-256 is the default on both commands (D8).
+    // EC P-256 is the default on both commands.
     expect(opts.algorithm).toBe("ec");
     expect(opts.modulusLength).toBeUndefined();
     expect(opts.namedCurve).toBeUndefined();
@@ -406,7 +406,7 @@ describe("cert issue", () => {
     expect(mockIssueWithAcme).not.toHaveBeenCalled();
   });
 
-  it("--dns is refused on a non-TTY stdin before the vault opens (R11/E86e)", async () => {
+  it("--dns is refused on a non-TTY stdin before the vault opens", async () => {
     restoreTty();
     restoreTty = stubStdinTty(undefined);
     await expect(
@@ -519,7 +519,7 @@ describe("cert issue", () => {
     expect(loadUnlockedEngine).not.toHaveBeenCalled();
   });
 
-  it("a non-integer --http-port under --json is refused as an INVALID_INPUT envelope before the vault opens (CM-6)", async () => {
+  it("a non-integer --http-port under --json is refused as an INVALID_INPUT envelope before the vault opens", async () => {
     await expect(
       run([
         "issue",
@@ -540,7 +540,7 @@ describe("cert issue", () => {
     expect(loadUnlockedEngine).not.toHaveBeenCalled();
   });
 
-  it("forwards the email trimmed (CM-4)", async () => {
+  it("forwards the email trimmed", async () => {
     await run(["issue", "web", "--domains", "example.com", "--email", " ops@example.com "]);
 
     expect(issueOptions().email).toBe("ops@example.com");
@@ -739,7 +739,7 @@ describe("cert renew", () => {
 
     expect(mockEngine.verifyToken).toHaveBeenCalledWith("jwt-value");
     // Threading the caller is what makes the engine apply per-secret access
-    // policies to the renewal reads and the write (Task 12).
+    // policies to the renewal reads and the write.
     expect(renewOptions().caller).toEqual({
       principal_type: "agent",
       principal_id: "agent-1",

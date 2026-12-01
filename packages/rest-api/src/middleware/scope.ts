@@ -8,8 +8,8 @@ import type { HarpocEnv } from "../types.js";
 /**
  * Record a token-scope refusal on this request — one `access.denied` row naming
  * `<METHOD> <path>` (Hono's normalised path, decoded but for reserved escapes, no query;
- * never `routePath`; as `requestPath` writes it, C-10) under the requesting
- * principal — before the route throws (D2g, 2026-09-23).
+ * never `routePath`; as `requestPath` writes it) under the requesting
+ * principal — before the route throws.
  */
 export function recordScopeRefusal(c: Context<HarpocEnv>, reason: ScopeRefusalReason): void {
   c.get("engine").auditScopeRefusal(callerOf(c), requestOperation(c), reason);
@@ -17,7 +17,7 @@ export function recordScopeRefusal(c: Context<HarpocEnv>, reason: ScopeRefusalRe
 
 /**
  * The route-level scope check: `checkTokenScope` over the request's token, every
- * refusal recorded through `recordScopeRefusal` before it throws (D2g).
+ * refusal recorded through `recordScopeRefusal` before it throws.
  */
 export function checkScope(
   c: Context<HarpocEnv>,

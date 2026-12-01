@@ -5,7 +5,7 @@ import { expectVaultError } from "@harpoc/test-utils";
 import { readRow, runSql, useOAuthEngine } from "./__fixtures__/oauth-engine.js";
 
 /**
- * S4 (review 2026-10-15, TC-8): `completeOAuthFlow` completes a PENDING secret
+ * `completeOAuthFlow` completes a PENDING secret
  * only. A late completion must not revive a revoked secret, overwrite an
  * ACTIVE one or move an EXPIRED one back to ACTIVE, and every refusal is a
  * failed `oauth.callback` row.
@@ -44,7 +44,7 @@ function callbackRows(secretId: string): ReturnType<typeof ctx.engine.queryAudit
     .filter((r) => r.secret_id === secretId);
 }
 
-describe("completeOAuthFlow — only a PENDING secret completes (S4)", () => {
+describe("completeOAuthFlow — only a PENDING secret completes", () => {
   it("a revoked secret's completion is refused SECRET_REVOKED; it stays revoked with no token stored", async () => {
     const { secretId } = await ctx.engine.createOAuthSecret("gh", config());
     await ctx.engine.revokeSecret("secret://gh");
@@ -143,7 +143,7 @@ describe("completeOAuthFlow — only a PENDING secret completes (S4)", () => {
     expect(rows[0]?.detail).toEqual({ error: ErrorCode.SECRET_NOT_FOUND });
   });
 
-  it("a refused completion is audited before its first yield, like the success row (P1R-3)", async () => {
+  it("a refused completion is audited before its first yield, like the success row", async () => {
     const { secretId } = await ctx.engine.createOAuthSecret("gh", config());
     await ctx.engine.revokeSecret("secret://gh");
 

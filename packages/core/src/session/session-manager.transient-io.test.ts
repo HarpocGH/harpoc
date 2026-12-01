@@ -10,7 +10,7 @@ import type { SessionKeyProtector } from "./session-key-protector.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
 /**
- * L6 — a session-file read failure is not proof the session is gone.
+ * A session-file read failure is not proof the session is gone.
  *
  * `readStoredSession` mapped every `readFile` rejection to null, and both
  * consumers treat null as "the session ended": the monitor sealed the engine,
@@ -61,7 +61,7 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-describe("SessionManager transient read failures (L6)", () => {
+describe("SessionManager transient read failures", () => {
   it("throws SESSION_FILE_ERROR instead of reporting the session as absent", async () => {
     vi.mocked(readFile).mockRejectedValueOnce(ioError("EMFILE"));
     await expect(new SessionManager(sessionPath).readStoredSession()).rejects.toMatchObject({
@@ -84,7 +84,7 @@ describe("SessionManager transient read failures (L6)", () => {
   });
 });
 
-describe("engine session monitor under a transient read failure (L6)", () => {
+describe("engine session monitor under a transient read failure", () => {
   it("keeps a live vault unlocked when the session file cannot be read", async () => {
     const engine = new VaultEngine({ dbPath: join(dir, "v.vault.db"), sessionPath });
     try {
@@ -123,14 +123,14 @@ describe("engine session monitor under a transient read failure (L6)", () => {
 });
 
 /**
- * D7 — a session file the engine did not write is not the engine's session.
+ * A session file the engine did not write is not the engine's session.
  *
  * A second process unlocking the same vault replaces `session.json` with its
  * own `session_id`; a file downgraded to `key_protection: "none"` under a
- * keystore protector is R8/D54's sticky downgrade. Both used to sustain — and
+ * keystore protector is a sticky downgrade. Both used to sustain — and
  * be slid by — an engine holding the keys of a session that no longer exists.
  */
-describe("engine session identity (D7)", () => {
+describe("engine session identity", () => {
   it("the monitor seals an engine whose session file now belongs to another session", async () => {
     const engine = new VaultEngine({ dbPath: join(dir, "v3.vault.db"), sessionPath });
     try {

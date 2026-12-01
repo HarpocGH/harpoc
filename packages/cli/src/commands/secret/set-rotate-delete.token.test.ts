@@ -74,7 +74,7 @@ describe("secret set/rotate/delete — token path", () => {
     expect(mockEngine.createSecret).not.toHaveBeenCalled();
   });
 
-  it("set: a create-scoped token whose listing holds no pending secret of the name ends as today, DUPLICATE_SECRET from createSecret (F2)", async () => {
+  it("set: a create-scoped token whose listing holds no pending secret of the name ends as today, DUPLICATE_SECRET from createSecret", async () => {
     mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["create"] }));
     mockEngine.createSecret.mockRejectedValue(VaultError.duplicateSecret("db-key"));
     await expect(run(["set", "db-key", "--token", "jwt-value"])).rejects.toThrow("process.exit");
@@ -87,7 +87,7 @@ describe("secret set/rotate/delete — token path", () => {
     expect(mockEngine.setSecretValue).not.toHaveBeenCalled();
   });
 
-  it("set: a pending secret in a create-scoped token's listing is set through setSecretValue with the token's caller (F2)", async () => {
+  it("set: a pending secret in a create-scoped token's listing is set through setSecretValue with the token's caller", async () => {
     mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["create"] }));
     mockEngine.listSecrets.mockReturnValue([
       {

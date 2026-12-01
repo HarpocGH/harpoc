@@ -331,7 +331,7 @@ describe("access_policies CRUD", () => {
 });
 
 describe("audit_log", () => {
-  it("orders rows that share a timestamp by id, newest first (2026-10-14)", () => {
+  it("orders rows that share a timestamp by id, newest first", () => {
     const sameMillisecond: Omit<AuditEvent, "id"> = {
       timestamp: 1_700_000_000_000,
       event_type: AuditEventType.SECRET_READ,
@@ -459,7 +459,7 @@ describe("audit_log", () => {
     expect(store.queryAuditLog({ eventType: AuditEventType.VAULT_UNLOCK }).length).toBe(1);
   });
 
-  it("excludeEventType drops every row of that type, success or failure (A-9)", () => {
+  it("excludeEventType drops every row of that type, success or failure", () => {
     const row = (eventType: AuditEventType, success: boolean) => ({
       timestamp: Date.now(),
       event_type: eventType,
@@ -484,7 +484,7 @@ describe("audit_log", () => {
     ).toEqual([AuditEventType.VAULT_UNLOCK]);
   });
 
-  it("excludeEventType applies before the limit: newer excluded rows spend none of its slots (A-9)", () => {
+  it("excludeEventType applies before the limit: newer excluded rows spend none of its slots", () => {
     const row = (timestamp: number, eventType: AuditEventType) => ({
       timestamp,
       event_type: eventType,
@@ -753,7 +753,7 @@ describe("audit_log", () => {
   });
 });
 
-describe("audit_log visibility — failed rows without a secret_id (S6) and read rows (A-2)", () => {
+describe("audit_log visibility — failed rows without a secret_id and read rows", () => {
   const HIDDEN_WHEN_FAILED: AuditEventType[] = [
     AuditEventType.SECRET_CREATE,
     AuditEventType.SECRET_READ,
@@ -862,7 +862,7 @@ describe("audit_log visibility — failed rows without a secret_id (S6) and read
     ).toEqual([...VAULT_LEVEL].sort());
   });
 
-  it("control: a scoped read keeps every successful secret-less row of the two S6 lists", () => {
+  it("control: a scoped read keeps every successful secret-less row of the hidden-when-failed and vault-level lists", () => {
     for (const type of [...HIDDEN_WHEN_FAILED, ...VAULT_LEVEL]) insert(type, null, true);
     for (const visibleSecretIds of [["id-a"], [], BEYOND_SQL_CEILING]) {
       expect(store.queryAuditLog({ visibleSecretIds })).toHaveLength(39);
@@ -898,7 +898,7 @@ describe("audit_log visibility — failed rows without a secret_id (S6) and read
     );
   });
 
-  it("a scoped read hides every vault.read row, success or failure, and keeps the other rows (A-2)", () => {
+  it("a scoped read hides every vault.read row, success or failure, and keeps the other rows", () => {
     insert(AuditEventType.VAULT_READ, null, true);
     insert(AuditEventType.VAULT_READ, null, false);
     insert(AuditEventType.VAULT_READ, "id-a", true);
@@ -910,7 +910,7 @@ describe("audit_log visibility — failed rows without a secret_id (S6) and read
     }
   });
 
-  it("a visibility list past the SQL variable ceiling (the JS filter) hides every vault.read row, success or failure (A-2)", () => {
+  it("a visibility list past the SQL variable ceiling (the JS filter) hides every vault.read row, success or failure", () => {
     insert(AuditEventType.VAULT_READ, null, true);
     insert(AuditEventType.VAULT_READ, null, false);
     insert(AuditEventType.VAULT_READ, "id-a", true);
@@ -922,7 +922,7 @@ describe("audit_log visibility — failed rows without a secret_id (S6) and read
     ).toEqual([AuditEventType.VAULT_UNLOCK]);
   });
 
-  it("control: an unscoped read returns the vault.read rows, success and failure (A-2)", () => {
+  it("control: an unscoped read returns the vault.read rows, success and failure", () => {
     insert(AuditEventType.VAULT_READ, null, true);
     insert(AuditEventType.VAULT_READ, null, false);
     expect(store.queryAuditLog().map((event) => [event.event_type, event.success])).toEqual([
@@ -1685,7 +1685,7 @@ describe("concurrent file-based WAL access", () => {
   });
 });
 
-describe("JSON columns are read strictly (P3-11)", () => {
+describe("JSON columns are read strictly", () => {
   const TOKEN_ROW = {
     jti: "jti-strict-1",
     subject: "agent-1",

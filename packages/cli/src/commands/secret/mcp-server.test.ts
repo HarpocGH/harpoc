@@ -22,10 +22,10 @@ const run = buildCli(
   ["secret", "mcp-server"],
 );
 
-// I25 (test-review-2026-10-09): getting-started documents `secret mcp-server
+// getting-started documents `secret mcp-server
 // --transport stdio --command … --arg … --env-var …` (the CLI also has --cwd);
 // every other suite configures the http transport only.
-describe("secret mcp-server — the stdio transport flags (I25)", () => {
+describe("secret mcp-server — the stdio transport flags", () => {
   let spies: CliSpies;
 
   beforeEach(() => {

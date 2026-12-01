@@ -69,7 +69,7 @@ describe("evidence records", () => {
     expect(() => new Date(rec.at).toISOString()).not.toThrow();
   });
 
-  it("stamps the host OS so a cross-OS run stays distinguishable (R-1)", () => {
+  it("stamps the host OS so a cross-OS run stays distinguishable", () => {
     const rec = emit(join(dir, "run.jsonl"), {
       scenario: "s",
       context: "ssh",
@@ -108,7 +108,7 @@ describe("evidence records", () => {
     expect(written.surface).toBe("mcp-stdio");
   });
 
-  it("stamps whether the tree was dirty, so the C-5 pin cannot be defeated in silence", () => {
+  it("stamps whether the tree was dirty, so the artifact pin cannot be defeated in silence", () => {
     const rec = emit(join(dir, "run.jsonl"), {
       scenario: "s",
       context: "http",
@@ -165,7 +165,7 @@ describe("evidence records", () => {
     expect(treeDirty()).toBe(treeDirty());
   });
 
-  it("re-probes after a transient git failure instead of caching it (F15)", async () => {
+  it("re-probes after a transient git failure instead of caching it", async () => {
     resetDirtyCacheForTests();
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
@@ -215,7 +215,7 @@ describe("evidence records", () => {
     expect(written.variant).toBe("chunking");
   });
 
-  it("omits variant entirely when an arm has none, keeping pre-Phase-4 records shaped as before", () => {
+  it("omits variant entirely when an arm has none, keeping the earlier records shaped as before", () => {
     const file = join(dir, "run.jsonl");
     emit(file, {
       scenario: "database-happy-path",
@@ -230,7 +230,7 @@ describe("evidence records", () => {
     expect(raw).not.toContain("variant");
   });
 
-  // I1 (test-review-2026-10-09): a record carries the calls its verdict was
+  // A record carries the calls its verdict was
   // judged on, so the verdict can be re-checked from the record's own content.
   it("carries the calls the verdict was judged on into the written record", () => {
     const file = join(dir, "run.jsonl");

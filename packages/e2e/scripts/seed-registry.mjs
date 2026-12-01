@@ -1,5 +1,5 @@
 // Seeds the fleet's htpasswd-authenticated registry with the image the
-// docker-registry opacity arm pulls (the Task 14 rider): the registry starts
+// docker-registry opacity arm pulls: the registry starts
 // empty, and the arm's `docker pull 127.0.0.1:55000/hello-world:latest`
 // through the vault needs an image to succeed. Runs from fleet:up /
 // fleet:recreate AFTER `docker compose up --wait`, when the registry is
@@ -9,7 +9,7 @@
 // image, no Docker Hub dependency, no docker CLI state: the pushed image is a
 // minimal single-layer amd64/linux image synthesized right here (the
 // generate-fixtures.mjs precedent: provisioning is dist-free and in-house).
-// Fail-loud provisioning (R-5): any unexpected response exits non-zero with
+// Fail-loud provisioning: any unexpected response exits non-zero with
 // the URL and status in the message, never a silent skip.
 //
 // The registry constants mirror DOCKER_REGISTRY in src/harness/backends.ts

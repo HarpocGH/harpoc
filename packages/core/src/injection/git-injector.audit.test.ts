@@ -1,5 +1,5 @@
 /**
- * Hard rule 7 (RX-B9-12): every refusal the git injector throws before its
+ * Hard rule 7: every refusal the git injector throws before its
  * credential-bearing step writes exactly one failed `secret.use` row, in the
  * form of the injector's neighbouring audited refusals — `{ context: "git",
  * operation, error }` (plus `host` on SSH, `transport` once the plan runs) —
@@ -126,7 +126,7 @@ function expectAttributed(row: AuditLogOptions): void {
   expect(row.detail?.interface).toBe("rest");
 }
 
-describe("RX-B9-12: a pre-flight refusal writes one failed secret.use row and nothing spawns", () => {
+describe("a pre-flight refusal writes one failed secret.use row and nothing spawns", () => {
   const spawnMock = vi.mocked(spawnCaptured);
 
   beforeEach(() => {
@@ -257,7 +257,7 @@ const SURROUNDED: ReadonlyArray<readonly [string, string]> = (
   ]),
 );
 
-describe("C-14: a repository that is no string, or begins or ends with whitespace, is refused before the transport is read", () => {
+describe("a repository that is no string, or begins or ends with whitespace, is refused before the transport is read", () => {
   const spawnMock = vi.mocked(spawnCaptured);
 
   beforeEach(() => {
@@ -297,7 +297,7 @@ describe("C-14: a repository that is no string, or begins or ends with whitespac
   });
 });
 
-describeGit("RX-B9-12: a working-tree refusal writes one failed row in its function's form", () => {
+describeGit("a working-tree refusal writes one failed row in its function's form", () => {
   const spawnMock = vi.mocked(spawnCaptured);
   let scratch: string;
 
@@ -396,7 +396,7 @@ describeGit("RX-B9-12: a working-tree refusal writes one failed row in its funct
   });
 });
 
-describeGitSsh("RX-B9-12: an SSH working-tree refusal carries the host like its neighbours", () => {
+describeGitSsh("an SSH working-tree refusal carries the host like its neighbours", () => {
   const spawnMock = vi.mocked(spawnCaptured);
 
   beforeEach(() => {
@@ -445,7 +445,7 @@ describeGitSsh("RX-B9-12: an SSH working-tree refusal carries the host like its 
   });
 });
 
-describeGit("E-19, E-20: a repository git reads otherwise than the vault: one failed row", () => {
+describeGit("a repository git reads otherwise than the vault: one failed row", () => {
   const spawnMock = vi.mocked(spawnCaptured);
   const DASH_REPO = "--upload-pack=x@allowed.invalid:p";
   const allowed = () =>
@@ -530,7 +530,7 @@ describeGit("E-19, E-20: a repository git reads otherwise than the vault: one fa
     expect(spawnMock.mock.calls.length).toBe(0);
   });
 
-  it("an scp-form repository whose user part holds a colon is no SSH repository: the unsupported-transport row, no host, nothing spawned (E-20)", async () => {
+  it("an scp-form repository whose user part holds a colon is no SSH repository: the unsupported-transport row, no host, nothing spawned", async () => {
     const { log, injector } = recorder();
     await expectVaultError(
       () =>

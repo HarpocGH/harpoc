@@ -60,7 +60,7 @@ export function createExpiringSecretsRoute(): Hono<HarpocEnv> {
       (s) => s.expiresAt !== null && s.expiresAt <= threshold && s.status === "active",
     );
 
-    // Same name/project scoping the secrets list gets (W2 posture): the
+    // Same name/project scoping the secrets list gets: the
     // aggregates are computed over the caller-addressable set only.
     const scoped = <T extends { name: string; project: string | null }>(items: T[]): T[] =>
       items.filter(

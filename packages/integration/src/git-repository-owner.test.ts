@@ -29,13 +29,13 @@ import { resolveSupportedGit } from "./helpers/supported-git.js";
 import { expectVaultError, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
 /**
- * A5 on real git with two accounts: the engine runs in process as the suite's
- * own account, the account the vault runs as; the second account is
- * HARPOC_TWO_UID_AGENT_USER through `sudo -n -u`, root through `sudo -n -u
- * root`. A repository the vault does not serve is refused before git runs in
- * it: the secret's policy passes GIT_TRACE2_EVENT, and after a refusal the
- * trace holds the version read's `start` alone. The rows share the fixture and
- * run in order; the engine is declared a daemon after (d).
+ * The repository gate on real git with two accounts: the engine runs in
+ * process as the suite's own account, the account the vault runs as; the
+ * second account is HARPOC_TWO_UID_AGENT_USER through `sudo -n -u`, root
+ * through `sudo -n -u root`. A repository the vault does not serve is refused
+ * before git runs in it: the secret's policy passes GIT_TRACE2_EVENT, and after
+ * a refusal the trace holds the version read's `start` alone. The rows share
+ * the fixture and run in order; the engine is declared a daemon after (d).
  *
  * Linux only, tier `two-uid` (the ubuntu legs and the dev container): where the
  * tier is required, an agent that cannot run git or a root that sudo refuses

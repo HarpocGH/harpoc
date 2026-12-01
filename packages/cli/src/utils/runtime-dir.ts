@@ -119,7 +119,7 @@ export function assertRuntimeDir(dir: RuntimeDir): void {
 
 /**
  * Refuses `INVALID_INPUT` unless the consumer is an agent's name that is also a safe path segment;
- * on win32 also a reserved device name (RD-B7-5: `mkdirSync("nul")` succeeds there, and the
+ * on win32 also a reserved device name (`mkdirSync("nul")` succeeds there, and the
  * access-list read of `<runtime-dir>\nul` lists the NUL device's rules, not the directory's).
  */
 export function assertConsumerName(consumer: string): void {

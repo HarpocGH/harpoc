@@ -21,7 +21,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("RefusalBudget — a fixed window from a principal's first charge (B1)", () => {
+describe("RefusalBudget — a fixed window from a principal's first charge", () => {
   it("below the limit a key is not spent and no charge reports a trip", () => {
     const subject = budget();
     expect(subject.spent(KEY)).toBe(false);

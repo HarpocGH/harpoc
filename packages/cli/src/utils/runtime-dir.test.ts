@@ -235,7 +235,7 @@ describe("assertRuntimeDir", () => {
     },
   );
 
-  // B7: the win32 check reads the access list by SID (flipped from B1's refusal, RD-3). A
+  // The win32 check reads the access list by SID. A
   // directory under this user's temporary directory inherits this account, SYSTEM and
   // Administrators only.
   it.runIf(process.platform === "win32")(
@@ -771,7 +771,7 @@ describe("consumerDir", () => {
 });
 
 describe("assertConsumerName", () => {
-  // RD-B7-5: on win32 a directory named nul is created, but the access-list read of it lists the
+  // On win32 a directory named nul is created, but the access-list read of it lists the
   // NUL device's rules — the directory check would judge the wrong object.
   it
     .runIf(process.platform === "win32")
@@ -845,7 +845,7 @@ describe("consumerSocketPaths", () => {
     return { name, path };
   }
 
-  // Linux's sun_path is 108 bytes (unix(7)), darwin's 104 (unix(4)), the terminating NUL included (X-3).
+  // Linux's sun_path is 108 bytes (unix(7)), darwin's 104 (unix(4)), the terminating NUL included.
   it("refuses a consumer whose socket path would not fit a Unix socket address", async () => {
     const name = "a".repeat(100);
     mkdirSync(join(dir, name));

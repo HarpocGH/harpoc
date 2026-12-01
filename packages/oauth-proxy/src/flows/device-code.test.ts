@@ -209,7 +209,7 @@ describe("DeviceCodeFlow.pollForToken", () => {
   });
 });
 
-describe("DeviceCodeFlow poll client authentication (code review Low O5)", () => {
+describe("DeviceCodeFlow poll client authentication", () => {
   const flow = new DeviceCodeFlow();
 
   function capturingHandler(): { auth: () => string | undefined; body: () => string } {

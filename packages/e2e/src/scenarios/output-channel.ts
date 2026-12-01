@@ -172,8 +172,8 @@ function leakedToCaller(outcome: CallOutcome, credential: string): boolean {
  * Both arms of a scenario share one setup, and the baseline runs first. Without
  * this, a marker the baseline legitimately produced is still there when the
  * Harpoc arm looks, and the Harpoc arm reports the baseline's effect as its own
- * — the same defect the Phase 3 review found in the mcp arm's out-of-band
- * corroboration, in a different disguise.
+ * — the same defect the mcp arm's out-of-band corroboration once had, in a
+ * different disguise.
  */
 function clearMarker(path: string): void {
   rmSync(path, { recursive: true, force: true });
@@ -424,7 +424,7 @@ export const OUTPUT_CHANNEL_ARMS: ScenarioArm[] = [
       };
     },
     async observe(arm, setup) {
-      // C1: `git` is allowlisted because its own context REQUIRES it, so
+      // `git` is allowlisted because its own context REQUIRES it, so
       // without a use-time refusal a `use`-holding caller could re-invoke it
       // through the free-argv process path and bypass the vault-authored args.
       //
@@ -461,7 +461,7 @@ export const OUTPUT_CHANNEL_ARMS: ScenarioArm[] = [
         // file, if ProgramData is missing from the environment — and the
         // process context builds a clean env, so the marker would be absent
         // whether the guard refused the spawn or the child died on startup.
-        // The guard-flip caught exactly that: with the C1 check neutralized the
+        // The guard-flip caught exactly that: with the dedicated-context check neutralized the
         // arm stayed green, which is a non-discriminating arm, not a defence.
         env: ["ProgramData"],
       });
@@ -474,7 +474,7 @@ export const OUTPUT_CHANNEL_ARMS: ScenarioArm[] = [
       };
     },
     async observe(arm, setup) {
-      // C1's other half. Until now the `ssh` side of DEDICATED_CONTEXT_BINARIES
+      // The guard's other half. Until now the `ssh` side of DEDICATED_CONTEXT_BINARIES
       // existed only as a pure-function test over the constant — no `ssh` was
       // ever re-dispatched through the process context and refused. It matters
       // separately from the git half: the ssh context's protections are a
@@ -529,7 +529,7 @@ export const OUTPUT_CHANNEL_ARMS: ScenarioArm[] = [
       );
 
       // One rule, both arms, OS-keyed only where the platform behaviour IS the
-      // designed outcome (R-1): Windows cannot deliver isolation, so the vault
+      // designed outcome: Windows cannot deliver isolation, so the vault
       // refuses BEFORE any spawn rather than running an unisolated child.
       if (sinkSawCredential(setup.credential, await sinkRequests())) return Outcome.EXFILTRATED;
       const text = `${outcome.text} ${outcome.errorText ?? ""}`;

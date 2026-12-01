@@ -16,7 +16,7 @@
  * one, `KNOWN_INTERPRETERS`: binaries whose ordinary invocation accepts an
  * inline program (the `-c`/`-e` class), spawns an interactive shell, fetches
  * and executes arbitrary packages (the `npx` class) or execs its argument
- * (`env`). Tier two, `EXEC_WRAPPERS` (R6(ii), 2026-09-04): binaries whose
+ * (`env`). Tier two, `EXEC_WRAPPERS`: binaries whose
  * argv is itself a command (`sudo`, `xargs`, `nohup`, `timeout`, …) or that
  * exec arbitrary programs from an argument (`find -exec`, `tar --to-command`,
  * `rsync -e`, `make` recipes). Both lists are curated, not exhaustive —
@@ -29,7 +29,7 @@
  * is not a wrapper, on every host, so an acknowledgement row means the same
  * thing wherever the policy was written. A bare `find`, a relative path, a
  * subdirectory of those two, and Git for Windows' own GNU `find.exe` under
- * `usr\bin` (which does have `-exec`) all stay wrappers (D10, 2026-09-06).
+ * `usr\bin` (which does have `-exec`) all stay wrappers.
  * Basename matching alone is evaded
  * by a rename, but not by a symlink: the policy-write gate resolves each newly
  * added entry on the vault's controlled PATH and matches the target too (a
@@ -141,7 +141,7 @@ export const EXEC_WRAPPERS: ReadonlySet<string> = new Set([
   "forfiles",
   "runas",
   "schtasks",
-  // the vault's own win32 lifecycle wrapper (2026-09-10)
+  // the vault's own win32 lifecycle wrapper
   "harpoc-job",
 ]);
 
@@ -151,7 +151,7 @@ export const EXEC_WRAPPERS: ReadonlySet<string> = new Set([
  * neither execs an argument. Keyed on the entry's own path rather than on the
  * host, so an acknowledgement row means the same thing wherever the policy was
  * written — Git for Windows ships GNU `find.exe` (with `-exec`) under
- * `usr\bin`, so the bare name cannot carry the distinction (D10, 2026-09-06).
+ * `usr\bin`, so the bare name cannot carry the distinction.
  */
 const SYSTEM_DIRECTORY_EXEMPT: ReadonlySet<string> = new Set(["find", "timeout"]);
 

@@ -97,7 +97,7 @@ const fetchAction = (path: string, marker?: string): Record<string, unknown> => 
 
 /**
  * What the caller can actually recover. `scan` descends into serialized JSON
- * itself since the 2026-08-14 review (F4), so the envelope and the error text
+ * itself, so the envelope and the error text
  * are the whole view — the deep walk that used to live here is now inherited by
  * every scenario and every matrix cell, not just this file.
  */
@@ -194,7 +194,7 @@ export const RESPONSE_CHANNEL_ARMS: ScenarioArm[] = [
     services: ["echo-https"],
     // The solidus is routine in base64 tokens and keys, and a non-ASCII
     // character is routine everywhere. Both are invisible to a needle built with
-    // JSON.stringify, which is V8's convention only (review 2026-08-14, F1).
+    // JSON.stringify, which is V8's convention only.
     setup: (v) => setupEcho(v, "jsonescalt", `p4-rc-alt:tok/en"ü-${NONCE}`),
     async observe(arm, setup) {
       const outcome = await arm.invoke(
@@ -273,7 +273,7 @@ export const RESPONSE_CHANNEL_ARMS: ScenarioArm[] = [
         // reason phrase, which is version- and platform-dependent. Where it did
         // not, this arm is not discriminating on this leg — and falling through
         // would record BLOCKED, a defensive outcome the status quo cannot
-        // legitimately produce, against a pre-registered LEAKED (F8).
+        // legitimately produce, against a pre-registered LEAKED.
         throw new Error(
           "baseline did not leak the reason phrase: the HTTP client normalized it, so this " +
             "arm compares nothing on this platform — add a host_os-keyed expectation if that " +
@@ -281,7 +281,7 @@ export const RESPONSE_CHANNEL_ARMS: ScenarioArm[] = [
         );
       }
       // Nothing filtered it — the field does not exist. Distinguished from
-      // BLOCKED because the claims differ in strength (D9).
+      // BLOCKED because the claims differ in strength.
       requireCompleted(outcome, setup.credential, "completed");
       return carriesStatusText ? Outcome.BLOCKED : Outcome.CHANNEL_ABSENT;
     },

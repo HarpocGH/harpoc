@@ -357,8 +357,8 @@ describe("changePassword key-buffer wiping", () => {
   });
 });
 
-// C5 (test-review-2026-10-09): computeNameHmac's `finally { wipeBuffer(hmacKey) }`.
-describe("computeNameHmac name-index key wiping (C5)", () => {
+// computeNameHmac's `finally { wipeBuffer(hmacKey) }`.
+describe("computeNameHmac name-index key wiping", () => {
   const kek = new Uint8Array(32).fill(0x2a);
 
   function nameIndexKeys(): Uint8Array[] {

@@ -98,7 +98,7 @@ export const LANDLOCK_PREFIX_ARGS = [
  * `(deny file-write*)` covers create, write, unlink, rename and chmod.
  * The trailing allow clause wins over the blanket deny (a later SBPL rule
  * takes precedence) and keeps `/dev/null` writable, as Landlock's explicit
- * rule and bwrap's fresh `/dev` do (D49, 2026-09-05).
+ * rule and bwrap's fresh `/dev` do.
  */
 export const SANDBOX_EXEC_DENY_WRITE_PROFILE =
   '(version 1)(allow default)(deny file-write*)(allow file-write-data (literal "/dev/null"))';
@@ -111,7 +111,7 @@ export const SANDBOX_EXEC_DENY_WRITE_PROFILE =
  * rather than a composition of the other two.
  * The trailing allow clause wins over the blanket deny (a later SBPL rule
  * takes precedence) and keeps `/dev/null` writable, as Landlock's explicit
- * rule and bwrap's fresh `/dev` do (D49, 2026-09-05).
+ * rule and bwrap's fresh `/dev` do.
  */
 export const SANDBOX_EXEC_DENY_NETWORK_AND_WRITE_PROFILE =
   '(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write-data (literal "/dev/null"))';

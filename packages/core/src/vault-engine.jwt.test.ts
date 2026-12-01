@@ -64,7 +64,7 @@ describe("JWT tokens", () => {
     expect(engine.verifyToken(token).principal_type).toBe("agent");
   });
 
-  it("refuses a signed payload without a principal_type claim (N13 claim-shape check)", async () => {
+  it("refuses a signed payload without a principal_type claim (claim-shape check)", async () => {
     const internals = engine as unknown as {
       signJwt(payload: Record<string, unknown>): string;
       vaultId: string;
@@ -101,7 +101,7 @@ describe("JWT tokens", () => {
     }
   });
 
-  it("an invalid pattern is refused before any vault state is read and writes no row (U-7)", async () => {
+  it("an invalid pattern is refused before any vault state is read and writes no row", async () => {
     const before = nonReadAuditCount(engine);
 
     await expectVaultError(
@@ -172,7 +172,7 @@ describe("JWT tokens", () => {
     expect(ttlSeconds).toBeLessThanOrEqual(24 * 60 * 60);
   });
 
-  it("defaults the token TTL to one hour when none is given (M-T2b-12)", () => {
+  it("defaults the token TTL to one hour when none is given", () => {
     const decoded = engine.verifyToken(engine.createToken("user-1", ["read"]));
     expect(decoded.exp - decoded.iat).toBe(60 * 60);
   });
@@ -224,7 +224,7 @@ describe("JWT tokens", () => {
     );
   });
 
-  // R9/C33-A: the issued-token registry supplies the expiry, so the denylist
+  // The issued-token registry supplies the expiry, so the denylist
   // entry lives exactly as long as the token it names. verifyToken prunes
   // entries whose expires_at has passed before consulting them, and the
   // argument that no still-valid token is ever un-revoked rests on

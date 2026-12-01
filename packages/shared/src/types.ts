@@ -60,7 +60,7 @@ export const AuditEventType = {
   MCP_TERMINATE: "mcp.terminate",
   /**
    * A vault server started serving — one row per process or listener start on
-   * every transport (R4/B22, 2026-09-02): the stdio MCP server (token-bearing,
+   * every transport: the stdio MCP server (token-bearing,
    * `tokenless: false` plus the launch token's `subject`; or the
    * `--allow-tokenless` waiver, `tokenless: true`), the MCP Streamable HTTP
    * listener (`transport: "http"`) and the REST listener (`transport:
@@ -69,7 +69,7 @@ export const AuditEventType = {
    */
   SERVER_START: "server.start",
   /**
-   * The graceful counterpart of `server.start` (R4/D67, 2026-09-02): one row
+   * The graceful counterpart of `server.start`: one row
    * per started listener on shutdown, written before the engine is destroyed
    * — best-effort, so a crash or SIGKILL leaves a start without a stop.
    */
@@ -162,7 +162,7 @@ export const McpTransport = {
 } as const;
 export type McpTransport = (typeof McpTransport)[keyof typeof McpTransport];
 
-/** MCP protocol revision the vault speaks to a downstream server (phase 3, dual-era). */
+/** MCP protocol revision the vault speaks to a downstream server (dual-era). */
 export const McpProtocolRevision = {
   LEGACY: "2025-11-25",
   MODERN: "2026-07-28",
@@ -378,7 +378,7 @@ export interface VaultApiToken {
  * the token-scoped CLI path (`secret use --token`); a tokenless CLI call
  * remains the trusted local path and carries no interface at all. `proxy`
  * marks a request brokered by the egress credential proxy (deployment model
- * B, 2026-11-06), over its loopback TCP listener or a consumer's socket, on a
+ * B), over its loopback TCP listener or a consumer's socket, on a
  * trusted socket without a token; `ssh_agent` a request on a consumer's
  * ssh-agent socket (deployment model B, M5), which carries no token.
  */
@@ -401,7 +401,7 @@ export interface CallerContext {
    * when the claim is non-empty — `["*"]` included —, or a trusted proxy
    * socket's, set by proxySocketCaller from the administrator's opt-in.
    * Consulted by governance, which refuses a caller carrying it as it refuses
-   * a project claim (S3, 2026-10-20), and by the engine's sftp render for each
+   * a project claim, and by the engine's sftp render for each
    * slot handle of a template (`tokenScopeRefusal`); the name scope of the
    * handle a call names stays the interfaces' check.
    */
@@ -411,15 +411,15 @@ export interface CallerContext {
   /**
    * Socket peer of the connection the request arrived on — REST, MCP
    * Streamable HTTP and the egress proxy's TCP listener only, never a
-   * forwarded header (E75i, 2026-09-02): behind a reverse proxy the trail
+   * forwarded header: behind a reverse proxy the trail
    * records the proxy. Lands in the audit row's `ip_address` column; absent
    * for stdio, the CLI, the SDK and a Unix-socket peer.
    */
   remote_address?: string;
   /**
    * Set only by callerFromToken (when the token's scope claim includes
-   * `admin`) and by tokenlessStdioCaller. R7 (v1.4.1): a user-type caller
-   * carrying it is exempt from the per-secret grant check and the W2
+   * `admin`) and by tokenlessStdioCaller. Since v1.4.1 a user-type caller
+   * carrying it is exempt from the per-secret grant check and the
    * enumeration filter.
    */
   admin_scope?: true;
@@ -507,7 +507,7 @@ export interface SshResult {
 }
 
 /**
- * Result of an ssh bootstrap (design 4b A4, B7): a status and no output — nothing the
+ * Result of an ssh bootstrap: a status and no output — nothing the
  * host wrote comes back. `key` says whether the line was appended or already there,
  * `sudoers` what became of the drop-in.
  */
@@ -518,7 +518,7 @@ export interface SshBootstrapResult {
 }
 
 /**
- * Result of an SFTP use_secret invocation (design §4.7): process-shaped, like
+ * Result of an SFTP use_secret invocation: process-shaped, like
  * `SshResult` — the sftp client's own exit status plus captured, sanitized
  * output. There is no per-path echo: the transferred file's content never
  * rides the result.
@@ -535,7 +535,7 @@ export interface SftpResult {
 }
 
 /**
- * Result of an sftp render (design 5 § 6.3): a status and nothing else — no byte
+ * Result of an sftp render: a status and nothing else — no byte
  * count, path, host or byte the host wrote comes back.
  */
 export interface SftpRenderResult {
@@ -544,7 +544,7 @@ export interface SftpRenderResult {
 }
 
 /**
- * Result of an SMTP use_secret invocation (design §4.7): the number of
+ * Result of an SMTP use_secret invocation: the number of
  * recipients the server accepted plus the vault-generated Message-ID. The
  * message itself never comes back — the vault authored it.
  */
@@ -555,7 +555,7 @@ export interface SmtpResult {
 }
 
 /**
- * Result of an IMAP use_secret invocation (design §4.7) — operation-shaped:
+ * Result of an IMAP use_secret invocation — operation-shaped:
  * `search` fills `uids`, `fetch` fills `messages` (uid/flags plus the parts
  * requested; endpoint-authored, so typed like `DatabaseResult.rows`), and the
  * mutating kinds fill `affected`.
@@ -577,7 +577,7 @@ export interface WebsocketResult {
 }
 
 /**
- * Result of a Docker registry use_secret invocation (design §5.4):
+ * Result of a Docker registry use_secret invocation:
  * process-shaped, like `GitResult` — the spawned `docker` CLI's own exit status
  * plus captured, sanitized output. The credential never rides the result; it
  * reached docker only through the vault-authored credential helper.
@@ -703,7 +703,7 @@ export interface ImportCertificateOptions {
   /**
    * The ACME account (`{ privateKeyPem, accountUrl }` as JSON) an issuance
    * stores with its certificate inside the same transaction as the row — only
-   * legal with `acmeIssued: true`; a manual import never carries one (E86b).
+   * legal with `acmeIssued: true`; a manual import never carries one.
    */
   acmeAccountJson?: string;
 }
@@ -741,7 +741,7 @@ export interface OAuthFlowResult {
   message: string;
 }
 
-/** Metadata-only projection of an expiring OAuth token row (Phase 10, D5). */
+/** Metadata-only projection of an expiring OAuth token row. */
 export interface ExpiringOAuthTokenInfo {
   handle: string;
   name: string;
@@ -752,7 +752,7 @@ export interface ExpiringOAuthTokenInfo {
   refresh_status: OAuthTokenStatus["refresh_status"];
 }
 
-/** Metadata-only projection of a certificate inside its renewal window (Phase 10, D5). */
+/** Metadata-only projection of a certificate inside its renewal window. */
 export interface ExpiringCertificateInfo {
   handle: string;
   name: string;

@@ -33,7 +33,7 @@ const CALLBACKS = {
   onJobWrapperUnavailable: expect.any(Function),
 };
 
-describe("the engine options a command chooses (server start --session, B5)", () => {
+describe("the engine options a command chooses (server start --session)", () => {
   beforeEach(() => {
     ctorCalls.length = 0;
     vi.clearAllMocks();

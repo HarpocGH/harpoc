@@ -11,7 +11,7 @@ export type { CallOutcome } from "./surface.js";
 export interface McpHttpSurface extends Surface {
   name: "mcp-http";
   /**
-   * The connected client, exposed so the Phase 4 Harpoc arm can drive the
+   * The connected client, exposed so the two-arm scenarios' Harpoc arm can drive the
    * metadata surfaces (`list_secrets`, `get_secret_info`, resources) that
    * §6.2.1 probes alongside `use_secret`. Kept off the base `Surface` type: the
    * demonstration matrix only ever calls `use_secret`, and widening the
@@ -29,7 +29,7 @@ export function textOf(result: { content?: unknown }): string {
 /**
  * The surface the thesis names for Tier-1 evidence: Harpoc's own MCP server
  * over the real Streamable HTTP wire, reached by a scripted client carrying a
- * scoped, vault-signed Bearer token (C-1, C-2). Never `--allow-tokenless`: a
+ * scoped, vault-signed Bearer token. Never `--allow-tokenless`: a
  * tokenless run skips token expiry, the revocation recheck, per-secret policy,
  * configuration gating, enumeration filtering and audit scope filtering, and
  * would report passes that say nothing about the deployed posture.

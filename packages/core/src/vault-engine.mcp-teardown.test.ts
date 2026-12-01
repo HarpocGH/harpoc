@@ -24,7 +24,7 @@ vi.mock("./crypto/argon2.js", async (importOriginal) =>
 
 /**
  * A downstream MCP child ends when its credential stops being usable: a denied
- * use (E73), a revoke, a lazy expiry or a refusal on an unusable secret (L2).
+ * use, a revoke, a lazy expiry or a refusal on an unusable secret.
  */
 
 const MCP_TEST_SERVER = mcpTestServer("mcp-teardown-downstream");
@@ -130,11 +130,11 @@ function terminatesFor(secretId: string) {
   });
 }
 
-// E73 (b): a token-level or policy-level refusal used to fire before the
+// A token-level or policy-level refusal used to fire before the
 // dispatch and never touch the registry, so a child spawned under a grant that
 // has since been revoked kept the credential in its environment until the
 // session ended. The refusal now ends the child.
-describe("a denied use ends the secret's live downstream child (E73)", () => {
+describe("a denied use ends the secret's live downstream child", () => {
   it("ACCESS_DENIED for a list holder: the entry is terminated, reason use_denied, attributed", async () => {
     const id = await makeSecret("mcp-denied");
     grant(id, "alice", ["list"]);
@@ -230,10 +230,10 @@ describe("a denied use ends the secret's live downstream child (E73)", () => {
 });
 
 // ---------------------------------------------------------------------------
-// L2 — a downstream child must not outlive the credential
+// A downstream child must not outlive the credential
 // ---------------------------------------------------------------------------
 
-describe("L2 — downstream teardown on revoke and expiry", () => {
+describe("downstream teardown on revoke and expiry", () => {
   it("revoking a secret terminates its live downstream child", async () => {
     const id = await makeSecret("mcp-revoke");
     await spawnDownstream("secret://mcp-revoke", "test-mcp");
@@ -340,7 +340,7 @@ describe("L2 — downstream teardown on revoke and expiry", () => {
     await expect(engine.getSecretValue("secret://mcp-expiry")).rejects.toMatchObject({
       code: ErrorCode.SECRET_EXPIRED,
     });
-    // The teardown is queued off the expiry transaction (D4): its promise is the event.
+    // The teardown is queued off the expiry transaction: its promise is the event.
     expect(terminate).toHaveBeenCalledWith(id, "secret_expired");
     await terminate.mock.results[0]?.value;
 

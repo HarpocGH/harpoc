@@ -117,7 +117,7 @@ describe("redactSecretEncodings", () => {
   });
 });
 
-// H3: the walker feeds both redaction layers for MCP and database results, and
+// The walker feeds both redaction layers for MCP and database results, and
 // the party choosing the key names is the downstream server (or a SQL column
 // alias) — a value-only walk hands the credential to the model in key position.
 describe("mapStringLeaves — key positions", () => {
@@ -208,7 +208,7 @@ describe("mapStringLeaves — key positions", () => {
   });
 });
 
-describe("redactSecretEncodings — JSON escaping conventions (review 2026-08-14, F1)", () => {
+describe("redactSecretEncodings — JSON escaping conventions", () => {
   it("redacts a credential the PHP convention escaped", () => {
     const secret = PHP_ESCAPED_CREDENTIAL;
     const body = `{"echo":"${PHP_CREDENTIAL_PREFIX}\\/abc"}`;
@@ -224,11 +224,10 @@ describe("redactSecretEncodings — JSON escaping conventions (review 2026-08-14
   });
 
   it("redacts the BASE64 form when the backend escaped its solidus", () => {
-    // The bypass that survived the 2026-08-13 fix: base64 alphabets contain "/".
-    // (Deviation from the brief's fixture: pure low-ASCII input can only ever
-    // land a "/" in base64 output at a 4th-char position, which requires a "?"
-    // byte at an input offset ≡ 2 (mod 3) — no letter/digit/dash string can hit
-    // it, verified: the brief's original secret's base64 never contains "/".)
+    // The bypass that survived an earlier fix: base64 alphabets contain "/".
+    // (Hence the "?" in this secret: pure low-ASCII input can only ever land a
+    // "/" in base64 output at a 4th-char position, which requires a "?" byte at
+    // an input offset ≡ 2 (mod 3) — no letter/digit/dash string can hit it.)
     const secret = "sk?credential-with-slash-in-b64-xyz";
     const b64 = Buffer.from(secret, "utf8").toString("base64");
     expect(b64).toContain("/"); // guard: this fixture must actually exercise the case
@@ -247,7 +246,7 @@ describe("redactSecretEncodings — JSON escaping conventions (review 2026-08-14
   });
 });
 
-describe("redactSecretEncodings — backslash-probe wiring pins (review 2026-08-14, Task 2 deferred minor)", () => {
+describe("redactSecretEncodings — backslash-probe wiring pins", () => {
   // Both backslash short-circuits skip escape-aware work when the probed
   // string contains none. The probe must read the TEXT: a real credential
   // almost never contains a backslash, so probing the SECRET instead would
@@ -336,7 +335,7 @@ describe("mapStringLeaves — JSON descent budget", () => {
     // "Attempts no parse" is the implementation's claim (the `{`/`[`
     // prefilter), not something this assertion can observe — it cannot
     // distinguish "not attempted" from "attempted and safely failed", so the
-    // name states only what it pins (2026-08-15 deferred minor).
+    // name states only what it pins.
     const out = mapStringLeaves({ payload: "secret" }, shout, { descendJson: 2 }) as {
       payload: string;
     };
@@ -347,10 +346,9 @@ describe("mapStringLeaves — JSON descent budget", () => {
     // The fixture must make `mapped !== value`, or the assertion cannot
     // distinguish the catch returning the MAPPED leaf from it returning the
     // original — and a regression to the original would silently drop the
-    // flat redaction on truncated JSON bodies (2026-08-15 deferred minor:
-    // the previous fixture used the exact-match mapper, for which the two
-    // are identical, so the catch path was verified by reading, pinned by
-    // nothing).
+    // flat redaction on truncated JSON bodies (the previous fixture used the
+    // exact-match mapper, for which the two are identical, so the catch path
+    // was verified by reading, pinned by nothing).
     const redactish = (s: string): string => s.replace("secret", "[X]");
     const out = mapStringLeaves({ payload: '{"inner": "secret"' }, redactish, {
       descendJson: 2,
@@ -358,9 +356,9 @@ describe("mapStringLeaves — JSON descent budget", () => {
     expect(out.payload).toBe('{"inner": "[X]"');
   });
 
-  it("maps keys at depth, with the collision rule (H3)", () => {
+  it("maps keys at depth, with the collision rule", () => {
     // `SHOUTED` first here; the other order is pinned by the input-order case
-    // above: since 2026-09-23 an unchanged key that lands on a name a renamed
+    // above: an unchanged key that lands on a name a renamed
     // key took is suffixed too, so neither order loses a value.
     const leaf = JSON.stringify({ SHOUTED: 2, secret: 1 });
     const out = mapStringLeaves({ payload: leaf }, shout, { descendJson: 1 }) as {
@@ -397,7 +395,7 @@ describe("redactSecretEncodings — nested JSON documents", () => {
     expectAbsent(out, NON_ASCII_CREDENTIAL_PREFIX);
   });
 
-  it("redacts through four parses and is blind at five (the D2 boundary)", () => {
+  it("redacts through four parses and is blind at five", () => {
     const secret = D2_BOUNDARY_CREDENTIAL;
     const t5 = wrap(wrap(wrap(wrap(t1(secret)))));
     expectAbsent(redactSecretEncodings(t5, secret), D2_BOUNDARY_CREDENTIAL_TAIL);

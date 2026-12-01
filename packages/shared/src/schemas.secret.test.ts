@@ -79,7 +79,7 @@ describe("enum schemas", () => {
     expect(auditEventTypeSchema.parse("mcp.terminate")).toBe("mcp.terminate");
   });
 
-  it("auditEventTypeSchema accepts the unlock-key slot's two event types (B4)", () => {
+  it("auditEventTypeSchema accepts the unlock-key slot's two event types", () => {
     expect(auditEventTypeSchema.parse("vault.unlock_key.enroll")).toBe("vault.unlock_key.enroll");
     expect(auditEventTypeSchema.parse("vault.unlock_key.revoke")).toBe("vault.unlock_key.revoke");
   });
@@ -156,8 +156,8 @@ describe("createSecretInputSchema", () => {
     expect(result.project).toBe("my-api");
   });
 
-  it("refuses the legacy create-time injection key instead of stripping it (R10/A5)", () => {
-    // Accepted-and-discarded from v1.0 until 2026-09-02: a client still sending
+  it("refuses the legacy create-time injection key instead of stripping it", () => {
+    // Accepted-and-discarded from v1.0 until this refusal: a client still sending
     // it now learns so from the 400 rather than from a policy that never
     // existed.
     const result = createSecretInputSchema.safeParse({
@@ -246,7 +246,7 @@ describe("createSecretInputSchema", () => {
 });
 
 describe("rotateSecretInputSchema", () => {
-  it("refuses an empty value, which would decode to a zero-length credential (TC-18)", () => {
+  it("refuses an empty value, which would decode to a zero-length credential", () => {
     const result = rotateSecretInputSchema.safeParse({ value: "" });
     expect(result.success).toBe(false);
     expect(result.error?.issues.map((i) => ({ path: i.path, code: i.code }))).toEqual([
