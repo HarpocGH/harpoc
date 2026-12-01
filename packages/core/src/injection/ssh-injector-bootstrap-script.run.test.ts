@@ -13,6 +13,7 @@ import { expectAbsent } from "@harpoc/test-utils";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   type BootstrapStandIns,
+  drawKeyLine,
   makeBootstrapStandIns,
   runBootstrapScript,
 } from "./__fixtures__/bootstrap-standins.js";
@@ -29,10 +30,6 @@ const OTHER_KEY = "ssh-rsa AAAAB3OTHER other@host";
 
 function drawFrame(): string {
   return randomBytes(18).toString("base64url");
-}
-
-function drawKeyLine(): string {
-  return `ssh-ed25519 ${randomBytes(51).toString("base64")}`;
 }
 
 function mode(path: string): number {

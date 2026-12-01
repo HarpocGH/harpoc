@@ -187,8 +187,6 @@ describe.each(Object.values(SSHD_BOOTSTRAP))("the ssh bootstrap against $service
   // The bootstrap is not served on a Windows vault host (SSH_CLIENT_UNSUPPORTED): the row of
   // the describe below pins that refusal there.
   describe.skipIf(WIN32)("on a vault host that serves the bootstrap", () => {
-    let plain: PasswordSecret;
-
     beforeAll(() => {
       assertFreshHost(target.service);
     });
@@ -228,7 +226,7 @@ describe.each(Object.values(SSHD_BOOTSTRAP))("the ssh bootstrap against $service
     });
 
     it("the key is installed, and the `ssh` context logs in with it (plain)", async () => {
-      plain = await passwordSecret("plain", "plain");
+      const plain = await passwordSecret("plain", "plain");
       const outcome = await bootstrap(plain, "plain");
 
       expect(outcome.ok, outcome.text).toBe(true);
@@ -253,7 +251,10 @@ describe.each(Object.values(SSHD_BOOTSTRAP))("the ssh bootstrap against $service
     });
 
     it("a second call on the same secret is refused SECRET_REVOKED, with its failed row and no connection", async () => {
-      await expectEnded(plain, "plain");
+      const secret = await passwordSecret("second-call", "plain");
+      const first = await bootstrap(secret, "plain");
+      expect(first.ok, first.text).toBe(true);
+      await expectEnded(secret, "plain");
       expect(hostState(target.service, "plain").keyLines).toBe(1);
     });
 
@@ -267,6 +268,7 @@ describe.each(Object.values(SSHD_BOOTSTRAP))("the ssh bootstrap against $service
         key: "installed",
         sudoers: "written",
       });
+      expect(await statusOf(rooted)).toBe(SecretStatus.REVOKED);
       expect(hostState(target.service, "rooted")).toEqual({
         keyLines: 1,
         dropIn: "440:root",
@@ -297,6 +299,7 @@ describe.each(Object.values(SSHD_BOOTSTRAP))("the ssh bootstrap against $service
         key: "installed",
         sudoers: "not_asked",
       });
+      expect(await statusOf(outside)).toBe(SecretStatus.REVOKED);
       expect(hostState(target.service, "outside")).toEqual({ ...NOTHING, keyLines: 1 });
     });
 

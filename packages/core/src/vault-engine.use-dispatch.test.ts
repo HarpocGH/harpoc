@@ -13,6 +13,8 @@ import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import { forceNetworkIsolationUnavailableForTests } from "./injection/network-isolation.js";
 import { registryOf } from "./__fixtures__/engine-seams.js";
+import { isAlive } from "./injection/__fixtures__/spawn-children.js";
+import { mcpTestServer } from "./injection/__fixtures__/mcp-downstream.js";
 
 const PROC_SECRET = "procsecret";
 const MCP_USE_SECRET = "mcpusesecret";
@@ -392,25 +394,7 @@ describe("useSecret (git) — engine dispatch", () => {
   });
 });
 
-const MCP_TEST_SERVER = `
-const readline = require("node:readline");
-const rl = readline.createInterface({ input: process.stdin });
-function send(msg) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
-rl.on("line", (line) => {
-  let m; try { m = JSON.parse(line); } catch { return; }
-  if (m.method === "initialize") {
-    send({ jsonrpc: "2.0", id: m.id, result: {
-      protocolVersion: m.params.protocolVersion,
-      capabilities: { tools: {} },
-      serverInfo: { name: "engine-test-downstream", version: "1.0.0" },
-    }});
-  } else if (m.method === "tools/call") {
-    send({ jsonrpc: "2.0", id: m.id, result: {
-      content: [{ type: "text", text: process.env.DOWNSTREAM_TOKEN || "unset" }],
-    }});
-  }
-});
-`;
+const MCP_TEST_SERVER = mcpTestServer("engine-test-downstream");
 
 describe("useSecret (MCP proxy)", () => {
   beforeEach(async () => {
@@ -563,16 +547,6 @@ describe("useSecret (MCP proxy)", () => {
     if (pid === undefined) throw new Error("expected a live stdio downstream child");
     expect(isAlive(pid)).toBe(true);
     return pid;
-  }
-
-  function isAlive(pid: number): boolean {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ESRCH") return false;
-      throw err;
-    }
   }
 
   function terminateReasons(): unknown[] {

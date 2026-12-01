@@ -1,4 +1,4 @@
-import { createPrivateKey, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import type { Stats } from "node:fs";
 import {
   existsSync,
@@ -13,12 +13,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, delimiter, join } from "node:path";
+import { basename, join } from "node:path";
 import { format } from "node:util";
-import ssh2 from "ssh2";
-import type { ParsedKey } from "ssh2";
 import type { MockInstance } from "vitest";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   CallerContext,
   InjectionPolicyInput,
@@ -36,47 +34,35 @@ import {
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { registerAgents } from "../__fixtures__/engine-seams.js";
 import { VaultEngine } from "../vault-engine.js";
-import { system32Path } from "../win32-paths.js";
-import { controlledPathDirs, resolveExecutable } from "./allowlist.js";
-import { resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
+import {
+  nativeSsh,
+  preferNativeSsh,
+  resolveNativeSshClient,
+} from "./__fixtures__/native-ssh-client.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { generateEd25519HostKeys } from "./__fixtures__/ssh2-host-keys.js";
 import { hostAddress, startSftpSshServer } from "./__fixtures__/ssh2-sftp-server.js";
 import type { SftpServer, SftpServerOptions } from "./__fixtures__/ssh2-sftp-server.js";
 import { renderEntryDigest } from "./render-entry-digest.js";
+import { resolveJobWrapper } from "./win32-job-wrapper.js";
+import { API, BOT, bytes, KEY, quiet } from "../__fixtures__/render-suite.js";
+import { privateKeyNeedles } from "./__fixtures__/private-key-needles.js";
 
 vi.mock("../crypto/argon2.js", async (importOriginal) =>
   (await import("../__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
 );
 
-const { utils } = ssh2;
-
 // The render resolves `ssh` as the product does; on Windows only the native Win32-OpenSSH
 // client is accepted, so its directory leads the PATH.
-if (process.platform === "win32") {
-  const nativeSshDir = system32Path("OpenSSH");
-  process.env.PATH = [
-    nativeSshDir,
-    ...controlledPathDirs().filter((d) => d.toLowerCase() !== nativeSshDir.toLowerCase()),
-  ].join(delimiter);
-}
+preferNativeSsh();
 
-const SSH =
-  process.platform === "win32"
-    ? (resolveExecutable(
-        join(process.env.SystemRoot ?? "C:\\Windows", "System32", "OpenSSH", "ssh.exe"),
-        [],
-      ) ?? resolveNativeSshClient("ssh"))
-    : resolveNativeSshClient("ssh");
+const SSH = nativeSsh();
 const SFTP = resolveNativeSshClient("sftp");
 const HOST = hostAddress();
 
 const USER = "deploy";
 const ENTRY = "app-env";
 const REMOTE_PATH = "/srv/app/app.env";
-const KEY = "secret://deploy-key";
-const BOT = "secret://bot-token";
-const API = "secret://api-key";
 const DB = "secret://db-password";
 const SLOTS = [BOT, API, DB];
 const AGENT = "operator";
@@ -127,44 +113,34 @@ describe.skipIf(SSH === null || HOST === null)(
     let values: Record<string, string>;
     let authorizedKey: string;
     let earlier: Set<string>;
+    let jobWrapped = true;
+
+    beforeAll(async () => {
+      if (process.platform !== "win32") return;
+      const resolved = await resolveJobWrapper();
+      if (!("unavailable" in resolved)) return;
+      if (tierRequired("job-wrapper")) {
+        throw new Error(
+          `HARPOC_REQUIRE_PLATFORM_TESTS demands the "job-wrapper" tier but the job wrapper does not resolve: ${resolved.unavailable}`,
+        );
+      }
+      jobWrapped = false;
+    });
 
     function draw(): string {
       return randomBytes(18).toString("base64url");
-    }
-
-    function bytes(text: string): Uint8Array {
-      return new Uint8Array(Buffer.from(text, "utf8"));
-    }
-
-    function quiet<T>(promise: Promise<T>): Promise<T> {
-      promise.catch(() => undefined);
-      return promise;
     }
 
     function harpocEntries(): string[] {
       return readdirSync(tmpdir()).filter((name) => name.startsWith("harpoc-"));
     }
 
-    /** The forms of the key's private part a leak would take: its PEM, the PEM's body lines, the scalar. */
-    function keyNeedles(pem: string): string[] {
-      const lines = pem
-        .split(/\r?\n/)
-        .filter((line) => line.length >= 16 && !line.startsWith("-----"));
-      const parsed = utils.parseKey(pem) as ParsedKey;
-      const jwk = createPrivateKey(parsed.getPrivatePEM()).export({ format: "jwk" });
-      const scalar = Buffer.from(jwk.d as string, "base64url");
-      return [
-        pem,
-        ...lines,
-        scalar.toString("base64url"),
-        scalar.toString("base64"),
-        scalar.toString("hex"),
-      ];
-    }
-
     function needles(): { label: string; value: string }[] {
       return [
-        ...keyNeedles(values[KEY] as string).map((value) => ({ label: KEY, value })),
+        ...privateKeyNeedles(values[KEY] as string, { wholePem: true }).map((value) => ({
+          label: KEY,
+          value,
+        })),
         ...SLOTS.map((handle) => ({ label: handle, value: values[handle] as string })),
       ];
     }
@@ -396,7 +372,8 @@ describe.skipIf(SSH === null || HOST === null)(
 
     it(
       "the gap file's closing row: three handles rendered, the file's bytes and mode, a written status and no value anywhere",
-      async () => {
+      async (ctx) => {
+        if (!jobWrapped) return ctx.skip("the job wrapper is unavailable and not required here");
         const printed: MockInstance[] = [
           vi.spyOn(console, "log"),
           vi.spyOn(console, "warn"),
@@ -554,7 +531,8 @@ describe.skipIf(SSH === null || HOST === null)(
 
     it(
       "a server without posix-rename: nothing is opened, RENDER_FAILED, the key's row says no_rename",
-      async () => {
+      async (ctx) => {
+        if (!jobWrapped) return ctx.skip("the job wrapper is unavailable and not required here");
         const server = await start({ extensions: { posixRename: false } });
         await arrange(server);
 
@@ -616,7 +594,8 @@ describe.skipIf(SSH === null || HOST === null)(
 
     it(
       "an existing temporary name ends the render: nothing removed, nothing opened again",
-      async () => {
+      async (ctx) => {
+        if (!jobWrapped) return ctx.skip("the job wrapper is unavailable and not required here");
         const server = await start({ collideOnOpen: true });
         await arrange(server);
 
@@ -647,7 +626,8 @@ describe.skipIf(SSH === null || HOST === null)(
 
     it(
       "a forged host-key line on the remote's error stream changes nothing",
-      async () => {
+      async (ctx) => {
+        if (!jobWrapped) return ctx.skip("the job wrapper is unavailable and not required here");
         const server = await start({ stderr: "Host key verification failed.\r\n" });
         await arrange(server);
 
@@ -661,7 +641,8 @@ describe.skipIf(SSH === null || HOST === null)(
 
     it(
       "ssh's host-key line beside a byte of the stream: RENDER_FAILED, the key's row says connect",
-      async () => {
+      async (ctx) => {
+        if (!jobWrapped) return ctx.skip("the job wrapper is unavailable and not required here");
         const server = await start({
           stderr: "Host key verification failed.\r\n",
           preamble: Buffer.from([0]),
@@ -688,7 +669,8 @@ describe.skipIf(SSH === null || HOST === null)(
 
     it(
       "a host key the entry does not hold: RENDER_FAILED, the key's row says host_key, no authentication",
-      async () => {
+      async (ctx) => {
+        if (!jobWrapped) return ctx.skip("the job wrapper is unavailable and not required here");
         const server = await start();
         const other = generateEd25519HostKeys().public.split(/\s+/).slice(0, 2).join(" ");
         await arrange(server, { host_keys: [other] });
@@ -715,7 +697,8 @@ describe.skipIf(SSH === null || HOST === null)(
 
     it(
       "a path in a directory the server does not have: RENDER_FAILED, the key's row says open, the directory unchanged",
-      async () => {
+      async (ctx) => {
+        if (!jobWrapped) return ctx.skip("the job wrapper is unavailable and not required here");
         const path = "/srv/missing/app.env";
         const tree = (): string[] => filesUnder(fxRoot).map((file) => file.path);
         writeFileSync(join(appDir(), "app.env.bak"), randomBytes(24));

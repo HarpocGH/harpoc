@@ -1,13 +1,11 @@
-import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   CallerContext,
   InjectionPolicyInput,
-  RateLimiter,
   RenderApproval,
   RenderEntry,
   UseSecretAction,
@@ -29,15 +27,27 @@ import {
   seedLiveStdioEntry,
   storeInjectionPolicyBlob,
 } from "./__fixtures__/engine-seams.js";
-import { resolveNativeSshClient } from "./injection/__fixtures__/native-ssh-client.js";
+import {
+  preferNativeSsh,
+  resolveNativeSshClient,
+} from "./injection/__fixtures__/native-ssh-client.js";
 import { approval, ENTRY, ENTRY_ONE, keyPolicy } from "./injection/__fixtures__/render-entries.js";
 import { BLOCK, KEY_A } from "./injection/__fixtures__/ssh-public-keys.js";
-import { controlledPathDirs } from "./injection/allowlist.js";
-import type { PolicyEngine } from "./access/policy-engine.js";
-import type { SecretManager } from "./secrets/secret-manager.js";
-import type { SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
-import { system32Path } from "./win32-paths.js";
+import {
+  agent,
+  API,
+  BOT,
+  bytes,
+  DB,
+  draw,
+  grant,
+  HOOK_TIMEOUT_MS,
+  internals,
+  KEY,
+  RESULT,
+  SLOTS,
+} from "./__fixtures__/render-suite.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -45,24 +55,12 @@ vi.mock("./crypto/argon2.js", async (importOriginal) =>
 
 // A slot is judged after the render's client resolved; on Windows only the native
 // Win32-OpenSSH client is accepted, so its directory leads the PATH. A host without one skips.
-if (process.platform === "win32") {
-  const nativeSshDir = system32Path("OpenSSH");
-  process.env.PATH = [
-    nativeSshDir,
-    ...controlledPathDirs().filter((d) => d.toLowerCase() !== nativeSshDir.toLowerCase()),
-  ].join(delimiter);
-}
+preferNativeSsh();
 const SSH = resolveNativeSshClient("ssh");
 const describeSsh = describe.skipIf(SSH === null);
 
 const CERTS = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "certs");
-const KEY = "secret://deploy-key";
-const BOT = "secret://bot-token";
-const API = "secret://api-key";
-const DB = "secret://db-pass";
 const X = "secret://x-slot";
-const SLOTS = [BOT, API, DB];
-const RESULT = { type: "sftp_render", status: "written" };
 const REST = { interface: "rest" };
 const J = { handle: BOT, context: "sftp", operation: "render", entry: "env", key: KEY };
 const ENTRY_X: RenderEntry = { ...ENTRY, name: "x", template: "X={{secret://x-slot}}\n" };
@@ -75,36 +73,12 @@ let keyId: string;
 let ids: Record<string, string>;
 let calls: ReturnType<typeof installRenderSeam>;
 
-interface EngineInternals {
-  secretManager: SecretManager;
-  store: SqliteStore;
-  policyEngine: PolicyEngine;
-  renderSlotLimiter: RateLimiter;
-  bootstrapHolds: Map<string, string>;
-}
-
-function internals(): EngineInternals {
-  return engine as unknown as EngineInternals;
-}
-
 function render(entry = "env"): UseSecretAction {
   return { type: "sftp", operation: "render", entry } as UseSecretAction;
 }
 
-function agent(id: string, extra: Partial<CallerContext> = {}): CallerContext {
-  return { principal_type: "agent", principal_id: id, interface: "rest", ...extra };
-}
-
 const ALICE = agent("alice");
 const BOB = agent("bob");
-
-function draw(): string {
-  return randomBytes(18).toString("hex");
-}
-
-function bytes(text: string): Uint8Array {
-  return new Uint8Array(Buffer.from(text, "utf8"));
-}
 
 async function makeSecret(handle: string, value?: string, expiresAt?: number): Promise<string> {
   const rest = handle.slice("secret://".length);
@@ -117,13 +91,6 @@ async function makeSecret(handle: string, value?: string, expiresAt?: number): P
     expiresAt,
   });
   return engine.resolveSecretId(handle);
-}
-
-function grant(secretId: string, principalId: string, permissions: ("use" | "read")[]): void {
-  engine.grantPolicy(
-    { secretId, principalType: PrincipalType.AGENT, principalId, permissions },
-    "test",
-  );
 }
 
 async function approve(
@@ -150,7 +117,7 @@ async function expectSlotRefused(
   slot: string,
   action: UseSecretAction = render(),
 ): Promise<void> {
-  const decrypt = vi.spyOn(internals().secretManager, "getSecretValue");
+  const decrypt = vi.spyOn(internals(engine).secretManager, "getSecretValue");
   const err = await expectVaultError(
     () => engine.useSecret(KEY, action, as),
     ErrorCode.RENDER_SLOT_REFUSED,
@@ -161,10 +128,6 @@ async function expectSlotRefused(
   expect(calls).toHaveLength(0);
   decrypt.mockRestore();
 }
-
-// vault-engine.sftp-render.test.ts's engine-building hook, the same as this one, ran past core's
-// 30 s on the loaded windows-latest Node 24 leg (ci.yml run 45594869586).
-const HOOK_TIMEOUT_MS = 120_000;
 
 beforeEach(async () => {
   tempDir = join(tmpdir(), `harpoc-slots-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -180,7 +143,7 @@ beforeEach(async () => {
   await engine.setInjectionPolicy(KEY, keyPolicy([ENTRY]));
   for (const handle of SLOTS) await approve(handle, [ENTRY]);
   registerAgents(engine, "alice", "bob");
-  for (const id of Object.values(ids)) grant(id, "alice", ["use"]);
+  for (const id of Object.values(ids)) grant(engine, id, "alice", ["use"]);
   calls = installRenderSeam(engine);
 }, HOOK_TIMEOUT_MS);
 
@@ -196,7 +159,7 @@ describeSsh("a slot's token scope (4.1)", () => {
     { what: "a token whose name patterns do not admit the slot", as: { secrets: ["deploy-*"] } },
     { what: "a project-claimed token and a project-less slot", as: { project: "ops" } },
   ])("$what", async ({ as }) => {
-    const resolve = vi.spyOn(internals().secretManager, "resolveHandle");
+    const resolve = vi.spyOn(internals(engine).secretManager, "resolveHandle");
 
     await expectSlotRefused(agent("alice", as), BOT);
 
@@ -272,14 +235,14 @@ describeSsh("a slot's resolution (4.2)", () => {
 
 describeSsh("a slot's use grant (4.3)", () => {
   beforeEach(() => {
-    for (const handle of [KEY, API, DB]) grant(ids[handle] as string, "bob", ["use"]);
+    for (const handle of [KEY, API, DB]) grant(engine, ids[handle] as string, "bob", ["use"]);
   });
 
   it.each([
     { what: "no grant", grants: [] as ("use" | "read")[] },
     { what: "a holder of read alone is told the same", grants: ["read"] as ("use" | "read")[] },
   ])("$what", async ({ grants }) => {
-    if (grants.length > 0) grant(ids[BOT] as string, "bob", grants);
+    if (grants.length > 0) grant(engine, ids[BOT] as string, "bob", grants);
     const terminate = vi.spyOn(registryOf(engine), "terminate");
 
     await expectSlotRefused(BOB, BOT);
@@ -326,7 +289,7 @@ describeSsh("a slot's secret and policy (4.4)", () => {
   /** The x slot as each row needs it; answers its id. */
   async function plainX(value: string = draw()): Promise<string> {
     const id = await makeSecret(X, value);
-    grant(id, "alice", ["use"]);
+    grant(engine, id, "alice", ["use"]);
     return id;
   }
 
@@ -343,7 +306,7 @@ describeSsh("a slot's secret and policy (4.4)", () => {
         const { secretId } = await engine.importCertificate("x-slot", fx("rsa-key.pem"), {
           certificatePem: fx("rsa-cert.pem"),
         });
-        grant(secretId, "alice", ["use"]);
+        grant(engine, secretId, "alice", ["use"]);
         return secretId;
       },
     },
@@ -354,7 +317,7 @@ describeSsh("a slot's secret and policy (4.4)", () => {
       arrange: async () => {
         await engine.createSecret({ name: "x-slot", type: "oauth_token", value: bytes(draw()) });
         const id = await engine.resolveSecretId(X);
-        grant(id, "alice", ["use"]);
+        grant(engine, id, "alice", ["use"]);
         return id;
       },
     },
@@ -374,7 +337,7 @@ describeSsh("a slot's secret and policy (4.4)", () => {
       ends: "secret_unusable",
       arrange: async () => {
         const id = await makeSecret(X);
-        grant(id, "alice", ["use"]);
+        grant(engine, id, "alice", ["use"]);
         return id;
       },
     },
@@ -395,8 +358,8 @@ describeSsh("a slot's secret and policy (4.4)", () => {
       arrange: async () => {
         const id = await plainX();
         stored(id, approved);
-        internals().store.claimBootstrapMark(id, "held", 1_700_000_000_000);
-        internals().bootstrapHolds.set(id, "held");
+        internals(engine).store.claimBootstrapMark(id, "held", 1_700_000_000_000);
+        internals(engine).bootstrapHolds.set(id, "held");
         return id;
       },
     },
@@ -440,7 +403,7 @@ describeSsh("a slot's secret and policy (4.4)", () => {
 
   it("expired, with its secret.expire row", async () => {
     const id = await plainX();
-    internals().store.updateSecret(id, { expires_at: 1 });
+    internals(engine).store.updateSecret(id, { expires_at: 1 });
 
     await expectSlotRefused(ALICE, X, render("x"));
 
@@ -455,7 +418,7 @@ describeSsh("a slot's secret and policy (4.4)", () => {
   it("a mark nobody holds ends the slot", async () => {
     const id = await plainX();
     stored(id, approved);
-    internals().store.claimBootstrapMark(id, "lost", 1_700_000_000_000);
+    internals(engine).store.claimBootstrapMark(id, "lost", 1_700_000_000_000);
 
     await expectSlotRefused(ALICE, X, render("x"));
 
@@ -472,7 +435,7 @@ describeSsh("a slot's secret and policy (4.4)", () => {
         },
       },
     ]);
-    expect(internals().store.getSecret(id)?.status).toBe(SecretStatus.REVOKED);
+    expect(internals(engine).store.getSecret(id)?.status).toBe(SecretStatus.REVOKED);
     const revokes = engine.queryAudit({ eventType: AuditEventType.SECRET_REVOKE, secretId: id });
     expect(revokes.map((row) => [row.principal_id, row.detail])).toStrictEqual([
       ["alice", { handle: X, reason: "ssh_bootstrap", ...REST }],
@@ -482,7 +445,7 @@ describeSsh("a slot's secret and policy (4.4)", () => {
   it("a slot whose mark transaction fails before its row gets the slot's row", async () => {
     const id = await plainX();
     stored(id, approved);
-    const live = internals().store;
+    const live = internals(engine).store;
     live.claimBootstrapMark(id, "lost", 1_700_000_000_000);
     const read = live.getSecret.bind(live);
     vi.spyOn(live, "getSecret").mockImplementation((secretId) => {
@@ -561,7 +524,7 @@ describeSsh("a slot's secret and policy (4.4)", () => {
       arrange: async () => {
         await engine.createSecret({ name: "x-slot", type: "oauth_token" });
         const id = await engine.resolveSecretId(X);
-        grant(id, "alice", ["use"]);
+        grant(engine, id, "alice", ["use"]);
         return id;
       },
     },
@@ -572,8 +535,8 @@ describeSsh("a slot's secret and policy (4.4)", () => {
         const { secretId } = await engine.importCertificate("x-slot", fx("rsa-key.pem"), {
           certificatePem: fx("rsa-cert.pem"),
         });
-        grant(secretId, "alice", ["use"]);
-        internals().store.updateSecret(secretId, { expires_at: 1 });
+        grant(engine, secretId, "alice", ["use"]);
+        internals(engine).store.updateSecret(secretId, { expires_at: 1 });
         return secretId;
       },
     },
@@ -593,8 +556,8 @@ describeSsh("a slot's secret and policy (4.4)", () => {
       arrange: async () => {
         const id = await plainX();
         stored(id, { ...approved, command_allowlist: ["ssh"], ssh_bootstrap: BLOCK });
-        internals().store.claimBootstrapMark(id, "held", 1_700_000_000_000);
-        internals().bootstrapHolds.set(id, "held");
+        internals(engine).store.claimBootstrapMark(id, "held", 1_700_000_000_000);
+        internals(engine).bootstrapHolds.set(id, "held");
         return id;
       },
     },
@@ -607,8 +570,8 @@ describeSsh("a slot's secret and policy (4.4)", () => {
           ...keyPolicy([ENTRY]),
           render: { entries: [ENTRY], approvals: approved.render.approvals },
         });
-        internals().store.claimBootstrapMark(id, "held", 1_700_000_000_000);
-        internals().bootstrapHolds.set(id, "held");
+        internals(engine).store.claimBootstrapMark(id, "held", 1_700_000_000_000);
+        internals(engine).bootstrapHolds.set(id, "held");
         return id;
       },
     },
@@ -629,7 +592,7 @@ describeSsh("a raw throw inside a slot's judgement", () => {
     {
       at: "the use grant's check",
       inject: () => {
-        const policies = internals().policyEngine;
+        const policies = internals(engine).policyEngine;
         const granted = policies.grantedPermissions.bind(policies);
         vi.spyOn(policies, "grantedPermissions").mockImplementation((secretId, principals) => {
           if (secretId === ids[BOT]) throw new Error("the store failed");
@@ -651,7 +614,7 @@ describeSsh("a raw throw inside a slot's judgement", () => {
     {
       at: "the mark's reading",
       inject: () => {
-        const live = internals().store;
+        const live = internals(engine).store;
         const read = live.readBootstrapMark.bind(live);
         vi.spyOn(live, "readBootstrapMark").mockImplementation((secretId) => {
           if (secretId === ids[BOT]) throw new Error("the store failed");
@@ -681,7 +644,7 @@ describeSsh("a raw throw inside a slot's judgement", () => {
 
   it("a raw throw of the mark's terminate after its row leaves the slot that one row", async () => {
     await seedLiveStdioEntry(engine, ids[BOT] as string);
-    internals().store.claimBootstrapMark(ids[BOT] as string, "lost", 1_700_000_000_000);
+    internals(engine).store.claimBootstrapMark(ids[BOT] as string, "lost", 1_700_000_000_000);
     const terminate = vi
       .spyOn(registryOf(engine), "terminate")
       .mockRejectedValue(new Error("the registry failed"));
@@ -753,7 +716,7 @@ describeSsh("a slot's approval (4.5)", () => {
     await engine.revokeSecret(KEY);
     const again = await makeSecret(KEY, draw());
     await engine.setInjectionPolicy(KEY, keyPolicy([ENTRY]));
-    grant(again, "alice", ["use"]);
+    grant(engine, again, "alice", ["use"]);
 
     await expectSlotRefused(ALICE, BOT);
     expectNotApproved();
@@ -769,7 +732,7 @@ describeSsh("the slot limiter (4.6)", () => {
     await engine.setInjectionPolicy(KEY, keyPolicy([ENTRY, ENTRY_ONE, ENTRY_API]));
     await approve(BOT, [ENTRY, ENTRY_ONE]);
     await approve(API, [ENTRY, ENTRY_API]);
-    for (const id of Object.values(ids)) grant(id, "bob", ["use"]);
+    for (const id of Object.values(ids)) grant(engine, id, "bob", ["use"]);
     for (let i = 0; i < 120; i++) await engine.useSecret(KEY, render("pem"), ALICE);
     const before = nonReadAuditCount(engine);
 
@@ -788,7 +751,7 @@ describeSsh("the slot limiter (4.6)", () => {
 
   it("charged last: refused judgements charge nothing", async () => {
     await approve(BOT, []);
-    const charge = vi.spyOn(internals().renderSlotLimiter, "checkSecret");
+    const charge = vi.spyOn(internals(engine).renderSlotLimiter, "checkSecret");
 
     for (let i = 0; i < 3; i++) await expectSlotRefused(ALICE, BOT);
 
@@ -797,7 +760,7 @@ describeSsh("the slot limiter (4.6)", () => {
 
   it("a slot judged before a refused one keeps its charge", async () => {
     await approve(API, []);
-    const charge = vi.spyOn(internals().renderSlotLimiter, "checkSecret");
+    const charge = vi.spyOn(internals(engine).renderSlotLimiter, "checkSecret");
 
     await expectSlotRefused(ALICE, API);
 
@@ -805,7 +768,7 @@ describeSsh("the slot limiter (4.6)", () => {
   });
 
   it("the trusted path is not charged", async () => {
-    const charge = vi.spyOn(internals().renderSlotLimiter, "checkSecret");
+    const charge = vi.spyOn(internals(engine).renderSlotLimiter, "checkSecret");
 
     await expect(engine.useSecret(KEY, render())).resolves.toStrictEqual(RESULT);
 
@@ -815,9 +778,9 @@ describeSsh("the slot limiter (4.6)", () => {
 
 describeSsh("the order of the slots' judgements", () => {
   it("the slots are judged in the order of first occurrence, each whole before the next", async () => {
-    for (const handle of [KEY, BOT, DB]) grant(ids[handle] as string, "bob", ["use"]);
+    for (const handle of [KEY, BOT, DB]) grant(engine, ids[handle] as string, "bob", ["use"]);
     await approve(BOT, []);
-    const resolve = vi.spyOn(internals().secretManager, "resolveHandle");
+    const resolve = vi.spyOn(internals(engine).secretManager, "resolveHandle");
 
     await expectSlotRefused(BOB, BOT);
 
@@ -832,7 +795,7 @@ describeSsh("the order of the slots' judgements", () => {
   });
 
   it("one slot's refusals keep § 6.5's order", async () => {
-    for (const handle of [KEY, API, DB]) grant(ids[handle] as string, "bob", ["use"]);
+    for (const handle of [KEY, API, DB]) grant(engine, ids[handle] as string, "bob", ["use"]);
     await engine.setInjectionPolicy(BOT, {
       network_isolation: true,
       render: { entries: [], approvals: [] },
@@ -840,7 +803,7 @@ describeSsh("the order of the slots' judgements", () => {
 
     await expectSlotRefused(agent("bob", { secrets: ["deploy-*"] }), BOT);
     await expectSlotRefused(BOB, BOT);
-    grant(ids[BOT] as string, "bob", ["use"]);
+    grant(engine, ids[BOT] as string, "bob", ["use"]);
     await expectSlotRefused(BOB, BOT);
     await engine.setInjectionPolicy(BOT, { render: { entries: [], approvals: [] } });
     await expectSlotRefused(BOB, BOT);

@@ -1,5 +1,13 @@
 import { generateKeyPairSync, randomBytes, randomInt } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, posix } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,6 +33,7 @@ import { EphemeralSshAgent } from "./ssh-agent/index.js";
 import { redactCaptured, spawnDuplex } from "./spawn-captured.js";
 import type { DuplexChild, SpawnCapturedResult, SpawnDuplexOptions } from "./spawn-captured.js";
 import { sshSftpSubsystemArgs } from "./ssh-common.js";
+import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
 
 vi.mock("./spawn-captured.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./spawn-captured.js")>();
@@ -51,6 +60,8 @@ const win32 = process.platform === "win32";
 const REMOTE_PATH = "/srv/app/app.env";
 const NAMES_REFUSED = "host and user must be names of letters, digits, '.', '_' and '-'";
 const TEMP_FILE_UNPREPARED = "a temporary file of the sftp render could not be prepared";
+const PATH_UNREADABLE =
+  "the temporary directory's path holds a character the ssh client does not read as written";
 const HOST_KEY_UNREAD = "Vault corrupted: a render host key line does not parse";
 const HOST_KEY_LINE = "Host key verification failed.";
 const HOST_KEY_FAILED = `${HOST_KEY_LINE}\r\n`;
@@ -315,23 +326,6 @@ function failWrite(name: string): void {
     if (basename(String(file)) === name) throw ioError("ENOSPC");
     realWriteFileSync(file, data, options);
   });
-}
-
-function overrideTempEnv(dir: string): { TMPDIR?: string; TMP?: string; TEMP?: string } {
-  const saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
-  process.env.TMPDIR = dir;
-  process.env.TMP = dir;
-  process.env.TEMP = dir;
-  return saved;
-}
-
-function restoreTempEnv(saved: { TMPDIR?: string; TMP?: string; TEMP?: string }): void {
-  if (saved.TMPDIR === undefined) delete process.env.TMPDIR;
-  else process.env.TMPDIR = saved.TMPDIR;
-  if (saved.TMP === undefined) delete process.env.TMP;
-  else process.env.TMP = saved.TMP;
-  if (saved.TEMP === undefined) delete process.env.TEMP;
-  else process.env.TEMP = saved.TEMP;
 }
 
 /** A macOS runner's temporary root as `realpathSync` spells it, the longer of its two spellings. */
@@ -833,6 +827,26 @@ describe("runRender", () => {
       expect(readdirSync(tempRoot)).toEqual([]);
     },
   );
+
+  it("the identity file's refusal of a directory the ssh client would not read as written passes through: not_spawned with FILE_IO_ERROR and the writers' fixed text, nothing left", async () => {
+    scriptSeam(writtenChild());
+    const percent = join(tempRoot, "a%b");
+    mkdirSync(percent);
+    vi.mocked(mkdtempSync).mockImplementation((path, options) =>
+      realMkdtempSync(
+        basename(String(path)) === "harpoc-ssh-id-" ? join(percent, "harpoc-ssh-id-") : path,
+        options,
+      ),
+    );
+    const run = await runRender(renderPlan(), newControl().control);
+    const error = notSpawned(run);
+    expect(error.code).toBe(ErrorCode.FILE_IO_ERROR);
+    expect(error.message).toBe(PATH_UNREADABLE);
+    expect("spawn" in run).toBe(false);
+    expect(vi.mocked(spawnDuplex)).not.toHaveBeenCalled();
+    expect(readdirSync(percent)).toEqual([]);
+    expect(readdirSync(tempRoot)).toEqual(["a%b"]);
+  });
 
   type RanPath = [
     name: string,

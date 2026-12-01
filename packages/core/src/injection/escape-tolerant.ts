@@ -9,7 +9,7 @@
  * `json.dumps` emits `\uXXXX` for every non-ASCII character under the default
  * `ensure_ascii=True`, and Go's encoder escapes `<`, `>` and `&`. A credential
  * reflected by such a backend does not occur as the V8 needle and passed through
- * untouched — one `JSON.parse` from the model (review 2026-08-14, F1).
+ * untouched — one `JSON.parse` from the model.
  *
  * So this matches the CLASS: each needle character may appear literally, as a
  * simple escape, or as `\uXXXX` in either hex case, and the conventions may be
@@ -24,7 +24,7 @@
  * `\uXXXX`-shaped text is just characters), turning a would-be match into a
  * miss. A missed redaction — the credential reaching the model — is the one
  * failure this best-effort layer must not have; a malformed downstream JSON
- * body is not (review 2026-08-14, fix round 1).
+ * body is not.
  *
  * Residual, deliberate: where a text position holds `\` and the following
  * character forms a valid escape, the escape reading is taken without
@@ -45,8 +45,7 @@
  * as the partial-echo and chunking classes — and the e2e harness deliberately
  * parses to a greater depth still (six `JSON.parse` calls, `MAX_PARSE_DEPTH` in
  * `packages/e2e/src/assert/scan.ts`), so the measurement can still observe the
- * band the vault does not cover (review 2026-08-14, F1 whole-branch follow-up;
- * nested-JSON redaction plan, decision D2).
+ * band the vault does not cover.
  */
 
 /** Spans of a text as `[start, end, start, end, …]`, each `[start, end)`, ascending by start. */

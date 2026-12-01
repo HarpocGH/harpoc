@@ -3062,26 +3062,26 @@ export class VaultEngine {
    * M4). `use_secret`'s ladder for a token caller — resolve the handle, the
    * caller's `use` grant, the secret's status, each refusal the failed
    * `secret.use` row `use_secret` writes, `context: "proxy"` — then a render
-   * entry, the bootstrap block, a bootstrap mark, the
-   * secret's `proxy` opt-in, the judgement of the target's plain reading, and
-   * the URL allowlist over the origin and path of its TLS reading where the
-   * plain one does not hold, all before the credential is decrypted or an
-   * OAuth token refreshed (no credential can satisfy them: the docker, SMTP
-   * and IMAP guards' placement); the opt-in and the allowlist are each refused
-   * with a failed row and a message naming the TLS reading's origin, never the
-   * query. Once the plain reading holds, every later row of the request names
-   * its `http://` origin with `plain_http`; every row before it, and every row
-   * of a request on its TLS reading, names the TLS one. The lease carries a
-   * copy of the value — the engine wipes its own before returning, the proxy
-   * wipes the copy after the swap and `complete` wipes it again — the handle's
-   * `http.ca_pem` pin on the TLS reading, and `plainHttp` on the plain one.
-   * The request's one success or failure row is `complete`'s, written after
-   * the upstream exchange as the HTTP injector writes its row after the
-   * response; a lease still open when the vault seals is recorded then,
-   * `VAULT_LOCKED`, by `wipeKeys`. A caller marked `tokenless` must be a
-   * trusted socket's (`INVALID_INPUT` without a row) and its agent registered
-   * and active, checked before the handle is resolved: `AGENT_NOT_FOUND` or
-   * `AGENT_INACTIVE` with one failed `secret.use` row and no secret id.
+   * entry, the bootstrap block, a bootstrap mark, the secret's `proxy` opt-in,
+   * the judgement of the target's plain reading, and the URL allowlist over the
+   * origin and path of its TLS reading where the plain one does not hold, all
+   * before the credential is decrypted or an OAuth token refreshed (no
+   * credential can satisfy them: the docker, SMTP and IMAP guards' placement);
+   * the opt-in and the allowlist are each refused with a failed row and a
+   * message naming the TLS reading's origin, never the query. Once the plain
+   * reading holds, every later row of the request names its `http://` origin
+   * with `plain_http`; every row before it, and every row of a request on its
+   * TLS reading, names the TLS one. The lease carries a copy of the value — the
+   * engine wipes its own before returning, the proxy wipes the copy after the
+   * swap and `complete` wipes it again — the handle's `http.ca_pem` pin on the
+   * TLS reading, and `plainHttp` on the plain one. The request's one success or
+   * failure row is `complete`'s, written after the upstream exchange as the
+   * HTTP injector writes its row after the response; a lease still open when
+   * the vault seals is recorded then, `VAULT_LOCKED`, by `wipeKeys`. A caller
+   * marked `tokenless` must be a trusted socket's (`INVALID_INPUT` without a
+   * row) and its agent registered and active, checked before the handle is
+   * resolved: `AGENT_NOT_FOUND` or `AGENT_INACTIVE` with one failed
+   * `secret.use` row and no secret id.
    */
   async resolveForProxy(
     handle: string,
@@ -3334,21 +3334,20 @@ export class VaultEngine {
    * M5): the public half of every SSH key on which the consumer holds `use`
    * (or `admin`), whose policy opts into the socket (`ssh_agent_socket`) and
    * holds no render entry and no bootstrap block, which carries no bootstrap
-   * mark and which is active, each under its handle — and
-   * on a bound connection only
-   * those whose pinned `ssh.known_hosts` holds the bound host key (R-P3, RT-1:
-   * the pin alone — `host_allowlist` is judged at the signature, so ssh offers
-   * the key and a refusal is recorded). It draws on the consumer's listing
-   * bucket, then writes one `vault.read` row; a deactivated or unregistered
-   * consumer is served nothing (a failed row), a value that is no loadable
-   * private key is skipped. Only these keys are ever decrypted, each once per
-   * stored value, and wiped. It
-   * fails closed: a key whose ciphertext does not decrypt (`VAULT_CORRUPTED`)
-   * fails the consumer's listing and signatures until that secret is revoked
-   * or rotated, and one whose expiry crosses during the enumeration
-   * (`SECRET_EXPIRED`, with its ordinary lazy `secret.expire` row) fails that
-   * request, the transition then dropping it — the decrypt's `await` stands
-   * outside the derivation's `try` for that reason.
+   * mark and which is active, each under its handle — and on a bound connection
+   * only those whose pinned `ssh.known_hosts` holds the bound host key (R-P3,
+   * RT-1: the pin alone — `host_allowlist` is judged at the signature, so ssh
+   * offers the key and a refusal is recorded). It draws on the consumer's
+   * listing bucket, then writes one `vault.read` row; a deactivated or
+   * unregistered consumer is served nothing (a failed row), a value that is no
+   * loadable private key is skipped. Only these keys are ever decrypted, each
+   * once per stored value, and wiped. It fails closed: a key whose ciphertext
+   * does not decrypt (`VAULT_CORRUPTED`) fails the consumer's listing and
+   * signatures until that secret is revoked or rotated, and one whose expiry
+   * crosses during the enumeration (`SECRET_EXPIRED`, with its ordinary lazy
+   * `secret.expire` row) fails that request, the transition then dropping it —
+   * the decrypt's `await` stands outside the derivation's `try` for that
+   * reason.
    */
   async listAgentSocketIdentities(
     caller: CallerContext,
@@ -3397,23 +3396,23 @@ export class VaultEngine {
    * R-P2). `use_secret`'s ladder for the consumer: the registry gate (the
    * socket has no token to revoke, so a deactivation takes effect here), the
    * key blob to the secret holding it, the `use` grant, the status, a render
-   * entry, the bootstrap block, a bootstrap mark, the
-   * `ssh_agent_socket` opt-in — then the binding, on the engine's own parse of
-   * the bytes it signs (RC-B3-9: the responder parses nothing): not refused for
-   * forwarding, bound (`session-bind@openssh.com`), the data a userauth request
-   * (`not_userauth` else) for this key of the bound session — its session
-   * identifier, its key and a hostbound host key the bound ones
-   * (`session_mismatch` else) — and the bound host key pinned by the secret's
-   * `ssh.known_hosts` for a name `host_allowlist` admits: the first such name
-   * in pin order is the host, else the first pinned name is refused
-   * `HOST_NOT_ALLOWED`. A bracketed pin names its host unbracketed —
-   * `[2001:db8::1]:22` is the host `2001:db8::1`, the spelling the allowlist
-   * must carry and the row records. Every refusal is the failed `secret.use` row
-   * `use_secret` writes, before the key is decrypted; the signature's one row
-   * names the host as the pin spells it and the key type. No row and no
-   * message carries the key, the signature, the session identifier, the data
-   * or the user name. A blob the vault has not derived since it unlocked is
-   * the concealed `SECRET_NOT_FOUND`, its row the key's fingerprint.
+   * entry, the bootstrap block, a bootstrap mark, the `ssh_agent_socket` opt-in
+   * — then the binding, on the engine's own parse of the bytes it signs
+   * (RC-B3-9: the responder parses nothing): not refused for forwarding, bound
+   * (`session-bind@openssh.com`), the data a userauth request (`not_userauth`
+   * else) for this key of the bound session — its session identifier, its key
+   * and a hostbound host key the bound ones (`session_mismatch` else) — and the
+   * bound host key pinned by the secret's `ssh.known_hosts` for a name
+   * `host_allowlist` admits: the first such name in pin order is the host, else
+   * the first pinned name is refused `HOST_NOT_ALLOWED`. A bracketed pin names
+   * its host unbracketed — `[2001:db8::1]:22` is the host `2001:db8::1`, the
+   * spelling the allowlist must carry and the row records. Every refusal is the
+   * failed `secret.use` row `use_secret` writes, before the key is decrypted;
+   * the signature's one row names the host as the pin spells it and the key
+   * type. No row and no message carries the key, the signature, the session
+   * identifier, the data or the user name. A blob the vault has not derived
+   * since it unlocked is the concealed `SECRET_NOT_FOUND`, its row the key's
+   * fingerprint.
    */
   async signForAgentSocket(caller: CallerContext, request: AgentSignRequest): Promise<Buffer> {
     if (!isAgentSocketCaller(caller)) {
@@ -4077,11 +4076,11 @@ export class VaultEngine {
    * B7 for a judged bootstrap, from the dispatch, whose choke point wipes the value and writes a
    * bootstrap's recorded error from its record and any other as its code and one fixed text, so
    * every `VaultError` thrown here is assembled from parts and holds no byte of the host's or of
-   * the value:
-   * the value's shape; the mark claimed with the row that began, in one transaction that reads
-   * the secret's status again; the hold noted before the first wait; one call of the injector;
-   * then, only with the keys the call began under, the outcome's transaction — its row, and
-   * where the outcome may have installed a key the secret's end — and the status or the refusal.
+   * the value: the value's shape; the mark claimed with the row that began, in one transaction that
+   * reads the secret's status again; the hold noted before the first wait; one call of the
+   * injector; then, only with the keys the call began under, the outcome's transaction — its row,
+   * and where the outcome may have installed a key the secret's end — and the status or the
+   * refusal.
    */
   private async runSshBootstrap(
     s: UnlockedState,

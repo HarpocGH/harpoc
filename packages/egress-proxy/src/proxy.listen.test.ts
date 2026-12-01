@@ -101,6 +101,28 @@ describe("listenTcp", () => {
     },
   );
 
+  it.each([-1, 65_536, 1.5, Number.NaN])("refuses port %s before any bind", async (port) => {
+    const listen = vi.spyOn(Server.prototype, "listen");
+    try {
+      const err = await expectVaultError(
+        () => proxy.listenTcp(port, "127.0.0.1"),
+        ErrorCode.INVALID_INPUT,
+      );
+      expect(err.message).toBe(`Egress proxy: port ${String(port)} is not 0-65535`);
+      expect(listen).not.toHaveBeenCalled();
+      expect(double.auditServerStart).not.toHaveBeenCalled();
+    } finally {
+      listen.mockRestore();
+    }
+  });
+
+  it("serves port 0 on a port the system picks", async () => {
+    const { port } = await proxy.listenTcp(0, "127.0.0.1");
+
+    expect(Number.isInteger(port) && port > 0 && port <= 65_535).toBe(true);
+    expect(await tcpAccepts(port)).toBe(true);
+  });
+
   it("binds loopback and writes one server.start row with transport proxy, after the bind", async () => {
     const { port } = await proxy.listenTcp(0, "127.0.0.1");
 

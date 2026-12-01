@@ -70,6 +70,8 @@ afterEach(() => {
 });
 
 describe("harpoc init", () => {
+  // The rows with a budget run the real 2 GiB Argon2id; "erases the session file" ran past cli's
+  // 30 s on the loaded windows-latest Node 22 leg (ci.yml run 44122742613), so the budget is 120 s.
   it("creates the vault and its session, prompting twice", async () => {
     answer(PASSWORD, PASSWORD);
     await run(["init"]);
@@ -83,7 +85,7 @@ describe("harpoc init", () => {
     ]);
     expect(existsSync(dbPath())).toBe(true);
     expect(existsSync(sessionPath())).toBe(true);
-  });
+  }, 120_000);
 
   it("refuses an existing vault before prompting and leaves its database untouched", async () => {
     await sealedVault();
@@ -97,7 +99,7 @@ describe("harpoc init", () => {
     );
     expect(mockPromptPassword).not.toHaveBeenCalled();
     expect(readFileSync(dbPath()).equals(before)).toBe(true);
-  });
+  }, 120_000);
 
   it("refuses a mismatched confirmation and creates no database", async () => {
     answer(PASSWORD, "another-password");
@@ -127,7 +129,7 @@ describe("harpoc unlock", () => {
     expect(spies.errorSpy.mock.calls).toEqual([["OK: Vault unlocked."]]);
     expect(mockPromptPassword.mock.calls).toEqual([[]]);
     expect(existsSync(sessionPath())).toBe(true);
-  });
+  }, 120_000);
 
   it("refuses a wrong password and writes no session", async () => {
     await sealedVault();
@@ -136,7 +138,7 @@ describe("harpoc unlock", () => {
     expect(spies.exitSpy.mock.calls).toEqual([[1]]);
     expect(spies.errorSpy.mock.calls).toEqual([["Error: Invalid password."]]);
     expect(existsSync(sessionPath())).toBe(false);
-  });
+  }, 120_000);
 
   it("locks the account out after five wrong passwords, the right one included", async () => {
     await sealedVault();
@@ -157,7 +159,7 @@ describe("harpoc unlock", () => {
       ["Error: Account locked. Try again in 30s."],
     ]);
     expect(existsSync(sessionPath())).toBe(false);
-  }, 60_000);
+  }, 120_000);
 });
 
 describe("harpoc lock", () => {
@@ -168,7 +170,7 @@ describe("harpoc lock", () => {
     expect(spies.exitSpy).not.toHaveBeenCalled();
     expect(spies.errorSpy.mock.calls).toEqual([["OK: Vault locked."]]);
     expect(existsSync(sessionPath())).toBe(false);
-  });
+  }, 120_000);
 
   it("refuses a sealed vault", async () => {
     await sealedVault();
@@ -178,5 +180,5 @@ describe("harpoc lock", () => {
       ["Error: Vault is locked. Run 'harpoc unlock' first."],
     ]);
     expect(existsSync(dbPath())).toBe(true);
-  });
+  }, 120_000);
 });

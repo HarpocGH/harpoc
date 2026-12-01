@@ -104,9 +104,8 @@ const ROOT: readonly string[] = [
  */
 export const BOOTSTRAP_REMOTE_COMMAND = `/bin/sh -c '${MAIN.join(" ")}' harpoc-bootstrap '${ROOT.join(" ")}'`;
 
-export type BootstrapDropInStatus =
-  "written" | "present" | "not_asked" | "not_attempted" | "refused";
-export type BootstrapKeyStatus = "installed" | "present" | "not_attempted" | "failed";
+type BootstrapDropInStatus = "written" | "present" | "not_asked" | "not_attempted" | "refused";
+type BootstrapKeyStatus = "installed" | "present" | "not_attempted" | "failed";
 
 /** The two words of the script's status line: what became of the sudoers drop-in and of the key. */
 export interface BootstrapStatus {

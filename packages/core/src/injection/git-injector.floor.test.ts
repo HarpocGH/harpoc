@@ -12,21 +12,20 @@ import {
 } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, join, sep } from "node:path";
+import { join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import type { ConnectionConfig, GitAction, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
-import { controlledPathDirs } from "./allowlist.js";
-import { resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
+import { gitSubcommand, inDirectory, repository } from "./__fixtures__/git-suite.js";
+import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import type { readGitVersion } from "./git-injector-version.js";
 import { GitInjector } from "./git-injector.js";
 import type { DaemonPaths } from "./local-path.js";
 import { spawnCaptured } from "./spawn-captured.js";
 import type { SpawnCapturedResult } from "./spawn-captured.js";
-import { system32Path } from "../win32-paths.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
 const readVersion = vi.hoisted(() => vi.fn<typeof readGitVersion>());
@@ -50,13 +49,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 // On win32 the git context accepts only the native Win32-OpenSSH client, so its
 // directory leads the PATH (as in git-injector.audit.test.ts).
-if (process.platform === "win32") {
-  const nativeSshDir = system32Path("OpenSSH");
-  process.env.PATH = [
-    nativeSshDir,
-    ...controlledPathDirs().filter((d) => d.toLowerCase() !== nativeSshDir.toLowerCase()),
-  ].join(delimiter);
-}
+preferNativeSsh();
 
 const GIT = resolveSupportedGit();
 const SSH = resolveNativeSshClient("ssh");
@@ -169,15 +162,6 @@ function padded(length: number, dir: string, behind = ""): { name: string; spell
   const room = length - dir.length - 1 - "link".length - behind.length;
   const name = room % 2 === 0 ? "link" : "links";
   return { name, spelled: `${dir}/${"./".repeat(Math.floor(room / 2))}${name}${behind}` };
-}
-
-function gitSubcommand(args: string[]): string | undefined {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i] as string;
-    if (a === "-c") i++;
-    else if (!a.startsWith("-")) return a;
-  }
-  return undefined;
 }
 
 function policy(): InjectionPolicy {
@@ -339,14 +323,6 @@ async function cloneDestination(
   expect(tail.slice(0, 3)).toEqual(["clone", "--", HTTPS_REPOSITORY]);
   expect(tail).toHaveLength(4);
   return tail[3];
-}
-
-/** `dir` holding a `.git` with a git directory's shape: `HEAD`, `objects`, `refs`. */
-function repository(dir: string): string {
-  mkdirSync(join(dir, ".git", "objects"), { recursive: true });
-  mkdirSync(join(dir, ".git", "refs"));
-  writeFileSync(join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
-  return dir;
 }
 
 async function treeDirectory(
@@ -788,13 +764,9 @@ describe.skipIf(GIT === null)(
 
     it("a working tree spelled relative, with `.` steps and a doubled separator, resolves against the process's own: its steps run in the absolute directory", async () => {
       repository(join(root, "vault-beside"));
-      const saved = process.cwd();
-      process.chdir(root);
-      try {
+      await inDirectory(root, async () => {
         expect(await treeDirectory("fetch", ".//vault-beside/.")).toBe(join(root, "vault-beside"));
-      } finally {
-        process.chdir(saved);
-      }
+      });
     });
 
     it("an absolute destination spelled with `.` steps and doubled separators reaches git resolved", async () => {

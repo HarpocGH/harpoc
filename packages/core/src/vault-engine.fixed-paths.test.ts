@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { Server } from "node:net";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallerContext, InjectionPolicyInput, UseSecretAction } from "@harpoc/shared";
@@ -16,10 +16,12 @@ import {
 } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { installRenderSeam, registerAgents, registryOf } from "./__fixtures__/engine-seams.js";
-import { resolveNativeSshClient } from "./injection/__fixtures__/native-ssh-client.js";
+import {
+  preferNativeSsh,
+  resolveNativeSshClient,
+} from "./injection/__fixtures__/native-ssh-client.js";
 import { approval, ENTRY, keyPolicy } from "./injection/__fixtures__/render-entries.js";
 import { BLOCK, BOOT } from "./injection/__fixtures__/ssh-public-keys.js";
-import { controlledPathDirs } from "./injection/allowlist.js";
 import { leaveFixed } from "./injection/error-pass.js";
 import { forceFsIsolationUnavailableForTests } from "./injection/fs-isolation.js";
 import { forceNetworkIsolationUnavailableForTests } from "./injection/network-isolation.js";
@@ -43,7 +45,7 @@ import type { SecretManager } from "./secrets/secret-manager.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
 import type { SshBootstrapSeam } from "./vault-engine.js";
 import { VaultEngine } from "./vault-engine.js";
-import { system32Path } from "./win32-paths.js";
+import { API, BOT, bytes, DB, deferred, KEY, quiet, SLOTS } from "./__fixtures__/render-suite.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -67,13 +69,7 @@ const { mkdtempSync: realMkdtempSync } = await vi.importActual<typeof import("no
 
 // A render resolves `ssh` as the product does; on Windows only the native Win32-OpenSSH client
 // is accepted, so its directory leads the PATH. A host without one skips both paths.
-if (process.platform === "win32") {
-  const nativeSshDir = system32Path("OpenSSH");
-  process.env.PATH = [
-    nativeSshDir,
-    ...controlledPathDirs().filter((d) => d.toLowerCase() !== nativeSshDir.toLowerCase()),
-  ].join(delimiter);
-}
+preferNativeSsh();
 const SSH = resolveNativeSshClient("ssh");
 const itSsh = it.skipIf(SSH === null);
 
@@ -108,10 +104,6 @@ const NO_WRAPPER = "no job wrapper on this host";
 let tempDir: string;
 let engine: VaultEngine;
 
-function bytes(text: string): Uint8Array {
-  return new Uint8Array(Buffer.from(text, "utf8"));
-}
-
 function draw(): string {
   return realRandomBytes(18).toString("hex");
 }
@@ -122,19 +114,6 @@ function store(): SqliteStore {
 
 function handedToLeaveFixed(): unknown {
   return vi.mocked(leaveFixed).mock.calls.at(-1)?.[0];
-}
-
-function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
-  let resolve: (value: T) => void = () => undefined;
-  const promise = new Promise<T>((settle) => {
-    resolve = settle;
-  });
-  return { promise, resolve };
-}
-
-function quiet<T>(promise: Promise<T>): Promise<T> {
-  promise.catch(() => undefined);
-  return promise;
 }
 
 /** From now on, the `nth` audit insert throws; every other one is written. */
@@ -663,11 +642,6 @@ describe.skipIf(SSH === null)("every text of the bootstrap's path is the vault's
 // The sftp render
 // ---------------------------------------------------------------------------
 
-const KEY = "secret://deploy-key";
-const BOT = "secret://bot-token";
-const API = "secret://api-key";
-const DB = "secret://db-pass";
-const SLOTS = [BOT, API, DB];
 const ALICE: CallerContext = { principal_type: "agent", principal_id: "alice", interface: "rest" };
 
 const RENDER_TEXT = {

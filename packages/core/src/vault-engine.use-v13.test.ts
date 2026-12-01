@@ -348,6 +348,8 @@ const WS_ACTION: WebsocketAction = {
   message: "ping",
 };
 const ACCESS_TOKEN_PREFIX = "ya29.";
+const SMTP_ACCESS_TOKEN = `${ACCESS_TOKEN_PREFIX}smtp-access-token`;
+const IMAP_ACCESS_TOKEN = `${ACCESS_TOKEN_PREFIX}imap-access-token`;
 
 // ---------------------------------------------------------------------------
 // SMTP
@@ -528,13 +530,13 @@ describe("useSecret (smtp) — OAuth arm", () => {
       token_endpoint: "https://oauth.example.com/token",
       client_id: "cid",
     });
-    await engine.completeOAuthFlow(secretId, "ya29.smtp-access-token");
+    await engine.completeOAuthFlow(secretId, SMTP_ACCESS_TOKEN);
     const calls = installSeams(engine, {});
 
     await engine.useSecret(handle, SMTP_ACTION);
 
     expect(calls.smtp[0]?.oauth).toEqual({
-      accessToken: "ya29.smtp-access-token",
+      accessToken: SMTP_ACCESS_TOKEN,
       username: "ops@example.com",
     });
   });
@@ -885,7 +887,7 @@ describe("useSecret (imap) — an OAuth-type secret is refused (no XOAUTH2 accou
       client_id: "cid",
     });
     oauthHandle = handle;
-    await engine.completeOAuthFlow(secretId, "ya29.imap-access-token");
+    await engine.completeOAuthFlow(secretId, IMAP_ACCESS_TOKEN);
   });
 
   it("refuses before the injector, so the access token never reaches the wire", async () => {
@@ -929,7 +931,7 @@ describe("useSecret (imap) — OAuth arm (XOAUTH2 via the action's account field
       client_id: "cid",
     });
     oauthHandle = handle;
-    await engine.completeOAuthFlow(secretId, "ya29.imap-access-token");
+    await engine.completeOAuthFlow(secretId, IMAP_ACCESS_TOKEN);
   });
 
   it("resolves the access token and passes { accessToken, username } to the injector", async () => {
@@ -942,7 +944,7 @@ describe("useSecret (imap) — OAuth arm (XOAUTH2 via the action's account field
 
     expect(calls.imap).toHaveLength(1);
     expect(calls.imap[0]?.oauth).toEqual({
-      accessToken: "ya29.imap-access-token",
+      accessToken: IMAP_ACCESS_TOKEN,
       username: "agent@example.com",
     });
     expect(res).toEqual({ type: "imap", operation: "search", uids: [7] });
@@ -1005,7 +1007,7 @@ describe("useSecret (imap) — both refusals run before the credential is produc
       async () =>
         new Response(
           JSON.stringify({
-            access_token: "ya29.rotated-access-token",
+            access_token: `${ACCESS_TOKEN_PREFIX}rotated-access-token`,
             refresh_token: "rt-rotated",
             expires_in: 3600,
           }),
@@ -1026,12 +1028,7 @@ describe("useSecret (imap) — both refusals run before the credential is produc
       // Arm the auto-refresh: an access token expiring inside the 60 s window
       // with a refresh_token beside it is exactly the shape
       // `getOAuthAccessToken` POSTs to the token endpoint for.
-      await engine.completeOAuthFlow(
-        secretId,
-        "ya29.imap-access-token",
-        "rt-1",
-        Date.now() + 30_000,
-      );
+      await engine.completeOAuthFlow(secretId, IMAP_ACCESS_TOKEN, "rt-1", Date.now() + 30_000);
       const calls = installSeams(engine, {});
 
       await expect(engine.useSecret(handle, IMAP_ACTION)).rejects.toMatchObject({
@@ -1072,9 +1069,11 @@ describe("useSecret (imap) — both refusals run before the credential is produc
 // WebSocket
 // ---------------------------------------------------------------------------
 
+const WS_TOKEN = "ws-token-value";
+
 describe("useSecret (websocket) — engine dispatch", () => {
   beforeEach(async () => {
-    await initWithSecret("ws", "ws-token-value");
+    await initWithSecret("ws", WS_TOKEN);
   });
 
   it("dispatches to the WebSocket injector and returns the websocket envelope", async () => {
@@ -1085,7 +1084,7 @@ describe("useSecret (websocket) — engine dispatch", () => {
     const res = await engine.useSecret("secret://ws", WS_ACTION);
 
     expect(calls.websocket).toHaveLength(1);
-    expect(calls.websocket[0]?.secretValue).toBe("ws-token-value");
+    expect(calls.websocket[0]?.secretValue).toBe(WS_TOKEN);
     expect(res).toEqual({ type: "websocket", messages: ["a", "b"], close_code: 1000 });
   });
 
@@ -2741,14 +2740,14 @@ describe("useSecret — sanitized rides the success row (Wave 2, E70)", () => {
   });
 
   it("websocket: the row carries sanitized: true when the executor redacted", async () => {
-    await initWithSecret("stream", "ws-token-value");
+    await initWithSecret("stream", WS_TOKEN);
     installSeams(engine, { wsSanitized: true });
     await engine.useSecret("secret://stream", WS_ACTION);
     expect(useRows(true)[0]?.detail).toMatchObject({ context: "websocket", sanitized: true });
   });
 
   it("websocket: the key is absent when nothing was redacted", async () => {
-    await initWithSecret("stream", "ws-token-value");
+    await initWithSecret("stream", WS_TOKEN);
     installSeams(engine, {});
     await engine.useSecret("secret://stream", WS_ACTION);
     expect("sanitized" in (useRows(true)[0]?.detail ?? {})).toBe(false);

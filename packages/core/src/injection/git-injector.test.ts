@@ -1,16 +1,13 @@
-import { delimiter } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import type { ConnectionConfig, GitAction, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
-import { controlledPathDirs } from "./allowlist.js";
-import { resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
+import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { readGitVersion } from "./git-injector-version.js";
 import { GitInjector } from "./git-injector.js";
 import { spawnCaptured } from "./spawn-captured.js";
-import { system32Path } from "../win32-paths.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("./git-injector-version.js", async (importOriginal) => {
@@ -31,13 +28,7 @@ const spawnMock = vi.mocked(spawnCaptured);
 // before any spawn (D58). The git injector resolves ssh for GIT_SSH_COMMAND against
 // the process PATH, so the native directory has to lead there
 // (ssh-live-auth.test.ts pins the same client for the same reason).
-if (process.platform === "win32") {
-  const nativeSshDir = system32Path("OpenSSH");
-  process.env.PATH = [
-    nativeSshDir,
-    ...controlledPathDirs().filter((d) => d.toLowerCase() !== nativeSshDir.toLowerCase()),
-  ].join(delimiter);
-}
+preferNativeSsh();
 
 const GIT = resolveSupportedGit();
 const SSH = resolveNativeSshClient("ssh");
@@ -912,7 +903,7 @@ describe("GitInjector enforcement (no git binary required)", () => {
       },
     );
 
-    it.each(["-rmerges", "-rfalse", "-Xtheirs", "-srecursive", "-stheirs", "-Skeyid"])(
+    it.each(["-rmerges", "-rtrue", "-Xtheirs", "-srecursive", "-stheirs", "-Skeyid"])(
       "a pull keeps a short option whose attached value holds an e: %s reaches the allowlist",
       async (arg) => {
         await expectAdmitted("pull", [arg]);

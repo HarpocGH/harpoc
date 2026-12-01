@@ -1,9 +1,78 @@
 import type { InjectionPolicy, McpAction, McpServerConfig } from "@harpoc/shared";
-import type { vi } from "vitest";
+import { vi } from "vitest";
+import type { AuditLogger, AuditLogOptions } from "../../audit/audit-logger.js";
 import type { IsolationDimensions, IsolationWrap } from "../isolation.js";
+import type { McpConnectionEntry } from "../mcp-registry.js";
+import type { StdioChildTransport } from "../mcp-stdio-transport.js";
 
 export const NODE = process.execPath;
 export const SECRET = "sk-mcp-supersecret-abcdef123456";
+
+export function mcpTestServer(name: string): string {
+  return `
+const readline = require("node:readline");
+const rl = readline.createInterface({ input: process.stdin });
+function send(msg) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
+rl.on("line", (line) => {
+  let m; try { m = JSON.parse(line); } catch { return; }
+  if (m.method === "initialize") {
+    send({ jsonrpc: "2.0", id: m.id, result: {
+      protocolVersion: m.params.protocolVersion,
+      capabilities: { tools: {} },
+      serverInfo: { name: ${JSON.stringify(name)}, version: "1.0.0" },
+    }});
+  } else if (m.method === "tools/call") {
+    send({ jsonrpc: "2.0", id: m.id, result: {
+      content: [{ type: "text", text: process.env.DOWNSTREAM_TOKEN || "unset" }],
+    }});
+  }
+});
+`;
+}
+
+export function fakeEntry(
+  serverName: string,
+  secretId: string,
+  close: () => Promise<void>,
+): McpConnectionEntry {
+  return {
+    secretId,
+    serverName,
+    transportKind: "stdio",
+    client: { close } as never,
+    state: "connecting",
+    crashed: false,
+    credentialFingerprint: "f",
+    configFingerprint: "g",
+    isolation: { network: false, fs: false },
+    strictTreeExit: false,
+    spawnedAt: Date.now(),
+    lastUsedAt: Date.now(),
+  };
+}
+
+export function recordingLogger(): { logger: AuditLogger; rows: AuditLogOptions[] } {
+  const rows: AuditLogOptions[] = [];
+  const logger = {
+    log: (options: AuditLogOptions) => {
+      rows.push(options);
+    },
+  } as unknown as AuditLogger;
+  return { logger, rows };
+}
+
+// A stdio child as the registry reads it: the exit record (assigned by the
+// transport before its close hook fires), a kill, an empty stderr ring.
+export function fakeStdio(
+  exitInfo: StdioChildTransport["exitInfo"],
+  killSync: () => void = vi.fn(),
+): StdioChildTransport {
+  return {
+    exitInfo,
+    killSync,
+    stderrTail: { toString: () => "" },
+  } as unknown as StdioChildTransport;
+}
 
 /**
  * Inline downstream MCP server (newline-delimited JSON-RPC over stdio) with

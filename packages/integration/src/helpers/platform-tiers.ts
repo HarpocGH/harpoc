@@ -29,7 +29,12 @@
  *    instead of skipping where no supported git resolves.
  *  - `two-uid` — Linux (the ubuntu legs and the dev container): the users
  *    named by HARPOC_TWO_UID_VAULT_USER / HARPOC_TWO_UID_AGENT_USER exist and
- *    `sudo -n -u` runs the built CLI as each (`two-identity.test.ts`).
+ *    `sudo -n -u` runs the built CLI as each (`two-identity.test.ts`); a
+ *    supported git resolves, the agent runs it and `sudo -n -u root` passes
+ *    (`git-repository-owner.test.ts`).
+ *  - `job-wrapper` — Windows: `harpoc-job.exe` compiles and passes its probe
+ *    run (`resolveJobWrapper`), so core's rows that assert `tree_kill: "job"`
+ *    (`sftp-render.live`, `spawn-captured.job`) fail instead of skipping.
  *  - `systemd-creds` — Linux with systemd as PID 1 (the ubuntu legs; the dev
  *    container has none): `systemd-creds` of systemd 254 or later, passwordless
  *    `sudo -n` and the vault user of `two-uid` — the host-key credential round

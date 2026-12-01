@@ -25,13 +25,12 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { ConnectionConfig, GitAction, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger, AuditLogOptions } from "../audit/audit-logger.js";
-import { controlledPathDirs } from "./allowlist.js";
-import { resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
+import { gitSubcommand, repository } from "./__fixtures__/git-suite.js";
+import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { GitInjector } from "./git-injector.js";
 import { spawnCaptured } from "./spawn-captured.js";
 import type { SpawnCapturedResult } from "./spawn-captured.js";
-import { system32Path } from "../win32-paths.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("./spawn-captured.js", async (importOriginal) => {
@@ -42,13 +41,7 @@ vi.mock("./spawn-captured.js", async (importOriginal) => {
 // The injector resolves ssh for GIT_SSH_COMMAND against the process PATH; on
 // Windows only the native Win32-OpenSSH client is accepted, so its directory
 // leads the PATH (as in git-injector.spawn.test.ts).
-if (process.platform === "win32") {
-  const nativeSshDir = system32Path("OpenSSH");
-  process.env.PATH = [
-    nativeSshDir,
-    ...controlledPathDirs().filter((d) => d.toLowerCase() !== nativeSshDir.toLowerCase()),
-  ].join(delimiter);
-}
+preferNativeSsh();
 
 const GIT = resolveSupportedGit();
 const SSH = resolveNativeSshClient("ssh");
@@ -81,15 +74,6 @@ const OK_RESULT: SpawnCapturedResult = {
 
 type SpawnCall = [string, string[], { env: Record<string, string>; cwd?: string }];
 
-function gitSubcommand(args: string[]): string | undefined {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i] as string;
-    if (a === "-c") i++;
-    else if (!a.startsWith("-")) return a;
-  }
-  return undefined;
-}
-
 function policy(hosts: string[]): InjectionPolicy {
   return {
     url_allowlist: [],
@@ -109,14 +93,6 @@ function policy(hosts: string[]): InjectionPolicy {
     ssh_bootstrap: null,
     render: { entries: [], approvals: [] },
   };
-}
-
-/** `dir` holding a `.git` with a git directory's shape: `HEAD`, `objects`, `refs`. */
-function repository(dir: string): string {
-  mkdirSync(join(dir, ".git", "objects"), { recursive: true });
-  mkdirSync(join(dir, ".git", "refs"));
-  writeFileSync(join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
-  return dir;
 }
 
 /** The action as an unparsed caller hands it to the injector (git-injector.audit.test.ts). */

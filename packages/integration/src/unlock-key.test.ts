@@ -15,7 +15,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AuditEventType, ErrorCode, SESSION_FILE_NAME, VaultState } from "@harpoc/shared";
-import { canon } from "./helpers/key-needles.js";
 import {
   POWERSHELL,
   runCli,
@@ -23,7 +22,7 @@ import {
   startCliServerOnFreePort,
 } from "./helpers/spawn-cli.js";
 import type { CliServer } from "./helpers/spawn-cli.js";
-import { expectAbsent } from "@harpoc/test-utils";
+import { canon, expectAbsent } from "@harpoc/test-utils";
 
 /**
  * The headless start on the built CLI (design M1, tranche B4): `unlock-key enroll`

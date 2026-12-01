@@ -74,17 +74,20 @@ export function retainDecryptedValues(engine: VaultEngine): Uint8Array[] {
 
 /**
  * Store `blob` as a secret's injection policy past `setInjectionPolicy`, which
- * refuses some stored states a suite needs (test seam — private fields).
+ * refuses some stored states a suite needs (test seam — private fields); with
+ * `raw` that text is stored in place of `blob`'s JSON. Answers the
+ * `updated_at` it wrote.
  */
 export function storeInjectionPolicyBlob(
   engine: VaultEngine,
   secretId: string,
   blob: unknown,
-): void {
+  options?: { raw?: string },
+): number {
   const { kek, store } = engine as unknown as { kek: Uint8Array; store: SqliteStore };
   const enc = encrypt(
     kek,
-    new Uint8Array(Buffer.from(JSON.stringify(blob), "utf8")),
+    new Uint8Array(Buffer.from(options?.raw ?? JSON.stringify(blob), "utf8")),
     AAD_INJECTION_POLICY(secretId),
   );
   const now = Date.now();
@@ -96,6 +99,7 @@ export function storeInjectionPolicyBlob(
     created_at: now,
     updated_at: now,
   });
+  return now;
 }
 
 /** What the render seam's stand-in answers where its script answers nothing: the file written, no child flag. */

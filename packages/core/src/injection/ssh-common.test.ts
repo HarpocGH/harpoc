@@ -19,6 +19,7 @@ import {
   writeIdentityFile,
   writeKnownHosts,
 } from "./ssh-common.js";
+import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
 
 const PIN = "deploy.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIApin";
 const ID = "/tmp/harpoc-ssh-id-x/identity.pub";
@@ -41,23 +42,6 @@ function quotedPath(path: string): string {
 function optionValue(args: string[], name: string): string | undefined {
   const word = args.find((a) => a.startsWith(`${name}="`));
   return word === undefined ? undefined : word.slice(name.length + 2, -1);
-}
-
-function overrideTempEnv(dir: string): { TMPDIR?: string; TMP?: string; TEMP?: string } {
-  const saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
-  process.env.TMPDIR = dir;
-  process.env.TMP = dir;
-  process.env.TEMP = dir;
-  return saved;
-}
-
-function restoreTempEnv(saved: { TMPDIR?: string; TMP?: string; TEMP?: string }): void {
-  if (saved.TMPDIR === undefined) delete process.env.TMPDIR;
-  else process.env.TMPDIR = saved.TMPDIR;
-  if (saved.TMP === undefined) delete process.env.TMP;
-  else process.env.TMP = saved.TMP;
-  if (saved.TEMP === undefined) delete process.env.TEMP;
-  else process.env.TEMP = saved.TEMP;
 }
 
 afterEach(() => {
@@ -213,6 +197,30 @@ describe("the writers under a temporary directory the ssh client would not read 
         expect(err.message).toBe(UNREADABLE);
         expect(err.details).toBeUndefined();
         expect(readdirSync(percent)).toEqual([]);
+      } finally {
+        restoreTempEnv(saved);
+        rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each([
+    { writer: "writeKnownHosts", write: () => writeKnownHosts([PIN]) },
+    { writer: "writeIdentityFile", write: () => writeIdentityFile(PIN) },
+  ])(
+    "$writer under a temporary directory named with a doubled backslash throws FILE_IO_ERROR and leaves no file, the predicate judging by the host's platform (skipped on win32, where a backslash separates names)",
+    async ({ write }) => {
+      const root = mkdtempSync(join(tmpdir(), "harpoc-ssh-bs-"));
+      const doubled = join(root, `a${BS}${BS}b`);
+      mkdirSync(doubled);
+      const saved = overrideTempEnv(doubled);
+      try {
+        expect(isSshReadablePath(join(doubled, "known_hosts"))).toBe(false);
+        const err = await expectVaultError(write, ErrorCode.FILE_IO_ERROR);
+
+        expect(err.message).toBe(UNREADABLE);
+        expect(err.details).toBeUndefined();
+        expect(readdirSync(doubled)).toEqual([]);
       } finally {
         restoreTempEnv(saved);
         rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

@@ -1,7 +1,6 @@
-import { randomBytes } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallerContext, UseSecretAction } from "@harpoc/shared";
 import { AuditEventType, ErrorCode, PrincipalType } from "@harpoc/shared";
@@ -12,14 +11,29 @@ import {
   registerAgents,
   seedLiveStdioEntry,
 } from "./__fixtures__/engine-seams.js";
-import { resolveNativeSshClient } from "./injection/__fixtures__/native-ssh-client.js";
+import {
+  preferNativeSsh,
+  resolveNativeSshClient,
+} from "./injection/__fixtures__/native-ssh-client.js";
 import { approval, ENTRY, keyPolicy } from "./injection/__fixtures__/render-entries.js";
-import { controlledPathDirs } from "./injection/allowlist.js";
 import type { RenderControl } from "./injection/sftp-render.js";
 import type { SecretManager } from "./secrets/secret-manager.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
-import { system32Path } from "./win32-paths.js";
+import {
+  allZero,
+  API,
+  BOT,
+  DB,
+  deferred,
+  draw,
+  HOOK_TIMEOUT_MS,
+  internals,
+  KEY,
+  quiet,
+  RESULT,
+  SLOTS,
+} from "./__fixtures__/render-suite.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -27,22 +41,10 @@ vi.mock("./crypto/argon2.js", async (importOriginal) =>
 
 // A seal under a render is met past the render's client resolution; on Windows only the native
 // Win32-OpenSSH client is accepted, so its directory leads the PATH. A host without one skips.
-if (process.platform === "win32") {
-  const nativeSshDir = system32Path("OpenSSH");
-  process.env.PATH = [
-    nativeSshDir,
-    ...controlledPathDirs().filter((d) => d.toLowerCase() !== nativeSshDir.toLowerCase()),
-  ].join(delimiter);
-}
+preferNativeSsh();
 const SSH = resolveNativeSshClient("ssh");
 const describeSsh = describe.skipIf(SSH === null);
 
-const KEY = "secret://deploy-key";
-const BOT = "secret://bot-token";
-const API = "secret://api-key";
-const DB = "secret://db-pass";
-const SLOTS = [BOT, API, DB];
-const RESULT = { type: "sftp_render", status: "written" };
 const RENDER = { type: "sftp", operation: "render", entry: "env" } as UseSecretAction;
 const ALICE: CallerContext = { principal_type: "agent", principal_id: "alice", interface: "rest" };
 const ISO = { network_isolation: false, fs_isolation: false };
@@ -74,38 +76,6 @@ let engine: VaultEngine;
 let second: VaultEngine | undefined;
 let keyId: string;
 let ids: Record<string, string>;
-
-interface EngineInternals {
-  secretManager: SecretManager;
-  store: SqliteStore;
-  renderHolds: Set<string>;
-  kek: Uint8Array | null;
-}
-
-function internals(): EngineInternals {
-  return engine as unknown as EngineInternals;
-}
-
-function draw(): string {
-  return randomBytes(18).toString("hex");
-}
-
-function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
-  let resolve: (value: T) => void = () => undefined;
-  const promise = new Promise<T>((settle) => {
-    resolve = settle;
-  });
-  return { promise, resolve };
-}
-
-function quiet<T>(promise: Promise<T>): Promise<T> {
-  promise.catch(() => undefined);
-  return promise;
-}
-
-function allZero(array: Uint8Array): boolean {
-  return array.every((byte) => byte === 0);
-}
 
 async function makeSecret(handle: string): Promise<string> {
   await engine.createSecret({
@@ -164,10 +134,6 @@ function startWaiting(before?: (control: RenderControl) => void) {
     },
   };
 }
-
-// vault-engine.sftp-render.test.ts's engine-building hook, the same as this one, ran past core's
-// 30 s on the loaded windows-latest Node 24 leg (ci.yml run 45594869586).
-const HOOK_TIMEOUT_MS = 120_000;
 
 beforeEach(async () => {
   tempDir = join(tmpdir(), `harpoc-seal-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -229,7 +195,7 @@ describeSsh("a seal under a render", () => {
       what: "during a slot's resolution",
       arrange: (locked: (count: number) => void) => {
         installRenderSeam(engine);
-        const manager = internals().secretManager;
+        const manager = internals(engine).secretManager;
         const resolve = manager.resolveHandle.bind(manager);
         manager.resolveHandle = async (handle: string) => {
           if (handle === API) {
@@ -247,13 +213,13 @@ describeSsh("a seal under a render", () => {
       arrange((at) => {
         count = at;
       });
-      const decrypt = vi.spyOn(internals().secretManager, "getSecretValue");
+      const decrypt = vi.spyOn(internals(engine).secretManager, "getSecretValue");
 
       await expectVaultError(() => engine.useSecret(KEY, RENDER, ALICE), ErrorCode.VAULT_LOCKED);
 
       expect(nonReadAuditCount(engine)).toBe(count);
       expect(decrypt).not.toHaveBeenCalled();
-      expect(internals().renderHolds.size).toBe(0);
+      expect(internals(engine).renderHolds.size).toBe(0);
       await engine.unlock("password");
       installRenderSeam(engine);
       await expect(engine.useSecret(KEY, RENDER, ALICE)).resolves.toStrictEqual(RESULT);
@@ -289,7 +255,7 @@ describeSsh("a seal under a render", () => {
     { target: DB, when: "after the value" },
   ])("a lock during the decrypt of $target, $when", async ({ target, when }) => {
     const calls = installRenderSeam(engine);
-    const manager = internals().secretManager;
+    const manager = internals(engine).secretManager;
     const decrypt = manager.getSecretValue.bind(manager);
     const retained: Uint8Array[] = [];
     manager.getSecretValue = async (...args: Parameters<SecretManager["getSecretValue"]>) => {
@@ -304,7 +270,7 @@ describeSsh("a seal under a render", () => {
 
     expect(calls).toHaveLength(0);
     expect(retained.every(allZero)).toBe(true);
-    expect(internals().renderHolds.size).toBe(0);
+    expect(internals(engine).renderHolds.size).toBe(0);
     await engine.unlock("password");
     sealedRows("no");
   });
@@ -340,7 +306,7 @@ describeSsh("a seal under a render", () => {
 
       await expectVaultError(() => pending, ErrorCode.VAULT_LOCKED);
       expect(nonReadAuditCount(engine)).toBe(count);
-      expect(internals().renderHolds.size).toBe(0);
+      expect(internals(engine).renderHolds.size).toBe(0);
     },
   );
 
@@ -421,7 +387,7 @@ describeSsh("a seal under a render", () => {
   it("a seal whose rows cannot be written goes on", async () => {
     const { pending, entered, release } = startWaiting();
     await entered;
-    const live = internals().store;
+    const live = internals(engine).store;
     const insert = live.insertAuditEvent.bind(live);
     let inserts = 0;
     vi.spyOn(live, "insertAuditEvent").mockImplementation(
@@ -433,7 +399,7 @@ describeSsh("a seal under a render", () => {
     );
 
     await engine.lock();
-    expect(internals().kek).toBeNull();
+    expect(internals(engine).kek).toBeNull();
     release();
 
     await expectVaultError(() => pending, ErrorCode.VAULT_LOCKED);

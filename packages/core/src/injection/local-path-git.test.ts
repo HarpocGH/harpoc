@@ -13,6 +13,7 @@ import { lstat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HEAD_REF } from "./__fixtures__/git-suite.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import {
@@ -213,7 +214,6 @@ describe("the names the leg reads as .git", () => {
   });
 });
 
-const HEAD_REF = "ref: refs/heads/main\n";
 const A_PATH_THAT_IS_A_FILE = "a path that is a file";
 
 function directory(path: string): void {

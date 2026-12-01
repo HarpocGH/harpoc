@@ -1,6 +1,7 @@
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+
+export { sshKeyFingerprint as sshFingerprint } from "@harpoc/core";
 
 /**
  * Canonical SSH key fixtures, read from @harpoc/core — a declared dependency of
@@ -23,9 +24,4 @@ export function sshKeyFixture(name: string): string {
 export function sshPublicKeyBlob(name: string): Buffer {
   const [, base64] = sshKeyFixture(`${name}.pub`).trim().split(/\s+/);
   return Buffer.from(base64 as string, "base64");
-}
-
-/** The fingerprint as `ssh-add -l` and `ssh-keygen -lf` print it. */
-export function sshFingerprint(blob: Buffer): string {
-  return `SHA256:${createHash("sha256").update(blob).digest("base64").replace(/=+$/, "")}`;
 }

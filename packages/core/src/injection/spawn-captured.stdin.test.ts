@@ -14,6 +14,7 @@ import {
 import { forceFsIsolationUnavailableForTests, requireFsIsolation } from "./fs-isolation.js";
 import { requireNetworkIsolation } from "./network-isolation.js";
 import { spawnCaptured } from "./spawn-captured.js";
+import type { SpawnCapturedResult } from "./spawn-captured.js";
 
 const ENV: Record<string, string> = {
   PATH: process.env.PATH ?? process.env.Path ?? "",
@@ -34,6 +35,26 @@ const DIGEST = [
 const OPEN_PIPE = ["-e", STDIN_OPEN_PIPE_SCRIPT];
 
 let dir: string;
+
+async function unhandledDuring(run: () => Promise<void>): Promise<string[]> {
+  const seen: string[] = [];
+  const onRejection = (): void => {
+    seen.push("unhandledRejection");
+  };
+  const onException = (): void => {
+    seen.push("uncaughtException");
+  };
+  process.once("unhandledRejection", onRejection);
+  process.once("uncaughtException", onException);
+  try {
+    await run();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  } finally {
+    process.removeListener("unhandledRejection", onRejection);
+    process.removeListener("uncaughtException", onException);
+  }
+  return seen;
+}
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "harpoc-spawn-stdin-"));
@@ -65,24 +86,32 @@ describe("spawnCaptured — the standard input seam", () => {
 
   it("a child that closes its input at once", async () => {
     const input = randomBytes(FOUR_MIB);
-    const r = await spawnCaptured(
-      NODE,
-      ["-e", "process.stdin.destroy(); setTimeout(() => process.exit(0), 400)"],
-      { env: ENV, timeoutMs: 10_000, stdin: input },
-    );
-    expect(r.exit_code).toBe(0);
-    expect(r.spawn_failed).toBe(false);
+    let r: SpawnCapturedResult | undefined;
+    const unhandled = await unhandledDuring(async () => {
+      r = await spawnCaptured(
+        NODE,
+        ["-e", "process.stdin.destroy(); setTimeout(() => process.exit(0), 400)"],
+        { env: ENV, timeoutMs: 10_000, stdin: input },
+      );
+    });
+    expect(unhandled).toEqual([]);
+    expect(r?.exit_code).toBe(0);
+    expect(r?.spawn_failed).toBe(false);
     expect(input.every((b) => b === 0)).toBe(true);
   });
 
   it("a child that exits without reading", async () => {
     const input = randomBytes(FOUR_MIB);
-    const r = await spawnCaptured(NODE, ["-e", "process.exit(3)"], {
-      env: ENV,
-      timeoutMs: 10_000,
-      stdin: input,
+    let r: SpawnCapturedResult | undefined;
+    const unhandled = await unhandledDuring(async () => {
+      r = await spawnCaptured(NODE, ["-e", "process.exit(3)"], {
+        env: ENV,
+        timeoutMs: 10_000,
+        stdin: input,
+      });
     });
-    expect(r.exit_code).toBe(3);
+    expect(unhandled).toEqual([]);
+    expect(r?.exit_code).toBe(3);
     expect(input.every((b) => b === 0)).toBe(true);
   });
 

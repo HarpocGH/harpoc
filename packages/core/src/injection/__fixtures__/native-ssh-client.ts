@@ -1,4 +1,6 @@
+import { delimiter, join } from "node:path";
 import { ErrorCode, VaultError } from "@harpoc/shared";
+import { system32Path } from "../../win32-paths.js";
 import { controlledPathDirs, resolveExecutable } from "../allowlist.js";
 import { assertNativeWin32SshClient } from "../ssh-common.js";
 
@@ -13,4 +15,24 @@ export function resolveNativeSshClient(command: "ssh" | "sftp"): string | null {
     throw err;
   }
   return resolved;
+}
+
+export function preferNativeSsh(): void {
+  if (process.platform === "win32") {
+    const nativeSshDir = system32Path("OpenSSH");
+    process.env.PATH = [
+      nativeSshDir,
+      ...controlledPathDirs().filter((d) => d.toLowerCase() !== nativeSshDir.toLowerCase()),
+    ].join(delimiter);
+  }
+}
+
+export function nativeSsh(): string | null {
+  preferNativeSsh();
+  return process.platform === "win32"
+    ? (resolveExecutable(
+        join(process.env.SystemRoot ?? "C:\\Windows", "System32", "OpenSSH", "ssh.exe"),
+        [],
+      ) ?? resolveNativeSshClient("ssh"))
+    : resolveNativeSshClient("ssh");
 }

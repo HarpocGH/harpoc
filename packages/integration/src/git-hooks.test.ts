@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
   chmodSync,
   createReadStream,
@@ -19,9 +19,10 @@ import { AuditEventType } from "@harpoc/shared";
 import { DirectClient } from "@harpoc/sdk";
 import { createTestVault, destroyTestVault } from "./helpers/engine-factory.js";
 import type { TestVault } from "./helpers/engine-factory.js";
+import { runGit } from "./helpers/git-run.js";
 import { tierRequired } from "./helpers/platform-tiers.js";
 import { resolveSupportedGit } from "./helpers/supported-git.js";
-import { expectAbsent } from "@harpoc/test-utils";
+import { expectAbsent, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
 /**
  * N11 (R11, 2026-09-04): a `git pull` into a caller-supplied working tree
@@ -46,6 +47,8 @@ import { expectAbsent } from "@harpoc/test-utils";
 const GIT = resolveSupportedGit();
 const describeGit = describe.skipIf(GIT === null);
 const PASSWORD = "integration-test-pw";
+const HOOKS_TOKEN = "hooks-test-token";
+const PUSH_TOKEN = "push-test-token-5e4d3c2b";
 const GIT_TIMEOUT_MS = 30_000;
 
 // A leg that exports the ssh-live tier ships git as well (TM-11): where no supported git resolves
@@ -73,19 +76,7 @@ describeGit("Git context — hooks of the caller's tree never run (N11)", () => 
   let helperLog: string;
   let savedSystem: string | undefined;
 
-  function git(cwd: string, ...args: string[]): Promise<string> {
-    return new Promise((done, fail) => {
-      execFile(
-        GIT as string,
-        args,
-        { cwd, env: gitEnv, encoding: "utf8", timeout: GIT_TIMEOUT_MS },
-        (err, stdout, stderr) => {
-          if (err) fail(new Error(`git ${args.join(" ")}: ${err.message}\n${stderr}`));
-          else done(stdout);
-        },
-      );
-    });
-  }
+  const git = (cwd: string, ...args: string[]) => runGit(GIT as string, gitEnv, cwd, ...args);
 
   function publish(): Promise<string> {
     return git(bare, "update-server-info");
@@ -95,16 +86,7 @@ describeGit("Git context — hooks of the caller's tree never run (N11)", () => 
     root = mkdtempSync(join(tmpdir(), "harpoc-git-hooks-"));
     const emptyConfig = join(root, "gitconfig");
     writeFileSync(emptyConfig, "");
-    gitEnv = {
-      ...process.env,
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: emptyConfig,
-      GIT_TERMINAL_PROMPT: "0",
-      GIT_AUTHOR_NAME: "harpoc-test",
-      GIT_AUTHOR_EMAIL: "test@example.com",
-      GIT_COMMITTER_NAME: "harpoc-test",
-      GIT_COMMITTER_EMAIL: "test@example.com",
-    };
+    gitEnv = gitTestEnv(emptyConfig);
     helperLog = join(root, "system-helper.log");
     const helper = join(root, "system-helper.sh");
     writeFileSync(
@@ -168,7 +150,7 @@ describeGit("Git context — hooks of the caller's tree never run (N11)", () => 
     const created = await vault.engine.createSecret({
       name: "git-key",
       type: "api_key",
-      value: new Uint8Array(Buffer.from("user:hooks-test-token", "utf8")),
+      value: new Uint8Array(Buffer.from(`user:${HOOKS_TOKEN}`, "utf8")),
     });
     handle = created.handle;
     await vault.engine.setInjectionPolicy(handle, {
@@ -224,7 +206,6 @@ describeGit("Git context — hooks of the caller's tree never run (N11)", () => 
   // hands git the credential.
   describe("a push through the vault (I18)", () => {
     const PUSH_USER = "git-pusher";
-    const PUSH_TOKEN = "push-test-token-5e4d3c2b";
     let smart: Server;
     let smartUrl: string;
     let pushHandle: string;

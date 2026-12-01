@@ -17,7 +17,6 @@ import {
   verifyEd25519Signature,
 } from "./helpers/agent-client.js";
 import type { HostKey } from "./helpers/agent-client.js";
-import { canon, keyNeedles } from "./helpers/key-needles.js";
 import { runCli, startCliServer } from "./helpers/spawn-cli.js";
 import type { CliServer } from "./helpers/spawn-cli.js";
 import {
@@ -26,7 +25,7 @@ import {
   sshKeyFixturePath,
   sshPublicKeyBlob,
 } from "./helpers/ssh-key-fixtures.js";
-import { expectAbsent } from "@harpoc/test-utils";
+import { canon, expectAbsent, keyNeedles } from "@harpoc/test-utils";
 
 /**
  * The persistent agent socket on the built CLI (design M5, tranche B3):

@@ -992,7 +992,7 @@ describe("HttpInjector", () => {
     it("HEAD arrives as HEAD; its body-less response comes back with an empty body and redacted headers", async () => {
       const response = await injector.executeWithSecret(
         { method: "HEAD", url: `${baseUrl}/echo-header` },
-        new Uint8Array(Buffer.from("head-token")),
+        new Uint8Array(Buffer.from(HEAD_REQUEST_TOKEN)),
         { type: "bearer" },
       );
 
@@ -1160,7 +1160,7 @@ describe("HttpInjector", () => {
       const recorded = new HttpInjector(logger);
       const response = await recorded.executeWithSecret(
         { method: "GET", url: `${baseUrl}/echo` },
-        new Uint8Array(Buffer.from("echo-me-token-value")),
+        new Uint8Array(Buffer.from(ECHOED_CREDENTIAL)),
         { type: "bearer" },
         "any",
         "secret-1",
@@ -1175,7 +1175,7 @@ describe("HttpInjector", () => {
       const recorded = new HttpInjector(logger);
       await recorded.executeWithSecret(
         { method: "GET", url: `${baseUrl}/status?code=200` },
-        new Uint8Array(Buffer.from("echo-me-token-value")),
+        new Uint8Array(Buffer.from(ECHOED_CREDENTIAL)),
         { type: "bearer" },
         "any",
         "secret-1",
@@ -1188,12 +1188,12 @@ describe("HttpInjector", () => {
       const recorded = new HttpInjector(logger);
       const response = await recorded.executeWithSecret(
         { method: "GET", url: `${baseUrl}/echo`, responseMode: "full" },
-        new Uint8Array(Buffer.from("echo-me-token-value")),
+        new Uint8Array(Buffer.from(ECHOED_CREDENTIAL)),
         { type: "bearer" },
         "any",
         "secret-1",
       );
-      expect(response.body).toContain("echo-me-token-value");
+      expect(response.body).toContain(ECHOED_CREDENTIAL);
       const last = rows.at(-1) as { detail: Record<string, unknown> };
       expect("sanitized" in last.detail).toBe(false);
     });
@@ -1202,7 +1202,7 @@ describe("HttpInjector", () => {
       const recorded = new HttpInjector(logger);
       const response = await recorded.executeWithSecret(
         { method: "GET", url: `${baseUrl}/echo-header`, responseMode: "filtered" },
-        new Uint8Array(Buffer.from("header-echo-token-value")),
+        new Uint8Array(Buffer.from(HEADER_ECHO_TOKEN)),
         { type: "bearer" },
         "any",
         "secret-1",
@@ -1218,12 +1218,12 @@ describe("HttpInjector", () => {
       const recorded = new HttpInjector(logger);
       const response = await recorded.executeWithSecret(
         { method: "GET", url: `${baseUrl}/echo-header`, responseMode: "full" },
-        new Uint8Array(Buffer.from("header-echo-token-value")),
+        new Uint8Array(Buffer.from(HEADER_ECHO_TOKEN)),
         { type: "bearer" },
         "any",
         "secret-1",
       );
-      expect(response.headers?.["x-echo"]).toBe("header-echo-token-value");
+      expect(response.headers?.["x-echo"]).toBe(HEADER_ECHO_TOKEN);
       const last = rows.at(-1) as { detail: Record<string, unknown> };
       expect("sanitized" in last.detail).toBe(false);
     });

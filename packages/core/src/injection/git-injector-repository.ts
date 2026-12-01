@@ -110,14 +110,7 @@ function withoutTrailingLineBreaks(content: Buffer): Buffer {
   return content.subarray(0, end);
 }
 
-/**
- * The path a `commondir` file names, read as git reads it or more strictly:
- * every trailing line feed and carriage return cut, a valid UTF-8 path
- * without NUL, line feed or carriage return that neither begins nor ends with
- * a space or a tab and, on win32, is neither drive-relative nor rooted by one
- * separator without a drive; null for anything else.
- */
-export function commondirPath(content: Buffer, platform: NodeJS.Platform): string | null {
+function namedPath(content: Buffer, platform: NodeJS.Platform): string | null {
   const rest = withoutTrailingLineBreaks(content);
   if (rest.length === 0 || !isUtf8(rest)) return null;
   const path = rest.toString("utf8");
@@ -130,6 +123,17 @@ export function commondirPath(content: Buffer, platform: NodeJS.Platform): strin
 }
 
 /**
+ * The path a `commondir` file names, read as git reads it or more strictly:
+ * every trailing line feed and carriage return cut, a valid UTF-8 path
+ * without NUL, line feed or carriage return that neither begins nor ends with
+ * a space or a tab and, on win32, is neither drive-relative nor rooted by one
+ * separator without a drive; null for anything else.
+ */
+export function commondirPath(content: Buffer, platform: NodeJS.Platform): string | null {
+  return namedPath(content, platform);
+}
+
+/**
  * The path a gitfile names, read as git reads it (`read_gitfile_gently` in
  * `setup.c`) or more strictly: the bytes `gitdir: `, then a path
  * `commondirPath` takes; null for anything else.
@@ -137,7 +141,7 @@ export function commondirPath(content: Buffer, platform: NodeJS.Platform): strin
 export function gitfilePath(content: Buffer, platform: NodeJS.Platform): string | null {
   const prefix = Buffer.from(GITFILE_PREFIX);
   if (!content.subarray(0, prefix.length).equals(prefix)) return null;
-  return commondirPath(content.subarray(prefix.length), platform);
+  return namedPath(content.subarray(prefix.length), platform);
 }
 
 function notServed(): VaultError {

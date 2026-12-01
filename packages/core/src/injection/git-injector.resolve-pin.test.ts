@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GitAction, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
+import { gitSubcommand } from "./__fixtures__/git-suite.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { GIT_PIN_MIN_VERSION } from "./git-injector-version.js";
 import { GitInjector } from "./git-injector.js";
@@ -72,16 +73,6 @@ const OK_RESULT: SpawnCapturedResult = {
 
 const { spawnCaptured: realSpawnCaptured } =
   await vi.importActual<typeof import("./spawn-captured.js")>("./spawn-captured.js");
-
-/** The first non-option token of a git argv, `-c`'s value skipped. */
-function gitSubcommand(args: string[]): string | undefined {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i] as string;
-    if (a === "-c") i++;
-    else if (!a.startsWith("-")) return a;
-  }
-  return undefined;
-}
 
 /** A policy that allowlists the repository's origin and the resolved git. */
 function policy(repository: string): InjectionPolicy {

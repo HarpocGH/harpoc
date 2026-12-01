@@ -19,12 +19,13 @@ import { callTool, listTools } from "./helpers/mcp-helpers.js";
 import { startMockOAuthProvider } from "./helpers/mock-oauth-provider.js";
 import type { MockOAuthProvider } from "./helpers/mock-oauth-provider.js";
 import { KEY_PEM, CERT_PEM, EXPIRED_KEY_PEM, EXPIRED_CERT_PEM } from "./helpers/cert-fixtures.js";
-import { canon, keyNeedles } from "./helpers/key-needles.js";
-import type { Needle } from "./helpers/key-needles.js";
+import type { Needle } from "@harpoc/test-utils";
 import {
+  canon,
   connectInMemoryClient,
   expectAbsent,
   expectVaultError,
+  keyNeedles,
   silenceAuditLines,
 } from "@harpoc/test-utils";
 

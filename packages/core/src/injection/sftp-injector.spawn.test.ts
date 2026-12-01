@@ -11,19 +11,18 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, join, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionConfig, InjectionPolicy, SftpAction } from "@harpoc/shared";
 import { ErrorCode, VaultError } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
-import { controlledPathDirs } from "./allowlist.js";
 import { agentSocketAccepts } from "./__fixtures__/agent-socket.js";
-import { resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
+import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { executeSftpAction } from "./sftp-injector.js";
 import { spawnCaptured } from "./spawn-captured.js";
 import type { SpawnCapturedResult } from "./spawn-captured.js";
-import { system32Path } from "../win32-paths.js";
+import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
 
 vi.mock("./spawn-captured.js", () => ({ spawnCaptured: vi.fn() }));
 vi.mock("node:fs", async (importOriginal) => {
@@ -37,13 +36,7 @@ vi.mock("node:fs", async (importOriginal) => {
 // before any spawn (D58). The sftp injector resolves the bare name against the process
 // PATH itself, so the native directory has to lead there, not only in the allowlist
 // entry this suite pins (ssh-live-auth.test.ts pins the same client for the same reason).
-if (process.platform === "win32") {
-  const nativeSshDir = system32Path("OpenSSH");
-  process.env.PATH = [
-    nativeSshDir,
-    ...controlledPathDirs().filter((d) => d.toLowerCase() !== nativeSshDir.toLowerCase()),
-  ].join(delimiter);
-}
+preferNativeSsh();
 
 const SFTP = resolveNativeSshClient("sftp");
 // Skipped where no native sftp client resolves (an MSYS/Cygwin build reads as absent).
@@ -154,23 +147,6 @@ function quotedPath(path: string): string {
 function optionValue(args: string[], name: string): string {
   const word = args.find((a) => a.startsWith(`${name}="`)) ?? "";
   return word.slice(name.length + 2, -1);
-}
-
-function overrideTempEnv(dir: string): { TMPDIR?: string; TMP?: string; TEMP?: string } {
-  const saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
-  process.env.TMPDIR = dir;
-  process.env.TMP = dir;
-  process.env.TEMP = dir;
-  return saved;
-}
-
-function restoreTempEnv(saved: { TMPDIR?: string; TMP?: string; TEMP?: string }): void {
-  if (saved.TMPDIR === undefined) delete process.env.TMPDIR;
-  else process.env.TMPDIR = saved.TMPDIR;
-  if (saved.TMP === undefined) delete process.env.TMP;
-  else process.env.TMP = saved.TMP;
-  if (saved.TEMP === undefined) delete process.env.TEMP;
-  else process.env.TEMP = saved.TEMP;
 }
 
 const TRANSFERS = ["upload", "download"] as const;

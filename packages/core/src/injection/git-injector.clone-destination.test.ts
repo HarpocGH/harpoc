@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -18,14 +17,25 @@ import { ErrorCode, VaultError } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
 import { startGitSmartHttp } from "./__fixtures__/git-smart-http.js";
 import type { Listener } from "./__fixtures__/git-smart-http.js";
+import {
+  calls,
+  danglingLink,
+  floorAt,
+  gitSubcommand,
+  inDirectory,
+  inProcessDirectory,
+  isNetwork,
+  OK_STEP,
+  runGit,
+} from "./__fixtures__/git-suite.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import type { readGitVersion } from "./git-injector-version.js";
 import { GitInjector } from "./git-injector.js";
+import { resolveSpelledDirectory } from "./local-path.js";
 import type { DaemonPaths } from "./local-path.js";
 import { spawnCaptured } from "./spawn-captured.js";
-import type { SpawnCapturedResult } from "./spawn-captured.js";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectVaultError, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
 const readVersion = vi.hoisted(() => vi.fn<typeof readGitVersion>());
 
@@ -36,6 +46,10 @@ vi.mock("./git-injector-version.js", async (importOriginal) => {
 vi.mock("./spawn-captured.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./spawn-captured.js")>();
   return { ...actual, spawnCaptured: vi.fn() };
+});
+vi.mock("./local-path.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./local-path.js")>();
+  return { ...actual, resolveSpelledDirectory: vi.fn(actual.resolveSpelledDirectory) };
 });
 
 const { spawnCaptured: realSpawnCaptured } =
@@ -59,30 +73,6 @@ const TREE_OPERATIONS = ["pull", "push", "fetch"] as const;
 type Operation = "clone" | (typeof TREE_OPERATIONS)[number];
 type Floor = Parameters<GitInjector["executeWithSecret"]>[6];
 type SpawnCall = Parameters<typeof spawnCaptured>;
-
-const OK_STEP: SpawnCapturedResult = {
-  exit_code: 0,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
-
-function gitSubcommand(args: string[]): string | undefined {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i] as string;
-    if (a === "-c") i++;
-    else if (!a.startsWith("-")) return a;
-  }
-  return undefined;
-}
-
-function isNetwork(args: string[]): boolean {
-  return args.some((a) => a.startsWith("--git-dir="));
-}
 
 /** git's answer of one line each, paths as git prints them, with forward slashes. */
 function answer(...lines: string[]): string {
@@ -134,13 +124,6 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-function floorAt(dir: string, daemon?: DaemonPaths): Floor {
-  return {
-    vaultFiles: [join(dir, "vault.db"), join(dir, "session.json")],
-    ...(daemon !== undefined ? { daemon } : {}),
-  };
-}
-
 const FLOORS = [
   ["with a floor", () => floorAt(vaultDir)],
   ["without a floor", () => undefined],
@@ -150,10 +133,6 @@ const FLOORS_AND_A_DAEMON = [
   ...FLOORS,
   ["in a daemon", () => floorAt(vaultDir, NO_PATHS)],
 ] as const;
-
-function calls(): SpawnCall[] {
-  return spawnMock.mock.calls as SpawnCall[];
-}
 
 function entries(dir: string): string[] {
   return readdirSync(dir, { recursive: true, encoding: "utf8" }).sort();
@@ -266,24 +245,14 @@ describe.skipIf(GIT === null)(
 
     /** The clone ran: its two network steps, then the local step, handed `destination`. */
     function expectCloned(destination: string, repository: string = HTTPS_REPOSITORY): void {
-      expect(calls().map(([, args]) => gitSubcommand(args))).toEqual([
+      expect(calls(spawnMock).map(([, args]) => gitSubcommand(args))).toEqual([
         "ls-remote",
         "fetch",
         "clone",
       ]);
-      const [, local] = calls()[2] as SpawnCall;
+      const [, local] = calls(spawnMock)[2] as SpawnCall;
       expect(isNetwork(local)).toBe(false);
       expect(local.slice(local.indexOf("--"))).toEqual(["--", repository, destination]);
-    }
-
-    /** Runs `fn` while `process.cwd()` answers `dir`. */
-    async function inProcessDirectory(dir: string, fn: () => Promise<void>): Promise<void> {
-      const cwd = vi.spyOn(process, "cwd").mockReturnValue(dir);
-      try {
-        await fn();
-      } finally {
-        cwd.mockRestore();
-      }
     }
 
     /** `<root>/cwd`, the process's directory of a clone without working_directory. */
@@ -291,14 +260,6 @@ describe.skipIf(GIT === null)(
       const dir = join(root, "cwd");
       mkdirSync(dir);
       return dir;
-    }
-
-    /** A link at `at` whose target is gone: a junction on win32, which needs no privilege. */
-    function danglingLink(at: string): void {
-      const gone = join(root, "gone");
-      mkdirSync(gone);
-      symlinkSync(gone, at, WIN32 ? "junction" : "dir");
-      rmSync(gone, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
 
     const DESTINATIONS: ReadonlyArray<readonly [string, (served: string) => string]> = [
@@ -350,12 +311,7 @@ describe.skipIf(GIT === null)(
     )(
       "a clone without working_directory is refused where the process's directory is %s, in which git would make the derived directory, %s",
       async (_label, _how, at, floor) => {
-        const cwd = vi.spyOn(process, "cwd").mockReturnValue(at(shaped()));
-        try {
-          await expectRefused(undefined, floor());
-        } finally {
-          cwd.mockRestore();
-        }
+        await inProcessDirectory(at(shaped()), () => expectRefused(undefined, floor()));
       },
     );
 
@@ -401,14 +357,11 @@ describe.skipIf(GIT === null)(
         const sub = join(workTree(join(root, "tree")), "sub");
         mkdirSync(sub);
         script();
-        const cwd = vi.spyOn(process, "cwd").mockReturnValue(sub);
-        try {
+        await inProcessDirectory(sub, async () => {
           const result = await use("clone", undefined, floor());
           expect(result.exit_code).toBe(0);
           expectCloned(join(sub, "repo"));
-        } finally {
-          cwd.mockRestore();
-        }
+        });
       },
     );
 
@@ -416,7 +369,7 @@ describe.skipIf(GIT === null)(
       "a clone without working_directory is refused where the name git derives is a link that leads nowhere: <root>/cwd/repo, %s",
       async (_how, floor) => {
         const cwd = processDirectory();
-        danglingLink(join(cwd, "repo"));
+        danglingLink(root, join(cwd, "repo"));
         await inProcessDirectory(cwd, () => expectRefused(undefined, floor()));
       },
     );
@@ -488,6 +441,23 @@ describe.skipIf(GIT === null)(
       },
     );
 
+    it("a clone without working_directory from the file system's root spells its destination with the root's own separator alone before the judgement resolves it", async () => {
+      const top = parse(root).root;
+      const repository = "https://8.8.8.8/org/harpoc-clone-from-the-root.git";
+      script();
+      vi.mocked(resolveSpelledDirectory).mockClear();
+      await inProcessDirectory(top, async () => {
+        const result = await use("clone", undefined, floorAt(vaultDir), repository);
+        expect(result.exit_code).toBe(0);
+      });
+      expect(
+        vi
+          .mocked(resolveSpelledDirectory)
+          .mock.calls.map(([path]) => path)
+          .filter((path) => path.endsWith("harpoc-clone-from-the-root")),
+      ).toEqual([`${top}harpoc-clone-from-the-root`]);
+    });
+
     // Only the Win32 file API refuses `|` in a name.
     it.runIf(WIN32)(
       "a clone without working_directory whose derived name holds a character NTFS forbids, re|po, is not refused: git, run for real after scripted network steps, fails to make the directory, a result with its exit code and a success row",
@@ -496,19 +466,9 @@ describe.skipIf(GIT === null)(
         spawnMock.mockImplementation((cmd, args, opts) =>
           isNetwork(args) ? Promise.resolve(OK_STEP) : realSpawnCaptured(cmd, args, opts),
         );
-        const saved = process.cwd();
-        process.chdir(cwd);
-        let result;
-        try {
-          result = await use(
-            "clone",
-            undefined,
-            floorAt(vaultDir),
-            "https://8.8.8.8/org/re|po.git",
-          );
-        } finally {
-          process.chdir(saved);
-        }
+        const result = await inDirectory(cwd, () =>
+          use("clone", undefined, floorAt(vaultDir), "https://8.8.8.8/org/re|po.git"),
+        );
         expect(result.exit_code, result.stderr).toBe(128);
         expect(result.error).toBeUndefined();
         expect(log.mock.calls).toEqual([
@@ -541,7 +501,7 @@ describe.skipIf(GIT === null)(
 
     it("a clone without working_directory is refused where the process's directory does not resolve: <root>/cwd, a link that leads nowhere, without a floor", async () => {
       const cwd = join(root, "cwd");
-      danglingLink(cwd);
+      danglingLink(root, cwd);
       await inProcessDirectory(cwd, () => expectRefused(undefined, undefined));
     });
 
@@ -557,7 +517,7 @@ describe.skipIf(GIT === null)(
         const result = await use(operation, tree, floor());
         expect(result.exit_code).toBe(0);
         expect(
-          calls()
+          calls(spawnMock)
             .filter(([, args]) => isNetwork(args))
             .map(([, args]) => gitSubcommand(args)),
         ).toEqual([operation === "push" ? "push" : "fetch"]);
@@ -584,7 +544,7 @@ describe.skipIf(GIT === null)(
           const result = await use(operation, sub, floor());
           expect(result.exit_code).toBe(0);
           expect(
-            calls()
+            calls(spawnMock)
               .filter(([, args]) => isNetwork(args))
               .map(([, args]) => gitSubcommand(args)),
           ).toEqual([operation === "push" ? "push" : "fetch"]);
@@ -601,14 +561,7 @@ describe.skipIf(GIT === null)(
     let server: Listener;
     let gitEnv: NodeJS.ProcessEnv;
 
-    function git(cwd: string, ...args: string[]): string {
-      return execFileSync(GIT as string, args, {
-        cwd,
-        env: gitEnv,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-    }
+    const git = (cwd: string, ...args: string[]) => runGit(GIT as string, gitEnv, cwd, ...args);
 
     const address = () => `http://127.0.0.1:${String(server.port)}/repo.git`;
 
@@ -631,13 +584,7 @@ describe.skipIf(GIT === null)(
 
     /** A clone without working_directory, the process's directory moved to `cwd` for it. */
     async function cloneFrom(cwd: string, floor: Floor) {
-      const saved = process.cwd();
-      process.chdir(cwd);
-      try {
-        return await clone(undefined, floor);
-      } finally {
-        process.chdir(saved);
-      }
+      return inDirectory(cwd, () => clone(undefined, floor));
     }
 
     /** `<root>/cwd` with a link at `repo`, the name git derives from the address, to `target`: a junction on win32. */
@@ -654,16 +601,7 @@ describe.skipIf(GIT === null)(
       );
       const emptyConfig = join(serverRoot, "empty.gitconfig");
       writeFileSync(emptyConfig, "");
-      gitEnv = {
-        ...process.env,
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: emptyConfig,
-        GIT_TERMINAL_PROMPT: "0",
-        GIT_AUTHOR_NAME: "harpoc-test",
-        GIT_AUTHOR_EMAIL: "test@example.com",
-        GIT_COMMITTER_NAME: "harpoc-test",
-        GIT_COMMITTER_EMAIL: "test@example.com",
-      };
+      gitEnv = gitTestEnv(emptyConfig);
       const seed = join(serverRoot, "seed");
       git(serverRoot, "init", "-q", "-b", "main", seed);
       writeFileSync(join(seed, "alternates"), "/elsewhere/objects\n");
@@ -737,7 +675,7 @@ describe.skipIf(GIT === null)(
         const cwd = linkedName(target);
         const result = await cloneFrom(cwd, floor());
         expect(result.exit_code, result.stderr).toBe(0);
-        const [, local] = calls()[2] as SpawnCall;
+        const [, local] = calls(spawnMock)[2] as SpawnCall;
         expect(local.at(-1)).toBe(target);
         expect(result.stderr).toContain(`Cloning into '${target}'...`);
         expect(existsSync(join(target, "top.txt"))).toBe(true);

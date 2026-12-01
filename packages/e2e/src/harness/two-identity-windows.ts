@@ -136,7 +136,7 @@ export interface TwoAccountDeployment {
   echo: TlsEcho;
   sshServer: Ssh2Server;
   agentEnv: Record<string, string>;
-  agentFiles: { knownHosts: string; identity: string };
+  agentFiles: { knownHosts: string; globalKnownHosts: string; identity: string };
   handles: { apiKey: string; sshKey: string };
   placeholders: { apiKey: string };
   credentials: { apiKeyValue: string; sshKeyNeedles: string[]; all: string[] };
@@ -213,7 +213,7 @@ export function sshArgsWindows(d: {
     "-o",
     `UserKnownHostsFile=${d.agentFiles.knownHosts}`,
     "-o",
-    "GlobalKnownHostsFile=none",
+    `GlobalKnownHostsFile=${d.agentFiles.globalKnownHosts}`,
     "-o",
     "IdentitiesOnly=yes",
     "-i",
@@ -379,9 +379,11 @@ export async function startTwoAccountDeployment(
     expectExit(grant, 0, "granting the agent its own directory");
     const agentFiles = {
       knownHosts: forwardSlashes(win32.join(publicDir, "known_hosts")),
+      globalKnownHosts: forwardSlashes(win32.join(publicDir, "global_known_hosts")),
       identity: forwardSlashes(win32.join(publicDir, "identity.pub")),
     };
     writeFileSync(agentFiles.knownHosts, `${sshServer.knownHostLine}\n`);
+    writeFileSync(agentFiles.globalKnownHosts, "");
     writeFileSync(
       agentFiles.identity,
       readFileSync(win32.join(KEYS_DIR, "out", "client_ed25519.pub")),

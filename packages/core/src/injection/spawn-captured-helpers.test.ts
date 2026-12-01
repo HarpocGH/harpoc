@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeHelperFiles } from "./spawn-captured-helpers.js";
 import type { HelperFiles, HelperFilesSpec } from "./spawn-captured-helpers.js";
 import { system32Path } from "../win32-paths.js";
+import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -43,23 +44,6 @@ const SPEC: HelperFilesSpec = {
 const LAUNCHER = win32 ? SPEC.launcher.win32 : SPEC.launcher.posix;
 const ECHO_SOURCE =
   'import { readFileSync } from "node:fs"; process.stdout.write(JSON.stringify([process.argv.slice(2), readFileSync(0, "utf8")]));';
-
-function overrideTempEnv(dir: string): { TMPDIR?: string; TMP?: string; TEMP?: string } {
-  const saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
-  process.env.TMPDIR = dir;
-  process.env.TMP = dir;
-  process.env.TEMP = dir;
-  return saved;
-}
-
-function restoreTempEnv(saved: { TMPDIR?: string; TMP?: string; TEMP?: string }): void {
-  if (saved.TMPDIR === undefined) delete process.env.TMPDIR;
-  else process.env.TMPDIR = saved.TMPDIR;
-  if (saved.TMP === undefined) delete process.env.TMP;
-  else process.env.TMP = saved.TMP;
-  if (saved.TEMP === undefined) delete process.env.TEMP;
-  else process.env.TEMP = saved.TEMP;
-}
 
 function identity(err: unknown): unknown {
   return err;

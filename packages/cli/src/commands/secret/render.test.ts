@@ -346,7 +346,7 @@ describe("secret render set", () => {
     );
     await run(setArgs(templateFile(bytes)));
     expect(writtenPolicies().map((policy) => policy.render.entries[0]?.template)).toEqual([
-      "﻿K={{secret://a}}\r\nB=x",
+      "\u{feff}K={{secret://a}}\r\nB=x",
     ]);
   });
 

@@ -17,10 +17,11 @@ import type { GitAction, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode, VaultError } from "@harpoc/shared";
 import { startGitSmartHttp } from "./__fixtures__/git-smart-http.js";
 import type { Listener } from "./__fixtures__/git-smart-http.js";
+import { quiet, oid as revParse } from "./__fixtures__/git-suite.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { GitInjector } from "./git-injector.js";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { expectAbsent, expectVaultError, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
 /**
  * M6 (B9): a fetch runs its one credential-bearing step into a vault-written
@@ -67,14 +68,6 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
     });
   }
 
-  function quiet<T>(run: () => T): T {
-    try {
-      return run();
-    } catch {
-      throw new Error("a step on a credential-bearing argument failed");
-    }
-  }
-
   const url = (repo: string) => `http://127.0.0.1:${String(server.port)}/${repo}`;
 
   function policy(): InjectionPolicy {
@@ -119,7 +112,7 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
     git(wd, "for-each-ref", "--format=%(refname) %(objectname)", ...patterns)
       .split("\n")
       .filter(Boolean);
-  const oid = (dir: string, rev: string) => git(dir, "rev-parse", rev).trim();
+  const oid = (dir: string, rev: string) => revParse(git, dir, rev);
 
   /** The remote moves: main gains a commit tagged v3, `new` appears, `other` is deleted, `side` is rewritten. */
   function moveRemote(): void {
@@ -143,16 +136,7 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
     root = mkdtempSync(join(tmpdir(), "harpoc-git-fetch-"));
     const emptyConfig = join(root, "empty.gitconfig");
     writeFileSync(emptyConfig, "");
-    gitEnv = {
-      ...process.env,
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: emptyConfig,
-      GIT_TERMINAL_PROMPT: "0",
-      GIT_AUTHOR_NAME: "harpoc-test",
-      GIT_AUTHOR_EMAIL: "test@example.com",
-      GIT_COMMITTER_NAME: "harpoc-test",
-      GIT_COMMITTER_EMAIL: "test@example.com",
-    };
+    gitEnv = gitTestEnv(emptyConfig);
     srv = join(root, "srv");
     mkdirSync(srv);
   });

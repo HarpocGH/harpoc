@@ -25,6 +25,7 @@ export interface PasswordServerOptions {
   password: string;
   auth?: PasswordServerAuth; // default "password"
   exec: (command: string) => PasswordServerExec | null; // null refuses the exec request
+  childDeadlineMs?: number;
 }
 
 export interface PasswordServer {
@@ -46,6 +47,7 @@ export async function startPasswordSshServer(
   options: PasswordServerOptions,
 ): Promise<PasswordServer> {
   const auth = options.auth ?? "password";
+  const childDeadlineMs = options.childDeadlineMs ?? CHILD_DEADLINE_MS;
   const offered: AuthenticationType[] = auth === "no-password" ? ["publickey"] : ["password"];
   const hostKeys = generateEd25519HostKeys();
   const seen: PasswordServer["seen"] = { methods: [], passwords: 0, commands: [] };
@@ -66,7 +68,7 @@ export async function startPasswordSshServer(
       windowsHide: true,
     });
     let failed = false;
-    const deadline = setTimeout(() => child.kill("SIGKILL"), CHILD_DEADLINE_MS);
+    const deadline = setTimeout(() => child.kill("SIGKILL"), childDeadlineMs);
     children.set(
       child,
       new Promise((resolve) => {

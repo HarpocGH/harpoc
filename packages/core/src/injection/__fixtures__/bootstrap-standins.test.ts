@@ -1,6 +1,11 @@
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { BOOTSTRAP_REMOTE_COMMAND } from "../ssh-injector-bootstrap-script.js";
-import { standInCommand } from "./bootstrap-standins.js";
+import { makeBootstrapStandIns, runBootstrapScript, standInCommand } from "./bootstrap-standins.js";
+import { untilGone } from "./spawn-children.js";
+import { overrideTempEnv, restoreTempEnv } from "./temp-env.js";
 
 const DIR = "/tmp/harpoc-bootstrap-Ab1_.-";
 const TEXTS = [
@@ -51,5 +56,49 @@ describe("standInCommand", () => {
     (dir) => {
       expect(() => standInCommand(BOOTSTRAP_REMOTE_COMMAND, dir)).toThrow("outside A-Z a-z 0-9");
     },
+  );
+});
+
+describe("makeBootstrapStandIns", () => {
+  it("a refused `TMPDIR` leaves no directory under `tmpdir()`", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "harpoc-standins-")));
+    const refused = join(root, "a b");
+    mkdirSync(refused);
+    const saved = overrideTempEnv(refused);
+    try {
+      expect(() => makeBootstrapStandIns()).toThrow("outside A-Z a-z 0-9");
+      expect(readdirSync(tmpdir())).toEqual([]);
+    } finally {
+      restoreTempEnv(saved);
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+});
+
+describe("runBootstrapScript", () => {
+  it.skipIf(process.platform === "win32")(
+    "a stand-in whose script starts a grandchild that sleeps is gone, grandchild included, after the deadline (skipped on win32, which has no /bin/sh)",
+    async () => {
+      const home = realpathSync(mkdtempSync(join(tmpdir(), "harpoc-standins-")));
+      try {
+        const shPid = join(home, "sh.pid");
+        const grandchildPid = join(home, "grandchild.pid");
+        await expect(
+          runBootstrapScript(
+            '/bin/sleep 60 & echo $! >"$HOME/grandchild.pid"; echo $$ >"$HOME/sh.pid"; wait',
+            home,
+            Buffer.alloc(0),
+            undefined,
+            { deadlineMs: 2_000 },
+          ),
+        ).rejects.toThrow("the bootstrap script ran past 2000 ms");
+        for (const file of [shPid, grandchildPid]) {
+          expect(await untilGone(Number(readFileSync(file, "utf8")), 5_000)).toBe(true);
+        }
+      } finally {
+        rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      }
+    },
+    30_000,
   );
 });

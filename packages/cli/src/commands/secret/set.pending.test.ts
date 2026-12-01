@@ -425,6 +425,8 @@ describe("secret set with a token on a pending secret (F2)", () => {
     expect(await statusesOf("secret://tok-none")).toEqual(["pending"]);
   });
 
+  // The first of these two rows ran past cli's 30 s and the second took 22.9 s on the loaded
+  // windows-latest Node 24 leg (ci.yml run 44115002034), so the budget is 120 s.
   it("a create-scoped token granted list and rotate on the pending secret sets the value, the row carrying the token's principal", async () => {
     const id = await pendingSecret("tok-granted");
     const jwt = await agentToken("agent-granted", id, ["list", "rotate"]);
@@ -446,7 +448,7 @@ describe("secret set with a token on a pending secret (F2)", () => {
       },
     ]);
     expect(await holds("secret://tok-granted", VALUE)).toBe(true);
-  });
+  }, 120_000);
 
   it("a token granted list but not rotate is refused by the engine's rotate gate after the resolver, the secret still pending", async () => {
     const id = await pendingSecret("tok-list");
@@ -477,5 +479,5 @@ describe("secret set with a token on a pending secret (F2)", () => {
       },
     ]);
     expect(await statusesOf("secret://tok-list")).toEqual(["pending"]);
-  });
+  }, 120_000);
 });

@@ -34,7 +34,8 @@ const HTTP = {
   type: "http",
   method: "GET",
   url: "https://api.example.com/",
-} as unknown as UseSecretAction;
+  injection: { type: "bearer" },
+} satisfies UseSecretAction;
 const UNCONFIRMED =
   "SSH bootstrap unconfirmed: a bootstrap of this secret has no confirmed outcome, so the secret was ended; a key and a sudoers drop-in may be installed on the host";
 const IN_FLIGHT = "SSH bootstrap in flight: another bootstrap of this secret is running";

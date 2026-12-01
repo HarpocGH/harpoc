@@ -6,11 +6,19 @@ import { ErrorCode, vaultText } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
-import { STDIN_ECHO_SCRIPT, untilWritten } from "./__fixtures__/spawn-children.js";
+import {
+  binaryBothWays,
+  binaryWrites,
+  consume,
+  sleep,
+  STDIN_ECHO_SCRIPT,
+  untilGone,
+  untilWritten,
+} from "./__fixtures__/spawn-children.js";
 import { forceFsIsolationUnavailableForTests, requireFsIsolation } from "./fs-isolation.js";
 import { requireNetworkIsolation } from "./network-isolation.js";
 import { spawnDuplex } from "./spawn-captured.js";
-import type { DuplexChild, SpawnCapturedResult } from "./spawn-captured.js";
+import type { DuplexChild } from "./spawn-captured.js";
 
 const ENV: Record<string, string> = {
   PATH: process.env.PATH ?? process.env.Path ?? "",
@@ -30,51 +38,7 @@ const DIGEST = [
   'const h = require("node:crypto").createHash("sha256"); process.stdin.on("data", (c) => h.update(c)); process.stdin.on("end", () => process.stdout.write(h.digest("hex")));',
 ];
 
-/**
- * The 256 byte values in order, 256 times, then `e2 82 ac` and `f0 9f 98 80`, in three
- * writes cut after `e2 82` and after `f0 9f 98`.
- */
-function binaryWrites(): Buffer[] {
-  const values = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
-  const whole = Buffer.concat([
-    ...Array.from({ length: 256 }, () => values),
-    Buffer.from([0xe2, 0x82, 0xac, 0xf0, 0x9f, 0x98, 0x80]),
-  ]);
-  const afterE282 = 256 * 256 + 2;
-  const afterF09F98 = afterE282 + 4;
-  return [
-    whole.subarray(0, afterE282),
-    whole.subarray(afterE282, afterF09F98),
-    whole.subarray(afterF09F98),
-  ];
-}
-
-function consume(d: DuplexChild): Buffer[] {
-  const got: Buffer[] = [];
-  d.onData((chunk) => got.push(chunk));
-  return got;
-}
-
 const isZero = (b: Buffer): boolean => b.every((x) => x === 0);
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-
-const isAlive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code !== "ESRCH";
-  }
-};
-async function untilGone(pid: number, deadlineMs = 10_000): Promise<boolean> {
-  const deadline = Date.now() + deadlineMs;
-  while (isAlive(pid)) {
-    if (Date.now() >= deadline) return false;
-    await sleep(250);
-  }
-  return true;
-}
-
 /** `spawn-captured.lifecycle.test.ts`'s waiting child: a grandchild on its stdio, its pid renamed into place whole. */
 function grandchildScript(pidPath: string): string {
   const inner = "setTimeout(() => {}, 120000)";
@@ -394,26 +358,10 @@ describe.skipIf(process.platform === "win32")(
       }
     });
 
-    async function binaryBothWays(isolation: {
-      fsIsolation?: boolean;
-      networkIsolation?: boolean;
-    }): Promise<SpawnCapturedResult> {
-      const d = await spawnDuplex(NODE, ECHO, { env: ENV, timeoutMs: 20_000, ...isolation });
-      const got = consume(d);
-      const writes = binaryWrites();
-      const copy = Buffer.concat(writes);
-      for (const chunk of writes) await d.write(chunk);
-      d.end();
-      const r = await d.settled;
-      expect(Buffer.concat(got).equals(copy)).toBe(true);
-      expect(r).toMatchObject({ exit_code: 0, stdout: "", truncated: false });
-      return r;
-    }
-
     it("binary bytes both ways under filesystem isolation", async (ctx) => {
       if (!fsAvailable)
         return ctx.skip("filesystem isolation is unavailable and not required here");
-      const r = await binaryBothWays({ fsIsolation: true });
+      const r = await binaryBothWays(ENV, { fsIsolation: true });
       expect(r.fs_isolation_mechanism).toBeDefined();
     }, 30_000);
 
@@ -421,7 +369,7 @@ describe.skipIf(process.platform === "win32")(
       if (!networkAvailable) {
         return ctx.skip("network isolation is unavailable and not required here");
       }
-      const r = await binaryBothWays({ networkIsolation: true });
+      const r = await binaryBothWays(ENV, { networkIsolation: true });
       expect(r.isolation_mechanism).toBeDefined();
     }, 30_000);
 
@@ -429,7 +377,7 @@ describe.skipIf(process.platform === "win32")(
       if (!fsAvailable || !networkAvailable) {
         return ctx.skip("filesystem or network isolation is unavailable and not required here");
       }
-      const r = await binaryBothWays({ fsIsolation: true, networkIsolation: true });
+      const r = await binaryBothWays(ENV, { fsIsolation: true, networkIsolation: true });
       expect(r.fs_isolation_mechanism).toBeDefined();
       expect(r.isolation_mechanism).toBeDefined();
     }, 30_000);

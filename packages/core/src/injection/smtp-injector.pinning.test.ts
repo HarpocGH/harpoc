@@ -102,7 +102,7 @@ describe("SMTP DNS-rebinding pinning", () => {
       () =>
         new SmtpInjector().run(
           action,
-          "smtpuser:smtppass",
+          SMTP_VALUE,
           injectionPolicyInputSchema.parse({ host_allowlist: [PIN.address] }),
           { tls: { ca: getFixtureCaPem() } },
           undefined,

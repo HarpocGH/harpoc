@@ -7,10 +7,11 @@ import type { GitAction, InjectionPolicy } from "@harpoc/shared";
 import { MAX_PROCESS_OUTPUT_BYTES } from "@harpoc/shared";
 import { startGitSmartHttp } from "./__fixtures__/git-smart-http.js";
 import type { Listener } from "./__fixtures__/git-smart-http.js";
+import { quiet } from "./__fixtures__/git-suite.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { GitInjector } from "./git-injector.js";
-import { expectAbsent } from "@harpoc/test-utils";
+import { expectAbsent, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
 /**
  * M6 (B9): an ls-remote is one credential-bearing step against an empty relay
@@ -54,14 +55,6 @@ describeGit("Git ls-remote through an empty relay — real git over smart HTTP (
     });
   }
 
-  function quiet<T>(run: () => T): T {
-    try {
-      return run();
-    } catch {
-      throw new Error("a step on a credential-bearing argument failed");
-    }
-  }
-
   const url = (repo: string) => `http://127.0.0.1:${String(server.port)}/${repo}`;
 
   function policy(): InjectionPolicy {
@@ -98,16 +91,7 @@ describeGit("Git ls-remote through an empty relay — real git over smart HTTP (
     root = mkdtempSync(join(tmpdir(), "harpoc-git-ls-remote-"));
     const emptyConfig = join(root, "empty.gitconfig");
     writeFileSync(emptyConfig, "");
-    gitEnv = {
-      ...process.env,
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: emptyConfig,
-      GIT_TERMINAL_PROMPT: "0",
-      GIT_AUTHOR_NAME: "harpoc-test",
-      GIT_AUTHOR_EMAIL: "test@example.com",
-      GIT_COMMITTER_NAME: "harpoc-test",
-      GIT_COMMITTER_EMAIL: "test@example.com",
-    };
+    gitEnv = gitTestEnv(emptyConfig);
     srv = join(root, "srv");
     mkdirSync(srv);
     const seed = join(root, "seed");

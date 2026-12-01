@@ -1,38 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuditEventType, MCP_IDLE_SWEEP_INTERVAL_MS, MCP_IDLE_TTL_MS } from "@harpoc/shared";
-import type { AuditLogger, AuditLogOptions } from "../audit/audit-logger.js";
 import type { McpConnectionEntry } from "./mcp-registry.js";
 import { McpConnectionRegistry } from "./mcp-registry.js";
+import { fakeEntry, recordingLogger } from "./__fixtures__/mcp-downstream.js";
 
 const TTL = 1_000;
 const SWEEP = 100;
-
-function recordingLogger(): { logger: AuditLogger; rows: AuditLogOptions[] } {
-  const rows: AuditLogOptions[] = [];
-  const logger = {
-    log: (options: AuditLogOptions) => {
-      rows.push(options);
-    },
-  } as unknown as AuditLogger;
-  return { logger, rows };
-}
-
-function fakeEntry(secretId: string, close: () => Promise<void>): McpConnectionEntry {
-  return {
-    secretId,
-    serverName: "idle-mcp",
-    transportKind: "stdio",
-    client: { close } as never,
-    state: "connecting",
-    crashed: false,
-    credentialFingerprint: "f",
-    configFingerprint: "g",
-    isolation: { network: false, fs: false },
-    strictTreeExit: false,
-    spawnedAt: Date.now(),
-    lastUsedAt: Date.now(),
-  };
-}
 
 describe("McpConnectionRegistry — idle TTL defaults (E73)", () => {
   it("defaults: ten minutes idle, a thirty-second sweep", () => {
@@ -64,7 +37,7 @@ describe("McpConnectionRegistry — idle TTL (E73)", () => {
       sweepIntervalMs: SWEEP,
     });
     const close = vi.fn().mockResolvedValue(undefined);
-    await registry.acquire("s1", () => Promise.resolve(fakeEntry("s1", close)));
+    await registry.acquire("s1", () => Promise.resolve(fakeEntry("idle-mcp", "s1", close)));
     expect(registry.get("s1")).toBeDefined();
 
     await vi.advanceTimersByTimeAsync(TTL + SWEEP);
@@ -86,7 +59,7 @@ describe("McpConnectionRegistry — idle TTL (E73)", () => {
       sweepIntervalMs: SWEEP,
     });
     const close = vi.fn().mockResolvedValue(undefined);
-    await registry.acquire("s1", () => Promise.resolve(fakeEntry("s1", close)));
+    await registry.acquire("s1", () => Promise.resolve(fakeEntry("idle-mcp", "s1", close)));
 
     await vi.advanceTimersByTimeAsync(TTL - SWEEP);
     await registry.acquire("s1", () => Promise.reject(new Error("must reuse, not reconnect")));
@@ -107,14 +80,14 @@ describe("McpConnectionRegistry — idle TTL (E73)", () => {
     expect(vi.getTimerCount()).toBe(0);
 
     await registry.acquire("s1", () =>
-      Promise.resolve(fakeEntry("s1", vi.fn().mockResolvedValue(undefined))),
+      Promise.resolve(fakeEntry("idle-mcp", "s1", vi.fn().mockResolvedValue(undefined))),
     );
     expect(vi.getTimerCount()).toBe(1);
     await registry.terminate("s1", "test_cleanup");
     expect(vi.getTimerCount()).toBe(0);
 
     await registry.acquire("s2", () =>
-      Promise.resolve(fakeEntry("s2", vi.fn().mockResolvedValue(undefined))),
+      Promise.resolve(fakeEntry("idle-mcp", "s2", vi.fn().mockResolvedValue(undefined))),
     );
     expect(vi.getTimerCount()).toBe(1);
     registry.killAllSync();
@@ -127,7 +100,7 @@ describe("McpConnectionRegistry — idle TTL (E73)", () => {
       sweepIntervalMs: SWEEP,
     });
     await registry.acquire("ready", () =>
-      Promise.resolve(fakeEntry("ready", vi.fn().mockResolvedValue(undefined))),
+      Promise.resolve(fakeEntry("idle-mcp", "ready", vi.fn().mockResolvedValue(undefined))),
     );
     let publish: (entry: McpConnectionEntry) => void = () => undefined;
     const pending = registry.acquire(
@@ -137,7 +110,7 @@ describe("McpConnectionRegistry — idle TTL (E73)", () => {
     await vi.advanceTimersByTimeAsync(TTL + SWEEP);
     expect(registry.get("ready")).toBeUndefined();
 
-    publish(fakeEntry("slow", vi.fn().mockResolvedValue(undefined)));
+    publish(fakeEntry("idle-mcp", "slow", vi.fn().mockResolvedValue(undefined)));
     const entry = await pending;
     expect(entry.state).toBe("ready");
     expect(registry.get("slow")).toBe(entry);

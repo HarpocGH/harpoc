@@ -20,6 +20,8 @@ import { McpInjector } from "./mcp-injector.js";
 import { McpConnectionRegistry } from "./mcp-registry.js";
 import { StdioChildTransport } from "./mcp-stdio-transport.js";
 import { validateUrl } from "./url-validator.js";
+import { isAlive } from "./__fixtures__/spawn-children.js";
+import { quiet } from "../__fixtures__/render-suite.js";
 
 vi.mock("./mcp-stdio-transport.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./mcp-stdio-transport.js")>();
@@ -56,21 +58,6 @@ const SILENT_CONFIG: McpServerConfig = { ...STDIO_CONFIG, args: ["-e", "process.
 let dir: string;
 let registry: McpConnectionRegistry;
 let injector: McpInjector;
-
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ESRCH") return false;
-    throw err;
-  }
-}
-
-function quiet<T>(promise: Promise<T>): Promise<T> {
-  promise.catch(() => undefined);
-  return promise;
-}
 
 function run(signal: AbortSignal, config: McpServerConfig): Promise<unknown> {
   return injector.executeWithSecret(

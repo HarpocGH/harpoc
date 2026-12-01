@@ -15,6 +15,8 @@ import {
   seedLiveStdioEntry,
   storeInjectionPolicyBlob,
 } from "./__fixtures__/engine-seams.js";
+import { isAlive } from "./injection/__fixtures__/spawn-children.js";
+import { mcpTestServer } from "./injection/__fixtures__/mcp-downstream.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -25,25 +27,7 @@ vi.mock("./crypto/argon2.js", async (importOriginal) =>
  * use (E73), a revoke, a lazy expiry or a refusal on an unusable secret (L2).
  */
 
-const MCP_TEST_SERVER = `
-const readline = require("node:readline");
-const rl = readline.createInterface({ input: process.stdin });
-function send(msg) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
-rl.on("line", (line) => {
-  let m; try { m = JSON.parse(line); } catch { return; }
-  if (m.method === "initialize") {
-    send({ jsonrpc: "2.0", id: m.id, result: {
-      protocolVersion: m.params.protocolVersion,
-      capabilities: { tools: {} },
-      serverInfo: { name: "mcp-teardown-downstream", version: "1.0.0" },
-    }});
-  } else if (m.method === "tools/call") {
-    send({ jsonrpc: "2.0", id: m.id, result: {
-      content: [{ type: "text", text: process.env.DOWNSTREAM_TOKEN || "unset" }],
-    }});
-  }
-});
-`;
+const MCP_TEST_SERVER = mcpTestServer("mcp-teardown-downstream");
 
 let tempDir: string;
 let dbPath: string;
@@ -115,16 +99,6 @@ function terminateRows(): { secretId: string | null; reason: unknown }[] {
 
 function failedUseRows(secretId: string) {
   return engine.queryAudit({ eventType: AuditEventType.SECRET_USE, secretId, success: false });
-}
-
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ESRCH") return false;
-    throw err;
-  }
 }
 
 const NODE = process.execPath;

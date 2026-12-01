@@ -9,13 +9,13 @@ import type { Mock } from "vitest";
 import type { ConnectionConfig, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
+import { calls, floorAt, gitSubcommand, OK_STEP } from "./__fixtures__/git-suite.js";
 import { resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import type { readGitVersion } from "./git-injector-version.js";
 import { GitInjector } from "./git-injector.js";
 import type { DaemonPaths } from "./local-path.js";
 import { spawnCaptured } from "./spawn-captured.js";
-import type { SpawnCapturedResult } from "./spawn-captured.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
 const readVersion = vi.hoisted(() => vi.fn<typeof readGitVersion>());
@@ -55,26 +55,6 @@ const TREE_OPERATIONS = ["pull", "push", "fetch"] as const;
 type TreeOperation = (typeof TREE_OPERATIONS)[number];
 type Floor = Parameters<GitInjector["executeWithSecret"]>[6];
 type SpawnCall = Parameters<typeof spawnCaptured>;
-
-const OK_STEP: SpawnCapturedResult = {
-  exit_code: 0,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
-
-function gitSubcommand(args: string[]): string | undefined {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i] as string;
-    if (a === "-c") i++;
-    else if (!a.startsWith("-")) return a;
-  }
-  return undefined;
-}
 
 function policy(): InjectionPolicy {
   return {
@@ -138,17 +118,6 @@ afterEach(() => {
   readVersion.mockReset();
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
-
-function floorAt(dir: string, daemon?: DaemonPaths): Floor {
-  return {
-    vaultFiles: [join(dir, "vault.db"), join(dir, "session.json")],
-    ...(daemon !== undefined ? { daemon } : {}),
-  };
-}
-
-function calls(): SpawnCall[] {
-  return spawnMock.mock.calls as SpawnCall[];
-}
 
 function refusedRow(
   operation: TreeOperation,
@@ -298,7 +267,7 @@ describe.skipIf(WIN32 || GIT === null)(
           spawnMock.mockClear();
           const result = await run();
           expect(result.exit_code).toBe(0);
-          const [, args, opts] = calls()[0] as SpawnCall;
+          const [, args, opts] = calls(spawnMock)[0] as SpawnCall;
           expect(gitSubcommand(args)).toBe("rev-parse");
           expect(args).toContain("--absolute-git-dir");
           expect(opts.cwd).toBe(tree());

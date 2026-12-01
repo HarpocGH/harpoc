@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { untilWritten } from "./__fixtures__/spawn-children.js";
+import { isAlive, sleep, untilWritten } from "./__fixtures__/spawn-children.js";
 import { spawnCaptured } from "./spawn-captured.js";
 
 /**
@@ -64,8 +64,6 @@ function grandchildScript(opts: {
   `;
 }
 
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-
 /**
  * Far beyond every settlement bound (a 5 s timeout plus up to 42 s of win32
  * taskkill wait and sweep): a grandchild alive after settlement escaped the
@@ -74,20 +72,6 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 const GRANDCHILD_HOLD_MS = 120_000;
 const GONE_POLL_MS = 250;
 const GONE_DEADLINE_MS = 10_000;
-
-const isAlive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    // Gone only on ESRCH. EPERM is a process that exists but is not ours
-    // (never one this test spawned), and any other errno is a state the poll
-    // must report as alive, so an unexpected answer reds the pin rather than
-    // passing it. A POSIX zombie answers kill(0) and so reads alive until it
-    // is reaped — a dead child's grandchild is reparented and reaped at once.
-    return (err as NodeJS.ErrnoException).code !== "ESRCH";
-  }
-};
 
 /** Polls liveness after settlement; true once the pid is gone, false at the deadline. */
 async function untilGone(pid: number): Promise<boolean> {

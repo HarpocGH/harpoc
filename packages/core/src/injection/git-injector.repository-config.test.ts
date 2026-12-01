@@ -18,7 +18,7 @@ import type { Listener } from "./__fixtures__/git-smart-http.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { GitInjector } from "./git-injector.js";
-import { expectAbsent } from "@harpoc/test-utils";
+import { expectAbsent, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
 /**
  * S1 (code review 2026-10-15): the caller's repository config — and the host's
@@ -150,16 +150,7 @@ describeGit(
       for (const key of ENV_NAMES) savedEnv[key] = process.env[key];
       const emptyConfig = join(root, "empty.gitconfig");
       writeFileSync(emptyConfig, "");
-      gitEnv = {
-        ...process.env,
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: emptyConfig,
-        GIT_TERMINAL_PROMPT: "0",
-        GIT_AUTHOR_NAME: "harpoc-test",
-        GIT_AUTHOR_EMAIL: "test@example.com",
-        GIT_COMMITTER_NAME: "harpoc-test",
-        GIT_COMMITTER_EMAIL: "test@example.com",
-      };
+      gitEnv = gitTestEnv(emptyConfig);
       bin = join(root, "bin");
       mkdirSync(bin);
       marks = join(root, "marks");

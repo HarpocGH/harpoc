@@ -719,9 +719,10 @@ describe("CONNECT — the TLS side and the lifecycle", () => {
     expect(tunnel.socket?.destroyed).toBe(true);
   });
 
-  it("a tunnel that stays silent after the handshake is destroyed once its own deadline, tunnelTimeoutMs, passes", async () => {
+  it("a tunnel that stays silent after the handshake is destroyed once its own deadline, tunnelTimeoutMs, passes, and not before", async () => {
     await proxy.close();
-    await startProxy({ tunnelTimeoutMs: 200 });
+    await startProxy({ tunnelTimeoutMs: 2_000 });
+    const connecting = Date.now();
     const tunnel = await openTunnel({
       port,
       authority: `127.0.0.1:${upstream.port}`,
@@ -730,16 +731,19 @@ describe("CONNECT — the TLS side and the lifecycle", () => {
     });
     const socket = tunnel.socket as TLSSocket;
 
+    let closedAfterMs = 0;
     const closed = await new Promise<boolean>((resolve) => {
-      const bound = setTimeout(() => resolve(false), 2_000);
+      const bound = setTimeout(() => resolve(false), 8_000);
       socket.once("close", () => {
         clearTimeout(bound);
+        closedAfterMs = Date.now() - connecting;
         resolve(true);
       });
     });
     socket.destroy();
 
     expect(closed).toBe(true);
+    expect(closedAfterMs).toBeGreaterThanOrEqual(1_500);
     expect(upstream.seen).toHaveLength(0);
   });
 

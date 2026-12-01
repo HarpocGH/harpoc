@@ -1,15 +1,17 @@
 import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuditEventType, ErrorCode, renderVaultText, vaultText } from "@harpoc/shared";
 import { VaultEngine } from "./vault-engine.js";
 import { controlledPathDirs, resolveExecutable } from "./injection/allowlist.js";
-import { resolveNativeSshClient } from "./injection/__fixtures__/native-ssh-client.js";
+import {
+  preferNativeSsh,
+  resolveNativeSshClient,
+} from "./injection/__fixtures__/native-ssh-client.js";
 import { resolveSupportedGit } from "./injection/__fixtures__/supported-git.js";
 import { forceJobWrapperUnavailableForTests } from "./injection/win32-job-wrapper.js";
-import { system32Path } from "./win32-paths.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -18,13 +20,7 @@ vi.mock("./crypto/argon2.js", async (importOriginal) =>
 
 // The ssh and sftp injectors resolve the bare name against the process PATH, so
 // the native OpenSSH directory has to lead it on win32 (ssh-injector.spawn.test.ts).
-if (process.platform === "win32") {
-  const nativeSshDir = system32Path("OpenSSH");
-  process.env.PATH = [
-    nativeSshDir,
-    ...controlledPathDirs().filter((d) => d.toLowerCase() !== nativeSshDir.toLowerCase()),
-  ].join(delimiter);
-}
+preferNativeSsh();
 
 // The refusal comes after allowlist resolution, so each context needs its binary;
 // a host without one skips that context's case.

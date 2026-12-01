@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import ssh2 from "ssh2";
 import type {
@@ -6,7 +8,7 @@ import type {
   AuthHandlerMiddleware,
   Client as SshClient,
 } from "ssh2";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectAbsent } from "@harpoc/test-utils";
 import {
   type PasswordServer,
@@ -15,7 +17,13 @@ import {
   startPasswordSshServer,
 } from "./ssh2-password-server.js";
 
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, spawn: vi.fn(actual.spawn) };
+});
+
 const { Client } = ssh2;
+const spawnMock = vi.mocked(spawn);
 
 const USER = "deploy";
 const COMMAND = "copy-the-input";
@@ -270,5 +278,25 @@ describe("the ssh2 password server against ssh2's own client", () => {
     servers.splice(servers.indexOf(server), 1);
     await server.close();
     expect(alive(pid)).toBe(false);
+  }, 10_000);
+
+  it("a child that never exits is killed at the child deadline: the channel closes with status 255, the child gone", async () => {
+    const password = drawPassword();
+    const server = await startPasswordSshServer({
+      user: USER,
+      password,
+      exec: () => nodeChild(LINGER),
+      childDeadlineMs: 200,
+    });
+    servers.push(server);
+    const { client, error } = await login(server, USER, password);
+    expect(error).toBeNull();
+    spawnMock.mockClear();
+    const ran = await run(client, "linger", "");
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+    const child = spawnMock.mock.results[0]?.value as ChildProcess;
+    expect(ran.code).toBe(255);
+    expect(child.signalCode).toBe("SIGKILL");
+    expect(alive(child.pid as number)).toBe(false);
   }, 10_000);
 });

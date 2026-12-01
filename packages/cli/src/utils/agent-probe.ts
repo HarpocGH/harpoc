@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
 import { connect } from "node:net";
+import { sshKeyFingerprint } from "@harpoc/core";
 
 const SSH_AGENT_FAILURE = 5;
 const SSH_AGENT_IDENTITIES_ANSWER = 12;
@@ -39,12 +39,6 @@ export type AgentProbeFailure =
 export type AgentProbe =
   | { listening: true; identities: AgentListedIdentity[] | null }
   | { listening: false; reason: AgentProbeFailure };
-
-/** `SHA256:` and the unpadded base64 of the public-key blob's SHA-256 (`ssh-keygen -l -E sha256`). */
-export function sshKeyFingerprint(publicKeyBlob: Uint8Array): string {
-  const digest = createHash("sha256").update(publicKeyBlob).digest("base64");
-  return `SHA256:${digest.replace(/=+$/, "")}`;
-}
 
 /**
  * Ask the agent at `socketPath` for its identities — the one request `ssh-add -l` sends — and read

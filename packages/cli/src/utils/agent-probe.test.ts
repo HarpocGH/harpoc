@@ -1,11 +1,11 @@
-import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EphemeralSshAgent } from "@harpoc/core";
-import { probeAgentSocket, sshKeyFingerprint } from "./agent-probe.js";
+import { EphemeralSshAgent, sshKeyFingerprint } from "@harpoc/core";
+import { probeAgentSocket } from "./agent-probe.js";
 
 // The public halves of core's fixture keys (core/src/injection/__fixtures__/ssh/*.pub) and what
 // `ssh-keygen -lf` (C:\Windows\System32\OpenSSH, OpenSSH_for_Windows_9.5p2) printed for them.
@@ -143,13 +143,12 @@ describe("probeAgentSocket — one identities request, the answer read as ssh-ad
     const ephemeral = await EphemeralSshAgent.start(pem);
     try {
       const blob = Buffer.from(ephemeral.publicKeyOpenssh.split(" ")[1] as string, "base64");
-      const digest = createHash("sha256").update(blob).digest("base64").replace(/=+$/, "");
       await expect(probeAgentSocket(ephemeral.authSock, TIMEOUT_MS)).resolves.toEqual({
         listening: true,
         identities: [
           {
             keyType: "ssh-ed25519",
-            fingerprint: `SHA256:${digest}`,
+            fingerprint: sshKeyFingerprint(blob),
             comment: "harpoc-ephemeral",
             publicKey: ephemeral.publicKeyOpenssh,
           },

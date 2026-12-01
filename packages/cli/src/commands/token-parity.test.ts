@@ -461,6 +461,16 @@ const ROWS: Row[] = [
   },
 ];
 
+const DECLINED: Row[] = [
+  { argv: ["secret", "delete", "secret://k"], permission: "revoke", call: "revokeSecret" },
+  { argv: ["agent", "delete", "bot"], permission: "admin", call: "deleteAgent" },
+  {
+    argv: ["secret", "render", "approve", "secret://k", "--key", "secret://k", "--entry", "env"],
+    permission: "admin",
+    call: "setInjectionPolicy",
+  },
+];
+
 const FIXTURE_PATH_TITLES = new Map([
   [KEY_PATH, "<key.pem>"],
   [CERT_PATH, "<cert.pem>"],
@@ -562,7 +572,7 @@ describe("token permission map (Task 9 pin)", () => {
     mockManager.renewCertificate.mockResolvedValue(CERT_STATUS);
 
     mockResolveSecretValue.mockResolvedValue(new TextEncoder().encode("v"));
-    mockPromptConfirm.mockResolvedValue(true);
+    mockPromptConfirm.mockReset();
 
     spies = spyCli();
     stdoutWriteSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
@@ -601,6 +611,7 @@ describe("token permission map (Task 9 pin)", () => {
         mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: [permission] }));
         await run([...argv, "--token", "jwt-value"]);
         expect(PROBES[call]).toHaveBeenCalled();
+        expect(mockPromptConfirm).not.toHaveBeenCalled();
       });
 
       if (resolve !== undefined) {
@@ -640,6 +651,19 @@ describe("token permission map (Task 9 pin)", () => {
             }),
           );
         }
+      });
+    },
+  );
+
+  describe.each(titled(DECLINED))(
+    "without --confirm, a No: %s",
+    (_title, { argv, permission, call }) => {
+      it("asks once and deletes or approves nothing", async () => {
+        mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: [permission] }));
+        mockPromptConfirm.mockResolvedValueOnce(false);
+        await run([...argv, "--token", "jwt-value"]);
+        expect(mockPromptConfirm).toHaveBeenCalledTimes(1);
+        expect(PROBES[call]).not.toHaveBeenCalled();
       });
     },
   );

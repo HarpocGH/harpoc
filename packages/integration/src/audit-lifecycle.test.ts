@@ -62,34 +62,11 @@ net.Server.prototype.listen = function (...args) {
 const LISTENER_FAILURE_BOUND_MS = 15_000;
 const LISTENER_FAILED = /^(?:Error|Fatal): .* failed \(ENOBUFS\)/m;
 const STORE_CLOSE_MARKER = "preload: the store's close threw";
-const STORE_CLOSE_ERROR_PRELOAD = `const Module = require("node:module");
-const path = require("node:path");
-const load = Module._load;
-Module._load = function (request, ...rest) {
-  const loaded = load.call(this, request, ...rest);
-  const file = String(request);
-  const isStore =
-    file === "better-sqlite3" ||
-    (path.basename(file) === "index.js" &&
-      path.basename(path.dirname(path.dirname(file))) === "better-sqlite3");
-  if (isStore && typeof loaded === "function" && !loaded.prototype.harpocTestClose) {
-    const close = loaded.prototype.close;
-    loaded.prototype.harpocTestClose = close;
-    loaded.prototype.close = function () {
-      close.call(this);
-      console.error("preload: the store's close threw");
-      throw Object.assign(new Error("store close failed"), { code: "SQLITE_IOERR" });
-    };
-  }
-  return loaded;
-};
-`;
-const SESSION_LOAD_STOP_MARKER = "preload: a stop arrived during the session load";
-const SESSION_LOAD_STOP_PRELOAD = `{
+function moduleLoadPreload(patch: string): string {
+  return `{
   const Module = require("node:module");
   const path = require("node:path");
   const load = Module._load;
-  let stopped = false;
   Module._load = function (request, ...rest) {
     const loaded = load.call(this, request, ...rest);
     const file = String(request);
@@ -97,8 +74,27 @@ const SESSION_LOAD_STOP_PRELOAD = `{
       file === "better-sqlite3" ||
       (path.basename(file) === "index.js" &&
         path.basename(path.dirname(path.dirname(file))) === "better-sqlite3");
-    if (isStore && typeof loaded === "function" && !loaded.prototype.harpocTestPragma) {
+${patch}    return loaded;
+  };
+}
+`;
+}
+const STORE_CLOSE_ERROR_PRELOAD =
+  moduleLoadPreload(`    if (isStore && typeof loaded === "function" && !loaded.prototype.harpocTestClose) {
+      const close = loaded.prototype.close;
+      loaded.prototype.harpocTestClose = close;
+      loaded.prototype.close = function () {
+        close.call(this);
+        console.error("preload: the store's close threw");
+        throw Object.assign(new Error("store close failed"), { code: "SQLITE_IOERR" });
+      };
+    }
+`);
+const SESSION_LOAD_STOP_MARKER = "preload: a stop arrived during the session load";
+const SESSION_LOAD_STOP_PRELOAD =
+  moduleLoadPreload(`    if (isStore && typeof loaded === "function" && !loaded.prototype.harpocTestPragma) {
       const pragma = loaded.prototype.pragma;
+      let stopped = false;
       loaded.prototype.harpocTestPragma = pragma;
       loaded.prototype.pragma = function (...args) {
         if (!stopped) {
@@ -109,10 +105,7 @@ const SESSION_LOAD_STOP_PRELOAD = `{
         return pragma.apply(this, args);
       };
     }
-    return loaded;
-  };
-}
-`;
+`);
 const BRIDGE_CLOSE_MARKER = "preload: the bridge's close rejected";
 const BRIDGE_CLOSE_WRAPPER = `import { writeSync } from "node:fs";
 import { serveStdio as serve } from STDIO_URL;

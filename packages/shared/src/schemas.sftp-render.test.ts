@@ -170,12 +170,12 @@ describe("the policy's render field", () => {
   });
 
   it.each([
-    ["U+202E", "‮"],
-    ["U+2028", " "],
-    ["U+2029", " "],
-    ["U+061C", "؜"],
-    ["U+2060", "⁠"],
-    ["U+00AD", "­"],
+    ["U+202E", "\u{202e}"],
+    ["U+2028", "\u{2028}"],
+    ["U+2029", "\u{2029}"],
+    ["U+061C", "\u{061c}"],
+    ["U+2060", "\u{2060}"],
+    ["U+00AD", "\u{00ad}"],
     ["a tag character", "\u{e0041}"],
   ])(
     "an entry's path holds no format character and no line or paragraph separator: %s",
@@ -187,7 +187,7 @@ describe("the policy's render field", () => {
   );
 
   it("an entry's template keeps its format characters: the refusal is the path's alone", () => {
-    const template = "﻿A=‮{{secret://a}} ­\n";
+    const template = "\u{feff}A=\u{202e}{{secret://a}}\u{2028}\u{00ad}\n";
     expect(renderEntrySchema.parse({ ...E1, template }).template).toBe(template);
   });
 

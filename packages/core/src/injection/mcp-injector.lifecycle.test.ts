@@ -13,6 +13,7 @@ import type { AuditLogger } from "../audit/audit-logger.js";
 import { McpInjector } from "./mcp-injector.js";
 import { McpConnectionRegistry, sanitizeDownstreamStderr } from "./mcp-registry.js";
 import { expectAbsent } from "@harpoc/test-utils";
+import { isAlive } from "./__fixtures__/spawn-children.js";
 
 const NODE = process.execPath;
 const SECRET = "sk-mcp-crash-supersecret-abcdef123456";
@@ -86,15 +87,6 @@ function pidReportingServer(pidFile: string): string {
     require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
     ${CRASH_SERVER}
   `;
-}
-
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {

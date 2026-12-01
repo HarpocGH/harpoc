@@ -1,13 +1,5 @@
 import { generateKeyPairSync } from "node:crypto";
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,13 +8,13 @@ import type { ConnectionConfig, GitAction, GitOperation, InjectionPolicy } from 
 import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger, AuditLogOptions } from "../audit/audit-logger.js";
 import { controlledPathDirs, resolveExecutable } from "./allowlist.js";
-import { resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
+import { gitSubcommand, repository } from "./__fixtures__/git-suite.js";
+import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import type { GitVersion, readGitVersion } from "./git-injector-version.js";
 import { GitInjector } from "./git-injector.js";
 import { spawnCaptured } from "./spawn-captured.js";
 import type { SpawnCapturedResult } from "./spawn-captured.js";
 import { validateUrl } from "./url-validator.js";
-import { system32Path } from "../win32-paths.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
 const readVersion = vi.hoisted(() => vi.fn<typeof readGitVersion>());
@@ -59,13 +51,7 @@ const { readGitVersion: realReadGitVersion } = await vi.importActual<
   typeof import("./git-injector-version.js")
 >("./git-injector-version.js");
 
-if (process.platform === "win32") {
-  const nativeSshDir = system32Path("OpenSSH");
-  process.env.PATH = [
-    nativeSshDir,
-    ...controlledPathDirs().filter((d) => d.toLowerCase() !== nativeSshDir.toLowerCase()),
-  ].join(delimiter);
-}
+preferNativeSsh();
 
 const GIT = resolveExecutable("git", controlledPathDirs());
 const SSH = resolveNativeSshClient("ssh");
@@ -157,15 +143,6 @@ function overOperations(
   );
 }
 
-function gitSubcommand(args: string[]): string | undefined {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i] as string;
-    if (a === "-c") i++;
-    else if (!a.startsWith("-")) return a;
-  }
-  return undefined;
-}
-
 function policy(overrides: Partial<InjectionPolicy> = {}): InjectionPolicy {
   return {
     url_allowlist: [
@@ -192,14 +169,6 @@ function policy(overrides: Partial<InjectionPolicy> = {}): InjectionPolicy {
     render: { entries: [], approvals: [] },
     ...overrides,
   };
-}
-
-/** `dir` holding a `.git` with a git directory's shape: `HEAD`, `objects`, `refs`. */
-function repository(dir: string): string {
-  mkdirSync(join(dir, ".git", "objects"), { recursive: true });
-  mkdirSync(join(dir, ".git", "refs"));
-  writeFileSync(join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
-  return dir;
 }
 
 const spawnMock = vi.mocked(spawnCaptured);

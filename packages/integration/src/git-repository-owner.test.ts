@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -21,12 +20,13 @@ import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import type { GitAction, GitResult } from "@harpoc/shared";
 import { createTestVault, destroyTestVault } from "./helpers/engine-factory.js";
 import type { TestVault } from "./helpers/engine-factory.js";
+import { runGit } from "./helpers/git-run.js";
 import { startGitSmartHttp } from "./helpers/git-smart-http-plain.js";
 import type { GitSmartHttp } from "./helpers/git-smart-http-plain.js";
-import { assertTierAvailable } from "./helpers/platform-tiers.js";
+import { assertTierAvailable, tierRequired } from "./helpers/platform-tiers.js";
 import { runAs, runCommand } from "./helpers/spawn-cli.js";
 import { resolveSupportedGit } from "./helpers/supported-git.js";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectVaultError, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
 /**
  * A5 on real git with two accounts: the engine runs in process as the suite's
@@ -47,17 +47,25 @@ const AGENT_USER = process.env["HARPOC_TWO_UID_AGENT_USER"];
 const PASSWORD = "git-owner-master-pw-1";
 const USER = "owner_user";
 const TOKEN = "owner-token-4d1f7a2b9c";
-const GIT_TIMEOUT_MS = 30_000;
 const OWNER = "working_directory's repository belongs to another account";
 const CHANGEABLE = "working_directory's repository can be changed by another account";
 
 type TreeOperation = "pull" | "push" | "fetch";
+type Ran = Awaited<ReturnType<typeof runAs>>;
 
 interface TraceEvent {
   event: string;
   argv?: string[];
   worktree?: string;
 }
+
+it("two-uid tier: required legs fail instead of skipping when git is unresolvable", () => {
+  if (GIT === null && tierRequired("two-uid")) {
+    throw new Error(
+      'HARPOC_REQUIRE_PLATFORM_TESTS demands the "two-uid" tier but no supported git resolves',
+    );
+  }
+});
 
 describe.skipIf(process.platform !== "linux" || GIT === null)(
   "a repository the vault's account does not hold (Linux only: sudo -n -u and POSIX ownership; skipped where no supported git resolves)",
@@ -86,19 +94,7 @@ describe.skipIf(process.platform !== "linux" || GIT === null)(
 
     const asRoot = (argv: string[]) => runAs("root", argv);
 
-    function git(cwd: string, ...args: string[]): Promise<string> {
-      return new Promise((done, fail) => {
-        execFile(
-          GIT as string,
-          args,
-          { cwd, env: gitEnv, encoding: "utf8", timeout: GIT_TIMEOUT_MS },
-          (err, stdout, stderr) => {
-            if (err) fail(new Error(`git ${args.join(" ")}: ${err.message}\n${stderr}`));
-            else done(stdout);
-          },
-        );
-      });
-    }
+    const git = (cwd: string, ...args: string[]) => runGit(GIT as string, gitEnv, cwd, ...args);
 
     async function cloned(dir: string): Promise<string> {
       await git(root, "clone", "-q", bare, dir);
@@ -120,8 +116,12 @@ describe.skipIf(process.platform !== "linux" || GIT === null)(
       return realpathSync(dir);
     }
 
+    function removeAsAgent(dir: string): Promise<Ran> {
+      return runAs(agent, ["rm", "-rf", "--", dir]);
+    }
+
     async function removedByAgent(dir: string): Promise<void> {
-      const removed = await runAs(agent, ["rm", "-rf", "--", dir]);
+      const removed = await removeAsAgent(dir);
       expect(removed.code, removed.stderr).toBe(0);
     }
 
@@ -239,16 +239,7 @@ describe.skipIf(process.platform !== "linux" || GIT === null)(
       trace = join(root, "trace.json");
       const emptyConfig = join(root, "gitconfig");
       writeFileSync(emptyConfig, "");
-      gitEnv = {
-        ...process.env,
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: emptyConfig,
-        GIT_TERMINAL_PROMPT: "0",
-        GIT_AUTHOR_NAME: "harpoc-test",
-        GIT_AUTHOR_EMAIL: "test@example.com",
-        GIT_COMMITTER_NAME: "harpoc-test",
-        GIT_COMMITTER_EMAIL: "test@example.com",
-      };
+      gitEnv = gitTestEnv(emptyConfig);
       delete gitEnv.GIT_TRACE2_EVENT;
 
       bare = join(root, "repo.git");
@@ -329,6 +320,7 @@ describe.skipIf(process.platform !== "linux" || GIT === null)(
     it("(b) a repository whose config is the second account's is refused before git runs", async (ctx) => {
       if (!available) return ctx.skip();
       const config = join(clone, ".git", "config");
+      let back: Ran;
       try {
         const given = await asRoot(["chown", agent, config]);
         expect(given.code, given.stderr).toBe(0);
@@ -336,14 +328,15 @@ describe.skipIf(process.platform !== "linux" || GIT === null)(
         expect(owner.stdout.trim()).toBe(agent);
         await refused(clone, OWNER);
       } finally {
-        const back = await asRoot(["chown", ownUid, config]);
-        expect(back.code, back.stderr).toBe(0);
+        back = await asRoot(["chown", ownUid, config]);
       }
+      expect(back.code, back.stderr).toBe(0);
     }, 60_000);
 
     it("(c) a linked work tree whose common directory is the second account's is refused before git runs", async (ctx) => {
       if (!available) return ctx.skip();
       const common = join(main, ".git");
+      let back: Ran;
       try {
         const given = await asRoot(["chown", "-R", agent, common]);
         expect(given.code, given.stderr).toBe(0);
@@ -351,9 +344,9 @@ describe.skipIf(process.platform !== "linux" || GIT === null)(
         expect(kept.code, kept.stderr).toBe(0);
         await refused(linkedTree, OWNER);
       } finally {
-        const back = await asRoot(["chown", "-R", ownUid, common]);
-        expect(back.code, back.stderr).toBe(0);
+        back = await asRoot(["chown", "-R", ownUid, common]);
       }
+      expect(back.code, back.stderr).toBe(0);
     }, 60_000);
 
     it("(d) outside a daemon a repository the agent's group can write, and one under a directory the agent owns, are served", async (ctx) => {
@@ -400,6 +393,7 @@ describe.skipIf(process.platform !== "linux" || GIT === null)(
         const repo = join(agentDir, "repo");
         const moved = join(agentDir, "moved");
         const elsewhere = join(clone, "docs");
+        let removed: Ran;
         try {
           await refused(repo, CHANGEABLE);
           const renamed = await runAs(agent, ["mv", "--", repo, moved]);
@@ -410,9 +404,10 @@ describe.skipIf(process.platform !== "linux" || GIT === null)(
         } finally {
           removeOwnEntry(moved);
           removeOwnEntry(repo);
-          await removedByAgent(agentDir);
-          agentDir = "";
+          removed = await removeAsAgent(agentDir);
+          if (removed.code === 0) agentDir = "";
         }
+        expect(removed.code, removed.stderr).toBe(0);
       }, 60_000);
 
       it("(h) a repository the account itself made under umask 002 is served", async (ctx) => {
@@ -453,6 +448,7 @@ describe.skipIf(process.platform !== "linux" || GIT === null)(
         const moved = join(sticky, "moved.git");
         const wt = join(root, "wt-separate");
         const elsewhere = join(clone, "docs");
+        let removed: Ran;
         try {
           await git(root, "init", "-q", "--separate-git-dir", separate, wt);
           await refused(realpathSync(wt), CHANGEABLE);
@@ -464,8 +460,9 @@ describe.skipIf(process.platform !== "linux" || GIT === null)(
         } finally {
           removeOwnEntry(moved);
           removeOwnEntry(separate);
-          await removedByAgent(sticky);
+          removed = await removeAsAgent(sticky);
         }
+        expect(removed.code, removed.stderr).toBe(0);
       }, 60_000);
 
       it("(j) a config linked to the account's own file under the agent's directory is refused before the file can be exchanged; the agent can exchange it", async (ctx) => {
@@ -473,6 +470,7 @@ describe.skipIf(process.platform !== "linux" || GIT === null)(
         const sticky = await madeByAgent("1777");
         const kept = join(sticky, "config");
         const moved = join(sticky, "moved");
+        let removed: Ran;
         try {
           const made = await cloned(join(root, "linked-config"));
           const config = join(made, ".git", "config");
@@ -488,8 +486,9 @@ describe.skipIf(process.platform !== "linux" || GIT === null)(
           const owner = await runCommand("stat", ["-L", "-c", "%U", config]);
           expect(owner.stdout.trim()).toBe(agent);
         } finally {
-          await removedByAgent(sticky);
+          removed = await removeAsAgent(sticky);
         }
+        expect(removed.code, removed.stderr).toBe(0);
       }, 60_000);
     });
   },

@@ -9,6 +9,7 @@ import { expectVaultError } from "@harpoc/test-utils";
 import { spawnCaptured } from "./injection/spawn-captured.js";
 import type { SpawnCapturedResult } from "./injection/spawn-captured.js";
 import { VaultEngine } from "./vault-engine.js";
+import { overrideTempEnv, restoreTempEnv } from "./injection/__fixtures__/temp-env.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -52,23 +53,6 @@ let percent: string;
 let savedPath: string | undefined;
 let savedTemp: { TMPDIR?: string; TMP?: string; TEMP?: string };
 let engine: VaultEngine;
-
-function overrideTempEnv(dir: string): { TMPDIR?: string; TMP?: string; TEMP?: string } {
-  const saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
-  process.env.TMPDIR = dir;
-  process.env.TMP = dir;
-  process.env.TEMP = dir;
-  return saved;
-}
-
-function restoreTempEnv(saved: { TMPDIR?: string; TMP?: string; TEMP?: string }): void {
-  if (saved.TMPDIR === undefined) delete process.env.TMPDIR;
-  else process.env.TMPDIR = saved.TMPDIR;
-  if (saved.TMP === undefined) delete process.env.TMP;
-  else process.env.TMP = saved.TMP;
-  if (saved.TEMP === undefined) delete process.env.TEMP;
-  else process.env.TEMP = saved.TEMP;
-}
 
 beforeEach(async () => {
   tempDir = realpathSync.native(mkdtempSync(join(tmpdir(), "harpoc-sftp-temp-engine-")));

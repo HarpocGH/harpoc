@@ -8,6 +8,9 @@
  * The `ssh-live` tier covers the ssh, sftp and git clients: every leg that exports it
  * (all three CI legs) ships git too, so git's suites are guarded under it (TM-11) —
  * `git-injector.spawn.test.ts` beside `ssh-live-auth.test.ts` and `sftp-injector.spawn.test.ts`.
+ * The `job-wrapper` tier (the Windows legs) covers the win32 job wrapper: where `resolveJobWrapper`
+ * yields none, the rows that assert `tree_kill: "job"` in `sftp-render.live.test.ts` and
+ * `spawn-captured.job.test.ts` fail instead of skipping.
  * Core's own copy of integration's `tierRequired` (`platform-tiers.ts`): core does not
  * depend on integration.
  */

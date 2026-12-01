@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { untilWritten } from "./__fixtures__/spawn-children.js";
+import { untilGone, untilWritten } from "./__fixtures__/spawn-children.js";
 import { spawnCaptured } from "./spawn-captured.js";
 import type { SpawnCapturedResult } from "./spawn-captured.js";
 import { wrapInJob } from "./win32-job-wrapper.js";
@@ -31,24 +31,6 @@ const HOLD_MS = 60_000;
 /** Beyond the rows' own budgets, so a run that ignores its signal reds by the row's timeout, never by its own. */
 const RUN_TIMEOUT_MS = 120_000;
 const MARKER_BOUND_MS = 10_000;
-
-const isAlive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code !== "ESRCH";
-  }
-};
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-async function untilGone(pid: number, deadlineMs = 10_000): Promise<boolean> {
-  const deadline = Date.now() + deadlineMs;
-  while (isAlive(pid)) {
-    if (Date.now() >= deadline) return false;
-    await sleep(250);
-  }
-  return true;
-}
 
 function renameInto(pidPath: string, pids: string): string {
   return `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(`${pidPath}.tmp`)}, ${pids}); fs.renameSync(${JSON.stringify(`${pidPath}.tmp`)}, ${JSON.stringify(pidPath)});`;

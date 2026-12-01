@@ -9,12 +9,14 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import type { Stats } from "node:fs";
 import { lstat, open, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectVaultError, gitEnv } from "@harpoc/test-utils";
+import { HEAD_REF, inDirectory } from "./__fixtures__/git-suite.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import {
@@ -134,16 +136,7 @@ describe.skipIf(GIT === null)(
       root = realpathSync.native(mkdtempSync(join(tmpdir(), "harpoc-git-repository-")));
       const emptyConfig = join(root, "empty.gitconfig");
       writeFileSync(emptyConfig, "");
-      env = {
-        ...process.env,
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: emptyConfig,
-        GIT_TERMINAL_PROMPT: "0",
-        GIT_AUTHOR_NAME: "harpoc-test",
-        GIT_AUTHOR_EMAIL: "test@example.com",
-        GIT_COMMITTER_NAME: "harpoc-test",
-        GIT_COMMITTER_EMAIL: "test@example.com",
-      };
+      env = gitEnv(emptyConfig);
       const seed = join(root, "seed");
       mkdirSync(seed);
       git(seed, "init", "-q", "-b", "main");
@@ -199,7 +192,6 @@ describe.skipIf(GIT === null)(
 );
 
 const NOT_SERVED = "working_directory is not in a repository the vault serves";
-const HEAD_REF = "ref: refs/heads/main\n";
 const MAX_GITFILE_BYTES = 1_048_576;
 
 /** A gitfile's bytes (each code unit one byte), the path it names on linux and darwin, on win32; null where it names none. */
@@ -350,13 +342,7 @@ describe("findServedRepository", () => {
 
   /** `judge` run with the process in `root`, so a path without a drive names a path on root's drive. */
   async function fromRoot(judge: () => Promise<void>): Promise<void> {
-    const saved = process.cwd();
-    process.chdir(root);
-    try {
-      await judge();
-    } finally {
-      process.chdir(saved);
-    }
+    await inDirectory(root, judge);
   }
 
   const SERVED: ReadonlyArray<readonly [string, () => { named: string; repo: ServedRepository }]> =
@@ -703,6 +689,76 @@ describe("findServedRepository", () => {
     expect(await findServedRepository(wt)).toEqual(served(wt, gd));
   });
 
+  it("refused: a gitfile of 1 048 577 bytes whose stat answered a small regular file, judged again on its handle", async () => {
+    gitDirectory(gd);
+    const line = "gitdir: ../gd";
+    gitfile(line + "\n".repeat(MAX_GITFILE_BYTES + 1 - line.length));
+    const entry = join(wt, ".git");
+    const small = join(root, "small");
+    writeFileSync(small, `${line}\n`);
+    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    vi.mocked(stat).mockImplementation(async (path, options) =>
+      actual.stat(path === entry ? small : path, options),
+    );
+    await expectNotServed(wt);
+    expect(vi.mocked(open).mock.calls.map(([path]) => path)).toContain(entry);
+  });
+
+  it("refused: a gitfile that holds more bytes than its handle's stat answered, never read past that size", async () => {
+    gitDirectory(gd);
+    const line = "gitdir: ../gd\n";
+    gitfile(`${line}\n`);
+    const entry = join(wt, ".git");
+    const small = join(root, "small");
+    writeFileSync(small, line);
+    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    const smallStats = await actual.stat(small);
+    vi.mocked(open).mockImplementation(async (path, flags, mode) => {
+      const handle = await actual.open(path, flags, mode);
+      if (path === entry) vi.spyOn(handle, "stat").mockResolvedValue(smallStats);
+      return handle;
+    });
+    await expectNotServed(wt);
+    expect(vi.mocked(open).mock.calls.map(([path]) => path)).toContain(entry);
+  });
+
+  it("refused: a gitfile of 1 048 577 bytes is judged by its stat and never opened", async () => {
+    gitDirectory(gd);
+    const line = "gitdir: ../gd";
+    gitfile(line + "\n".repeat(MAX_GITFILE_BYTES + 1 - line.length));
+    await expectNotServed(wt);
+    expect(vi.mocked(open).mock.calls.map(([path]) => path)).not.toContain(join(wt, ".git"));
+  });
+
+  it("refused: E's commondir a directory, which is never opened", async () => {
+    const commondir = join(gitDirectory(join(wt, ".git")), "commondir");
+    mkdirSync(commondir);
+    await expectNotServed(wt);
+    expect(vi.mocked(open).mock.calls.map(([path]) => path)).not.toContain(commondir);
+  });
+
+  it("refused: a gitfile whose handle answers an entry that is no regular file, of the gitfile's size", async () => {
+    gitDirectory(gd);
+    gitfile("gitdir: ../gd\n");
+    const entry = join(wt, ".git");
+    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    vi.mocked(open).mockImplementation(async (path, flags, mode) => {
+      const handle = await actual.open(path, flags, mode);
+      if (path === entry) {
+        const regular = await handle.stat();
+        const irregular = Object.assign(
+          Object.create(Object.getPrototypeOf(regular) as object) as Stats,
+          regular,
+          { isFile: () => false },
+        );
+        vi.spyOn(handle, "stat").mockResolvedValue(irregular);
+      }
+      return handle;
+    });
+    await expectNotServed(wt);
+    expect(vi.mocked(open).mock.calls.map(([path]) => path)).toContain(entry);
+  });
+
   it.skipIf(WIN32)(
     "refused: .git a FIFO, which is never opened (skipped on win32, which has no FIFO)",
     async () => {
@@ -772,16 +828,7 @@ describe.skipIf(GIT === null)(
       root = realpathSync.native(mkdtempSync(join(tmpdir(), "harpoc-git-reading-")));
       const emptyConfig = join(root, "empty.gitconfig");
       writeFileSync(emptyConfig, "");
-      env = {
-        ...process.env,
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: emptyConfig,
-        GIT_TERMINAL_PROMPT: "0",
-        GIT_AUTHOR_NAME: "harpoc-test",
-        GIT_AUTHOR_EMAIL: "test@example.com",
-        GIT_COMMITTER_NAME: "harpoc-test",
-        GIT_COMMITTER_EMAIL: "test@example.com",
-      };
+      env = gitEnv(emptyConfig);
       const seed = join(root, "seed");
       mkdirSync(join(seed, "sub"), { recursive: true });
       git(seed, "init", "-q", "-b", "main");

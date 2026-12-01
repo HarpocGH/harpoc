@@ -9,7 +9,6 @@ import { controlledPathDirs, resolveExecutable } from "@harpoc/core";
 import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import { GIT_SMART_HTTPS_CA_PEM, startGitSmartHttps } from "./helpers/git-smart-http.js";
 import type { GitSmartHttps, SeenRequest } from "./helpers/git-smart-http.js";
-import { canon } from "./helpers/key-needles.js";
 import { tierRequired } from "./helpers/platform-tiers.js";
 import {
   RAW_GET_TIMEOUT_MS,
@@ -19,7 +18,7 @@ import {
 } from "./helpers/spawn-cli.js";
 import type { CliServer } from "./helpers/spawn-cli.js";
 import { resolveSupportedGit } from "./helpers/supported-git.js";
-import { expectAbsent } from "@harpoc/test-utils";
+import { canon, expectAbsent } from "@harpoc/test-utils";
 
 /**
  * The egress proxy's CONNECT mode end to end (design M4 (ii), tranche B8): the

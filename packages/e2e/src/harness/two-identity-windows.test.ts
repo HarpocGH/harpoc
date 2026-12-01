@@ -125,6 +125,7 @@ describe("the agent's tools", () => {
   const d = {
     agentFiles: {
       knownHosts: "C:/ProgramData/b7/known_hosts",
+      globalKnownHosts: "C:/ProgramData/b7/global_known_hosts",
       identity: "C:/ProgramData/b7/id.pub",
     },
     sshServer: { port: 2222 },
@@ -134,6 +135,8 @@ describe("the agent's tools", () => {
   it("hardens ssh as the Linux row does, with forward-slash paths and no quoting", () => {
     const args = sshArgsWindows(d);
     expect(args).toContain("UserKnownHostsFile=C:/ProgramData/b7/known_hosts");
+    expect(args).toContain("GlobalKnownHostsFile=C:/ProgramData/b7/global_known_hosts");
+    expect(args.includes("GlobalKnownHostsFile=none")).toBe(false);
     expect(args).toContain("IdentitiesOnly=yes");
     expect(args).toContain("StrictHostKeyChecking=yes");
     expect(args.slice(-3)).toEqual(["--", "127.0.0.1", "true"]);

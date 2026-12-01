@@ -1,12 +1,12 @@
 import { spawn, spawnSync } from "node:child_process";
-import { createPrivateKey, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ssh2 from "ssh2";
-import type { AuthContext, Connection, ParsedKey, Server as SshServer } from "ssh2";
+import type { AuthContext, Connection, Server as SshServer } from "ssh2";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuditEventType, ErrorCode, SecretType } from "@harpoc/shared";
 import type { VaultError } from "@harpoc/shared";
@@ -14,7 +14,6 @@ import { registerAgents } from "../__fixtures__/engine-seams.js";
 import { WINDOWS_PIPE_CONSUMER_RIGHTS } from "../session/owner-only.js";
 import { VaultEngine } from "../vault-engine.js";
 import { system32Path } from "../win32-paths.js";
-import { resolveExecutable } from "./allowlist.js";
 import {
   SSH_AGENT_FAILURE,
   SSH_AGENT_SUCCESS,
@@ -26,7 +25,7 @@ import {
   requestIdentities,
   requestSignature,
 } from "./__fixtures__/agent-client.js";
-import { resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
+import { nativeSsh } from "./__fixtures__/native-ssh-client.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { AgentSocketServer } from "./ssh-agent/agent-socket-server.js";
 import { loadPrivateKey } from "./ssh-agent/key-loader.js";
@@ -38,6 +37,7 @@ import {
   writeTempSshFile,
 } from "./ssh-common.js";
 import { expectAbsent } from "@harpoc/test-utils";
+import { privateKeyNeedles } from "./__fixtures__/private-key-needles.js";
 
 vi.mock("../crypto/argon2.js", async (importOriginal) =>
   (await import("../__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -68,13 +68,7 @@ const { Server, utils } = ssh2;
 
 // The native Win32-OpenSSH client is the only one that opens a named pipe as
 // SSH_AUTH_SOCK (`ssh-live-auth.test.ts`): it is pinned the same way here.
-const SSH =
-  process.platform === "win32"
-    ? (resolveExecutable(
-        join(process.env.SystemRoot ?? "C:\\Windows", "System32", "OpenSSH", "ssh.exe"),
-        [],
-      ) ?? resolveNativeSshClient("ssh"))
-    : resolveNativeSshClient("ssh");
+const SSH = nativeSsh();
 
 const CONSUMER = "agent-live";
 const STRANGER = "agent-stranger";
@@ -90,21 +84,6 @@ const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "
 const fixture = (name: string): string => readFileSync(join(FIXTURES, name), "utf8");
 const publicLine = (name: string): string =>
   fixture(`${name}.pub`).trim().split(/\s+/).slice(0, 2).join(" ");
-
-/** The fixture key's private material in the forms a leak would take: PEM body lines, the JWK scalar. */
-function privateNeedles(name: string): string[] {
-  const pem = fixture(name);
-  const lines = pem.split(/\r?\n/).filter((line) => line.length >= 16 && !line.startsWith("-----"));
-  const parsed = utils.parseKey(pem) as ParsedKey;
-  const jwk = createPrivateKey(parsed.getPrivatePEM()).export({ format: "jwk" });
-  const scalar = Buffer.from(jwk.d as string, "base64url");
-  return [
-    ...lines,
-    scalar.toString("base64url"),
-    scalar.toString("base64"),
-    scalar.toString("hex"),
-  ];
-}
 
 /** The hardening argv as an ssh_config `Host *` block: a ProxyJump's own ssh is passed `-F` and none of the `-o` options. */
 function hardeningConfig(args: readonly string[]): string {
@@ -404,7 +383,7 @@ describe.skipIf(SSH === null)(
           "test-admin",
         );
         blobs[key.name] = loadPrivateKey(fixture(key.fixture)).publicKeyBlob;
-        needles.push(...privateNeedles(key.fixture));
+        needles.push(...privateKeyNeedles(fixture(key.fixture)));
       }
       const onError = (err: VaultError): void => {
         outputs.push(`${err.code}: ${err.message}`);

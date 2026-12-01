@@ -966,6 +966,7 @@ describe("MCP Tools", () => {
             host: "h1.example",
             user: "ubuntu",
             public_key: SSH_BOOTSTRAP_KEY,
+            sudoers: true,
           },
           { type: "ssh_bootstrap", key: "installed", sudoers: "written" },
         );

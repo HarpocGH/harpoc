@@ -1,16 +1,17 @@
 import { generateKeyPairSync } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SftpAction } from "@harpoc/shared";
 import { AuditEventType, ErrorCode, VaultError } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
-import { controlledPathDirs } from "./injection/allowlist.js";
-import { resolveNativeSshClient } from "./injection/__fixtures__/native-ssh-client.js";
+import {
+  preferNativeSsh,
+  resolveNativeSshClient,
+} from "./injection/__fixtures__/native-ssh-client.js";
 import { tierRequired } from "./injection/__fixtures__/platform-tier.js";
 import { VaultEngine } from "./vault-engine.js";
-import { system32Path } from "./win32-paths.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -18,13 +19,7 @@ vi.mock("./crypto/argon2.js", async (importOriginal) =>
 
 // The sftp injector resolves the bare name against the process PATH, so the
 // native OpenSSH directory has to lead it on win32 (sftp-injector.spawn.test.ts).
-if (process.platform === "win32") {
-  const nativeSshDir = system32Path("OpenSSH");
-  process.env.PATH = [
-    nativeSshDir,
-    ...controlledPathDirs().filter((d) => d.toLowerCase() !== nativeSshDir.toLowerCase()),
-  ].join(delimiter);
-}
+preferNativeSsh();
 
 const SFTP = resolveNativeSshClient("sftp");
 

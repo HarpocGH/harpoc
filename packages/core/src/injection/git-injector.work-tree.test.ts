@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import {
   lstatSync,
@@ -12,26 +11,35 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import type { ConnectionConfig, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
-import { controlledPathDirs } from "./allowlist.js";
 import { localStepWords } from "./__fixtures__/git-local-steps.js";
 import { startGitSmartHttp } from "./__fixtures__/git-smart-http.js";
 import type { Listener } from "./__fixtures__/git-smart-http.js";
-import { resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
+import {
+  advance,
+  calls,
+  floorAt,
+  FORCED,
+  gitSubcommand,
+  isNetwork,
+  url as listenerUrl,
+  OK_STEP,
+  printed,
+  runGit,
+} from "./__fixtures__/git-suite.js";
+import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import type { readGitVersion } from "./git-injector-version.js";
 import { GitInjector } from "./git-injector.js";
-import type { DaemonPaths } from "./local-path.js";
 import { spawnCaptured } from "./spawn-captured.js";
 import type { SpawnCapturedResult } from "./spawn-captured.js";
-import { system32Path } from "../win32-paths.js";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { expectAbsent, expectVaultError, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
 const readVersion = vi.hoisted(() => vi.fn<typeof readGitVersion>());
 
@@ -52,13 +60,7 @@ const { readGitVersion: realReadGitVersion } = await vi.importActual<
 
 // On win32 the git context accepts only the native Win32-OpenSSH client, so its
 // directory leads the PATH (as in git-injector.floor.test.ts).
-if (process.platform === "win32") {
-  const nativeSshDir = system32Path("OpenSSH");
-  process.env.PATH = [
-    nativeSshDir,
-    ...controlledPathDirs().filter((d) => d.toLowerCase() !== nativeSshDir.toLowerCase()),
-  ].join(delimiter);
-}
+preferNativeSsh();
 
 const GIT = resolveSupportedGit();
 const SSH = resolveNativeSshClient("ssh");
@@ -87,27 +89,6 @@ type TreeOperation = (typeof TREE_OPERATIONS)[number];
 type Floor = Parameters<GitInjector["executeWithSecret"]>[6];
 type SpawnCall = Parameters<typeof spawnCaptured>;
 
-const OK_STEP: SpawnCapturedResult = {
-  exit_code: 0,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
-
-const FORCED = [
-  "-c",
-  expect.stringMatching(/^core\.hooksPath=.+harpoc-git-hooks-/),
-  "-c",
-  "credential.helper=",
-  "-c",
-  "core.fsmonitor=false",
-  "-c",
-  "safe.bareRepository=explicit",
-];
 const PROBE = [
   "rev-parse",
   "--path-format=absolute",
@@ -121,24 +102,6 @@ const PROBE = [
   "--is-bare-repository",
 ];
 const TOP_LEVEL_PROBE = ["rev-parse", "--path-format=absolute", "--show-toplevel"];
-
-function gitSubcommand(args: string[]): string | undefined {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i] as string;
-    if (a === "-c") i++;
-    else if (!a.startsWith("-")) return a;
-  }
-  return undefined;
-}
-
-function isNetwork(args: string[]): boolean {
-  return args.some((a) => a.startsWith("--git-dir="));
-}
-
-/** A path as git prints it, with forward slashes. */
-function printed(path: string): string {
-  return path.replace(/\\/g, "/");
-}
 
 /** git's answer of one line each, paths as git prints them. */
 function answer(...lines: string[]): string {
@@ -193,19 +156,8 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-function floorAt(dir: string, daemon?: DaemonPaths): Floor {
-  return {
-    vaultFiles: [join(dir, "vault.db"), join(dir, "session.json")],
-    ...(daemon !== undefined ? { daemon } : {}),
-  };
-}
-
-function calls(): SpawnCall[] {
-  return spawnMock.mock.calls as SpawnCall[];
-}
-
 function networkSteps(): Array<string | undefined> {
-  return calls()
+  return calls(spawnMock)
     .filter(([, args]) => isNetwork(args))
     .map(([, args]) => gitSubcommand(args));
 }
@@ -384,14 +336,16 @@ describe.skipIf(GIT === null)(
         script();
         const result = await use(operation);
         expect(result.exit_code).toBe(0);
-        const [, args, opts] = calls()[0] as SpawnCall;
+        const [, args, opts] = calls(spawnMock)[0] as SpawnCall;
         expect(args).toEqual([...FORCED, ...PROBE]);
         expect(opts.cwd).toBe(tree());
-        const asked = calls().filter(([, a]) => a.includes("--show-toplevel"));
+        const asked = calls(spawnMock).filter(([, a]) => a.includes("--show-toplevel"));
         expect(asked.map(([, a, o]) => [a, o.cwd])).toEqual(
           topLevelProbes.map((probe) => [[...FORCED, ...probe], tree()]),
         );
-        expect(asked.map((call) => calls().indexOf(call))).toEqual(topLevelProbes.map(() => 2));
+        expect(asked.map((call) => calls(spawnMock).indexOf(call))).toEqual(
+          topLevelProbes.map(() => 2),
+        );
       },
     );
 
@@ -470,7 +424,7 @@ describe.skipIf(GIT === null)(
         const err = await expectVaultError(() => use(operation), ErrorCode.LOCAL_PATH_NOT_ALLOWED);
         expect(err.message).toBe(PROTECTED);
         expect(log.mock.calls).toEqual([[failedRow(operation)]]);
-        expect(calls()).toHaveLength(answeredBy);
+        expect(calls(spawnMock)).toHaveLength(answeredBy);
       },
     );
 
@@ -485,7 +439,7 @@ describe.skipIf(GIT === null)(
       const err = await expectVaultError(run, ErrorCode.GIT_OPERATION_FAILED);
       expect(err.message).toBe(UNRESOLVED);
       expect(log.mock.calls).toEqual([[unresolvedRow(operation)]]);
-      expect(calls()).toHaveLength(answeredBy);
+      expect(calls(spawnMock)).toHaveLength(answeredBy);
       expect(networkSteps()).toEqual([]);
     }
 
@@ -497,11 +451,11 @@ describe.skipIf(GIT === null)(
         script();
         const result = await use(operation, floorAt(vaultDir), named);
         expect(result.exit_code).toBe(0);
-        const inTheTree = calls().filter(([, args]) => !isNetwork(args));
+        const inTheTree = calls(spawnMock).filter(([, args]) => !isNetwork(args));
         expect(inTheTree.map(([, , opts]) => opts.cwd)).toEqual(
           Array<string>(operation === "push" ? 4 : 7).fill(tree()),
         );
-        const [, last] = calls().at(-1) as SpawnCall;
+        const [, last] = calls(spawnMock).at(-1) as SpawnCall;
         expect(last.filter((a) => a.startsWith("--work-tree="))).toEqual(
           operation === "pull" ? [`--work-tree=${tree()}`] : [],
         );
@@ -631,7 +585,7 @@ describe.skipIf(GIT === null)(
         expect(texts.some((text) => spelled.some((path) => text.includes(path)))).toBe(false);
         expect(err.message).toBe(UNRESOLVED);
         expect(log.mock.calls).toEqual([[unresolvedRow(operation)]]);
-        expect(calls()).toHaveLength(answeredBy);
+        expect(calls(spawnMock)).toHaveLength(answeredBy);
         expect(networkSteps()).toEqual([]);
       },
     );
@@ -691,7 +645,7 @@ describe.skipIf(GIT === null)(
             },
           ],
         ]);
-        expect(calls()).toHaveLength(4);
+        expect(calls(spawnMock)).toHaveLength(4);
         expect(networkSteps()).toEqual([]);
       },
     );
@@ -725,7 +679,7 @@ describe.skipIf(GIT === null)(
       const err = await expectVaultError(() => use(operation), ErrorCode.LOCAL_PATH_NOT_ALLOWED);
       expect(err.message).toBe(PROTECTED);
       expect(log.mock.calls).toEqual([[failedRow(operation)]]);
-      expect(calls()).toHaveLength(1);
+      expect(calls(spawnMock)).toHaveLength(1);
     }
 
     it.each(OBJECTS_AND_SHALLOW_CASES)(
@@ -809,9 +763,9 @@ describe.skipIf(GIT === null)(
         script({ probe: probeOf(gitDirectoryAt(join(named, ".git"))), topLevel: answer(named) });
         const result = await use("pull", floorAt(vaultDir), named);
         expect(result.exit_code).toBe(0);
-        const inTheTree = calls().filter(([, args]) => !isNetwork(args));
+        const inTheTree = calls(spawnMock).filter(([, args]) => !isNetwork(args));
         expect(inTheTree.map(([, , opts]) => opts.cwd)).toEqual(Array<string>(7).fill(named));
-        const [, last] = calls().at(-1) as SpawnCall;
+        const [, last] = calls(spawnMock).at(-1) as SpawnCall;
         expect(last.filter((a) => a.startsWith("--work-tree="))).toEqual([`--work-tree=${named}`]);
       },
     );
@@ -859,13 +813,13 @@ describe.skipIf(GIT === null)(
         const err = await expectVaultError(pull, ErrorCode.LOCAL_PATH_NOT_ALLOWED);
         expect(err.message).toBe(PROTECTED);
         expect(log.mock.calls).toEqual([[failedRow("pull", { transport: "ssh", host: SSH_HOST })]]);
-        expect(calls()).toHaveLength(1);
+        expect(calls(spawnMock)).toHaveLength(1);
 
         spawnMock.mockReset();
         script();
         const result = await pull();
         expect(result.exit_code).toBe(0);
-        const [, last] = calls().at(-1) as SpawnCall;
+        const [, last] = calls(spawnMock).at(-1) as SpawnCall;
         expect(last.filter((a) => a.startsWith("--work-tree="))).toEqual([`--work-tree=${tree()}`]);
       },
     );
@@ -894,7 +848,7 @@ describe.skipIf(GIT === null)(
       expect(log.mock.calls).toEqual([
         [failedRow("pull", { transport: "https", ca_pinned: true })],
       ]);
-      expect(calls()).toHaveLength(1);
+      expect(calls(spawnMock)).toHaveLength(1);
     });
 
     function plain(): string {
@@ -951,7 +905,7 @@ describe.skipIf(GIT === null)(
             },
           ],
         ]);
-        expect(calls()).toHaveLength(0);
+        expect(calls(spawnMock)).toHaveLength(0);
       },
     );
 
@@ -995,7 +949,7 @@ describe.skipIf(GIT === null)(
           },
         ],
       ]);
-      expect(calls()).toHaveLength(0);
+      expect(calls(spawnMock)).toHaveLength(0);
     });
 
     it.each([
@@ -1024,7 +978,7 @@ describe.skipIf(GIT === null)(
         );
         expect(err.message).toBe(HOLDS_PROTECTED);
         expect(log.mock.calls).toEqual([[failedRow("pull")]]);
-        expect(calls()).toHaveLength(3);
+        expect(calls(spawnMock)).toHaveLength(3);
 
         for (const operation of ["push", "fetch"] as const) {
           spawnMock.mockClear();
@@ -1041,11 +995,11 @@ describe.skipIf(GIT === null)(
       script();
       const result = await use("pull", floorAt(vaultDir), sub);
       expect(result.exit_code).toBe(0);
-      const [, network] = calls().find(([, a]) => isNetwork(a)) as SpawnCall;
+      const [, network] = calls(spawnMock).find(([, a]) => isNetwork(a)) as SpawnCall;
       const relay = (network.find((a) => a.startsWith("--git-dir=")) as string).slice(
         "--git-dir=".length,
       );
-      const [, args, opts] = calls().at(-1) as SpawnCall;
+      const [, args, opts] = calls(spawnMock).at(-1) as SpawnCall;
       expect(args).toEqual([
         ...FORCED,
         ...localStepWords(WIN32 ? "NUL" : "/dev/null"),
@@ -1072,7 +1026,7 @@ describe.skipIf(GIT === null)(
         const result = await useWithoutFloor(operation);
         expect(result.exit_code).toBe(0);
         expect(networkSteps()).toEqual([operation === "push" ? "push" : "fetch"]);
-        const [, last] = calls().at(-1) as SpawnCall;
+        const [, last] = calls(spawnMock).at(-1) as SpawnCall;
         expect(last.filter((a) => a.startsWith("--work-tree="))).toEqual(
           operation === "pull" ? [`--work-tree=${tree()}`] : [],
         );
@@ -1090,7 +1044,7 @@ describe.skipIf(GIT === null)(
         ErrorCode.GIT_OPERATION_FAILED,
       );
       expect(err.message).toBe(UNRESOLVED);
-      expect(calls()).toHaveLength(3);
+      expect(calls(spawnMock)).toHaveLength(3);
     });
 
     async function expectReadAsAnother(name: string, floored: boolean): Promise<void> {
@@ -1102,7 +1056,7 @@ describe.skipIf(GIT === null)(
         ErrorCode.LOCAL_PATH_NOT_ALLOWED,
       );
       expect(err.message).toBe(PROTECTED);
-      expect(calls()).toHaveLength(3);
+      expect(calls(spawnMock)).toHaveLength(3);
     }
 
     it.each([
@@ -1145,16 +1099,8 @@ describe.skipIf(GIT === null)(
     let gitEnv: NodeJS.ProcessEnv;
     let remotes = 0;
 
-    function git(cwd: string, ...args: string[]): string {
-      return execFileSync(GIT as string, args, {
-        cwd,
-        env: gitEnv,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-    }
-
-    const url = (name: string) => `http://127.0.0.1:${String(server.port)}/${name}`;
+    const git = (cwd: string, ...args: string[]) => runGit(GIT as string, gitEnv, cwd, ...args);
+    const url = (name: string) => listenerUrl(server.port, name);
 
     function servedPolicy(): InjectionPolicy {
       return { ...policy(), url_allowlist: [`http://127.0.0.1:${String(server.port)}/*`] };
@@ -1199,27 +1145,11 @@ describe.skipIf(GIT === null)(
       return { name, bare, seed };
     }
 
-    /** The remote's next commit, pushed straight into its bare repository; its id. */
-    function advance(seed: string, bare: string, n: string): string {
-      const head = commit(seed, n);
-      git(seed, "push", "-q", bare, "HEAD:refs/heads/main");
-      return head;
-    }
-
     beforeAll(async () => {
       serverRoot = realpathSync.native(mkdtempSync(join(tmpdir(), "harpoc-git-work-tree-srv-")));
       const emptyConfig = join(serverRoot, "empty.gitconfig");
       writeFileSync(emptyConfig, "");
-      gitEnv = {
-        ...process.env,
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: emptyConfig,
-        GIT_TERMINAL_PROMPT: "0",
-        GIT_AUTHOR_NAME: "harpoc-test",
-        GIT_AUTHOR_EMAIL: "test@example.com",
-        GIT_COMMITTER_NAME: "harpoc-test",
-        GIT_COMMITTER_EMAIL: "test@example.com",
-      };
+      gitEnv = gitTestEnv(emptyConfig);
       srv = join(serverRoot, "srv");
       mkdirSync(srv);
       server = await startGitSmartHttp({
@@ -1249,7 +1179,7 @@ describe.skipIf(GIT === null)(
       const { name, bare, seed } = remote();
       const wt = join(root, "wt");
       git(root, "clone", "-q", bare, wt);
-      const head = advance(seed, bare, "2");
+      const head = advance(git, commit, seed, bare, "2");
       const entries = readdirSync(vaultDir).sort();
       spawnMock.mockImplementation((cmd, args, opts) => {
         if (gitSubcommand(args) === "fetch" && isNetwork(args)) {
@@ -1268,7 +1198,7 @@ describe.skipIf(GIT === null)(
       const { name, bare, seed } = remote();
       const wt = join(root, "wt");
       git(root, "clone", "-q", bare, wt);
-      advance(seed, bare, "2");
+      advance(git, commit, seed, bare, "2");
       const result = await serve("pull", name, join(wt, "sub"));
       expect(result.exit_code, result.stderr).toBe(0);
       expect(readFileSync(join(wt, "top.txt"), "utf8")).toBe("2\n");

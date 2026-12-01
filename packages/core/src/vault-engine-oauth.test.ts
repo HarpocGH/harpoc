@@ -18,6 +18,7 @@ import { registerAgents, registryOf } from "./__fixtures__/engine-seams.js";
 
 const BEARER_ACCESS_TOKEN = "bearer-token-value";
 const REFRESHED_ACCESS_TOKEN = "refreshed-access-token";
+const REFRESHED_REFRESH_TOKEN = "refreshed-refresh-token";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -101,8 +102,8 @@ beforeEach(() => {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(
       JSON.stringify({
-        access_token: "refreshed-access-token",
-        refresh_token: "refreshed-refresh-token",
+        access_token: REFRESHED_ACCESS_TOKEN,
+        refresh_token: REFRESHED_REFRESH_TOKEN,
         expires_in: 3600,
       }),
     );
@@ -447,7 +448,7 @@ describe("refreshOAuthToken", () => {
     expect(newExpiry).toBeGreaterThan(Date.now());
 
     const token = await engine["getOAuthAccessToken"](secretId);
-    expect(token).toBe("refreshed-access-token");
+    expect(token).toBe(REFRESHED_ACCESS_TOKEN);
   });
 
   it("stores new refresh token if returned by endpoint", async () => {
@@ -624,8 +625,8 @@ describe("refreshOAuthToken token-endpoint auth methods", () => {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({
-            access_token: "refreshed-access-token",
-            refresh_token: "refreshed-refresh-token",
+            access_token: REFRESHED_ACCESS_TOKEN,
+            refresh_token: REFRESHED_REFRESH_TOKEN,
             expires_in: 3600,
           }),
         );
@@ -668,7 +669,7 @@ describe("refreshOAuthToken token-endpoint auth methods", () => {
     expect(request.body.has("client_id")).toBe(false);
     expect(request.body.has("client_secret")).toBe(false);
 
-    expect(await engine["getOAuthAccessToken"](secretId)).toBe("refreshed-access-token");
+    expect(await engine["getOAuthAccessToken"](secretId)).toBe(REFRESHED_ACCESS_TOKEN);
   });
 
   it("form-urlencodes credential halves through the full encrypt-store-refresh stack", async () => {
@@ -892,7 +893,7 @@ describe("getOAuthAccessToken", () => {
     await engine.completeOAuthFlow(secretId, "expired-token", "refresh-tok", Date.now() - 5000);
 
     const token = await engine["getOAuthAccessToken"](secretId);
-    expect(token).toBe("refreshed-access-token");
+    expect(token).toBe(REFRESHED_ACCESS_TOKEN);
   });
 
   it("an auto-refresh attributes its oauth.refresh row to the caller whose use triggered it", async () => {
@@ -903,7 +904,7 @@ describe("getOAuthAccessToken", () => {
       principal_id: "reader-1",
       interface: "mcp",
     });
-    expect(token).toBe("refreshed-access-token");
+    expect(token).toBe(REFRESHED_ACCESS_TOKEN);
 
     const rows = engine
       .queryAudit({ secretId, eventType: AuditEventType.OAUTH_REFRESH })
@@ -947,7 +948,7 @@ describe("getOAuthAccessToken", () => {
       principal_id: "unregistered-reader",
       interface: "mcp",
     });
-    expect(token).toBe("refreshed-access-token");
+    expect(token).toBe(REFRESHED_ACCESS_TOKEN);
   });
 
   it("auto-refreshes when token is within 60s of expiry", async () => {
@@ -959,7 +960,7 @@ describe("getOAuthAccessToken", () => {
     );
 
     const token = await engine["getOAuthAccessToken"](secretId);
-    expect(token).toBe("refreshed-access-token");
+    expect(token).toBe(REFRESHED_ACCESS_TOKEN);
   });
 
   it("throws when token is expired and no refresh token", async () => {
@@ -1057,12 +1058,7 @@ describe("useSecret with OAuth", () => {
   });
 
   it("uses OAuth access token for HTTP injection (bearer)", async () => {
-    await engine.completeOAuthFlow(
-      secretId,
-      "bearer-token-value",
-      "refresh",
-      Date.now() + 3600_000,
-    );
+    await engine.completeOAuthFlow(secretId, BEARER_ACCESS_TOKEN, "refresh", Date.now() + 3600_000);
 
     const response = await engine.useSecret("secret://use-test", {
       type: "http",
@@ -1157,7 +1153,7 @@ describe("useSecret with OAuth", () => {
 
     // Verify the refresh actually happened by checking the stored token
     const token = await engine["getOAuthAccessToken"](secretId);
-    expect(token).toBe("refreshed-access-token");
+    expect(token).toBe(REFRESHED_ACCESS_TOKEN);
   });
 });
 

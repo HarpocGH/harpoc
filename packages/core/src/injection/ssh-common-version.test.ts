@@ -5,8 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
-import { resolveExecutable } from "./allowlist.js";
-import { resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
+import { nativeSsh } from "./__fixtures__/native-ssh-client.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { baseSshEnv } from "./ssh-common.js";
 import {
@@ -20,13 +19,7 @@ import {
 
 // A Git-Bash PATH resolves Git's MSYS ssh first, which reads as absent: on win32 the
 // native client is taken by its path, as ssh-live-auth.test.ts takes it.
-const SSH =
-  process.platform === "win32"
-    ? (resolveExecutable(
-        join(process.env.SystemRoot ?? "C:\\Windows", "System32", "OpenSSH", "ssh.exe"),
-        [],
-      ) ?? resolveNativeSshClient("ssh"))
-    : resolveNativeSshClient("ssh");
+const SSH = nativeSsh();
 
 const BELOW_FLOOR = "OpenSSH_8.0p1, OpenSSL 1.1.1k";
 const AT_FLOOR = "OpenSSH_8.4p1 Debian-5+deb11u7, OpenSSL 1.1.1w  11 Sep 2023";

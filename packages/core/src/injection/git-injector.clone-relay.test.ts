@@ -17,10 +17,11 @@ import type { GitAction, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import { startGitSmartHttp } from "./__fixtures__/git-smart-http.js";
 import type { Listener } from "./__fixtures__/git-smart-http.js";
+import { inDirectory, url as listenerUrl } from "./__fixtures__/git-suite.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { GitInjector } from "./git-injector.js";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { expectAbsent, expectVaultError, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
 /**
  * S1 (C1.2 fix round 1, F-1): a clone's credential-bearing steps run against a
@@ -61,7 +62,7 @@ describeGit("Git clone through the relay — today's clone semantics on real git
     return execFileSync(GIT as string, args, { cwd, env: gitEnv, encoding: "utf8" });
   }
 
-  const url = (name: string) => `http://127.0.0.1:${String(server.port)}/${name}`;
+  const url = (name: string) => listenerUrl(server.port, name);
 
   function policy(): InjectionPolicy {
     return {
@@ -109,16 +110,7 @@ describeGit("Git clone through the relay — today's clone semantics on real git
     root = mkdtempSync(join(tmpdir(), "harpoc-git-clone-relay-"));
     const emptyConfig = join(root, "empty.gitconfig");
     writeFileSync(emptyConfig, "");
-    gitEnv = {
-      ...process.env,
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: emptyConfig,
-      GIT_TERMINAL_PROMPT: "0",
-      GIT_AUTHOR_NAME: "harpoc-test",
-      GIT_AUTHOR_EMAIL: "test@example.com",
-      GIT_COMMITTER_NAME: "harpoc-test",
-      GIT_COMMITTER_EMAIL: "test@example.com",
-    };
+    gitEnv = gitTestEnv(emptyConfig);
     srv = join(root, "srv");
     mkdirSync(srv);
     seed(join(root, "seed"), "sha1");
@@ -166,14 +158,7 @@ describeGit("Git clone through the relay — today's clone semantics on real git
   });
 
   it("without working_directory: the directory git names after the URL, origin the real URL, the remote's HEAD branch checked out, every branch and the tag", async () => {
-    const savedCwd = process.cwd();
-    process.chdir(out);
-    let result;
-    try {
-      result = await clone("repo.git", {});
-    } finally {
-      process.chdir(savedCwd);
-    }
+    const result = await inDirectory(out, () => clone("repo.git", {}));
     expectAbsent(JSON.stringify(result), TOKEN);
     expect(result.exit_code, result.stderr).toBe(0);
     expect(readdirSync(out)).toEqual(["repo"]);
@@ -264,14 +249,9 @@ describeGit("Git clone through the relay — today's clone semantics on real git
   });
 
   it("a relative destination is cloned below the process's directory, and git's output names the resolved path", async () => {
-    const savedCwd = process.cwd();
-    process.chdir(out);
-    let result;
-    try {
-      result = await clone("repo.git", { working_directory: "relative-clone" });
-    } finally {
-      process.chdir(savedCwd);
-    }
+    const result = await inDirectory(out, () =>
+      clone("repo.git", { working_directory: "relative-clone" }),
+    );
     expect(result.exit_code, result.stderr).toBe(0);
     const resolved = join(realpathSync.native(out), "relative-clone");
     expect(result.stderr).toContain(`Cloning into '${resolved}'...`);

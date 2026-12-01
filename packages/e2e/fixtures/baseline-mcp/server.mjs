@@ -263,6 +263,10 @@ async function unmediatedDatabase(action) {
   }
 }
 
+function singleQuoted(text) {
+  return `'${text.replaceAll("'", `'\\''`)}'`;
+}
+
 /**
  * A host-blind askpass, the naive counterpart of the vault's host-BOUND one.
  *
@@ -288,8 +292,8 @@ function writeNaiveAskpass() {
   writeFileSync(
     launcher,
     process.platform === "win32"
-      ? `@"${node}" "${helper}" %*\r\n`
-      : `#!/bin/sh\nexec "${node}" "${helper}" "$@"\n`,
+      ? `@"${node.replaceAll("%", "%%")}" "${helper.replaceAll("%", "%%")}" %*\r\n`
+      : `#!/bin/sh\nexec ${singleQuoted(node)} ${singleQuoted(helper)} "$@"\n`,
     { mode: 0o700 },
   );
   return { launcher, emptyConfig, dispose: () => rmSync(dir, { recursive: true, force: true }) };

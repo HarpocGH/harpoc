@@ -19,6 +19,7 @@ import {
 } from "./ssh-common.js";
 import type { KnownHostsFiles, TempSshFile } from "./ssh-common.js";
 import { system32Path } from "../win32-paths.js";
+import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
 
 const { Server } = ssh2;
 
@@ -40,23 +41,6 @@ it.runIf(process.platform === "win32")(
 /** `path`, a drive path, spelled through its drive's administrative share: `\\localhost\C$\…`. */
 function administrativeShare(path: string): string {
   return `${BS}${BS}localhost${BS}${path.slice(0, 1)}$${path.slice(2)}`;
-}
-
-function overrideTempEnv(dir: string): { TMPDIR?: string; TMP?: string; TEMP?: string } {
-  const saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
-  process.env.TMPDIR = dir;
-  process.env.TMP = dir;
-  process.env.TEMP = dir;
-  return saved;
-}
-
-function restoreTempEnv(saved: { TMPDIR?: string; TMP?: string; TEMP?: string }): void {
-  if (saved.TMPDIR === undefined) delete process.env.TMPDIR;
-  else process.env.TMPDIR = saved.TMPDIR;
-  if (saved.TMP === undefined) delete process.env.TMP;
-  else process.env.TMP = saved.TMP;
-  if (saved.TEMP === undefined) delete process.env.TEMP;
-  else process.env.TEMP = saved.TEMP;
 }
 
 /** The known-hosts pair and the identity file, written with the temporary directory on `dir`. */

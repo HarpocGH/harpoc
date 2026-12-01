@@ -96,7 +96,7 @@ describe("IMAP DNS-rebinding pinning", () => {
       () =>
         new ImapInjector().run(
           action,
-          "imapuser:imappass",
+          IMAP_VALUE,
           injectionPolicyInputSchema.parse({ host_allowlist: [PIN.address] }),
           { tls: { ca: getFixtureCaPem() } },
           undefined,

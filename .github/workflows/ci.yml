@@ -170,7 +170,7 @@ jobs:
       - name: Test (Windows, native OpenSSH client required for the ssh-live tier)
         if: runner.os == 'Windows'
         env:
-          HARPOC_REQUIRE_PLATFORM_TESTS: ssh-live
+          HARPOC_REQUIRE_PLATFORM_TESTS: ssh-live,job-wrapper
           HARPOC_SERIES_FILE: ${{ runner.temp }}/harpoc-series.md
         run: pnpm test
       # The three CI series lines (the listing warm-up, the two DPAPI cases)

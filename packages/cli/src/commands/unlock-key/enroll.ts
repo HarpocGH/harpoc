@@ -1,47 +1,11 @@
-import { lstatSync, statSync } from "node:fs";
 import { userInfo } from "node:os";
-import { dirname, resolve } from "node:path";
 import type { Command } from "commander";
 import { VaultError } from "@harpoc/shared";
 import { wipeBuffer, writeUnlockKeyDpapi, writeUnlockKeyFile } from "@harpoc/core";
 import { createEngine, resolveVaultDir } from "../../utils/vault-loader.js";
 import { promptPassword } from "../../utils/prompt.js";
 import { handleError, printSuccess } from "../../utils/output.js";
-
-/**
- * `--out`'s checks, before the password prompt: the enrolment replaces the slot before the key is
- * written, so a path that cannot take the key must be refused while nothing has changed. A value
- * Commander took from the next flag, an empty path, a missing directory and an existing entry (the
- * key goes to a new file only) are refused INVALID_INPUT; the writer's exclusive create stays the
- * guard against a file appearing in between.
- */
-export function assertUnlockKeyOut(out: string): void {
-  if (out.trim() === "") throw VaultError.invalidInput("--out: empty path");
-  if (out.startsWith("-")) {
-    throw VaultError.invalidInput(
-      "--out: a flag, not a path (give a path that starts with a dash as ./-name)",
-    );
-  }
-  const parent = dirname(resolve(out));
-  let isDirectory = false;
-  try {
-    isDirectory = statSync(parent).isDirectory();
-  } catch {
-    // Refused below with the path, never the errno's text.
-  }
-  if (!isDirectory) throw VaultError.invalidInput(`--out: no such directory: ${parent}`);
-  let exists: boolean;
-  try {
-    exists = lstatSync(out, { throwIfNoEntry: false }) !== undefined;
-  } catch {
-    throw VaultError.invalidInput(`--out: cannot check ${out} (is its directory searchable?)`);
-  }
-  if (exists) {
-    throw VaultError.invalidInput(
-      `--out: ${out} exists; the unlock key is written to a new file only`,
-    );
-  }
-}
+import { assertNewOutFile } from "../../utils/out-file.js";
 
 /**
  * `--dpapi` seals under the account running the command, so it exists on Windows alone; refused
@@ -73,7 +37,10 @@ export function registerUnlockKeyEnrollCommand(unlockKey: Command): void {
       const vaultDir = resolveVaultDir(cmd.optsWithGlobals().vaultDir);
       try {
         if (options.dpapi === true) assertDpapiPlatform();
-        assertUnlockKeyOut(options.out);
+        // Checked before the password prompt: the enrolment replaces the slot before the key is
+        // written, so a path that cannot take the key must be refused while nothing has changed;
+        // the writer's exclusive create stays the guard against a file appearing in between.
+        assertNewOutFile(options.out, "unlock key");
         const password = await promptPassword();
         const engine = createEngine(vaultDir);
         try {

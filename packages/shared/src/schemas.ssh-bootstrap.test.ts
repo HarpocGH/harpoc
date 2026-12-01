@@ -17,13 +17,13 @@ const SK_KEY =
   "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIEINLyuDfy3/jy8/r3dZMETntyjcGo9rV7Bi3GNUlp60AAAABHNzaDo=";
 
 const COMMAND = { type: "ssh", host: "h", user: "u", command: "id" };
-const BOOT = {
+const BOOT_WITHOUT_KEY = {
   type: "ssh",
   operation: "bootstrap",
   host: "h1.example",
   user: "ubuntu",
-  public_key: KEY_A,
 };
+const BOOT = { ...BOOT_WITHOUT_KEY, public_key: KEY_A };
 
 const HOST_KEY_TEXT =
   "Invalid host key: one of ssh-ed25519, ecdsa-sha2-nistp256, ecdsa-sha2-nistp384, ecdsa-sha2-nistp521, ssh-rsa, one space and its base64 key, nothing else";
@@ -57,7 +57,7 @@ const REFUSED_BOOTSTRAPS: Array<[string, Record<string, unknown>, string]> = [
   ["with timeout_ms", { ...BOOT, timeout_ms: 5 }, '<root>: Unrecognized key: "timeout_ms"'],
   [
     "without public_key",
-    { ...BOOT, public_key: undefined },
+    BOOT_WITHOUT_KEY,
     "public_key: Invalid input: expected string, received undefined",
   ],
   [

@@ -17,4 +17,4 @@ export function isEncryptedPrivateKeyPem(pem: string): boolean {
  * paths (D3, Phase 10). One constant so the surfaces cannot drift apart.
  */
 export const ENCRYPTED_KEY_IMPORT_REFUSAL =
-  "private_key_pem is passphrase-protected — decrypt it first or import via 'harpoc cert import', which prompts for the passphrase (D3)";
+  "private_key_pem is passphrase-protected — decrypt it first or import via 'harpoc cert import', which prompts for the passphrase";

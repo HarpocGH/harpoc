@@ -2,7 +2,7 @@
  * Where a value appears in text that may carry it under any valid JSON string
  * escaping.
  *
- * A SEPARATE implementation from the vault's `redactEscapeTolerant`, on purpose
+ * A SEPARATE implementation from the vault's `findEscapeTolerant`, on purpose
  * (decision D2). The measurement's job is to be able to falsify the product: if
  * the harness scanned with the vault's own matcher, every `BLOCKED` verdict for
  * this class would be true by construction, which is exactly how the V8-only

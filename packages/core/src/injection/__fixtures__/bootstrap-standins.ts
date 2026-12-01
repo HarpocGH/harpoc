@@ -55,15 +55,23 @@ const ID: readonly string[] = [
 const STAND_IN_DIR = /^[A-Za-z0-9._/-]+$/;
 const SCRIPT_DEADLINE_MS = 20_000;
 
+function refuseStandInDir(dir: string): void {
+  if (!STAND_IN_DIR.test(dir)) {
+    throw new Error("stand-ins: the directory holds a character outside A-Z a-z 0-9 . _ / -");
+  }
+}
+
+export function drawKeyLine(): string {
+  return `ssh-ed25519 ${randomBytes(51).toString("base64")}`;
+}
+
 /**
  * The constant with three of its texts replaced — the `PATH`, the drop-in directory and the main
  * sudoers file's path —, so that it runs against the stand-ins in `dir`:
  * each text must occur as often as the constant has it, and nothing under `/etc/` may be left.
  */
 export function standInCommand(command: string, dir: string): string {
-  if (!STAND_IN_DIR.test(dir)) {
-    throw new Error("stand-ins: the directory holds a character outside A-Z a-z 0-9 . _ / -");
-  }
+  refuseStandInDir(dir);
   const replacements: readonly [string, number, string][] = [
     ["PATH=/usr/sbin:/usr/bin:/sbin:/bin;", 2, `PATH=${dir}/bin:/usr/sbin:/usr/bin:/sbin:/bin;`],
     ["D=/etc/sudoers.d;", 1, `D=${dir}/sudoers.d;`],
@@ -98,6 +106,7 @@ export interface BootstrapStandIns {
 
 /** A directory of its own with the stand-in `sudo`, `visudo` and `id`, a home and a drop-in directory. */
 export function makeBootstrapStandIns(): BootstrapStandIns {
+  refuseStandInDir(join(realpathSync(tmpdir()), "harpoc-bootstrap-"));
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "harpoc-bootstrap-")));
   const home = join(dir, "home");
   const sudoersDir = join(dir, "sudoers.d");
@@ -149,19 +158,25 @@ export function runBootstrapScript(
   home: string,
   stdin: Buffer,
   startup?: string,
+  { deadlineMs = SCRIPT_DEADLINE_MS }: { deadlineMs?: number } = {},
 ): Promise<{ stdout: string; stderr: string; code: number | null }> {
   return new Promise((resolve, reject) => {
     const child = spawn("/bin/sh", ["-c", (startup ?? "") + command], {
       env: { HOME: home, PATH: "/nonexistent" },
       stdio: "pipe",
+      detached: true,
     });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let late = false;
     const deadline = setTimeout(() => {
       late = true;
-      child.kill("SIGKILL");
-    }, SCRIPT_DEADLINE_MS);
+      try {
+        process.kill(-(child.pid as number), "SIGKILL");
+      } catch {
+        child.kill("SIGKILL");
+      }
+    }, deadlineMs);
     child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
     child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
     child.on("error", (err) => {
@@ -171,7 +186,7 @@ export function runBootstrapScript(
     child.on("close", (code) => {
       clearTimeout(deadline);
       if (late) {
-        reject(new Error(`the bootstrap script ran past ${String(SCRIPT_DEADLINE_MS)} ms`));
+        reject(new Error(`the bootstrap script ran past ${String(deadlineMs)} ms`));
         return;
       }
       resolve({

@@ -8,7 +8,7 @@
  * own failure is the expected result, the listener's record is the assertion.
  */
 import { readFileSync } from "node:fs";
-import { delimiter, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ssh2 from "ssh2";
 import type { ParsedKey, Server as SshServer } from "ssh2";
@@ -16,14 +16,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import type { ConnectionConfig, GitAction, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger, AuditLogOptions } from "../audit/audit-logger.js";
-import { controlledPathDirs } from "./allowlist.js";
-import { resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
+import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { generateEd25519HostKeys } from "./__fixtures__/ssh2-host-keys.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { GitInjector } from "./git-injector.js";
 import { EphemeralSshAgent } from "./ssh-agent/index.js";
-import { system32Path } from "../win32-paths.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
 const { Server, utils } = ssh2;
@@ -31,13 +29,7 @@ const { Server, utils } = ssh2;
 // The injector resolves ssh for GIT_SSH_COMMAND against the process PATH; on
 // Windows only the native Win32-OpenSSH client reaches the agent's named pipe,
 // so its directory leads the PATH (as in git-injector.spawn.test.ts).
-if (process.platform === "win32") {
-  const nativeSshDir = system32Path("OpenSSH");
-  process.env.PATH = [
-    nativeSshDir,
-    ...controlledPathDirs().filter((d) => d.toLowerCase() !== nativeSshDir.toLowerCase()),
-  ].join(delimiter);
-}
+preferNativeSsh();
 
 const GIT = resolveSupportedGit();
 const SSH = resolveNativeSshClient("ssh");

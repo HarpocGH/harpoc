@@ -12,7 +12,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectVaultError, gitEnv } from "@harpoc/test-utils";
+import { HEAD_REF } from "./__fixtures__/git-suite.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import type { LocalPathInput } from "./local-path.js";
@@ -26,7 +27,6 @@ vi.mock("./local-path-git.js", async (importOriginal) => {
 
 const GIT = resolveSupportedGit();
 const WIN32 = process.platform === "win32";
-const HEAD_REF = "ref: refs/heads/main\n";
 const NOT_ALLOWED = { refusal: "not_allowed" };
 const NOT_LISTED_ERROR = {
   code: ErrorCode.LOCAL_PATH_NOT_ALLOWED,
@@ -321,16 +321,7 @@ describe.skipIf(GIT === null)(
       mkdirSync(base);
       const emptyConfig = at("empty.gitconfig");
       writeFileSync(emptyConfig, "");
-      const env: NodeJS.ProcessEnv = {
-        ...process.env,
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: emptyConfig,
-        GIT_TERMINAL_PROMPT: "0",
-        GIT_AUTHOR_NAME: "harpoc-test",
-        GIT_AUTHOR_EMAIL: "test@example.com",
-        GIT_COMMITTER_NAME: "harpoc-test",
-        GIT_COMMITTER_EMAIL: "test@example.com",
-      };
+      const env: NodeJS.ProcessEnv = gitEnv(emptyConfig);
       const git = (cwd: string, ...args: string[]): void => {
         execFileSync(GIT as string, args, { cwd, env, stdio: "ignore", timeout: 30_000 });
       };

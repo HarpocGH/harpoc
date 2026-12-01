@@ -108,6 +108,8 @@ describe("oauth connect e2e (real engine, real OAuthManager, loopback fake provi
     spies.restore();
   });
 
+  // This row ran past cli's 30 s on the windows-latest Node 24 leg (ci.yml run 45635077468), so the
+  // budget is 120 s.
   it("authorization_code end-to-end: the printed URL drives the callback and the secret goes ACTIVE", async () => {
     await run([
       "e2e-auth",
@@ -143,7 +145,7 @@ describe("oauth connect e2e (real engine, real OAuthManager, loopback fake provi
     } finally {
       await verify.destroy();
     }
-  });
+  }, 120_000);
 
   it("device flow with an immediate grant: prints the user code, waits, secret ACTIVE", async () => {
     deviceHandler = (_req, res) => {

@@ -76,18 +76,18 @@ describe("isNormalRemotePath", () => {
   });
 
   it.each([
-    ["U+00AD, a soft hyphen", "­"],
-    ["U+061C, the Arabic letter mark", "؜"],
-    ["U+180E, the Mongolian vowel separator", "᠎"],
-    ["U+200B, a zero-width space", "​"],
-    ["U+202E, the right-to-left override", "‮"],
-    ["U+2060, the word joiner", "⁠"],
-    ["U+2066, a directional isolate", "⁦"],
-    ["U+206A, a deprecated format character", "⁪"],
-    ["U+FEFF, a byte order mark", "﻿"],
+    ["U+00AD, a soft hyphen", "\u{00ad}"],
+    ["U+061C, the Arabic letter mark", "\u{061c}"],
+    ["U+180E, the Mongolian vowel separator", "\u{180e}"],
+    ["U+200B, a zero-width space", "\u{200b}"],
+    ["U+202E, the right-to-left override", "\u{202e}"],
+    ["U+2060, the word joiner", "\u{2060}"],
+    ["U+2066, a directional isolate", "\u{2066}"],
+    ["U+206A, a deprecated format character", "\u{206a}"],
+    ["U+FEFF, a byte order mark", "\u{feff}"],
     ["U+E0041, a tag character", "\u{e0041}"],
-    ["U+2028, the line separator", " "],
-    ["U+2029, the paragraph separator", " "],
+    ["U+2028, the line separator", "\u{2028}"],
+    ["U+2029, the paragraph separator", "\u{2029}"],
   ])(
     "refuses a format character and a line or paragraph separator anywhere: %s",
     (_label, char) => {

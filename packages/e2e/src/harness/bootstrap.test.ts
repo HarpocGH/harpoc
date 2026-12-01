@@ -1,4 +1,4 @@
-import { describe, it, expect, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,19 +16,31 @@ const RECOVERY = "run: pnpm --filter @harpoc/e2e bootstrap";
 const KEY_BODY = randomBytes(51).toString("base64");
 
 describe("the sshd-bootstrap fixture's readers", () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "harpoc-e2e-bootstrap-")));
-  const empty = join(root, "empty");
-  const full = join(root, "full");
-  mkdirSync(empty);
-  mkdirSync(full);
-  const password = randomBytes(18).toString("base64url");
-  writeFileSync(join(full, "password"), password);
-  writeFileSync(join(full, "hostkey_ed25519.pub"), `ssh-ed25519 ${KEY_BODY} harpoc-e2e-hostkey\n`);
-  writeFileSync(join(full, "agent_ed25519.pub"), `ssh-ed25519 ${KEY_BODY}\tharpoc-e2e-agent\n`);
-  writeFileSync(join(full, "agent_ed25519"), "-----BEGIN OPENSSH PRIVATE KEY-----\n");
+  let root: string | undefined;
+  let empty: string;
+  let full: string;
+  let password: string;
+
+  beforeAll(() => {
+    root = realpathSync(mkdtempSync(join(tmpdir(), "harpoc-e2e-bootstrap-")));
+    empty = join(root, "empty");
+    full = join(root, "full");
+    mkdirSync(empty);
+    mkdirSync(full);
+    password = randomBytes(18).toString("base64url");
+    writeFileSync(join(full, "password"), password);
+    writeFileSync(
+      join(full, "hostkey_ed25519.pub"),
+      `ssh-ed25519 ${KEY_BODY} harpoc-e2e-hostkey\n`,
+    );
+    writeFileSync(join(full, "agent_ed25519.pub"), `ssh-ed25519 ${KEY_BODY}\tharpoc-e2e-agent\n`);
+    writeFileSync(join(full, "agent_ed25519"), "-----BEGIN OPENSSH PRIVATE KEY-----\n");
+  });
 
   afterAll(() => {
-    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    if (root !== undefined) {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   });
 
   it.each([

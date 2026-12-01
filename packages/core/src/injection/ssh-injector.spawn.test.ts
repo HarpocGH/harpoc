@@ -11,21 +11,20 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, join, posix } from "node:path";
+import { basename, dirname, join, posix } from "node:path";
 import type { Mock } from "vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionConfig, InjectionPolicy, SshAction } from "@harpoc/shared";
 import { ErrorCode, maxUnixSocketPathBytes, VaultError } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
-import { controlledPathDirs } from "./allowlist.js";
 import { agentSocketAccepts } from "./__fixtures__/agent-socket.js";
-import { resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
+import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { spawnCaptured } from "./spawn-captured.js";
 import type { SpawnCapturedResult } from "./spawn-captured.js";
 import { writeIdentityFile } from "./ssh-common.js";
 import { SshInjector } from "./ssh-injector.js";
-import { system32Path } from "../win32-paths.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
 
 vi.mock("./spawn-captured.js", () => ({ spawnCaptured: vi.fn() }));
 vi.mock("./ssh-common.js", async (importOriginal) => {
@@ -42,13 +41,7 @@ const { writeIdentityFile: realWriteIdentityFile } =
 // before any spawn (D58). The ssh injector resolves the bare name against the process
 // PATH itself, so the native directory has to lead there, not only in the allowlist
 // entry this suite pins (ssh-live-auth.test.ts pins the same client for the same reason).
-if (process.platform === "win32") {
-  const nativeSshDir = system32Path("OpenSSH");
-  process.env.PATH = [
-    nativeSshDir,
-    ...controlledPathDirs().filter((d) => d.toLowerCase() !== nativeSshDir.toLowerCase()),
-  ].join(delimiter);
-}
+preferNativeSsh();
 
 const SSH = resolveNativeSshClient("ssh");
 // Skipped where no native ssh client resolves (an MSYS/Cygwin build reads as absent).
@@ -119,23 +112,6 @@ function quotedPath(path: string): string {
 function optionValue(args: string[], name: string): string {
   const word = args.find((a) => a.startsWith(`${name}="`)) ?? "";
   return word.slice(name.length + 2, -1);
-}
-
-function overrideTempEnv(dir: string): { TMPDIR?: string; TMP?: string; TEMP?: string } {
-  const saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
-  process.env.TMPDIR = dir;
-  process.env.TMP = dir;
-  process.env.TEMP = dir;
-  return saved;
-}
-
-function restoreTempEnv(saved: { TMPDIR?: string; TMP?: string; TEMP?: string }): void {
-  if (saved.TMPDIR === undefined) delete process.env.TMPDIR;
-  else process.env.TMPDIR = saved.TMPDIR;
-  if (saved.TMP === undefined) delete process.env.TMP;
-  else process.env.TMP = saved.TMP;
-  if (saved.TEMP === undefined) delete process.env.TEMP;
-  else process.env.TEMP = saved.TEMP;
 }
 
 // Positive-path assertions on the spawned ssh command (code review 2026-07-07,

@@ -1,22 +1,14 @@
 import { randomBytes, randomInt } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  CallerContext,
-  InjectionPolicy,
-  InjectionPolicyInput,
-  RateLimiter,
-  RenderEntry,
-  UseSecretAction,
-} from "@harpoc/shared";
+import type { InjectionPolicyInput, RenderEntry, UseSecretAction } from "@harpoc/shared";
 import {
   AuditEventType,
   ErrorCode,
   injectionPolicyInputSchema,
-  PrincipalType,
   VaultError,
   vaultText,
 } from "@harpoc/shared";
@@ -29,23 +21,38 @@ import {
   retainDecryptedValues,
   storeInjectionPolicyBlob,
 } from "./__fixtures__/engine-seams.js";
-import { resolveNativeSshClient } from "./injection/__fixtures__/native-ssh-client.js";
+import {
+  preferNativeSsh,
+  resolveNativeSshClient,
+} from "./injection/__fixtures__/native-ssh-client.js";
 import { approval, ENTRY, ENTRY_ONE, keyPolicy } from "./injection/__fixtures__/render-entries.js";
 import { BLOCK, BOOT } from "./injection/__fixtures__/ssh-public-keys.js";
-import { controlledPathDirs } from "./injection/allowlist.js";
 import type { RenderPlan, RenderRun, RenderSpawnFields } from "./injection/sftp-render.js";
 import { runRender } from "./injection/sftp-render.js";
 import { spawnDuplex } from "./injection/spawn-captured.js";
 import { EphemeralSshAgent } from "./injection/ssh-agent/index.js";
 import type { SecretManager } from "./secrets/secret-manager.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
-import type {
-  RenderSpawnAuditKeyRecord,
-  SftpRenderSeam,
-  SshBootstrapSeam,
-} from "./vault-engine.js";
+import type { RenderSpawnAuditKeyRecord, SshBootstrapSeam } from "./vault-engine.js";
 import { VaultEngine } from "./vault-engine.js";
-import { system32Path } from "./win32-paths.js";
+import {
+  agent,
+  allZero,
+  API,
+  BOT,
+  bytes,
+  DB,
+  deferred,
+  draw,
+  grant,
+  HOOK_TIMEOUT_MS,
+  internals,
+  KEY,
+  quiet,
+  RESULT,
+  SLOTS,
+} from "./__fixtures__/render-suite.js";
+import { overrideTempEnv, restoreTempEnv } from "./injection/__fixtures__/temp-env.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -57,13 +64,7 @@ vi.mock("./injection/spawn-captured.js", async (importOriginal) => {
 
 // From step 2.3 on a render resolves `ssh` as the product does; on Windows only the native
 // Win32-OpenSSH client is accepted, so its directory leads the PATH. A host without one skips.
-if (process.platform === "win32") {
-  const nativeSshDir = system32Path("OpenSSH");
-  process.env.PATH = [
-    nativeSshDir,
-    ...controlledPathDirs().filter((d) => d.toLowerCase() !== nativeSshDir.toLowerCase()),
-  ].join(delimiter);
-}
+preferNativeSsh();
 const SSH = resolveNativeSshClient("ssh");
 const itSsh = it.skipIf(SSH === null);
 
@@ -78,12 +79,6 @@ const KEY_PEM = readFileSync(
   "utf8",
 );
 
-const KEY = "secret://deploy-key";
-const BOT = "secret://bot-token";
-const API = "secret://api-key";
-const DB = "secret://db-pass";
-const SLOTS = [BOT, API, DB];
-const RESULT = { type: "sftp_render", status: "written" };
 const ISO = { network_isolation: false, fs_isolation: false };
 const REST = { interface: "rest" };
 const R0 = { context: "sftp", operation: "render" };
@@ -133,19 +128,6 @@ let keyId: string;
 let ids: Record<string, string>;
 let values: Record<string, string>;
 
-interface EngineInternals {
-  secretManager: SecretManager;
-  store: SqliteStore;
-  sftpRender: SftpRenderSeam;
-  renderHolds: Set<string>;
-  renderSlotLimiter: RateLimiter;
-  loadInjectionPolicy: (s: unknown, secretId: string) => InjectionPolicy;
-}
-
-function internals(): EngineInternals {
-  return engine as unknown as EngineInternals;
-}
-
 function unparsed(value: unknown): UseSecretAction {
   return value as UseSecretAction;
 }
@@ -154,58 +136,12 @@ function render(fields: Record<string, unknown> = {}): UseSecretAction {
   return unparsed({ type: "sftp", operation: "render", entry: "env", ...fields });
 }
 
-function agent(id: string, extra: Partial<CallerContext> = {}): CallerContext {
-  return { principal_type: "agent", principal_id: id, interface: "rest", ...extra };
-}
-
 const ALICE = agent("alice");
-
-function draw(): string {
-  return randomBytes(18).toString("hex");
-}
-
-function bytes(text: string): Uint8Array {
-  return new Uint8Array(Buffer.from(text, "utf8"));
-}
 
 /** A word of `text` that the render's redaction list would hold: letters alone, three or more. */
 function word(text: string): string {
   const words = text.split(/[^A-Za-z]+/).filter((w) => w.length >= 3);
   return words[randomInt(words.length)] as string;
-}
-
-function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
-  let resolve: (value: T) => void = () => undefined;
-  const promise = new Promise<T>((settle) => {
-    resolve = settle;
-  });
-  return { promise, resolve };
-}
-
-function quiet<T>(promise: Promise<T>): Promise<T> {
-  promise.catch(() => undefined);
-  return promise;
-}
-
-function allZero(array: Uint8Array): boolean {
-  return array.every((byte) => byte === 0);
-}
-
-function overrideTempEnv(dir: string): { TMPDIR?: string; TMP?: string; TEMP?: string } {
-  const saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
-  process.env.TMPDIR = dir;
-  process.env.TMP = dir;
-  process.env.TEMP = dir;
-  return saved;
-}
-
-function restoreTempEnv(saved: { TMPDIR?: string; TMP?: string; TEMP?: string }): void {
-  if (saved.TMPDIR === undefined) delete process.env.TMPDIR;
-  else process.env.TMPDIR = saved.TMPDIR;
-  if (saved.TMP === undefined) delete process.env.TMP;
-  else process.env.TMP = saved.TMP;
-  if (saved.TEMP === undefined) delete process.env.TEMP;
-  else process.env.TEMP = saved.TEMP;
 }
 
 async function makeSecret(handle: string, value: string): Promise<string> {
@@ -214,13 +150,6 @@ async function makeSecret(handle: string, value: string): Promise<string> {
   const project = rest.includes("/") ? rest.slice(0, rest.indexOf("/")) : undefined;
   await engine.createSecret({ name, project, type: "api_key", value: bytes(value) });
   return engine.resolveSecretId(handle);
-}
-
-function grant(secretId: string, principalId: string, permissions: ("use" | "read")[]): void {
-  engine.grantPolicy(
-    { secretId, principalType: PrincipalType.AGENT, principalId, permissions },
-    "test",
-  );
 }
 
 /** Each slot approves each of `entries` on the key `of`, beside what `extra` sets. */
@@ -293,7 +222,7 @@ function expectFailedRows(key: Record<string, unknown>, slotErrors: Record<strin
 function onDecrypt(
   hook: (handle: string, decrypt: () => Promise<Uint8Array>) => Promise<Uint8Array>,
 ): { handles: string[]; retained: Uint8Array[] } {
-  const manager = internals().secretManager;
+  const manager = internals(engine).secretManager;
   const decrypt = manager.getSecretValue.bind(manager);
   const seen = { handles: [] as string[], retained: [] as Uint8Array[] };
   manager.getSecretValue = async (...args: Parameters<SecretManager["getSecretValue"]>) => {
@@ -317,7 +246,7 @@ function craft(handle: string, crafted: () => Uint8Array) {
 
 /** From now on, the `nth` audit insert throws; every other one is written. */
 function failAuditInsert(nth: number): void {
-  const live = internals().store;
+  const live = internals(engine).store;
   const insert = live.insertAuditEvent.bind(live);
   let calls = 0;
   vi.spyOn(live, "insertAuditEvent").mockImplementation(
@@ -346,10 +275,6 @@ function expectNoValue(texts: string[]): void {
   }
 }
 
-// The engine-building hook ran past core's 30 s on the loaded windows-latest Node 24 leg (ci.yml
-// run 45594869586).
-const HOOK_TIMEOUT_MS = 120_000;
-
 beforeEach(async () => {
   tempDir = join(tmpdir(), `harpoc-render-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   mkdirSync(tempDir, { recursive: true });
@@ -364,7 +289,7 @@ beforeEach(async () => {
   for (const handle of SLOTS) ids[handle] = await makeSecret(handle, values[handle] as string);
   await keyEntries([ENTRY]);
   registerAgents(engine, "alice", "bob");
-  for (const id of Object.values(ids)) grant(id, "alice", ["use"]);
+  for (const id of Object.values(ids)) grant(engine, id, "alice", ["use"]);
 }, HOOK_TIMEOUT_MS);
 
 afterEach(async () => {
@@ -375,7 +300,7 @@ afterEach(async () => {
 
 describe("the engine's render seam", () => {
   it("holds the injector's run and the render's version read", async () => {
-    const seam = internals().sftpRender;
+    const seam = internals(engine).sftpRender;
     expect(Object.keys(seam).sort()).toStrictEqual(["refuseOldClient", "run"]);
     expect(seam.run).toBe(runRender);
     const err = await expectVaultError(
@@ -388,7 +313,7 @@ describe("the engine's render seam", () => {
 
 describe("useSecret — a render's door and the handle's own ladder", () => {
   it("a render with a host is refused at the door without a row", async () => {
-    const resolve = vi.spyOn(internals().secretManager, "resolveHandle");
+    const resolve = vi.spyOn(internals(engine).secretManager, "resolveHandle");
     const before = nonReadAuditCount(engine);
 
     const err = await expectVaultError(
@@ -462,7 +387,7 @@ describe("useSecret — a render's door and the handle's own ladder", () => {
     async ({ arrange, as, action, code, row }) => {
       const calls = installRenderSeam(engine);
       await arrange();
-      const decrypt = vi.spyOn(internals().secretManager, "getSecretValue");
+      const decrypt = vi.spyOn(internals(engine).secretManager, "getSecretValue");
 
       const err = await expectVaultError(() => engine.useSecret(KEY, action, as), code);
 
@@ -523,7 +448,7 @@ describe("useSecret — a render's entry, before the hold (step 2)", () => {
 
   it("no entry of that name, also on a key without entries", async () => {
     const calls = installRenderSeam(engine);
-    const decrypt = vi.spyOn(internals().secretManager, "getSecretValue");
+    const decrypt = vi.spyOn(internals(engine).secretManager, "getSecretValue");
 
     const err = await expectVaultError(
       () => engine.useSecret(KEY, render({ entry: "nope" })),
@@ -573,7 +498,7 @@ describe("useSecret — a render's entry, before the hold (step 2)", () => {
       keyId,
       injectionPolicyInputSchema.parse({ ...keyPolicy([ENTRY]), host_allowlist: ["h2.example"] }),
     );
-    const decrypt = vi.spyOn(internals().secretManager, "getSecretValue");
+    const decrypt = vi.spyOn(internals(engine).secretManager, "getSecretValue");
 
     const err = await expectVaultError(
       () => engine.useSecret(KEY, render(), ALICE),
@@ -588,7 +513,7 @@ describe("useSecret — a render's entry, before the hold (step 2)", () => {
   itSsh("ssh not on command_allowlist", async () => {
     const calls = installRenderSeam(engine);
     await engine.setInjectionPolicy(KEY, { ...keyPolicy([ENTRY]), command_allowlist: [] });
-    const decrypt = vi.spyOn(internals().secretManager, "getSecretValue");
+    const decrypt = vi.spyOn(internals(engine).secretManager, "getSecretValue");
 
     const err = await expectVaultError(
       () => engine.useSecret(KEY, render(), ALICE),
@@ -609,7 +534,7 @@ describe("useSecret — a render's entry, before the hold (step 2)", () => {
       },
     });
     await engine.setInjectionPolicy(KEY, { ...keyPolicy([ENTRY]), env_allowlist: ["LANG"] });
-    const decrypt = vi.spyOn(internals().secretManager, "getSecretValue");
+    const decrypt = vi.spyOn(internals(engine).secretManager, "getSecretValue");
 
     const err = await expectVaultError(
       () => engine.useSecret(KEY, render(), ALICE),
@@ -626,8 +551,9 @@ describe("useSecret — a render's entry, before the hold (step 2)", () => {
     installRenderSeam(engine, undefined, {
       refuseOldClient: () => Promise.reject(VaultError.sshClientBelowFloor("8.3", "8.4", "render")),
     });
-    const stored = (policy: InjectionPolicyInput): void =>
+    const stored = (policy: InjectionPolicyInput): void => {
       storeInjectionPolicyBlob(engine, keyId, injectionPolicyInputSchema.parse(policy));
+    };
     const all = { ...keyPolicy([ENTRY]), host_allowlist: ["h2.example"], command_allowlist: [] };
 
     stored(all);
@@ -683,12 +609,12 @@ describe("useSecret — a render's entry, before the hold (step 2)", () => {
     "$what the stored schema would refuse is corruption, before any decrypt and without a row",
     async ({ entry, text }) => {
       const calls = installRenderSeam(engine);
-      const load = internals().loadInjectionPolicy.bind(engine);
-      vi.spyOn(internals(), "loadInjectionPolicy").mockImplementation((state, id) => {
+      const load = internals(engine).loadInjectionPolicy.bind(engine);
+      vi.spyOn(internals(engine), "loadInjectionPolicy").mockImplementation((state, id) => {
         const policy = load(state, id);
         return id === keyId ? { ...policy, render: { entries: [entry], approvals: [] } } : policy;
       });
-      const decrypt = vi.spyOn(internals().secretManager, "getSecretValue");
+      const decrypt = vi.spyOn(internals(engine).secretManager, "getSecretValue");
       const before = nonReadAuditCount(engine);
 
       const err = await expectVaultError(
@@ -725,7 +651,7 @@ describe("useSecret — one render per host, port and path (step 3)", () => {
     "a second render to one host, port and path is refused in flight, whatever the key and the entry",
     async () => {
       const keyTwo = await makeSecret(KEY_TWO, draw());
-      grant(keyTwo, "alice", ["use"]);
+      grant(engine, keyTwo, "alice", ["use"]);
       await engine.setInjectionPolicy(KEY_TWO, keyPolicy([ENTRY_TWO]));
       for (const handle of SLOTS) {
         await engine.setInjectionPolicy(handle, {
@@ -735,8 +661,8 @@ describe("useSecret — one render per host, port and path (step 3)", () => {
       const { calls, entered, release } = waitingRun("env");
       const first = quiet(engine.useSecret(KEY, render(), ALICE));
       await entered;
-      const resolve = vi.spyOn(internals().secretManager, "resolveHandle");
-      const decrypt = vi.spyOn(internals().secretManager, "getSecretValue");
+      const resolve = vi.spyOn(internals(engine).secretManager, "resolveHandle");
+      const decrypt = vi.spyOn(internals(engine).secretManager, "getSecretValue");
 
       const err = await expectVaultError(
         () => engine.useSecret(KEY_TWO, render({ entry: "env-two" }), ALICE),
@@ -891,7 +817,7 @@ describe("useSecret — one render per host, port and path (step 3)", () => {
       code: ErrorCode.RENDER_VALUE_UNSUPPORTED,
       arrange: () => {
         installRenderSeam(engine);
-        const manager = internals().secretManager;
+        const manager = internals(engine).secretManager;
         const real = manager.getSecretValue;
         craft(API, () => bytes(`${draw()}!`));
         return Promise.resolve(() => {
@@ -940,7 +866,7 @@ describe("useSecret — one render per host, port and path (step 3)", () => {
 
     await expectVaultError(() => engine.useSecret(KEY, render(), ALICE), code);
 
-    expect(internals().renderHolds.size).toBe(0);
+    expect(internals(engine).renderHolds.size).toBe(0);
     await restore();
     await expect(engine.useSecret(KEY, render(), ALICE)).resolves.toStrictEqual(RESULT);
   });
@@ -951,8 +877,8 @@ describe("useSecret — a render's decrypts (step 5)", () => {
     "decrypts the key, then each distinct slot once, and only after every slot was judged",
     async () => {
       installRenderSeam(engine);
-      const resolve = vi.spyOn(internals().secretManager, "resolveHandle");
-      const decrypt = vi.spyOn(internals().secretManager, "getSecretValue");
+      const resolve = vi.spyOn(internals(engine).secretManager, "resolveHandle");
+      const decrypt = vi.spyOn(internals(engine).secretManager, "getSecretValue");
 
       await expect(engine.useSecret(KEY, render(), ALICE)).resolves.toStrictEqual(RESULT);
 
@@ -982,9 +908,9 @@ describe("useSecret — a render's decrypts (step 5)", () => {
       await keyEntries([ENTRY, twice]);
       const content: Buffer[] = [];
       installRenderSeam(engine, copyContent(content));
-      const resolve = vi.spyOn(internals().secretManager, "resolveHandle");
-      const decrypt = vi.spyOn(internals().secretManager, "getSecretValue");
-      const charge = vi.spyOn(internals().renderSlotLimiter, "checkSecret");
+      const resolve = vi.spyOn(internals(engine).secretManager, "resolveHandle");
+      const decrypt = vi.spyOn(internals(engine).secretManager, "getSecretValue");
+      const charge = vi.spyOn(internals(engine).renderSlotLimiter, "checkSecret");
 
       await expect(engine.useSecret(KEY, render({ entry: "twice" }), ALICE)).resolves.toStrictEqual(
         RESULT,
@@ -1092,7 +1018,7 @@ describe("useSecret — a render's decrypts (step 5)", () => {
     const calls = installRenderSeam(engine);
     const terminate = vi.spyOn(registryOf(engine), "terminate");
     onDecrypt(async (handle, decrypt) => {
-      if (handle === DB) internals().store.updateSecret(ids[DB] as string, { expires_at: 1 });
+      if (handle === DB) internals(engine).store.updateSecret(ids[DB] as string, { expires_at: 1 });
       return decrypt();
     });
 
@@ -1113,7 +1039,7 @@ describe("useSecret — a render's decrypts (step 5)", () => {
     installRenderSeam(engine);
     const terminate = vi.spyOn(registryOf(engine), "terminate");
     onDecrypt(async (handle, decrypt) => {
-      if (handle === KEY) internals().store.updateSecret(keyId, { expires_at: 1 });
+      if (handle === KEY) internals(engine).store.updateSecret(keyId, { expires_at: 1 });
       return decrypt();
     });
 
@@ -1407,7 +1333,7 @@ describe("useSecret — a render's rows and answer (step 7)", () => {
     await engine.setInjectionPolicy(KEY, keyPolicy([ENTRY, plain]));
     const content: Buffer[] = [];
     installRenderSeam(engine, copyContent(content));
-    const decrypt = vi.spyOn(internals().secretManager, "getSecretValue");
+    const decrypt = vi.spyOn(internals(engine).secretManager, "getSecretValue");
 
     await expect(engine.useSecret(KEY, render({ entry: "plain" }), ALICE)).resolves.toStrictEqual(
       RESULT,
@@ -1587,7 +1513,7 @@ describe("useSecret — a render's rows and answer (step 7)", () => {
 
     expect(err.message).toBe(TEXT.auditFailed);
     expect(useRows()).toStrictEqual([]);
-    expect(internals().renderHolds.size).toBe(0);
+    expect(internals(engine).renderHolds.size).toBe(0);
     expect(engine.verifyAuditChain().valid).toBe(true);
   });
 
@@ -1612,7 +1538,7 @@ describe("useSecret — a render's rows and answer (step 7)", () => {
         texts.push((err as Error).message, JSON.stringify((err as VaultError).details ?? null));
       }
     }
-    const manager = internals().secretManager;
+    const manager = internals(engine).secretManager;
     const real = manager.getSecretValue;
     craft(DB, () => bytes(`${values[DB] as string} `));
     try {
@@ -1780,7 +1706,7 @@ describe("useSecret — a stored template with an over-long slot", () => {
 
   itSsh("its render ends at the slot as before", async () => {
     const calls = installRenderSeam(engine);
-    const decrypt = vi.spyOn(internals().secretManager, "getSecretValue");
+    const decrypt = vi.spyOn(internals(engine).secretManager, "getSecretValue");
 
     const err = await expectVaultError(
       () => engine.useSecret(KEY, render({ entry: "long" }), ALICE),

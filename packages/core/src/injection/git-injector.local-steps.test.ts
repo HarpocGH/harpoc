@@ -14,13 +14,12 @@ import {
 import { createServer } from "node:net";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import type { ConnectionConfig, GitAction, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
-import { controlledPathDirs } from "./allowlist.js";
 import {
   LOCAL_STEP_VARIABLES,
   localEnvironment,
@@ -29,17 +28,29 @@ import {
 } from "./__fixtures__/git-local-steps.js";
 import { startGitSmartHttp, startRecorder } from "./__fixtures__/git-smart-http.js";
 import type { Listener } from "./__fixtures__/git-smart-http.js";
-import { resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
+import {
+  advance,
+  calls,
+  floorAt,
+  floorOf,
+  FORCED,
+  gitSubcommand,
+  isListing,
+  isNetwork,
+  url as listenerUrl,
+  OK_STEP,
+  printed,
+  runGit,
+  withProcessEnv,
+} from "./__fixtures__/git-suite.js";
+import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { gitVersionAtLeast, parseGitVersion } from "./git-injector-version.js";
 import type { readGitVersion } from "./git-injector-version.js";
 import { GitInjector } from "./git-injector.js";
-import type { DaemonPaths } from "./local-path.js";
 import { spawnCaptured } from "./spawn-captured.js";
-import type { SpawnCapturedResult } from "./spawn-captured.js";
-import { system32Path } from "../win32-paths.js";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectVaultError, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
 const readVersion = vi.hoisted(() => vi.fn<typeof readGitVersion>());
 
@@ -60,13 +71,7 @@ const { readGitVersion: realReadGitVersion } = await vi.importActual<
 
 // On win32 the git context accepts only the native Win32-OpenSSH client, so its
 // directory leads the PATH (as in git-injector.floor.test.ts).
-if (process.platform === "win32") {
-  const nativeSshDir = system32Path("OpenSSH");
-  process.env.PATH = [
-    nativeSshDir,
-    ...controlledPathDirs().filter((d) => d.toLowerCase() !== nativeSshDir.toLowerCase()),
-  ].join(delimiter);
-}
+preferNativeSsh();
 
 const GIT = resolveSupportedGit();
 const SSH = resolveNativeSshClient("ssh");
@@ -119,7 +124,6 @@ const SERVER_TOKEN = "S3CRET-TOKEN-local-steps";
 const SERVED_SECRET = new Uint8Array(Buffer.from(`${SERVER_USER}:${SERVER_TOKEN}`));
 const OWN_CONFIGURATION =
   "working_directory's repository configures a program or an address rewrite of its own";
-const NO_PATHS: DaemonPaths = { protectedDirs: [], protectedFiles: [] };
 
 const LOCAL_OPERATIONS = ["pull", "fetch"] as const;
 type LocalOperation = (typeof LOCAL_OPERATIONS)[number];
@@ -128,56 +132,7 @@ type Operation = (typeof OPERATIONS)[number];
 const TRANSPORTS = ["https", "ssh"] as const;
 type Transport = (typeof TRANSPORTS)[number];
 type Model = "outside a daemon" | "in a daemon";
-type Floor = Parameters<GitInjector["executeWithSecret"]>[6];
 type SpawnCall = Parameters<typeof spawnCaptured>;
-
-const OK_STEP: SpawnCapturedResult = {
-  exit_code: 0,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
-
-const FORCED = [
-  "-c",
-  expect.stringMatching(/^core\.hooksPath=.+harpoc-git-hooks-/),
-  "-c",
-  "credential.helper=",
-  "-c",
-  "core.fsmonitor=false",
-  "-c",
-  "safe.bareRepository=explicit",
-];
-
-function gitSubcommand(args: string[]): string | undefined {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i] as string;
-    if (a === "-c") i++;
-    else if (!a.startsWith("-")) return a;
-  }
-  return undefined;
-}
-
-function isNetwork(args: string[]): boolean {
-  return args.some((a) => a.startsWith("--git-dir="));
-}
-
-function isListing(args: string[]): boolean {
-  return (
-    gitSubcommand(args) === "config" &&
-    args.includes("--name-only") &&
-    !args.includes("--fixed-value")
-  );
-}
-
-/** A path as git prints it, with forward slashes. */
-function printed(path: string): string {
-  return path.replace(/\\/g, "/");
-}
 
 /** git's answer of one line each, paths as git prints them. */
 function answer(...lines: string[]): string {
@@ -237,38 +192,6 @@ afterEach(() => {
   readVersion.mockReset();
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
-
-function floorAt(dir: string, daemon?: DaemonPaths): Floor {
-  return {
-    vaultFiles: [join(dir, "vault.db"), join(dir, "session.json")],
-    ...(daemon !== undefined ? { daemon } : {}),
-  };
-}
-
-function floorOf(model: Model): Floor {
-  return floorAt(vaultDir, model === "in a daemon" ? NO_PATHS : undefined);
-}
-
-function calls(): SpawnCall[] {
-  return spawnMock.mock.calls as SpawnCall[];
-}
-
-/** `run` with `values` set in the process's environment, the earlier values put back after it. */
-async function withProcessEnv<T>(
-  values: Record<string, string>,
-  run: () => Promise<T>,
-): Promise<T> {
-  const before = Object.keys(values).map((name) => [name, process.env[name]] as const);
-  Object.assign(process.env, values);
-  try {
-    return await run();
-  } finally {
-    for (const [name, value] of before) {
-      if (value === undefined) Reflect.deleteProperty(process.env, name);
-      else process.env[name] = value;
-    }
-  }
-}
 
 it("ssh-live tier: required legs fail instead of skipping when git is unresolvable", () => {
   if (GIT === null && tierRequired("ssh-live")) {
@@ -348,14 +271,14 @@ describe.skipIf(GIT === null)(
 
     /** The relay the last network step named. */
     function relay(): string {
-      const [, args] = calls()
+      const [, args] = calls(spawnMock)
         .filter(([, a]) => isNetwork(a))
         .at(-1) as SpawnCall;
       return (args.find((a) => a.startsWith("--git-dir=")) as string).slice("--git-dir=".length);
     }
 
     function localStep(): SpawnCall {
-      return calls().at(-1) as SpawnCall;
+      return calls(spawnMock).at(-1) as SpawnCall;
     }
 
     it("the local fetch's argv: the block behind the forced configuration, the vault's three switches in front of the caller's arguments", async () => {
@@ -453,7 +376,7 @@ describe.skipIf(GIT === null)(
       script();
       const result = await use(operation, transport);
       expect(result.exit_code).toBe(0);
-      const all = calls();
+      const all = calls(spawnMock);
       const local = operation === "push" ? [] : [all.at(-1) as SpawnCall];
       const others = all.filter((call) => !local.includes(call));
       expect(others.length).toBeGreaterThan(0);
@@ -492,8 +415,8 @@ describe.skipIf(GIT === null)(
       script();
       const result = await use(operation, transport);
       expect(result.exit_code).toBe(0);
-      const local = calls().filter(([, args]) => !isNetwork(args));
-      const network = calls().filter(([, args]) => isNetwork(args));
+      const local = calls(spawnMock).filter(([, args]) => !isNetwork(args));
+      const network = calls(spawnMock).filter(([, args]) => isNetwork(args));
       expect(local.length).toBeGreaterThan(0);
       expect(network.length).toBeGreaterThan(0);
       for (const [, args, opts] of local) {
@@ -556,7 +479,7 @@ describe.skipIf(GIT === null)(
       expect(result.exit_code).toBe(0);
       const [[, versionEnv]] = readVersion.mock.calls as [[string, Record<string, string>]];
       expect(repositoryVariables(versionEnv)).toEqual([]);
-      for (const [, args, opts] of calls()) {
+      for (const [, args, opts] of calls(spawnMock)) {
         const env = opts.env as Record<string, string>;
         if (transport === "ssh" && isNetwork(args)) {
           expect(repositoryVariables(env)).toEqual(["GIT_SSH_COMMAND"]);
@@ -589,14 +512,7 @@ describe.skipIf(GIT === null)(
     let gitEnv: NodeJS.ProcessEnv;
     let remotes = 0;
 
-    function git(cwd: string, ...args: string[]): string {
-      return execFileSync(GIT as string, args, {
-        cwd,
-        env: gitEnv,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-    }
+    const git = (cwd: string, ...args: string[]) => runGit(GIT as string, gitEnv, cwd, ...args);
 
     function gitWithInput(cwd: string, input: string | Buffer, ...args: string[]): string {
       return execFileSync(GIT as string, args, {
@@ -608,7 +524,7 @@ describe.skipIf(GIT === null)(
       });
     }
 
-    const url = (name: string) => `http://127.0.0.1:${String(server.port)}/${name}`;
+    const url = (name: string) => listenerUrl(server.port, name);
     const markers = () => join(root, "m");
 
     /** An executable script, one shell line that creates the empty marker file `name`; its path as git reads it, which no shell splits. */
@@ -625,7 +541,7 @@ describe.skipIf(GIT === null)(
 
     /** The local step was spawned: a call that carries the block. */
     function expectTheLocalStep(): void {
-      expect(calls().some(([, args]) => args.includes("fetch.bundleURI="))).toBe(true);
+      expect(calls(spawnMock).some(([, args]) => args.includes("fetch.bundleURI="))).toBe(true);
     }
 
     function serve(
@@ -644,7 +560,7 @@ describe.skipIf(GIT === null)(
         undefined,
         "secret-1",
         undefined,
-        floorOf(model),
+        floorOf(vaultDir, model),
       );
     }
 
@@ -668,13 +584,6 @@ describe.skipIf(GIT === null)(
       return { name, bare, seed };
     }
 
-    /** The remote's next commit, pushed straight into its bare repository; its id. */
-    function advance(seed: string, bare: string, n: string): string {
-      const head = commit(seed, n);
-      git(seed, "push", "-q", bare, "HEAD:refs/heads/main");
-      return head;
-    }
-
     /** A work tree cloned from `bare`, its origin the listener's address, with an identity of its own. */
     function cloneOf(bare: string, name: string): string {
       const wt = join(root, "wt");
@@ -689,7 +598,7 @@ describe.skipIf(GIT === null)(
     function workTree(): { wt: string; name: string; bare: string; seed: string; next: string } {
       const { name, bare, seed } = remote();
       const wt = cloneOf(bare, name);
-      const next = advance(seed, bare, "2");
+      const next = advance(git, commit, seed, bare, "2");
       return { wt, name, bare, seed, next };
     }
 
@@ -737,16 +646,7 @@ describe.skipIf(GIT === null)(
       serverRoot = realpathSync.native(mkdtempSync(join(tmpdir(), "harpoc-git-local-steps-srv-")));
       const emptyConfig = join(serverRoot, "empty.gitconfig");
       writeFileSync(emptyConfig, "");
-      gitEnv = {
-        ...process.env,
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: emptyConfig,
-        GIT_TERMINAL_PROMPT: "0",
-        GIT_AUTHOR_NAME: "harpoc-test",
-        GIT_AUTHOR_EMAIL: "test@example.com",
-        GIT_COMMITTER_NAME: "harpoc-test",
-        GIT_COMMITTER_EMAIL: "test@example.com",
-      };
+      gitEnv = gitTestEnv(emptyConfig);
       srv = join(serverRoot, "srv");
       mkdirSync(srv);
       server = await startGitSmartHttp({

@@ -8,6 +8,7 @@ import { ErrorCode, VaultError } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
 import { startGitSmartHttp } from "./__fixtures__/git-smart-http.js";
 import type { Listener } from "./__fixtures__/git-smart-http.js";
+import { oid as revParse } from "./__fixtures__/git-suite.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { GitInjector } from "./git-injector.js";
@@ -75,7 +76,7 @@ describeGit(
       }
     }
 
-    const oid = (dir: string, rev: string) => git(dir, "rev-parse", rev).trim();
+    const oid = (dir: string, rev: string) => revParse(git, dir, rev);
     const exitOf = (outcome: GitResult | string) =>
       typeof outcome === "string" ? outcome : outcome.exit_code;
     const url = () => `http://127.0.0.1:${String(server.port)}/repo.git`;

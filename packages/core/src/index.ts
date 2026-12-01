@@ -218,6 +218,7 @@ export type {
   DbQueryResult,
 } from "./injection/db-adapters.js";
 export { SshInjector } from "./injection/ssh-injector.js";
+export { sshKeyFingerprint } from "./injection/ssh-common-keys.js";
 export { EphemeralSshAgent } from "./injection/ssh-agent/index.js";
 export type {
   AgentBinding,

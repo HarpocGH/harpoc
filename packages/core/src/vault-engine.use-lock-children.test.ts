@@ -1,14 +1,17 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InjectionPolicyInput, UseSecretAction } from "@harpoc/shared";
 import { AuditEventType, ErrorCode, SecretStatus } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { readSshFixture } from "./injection/__fixtures__/agent-client.js";
-import { resolveNativeSshClient } from "./injection/__fixtures__/native-ssh-client.js";
-import { untilWritten } from "./injection/__fixtures__/spawn-children.js";
+import {
+  preferNativeSsh,
+  resolveNativeSshClient,
+} from "./injection/__fixtures__/native-ssh-client.js";
+import { isAlive, untilWritten } from "./injection/__fixtures__/spawn-children.js";
 import { B0, BLOCK, BOOT } from "./injection/__fixtures__/ssh-public-keys.js";
 import { resolveSupportedGit } from "./injection/__fixtures__/supported-git.js";
 import { controlledPathDirs, resolveExecutable } from "./injection/allowlist.js";
@@ -17,7 +20,7 @@ import type { SpawnCapturedResult } from "./injection/spawn-captured.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
 import type { SshBootstrapSeam } from "./vault-engine.js";
 import { VaultEngine } from "./vault-engine.js";
-import { system32Path } from "./win32-paths.js";
+import { deferred, quiet } from "./__fixtures__/render-suite.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -34,13 +37,7 @@ const spawnMock = vi.mocked(spawnCaptured);
 
 // The ssh and sftp injectors resolve the bare name against the process PATH, so
 // the native OpenSSH directory has to lead it on win32 (ssh-injector.spawn.test.ts).
-if (process.platform === "win32") {
-  const nativeSshDir = system32Path("OpenSSH");
-  process.env.PATH = [
-    nativeSshDir,
-    ...controlledPathDirs().filter((d) => d.toLowerCase() !== nativeSshDir.toLowerCase()),
-  ].join(delimiter);
-}
+preferNativeSsh();
 
 // Each context resolves its binary before the spawn; a host without one skips that context's row.
 const SSH = resolveNativeSshClient("ssh");
@@ -58,7 +55,7 @@ const ENV: Record<string, string> = {
 };
 
 // These rows spawn real children; the engine-building hooks ran past core's 30 s on loaded
-// windows-latest legs (vault-engine.sftp-render-seal.test.ts).
+// windows-latest legs (core/src/__fixtures__/render-suite.ts).
 const HOOK_TIMEOUT_MS = 120_000;
 const ROW_TIMEOUT_MS = 60_000;
 /** Beyond every budget of this file: a child alive after the wipe was not ended by it. */
@@ -95,29 +92,6 @@ let survivor: number | undefined;
 let pending: Promise<unknown> | undefined;
 
 const at = (): EngineInternals => engine as unknown as EngineInternals;
-
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ESRCH") return false;
-    throw err;
-  }
-}
-
-function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
-  let resolve: (value: T) => void = () => undefined;
-  const promise = new Promise<T>((settle) => {
-    resolve = settle;
-  });
-  return { promise, resolve };
-}
-
-function quiet<T>(promise: Promise<T>): Promise<T> {
-  promise.catch(() => undefined);
-  return promise;
-}
 
 function untilAborted(signal: AbortSignal | undefined): Promise<void> {
   return new Promise((resolve) => {

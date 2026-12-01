@@ -8,6 +8,7 @@ import {
   bootstrapStdin,
   readBootstrapStatus,
 } from "./ssh-injector-bootstrap-script.js";
+import { drawKeyLine } from "./__fixtures__/bootstrap-standins.js";
 
 const DIGEST = "ad761b0a60ce2e617ddb327c6574ae8db0f34a7db4e536194adf913e8fc2aac9";
 const PREFIX = "harpoc-bootstrap-v1";
@@ -55,10 +56,6 @@ function drawFrame(redact: (text: string) => string = (t) => t): string {
     const frame = randomBytes(18).toString("base64url");
     if (redact(`\n${frame}\n`) === `\n${frame}\n`) return frame;
   }
-}
-
-function drawKeyLine(): string {
-  return `ssh-ed25519 ${randomBytes(51).toString("base64")}`;
 }
 
 function count(text: string, part: string): number {

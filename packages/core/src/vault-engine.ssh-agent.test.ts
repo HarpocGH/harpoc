@@ -33,6 +33,7 @@ import {
   fixturePublicBlob,
   readSshFixture,
 } from "./injection/__fixtures__/agent-client.js";
+import { privateKeyNeedles } from "./injection/__fixtures__/private-key-needles.js";
 import {
   CAPTURED_HOST_KEY_FIXTURE,
   CAPTURED_SESSION_BIND,
@@ -156,6 +157,10 @@ const store = (): SqliteStore => (engine as unknown as { store: SqliteStore }).s
 const agentRegistry = (): AgentRegistry =>
   (engine as unknown as { agentRegistry: AgentRegistry }).agentRegistry;
 
+// The engine-building hook ran past core's 30 s on the loaded windows-latest Node 24 leg (ci.yml
+// run 45594869586).
+const HOOK_TIMEOUT_MS = 120_000;
+
 beforeEach(async () => {
   tempDir = join(tmpdir(), `harpoc-sshagent-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   mkdirSync(tempDir, { recursive: true });
@@ -187,7 +192,7 @@ beforeEach(async () => {
     { host_allowlist: ["github.test"], ssh_agent_socket: true },
     [["other-bot", ["use"]]],
   );
-});
+}, HOOK_TIMEOUT_MS);
 
 afterEach(async () => {
   await engine.destroy();
@@ -1335,6 +1340,8 @@ describe("signForAgentSocket — the consumer's signature bucket, ahead of the f
     }
   });
 
+  // The unregistered consumer's row ran past core's 30 s on the loaded windows-latest Node 22 leg
+  // (ci.yml run 44122742613), so the budget is 120 s.
   it.each([
     ["an unregistered consumer", "ghost", ErrorCode.AGENT_NOT_FOUND],
     ["a deactivated consumer", CONSUMER, ErrorCode.AGENT_INACTIVE],
@@ -1371,6 +1378,7 @@ describe("signForAgentSocket — the consumer's signature bucket, ahead of the f
         vi.useRealTimers();
       }
     },
+    120_000,
   );
 
   it("the listing's bucket and the signature's do not drain each other", async () => {
@@ -1443,14 +1451,12 @@ describe("signForAgentSocket — nothing secret leaves in a message or a row", (
     await attempt(signRequest(UNKNOWN_KEY, boundTo(HOST_A)));
     await attempt(signRequest(EC_KEY, boundTo(HOST_A)));
 
-    const pemLines = ["ed25519_openssh", "ecdsa256_openssh", "ecdsa256_pem"].flatMap((name) =>
-      readFixture(name)
-        .split(/\r?\n/)
-        .filter((line) => line.length >= 16 && !line.startsWith("-----")),
+    const keyForms = ["ed25519_openssh", "ecdsa256_openssh", "ecdsa256_pem"].flatMap((name) =>
+      privateKeyNeedles(readFixture(name)),
     );
     const data = signRequest(ED_KEY, boundTo(HOST_A)).data;
     const needles = [
-      ...pemLines,
+      ...keyForms,
       SESSION.toString("base64"),
       SESSION.toString("hex"),
       data.toString("base64"),
@@ -1462,6 +1468,6 @@ describe("signForAgentSocket — nothing secret leaves in a message or a row", (
     const haystack = [...messages, JSON.stringify(useRows())].join("\n");
     for (const needle of needles) expectAbsent(haystack, needle);
     expect(messages).toHaveLength(5);
-    expect(pemLines.length).toBeGreaterThan(6);
+    expect(keyForms.length).toBeGreaterThan(15);
   });
 });

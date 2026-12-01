@@ -3,8 +3,16 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ErrorCode, vaultText } from "@harpoc/shared";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { STDIN_ECHO_SCRIPT, STDIN_OPEN_PIPE_SCRIPT } from "./__fixtures__/spawn-children.js";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { tierRequired } from "./__fixtures__/platform-tier.js";
+import {
+  binaryWrites,
+  isAlive,
+  sleep,
+  STDIN_ECHO_SCRIPT,
+  STDIN_OPEN_PIPE_SCRIPT,
+  untilGone,
+} from "./__fixtures__/spawn-children.js";
 import { sweepDescendants } from "./descendant-sweep.js";
 import { spawnCaptured, spawnDuplex } from "./spawn-captured.js";
 import {
@@ -12,6 +20,7 @@ import {
   JOB_WRAPPER_STRICT_FLAG,
   forceJobWrapperUnavailableForTests,
   resetJobWrapperProbeForTests,
+  resolveJobWrapper,
   wrapInJob,
 } from "./win32-job-wrapper.js";
 
@@ -284,23 +293,6 @@ describe("spawnCaptured — the job wrapper seam (D4)", () => {
   });
 });
 
-const isAlive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code !== "ESRCH";
-  }
-};
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-async function untilGone(pid: number, deadlineMs = 10_000): Promise<boolean> {
-  const deadline = Date.now() + deadlineMs;
-  while (isAlive(pid)) {
-    if (Date.now() >= deadline) return false;
-    await sleep(250);
-  }
-  return true;
-}
 /**
  * A node child that spawns a **detached** node grandchild, writes the
  * grandchild's pid to a file the moment it exists, then holds (`exitAfter`
@@ -333,6 +325,17 @@ describe.runIf(process.platform === "win32")("spawnCaptured — the real wrapper
    * `spawn-captured.lifecycle.test.ts`.
    */
   let survivor: number | undefined;
+  let jobWrapped = true;
+  beforeAll(async () => {
+    const resolved = await resolveJobWrapper();
+    if (!("unavailable" in resolved)) return;
+    if (tierRequired("job-wrapper")) {
+      throw new Error(
+        `HARPOC_REQUIRE_PLATFORM_TESTS demands the "job-wrapper" tier but the job wrapper does not resolve: ${resolved.unavailable}`,
+      );
+    }
+    jobWrapped = false;
+  });
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "harpoc-spawn-job-"));
     wrapMock.mockImplementation(actualWrap.wrapInJob);
@@ -349,7 +352,8 @@ describe.runIf(process.platform === "win32")("spawnCaptured — the real wrapper
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
-  it("the timeout kill through the wrapper takes a grandchild that no libuv job would have", async () => {
+  it("the timeout kill through the wrapper takes a grandchild that no libuv job would have", async (ctx) => {
+    if (!jobWrapped) return ctx.skip("the job wrapper is unavailable and not required here");
     const pidFile = join(dir, "g.pid");
     const r = await spawnCaptured(NODE, nodeTree(pidFile, false), { env: ENV, timeoutMs: 5_000 });
     const pid = Number(readFileSync(pidFile, "utf8").trim());
@@ -360,7 +364,8 @@ describe.runIf(process.platform === "win32")("spawnCaptured — the real wrapper
     survivor = undefined;
   }, 60_000);
 
-  it("keep: a grandchild outliving a normal exit is left alone, as today", async () => {
+  it("keep: a grandchild outliving a normal exit is left alone, as today", async (ctx) => {
+    if (!jobWrapped) return ctx.skip("the job wrapper is unavailable and not required here");
     const pidFile = join(dir, "g.pid");
     const r = await spawnCaptured(NODE, nodeTree(pidFile, true), { env: ENV, timeoutMs: 30_000 });
     const pid = Number(readFileSync(pidFile, "utf8").trim());
@@ -370,7 +375,8 @@ describe.runIf(process.platform === "win32")("spawnCaptured — the real wrapper
     expect(isAlive(pid)).toBe(true);
   }, 60_000);
 
-  it("strict: a grandchild dies with the wrapper's normal exit (D2, 2026-09-10)", async () => {
+  it("strict: a grandchild dies with the wrapper's normal exit (D2, 2026-09-10)", async (ctx) => {
+    if (!jobWrapped) return ctx.skip("the job wrapper is unavailable and not required here");
     const pidFile = join(dir, "g.pid");
     const r = await spawnCaptured(NODE, nodeTree(pidFile, true), {
       env: ENV,
@@ -414,7 +420,8 @@ describe.runIf(process.platform === "win32")("spawnCaptured — the real wrapper
     expect(JSON.parse(r.stdout)).toEqual(tricky);
   }, 60_000);
 
-  it("standard input reaches the payload through the wrapper", async () => {
+  it("standard input reaches the payload through the wrapper", async (ctx) => {
+    if (!jobWrapped) return ctx.skip("the job wrapper is unavailable and not required here");
     const lines = "first line\nsecond line\nthird line\n";
     const input = Buffer.from(lines);
     const r = await spawnCaptured(NODE, ["-e", STDIN_ECHO_SCRIPT], {
@@ -426,7 +433,8 @@ describe.runIf(process.platform === "win32")("spawnCaptured — the real wrapper
     expect(r.stdout).toBe(lines);
   }, 60_000);
 
-  it("without a buffer the payload's standard input is an open pipe through the wrapper, never written and never ended", async () => {
+  it("without a buffer the payload's standard input is an open pipe through the wrapper, never written and never ended", async (ctx) => {
+    if (!jobWrapped) return ctx.skip("the job wrapper is unavailable and not required here");
     const r = await spawnCaptured(NODE, ["-e", STDIN_OPEN_PIPE_SCRIPT], {
       env: ENV,
       timeoutMs: 20_000,
@@ -435,18 +443,9 @@ describe.runIf(process.platform === "win32")("spawnCaptured — the real wrapper
     expect(r.stdout).toBe("open");
   }, 60_000);
 
-  it("binary bytes reach the payload and come back through the wrapper (spawnDuplex)", async () => {
-    const values = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
-    const whole = Buffer.concat([
-      ...Array.from({ length: 256 }, () => values),
-      Buffer.from([0xe2, 0x82, 0xac, 0xf0, 0x9f, 0x98, 0x80]),
-    ]);
-    const afterE282 = 256 * 256 + 2;
-    const writes = [
-      whole.subarray(0, afterE282),
-      whole.subarray(afterE282, afterE282 + 4),
-      whole.subarray(afterE282 + 4),
-    ];
+  it("binary bytes reach the payload and come back through the wrapper (spawnDuplex)", async (ctx) => {
+    if (!jobWrapped) return ctx.skip("the job wrapper is unavailable and not required here");
+    const writes = binaryWrites();
     const copy = Buffer.concat(writes);
     const d = await spawnDuplex(NODE, ["-e", STDIN_ECHO_SCRIPT], { env: ENV, timeoutMs: 20_000 });
     const got: Buffer[] = [];

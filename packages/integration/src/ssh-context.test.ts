@@ -4,8 +4,7 @@ import { ErrorCode } from "@harpoc/shared";
 import { DirectClient } from "@harpoc/sdk";
 import { createTestVault, destroyTestVault } from "./helpers/engine-factory.js";
 import type { TestVault } from "./helpers/engine-factory.js";
-import { canon, keyNeedles } from "./helpers/key-needles.js";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { canon, expectAbsent, expectVaultError, keyNeedles } from "@harpoc/test-utils";
 
 /**
  * SSH context (thesis §4.5.7, §6.2 host-redirection). Deterministic enforcement:

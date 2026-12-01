@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import {
   lstatSync,
   mkdirSync,
@@ -17,11 +16,12 @@ import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
 import { startGitSmartHttp } from "./__fixtures__/git-smart-http.js";
 import type { Listener } from "./__fixtures__/git-smart-http.js";
+import { HEAD_REF, url as listenerUrl, printed, runGit } from "./__fixtures__/git-suite.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { GitInjector } from "./git-injector.js";
 import { spawnCaptured } from "./spawn-captured.js";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectVaultError, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
 vi.mock("./spawn-captured.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./spawn-captured.js")>();
@@ -37,17 +37,11 @@ const SERVER_USER = "vaultuser";
 const SERVER_TOKEN = "S3CRET-TOKEN-repository";
 const SERVED_SECRET = new Uint8Array(Buffer.from(`${SERVER_USER}:${SERVER_TOKEN}`));
 const NOT_SERVED = "working_directory is not in a repository the vault serves";
-const HEAD_REF = "ref: refs/heads/main\n";
 
 const TREE_OPERATIONS = ["pull", "push", "fetch"] as const;
 type TreeOperation = (typeof TREE_OPERATIONS)[number];
 
 const spawnMock = vi.mocked(spawnCaptured);
-
-/** A path as git prints it, with forward slashes. */
-function printed(path: string): string {
-  return path.replace(/\\/g, "/");
-}
 
 const NO_REPOSITORY_ABOVE =
   "a directory from the fixture's root up holds a .git entry or a git directory's shape: a row that names a directory outside any repository needs a host without one";
@@ -106,16 +100,8 @@ describe.skipIf(GIT === null)(
     let markers: string;
     let log: Mock;
 
-    function git(cwd: string, ...args: string[]): string {
-      return execFileSync(GIT as string, args, {
-        cwd,
-        env: gitEnv,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-    }
-
-    const url = (name: string) => `http://127.0.0.1:${String(server.port)}/${name}`;
+    const git = (cwd: string, ...args: string[]) => runGit(GIT as string, gitEnv, cwd, ...args);
+    const url = (name: string) => listenerUrl(server.port, name);
 
     function policy(): InjectionPolicy {
       return {
@@ -205,16 +191,7 @@ describe.skipIf(GIT === null)(
       serverRoot = realpathSync.native(mkdtempSync(join(tmpdir(), "harpoc-git-repository-srv-")));
       const emptyConfig = join(serverRoot, "empty.gitconfig");
       writeFileSync(emptyConfig, "");
-      gitEnv = {
-        ...process.env,
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: emptyConfig,
-        GIT_TERMINAL_PROMPT: "0",
-        GIT_AUTHOR_NAME: "harpoc-test",
-        GIT_AUTHOR_EMAIL: "test@example.com",
-        GIT_COMMITTER_NAME: "harpoc-test",
-        GIT_COMMITTER_EMAIL: "test@example.com",
-      };
+      gitEnv = gitTestEnv(emptyConfig);
       srv = join(serverRoot, "srv");
       mkdirSync(srv);
       server = await startGitSmartHttp({

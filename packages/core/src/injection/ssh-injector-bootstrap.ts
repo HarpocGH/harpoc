@@ -63,13 +63,13 @@ writeSync(1, password + "\\n");
 `;
 
 /** The helper's files; the launcher hands it the null device as its standard input. */
-export const SSH_ASKPASS_FILES: HelperFilesSpec = {
+export const SSH_ASKPASS_FILES = {
   prefix: "harpoc-ssh-askpass-",
   script: "askpass.mjs",
   launcher: { posix: "askpass.sh", win32: "askpass.cmd" },
   source: SSH_PASSWORD_HELPER_SRC,
   nullStdin: true,
-};
+} as const satisfies HelperFilesSpec;
 
 const MARKS_UNDRAWN = vaultText`ssh bootstrap could not draw its marks`;
 const TEMP_FILE_UNPREPARED = vaultText`a temporary file of the ssh bootstrap could not be prepared`;

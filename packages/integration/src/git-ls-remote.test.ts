@@ -8,11 +8,12 @@ import type { GitResult } from "@harpoc/shared";
 import { DirectClient } from "@harpoc/sdk";
 import { createTestVault, destroyTestVault } from "./helpers/engine-factory.js";
 import type { TestVault } from "./helpers/engine-factory.js";
+import { runGit } from "./helpers/git-run.js";
 import { startGitSmartHttp } from "./helpers/git-smart-http-plain.js";
 import type { GitSmartHttp } from "./helpers/git-smart-http-plain.js";
 import { tierRequired } from "./helpers/platform-tiers.js";
 import { resolveSupportedGit } from "./helpers/supported-git.js";
-import { expectAbsent } from "@harpoc/test-utils";
+import { expectAbsent, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
 /**
  * M6 (deployment model B, tranche B9): `ls-remote` through the vault on a real
@@ -55,19 +56,7 @@ describeGit("Git context — ls-remote through the vault (M6)", () => {
   let client: DirectClient;
   let gitEnv: NodeJS.ProcessEnv;
 
-  function git(cwd: string, ...args: string[]): Promise<string> {
-    return new Promise((done, fail) => {
-      execFile(
-        GIT as string,
-        args,
-        { cwd, env: gitEnv, encoding: "utf8", timeout: GIT_TIMEOUT_MS },
-        (err, stdout, stderr) => {
-          if (err) fail(new Error(`git ${args.join(" ")}: ${err.message}\n${stderr}`));
-          else done(stdout);
-        },
-      );
-    });
-  }
+  const git = (cwd: string, ...args: string[]) => runGit(GIT as string, gitEnv, cwd, ...args);
 
   function gitOnLeakRef(...args: string[]): Promise<void> {
     return new Promise((done, fail) => {
@@ -100,16 +89,7 @@ describeGit("Git context — ls-remote through the vault (M6)", () => {
     root = mkdtempSync(join(tmpdir(), "harpoc-git-ls-remote-"));
     const emptyConfig = join(root, "gitconfig");
     writeFileSync(emptyConfig, "");
-    gitEnv = {
-      ...process.env,
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: emptyConfig,
-      GIT_TERMINAL_PROMPT: "0",
-      GIT_AUTHOR_NAME: "harpoc-test",
-      GIT_AUTHOR_EMAIL: "test@example.com",
-      GIT_COMMITTER_NAME: "harpoc-test",
-      GIT_COMMITTER_EMAIL: "test@example.com",
-    };
+    gitEnv = gitTestEnv(emptyConfig);
 
     bare = join(root, "repo.git");
     await git(root, "init", "--bare", "repo.git");

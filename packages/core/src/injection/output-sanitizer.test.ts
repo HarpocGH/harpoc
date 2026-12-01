@@ -412,14 +412,11 @@ describe("redactSecretEncodings — nested JSON documents", () => {
   });
 
   it("preserves a __proto__ key while redacting a sibling credential", () => {
-    // A __proto__ own property at the TOP level (the object the structural
-    // descent's outermost JSON.parse produces directly) so the walker's
-    // rebuild of THAT object is what the final output actually returns — not
-    // a deeper rebuild whose result gets discarded because nothing changed at
-    // that level. The `nested` credential is one JSON.stringify layer down
-    // (same shape as `t1`/`wrap` elsewhere in this file), so the flat pass
-    // alone cannot find it and the descent must fire, forcing this object to
-    // be re-serialized and exercising the __proto__ accumulator bug.
+    // A __proto__ own property at the TOP level, beside a `nested` credential
+    // one JSON.stringify layer down (same shape as `t1`/`wrap` elsewhere in
+    // this file), so the flat pass alone cannot find it and the descent must
+    // fire. The marker is written into the body's own bytes and nothing is
+    // re-serialized, so the __proto__ key comes out as it went in.
     const secret = 'tok"en-p';
     const bodyObj: Record<string, unknown> = { ["__proto__"]: "keep-me", nested: t1(secret) };
     const body = JSON.stringify(bodyObj);
@@ -435,18 +432,18 @@ describe("redactSecretEncodings — nested JSON documents", () => {
   it("leaves a nested body byte-identical when nothing matches", () => {
     // This body DOES contain backslashes (nesting escapes the inner quotes), so
     // the descent runs and finds nothing — the point is that a clean response
-    // is returned verbatim rather than re-serialized.
+    // is returned verbatim.
     const body = wrap(JSON.stringify({ echo: "harmless" }));
     expect(redactSecretEncodings(body, 'tok"en-z')).toBe(body);
   });
 
-  it("returns a non-canonical clean body verbatim rather than re-serializing", () => {
+  it("returns a non-canonical clean body verbatim", () => {
     // Unlike the case above, this body is hand-written, not produced by
     // JSON.stringify: odd spacing and a number wide enough that IEEE-754
-    // normalization would visibly change it. A `walked.changed` check that
-    // had been removed would still pass the case above (JSON.stringify output
-    // is already canonical and survives re-serialization byte-identically) —
-    // only a non-canonical fixture can catch that regression.
+    // normalization would visibly change it. A pass that re-serialized the
+    // documents it descends into would still pass the case above
+    // (JSON.stringify output survives re-serialization byte-identically) —
+    // only a non-canonical fixture shows that the body is never re-serialized.
     const body = '{ "data": "{\\"echo\\":\\"harmless\\"}", "id": 12345678901234567890 }';
     expect(body).toContain("\\");
     expect(redactSecretEncodings(body, 'tok"en-z')).toBe(body);
@@ -469,16 +466,14 @@ describe("redactSecretEncodings — nested JSON documents", () => {
     expect(out).toBe('{"raw":"[REDACTED]","data":"{\\"echo\\":\\"tok\\\\\\"en-m\\"');
   });
 
-  it("does not let re-serialization introduce the credential where it wasn't (monotonicity)", () => {
-    // Reviewer-reproduced case (review 2026-08-15 fix wave): the structural
-    // descent re-serializes the WHOLE object once anything inside it changed,
-    // not just the leaf that changed. An untouched SIBLING leaf whose decoded
-    // value holds a real newline character gets re-escaped through V8's
-    // short-escape convention -- backslash followed by the literal letter
-    // "n" -- which is byte-identical to a credential that happens to contain
-    // a literal backslash immediately followed by "n". The sibling has
-    // nothing to do with the credential; only re-serialization introduces
-    // the collision.
+  it("does not introduce the credential where it wasn't (monotonicity)", () => {
+    // The descent writes its marker into the body's own bytes and leaves the
+    // untouched SIBLING leaf as it was. Its decoded value holds a real newline
+    // character; re-escaped through V8's short-escape convention -- backslash
+    // followed by the literal letter "n" -- it would be byte-identical to a
+    // credential that happens to contain a literal backslash immediately
+    // followed by "n". The sibling has nothing to do with the credential, and
+    // since nothing is re-serialized it keeps its own spelling.
     const secret = "DOMAIN\\name"; // runtime: D O M A I N BACKSLASH n a m e
     const envelope = JSON.stringify({ echo: secret });
     const dataField = JSON.stringify(envelope); // needs the descent to reach

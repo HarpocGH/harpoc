@@ -811,4 +811,33 @@ describe("readBootstrapOutcome", () => {
       status: { dropIn: "not_asked", key: "failed" },
     });
   });
+
+  it.each([
+    ["motd", "motd"],
+    ["C:\\motd", "C:\\motd"],
+  ])(
+    "a failed key step behind %s, under a redaction that changes the status line inside a text with a backslash alone",
+    async (_label, behind) => {
+      const actual = await vi.importActual<typeof import("./ssh-injector-bootstrap-script.js")>(
+        "./ssh-injector-bootstrap-script.js",
+      );
+      vi.mocked(readBootstrapStatus).mockImplementation(actual.readBootstrapStatus);
+      const redact = (text: string): string =>
+        text.includes("\\") ? text.replaceAll("failed", "[REDACTED]") : text;
+      const word = drawMark(redact);
+      const frame = drawMark(redact);
+      const reading = readBootstrapOutcome(
+        ran({
+          stdout: redact(`${behind}\n${PREFIX} ${frame} not_asked failed\n`),
+          stderr: redact(wordLine(word)),
+        }),
+        expectedFor(word, { frame, redact }),
+      );
+      expect(reading).toEqual({
+        kind: "refused",
+        error: VaultError.sshBootstrapStepFailed("not_asked", "failed"),
+        status: { dropIn: "not_asked", key: "failed" },
+      });
+    },
+  );
 });

@@ -17,6 +17,7 @@ import { dirname, join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
+import { HEAD_REF } from "./__fixtures__/git-suite.js";
 import { assertRepositoryOwned } from "./git-injector-repository.js";
 import type { ServedRepository } from "./git-injector-repository.js";
 
@@ -35,7 +36,6 @@ const actualOs = await vi.importActual<typeof import("node:os")>("node:os");
 const WIN32 = process.platform === "win32";
 const OWNER = "working_directory's repository belongs to another account";
 const CHANGEABLE = "working_directory's repository can be changed by another account";
-const HEAD_REF = "ref: refs/heads/main\n";
 const NON_UTF8_NAMES = !WIN32 && takesNonUtf8Name();
 
 /** Whether the temporary directory's file system, where every fixture of this suite lies, takes a name that is no UTF-8. */

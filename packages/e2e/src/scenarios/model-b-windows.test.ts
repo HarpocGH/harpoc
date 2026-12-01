@@ -124,7 +124,11 @@ describe("the pipe row's verdict and its diagnostic (a stubbed deployment)", () 
     return {
       agentUser: AGENT,
       consumer: { agentPipe: `\\\\.\\pipe\\harpoc-${AGENT}-ssh-agent` },
-      agentFiles: { knownHosts: "C:/b7/known_hosts", identity: "C:/b7/id.pub" },
+      agentFiles: {
+        knownHosts: "C:/b7/known_hosts",
+        globalKnownHosts: "C:/b7/global_known_hosts",
+        identity: "C:/b7/id.pub",
+      },
       sshServer: { events, port: 2222 },
       credentials: { all: [API_KEY] },
       auditRows: async () => (reads++ === 0 ? [] : after),
@@ -271,7 +275,11 @@ describe("the command-line row's verdict (a stubbed deployment)", () => {
       placeholders: { apiKey: PLACEHOLDER },
       consumer: { agentPipe: AGENT_PIPE, tokenFile: TOKEN_FILE },
       agentEnv: { HARPOC_PROXY_BASE: "http://127.0.0.1:3128/" },
-      agentFiles: { knownHosts: "C:/b7/known_hosts", identity: "C:/b7/id.pub" },
+      agentFiles: {
+        knownHosts: "C:/b7/known_hosts",
+        globalKnownHosts: "C:/b7/global_known_hosts",
+        identity: "C:/b7/id.pub",
+      },
       echo: { port: 8443, hold: hold("echo") },
       sshServer: { port: 2222, hold: hold("ssh") },
       asAgent: async (argv: string[]) => {

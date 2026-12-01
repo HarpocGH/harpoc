@@ -9,22 +9,26 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, sep } from "node:path";
+import { join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import type { ConnectionConfig, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
-import { controlledPathDirs } from "./allowlist.js";
-import { resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
+import {
+  danglingLink,
+  floorAt,
+  gitSubcommand,
+  inProcessDirectory,
+  isNetwork,
+  OK_STEP,
+} from "./__fixtures__/git-suite.js";
+import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import type { readGitVersion } from "./git-injector-version.js";
 import { GitInjector } from "./git-injector.js";
-import type { DaemonPaths } from "./local-path.js";
 import { spawnCaptured } from "./spawn-captured.js";
-import type { SpawnCapturedResult } from "./spawn-captured.js";
-import { system32Path } from "../win32-paths.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
 const readVersion = vi.hoisted(() => vi.fn<typeof readGitVersion>());
@@ -40,13 +44,7 @@ vi.mock("./spawn-captured.js", async (importOriginal) => {
 
 // On win32 the git context accepts only the native Win32-OpenSSH client, so its
 // directory leads the PATH (as in git-injector.floor.test.ts).
-if (process.platform === "win32") {
-  const nativeSshDir = system32Path("OpenSSH");
-  process.env.PATH = [
-    nativeSshDir,
-    ...controlledPathDirs().filter((d) => d.toLowerCase() !== nativeSshDir.toLowerCase()),
-  ].join(delimiter);
-}
+preferNativeSsh();
 
 const GIT = resolveSupportedGit();
 const SSH = resolveNativeSshClient("ssh");
@@ -70,30 +68,6 @@ const OPERATIONS = ["clone", "pull", "push", "fetch"] as const;
 const TREE_OPERATIONS = ["pull", "push", "fetch"] as const;
 type Operation = (typeof OPERATIONS)[number];
 type Floor = Parameters<GitInjector["executeWithSecret"]>[6];
-
-const OK_STEP: SpawnCapturedResult = {
-  exit_code: 0,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
-
-function gitSubcommand(args: string[]): string | undefined {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i] as string;
-    if (a === "-c") i++;
-    else if (!a.startsWith("-")) return a;
-  }
-  return undefined;
-}
-
-function isNetwork(args: string[]): boolean {
-  return args.some((a) => a.startsWith("--git-dir="));
-}
 
 /** git's answer of one line each, paths as git prints them, with forward slashes. */
 function answer(...lines: string[]): string {
@@ -144,13 +118,6 @@ afterEach(() => {
   readVersion.mockReset();
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
-
-function floorAt(dir: string, daemon?: DaemonPaths): Floor {
-  return {
-    vaultFiles: [join(dir, "vault.db"), join(dir, "session.json")],
-    ...(daemon !== undefined ? { daemon } : {}),
-  };
-}
 
 function networkSteps(): Array<string | undefined> {
   return (spawnMock.mock.calls as Array<Parameters<typeof spawnCaptured>>)
@@ -468,8 +435,7 @@ describe.skipIf(GIT === null)(
       "a clone without working_directory in a process directory with a .git name is refused with the floor's refusal, %s",
       async (_label, floor) => {
         script();
-        const cwd = vi.spyOn(process, "cwd").mockReturnValue(processDirectoryWithADotGitName());
-        try {
+        await inProcessDirectory(processDirectoryWithADotGitName(), async () => {
           const err = await expectVaultError(
             () => use("clone", undefined, floor()),
             ErrorCode.LOCAL_PATH_NOT_ALLOWED,
@@ -477,9 +443,7 @@ describe.skipIf(GIT === null)(
           expect(err.message).toBe(PROTECTED);
           expect(log.mock.calls).toEqual([[failedRow("clone", "LOCAL_PATH_NOT_ALLOWED")]]);
           expect(spawnMock).not.toHaveBeenCalled();
-        } finally {
-          cwd.mockRestore();
-        }
+        });
       },
     );
 
@@ -508,17 +472,9 @@ describe.skipIf(GIT === null)(
     it("a clone without working_directory in a process directory with a .git name that does not resolve, <root>/x/.git/y a link that leads nowhere, is refused with the floor's refusal, without a floor", async () => {
       const dotGit = join(root, "x", ".git");
       mkdirSync(dotGit, { recursive: true });
-      const gone = join(root, "gone");
-      mkdirSync(gone);
       const dir = join(dotGit, "y");
-      symlinkSync(gone, dir, WIN32 ? "junction" : "dir");
-      rmSync(gone, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-      const cwd = vi.spyOn(process, "cwd").mockReturnValue(dir);
-      try {
-        await expectProcessDirectoryRefused();
-      } finally {
-        cwd.mockRestore();
-      }
+      danglingLink(root, dir);
+      await inProcessDirectory(dir, () => expectProcessDirectoryRefused());
     });
 
     it.each(
@@ -530,14 +486,11 @@ describe.skipIf(GIT === null)(
       async (operation, _label, floor) => {
         const tree = repository();
         script(tree);
-        const cwd = vi.spyOn(process, "cwd").mockReturnValue(processDirectoryWithADotGitName());
-        try {
+        await inProcessDirectory(processDirectoryWithADotGitName(), async () => {
           const result = await use(operation, tree, floor());
           expect(result.exit_code).toBe(0);
           expect(networkSteps()).toEqual([operation === "push" ? "push" : "fetch"]);
-        } finally {
-          cwd.mockRestore();
-        }
+        });
       },
     );
 

@@ -34,6 +34,7 @@ import {
   runBootstrap,
 } from "./ssh-injector-bootstrap.js";
 import { bootstrapStdin } from "./ssh-injector-bootstrap-script.js";
+import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
 
 vi.mock("./spawn-captured.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./spawn-captured.js")>();
@@ -196,23 +197,6 @@ function seamResult(at: AtSpawn, raw: Partial<SpawnCapturedResult>): SpawnCaptur
     stderr,
     redacted: stdout !== (raw.stdout ?? "") || stderr !== (raw.stderr ?? ""),
   };
-}
-
-function overrideTempEnv(dir: string): { TMPDIR?: string; TMP?: string; TEMP?: string } {
-  const saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
-  process.env.TMPDIR = dir;
-  process.env.TMP = dir;
-  process.env.TEMP = dir;
-  return saved;
-}
-
-function restoreTempEnv(saved: { TMPDIR?: string; TMP?: string; TEMP?: string }): void {
-  if (saved.TMPDIR === undefined) delete process.env.TMPDIR;
-  else process.env.TMPDIR = saved.TMPDIR;
-  if (saved.TMP === undefined) delete process.env.TMP;
-  else process.env.TMP = saved.TMP;
-  if (saved.TEMP === undefined) delete process.env.TEMP;
-  else process.env.TEMP = saved.TEMP;
 }
 
 function refusedError(outcome: BootstrapOutcome, kind: "not_spawned" | "refused"): VaultError {

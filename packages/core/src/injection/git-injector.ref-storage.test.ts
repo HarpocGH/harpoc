@@ -17,15 +17,26 @@ import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
 import { startGitSmartHttp } from "./__fixtures__/git-smart-http.js";
 import type { Listener } from "./__fixtures__/git-smart-http.js";
+import {
+  calls,
+  floorAt,
+  floorOf,
+  FORCED,
+  gitSubcommand,
+  isListing,
+  isNetwork,
+  isRefStorageRead,
+  OK_STEP,
+  printed,
+} from "./__fixtures__/git-suite.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { refStorageArgs } from "./git-injector-local-steps.js";
 import type { readGitVersion } from "./git-injector-version.js";
 import { GitInjector } from "./git-injector.js";
-import type { DaemonPaths } from "./local-path.js";
 import { spawnCaptured } from "./spawn-captured.js";
 import type { SpawnCapturedResult } from "./spawn-captured.js";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectVaultError, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
 const readVersion = vi.hoisted(() => vi.fn<typeof readGitVersion>());
 
@@ -55,7 +66,6 @@ const SERVED_SECRET = new Uint8Array(Buffer.from(`${SERVER_USER}:${SERVER_TOKEN}
 const FOREIGN_REF_STORAGE =
   "working_directory's repository names a ref storage the vault does not serve";
 const UNLISTED = "Git operation failed: the repository's configuration could not be listed";
-const NO_PATHS: DaemonPaths = { protectedDirs: [], protectedFiles: [] };
 const NO_HIT_LISTING = "remote.origin.url\0remote.origin.fetch\0";
 const READ = "the ref storage";
 
@@ -64,7 +74,6 @@ type Operation = (typeof OPERATIONS)[number];
 const LOCAL_OPERATIONS = ["pull", "fetch"] as const;
 const MODELS = ["outside a daemon", "in a daemon"] as const;
 type Model = (typeof MODELS)[number];
-type Floor = Parameters<GitInjector["executeWithSecret"]>[6];
 type SpawnCall = Parameters<typeof spawnCaptured>;
 
 const SERVED: Record<Operation, string[]> = {
@@ -73,60 +82,8 @@ const SERVED: Record<Operation, string[]> = {
   fetch: ["rev-parse", READ, "config", "for-each-ref", "network fetch", "listing", READ, "fetch"],
 };
 
-const OK_STEP: SpawnCapturedResult = {
-  exit_code: 0,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
-
 const ABSENT: Partial<SpawnCapturedResult> = { exit_code: 1, stdout: "" };
 const WITH_A_PATH: Partial<SpawnCapturedResult> = { stdout: "files:///x\0" };
-
-const FORCED = [
-  "-c",
-  expect.stringMatching(/^core\.hooksPath=.+harpoc-git-hooks-/),
-  "-c",
-  "credential.helper=",
-  "-c",
-  "core.fsmonitor=false",
-  "-c",
-  "safe.bareRepository=explicit",
-];
-
-function gitSubcommand(args: string[]): string | undefined {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i] as string;
-    if (a === "-c") i++;
-    else if (!a.startsWith("-")) return a;
-  }
-  return undefined;
-}
-
-function isNetwork(args: string[]): boolean {
-  return args.some((a) => a.startsWith("--git-dir="));
-}
-
-function isListing(args: string[]): boolean {
-  return (
-    gitSubcommand(args) === "config" &&
-    args.includes("--name-only") &&
-    !args.includes("--fixed-value")
-  );
-}
-
-function isRefStorageRead(args: string[]): boolean {
-  return args.includes("extensions.refStorage");
-}
-
-/** A path as git prints it, with forward slashes. */
-function printed(path: string): string {
-  return path.replace(/\\/g, "/");
-}
 
 /** git's answer of one line each, paths as git prints them. */
 function answer(...lines: string[]): string {
@@ -178,23 +135,8 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-function floorAt(dir: string, daemon?: DaemonPaths): Floor {
-  return {
-    vaultFiles: [join(dir, "vault.db"), join(dir, "session.json")],
-    ...(daemon !== undefined ? { daemon } : {}),
-  };
-}
-
-function floorOf(model: Model): Floor {
-  return floorAt(vaultDir, model === "in a daemon" ? NO_PATHS : undefined);
-}
-
-function calls(): SpawnCall[] {
-  return spawnMock.mock.calls as SpawnCall[];
-}
-
 function steps(): string[] {
-  return calls().map(([, args]) => {
+  return calls(spawnMock).map(([, args]) => {
     if (isRefStorageRead(args)) return READ;
     if (isListing(args)) return "listing";
     const sub = gitSubcommand(args) as string;
@@ -246,7 +188,7 @@ describe.skipIf(GIT === null)(
         undefined,
         "secret-1",
         undefined,
-        floorOf(model),
+        floorOf(vaultDir, model),
       );
     }
 
@@ -309,9 +251,9 @@ describe.skipIf(GIT === null)(
         script();
         const result = await use(operation, "outside a daemon");
         expect(result.exit_code).toBe(0);
-        const reads = calls().filter(([, args]) => isRefStorageRead(args));
+        const reads = calls(spawnMock).filter(([, args]) => isRefStorageRead(args));
         expect(reads).toHaveLength(operation === "push" ? 1 : 2);
-        const [, , probeOpts] = calls()[0] as SpawnCall;
+        const [, , probeOpts] = calls(spawnMock)[0] as SpawnCall;
         for (const [, args, opts] of reads) {
           expect(args).toEqual([...FORCED, ...refStorageArgs()]);
           expect(opts.cwd).toBe(tree());
@@ -457,7 +399,7 @@ describe.skipIf(GIT === null)(
         undefined,
         "secret-1",
         undefined,
-        floorOf("outside a daemon"),
+        floorOf(vaultDir, "outside a daemon"),
       );
       expect(result.exit_code).toBe(0);
       expect(steps()).toEqual(["network ls-remote", "network fetch", "clone"]);
@@ -472,7 +414,7 @@ describe.skipIf(GIT === null)(
         undefined,
         "secret-1",
         undefined,
-        floorOf("outside a daemon"),
+        floorOf(vaultDir, "outside a daemon"),
       );
       expect(result.exit_code).toBe(0);
       expect(steps()).toEqual(["network ls-remote"]);
@@ -502,16 +444,7 @@ describe.skipIf(REF_STORAGE_GIT === null)(
       serverRoot = realpathSync.native(mkdtempSync(join(tmpdir(), "harpoc-git-ref-storage-srv-")));
       const emptyConfig = join(serverRoot, "empty.gitconfig");
       writeFileSync(emptyConfig, "");
-      gitEnv = {
-        ...process.env,
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: emptyConfig,
-        GIT_TERMINAL_PROMPT: "0",
-        GIT_AUTHOR_NAME: "harpoc-test",
-        GIT_AUTHOR_EMAIL: "test@example.com",
-        GIT_COMMITTER_NAME: "harpoc-test",
-        GIT_COMMITTER_EMAIL: "test@example.com",
-      };
+      gitEnv = gitTestEnv(emptyConfig);
       const seed = join(serverRoot, "seed");
       git(serverRoot, "init", "-q", "-b", "main", seed);
       writeFileSync(join(seed, "top.txt"), "1\n");

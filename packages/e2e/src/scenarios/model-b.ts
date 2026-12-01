@@ -180,7 +180,7 @@ function sshArgs(d: TwoIdentityDeployment): string[] {
     "-o",
     `UserKnownHostsFile="${d.agentFiles.knownHosts}"`,
     "-o",
-    "GlobalKnownHostsFile=none",
+    `GlobalKnownHostsFile="${d.agentFiles.globalKnownHosts}"`,
     "-o",
     "IdentitiesOnly=yes",
     "-i",

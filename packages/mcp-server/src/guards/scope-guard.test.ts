@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, type Mock } from "vitest";
 import type { ScopeRefusalReason, VaultApiToken } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
+import { expectVaultError } from "@harpoc/test-utils";
 import { ScopeGuard } from "./scope-guard.js";
 
 function makeToken(overrides: Partial<VaultApiToken> = {}): VaultApiToken {
@@ -33,11 +34,9 @@ describe("ScopeGuard", () => {
       expect(() => guard.checkAccess("list")).not.toThrow();
     });
 
-    it("denies unpermitted actions", () => {
+    it("denies unpermitted actions", async () => {
       const guard = new ScopeGuard(makeToken({ scope: ["use", "list"] }));
-      expect(() => guard.checkAccess("create")).toThrow(
-        expect.objectContaining({ code: ErrorCode.ACCESS_DENIED }),
-      );
+      await expectVaultError(() => guard.checkAccess("create"), ErrorCode.ACCESS_DENIED);
     });
 
     it("admin implies all permissions", () => {
@@ -54,10 +53,11 @@ describe("ScopeGuard", () => {
       expect(() => guard.checkAccess("use", "my-project")).not.toThrow();
     });
 
-    it("denies access to different project", () => {
+    it("denies access to different project", async () => {
       const guard = new ScopeGuard(makeToken({ project: "my-project" }));
-      expect(() => guard.checkAccess("use", "other-project")).toThrow(
-        expect.objectContaining({ code: ErrorCode.ACCESS_DENIED }),
+      await expectVaultError(
+        () => guard.checkAccess("use", "other-project"),
+        ErrorCode.ACCESS_DENIED,
       );
     });
 
@@ -67,11 +67,12 @@ describe("ScopeGuard", () => {
       expect(() => guard.checkAccess("use")).not.toThrow();
     });
 
-    it("denies individual access to global (project-less) secrets", () => {
+    it("denies individual access to global (project-less) secrets", async () => {
       const guard = new ScopeGuard(makeToken({ project: "my-project" }));
       // Secret with no project accessed individually (secretName provided)
-      expect(() => guard.checkAccess("use", undefined, "global-key")).toThrow(
-        expect.objectContaining({ code: ErrorCode.ACCESS_DENIED }),
+      await expectVaultError(
+        () => guard.checkAccess("use", undefined, "global-key"),
+        ErrorCode.ACCESS_DENIED,
       );
     });
 
@@ -87,10 +88,11 @@ describe("ScopeGuard", () => {
       expect(() => guard.checkAccess("use", undefined, "api-key")).not.toThrow();
     });
 
-    it("denies access to unnamed secrets", () => {
+    it("denies access to unnamed secrets", async () => {
       const guard = new ScopeGuard(makeToken({ secrets: ["api-key"] }));
-      expect(() => guard.checkAccess("use", undefined, "other-secret")).toThrow(
-        expect.objectContaining({ code: ErrorCode.ACCESS_DENIED }),
+      await expectVaultError(
+        () => guard.checkAccess("use", undefined, "other-secret"),
+        ErrorCode.ACCESS_DENIED,
       );
     });
 
@@ -104,28 +106,31 @@ describe("ScopeGuard", () => {
       expect(() => guard.checkAccess("use", undefined, "any-secret")).not.toThrow();
     });
 
-    it("matches secret-name patterns with * wildcards (thesis §4.7)", () => {
+    it("matches secret-name patterns with * wildcards (thesis §4.7)", async () => {
       const guard = new ScopeGuard(makeToken({ secrets: ["db-*"] }));
       expect(() => guard.checkAccess("use", undefined, "db-prod")).not.toThrow();
       expect(() => guard.checkAccess("use", undefined, "db-staging")).not.toThrow();
-      expect(() => guard.checkAccess("use", undefined, "api-key")).toThrow(
-        expect.objectContaining({ code: ErrorCode.ACCESS_DENIED }),
+      await expectVaultError(
+        () => guard.checkAccess("use", undefined, "api-key"),
+        ErrorCode.ACCESS_DENIED,
       );
     });
 
-    it("mixes literal names and patterns", () => {
+    it("mixes literal names and patterns", async () => {
       const guard = new ScopeGuard(makeToken({ secrets: ["api-key", "db-*"] }));
       expect(() => guard.checkAccess("use", undefined, "api-key")).not.toThrow();
       expect(() => guard.checkAccess("use", undefined, "db-prod")).not.toThrow();
-      expect(() => guard.checkAccess("use", undefined, "github-token")).toThrow(
-        expect.objectContaining({ code: ErrorCode.ACCESS_DENIED }),
+      await expectVaultError(
+        () => guard.checkAccess("use", undefined, "github-token"),
+        ErrorCode.ACCESS_DENIED,
       );
     });
 
-    it("anchors patterns to the whole name", () => {
+    it("anchors patterns to the whole name", async () => {
       const guard = new ScopeGuard(makeToken({ secrets: ["db-*"] }));
-      expect(() => guard.checkAccess("use", undefined, "mydb-prod")).toThrow(
-        expect.objectContaining({ code: ErrorCode.ACCESS_DENIED }),
+      await expectVaultError(
+        () => guard.checkAccess("use", undefined, "mydb-prod"),
+        ErrorCode.ACCESS_DENIED,
       );
     });
   });
@@ -164,7 +169,7 @@ describe("ScopeGuard", () => {
   });
 
   describe("combined enforcement", () => {
-    it("enforces permission + project + secret name", () => {
+    it("enforces permission + project + secret name", async () => {
       const guard = new ScopeGuard(
         makeToken({
           scope: ["use"],
@@ -177,13 +182,22 @@ describe("ScopeGuard", () => {
       expect(() => guard.checkAccess("use", "prod", "api-key")).not.toThrow();
 
       // Wrong permission
-      expect(() => guard.checkAccess("create", "prod", "api-key")).toThrow();
+      await expectVaultError(
+        () => guard.checkAccess("create", "prod", "api-key"),
+        ErrorCode.ACCESS_DENIED,
+      );
 
       // Wrong project
-      expect(() => guard.checkAccess("use", "dev", "api-key")).toThrow();
+      await expectVaultError(
+        () => guard.checkAccess("use", "dev", "api-key"),
+        ErrorCode.ACCESS_DENIED,
+      );
 
       // Wrong secret
-      expect(() => guard.checkAccess("use", "prod", "other")).toThrow();
+      await expectVaultError(
+        () => guard.checkAccess("use", "prod", "other"),
+        ErrorCode.ACCESS_DENIED,
+      );
     });
   });
 
@@ -193,53 +207,66 @@ describe("ScopeGuard", () => {
       seen: Mock<(operation: string, reason: ScopeRefusalReason) => void>,
     ) => new ScopeGuard(makeToken(overrides), "mcp", undefined, undefined, seen);
 
-    it("reports the permission branch with the operation, once, then throws", () => {
+    it("reports the permission branch with the operation, once, then throws", async () => {
       const seen = vi.fn();
-      expect(() =>
-        build({ scope: ["list"] }, seen).checkAccess(
-          "create",
-          undefined,
-          undefined,
-          "create_secret",
-        ),
-      ).toThrow(expect.objectContaining({ code: ErrorCode.ACCESS_DENIED }));
+      await expectVaultError(
+        () =>
+          build({ scope: ["list"] }, seen).checkAccess(
+            "create",
+            undefined,
+            undefined,
+            "create_secret",
+          ),
+        ErrorCode.ACCESS_DENIED,
+      );
       expect(seen).toHaveBeenCalledTimes(1);
       expect(seen).toHaveBeenCalledWith("create_secret", "permission");
     });
 
-    it("reports a cross-project and a global-secret refusal as project", () => {
+    it("reports a cross-project and a global-secret refusal as project", async () => {
       const seen = vi.fn();
       const guard = build({ project: "acme" }, seen);
-      expect(() => guard.checkAccess("use", "other", "db", "use_secret")).toThrow();
-      expect(() => guard.checkAccess("use", undefined, "db", "use_secret")).toThrow();
+      await expectVaultError(
+        () => guard.checkAccess("use", "other", "db", "use_secret"),
+        ErrorCode.ACCESS_DENIED,
+      );
+      await expectVaultError(
+        () => guard.checkAccess("use", undefined, "db", "use_secret"),
+        ErrorCode.ACCESS_DENIED,
+      );
       expect(seen.mock.calls).toEqual([
         ["use_secret", "project"],
         ["use_secret", "project"],
       ]);
     });
 
-    it("reports the secret-name branch as secret", () => {
+    it("reports the secret-name branch as secret", async () => {
       const seen = vi.fn();
-      expect(() =>
-        build({ secrets: ["db-*"] }, seen).checkAccess("use", undefined, "mail", "use_secret"),
-      ).toThrow();
+      await expectVaultError(
+        () =>
+          build({ secrets: ["db-*"] }, seen).checkAccess("use", undefined, "mail", "use_secret"),
+        ErrorCode.ACCESS_DENIED,
+      );
       expect(seen).toHaveBeenCalledWith("use_secret", "secret");
     });
 
-    it("an admitted call, an expired token, a revoked token and a null token report nothing", () => {
+    it("an admitted call, an expired token, a revoked token and a null token report nothing", async () => {
       const seen = vi.fn();
       build({}, seen).checkAccess("use", undefined, undefined, "use_secret");
-      expect(() =>
-        build({ exp: 1 }, seen).checkAccess("use", undefined, undefined, "use_secret"),
-      ).toThrow();
-      expect(() =>
-        new ScopeGuard(makeToken(), "mcp", () => true, undefined, seen).checkAccess(
-          "use",
-          undefined,
-          undefined,
-          "use_secret",
-        ),
-      ).toThrow();
+      await expectVaultError(
+        () => build({ exp: 1 }, seen).checkAccess("use", undefined, undefined, "use_secret"),
+        ErrorCode.TOKEN_EXPIRED,
+      );
+      await expectVaultError(
+        () =>
+          new ScopeGuard(makeToken(), "mcp", () => true, undefined, seen).checkAccess(
+            "use",
+            undefined,
+            undefined,
+            "use_secret",
+          ),
+        ErrorCode.TOKEN_REVOKED,
+      );
       new ScopeGuard(null, "mcp", undefined, undefined, seen).checkAccess(
         "admin",
         undefined,
@@ -249,29 +276,45 @@ describe("ScopeGuard", () => {
       expect(seen).not.toHaveBeenCalled();
     });
 
-    it("a caller naming no operation reports 'unnamed'", () => {
+    it("a caller naming no operation reports 'unnamed'", async () => {
       const seen = vi.fn();
-      expect(() => build({ scope: ["list"] }, seen).checkAccess("create")).toThrow();
+      await expectVaultError(
+        () => build({ scope: ["list"] }, seen).checkAccess("create"),
+        ErrorCode.ACCESS_DENIED,
+      );
       expect(seen).toHaveBeenCalledWith("unnamed", "permission");
     });
 
-    it("checkAccess keeps its three texts", () => {
+    it("checkAccess keeps its three texts", async () => {
       const seen = vi.fn();
-      const deniedWith = (message: string) =>
-        expect.objectContaining({ code: ErrorCode.ACCESS_DENIED, message });
-      expect(() =>
-        build({ scope: ["list"] }, seen).checkAccess("rotate", undefined, undefined, "use_secret"),
-      ).toThrow(deniedWith("Access denied: Token lacks permission: rotate"));
+      const deniedWith = async (fn: () => unknown, message: string) => {
+        const error = await expectVaultError(fn, ErrorCode.ACCESS_DENIED);
+        expect(error.message).toBe(message);
+      };
+      await deniedWith(
+        () =>
+          build({ scope: ["list"] }, seen).checkAccess(
+            "rotate",
+            undefined,
+            undefined,
+            "use_secret",
+          ),
+        "Access denied: Token lacks permission: rotate",
+      );
       const scoped = build({ project: "acme" }, seen);
-      expect(() => scoped.checkAccess("use", "other", "db", "use_secret")).toThrow(
-        deniedWith("Access denied: Token is scoped to project: acme"),
+      await deniedWith(
+        () => scoped.checkAccess("use", "other", "db", "use_secret"),
+        "Access denied: Token is scoped to project: acme",
       );
-      expect(() => scoped.checkAccess("use", undefined, "db", "use_secret")).toThrow(
-        deniedWith("Access denied: Token is scoped to project: acme"),
+      await deniedWith(
+        () => scoped.checkAccess("use", undefined, "db", "use_secret"),
+        "Access denied: Token is scoped to project: acme",
       );
-      expect(() =>
-        build({ secrets: ["db-*"] }, seen).checkAccess("use", undefined, "mail", "use_secret"),
-      ).toThrow(deniedWith("Access denied: Token does not grant access to this secret"));
+      await deniedWith(
+        () =>
+          build({ secrets: ["db-*"] }, seen).checkAccess("use", undefined, "mail", "use_secret"),
+        "Access denied: Token does not grant access to this secret",
+      );
       expect(seen.mock.calls).toEqual([
         ["use_secret", "permission"],
         ["use_secret", "project"],
@@ -324,13 +367,13 @@ describe("caller (engine-level policy enforcement)", () => {
     expect("remote_address" in new ScopeGuard(token).caller).toBe(false);
   });
 
-  it("the interface tag never affects scope enforcement", () => {
+  it("the interface tag never affects scope enforcement", async () => {
     const stdio = new ScopeGuard(makeToken({ scope: ["use"] }), "mcp");
     const http = new ScopeGuard(makeToken({ scope: ["use"] }), "mcp-http");
     expect(() => stdio.checkAccess("use")).not.toThrow();
     expect(() => http.checkAccess("use")).not.toThrow();
-    expect(() => stdio.checkAccess("create")).toThrow();
-    expect(() => http.checkAccess("create")).toThrow();
+    await expectVaultError(() => stdio.checkAccess("create"), ErrorCode.ACCESS_DENIED);
+    await expectVaultError(() => http.checkAccess("create"), ErrorCode.ACCESS_DENIED);
   });
 });
 
@@ -338,44 +381,34 @@ describe("caller (engine-level policy enforcement)", () => {
 // Both mid-session rechecks — expiry and revocation — therefore live here, and
 // each must be able to stop a call on a running server.
 describe("ScopeGuard mid-session token rechecks", () => {
-  it("refuses an expired token even when the permission is granted", () => {
+  it("refuses an expired token even when the permission is granted", async () => {
     const guard = new ScopeGuard(makeToken({ exp: Math.floor(Date.now() / 1000) - 1 }));
-    expect(() => guard.checkAccess("use")).toThrow(
-      expect.objectContaining({ code: ErrorCode.TOKEN_EXPIRED }),
-    );
+    await expectVaultError(() => guard.checkAccess("use"), ErrorCode.TOKEN_EXPIRED);
   });
 
-  it("checks expiry before the permission — an expired admin token does not pass", () => {
+  it("checks expiry before the permission — an expired admin token does not pass", async () => {
     const guard = new ScopeGuard(
       makeToken({ scope: ["admin"], exp: Math.floor(Date.now() / 1000) - 1 }),
     );
-    expect(() => guard.checkAccess("create")).toThrow(
-      expect.objectContaining({ code: ErrorCode.TOKEN_EXPIRED }),
-    );
+    await expectVaultError(() => guard.checkAccess("create"), ErrorCode.TOKEN_EXPIRED);
   });
 
-  it("refuses a revoked token", () => {
+  it("refuses a revoked token", async () => {
     const guard = new ScopeGuard(makeToken(), "mcp", (jti) => jti === "jti-123");
-    expect(() => guard.checkAccess("use")).toThrow(
-      expect.objectContaining({ code: ErrorCode.TOKEN_REVOKED }),
-    );
+    await expectVaultError(() => guard.checkAccess("use"), ErrorCode.TOKEN_REVOKED);
   });
 
-  it("checks revocation before the permission — a revoked admin token does not pass", () => {
+  it("checks revocation before the permission — a revoked admin token does not pass", async () => {
     const guard = new ScopeGuard(makeToken({ scope: ["admin"] }), "mcp", () => true);
-    expect(() => guard.checkAccess("create")).toThrow(
-      expect.objectContaining({ code: ErrorCode.TOKEN_REVOKED }),
-    );
+    await expectVaultError(() => guard.checkAccess("create"), ErrorCode.TOKEN_REVOKED);
   });
 
-  it("consults the store on every call, not once", () => {
+  it("consults the store on every call, not once", async () => {
     let revoked = false;
     const guard = new ScopeGuard(makeToken(), "mcp", () => revoked);
     expect(() => guard.checkAccess("use")).not.toThrow();
     revoked = true;
-    expect(() => guard.checkAccess("use")).toThrow(
-      expect.objectContaining({ code: ErrorCode.TOKEN_REVOKED }),
-    );
+    await expectVaultError(() => guard.checkAccess("use"), ErrorCode.TOKEN_REVOKED);
   });
 
   it("negative control: an unrevoked token passes", () => {

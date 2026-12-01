@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -20,12 +20,23 @@ import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
 import { startGitSmartHttp } from "./__fixtures__/git-smart-http.js";
 import type { Listener } from "./__fixtures__/git-smart-http.js";
+import {
+  advance,
+  gitSubcommand,
+  HEAD_REF,
+  isNetwork,
+  url as listenerUrl,
+  oid as revParse,
+  printed,
+  runGit,
+} from "./__fixtures__/git-suite.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import type { readGitVersion } from "./git-injector-version.js";
 import { GitInjector } from "./git-injector.js";
+import type { DaemonPaths } from "./local-path.js";
 import { spawnCaptured } from "./spawn-captured.js";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectVaultError, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
 const readVersion = vi.hoisted(() => vi.fn<typeof readGitVersion>());
 
@@ -52,30 +63,12 @@ const SERVER_TOKEN = "S3CRET-TOKEN-judged-directory";
 const SERVED_SECRET = new Uint8Array(Buffer.from(`${SERVER_USER}:${SERVER_TOKEN}`));
 const UNRESOLVED = "Git operation failed: could not resolve the working tree's repository";
 const NOT_SERVED = "working_directory is not in a repository the vault serves";
-const HEAD_REF = "ref: refs/heads/main\n";
+const CHANGEABLE = "working_directory's repository can be changed by another account";
 
 const TREE_OPERATIONS = ["pull", "push", "fetch"] as const;
 type TreeOperation = (typeof TREE_OPERATIONS)[number];
 
 const spawnMock = vi.mocked(spawnCaptured);
-
-function gitSubcommand(args: string[]): string | undefined {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i] as string;
-    if (a === "-c") i++;
-    else if (!a.startsWith("-")) return a;
-  }
-  return undefined;
-}
-
-function isNetwork(args: string[]): boolean {
-  return args.some((a) => a.startsWith("--git-dir="));
-}
-
-/** A path as git prints it, with forward slashes. */
-function printed(path: string): string {
-  return path.replace(/\\/g, "/");
-}
 
 function failedRow(operation: TreeOperation, error: "GIT_OPERATION_FAILED" | "INVALID_GIT_CONFIG") {
   return {
@@ -107,17 +100,9 @@ describe.skipIf(GIT === null)(
     let markers: string;
     let log: Mock;
 
-    function git(cwd: string, ...args: string[]): string {
-      return execFileSync(GIT as string, args, {
-        cwd,
-        env: gitEnv,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-    }
-
-    const url = (name: string) => `http://127.0.0.1:${String(server.port)}/${name}`;
-    const oid = (dir: string, rev: string) => git(dir, "rev-parse", rev).trim();
+    const git = (cwd: string, ...args: string[]) => runGit(GIT as string, gitEnv, cwd, ...args);
+    const url = (name: string) => listenerUrl(server.port, name);
+    const oid = (dir: string, rev: string) => revParse(git, dir, rev);
 
     function policy(): InjectionPolicy {
       return {
@@ -140,7 +125,12 @@ describe.skipIf(GIT === null)(
       };
     }
 
-    function serve(operation: TreeOperation, name: string, workingDirectory: string) {
+    function serve(
+      operation: TreeOperation,
+      name: string,
+      workingDirectory: string,
+      daemon?: DaemonPaths,
+    ) {
       return new GitInjector({ log } as unknown as AuditLogger).executeWithSecret(
         { type: "git", operation, repository: url(name), working_directory: workingDirectory },
         SERVED_SECRET,
@@ -148,7 +138,10 @@ describe.skipIf(GIT === null)(
         undefined,
         "secret-1",
         undefined,
-        { vaultFiles: [join(vaultDir, "vault.db"), join(vaultDir, "session.json")] },
+        {
+          vaultFiles: [join(vaultDir, "vault.db"), join(vaultDir, "session.json")],
+          ...(daemon !== undefined ? { daemon } : {}),
+        },
       );
     }
 
@@ -174,13 +167,6 @@ describe.skipIf(GIT === null)(
       return { name, bare, seed };
     }
 
-    /** The remote's next commit, pushed straight into its bare repository; its id. */
-    function advance(seed: string, bare: string, n: string): string {
-      const head = commit(seed, n);
-      git(seed, "push", "-q", bare, "HEAD:refs/heads/main");
-      return head;
-    }
-
     /** A `config` whose programs, were git to run one, write a marker file. */
     function plantedConfig(core: string): string {
       const marker = (name: string) => `: > '${printed(join(markers, name))}'`;
@@ -202,16 +188,7 @@ describe.skipIf(GIT === null)(
       );
       const emptyConfig = join(serverRoot, "empty.gitconfig");
       writeFileSync(emptyConfig, "");
-      gitEnv = {
-        ...process.env,
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: emptyConfig,
-        GIT_TERMINAL_PROMPT: "0",
-        GIT_AUTHOR_NAME: "harpoc-test",
-        GIT_AUTHOR_EMAIL: "test@example.com",
-        GIT_COMMITTER_NAME: "harpoc-test",
-        GIT_COMMITTER_EMAIL: "test@example.com",
-      };
+      gitEnv = gitTestEnv(emptyConfig);
       srv = join(serverRoot, "srv");
       mkdirSync(srv);
       server = await startGitSmartHttp({
@@ -271,7 +248,7 @@ describe.skipIf(GIT === null)(
         const wt = join(root, "wt");
         git(root, "clone", "-q", bare, wt);
         git(wt, "config", "remote.origin.url", url(name));
-        const head = advance(seed, bare, "2");
+        const head = advance(git, commit, seed, bare, "2");
         plantOnTheNetworkStep("fetch", wt);
         const result = await serve(operation, name, join(wt, "sub"));
         expect(readdirSync(markers)).toEqual([]);
@@ -393,7 +370,7 @@ describe.skipIf(GIT === null)(
         expect(oid(bare, "refs/heads/main")).toBe(pushed);
         return;
       }
-      const head = advance(seed, bare, "2");
+      const head = advance(git, commit, seed, bare, "2");
       const result = await serve(operation, name, named);
       expect(result.exit_code, result.stderr).toBe(0);
       if (operation === "pull") {
@@ -510,7 +487,7 @@ describe.skipIf(GIT === null)(
           expect(oid(bare, "refs/heads/main")).toBe(pushed);
           return;
         }
-        const head = advance(seed, bare, "2");
+        const head = advance(git, commit, seed, bare, "2");
         const result = await serve(operation, name, wt);
         expect(result.exit_code, result.stderr).toBe(0);
         expect(oid(wt, "refs/remotes/origin/main")).toBe(head);
@@ -537,11 +514,35 @@ describe.skipIf(GIT === null)(
             expect(oid(bare, "refs/heads/main")).toBe(pushed);
             continue;
           }
-          const head = advance(seed, bare, n);
+          const head = advance(git, commit, seed, bare, n);
           const result = await serve(operation, name, spelled);
           expect(result.exit_code, result.stderr).toBe(0);
           expect(oid(wt, operation === "pull" ? "HEAD" : "refs/remotes/origin/main")).toBe(head);
         }
+      },
+    );
+
+    it.runIf(!WIN32)(
+      "in a daemon a fetch in a repository under a directory another account can write is refused before git runs in it; outside a daemon it is served (POSIX only: on win32 the vault reads no owner or mode)",
+      async () => {
+        const { name, bare } = remote();
+        const open = join(root, "open");
+        mkdirSync(open);
+        chmodSync(open, 0o777);
+        const wt = join(open, "wt");
+        git(root, "clone", "-q", bare, wt);
+        git(wt, "config", "remote.origin.url", url(name));
+
+        const err = await expectVaultError(
+          () => serve("fetch", name, wt, { protectedDirs: [], protectedFiles: [] }),
+          ErrorCode.INVALID_GIT_CONFIG,
+        );
+        expect(err.message).toBe(CHANGEABLE);
+        expect(log.mock.calls).toEqual([[failedRow("fetch", "INVALID_GIT_CONFIG")]]);
+        expect(spawnMock).not.toHaveBeenCalled();
+
+        const result = await serve("fetch", name, wt);
+        expect(result.exit_code, result.stderr).toBe(0);
       },
     );
   },

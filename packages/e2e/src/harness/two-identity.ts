@@ -166,8 +166,8 @@ export interface TwoIdentityDeployment {
   sshServer: Ssh2Server;
   /** `harpoc proxy env --json` for the agent and the api key, and SSH_AUTH_SOCK: the agent's configuration. */
   agentEnv: Record<string, string>;
-  /** The agent's known_hosts line and the client key's public half, readable by the agent. */
-  agentFiles: { knownHosts: string; identity: string };
+  /** The agent's known_hosts line, an empty global known-hosts file and the client key's public half, readable by the agent. */
+  agentFiles: { knownHosts: string; globalKnownHosts: string; identity: string };
   handles: { apiKey: string; sshKey: string };
   placeholders: { apiKey: string };
   /** What no agent-visible channel may carry: the api key's value and the private key's needles. */
@@ -343,11 +343,14 @@ export async function startTwoIdentityDeployment(
     chmodSync(agentDir, 0o755);
     const agentFiles = {
       knownHosts: posix.join(agentDir, "known_hosts"),
+      globalKnownHosts: posix.join(agentDir, "global_known_hosts"),
       identity: posix.join(agentDir, "identity.pub"),
     };
     writeFileSync(agentFiles.knownHosts, `${sshServer.knownHostLine}\n`);
+    writeFileSync(agentFiles.globalKnownHosts, "");
     writeFileSync(agentFiles.identity, readFileSync(join(KEYS_DIR, "out", "client_ed25519.pub")));
     chmodSync(agentFiles.knownHosts, 0o644);
+    chmodSync(agentFiles.globalKnownHosts, 0o644);
     chmodSync(agentFiles.identity, 0o644);
 
     const made = expectExit(

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import {
   appendFileSync,
@@ -13,28 +12,40 @@ import {
 } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import type { ConnectionConfig, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode, VaultError } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
-import { controlledPathDirs } from "./allowlist.js";
 import { localStepWords } from "./__fixtures__/git-local-steps.js";
 import { startGitSmartHttp } from "./__fixtures__/git-smart-http.js";
 import type { Listener } from "./__fixtures__/git-smart-http.js";
-import { resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
+import {
+  advance,
+  calls,
+  floorOf,
+  FORCED,
+  gitSubcommand,
+  isListing,
+  isNetwork,
+  isRefStorageRead,
+  url as listenerUrl,
+  OK_STEP,
+  printed,
+  runGit,
+  withProcessEnv,
+} from "./__fixtures__/git-suite.js";
+import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { OWN_CONFIG_PATTERN } from "./git-injector-local-steps.js";
 import type { readGitVersion } from "./git-injector-version.js";
 import { GitInjector } from "./git-injector.js";
-import type { DaemonPaths } from "./local-path.js";
 import { spawnCaptured } from "./spawn-captured.js";
 import type { SpawnCapturedResult } from "./spawn-captured.js";
-import { system32Path } from "../win32-paths.js";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectVaultError, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
 const readVersion = vi.hoisted(() => vi.fn<typeof readGitVersion>());
 
@@ -60,13 +71,7 @@ const { readGitVersion: realReadGitVersion } = await vi.importActual<
 
 // On win32 the git context accepts only the native Win32-OpenSSH client, so its
 // directory leads the PATH (as in git-injector.floor.test.ts).
-if (process.platform === "win32") {
-  const nativeSshDir = system32Path("OpenSSH");
-  process.env.PATH = [
-    nativeSshDir,
-    ...controlledPathDirs().filter((d) => d.toLowerCase() !== nativeSshDir.toLowerCase()),
-  ].join(delimiter);
-}
+preferNativeSsh();
 
 const GIT = resolveSupportedGit();
 const SSH = resolveNativeSshClient("ssh");
@@ -104,7 +109,6 @@ const SERVED_SECRET = new Uint8Array(Buffer.from(`${SERVER_USER}:${SERVER_TOKEN}
 const OWN_CONFIGURATION =
   "working_directory's repository configures a program or an address rewrite of its own";
 const UNLISTED = "Git operation failed: the repository's configuration could not be listed";
-const NO_PATHS: DaemonPaths = { protectedDirs: [], protectedFiles: [] };
 const NO_HIT_LISTING = "remote.origin.url\0remote.origin.fetch\0";
 
 const LOCAL_OPERATIONS = ["pull", "fetch"] as const;
@@ -112,65 +116,12 @@ type LocalOperation = (typeof LOCAL_OPERATIONS)[number];
 type Operation = LocalOperation | "push";
 const MODELS = ["outside a daemon", "in a daemon"] as const;
 type Model = (typeof MODELS)[number];
-type Floor = Parameters<GitInjector["executeWithSecret"]>[6];
 type SpawnCall = Parameters<typeof spawnCaptured>;
 
 const BEFORE_THE_LISTING: Record<LocalOperation, string[]> = {
   pull: ["rev-parse", "config", "rev-parse", "for-each-ref", "fetch"],
   fetch: ["rev-parse", "config", "config", "for-each-ref", "fetch"],
 };
-
-const OK_STEP: SpawnCapturedResult = {
-  exit_code: 0,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
-
-const FORCED = [
-  "-c",
-  expect.stringMatching(/^core\.hooksPath=.+harpoc-git-hooks-/),
-  "-c",
-  "credential.helper=",
-  "-c",
-  "core.fsmonitor=false",
-  "-c",
-  "safe.bareRepository=explicit",
-];
-
-function gitSubcommand(args: string[]): string | undefined {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i] as string;
-    if (a === "-c") i++;
-    else if (!a.startsWith("-")) return a;
-  }
-  return undefined;
-}
-
-function isNetwork(args: string[]): boolean {
-  return args.some((a) => a.startsWith("--git-dir="));
-}
-
-function isListing(args: string[]): boolean {
-  return (
-    gitSubcommand(args) === "config" &&
-    args.includes("--name-only") &&
-    !args.includes("--fixed-value")
-  );
-}
-
-function isRefStorageRead(args: string[]): boolean {
-  return args.includes("extensions.refStorage");
-}
-
-/** A path as git prints it, with forward slashes. */
-function printed(path: string): string {
-  return path.replace(/\\/g, "/");
-}
 
 /** git's answer of one line each, paths as git prints them. */
 function answer(...lines: string[]): string {
@@ -236,40 +187,8 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-function floorAt(dir: string, daemon?: DaemonPaths): Floor {
-  return {
-    vaultFiles: [join(dir, "vault.db"), join(dir, "session.json")],
-    ...(daemon !== undefined ? { daemon } : {}),
-  };
-}
-
-function floorOf(model: Model): Floor {
-  return floorAt(vaultDir, model === "in a daemon" ? NO_PATHS : undefined);
-}
-
-function calls(): SpawnCall[] {
-  return spawnMock.mock.calls as SpawnCall[];
-}
-
 function steps(): Array<string | undefined> {
-  return calls().map(([, args]) => gitSubcommand(args));
-}
-
-/** `run` with `values` set in the process's environment, the earlier values put back after it. */
-async function withProcessEnv<T>(
-  values: Record<string, string>,
-  run: () => Promise<T>,
-): Promise<T> {
-  const before = Object.keys(values).map((name) => [name, process.env[name]] as const);
-  Object.assign(process.env, values);
-  try {
-    return await run();
-  } finally {
-    for (const [name, value] of before) {
-      if (value === undefined) Reflect.deleteProperty(process.env, name);
-      else process.env[name] = value;
-    }
-  }
+  return calls(spawnMock).map(([, args]) => gitSubcommand(args));
 }
 
 function failedRow(
@@ -334,7 +253,7 @@ describe.skipIf(GIT === null)(
         ssh ? KNOWN_HOSTS : connection,
         "secret-1",
         undefined,
-        floorOf(model),
+        floorOf(vaultDir, model),
       );
     }
 
@@ -368,7 +287,7 @@ describe.skipIf(GIT === null)(
 
     function expectServed(operation: LocalOperation): void {
       expect(steps()).toEqual([...BEFORE_THE_LISTING[operation], "config", "config", operation]);
-      const [, last] = calls().at(-1) as SpawnCall;
+      const [, last] = calls(spawnMock).at(-1) as SpawnCall;
       expect(isNetwork(last)).toBe(false);
     }
 
@@ -390,7 +309,7 @@ describe.skipIf(GIT === null)(
         const result = await use(operation, "outside a daemon");
         expect(result.exit_code).toBe(0);
         expectServed(operation);
-        const [, args, opts] = calls()[5] as SpawnCall;
+        const [, args, opts] = calls(spawnMock)[5] as SpawnCall;
         expect(args).toEqual([
           ...FORCED,
           "config",
@@ -401,7 +320,7 @@ describe.skipIf(GIT === null)(
           OWN_CONFIG_PATTERN,
         ]);
         expect(opts.cwd).toBe(tree());
-        const [, , probeOpts] = calls()[0] as SpawnCall;
+        const [, , probeOpts] = calls(spawnMock)[0] as SpawnCall;
         expect(opts.env).toEqual({ ...probeOpts.env, LC_ALL: "C" });
         const env = opts.env as Record<string, string>;
         expect(
@@ -419,7 +338,7 @@ describe.skipIf(GIT === null)(
         script();
         const result = await use(operation, "outside a daemon");
         expect(result.exit_code).toBe(0);
-        const [, listing] = calls().find(([, args]) => isListing(args)) as SpawnCall;
+        const [, listing] = calls(spawnMock).find(([, args]) => isListing(args)) as SpawnCall;
         const block = new Set(localStepWords(NULL_DEVICE).filter((word) => word !== "-c"));
         expect(listing.filter((word) => block.has(word))).toEqual([]);
       },
@@ -433,7 +352,7 @@ describe.skipIf(GIT === null)(
         expect(result.exit_code).toBe(0);
         expectServed(operation);
         expect(
-          calls()
+          calls(spawnMock)
             .filter(([, , opts]) => "LC_ALL" in (opts.env as object))
             .map(([, args]) =>
               isListing(args)
@@ -457,13 +376,13 @@ describe.skipIf(GIT === null)(
         );
         expect(result.exit_code).toBe(0);
         expectServed(operation);
-        const inTheTree = calls().filter(([, args]) => !isNetwork(args));
+        const inTheTree = calls(spawnMock).filter(([, args]) => !isNetwork(args));
         const reads = inTheTree.filter(([, args]) => isRefStorageRead(args));
         const [listing, ...others] = [
           ...inTheTree.filter(([, args]) => isListing(args)),
           ...inTheTree.filter(([, args]) => !isListing(args) && !isRefStorageRead(args)),
         ] as [SpawnCall, ...SpawnCall[]];
-        const [, , probeOpts] = calls()[0] as SpawnCall;
+        const [, , probeOpts] = calls(spawnMock)[0] as SpawnCall;
         expect(listing[2].env).toEqual({ ...probeOpts.env, LC_ALL: "C" });
         expect(reads.map(([, , opts]) => opts.env)).toEqual([listing[2].env, listing[2].env]);
         expect(others).toHaveLength(4);
@@ -483,8 +402,8 @@ describe.skipIf(GIT === null)(
           use("fetch", "outside a daemon", HTTPS_REPOSITORY, undefined, ["lc_all"]),
         );
         expect(result.exit_code).toBe(0);
-        const [, , listingOpts] = calls().find(([, args]) => isListing(args)) as SpawnCall;
-        const [, , probeOpts] = calls()[0] as SpawnCall;
+        const [, , listingOpts] = calls(spawnMock).find(([, args]) => isListing(args)) as SpawnCall;
+        const [, , probeOpts] = calls(spawnMock)[0] as SpawnCall;
         expect((probeOpts.env as Record<string, string>).lc_all).toBe("C.UTF-8");
         expect(
           Object.entries(listingOpts.env as Record<string, string>).filter(
@@ -501,7 +420,7 @@ describe.skipIf(GIT === null)(
         const result = await use("push", model);
         expect(result.exit_code).toBe(0);
         expect(steps()).toEqual(["rev-parse", "config", "symbolic-ref", "for-each-ref", "push"]);
-        expect(calls().filter(([, args]) => isListing(args))).toEqual([]);
+        expect(calls(spawnMock).filter(([, args]) => isListing(args))).toEqual([]);
       },
     );
 
@@ -648,8 +567,8 @@ describe.skipIf(GIT === null)(
           transport: "ssh",
           host: SSH_HOST,
         });
-        const [, , networkOpts] = calls()[4] as SpawnCall;
-        const [, , listingOpts] = calls()[5] as SpawnCall;
+        const [, , networkOpts] = calls(spawnMock)[4] as SpawnCall;
+        const [, , listingOpts] = calls(spawnMock)[5] as SpawnCall;
         expect("SSH_AUTH_SOCK" in (networkOpts.env as object)).toBe(true);
         expect("SSH_AUTH_SOCK" in (listingOpts.env as object)).toBe(false);
       },
@@ -816,16 +735,8 @@ describe.skipIf(GIT === null)(
     let gitEnv: NodeJS.ProcessEnv;
     let remotes = 0;
 
-    function git(cwd: string, ...args: string[]): string {
-      return execFileSync(GIT as string, args, {
-        cwd,
-        env: gitEnv,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-    }
-
-    const url = (name: string) => `http://127.0.0.1:${String(server.port)}/${name}`;
+    const git = (cwd: string, ...args: string[]) => runGit(GIT as string, gitEnv, cwd, ...args);
+    const url = (name: string) => listenerUrl(server.port, name);
     const markers = () => join(root, "m");
 
     /** A shell line that creates an empty marker file named `name` under the row's root. */
@@ -851,7 +762,7 @@ describe.skipIf(GIT === null)(
         undefined,
         "secret-1",
         undefined,
-        floorOf(model),
+        floorOf(vaultDir, model),
       );
     }
 
@@ -879,20 +790,13 @@ describe.skipIf(GIT === null)(
       return { name, bare, seed };
     }
 
-    /** The remote's next commit, pushed straight into its bare repository; its id. */
-    function advance(seed: string, bare: string, n: string): string {
-      const head = commit(seed, n);
-      git(seed, "push", "-q", bare, "HEAD:refs/heads/main");
-      return head;
-    }
-
     /** A work tree cloned from the remote, its origin the listener's address; the remote then moves on. */
     function workTree(): { wt: string; name: string; bare: string; next: string } {
       const { name, bare, seed } = remote();
       const wt = join(root, "wt");
       git(root, "clone", "-q", bare, wt);
       git(wt, "config", "remote.origin.url", url(name));
-      const next = advance(seed, bare, "2");
+      const next = advance(git, commit, seed, bare, "2");
       return { wt, name, bare, next };
     }
 
@@ -912,16 +816,7 @@ describe.skipIf(GIT === null)(
       serverRoot = realpathSync.native(mkdtempSync(join(tmpdir(), "harpoc-git-own-config-srv-")));
       const emptyConfig = join(serverRoot, "empty.gitconfig");
       writeFileSync(emptyConfig, "");
-      gitEnv = {
-        ...process.env,
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: emptyConfig,
-        GIT_TERMINAL_PROMPT: "0",
-        GIT_AUTHOR_NAME: "harpoc-test",
-        GIT_AUTHOR_EMAIL: "test@example.com",
-        GIT_COMMITTER_NAME: "harpoc-test",
-        GIT_COMMITTER_EMAIL: "test@example.com",
-      };
+      gitEnv = gitTestEnv(emptyConfig);
       srv = join(serverRoot, "srv");
       mkdirSync(srv);
       server = await startGitSmartHttp({
@@ -1129,10 +1024,10 @@ describe.skipIf(GIT === null)(
           undefined,
           "secret-1",
           undefined,
-          floorOf("in a daemon"),
+          floorOf(vaultDir, "in a daemon"),
         );
         expect(cloned.exit_code, cloned.stderr).toBe(0);
-        const next = advance(seed, bare, "2");
+        const next = advance(git, commit, seed, bare, "2");
         const fetched = await serve("fetch", url(name), dest, "in a daemon");
         expect(fetched.exit_code, fetched.stderr).toBe(0);
         expect(git(dest, "rev-parse", "refs/remotes/origin/main").trim()).toBe(next);
@@ -1232,7 +1127,7 @@ describe.skipIf(GIT === null)(
             KNOWN_HOSTS,
             "secret-1",
             undefined,
-            floorOf(model),
+            floorOf(vaultDir, model),
           );
         const err = await expectVaultError(
           () => fetch("in a daemon"),

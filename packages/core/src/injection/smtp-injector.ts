@@ -356,13 +356,11 @@ export async function executeSmtpAction(
   return result;
 }
 
-/** A recipient of the envelope and the field and index the action first sent it at. */
 interface Recipient {
   address: string;
   path: readonly ["to" | "cc" | "bcc", number];
 }
 
-/** The deduplicated to ∪ cc ∪ bcc recipient union, in envelope order. */
 function collectRecipients(action: SmtpAction): Recipient[] {
   const sent = [
     ["to", [...action.to]],

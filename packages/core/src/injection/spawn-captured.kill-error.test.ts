@@ -110,7 +110,7 @@ describe("spawnCaptured — the child's error event", () => {
     expect(child.kill).toHaveBeenCalledWith("SIGKILL");
     expect(groupKill.mock.calls).toEqual(win32 ? [] : [[-FAKE_PID, "SIGKILL"]]);
     expect(await settledWithin(run, 0)).toBe(false);
-    await vi.advanceTimersByTimeAsync(KILL_SETTLE_BOUND_MS);
+    expect(await settledWithin(run, KILL_SETTLE_BOUND_MS)).toBe(true);
     const result = await run;
     expect(result).toMatchObject({
       exit_code: null,
@@ -138,7 +138,7 @@ describe("spawnCaptured — the child's error event", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(child.kill).toHaveBeenCalledTimes(1);
     expect(() => child.emit("error", killError())).not.toThrow();
-    await vi.advanceTimersByTimeAsync(KILL_SETTLE_BOUND_MS);
+    expect(await settledWithin(run, KILL_SETTLE_BOUND_MS)).toBe(true);
     const result = await run;
     expect(result.timed_out).toBe(true);
     expect(child.kill).toHaveBeenCalledTimes(1);
@@ -165,7 +165,7 @@ describe("spawnCaptured — the child's error event", () => {
     sweepMock.mockResolvedValue({ killed: 1, failed: false });
     const run = spawnCaptured("payload", [], { timeoutMs: 1_000, env: {} });
     await spawned;
-    await vi.advanceTimersByTimeAsync(1_000 + KILL_SETTLE_BOUND_MS);
+    expect(await settledWithin(run, 1_000 + KILL_SETTLE_BOUND_MS)).toBe(true);
     const result = await run;
     expect(result).toMatchObject({
       timed_out: true,

@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import {
   mkdtempSync,
   readFileSync,
@@ -16,11 +15,12 @@ import type { GitResult, UseSecretAction } from "@harpoc/shared";
 import { DirectClient } from "@harpoc/sdk";
 import { createTestVault, destroyTestVault } from "./helpers/engine-factory.js";
 import type { TestVault } from "./helpers/engine-factory.js";
+import { runGit } from "./helpers/git-run.js";
 import { startGitSmartHttp } from "./helpers/git-smart-http-plain.js";
 import type { GitSmartHttp } from "./helpers/git-smart-http-plain.js";
 import { tierRequired } from "./helpers/platform-tiers.js";
 import { resolveSupportedGit } from "./helpers/supported-git.js";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { expectAbsent, expectVaultError, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
 /**
  * M6 (deployment model B, tranche B9): a `fetch` through the vault on a real
@@ -39,7 +39,6 @@ import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 const GIT = resolveSupportedGit();
 const describeGit = describe.skipIf(GIT === null);
 const PASSWORD = "integration-test-pw";
-const GIT_TIMEOUT_MS = 30_000;
 const USER = "fetch_user";
 const TOKEN = "fetch-token-7c6b5a49e3";
 
@@ -69,19 +68,7 @@ describeGit("Git context — fetch through the vault (M6)", () => {
   let mainBefore: string;
   const results: GitResult[] = [];
 
-  function git(cwd: string, ...args: string[]): Promise<string> {
-    return new Promise((done, fail) => {
-      execFile(
-        GIT as string,
-        args,
-        { cwd, env: gitEnv, encoding: "utf8", timeout: GIT_TIMEOUT_MS },
-        (err, stdout, stderr) => {
-          if (err) fail(new Error(`git ${args.join(" ")}: ${err.message}\n${stderr}`));
-          else done(stdout);
-        },
-      );
-    });
-  }
+  const git = (cwd: string, ...args: string[]) => runGit(GIT as string, gitEnv, cwd, ...args);
 
   const refOf = async (cwd: string, ref: string): Promise<string> =>
     (await git(cwd, "rev-parse", ref)).trim();
@@ -118,16 +105,7 @@ describeGit("Git context — fetch through the vault (M6)", () => {
     root = mkdtempSync(join(tmpdir(), "harpoc-git-fetch-"));
     const emptyConfig = join(root, "gitconfig");
     writeFileSync(emptyConfig, "");
-    gitEnv = {
-      ...process.env,
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: emptyConfig,
-      GIT_TERMINAL_PROMPT: "0",
-      GIT_AUTHOR_NAME: "harpoc-test",
-      GIT_AUTHOR_EMAIL: "test@example.com",
-      GIT_COMMITTER_NAME: "harpoc-test",
-      GIT_COMMITTER_EMAIL: "test@example.com",
-    };
+    gitEnv = gitTestEnv(emptyConfig);
 
     bare = join(root, "repo.git");
     await git(root, "init", "--bare", "repo.git");
@@ -348,19 +326,7 @@ describeGit(
     let handle: string;
     let gitEnv: NodeJS.ProcessEnv;
 
-    function git(cwd: string, ...args: string[]): Promise<string> {
-      return new Promise((done, fail) => {
-        execFile(
-          GIT as string,
-          args,
-          { cwd, env: gitEnv, encoding: "utf8", timeout: GIT_TIMEOUT_MS },
-          (err, stdout, stderr) => {
-            if (err) fail(new Error(`git ${args.join(" ")}: ${err.message}\n${stderr}`));
-            else done(stdout);
-          },
-        );
-      });
-    }
+    const git = (cwd: string, ...args: string[]) => runGit(GIT as string, gitEnv, cwd, ...args);
 
     const refListing = async (cwd: string): Promise<string> =>
       git(cwd, "for-each-ref", "--format=%(objectname) %(refname)");
@@ -393,16 +359,7 @@ describeGit(
       root = realpathSync(mkdtempSync(join(tmpdir(), "harpoc-git-lfs-local-")));
       const emptyConfig = join(root, "gitconfig");
       writeFileSync(emptyConfig, "");
-      gitEnv = {
-        ...process.env,
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: emptyConfig,
-        GIT_TERMINAL_PROMPT: "0",
-        GIT_AUTHOR_NAME: "harpoc-test",
-        GIT_AUTHOR_EMAIL: "test@example.com",
-        GIT_COMMITTER_NAME: "harpoc-test",
-        GIT_COMMITTER_EMAIL: "test@example.com",
-      };
+      gitEnv = gitTestEnv(emptyConfig);
       bare = join(root, "repo.git");
       await git(root, "init", "-q", "--bare", "repo.git");
       await git(bare, "symbolic-ref", "HEAD", "refs/heads/main");

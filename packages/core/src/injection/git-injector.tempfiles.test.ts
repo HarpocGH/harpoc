@@ -1,20 +1,20 @@
 import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { Mock } from "vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionConfig, GitOperation, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
-import { controlledPathDirs } from "./allowlist.js";
 import { agentSocketAccepts } from "./__fixtures__/agent-socket.js";
-import { resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
+import { gitSubcommand } from "./__fixtures__/git-suite.js";
+import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { GitInjector } from "./git-injector.js";
 import { spawnCaptured } from "./spawn-captured.js";
-import { system32Path } from "../win32-paths.js";
 import { expectVaultError } from "@harpoc/test-utils";
+import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
 
 vi.mock("./spawn-captured.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./spawn-captured.js")>();
@@ -36,13 +36,7 @@ const {
   writeFileSync: realWriteFileSync,
 } = await vi.importActual<typeof import("node:fs")>("node:fs");
 
-if (process.platform === "win32") {
-  const nativeSshDir = system32Path("OpenSSH");
-  process.env.PATH = [
-    nativeSshDir,
-    ...controlledPathDirs().filter((d) => d.toLowerCase() !== nativeSshDir.toLowerCase()),
-  ].join(delimiter);
-}
+preferNativeSsh();
 
 const GIT = resolveSupportedGit();
 const SSH = resolveNativeSshClient("ssh");
@@ -53,23 +47,6 @@ const describeGitSsh = describe.skipIf(GIT === null || SSH === null);
 const describeGitSshPosix = describe.skipIf(
   GIT === null || SSH === null || process.platform === "win32",
 );
-
-function overrideTempEnv(dir: string): { TMPDIR?: string; TMP?: string; TEMP?: string } {
-  const saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
-  process.env.TMPDIR = dir;
-  process.env.TMP = dir;
-  process.env.TEMP = dir;
-  return saved;
-}
-
-function restoreTempEnv(saved: { TMPDIR?: string; TMP?: string; TEMP?: string }): void {
-  if (saved.TMPDIR === undefined) delete process.env.TMPDIR;
-  else process.env.TMPDIR = saved.TMPDIR;
-  if (saved.TMP === undefined) delete process.env.TMP;
-  else process.env.TMP = saved.TMP;
-  if (saved.TEMP === undefined) delete process.env.TEMP;
-  else process.env.TEMP = saved.TEMP;
-}
 
 function ioError(code: string, path?: string): NodeJS.ErrnoException {
   const err = new Error(
@@ -92,15 +69,6 @@ function failWrite(failing: (path: string) => boolean, code: string): void {
     if (failing(String(file))) throw ioError(code, String(file));
     realWriteFileSync(file, data, options);
   });
-}
-
-function gitSubcommand(args: string[]): string | undefined {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i] as string;
-    if (a === "-c") i++;
-    else if (!a.startsWith("-")) return a;
-  }
-  return undefined;
 }
 
 function policy(overrides: Partial<InjectionPolicy> = {}): InjectionPolicy {
@@ -130,6 +98,8 @@ function httpsPolicy(): InjectionPolicy {
 }
 
 const SECRET_ID = "secret-1";
+const GIT_USERNAME = "git-user";
+const GIT_TOKEN = "s3cret-token-value";
 const SSH_CONFIG: ConnectionConfig = {
   ssh: { known_hosts: ["github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA"] },
 };
@@ -165,7 +135,7 @@ function auditedInjector(): GitInjector {
 function useHttps(operation: GitOperation = "clone", config?: ConnectionConfig): Promise<unknown> {
   return auditedInjector().executeWithSecret(
     { type: "git", operation, repository: "https://8.8.8.8/org/repo.git" },
-    new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+    new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
     httpsPolicy(),
     config,
     SECRET_ID,
@@ -430,7 +400,7 @@ describeGit("the argument build refuses (HTTPS)", () => {
       () =>
         injector.executeWithSecret(
           { type: "git", operation: "pull", repository: "https://8.8.8.8/org/repo.git" },
-          new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+          new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
           httpsPolicy(),
           undefined,
         ),

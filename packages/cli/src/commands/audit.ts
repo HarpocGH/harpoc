@@ -1,5 +1,4 @@
-import { lstatSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { readFileSync, writeFileSync } from "node:fs";
 import type { Command } from "commander";
 import type { AuditChainVerification, DecryptedAuditEvent, VaultEngine } from "@harpoc/core";
 import type { AuditChainAnchor, AuditEventType } from "@harpoc/shared";
@@ -19,6 +18,7 @@ import {
   type ResolvedToken,
 } from "../utils/token-caller.js";
 import { parsePositiveInteger } from "../utils/options.js";
+import { assertNewOutFile } from "../utils/out-file.js";
 import { restModeOf, restModeUnsupported, runRestMode } from "../utils/rest-mode.js";
 
 const OFF_HOST_GUIDANCE =
@@ -62,32 +62,6 @@ function parseEventTypeOption(
   const parsed = auditEventTypeSchema.safeParse(value);
   if (!parsed.success) throw VaultError.invalidInput(`${option}: not an audit event type`);
   return parsed.data;
-}
-
-function assertAnchorOut(out: string): void {
-  if (out.trim() === "") throw VaultError.invalidInput("--out: empty path");
-  if (out.startsWith("-")) {
-    throw VaultError.invalidInput(
-      "--out: a flag, not a path (give a path that starts with a dash as ./-name)",
-    );
-  }
-  const parent = dirname(resolve(out));
-  let isDirectory = false;
-  try {
-    isDirectory = statSync(parent).isDirectory();
-  } catch {
-    // Refused below with the path, never the errno's text.
-  }
-  if (!isDirectory) throw VaultError.invalidInput(`--out: no such directory: ${parent}`);
-  let exists: boolean;
-  try {
-    exists = lstatSync(out, { throwIfNoEntry: false }) !== undefined;
-  } catch {
-    throw VaultError.invalidInput(`--out: cannot check ${out} (is its directory searchable?)`);
-  }
-  if (exists) {
-    throw VaultError.invalidInput(`--out: ${out} exists; the anchor is written to a new file only`);
-  }
 }
 
 /** A claimed token is refused the vault-wide chain, its governance row written first (C-12). */
@@ -246,7 +220,7 @@ export function registerAuditCommand(program: Command): void {
       const json = Boolean(options.json ?? cmd.optsWithGlobals().json);
       const vaultDir = resolveVaultDir(cmd.optsWithGlobals().vaultDir);
       try {
-        if (options.out !== undefined) assertAnchorOut(options.out);
+        if (options.out !== undefined) assertNewOutFile(options.out, "anchor");
         const engine = await loadUnlockedEngine(vaultDir);
         try {
           const tokenValue =

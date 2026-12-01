@@ -593,8 +593,8 @@ class SExprParser {
     while (this.pos < this.text.length && !"() \0".includes(this.text[this.pos] ?? "")) {
       this.pos += 1;
     }
-    const token = this.text.slice(start, this.pos);
-    return token.toUpperCase() === "NIL" ? null : token;
+    const atom = this.text.slice(start, this.pos);
+    return atom.toUpperCase() === "NIL" ? null : atom;
   }
 }
 

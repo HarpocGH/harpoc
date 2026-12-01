@@ -17,17 +17,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionConfig, GitAction, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode, maxUnixSocketPathBytes, VaultError } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
-import { controlledPathDirs } from "./allowlist.js";
 import { localStepWords } from "./__fixtures__/git-local-steps.js";
-import { resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
+import { FORCED, GIT_DIR_ARG_INDEX, gitDirArg, gitSubcommand } from "./__fixtures__/git-suite.js";
+import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { GitInjector } from "./git-injector.js";
 import { redactCaptured, spawnCaptured } from "./spawn-captured.js";
 import type { SpawnCapturedResult } from "./spawn-captured.js";
 import { sshHardeningArgs, writeIdentityFile } from "./ssh-common.js";
-import { system32Path } from "../win32-paths.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
 
 vi.mock("./spawn-captured.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./spawn-captured.js")>();
@@ -47,13 +47,7 @@ const { writeIdentityFile: realWriteIdentityFile } =
 // before any spawn (D58). The git injector resolves ssh for GIT_SSH_COMMAND against
 // the process PATH, so the native directory has to lead there
 // (ssh-live-auth.test.ts pins the same client for the same reason).
-if (process.platform === "win32") {
-  const nativeSshDir = system32Path("OpenSSH");
-  process.env.PATH = [
-    nativeSshDir,
-    ...controlledPathDirs().filter((d) => d.toLowerCase() !== nativeSshDir.toLowerCase()),
-  ].join(delimiter);
-}
+preferNativeSsh();
 
 const GIT = resolveSupportedGit();
 const SSH = resolveNativeSshClient("ssh");
@@ -71,24 +65,6 @@ it("ssh-live tier: required legs fail instead of skipping when git is unresolvab
     );
   }
 });
-
-/** Redirect the temp dir os.tmpdir() reads (TEMP/TMP on win32, TMPDIR on POSIX). */
-function overrideTempEnv(dir: string): { TMPDIR?: string; TMP?: string; TEMP?: string } {
-  const saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
-  process.env.TMPDIR = dir;
-  process.env.TMP = dir;
-  process.env.TEMP = dir;
-  return saved;
-}
-
-function restoreTempEnv(saved: { TMPDIR?: string; TMP?: string; TEMP?: string }): void {
-  if (saved.TMPDIR === undefined) delete process.env.TMPDIR;
-  else process.env.TMPDIR = saved.TMPDIR;
-  if (saved.TMP === undefined) delete process.env.TMP;
-  else process.env.TMP = saved.TMP;
-  if (saved.TEMP === undefined) delete process.env.TEMP;
-  else process.env.TEMP = saved.TEMP;
-}
 
 /** The sh git would run GIT_SSH_COMMAND through: /bin/sh, or Git-for-Windows'. */
 function findRoundtripSh(): string | null {
@@ -117,16 +93,6 @@ const { spawnCaptured: realSpawnCaptured } =
 
 const NULL_GIT_CONFIG = process.platform === "win32" ? "NUL" : "/dev/null";
 
-/** The git subcommand of an argv: the first word that is neither a `-c` pair nor an option. */
-function gitSubcommand(args: string[]): string | undefined {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i] as string;
-    if (a === "-c") i++;
-    else if (!a.startsWith("-")) return a;
-  }
-  return undefined;
-}
-
 /** An empty repository: a relayed pull's or push's working-tree steps run in it for real. */
 function initRepo(): string {
   const wd = mkdtempSync(join(tmpdir(), "harpoc-git-wd-"));
@@ -145,20 +111,12 @@ function relayWithRealProbes(): void {
   );
 }
 
-const FORCED = [
-  "-c",
-  expect.stringMatching(/^core\.hooksPath=.+harpoc-git-hooks-/),
-  "-c",
-  "credential.helper=",
-  "-c",
-  "core.fsmonitor=false",
-  "-c",
-  "safe.bareRepository=explicit",
-];
 const GIT_TOKEN = "s3cret-token-value";
 const PEM_ARMOR = "PRIVATE KEY";
 const SHORT_USERNAME = "ab";
 const GIT_USERNAME = "git-user";
+const THREE_LETTER_USERNAME = "abc";
+const FINE_GRAINED_TOKEN = "ghp-fixture-0001-token-value";
 
 function policy(overrides: Partial<InjectionPolicy> = {}): InjectionPolicy {
   return {
@@ -209,7 +167,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
     };
     const result = await injector.executeWithSecret(
       action,
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       policy({
         command_allowlist: [GIT as string],
         url_allowlist: ["https://8.8.8.8/*"],
@@ -226,10 +184,10 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
       expect(command).toBe(GIT);
       expect(args.slice(0, 10)).toEqual(["-c", "http.followRedirects=false", ...FORCED]);
       expect(opts.env.GIT_ASKPASS).toBeTruthy();
-      expect(opts.env.HARPOC_GIT_USERNAME).toBe("git-user");
-      expect(opts.env.HARPOC_GIT_PASSWORD).toBe("s3cret-token-value");
+      expect(opts.env.HARPOC_GIT_USERNAME).toBe(GIT_USERNAME);
+      expect(opts.env.HARPOC_GIT_PASSWORD).toBe(GIT_TOKEN);
       expect(opts.env.GIT_TERMINAL_PROMPT).toBe("0");
-      expect(opts.redact).toContain("s3cret-token-value");
+      expect(opts.redact).toContain(GIT_TOKEN);
     }
     // The ls-remote is the parse step: it carries the secret's own material alone and its
     // output is parsed, and returned only when the step fails, through the full list, while
@@ -238,9 +196,9 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
     const [, , fetchOpts] = calls[1] as SpawnCall;
     expect(
       JSON.stringify(listOpts.redact) ===
-        JSON.stringify(["git-user:s3cret-token-value", "s3cret-token-value"]),
+        JSON.stringify([`${GIT_USERNAME}:${GIT_TOKEN}`, GIT_TOKEN]),
     ).toBe(true);
-    expect((fetchOpts.redact ?? []).includes("git-user")).toBe(true);
+    expect((fetchOpts.redact ?? []).includes(GIT_USERNAME)).toBe(true);
     const [, , cloneOpts] = calls[2] as SpawnCall;
     expect(cloneOpts.env.GIT_ASKPASS).toBe("");
     expect(cloneOpts.env.HARPOC_GIT_PASSWORD).toBeUndefined();
@@ -266,7 +224,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
           args: ["--force-with-lease", "--follow-tags"],
           working_directory: wd,
         },
-        new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+        new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
         policy({
           command_allowlist: [GIT as string],
           url_allowlist: ["https://8.8.8.8/*"],
@@ -296,7 +254,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
         "--",
         "https://8.8.8.8/org/repo.git",
       ]);
-      expect(opts.cwd).toBe((args[10] as string).slice("--git-dir=".length));
+      expect(opts.cwd).toBe(gitDirArg(args).slice("--git-dir=".length));
       expect(opts.env.GIT_ASKPASS).toBeTruthy();
       expect(opts.env.HARPOC_GIT_ORIGIN).toBe("https://8.8.8.8");
       for (const [, local, localOpts] of calls.slice(0, 4)) {
@@ -327,7 +285,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
     try {
       await injector.executeWithSecret(
         { type: "git", operation: "clone", repository: "https://8.8.8.8/org/repo.git" },
-        new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+        new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
         policy({
           command_allowlist: [GIT as string],
           url_allowlist: ["https://8.8.8.8/*"],
@@ -376,7 +334,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
           repository: "https://8.8.8.8/org/repo.git",
           working_directory: wd,
         },
-        new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+        new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
         policy({
           command_allowlist: [GIT as string],
           url_allowlist: ["https://8.8.8.8/*"],
@@ -412,7 +370,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
           repository: "https://8.8.8.8/org/repo.git",
           working_directory: wd,
         },
-        new Uint8Array(Buffer.from(`git-user:${GIT_TOKEN}`)),
+        new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
         policy({
           command_allowlist: [GIT as string],
           url_allowlist: ["https://8.8.8.8/*"],
@@ -463,7 +421,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
         args: ["--depth", "1", "https://8.8.8.8/org/other.git"],
         working_directory: dest,
       },
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       policy({ command_allowlist: [GIT as string], url_allowlist: ["https://8.8.8.8/*"] }),
       undefined,
     );
@@ -496,7 +454,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
         args: ["--depth", "1", "--branch", "main"],
         working_directory: dest,
       },
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       policy({ command_allowlist: [GIT as string], url_allowlist: ["https://8.8.8.8/*"] }),
       undefined,
     );
@@ -507,7 +465,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
     const [, lsArgs, lsOpts] = calls[0] as SpawnCall;
     const [, fetchArgs, fetchOpts] = calls[1] as SpawnCall;
     const [, cloneArgs, cloneOpts] = calls[2] as SpawnCall;
-    const relay = (fetchArgs[10] as string).slice("--git-dir=".length);
+    const relay = gitDirArg(fetchArgs).slice("--git-dir=".length);
     expect(lsArgs).toEqual([
       "-c",
       "http.followRedirects=false",
@@ -534,7 +492,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
       "+refs/tags/*:refs/tags/*",
     ]);
     for (const [, args, opts] of [calls[0], calls[1]] as SpawnCall[]) {
-      expect(opts.cwd).toBe((args[10] as string).slice("--git-dir=".length));
+      expect(opts.cwd).toBe(gitDirArg(args).slice("--git-dir=".length));
       expect(args.some((a) => a.includes("harpoc-f1-dest"))).toBe(false);
       expect(opts.env.GIT_ASKPASS).toBeTruthy();
       expect(opts.env.HARPOC_GIT_PASSWORD).toBe(GIT_TOKEN);
@@ -591,7 +549,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
         args,
         working_directory: join(tmpdir(), "harpoc-f1-dest"),
       },
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       policy({ command_allowlist: [GIT as string], url_allowlist: ["https://8.8.8.8/*"] }),
       undefined,
     );
@@ -671,11 +629,11 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
       spawnMock.mockImplementation((_cmd, args) => {
         const sub = gitSubcommand(args);
         if (sub === "ls-remote") {
-          seen.lsRelay = (args[10] as string).slice("--git-dir=".length);
+          seen.lsRelay = gitDirArg(args).slice("--git-dir=".length);
           return Promise.resolve({ ...OK_RESULT, stdout: listing });
         }
         if (sub === "fetch") {
-          seen.fetchRelay = (args[10] as string).slice("--git-dir=".length);
+          seen.fetchRelay = gitDirArg(args).slice("--git-dir=".length);
           seen.fetchHead = readFileSync(join(seen.fetchRelay, "HEAD"), "utf8");
           seen.config = readFileSync(join(seen.fetchRelay, "config"), "utf8");
           expect(args.slice(args.indexOf("--") + 2)).toEqual([
@@ -696,7 +654,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
           repository: "https://8.8.8.8/org/repo.git",
           working_directory: join(tmpdir(), "harpoc-f1-dest"),
         },
-        new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+        new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
         policy({ command_allowlist: [GIT as string], url_allowlist: ["https://8.8.8.8/*"] }),
         undefined,
       );
@@ -721,7 +679,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
           args: ["--ff-only"],
           working_directory: wd,
         },
-        new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+        new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
         policy({ command_allowlist: [GIT as string], url_allowlist: ["https://8.8.8.8/*"] }),
         undefined,
       );
@@ -751,9 +709,9 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
         "https://8.8.8.8/org/repo.git",
         "+HEAD:refs/heads/harpoc-relay",
       ]);
-      const relay = (fetchArgs[10] as string).slice("--git-dir=".length);
+      const relay = gitDirArg(fetchArgs).slice("--git-dir=".length);
       expect(fetchOpts.cwd).toBe(relay);
-      expect(fetchOpts.env.HARPOC_GIT_PASSWORD).toBe("s3cret-token-value");
+      expect(fetchOpts.env.HARPOC_GIT_PASSWORD).toBe(GIT_TOKEN);
 
       const [, pullArgs, pullOpts] = calls[7] as SpawnCall;
       expect(pullArgs).toEqual([
@@ -831,7 +789,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
           repository: "https://8.8.8.8/org/repo.git",
           working_directory: wd,
         },
-        new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+        new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
         policy({ command_allowlist: [GIT as string], url_allowlist: ["https://8.8.8.8/*"] }),
         undefined,
       );
@@ -889,7 +847,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
           args,
           working_directory: wd,
         },
-        new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+        new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
         policy({ command_allowlist: [GIT as string], url_allowlist: ["https://8.8.8.8/*"] }),
         undefined,
       );
@@ -937,7 +895,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
           args: [arg as string],
           working_directory: wd,
         },
-        new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+        new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
         policy({ command_allowlist: [GIT as string], url_allowlist: ["https://8.8.8.8/*"] }),
         undefined,
       );
@@ -957,7 +915,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
     };
     await injector.executeWithSecret(
       action,
-      new Uint8Array(Buffer.from("ab:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${SHORT_USERNAME}:${GIT_TOKEN}`)),
       policy({
         command_allowlist: [GIT as string],
         url_allowlist: ["https://8.8.8.8/*"],
@@ -978,7 +936,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
     };
     await injector.executeWithSecret(
       action,
-      new Uint8Array(Buffer.from("abc:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${THREE_LETTER_USERNAME}:${GIT_TOKEN}`)),
       policy({
         command_allowlist: [GIT as string],
         url_allowlist: ["https://8.8.8.8/*"],
@@ -987,8 +945,8 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
     );
 
     const [, , opts] = vi.mocked(spawnCaptured).mock.calls[1] as SpawnCall;
-    expect(opts.redact).toContain("s3cret-token-value");
-    expect(opts.redact).toContain("abc");
+    expect(opts.redact).toContain(GIT_TOKEN);
+    expect(opts.redact).toContain(THREE_LETTER_USERNAME);
   });
 
   async function cloneWith(stored: string): Promise<SpawnCall[]> {
@@ -1002,8 +960,8 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
   }
 
   it.each([
-    ["a user:password credential", "git-user:s3cret-token-value", "git-user:s3cret-token-value"],
-    ["a bare token", "s3cret-token-value", "x-access-token:s3cret-token-value"],
+    ["a user:password credential", `${GIT_USERNAME}:${GIT_TOKEN}`, `${GIT_USERNAME}:${GIT_TOKEN}`],
+    ["a bare token", GIT_TOKEN, `x-access-token:${GIT_TOKEN}`],
   ])(
     "the redaction list holds the joined user:password form an HTTP Basic header encodes: %s",
     async (_title, stored, joined) => {
@@ -1015,13 +973,13 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
   it.each([
     [0, "ci-bot"],
     [1, "deploy7"],
-    [2, "git-user"],
+    [2, GIT_USERNAME],
   ])(
     "a Basic header of the credential is redacted whole (a user name of length %i mod 3)",
     async (residue, user) => {
       expect(user.length % 3).toBe(residue);
-      const [, , fetchOpts] = (await cloneWith(`${user}:s3cret-token-value`))[1] as SpawnCall;
-      const basic = Buffer.from(`${user}:s3cret-token-value`).toString("base64");
+      const [, , fetchOpts] = (await cloneWith(`${user}:${GIT_TOKEN}`))[1] as SpawnCall;
+      const basic = Buffer.from(`${user}:${GIT_TOKEN}`).toString("base64");
       expect(
         redactCaptured(`Authorization: Basic ${basic}`, fetchOpts.redact) ===
           "Authorization: Basic [REDACTED]",
@@ -1032,15 +990,15 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
   it.each([
     [0, "ci-bot"],
     [1, "deploy7"],
-    [2, "git-user"],
+    [2, GIT_USERNAME],
   ])(
     "a Basic header of the credential in the clone's returned listing, redacted by the parse list and then the full list, is redacted whole (a user name of length %i mod 3; K3-R2)",
     async (residue, user) => {
       expect(user.length % 3).toBe(residue);
-      const calls = await cloneWith(`${user}:s3cret-token-value`);
+      const calls = await cloneWith(`${user}:${GIT_TOKEN}`);
       const [, , listOpts] = calls[0] as SpawnCall;
       const [, , fetchOpts] = calls[1] as SpawnCall;
-      const basic = Buffer.from(`${user}:s3cret-token-value`).toString("base64");
+      const basic = Buffer.from(`${user}:${GIT_TOKEN}`).toString("base64");
       expect(
         redactCaptured(
           redactCaptured(`Authorization: Basic ${basic}`, listOpts.redact),
@@ -1053,20 +1011,19 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
   it.each([
     [
       "a token in the user half beside the placeholder password",
-      "ghp-fixture-0001-token-value:x-oauth-basic",
-      (list: string[]) => list.includes("ghp-fixture-0001-token-value"),
+      `${FINE_GRAINED_TOKEN}:x-oauth-basic`,
+      (list: string[]) => list.includes(FINE_GRAINED_TOKEN),
     ],
     [
       "a token in the user half beside an empty password",
-      "ghp-fixture-0001-token-value:",
-      (list: string[]) => list.includes("ghp-fixture-0001-token-value"),
+      `${FINE_GRAINED_TOKEN}:`,
+      (list: string[]) => list.includes(FINE_GRAINED_TOKEN),
     ],
     [
       "a bare token",
-      "s3cret-token-value",
+      GIT_TOKEN,
       (list: string[]) =>
-        JSON.stringify(list) ===
-        JSON.stringify(["x-access-token:s3cret-token-value", "s3cret-token-value"]),
+        JSON.stringify(list) === JSON.stringify([`x-access-token:${GIT_TOKEN}`, GIT_TOKEN]),
     ],
   ])(
     "the clone's ls-remote is parsed with the token redacted wherever the stored shape puts it (C-15): %s",
@@ -1089,7 +1046,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
         return Promise.resolve({
           ...OK_RESULT,
           truncated: true,
-          stdout: `ref: refs/heads/git-user-main\tHEAD\n${"e".repeat(40)}\tHEAD\n`,
+          stdout: `ref: refs/heads/${GIT_USERNAME}-main\tHEAD\n${"e".repeat(40)}\tHEAD\n`,
         });
       }
       if (sub === "fetch") {
@@ -1102,7 +1059,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
     });
     const result = await injector.executeWithSecret(
       { type: "git", operation: "clone", repository: "https://8.8.8.8/org/repo.git" },
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       policy({ command_allowlist: [GIT as string], url_allowlist: ["https://8.8.8.8/*"] }),
       undefined,
     );
@@ -1142,7 +1099,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
   it("forces http.followRedirects=false ahead of the subcommand", async () => {
     await injector.executeWithSecret(
       { type: "git", operation: "clone", repository: REPO },
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       httpsPolicy(),
       undefined,
     );
@@ -1172,7 +1129,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
 
     await injector.executeWithSecret(
       { type: "git", operation: "clone", repository: REPO },
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       httpsPolicy(),
       { git: { ca_pem: CA_PEM } },
     );
@@ -1192,8 +1149,10 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
     for (const [, args] of (spawnMock.mock.calls as SpawnCall[]).slice(0, 2)) {
       expect(args.slice(0, caConfig.length)).toEqual(caConfig);
       expect(args.slice(caConfig.length, caConfig.length + 8)).toEqual(FORCED);
-      expect(args[caConfig.length + 8]).toMatch(/^--git-dir=/);
-      expect(args.indexOf(gitSubcommand(args) as string)).toBe(caConfig.length + 9);
+      expect(args[GIT_DIR_ARG_INDEX + caConfig.length - 2]).toMatch(/^--git-dir=/);
+      expect(args.indexOf(gitSubcommand(args) as string)).toBe(
+        GIT_DIR_ARG_INDEX + caConfig.length - 1,
+      );
     }
     expect(caContent).toBe(CA_PEM);
     if (process.platform !== "win32") expect(caMode).toBe(0o600);
@@ -1203,22 +1162,22 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
   it("adds no CA config when the connection config has no git group", async () => {
     await injector.executeWithSecret(
       { type: "git", operation: "clone", repository: REPO },
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       httpsPolicy(),
       { database: { tls_mode: "require" } },
     );
     const calls = spawnMock.mock.calls as SpawnCall[];
     expect(calls.every(([, a]) => !a.join(" ").includes("sslCAInfo"))).toBe(true);
     for (const [, args] of calls.slice(0, 2)) {
-      expect(args[10]).toMatch(/^--git-dir=/);
-      expect(args.indexOf(gitSubcommand(args) as string)).toBe(11);
+      expect(args[GIT_DIR_ARG_INDEX]).toMatch(/^--git-dir=/);
+      expect(args.indexOf(gitSubcommand(args) as string)).toBe(GIT_DIR_ARG_INDEX + 1);
     }
   });
 
   it("leaves the TLS backend to the host's git when no CA is pinned", async () => {
     await injector.executeWithSecret(
       { type: "git", operation: "clone", repository: REPO },
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       httpsPolicy(),
       undefined,
     );
@@ -1246,7 +1205,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
 
     await injector.executeWithSecret(
       { type: "git", operation: "clone", repository: REPO },
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       httpsPolicy(),
       undefined,
     );
@@ -1269,7 +1228,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
           repository: REPO,
           working_directory: wd,
         },
-        new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+        new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
         httpsPolicy(),
         undefined,
       );
@@ -1292,7 +1251,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
     const audited = new GitInjector({ log } as unknown as AuditLogger);
     await audited.executeWithSecret(
       { type: "git", operation: "clone", repository: REPO },
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       httpsPolicy(),
       { git: { ca_pem: CA_PEM } },
       "secret-1",
@@ -1312,7 +1271,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
     await expect(
       audited.executeWithSecret(
         { type: "git", operation: "clone", repository: REPO },
-        new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+        new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
         httpsPolicy(),
         { git: { ca_pem: CA_PEM } },
         "secret-1",
@@ -1335,7 +1294,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
     spawnMock.mockResolvedValue({ ...OK_RESULT, redacted: true });
     await audited.executeWithSecret(
       { type: "git", operation: "clone", repository: REPO },
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       httpsPolicy(),
       undefined,
       "secret-1",
@@ -1349,7 +1308,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
     const audited = new GitInjector({ log } as unknown as AuditLogger);
     await audited.executeWithSecret(
       { type: "git", operation: "clone", repository: REPO },
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       httpsPolicy(),
       undefined,
       "secret-1",
@@ -1371,7 +1330,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
     });
     await audited.executeWithSecret(
       { type: "git", operation: "clone", repository: REPO },
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       httpsPolicy(),
       undefined,
       "secret-1",
@@ -1390,7 +1349,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
     spawnMock.mockResolvedValue({ ...OK_RESULT, tree_kill: "job" });
     await audited.executeWithSecret(
       { type: "git", operation: "clone", repository: REPO },
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       httpsPolicy(),
       undefined,
       "secret-1",
@@ -1405,7 +1364,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
     spawnMock.mockResolvedValue(OK_RESULT);
     await audited.executeWithSecret(
       { type: "git", operation: "clone", repository: REPO },
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       httpsPolicy(),
       undefined,
       "secret-1",
@@ -1420,7 +1379,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
     spawnMock.mockResolvedValue({ ...OK_RESULT, tree_kill: "job", strict_tree_exit: true });
     await audited.executeWithSecret(
       { type: "git", operation: "clone", repository: REPO },
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       { ...httpsPolicy(), strict_tree_exit: true },
       undefined,
       "secret-1",
@@ -1440,7 +1399,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
     spawnMock.mockResolvedValue(OK_RESULT);
     await audited.executeWithSecret(
       { type: "git", operation: "clone", repository: REPO },
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       httpsPolicy(),
       undefined,
       "secret-1",
@@ -1453,7 +1412,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
   it("binds the credential to the validated origin", async () => {
     await injector.executeWithSecret(
       { type: "git", operation: "clone", repository: REPO },
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       httpsPolicy(),
       undefined,
     );
@@ -1474,7 +1433,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
         return Promise.resolve(OK_RESULT);
       }
       captured = (opts as { env: Record<string, string> }).env;
-      answered = askpass(captured, "Password for 'https://git-user@8.8.8.8': ");
+      answered = askpass(captured, `Password for 'https://${GIT_USERNAME}@8.8.8.8': `);
       refused = askpass(captured, "Password for 'https://8.8.8.8.attacker.tld/leak': ");
       refusedNoUrl = askpass(captured, "Password: ");
       return Promise.resolve(OK_RESULT);
@@ -1482,12 +1441,12 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
 
     await injector.executeWithSecret(
       { type: "git", operation: "clone", repository: REPO },
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       httpsPolicy(),
       undefined,
     );
 
-    expect(answered?.out.trim()).toBe("s3cret-token-value");
+    expect(answered?.out.trim()).toBe(GIT_TOKEN);
     expect(answered?.status).toBe(0);
     // A redirect or submodule target must get nothing, and the helper must fail.
     expectAbsent(refused?.out, GIT_TOKEN);
@@ -1512,11 +1471,11 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
     });
     await injector.executeWithSecret(
       { type: "git", operation: "clone", repository: REPO },
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       httpsPolicy(),
       undefined,
     );
-    expect(answered?.out.trim()).toBe("git-user");
+    expect(answered?.out.trim()).toBe(GIT_USERNAME);
   });
 
   it.each(["--recurse-submodules", "--recursive", "--recurse-sub"])(
@@ -1525,7 +1484,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
       await expect(
         injector.executeWithSecret(
           { type: "git", operation: "clone", repository: REPO, args: [arg] },
-          new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+          new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
           httpsPolicy(),
           undefined,
         ),
@@ -1595,7 +1554,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string (H6)", () =>
             repository: CALLER_SPELLING,
             ...(wd !== undefined ? { working_directory: wd } : {}),
           },
-          new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+          new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
           httpsPolicy(),
           undefined,
         );
@@ -2056,6 +2015,7 @@ describeGitSsh(
     });
 
     afterEach(() => {
+      vi.mocked(writeIdentityFile).mockReset();
       rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     });
 
@@ -2214,7 +2174,7 @@ describeGit("GitInjector network isolation (§4.5.3 layer 4)", () => {
     spawnMock.mockResolvedValue({ ...OK_RESULT, isolation_mechanism: "unshare" });
     await audited.executeWithSecret(
       cloneAction,
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       isolatedPolicy(),
       undefined,
       "secret-1",
@@ -2244,7 +2204,7 @@ describeGit("GitInjector network isolation (§4.5.3 layer 4)", () => {
     await expect(
       audited.executeWithSecret(
         cloneAction,
-        new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+        new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
         isolatedPolicy(),
         undefined,
         "secret-1",
@@ -2267,7 +2227,7 @@ describeGit("GitInjector network isolation (§4.5.3 layer 4)", () => {
     spawnMock.mockResolvedValue(OK_RESULT);
     await audited.executeWithSecret(
       cloneAction,
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       policy({ command_allowlist: [GIT as string], url_allowlist: ["https://8.8.8.8/*"] }),
       undefined,
       "secret-1",
@@ -2313,7 +2273,7 @@ describeGit("GitInjector filesystem isolation (§4.5.3 layer 4)", () => {
     spawnMock.mockResolvedValue({ ...OK_RESULT, fs_isolation_mechanism: "landlock" });
     await audited.executeWithSecret(
       cloneAction,
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       fsIsolatedPolicy(),
       undefined,
       "secret-1",
@@ -2339,7 +2299,7 @@ describeGit("GitInjector filesystem isolation (§4.5.3 layer 4)", () => {
     await expect(
       audited.executeWithSecret(
         cloneAction,
-        new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+        new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
         fsIsolatedPolicy(),
         undefined,
         "secret-1",
@@ -2363,7 +2323,7 @@ describeGit("GitInjector filesystem isolation (§4.5.3 layer 4)", () => {
     spawnMock.mockResolvedValue(OK_RESULT);
     await audited.executeWithSecret(
       cloneAction,
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       policy({ command_allowlist: [GIT as string], url_allowlist: ["https://8.8.8.8/*"] }),
       undefined,
       "secret-1",

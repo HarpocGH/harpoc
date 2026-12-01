@@ -212,6 +212,7 @@ describe("the command line CreateProcessWithLogonW takes (lpCommandLine: at most
           ...sshArgsWindows({
             agentFiles: {
               knownHosts: forwardSlashes(`${RUNNER_PUBLIC}\\known_hosts`),
+              globalKnownHosts: forwardSlashes(`${RUNNER_PUBLIC}\\global_known_hosts`),
               identity: forwardSlashes(`${RUNNER_PUBLIC}\\identity.pub`),
             },
             sshServer: { port: 65535 },

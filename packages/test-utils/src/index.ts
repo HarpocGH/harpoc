@@ -1,5 +1,8 @@
 export { expectVaultError } from "./expect-vault-error.js";
 export { expectAbsent } from "./expect-absent.js";
+export { gitEnv } from "./git-env.js";
+export { canon, keyNeedles } from "./key-needles.js";
+export type { Needle } from "./key-needles.js";
 export {
   describeBuildOutput,
   describeCrossPackageImports,

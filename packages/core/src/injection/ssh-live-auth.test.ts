@@ -5,8 +5,7 @@ import { fileURLToPath } from "node:url";
 import ssh2 from "ssh2";
 import type { ParsedKey, Server as SshServer } from "ssh2";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { resolveExecutable } from "./allowlist.js";
-import { resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
+import { nativeSsh } from "./__fixtures__/native-ssh-client.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { generateEd25519HostKeys } from "./__fixtures__/ssh2-host-keys.js";
 import { EphemeralSshAgent } from "./ssh-agent/index.js";
@@ -36,13 +35,7 @@ const { Server, utils } = ssh2;
 // Git-bundled ssh, which a Git-Bash PATH resolves first) treats the value as a
 // filesystem path and silently finds no agent. Production pins the client via
 // the per-secret command allowlist; the suite pins the native one the same way.
-const SSH =
-  process.platform === "win32"
-    ? (resolveExecutable(
-        join(process.env.SystemRoot ?? "C:\\Windows", "System32", "OpenSSH", "ssh.exe"),
-        [],
-      ) ?? resolveNativeSshClient("ssh"))
-    : resolveNativeSshClient("ssh");
+const SSH = nativeSsh();
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "ssh");
 const USER_KEY_PEM = readFileSync(join(FIXTURES, "ed25519_openssh"), "utf8");

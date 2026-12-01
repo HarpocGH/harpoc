@@ -16,8 +16,9 @@ import {
   registerAgents,
   registryOf,
   seedLiveStdioEntry,
+  storeInjectionPolicyBlob,
 } from "./__fixtures__/engine-seams.js";
-import { decrypt, encrypt } from "./crypto/aes-gcm.js";
+import { decrypt } from "./crypto/aes-gcm.js";
 import { approval, ENTRY, ENTRY_ONE, keyPolicy } from "./injection/__fixtures__/render-entries.js";
 import {
   BLOCK,
@@ -737,8 +738,8 @@ describe("injection policy", () => {
 
   it("loads a twelve-field blob written before ssh_agent_socket existed as false — the third post-baseline read default (B3)", async () => {
     const secretId = await engine.resolveSecretId("secret://pol");
-    const { kek, store } = engine as unknown as { kek: Uint8Array; store: SqliteStore };
-    const twelveFields = JSON.stringify({
+    const { store } = engine as unknown as { store: SqliteStore };
+    const twelveFields = {
       url_allowlist: [],
       command_allowlist: [],
       env_allowlist: [],
@@ -751,21 +752,8 @@ describe("injection policy", () => {
       imap_read_only: false,
       strict_tree_exit: false,
       proxy: true,
-    });
-    const enc = encrypt(
-      kek,
-      new Uint8Array(Buffer.from(twelveFields, "utf8")),
-      AAD_INJECTION_POLICY(secretId),
-    );
-    const now = Date.now();
-    store.upsertInjectionPolicy({
-      secret_id: secretId,
-      policy_encrypted: enc.ciphertext,
-      policy_iv: enc.iv,
-      policy_tag: enc.tag,
-      created_at: now,
-      updated_at: now,
-    });
+    };
+    const now = storeInjectionPolicyBlob(engine, secretId, twelveFields);
     const loaded = await engine.getInjectionPolicy("secret://pol");
     expect(loaded.ssh_agent_socket).toBe(false);
     expect(loaded.proxy).toBe(true);
@@ -776,8 +764,8 @@ describe("injection policy", () => {
 
   it("a policy stored before either key reads an empty list", async () => {
     const secretId = await engine.resolveSecretId("secret://pol");
-    const { kek, store } = engine as unknown as { kek: Uint8Array; store: SqliteStore };
-    const thirteenFields = JSON.stringify({
+    const { store } = engine as unknown as { store: SqliteStore };
+    const thirteenFields = {
       url_allowlist: [],
       command_allowlist: [],
       env_allowlist: [],
@@ -791,21 +779,8 @@ describe("injection policy", () => {
       strict_tree_exit: false,
       proxy: false,
       ssh_agent_socket: true,
-    });
-    const enc = encrypt(
-      kek,
-      new Uint8Array(Buffer.from(thirteenFields, "utf8")),
-      AAD_INJECTION_POLICY(secretId),
-    );
-    const now = Date.now();
-    store.upsertInjectionPolicy({
-      secret_id: secretId,
-      policy_encrypted: enc.ciphertext,
-      policy_iv: enc.iv,
-      policy_tag: enc.tag,
-      created_at: now,
-      updated_at: now,
-    });
+    };
+    const now = storeInjectionPolicyBlob(engine, secretId, thirteenFields);
     const loaded = await engine.getInjectionPolicy("secret://pol");
     expect(loaded.local_dirs).toEqual([]);
     expect(loaded.ssh_agent_socket).toBe(true);
@@ -815,8 +790,8 @@ describe("injection policy", () => {
 
   it("loads a fourteen-field blob written before the block existed with the block absent — the fifth post-baseline read default", async () => {
     const secretId = await engine.resolveSecretId("secret://pol");
-    const { kek, store } = engine as unknown as { kek: Uint8Array; store: SqliteStore };
-    const fourteenFields = JSON.stringify({
+    const { store } = engine as unknown as { store: SqliteStore };
+    const fourteenFields = {
       url_allowlist: [],
       command_allowlist: [],
       env_allowlist: [],
@@ -831,21 +806,8 @@ describe("injection policy", () => {
       proxy: false,
       ssh_agent_socket: true,
       local_dirs: [],
-    });
-    const enc = encrypt(
-      kek,
-      new Uint8Array(Buffer.from(fourteenFields, "utf8")),
-      AAD_INJECTION_POLICY(secretId),
-    );
-    const now = Date.now();
-    store.upsertInjectionPolicy({
-      secret_id: secretId,
-      policy_encrypted: enc.ciphertext,
-      policy_iv: enc.iv,
-      policy_tag: enc.tag,
-      created_at: now,
-      updated_at: now,
-    });
+    };
+    const now = storeInjectionPolicyBlob(engine, secretId, fourteenFields);
     const loaded = await engine.getInjectionPolicy("secret://pol");
     expect(loaded.ssh_bootstrap).toBeNull();
     expect(loaded.ssh_agent_socket).toBe(true);
@@ -855,8 +817,8 @@ describe("injection policy", () => {
 
   it("loads a fifteen-field blob written before render existed with no entries and no approvals — the sixth post-baseline read default", async () => {
     const secretId = await engine.resolveSecretId("secret://pol");
-    const { kek, store } = engine as unknown as { kek: Uint8Array; store: SqliteStore };
-    const fifteenFields = JSON.stringify({
+    const { store } = engine as unknown as { store: SqliteStore };
+    const fifteenFields = {
       url_allowlist: [],
       command_allowlist: [],
       env_allowlist: [],
@@ -872,21 +834,8 @@ describe("injection policy", () => {
       ssh_agent_socket: true,
       local_dirs: [],
       ssh_bootstrap: null,
-    });
-    const enc = encrypt(
-      kek,
-      new Uint8Array(Buffer.from(fifteenFields, "utf8")),
-      AAD_INJECTION_POLICY(secretId),
-    );
-    const now = Date.now();
-    store.upsertInjectionPolicy({
-      secret_id: secretId,
-      policy_encrypted: enc.ciphertext,
-      policy_iv: enc.iv,
-      policy_tag: enc.tag,
-      created_at: now,
-      updated_at: now,
-    });
+    };
+    const now = storeInjectionPolicyBlob(engine, secretId, fifteenFields);
     const loaded = await engine.getInjectionPolicy("secret://pol");
     expect(loaded.render).toEqual({ entries: [], approvals: [] });
     expect(loaded.ssh_bootstrap).toBeNull();
@@ -898,7 +847,7 @@ describe("injection policy", () => {
   it("the old key reads", async () => {
     const secretId = await engine.resolveSecretId("secret://pol");
     const { kek, store } = engine as unknown as { kek: Uint8Array; store: SqliteStore };
-    const oldKey = JSON.stringify({
+    const oldKey = {
       url_allowlist: [],
       command_allowlist: [],
       env_allowlist: [],
@@ -913,21 +862,8 @@ describe("injection policy", () => {
       proxy: false,
       ssh_agent_socket: false,
       sftp_local_dirs: ["/srv/a"],
-    });
-    const enc = encrypt(
-      kek,
-      new Uint8Array(Buffer.from(oldKey, "utf8")),
-      AAD_INJECTION_POLICY(secretId),
-    );
-    const now = Date.now();
-    store.upsertInjectionPolicy({
-      secret_id: secretId,
-      policy_encrypted: enc.ciphertext,
-      policy_iv: enc.iv,
-      policy_tag: enc.tag,
-      created_at: now,
-      updated_at: now,
-    });
+    };
+    const now = storeInjectionPolicyBlob(engine, secretId, oldKey);
     const loaded = await engine.getInjectionPolicy("secret://pol");
     expect(loaded.local_dirs).toEqual(["/srv/a"]);
     expect("sftp_local_dirs" in loaded).toBe(false);
@@ -955,8 +891,8 @@ describe("injection policy", () => {
 
   it("both keys are corruption", async () => {
     const secretId = await engine.resolveSecretId("secret://pol");
-    const { kek, store } = engine as unknown as { kek: Uint8Array; store: SqliteStore };
-    const bothKeys = JSON.stringify({
+    const { store } = engine as unknown as { store: SqliteStore };
+    const bothKeys = {
       url_allowlist: [],
       command_allowlist: [],
       env_allowlist: [],
@@ -972,21 +908,8 @@ describe("injection policy", () => {
       ssh_agent_socket: false,
       local_dirs: ["/srv/new"],
       sftp_local_dirs: ["/srv/old"],
-    });
-    const enc = encrypt(
-      kek,
-      new Uint8Array(Buffer.from(bothKeys, "utf8")),
-      AAD_INJECTION_POLICY(secretId),
-    );
-    const now = Date.now();
-    store.upsertInjectionPolicy({
-      secret_id: secretId,
-      policy_encrypted: enc.ciphertext,
-      policy_iv: enc.iv,
-      policy_tag: enc.tag,
-      created_at: now,
-      updated_at: now,
-    });
+    };
+    const now = storeInjectionPolicyBlob(engine, secretId, bothKeys);
 
     const err = await expectVaultError(
       () => engine.getInjectionPolicy("secret://pol"),
@@ -1013,8 +936,8 @@ describe("injection policy", () => {
 
   it("loads an eleven-field blob written before proxy existed as proxy: false — the second post-baseline read default (B2)", async () => {
     const secretId = await engine.resolveSecretId("secret://pol");
-    const { kek, store } = engine as unknown as { kek: Uint8Array; store: SqliteStore };
-    const elevenFields = JSON.stringify({
+    const { store } = engine as unknown as { store: SqliteStore };
+    const elevenFields = {
       url_allowlist: ["https://api.example.com/*"],
       command_allowlist: [],
       env_allowlist: [],
@@ -1026,21 +949,8 @@ describe("injection policy", () => {
       smtp_recipient_allowlist: [],
       imap_read_only: false,
       strict_tree_exit: true,
-    });
-    const enc = encrypt(
-      kek,
-      new Uint8Array(Buffer.from(elevenFields, "utf8")),
-      AAD_INJECTION_POLICY(secretId),
-    );
-    const now = Date.now();
-    store.upsertInjectionPolicy({
-      secret_id: secretId,
-      policy_encrypted: enc.ciphertext,
-      policy_iv: enc.iv,
-      policy_tag: enc.tag,
-      created_at: now,
-      updated_at: now,
-    });
+    };
+    const now = storeInjectionPolicyBlob(engine, secretId, elevenFields);
     const loaded = await engine.getInjectionPolicy("secret://pol");
     expect(loaded.proxy).toBe(false);
     expect(loaded.strict_tree_exit).toBe(true);
@@ -1051,8 +961,8 @@ describe("injection policy", () => {
 
   it("loads a ten-field blob written before strict_tree_exit existed as false — a post-baseline read default (D1)", async () => {
     const secretId = await engine.resolveSecretId("secret://pol");
-    const { kek, store } = engine as unknown as { kek: Uint8Array; store: SqliteStore };
-    const tenFields = JSON.stringify({
+    const { store } = engine as unknown as { store: SqliteStore };
+    const tenFields = {
       url_allowlist: [],
       command_allowlist: ["gh"],
       env_allowlist: [],
@@ -1063,21 +973,8 @@ describe("injection policy", () => {
       fs_isolation: true,
       smtp_recipient_allowlist: [],
       imap_read_only: false,
-    });
-    const enc = encrypt(
-      kek,
-      new Uint8Array(Buffer.from(tenFields, "utf8")),
-      AAD_INJECTION_POLICY(secretId),
-    );
-    const now = Date.now();
-    store.upsertInjectionPolicy({
-      secret_id: secretId,
-      policy_encrypted: enc.ciphertext,
-      policy_iv: enc.iv,
-      policy_tag: enc.tag,
-      created_at: now,
-      updated_at: now,
-    });
+    };
+    const now = storeInjectionPolicyBlob(engine, secretId, tenFields);
     const loaded = await engine.getInjectionPolicy("secret://pol");
     expect(loaded.strict_tree_exit).toBe(false);
     expect(loaded.fs_isolation).toBe(true);
@@ -1087,8 +984,7 @@ describe("injection policy", () => {
 
   it("refuses a stored policy blob missing a key as VAULT_CORRUPTED, naming the path (R2/C43)", async () => {
     const secretId = await engine.resolveSecretId("secret://pol");
-    const { kek, store } = engine as unknown as { kek: Uint8Array; store: SqliteStore };
-    const legacy = JSON.stringify({
+    const legacy = {
       url_allowlist: [],
       command_allowlist: ["gh"],
       env_allowlist: [],
@@ -1096,21 +992,8 @@ describe("injection policy", () => {
       response_mode: "filtered",
       response_header_allowlist: [],
       network_isolation: false,
-    });
-    const enc = encrypt(
-      kek,
-      new Uint8Array(Buffer.from(legacy, "utf8")),
-      AAD_INJECTION_POLICY(secretId),
-    );
-    const now = Date.now();
-    store.upsertInjectionPolicy({
-      secret_id: secretId,
-      policy_encrypted: enc.ciphertext,
-      policy_iv: enc.iv,
-      policy_tag: enc.tag,
-      created_at: now,
-      updated_at: now,
-    });
+    };
+    storeInjectionPolicyBlob(engine, secretId, legacy);
 
     const err = await expectVaultError(
       () => engine.getInjectionPolicy("secret://pol"),
@@ -1125,25 +1008,10 @@ describe("injection policy", () => {
 
   it("refuses a stored policy blob with an unknown key and one that is not JSON", async () => {
     const secretId = await engine.resolveSecretId("secret://pol");
-    const { kek, store } = engine as unknown as { kek: Uint8Array; store: SqliteStore };
-    const write = (plaintext: string): void => {
-      const enc = encrypt(
-        kek,
-        new Uint8Array(Buffer.from(plaintext, "utf8")),
-        AAD_INJECTION_POLICY(secretId),
-      );
-      const now = Date.now();
-      store.upsertInjectionPolicy({
-        secret_id: secretId,
-        policy_encrypted: enc.ciphertext,
-        policy_iv: enc.iv,
-        policy_tag: enc.tag,
-        created_at: now,
-        updated_at: now,
-      });
-    };
-
-    write(JSON.stringify({ ...(await engine.getInjectionPolicy("secret://pol")), extra: 1 }));
+    storeInjectionPolicyBlob(engine, secretId, {
+      ...(await engine.getInjectionPolicy("secret://pol")),
+      extra: 1,
+    });
     const unknownKey = await expectVaultError(
       () => engine.getInjectionPolicy("secret://pol"),
       ErrorCode.VAULT_CORRUPTED,
@@ -1151,7 +1019,7 @@ describe("injection policy", () => {
     expect(unknownKey.message).toContain("<root>");
     expect(unknownKey.message).not.toContain("extra");
 
-    write("not json");
+    storeInjectionPolicyBlob(engine, secretId, undefined, { raw: "not json" });
     const err = await expectVaultError(
       () => engine.getInjectionPolicy("secret://pol"),
       ErrorCode.VAULT_CORRUPTED,

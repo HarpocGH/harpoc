@@ -380,7 +380,6 @@ function resolveHostPort(action: ImapAction): { host: string; port: number; targ
   return { host: action.host, port, target: targetText(action, false, port) };
 }
 
-/** The target as the action named it: the host field as sent, and the port unless the field embeds one and the action sent none. */
 function targetText(action: ImapAction, embedsPort: boolean, port: number): VaultText {
   const sent: unknown = action.port;
   const host = echoField(action, "host");
@@ -388,7 +387,6 @@ function targetText(action: ImapAction, embedsPort: boolean, port: number): Vaul
   return vaultText`${host}:${typeof sent === "string" ? echoField(action, "port") : num(port)}`;
 }
 
-/** The part of each flag in an operation's `field`, as the action sent it. */
 function flagParts(
   action: ImapAction,
   field: "add_flags" | "remove_flags",

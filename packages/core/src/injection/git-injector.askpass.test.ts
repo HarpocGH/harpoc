@@ -52,6 +52,8 @@ const OK_RESULT: SpawnCapturedResult = {
 };
 
 const REFUSAL = "harpoc: refusing to supply the credential for an unexpected host\n";
+const GIT_USERNAME = "git-user";
+const GIT_TOKEN = "s3cret-token-value";
 
 function policy(url: string): InjectionPolicy {
   return {
@@ -127,7 +129,7 @@ describe.skipIf(GIT === null)("GitInjector askpass binds the validated origin", 
     });
     await injector.executeWithSecret(
       { type: "git", operation: "clone", repository },
-      new Uint8Array(Buffer.from("git-user:s3cret-token-value")),
+      new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       policy(allow),
       undefined,
     );
@@ -157,12 +159,12 @@ describe.skipIf(GIT === null)("GitInjector askpass binds the validated origin", 
       "https://allowed.example:8443/*",
       [
         "Username for 'https://allowed.example:8443': ",
-        "Password for 'https://git-user@allowed.example:8443': ",
+        `Password for 'https://${GIT_USERNAME}@allowed.example:8443': `,
       ],
     );
     expect(runs.map((r) => [r.stdout.trim(), r.status])).toEqual([
-      ["git-user", 0],
-      ["s3cret-token-value", 0],
+      [GIT_USERNAME, 0],
+      [GIT_TOKEN, 0],
     ]);
   });
 
@@ -173,15 +175,15 @@ describe.skipIf(GIT === null)("GitInjector askpass binds the validated origin", 
       [
         "Username for 'https://allowed.example': ",
         "Username for 'https://allowed.example:443': ",
-        "Password for 'https://git-user@ALLOWED.example:443': ",
+        `Password for 'https://${GIT_USERNAME}@ALLOWED.example:443': `,
         "Username for 'https://allowed.example:8443': ",
       ],
     );
     expect(origin).toBe("https://allowed.example");
     expect(runs.map((r) => [r.stdout.trim(), r.status])).toEqual([
-      ["git-user", 0],
-      ["git-user", 0],
-      ["s3cret-token-value", 0],
+      [GIT_USERNAME, 0],
+      [GIT_USERNAME, 0],
+      [GIT_TOKEN, 0],
       ["", 1],
     ]);
   });
@@ -192,8 +194,8 @@ describe.skipIf(GIT === null)("GitInjector askpass binds the validated origin", 
       "https://allowed.example/*",
       [
         "Username for 'http://allowed.example': ",
-        "Password for 'http://git-user@allowed.example': ",
-        "Password for 'http://git-user@allowed.example:443': ",
+        `Password for 'http://${GIT_USERNAME}@allowed.example': `,
+        `Password for 'http://${GIT_USERNAME}@allowed.example:443': `,
       ],
     );
     expect(runs).toEqual([
@@ -210,6 +212,6 @@ describe.skipIf(GIT === null)("GitInjector askpass binds the validated origin", 
       ["Username for 'https://allowed.example': "],
     );
     expect(origin).toBe("https://allowed.example");
-    expect(runs[0]?.stdout.trim()).toBe("git-user");
+    expect(runs[0]?.stdout.trim()).toBe(GIT_USERNAME);
   });
 });

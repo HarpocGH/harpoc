@@ -1,48 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
-import type { AuditLogger, AuditLogOptions } from "../audit/audit-logger.js";
 import type { McpConnectionEntry } from "./mcp-registry.js";
 import { McpConnectionRegistry } from "./mcp-registry.js";
-import type { StdioChildTransport } from "./mcp-stdio-transport.js";
-
-function fakeEntry(secretId: string, close: () => Promise<void>): McpConnectionEntry {
-  return {
-    secretId,
-    serverName: "slot-mcp",
-    transportKind: "stdio",
-    client: { close } as never,
-    state: "connecting",
-    crashed: false,
-    credentialFingerprint: "f",
-    configFingerprint: "g",
-    isolation: { network: false, fs: false },
-    strictTreeExit: false,
-    spawnedAt: Date.now(),
-    lastUsedAt: Date.now(),
-  };
-}
-
-function recordingLogger(): { logger: AuditLogger; rows: AuditLogOptions[] } {
-  const rows: AuditLogOptions[] = [];
-  const logger = {
-    log: (options: AuditLogOptions) => {
-      rows.push(options);
-    },
-  } as unknown as AuditLogger;
-  return { logger, rows };
-}
-
-function fakeStdio(
-  exitInfo: StdioChildTransport["exitInfo"],
-  killSync: () => void = vi.fn(),
-): StdioChildTransport {
-  return {
-    exitInfo,
-    killSync,
-    stderrTail: { toString: () => "" },
-  } as unknown as StdioChildTransport;
-}
+import { fakeEntry, fakeStdio, recordingLogger } from "./__fixtures__/mcp-downstream.js";
 
 function gate(): { promise: Promise<void>; open: () => void } {
   let open: () => void = () => undefined;
@@ -57,7 +18,9 @@ function liveOf(registry: McpConnectionRegistry): Map<string, McpConnectionEntry
 }
 
 function freshFactory(secretId: string): () => Promise<McpConnectionEntry> {
-  return vi.fn(() => Promise.resolve(fakeEntry(secretId, vi.fn().mockResolvedValue(undefined))));
+  return vi.fn(() =>
+    Promise.resolve(fakeEntry("slot-mcp", secretId, vi.fn().mockResolvedValue(undefined))),
+  );
 }
 
 describe("McpConnectionRegistry — while it closes", () => {
@@ -65,11 +28,13 @@ describe("McpConnectionRegistry — while it closes", () => {
     const { logger, rows } = recordingLogger();
     const registry = new McpConnectionRegistry(logger);
     const held = gate();
-    await registry.acquire("s1", () => Promise.resolve(fakeEntry("s1", () => held.promise)));
+    await registry.acquire("s1", () =>
+      Promise.resolve(fakeEntry("slot-mcp", "s1", () => held.promise)),
+    );
     const closing = registry.closeAll("vault_lock");
     const killLate = vi.fn();
     liveOf(registry).set("s2", {
-      ...fakeEntry("s2", vi.fn().mockResolvedValue(undefined)),
+      ...fakeEntry("slot-mcp", "s2", vi.fn().mockResolvedValue(undefined)),
       stdioTransport: fakeStdio(null, killLate),
       state: "ready",
     });
@@ -86,7 +51,9 @@ describe("McpConnectionRegistry — while it closes", () => {
   it("acquire is refused while the registry closes", async () => {
     const registry = new McpConnectionRegistry(null);
     const held = gate();
-    await registry.acquire("s1", () => Promise.resolve(fakeEntry("s1", () => held.promise)));
+    await registry.acquire("s1", () =>
+      Promise.resolve(fakeEntry("slot-mcp", "s1", () => held.promise)),
+    );
     const closing = registry.closeAll("vault_lock");
     const factory = freshFactory("s");
 
@@ -100,7 +67,7 @@ describe("McpConnectionRegistry — while it closes", () => {
   it("acquire works again after closeAll", async () => {
     const registry = new McpConnectionRegistry(null);
     await registry.acquire("s1", () =>
-      Promise.resolve(fakeEntry("s1", vi.fn().mockResolvedValue(undefined))),
+      Promise.resolve(fakeEntry("slot-mcp", "s1", vi.fn().mockResolvedValue(undefined))),
     );
     await registry.closeAll("vault_lock");
     const factory = freshFactory("s1");
@@ -115,7 +82,9 @@ describe("McpConnectionRegistry — while it closes", () => {
   it("killAllSync during closeAll's wait keeps acquire refused", async () => {
     const registry = new McpConnectionRegistry(null);
     const held = gate();
-    await registry.acquire("s1", () => Promise.resolve(fakeEntry("s1", () => held.promise)));
+    await registry.acquire("s1", () =>
+      Promise.resolve(fakeEntry("slot-mcp", "s1", () => held.promise)),
+    );
     const closing = registry.closeAll("vault_lock");
     registry.killAllSync();
     held.open();
@@ -131,9 +100,14 @@ describe("McpConnectionRegistry — while it closes", () => {
     const registry = new McpConnectionRegistry(null);
     const first = gate();
     const second = gate();
-    await registry.acquire("s1", () => Promise.resolve(fakeEntry("s1", () => first.promise)));
+    await registry.acquire("s1", () =>
+      Promise.resolve(fakeEntry("slot-mcp", "s1", () => first.promise)),
+    );
     const firstClosing = registry.closeAll("vault_lock");
-    liveOf(registry).set("s2", { ...fakeEntry("s2", () => second.promise), state: "ready" });
+    liveOf(registry).set("s2", {
+      ...fakeEntry("slot-mcp", "s2", () => second.promise),
+      state: "ready",
+    });
     const secondClosing = registry.closeAll("engine_destroy");
     first.open();
     await firstClosing;
@@ -152,7 +126,9 @@ describe("McpConnectionRegistry — while it closes", () => {
   it("a closeAll that begins and ends during another's wait keeps acquire refused until the other ends", async () => {
     const registry = new McpConnectionRegistry(null);
     const held = gate();
-    await registry.acquire("s1", () => Promise.resolve(fakeEntry("s1", () => held.promise)));
+    await registry.acquire("s1", () =>
+      Promise.resolve(fakeEntry("slot-mcp", "s1", () => held.promise)),
+    );
     const closing = registry.closeAll("vault_lock");
     await registry.closeAll("engine_destroy");
     const factory = freshFactory("s");

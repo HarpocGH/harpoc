@@ -42,6 +42,9 @@ import type { SecretManager } from "./secrets/secret-manager.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
 import type { ProxyTarget, SshBootstrapSeam } from "./vault-engine.js";
 import { VaultEngine } from "./vault-engine.js";
+import { isAlive } from "./injection/__fixtures__/spawn-children.js";
+import { allZero, deferred, quiet } from "./__fixtures__/render-suite.js";
+import { mcpTestServer } from "./injection/__fixtures__/mcp-downstream.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -84,25 +87,7 @@ const MCP = "secret://mcp";
 /** Under MCP_INIT_TIMEOUT_MS: a child the wipe leaves in its handshake ends only at that bound. */
 const GONE_TIMEOUT_MS = 10_000;
 
-const MCP_TEST_SERVER = `
-const readline = require("node:readline");
-const rl = readline.createInterface({ input: process.stdin });
-function send(msg) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
-rl.on("line", (line) => {
-  let m; try { m = JSON.parse(line); } catch { return; }
-  if (m.method === "initialize") {
-    send({ jsonrpc: "2.0", id: m.id, result: {
-      protocolVersion: m.params.protocolVersion,
-      capabilities: { tools: {} },
-      serverInfo: { name: "engine-test-downstream", version: "1.0.0" },
-    }});
-  } else if (m.method === "tools/call") {
-    send({ jsonrpc: "2.0", id: m.id, result: {
-      content: [{ type: "text", text: process.env.DOWNSTREAM_TOKEN || "unset" }],
-    }});
-  }
-});
-`;
+const MCP_TEST_SERVER = mcpTestServer("engine-test-downstream");
 
 interface EngineInternals {
   secretManager: SecretManager;
@@ -117,33 +102,6 @@ interface EngineInternals {
 }
 
 type Wipe = () => Promise<void>;
-
-function allZero(array: Uint8Array): boolean {
-  return array.every((byte) => byte === 0);
-}
-
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ESRCH") return false;
-    throw err;
-  }
-}
-
-function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
-  let resolve: (value: T) => void = () => undefined;
-  const promise = new Promise<T>((settle) => {
-    resolve = settle;
-  });
-  return { promise, resolve };
-}
-
-function quiet<T>(promise: Promise<T>): Promise<T> {
-  promise.catch(() => undefined);
-  return promise;
-}
 
 /** `name` on `target` wrapped: the awaited call goes through, then `wipe` lands before its caller resumes. */
 function wipeDuring(target: object, name: string, wipe: Wipe): void {

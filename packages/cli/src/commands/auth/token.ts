@@ -1,13 +1,4 @@
-import {
-  closeSync,
-  fchmodSync,
-  lstatSync,
-  openSync,
-  statSync,
-  unlinkSync,
-  writeSync,
-} from "node:fs";
-import { dirname, resolve } from "node:path";
+import { closeSync, fchmodSync, openSync, unlinkSync, writeSync } from "node:fs";
 import type { Command } from "commander";
 import type { Permission } from "@harpoc/shared";
 import {
@@ -20,32 +11,7 @@ import {
 import { resolveVaultDir, loadUnlockedEngine } from "../../utils/vault-loader.js";
 import { handleError, printJson, printRecord } from "../../utils/output.js";
 import { parsePositiveInteger } from "../../utils/options.js";
-
-function assertTokenOut(out: string): void {
-  if (out.trim() === "") throw VaultError.invalidInput("--out: empty path");
-  if (out.startsWith("-")) {
-    throw VaultError.invalidInput(
-      "--out: a flag, not a path (give a path that starts with a dash as ./-name)",
-    );
-  }
-  const parent = dirname(resolve(out));
-  let isDirectory = false;
-  try {
-    isDirectory = statSync(parent).isDirectory();
-  } catch {
-    // Refused below with the path, never the errno's text.
-  }
-  if (!isDirectory) throw VaultError.invalidInput(`--out: no such directory: ${parent}`);
-  let exists: boolean;
-  try {
-    exists = lstatSync(out, { throwIfNoEntry: false }) !== undefined;
-  } catch {
-    throw VaultError.invalidInput(`--out: cannot check ${out} (is its directory searchable?)`);
-  }
-  if (exists) {
-    throw VaultError.invalidInput(`--out: ${out} exists; the token is written to a new file only`);
-  }
-}
+import { assertNewOutFile } from "../../utils/out-file.js";
 
 function errnoCode(err: unknown): string {
   const code = err instanceof Error ? (err as NodeJS.ErrnoException).code : undefined;
@@ -147,7 +113,7 @@ export function registerAuthTokenCommand(auth: Command): void {
           // ever received. No --force — the flag writes a credential, and
           // silently replacing one is how a live launch token gets orphaned.
           const out = options.out;
-          if (out !== undefined) assertTokenOut(out);
+          if (out !== undefined) assertNewOutFile(out, "token");
 
           const engine = await loadUnlockedEngine(vaultDir);
           try {
