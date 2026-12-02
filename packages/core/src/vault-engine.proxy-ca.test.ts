@@ -7,13 +7,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallerContext } from "@harpoc/shared";
 import { AuditEventType, ErrorCode, SecretStatus, SecretType } from "@harpoc/shared";
 import { PROXY_CA_HANDLE, VaultEngine } from "./vault-engine.js";
+import type { CreateProxyCaInput } from "./vault-engine.js";
 import type { DecryptedAuditEvent } from "./audit/audit-query.js";
-import { nonReadAuditCount, registerAgents } from "./__fixtures__/engine-seams.js";
+import { nonReadAuditCount, registerAgents, sealAtNextCall } from "./__fixtures__/engine-seams.js";
+import { nameIndex } from "./__fixtures__/name-index-stub.js";
+import { quiet } from "./__fixtures__/render-suite.js";
+import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
+);
+vi.mock("./crypto/key-hierarchy.js", async (importOriginal) =>
+  (await import("./__fixtures__/name-index-stub.js")).nameIndexHeldStub(importOriginal),
 );
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "certs");
@@ -66,6 +73,16 @@ function rows(eventType: AuditEventType, secretId?: string): DecryptedAuditEvent
 
 function liveStore(): SqliteStore {
   return (engine as unknown as { store: SqliteStore }).store;
+}
+
+/** The id of every stored secret, of any status, and of every certificate row, and the host row. */
+function stored(): { secrets: unknown[]; certificates: unknown[]; hosts: string | undefined } {
+  const store = liveStore();
+  return {
+    secrets: store.db.prepare("SELECT id FROM secrets").pluck().all(),
+    certificates: store.db.prepare("SELECT secret_id FROM certificates").pluck().all(),
+    hosts: store.getMeta("proxy_ca"),
+  };
 }
 
 function everyRowText(): string {
@@ -224,7 +241,7 @@ describe("createProxyCa — secret://harpoc-ca", () => {
     expect(material).toMatchObject({ hosts: HOSTS, unconstrained: true });
   });
 
-  it("the host row commits with the certificate row: a failed row write leaves no certificate", async () => {
+  it("the host row commits with the secret and its certificate row: a failed row write leaves neither", async () => {
     const original = SqliteStore.prototype.setMeta;
     vi.spyOn(SqliteStore.prototype, "setMeta").mockImplementation(function (
       this: SqliteStore,
@@ -238,10 +255,8 @@ describe("createProxyCa — secret://harpoc-ca", () => {
     await expect(engine.createProxyCa(CA)).rejects.toThrow("injected meta write failure");
     vi.restoreAllMocks();
 
-    const secretId = await engine.resolveSecretId(PROXY_CA_HANDLE);
-    expect(liveStore().getCertificate(secretId)).toBeUndefined();
-    expect(liveStore().getMeta("proxy_ca")).toBeUndefined();
-    expect(rows(AuditEventType.CERT_ISSUE).filter((row) => row.success)).toHaveLength(0);
+    expect(stored()).toEqual({ secrets: [], certificates: [], hosts: undefined });
+    expect(rows(AuditEventType.CERT_ISSUE)).toMatchObject([{ success: false, secret_id: null }]);
   });
 
   it("a refused --force replacement leaves the stored CA live (the checks run before the revoke)", async () => {
@@ -255,6 +270,103 @@ describe("createProxyCa — secret://harpoc-ca", () => {
 
     expect(await engine.resolveSecretId(PROXY_CA_HANDLE)).toBe(oldId);
     expect(rows(AuditEventType.SECRET_REVOKE)).toHaveLength(0);
+  });
+});
+
+describe("createProxyCa at a seal", () => {
+  /**
+   * The name-index derivations `createProxyCa(input)` makes, counted on a vault of its own
+   * that holds a CA first where `input` forces: the last of them is the import's wait.
+   */
+  async function derivationsOf(input: CreateProxyCaInput): Promise<number> {
+    const twin = new VaultEngine({
+      dbPath: join(tempDir, "twin.vault.db"),
+      sessionPath: join(tempDir, "twin-session.json"),
+    });
+    try {
+      await twin.initVault("password");
+      if (input.force === true) await twin.createProxyCa(CA);
+      const begun = nameIndex.started();
+      await twin.createProxyCa(input);
+      return nameIndex.started() - begun;
+    } finally {
+      await twin.destroy();
+    }
+  }
+
+  it("a seal at the import's wait leaves no secret, and createProxyCa without force runs again", async () => {
+    const held = nameIndex.hold(await derivationsOf(CA));
+    const creating = quiet(engine.createProxyCa(CA));
+    try {
+      await held.entered;
+      await sealAtNextCall(engine);
+    } finally {
+      held.release();
+    }
+
+    await expectVaultError(() => creating, ErrorCode.VAULT_LOCKED);
+    await engine.unlock("password");
+    expect(stored()).toEqual({ secrets: [], certificates: [], hosts: undefined });
+    await expect(engine.createProxyCa(CA)).resolves.toMatchObject({ replaced: false });
+  });
+
+  // lock() leaves the store open, so the held lookup still finds the old CA and the call runs
+  // on into the re-unlocked engine; a synchronous seal closes the store under the lookup.
+  it("a seal before a forced revoke revokes nothing: the old CA still loads", async () => {
+    await engine.createProxyCa(CA);
+    const oldId = await engine.resolveSecretId(PROXY_CA_HANDLE);
+    const held = nameIndex.hold();
+    const forcing = quiet(engine.createProxyCa({ ...CA, force: true }));
+    try {
+      await held.entered;
+      await engine.lock();
+      await engine.unlock("password");
+    } finally {
+      held.release();
+    }
+
+    await expectVaultError(() => forcing, ErrorCode.VAULT_LOCKED);
+    expect(rows(AuditEventType.SECRET_REVOKE)).toHaveLength(0);
+    expect(await engine.resolveSecretId(PROXY_CA_HANDLE)).toBe(oldId);
+    expect((await engine.loadProxyCa())?.certPem).toBe(CA.certPem);
+  });
+
+  it("a seal after a forced revoke leaves none: no CA loads, and a new one is created", async () => {
+    await engine.createProxyCa(CA);
+    const held = nameIndex.hold(await derivationsOf({ ...CA, force: true }));
+    const forcing = quiet(engine.createProxyCa({ ...CA, force: true }));
+    try {
+      await held.entered;
+      await sealAtNextCall(engine);
+    } finally {
+      held.release();
+    }
+
+    await expectVaultError(() => forcing, ErrorCode.VAULT_LOCKED);
+    await engine.unlock("password");
+    expect(await engine.loadProxyCa()).toBeNull();
+    await expect(engine.createProxyCa(CA)).resolves.toMatchObject({ replaced: false });
+  });
+
+  // A lock, which leaves the store open: the held resolve finds the old CA and the revoke runs
+  // on, its row refused by the sealed logger; a synchronous seal closes the store under it.
+  it("a lock at the forced revoke's resolve revokes nothing: the old CA still loads", async () => {
+    await engine.createProxyCa(CA);
+    const oldId = await engine.resolveSecretId(PROXY_CA_HANDLE);
+    const held = nameIndex.hold(2);
+    const forcing = quiet(engine.createProxyCa({ ...CA, force: true }));
+    try {
+      await held.entered;
+      await engine.lock();
+    } finally {
+      held.release();
+    }
+
+    await expectVaultError(() => forcing, ErrorCode.VAULT_LOCKED);
+    await engine.unlock("password");
+    expect(rows(AuditEventType.SECRET_REVOKE)).toHaveLength(0);
+    expect(await engine.resolveSecretId(PROXY_CA_HANDLE)).toBe(oldId);
+    expect((await engine.loadProxyCa())?.certPem).toBe(CA.certPem);
   });
 });
 
@@ -550,7 +662,7 @@ describe("the reads that can find nothing write found: false", () => {
     async ({ call }) => {
       failNextAuditInsert();
 
-      await expect(call()).rejects.toThrow("audit unavailable");
+      await expectUnwritten(call);
       expect(vaultReads("proxy_ca")).toEqual([]);
     },
   );
@@ -600,7 +712,7 @@ describe("the reads that can find nothing write found: false", () => {
     const secretId = await certificateWithoutAccount();
     failNextAuditInsert();
 
-    await expect(engine.getAcmeAccount(secretId, READER)).rejects.toThrow("audit unavailable");
+    await expectUnwritten(() => engine.getAcmeAccount(secretId, READER));
     expect(vaultReads("acme_account")).toEqual([]);
   });
 });

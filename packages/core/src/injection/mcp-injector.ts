@@ -27,6 +27,7 @@ import type { RequestInit as UndiciRequestInit } from "undici";
 import type { AuditAttribution } from "../audit/attribution.js";
 import { withAttribution } from "../audit/attribution.js";
 import type { AuditLogger } from "../audit/audit-logger.js";
+import { isRecordedRefusal } from "../audit/unwritten-row.js";
 import { controlledPathDirs, matchesUrlAllowlist, resolveAndMatchCommand } from "./allowlist.js";
 import { buildCleanEnv } from "./clean-env.js";
 import { SIGNAL_WORDS, errnoToken } from "./error-words.js";
@@ -235,7 +236,7 @@ export class McpInjector {
       // A structured refusal from the outbound-request guards (SSRF, redirect
       // policy) keeps its own code — flattening it to a generic connect
       // failure would hide the security decision from the caller and audit.
-      if (err instanceof VaultError) {
+      if (isRecordedRefusal(err)) {
         this.audit(action, secretId, config, { error: err.code }, false, attribution);
         throw err;
       }

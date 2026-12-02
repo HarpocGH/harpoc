@@ -312,6 +312,8 @@ export function decryptName(
 /**
  * Change vault password: re-wraps KEK with new master key. O(1) — no DEKs/ciphertexts touched.
  * JWT and audit keys are unchanged (wrapped with KEK, not derived from master key).
+ * `afterDerivation` runs after each of the two key derivations, before its key is used; a
+ * throw from it ends the change with every key buffer it holds wiped.
  */
 export async function changePassword(
   oldPassword: string,
@@ -320,6 +322,7 @@ export async function changePassword(
   wrappedKek: Uint8Array,
   wrappedKekIv: Uint8Array,
   wrappedKekTag: Uint8Array,
+  afterDerivation?: () => undefined,
 ): Promise<{
   newSalt: Uint8Array;
   newWrappedKek: Uint8Array;
@@ -331,6 +334,7 @@ export async function changePassword(
   let kek: Uint8Array;
 
   try {
+    afterDerivation?.();
     kek = decrypt(oldMasterKey, wrappedKek, wrappedKekIv, wrappedKekTag, AAD_VAULT_KEK);
   } finally {
     wipeBuffer(oldMasterKey);
@@ -344,6 +348,7 @@ export async function changePassword(
     const newMasterKey = await deriveKey(newPassword, newSalt);
 
     try {
+      afterDerivation?.();
       const {
         ciphertext: newWrappedKek,
         iv: newWrappedKekIv,

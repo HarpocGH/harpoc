@@ -12,7 +12,7 @@ import {
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import { forceNetworkIsolationUnavailableForTests } from "./injection/network-isolation.js";
-import { registryOf } from "./__fixtures__/engine-seams.js";
+import { registryOf, sealAtNextCall } from "./__fixtures__/engine-seams.js";
 import { isAlive } from "./injection/__fixtures__/spawn-children.js";
 import { mcpTestServer } from "./injection/__fixtures__/mcp-downstream.js";
 
@@ -581,9 +581,7 @@ describe("useSecret (MCP proxy)", () => {
 
   it("the lazy expiry seal kills live downstream servers and writes no mcp.terminate row (the synchronous seal)", async () => {
     const pid = await spawnLiveDownstream();
-    (engine as unknown as { sessionExpiresAt: number }).sessionExpiresAt = Date.now() - 1;
-
-    await expectVaultError(() => engine.listSecrets(), ErrorCode.VAULT_LOCKED);
+    await sealAtNextCall(engine);
 
     expect(engine.getState()).toBe(VaultState.SEALED);
     await vi.waitFor(() => expect(isAlive(pid)).toBe(false));

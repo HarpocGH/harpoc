@@ -25,6 +25,7 @@ import {
   retainDecryptedValues,
   storeInjectionPolicyBlob,
 } from "./__fixtures__/engine-seams.js";
+import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import { ENTRY } from "./injection/__fixtures__/render-entries.js";
 import { BLOCK } from "./injection/__fixtures__/ssh-public-keys.js";
 import {
@@ -153,6 +154,19 @@ const listingRows = () =>
     .queryAudit({ eventType: AuditEventType.VAULT_READ })
     .filter((row) => row.detail?.["operation"] === LISTING);
 const allZero = (buf: Uint8Array): boolean => buf.every((b) => b === 0);
+
+/** Every buffer `Buffer.from` copied out of one of `values` while `run` ran, by reference. */
+async function copiesOf(values: Uint8Array[], run: () => Promise<unknown>): Promise<Buffer[]> {
+  const from = vi.spyOn(Buffer, "from");
+  try {
+    await run();
+    return from.mock.calls.flatMap(([source], i) =>
+      values.includes(source as Uint8Array) ? [from.mock.results[i]?.value as Buffer] : [],
+    );
+  } finally {
+    from.mockRestore();
+  }
+}
 const store = (): SqliteStore => (engine as unknown as { store: SqliteStore }).store;
 const agentRegistry = (): AgentRegistry =>
   (engine as unknown as { agentRegistry: AgentRegistry }).agentRegistry;
@@ -315,6 +329,16 @@ describe("listAgentSocketIdentities — the keys a consumer's socket lists", () 
     expect(useRows()).toHaveLength(0);
     expect(nonReadAuditCount(engine)).toBe(before);
     expect(listingRows().map((row) => row.detail?.["count"])).toEqual([1]);
+  });
+
+  it("leaves no copy of a decrypted key behind the listing", async () => {
+    const retained = retainDecryptedValues(engine);
+
+    const copies = await copiesOf(retained, () => engine.listAgentSocketIdentities(caller(), null));
+
+    expect(retained.length).toBe(3);
+    expect(retained.every(allZero)).toBe(true);
+    expect(copies.every(allZero)).toBe(true);
   });
 
   it("decrypts only the keys it may serve, each once per stored value, and wipes every buffer; a rotation re-derives", async () => {
@@ -556,15 +580,27 @@ describe("listAgentSocketIdentities — the listing's vault.read row and its buc
       });
 
       let answer: unknown;
-      await expect(
-        (async () => {
-          answer = await engine.listAgentSocketIdentities(agentSocketCaller(consumer), null);
-        })(),
-      ).rejects.toThrow("audit unavailable");
+      await expectUnwritten(async () => {
+        answer = await engine.listAgentSocketIdentities(agentSocketCaller(consumer), null);
+      });
       expect(answer).toBeUndefined();
       expect(listingRows()).toEqual([]);
     },
   );
+
+  it("a store read that throws a plain Error answers INTERNAL_ERROR with the listing's fixed text and no row", async () => {
+    vi.spyOn(store(), "getSecret").mockImplementationOnce(() => {
+      throw new Error("store unavailable");
+    });
+
+    const err = await expectVaultError(
+      () => engine.listAgentSocketIdentities(caller(), null),
+      ErrorCode.INTERNAL_ERROR,
+    );
+
+    expect(err.message).toBe("the listing failed unexpectedly");
+    expect(listingRows()).toEqual([]);
+  });
 
   it("an admin scoped to a project finds no listing row on the trail; an unscoped read finds it", async () => {
     await engine.listAgentSocketIdentities(caller(), null);
@@ -700,6 +736,19 @@ describe("signForAgentSocket — a bound, allowlisted signature", () => {
     await engine.signForAgentSocket(caller(), signRequest(ED_KEY, boundTo(HOST_A)));
     expect(retained.length).toBeGreaterThanOrEqual(1);
     expect(retained.every(allZero)).toBe(true);
+  });
+
+  it("leaves no copy of the decrypted key behind the signature", async () => {
+    await engine.listAgentSocketIdentities(caller(), null);
+    const retained = retainDecryptedValues(engine);
+
+    const copies = await copiesOf(retained, () =>
+      engine.signForAgentSocket(caller(), signRequest(ED_KEY, boundTo(HOST_A))),
+    );
+
+    expect(retained.length).toBe(1);
+    expect(retained.every(allZero)).toBe(true);
+    expect(copies.every(allZero)).toBe(true);
   });
 
   it("a request whose data changes during the decrypt signs what was judged", async () => {

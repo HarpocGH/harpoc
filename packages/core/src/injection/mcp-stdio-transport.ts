@@ -4,6 +4,7 @@ import {
   MAX_MCP_STDERR_BYTES,
   MAX_MCP_STDOUT_BUFFER_BYTES,
   MAX_MCP_WRAPPER_FAILURE_CHARS,
+  VaultError,
 } from "@harpoc/shared";
 import { CappedOutput } from "./capped-output.js";
 import type { TreeKillMechanism } from "./win32-job-wrapper.js";
@@ -81,6 +82,7 @@ export class StdioChildTransport implements Transport {
   private serializeMessage: McpStdioModule["serializeMessage"] | null = null;
   private deserializeMessage: McpStdioModule["deserializeMessage"] | null = null;
   private started = false;
+  private killed = false;
   private stdoutBuffer: Buffer = Buffer.alloc(0);
   private framingFailed = false;
 
@@ -99,6 +101,7 @@ export class StdioChildTransport implements Transport {
     // Lazy SDK import (dependency confinement, §5.2): SDK code enters the
     // process only once a downstream server is actually spawned.
     const stdio = await import("@modelcontextprotocol/client");
+    if (this.killed) throw VaultError.vaultLocked();
     this.serializeMessage = stdio.serializeMessage;
     this.deserializeMessage = stdio.deserializeMessage;
 
@@ -189,7 +192,10 @@ export class StdioChildTransport implements Transport {
 
   async close(): Promise<void> {
     const child = this.child;
-    if (!child) return;
+    if (!child) {
+      this.killed = true;
+      return;
+    }
 
     await new Promise<void>((resolve) => {
       // An exit that ALREADY fired is the one that landed first: a server
@@ -230,7 +236,8 @@ export class StdioChildTransport implements Transport {
 
   /** Best-effort synchronous kill for seal paths that cannot await. */
   killSync(): void {
-    this.child?.kill("SIGKILL");
+    if (this.child) this.child.kill("SIGKILL");
+    else this.killed = true;
   }
 
   private onStdout(chunk: Buffer): void {

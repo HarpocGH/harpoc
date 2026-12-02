@@ -16,6 +16,7 @@ import type { SqliteStore } from "./storage/sqlite-store.js";
 import type { ProxyTarget } from "./vault-engine.js";
 import { VaultEngine } from "./vault-engine.js";
 import { registerAgents } from "./__fixtures__/engine-seams.js";
+import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -568,9 +569,7 @@ describe("secretNameTaken writes its vault.read row", () => {
       throw new Error("audit unavailable");
     });
 
-    await expect(engine.secretNameTaken("ledger", "finance", CHECKER)).rejects.toThrow(
-      "audit unavailable",
-    );
+    await expectUnwritten(() => engine.secretNameTaken("ledger", "finance", CHECKER));
     expect(nameTakenRows()).toEqual([]);
   });
 });

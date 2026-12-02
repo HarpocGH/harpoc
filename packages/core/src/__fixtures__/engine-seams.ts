@@ -1,10 +1,14 @@
+import { vi } from "vitest";
 import { AAD_INJECTION_POLICY, AuditEventType, ErrorCode, VaultError } from "@harpoc/shared";
+import { expectVaultError } from "@harpoc/test-utils";
 import { encrypt } from "../crypto/aes-gcm.js";
 import type { McpConnectionEntry, McpConnectionRegistry } from "../injection/mcp-registry.js";
 import type { RenderControl, RenderPlan, RenderRun } from "../injection/sftp-render.js";
 import type { SecretManager } from "../secrets/secret-manager.js";
+import type { SessionManager } from "../session/session-manager.js";
 import type { SqliteStore } from "../storage/sqlite-store.js";
 import type { SftpRenderSeam, VaultEngine } from "../vault-engine.js";
+import { deferred } from "./render-suite.js";
 
 /**
  * Register the agent identities a suite mints tokens or grants for — the v1.4
@@ -52,6 +56,47 @@ export async function seedLiveStdioEntry(
       lastUsedAt: Date.now(),
     } satisfies McpConnectionEntry),
   );
+}
+
+/**
+ * Hold the engine's next session read once it has read the file (test seam — private
+ * field): `read` settles when the file has been read, the read answers once `release`
+ * has run.
+ */
+export function holdSessionRead(engine: VaultEngine): {
+  read: Promise<undefined>;
+  release: () => void;
+} {
+  const manager = (engine as unknown as { sessionManager: SessionManager }).sessionManager;
+  const readSession = manager.readSession.bind(manager);
+  const read = deferred<undefined>();
+  const gate = deferred<undefined>();
+  vi.spyOn(manager, "readSession").mockImplementationOnce(async () => {
+    const session = await readSession();
+    read.resolve(undefined);
+    await gate.promise;
+    return session;
+  });
+  return { read: read.promise, release: () => gate.resolve(undefined) };
+}
+
+/** The engine's three key buffers, the KEK, the JWT key and the audit key, by reference (test seam — private fields). */
+export function liveKeys(engine: VaultEngine): Uint8Array[] {
+  const { kek, jwtKey, auditKey } = engine as unknown as {
+    kek: Uint8Array | null;
+    jwtKey: Uint8Array | null;
+    auditKey: Uint8Array | null;
+  };
+  return [kek, jwtKey, auditKey] as Uint8Array[];
+}
+
+/**
+ * The synchronous seal (`sealExpired`): the session's expiry moved into the past (test seam —
+ * private field), so the next call wipes the keys, closes the store and is refused.
+ */
+export async function sealAtNextCall(engine: VaultEngine): Promise<void> {
+  (engine as unknown as { sessionExpiresAt: number | null }).sessionExpiresAt = Date.now() - 1;
+  await expectVaultError(() => engine.listSecrets(), ErrorCode.VAULT_LOCKED);
 }
 
 /**

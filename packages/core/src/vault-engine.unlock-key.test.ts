@@ -11,6 +11,7 @@ import type { VaultEngineOptions } from "./vault-engine.js";
 import type { SessionKeyProtector } from "./session/session-key-protector.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
 import { nonReadAuditCount } from "./__fixtures__/engine-seams.js";
+import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -280,7 +281,7 @@ describe("unlockKeyStatus' vault.read row", () => {
     await engine.enrollUnlockKey();
     failNextAuditInsert(engine);
 
-    await expect(engine.unlockKeyStatus()).rejects.toBe(INJECTED);
+    await expectUnwritten(() => engine.unlockKeyStatus());
     vi.restoreAllMocks();
 
     expect(statusReads(engine)).toEqual([]);
@@ -546,21 +547,23 @@ describe("the lockout the password path shares", () => {
 
 describe("one transaction per administration call (hard rule 7)", () => {
   it.each([
-    { step: "the audit row", inject: () => failNextAuditInsert(engine) },
-    { step: "the enrolment time", inject: () => failOnMetaKey("unlock_key_enrolled_at") },
+    {
+      step: "the audit row",
+      inject: () => failNextAuditInsert(engine),
+      answers: (call: () => Promise<unknown>) => expectUnwritten(call),
+    },
+    {
+      step: "the enrolment time",
+      inject: () => failOnMetaKey("unlock_key_enrolled_at"),
+      answers: (call: () => Promise<unknown>) => expect(call()).rejects.toBe(INJECTED),
+    },
   ])(
     "a failure at $step rolls the enrolment back — no slot row, no audit row, the drawn key wiped",
-    async ({ inject }) => {
+    async ({ inject, answers }) => {
       await engine.initVault(PASSWORD);
       inject();
 
-      let thrown: unknown;
-      try {
-        await engine.enrollUnlockKey();
-      } catch (err) {
-        thrown = err;
-      }
-      expect(thrown).toBe(INJECTED);
+      await answers(() => engine.enrollUnlockKey());
       vi.restoreAllMocks();
 
       expect(SLOT_ROWS.map(readMeta)).toEqual([undefined, undefined, undefined, undefined]);
@@ -578,7 +581,7 @@ describe("one transaction per administration call (hard rule 7)", () => {
     const key = await enrolledVault();
     failNextAuditInsert(engine);
 
-    await expect(engine.revokeUnlockKey()).rejects.toBe(INJECTED);
+    await expectUnwritten(() => engine.revokeUnlockKey());
     vi.restoreAllMocks();
 
     expect(SLOT_ROWS.map(readMeta).every((value) => value !== undefined)).toBe(true);

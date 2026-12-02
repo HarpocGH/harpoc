@@ -24,6 +24,7 @@ import type { Response as UndiciResponse } from "undici";
 import type { AuditAttribution } from "../audit/attribution.js";
 import { withAttribution } from "../audit/attribution.js";
 import type { AuditLogger } from "../audit/audit-logger.js";
+import { isRecordedRefusal } from "../audit/unwritten-row.js";
 import { matchesUrlAllowlist } from "./allowlist.js";
 import { passError } from "./error-pass.js";
 import { outside, redactSecretEncodings } from "./output-sanitizer.js";
@@ -302,7 +303,7 @@ export class HttpInjector {
       // a thrown message reaches the model through the MCP tool result and the
       // REST error body without passing any result-shaped redaction.
       const err = passError(rawErr, [Buffer.from(secretValue).toString("utf8")]);
-      if (err instanceof VaultError) {
+      if (isRecordedRefusal(err)) {
         this.auditLogger?.log(
           withAttribution(
             {

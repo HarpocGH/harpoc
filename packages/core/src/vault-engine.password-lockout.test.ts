@@ -7,10 +7,13 @@ import { expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import type { VaultEngineOptions } from "./vault-engine.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
-import { nonReadAuditCount } from "./__fixtures__/engine-seams.js";
+import { derivation } from "./__fixtures__/argon2-stub.js";
+import { nonReadAuditCount, sealAtNextCall } from "./__fixtures__/engine-seams.js";
+import { quiet } from "./__fixtures__/render-suite.js";
+import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
-  (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
+  (await import("./__fixtures__/argon2-stub.js")).argon2HeldStub(importOriginal),
 );
 
 let tempDir: string;
@@ -19,6 +22,7 @@ let sessionPath: string;
 let engine: VaultEngine;
 
 beforeEach(() => {
+  derivation.reset();
   tempDir = join(tmpdir(), `harpoc-ve-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   mkdirSync(tempDir, { recursive: true });
   dbPath = join(tempDir, "test.vault.db");
@@ -36,6 +40,7 @@ function secondEngine(options: VaultEngineOptions): VaultEngine {
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const opened of secondEngines.splice(0)) await opened.destroy();
   await engine.destroy();
   rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -174,6 +179,139 @@ describe("password change", () => {
       () => engine.changePassword("password", "short"),
       ErrorCode.WEAK_PASSWORD,
     );
+  });
+});
+
+describe("password change at a seal", () => {
+  const PASSWORD = "change-pass1";
+  const WRONG = "change-wrong1";
+  const NEW_PASSWORD = "change-new1";
+
+  /** What a password change writes, read from the file: the counter, the wrapped KEK, its rows. */
+  function stored(): {
+    failedAttempts: string | undefined;
+    wrappedKek: string | undefined;
+    changeRows: number;
+  } {
+    const store = new SqliteStore(dbPath);
+    try {
+      return {
+        failedAttempts: store.getMeta("failed_attempts"),
+        wrappedKek: store.getMeta("wrapped_kek"),
+        changeRows: store.queryAuditLog({ eventType: AuditEventType.VAULT_PASSWORD_CHANGE }).length,
+      };
+    } finally {
+      store.close();
+    }
+  }
+
+  const SEALS: readonly { seal: string; during: () => Promise<unknown> }[] = [
+    { seal: "a lock()", during: () => engine.lock() },
+    { seal: "a synchronous seal", during: () => sealAtNextCall(engine) },
+  ];
+
+  describe("a lock during the first derivation ends VAULT_LOCKED with nothing written", () => {
+    const OLD_PASSWORDS = [
+      { old: "a wrong old password", oldPassword: WRONG },
+      { old: "the right old password", oldPassword: PASSWORD },
+    ];
+
+    it.each(SEALS.flatMap((seal) => OLD_PASSWORDS.map((old) => ({ ...seal, ...old }))))(
+      "$seal while $old derives: no second derivation, no failed_attempts change, no row, the wrapped KEK unchanged, the old password still unlocks",
+      async ({ during, oldPassword }) => {
+        await engine.initVault(PASSWORD);
+        const before = stored();
+        const begun = derivation.started();
+        const held = derivation.hold();
+        const changing = quiet(engine.changePassword(oldPassword, NEW_PASSWORD));
+        let sealing: Promise<unknown>;
+        try {
+          await held.entered;
+          sealing = during();
+        } finally {
+          held.release();
+        }
+
+        await sealing;
+        await expectVaultError(() => changing, ErrorCode.VAULT_LOCKED);
+        expect(derivation.started() - begun).toBe(1);
+        expect(stored()).toEqual(before);
+        await engine.unlock(PASSWORD);
+        expect(engine.getState()).toBe(VaultState.UNLOCKED);
+      },
+    );
+  });
+
+  describe("a lock during the second derivation ends VAULT_LOCKED with nothing written", () => {
+    it.each(SEALS)(
+      "$seal while the new password derives: no row, the wrapped KEK unchanged, the old password still unlocks",
+      async ({ during }) => {
+        await engine.initVault(PASSWORD);
+        const before = stored();
+        const first = derivation.hold();
+        const changing = quiet(engine.changePassword(PASSWORD, NEW_PASSWORD));
+        let second: { entered: Promise<void>; release: () => void } | undefined;
+        let sealing: Promise<unknown>;
+        try {
+          await first.entered;
+          second = derivation.hold();
+          first.release();
+          await second.entered;
+          sealing = during();
+        } finally {
+          first.release();
+          second?.release();
+        }
+
+        await sealing;
+        await expectVaultError(() => changing, ErrorCode.VAULT_LOCKED);
+        expect(stored()).toEqual(before);
+        await engine.unlock(PASSWORD);
+        expect(engine.getState()).toBe(VaultState.UNLOCKED);
+      },
+    );
+  });
+
+  describe("a wrong old password counts and writes its row with the count first", () => {
+    it("the failed_attempts write precedes the row's insert", async () => {
+      await engine.initVault(PASSWORD);
+      const order: string[] = [];
+      const setMeta = SqliteStore.prototype.setMeta;
+      vi.spyOn(SqliteStore.prototype, "setMeta").mockImplementation(function (
+        this: SqliteStore,
+        key: string,
+        value: string,
+      ) {
+        if (key === "failed_attempts") order.push(`failed_attempts=${value}`);
+        setMeta.call(this, key, value);
+      });
+      const insert = SqliteStore.prototype.insertAuditEvent;
+      vi.spyOn(SqliteStore.prototype, "insertAuditEvent").mockImplementation(function (
+        this: SqliteStore,
+        ...args: Parameters<SqliteStore["insertAuditEvent"]>
+      ) {
+        order.push("row");
+        return insert.apply(this, args);
+      });
+
+      await expectVaultError(
+        () => engine.changePassword(WRONG, NEW_PASSWORD),
+        ErrorCode.INVALID_PASSWORD,
+      );
+
+      expect(order).toEqual(["failed_attempts=1", "row"]);
+    });
+
+    it("with the row's insert throwing, the guess stays counted: failed_attempts is 1", async () => {
+      await engine.initVault(PASSWORD);
+      vi.spyOn(SqliteStore.prototype, "insertAuditEvent").mockImplementationOnce(() => {
+        throw new Error("disk I/O error");
+      });
+
+      await expectUnwritten(() => engine.changePassword(WRONG, NEW_PASSWORD));
+
+      expect(stored().failedAttempts).toBe("1");
+    });
   });
 });
 

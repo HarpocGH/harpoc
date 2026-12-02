@@ -186,6 +186,8 @@ const PRIVATE_NAMES = {
     "writeNewSession",
     "startSessionMonitor",
     "sessionMonitorTick",
+    "runLifecycle",
+    "holdsSession",
     "sealExpired",
     "sealAfterFailedSessionWrite",
     "sessionExpectation",

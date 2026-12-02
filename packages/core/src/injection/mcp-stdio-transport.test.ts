@@ -1,5 +1,6 @@
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/client";
 import type { McpProtocolRevision } from "@harpoc/shared";
 import { ErrorCode, MAX_MCP_STDERR_BYTES } from "@harpoc/shared";
@@ -9,6 +10,12 @@ import { McpConnectionRegistry } from "./mcp-registry.js";
 import { StdioChildTransport } from "./mcp-stdio-transport.js";
 import type { JobWrap } from "./win32-job-wrapper.js";
 import { expectVaultError } from "@harpoc/test-utils";
+import { quiet } from "../__fixtures__/render-suite.js";
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, spawn: vi.fn(actual.spawn) };
+});
 
 const NODE = process.execPath;
 
@@ -448,6 +455,25 @@ describe("StdioChildTransport — teardown", () => {
       env: {},
     });
     await expect(transport.start()).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.each([
+    { during: "killSync()", end: (transport: StdioChildTransport) => transport.killSync() },
+    { during: "close()", end: (transport: StdioChildTransport) => transport.close() },
+  ])("$during during start()'s SDK import spawns nothing and start() rejects", async ({ end }) => {
+    const transport = makeTransport(`setInterval(() => {}, 1000)`);
+    vi.mocked(spawn).mockClear();
+
+    const started = quiet(transport.start());
+    await end(transport);
+
+    try {
+      await expectVaultError(() => started, ErrorCode.VAULT_LOCKED);
+      expect(vi.mocked(spawn).mock.calls.length).toBe(0);
+      expect(transport.pid).toBeUndefined();
+    } finally {
+      transport.killSync();
+    }
   });
 });
 

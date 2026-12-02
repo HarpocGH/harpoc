@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import type { AuditLogger } from "../audit/audit-logger.js";
+import { unwrittenRow } from "../audit/unwritten-row.js";
+import { expectUnwritten } from "../__fixtures__/unwritten-row.js";
 import type { McpConnectionEntry } from "./mcp-registry.js";
 import { McpConnectionRegistry } from "./mcp-registry.js";
 import { fakeEntry, fakeStdio, recordingLogger } from "./__fixtures__/mcp-downstream.js";
@@ -138,7 +140,7 @@ describe("McpConnectionRegistry — a connect publishes only while its slot is i
     const logger = {
       log: vi.fn(() => {
         seenAtWrite = registry.get("s1");
-        throw new Error("audit unavailable");
+        throw unwrittenRow();
       }),
     } as unknown as AuditLogger;
     const registry = new McpConnectionRegistry(logger);
@@ -147,7 +149,7 @@ describe("McpConnectionRegistry — a connect publishes only while its slot is i
       Promise.resolve(fakeEntry("slot-mcp", "s1", close)),
     );
 
-    await expect(registry.terminate("s1", "secret_revoked")).rejects.toThrow("audit unavailable");
+    await expectUnwritten(() => registry.terminate("s1", "secret_revoked"));
 
     expect(logger.log).toHaveBeenCalledTimes(1);
     expect(seenAtWrite).toBe(entry);

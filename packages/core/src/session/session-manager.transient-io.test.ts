@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -199,7 +199,7 @@ describe("engine session identity", () => {
     }
   });
 
-  it("a monitor tick during changePassword's session rewrite does not seal the engine", async () => {
+  it("a lock() called while changePassword's session write is held waits for it: sealed after, no session file left", async () => {
     const wrapEntered = deferred();
     const releaseWrap = deferred();
 
@@ -229,22 +229,31 @@ describe("engine session identity", () => {
     });
     try {
       await engine.initVault("password");
+      const erase = vi.spyOn(
+        (engine as unknown as { sessionManager: SessionManager }).sessionManager,
+        "eraseSession",
+      );
       protector.gated = true;
 
       const change = engine.changePassword("password", "new-password");
-      // The wrap is now suspended between the new session_id assignment and the
-      // rename, so the file on disk is still the old session: the window the
-      // 30 s monitor interval can land in.
       await wrapEntered.promise;
+      let settled = false;
+      const locking = engine.lock().then(() => {
+        settled = true;
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
 
-      await (engine as unknown as { sessionMonitorTick: () => Promise<void> }).sessionMonitorTick();
+      expect(settled).toBe(false);
+      expect(erase).not.toHaveBeenCalled();
 
       releaseWrap.resolve();
       await change;
+      await locking;
 
-      expect(engine.getState()).toBe(VaultState.UNLOCKED);
-      expect(engine.listSecrets()).toEqual([]);
+      expect(engine.getState()).toBe(VaultState.SEALED);
+      expect(existsSync(sessionPath)).toBe(false);
     } finally {
+      releaseWrap.resolve();
       await engine.destroy();
     }
   });

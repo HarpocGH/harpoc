@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuditEventType } from "@harpoc/shared";
 import { generateRandomBytes } from "../crypto/random.js";
 import { SqliteStore } from "../storage/sqlite-store.js";
+import { expectUnwritten } from "../__fixtures__/unwritten-row.js";
 import { AuditLogger } from "./audit-logger.js";
 import { AuditQuery } from "./audit-query.js";
 
@@ -86,19 +87,19 @@ describe("audit log inside an outer transaction (savepoint nesting)", () => {
     expect(result.checked).toBe(3);
   });
 
-  it("rolls back the state write when the audit insert fails (fail-closed)", () => {
+  it("rolls back the state write when the audit insert fails (fail-closed)", async () => {
     // The fault-injection instrument the atomicity suites reuse: force the audit
     // INSERT itself to fail and assert the paired state write never commits.
     vi.spyOn(store, "insertAuditEvent").mockImplementationOnce(() => {
       throw new Error("audit write failed");
     });
 
-    expect(() =>
+    await expectUnwritten(() =>
       store.transaction(() => {
         store.setMeta("p0_state", "written");
         logger.log({ eventType: AuditEventType.SECRET_CREATE, detail: { handle: "secret://x" } });
       }),
-    ).toThrow("audit write failed");
+    );
 
     expect(store.getMeta("p0_state")).toBeUndefined();
     expect(auditRowCount()).toBe(0);

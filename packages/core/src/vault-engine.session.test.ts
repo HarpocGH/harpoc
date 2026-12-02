@@ -10,9 +10,12 @@ import { SqliteStore } from "./storage/sqlite-store.js";
 import type { VaultEngineOptions } from "./vault-engine.js";
 import { DpapiSessionKeyProtector } from "./session/session-key-protector.js";
 import type { SessionKeyProtector } from "./session/session-key-protector.js";
+import type { SessionManager } from "./session/session-manager.js";
+import { derivation } from "./__fixtures__/argon2-stub.js";
+import { quiet } from "./__fixtures__/render-suite.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
-  (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
+  (await import("./__fixtures__/argon2-stub.js")).argon2HeldStub(importOriginal),
 );
 
 let tempDir: string;
@@ -21,6 +24,7 @@ let sessionPath: string;
 let engine: VaultEngine;
 
 beforeEach(() => {
+  derivation.reset();
   tempDir = join(tmpdir(), `harpoc-ve-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   mkdirSync(tempDir, { recursive: true });
   dbPath = join(tempDir, "test.vault.db");
@@ -38,6 +42,7 @@ function secondEngine(options: VaultEngineOptions): VaultEngine {
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const opened of secondEngines.splice(0)) await opened.destroy();
   await engine.destroy();
   rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -324,6 +329,43 @@ describe("session TTL sliding (use-driven, thesis §5.4.7)", () => {
       release();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+});
+
+describe("a password change and its session", () => {
+  const CHANGED = "password-changed1";
+
+  it("a session write that fails after the commit: INTERNAL_ERROR with the fixed text, sealed, the new password unlocks", async () => {
+    await engine.initVault("password");
+    const manager = (engine as unknown as { sessionManager: SessionManager }).sessionManager;
+    vi.spyOn(manager, "writeSession").mockRejectedValueOnce(new Error("disk full"));
+
+    const err = await expectVaultError(
+      () => engine.changePassword("password", CHANGED),
+      ErrorCode.INTERNAL_ERROR,
+    );
+
+    expect(err.message).toBe("the password is changed; the session could not be written");
+    expect(engine.getState()).toBe(VaultState.SEALED);
+    await engine.unlock(CHANGED);
+    expect(engine.getState()).toBe(VaultState.UNLOCKED);
+  });
+
+  it("a destroyed engine mid-change answers a VaultError, never a TypeError: destroy() during the first derivation leaves it VAULT_LOCKED", async () => {
+    await engine.initVault("password");
+    const held = derivation.hold();
+    const changing = quiet(engine.changePassword("password", CHANGED));
+    let destroying: Promise<void>;
+    try {
+      await held.entered;
+      destroying = engine.destroy();
+    } finally {
+      held.release();
+    }
+
+    await destroying;
+    await expectVaultError(() => changing, ErrorCode.VAULT_LOCKED);
+    expect(engine.getState()).toBe(VaultState.SEALED);
   });
 });
 

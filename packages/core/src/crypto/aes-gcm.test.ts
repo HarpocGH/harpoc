@@ -1,10 +1,43 @@
 import { randomBytes } from "node:crypto";
-import { describe, expect, it } from "vitest";
-import { AES_KEY_LENGTH, recordOf } from "@harpoc/shared";
+import type { Decipheriv } from "node:crypto";
+import { describe, expect, it, vi } from "vitest";
+import type { MockInstance } from "vitest";
+import { AES_KEY_LENGTH, ErrorCode, recordOf } from "@harpoc/shared";
+import { expectVaultError } from "@harpoc/test-utils";
+import { allZero } from "../__fixtures__/render-suite.js";
 import { decrypt, encrypt } from "./aes-gcm.js";
+
+const decipherSpies: {
+  update: MockInstance<Decipheriv["update"]>;
+  final: MockInstance<Decipheriv["final"]>;
+}[] = [];
+
+vi.mock("node:crypto", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:crypto")>();
+  return {
+    ...original,
+    createDecipheriv: (...args: Parameters<typeof original.createDecipheriv>) => {
+      const decipher = original.createDecipheriv(...args);
+      decipherSpies.push({
+        update: vi.spyOn(decipher, "update"),
+        final: vi.spyOn(decipher, "final"),
+      });
+      return decipher;
+    },
+  };
+});
 
 const validKey = new Uint8Array(randomBytes(AES_KEY_LENGTH));
 const aad = "test-aad";
+
+/** What the last decrypt's decipher returned from `update` and `final`, by reference. */
+function lastDecipherOutput(): { update: Buffer; final: Buffer | undefined } {
+  const spies = decipherSpies.at(-1);
+  const update: unknown = spies?.update.mock.results[0]?.value;
+  const final = spies?.final.mock.results[0];
+  const finalValue: unknown = final?.type === "return" ? final.value : undefined;
+  return { update: update as Buffer, final: finalValue as Buffer | undefined };
+}
 
 describe("encrypt", () => {
   it("returns ciphertext, iv, and tag", () => {
@@ -153,6 +186,39 @@ describe("decrypt", () => {
 
     expect((thrown as Error).message).toBe(text);
     expect(recordOf(thrown)).toBeDefined();
+  });
+});
+
+describe("decrypt — the plaintext buffers it leaves", () => {
+  const PLAINTEXT = "the plaintext the decipher hands back";
+
+  it("a success zeroes what update and final returned and answers one buffer of its own", () => {
+    const { ciphertext, iv, tag } = encrypt(validKey, new Uint8Array(Buffer.from(PLAINTEXT)), aad);
+
+    const result = decrypt(validKey, ciphertext, iv, tag, aad);
+
+    const { update, final } = lastDecipherOutput();
+    expect(update.length).toBe(PLAINTEXT.length);
+    expect(allZero(update)).toBe(true);
+    expect(final).toBeInstanceOf(Buffer);
+    expect(allZero(final as Buffer)).toBe(true);
+    expect(Buffer.from(result).toString("utf8")).toBe(PLAINTEXT);
+    expect(result.buffer.byteLength).toBe(result.byteLength);
+  });
+
+  it("a tag that does not verify zeroes what update returned and answers ENCRYPTION_ERROR", async () => {
+    const { ciphertext, iv, tag } = encrypt(validKey, new Uint8Array(Buffer.from(PLAINTEXT)), aad);
+    const badTag = new Uint8Array(tag);
+    badTag[0] = (badTag[0] ?? 0) ^ 0xff;
+
+    await expectVaultError(
+      () => decrypt(validKey, ciphertext, iv, badTag, aad),
+      ErrorCode.ENCRYPTION_ERROR,
+    );
+
+    const { update } = lastDecipherOutput();
+    expect(update.length).toBe(PLAINTEXT.length);
+    expect(allZero(update)).toBe(true);
   });
 });
 

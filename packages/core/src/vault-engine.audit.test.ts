@@ -10,6 +10,7 @@ import type { SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
 import type { VaultEngineOptions } from "./vault-engine.js";
 import { registerAgents } from "./__fixtures__/engine-seams.js";
+import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -639,14 +640,14 @@ describe("the trail's own reads write their vault.read row", () => {
     ["getAuditChainTail", () => engine.getAuditChainTail(READER)],
   ])(
     "%s throws the logger's error and returns nothing when its row cannot be written",
-    (_read, read) => {
+    async (_read, read) => {
       const before = rowCount();
       failNextAuditInsert();
 
       let answer: unknown;
-      expect(() => {
+      await expectUnwritten(() => {
         answer = read();
-      }).toThrow("audit unavailable");
+      });
       expect(answer).toBeUndefined();
       expect(rowCount()).toBe(before);
     },

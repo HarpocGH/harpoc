@@ -355,6 +355,42 @@ describe("changePassword key-buffer wiping", () => {
     expect(kek).toBeInstanceOf(Uint8Array);
     expect(allZero(kek as Uint8Array)).toBe(true);
   });
+
+  it.each([
+    { after: "the first derivation", call: 1, derivations: 1, unwrapped: 0 },
+    { after: "the second derivation", call: 2, derivations: 2, unwrapped: 1 },
+  ])(
+    "a callback that throws after $after ends the change with every derived key and KEK zero, nothing re-wrapped",
+    async ({ call, derivations, unwrapped }) => {
+      const keys = await createVaultKeys("password");
+      derivedKeys.length = 0;
+      decryptResults.length = 0;
+      encryptInputs.length = 0;
+      let calls = 0;
+
+      await expect(
+        changePassword(
+          "password",
+          "new-password",
+          keys.salt,
+          keys.wrappedKek,
+          keys.wrappedKekIv,
+          keys.wrappedKekTag,
+          () => {
+            calls += 1;
+            if (calls === call) throw new Error("sealed meanwhile");
+          },
+        ),
+      ).rejects.toThrow("sealed meanwhile");
+
+      expect(derivedKeys).toHaveLength(derivations);
+      expect(derivedKeys.every(allZero)).toBe(true);
+      const keks = decryptResults.filter((c) => c.aad === AAD_VAULT_KEK).map((c) => c.result);
+      expect(keks).toHaveLength(unwrapped);
+      expect(keks.every(allZero)).toBe(true);
+      expect(encryptInputs.filter((c) => c.aad === AAD_VAULT_KEK)).toEqual([]);
+    },
+  );
 });
 
 // computeNameHmac's `finally { wipeBuffer(hmacKey) }`.

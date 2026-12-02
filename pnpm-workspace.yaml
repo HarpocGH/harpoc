@@ -23,11 +23,12 @@ allowBuilds:
   esbuild: false
   ssh2: false
 
-# minimatch 11.0.1 closes GHSA-g3hv-75wg-m249 (>=7.0.0 <11.0.1, moderate); eslint 10.14,
+# minimatch 11.0.8 closes GHSA-g3hv-75wg-m249 (>=7.0.0 <11.0.1, moderate), GHSA-cf2h-pxjq-68xw
+# (<=11.0.6, high), GHSA-c859-jr93-m5j4 and GHSA-hqmv-qgp3-jx75 (<=11.0.7, moderate); eslint 10.14,
 # @eslint/config-array and @typescript-eslint/typescript-estree still declare ^10.2.6, so the floor
-# stands here until they move to 11 (then this block goes).
+# stands here until they move to a patched 11 (then this block goes).
 overrides:
-  minimatch: ^11.0.1
+  minimatch: ^11.0.8
 
 # mongodb 7.9.0 derives the SCRAM key with whatever iteration count the server announces (floor 4096,
 # no ceiling; the nightly of 2026-11-17 the same), on a worker thread that cannot be cancelled. The patch

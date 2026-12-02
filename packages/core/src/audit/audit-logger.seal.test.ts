@@ -3,6 +3,7 @@ import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { generateRandomBytes } from "../crypto/random.js";
 import { SqliteStore } from "../storage/sqlite-store.js";
+import { expectUnwritten } from "../__fixtures__/unwritten-row.js";
 import { withAttribution } from "./attribution.js";
 import { AuditLogger } from "./audit-logger.js";
 import { AuditQuery } from "./audit-query.js";
@@ -67,15 +68,15 @@ describe("the use mark", () => {
     expect(use.recorded).toBe(false);
   });
 
-  it("a failed insert marks nothing", () => {
+  it("a failed insert marks nothing", async () => {
     const use = { recorded: false };
     vi.spyOn(store, "insertAuditEvent").mockImplementation(() => {
       throw new Error("disk");
     });
 
-    expect(() =>
+    await expectUnwritten(() =>
       logger.log(withAttribution({ eventType: AuditEventType.SECRET_USE }, { use })),
-    ).toThrow("disk");
+    );
     expect(use.recorded).toBe(false);
   });
 

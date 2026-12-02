@@ -18,6 +18,7 @@ import type { DecryptedAuditEvent } from "./audit/audit-query.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
 import { nonReadAuditCount, registerAgents } from "./__fixtures__/engine-seams.js";
+import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import { expectAbsent } from "@harpoc/test-utils";
 
 /**
@@ -627,9 +628,9 @@ describe("the expiring reads' vault.read rows", () => {
       });
 
       let answer: unknown;
-      expect(() => {
+      await expectUnwritten(() => {
         answer = read();
-      }).toThrow("audit unavailable");
+      });
       expect(answer).toBeUndefined();
       expect(readRows(operation)).toEqual([]);
     },

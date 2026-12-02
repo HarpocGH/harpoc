@@ -9,6 +9,7 @@ import {
   deriveAuditChainKey,
 } from "./audit-chain.js";
 import type { UseMark } from "./attribution.js";
+import { unwrittenRow } from "./unwritten-row.js";
 
 export interface AuditLogOptions {
   eventType: AuditEventType;
@@ -65,43 +66,49 @@ export class AuditLogger {
 
     const timestamp = Date.now();
 
-    let detailEncrypted: Uint8Array | null = null;
-    let detailIv: Uint8Array | null = null;
-    let detailTag: Uint8Array | null = null;
+    let id: number;
+    try {
+      let detailEncrypted: Uint8Array | null = null;
+      let detailIv: Uint8Array | null = null;
+      let detailTag: Uint8Array | null = null;
 
-    if (detail) {
-      const plaintext = new Uint8Array(Buffer.from(JSON.stringify(detail), "utf8"));
-      const encrypted = encrypt(
-        this.auditKey,
-        plaintext,
-        AAD_AUDIT_DETAIL_V2(eventType, timestamp, secretId ?? null),
-      );
-      detailEncrypted = encrypted.ciphertext;
-      detailIv = encrypted.iv;
-      detailTag = encrypted.tag;
+      if (detail) {
+        const plaintext = new Uint8Array(Buffer.from(JSON.stringify(detail), "utf8"));
+        const encrypted = encrypt(
+          this.auditKey,
+          plaintext,
+          AAD_AUDIT_DETAIL_V2(eventType, timestamp, secretId ?? null),
+        );
+        detailEncrypted = encrypted.ciphertext;
+        detailIv = encrypted.iv;
+        detailTag = encrypted.tag;
+      }
+
+      const eventRow = {
+        timestamp,
+        event_type: eventType,
+        secret_id: secretId ?? null,
+        principal_type: principalType ?? null,
+        principal_id: principalId ?? null,
+        detail_encrypted: detailEncrypted,
+        detail_iv: detailIv,
+        detail_tag: detailTag,
+        ip_address: ipAddress ?? null,
+        session_id: sessionId ?? null,
+        success,
+      };
+
+      // SELECT-last + compute + INSERT in one transaction so concurrent writers
+      // serialize on SQLite's lock and the chain stays linear.
+      id = this.store.transaction(() => {
+        const prev = this.store.getLastAuditRow()?.row_hmac ?? AUDIT_CHAIN_GENESIS_BYTES;
+        const rowHmac = computeAuditRowHmac(this.chainKey, eventRow, prev);
+        return this.store.insertAuditEvent(eventRow, rowHmac);
+      });
+    } catch (err) {
+      if (err instanceof VaultError) throw err;
+      throw unwrittenRow();
     }
-
-    const eventRow = {
-      timestamp,
-      event_type: eventType,
-      secret_id: secretId ?? null,
-      principal_type: principalType ?? null,
-      principal_id: principalId ?? null,
-      detail_encrypted: detailEncrypted,
-      detail_iv: detailIv,
-      detail_tag: detailTag,
-      ip_address: ipAddress ?? null,
-      session_id: sessionId ?? null,
-      success,
-    };
-
-    // SELECT-last + compute + INSERT in one transaction so concurrent writers
-    // serialize on SQLite's lock and the chain stays linear.
-    const id = this.store.transaction(() => {
-      const prev = this.store.getLastAuditRow()?.row_hmac ?? AUDIT_CHAIN_GENESIS_BYTES;
-      const rowHmac = computeAuditRowHmac(this.chainKey, eventRow, prev);
-      return this.store.insertAuditEvent(eventRow, rowHmac);
-    });
     if (eventType === AuditEventType.SECRET_USE && options.use) options.use.recorded = true;
     return id;
   }

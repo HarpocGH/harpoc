@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -33,6 +34,11 @@ vi.mock("./mcp-stdio-transport.js", async (importOriginal) => {
       return new actual.StdioChildTransport(params);
     }),
   };
+});
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, spawn: vi.fn(actual.spawn) };
 });
 
 vi.mock("./url-validator.js", async (importOriginal) => {
@@ -118,6 +124,25 @@ describe("McpInjector — the use's abort signal", () => {
 
     expect(construct.mock.calls.length).toBe(0);
     expect(existsSync(marker)).toBe(false);
+  });
+
+  it("an abort during the transport's SDK import spawns no child and answers VAULT_LOCKED", async () => {
+    const controller = new AbortController();
+    const start = actual.StdioChildTransport.prototype.start;
+    vi.spyOn(actual.StdioChildTransport.prototype, "start").mockImplementation(function (
+      this: StdioChildTransport,
+    ) {
+      vi.mocked(spawn).mockClear();
+      const started = start.call(this);
+      controller.abort();
+      return started;
+    });
+
+    await expectVaultError(() => run(controller.signal, STDIO_CONFIG), ErrorCode.VAULT_LOCKED);
+
+    expect(construct.mock.calls.length).toBe(1);
+    expect(vi.mocked(spawn).mock.calls.length).toBe(0);
+    expect((construct.mock.results[0]?.value as StdioChildTransport).pid).toBeUndefined();
   });
 
   it("an abort during the handshake kills the child being connected and answers VAULT_LOCKED", async () => {

@@ -8,6 +8,7 @@ import {
   num,
   vaultText,
 } from "@harpoc/shared";
+import { wipeBuffer } from "./random.js";
 
 export interface EncryptResult {
   ciphertext: Uint8Array;
@@ -77,12 +78,21 @@ export function decrypt(
   decipher.setAuthTag(tag);
   decipher.setAAD(aadBuffer);
 
+  let head: Buffer | undefined;
+  let tail: Buffer | undefined;
   try {
-    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-    return new Uint8Array(decrypted);
+    head = decipher.update(ciphertext);
+    tail = decipher.final();
+    const plaintext = new Uint8Array(head.length + tail.length);
+    plaintext.set(head);
+    plaintext.set(tail, head.length);
+    return plaintext;
   } catch {
     throw VaultError.encryptionError(
       vaultText`AES-GCM decryption failed (auth tag mismatch or corrupted)`,
     );
+  } finally {
+    if (head) wipeBuffer(head);
+    if (tail) wipeBuffer(tail);
   }
 }

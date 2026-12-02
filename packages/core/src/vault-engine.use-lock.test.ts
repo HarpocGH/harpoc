@@ -24,6 +24,7 @@ import {
   retainDecryptedValues,
   seedLiveStdioEntry,
 } from "./__fixtures__/engine-seams.js";
+import { nameIndex } from "./__fixtures__/name-index-stub.js";
 import { readRow, useOAuthEngine } from "./__fixtures__/oauth-engine.js";
 import type { AuditAttribution } from "./audit/attribution.js";
 import { withAttribution } from "./audit/attribution.js";
@@ -48,6 +49,9 @@ import { mcpTestServer } from "./injection/__fixtures__/mcp-downstream.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
+);
+vi.mock("./crypto/key-hierarchy.js", async (importOriginal) =>
+  (await import("./__fixtures__/name-index-stub.js")).nameIndexHeldStub(importOriginal),
 );
 
 vi.mock("./injection/url-validator.js", async (importOriginal) => {
@@ -152,6 +156,14 @@ describe("a call acts under the state it began with", () => {
   const listKeys = async (): Promise<void> => {
     await engine.listAgentSocketIdentities(agentSocketCaller(CONSUMER), null);
   };
+
+  /** The `vault.read` rows `nonReadAuditCount` leaves out, counted in the engine's store. */
+  function readRowCount(): number {
+    const row = at()
+      .store.db.prepare("SELECT COUNT(*) AS count FROM audit_log WHERE event_type = ?")
+      .get(AuditEventType.VAULT_READ) as { count: number };
+    return row.count;
+  }
 
   async function addSecret(name: string, value: string): Promise<string> {
     await engine.createSecret({
@@ -437,18 +449,43 @@ describe("a call acts under the state it began with", () => {
         arrange: async (wipe: Wipe) => wipeDuring(at().secretManager, "findByHandle", wipe),
         call: sign,
       },
+      {
+        path: "a bound listing",
+        arrange: async (wipe: Wipe) => wipeDuring(engine, "agentSocketKeys", wipe),
+        call: () =>
+          engine.listAgentSocketIdentities(agentSocketCaller(CONSUMER), {
+            hostKeyBlob: HOST_A,
+            sessionId: SESSION,
+          }),
+      },
     ])("$path that outlives it writes nothing into the new session", async ({ arrange, call }) => {
       let count = -1;
+      let reads = -1;
       await arrange(async () => {
         await reunlock();
         count = nonReadAuditCount(engine);
+        reads = readRowCount();
       });
 
       await expectVaultError(call, ErrorCode.VAULT_LOCKED);
 
       expect(nonReadAuditCount(engine)).toBe(count);
+      expect(readRowCount()).toBe(reads);
       expect(engine.verifyAuditChain().valid).toBe(true);
     });
+  });
+
+  it("a listing: a lock during the decrypt of a key not derived yet answers VAULT_LOCKED", async () => {
+    const held = nameIndex.hold();
+    const listing = quiet(listKeys());
+    try {
+      await held.entered;
+      await engine.lock();
+    } finally {
+      held.release();
+    }
+
+    await expectVaultError(() => listing, ErrorCode.VAULT_LOCKED);
   });
 
   it("a lazy expiry through a manager taken before the lock rolls its status back", async () => {

@@ -10,11 +10,17 @@ import { AuditEventType, ErrorCode, PrincipalType, SecretType, VaultError } from
 import type { Permission } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
-import { registerAgents } from "./__fixtures__/engine-seams.js";
+import { registerAgents, sealAtNextCall } from "./__fixtures__/engine-seams.js";
+import { nameIndex } from "./__fixtures__/name-index-stub.js";
+import { quiet } from "./__fixtures__/render-suite.js";
+import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
+);
+vi.mock("./crypto/key-hierarchy.js", async (importOriginal) =>
+  (await import("./__fixtures__/name-index-stub.js")).nameIndexHeldStub(importOriginal),
 );
 
 /*
@@ -117,6 +123,19 @@ function storedSecretStatus(secretId: string): string {
       status: string;
     };
     return row.status;
+  } finally {
+    db.close();
+  }
+}
+
+/** The id of every stored secret, of any status, and of every certificate row, read from the file. */
+function storedIds(): { secrets: unknown[]; certificates: unknown[] } {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    return {
+      secrets: db.prepare("SELECT id FROM secrets").pluck().all(),
+      certificates: db.prepare("SELECT secret_id FROM certificates").pluck().all(),
+    };
   } finally {
     db.close();
   }
@@ -512,6 +531,24 @@ describe("importCertificate", () => {
         certificatePem: fx("rsa-cert.pem"),
       }),
     ).rejects.toMatchObject({ code: ErrorCode.VAULT_LOCKED });
+  });
+
+  it("a seal at the import's wait leaves no secret", async () => {
+    const opts = { certificatePem: fx("rsa-cert.pem") };
+    const begun = nameIndex.started();
+    const twin = await engine.importCertificate("twin-cert", fx("rsa-key.pem"), opts);
+    const held = nameIndex.hold(nameIndex.started() - begun);
+    const importing = quiet(engine.importCertificate("held-cert", fx("rsa-key.pem"), opts));
+    try {
+      await held.entered;
+      await sealAtNextCall(engine);
+    } finally {
+      held.release();
+    }
+
+    await expectVaultError(() => importing, ErrorCode.VAULT_LOCKED);
+    await engine.unlock("password");
+    expect(storedIds()).toEqual({ secrets: [twin.secretId], certificates: [twin.secretId] });
   });
 
   // -------------------------------------------------------------------------
@@ -1085,29 +1122,21 @@ describe("certificate accessors", () => {
     ).toHaveLength(0);
   });
 
-  it("rolls the ACME account back with the certificate when the cert.issue write fails", async () => {
-    // Pass 1 = the secret.create row the manager's own transaction writes, so
-    // the break lands on the cert.issue row of the certificate transaction.
+  it("rolls the ACME account back with the certificate and the secret when the cert.issue write fails", async () => {
+    // Pass 1 = the secret.create row, so the break lands on the cert.issue row
+    // of the same transaction.
     failAuditInsertAfter(1);
 
-    await expect(
+    await expectUnwritten(() =>
       engine.importCertificate("acme-rb", fx("ec-key.pem"), {
         certificatePem: fx("ec-cert.pem"),
         acmeIssued: true,
         acmeAccountJson: JSON.stringify({ privateKeyPem: "k", accountUrl: "u" }),
       }),
-    ).rejects.toThrow("audit unavailable");
+    );
 
     vi.restoreAllMocks();
-    // The secret row committed in the manager's own transaction, so it survives
-    // as PENDING; only the certificate transaction rolls back, which takes the
-    // ACME account with it.
-    const rolledBackId = await engine.resolveSecretId("secret://acme-rb");
-    expect(storedCert(rolledBackId)).toBeUndefined();
-    await expectVaultError(
-      () => engine.getAcmeAccount(rolledBackId),
-      ErrorCode.CERT_NOT_CONFIGURED,
-    );
+    expect(storedIds()).toEqual({ secrets: [secretId], certificates: [secretId] });
   });
 
   it("a manual import records acme_account: false and stores no account", async () => {
@@ -1701,9 +1730,7 @@ describe("updateCertificate", () => {
     // Pass 1 = the secret.read row the internal private-key read writes.
     failAuditInsertAfter(1);
 
-    await expect(engine.updateCertificate(secretId, fx("rsa-cert.pem"))).rejects.toThrow(
-      "audit unavailable",
-    );
+    await expectUnwritten(() => engine.updateCertificate(secretId, fx("rsa-cert.pem")));
 
     vi.restoreAllMocks();
     expect(storedCert(secretId)?.certificate_pem).toBeNull();

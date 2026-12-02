@@ -9,6 +9,7 @@ import type { DecryptedAuditEvent } from "./audit/audit-query.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
 import { nonReadAuditCount } from "./__fixtures__/engine-seams.js";
+import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -334,9 +335,9 @@ describe("setAgentPermissions", () => {
     const auditBefore = nonReadAuditCount(engine);
 
     failNextAuditInsert();
-    expect(() =>
+    await expectUnwritten(() =>
       engine.setAgentPermissions("alpha", secretId, ["use"], undefined, "test-admin"),
-    ).toThrow("audit unavailable");
+    );
 
     const stored = engine.listPolicies(secretId);
     expect(stored).toHaveLength(1);
@@ -581,9 +582,9 @@ describe("the grant listings' vault.read rows", () => {
       failNextAuditInsert();
 
       let answer: unknown;
-      expect(() => {
+      await expectUnwritten(() => {
         answer = read();
-      }).toThrow("audit unavailable");
+      });
       expect(answer).toBeUndefined();
       expect(vaultReads(operation)).toEqual([]);
     },

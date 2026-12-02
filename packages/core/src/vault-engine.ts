@@ -157,6 +157,7 @@ import type {
   AuditQueryOptions,
   DecryptedAuditEvent,
 } from "./audit/audit-query.js";
+import { isRecordedRefusal } from "./audit/unwritten-row.js";
 import { decrypt, encrypt } from "./crypto/aes-gcm.js";
 import type { UnlockedKeys, WrappedKey } from "./crypto/key-hierarchy.js";
 import {
@@ -595,6 +596,24 @@ function computeOAuthRefreshStatus(row: OAuthTokenRow): OAuthTokenStatus["refres
   return "ok";
 }
 
+/** A decrypted UTF-8 value as a string; the plaintext buffer is zeroed once it is read. */
+function decryptText(
+  key: Uint8Array,
+  ciphertext: Uint8Array,
+  iv: Uint8Array,
+  tag: Uint8Array,
+  aad: string,
+): string {
+  const plaintext = decrypt(key, ciphertext, iv, tag, aad);
+  try {
+    return Buffer.from(plaintext.buffer, plaintext.byteOffset, plaintext.byteLength).toString(
+      "utf8",
+    );
+  } finally {
+    wipeBuffer(plaintext);
+  }
+}
+
 /** A token-endpoint POST that `fetch` failed: its timeout, or the code node's fetch puts on the error's `cause`. */
 function unreachedTokenEndpoint(err: unknown): VaultText {
   const failure = err as { name?: unknown; cause?: { code?: unknown } | null } | null | undefined;
@@ -650,12 +669,12 @@ function mapSmtpThrow(err: unknown): VaultError {
  * mapping is specific to the SMTP attachment `stat`/`readFile` pair.
  */
 function toVaultError(err: unknown): VaultError {
-  if (err instanceof VaultError) return err;
+  if (isRecordedRefusal(err)) return err;
   return VaultError.internalError(vaultText`the injection context failed unexpectedly`);
 }
 
 function toUseError(err: unknown): VaultError {
-  if (err instanceof VaultError) return err;
+  if (isRecordedRefusal(err)) return err;
   return VaultError.internalError(vaultText`the use failed unexpectedly`);
 }
 
@@ -680,6 +699,18 @@ function configCorrupted(
 
 /** RFC 9110 § 5.6.2 `token`: a method the audit row can record as it stands. */
 const HTTP_METHOD_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+const MALFORMED_PROXY_TARGET =
+  "Invalid proxy target: an https origin and a path without query or fragment";
+
+/** A read of a proxied request's target or caller; one that throws is a malformed target, its error dropped. */
+function readProxyInput<T>(read: () => T): T {
+  try {
+    return read();
+  } catch {
+    throw VaultError.invalidInput(MALFORMED_PROXY_TARGET);
+  }
+}
 
 /**
  * The URL a proxy target names, or null when it names none: an https
@@ -1341,10 +1372,10 @@ class RenderCall {
 
   net(err: unknown): never {
     if (this.sealed) throw this.exit(VaultError.vaultLocked());
-    if (err === this.answer) throw err;
+    if (this.answer !== undefined && err === this.answer) throw err;
     this.record({ written: this.control.written, flags: this.flags, error: errorCodeOf(err) });
     throw this.exit(
-      err instanceof VaultError
+      isRecordedRefusal(err)
         ? err
         : VaultError.internalError(vaultText`the injection context failed unexpectedly`),
     );
@@ -1425,9 +1456,10 @@ export class VaultEngine {
   private unlockedBy: UnlockMethod | null = null;
   /**
    * Suspends the session-file identity check while this engine's own fresh
-   * write (initVault / unlock / changePassword) is between the id assignment
-   * and the rename, so the monitor and the slide sustain the engine through
-   * its own write on the scheme check alone.
+   * write is between the id assignment and the rename, so a slide started in
+   * that window sustains the engine on the scheme check alone. Only
+   * changePassword's write can meet one: an install writes while sealed, so no
+   * slide starts, and the monitor's tick is a turn of the lifecycle queue.
    */
   private sessionWriteInFlight = false;
 
@@ -1463,6 +1495,13 @@ export class VaultEngine {
   private sessionMonitorInterval: ReturnType<typeof setInterval> | null = null;
   private lastSessionSlideAt = 0;
   private sessionSlide: Promise<void> | null = null;
+  private lifecycle: Promise<void> = Promise.resolve();
+  /**
+   * The seals requested, one for each `lock()` and `destroy()` at its call; never reset. An
+   * install takes it at its own call, before its turn is queued, so a count that has moved by
+   * one of its tests means a seal was called after it, queued behind it: the install gives way.
+   */
+  private sealRequests = 0;
   // In-memory mirror of the session file's expiry, so every authenticated
   // operation enforces the TTL synchronously — the monitor (loadSession only,
   // ≤30 s granularity) is the backstop, not the sole enforcer.
@@ -1527,83 +1566,112 @@ export class VaultEngine {
   // ---------------------------------------------------------------------------
 
   /**
-   * Initialize a new vault: generate keys, create database, write session.
+   * Initialize a new vault: generate keys, create database, write session. One turn of
+   * the lifecycle queue that installs its keys as `unlockFromSlot` does: sealed until the
+   * session file and the `vault.unlock` row are written, sealed again by any failure from
+   * the install on, with this turn's session file erased. A `lock()` or `destroy()` called
+   * after this call, before its turn or during it, makes it give way, `VAULT_LOCKED`, with no
+   * row written: at the test after the key derivation with the keys zeroed and nothing
+   * written, the database file the turn opened left holding no vault (a later `initVault`
+   * there succeeds); at the tests after the slide's settle and the session write through that
+   * failure path, the vault's wrapped keys already committed.
    */
   async initVault(password: string): Promise<{ vaultId: string }> {
     this.validatePassword(password);
+    const requests = this.sealRequests;
 
-    const store = this.store ?? new SqliteStore(this.options.dbPath);
-    let keys: Awaited<ReturnType<typeof createVaultKeys>>;
-    try {
-      // Re-initializing rewraps the KEK; every existing secret's DEK would
-      // become permanently undecryptable. Refuse instead of destroying data.
-      if (store.getMeta("vault_id") !== undefined) {
-        throw VaultError.vaultAlreadyExists();
+    return this.runLifecycle(async () => {
+      const giveWay = (): void => {
+        if (this.sealRequests !== requests) throw VaultError.vaultLocked();
+      };
+      const ownStore = this.store === null;
+      const store = this.store ?? new SqliteStore(this.options.dbPath);
+      let keys: Awaited<ReturnType<typeof createVaultKeys>>;
+      try {
+        // Re-initializing rewraps the KEK; every existing secret's DEK would
+        // become permanently undecryptable. Refuse instead of destroying data.
+        if (store.getMeta("vault_id") !== undefined) {
+          throw VaultError.vaultAlreadyExists();
+        }
+        keys = await createVaultKeys(password);
+      } catch (err) {
+        if (ownStore) store.close();
+        throw err;
       }
-      keys = await createVaultKeys(password);
-    } catch (err) {
-      if (this.store === null) {
-        store.close();
+      if (this.sealRequests !== requests) {
+        wipeBuffer(keys.kek);
+        wipeBuffer(keys.jwtKey);
+        wipeBuffer(keys.auditKey);
+        if (ownStore) store.close();
+        throw VaultError.vaultLocked();
       }
-      throw err;
-    }
 
-    try {
-      store.transaction(() => {
-        store.setMeta("vault_id", keys.vaultId);
-        store.setMeta("vault_version", VAULT_VERSION);
+      try {
+        store.transaction(() => {
+          store.setMeta("vault_id", keys.vaultId);
+          store.setMeta("vault_version", VAULT_VERSION);
 
-        // Store wrapped KEK
-        store.setMeta("kdf_salt", Buffer.from(keys.salt).toString("base64"));
-        store.setMeta("wrapped_kek", Buffer.from(keys.wrappedKek).toString("base64"));
-        store.setMeta("wrapped_kek_iv", Buffer.from(keys.wrappedKekIv).toString("base64"));
-        store.setMeta("wrapped_kek_tag", Buffer.from(keys.wrappedKekTag).toString("base64"));
+          // Store wrapped KEK
+          store.setMeta("kdf_salt", Buffer.from(keys.salt).toString("base64"));
+          store.setMeta("wrapped_kek", Buffer.from(keys.wrappedKek).toString("base64"));
+          store.setMeta("wrapped_kek_iv", Buffer.from(keys.wrappedKekIv).toString("base64"));
+          store.setMeta("wrapped_kek_tag", Buffer.from(keys.wrappedKekTag).toString("base64"));
 
-        // Store wrapped JWT and audit keys in vault_meta
-        this.storeWrappedKey(store, "wrapped_jwt_key", keys.wrappedJwtKey);
-        this.storeWrappedKey(store, "wrapped_audit_key", keys.wrappedAuditKey);
-      });
-    } catch (err) {
-      wipeBuffer(keys.kek);
-      wipeBuffer(keys.jwtKey);
-      wipeBuffer(keys.auditKey);
-      if (this.store === null) {
-        store.close();
+          // Store wrapped JWT and audit keys in vault_meta
+          this.storeWrappedKey(store, "wrapped_jwt_key", keys.wrappedJwtKey);
+          this.storeWrappedKey(store, "wrapped_audit_key", keys.wrappedAuditKey);
+        });
+      } catch (err) {
+        wipeBuffer(keys.kek);
+        wipeBuffer(keys.jwtKey);
+        wipeBuffer(keys.auditKey);
+        if (ownStore) store.close();
+        throw err;
       }
-      throw err;
-    }
 
-    // Set internal state
-    this.store = store;
-    this.vaultId = keys.vaultId;
-    this.kek = keys.kek;
-    this.jwtKey = keys.jwtKey;
-    this.auditKey = keys.auditKey;
-    this.state = VaultState.UNLOCKED;
-    this.unlockedBy = "password";
+      let wroteSession = false;
+      try {
+        try {
+          if (this.holdsSession()) {
+            this.wipeKeys();
+            this.stopSessionMonitor();
+          }
+          this.state = VaultState.SEALED;
+          this.kek = keys.kek;
+          this.jwtKey = keys.jwtKey;
+          this.auditKey = keys.auditKey;
+          this.store = store;
+          this.vaultId = keys.vaultId;
+          this.unlockedBy = "password";
 
-    this.initManagers();
+          this.initManagers();
+          await this.writeNewSession(giveWay);
+          wroteSession = true;
+          giveWay();
 
-    // Write session — fail closed: the vault exists on disk, but an
-    // engine whose session could not be written protected does not stay
-    // unlocked in memory on the keys it just installed.
-    try {
-      await this.writeNewSession();
-    } catch (err) {
-      this.sealAfterFailedSessionWrite();
-      throw err;
-    }
-    // Enforce the session TTL for long-lived engines too (SDK direct mode),
-    // not only loadSession-created ones.
-    this.startSessionMonitor();
+          const logger = this.auditLogger as AuditLogger;
+          logger.log({
+            eventType: AuditEventType.VAULT_UNLOCK,
+            sessionId: this.sessionId ?? undefined,
+          });
 
-    const logger = this.auditLogger as AuditLogger;
-    logger.log({
-      eventType: AuditEventType.VAULT_UNLOCK,
-      sessionId: this.sessionId ?? undefined,
+          this.state = VaultState.UNLOCKED;
+          // Enforce the session TTL for long-lived engines too (SDK direct mode),
+          // not only loadSession-created ones.
+          this.startSessionMonitor();
+          return { vaultId: keys.vaultId };
+        } catch (err) {
+          this.sealExpired();
+          if (wroteSession && this.sessionMode === "file") {
+            await this.sessionManager.eraseSession();
+          }
+          throw err;
+        }
+      } catch (err) {
+        if (err instanceof VaultError) throw err;
+        throw VaultError.internalError(vaultText`the unlock failed unexpectedly`);
+      }
     });
-
-    return { vaultId: keys.vaultId };
   }
 
   /**
@@ -1692,214 +1760,319 @@ export class VaultEngine {
   }
 
   /**
-   * The path both KEK slots share: the store opened or reused, the version
-   * guard, the one lockout counter, the slot's own unwrap, then the keys
-   * installed, the counter reset, the session written fail-closed, the
-   * monitor started and the `vault.unlock` row written — `detail.method` on
-   * the key path only, the password row as it always was.
+   * The path both KEK slots share, one turn of the lifecycle queue: the store
+   * opened or reused, the version guard, the one lockout counter and the slot's
+   * own unwrap — a failure there leaves the engine as it was; then whatever the
+   * engine holds wiped, the keys installed sealed, the counter reset, the session
+   * written and the `vault.unlock` row written — `detail.method` on the key path
+   * only, the password row as it always was — and the state turned to unlocked
+   * last. A failure from the wipe on seals the engine, erases the session file
+   * this turn wrote and leaves as its `VaultError` or as `INTERNAL_ERROR`.
+   * A `lock()` or `destroy()` called after this call, before its turn or during
+   * it, makes it give way, `VAULT_LOCKED`: at the test after the unwrap — a
+   * wrong key counted first, as ever — with the keys zeroed, nothing written and
+   * the engine as the turn found it, so the seal behind writes its row under the
+   * session the engine held; at the tests after the slide's settle and the
+   * session write through the failure path above, the last test standing before
+   * the row with no wait between.
    */
   private async unlockFromSlot(
     method: "password" | "credential",
     unwrapSlot: (store: SqliteStore) => Promise<UnlockedKeys> | UnlockedKeys,
   ): Promise<void> {
-    const isNewStore = this.store === null;
-    const store = this.store ?? new SqliteStore(this.options.dbPath);
+    const requests = this.sealRequests;
+    await this.runLifecycle(async () => {
+      const giveWay = (): void => {
+        if (this.sealRequests !== requests) throw VaultError.vaultLocked();
+      };
+      const ownStore = this.store === null;
+      const opened = this.store ?? new SqliteStore(this.options.dbPath);
 
-    const vaultId = store.getMeta("vault_id");
-    if (!vaultId) {
-      if (isNewStore) store.close();
-      throw VaultError.vaultNotFound();
-    }
-
-    this.assertVaultVersionOpenable(store, isNewStore);
-
-    let sealedOnFailedWrite = false;
-
-    try {
-      // Lockout and meta reads live inside the try so any throw (lockout
-      // active, corrupted meta) closes the store we opened in this call.
-      this.checkLockout(store);
-
-      const keys = await unwrapSlot(store);
-
-      // Re-unlock over a live engine: wipe the old key buffers before they
-      // are overwritten. Success-path only — a failed re-unlock must not
-      // seal a working engine.
-      if (this.state === VaultState.UNLOCKED) {
-        this.wipeKeys();
-        this.stopSessionMonitor();
+      const vaultId = opened.getMeta("vault_id");
+      if (!vaultId) {
+        if (ownStore) opened.close();
+        throw VaultError.vaultNotFound();
       }
 
-      this.store = store;
-      this.vaultId = vaultId;
-      this.kek = keys.kek;
-      this.jwtKey = keys.jwtKey;
-      this.auditKey = keys.auditKey;
-      this.state = VaultState.UNLOCKED;
-      this.unlockedBy = method;
+      this.assertVaultVersionOpenable(opened, ownStore);
 
-      // Reset lockout on success
-      store.setMeta("failed_attempts", "0");
-
-      this.initManagers();
+      let keys: UnlockedKeys;
       try {
-        await this.writeNewSession();
+        // Lockout and meta reads live inside the try so any throw (lockout
+        // active, corrupted meta) closes the store we opened in this call.
+        this.checkLockout(opened);
+        keys = await unwrapSlot(opened);
       } catch (err) {
-        // Fail closed: no protected session file, no unlocked engine.
-        // The seal closes the store this call holds; the catch below must not
-        // close it a second time.
-        this.sealAfterFailedSessionWrite();
-        sealedOnFailedWrite = true;
+        if (err instanceof VaultError && err.code === ErrorCode.ENCRYPTION_ERROR) {
+          // Wrong password or unlock key — the shared lockout counter counts it
+          // (persisted synchronously) on an open store: a synchronous seal during
+          // the derivation has closed the engine's.
+          const counter = opened.db.open ? opened : new SqliteStore(this.options.dbPath);
+          try {
+            this.incrementLockout(counter);
+          } finally {
+            if (counter !== this.store) counter.close();
+          }
+          throw method === "password"
+            ? VaultError.invalidPassword()
+            : VaultError.invalidUnlockKey();
+        }
+        if (ownStore) opened.close();
         throw err;
       }
-      // Enforce the session TTL for long-lived engines too (SDK direct mode),
-      // not only loadSession-created ones.
-      this.startSessionMonitor();
-
-      const logger = this.auditLogger as AuditLogger;
-      logger.log({
-        eventType: AuditEventType.VAULT_UNLOCK,
-        ...(method === "credential" ? { detail: { method } } : {}),
-        sessionId: this.sessionId ?? undefined,
-      });
-    } catch (err) {
-      if (err instanceof VaultError && err.code === ErrorCode.ENCRYPTION_ERROR) {
-        // Wrong password or unlock key — increment the shared lockout counter
-        // (persisted synchronously) before closing the store we opened here.
-        this.incrementLockout(store);
-        if (isNewStore) store.close();
-        throw method === "password" ? VaultError.invalidPassword() : VaultError.invalidUnlockKey();
+      if (this.sealRequests !== requests) {
+        wipeBuffer(keys.kek);
+        wipeBuffer(keys.jwtKey);
+        wipeBuffer(keys.auditKey);
+        if (ownStore) opened.close();
+        throw VaultError.vaultLocked();
       }
-      // Any other error: close the store if we opened it in this call
-      if (isNewStore && !sealedOnFailedWrite) store.close();
-      throw err;
-    }
+
+      let wroteSession = false;
+      try {
+        try {
+          // By what the engine holds, as a defence that does not rest on the state.
+          if (this.holdsSession()) {
+            this.wipeKeys();
+            this.stopSessionMonitor();
+          }
+          this.state = VaultState.SEALED;
+          this.kek = keys.kek;
+          this.jwtKey = keys.jwtKey;
+          this.auditKey = keys.auditKey;
+          const store = opened.db.open ? opened : new SqliteStore(this.options.dbPath);
+          this.store = store;
+          this.vaultId = vaultId;
+          this.unlockedBy = method;
+
+          // Reset lockout on success
+          store.setMeta("failed_attempts", "0");
+
+          this.initManagers();
+          await this.writeNewSession(giveWay);
+          wroteSession = true;
+          giveWay();
+
+          const logger = this.auditLogger as AuditLogger;
+          logger.log({
+            eventType: AuditEventType.VAULT_UNLOCK,
+            ...(method === "credential" ? { detail: { method } } : {}),
+            sessionId: this.sessionId ?? undefined,
+          });
+
+          this.state = VaultState.UNLOCKED;
+          // Enforce the session TTL for long-lived engines too (SDK direct mode),
+          // not only loadSession-created ones.
+          this.startSessionMonitor();
+        } catch (err) {
+          this.sealExpired();
+          if (wroteSession && this.sessionMode === "file") {
+            await this.sessionManager.eraseSession();
+          }
+          throw err;
+        }
+      } catch (err) {
+        if (err instanceof VaultError) throw err;
+        throw VaultError.internalError(vaultText`the unlock failed unexpectedly`);
+      }
+    });
   }
 
   /**
-   * Load session from file (for long-lived processes like MCP server).
+   * Load session from file (for long-lived processes like MCP server). One turn of
+   * the lifecycle queue: an unreadable or foreign session answers false and leaves
+   * the engine as it was; a readable one is installed as `unlockFromSlot` installs
+   * its keys, the state turned to unlocked last, and a failure from the install on
+   * seals the engine. A `lock()` or `destroy()` called after this call, before its
+   * turn or during it, makes a readable session give way, `VAULT_LOCKED` (an
+   * unreadable or foreign one still answers false): at the test after the read with
+   * the decrypted keys zeroed and the engine as the turn found it, at the test after
+   * the slide's settle by sealing the engine.
    */
   async loadSession(): Promise<boolean> {
-    const session = await this.sessionManager.readSession();
-    if (!session) return false;
+    const requests = this.sealRequests;
+    return this.runLifecycle(async () => {
+      const session = await this.sessionManager.readSession();
+      if (!session) return false;
 
-    const isNewStore = this.store === null;
-    const store = this.store ?? new SqliteStore(this.options.dbPath);
-    const vaultId = store.getMeta("vault_id");
-    if (!vaultId || vaultId !== session.vault_id) {
-      if (isNewStore) store.close();
-      return false;
-    }
-
-    // The same fail-closed guard `unlock` enforces. Without it, every entry
-    // path that reuses a session file — i.e. all of them except init/unlock —
-    // let an older binary open and write a newer-format vault. Thrown
-    // rather than reported as "no session": falling through would prompt for a
-    // password and then raise this very error from `unlock`.
-    this.assertVaultVersionOpenable(store, isNewStore);
-
-    // Unwrap KEK and JWT key from session
-    const sessionKeyBytes = new Uint8Array(Buffer.from(session.session_key, "base64"));
-
-    try {
-      const kek = decrypt(
-        sessionKeyBytes,
-        new Uint8Array(Buffer.from(session.wrapped_kek, "base64")),
-        new Uint8Array(Buffer.from(session.wrapped_kek_iv, "base64")),
-        new Uint8Array(Buffer.from(session.wrapped_kek_tag, "base64")),
-        AAD_SESSION_KEK,
-      );
-
-      const jwtKey = decrypt(
-        sessionKeyBytes,
-        new Uint8Array(Buffer.from(session.wrapped_jwt_key, "base64")),
-        new Uint8Array(Buffer.from(session.wrapped_jwt_key_iv, "base64")),
-        new Uint8Array(Buffer.from(session.wrapped_jwt_key_tag, "base64")),
-        AAD_SESSION_JWT,
-      );
-
-      const auditKey = decrypt(
-        sessionKeyBytes,
-        new Uint8Array(Buffer.from(session.wrapped_audit_key, "base64")),
-        new Uint8Array(Buffer.from(session.wrapped_audit_key_iv, "base64")),
-        new Uint8Array(Buffer.from(session.wrapped_audit_key_tag, "base64")),
-        AAD_SESSION_AUDIT,
-      );
-
-      // Session load over a live engine: wipe the old key buffers before
-      // they are overwritten. Success-path only — a failed load must not
-      // seal a working engine.
-      if (this.state === VaultState.UNLOCKED) {
-        this.wipeKeys();
-        this.stopSessionMonitor();
+      const ownStore = this.store === null;
+      const store = this.store ?? new SqliteStore(this.options.dbPath);
+      const vaultId = store.getMeta("vault_id");
+      if (!vaultId || vaultId !== session.vault_id) {
+        if (ownStore) store.close();
+        return false;
       }
 
-      this.store = store;
-      this.vaultId = vaultId;
-      this.kek = kek;
-      this.jwtKey = jwtKey;
-      this.auditKey = auditKey;
-      // Memory mode takes the keys and leaves the file to its owner: no session of its own.
-      if (this.sessionMode === "file") {
-        this.sessionId = session.session_id;
-        this.sessionExpiresAt = session.expires_at;
+      // The same fail-closed guard `unlock` enforces. Without it, every entry
+      // path that reuses a session file — i.e. all of them except init/unlock —
+      // let an older binary open and write a newer-format vault. Thrown
+      // rather than reported as "no session": falling through would prompt for a
+      // password and then raise this very error from `unlock`.
+      this.assertVaultVersionOpenable(store, ownStore);
+
+      // Unwrap KEK and JWT key from session
+      const sessionKeyBytes = new Uint8Array(Buffer.from(session.session_key, "base64"));
+      let kek: Uint8Array | null = null;
+      let jwtKey: Uint8Array | null = null;
+      let keys: { kek: Uint8Array; jwtKey: Uint8Array; auditKey: Uint8Array };
+      try {
+        kek = decrypt(
+          sessionKeyBytes,
+          new Uint8Array(Buffer.from(session.wrapped_kek, "base64")),
+          new Uint8Array(Buffer.from(session.wrapped_kek_iv, "base64")),
+          new Uint8Array(Buffer.from(session.wrapped_kek_tag, "base64")),
+          AAD_SESSION_KEK,
+        );
+        jwtKey = decrypt(
+          sessionKeyBytes,
+          new Uint8Array(Buffer.from(session.wrapped_jwt_key, "base64")),
+          new Uint8Array(Buffer.from(session.wrapped_jwt_key_iv, "base64")),
+          new Uint8Array(Buffer.from(session.wrapped_jwt_key_tag, "base64")),
+          AAD_SESSION_JWT,
+        );
+        keys = {
+          kek,
+          jwtKey,
+          auditKey: decrypt(
+            sessionKeyBytes,
+            new Uint8Array(Buffer.from(session.wrapped_audit_key, "base64")),
+            new Uint8Array(Buffer.from(session.wrapped_audit_key_iv, "base64")),
+            new Uint8Array(Buffer.from(session.wrapped_audit_key_tag, "base64")),
+            AAD_SESSION_AUDIT,
+          ),
+        };
+      } catch {
+        if (kek !== null) wipeBuffer(kek);
+        if (jwtKey !== null) wipeBuffer(jwtKey);
+        if (ownStore) store.close();
+        return false;
+      } finally {
+        wipeBuffer(sessionKeyBytes);
       }
-      this.state = VaultState.UNLOCKED;
-      this.unlockedBy = "session";
+      if (this.sealRequests !== requests) {
+        wipeBuffer(keys.kek);
+        wipeBuffer(keys.jwtKey);
+        wipeBuffer(keys.auditKey);
+        if (ownStore) store.close();
+        throw VaultError.vaultLocked();
+      }
 
-      this.initManagers();
-      this.startSessionMonitor();
+      try {
+        // By what the engine holds, as a defence that does not rest on the state.
+        if (this.holdsSession()) {
+          this.wipeKeys();
+          this.stopSessionMonitor();
+        }
+        this.state = VaultState.SEALED;
+        this.kek = keys.kek;
+        this.jwtKey = keys.jwtKey;
+        this.auditKey = keys.auditKey;
+        this.store = store;
+        this.vaultId = vaultId;
+        this.unlockedBy = "session";
 
-      return true;
-    } catch {
-      if (isNewStore) store.close();
-      return false;
-    } finally {
-      wipeBuffer(sessionKeyBytes);
-    }
+        // Sealed, so no slide starts any more: the old session's last one lands
+        // before the new expiry is set, never after it.
+        await this.settleSessionSlide();
+        if (this.sealRequests !== requests) throw VaultError.vaultLocked();
+        // Memory mode takes the keys and leaves the file to its owner: no session of its own.
+        if (this.sessionMode === "file") {
+          this.sessionId = session.session_id;
+          this.sessionExpiresAt = session.expires_at;
+        }
+
+        this.initManagers();
+        this.state = VaultState.UNLOCKED;
+        this.startSessionMonitor();
+        return true;
+      } catch (err) {
+        this.sealExpired();
+        if (err instanceof VaultError) throw err;
+        throw VaultError.internalError(vaultText`the unlock failed unexpectedly`);
+      }
+    });
   }
 
   /**
-   * Lock the vault: wipe keys, erase the session file (file mode — a memory-mode engine wrote
-   * none, and one in its directory is an administrator's). `caller` is attribution only —
-   * the REST lock route's token (`POST /api/v1/vault/lock`, deployment model
-   * B) stamps its principal and interface onto the `vault.lock` row; the
-   * trusted local path passes none and keeps the NULL-principal row.
+   * Lock the vault: sealed at the call and counted as a seal request, so an install
+   * (`initVault`, `unlock`, `unlockWithKey`, `loadSession`) called before it gives way at its
+   * next test, begun or not, `VAULT_LOCKED`, writing no row; then, in its turn of the lifecycle
+   * queue, an engine that holds a session writes its `vault.lock` row, closes its downstream
+   * MCP connections and wipes its keys; the session file is erased either way (file mode — a
+   * memory-mode engine wrote none, and one in its directory is an administrator's). A failed
+   * step leaves after the wipe, as its `VaultError` or as `INTERNAL_ERROR`. `caller` is
+   * attribution only — the REST lock route's token (`POST /api/v1/vault/lock`, deployment
+   * model B) stamps its principal and interface onto the `vault.lock` row; the trusted
+   * local path passes none and keeps the NULL-principal row.
    */
   async lock(caller?: CallerContext): Promise<void> {
-    this.auditLogger?.log({
-      eventType: AuditEventType.VAULT_LOCK,
-      ...callerColumns(caller),
-      ...(caller ? { detail: callerInterfaceDetail(caller) } : {}),
-      sessionId: this.sessionId ?? undefined,
-    });
-
-    // Seal first so no further use-driven slide can start, then settle any
-    // in-flight slide — its atomic rename racing the secure erase below could
-    // otherwise resurrect the session file after the unlink.
     this.state = VaultState.SEALED;
-    await this.settleSessionSlide();
+    this.sealRequests += 1;
+    await this.runLifecycle(async () => {
+      this.state = VaultState.SEALED;
+      const held = this.holdsSession();
+      try {
+        try {
+          if (held) {
+            this.auditLogger?.log({
+              eventType: AuditEventType.VAULT_LOCK,
+              ...callerColumns(caller),
+              ...(caller ? { detail: callerInterfaceDetail(caller) } : {}),
+              sessionId: this.sessionId ?? undefined,
+            });
 
-    // Graceful downstream MCP teardown while the audit logger is still alive;
-    // wipeKeys() below hard-kills anything that survived the budget.
-    await this.mcpRegistry?.closeAll("vault_lock");
+            // Sealed first so no further use-driven slide can start, then settle any
+            // in-flight slide — its atomic rename racing the secure erase below could
+            // otherwise resurrect the session file after the unlink. An engine that
+            // holds nothing leaves that order to the session mutex, under which a
+            // slide reads, checks and renames: its write cannot land after the erase.
+            await this.settleSessionSlide();
 
-    this.wipeKeys();
-    if (this.sessionMode === "file") await this.sessionManager.eraseSession();
-    this.stopSessionMonitor();
+            // Graceful downstream MCP teardown while the audit logger is still alive;
+            // wipeKeys() below hard-kills anything that survived the budget.
+            await this.mcpRegistry?.closeAll("vault_lock");
+          }
+        } finally {
+          if (held) this.wipeKeys();
+          try {
+            if (this.sessionMode === "file") await this.sessionManager.eraseSession();
+          } finally {
+            this.stopSessionMonitor();
+          }
+        }
+      } catch (err) {
+        if (err instanceof VaultError) throw err;
+        throw VaultError.internalError(vaultText`the lock failed unexpectedly`);
+      }
+    });
   }
 
   /**
-   * Destroy and close everything. Does NOT erase the database.
+   * Destroy and close everything. Does NOT erase the database, nor the session file. Sealed
+   * at the call and counted as a seal request, as `lock()` is, so an install called before it
+   * gives way at its next test, begun or not, `VAULT_LOCKED`, leaving no session file of its
+   * own; then, in its turn, the keys wiped and the store closed.
    */
   async destroy(): Promise<void> {
     this.state = VaultState.SEALED;
-    await this.settleSessionSlide();
-    await this.mcpRegistry?.closeAll("engine_destroy");
-    this.wipeKeys();
-    this.stopSessionMonitor();
-    this.store?.close();
-    this.store = null;
+    this.sealRequests += 1;
+    await this.runLifecycle(async () => {
+      this.state = VaultState.SEALED;
+      try {
+        try {
+          await this.settleSessionSlide();
+          await this.mcpRegistry?.closeAll("engine_destroy");
+        } finally {
+          this.wipeKeys();
+          this.stopSessionMonitor();
+          this.store?.close();
+          this.store = null;
+        }
+      } catch (err) {
+        if (err instanceof VaultError) throw err;
+        throw VaultError.internalError(vaultText`the shutdown failed unexpectedly`);
+      }
+    });
   }
 
   getState(): VaultState {
@@ -2343,7 +2516,7 @@ export class VaultEngine {
         );
       } catch (err) {
         const by = attributionFromCaller(caller, this.sessionId);
-        if (err instanceof VaultError) {
+        if (isRecordedRefusal(err)) {
           await this.terminateAfterRow(s, secret.id, "use_denied", by);
         } else {
           await s.mcpRegistry.terminate(secret.id, "use_denied", by);
@@ -2400,7 +2573,7 @@ export class VaultEngine {
             attribution,
           );
         } catch (err) {
-          if (err instanceof VaultError) {
+          if (isRecordedRefusal(err)) {
             await this.terminateAfterRow(s, secret.id, "render_enabled", attribution);
           } else {
             await s.mcpRegistry.terminate(secret.id, "render_enabled", attribution);
@@ -2419,7 +2592,7 @@ export class VaultEngine {
             attribution,
           );
         } catch (err) {
-          if (err instanceof VaultError) {
+          if (isRecordedRefusal(err)) {
             await this.terminateAfterRow(s, secret.id, "ssh_bootstrap_enabled", attribution);
           } else {
             await s.mcpRegistry.terminate(secret.id, "ssh_bootstrap_enabled", attribution);
@@ -2530,7 +2703,7 @@ export class VaultEngine {
       }
     } catch (err) {
       if (use !== undefined) this.openUses.delete(use);
-      if (!(err instanceof VaultError)) {
+      if (!isRecordedRefusal(err)) {
         try {
           this.auditDenied(
             s,
@@ -2991,7 +3164,7 @@ export class VaultEngine {
       // leaves from its record, any other with its code and one fixed text,
       // since a password stripped from a text the reader knows shows where it
       // occurs.
-      if (!(err instanceof VaultError)) {
+      if (!isRecordedRefusal(err)) {
         try {
           this.auditUse(
             s,
@@ -3095,18 +3268,19 @@ export class VaultEngine {
     if (!caller) {
       throw VaultError.invalidInput("resolveForProxy needs the token caller of the request");
     }
-    const { method, origin, path, plainOrigin } =
-      (target as ProxyTarget | null) ?? ({} as ProxyTarget);
-    const read: ProxyTarget = { method, origin, path, plainOrigin };
+    const read = readProxyInput((): ProxyTarget => {
+      const { method, origin, path, plainOrigin } =
+        (target as ProxyTarget | null) ?? ({} as ProxyTarget);
+      return { method, origin, path, plainOrigin };
+    });
+    const { method, origin, path } = read;
     const url = proxyTargetUrl(read);
     if (url === null) {
-      throw VaultError.invalidInput(
-        "Invalid proxy target: an https origin and a path without query or fragment",
-      );
+      throw VaultError.invalidInput(MALFORMED_PROXY_TARGET);
     }
     const s = this.assertUnlocked();
-    const tokenless = caller.tokenless !== undefined;
-    if (tokenless && !isProxySocketCaller(caller)) {
+    const tokenless = readProxyInput(() => caller.tokenless !== undefined);
+    if (tokenless && !readProxyInput(() => isProxySocketCaller(caller))) {
       throw VaultError.invalidInput("resolveForProxy needs a trusted socket's caller");
     }
     let request: Record<string, unknown> = { context: "proxy", method, origin, path };
@@ -3145,7 +3319,7 @@ export class VaultEngine {
           handle,
         );
       } catch (err) {
-        if (err instanceof VaultError) {
+        if (isRecordedRefusal(err)) {
           await this.terminateAfterRow(s, secret.id, "use_denied", attribution);
         } else {
           await s.mcpRegistry.terminate(secret.id, "use_denied", attribution);
@@ -3255,7 +3429,7 @@ export class VaultEngine {
         this.openUses.delete(use);
       }
     } catch (err) {
-      if (err instanceof VaultError) throw err;
+      if (isRecordedRefusal(err)) throw err;
       try {
         this.auditDenied(s, AuditEventType.SECRET_USE, err, request, secret?.id, caller);
       } catch (auditErr) {
@@ -3358,38 +3532,50 @@ export class VaultEngine {
       throw VaultError.invalidInput("listAgentSocketIdentities needs an agent socket's caller");
     }
     // A listing is no use of a secret: it keeps no session alive (polled without a token).
-    let s = this.assertUnlockedWithoutSlide();
+    const s = this.assertUnlockedWithoutSlide();
     this.agentSocketLimiter.checkSecret(`listing:${caller.principal_id}`, true);
-    const fingerprint =
-      binding === null ? {} : { host_key_fingerprint: sshKeyFingerprint(binding.hostKeyBlob) };
-    const read = { operation: "agent_socket_identities", bound: binding !== null };
-    const agent = s.agentRegistry.findByName(caller.principal_id);
-    if (agent?.status !== AgentStatus.ACTIVE) {
-      const err = agent
-        ? VaultError.agentInactive(agent.name)
-        : VaultError.agentNotFound(caller.principal_id);
-      this.auditDenied(
-        s,
-        AuditEventType.VAULT_READ,
-        err,
-        { ...read, ...fingerprint },
-        undefined,
-        caller,
-      );
-      return [];
+    try {
+      const fingerprint =
+        binding === null ? {} : { host_key_fingerprint: sshKeyFingerprint(binding.hostKeyBlob) };
+      const read = { operation: "agent_socket_identities", bound: binding !== null };
+      const agent = s.agentRegistry.findByName(caller.principal_id);
+      if (agent?.status !== AgentStatus.ACTIVE) {
+        const err = agent
+          ? VaultError.agentInactive(agent.name)
+          : VaultError.agentNotFound(caller.principal_id);
+        this.auditDenied(
+          s,
+          AuditEventType.VAULT_READ,
+          err,
+          { ...read, ...fingerprint },
+          undefined,
+          caller,
+        );
+        return [];
+      }
+      let keys: AgentSocketKey[];
+      try {
+        keys = await this.agentSocketKeys(s, caller);
+      } catch (err) {
+        this.assertCallKeys(s);
+        throw err;
+      }
+      // A seal during a decrypt: the keys are gone, so is the answer.
+      this.assertUnlockedWithoutSlide();
+      this.assertCallKeys(s);
+      const listed = keys
+        .filter(
+          (key) =>
+            binding === null ||
+            this.agentSocketHost(s, key.secret.id, key.policy, binding.hostKeyBlob) !== null,
+        )
+        .map((key) => ({ publicKeyBlob: key.publicKeyBlob, comment: key.handle }));
+      this.auditVaultRead(s, caller, { ...read, count: listed.length, ...fingerprint });
+      return listed;
+    } catch (err) {
+      if (err instanceof VaultError) throw err;
+      throw VaultError.internalError(vaultText`the listing failed unexpectedly`);
     }
-    const keys = await this.agentSocketKeys(s, caller);
-    // A seal during a decrypt: the keys are gone, so is the answer.
-    s = this.assertUnlockedWithoutSlide();
-    const listed = keys
-      .filter(
-        (key) =>
-          binding === null ||
-          this.agentSocketHost(s, key.secret.id, key.policy, binding.hostKeyBlob) !== null,
-      )
-      .map((key) => ({ publicKeyBlob: key.publicKeyBlob, comment: key.handle }));
-    this.auditVaultRead(s, caller, { ...read, count: listed.length, ...fingerprint });
-    return listed;
   }
 
   /**
@@ -3474,7 +3660,7 @@ export class VaultEngine {
           handle,
         );
       } catch (err) {
-        if (err instanceof VaultError) {
+        if (isRecordedRefusal(err)) {
           await this.terminateAfterRow(s, secret.id, "use_denied", attribution);
         } else {
           await s.mcpRegistry.terminate(secret.id, "use_denied", attribution);
@@ -3559,7 +3745,9 @@ export class VaultEngine {
           // A seal during the decrypt: no signature leaves a sealed engine.
           this.assertUnlockedWithoutSlide();
           this.assertCallKeys(s);
-          const key = loadPrivateKey(Buffer.from(value).toString("utf8"));
+          const key = loadPrivateKey(
+            Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString("utf8"),
+          );
           if (!key.publicKeyBlob.equals(keyBlob)) throw VaultError.secretNotFound();
           signature = key.sign(data, flags);
         } catch (err) {
@@ -3576,7 +3764,7 @@ export class VaultEngine {
       this.touchSession();
       return signature;
     } catch (err) {
-      if (err instanceof VaultError) throw err;
+      if (isRecordedRefusal(err)) throw err;
       try {
         this.auditDenied(s, AuditEventType.SECRET_USE, err, failed.detail, failed.secretId, caller);
       } catch (auditErr) {
@@ -3631,7 +3819,9 @@ export class VaultEngine {
     let publicKeyBlob: Buffer | null = null;
     try {
       if (resolvedId !== secret.id) return null;
-      publicKeyBlob = loadPrivateKey(Buffer.from(value).toString("utf8")).publicKeyBlob;
+      publicKeyBlob = loadPrivateKey(
+        Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString("utf8"),
+      ).publicKeyBlob;
     } catch {
       // Not a loadable private key (a password opted in by mistake): never listed.
     } finally {
@@ -4139,7 +4329,7 @@ export class VaultEngine {
       } catch (err) {
         refusal = err;
       }
-      if (refusal instanceof VaultError) {
+      if (isRecordedRefusal(refusal)) {
         this.auditUse(s, secret.id, { ...row, error: refusal.code }, false, attribution);
         await this.terminateAfterRow(s, secret.id, "secret_unusable", attribution);
       } else {
@@ -4353,7 +4543,7 @@ export class VaultEngine {
           slotHandle,
         );
       } catch (err) {
-        if (!(err instanceof VaultError)) throw err;
+        if (!isRecordedRefusal(err)) throw err;
         recorded = true;
         await s.mcpRegistry.terminate(slot.id, "use_denied", attribution);
         throw err;
@@ -4373,7 +4563,7 @@ export class VaultEngine {
       try {
         this.refuseBootstrapOnly(s, slot.id, slotPolicy, row, attribution);
       } catch (err) {
-        if (!(err instanceof VaultError)) throw err;
+        if (!isRecordedRefusal(err)) throw err;
         recorded = true;
         await s.mcpRegistry.terminate(slot.id, "ssh_bootstrap_enabled", attribution);
         throw err;
@@ -5671,7 +5861,9 @@ export class VaultEngine {
     try {
       return await refresh;
     } finally {
-      this.oauthRefreshInFlight.delete(secretId);
+      if (this.oauthRefreshInFlight.get(secretId) === refresh) {
+        this.oauthRefreshInFlight.delete(secretId);
+      }
     }
   }
 
@@ -5734,28 +5926,24 @@ export class VaultEngine {
       }
 
       // Decrypt refresh token
-      const refreshToken = Buffer.from(
-        decrypt(
-          s.kek,
-          oauthRow.refresh_token_encrypted,
-          oauthRow.refresh_token_iv,
-          oauthRow.refresh_token_tag,
-          AAD_OAUTH_REFRESH_TOKEN(secretId),
-        ),
-      ).toString("utf8");
+      const refreshToken = decryptText(
+        s.kek,
+        oauthRow.refresh_token_encrypted,
+        oauthRow.refresh_token_iv,
+        oauthRow.refresh_token_tag,
+        AAD_OAUTH_REFRESH_TOKEN(secretId),
+      );
       params = new URLSearchParams({ grant_type: "refresh_token", refresh_token: refreshToken });
     }
 
     // Decrypt client_id
-    const clientId = Buffer.from(
-      decrypt(
-        s.kek,
-        oauthRow.client_id_encrypted,
-        oauthRow.client_id_iv,
-        oauthRow.client_id_tag,
-        AAD_OAUTH_CLIENT_ID(secretId),
-      ),
-    ).toString("utf8");
+    const clientId = decryptText(
+      s.kek,
+      oauthRow.client_id_encrypted,
+      oauthRow.client_id_iv,
+      oauthRow.client_id_tag,
+      AAD_OAUTH_CLIENT_ID(secretId),
+    );
 
     // Decrypt client_secret (optional)
     let clientSecret: string | undefined;
@@ -5764,15 +5952,13 @@ export class VaultEngine {
       oauthRow.client_secret_iv &&
       oauthRow.client_secret_tag
     ) {
-      clientSecret = Buffer.from(
-        decrypt(
-          s.kek,
-          oauthRow.client_secret_encrypted,
-          oauthRow.client_secret_iv,
-          oauthRow.client_secret_tag,
-          AAD_OAUTH_CLIENT_SECRET(secretId),
-        ),
-      ).toString("utf8");
+      clientSecret = decryptText(
+        s.kek,
+        oauthRow.client_secret_encrypted,
+        oauthRow.client_secret_iv,
+        oauthRow.client_secret_tag,
+        AAD_OAUTH_CLIENT_SECRET(secretId),
+      );
     }
     if (clientCredentials && clientSecret === undefined) {
       throw VaultError.oauthRefreshFailed(
@@ -5982,15 +6168,13 @@ export class VaultEngine {
             refreshed.access_token_iv &&
             refreshed.access_token_tag
           ) {
-            return Buffer.from(
-              decrypt(
-                s.kek,
-                refreshed.access_token_encrypted,
-                refreshed.access_token_iv,
-                refreshed.access_token_tag,
-                AAD_OAUTH_ACCESS_TOKEN(secretId),
-              ),
-            ).toString("utf8");
+            return decryptText(
+              s.kek,
+              refreshed.access_token_encrypted,
+              refreshed.access_token_iv,
+              refreshed.access_token_tag,
+              AAD_OAUTH_ACCESS_TOKEN(secretId),
+            );
           }
         } catch (err) {
           if (
@@ -6007,7 +6191,7 @@ export class VaultEngine {
             pending: () => VaultError.oauthNotConfigured("OAuth flow not completed"),
           });
           if (oauthRow.access_token_expires_at <= Date.now()) {
-            throw err instanceof VaultError ? err : VaultError.oauthRefreshFailed("Refresh failed");
+            throw isRecordedRefusal(err) ? err : VaultError.oauthRefreshFailed("Refresh failed");
           }
           // Token not yet expired — fall through to return current token
         }
@@ -6024,15 +6208,13 @@ export class VaultEngine {
       throw VaultError.oauthNotConfigured("No access token stored");
     }
 
-    return Buffer.from(
-      decrypt(
-        s.kek,
-        oauthRow.access_token_encrypted,
-        oauthRow.access_token_iv,
-        oauthRow.access_token_tag,
-        AAD_OAUTH_ACCESS_TOKEN(secretId),
-      ),
-    ).toString("utf8");
+    return decryptText(
+      s.kek,
+      oauthRow.access_token_encrypted,
+      oauthRow.access_token_iv,
+      oauthRow.access_token_tag,
+      AAD_OAUTH_ACCESS_TOKEN(secretId),
+    );
   }
 
   /**
@@ -6103,7 +6285,8 @@ export class VaultEngine {
    * Every refusal is audited as a failed `cert.issue`, like `refreshOAuthToken`
    * audits its own: the pre-write validation is where a mismatched pair or an
    * unparseable PEM is caught, and those attempts are exactly what a trail
-   * needs to show. The row carries the secret id only once one exists.
+   * needs to show. The secret, its certificate row and both success rows commit
+   * in one transaction, so a refusal leaves no secret and its row names none.
    *
    * `caller` is attribution only, exactly as on `createSecret`: `create` is not
    * grantable per secret (there is no secret to carry the row yet), so
@@ -6120,24 +6303,15 @@ export class VaultEngine {
     caller?: CallerContext,
   ): Promise<{ handle: string; secretId: string }> {
     const s = this.assertUnlocked();
-    let secretId: string | undefined;
     try {
-      return await this.doImportCertificate(
-        s,
-        name,
-        privateKeyPem,
-        (id) => (secretId = id),
-        opts,
-        project,
-        caller,
-      );
+      return await this.doImportCertificate(s, name, privateKeyPem, opts, project, caller);
     } catch (err) {
       this.auditDenied(
         s,
         AuditEventType.CERT_ISSUE,
         err,
         { name, action: "import_certificate" },
-        secretId,
+        undefined,
         caller,
       );
       throw err;
@@ -6148,7 +6322,6 @@ export class VaultEngine {
     s: UnlockedState,
     name: string,
     privateKeyPem: string,
-    onResolved: (secretId: string) => void,
     opts?: ImportCertificateOptions,
     project?: string,
     caller?: CallerContext,
@@ -6213,8 +6386,11 @@ export class VaultEngine {
       throw VaultError.certInvalid("either certificatePem or csrPem+subject is required");
     }
 
-    // The secret row and its secret.create audit row commit together,
-    // like every other create path.
+    // The secret and its secret.create row, the certificate row with the ACME
+    // account an issuance carries, the ACTIVE transition and the cert.issue row
+    // commit in createSecret's one transaction, with no wait between them: a
+    // seal or a failed write leaves no PENDING secret without its certificate.
+    let secretId = "";
     const { handle } = await s.secretManager.createSecret(
       {
         name,
@@ -6223,6 +6399,7 @@ export class VaultEngine {
         expiresAt: notAfter ?? undefined,
       },
       (result, id) => {
+        secretId = id;
         s.auditLogger.log({
           eventType: AuditEventType.SECRET_CREATE,
           secretId: id,
@@ -6234,77 +6411,64 @@ export class VaultEngine {
           },
           sessionId: this.sessionId ?? undefined,
         });
+
+        const keyEnc = encrypt(
+          s.kek,
+          new Uint8Array(Buffer.from(privateKeyPem, "utf8")),
+          AAD_CERT_PRIVATE_KEY(id),
+        );
+        const accountEnc =
+          o.acmeAccountJson === undefined
+            ? null
+            : encrypt(
+                s.kek,
+                new Uint8Array(Buffer.from(o.acmeAccountJson, "utf8")),
+                AAD_CERT_ACME_ACCOUNT(id),
+              );
+
+        s.store.insertCertificate({
+          secret_id: id,
+          subject,
+          issuer,
+          serial_number: serial,
+          not_before: notBefore,
+          not_after: notAfter,
+          private_key_encrypted: keyEnc.ciphertext,
+          private_key_iv: keyEnc.iv,
+          private_key_tag: keyEnc.tag,
+          certificate_pem: o.certificatePem ?? null,
+          chain_pem: o.chainPem ?? null,
+          csr_pem: o.csrPem ?? null,
+          auto_renew: o.autoRenew ?? false,
+          renew_before_days: o.renewBeforeDays ?? 30,
+          acme_account_encrypted: accountEnc?.ciphertext ?? null,
+          acme_account_iv: accountEnc?.iv ?? null,
+          acme_account_tag: accountEnc?.tag ?? null,
+        });
+        extra?.onCommit?.(id);
+        if (o.certificatePem) {
+          s.store.updateSecret(id, { status: SecretStatus.ACTIVE, updated_at: Date.now() });
+        }
+        s.auditLogger.log({
+          eventType: AuditEventType.CERT_ISSUE,
+          secretId: id,
+          ...callerColumns(caller),
+          detail: {
+            handle: result.handle,
+            action: extra?.action ?? "import_certificate",
+            subject,
+            not_after: notAfter,
+            acme: o.acmeIssued === true,
+            acme_account: accountEnc !== null,
+            ...extra?.detail,
+            ...callerInterfaceDetail(caller),
+          },
+          sessionId: this.sessionId ?? undefined,
+        });
       },
     );
-    const secret = await s.secretManager.resolveHandle(handle);
-    onResolved(secret.id);
 
-    const keyEnc = encrypt(
-      s.kek,
-      new Uint8Array(Buffer.from(privateKeyPem, "utf8")),
-      AAD_CERT_PRIVATE_KEY(secret.id),
-    );
-
-    const accountEnc =
-      o.acmeAccountJson === undefined
-        ? null
-        : encrypt(
-            s.kek,
-            new Uint8Array(Buffer.from(o.acmeAccountJson, "utf8")),
-            AAD_CERT_ACME_ACCOUNT(secret.id),
-          );
-
-    // Certificate row, the ACTIVE transition and the cert.issue audit row
-    // commit together — the row is unconditional, `acme` only records
-    // which path produced it. The base secret row committed in the manager's
-    // own transaction above — a crash between the two leaves a visibly
-    // incomplete PENDING secret with no certificate row, not a completed-but-
-    // unaudited import. The ACME account, when the issuance carries one, is
-    // encrypted and inserted in this same transaction — a certificate
-    // can no longer commit without the account that renews it.
-    s.store.transaction(() => {
-      s.store.insertCertificate({
-        secret_id: secret.id,
-        subject,
-        issuer,
-        serial_number: serial,
-        not_before: notBefore,
-        not_after: notAfter,
-        private_key_encrypted: keyEnc.ciphertext,
-        private_key_iv: keyEnc.iv,
-        private_key_tag: keyEnc.tag,
-        certificate_pem: o.certificatePem ?? null,
-        chain_pem: o.chainPem ?? null,
-        csr_pem: o.csrPem ?? null,
-        auto_renew: o.autoRenew ?? false,
-        renew_before_days: o.renewBeforeDays ?? 30,
-        acme_account_encrypted: accountEnc?.ciphertext ?? null,
-        acme_account_iv: accountEnc?.iv ?? null,
-        acme_account_tag: accountEnc?.tag ?? null,
-      });
-      extra?.onCommit?.(secret.id);
-      if (o.certificatePem) {
-        s.store.updateSecret(secret.id, { status: SecretStatus.ACTIVE, updated_at: Date.now() });
-      }
-      s.auditLogger.log({
-        eventType: AuditEventType.CERT_ISSUE,
-        secretId: secret.id,
-        ...callerColumns(caller),
-        detail: {
-          handle,
-          action: extra?.action ?? "import_certificate",
-          subject,
-          not_after: notAfter,
-          acme: o.acmeIssued === true,
-          acme_account: accountEnc !== null,
-          ...extra?.detail,
-          ...callerInterfaceDetail(caller),
-        },
-        sessionId: this.sessionId ?? undefined,
-      });
-    });
-
-    return { handle, secretId: secret.id };
+    return { handle, secretId };
   }
 
   /**
@@ -7870,78 +8034,96 @@ export class VaultEngine {
   // Password change
   // ---------------------------------------------------------------------------
 
+  /**
+   * Change the master password, one turn of the lifecycle queue. The engine must still hold
+   * the keys the call began under after each key derivation, before its key is used, and
+   * again with no wait before a wrong old password's count and before the commit: a lock or
+   * destroy called meanwhile, or a synchronous seal, ends it `VAULT_LOCKED` with nothing
+   * written. A session write that fails after the commit seals the engine.
+   */
   async changePassword(oldPassword: string, newPassword: string): Promise<void> {
     this.validatePassword(newPassword);
 
-    const s = this.assertUnlocked();
+    await this.runLifecycle(async () => {
+      const s = this.assertUnlocked();
 
-    // A wrong old password is a master-password guess — subject to the same
-    // lockout as unlock() (shared counter: they are one guessing surface).
-    try {
-      this.checkLockout(s.store);
-    } catch (err) {
-      this.auditDenied(s, AuditEventType.VAULT_PASSWORD_CHANGE, err, {});
-      throw err;
-    }
-
-    const salt = this.loadBase64Meta(s.store, "kdf_salt");
-    const wrappedKek = this.loadBase64Meta(s.store, "wrapped_kek");
-    const wrappedKekIv = this.loadBase64Meta(s.store, "wrapped_kek_iv");
-    const wrappedKekTag = this.loadBase64Meta(s.store, "wrapped_kek_tag");
-
-    let result: Awaited<ReturnType<typeof changePassword>>;
-    try {
-      result = await changePassword(
-        oldPassword,
-        newPassword,
-        salt,
-        wrappedKek,
-        wrappedKekIv,
-        wrappedKekTag,
-      );
-    } catch (err) {
-      // The KEK unwrap fails with ENCRYPTION_ERROR on a wrong old password —
-      // map it to INVALID_PASSWORD and feed the lockout counter, as unlock does.
-      if (err instanceof VaultError && err.code === ErrorCode.ENCRYPTION_ERROR) {
-        this.incrementLockout(s.store);
-        const invalid = VaultError.invalidPassword();
-        this.auditDenied(s, AuditEventType.VAULT_PASSWORD_CHANGE, invalid, {});
-        throw invalid;
+      // A wrong old password is a master-password guess — subject to the same
+      // lockout as unlock() (shared counter: they are one guessing surface).
+      try {
+        this.checkLockout(s.store);
+      } catch (err) {
+        this.auditDenied(s, AuditEventType.VAULT_PASSWORD_CHANGE, err, {});
+        throw err;
       }
-      throw err;
-    }
 
-    // Salt, wrapped-KEK triple, lockout reset and the audit row commit in one
-    // transaction — a crash between the salt and wrapped-KEK writes would
-    // otherwise leave them from different generations, bricking master-password
-    // unlock for both the old and the new password.
-    s.store.transaction(() => {
-      s.store.setMeta("kdf_salt", Buffer.from(result.newSalt).toString("base64"));
-      s.store.setMeta("wrapped_kek", Buffer.from(result.newWrappedKek).toString("base64"));
-      s.store.setMeta("wrapped_kek_iv", Buffer.from(result.newWrappedKekIv).toString("base64"));
-      s.store.setMeta("wrapped_kek_tag", Buffer.from(result.newWrappedKekTag).toString("base64"));
+      const salt = this.loadBase64Meta(s.store, "kdf_salt");
+      const wrappedKek = this.loadBase64Meta(s.store, "wrapped_kek");
+      const wrappedKekIv = this.loadBase64Meta(s.store, "wrapped_kek_iv");
+      const wrappedKekTag = this.loadBase64Meta(s.store, "wrapped_kek_tag");
 
-      // Successful re-auth clears the shared lockout counter, as unlock does.
-      s.store.setMeta("failed_attempts", "0");
+      let result: Awaited<ReturnType<typeof changePassword>>;
+      try {
+        result = await changePassword(
+          oldPassword,
+          newPassword,
+          salt,
+          wrappedKek,
+          wrappedKekIv,
+          wrappedKekTag,
+          () => {
+            if (!this.holdsCallKeys(s)) throw VaultError.vaultLocked();
+          },
+        );
+      } catch (err) {
+        if (!this.holdsCallKeys(s)) throw VaultError.vaultLocked();
+        // The KEK unwrap fails with ENCRYPTION_ERROR on a wrong old password —
+        // map it to INVALID_PASSWORD and feed the lockout counter, as unlock does,
+        // with no wait after the test above: no seal can part the count from its row.
+        if (err instanceof VaultError && err.code === ErrorCode.ENCRYPTION_ERROR) {
+          this.incrementLockout(s.store);
+          const invalid = VaultError.invalidPassword();
+          this.auditDenied(s, AuditEventType.VAULT_PASSWORD_CHANGE, invalid, {});
+          throw invalid;
+        }
+        throw err;
+      }
+      if (!this.holdsCallKeys(s)) throw VaultError.vaultLocked();
 
-      // JWT and audit keys are unchanged — they're wrapped with KEK, not derived from master key
+      // Salt, wrapped-KEK triple, lockout reset and the audit row commit in one
+      // transaction — a crash between the salt and wrapped-KEK writes would
+      // otherwise leave them from different generations, bricking master-password
+      // unlock for both the old and the new password.
+      s.store.transaction(() => {
+        s.store.setMeta("kdf_salt", Buffer.from(result.newSalt).toString("base64"));
+        s.store.setMeta("wrapped_kek", Buffer.from(result.newWrappedKek).toString("base64"));
+        s.store.setMeta("wrapped_kek_iv", Buffer.from(result.newWrappedKekIv).toString("base64"));
+        s.store.setMeta("wrapped_kek_tag", Buffer.from(result.newWrappedKekTag).toString("base64"));
 
-      s.auditLogger.log({
-        eventType: AuditEventType.VAULT_PASSWORD_CHANGE,
-        sessionId: this.sessionId ?? undefined,
+        // Successful re-auth clears the shared lockout counter, as unlock does.
+        s.store.setMeta("failed_attempts", "0");
+
+        // JWT and audit keys are unchanged — they're wrapped with KEK, not derived from master key
+
+        s.auditLogger.log({
+          eventType: AuditEventType.VAULT_PASSWORD_CHANGE,
+          sessionId: this.sessionId ?? undefined,
+        });
       });
-    });
 
-    // Write new session with updated keys — fail closed, exactly as
-    // initVault and unlock do. The salt and the wrapped-KEK triple are already
-    // committed, so an engine whose new session could not be written must not
-    // stay unlocked on keys no session file describes.
-    try {
-      await this.writeNewSession();
-    } catch (err) {
-      this.sealAfterFailedSessionWrite();
-      throw err;
-    }
+      // Write new session with updated keys — fail closed, exactly as
+      // initVault and unlock do. The salt and the wrapped-KEK triple are already
+      // committed, so an engine whose new session could not be written must not
+      // stay unlocked on keys no session file describes.
+      try {
+        await this.writeNewSession();
+      } catch (err) {
+        this.sealAfterFailedSessionWrite();
+        if (err instanceof VaultError) throw err;
+        throw VaultError.internalError(
+          vaultText`the password is changed; the session could not be written`,
+        );
+      }
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -8220,17 +8402,19 @@ export class VaultEngine {
 
   /**
    * Store the egress proxy's CA as the project-less vault-managed certificate
-   * `secret://harpoc-ca` through `importCertificate`'s two commits (the secret
-   * and its `secret.create` row; the certificate row, the ACTIVE transition and
-   * the `cert.issue` row, `action: "proxy_ca_init"`): the intermediate's key
-   * KEK-encrypted, the intermediate as `certificate_pem`, the root as
-   * `chain_pem`, never auto-renewed. The three are checked before anything
-   * changes. A CA already stored refuses `DUPLICATE_SECRET` unless `force`,
-   * which revokes it (its `secret.revoke` row) before the new one is imported —
-   * one CA at a time. Every refusal is a failed `cert.issue` row. The host
-   * list — the proxy's CONNECT set in both modes — is the
-   * `proxy_ca` meta row, written in the certificate row's transaction and
-   * named in the `cert.issue` row (`hosts`, `unconstrained`).
+   * `secret://harpoc-ca` through `importCertificate`'s one transaction (the
+   * secret and its `secret.create` row, the certificate row, the ACTIVE
+   * transition and the `cert.issue` row, `action: "proxy_ca_init"`): the
+   * intermediate's key KEK-encrypted, the intermediate as `certificate_pem`, the
+   * root as `chain_pem`, never auto-renewed. The three are checked before
+   * anything changes. A CA already stored refuses `DUPLICATE_SECRET` unless
+   * `force`, which revokes it (its `secret.revoke` row) before the new one is
+   * imported — one CA at a time, so a failed import leaves none; the call's keys
+   * are tested before the revoke, so a seal that has landed revokes nothing.
+   * Every refusal is a failed `cert.issue` row. The host list — the proxy's
+   * CONNECT set in both modes — is the `proxy_ca` meta row, written in the
+   * certificate row's transaction and named in the `cert.issue` row (`hosts`,
+   * `unconstrained`).
    */
   async createProxyCa(input: CreateProxyCaInput): Promise<ProxyCaCreated> {
     const s = this.assertUnlocked();
@@ -8245,6 +8429,7 @@ export class VaultEngine {
       }
       const unconstrained = input.unconstrained === true;
       const existing = await this.findProxyCaSecret(s);
+      this.assertCallKeys(s);
       if (existing !== undefined) {
         secretId = existing.id;
         if (input.force !== true) throw VaultError.proxyCaExists();
@@ -8255,7 +8440,6 @@ export class VaultEngine {
         s,
         PROXY_CA_NAME,
         input.keyPem,
-        (id) => (secretId = id),
         { certificatePem: input.certPem, chainPem: input.rootPem, autoRenew: false },
         undefined,
         undefined,
@@ -8900,15 +9084,17 @@ export class VaultEngine {
   // Private: session
   // ---------------------------------------------------------------------------
 
-  private async writeNewSession(): Promise<void> {
+  private async writeNewSession(afterSettle: () => void = () => undefined): Promise<void> {
     // Memory mode keeps the keys in this process alone: there is no file to write.
     if (this.sessionMode === "memory") return;
     this.sessionWriteInFlight = true;
     try {
       // A use-driven expiry slide may be writing the session file right now
       // (e.g. changePassword's own assertUnlocked started one) — settle it so
-      // the two writers cannot collide on the write-then-rename.
+      // the two writers cannot collide on the write-then-rename, and so an old
+      // session's slide lands before the new expiry is set, never after it.
       await this.settleSessionSlide();
+      afterSettle();
 
       const kek = this.kek as Uint8Array;
       const jwtKey = this.jwtKey as Uint8Array;
@@ -8979,33 +9165,58 @@ export class VaultEngine {
    * the tick seals instead of running on.
    */
   private async sessionMonitorTick(): Promise<void> {
-    let session: SessionFile | null;
-    try {
-      session = await this.sessionManager.readStoredSession();
-    } catch {
-      // The session file exists but could not be read (EMFILE, EIO, …). That
-      // is not evidence the session ended — skip this tick rather than seal a
-      // live vault on a transient filesystem failure. Expiry is still
-      // enforced synchronously by assertUnlocked and by the next tick.
-      return;
-    }
-    if (session && this.sessionManager.matchesExpectation(session, this.sessionExpectation())) {
-      return;
-    }
-    // Session expired or removed — close store and seal
-    await this.mcpRegistry?.closeAll("session_expired");
-    this.wipeKeys();
-    this.store?.close();
-    this.store = null;
-    this.state = VaultState.SEALED;
-    this.stopSessionMonitor();
+    await this.runLifecycle(async () => {
+      if (!this.holdsSession()) return;
+      let session: SessionFile | null;
+      try {
+        session = await this.sessionManager.readStoredSession();
+      } catch {
+        // The session file exists but could not be read (EMFILE, EIO, …). That
+        // is not evidence the session ended — skip this tick rather than seal a
+        // live vault on a transient filesystem failure. Expiry is still
+        // enforced synchronously by assertUnlocked and by the next tick.
+        return;
+      }
+      if (session && this.sessionManager.matchesExpectation(session, this.sessionExpectation())) {
+        return;
+      }
+      // Session expired or removed — close store and seal
+      this.state = VaultState.SEALED;
+      try {
+        await this.mcpRegistry?.closeAll("session_expired");
+      } finally {
+        this.wipeKeys();
+        this.store?.close();
+        this.store = null;
+        this.stopSessionMonitor();
+      }
+    }).catch(() => undefined);
+  }
+
+  private runLifecycle<T>(turn: () => Promise<T>): Promise<T> {
+    const run = this.lifecycle.then(turn);
+    this.lifecycle = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private holdsSession(): boolean {
+    return (
+      this.kek !== null ||
+      this.jwtKey !== null ||
+      this.auditKey !== null ||
+      this.auditLogger !== null
+    );
   }
 
   /**
-   * Synchronous seal on lazily-detected TTL expiry (from assertUnlocked), and
-   * the body of sealAfterFailedSessionWrite. The async monitor tick does a
-   * graceful downstream close; here wipeKeys()'s killAllSync suffices — the
-   * operation that tripped this is about to throw.
+   * Synchronous seal on lazily-detected TTL expiry (from assertUnlocked), the
+   * seal of every install's failure after its wipe (initVault, unlockFromSlot,
+   * loadSession), and the body of sealAfterFailedSessionWrite. The async monitor
+   * tick does a graceful downstream close; here wipeKeys()'s killAllSync
+   * suffices — the operation that tripped this is about to throw.
    */
   private sealExpired(): void {
     this.wipeKeys();
@@ -9017,11 +9228,12 @@ export class VaultEngine {
   }
 
   /**
-   * Seal after a session write that failed once the keys were installed:
-   * the engine must not stay unlocked with no protected session
+   * Seal after changePassword's session write failed once the new password was
+   * committed: the engine must not stay unlocked with no protected session
    * file behind it. The same wipe-close-seal as sealExpired, so the SDK
    * direct client and the CLI see exactly the sealed engine the thrown
-   * SESSION_KEYSTORE_UNAVAILABLE describes.
+   * SESSION_KEYSTORE_UNAVAILABLE, or the INTERNAL_ERROR that says the password
+   * is changed, describes.
    */
   private sealAfterFailedSessionWrite(): void {
     this.sealExpired();
@@ -9053,7 +9265,8 @@ export class VaultEngine {
    * ends with a fresh window. Fire-and-forget: a failed or already-expired
    * slide never fails the operation — expiry enforcement stays with the
    * monitor. The slide operates on the stored form (no keystore roundtrip);
-   * lock() settles an in-flight write before erasing the file.
+   * a lock() that holds a session settles an in-flight slide before erasing the
+   * file, one that holds none leaves the order to the session mutex.
    */
   private touchSession(): void {
     if (this.state !== VaultState.UNLOCKED) return;

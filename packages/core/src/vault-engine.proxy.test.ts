@@ -14,6 +14,7 @@ import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import type { ProxyTarget } from "./vault-engine.js";
 import {
+  nonReadAuditCount,
   registerAgents,
   registryOf,
   retainDecryptedValues,
@@ -55,6 +56,8 @@ const RENDER = { entries: [ENTRY], approvals: [] };
 const MARK_AT = 1_700_000_000_000;
 const UNCONFIRMED =
   "SSH bootstrap unconfirmed: a bootstrap of this secret has no confirmed outcome, so the secret was ended; a key and a sudoers drop-in may be installed on the host";
+const MALFORMED_TARGET =
+  "Invalid proxy target: an https origin and a path without query or fragment";
 
 let tempDir: string;
 let engine: VaultEngine;
@@ -80,6 +83,16 @@ function useRows(id?: string) {
 
 const allZero = (buf: Uint8Array): boolean => buf.every((b) => b === 0);
 const liveStore = (): SqliteStore => (engine as unknown as { store: SqliteStore }).store;
+
+/** A copy of `base` whose `field` is a getter that throws. */
+function throwingField<T extends object>(base: T, field: string): T {
+  return Object.defineProperty({ ...base }, field, {
+    enumerable: true,
+    get: () => {
+      throw new Error(`the ${field} getter failed`);
+    },
+  });
+}
 
 beforeEach(async () => {
   tempDir = join(tmpdir(), `harpoc-proxy-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -750,10 +763,53 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
           engine.resolveForProxy(HANDLE, proxyCaller("alice"), target as unknown as ProxyTarget),
         ErrorCode.INVALID_INPUT,
       );
-      expect(err.message).toBe(
-        "Invalid proxy target: an https origin and a path without query or fragment",
-      );
+      expect(err.message).toBe(MALFORMED_TARGET);
     }
     expect(useRows()).toHaveLength(0);
+  });
+
+  it.each(["origin", "method"])(
+    "refuses a target whose %s getter throws INVALID_INPUT with the malformed target's text, unaudited",
+    async (field) => {
+      const before = nonReadAuditCount(engine);
+
+      const err = await expectVaultError(
+        () => engine.resolveForProxy(HANDLE, proxyCaller("alice"), throwingField(TARGET, field)),
+        ErrorCode.INVALID_INPUT,
+      );
+
+      expect(err.message).toBe(MALFORMED_TARGET);
+      expect(nonReadAuditCount(engine)).toBe(before);
+    },
+  );
+
+  it("refuses a caller whose tokenless getter throws INVALID_INPUT with the malformed target's text, unaudited", async () => {
+    const before = nonReadAuditCount(engine);
+
+    const err = await expectVaultError(
+      () =>
+        engine.resolveForProxy(HANDLE, throwingField(proxyCaller("alice"), "tokenless"), TARGET),
+      ErrorCode.INVALID_INPUT,
+    );
+
+    expect(err.message).toBe(MALFORMED_TARGET);
+    expect(nonReadAuditCount(engine)).toBe(before);
+  });
+
+  it("refuses a tokenless caller whose secrets getter throws INVALID_INPUT with the malformed target's text, unaudited", async () => {
+    const before = nonReadAuditCount(engine);
+
+    const err = await expectVaultError(
+      () =>
+        engine.resolveForProxy(
+          HANDLE,
+          throwingField({ ...proxyCaller("alice"), tokenless: true }, "secrets"),
+          TARGET,
+        ),
+      ErrorCode.INVALID_INPUT,
+    );
+
+    expect(err.message).toBe(MALFORMED_TARGET);
+    expect(nonReadAuditCount(engine)).toBe(before);
   });
 });

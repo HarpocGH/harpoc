@@ -5,7 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { AuditEventType, ErrorCode, PrincipalType } from "@harpoc/shared";
+import {
+  AAD_OAUTH_ACCESS_TOKEN,
+  AAD_OAUTH_CLIENT_ID,
+  AAD_OAUTH_CLIENT_SECRET,
+  AAD_OAUTH_REFRESH_TOKEN,
+  AuditEventType,
+  ErrorCode,
+  PrincipalType,
+} from "@harpoc/shared";
 import type { CallerContext, OAuthProviderConfig, Permission } from "@harpoc/shared";
 import {
   dropOAuthAuthMethodConstraint,
@@ -14,7 +22,9 @@ import {
   sqliteErrorCode,
 } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
+import { decryptedFor, resetDecrypted } from "./__fixtures__/aes-gcm-recorder.js";
 import { registerAgents, registryOf } from "./__fixtures__/engine-seams.js";
+import { allZero, quiet } from "./__fixtures__/render-suite.js";
 
 const BEARER_ACCESS_TOKEN = "bearer-token-value";
 const REFRESHED_ACCESS_TOKEN = "refreshed-access-token";
@@ -22,6 +32,10 @@ const REFRESHED_REFRESH_TOKEN = "refreshed-refresh-token";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
+);
+
+vi.mock("./crypto/aes-gcm.js", async (importOriginal) =>
+  (await import("./__fixtures__/aes-gcm-recorder.js")).aesGcmRecorder(importOriginal),
 );
 
 let tempDir: string;
@@ -91,6 +105,7 @@ afterAll(() => {
 });
 
 beforeEach(() => {
+  resetDecrypted();
   tempDir = join(tmpdir(), `harpoc-oauth-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   mkdirSync(tempDir, { recursive: true });
   dbPath = join(tempDir, "test.vault.db");
@@ -595,6 +610,74 @@ describe("refreshOAuthToken", () => {
 
     expect(hits).toBe(2);
   });
+
+  it("a refresh that settles after a lock and a re-unlock leaves its successor in flight for a third caller to join", async () => {
+    await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", Date.now() - 1000);
+
+    let hits = 0;
+    const held: ServerResponse[] = [];
+    let arrive: () => void = () => undefined;
+    const nextPost = (): Promise<void> =>
+      new Promise((resolve) => {
+        arrive = resolve;
+      });
+    const answer = (res: ServerResponse): void => {
+      if (res.writableEnded) return;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          access_token: REFRESHED_ACCESS_TOKEN,
+          refresh_token: REFRESHED_REFRESH_TOKEN,
+          expires_in: 3600,
+        }),
+      );
+    };
+    tokenEndpointHandler = (_req, res) => {
+      hits++;
+      if (hits > 2) {
+        answer(res);
+        return;
+      }
+      held.push(res);
+      arrive();
+    };
+
+    try {
+      let posted = nextPost();
+      const first = quiet(engine.refreshOAuthToken(secretId));
+      await posted;
+      await engine.lock();
+      await engine.unlock("password");
+      posted = nextPost();
+      const second = engine.refreshOAuthToken(secretId);
+      await posted;
+
+      answer(held[0] as ServerResponse);
+      await expectVaultError(() => first, ErrorCode.VAULT_LOCKED);
+      const third = engine.refreshOAuthToken(secretId);
+      answer(held[1] as ServerResponse);
+      const [expiry, joined] = await Promise.all([second, third]);
+
+      expect(hits).toBe(2);
+      expect(joined).toBe(expiry);
+    } finally {
+      held.forEach(answer);
+    }
+  });
+
+  it.each([
+    { what: "refresh token", aad: AAD_OAUTH_REFRESH_TOKEN },
+    { what: "client id", aad: AAD_OAUTH_CLIENT_ID },
+    { what: "client secret", aad: AAD_OAUTH_CLIENT_SECRET },
+  ])("a refresh zeroes the $what it decrypted", async ({ aad }) => {
+    await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", Date.now() - 1000);
+
+    await engine.refreshOAuthToken(secretId);
+
+    const plaintexts = decryptedFor(aad(secretId));
+    expect(plaintexts.length).toBe(1);
+    expect(plaintexts.every(allZero)).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -894,6 +977,28 @@ describe("getOAuthAccessToken", () => {
 
     const token = await engine["getOAuthAccessToken"](secretId);
     expect(token).toBe(REFRESHED_ACCESS_TOKEN);
+  });
+
+  it("a read of a stored token zeroes the access token it decrypted", async () => {
+    await engine.completeOAuthFlow(secretId, BEARER_ACCESS_TOKEN, "refresh", Date.now() + 3600_000);
+
+    const token = await engine["getOAuthAccessToken"](secretId);
+
+    expect(token).toBe(BEARER_ACCESS_TOKEN);
+    const plaintexts = decryptedFor(AAD_OAUTH_ACCESS_TOKEN(secretId));
+    expect(plaintexts.length).toBe(1);
+    expect(plaintexts.every(allZero)).toBe(true);
+  });
+
+  it("a read after an auto-refresh zeroes the refreshed access token it decrypted", async () => {
+    await engine.completeOAuthFlow(secretId, "expired-token", "refresh-tok", Date.now() - 5000);
+
+    const token = await engine["getOAuthAccessToken"](secretId);
+
+    expect(token).toBe(REFRESHED_ACCESS_TOKEN);
+    const plaintexts = decryptedFor(AAD_OAUTH_ACCESS_TOKEN(secretId));
+    expect(plaintexts.length).toBe(1);
+    expect(plaintexts.every(allZero)).toBe(true);
   });
 
   it("an auto-refresh attributes its oauth.refresh row to the caller whose use triggered it", async () => {

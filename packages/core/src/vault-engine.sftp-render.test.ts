@@ -1500,6 +1500,29 @@ describe("useSecret — a render's rows and answer (step 7)", () => {
     expectFailedRows({ error: ErrorCode.INTERNAL_ERROR });
   });
 
+  itSsh(
+    "compose throwing undefined before any answer is set keeps the rows and the fixed text",
+    async () => {
+      const calls = installRenderSeam(engine);
+      craft(BOT, () =>
+        Object.defineProperty(bytes(values[BOT] as string), "length", {
+          get: () => {
+            throw undefined;
+          },
+        }),
+      );
+
+      const err = await expectVaultError(
+        () => engine.useSecret(KEY, render(), ALICE),
+        ErrorCode.INTERNAL_ERROR,
+      );
+
+      expect(err.message).toBe(TEXT.injectionFailed);
+      expect(calls).toHaveLength(0);
+      expectFailedRows({ error: ErrorCode.INTERNAL_ERROR });
+    },
+  );
+
   itSsh.each([1, 2])("the rows' commit failing — its row %i", async (nth) => {
     installRenderSeam(engine, () => {
       failAuditInsert(nth);

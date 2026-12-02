@@ -10,6 +10,8 @@ import {
   MAX_MCP_WRAPPER_FAILURE_CHARS,
 } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
+import { unwrittenRow } from "../audit/unwritten-row.js";
+import { expectUnwritten } from "../__fixtures__/unwritten-row.js";
 import { McpInjector } from "./mcp-injector.js";
 import { McpConnectionRegistry, sanitizeDownstreamStderr } from "./mcp-registry.js";
 import { expectAbsent } from "@harpoc/test-utils";
@@ -306,7 +308,7 @@ describe("McpInjector — post-spawn failure", () => {
     // could ever reach that child again.
     const failingLogger = {
       log: vi.fn(() => {
-        throw new Error("audit write failed");
+        throw unwrittenRow();
       }),
     } as unknown as AuditLogger;
 
@@ -316,7 +318,7 @@ describe("McpInjector — post-spawn failure", () => {
     const dir = mkdtempSync(join(tmpdir(), "harpoc-mcp-orphan-"));
     const pidFile = join(dir, "pid");
     try {
-      await expect(
+      await expectUnwritten(() =>
         injector.executeWithSecret(
           action("echo"),
           new Uint8Array(Buffer.from(SECRET, "utf8")),
@@ -324,7 +326,7 @@ describe("McpInjector — post-spawn failure", () => {
           { ...CONFIG, args: ["-e", pidReportingServer(pidFile)] },
           "secret-orphan",
         ),
-      ).rejects.toThrow(/^audit write failed$/);
+      );
 
       expect(registry.get("secret-orphan")).toBeUndefined();
 

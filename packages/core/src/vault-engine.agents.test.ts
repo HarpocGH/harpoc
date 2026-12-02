@@ -15,6 +15,7 @@ import type { DecryptedAuditEvent } from "./audit/audit-query.js";
 import type { IssuedTokenRow, SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
 import { nonReadAuditCount } from "./__fixtures__/engine-seams.js";
+import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -159,9 +160,9 @@ describe("registerAgent", () => {
     expect(row?.principal_id).toBeNull();
   });
 
-  it("rolls the insert back when the audit write fails", () => {
+  it("rolls the insert back when the audit write fails", async () => {
     failNextAuditInsert();
-    expect(() => engine.registerAgent({ name: "alpha" })).toThrow("audit unavailable");
+    await expectUnwritten(() => engine.registerAgent({ name: "alpha" }));
     expect(liveStore().getAgentByName("alpha")).toBeUndefined();
   });
 });
@@ -255,10 +256,10 @@ describe("updateAgent", () => {
     await expectVaultError(() => engine.updateAgent("missing", {}), ErrorCode.AGENT_NOT_FOUND);
   });
 
-  it("rolls the update back when the audit write fails", () => {
+  it("rolls the update back when the audit write fails", async () => {
     engine.registerAgent({ name: "alpha", description: "old" });
     failNextAuditInsert();
-    expect(() => engine.updateAgent("alpha", { description: "new" })).toThrow("audit unavailable");
+    await expectUnwritten(() => engine.updateAgent("alpha", { description: "new" }));
     expect(liveStore().getAgentByName("alpha")?.description).toBe("old");
   });
 });
@@ -349,12 +350,12 @@ describe("deactivateAgent", () => {
     await expectVaultError(() => engine.deactivateAgent("missing"), ErrorCode.AGENT_NOT_FOUND);
   });
 
-  it("leaves the agent active and the tokens live when the audit write fails", () => {
+  it("leaves the agent active and the tokens live when the audit write fails", async () => {
     engine.registerAgent({ name: "alpha" });
     seedToken("alpha", "jti-1");
 
     failNextAuditInsert();
-    expect(() => engine.deactivateAgent("alpha")).toThrow("audit unavailable");
+    await expectUnwritten(() => engine.deactivateAgent("alpha"));
 
     expect(liveStore().getAgentByName("alpha")?.status).toBe("active");
     expect(engine.isTokenRevoked("jti-1")).toBe(false);
@@ -416,12 +417,12 @@ describe("activateAgent", () => {
     await expectVaultError(() => engine.activateAgent("missing"), ErrorCode.AGENT_NOT_FOUND);
   });
 
-  it("rolls the status write back when the audit write fails", () => {
+  it("rolls the status write back when the audit write fails", async () => {
     engine.registerAgent({ name: "alpha" });
     engine.deactivateAgent("alpha");
 
     failNextAuditInsert();
-    expect(() => engine.activateAgent("alpha")).toThrow("audit unavailable");
+    await expectUnwritten(() => engine.activateAgent("alpha"));
     expect(liveStore().getAgentByName("alpha")?.status).toBe("inactive");
   });
 });
@@ -508,7 +509,7 @@ describe("deleteAgent", () => {
     seedToken("alpha", "jti-1");
 
     failNextAuditInsert();
-    expect(() => engine.deleteAgent("alpha")).toThrow("audit unavailable");
+    await expectUnwritten(() => engine.deleteAgent("alpha"));
 
     expect(liveStore().getAgentByName("alpha")).toBeDefined();
     expect(engine.isTokenRevoked("jti-1")).toBe(false);
@@ -646,11 +647,11 @@ describe("createToken registration gate", () => {
     });
   });
 
-  it("leaves no issued-token row when the audit write fails", () => {
+  it("leaves no issued-token row when the audit write fails", async () => {
     engine.registerAgent({ name: "ghost" });
 
     failNextAuditInsert();
-    expect(() => engine.createToken("ghost", ["use"])).toThrow("audit unavailable");
+    await expectUnwritten(() => engine.createToken("ghost", ["use"]));
 
     expect(liveStore().listIssuedTokens()).toHaveLength(0);
   });
@@ -997,14 +998,14 @@ describe("the registry reads' vault.read rows", () => {
     ["listIssuedTokens", "list_tokens", () => engine.listIssuedTokens({ status: "all" }, CALLER)],
   ])(
     "%s throws the logger's error and returns nothing when its row cannot be written",
-    (_label, operation, read) => {
+    async (_label, operation, read) => {
       engine.registerAgent({ name: "ledger-bot" });
       failNextAuditInsert();
 
       let answer: unknown;
-      expect(() => {
+      await expectUnwritten(() => {
         answer = read();
-      }).toThrow("audit unavailable");
+      });
       expect(answer).toBeUndefined();
       expect(vaultReads(operation)).toEqual([]);
     },

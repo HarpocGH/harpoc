@@ -1,15 +1,17 @@
 import { createServer } from "node:http";
 import type { Server } from "node:http";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { AuditEventType, ErrorCode, SecretStatus } from "@harpoc/shared";
+import { agentSocketCaller, AuditEventType, ErrorCode, SecretStatus } from "@harpoc/shared";
 import type { OAuthProviderConfig } from "@harpoc/shared";
 import { VaultEngine } from "./vault-engine.js";
 import { registerAgents, registryOf } from "./__fixtures__/engine-seams.js";
+import { expectUnwritten, UNWRITTEN_TEXT } from "./__fixtures__/unwritten-row.js";
 import { STDIO_CONFIG } from "./injection/__fixtures__/mcp-downstream.js";
-import type { SqliteStore } from "./storage/sqlite-store.js";
+import { SqliteStore } from "./storage/sqlite-store.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -20,8 +22,6 @@ vi.mock("./crypto/argon2.js", async (importOriginal) =>
 // SQLite transaction as its audit row. These tests force the audit INSERT to
 // fail and assert the paired state write rolled back — and that the vault
 // stays healthy for a retry once the audit log is writable again.
-
-const RESOLUTION_FAILED = "the operation failed unexpectedly";
 
 let tempDir: string;
 let engine: VaultEngine;
@@ -103,9 +103,7 @@ describe("fail-closed audit: secret CRUD", () => {
   it("createSecret rolls back the insert when the audit write fails", async () => {
     failNextAuditInsert();
 
-    await expect(engine.createSecret({ name: "atomic-key", type: "api_key" })).rejects.toThrow(
-      "audit unavailable",
-    );
+    await expectUnwritten(() => engine.createSecret({ name: "atomic-key", type: "api_key" }));
 
     expect(engine.listSecrets()).toHaveLength(0);
     expect(auditCount(AuditEventType.SECRET_CREATE)).toBe(0);
@@ -124,7 +122,7 @@ describe("fail-closed audit: secret CRUD", () => {
       () => engine.setSecretValue("secret://pending-key", new Uint8Array(Buffer.from("v1"))),
       ErrorCode.INTERNAL_ERROR,
     );
-    expect(err.message).toBe(RESOLUTION_FAILED);
+    expect(err.message).toBe(UNWRITTEN_TEXT);
 
     expect((await engine.getSecretInfo("secret://pending-key")).status).toBe(SecretStatus.PENDING);
     // Successful rows only: the rolled-back attempt writes its own denial row.
@@ -147,7 +145,7 @@ describe("fail-closed audit: secret CRUD", () => {
       () => engine.rotateSecret("secret://rotate-key", new Uint8Array(Buffer.from("new-value"))),
       ErrorCode.INTERNAL_ERROR,
     );
-    expect(err.message).toBe(RESOLUTION_FAILED);
+    expect(err.message).toBe(UNWRITTEN_TEXT);
 
     expect((await engine.getSecretInfo("secret://rotate-key")).version).toBe(1);
     expect(Buffer.from(await engine.getSecretValue("secret://rotate-key")).toString()).toBe(
@@ -174,7 +172,7 @@ describe("fail-closed audit: secret CRUD", () => {
       () => engine.revokeSecret("secret://revoke-key"),
       ErrorCode.INTERNAL_ERROR,
     );
-    expect(err.message).toBe(RESOLUTION_FAILED);
+    expect(err.message).toBe(UNWRITTEN_TEXT);
 
     expect((await engine.getSecretInfo("secret://revoke-key")).status).toBe(SecretStatus.ACTIVE);
     // Successful rows only: the rolled-back attempt writes its own denial row.
@@ -200,7 +198,7 @@ describe("fail-closed audit: lazy expiry", () => {
       () => engine.getSecretValue("secret://expiring-key"),
       ErrorCode.INTERNAL_ERROR,
     );
-    expect(err.message).toBe(RESOLUTION_FAILED);
+    expect(err.message).toBe(UNWRITTEN_TEXT);
 
     expect(rawStatus(secretId)).toBe(SecretStatus.ACTIVE);
     expect(auditCount(AuditEventType.SECRET_EXPIRE)).toBe(0);
@@ -218,7 +216,7 @@ describe("fail-closed audit: lazy expiry", () => {
     liveStore().updateSecret(secretId, { expires_at: Date.now() - 1000 });
     failNextAuditInsert();
 
-    await expect(engine["getOAuthAccessToken"](secretId)).rejects.toThrow("audit unavailable");
+    await expectUnwritten(() => engine["getOAuthAccessToken"](secretId));
 
     expect(rawStatus(secretId)).toBe(SecretStatus.PENDING);
     expect(auditCount(AuditEventType.SECRET_EXPIRE)).toBe(0);
@@ -272,13 +270,13 @@ describe("fail-closed audit: policy and config writes", () => {
     await engine.createSecret({ name: "policy-key", type: "api_key" });
     failNextAuditInsert();
 
-    await expect(
+    await expectUnwritten(() =>
       engine.setInjectionPolicy(
         "secret://policy-key",
         { command_allowlist: [process.execPath] },
         { acknowledge_interpreters: true },
       ),
-    ).rejects.toThrow("audit unavailable");
+    );
 
     expect((await engine.getInjectionPolicy("secret://policy-key")).command_allowlist).toEqual([]);
     expect(auditCount(AuditEventType.POLICY_GRANT)).toBe(0);
@@ -299,14 +297,14 @@ describe("fail-closed audit: policy and config writes", () => {
     await engine.createSecret({ name: "mcp-key", type: "api_key" });
     failNextAuditInsert();
 
-    await expect(
+    await expectUnwritten(() =>
       engine.setMcpServerConfig("secret://mcp-key", {
         server_name: "test-mcp",
         transport: "http",
         protocol: "2025-11-25",
         url: "https://mcp.example.com/mcp",
       }),
-    ).rejects.toThrow("audit unavailable");
+    );
 
     expect(await engine.getMcpServerConfig("secret://mcp-key")).toBeUndefined();
     expect(auditCount(AuditEventType.POLICY_GRANT)).toBe(0);
@@ -322,9 +320,7 @@ describe("fail-closed audit: policy and config writes", () => {
     });
     failNextAuditInsert();
 
-    await expect(engine.deleteMcpServerConfig("secret://mcp-del")).rejects.toThrow(
-      "audit unavailable",
-    );
+    await expectUnwritten(() => engine.deleteMcpServerConfig("secret://mcp-del"));
 
     expect(await engine.getMcpServerConfig("secret://mcp-del")).toBeDefined();
     expect(auditCount(AuditEventType.POLICY_REVOKE)).toBe(0);
@@ -351,9 +347,7 @@ describe("fail-closed audit: policy and config writes", () => {
     if (pid === undefined) throw new Error("expected a live stdio downstream child");
     failNextAuditInsert();
 
-    await expect(engine.deleteMcpServerConfig("secret://mcp-live")).rejects.toThrow(
-      "audit unavailable",
-    );
+    await expectUnwritten(() => engine.deleteMcpServerConfig("secret://mcp-live"));
 
     expect(registryOf(engine).get(secretId)).toBeDefined();
     expect(() => process.kill(pid, 0)).not.toThrow();
@@ -366,9 +360,9 @@ describe("fail-closed audit: policy and config writes", () => {
     await engine.createSecret({ name: "conn-key", type: "api_key" });
     failNextAuditInsert();
 
-    await expect(
+    await expectUnwritten(() =>
       engine.setConnectionConfig("secret://conn-key", { database: { tls_mode: "require" } }),
-    ).rejects.toThrow("audit unavailable");
+    );
 
     expect(await engine.getConnectionConfig("secret://conn-key")).toBeUndefined();
     expect(auditCount(AuditEventType.POLICY_GRANT)).toBe(0);
@@ -379,9 +373,7 @@ describe("fail-closed audit: policy and config writes", () => {
     await engine.setConnectionConfig("secret://conn-del", { database: { tls_mode: "require" } });
     failNextAuditInsert();
 
-    await expect(engine.deleteConnectionConfig("secret://conn-del")).rejects.toThrow(
-      "audit unavailable",
-    );
+    await expectUnwritten(() => engine.deleteConnectionConfig("secret://conn-del"));
 
     expect(await engine.getConnectionConfig("secret://conn-del")).toBeDefined();
     expect(auditCount(AuditEventType.POLICY_REVOKE)).toBe(0);
@@ -392,12 +384,12 @@ describe("fail-closed audit: policy and config writes", () => {
     const secretId = await engine.resolveSecretId("secret://acl-key");
     failNextAuditInsert();
 
-    expect(() =>
+    await expectUnwritten(() =>
       engine.grantPolicy(
         { secretId, principalType: "agent", principalId: "agent-1", permissions: ["read"] },
         "admin",
       ),
-    ).toThrow("audit unavailable");
+    );
 
     expect(engine.listPolicies(secretId)).toHaveLength(0);
     expect(auditCount(AuditEventType.POLICY_GRANT)).toBe(0);
@@ -412,7 +404,7 @@ describe("fail-closed audit: policy and config writes", () => {
     );
     failNextAuditInsert();
 
-    expect(() => engine.revokePolicy(policy.id)).toThrow("audit unavailable");
+    await expectUnwritten(() => engine.revokePolicy(policy.id));
 
     expect(engine.listPolicies(secretId)).toHaveLength(1);
     expect(auditCount(AuditEventType.POLICY_REVOKE)).toBe(0);
@@ -420,10 +412,10 @@ describe("fail-closed audit: policy and config writes", () => {
 });
 
 describe("fail-closed audit: tokens, OAuth flow, password change", () => {
-  it("createToken rolls back the issued-token row when the audit write fails", () => {
+  it("createToken rolls back the issued-token row when the audit write fails", async () => {
     failNextAuditInsert();
 
-    expect(() => engine.createToken("user-1", ["read"])).toThrow("audit unavailable");
+    await expectUnwritten(() => engine.createToken("user-1", ["read"]));
 
     expect(engine.listIssuedTokens({ status: "all" })).toHaveLength(0);
     expect(auditCount(AuditEventType.TOKEN_CREATE)).toBe(0);
@@ -438,7 +430,7 @@ describe("fail-closed audit: tokens, OAuth flow, password change", () => {
     const jti = engine.verifyToken(token).jti;
     failNextAuditInsert();
 
-    expect(() => engine.revokeToken(jti)).toThrow("audit unavailable");
+    await expectUnwritten(() => engine.revokeToken(jti));
 
     expect(() => engine.verifyToken(token)).not.toThrow();
     expect(auditCount(AuditEventType.TOKEN_REVOKE)).toBe(0);
@@ -502,9 +494,7 @@ describe("fail-closed audit: tokens, OAuth flow, password change", () => {
   it("createOAuthSecret rolls the base row back when the audit write fails", async () => {
     failNextAuditInsert();
 
-    await expect(engine.createOAuthSecret("oauth-audit", providerConfig())).rejects.toThrow(
-      "audit unavailable",
-    );
+    await expectUnwritten(() => engine.createOAuthSecret("oauth-audit", providerConfig()));
 
     // Same rollback shape as the OAuth-row failure: nothing durable survives.
     // Successful rows only: the rolled-back attempt writes its own denial row.
@@ -523,9 +513,9 @@ describe("fail-closed audit: tokens, OAuth flow, password change", () => {
     const { secretId } = await engine.createOAuthSecret("oauth-flow", providerConfig());
     failNextAuditInsert();
 
-    await expect(
+    await expectUnwritten(() =>
       engine.completeOAuthFlow(secretId, "access-token", "refresh-token", Date.now() + 3600_000),
-    ).rejects.toThrow("audit unavailable");
+    );
 
     expect(rawStatus(secretId)).toBe(SecretStatus.PENDING);
     expect(liveStore().getOAuthToken(secretId)?.access_token_encrypted).toBeNull();
@@ -546,7 +536,7 @@ describe("fail-closed audit: tokens, OAuth flow, password change", () => {
     const before = liveStore().getOAuthToken(secretId);
     failNextAuditInsert();
 
-    await expect(engine.refreshOAuthToken(secretId)).rejects.toThrow("audit unavailable");
+    await expectUnwritten(() => engine.refreshOAuthToken(secretId));
 
     const after = liveStore().getOAuthToken(secretId);
     expect(Buffer.from(after?.access_token_encrypted ?? new Uint8Array())).toEqual(
@@ -571,9 +561,7 @@ describe("fail-closed audit: tokens, OAuth flow, password change", () => {
     });
     failNextAuditInsert();
 
-    await expect(engine.changePassword("password", "newpassword1")).rejects.toThrow(
-      "audit unavailable",
-    );
+    await expectUnwritten(() => engine.changePassword("password", "newpassword1"));
 
     expect(auditCount(AuditEventType.VAULT_PASSWORD_CHANGE)).toBe(0);
 
@@ -608,4 +596,465 @@ describe("fail-closed audit: tokens, OAuth flow, password change", () => {
       await engine3.destroy();
     }
   });
+});
+
+describe("fail-closed audit: every row a method writes outside the use path", () => {
+  const CERTS = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "certs");
+  const cert = (name: string): string => readFileSync(join(CERTS, name), "utf8");
+  const CSR = "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n";
+  const HANDLE = "secret://row-key";
+  const value = (text: string): Uint8Array => new Uint8Array(Buffer.from(text));
+  const MCP_HTTP = {
+    server_name: "test-mcp",
+    transport: "http",
+    protocol: "2025-11-25",
+    url: "https://mcp.example.com/mcp",
+  } as const;
+  const DATABASE = { database: { tls_mode: "require" } } as const;
+  const PROXY_CA = {
+    certPem: cert("proxy-ca-intermediate.pem"),
+    keyPem: cert("proxy-ca-intermediate-key.pem"),
+    rootPem: cert("proxy-ca-root.pem"),
+    hosts: ["api.github.com"],
+  };
+
+  let fresh: VaultEngine | undefined;
+
+  afterEach(async () => {
+    await fresh?.destroy();
+    fresh = undefined;
+  });
+
+  type Call = () => unknown;
+
+  async function keySecret(withValue = true): Promise<string> {
+    await engine.createSecret({
+      name: "row-key",
+      type: "api_key",
+      ...(withValue ? { value: value("v1") } : {}),
+    });
+    return engine.resolveSecretId(HANDLE);
+  }
+
+  async function oauthSecret(): Promise<string> {
+    return (await engine.createOAuthSecret("row-oauth", providerConfig())).secretId;
+  }
+
+  async function certificate(): Promise<string> {
+    return (
+      await engine.importCertificate("row-cert", cert("rsa-key.pem"), {
+        certificatePem: cert("rsa-cert.pem"),
+      })
+    ).secretId;
+  }
+
+  function tableRows(tables: readonly string[]): unknown[] {
+    return tables.map((table) => liveStore().db.prepare(`SELECT * FROM ${table}`).all());
+  }
+
+  const METHODS: {
+    method: string;
+    tables?: readonly string[];
+    arrange: () => Call | Promise<Call>;
+  }[] = [
+    {
+      method: "initVault",
+      arrange: () => {
+        const other = new VaultEngine({
+          dbPath: join(tempDir, "fresh.vault.db"),
+          sessionPath: join(tempDir, "fresh-session.json"),
+        });
+        fresh = other;
+        return () => other.initVault("password");
+      },
+    },
+    {
+      method: "unlock",
+      arrange: async () => {
+        await engine.lock();
+        return () => engine.unlock("password");
+      },
+    },
+    {
+      method: "unlockWithKey",
+      arrange: async () => {
+        const key = await engine.enrollUnlockKey();
+        await engine.lock();
+        return () => engine.unlockWithKey(key);
+      },
+    },
+    { method: "lock", arrange: () => () => engine.lock() },
+    {
+      method: "createSecret",
+      tables: ["secrets"],
+      arrange: () => () => engine.createSecret({ name: "row-key", type: "api_key" }),
+    },
+    {
+      method: "getSecretInfo",
+      arrange: async () => {
+        await keySecret();
+        return () => engine.getSecretInfo(HANDLE);
+      },
+    },
+    {
+      method: "getSecretValue",
+      arrange: async () => {
+        await keySecret();
+        return () => engine.getSecretValue(HANDLE);
+      },
+    },
+    {
+      method: "resolveSecretId",
+      arrange: () => () => engine.resolveSecretId("secret://absent"),
+    },
+    { method: "listSecrets", arrange: () => () => engine.listSecrets() },
+    {
+      method: "setSecretValue",
+      tables: ["secrets"],
+      arrange: async () => {
+        await keySecret(false);
+        return () => engine.setSecretValue(HANDLE, value("v1"));
+      },
+    },
+    {
+      method: "rotateSecret",
+      tables: ["secrets"],
+      arrange: async () => {
+        await keySecret();
+        return () => engine.rotateSecret(HANDLE, value("v2"));
+      },
+    },
+    { method: "secretNameTaken", arrange: () => () => engine.secretNameTaken("row-key") },
+    {
+      method: "refuseTakenSecretName",
+      arrange: () => () => engine.refuseTakenSecretName("row-key"),
+    },
+    {
+      method: "revokeSecret",
+      tables: ["secrets"],
+      arrange: async () => {
+        await keySecret();
+        return () => engine.revokeSecret(HANDLE);
+      },
+    },
+    {
+      method: "listAgentSocketIdentities",
+      arrange: () => () => engine.listAgentSocketIdentities(agentSocketCaller("agent-1"), null),
+    },
+    {
+      method: "setInjectionPolicy",
+      tables: ["injection_policies"],
+      arrange: async () => {
+        await keySecret();
+        return () => engine.setInjectionPolicy(HANDLE, { host_allowlist: ["db.example.com"] });
+      },
+    },
+    {
+      method: "getInjectionPolicy",
+      arrange: async () => {
+        await keySecret();
+        return () => engine.getInjectionPolicy(HANDLE);
+      },
+    },
+    {
+      method: "setMcpServerConfig",
+      tables: ["mcp_servers"],
+      arrange: async () => {
+        await keySecret();
+        return () => engine.setMcpServerConfig(HANDLE, MCP_HTTP);
+      },
+    },
+    {
+      method: "getMcpServerConfig",
+      arrange: async () => {
+        await keySecret();
+        await engine.setMcpServerConfig(HANDLE, MCP_HTTP);
+        return () => engine.getMcpServerConfig(HANDLE);
+      },
+    },
+    {
+      method: "deleteMcpServerConfig",
+      tables: ["mcp_servers"],
+      arrange: async () => {
+        await keySecret();
+        await engine.setMcpServerConfig(HANDLE, MCP_HTTP);
+        return () => engine.deleteMcpServerConfig(HANDLE);
+      },
+    },
+    {
+      method: "setConnectionConfig",
+      tables: ["connection_configs"],
+      arrange: async () => {
+        await keySecret();
+        return () => engine.setConnectionConfig(HANDLE, DATABASE);
+      },
+    },
+    {
+      method: "getConnectionConfig",
+      arrange: async () => {
+        await keySecret();
+        await engine.setConnectionConfig(HANDLE, DATABASE);
+        return () => engine.getConnectionConfig(HANDLE);
+      },
+    },
+    {
+      method: "deleteConnectionConfig",
+      tables: ["connection_configs"],
+      arrange: async () => {
+        await keySecret();
+        await engine.setConnectionConfig(HANDLE, DATABASE);
+        return () => engine.deleteConnectionConfig(HANDLE);
+      },
+    },
+    {
+      method: "createOAuthSecret",
+      tables: ["secrets", "oauth_tokens"],
+      arrange: () => () => engine.createOAuthSecret("row-oauth", providerConfig()),
+    },
+    {
+      method: "completeOAuthFlow",
+      tables: ["secrets", "oauth_tokens"],
+      arrange: async () => {
+        const secretId = await oauthSecret();
+        return () => engine.completeOAuthFlow(secretId, "access", "refresh");
+      },
+    },
+    {
+      method: "getOAuthTokenStatus",
+      arrange: async () => {
+        const secretId = await oauthSecret();
+        return () => engine.getOAuthTokenStatus(secretId);
+      },
+    },
+    {
+      method: "getExpiringOAuthTokenStatuses",
+      arrange: () => () => engine.getExpiringOAuthTokenStatuses(3600_000),
+    },
+    {
+      method: "importCertificate",
+      tables: ["secrets", "certificates"],
+      arrange: () => () =>
+        engine.importCertificate("row-cert", cert("rsa-key.pem"), {
+          certificatePem: cert("rsa-cert.pem"),
+        }),
+    },
+    {
+      method: "updateCertificate",
+      tables: ["secrets", "certificates"],
+      arrange: async () => {
+        const { secretId } = await engine.importCertificate("row-cert", cert("rsa-key.pem"), {
+          csrPem: CSR,
+          subject: "CN=row.example.com",
+        });
+        return () => engine.updateCertificate(secretId, cert("rsa-cert.pem"));
+      },
+    },
+    {
+      method: "getCertificateStatus",
+      arrange: async () => {
+        const secretId = await certificate();
+        return () => engine.getCertificateStatus(secretId);
+      },
+    },
+    {
+      method: "getCertificatePem",
+      arrange: async () => {
+        const secretId = await certificate();
+        return () => engine.getCertificatePem(secretId);
+      },
+    },
+    {
+      method: "getCertificatePrivateKey",
+      arrange: async () => {
+        const secretId = await certificate();
+        return () => engine.getCertificatePrivateKey(secretId);
+      },
+    },
+    {
+      method: "getAcmeAccount",
+      arrange: async () => {
+        const { secretId } = await engine.importCertificate("row-cert", cert("rsa-key.pem"), {
+          certificatePem: cert("rsa-cert.pem"),
+          acmeIssued: true,
+          acmeAccountJson: JSON.stringify({ privateKeyPem: "k", accountUrl: "u" }),
+        });
+        return () => engine.getAcmeAccount(secretId);
+      },
+    },
+    {
+      method: "getExpiringCertificateStatuses",
+      arrange: () => () => engine.getExpiringCertificateStatuses(),
+    },
+    {
+      method: "auditGovernanceRefusal",
+      arrange: () => () => engine.auditGovernanceRefusal(undefined, "registerAgent"),
+    },
+    {
+      method: "auditScopeRefusal",
+      arrange: () => () => engine.auditScopeRefusal(undefined, "GET /api/v1/secrets", "permission"),
+    },
+    {
+      method: "auditProxyRefusal",
+      arrange: () => () =>
+        engine.auditProxyRefusal(undefined, "CONNECT api.example.com:443", ErrorCode.ACCESS_DENIED),
+    },
+    {
+      method: "registerAgent",
+      tables: ["agents"],
+      arrange: () => () => engine.registerAgent({ name: "alpha" }),
+    },
+    { method: "getAgent", arrange: () => () => engine.getAgent("agent-1") },
+    { method: "listAgents", arrange: () => () => engine.listAgents() },
+    {
+      method: "updateAgent",
+      tables: ["agents"],
+      arrange: () => () => engine.updateAgent("agent-1", { description: "new" }),
+    },
+    {
+      method: "activateAgent",
+      tables: ["agents"],
+      arrange: () => {
+        engine.deactivateAgent("agent-1");
+        return () => engine.activateAgent("agent-1");
+      },
+    },
+    {
+      method: "deactivateAgent",
+      tables: ["agents", "issued_tokens", "revoked_tokens"],
+      arrange: () => {
+        engine.createToken("agent-1", ["read"]);
+        return () => engine.deactivateAgent("agent-1");
+      },
+    },
+    {
+      method: "deleteAgent",
+      tables: ["agents", "issued_tokens", "revoked_tokens", "access_policies"],
+      arrange: () => {
+        engine.createToken("agent-1", ["read"]);
+        return () => engine.deleteAgent("agent-1");
+      },
+    },
+    {
+      method: "grantPolicy",
+      tables: ["access_policies"],
+      arrange: async () => {
+        const secretId = await keySecret();
+        return () =>
+          engine.grantPolicy(
+            { secretId, principalType: "agent", principalId: "agent-1", permissions: ["read"] },
+            "admin",
+          );
+      },
+    },
+    {
+      method: "revokePolicy",
+      tables: ["access_policies"],
+      arrange: async () => {
+        const secretId = await keySecret();
+        const policy = engine.grantPolicy(
+          { secretId, principalType: "agent", principalId: "agent-1", permissions: ["read"] },
+          "admin",
+        );
+        return () => engine.revokePolicy(policy.id);
+      },
+    },
+    { method: "listPolicies", arrange: () => () => engine.listPolicies() },
+    {
+      method: "setAgentPermissions",
+      tables: ["access_policies"],
+      arrange: async () => {
+        const secretId = await keySecret();
+        return () => engine.setAgentPermissions("agent-1", secretId, ["use"], undefined, "admin");
+      },
+    },
+    { method: "listAgentPolicies", arrange: () => () => engine.listAgentPolicies("agent-1") },
+    { method: "queryAudit", arrange: () => () => engine.queryAudit() },
+    {
+      method: "auditServerStart",
+      arrange: () => () => engine.auditServerStart({ transport: "rest", tokenless: false }),
+    },
+    {
+      method: "auditServerStop",
+      arrange: () => () =>
+        engine.auditServerStop({
+          transport: "rest",
+          tokenless: false,
+          uptimeMs: 1,
+          trigger: "SIGTERM",
+        }),
+    },
+    {
+      method: "auditCertRenewFailure",
+      arrange: async () => {
+        const secretId = await certificate();
+        return () => engine.auditCertRenewFailure(secretId, new Error("renewal"));
+      },
+    },
+    { method: "getAuditChainTail", arrange: () => () => engine.getAuditChainTail() },
+    { method: "verifyAuditChain", arrange: () => () => engine.verifyAuditChain() },
+    {
+      method: "createToken",
+      tables: ["issued_tokens"],
+      arrange: () => () => engine.createToken("user-1", ["read"]),
+    },
+    {
+      method: "revokeToken",
+      tables: ["issued_tokens", "revoked_tokens"],
+      arrange: () => {
+        const { jti } = engine.verifyToken(engine.createToken("user-1", ["read"]));
+        return () => engine.revokeToken(jti);
+      },
+    },
+    { method: "listIssuedTokens", arrange: () => () => engine.listIssuedTokens() },
+    {
+      method: "changePassword",
+      tables: ["vault_meta"],
+      arrange: () => () => engine.changePassword("password", "newpassword1"),
+    },
+    {
+      method: "revokeUnlockKey",
+      tables: ["vault_meta"],
+      arrange: async () => {
+        await engine.enrollUnlockKey();
+        return () => engine.revokeUnlockKey();
+      },
+    },
+    { method: "unlockKeyStatus", arrange: () => () => engine.unlockKeyStatus() },
+    {
+      method: "backupToDirectory",
+      arrange: () => () => engine.backupToDirectory(tempDir, { keep: 1, label: "backup" }),
+    },
+    {
+      method: "backupToFile",
+      arrange: () => () => engine.backupToFile(join(tempDir, "row-copy.db")),
+    },
+    {
+      method: "createProxyCa",
+      tables: ["secrets", "certificates", "vault_meta"],
+      arrange: () => () => engine.createProxyCa(PROXY_CA),
+    },
+    {
+      method: "loadProxyCa",
+      arrange: async () => {
+        await engine.createProxyCa(PROXY_CA);
+        return () => engine.loadProxyCa();
+      },
+    },
+    { method: "proxyCaCertificate", arrange: () => () => engine.proxyCaCertificate() },
+  ];
+
+  it.each(METHODS)(
+    "$method answers INTERNAL_ERROR with the fixed text when its row cannot be written, its own tables unchanged",
+    async ({ tables = [], arrange }) => {
+      const call = await arrange();
+      const before = tableRows(tables);
+      vi.spyOn(SqliteStore.prototype, "insertAuditEvent").mockImplementation(() => {
+        throw new Error("audit unavailable");
+      });
+
+      await expectUnwritten(call);
+
+      expect(tableRows(tables)).toStrictEqual(before);
+    },
+  );
 });

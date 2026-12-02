@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import { VaultEngine } from "./vault-engine.js";
+import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -111,7 +112,7 @@ describe("auditServerStart", () => {
     );
   });
 
-  it("propagates a failed audit write instead of swallowing it (fail-closed)", () => {
+  it("propagates a failed audit write instead of swallowing it (fail-closed)", async () => {
     const store = (engine as unknown as { store: { insertAuditEvent: () => number } }).store;
     const original = store.insertAuditEvent;
     store.insertAuditEvent = () => {
@@ -119,9 +120,7 @@ describe("auditServerStart", () => {
     };
 
     try {
-      expect(() => engine.auditServerStart({ transport: "stdio", tokenless: true })).toThrow(
-        "audit log unwritable",
-      );
+      await expectUnwritten(() => engine.auditServerStart({ transport: "stdio", tokenless: true }));
     } finally {
       store.insertAuditEvent = original;
     }
