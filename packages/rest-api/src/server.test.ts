@@ -60,6 +60,8 @@ vi.mock("@hono/node-server", () => ({ serve: serveSpy }));
 import { startServer } from "./server.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
+const MARKER = "zq-foreign-text-marker";
+
 function emitListenerError(err: Error): void {
   for (const listener of bind.persistent.get("error") ?? []) listener(err);
 }
@@ -189,6 +191,20 @@ describe("startServer", () => {
     expect(auditServerStart).not.toHaveBeenCalled();
   });
 
+  it("a bind refused with a code off the list is INVALID_INPUT naming the address (unknown error), the code nowhere, no details", async () => {
+    const engine = { getState: () => VaultState.UNLOCKED, auditServerStart: vi.fn() } as never;
+    bind.failure = Object.assign(new Error(MARKER), { code: MARKER, syscall: "listen" });
+
+    const err = await expectVaultError(
+      () => startServer({ engine, port: 4100 }),
+      ErrorCode.INVALID_INPUT,
+    );
+    expectAbsent(err.message, MARKER, "the message");
+    expect(err.message).toBe("REST API: cannot listen on 127.0.0.1:4100 (unknown error)");
+    expect(err.details).toBeUndefined();
+    expect(err.cause).toBeUndefined();
+  });
+
   it("an accept error after the bind is handed to onListenerError once, INTERNAL_ERROR naming the address the bind reported and the errno, never node's text, details.errno", async () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     const engine = { getState: () => VaultState.UNLOCKED, auditServerStart: vi.fn() } as never;
@@ -226,6 +242,22 @@ describe("startServer", () => {
     expect(err.code).toBe(ErrorCode.INTERNAL_ERROR);
     expect(err.message).toBe("REST API: the listener on 127.0.0.1:4100 failed (unknown error)");
     expect(err.details).toBeUndefined();
+  });
+
+  it("a listener error with a code off the list is handed to onListenerError naming the address (unknown error), the code nowhere, no details", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const engine = { getState: () => VaultState.UNLOCKED, auditServerStart: vi.fn() } as never;
+    const onListenerError = vi.fn<(err: VaultError) => void>();
+
+    await startServer({ engine, port: 4100, onListenerError });
+    emitListenerError(Object.assign(new Error(MARKER), { code: MARKER }));
+
+    expect(onListenerError).toHaveBeenCalledTimes(1);
+    const err = onListenerError.mock.calls[0]?.[0] as VaultError;
+    expectAbsent(err.message, MARKER, "the message");
+    expect(err.message).toBe("REST API: the listener on 127.0.0.1:4100 failed (unknown error)");
+    expect(err.details).toBeUndefined();
+    expect(err.cause).toBeUndefined();
   });
 
   it("with the bound server's address() throwing after the bind, a listener error's call throws nothing and onListenerError receives once the message naming the address taken at the bind", async () => {

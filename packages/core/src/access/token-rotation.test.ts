@@ -4,6 +4,7 @@ import {
   chmodSync,
   chownSync,
   existsSync,
+  fsyncSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -38,8 +39,14 @@ vi.mock("../crypto/argon2.js", async (importOriginal) =>
   (await import("../__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
 );
 
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, fsyncSync: vi.fn(actual.fsyncSync) };
+});
+
 /** Half of the specs' default 10-minute lifetime: the re-mint delay. */
 const HALF = 300_000;
+const MARKER = "zq-foreign-text-marker";
 
 type OnError = NonNullable<TokenRotationSchedulerOptions["onError"]>;
 type OnRotate = NonNullable<TokenRotationSchedulerOptions["onRotate"]>;
@@ -491,6 +498,24 @@ describe("writeTokenFile", () => {
 
     expectAbsent(err.message, token);
     expect(err.message).toBe(`could not write the token file ${file} (ENOENT)`);
+  });
+
+  it("a write that fails with an unlisted code reads unknown error, never the error's text", async () => {
+    const consumer = consumerDir("bot");
+    const file = join(consumer, "token.jwt");
+    vi.mocked(fsyncSync).mockImplementationOnce(() => {
+      throw Object.assign(new Error(MARKER), { code: MARKER });
+    });
+
+    const err = await expectVaultError(
+      () => writeTokenFile(file, fakeJwt("jti-1")),
+      ErrorCode.FILE_IO_ERROR,
+    );
+
+    expectAbsent(err.message, MARKER);
+    expect(err.message).toBe(`could not write the token file ${file} (unknown error)`);
+    expect([err.details, err.cause]).toEqual([undefined, undefined]);
+    expect(readdirSync(consumer)).toEqual([]);
   });
 
   // POSIX: on win32 the mode bits are not the file's access control (statSync reports 0o666).

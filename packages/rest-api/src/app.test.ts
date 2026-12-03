@@ -3,9 +3,11 @@ import { ErrorCode, VaultError, VaultState, HARPOC_VERSION } from "@harpoc/share
 import type { VaultApiToken } from "@harpoc/shared";
 import { OAuthManager, defaultOpenBrowser } from "@harpoc/oauth-proxy";
 import { createApp, createDefaultOAuthManager } from "./app.js";
-import { silenceAuditLines } from "@harpoc/test-utils";
+import { expectAbsent, silenceAuditLines } from "@harpoc/test-utils";
 
 silenceAuditLines();
+
+const MARKER = "zq-foreign-text-marker";
 
 const MOCK_TOKEN: VaultApiToken = {
   sub: "test-agent",
@@ -489,18 +491,32 @@ describe("createDefaultOAuthManager", () => {
     expect(internals.openBrowser).not.toBe(defaultOpenBrowser);
   });
 
-  it("reports a background flow failure on stderr", () => {
+  it("reports a background flow failure on stderr: fixed words for a plain Error, a VaultError's own message", () => {
     const manager = createDefaultOAuthManager(createMockEngine() as never);
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
     const internals = manager as unknown as {
       onBackgroundFlowError: (secretId: string, err: unknown) => void;
     };
-    internals.onBackgroundFlowError("secret-1", new Error("provider offline"));
-
-    expect(errorSpy).toHaveBeenCalledWith(
-      "[harpoc] OAuth background flow failed (secret-1): provider offline",
-    );
-    errorSpy.mockRestore();
+    try {
+      internals.onBackgroundFlowError("secret-1", new Error(MARKER));
+      internals.onBackgroundFlowError(
+        "secret-1",
+        Object.assign(new Error(MARKER), { code: "EADDRINUSE" }),
+      );
+      internals.onBackgroundFlowError(
+        "secret-1",
+        new VaultError(ErrorCode.OAUTH_FLOW_FAILED, "the flow's own words"),
+      );
+      const lines = errorSpy.mock.calls.map(([line]) => String(line));
+      for (const line of lines) expectAbsent(line, MARKER, "the stderr line");
+      expect(lines).toEqual([
+        "[harpoc] OAuth background flow failed (secret-1): the flow failed unexpectedly",
+        "[harpoc] OAuth background flow failed (secret-1): the flow failed unexpectedly (EADDRINUSE)",
+        "[harpoc] OAuth background flow failed (secret-1): the flow's own words",
+      ]);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

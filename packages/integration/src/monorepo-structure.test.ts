@@ -1,8 +1,11 @@
+import * as dns from "node:dns";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { getSystemErrorMap } from "node:util";
 import { beforeAll, describe, expect, it } from "vitest";
+import { ERRNO_CODES } from "@harpoc/shared";
 import { describeBuildOutput, getPkgRoot } from "@harpoc/test-utils";
 
 const pkgRoot = getPkgRoot(import.meta.url);
@@ -539,6 +542,17 @@ describe("the base lib is ES2022 without DOM", () => {
     });
   });
 
+  it("shared's written errno list is node's own", () => {
+    const nodeCodes = new Set([
+      ...[...getSystemErrorMap().values()].map(([name]) => name),
+      ...Object.values(dns as Record<string, unknown>).filter(
+        (value): value is string => typeof value === "string",
+      ),
+      "UNKNOWN",
+    ]);
+    expect(new Set(ERRNO_CODES)).toEqual(nodeCodes);
+  });
+
   it("eslint.config.js refuses .not.toContain(<name>) in test files for every constant name the redaction sweep checks for absence", async () => {
     type FlatConfig = { files?: unknown; ignores?: unknown; rules?: Record<string, unknown> };
     const { default: configs } = (await import(
@@ -778,6 +792,21 @@ describe("no third-party crypto library beside argon2", () => {
   });
 });
 
+function productSources(packages: readonly string[]): string[] {
+  return packages.flatMap((pkg) => {
+    const srcDir = resolve(monorepoRoot, "packages", pkg, "src");
+    if (!existsSync(srcDir)) return [];
+    return readdirSync(srcDir, { recursive: true, encoding: "utf8" })
+      .map((path) => `packages/${pkg}/src/${path.split(sep).join("/")}`)
+      .filter(
+        (path) =>
+          /\.tsx?$/.test(path) &&
+          !/\.test\.tsx?$/.test(path) &&
+          !path.split("/").includes("__fixtures__"),
+      );
+  });
+}
+
 const OUTSIDE_PART_SITES = [
   "packages/core/src/injection/output-sanitizer.ts",
   "packages/shared/src/error-text.ts",
@@ -785,18 +814,7 @@ const OUTSIDE_PART_SITES = [
 
 describe("an error text's outside part", () => {
   it("outsidePart is called by core's sanitizer alone", () => {
-    const sources = WORKSPACE.flatMap((pkg) => {
-      const srcDir = resolve(monorepoRoot, "packages", pkg, "src");
-      if (!existsSync(srcDir)) return [];
-      return readdirSync(srcDir, { recursive: true, encoding: "utf8" })
-        .map((path) => `packages/${pkg}/src/${path.split(sep).join("/")}`)
-        .filter(
-          (path) =>
-            /\.tsx?$/.test(path) &&
-            !/\.test\.tsx?$/.test(path) &&
-            !path.split("/").includes("__fixtures__"),
-        );
-    });
+    const sources = productSources(WORKSPACE);
     const callers = sources
       .filter((path) =>
         /(?<![\w$.])outsidePart(?![\w$])/.test(
@@ -806,5 +824,294 @@ describe("an error text's outside part", () => {
       .sort();
     expect(callers).toContain("packages/core/src/injection/output-sanitizer.ts");
     expect(callers.filter((path) => !OUTSIDE_PART_SITES.includes(path))).toEqual([]);
+  });
+});
+
+const ERROR_TEXT_PACKAGES = [
+  "shared",
+  "core",
+  "sdk",
+  "rest-api",
+  "mcp-server",
+  "cli",
+  "egress-proxy",
+  "oauth-proxy",
+  "cert-manager",
+];
+const ERROR_BINDING = "(?:err|error|e|cause|failure|reason)";
+const ERROR_TEXT_READ = new RegExp(
+  `\\.(?:message|stack)(?![\\w$])|(?<![\\w$.])String\\(\\s*${ERROR_BINDING}\\s*\\)`,
+  "g",
+);
+const STRINGIFIED_BINDING = new RegExp(
+  `(?<![\\w$.]|[\\w$)\\]]\\s*[([]\\s*|,\\s*|[!=]==?\\s*|\\btypeof\\s+)${ERROR_BINDING}(?![\\w$]|\\s*(?:\\??\\.|[[(]|[!=]==?|instanceof\\b))`,
+  "g",
+);
+
+/**
+ * The lines of a stripped source that read a caught error's text, trimmed, in order: a `.message`
+ * or `.stack`, `String(<binding>)`, or a binding a template's `${…}` may stringify — a binding as
+ * a member's object, a call's argument, an index or a comparison's operand puts no text there.
+ */
+function errorTextReads(code: string): string[] {
+  const offsets = [...code.matchAll(ERROR_TEXT_READ)].map((match) => match.index);
+  for (const open of code.matchAll(/\$\{/g)) {
+    const from = open.index + 2;
+    let depth = 1;
+    let to = from;
+    for (; to < code.length && depth > 0; to++) {
+      if (code.charAt(to) === "{") depth++;
+      else if (code.charAt(to) === "}") depth--;
+    }
+    for (const match of code.slice(from, to - 1).matchAll(STRINGIFIED_BINDING)) {
+      offsets.push(from + match.index);
+    }
+  }
+  const lines = new Set(offsets.map((offset) => code.slice(0, offset).split("\n").length - 1));
+  return code.split("\n").flatMap((line, index) => (lines.has(index) ? [line.trim()] : []));
+}
+
+const ERROR_TEXT_READS: Record<string, readonly string[]> = {
+  "packages/cli/src/commands/oauth/connect.ts": [
+    "printJson({ handle: result.handle, status: result.status, message: result.message });",
+  ],
+  "packages/cli/src/commands/proxy/ca.ts": [
+    'const reason = err instanceof VaultError ? err.message : "";',
+    "throw VaultError.invalidInput(`${JSON.stringify(entry)}${reason}`);",
+  ],
+  "packages/cli/src/commands/secret/use.ts": ["message: options.message,"],
+  "packages/cli/src/commands/server.ts": ["console.error(read.message.trimEnd());"],
+  "packages/cli/src/commands/ssh-agent/status.ts": [
+    "`${listingFailure((err as NodeJS.ErrnoException).code)}${runtimeDir}`,",
+  ],
+  "packages/cli/src/utils/agent-probe.ts": [
+    "return this.message.length - this.offset;",
+    "return this.message.readUInt8(this.offset++);",
+    "const value = this.message.readUInt32BE(this.offset);",
+    "const value = this.message.subarray(this.offset, this.offset + length);",
+  ],
+  "packages/cli/src/utils/output.ts": [
+    "console.error(JSON.stringify({ error: err.code, message: err.message }));",
+    "return err.message;",
+    "return err.message;",
+    "return `${err.code}${err.message}`;",
+  ],
+  "packages/cli/src/utils/proxy-ca.ts": [
+    'const expiredAt = EXPIRED_AT.exec(err.message)?.[1] ?? "";',
+  ],
+  "packages/cli/src/utils/rest-mode.ts": [
+    'throw VaultError.invalidInput(read.message.replace("", "").trimEnd());',
+  ],
+  "packages/cli/src/utils/vault-loader.ts": ["console.error(`${error.message}`);", "`${reason}`,"],
+  "packages/core/src/access/agent-registry.ts": [
+    'return issues.map((issue) => `${issue.path.map(String).join("")}${issue.message}`).join("");',
+  ],
+  "packages/core/src/injection/database-injector.ts": [
+    'return err instanceof Error ? err.message : "";',
+  ],
+  "packages/core/src/injection/error-pass.ts": [
+    "const message = renderVaultText(record.message, call);",
+  ],
+  "packages/core/src/injection/http-injector.ts": [
+    "const message = err.message.toLowerCase();",
+    'const causeMessage = cause?.message?.toLowerCase() ?? "";',
+  ],
+  "packages/core/src/injection/mail/smtp-client.ts": ["channel.write(dotStuff(opts.message));"],
+  "packages/core/src/injection/mcp-injector.ts": [
+    "return VaultError.mcpProtocolError(server, outside(err.message, [valueStr]));",
+    "return VaultError.mcpProtocolError(server, outside(err.message, [valueStr]));",
+    "const detail = err instanceof Error ? outside(err.message, [valueStr]) : undefined;",
+    "return outside(err.message, [valueStr]);",
+  ],
+  "packages/core/src/injection/mcp-stdio-transport.ts": [
+    "this.onerror?.(err instanceof Error ? err : new Error(String(err)));",
+  ],
+  "packages/core/src/injection/output-sanitizer.ts": [
+    "const message = redactValuesTracked(err.message, values);",
+  ],
+  "packages/core/src/injection/smtp-injector.ts": ["message: assembled.message,"],
+  "packages/core/src/injection/ssh-agent/index.ts": [
+    "vaultText`${errnoToken((err as NodeJS.ErrnoException | null | undefined)?.code)}`,",
+  ],
+  "packages/core/src/injection/websocket-injector.ts": [
+    "sent: action.message !== undefined ? 1 : 0,",
+    "if (action.message !== undefined) {",
+    "ws.send(action.message);",
+  ],
+  "packages/core/src/injection/win32-job-wrapper.ts": [
+    ': vaultText`${token(err.message, WRAPPER_TEXTS, "")}`;',
+  ],
+  "packages/core/src/session/session-manager.ts": [
+    "err instanceof VaultError ? err.message : undefined,",
+    "this.lastLockError = err instanceof Error ? err : new Error(String(err));",
+    "this.lastLockError = err instanceof Error ? err : new Error(String(err));",
+  ],
+  "packages/core/src/vault-engine.ts": ["new VaultError(ErrorCode.FILE_IO_ERROR, `${reason}`);"],
+  "packages/egress-proxy/src/connect.ts": [
+    "const body = JSON.stringify({ error: error.code, message: error.message });",
+  ],
+  "packages/egress-proxy/src/proxy.ts": [
+    "const body = JSON.stringify({ error: refusal.error.code, message: refusal.error.message });",
+    ': new VaultError(err.code, redactText(err.message, needles, "").text);',
+    'reported: new VaultError(err.code, redactText(err.message, secret, "").text),',
+    "return refuse(res, { status: 400, error: VaultError.invalidInput(parsed.message) });",
+    "error: VaultError.invalidInput(target.message),",
+  ],
+  "packages/mcp-server/src/bridge.ts": [
+    ": result.message;",
+    'throw new VaultError(ErrorCode.FILE_IO_ERROR, read.message.replace("", "").trim());',
+  ],
+  "packages/mcp-server/src/http.ts": [
+    "sendJsonRpcError(res, 413, err.message);",
+    "sendUnauthorized(res, err.message);",
+    "sendJsonRpcError(res, err.code === ErrorCode.VAULT_LOCKED ? 503 : err.statusCode, err.message);",
+  ],
+  "packages/mcp-server/src/index.ts": [
+    "process.stderr.write(tokenFileOption.message);",
+    "process.stderr.write(allowTokenlessOption.message);",
+    "process.stderr.write(vaultDirOption.message);",
+    "process.stderr.write(urlOption.message);",
+    "process.stderr.write(parsedPort.message);",
+    "process.stderr.write(parsedHosts.message);",
+    "process.stderr.write(read.message);",
+    "process.stderr.write(`${error.message}`);",
+    "`${reason}`,",
+    "process.stderr.write(`${err.message}`);",
+  ],
+  "packages/mcp-server/src/tools/create-secret.ts": [": result.message,"],
+  "packages/oauth-proxy/src/flow-input.ts": [
+    'return issues.map((issue) => `${issue.path.map(String).join("")}${issue.message}`).join("");',
+  ],
+  "packages/oauth-proxy/src/start-flow-result.ts": [
+    "return { handle: result.handle, status: result.status, message: result.message };",
+    "message: device.message,",
+  ],
+  "packages/rest-api/src/middleware/error-handler.ts": [
+    "const body: Record<string, unknown> = { error: err.code, message: err.message };",
+  ],
+  "packages/sdk/src/import-peer.ts": ["err.message.includes(`${specifier}`)"],
+  "packages/sdk/src/rest-client.ts": [
+    'if (!isErrorCode(envelope.error) || typeof envelope.message !== "") {',
+    "throw new VaultError(envelope.error, envelope.message);",
+  ],
+  "packages/shared/src/errno-words.ts": ["const message: unknown = err.message;"],
+  "packages/shared/src/errors.ts": [
+    '`${scheme}${cause === undefined ? "" : `${cause}`}`,',
+    "say`${reason}`,",
+    "say`${reason}`,",
+    "say`${reason}`,",
+    "return new VaultError(ErrorCode.ATTACHMENT_REJECTED, say`${reason}`);",
+    ": `${reason}${origin}`,",
+  ],
+  "packages/shared/src/schema-issues.ts": [": `${path}${issue.message}`;"],
+};
+
+const ERROR_TEXT_NOT_JUDGED_SAFE: Record<
+  "noErrorText" | "ownWordsOrUnread" | "openConflict",
+  Record<string, readonly string[]>
+> = {
+  noErrorText: {
+    "packages/cli/src/commands/oauth/connect.ts": [
+      "printJson({ handle: result.handle, status: result.status, message: result.message });",
+    ],
+    "packages/cli/src/commands/secret/use.ts": ["message: options.message,"],
+    "packages/cli/src/commands/server.ts": ["console.error(read.message.trimEnd());"],
+    "packages/cli/src/commands/ssh-agent/status.ts": [
+      "`${listingFailure((err as NodeJS.ErrnoException).code)}${runtimeDir}`,",
+    ],
+    "packages/cli/src/utils/agent-probe.ts": [
+      "return this.message.length - this.offset;",
+      "return this.message.readUInt8(this.offset++);",
+      "const value = this.message.readUInt32BE(this.offset);",
+      "const value = this.message.subarray(this.offset, this.offset + length);",
+    ],
+    "packages/cli/src/utils/rest-mode.ts": [
+      'throw VaultError.invalidInput(read.message.replace("", "").trimEnd());',
+    ],
+    "packages/cli/src/utils/vault-loader.ts": ["`${reason}`,"],
+    "packages/core/src/injection/mail/smtp-client.ts": ["channel.write(dotStuff(opts.message));"],
+    "packages/core/src/injection/smtp-injector.ts": ["message: assembled.message,"],
+    "packages/core/src/injection/ssh-agent/index.ts": [
+      "vaultText`${errnoToken((err as NodeJS.ErrnoException | null | undefined)?.code)}`,",
+    ],
+    "packages/core/src/injection/websocket-injector.ts": [
+      "sent: action.message !== undefined ? 1 : 0,",
+      "if (action.message !== undefined) {",
+      "ws.send(action.message);",
+    ],
+    "packages/core/src/vault-engine.ts": ["new VaultError(ErrorCode.FILE_IO_ERROR, `${reason}`);"],
+    "packages/egress-proxy/src/proxy.ts": [
+      "return refuse(res, { status: 400, error: VaultError.invalidInput(parsed.message) });",
+      "error: VaultError.invalidInput(target.message),",
+    ],
+    "packages/mcp-server/src/bridge.ts": [
+      ": result.message;",
+      'throw new VaultError(ErrorCode.FILE_IO_ERROR, read.message.replace("", "").trim());',
+    ],
+    "packages/mcp-server/src/index.ts": [
+      "process.stderr.write(tokenFileOption.message);",
+      "process.stderr.write(allowTokenlessOption.message);",
+      "process.stderr.write(vaultDirOption.message);",
+      "process.stderr.write(urlOption.message);",
+      "process.stderr.write(parsedPort.message);",
+      "process.stderr.write(parsedHosts.message);",
+      "process.stderr.write(read.message);",
+      "`${reason}`,",
+    ],
+    "packages/mcp-server/src/tools/create-secret.ts": [": result.message,"],
+    "packages/oauth-proxy/src/start-flow-result.ts": [
+      "return { handle: result.handle, status: result.status, message: result.message };",
+      "message: device.message,",
+    ],
+    "packages/shared/src/errors.ts": [
+      "say`${reason}`,",
+      "say`${reason}`,",
+      "say`${reason}`,",
+      "return new VaultError(ErrorCode.ATTACHMENT_REJECTED, say`${reason}`);",
+      ": `${reason}${origin}`,",
+    ],
+  },
+  ownWordsOrUnread: {
+    "packages/cli/src/utils/vault-loader.ts": ["console.error(`${error.message}`);"],
+    "packages/core/src/injection/mcp-stdio-transport.ts": [
+      "this.onerror?.(err instanceof Error ? err : new Error(String(err)));",
+    ],
+    "packages/core/src/session/session-manager.ts": [
+      "this.lastLockError = err instanceof Error ? err : new Error(String(err));",
+      "this.lastLockError = err instanceof Error ? err : new Error(String(err));",
+    ],
+    "packages/mcp-server/src/index.ts": ["process.stderr.write(`${error.message}`);"],
+  },
+  // A second zod renderer beside renderSchemaIssues, against shared.md: the owner's to settle.
+  openConflict: {
+    "packages/core/src/access/agent-registry.ts": [
+      'return issues.map((issue) => `${issue.path.map(String).join("")}${issue.message}`).join("");',
+    ],
+    "packages/oauth-proxy/src/flow-input.ts": [
+      'return issues.map((issue) => `${issue.path.map(String).join("")}${issue.message}`).join("");',
+    ],
+  },
+};
+
+describe("the reads of a caught error's text", () => {
+  it("a caught error's text is read only at the judged sites", () => {
+    expect(ERROR_TEXT_PACKAGES.filter((pkg) => !WORKSPACE.includes(pkg))).toEqual([]);
+    const unmapped = Object.values(ERROR_TEXT_NOT_JUDGED_SAFE).flatMap((group) =>
+      Object.entries(group).flatMap(([path, lines]) =>
+        lines
+          .filter((line) => !(ERROR_TEXT_READS[path] ?? []).includes(line))
+          .map((line) => `${path}: ${line}`),
+      ),
+    );
+    expect(unmapped).toEqual([]);
+    const found = Object.fromEntries(
+      productSources(ERROR_TEXT_PACKAGES)
+        .map((path): [string, string[]] => [
+          path,
+          errorTextReads(stripSource(readFileSync(resolve(monorepoRoot, path), "utf8")).code),
+        ])
+        .filter(([, reads]) => reads.length > 0),
+    );
+    expect(found).toEqual(ERROR_TEXT_READS);
   });
 });

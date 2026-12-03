@@ -1,5 +1,13 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
-import { isDecimalInteger, normalizeAllowedHost, parseRestBaseUrl } from "@harpoc/shared";
+import {
+  errnoOf,
+  errnoToken,
+  isDecimalInteger,
+  normalizeAllowedHost,
+  parseRestBaseUrl,
+  renderVaultText,
+  vaultText,
+} from "@harpoc/shared";
 import type { RestBaseUrlRefusal } from "@harpoc/shared";
 
 /** Declared here, not in `http.ts`, so the bridge path loads no engine module. */
@@ -29,6 +37,10 @@ export const MAX_LAUNCH_TOKEN_FILE_BYTES = 16 * 1024;
 
 export type TokenFileRead = { ok: true; token: string } | { ok: false; message: string };
 
+function unreadable(path: string, err: unknown): string {
+  return `Error: Cannot read --token-file ${path} (${renderVaultText(vaultText`${errnoToken(errnoOf(err))}`)})\n`;
+}
+
 /**
  * `--token-file <path>` — the on-disk channel for the stdio launch token:
  * argv is readable by every local process for the server's whole
@@ -45,10 +57,7 @@ export function readLaunchTokenFile(path: string): TokenFileRead {
   try {
     fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
   } catch (err) {
-    return {
-      ok: false,
-      message: `Error: Cannot read --token-file ${path}: ${err instanceof Error ? err.message : String(err)}\n`,
-    };
+    return { ok: false, message: unreadable(path, err) };
   }
   try {
     const stat = fstatSync(fd);
@@ -80,10 +89,7 @@ export function readLaunchTokenFile(path: string): TokenFileRead {
     }
     return { ok: true, token };
   } catch (err) {
-    return {
-      ok: false,
-      message: `Error: Cannot read --token-file ${path}: ${err instanceof Error ? err.message : String(err)}\n`,
-    };
+    return { ok: false, message: unreadable(path, err) };
   } finally {
     closeSync(fd);
   }

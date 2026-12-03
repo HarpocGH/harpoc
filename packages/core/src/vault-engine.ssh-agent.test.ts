@@ -14,9 +14,11 @@ import {
   SecretStatus,
   SecretType,
   tokenlessStdioCaller,
+  VaultError,
 } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
+import { loadPrivateKey } from "./injection/ssh-agent/key-loader.js";
 import type { AgentBinding, AgentSignRequest } from "./injection/ssh-agent/agent-connection.js";
 import {
   nonReadAuditCount,
@@ -51,6 +53,10 @@ import type { SqliteStore } from "./storage/sqlite-store.js";
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
 );
+vi.mock("./injection/ssh-agent/key-loader.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./injection/ssh-agent/key-loader.js")>();
+  return { ...actual, loadPrivateKey: vi.fn(actual.loadPrivateKey) };
+});
 
 const readFixture = readSshFixture;
 /** A fixture's public key pinned as a known_hosts line for `hosts` (`host`, `[host]:port`, a list). */
@@ -68,6 +74,8 @@ const HOST_B = fixturePublicBlob("ecdsa521_openssh");
 const HOST_C = fixturePublicBlob("rsa_pem");
 const SESSION = Buffer.alloc(32, 0x5a);
 const NOT_A_KEY = "api-token-value-not-a-key-b3";
+const ED_PEM = readFixture("ed25519_openssh");
+const ONE_LETTER = "e";
 const MARK_AT = 1_700_000_000_000;
 const BOOTSTRAP_BESIDE_SOCKET = injectionPolicyInputSchema.parse({
   host_allowlist: ["github.test"],
@@ -1518,5 +1526,80 @@ describe("signForAgentSocket — nothing secret leaves in a message or a row", (
     for (const needle of needles) expectAbsent(haystack, needle);
     expect(messages).toHaveLength(5);
     expect(keyForms.length).toBeGreaterThan(15);
+  });
+});
+
+describe("signForAgentSocket — after the decrypt, an error leaves through the use path's pass", () => {
+  const request = (): AgentSignRequest => signRequest(ED_KEY, boundTo(HOST_A));
+  const sign = (): Promise<Buffer> => engine.signForAgentSocket(caller(), request());
+
+  /** The sign's decrypt answers `text`, as a stored value that stopped loading after the listing. */
+  function decryptAs(text: string): void {
+    const manager = (engine as unknown as { secretManager: SecretManager }).secretManager;
+    vi.spyOn(manager, "getSecretValue").mockImplementationOnce(async (_handle, onResolved) => {
+      onResolved?.(ids["deploy-ed"] as string);
+      return new Uint8Array(Buffer.from(text));
+    });
+  }
+
+  // The listing derives every key's public half first, so the sign's own load is the next one.
+  beforeEach(async () => {
+    await engine.listAgentSocketIdentities(caller(), null);
+  });
+
+  it("an error without a record whose text holds the key leaves redacted", async () => {
+    vi.mocked(loadPrivateKey).mockImplementationOnce(() => {
+      throw new VaultError(ErrorCode.INTERNAL_ERROR, `x ${ED_PEM} y`);
+    });
+
+    const err = await expectVaultError(sign, ErrorCode.INTERNAL_ERROR);
+
+    expectAbsent(err.message, ED_PEM);
+    expect(err.message).toBe("x [REDACTED] y");
+  });
+
+  it.each([
+    {
+      thrown: "a recorded refusal, the loader's,",
+      arrange: (): void => undefined,
+      code: ErrorCode.SSH_AGENT_FAILED,
+      message: "Ephemeral ssh-agent failed: unsupported or malformed private key",
+    },
+    {
+      thrown: "a refusal whose row cannot be written, answered with the net's own text,",
+      arrange: (): void => {
+        vi.spyOn(store(), "insertAuditEvent").mockImplementationOnce(() => {
+          throw new Error("audit unavailable");
+        });
+      },
+      code: ErrorCode.INTERNAL_ERROR,
+      message: "the signature failed unexpectedly",
+    },
+  ])(
+    "$thrown leaves with its record's text under a one-letter value",
+    async ({ arrange, code, message }) => {
+      decryptAs(ONE_LETTER);
+      arrange();
+
+      const err = await expectVaultError(sign, code);
+
+      expect(err.message).toBe(message);
+    },
+  );
+
+  it("a denied row that cannot be written is still answered as the unwritten row", async () => {
+    vi.mocked(loadPrivateKey).mockImplementationOnce(() => {
+      throw new Error("boom");
+    });
+    const insert = vi.spyOn(store(), "insertAuditEvent").mockImplementation(() => {
+      throw new Error("audit unavailable");
+    });
+
+    await expectUnwritten(sign);
+
+    // The refusal's row, then the net's denied row.
+    expect(insert).toHaveBeenCalledTimes(2);
+    vi.restoreAllMocks();
+    expect(useRows(ids["deploy-ed"])).toHaveLength(0);
   });
 });

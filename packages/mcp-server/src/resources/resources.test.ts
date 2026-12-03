@@ -13,6 +13,7 @@ import type { Permission, VaultApiToken } from "@harpoc/shared";
 import { AuditEventType, ErrorCode, TOKENLESS_STDIO_PRINCIPAL, VaultError } from "@harpoc/shared";
 import { RateLimiter } from "../guards/rate-limiter.js";
 import { ScopeGuard } from "../guards/scope-guard.js";
+import { netted } from "../handler-net.js";
 import { registerSecretsResource } from "./secrets.js";
 import { registerHealthResource } from "./health.js";
 import { registerAuditResource } from "./audit.js";
@@ -86,6 +87,11 @@ async function readResource(server: McpServer, uri: string) {
   return (await inMemoryClientFor(server)).readResource(uri);
 }
 
+/** The server the registrars meet in `createMcpServer`: behind the handler net, which a refusal passes. */
+function nettedServer(): McpServer {
+  return netted(new McpServer({ name: "test", version: "0.0.0" }));
+}
+
 const servers: McpServer[] = [];
 
 /** A per-test server, closed (with its in-memory client) after the test. */
@@ -117,7 +123,7 @@ describe("MCP Resources", () => {
   let scopeGuard: ScopeGuard;
 
   beforeEach(() => {
-    server = new McpServer({ name: "test", version: "0.0.0" });
+    server = nettedServer();
     engine = mockEngine();
     scopeGuard = new ScopeGuard(null);
   });
@@ -265,7 +271,7 @@ describe("MCP Resources", () => {
         createdAt: 5000,
         updatedAt: 5000,
       };
-      const srv = track(new McpServer({ name: "test", version: "0.0.0" }));
+      const srv = track(nettedServer());
       registerSecretsResource(srv, mockEngine([staging, prod]), scopeGuard, new RateLimiter());
       const { client } = await inMemoryClientFor(srv);
       const uris = (await client.listResources()).resources.map((r) => r.uri);
@@ -300,7 +306,7 @@ describe("MCP Resources", () => {
           undefined,
           seen,
         );
-        const srv = track(new McpServer({ name: "test", version: "0.0.0" }));
+        const srv = track(nettedServer());
         registerSecretsResource(srv, engine, scoped, new RateLimiter());
 
         await expectVaultError(
@@ -430,7 +436,7 @@ describe("MCP Resources", () => {
   describe("scope filtering on resources", () => {
     it("secrets resource filters by project scope", async () => {
       const scoped = new ScopeGuard(makeScopedToken({ project: "prod" }));
-      const srv = track(new McpServer({ name: "test", version: "0.0.0" }));
+      const srv = track(nettedServer());
       registerSecretsResource(srv, engine, scoped, new RateLimiter());
 
       const result = await readResource(srv, "secret://vault/secrets");
@@ -442,7 +448,7 @@ describe("MCP Resources", () => {
 
     it("secrets resource filters by secret name scope", async () => {
       const scoped = new ScopeGuard(makeScopedToken({ secrets: ["my-key"] }));
-      const srv = track(new McpServer({ name: "test", version: "0.0.0" }));
+      const srv = track(nettedServer());
       registerSecretsResource(srv, engine, scoped, new RateLimiter());
 
       const result = await readResource(srv, "secret://vault/secrets");
@@ -453,7 +459,7 @@ describe("MCP Resources", () => {
 
     it("a project-scoped token lists its project's secret and reads it at the advertised URI", async () => {
       const scoped = new ScopeGuard(makeScopedToken({ project: "prod", scope: ["list", "read"] }));
-      const srv = track(new McpServer({ name: "test", version: "0.0.0" }));
+      const srv = track(nettedServer());
       registerSecretsResource(srv, engine, scoped, new RateLimiter());
       const { client } = await inMemoryClientFor(srv);
 
@@ -483,7 +489,7 @@ describe("MCP Resources", () => {
         undefined,
         seen,
       );
-      const srv = track(new McpServer({ name: "test", version: "0.0.0" }));
+      const srv = track(nettedServer());
       registerSecretsResource(srv, engine, scoped, new RateLimiter());
 
       await expectVaultError(
@@ -515,7 +521,7 @@ describe("MCP Resources", () => {
           },
         );
       const serverFor = (vault: VaultEngine): McpServer => {
-        const srv = track(new McpServer({ name: "test", version: "0.0.0" }));
+        const srv = track(nettedServer());
         registerSecretsResource(srv, vault, new ScopeGuard(token), new RateLimiter());
         return srv;
       };
@@ -540,7 +546,7 @@ describe("MCP Resources", () => {
 
     it("health resource respects scope filtering", async () => {
       const scoped = new ScopeGuard(makeScopedToken({ project: "prod" }));
-      const srv = track(new McpServer({ name: "test", version: "0.0.0" }));
+      const srv = track(nettedServer());
       registerHealthResource(srv, engine, scoped, new RateLimiter());
 
       const result = await readResource(srv, "secret://vault/health");
@@ -550,7 +556,7 @@ describe("MCP Resources", () => {
 
     it("projects resource respects scope filtering", async () => {
       const scoped = new ScopeGuard(makeScopedToken({ project: "prod" }));
-      const srv = track(new McpServer({ name: "test", version: "0.0.0" }));
+      const srv = track(nettedServer());
       registerProjectsResource(srv, engine, scoped, new RateLimiter());
 
       const result = await readResource(srv, "secret://vault/projects");
@@ -567,7 +573,7 @@ describe("MCP Resources", () => {
     // project- or name-scoped admin token read every secret's audit detail.
     it("audit resource passes the token's project/name scope to the engine", async () => {
       const scoped = new ScopeGuard(makeScopedToken({ project: "prod", secrets: ["db-*"] }));
-      const srv = track(new McpServer({ name: "test", version: "0.0.0" }));
+      const srv = track(nettedServer());
       registerAuditResource(srv, engine, scoped, new RateLimiter());
 
       await readResource(srv, "secret://vault/audit/recent");
@@ -588,7 +594,7 @@ describe("MCP Resources", () => {
 
     it("audit resource passes no scope for an unrestricted admin token", async () => {
       const unrestricted = new ScopeGuard(makeScopedToken());
-      const srv = track(new McpServer({ name: "test", version: "0.0.0" }));
+      const srv = track(nettedServer());
       registerAuditResource(srv, engine, unrestricted, new RateLimiter());
 
       await readResource(srv, "secret://vault/audit/recent");
@@ -610,7 +616,7 @@ describe("MCP Resources", () => {
         undefined,
         seen,
       );
-      const srv = track(new McpServer({ name: "test", version: "0.0.0" }));
+      const srv = track(nettedServer());
       registerAuditResource(srv, engine, listOnly, new RateLimiter());
 
       await expect(
@@ -689,7 +695,7 @@ describe("MCP Resources", () => {
             undefined,
             seen,
           );
-          const srv = track(new McpServer({ name: "test", version: "0.0.0" }));
+          const srv = track(nettedServer());
           register(srv, engine, guard, new RateLimiter());
 
           await expectVaultError(() => invokeHandler(srv, method, params), ErrorCode.ACCESS_DENIED);
@@ -765,7 +771,7 @@ describe("MCP Resources", () => {
       "$label is refused RATE_LIMIT_EXCEEDED once the global tier is spent, before the engine is called",
       async ({ register, method, params, engineCall }) => {
         const vault = mockEngine();
-        const srv = track(new McpServer({ name: "test", version: "0.0.0" }));
+        const srv = track(nettedServer());
         register(srv, vault, new RateLimiter(1, 10_000, 10_000));
 
         await invokeHandler(srv, method, params);
@@ -781,7 +787,7 @@ describe("MCP Resources", () => {
       "control: $label answers twice under a default limiter",
       async ({ register, method, params, engineCall }) => {
         const vault = mockEngine();
-        const srv = track(new McpServer({ name: "test", version: "0.0.0" }));
+        const srv = track(nettedServer());
         register(srv, vault, new RateLimiter());
 
         await invokeHandler(srv, method, params);
@@ -791,7 +797,7 @@ describe("MCP Resources", () => {
     );
 
     it("over the wire the refused read carries the tools' message", async () => {
-      const srv = track(new McpServer({ name: "test", version: "0.0.0" }));
+      const srv = track(nettedServer());
       registerAuditResource(srv, engine, new ScopeGuard(null), new RateLimiter(1, 10_000, 10_000));
 
       await readResource(srv, "secret://vault/audit/recent");

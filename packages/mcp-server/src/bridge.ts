@@ -10,6 +10,7 @@ import {
   parseHandle,
 } from "@harpoc/shared";
 import { readLaunchTokenFile } from "./cli-options.js";
+import { netted } from "./handler-net.js";
 import { decodeHandlePath } from "./resources/secrets.js";
 import {
   CHECK_SECRET_HEALTH_TOOL,
@@ -102,14 +103,16 @@ export function createBridgeServer(options: CreateBridgeServerOptions): McpServe
     }
   };
 
-  const server = new McpServer(
-    { name: "harpoc", version: HARPOC_VERSION },
-    {
-      capabilities: {
-        tools: { listChanged: false },
-        resources: { subscribe: false, listChanged: false },
+  const server = netted(
+    new McpServer(
+      { name: "harpoc", version: HARPOC_VERSION },
+      {
+        capabilities: {
+          tools: { listChanged: false },
+          resources: { subscribe: false, listChanged: false },
+        },
       },
-    },
+    ),
   );
 
   server.registerTool(LIST_SECRETS_TOOL.name, LIST_SECRETS_TOOL.config, async (args) => {

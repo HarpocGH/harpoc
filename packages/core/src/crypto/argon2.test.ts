@@ -1,6 +1,12 @@
-import { describe, expect, it } from "vitest";
-import { ARGON2_HASH_LENGTH } from "@harpoc/shared";
+import { describe, expect, it, vi } from "vitest";
+import { hash } from "argon2";
+import { ARGON2_HASH_LENGTH, ErrorCode } from "@harpoc/shared";
+import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { deriveKey, generateSalt } from "./argon2.js";
+
+vi.mock("argon2", { spy: true });
+
+const MARKER = "zq-foreign-text-marker";
 
 describe("generateSalt", () => {
   it("returns 16 bytes", () => {
@@ -60,6 +66,19 @@ describe("deriveKey", () => {
     const salt = generateSalt();
     const key = await deriveKey("p\u00e4ssw\u00f6rd\ud83d\udd12", salt);
     expect(key.length).toBe(ARGON2_HASH_LENGTH);
+  });
+
+  it("a failing library answers KEY_DERIVATION_ERROR with the fixed words alone", async () => {
+    vi.mocked(hash).mockRejectedValueOnce(new Error(MARKER));
+
+    const err = await expectVaultError(
+      () => deriveKey("password", generateSalt()),
+      ErrorCode.KEY_DERIVATION_ERROR,
+    );
+
+    expectAbsent(err.message, MARKER);
+    expect(err.message).toBe("Key derivation failed");
+    expect([err.details, err.cause]).toEqual([undefined, undefined]);
   });
 });
 

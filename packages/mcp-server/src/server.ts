@@ -3,8 +3,9 @@ import { CertManager } from "@harpoc/cert-manager";
 import type { VaultEngine } from "@harpoc/core";
 import { OAuthManager } from "@harpoc/oauth-proxy";
 import type { AccessInterface, VaultApiToken } from "@harpoc/shared";
-import { ErrorCode, HARPOC_VERSION, VaultError } from "@harpoc/shared";
+import { ErrorCode, HARPOC_VERSION, VaultError, failureText } from "@harpoc/shared";
 import { valueRequestState } from "./elicitation/request-state.js";
+import { netted } from "./handler-net.js";
 import { InjectionGuard } from "./guards/injection-guard.js";
 import { RateLimiter } from "./guards/rate-limiter.js";
 import { ScopeGuard } from "./guards/scope-guard.js";
@@ -83,7 +84,7 @@ export function createDefaultOAuthManager(engine: VaultEngine): OAuthManager {
     openBrowser: async () => {},
     onBackgroundFlowError: (secretId, err) =>
       process.stderr.write(
-        `[harpoc] OAuth background flow failed (${secretId}): ${err instanceof Error ? err.message : String(err)}\n`,
+        `[harpoc] OAuth background flow failed (${secretId}): ${failureText(err, "the flow failed unexpectedly")}\n`,
       ),
   });
 }
@@ -196,15 +197,17 @@ function buildMcpServer(
   const { engine } = options;
   const { rateLimiter, injectionGuard, oauthManager, certManager } = parts;
 
-  const server = new McpServer(
-    { name: "harpoc", version: HARPOC_VERSION },
-    {
-      capabilities: {
-        tools: { listChanged: false },
-        resources: { subscribe: false, listChanged: false },
+  const server = netted(
+    new McpServer(
+      { name: "harpoc", version: HARPOC_VERSION },
+      {
+        capabilities: {
+          tools: { listChanged: false },
+          resources: { subscribe: false, listChanged: false },
+        },
+        requestState: { verify: (state, ctx) => valueRequestState.verify(state, ctx) },
       },
-      requestState: { verify: (state, ctx) => valueRequestState.verify(state, ctx) },
-    },
+    ),
   );
 
   const enableTtyPrompt = options.enableTtyPrompt ?? false;

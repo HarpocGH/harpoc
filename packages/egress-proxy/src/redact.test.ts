@@ -61,16 +61,42 @@ async function stepwise(
   return { pieces, text: Buffer.concat(output).toString(), changed: transform.changed };
 }
 
-/** The whole-body reference: one leftmost-longest regex pass over the bytes (latin1 maps each byte to one code unit). */
+/**
+ * The whole-body reference, on the bytes: every occurrence of every needle is a
+ * span, overlapping ones included; spans that overlap merge into one marker,
+ * spans that only touch stay two (core's `mergeSpans` rule).
+ */
 function reference(body: Buffer, needles: readonly Buffer[]): Buffer {
-  const alternatives = needles
-    .filter((needle) => needle.length > 0)
-    .map((needle) => needle.toString("latin1"))
-    .sort((a, b) => b.length - a.length)
-    .map((needle) => needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  if (alternatives.length === 0) return body;
-  const pattern = new RegExp(alternatives.join("|"), "g");
-  return Buffer.from(body.toString("latin1").replace(pattern, MARK), "latin1");
+  const spans: [number, number][] = [];
+  for (const needle of needles) {
+    if (needle.length === 0) continue;
+    for (let at = body.indexOf(needle); at !== -1; at = body.indexOf(needle, at + 1)) {
+      spans.push([at, at + needle.length]);
+    }
+  }
+  spans.sort((x, y) => x[0] - y[0]);
+  const merged: [number, number][] = [];
+  for (const [start, stop] of spans) {
+    const last = merged.at(-1);
+    if (last !== undefined && start < last[1]) last[1] = Math.max(last[1], stop);
+    else merged.push([start, stop]);
+  }
+  const pieces: Buffer[] = [];
+  let from = 0;
+  for (const [start, stop] of merged) {
+    pieces.push(body.subarray(from, start), Buffer.from(MARK));
+    from = stop;
+  }
+  pieces.push(body.subarray(from));
+  return Buffer.concat(pieces);
+}
+
+/** The body in two chunks at every position, and in one-byte chunks. */
+function cutsOf(body: Buffer): Buffer[][] {
+  const cuts: Buffer[][] = [];
+  for (let at = 0; at <= body.length; at++) cuts.push([body.subarray(0, at), body.subarray(at)]);
+  cuts.push(Array.from({ length: body.length }, (_, i) => body.subarray(i, i + 1)));
+  return cuts;
 }
 
 function xorshift(seed: number): () => number {
@@ -200,9 +226,10 @@ describe("createRedactingTransform — exact-value redaction of a response strea
 
   it.each([
     ["the longest needle at one position", ["ab", "abc"], "xabcx", `x${MARK}x`],
-    ["the leftmost match first", ["abc", "cde"], "abcde", `${MARK}de`],
+    ["two needles that overlap are one marker", ["abc", "cde"], "abcde", MARK],
     ["a longer needle that starts earlier", ["bcd", "abcde"], "abcdef", `${MARK}f`],
-    ["one needle overlapping itself", ["aa"], "aaaaa", `${MARK}${MARK}a`],
+    ["one needle overlapping itself is one marker", ["aa"], "aaaaa", MARK],
+    ["touching spans stay two markers", ["ab"], "abab", `${MARK}${MARK}`],
   ])("overlapping needles: %s", async (_label, needles, body, expected) => {
     const result = await redact([body.slice(0, 2), body.slice(2)], needles);
     expect(result.output.toString()).toBe(expected);
@@ -214,6 +241,76 @@ describe("createRedactingTransform — exact-value redaction of a response strea
         ),
       ),
     ).toBe(true);
+  });
+
+  it("differential: 2 000 seeded bodies over two symbols, cut at every position and at one byte, equal the whole-body reference", async () => {
+    const next = xorshift(0xab_5eed);
+    const word = (length: number): string =>
+      Array.from({ length }, () => (next() % 2 === 0 ? "a" : "b")).join("");
+    const mismatches: string[] = [];
+    for (let n = 0; n < 2000; n++) {
+      const needles = [word(1 + (next() % 5))];
+      for (let k = next() % 3; k > 0; k--) {
+        const base = needles[next() % needles.length] as string;
+        if (next() % 2 === 0) {
+          const from = next() % base.length;
+          needles.push(base.slice(from, from + 1 + (next() % (base.length - from))));
+        } else {
+          const before = next() % (6 - base.length);
+          needles.push(word(before) + base + word(next() % (6 - base.length - before)));
+        }
+      }
+      const lineFeeds = next() % 2 === 0;
+      let body = "";
+      for (let length = next() % 41; length > 0; length--) {
+        body += lineFeeds && next() % 5 === 0 ? "\n" : word(1);
+      }
+      const bytes = Buffer.from(body);
+      const expected = reference(
+        bytes,
+        needles.map((needle) => Buffer.from(needle)),
+      );
+      for (const chunks of cutsOf(bytes)) {
+        const { output } = await redact(chunks, needles);
+        if (!output.equals(expected)) {
+          mismatches.push(JSON.stringify({ needles, chunks: chunks.map(String) }));
+        }
+      }
+    }
+    expect({ count: mismatches.length, first: mismatches.slice(0, 3) }).toEqual({
+      count: 0,
+      first: [],
+    });
+  });
+
+  it.each<[string, string[], string, string]>([
+    ["a needle longer than the whole body", ["a\nbab"], "a\nb", "a\nb"],
+    ["a body that ends inside an open span", ["aa"], "baaa", `b${MARK}`],
+    ["one merged span, cut at each of its bytes", ["abc", "cde"], "xabcdey", `x${MARK}y`],
+  ])("at the stream's end: %s", async (_label, needles, body, expected) => {
+    const cuts = cutsOf(Buffer.from(body));
+    const outputs: string[] = [];
+    for (const chunks of cuts) outputs.push((await redact(chunks, needles)).output.toString());
+    expect(outputs).toEqual(cuts.map(() => expected));
+  });
+
+  it("one span over 1 MiB in one-byte chunks: the carry never holds more than the longest needle less one byte", async () => {
+    const needle = Buffer.from("aa");
+    const chunk = Buffer.from("a");
+    const bound = needle.length - 1;
+    const transform = createRedactingTransform([needle]);
+    const pieces: Buffer[] = [];
+    transform.on("data", (piece: Buffer) => pieces.push(piece));
+    const ended = once(transform, "end");
+    let most = 0;
+    for (let i = 0; i < 1024 * 1024 && most <= bound; i++) {
+      transform.write(chunk);
+      most = Math.max(most, transform.carried);
+    }
+    transform.end();
+    await ended;
+    expect(most).toBeLessThanOrEqual(bound);
+    expect(Buffer.concat(pieces).toString()).toBe(MARK);
   });
 
   it("a multibyte UTF-8 needle split inside a code point", async () => {

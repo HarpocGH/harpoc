@@ -5,11 +5,13 @@ import type { CallerContext, CertificateStatus } from "@harpoc/shared";
 import type { VaultEngine } from "@harpoc/core";
 import { AcmeClient } from "./acme/acme-client.js";
 import type { AcmeAuthorization, AcmeChallenge } from "./acme/acme-client.js";
+import { acmeOrderStatusWord } from "./acme/acme-words.js";
 import { dns01TxtValue, Http01Solver } from "./acme/challenge-solver.js";
 import {
   LETS_ENCRYPT_PRODUCTION,
   LETS_ENCRYPT_STAGING,
   validateAcmeUrl,
+  validateDirectoryUrl,
 } from "./acme/directory.js";
 import { buildCsr } from "./csr-generator.js";
 import { generateCertKeyPair } from "./key-pair.js";
@@ -21,6 +23,7 @@ const MAX_PORT = 65_535;
 const HTTP_01 = "http-01";
 const DNS_01 = "dns-01";
 const AUTHORIZATION_VALID = "valid";
+const WILDCARD_PREFIX = "*.";
 const BASE64_BODY = /^[A-Za-z0-9+/]+={0,2}$/;
 const PEM_ARMOR = /-----(?:BEGIN|END)[^-]*-----/g;
 
@@ -132,7 +135,7 @@ export class CertManager {
   private readonly directoryUrl: string | undefined;
 
   constructor(engine: CertificateEngine, options?: CertManagerOptions) {
-    if (options?.directoryUrl !== undefined) validateAcmeUrl(options.directoryUrl);
+    if (options?.directoryUrl !== undefined) validateDirectoryUrl(options.directoryUrl);
     this.engine = engine;
     this.fetchImpl = options?.fetchImpl;
     this.directoryUrl = options?.directoryUrl;
@@ -237,7 +240,10 @@ export class CertManager {
 
     const order = await client.newOrder(options.domains);
     for (const authorizationUrl of order.authorizationUrls) {
-      const authorization = await client.getAuthorization(authorizationUrl);
+      const authorization = askedAuthorization(
+        await client.getAuthorization(authorizationUrl),
+        options.domains,
+      );
       if (authorization.status === AUTHORIZATION_VALID) continue;
       if (options.dns01 === undefined) {
         await solveHttp01(client, challengeOfType(authorization, HTTP_01), options.httpPort);
@@ -315,7 +321,10 @@ export class CertManager {
 
     const order = await client.newOrder(domains);
     for (const authorizationUrl of order.authorizationUrls) {
-      const authorization = await client.getAuthorization(authorizationUrl);
+      const authorization = askedAuthorization(
+        await client.getAuthorization(authorizationUrl),
+        domains,
+      );
       if (authorization.status === AUTHORIZATION_VALID) continue;
       const challenge = authorization.challenges.find((entry) => entry.type === HTTP_01);
       if (challenge === undefined) {
@@ -367,12 +376,38 @@ async function finalizeAndDownload(
   await client.finalize(order.finalizeUrl, csrDer);
   const status = await client.pollOrder(order.orderUrl);
   if (status.status !== "valid") {
-    throw VaultError.certAcmeFailed(`order finished with status ${status.status}`);
+    throw VaultError.certAcmeFailed(
+      `order finished with status ${acmeOrderStatusWord(status.status)}`,
+    );
   }
   if (status.certificateUrl === undefined) {
     throw VaultError.certAcmeFailed("a valid order carried no certificate URL");
   }
   return client.downloadCertificate(status.certificateUrl);
+}
+
+/** A wildcard's authorization names its domain without the `*.` (RFC 8555 § 7.1.4). */
+function askedAuthorization(
+  authorization: AcmeAuthorization,
+  domains: string[],
+): AcmeAuthorization {
+  const answered = asciiLowerCase(authorization.domain);
+  const domain = domains
+    .map((asked) =>
+      asked.startsWith(WILDCARD_PREFIX) ? asked.slice(WILDCARD_PREFIX.length) : asked,
+    )
+    .find((asked) => asciiLowerCase(asked) === answered);
+  if (domain === undefined) {
+    throw VaultError.certAcmeFailed(
+      "the server answered an authorization for a domain that was not asked for",
+    );
+  }
+  return { ...authorization, domain };
+}
+
+/** `toLowerCase` maps beyond ASCII: U+212A KELVIN SIGN reads `k`. */
+function asciiLowerCase(value: string): string {
+  return value.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 }
 
 function challengeOfType(authorization: AcmeAuthorization, type: string): AcmeChallenge {
@@ -427,7 +462,7 @@ function parseAcmeAccount(json: string): { privateKeyPem: string; accountUrl: st
   ) {
     throw VaultError.certAcmeFailed("the stored ACME account is incomplete");
   }
-  validateAcmeUrl(accountUrl);
+  validateAcmeUrl(accountUrl, "the stored ACME account URL");
   return { privateKeyPem, accountUrl };
 }
 
@@ -439,11 +474,10 @@ function parseAcmeAccount(json: string): { privateKeyPem: string; accountUrl: st
  * account URL. Configuring `CertManagerOptions.directoryUrl` names it instead.
  */
 function directoryForAccount(accountUrl: string): string {
-  const origin = new URL(accountUrl).origin;
-  const directory = DIRECTORY_BY_ACCOUNT_ORIGIN.get(origin);
+  const directory = DIRECTORY_BY_ACCOUNT_ORIGIN.get(new URL(accountUrl).origin);
   if (directory === undefined) {
     throw VaultError.certAcmeFailed(
-      `no ACME directory is known for account origin ${origin} — set CertManagerOptions.directoryUrl`,
+      "no ACME directory is known for the stored account's origin — set CertManagerOptions.directoryUrl",
     );
   }
   return directory;

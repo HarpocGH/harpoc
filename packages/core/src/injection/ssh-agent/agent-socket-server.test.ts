@@ -57,6 +57,7 @@ vi.mock("node:fs", async (importOriginal) => {
 
 const REAL_PLATFORM = process.platform;
 const RM_ERROR_TEXT = "EACCES: permission denied, rm of the socket file";
+const MARKER = "zq-foreign-text-marker";
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "..", "__fixtures__", "ssh");
 const blobOf = (name: string): Buffer =>
@@ -527,6 +528,40 @@ describe("AgentSocketServer: a thrown value with no code", () => {
     const err = await expectVaultError(() => start({ socketPath }), ErrorCode.INVALID_INPUT);
     expect(err.message).toBe(`ssh-agent socket: cannot listen on ${socketPath} (unknown error)`);
     expect(prepareUnixSocketPath).toHaveBeenLastCalledWith(socketPath, "ssh-agent socket");
+    expect(double.auditServerStart).not.toHaveBeenCalled();
+  });
+
+  it("a ladder error with an unlisted code is INVALID_INPUT naming the path (unknown error), never the error's text (the platform stubbed to linux)", async () => {
+    stubPlatform("linux");
+    const socketPath = socketPathFor("consumer");
+    vi.mocked(prepareUnixSocketPath).mockRejectedValueOnce(
+      Object.assign(new Error(MARKER), { code: MARKER }),
+    );
+
+    const err = await expectVaultError(() => start({ socketPath }), ErrorCode.INVALID_INPUT);
+
+    expectAbsent(err.message, MARKER);
+    expect(err.message).toBe(`ssh-agent socket: cannot listen on ${socketPath} (unknown error)`);
+    expect([err.details, err.cause]).toEqual([undefined, undefined]);
+    expect(double.auditServerStart).not.toHaveBeenCalled();
+  });
+
+  it("a ladder error whose code getter throws is INVALID_INPUT naming the path (unknown error), never the getter's error (the platform stubbed to linux)", async () => {
+    stubPlatform("linux");
+    const socketPath = socketPathFor("consumer");
+    vi.mocked(prepareUnixSocketPath).mockRejectedValueOnce(
+      Object.defineProperty(new Error(), "code", {
+        get() {
+          throw new Error(MARKER);
+        },
+      }),
+    );
+
+    const err = await expectVaultError(() => start({ socketPath }), ErrorCode.INVALID_INPUT);
+
+    expectAbsent(err.message, MARKER);
+    expect(err.message).toBe(`ssh-agent socket: cannot listen on ${socketPath} (unknown error)`);
+    expect([err.details, err.cause]).toEqual([undefined, undefined]);
     expect(double.auditServerStart).not.toHaveBeenCalled();
   });
 });

@@ -15,7 +15,7 @@ import {
 import type { Stats } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import { AES_KEY_LENGTH, ErrorCode, VaultError } from "@harpoc/shared";
+import { AES_KEY_LENGTH, ErrorCode, VaultError, errnoOf } from "@harpoc/shared";
 import type { UnlockKeySourceUnsafeReason } from "@harpoc/shared";
 import { wipeBuffer } from "../crypto/random.js";
 import { UNLOCK_KEY_DPAPI_ENTROPY, dpapiBlobScope, dpapiProtect, dpapiUnprotect } from "./dpapi.js";
@@ -456,9 +456,7 @@ export async function writeUnlockKeyDpapi(path: string, key: Uint8Array): Promis
 }
 
 function failureReason(err: unknown): string {
-  if (!(err instanceof Error)) return "unknown error";
-  const code = (err as NodeJS.ErrnoException).code;
-  return typeof code === "string" ? code : err.message;
+  return errnoOf(err) ?? "unknown error";
 }
 
 /** The owner-only, exclusive, `fsync`ed write both unlock key writers share. */

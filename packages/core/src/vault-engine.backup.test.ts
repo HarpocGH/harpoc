@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuditEventType, ErrorCode, VaultError } from "@harpoc/shared";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import { registerAgents } from "./__fixtures__/engine-seams.js";
 import { ADMINISTRATORS_SID, SYSTEM_SID, listWindowsAclSync } from "./session/owner-only.js";
@@ -84,6 +84,7 @@ const COMMAND = { trigger: "command", file: "vault-copy.db" };
 const COPY_FAILURE = VaultError.databaseError("backup copy failed");
 const USERS_SID = "S-1-5-32-545";
 const NOT_CLOSED = "could not write the backup (the copy is not closed to other accounts)";
+const MARKER = "zq-foreign-text-marker";
 
 let dir: string;
 let backups: string;
@@ -618,6 +619,23 @@ describe("VaultEngine backups", () => {
     await scheduled(LATER);
 
     expect(readdirSync(backups)).toEqual([LATER_NAME]);
+  });
+
+  it("a copy that fails with an unlisted code is FILE_IO_ERROR (unknown error), never the error's text, with its failed row", async () => {
+    vi.mocked(takeVaultCopy).mockRejectedValueOnce(
+      Object.assign(new Error(MARKER), { code: MARKER }),
+    );
+
+    const err = await expectVaultError(() => scheduled(), ErrorCode.FILE_IO_ERROR);
+
+    expectAbsent(err.message, MARKER);
+    expect(err.message).toBe("could not write the backup (unknown error)");
+    expect([err.details, err.cause]).toEqual([undefined, undefined]);
+    expect(backupRows(engine)).toEqual([
+      failed(SCHEDULED, ErrorCode.FILE_IO_ERROR),
+      done(SCHEDULED),
+    ]);
+    expect(readdirSync(backups)).toEqual([]);
   });
 
   it("a final name that exists is never overwritten", async () => {

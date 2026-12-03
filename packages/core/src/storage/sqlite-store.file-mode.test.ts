@@ -3,13 +3,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { SqliteStore } from "./sqlite-store.js";
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return { ...actual, chmodSync: vi.fn(actual.chmodSync) };
 });
+
+const NODE_TEXT = "no such file or directory";
 
 let dir: string;
 let store: SqliteStore | undefined;
@@ -68,6 +70,10 @@ describe("database file mode at creation", () => {
   // opens `""`, which is ENOENT, and the store refuses. Pinned so the refusal
   // cannot quietly become SQLite's anonymous on-disk temporary database.
   it("refuses an empty path as a database error", async () => {
-    await expectVaultError(() => new SqliteStore(""), ErrorCode.DATABASE_ERROR);
+    const err = await expectVaultError(() => new SqliteStore(""), ErrorCode.DATABASE_ERROR);
+
+    expectAbsent(err.message, NODE_TEXT);
+    expect(err.message).toBe("Database error: Failed to open database (ENOENT)");
+    expect([err.details, err.cause]).toEqual([undefined, undefined]);
   });
 });

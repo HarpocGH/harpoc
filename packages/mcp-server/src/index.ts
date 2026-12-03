@@ -7,6 +7,7 @@ import { parseArgs } from "node:util";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import {
   assertBindAllowed,
+  failureText,
   VAULT_DB_NAME,
   VAULT_DIR_NAME,
   SESSION_FILE_NAME,
@@ -161,7 +162,7 @@ async function main(): Promise<void> {
     try {
       assertBindAllowed(host, parsedHosts.hosts);
     } catch (err) {
-      process.stderr.write(`Error: ${err instanceof Error ? err.message : String(err)}\n`);
+      process.stderr.write(`Error: ${failureText(err, "the bind check failed unexpectedly")}\n`);
       process.exit(1);
     }
   }
@@ -216,16 +217,17 @@ async function main(): Promise<void> {
   if (values.http) engine.declareDaemon({ protectedDirs: [], protectedFiles: [] });
 
   const loaded = await engine.loadSession();
-  if (!loaded) {
-    process.stderr.write("Error: Vault is locked. Run `harpoc unlock` first.\n");
-    process.exit(1);
-  }
 
   // A stop that arrived while the session loaded: nothing has started and
-  // nothing is recorded, so the start is skipped rather than begun.
+  // nothing is recorded, so the start is skipped rather than begun, locked or not.
   if (latch.pending() !== null) {
     await settle(() => engine.destroy());
     process.exit(0);
+  }
+
+  if (!loaded) {
+    process.stderr.write("Error: Vault is locked. Run `harpoc unlock` first.\n");
+    process.exit(1);
   }
 
   const startedAt = Date.now();
@@ -290,7 +292,10 @@ async function main(): Promise<void> {
       enableTtyPrompt: true,
     });
     const stdio = serveStdio(factory, {
-      onerror: (error) => process.stderr.write(`[harpoc] MCP stdio error: ${error.message}\n`),
+      onerror: (error) =>
+        process.stderr.write(
+          `[harpoc] MCP stdio error: ${failureText(error, "unexpected failure")}\n`,
+        ),
     });
     close = () => stdio.close();
     transport = "stdio";
@@ -324,7 +329,10 @@ async function serveBridge(url: URL, tokenFile: string, latch: SignalLatch): Pro
   const baseUrl = `${url.origin}${url.pathname}`.replace(/\/+$/, "");
   const client = restClientFromTokenFile(baseUrl, tokenFile);
   const bridge = serveStdio(() => createBridgeServer({ client, baseUrl }), {
-    onerror: (error) => process.stderr.write(`[harpoc] MCP stdio error: ${error.message}\n`),
+    onerror: (error) =>
+      process.stderr.write(
+        `[harpoc] MCP stdio error: ${failureText(error, "unexpected failure")}\n`,
+      ),
   });
   let stopping = false;
   const stop = async (): Promise<void> => {
@@ -345,8 +353,14 @@ const isDirectRun =
   process.argv[1]?.endsWith("\\mcp-server\\dist\\index.js") ||
   process.argv[1]?.endsWith("harpoc-mcp");
 if (isDirectRun) {
+  const lastResort = (err: unknown): void => {
+    process.stderr.write(`Fatal: ${failureText(err, "the process failed unexpectedly")}\n`);
+    process.exit(1);
+  };
+  process.on("unhandledRejection", lastResort);
+  process.on("uncaughtException", lastResort);
   main().catch((err: unknown) => {
-    process.stderr.write(`Fatal: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.stderr.write(`Fatal: ${failureText(err, "the start failed unexpectedly")}\n`);
     process.exit(1);
   });
 }

@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { VaultError } from "@harpoc/shared";
+import { oauthErrorWord } from "./oauth-codes.js";
 
 const DEFAULT_PORT = 19876;
 const DEFAULT_PATH = "/oauth/callback";
@@ -117,8 +118,11 @@ export class CallbackServer {
     const error = url.searchParams.get("error");
 
     if (error) {
-      const description = url.searchParams.get("error_description") ?? error;
-      this.settle({ err: VaultError.oauthFlowFailed(description) });
+      this.settle({
+        err: VaultError.oauthFlowFailed(
+          `the authorization server answered ${oauthErrorWord(error)}`,
+        ),
+      });
       this.respondAndStop(
         res,
         400,

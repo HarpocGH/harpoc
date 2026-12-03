@@ -52,6 +52,15 @@ function ioError(code: string): NodeJS.ErrnoException {
 }
 
 const HELPER_TEXT = "helper-text-marker-3f9c";
+const MARKER = "zq-foreign-text-marker";
+
+function markerErrors(): Error[] {
+  return [
+    new Error(MARKER),
+    Object.assign(new Error(MARKER), { code: MARKER }),
+    Object.assign(new Error(MARKER), { code: "EACCES" }),
+  ];
+}
 
 function markedError(syscall: string): NodeJS.ErrnoException {
   const err = new Error(
@@ -445,6 +454,70 @@ describe("the lock warnings name the errno code alone", () => {
 
     expectAbsent(failures[0]?.message, HELPER_TEXT);
     expect(failures.map((err) => err.message)).toEqual([
+      `the session lock at ${lockPath} could not be released (EACCES)`,
+    ]);
+  });
+
+  it("the skipped slide's warning reads unknown error without a listed code, never the error's text", async () => {
+    const failures: Error[] = [];
+    const manager = new SessionManager(sessionPath, {
+      onPermissionRepairFailure: (err) => failures.push(err),
+    });
+    await manager.writeSession(sessionExpiringSoon());
+    for (const failure of markerErrors()) {
+      vi.mocked(mkdirSync).mockImplementation(() => {
+        throw failure;
+      });
+      await manager.extendSession(60_000, true);
+    }
+
+    for (const failure of failures) expectAbsent(failure.message, MARKER);
+    expect(failures.map((err) => err.message)).toEqual([
+      `skipping the session slide: the session lock at ${lockPath} could not be taken (unknown error)`,
+      `skipping the session slide: the session lock at ${lockPath} could not be taken (unknown error)`,
+      `skipping the session slide: the session lock at ${lockPath} could not be taken (EACCES)`,
+    ]);
+  });
+
+  it("the erase that proceeds unlocked warns unknown error without a listed code, never the error's text", async () => {
+    const failures: Error[] = [];
+    const manager = new SessionManager(sessionPath, {
+      lockStaleMs: 50,
+      onPermissionRepairFailure: (err) => failures.push(err),
+    });
+    await manager.writeSession(sessionExpiringSoon());
+    for (const failure of markerErrors()) {
+      vi.mocked(mkdirSync).mockImplementation(() => {
+        throw failure;
+      });
+      await manager.eraseSession();
+    }
+
+    for (const failure of failures) expectAbsent(failure.message, MARKER);
+    expect(failures.map((err) => err.message)).toEqual([
+      `proceeding without the session lock at ${lockPath} (unknown error)`,
+      `proceeding without the session lock at ${lockPath} (unknown error)`,
+      `proceeding without the session lock at ${lockPath} (EACCES)`,
+    ]);
+  });
+
+  it("the release's warning reads unknown error without a listed code, never the error's text", async () => {
+    const failures: Error[] = [];
+    const manager = new SessionManager(sessionPath, {
+      onPermissionRepairFailure: (err) => failures.push(err),
+    });
+    for (const failure of markerErrors()) {
+      vi.mocked(rmdirSync).mockImplementationOnce(() => {
+        throw failure;
+      });
+      await manager.writeSession(sessionExpiringSoon());
+      rmSync(lockPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+
+    for (const failure of failures) expectAbsent(failure.message, MARKER);
+    expect(failures.map((err) => err.message)).toEqual([
+      `the session lock at ${lockPath} could not be released (unknown error)`,
+      `the session lock at ${lockPath} could not be released (unknown error)`,
       `the session lock at ${lockPath} could not be released (EACCES)`,
     ]);
   });

@@ -9,15 +9,19 @@ const MARKER = Buffer.from(REDACTION_MARKER);
 /** A response-body transform; `changed` is final once the stream has ended. */
 export interface RedactingTransform extends Transform {
   readonly changed: boolean;
+  /** The raw bytes held for the next write: at most the longest needle's length less one. */
+  readonly carried: number;
 }
 
 /**
- * Best-effort exact-value redaction of a brokered response: every
- * occurrence of a needle becomes {@link REDACTION_MARKER}, leftmost first and
- * the longest needle at one position. A write holds back at most the last
- * `maxNeedleLength − 1` bytes of what it scanned and, where no needle holds a
- * line feed, none up to and including the last line feed; what it holds is
- * carried across chunk boundaries and flushed at the end. Byte-based,
+ * Best-effort exact-value redaction of a brokered response, with the output
+ * one pass over the whole body gives: every occurrence of every needle is a
+ * span, overlapping ones included; spans that overlap become one
+ * {@link REDACTION_MARKER}, spans that only touch stay two. A write holds back
+ * at most the last `maxNeedleLength − 1` bytes of what it scanned and, where
+ * no needle holds a line feed, none up to and including the last line feed;
+ * what it holds is carried across chunk boundaries and flushed at the end,
+ * with the count of its leading bytes a marker already covers. Byte-based,
  * so a needle split inside a UTF-8 sequence is found the same way. The
  * transform holds its own copies of the needles and zero-fills them at its
  * end or destroy; empty needles are dropped, and none left is a pass-through.
@@ -32,7 +36,7 @@ export function redactBytes(
   values: readonly Uint8Array[],
 ): { output: Buffer; changed: boolean } {
   const needles = ownNeedles(values);
-  const { output, replaced } = scan(Buffer.from(input), needles, true);
+  const { output, replaced } = scan(Buffer.from(input), needles, 0, true);
   for (const needle of needles) needle.fill(0);
   return { output, changed: replaced };
 }
@@ -41,6 +45,7 @@ class RedactingStream extends Transform implements RedactingTransform {
   private readonly needles: Buffer[];
   private readonly lineBound: boolean;
   private carry: Buffer = Buffer.alloc(0);
+  private covered = 0;
   private replaced = false;
 
   constructor(values: readonly Uint8Array[]) {
@@ -53,21 +58,27 @@ class RedactingStream extends Transform implements RedactingTransform {
     return this.replaced;
   }
 
+  get carried(): number {
+    return this.carry.length;
+  }
+
   override _transform(chunk: Buffer, _encoding: BufferEncoding, callback: TransformCallback): void {
     if (this.needles.length === 0) {
       callback(null, chunk);
       return;
     }
     const buf = this.carry.length === 0 ? chunk : Buffer.concat([this.carry, chunk]);
-    const result = scan(buf, this.needles, false, this.lineBound);
+    const result = scan(buf, this.needles, this.covered, false, this.lineBound);
     this.carry = result.carry;
+    this.covered = result.covered;
     this.replaced ||= result.replaced;
     callback(null, result.output.length > 0 ? result.output : undefined);
   }
 
   override _flush(callback: TransformCallback): void {
-    const result = scan(this.carry, this.needles, true);
+    const result = scan(this.carry, this.needles, this.covered, true);
     this.carry = Buffer.alloc(0);
+    this.covered = 0;
     this.replaced ||= result.replaced;
     this.wipe();
     callback(null, result.output.length > 0 ? result.output : undefined);
@@ -94,24 +105,32 @@ function ownNeedles(values: readonly Uint8Array[]): Buffer[] {
 }
 
 /**
- * Replace every match that starts where the whole of every needle is already
- * in `buf` or, with `lineBound`, before its last line feed; on a non-final
- * scan the tail a match could still extend into — at most `longest − 1`
- * bytes, and with `lineBound` none before that line feed — comes back as
- * `carry`.
+ * Mark every occurrence that starts before `limit` — where the whole of every
+ * needle is already in `buf` or, with `lineBound`, before its last line feed;
+ * the whole of `buf` on a final scan. Occurrences in start order: one that
+ * starts inside the open span extends it, any other opens a span and writes
+ * one marker. The first `covered` bytes of `buf` lie in a span whose marker is
+ * already out. On a non-final scan the bytes from `limit` — at most
+ * `longest − 1`, and with `lineBound` none before that line feed — come back
+ * as `carry`, with the count of its leading bytes the open span covers.
  */
 function scan(
   buf: Buffer,
   needles: readonly Buffer[],
+  covered: number,
   final: boolean,
   lineBound = false,
-): { output: Buffer; carry: Buffer; replaced: boolean } {
+): { output: Buffer; carry: Buffer; covered: number; replaced: boolean } {
   const longest = needles[0]?.length ?? 0;
-  let limit = final ? buf.length : buf.length - (longest - 1);
-  if (!final && lineBound) limit = Math.max(limit, buf.lastIndexOf(0x0a) + 1);
-  const next = needles.map((needle) => buf.indexOf(needle));
+  let limit = buf.length;
+  if (!final) {
+    limit = Math.max(0, buf.length - (longest - 1));
+    if (lineBound) limit = Math.max(limit, buf.lastIndexOf(0x0a) + 1);
+  }
+  let end = covered;
+  const next = needles.map((needle) => buf.indexOf(needle, Math.max(0, end - needle.length + 1)));
   const pieces: Buffer[] = [];
-  let from = 0;
+  let replaced = false;
   for (;;) {
     let at = -1;
     let length = 0;
@@ -123,18 +142,24 @@ function scan(
       }
     }
     if (at === -1 || at >= limit) break;
-    pieces.push(buf.subarray(from, at), MARKER);
-    from = at + length;
+    if (at >= end) {
+      pieces.push(buf.subarray(end, at), MARKER);
+      replaced = true;
+    }
+    end = Math.max(end, at + length);
     for (let k = 0; k < needles.length; k++) {
+      const needle = needles[k] as Buffer;
       const index = next[k] as number;
-      if (index !== -1 && index < from) next[k] = buf.indexOf(needles[k] as Buffer, from);
+      if (index !== -1 && index + needle.length <= end) {
+        next[k] = buf.indexOf(needle, end - needle.length + 1);
+      }
     }
   }
-  const cut = Math.max(from, Math.min(limit, buf.length));
-  pieces.push(buf.subarray(from, cut));
+  if (end < limit) pieces.push(buf.subarray(end, limit));
   return {
     output: Buffer.concat(pieces),
-    carry: Buffer.from(buf.subarray(cut)),
-    replaced: pieces.length > 1,
+    carry: Buffer.from(buf.subarray(limit)),
+    covered: Math.max(0, end - limit),
+    replaced,
   };
 }

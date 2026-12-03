@@ -15,6 +15,7 @@ import {
   VaultError,
   callerFromToken,
   checkTokenScope,
+  errnoOf,
   isLoopbackBindHost,
   normalizeSocketPeer,
   parseHandle,
@@ -141,12 +142,11 @@ const SOCKET_LABEL = "Egress proxy socket";
 /** The agent socket's `bindRefusal` (core), mirrored: a ladder, bind or mode errno as a code, never node's text. */
 function socketRefusal(err: unknown, path: string): VaultError {
   if (err instanceof VaultError) return err;
-  const code = (err as NodeJS.ErrnoException | null | undefined)?.code;
-  if (code === "EADDRINUSE") {
+  if (errnoOf(err) === "EADDRINUSE") {
     return VaultError.invalidInput(`${SOCKET_LABEL}: another process is listening on ${path}`);
   }
   return VaultError.invalidInput(
-    `${SOCKET_LABEL}: cannot listen on ${path} (${code ?? "unknown error"})`,
+    `${SOCKET_LABEL}: cannot listen on ${path} (${errnoOf(err) ?? "unknown error"})`,
   );
 }
 
@@ -160,7 +160,7 @@ function tcpAddress(host: string, port: number): string {
 
 function tcpRefusal(err: unknown, host: string, port: number): VaultError {
   if (err instanceof VaultError) return err;
-  const errno = (err as NodeJS.ErrnoException | null | undefined)?.code;
+  const errno = errnoOf(err);
   const address = tcpAddress(host, port);
   const message =
     errno === "EADDRINUSE"
@@ -745,7 +745,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
     let boundPort = "port" in target ? target.port : 0;
     const failed = (err: unknown): void => {
       if (onListenerError === undefined) return;
-      const errno = (err as NodeJS.ErrnoException | null | undefined)?.code;
+      const errno = errnoOf(err);
       const where =
         "path" in target
           ? `${SOCKET_LABEL}: the listener on ${target.path}`

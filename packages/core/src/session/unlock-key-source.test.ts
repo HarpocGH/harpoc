@@ -73,6 +73,7 @@ const KEY_FORMS = [
 ];
 const USER_SID = "S-1-5-21-1000-2000-3000-1001";
 const HELPER_TEXT = "helper-text-marker-3f9c";
+const MARKER = "zq-foreign-text-marker";
 
 let dir: string;
 
@@ -566,13 +567,11 @@ describe("writeUnlockKeyFile", () => {
       expectVaultError(() => writeUnlockKeyFile(path, KEY), ErrorCode.FILE_IO_ERROR),
     );
     expectNoKeyIn(error.message);
-    expect(error.message).toBe(
-      `could not write the unlock key file ${path} (ACL restriction failed (exit 5))`,
-    );
+    expect(error.message).toBe(`could not write the unlock key file ${path} (unknown error)`);
     expect(existsSync(path)).toBe(false);
   });
 
-  it("the access-list step's refusal names its exit status, never icacls' output", async () => {
+  it("the access-list step's refusal names the file, never icacls' output", async () => {
     const path = join(dir, "unlock.key");
     vi.mocked(spawnSync).mockReturnValueOnce({
       status: 5,
@@ -587,9 +586,7 @@ describe("writeUnlockKeyFile", () => {
     );
     expectAbsent(error.message, HELPER_TEXT);
     expectNoKeyIn(error.message);
-    expect(error.message).toBe(
-      `could not write the unlock key file ${path} (ACL restriction failed (exit 5))`,
-    );
+    expect(error.message).toBe(`could not write the unlock key file ${path} (unknown error)`);
     expect(existsSync(path)).toBe(false);
   });
 
@@ -607,6 +604,29 @@ describe("writeUnlockKeyFile", () => {
     expectAbsent(error.message, HELPER_TEXT);
     expectNoKeyIn(error.message);
     expect(error.message).toBe(`could not write the unlock key file ${path} (EIO)`);
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it("a failed fsync without a listed code reads unknown error, never the error's text", async () => {
+    const path = join(dir, "unlock.key");
+    const messages: string[] = [];
+    for (const failure of [new Error(MARKER), Object.assign(new Error(MARKER), { code: MARKER })]) {
+      vi.mocked(fsyncSync).mockImplementationOnce(() => {
+        throw failure;
+      });
+      const error = await expectVaultError(
+        () => writeUnlockKeyFile(path, KEY),
+        ErrorCode.FILE_IO_ERROR,
+      );
+      expect([error.details, error.cause]).toEqual([undefined, undefined]);
+      messages.push(error.message);
+    }
+
+    for (const message of messages) expectAbsent(message, MARKER);
+    expect(messages).toEqual([
+      `could not write the unlock key file ${path} (unknown error)`,
+      `could not write the unlock key file ${path} (unknown error)`,
+    ]);
     expect(existsSync(path)).toBe(false);
   });
 
@@ -826,7 +846,7 @@ describe("writeUnlockKeyDpapi", () => {
       expectVaultError(() => writeUnlockKeyDpapi(path, KEY), ErrorCode.FILE_IO_ERROR),
     );
     expect(error.message).toBe(
-      `could not write the sealed unlock key file ${path} (ACL restriction failed (exit 5))`,
+      `could not write the sealed unlock key file ${path} (unknown error)`,
     );
     expect(existsSync(path)).toBe(false);
   });

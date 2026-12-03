@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { ErrorCode } from "@harpoc/shared";
+import { ErrorCode, recordOf } from "@harpoc/shared";
 import { dropSecretsNameHmacConstraint, expectVaultError } from "@harpoc/test-utils";
 import { createVaultKeys } from "../crypto/key-hierarchy.js";
 import { SqliteStore } from "../storage/sqlite-store.js";
@@ -560,9 +560,12 @@ describe("resolveHandle", () => {
         "INSERT INTO secrets SELECT * FROM clone;",
     );
 
-    await expect(manager.resolveHandle("secret://truly-ambig")).rejects.toMatchObject({
-      code: ErrorCode.AMBIGUOUS_HANDLE,
-    });
+    const err = await expectVaultError(
+      () => manager.resolveHandle("secret://truly-ambig"),
+      ErrorCode.AMBIGUOUS_HANDLE,
+    );
+    expect(recordOf(err) !== undefined).toBe(true);
+    expect(err.message).toBe("Ambiguous handle: secret://truly-ambig");
   });
 });
 

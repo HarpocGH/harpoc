@@ -9,7 +9,7 @@ import {
   writeSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { ErrorCode, MAX_TOKEN_TTL_MS, VaultError } from "@harpoc/shared";
+import { ErrorCode, MAX_TOKEN_TTL_MS, VaultError, errnoOf } from "@harpoc/shared";
 import type { Permission, TokenPrincipalType } from "@harpoc/shared";
 
 /** `token.jwt`'s mode: the vault user writes, the consumer's group reads. */
@@ -261,10 +261,9 @@ function jtiOf(token: string): string {
 
 /** A write failure as the path and an errno code, never node's text or a byte of the token. */
 function tokenFileError(path: string, err: unknown): VaultError {
-  const code = err instanceof Error ? (err as NodeJS.ErrnoException).code : undefined;
   return new VaultError(
     ErrorCode.FILE_IO_ERROR,
-    `could not write the token file ${path} (${code ?? "unknown error"})`,
+    `could not write the token file ${path} (${errnoOf(err) ?? "unknown error"})`,
   );
 }
 

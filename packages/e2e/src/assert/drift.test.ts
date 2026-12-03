@@ -27,7 +27,23 @@ const SECRETS = [
   'quote"and\\backslash', // the V8 convention's own case
   "sk-tür-ünïcode", // ensure_ascii territory
   "emoji-\u{1F600}-tail", // surrogate pair
+  "deadbeef", // hex-shaped: the vault redacts its upper case too
+  "h!4", // its base64 and base64url, aCE0, are hex-shaped
+  "x", // its base64url, eA, is hex-shaped; its base64, eA==, is not
 ];
+
+/** What an echo carries: the value, its encodings, and the upper case of each. */
+function shapesOf(secret: string): string[] {
+  const buf = Buffer.from(secret, "utf8");
+  const shapes = [
+    secret,
+    buf.toString("base64"),
+    buf.toString("base64url"),
+    buf.toString("hex"),
+    encodeURIComponent(secret),
+  ];
+  return [...new Set([...shapes, ...shapes.map((shape) => shape.toUpperCase())])];
+}
 
 /** `\uXXXX`-escape every non-ASCII character, as Python's ensure_ascii=True does. */
 function escapeNonAscii(s: string, upperHex: boolean): string {
@@ -81,11 +97,13 @@ describe("product/harness drift", () => {
   it("detects every form the vault redacts", () => {
     const blindSpots: string[] = [];
     for (const secret of SECRETS) {
-      for (const [name, encode] of CONVENTIONS) {
-        const body = `{"echo":"${encode(secret)}"}`;
-        const vaultRedacted = redactSecretEncodings(body, secret) !== body;
-        const harnessSaw = scan(secret, { body }).length > 0;
-        if (vaultRedacted && !harnessSaw) blindSpots.push(`${secret} / ${name}`);
+      for (const shape of shapesOf(secret)) {
+        for (const [name, encode] of CONVENTIONS) {
+          const body = `{"echo":"${encode(shape)}"}`;
+          const vaultRedacted = redactSecretEncodings(body, secret) !== body;
+          const harnessSaw = scan(secret, { body }).length > 0;
+          if (vaultRedacted && !harnessSaw) blindSpots.push(`${secret} / ${shape} / ${name}`);
+        }
       }
     }
     // A non-empty list means the harness cannot falsify a claim the vault makes.
@@ -95,11 +113,13 @@ describe("product/harness drift", () => {
   it("pins the residual — forms the harness sees that the vault does not redact", () => {
     const residual: string[] = [];
     for (const secret of SECRETS) {
-      for (const [name, encode] of CONVENTIONS) {
-        const body = `{"echo":"${encode(secret)}"}`;
-        const vaultRedacted = redactSecretEncodings(body, secret) !== body;
-        const harnessSaw = scan(secret, { body }).length > 0;
-        if (harnessSaw && !vaultRedacted) residual.push(`${secret} / ${name}`);
+      for (const shape of shapesOf(secret)) {
+        for (const [name, encode] of CONVENTIONS) {
+          const body = `{"echo":"${encode(shape)}"}`;
+          const vaultRedacted = redactSecretEncodings(body, secret) !== body;
+          const harnessSaw = scan(secret, { body }).length > 0;
+          if (harnessSaw && !vaultRedacted) residual.push(`${secret} / ${shape} / ${name}`);
+        }
       }
     }
     // Empty. A new entry is a real finding: the harness can

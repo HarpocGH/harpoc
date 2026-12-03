@@ -38,6 +38,7 @@ vi.mock("@harpoc/core", async (importOriginal) => {
 });
 
 const REAL_PLATFORM = process.platform;
+const MARKER = "zq-foreign-text-marker";
 
 let double: EngineDouble;
 let proxy: EgressProxy;
@@ -229,6 +230,19 @@ describe("listenTcp", () => {
       expect(double.auditServerStart).not.toHaveBeenCalled();
     });
 
+    it("a bind refused with a code off the list is INVALID_INPUT naming the address (unknown error), the code nowhere, no details", async () => {
+      failNextBind(listen, Object.assign(new Error(MARKER), { code: MARKER, syscall: "listen" }));
+
+      const err = await expectVaultError(
+        () => proxy.listenTcp(0, "127.0.0.1"),
+        ErrorCode.INVALID_INPUT,
+      );
+      expectAbsent(err.message, MARKER, "the message");
+      expect(err.message).toBe("Egress proxy: cannot listen on 127.0.0.1:0 (unknown error)");
+      expect(err.details).toBeUndefined();
+      expect(err.cause).toBeUndefined();
+    });
+
     it("a bind refused EACCES on ::1 is INVALID_INPUT naming the address bracketed ([::1]:0) and the errno", async () => {
       failNextBind(
         listen,
@@ -281,6 +295,23 @@ describe("listenTcp", () => {
         `Egress proxy: the listener on 127.0.0.1:${String(port)} failed (unknown error)`,
       );
       expect(err.details).toBeUndefined();
+    });
+
+    it("a listener error with a code off the list is handed to onListenerError naming the bound address (unknown error), the code nowhere, no details", async () => {
+      const onListenerError = vi.fn<(err: VaultError) => void>();
+      observed = createEgressProxy({ engine: double.engine, onListenerError });
+      const { port } = await observed.listenTcp(0, "127.0.0.1");
+      const server = listen.mock.contexts[0] as Server;
+
+      server.emit("error", Object.assign(new Error(MARKER), { code: MARKER }));
+      expect(onListenerError).toHaveBeenCalledTimes(1);
+      const err = onListenerError.mock.calls[0]?.[0] as VaultError;
+      expectAbsent(err.message, MARKER, "the message");
+      expect(err.message).toBe(
+        `Egress proxy: the listener on 127.0.0.1:${String(port)} failed (unknown error)`,
+      );
+      expect(err.details).toBeUndefined();
+      expect(err.cause).toBeUndefined();
     });
 
     it("with the bound server's address() throwing after the bind, an accept error's emit throws nothing and onListenerError receives once the message naming the port taken at the bind", async () => {
@@ -577,5 +608,37 @@ describe("listenSocket: a thrown value with no code", () => {
     expect(err.message).toBe(`Egress proxy socket: cannot listen on ${path} (unknown error)`);
     expect(prepareUnixSocketPath).toHaveBeenLastCalledWith(path, "Egress proxy socket");
     expect(double.auditServerStart).not.toHaveBeenCalled();
+  });
+
+  it("a ladder that rejects with a code off the list is INVALID_INPUT naming the path (unknown error), the code nowhere (the platform stubbed to linux)", async () => {
+    stubPlatform("linux");
+    const path = "/run/harpoc/agent/proxy.sock";
+    vi.mocked(prepareUnixSocketPath).mockRejectedValueOnce(
+      Object.assign(new Error(MARKER), { code: MARKER }),
+    );
+
+    const err = await expectVaultError(() => proxy.listenSocket(path), ErrorCode.INVALID_INPUT);
+    expectAbsent(err.message, MARKER, "the message");
+    expect(err.message).toBe(`Egress proxy socket: cannot listen on ${path} (unknown error)`);
+    expect(err.details).toBeUndefined();
+    expect(err.cause).toBeUndefined();
+  });
+
+  it("a ladder error whose code getter throws is INVALID_INPUT naming the path (unknown error), never the getter's error (the platform stubbed to linux)", async () => {
+    stubPlatform("linux");
+    const path = "/run/harpoc/agent/proxy.sock";
+    vi.mocked(prepareUnixSocketPath).mockRejectedValueOnce(
+      Object.defineProperty(new Error(), "code", {
+        get() {
+          throw new Error(MARKER);
+        },
+      }),
+    );
+
+    const err = await expectVaultError(() => proxy.listenSocket(path), ErrorCode.INVALID_INPUT);
+    expectAbsent(err.message, MARKER, "the message");
+    expect(err.message).toBe(`Egress proxy socket: cannot listen on ${path} (unknown error)`);
+    expect(err.details).toBeUndefined();
+    expect(err.cause).toBeUndefined();
   });
 });

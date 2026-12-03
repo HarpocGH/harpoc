@@ -9,7 +9,7 @@ import {
   writeSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { ErrorCode, VaultError } from "@harpoc/shared";
+import { ErrorCode, VaultError, errnoOf } from "@harpoc/shared";
 import type { ProxyCaMaterial } from "@harpoc/core";
 
 /** The trust anchor's name in a consumer directory, beside `token.jwt`. */
@@ -122,10 +122,9 @@ function renameOver(tmp: string, path: string): void {
 }
 
 function caFileError(path: string, err: unknown): VaultError {
-  const code = err instanceof Error ? (err as NodeJS.ErrnoException).code : undefined;
   return new VaultError(
     ErrorCode.FILE_IO_ERROR,
-    `could not write the CA certificate ${path} (${code ?? "unknown error"})`,
+    `could not write the CA certificate ${path} (${errnoOf(err) ?? "unknown error"})`,
   );
 }
 

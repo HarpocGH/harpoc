@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { VaultError } from "@harpoc/shared";
+import { VaultError, errnoOf } from "@harpoc/shared";
 import { wipeBuffer } from "../crypto/random.js";
 
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -70,10 +70,9 @@ export function runKeystoreHelper(
     }, timeoutMs);
 
     child.on("error", (err) => {
-      const code = (err as NodeJS.ErrnoException).code;
       finish(
         VaultError.sessionFileError(
-          `${label} helper failed to start: ${typeof code === "string" ? code : "unknown error"}`,
+          `${label} helper failed to start: ${errnoOf(err) ?? "unknown error"}`,
         ),
       );
     });

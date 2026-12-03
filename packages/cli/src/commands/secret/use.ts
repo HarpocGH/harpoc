@@ -4,6 +4,7 @@ import type { VaultEngine } from "@harpoc/core";
 import { InjectionGuard, sanitizeUseSecretResult } from "@harpoc/core";
 import type { CallerContext, UseSecretResponse } from "@harpoc/shared";
 import {
+  errnoOf,
   isDecimalInteger,
   renderSchemaIssues,
   useSecretActionSchema,
@@ -328,7 +329,7 @@ function readActionFile(path: string): Record<string, unknown> {
     raw = readFileSync(path, "utf8");
   } catch (err) {
     throw VaultError.invalidInput(
-      `--action-file could not be read: ${err instanceof Error ? err.message : String(err)}`,
+      `--action-file could not be read: ${path} (${errnoOf(err) ?? "unknown error"})`,
     );
   }
   let parsed: unknown;

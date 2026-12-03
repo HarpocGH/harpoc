@@ -3,6 +3,7 @@ import type { Server } from "node:http";
 import { createServer as createTcpServer } from "node:net";
 import type { AddressInfo, Socket } from "node:net";
 import { ErrorCode, MAX_HTTP_RESPONSE_BYTES } from "@harpoc/shared";
+import type { ResponseMode } from "@harpoc/shared";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuditLogger } from "../audit/audit-logger.js";
 import { HttpInjector, applyInjectionConfig } from "./http-injector.js";
@@ -30,12 +31,28 @@ const HEAD_REQUEST_TOKEN = "head-token";
 const ABORT_TOKEN = "abort-probe-token";
 const WARNING_TOKEN = "warning-origin-token";
 const WARNING_TOKEN_HEX = Buffer.from(WARNING_TOKEN).toString("hex");
+const ONE_LETTER = "e";
+const HOP_HOST = "localhost";
 
 // The recording logger is module-scoped, so every case that reads `rows.at(-1)`
 // starts from an empty log — no row may be load-bearing across cases.
 beforeEach(() => {
   rows.length = 0;
 });
+
+/** Listen on a loopback port whose decimal digits do not hold `digits`. */
+async function listenAvoiding(target: Server, digits: string): Promise<number> {
+  for (;;) {
+    await new Promise<void>((resolve) => {
+      target.listen(0, "127.0.0.1", () => resolve());
+    });
+    const { port } = target.address() as AddressInfo;
+    if (!String(port).includes(digits)) return port;
+    await new Promise<void>((resolve) => {
+      target.close(() => resolve());
+    });
+  }
+}
 
 async function rejectionOf(promise: Promise<unknown>): Promise<Error> {
   const err = await promise.then(
@@ -1256,6 +1273,73 @@ describe("HttpInjector", () => {
       );
       const last = rows.at(-1) as { detail: Record<string, unknown> };
       expect(last.detail).toMatchObject({ context: "http", status: 200, sanitized: true });
+    });
+  });
+
+  describe("redirect_warning: its origin is redacted where it is built, its own words never", () => {
+    let hop: Server;
+    let hopPort: number;
+
+    beforeAll(async () => {
+      hop = createServer((req, res) => {
+        if (req.url === "/away") {
+          res.writeHead(302, { Location: `http://${HOP_HOST}:${hopPort}/landed` });
+        } else {
+          res.writeHead(204);
+        }
+        res.end();
+      });
+      // The hop's origin carries this port, and "65" is the hex form of `e`, which the redactor finds too.
+      hopPort = await listenAvoiding(hop, Buffer.from(ONE_LETTER).toString("hex"));
+    });
+
+    afterAll(() => {
+      hop.close();
+    });
+
+    const follow = (value: string, responseMode: ResponseMode) =>
+      new HttpInjector(logger).executeWithSecret(
+        {
+          method: "GET",
+          url: `http://127.0.0.1:${hopPort}/away`,
+          responseMode,
+          urlAllowlist: [`http://127.0.0.1:${hopPort}/*`, `http://${HOP_HOST}:${hopPort}/*`],
+        },
+        new Uint8Array(Buffer.from(value)),
+        { type: "bearer" },
+        "same-origin",
+        "secret-1",
+      );
+
+    it("a one-letter value leaves the warning whole and sets no sanitized", async () => {
+      const response = await follow(ONE_LETTER, "status_only");
+
+      expect(response.redirect_warning).toBe(
+        `Cross-origin redirect to http://${HOP_HOST}:${hopPort} — credentials stripped`,
+      );
+      const last = rows.at(-1) as { detail: Record<string, unknown> };
+      expect("sanitized" in last.detail).toBe(false);
+    });
+
+    it("a value that is a label of the hop's host is marked in the origin and sets sanitized", async () => {
+      const response = await follow(HOP_HOST, "status_only");
+
+      expectAbsent(response.redirect_warning, HOP_HOST);
+      expect(response.redirect_warning).toBe(
+        `Cross-origin redirect to http://[REDACTED]:${hopPort} — credentials stripped`,
+      );
+      const last = rows.at(-1) as { detail: Record<string, unknown> };
+      expect(last.detail).toMatchObject({ context: "http", status: 204, sanitized: true });
+    });
+
+    it("under full the origin is whole and no sanitized is set", async () => {
+      const response = await follow(HOP_HOST, "full");
+
+      expect(response.redirect_warning).toBe(
+        `Cross-origin redirect to http://${HOP_HOST}:${hopPort} — credentials stripped`,
+      );
+      const last = rows.at(-1) as { detail: Record<string, unknown> };
+      expect("sanitized" in last.detail).toBe(false);
     });
   });
 

@@ -1,9 +1,22 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, openSync: vi.fn(actual.openSync) };
+});
 import {
   connectSummary,
   CONSUMER_CA_FILE_MODE,
@@ -21,6 +34,7 @@ const KEY_PEM = "-----BEGIN PRIVATE KEY-----\nMIGHfixturecaKEYbody\n-----END PRI
 const FP =
   "AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89";
 const NOT_AFTER = Date.UTC(2026, 10, 16, 10, 0, 0);
+const MARKER = "zq-foreign-text-marker";
 
 let dir: string;
 
@@ -80,6 +94,23 @@ describe("writeCaFile — the token writer's shape", () => {
     );
 
     expect(err.message).toBe(`could not write the CA certificate ${path} (ENOENT)`);
+  });
+
+  it("a code off the errno list names unknown error, the code nowhere", async () => {
+    const path = join(dir, "ca.pem");
+    vi.mocked(openSync).mockImplementationOnce(() => {
+      throw Object.assign(new Error(MARKER), { code: MARKER });
+    });
+
+    const err = await expectVaultError(
+      () => writeCaFile(path, ROOT_PEM, CONSUMER_CA_FILE_MODE),
+      ErrorCode.FILE_IO_ERROR,
+    );
+
+    expectAbsent(err.message, MARKER, "the message");
+    expect(err.message).toBe(`could not write the CA certificate ${path} (unknown error)`);
+    expect(err.details).toBeUndefined();
+    expect(err.cause).toBeUndefined();
   });
 });
 

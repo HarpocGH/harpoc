@@ -4,20 +4,37 @@ export const LETS_ENCRYPT_PRODUCTION = "https://acme-v02.api.letsencrypt.org/dir
 export const LETS_ENCRYPT_STAGING = "https://acme-staging-v02.api.letsencrypt.org/directory";
 
 /* ACME URLs address orders, authorizations and challenges by unguessable token, so a
- * rejection names the origin and never the rest of the URL. */
+ * rejection names at most the origin, and that only of the operator's own directory
+ * URL: every other ACME URL was named by a server, and a rejection names its role. */
 
-export function validateAcmeUrl(url: string): void {
+/** The operator's configured or pinned directory URL. */
+export function validateDirectoryUrl(url: string): void {
+  const refused = refusedUrl(url);
+  if (refused !== undefined) {
+    throw VaultError.certAcmeFailed(
+      `URL must use HTTPS (plain HTTP is allowed for loopback only): ${originOf(refused)}`,
+    );
+  }
+}
+
+export function validateAcmeUrl(url: string, role = "URL"): void {
+  if (refusedUrl(url) !== undefined) {
+    throw VaultError.certAcmeFailed(
+      `${role} must use HTTPS (plain HTTP is allowed for loopback only)`,
+    );
+  }
+}
+
+function refusedUrl(url: string): URL | undefined {
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
     throw VaultError.certAcmeFailed("URL is not parseable");
   }
-  if (parsed.protocol === "https:") return;
-  if (parsed.protocol === "http:" && LOOPBACK_URL_HOSTS.has(parsed.hostname)) return;
-  throw VaultError.certAcmeFailed(
-    `URL must use HTTPS (plain HTTP is allowed for loopback only): ${originOf(parsed)}`,
-  );
+  if (parsed.protocol === "https:") return undefined;
+  if (parsed.protocol === "http:" && LOOPBACK_URL_HOSTS.has(parsed.hostname)) return undefined;
+  return parsed;
 }
 
 function originOf(url: URL): string {

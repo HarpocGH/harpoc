@@ -1,7 +1,8 @@
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi, type Mock } from "vitest";
+import { ErrorCode } from "@harpoc/shared";
 import { promptConfirm, promptHidden } from "./prompt.js";
-import { expectAbsent } from "@harpoc/test-utils";
+import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 const HIDDEN_VALUE = "super-hidden";
 const TYPED_PASSWORD = "hunter2";
@@ -114,6 +115,14 @@ describe("promptHidden", () => {
     const p = promptHidden("pw: ", input, sink());
     input.write("ab\x03");
     await expect(p).rejects.toThrow("User cancelled");
+  });
+
+  it("a cancellation is INVALID_INPUT, so the CLI's net prints its words", async () => {
+    const input = new PassThrough();
+    const p = promptHidden("pw: ", input, sink());
+    input.write("\x03");
+    const err = await expectVaultError(() => p, ErrorCode.INVALID_INPUT);
+    expect(err.message).toBe("User cancelled");
   });
 
   it("writes the prompt to the output stream, never the value", async () => {

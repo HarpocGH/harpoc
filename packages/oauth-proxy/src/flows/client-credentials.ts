@@ -1,6 +1,7 @@
-import { validateUrl } from "@harpoc/core";
-import { VaultError, applyTokenEndpointAuth } from "@harpoc/shared";
+import { unreachedEndpoint, validateUrl } from "@harpoc/core";
+import { VaultError, applyTokenEndpointAuth, renderVaultText } from "@harpoc/shared";
 import type { OAuthProviderConfig } from "@harpoc/shared";
+import { jsonObject } from "../oauth-codes.js";
 import { getScopesSeparator } from "../providers.js";
 
 export interface ClientCredentialsResult {
@@ -41,21 +42,24 @@ export class ClientCredentialsFlow {
         headers,
         body: params.toString(),
         signal: AbortSignal.timeout(30_000),
+        redirect: "manual",
       });
     } catch (err) {
       throw VaultError.oauthTokenExchangeFailed(
-        err instanceof Error ? err.message : "Network error",
+        renderVaultText(unreachedEndpoint("token endpoint", err)),
       );
     }
 
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => undefined);
+      throw VaultError.oauthTokenExchangeFailed("the token endpoint answered with a redirect");
+    }
     if (!response.ok) {
       throw VaultError.oauthTokenExchangeFailed(`Token endpoint returned HTTP ${response.status}`);
     }
 
-    let body: Record<string, unknown>;
-    try {
-      body = (await response.json()) as Record<string, unknown>;
-    } catch {
+    const body = await jsonObject(response);
+    if (body === undefined) {
       throw VaultError.oauthTokenExchangeFailed("Invalid JSON response from token endpoint");
     }
 

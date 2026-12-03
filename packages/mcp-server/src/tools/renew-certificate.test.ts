@@ -8,6 +8,7 @@ import type { VaultEngine } from "@harpoc/core";
 import { AuditEventType } from "@harpoc/shared";
 import type { CertificateStatus } from "@harpoc/shared";
 import { RateLimiter } from "../guards/rate-limiter.js";
+import { HANDLER_FAILED_TEXT } from "../handler-net.js";
 import { createMcpServer } from "../server.js";
 
 function token(scope: string[]): Record<string, unknown> {
@@ -225,8 +226,6 @@ describe("renew_certificate", () => {
     const result = await callTool(server, "renew_certificate", { handle: "secret://my-cert" });
 
     expect(result.isError).toBe(true);
-    expect((result.content[0] as { text: string }).text).toContain(
-      "no ACME account for this certificate",
-    );
+    expect((result.content[0] as { text: string }).text).toBe(HANDLER_FAILED_TEXT);
   });
 });

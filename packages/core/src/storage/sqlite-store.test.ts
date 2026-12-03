@@ -1,9 +1,10 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AccessPolicy, AuditEvent, Secret } from "@harpoc/shared";
 import { AuditEventType, ErrorCode, SecretStatus, SecretType } from "@harpoc/shared";
+import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import type {
   CertificateRow,
   ConnectionConfigRow,
@@ -15,6 +16,7 @@ import { SqliteStore } from "./sqlite-store.js";
 
 let store: SqliteStore;
 const LINK = new Uint8Array(32).fill(7);
+const MARKER = "zq-foreign-text-marker";
 
 function makeSecret(overrides: Partial<Secret> = {}): Secret {
   const now = Date.now();
@@ -1631,6 +1633,76 @@ describe("connection_configs CRUD", () => {
 
     store.deleteSecret(secret.id);
     expect(store.getConnectionConfig(secret.id)).toBeUndefined();
+  });
+});
+
+describe("a failed insert or upsert names SQLite's code, never the driver's text", () => {
+  const writes: { words: string; write: (target: SqliteStore) => void }[] = [
+    { words: "Failed to insert secret", write: (target) => target.insertSecret(makeSecret()) },
+    {
+      words: "Failed to insert OAuth token",
+      write: (target) => target.insertOAuthToken(makeOAuthToken("secret-x")),
+    },
+    {
+      words: "Failed to insert certificate",
+      write: (target) => target.insertCertificate(makeCertificate("secret-x")),
+    },
+    {
+      words: "Failed to upsert injection policy",
+      write: (target) => target.upsertInjectionPolicy(makeInjectionPolicyRow("secret-x")),
+    },
+    {
+      words: "Failed to upsert MCP server config",
+      write: (target) => target.upsertMcpServer(makeMcpServerRow("secret-x")),
+    },
+    {
+      words: "Failed to upsert connection config",
+      write: (target) => target.upsertConnectionConfig(makeConnectionConfigRow("secret-x")),
+    },
+  ];
+
+  const failures = [
+    {
+      kind: "a SQLite code",
+      failure: (): Error => Object.assign(new Error(MARKER), { code: "SQLITE_FULL" }),
+      named: "SQLITE_FULL",
+    },
+    {
+      kind: "an unlisted code",
+      failure: (): Error => Object.assign(new Error(MARKER), { code: `sqlite_full; ${MARKER}` }),
+      named: "unknown",
+    },
+    {
+      kind: "a code getter that throws",
+      failure: (): Error =>
+        Object.defineProperty(new Error(MARKER), "code", {
+          get() {
+            throw new Error(MARKER);
+          },
+        }),
+      named: "unknown",
+    },
+  ];
+
+  it.each(
+    writes.flatMap(({ words, write }) =>
+      failures.map(({ kind, failure, named }) => ({ words, write, kind, failure, named })),
+    ),
+  )("$words, $kind: DATABASE_ERROR ending ($named)", async ({ words, write, failure, named }) => {
+    vi.spyOn(store.db, "prepare").mockImplementationOnce(
+      () =>
+        ({
+          run: () => {
+            throw failure();
+          },
+        }) as unknown as ReturnType<typeof store.db.prepare>,
+    );
+
+    const err = await expectVaultError(() => write(store), ErrorCode.DATABASE_ERROR);
+
+    expectAbsent(err.message, MARKER);
+    expect(err.message).toBe(`Database error: ${words} (${named})`);
+    expect([err.details, err.cause]).toEqual([undefined, undefined]);
   });
 });
 

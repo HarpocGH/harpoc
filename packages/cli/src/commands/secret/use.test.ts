@@ -1561,6 +1561,15 @@ describe("secret use — --action-file", () => {
     expect(mockEngine.useSecret).not.toHaveBeenCalled();
   });
 
+  it("a missing --action-file names the path and the errno code, never node's sentence", async () => {
+    const missing = join(tempDir, "missing.json");
+    await expect(run(["secret://k", "--action-file", missing])).rejects.toThrow("process.exit");
+    expectAbsent(spies.stderr(), "no such file or directory", "stderr");
+    expect(spies.errorSpy.mock.calls).toEqual([
+      [`Error: [INVALID_INPUT] --action-file could not be read: ${missing} (ENOENT)`],
+    ]);
+  });
+
   it("malformed JSON in --action-file is refused as INVALID_INPUT", async () => {
     const filePath = join(tempDir, "bad.json");
     writeFileSync(filePath, "{not json");

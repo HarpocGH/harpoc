@@ -1,12 +1,20 @@
 import { createServer } from "node:http";
 import type { Server } from "node:http";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { OAuthProviderConfig } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import { ClientCredentialsFlow } from "./client-credentials.js";
-import { expectAbsent } from "@harpoc/test-utils";
+import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import {
+  closingHandler,
+  fetchFailures,
+  jsonTextHandler,
+  nonObjectAnswers,
+  redirectingHandler,
+} from "../__fixtures__/oauth-manager-fixtures.js";
 
 const OAUTH_CLIENT_SECRET = "service-secret";
+const MARKER = "zq-foreign-text-marker";
 
 let tokenServer: Server;
 let tokenServerUrl: string;
@@ -117,6 +125,79 @@ describe("ClientCredentialsFlow", () => {
       flow.authenticate(makeConfig({ token_endpoint: "http://169.254.169.254/token" })),
     ).rejects.toMatchObject({ code: ErrorCode.URL_HTTPS_REQUIRED });
   });
+});
+
+describe("ClientCredentialsFlow — a token endpoint it cannot use is named in fixed words", () => {
+  const flow = new ClientCredentialsFlow();
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("a token endpoint that closes the socket reads its code", async () => {
+    tokenHandler = closingHandler;
+
+    const err = await expectVaultError(
+      () => flow.authenticate(makeConfig()),
+      ErrorCode.OAUTH_TOKEN_EXCHANGE_FAILED,
+    );
+
+    expect(err.message).toBe(
+      "OAuth token exchange failed: the token endpoint could not be reached (UND_ERR_SOCKET)",
+    );
+    expect([err.details, err.cause]).toEqual([undefined, undefined]);
+  });
+
+  it.each(fetchFailures(MARKER))(
+    "a POST that fails names a code, never fetch's text — $what",
+    async ({ thrown, word }) => {
+      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(thrown()));
+
+      const err = await expectVaultError(
+        () => flow.authenticate(makeConfig()),
+        ErrorCode.OAUTH_TOKEN_EXCHANGE_FAILED,
+      );
+
+      expectAbsent(err.message, MARKER);
+      expect(err.message).toBe(
+        `OAuth token exchange failed: the token endpoint could not be reached (${word})`,
+      );
+      expect([err.details, err.cause]).toEqual([undefined, undefined]);
+    },
+  );
+
+  it("a token endpoint that answers 307 is not followed", async () => {
+    const redirecting = redirectingHandler();
+    tokenHandler = redirecting.handler;
+
+    const err = await expectVaultError(
+      () => flow.authenticate(makeConfig()),
+      ErrorCode.OAUTH_TOKEN_EXCHANGE_FAILED,
+    );
+
+    expect(err.message).toBe(
+      "OAuth token exchange failed: the token endpoint answered with a redirect",
+    );
+    expect(redirecting.followed()).toBe(0);
+  });
+
+  it.each(nonObjectAnswers(MARKER))(
+    "an answer whose JSON is no object reads as invalid JSON — $what",
+    async ({ answer }) => {
+      tokenHandler = jsonTextHandler(answer);
+
+      const err = await expectVaultError(
+        () => flow.authenticate(makeConfig()),
+        ErrorCode.OAUTH_TOKEN_EXCHANGE_FAILED,
+      );
+
+      expectAbsent(err.message, MARKER);
+      expect(err.message).toBe(
+        "OAuth token exchange failed: Invalid JSON response from token endpoint",
+      );
+      expect([err.details, err.cause]).toEqual([undefined, undefined]);
+    },
+  );
 });
 
 describe("ClientCredentialsFlow token endpoint auth methods", () => {

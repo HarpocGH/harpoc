@@ -7,7 +7,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionFile } from "@harpoc/shared";
 import { DEFAULT_SESSION_TTL_MS, ErrorCode, MAX_SESSION_TTL_MS } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { restrictWindowsAclToOwner } from "./owner-only.js";
 import { SessionManager } from "./session-manager.js";
+
+vi.mock("./owner-only.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./owner-only.js")>();
+  return { ...actual, restrictWindowsAclToOwner: vi.fn(actual.restrictWindowsAclToOwner) };
+});
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -29,11 +35,16 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 const HELPER_TEXT = "helper-text-marker-3f9c";
+const MARKER = "zq-foreign-text-marker";
 
 function codedError(code: string, message: string): NodeJS.ErrnoException {
   const err = new Error(message) as NodeJS.ErrnoException;
   err.code = code;
   return err;
+}
+
+function markerErrors(): Error[] {
+  return [new Error(MARKER), codedError(MARKER, MARKER), codedError("EACCES", MARKER)];
 }
 
 let sessionDir: string;
@@ -193,7 +204,7 @@ describe("session file permissions (owner-only from creation)", () => {
       });
     });
 
-    it("the report names the step and the exit status, never icacls' output or the spawn error", async () => {
+    it("the report names the step, never icacls' output or the spawn error", async () => {
       await withPlatform("win32", async () => {
         vi.mocked(spawnSync)
           .mockReturnValueOnce({
@@ -224,8 +235,8 @@ describe("session file permissions (owner-only from creation)", () => {
         expectAbsent(failures[0]?.message, HELPER_TEXT);
         expectAbsent(failures[1]?.message, HELPER_TEXT);
         expect(failures.map((err) => err.message)).toEqual([
-          "failed to restrict session file permissions to owner-only (ACL restriction failed (exit 5))",
-          "failed to restrict session file permissions to owner-only (ACL restriction failed to run)",
+          "failed to restrict session file permissions to owner-only (unknown error)",
+          "failed to restrict session file permissions to owner-only (unknown error)",
         ]);
       });
     });
@@ -330,5 +341,97 @@ describe("session file errors name the errno code alone", () => {
     );
     expectAbsent(error.message, HELPER_TEXT);
     expect(error.message).toBe("Session file error: Failed to read session: EIO");
+  });
+
+  it("a failed read without a listed code reads unknown error, never the error's text; EACCES reads the code", async () => {
+    const messages: string[] = [];
+    for (const failure of markerErrors()) {
+      vi.mocked(readFile).mockRejectedValueOnce(failure);
+      const error = await expectVaultError(
+        () => new SessionManager(sessionPath).readStoredSession(),
+        ErrorCode.SESSION_FILE_ERROR,
+      );
+      expect([error.details, error.cause]).toEqual([undefined, undefined]);
+      messages.push(error.message);
+    }
+
+    for (const message of messages) expectAbsent(message, MARKER);
+    expect(messages).toEqual([
+      "Session file error: Failed to read session: unknown error",
+      "Session file error: Failed to read session: unknown error",
+      "Session file error: Failed to read session: EACCES",
+    ]);
+  });
+
+  it("a failed write without a listed code reads unknown error, never the error's text; EACCES reads the code", async () => {
+    const actualFs = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const messages: string[] = [];
+    try {
+      for (const failure of markerErrors()) {
+        vi.mocked(writeFileSync).mockImplementation((path, data, options) => {
+          if (String(path).includes(".session.json.tmp.")) throw failure;
+          actualFs.writeFileSync(path, data, options);
+        });
+        const error = await expectVaultError(
+          () => new SessionManager(sessionPath).writeSession(makeValidSession()),
+          ErrorCode.SESSION_FILE_ERROR,
+        );
+        expect([error.details, error.cause]).toEqual([undefined, undefined]);
+        messages.push(error.message);
+      }
+    } finally {
+      vi.mocked(writeFileSync).mockReset();
+    }
+
+    for (const message of messages) expectAbsent(message, MARKER);
+    expect(messages).toEqual([
+      "Session file error: Failed to write session: unknown error",
+      "Session file error: Failed to write session: unknown error",
+      "Session file error: Failed to write session: EACCES",
+    ]);
+  });
+});
+
+describe("the permission warnings name a listed code alone", () => {
+  it("the trailing chmod's warning reads unknown error without a listed code, never the error's text; EACCES reads the code", async () => {
+    await withPlatform("linux", async () => {
+      const failures: Error[] = [];
+      const manager = new SessionManager(sessionPath, {
+        onPermissionRepairFailure: (err) => failures.push(err),
+      });
+      for (const failure of markerErrors()) {
+        vi.mocked(chmod).mockRejectedValueOnce(failure);
+        await manager.writeSession(makeValidSession());
+      }
+
+      for (const failure of failures) expectAbsent(failure.message, MARKER);
+      expect(failures.map((err) => err.message)).toEqual([
+        "failed to restrict session file permissions to owner-only (unknown error)",
+        "failed to restrict session file permissions to owner-only (unknown error)",
+        "failed to restrict session file permissions to owner-only (EACCES)",
+      ]);
+    });
+  });
+
+  it("the access-list step's warning reads unknown error without a listed code, never the error's text; EACCES reads the code", async () => {
+    await withPlatform("win32", async () => {
+      const failures: Error[] = [];
+      const manager = new SessionManager(sessionPath, {
+        onPermissionRepairFailure: (err) => failures.push(err),
+      });
+      for (const failure of markerErrors()) {
+        vi.mocked(restrictWindowsAclToOwner).mockImplementationOnce(() => {
+          throw failure;
+        });
+        await manager.writeSession(makeValidSession());
+      }
+
+      for (const failure of failures) expectAbsent(failure.message, MARKER);
+      expect(failures.map((err) => err.message)).toEqual([
+        "failed to restrict session file permissions to owner-only (unknown error)",
+        "failed to restrict session file permissions to owner-only (unknown error)",
+        "failed to restrict session file permissions to owner-only (EACCES)",
+      ]);
+    });
   });
 });

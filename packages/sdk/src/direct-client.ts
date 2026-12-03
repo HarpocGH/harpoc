@@ -44,6 +44,7 @@ import {
   attachCertificateRequestSchema,
   certificateImportSchema,
   connectionConfigSchema,
+  failureText,
   generateCsrRequestSchema,
   isEncryptedPrivateKeyPem,
   mcpServerConfigSchema,
@@ -460,7 +461,7 @@ export class DirectClient implements VaultClient {
         this.onBackgroundFlowError ??
         ((secretId, err): void => {
           process.stderr.write(
-            `[harpoc] OAuth background flow failed (${secretId}): ${err instanceof Error ? err.message : String(err)}\n`,
+            `[harpoc] OAuth background flow failed (${secretId}): ${failureText(err, "the flow failed unexpectedly")}\n`,
           );
         }),
     });

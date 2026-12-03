@@ -6,9 +6,17 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { AuditEventType, ErrorCode, PrincipalType, SecretType, VaultError } from "@harpoc/shared";
+import {
+  AAD_CERT_PRIVATE_KEY,
+  AuditEventType,
+  ErrorCode,
+  PrincipalType,
+  SecretType,
+  VaultError,
+} from "@harpoc/shared";
 import type { Permission } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { encrypt } from "./crypto/aes-gcm.js";
 import { VaultEngine } from "./vault-engine.js";
 import { registerAgents, sealAtNextCall } from "./__fixtures__/engine-seams.js";
 import { nameIndex } from "./__fixtures__/name-index-stub.js";
@@ -173,6 +181,29 @@ function transplantAcmeBlob(fromSecretId: string, toSecretId: string): void {
       source.acme_account_tag,
       toSecretId,
     );
+  } finally {
+    db.close();
+  }
+}
+
+/** Replace a stored private key out-of-band, encrypted as the engine encrypts it (test seam — private field). */
+function replaceStoredKey(secretId: string, pem: string): void {
+  const { kek } = engine as unknown as { kek: Uint8Array };
+  const enc = encrypt(
+    kek,
+    new Uint8Array(Buffer.from(pem, "utf8")),
+    AAD_CERT_PRIVATE_KEY(secretId),
+  );
+  const db = new Database(dbPath);
+  try {
+    const { changes }: { changes: number } = db
+      .prepare(
+        `UPDATE certificates
+           SET private_key_encrypted = ?, private_key_iv = ?, private_key_tag = ?
+         WHERE secret_id = ?`,
+      )
+      .run(enc.ciphertext, enc.iv, enc.tag, secretId);
+    expect(changes).toBe(1);
   } finally {
     db.close();
   }
@@ -1463,6 +1494,23 @@ describe("updateCertificate", () => {
       action: "update_certificate",
       error: ErrorCode.CERT_PRIVATE_KEY_MISMATCH,
     });
+  });
+
+  it("a stored key that does not parse answers VAULT_CORRUPTED, its failed row the same", async () => {
+    const secretId = await pending("corrupt-key");
+    replaceStoredKey(secretId, "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----");
+
+    const err = await expectVaultError(
+      () => engine.updateCertificate(secretId, fx("rsa-cert.pem")),
+      ErrorCode.VAULT_CORRUPTED,
+    );
+
+    expect(err.message).toBe("Vault corrupted: the stored certificate key does not parse");
+    expect(
+      engine
+        .queryAudit({ secretId, eventType: AuditEventType.CERT_ISSUE, success: false })
+        .map((e) => e.detail?.error),
+    ).toEqual([ErrorCode.VAULT_CORRUPTED]);
   });
 
   it("audits every pre-write refusal", async () => {

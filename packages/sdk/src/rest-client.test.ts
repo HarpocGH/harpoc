@@ -1,17 +1,30 @@
 import dns from "node:dns";
 import { readFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
-import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from "node:http";
+import type {
+  ClientRequest,
+  IncomingHttpHeaders,
+  IncomingMessage,
+  RequestOptions,
+  ServerResponse,
+} from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { createServer as createTcpServer, Socket } from "node:net";
-import type { AddressInfo } from "node:net";
+import type { AddressInfo, LookupFunction } from "node:net";
 import * as tls from "node:tls";
 import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, afterEach } from "vitest";
-import type { Mock } from "vitest";
-import { ErrorCode, VaultError, injectionPolicyInputSchema, recordOf } from "@harpoc/shared";
+import type { Mock, MockInstance } from "vitest";
+import {
+  ErrorCode,
+  REST_CONNECT_TIMEOUT_MS,
+  VaultError,
+  injectionPolicyInputSchema,
+  recordOf,
+} from "@harpoc/shared";
 import type {
   ConnectionConfig,
   OAuthTokenStatus,
+  RegisterAgentInput,
   SetAgentPermissionsInput,
   UseSecretAction,
 } from "@harpoc/shared";
@@ -19,10 +32,29 @@ import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { RestClient } from "./rest-client.js";
 import type { VaultClient } from "./client.js";
 
+const useLookup = vi.hoisted(() => ({ current: undefined as LookupFunction | undefined }));
+
+// The connect bound's rows hand the use a lookup through its request options; no public option can.
+vi.mock("node:http", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:http")>();
+  const request = (
+    options: RequestOptions,
+    answer: (res: IncomingMessage) => void,
+  ): ClientRequest =>
+    actual.request(
+      useLookup.current === undefined ? options : { ...options, lookup: useLookup.current },
+      answer,
+    );
+  return { ...actual, request };
+});
+
 const BASE_URL = "http://localhost:3000";
 const TOKEN = "test-jwt-token";
 const LF_TOKEN = "lf-bearer-first-half\nlf-bearer-second-half";
+const EDGE_LF_TOKEN = "abc\n";
+const INNER_LF_TOKEN = "a\nb";
 const URL_PASSWORD = "base-url-password";
+const MARKER = "zq-foreign-text-marker";
 
 const FULL_POLICY = {
   url_allowlist: [] as string[],
@@ -622,6 +654,39 @@ async function thrownBy(call: () => Promise<unknown>): Promise<unknown> {
     thrown = err;
   }
   return thrown;
+}
+
+/** Arms a lookup that never calls back for the next use; settles once the use has asked it. */
+function neverResolving(): Promise<void> {
+  return new Promise<void>((resolve) => {
+    useLookup.current = (() => {
+      resolve();
+    }) as unknown as LookupFunction;
+  });
+}
+
+/** Awaits a condition through real event-loop turns: under fake timers `vi.waitFor` would advance them. */
+async function whenTrue(done: () => boolean): Promise<void> {
+  const start = performance.now();
+  while (!done()) {
+    if (performance.now() - start > 5_000) throw new Error("the condition never held");
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+  }
+}
+
+/** `AbortSignal.timeout` on the faked `setTimeout`. */
+function fakeDeadline(): MockInstance<typeof AbortSignal.timeout> {
+  return vi.spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
+    const controller = new AbortController();
+    setTimeout(() => {
+      controller.abort(
+        new DOMException("The operation was aborted due to timeout", "TimeoutError"),
+      );
+    }, ms);
+    return controller.signal;
+  });
 }
 
 beforeEach(() => {
@@ -1805,15 +1870,7 @@ describe("useSecret over node:http, and what leaves either transport", () => {
   it("useSecret without timeoutMs has the use deadline, getSecretInfo 30 s", async () => {
     const server = await loopback(SILENT);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
-      const controller = new AbortController();
-      setTimeout(() => {
-        controller.abort(
-          new DOMException("The operation was aborted due to timeout", "TimeoutError"),
-        );
-      }, ms);
-      return controller.signal;
-    });
+    const timeout = fakeDeadline();
     fetchSpy.mockImplementation(
       (_url: string, init: RequestInit) =>
         new Promise((_resolve, reject) => {
@@ -1830,6 +1887,7 @@ describe("useSecret over node:http, and what leaves either transport", () => {
       void use.then(() => {
         useSettled = true;
       });
+      await whenTrue(() => server.seen.length === 1);
 
       await vi.advanceTimersByTimeAsync(30_001);
       expect(await info).toMatchObject({
@@ -1978,8 +2036,8 @@ describe("useSecret over node:http, and what leaves either transport", () => {
       expectAbsent(thrown instanceof Error ? thrown.message : thrown, LF_TOKEN, "the message");
       expect(thrown).toBeInstanceOf(VaultError);
       expect(thrown).toMatchObject({
-        code: ErrorCode.CONNECTION_REFUSED,
-        message: "Cannot reach the harpoc server at http://127.0.0.1:1",
+        code: ErrorCode.INVALID_INPUT,
+        message: "the token is not a valid header value",
         details: undefined,
       });
       expect(Object.hasOwn(thrown as object, "cause")).toBe(false);
@@ -2090,8 +2148,12 @@ describe("useSecret over node:http, and what leaves either transport", () => {
       { status: 200, payload: null, text: "Server returned non-JSON response (HTTP 200)" },
       { status: 500, payload: null, text: "Server returned non-JSON response (HTTP 500)" },
       { status: 200, payload: 7, text: "Server returned non-JSON response (HTTP 200)" },
-      { status: 500, payload: {}, text: "Request failed" },
-      { status: 503, payload: { message: "Vault is locked" }, text: "Vault is locked" },
+      { status: 500, payload: {}, text: "Server returned non-JSON response (HTTP 500)" },
+      {
+        status: 503,
+        payload: { message: "Vault is locked" },
+        text: "Server returned non-JSON response (HTTP 503)",
+      },
     ];
     for (const { status, payload, text } of answers) {
       const server = await loopback(answerJson(status, payload));
@@ -2143,4 +2205,324 @@ describe("useSecret over node:http, and what leaves either transport", () => {
       }
     },
   );
+
+  it.each([
+    {
+      what: "a cyclic action",
+      body: (): Record<string, unknown> => {
+        const cyclic: Record<string, unknown> = { type: "process", command: "gh" };
+        cyclic["self"] = cyclic;
+        return cyclic;
+      },
+    },
+    {
+      what: "an action holding a BigInt",
+      body: (): Record<string, unknown> => ({ type: "process", command: "gh", count: 1n }),
+    },
+  ])("$what is INVALID_INPUT from both transports, nothing sent", async ({ body }) => {
+    vi.unstubAllGlobals();
+    const server = await loopback(answerJson(200, { data: USE_RESULT }));
+    try {
+      const unsent = new RestClient({ baseUrl: server.base, token: TOKEN });
+      for (const call of [
+        () => unsent.registerAgent(body() as unknown as RegisterAgentInput),
+        () => unsent.useSecret(HANDLE, body() as unknown as UseSecretAction),
+      ]) {
+        const err = await expectVaultError(call, ErrorCode.INVALID_INPUT);
+        expect(err.message).toBe("the request body cannot be serialized");
+        expect([err.details, err.cause]).toEqual([undefined, undefined]);
+      }
+      expect({ seen: server.seen, connections: server.sockets.length }).toEqual({
+        seen: [],
+        connections: 0,
+      });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it.each([-1, Number.NaN, 2 ** 31, 2 ** 32 - 1, 2 ** 40])(
+    "a timeoutMs of %s is INVALID_INPUT from both transports, nothing sent, no timer warning",
+    async (timeoutMs) => {
+      vi.unstubAllGlobals();
+      const server = await loopback(answerJson(200, { data: USE_RESULT }));
+      const warn = vi.spyOn(process, "emitWarning").mockImplementation(() => undefined);
+      try {
+        const unsent = new RestClient({ baseUrl: server.base, token: TOKEN, timeoutMs });
+        for (const call of [
+          () => unsent.listSecrets(),
+          () => unsent.useSecret(HANDLE, HTTP_ACTION),
+        ]) {
+          const err = await expectVaultError(call, ErrorCode.INVALID_INPUT);
+          expect(err.message).toBe("timeoutMs is out of range");
+          expect([err.details, err.cause]).toEqual([undefined, undefined]);
+        }
+        expect({ seen: server.seen, connections: server.sockets.length }).toEqual({
+          seen: [],
+          connections: 0,
+        });
+        const kinds: unknown[] = warn.mock.calls.map((args) => args[1]);
+        expect(kinds.filter((kind) => kind === "TimeoutOverflowWarning")).toEqual([]);
+      } finally {
+        warn.mockRestore();
+        await server.close();
+      }
+    },
+  );
+
+  it("a timeoutMs of 2 ** 31 - 1, the largest a node timer takes, is served by both transports", async () => {
+    vi.unstubAllGlobals();
+    const server = await loopback(answerJson(200, { data: USE_RESULT }));
+    try {
+      const longest = new RestClient({
+        baseUrl: server.base,
+        token: TOKEN,
+        timeoutMs: 2 ** 31 - 1,
+      });
+      expect(await longest.listSecrets()).toEqual(USE_RESULT);
+      expect(await longest.useSecret(HANDLE, HTTP_ACTION)).toEqual(USE_RESULT);
+      expect(server.seen).toHaveLength(2);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("a token that is no string is INVALID_INPUT from both transports, nothing sent", async () => {
+    vi.unstubAllGlobals();
+    const server = await loopback(answerJson(200, { data: USE_RESULT }));
+    try {
+      const unsent = new RestClient({
+        baseUrl: server.base,
+        token: undefined as unknown as string,
+      });
+      for (const call of [
+        () => unsent.listSecrets(),
+        () => unsent.useSecret(HANDLE, HTTP_ACTION),
+      ]) {
+        const err = await expectVaultError(call, ErrorCode.INVALID_INPUT);
+        expect(err.message).toBe("the token is not a valid header value");
+      }
+      expect({ seen: server.seen, connections: server.sockets.length }).toEqual({
+        seen: [],
+        connections: 0,
+      });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("a token with a line feed at its end is served by both transports, trimmed", async () => {
+    vi.unstubAllGlobals();
+    const server = await loopback(answerJson(200, { data: USE_RESULT }));
+    try {
+      const trimmed = new RestClient({ baseUrl: server.base, token: EDGE_LF_TOKEN });
+      expect(await trimmed.listSecrets()).toEqual(USE_RESULT);
+      expect(await trimmed.useSecret(HANDLE, HTTP_ACTION)).toEqual(USE_RESULT);
+      expect(server.seen.map((seen) => seen.headers.authorization)).toEqual([
+        "Bearer abc",
+        "Bearer abc",
+      ]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("a token with a line feed inside is INVALID_INPUT from both transports, nothing sent", async () => {
+    vi.unstubAllGlobals();
+    const server = await loopback(answerJson(200, { data: USE_RESULT }));
+    try {
+      const unsent = new RestClient({ baseUrl: server.base, token: INNER_LF_TOKEN });
+      for (const call of [
+        () => unsent.listSecrets(),
+        () => unsent.useSecret(HANDLE, HTTP_ACTION),
+      ]) {
+        const err = await expectVaultError(call, ErrorCode.INVALID_INPUT);
+        expect(err.message).toBe("the token is not a valid header value");
+        expect([err.details, err.cause]).toEqual([undefined, undefined]);
+      }
+      expect({ seen: server.seen, connections: server.sockets.length }).toEqual({
+        seen: [],
+        connections: 0,
+      });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it.each([
+    { what: "no error", payload: { message: MARKER } },
+    { what: "an error that is no ErrorCode", payload: { error: "NOPE", message: MARKER } },
+  ])(
+    "a 500 envelope with $what reads as the non-JSON answer from both transports, its message in no text",
+    async ({ payload }) => {
+      vi.unstubAllGlobals();
+      const server = await loopback(answerJson(500, payload));
+      try {
+        const answered = new RestClient({ baseUrl: server.base, token: TOKEN });
+        for (const call of [
+          () => answered.listSecrets(),
+          () => answered.useSecret(HANDLE, HTTP_ACTION),
+        ]) {
+          const err = await expectVaultError(call, ErrorCode.INTERNAL_ERROR);
+          expectAbsent(err.message, MARKER);
+          expect(err.message).toBe("Server returned non-JSON response (HTTP 500)");
+          expect([err.details, err.cause]).toEqual([undefined, undefined]);
+        }
+      } finally {
+        await server.close();
+      }
+    },
+  );
+
+  it("a 500 envelope whose message is no string reads as the non-JSON answer from both transports", async () => {
+    vi.unstubAllGlobals();
+    const server = await loopback(answerJson(500, { error: "VAULT_LOCKED", message: 7 }));
+    try {
+      const answered = new RestClient({ baseUrl: server.base, token: TOKEN });
+      for (const call of [
+        () => answered.listSecrets(),
+        () => answered.useSecret(HANDLE, HTTP_ACTION),
+      ]) {
+        const err = await expectVaultError(call, ErrorCode.INTERNAL_ERROR);
+        expect(err.message).toBe("Server returned non-JSON response (HTTP 500)");
+        expect([err.details, err.cause]).toEqual([undefined, undefined]);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("a 500 envelope with an ErrorCode and a string message is that error from both transports", async () => {
+    vi.unstubAllGlobals();
+    const server = await loopback(answerJson(500, { error: "VAULT_LOCKED", message: "m" }));
+    try {
+      const answered = new RestClient({ baseUrl: server.base, token: TOKEN });
+      for (const call of [
+        () => answered.listSecrets(),
+        () => answered.useSecret(HANDLE, HTTP_ACTION),
+      ]) {
+        const err = await expectVaultError(call, ErrorCode.VAULT_LOCKED);
+        expect(err.message).toBe("m");
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("a use whose host never resolves gives up at REST_CONNECT_TIMEOUT_MS from the call, unreachable", async () => {
+    const base = `http://localhost:${String(await closedPort())}`;
+    const lookedUp = neverResolving();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const stalled = new RestClient({ baseUrl: base, token: TOKEN });
+      const use = thrownBy(() => stalled.useSecret(HANDLE, HTTP_ACTION));
+      let settled = false;
+      void use.then(() => {
+        settled = true;
+      });
+      await lookedUp;
+
+      await vi.advanceTimersByTimeAsync(REST_CONNECT_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await whenTrue(() => settled);
+      const err = await use;
+      expect(err).toBeInstanceOf(VaultError);
+      expect(err).toMatchObject({
+        code: ErrorCode.CONNECTION_REFUSED,
+        message: `Cannot reach the harpoc server at ${base}`,
+      });
+    } finally {
+      vi.useRealTimers();
+      useLookup.current = undefined;
+    }
+  });
+
+  it("a use over https whose handshake never completes gives up at REST_CONNECT_TIMEOUT_MS from the call, unreachable", async () => {
+    const server = await rawLoopback(() => undefined);
+    const base = server.base.replace("http://", "https://");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const stalled = new RestClient({ baseUrl: base, token: TOKEN });
+      const use = thrownBy(() => stalled.useSecret(HANDLE, HTTP_ACTION));
+      let settled = false;
+      void use.then(() => {
+        settled = true;
+      });
+      await whenTrue(() => server.sockets.some((socket) => socket.bytesRead > 0));
+
+      await vi.advanceTimersByTimeAsync(REST_CONNECT_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await whenTrue(() => settled);
+      const err = await use;
+      expect(err).toBeInstanceOf(VaultError);
+      expect(err).toMatchObject({
+        code: ErrorCode.CONNECTION_REFUSED,
+        message: `Cannot reach the harpoc server at ${base}`,
+      });
+    } finally {
+      vi.useRealTimers();
+      await server.close();
+    }
+  });
+
+  it("a timeoutMs below the bound governs alone: a host that never resolves answers the deadline's text at 2 s", async () => {
+    const base = `http://localhost:${String(await closedPort())}`;
+    const lookedUp = neverResolving();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const timeout = fakeDeadline();
+    try {
+      const bounded = new RestClient({ baseUrl: base, token: TOKEN, timeoutMs: 2_000 });
+      const use = thrownBy(() => bounded.useSecret(HANDLE, HTTP_ACTION));
+      let settled = false;
+      void use.then(() => {
+        settled = true;
+      });
+      await lookedUp;
+
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await whenTrue(() => settled);
+      const err = await use;
+      expect(err).toBeInstanceOf(VaultError);
+      expect(err).toMatchObject({
+        code: ErrorCode.INTERNAL_ERROR,
+        message: `Request timed out after 2000ms (POST ${USE_PATH})`,
+      });
+    } finally {
+      timeout.mockRestore();
+      vi.useRealTimers();
+      useLookup.current = undefined;
+    }
+  });
+
+  it("a connection made at once whose answer comes after the bound is served", async () => {
+    let arrived: () => void = () => undefined;
+    const arriving = new Promise<void>((resolve) => {
+      arrived = resolve;
+    });
+    const server = await loopback((req, res, seen) => {
+      arrived();
+      setTimeout(() => {
+        answerJson(200, { data: USE_RESULT })(req, res, seen);
+      }, REST_CONNECT_TIMEOUT_MS + 2_000);
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const slow = new RestClient({ baseUrl: server.base, token: TOKEN });
+      const outcome = slow.useSecret(HANDLE, HTTP_ACTION).then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      );
+      await arriving;
+
+      await vi.advanceTimersByTimeAsync(REST_CONNECT_TIMEOUT_MS + 2_000);
+      expect(await outcome).toEqual({ value: USE_RESULT });
+    } finally {
+      vi.useRealTimers();
+      await server.close();
+    }
+  });
 });

@@ -21,10 +21,15 @@ import {
   assertBindAllowed,
   buildAllowedHostSet,
   checkRequestHost,
+  errnoOf,
+  errnoToken,
   ErrorCode,
+  failureText,
   MAX_REQUEST_BODY_BYTES,
   normalizeSocketPeer,
+  renderVaultText,
   VaultError,
+  vaultText,
 } from "@harpoc/shared";
 import { InjectionGuard } from "./guards/injection-guard.js";
 import { RateLimiter } from "./guards/rate-limiter.js";
@@ -97,12 +102,12 @@ function tcpAddress(host: string, port: number): string {
 }
 
 function listenRefusal(err: unknown, host: string, port: number): VaultError {
-  const errno = (err as NodeJS.ErrnoException | null | undefined)?.code;
+  const errno = errnoOf(err);
   const address = tcpAddress(host, port);
   const message =
     errno === "EADDRINUSE"
       ? `${LABEL}: another process is listening on ${address} (EADDRINUSE)`
-      : `${LABEL}: cannot listen on ${address} (${errno ?? "unknown error"})`;
+      : `${LABEL}: cannot listen on ${address} (${renderVaultText(vaultText`${errnoToken(errno)}`)})`;
   return new VaultError(
     ErrorCode.INVALID_INPUT,
     message,
@@ -111,10 +116,10 @@ function listenRefusal(err: unknown, host: string, port: number): VaultError {
 }
 
 function listenerFailure(err: unknown, host: string, port: number): VaultError {
-  const errno = (err as NodeJS.ErrnoException | null | undefined)?.code;
+  const errno = errnoOf(err);
   return new VaultError(
     ErrorCode.INTERNAL_ERROR,
-    `${LABEL}: the listener on ${tcpAddress(host, port)} failed (${errno ?? "unknown error"})`,
+    `${LABEL}: the listener on ${tcpAddress(host, port)} failed (${renderVaultText(vaultText`${errnoToken(errno)}`)})`,
     errno === undefined ? undefined : { errno },
   );
 }
@@ -192,7 +197,9 @@ export async function startMcpHttpServer(options: McpHttpServerOptions): Promise
     {
       legacy: "reject",
       onerror: (err) =>
-        process.stderr.write(`[harpoc] MCP modern-era request failed: ${err.message}\n`),
+        process.stderr.write(
+          `[harpoc] MCP modern-era request failed: ${failureText(err, "unexpected failure")}\n`,
+        ),
     },
   );
   const modernNode = toNodeHandler(modernHandler);
@@ -421,7 +428,7 @@ export async function startMcpHttpServer(options: McpHttpServerOptions): Promise
   const httpServer = createServer((req, res) => {
     handleRequest(req, res).catch((err: unknown) => {
       process.stderr.write(
-        `[harpoc] MCP HTTP request failed: ${err instanceof Error ? err.message : String(err)}\n`,
+        `[harpoc] MCP HTTP request failed: ${failureText(err, "unexpected failure")}\n`,
       );
       if (!res.headersSent) {
         sendJsonRpcError(res, 500, "Internal server error");

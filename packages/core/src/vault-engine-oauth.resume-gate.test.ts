@@ -134,16 +134,18 @@ describe("createOAuthSecret — the resume of a PENDING flow is gated on rotate"
     });
   });
 
-  it("a fault inside the resume gate surfaces raw, not as DUPLICATE_SECRET, and the outer catch writes its one failed oauth.authorize row for the secret", async () => {
+  it("a fault inside the resume gate answers INTERNAL_ERROR with the fixed text, not DUPLICATE_SECRET, and the outer catch writes its one failed oauth.authorize row for the secret", async () => {
     const { secretId } = await ctx.engine.createOAuthSecret("gh", operatorConfig());
     const policy = (ctx.engine as unknown as { policyEngine: PolicyEngine }).policyEngine;
     const spy = vi.spyOn(policy, "grantedPermissions").mockImplementationOnce(() => {
       throw new Error("policy store fault");
     });
     try {
-      await expect(
-        ctx.engine.createOAuthSecret("gh", attackerConfig(), undefined, mallory),
-      ).rejects.toThrow("policy store fault");
+      const err = await expectVaultError(
+        () => ctx.engine.createOAuthSecret("gh", attackerConfig(), undefined, mallory),
+        ErrorCode.INTERNAL_ERROR,
+      );
+      expect(err.message).toBe("the OAuth setup failed unexpectedly");
     } finally {
       spy.mockRestore();
     }

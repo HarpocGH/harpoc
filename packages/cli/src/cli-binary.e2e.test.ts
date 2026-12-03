@@ -1,10 +1,18 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { auditChainAnchorSchema, VAULT_DB_NAME } from "@harpoc/shared";
 import { SqliteStore } from "@harpoc/core";
@@ -1208,6 +1216,57 @@ describe("compiled binary smoke: a grantless admin-scoped token's secret allow i
     expect(shown.code).toBe(0);
     expect((JSON.parse(shown.stdout) as { url_allowlist: string[] }).url_allowlist).toEqual([]);
   }, 60_000);
+});
+
+describe("compiled binary smoke: the last resort", () => {
+  const MARKER = "zq-foreign-text-marker";
+  const STACK_FRAME = /\n\s+at /;
+  /** Core's entry as the binary resolves it: through cli's own link, links followed. */
+  const CORE_ENTRY = pathToFileURL(
+    realpathSync(
+      resolve(dirname(CLI_PATH), "..", "node_modules", "@harpoc", "core", "dist", "index.js"),
+    ),
+  ).href;
+
+  function preloadRaising(raise: string): string {
+    const source =
+      `import { VaultEngine } from ${JSON.stringify(CORE_ENTRY)};\n` +
+      "VaultEngine.prototype.loadSession = function () {\n" +
+      `  setTimeout(() => { ${raise} }, 0);\n` +
+      "  return new Promise(() => {});\n" +
+      "};\n";
+    return `--import data:text/javascript,${encodeURIComponent(source)}`;
+  }
+
+  it.each([
+    {
+      label: "an unhandled rejection",
+      raise: `Promise.reject(new Error(${JSON.stringify(MARKER)}));`,
+    },
+    { label: "an uncaught exception", raise: `throw new Error(${JSON.stringify(MARKER)});` },
+    { label: "a rejection with a string", raise: `Promise.reject(${JSON.stringify(MARKER)});` },
+    { label: "a rejection with undefined", raise: "Promise.reject(undefined);" },
+    { label: "a thrown string", raise: `throw ${JSON.stringify(MARKER)};` },
+    {
+      label: "a thrown object whose message getter throws",
+      raise: `throw Object.defineProperty({}, "message", { get() { throw new Error(${JSON.stringify(MARKER)}); } });`,
+    },
+  ])(
+    "$label prints the fixed Fatal line, no stack, exit 1",
+    async ({ raise }) => {
+      const env: NodeJS.ProcessEnv = { ...process.env, NODE_OPTIONS: preloadRaising(raise) };
+      delete env.HARPOC_TOKEN;
+      const result = await spawnCli(vaultDir, ["secret", "list"], env);
+      expectAbsent(result.stderr, MARKER, "stderr");
+      expect(STACK_FRAME.test(result.stderr)).toBe(false);
+      expect({
+        code: result.code,
+        failures: result.stderr.split(/\r?\n/).filter((line) => /^(?:Error|Fatal):/.test(line)),
+      }).toEqual({ code: 1, failures: ["Fatal: the process failed unexpectedly"] });
+      expect(result.stdout).toBe("");
+    },
+    30_000,
+  );
 });
 
 describe("the spawn helpers' deadline", () => {

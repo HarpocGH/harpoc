@@ -23,6 +23,7 @@ import {
   SESSION_LOCK_POLL_MS,
   SESSION_LOCK_STALE_MS,
   VaultError,
+  errnoOf,
   sessionFileSchema,
 } from "@harpoc/shared";
 import { wipeBuffer } from "../crypto/random.js";
@@ -62,9 +63,7 @@ function isMissingFileError(err: unknown): boolean {
 }
 
 function failureReason(err: unknown): string {
-  if (!(err instanceof Error)) return "unknown error";
-  const code = (err as NodeJS.ErrnoException).code;
-  return typeof code === "string" ? code : err.message;
+  return errnoOf(err) ?? "unknown error";
 }
 
 /**
@@ -166,7 +165,7 @@ export class SessionManager {
       } catch (err) {
         throw VaultError.sessionKeystoreUnavailable(
           this.protector.scheme,
-          err instanceof Error ? err.message : String(err),
+          err instanceof VaultError ? err.message : undefined,
         );
       } finally {
         if (rawKey) {

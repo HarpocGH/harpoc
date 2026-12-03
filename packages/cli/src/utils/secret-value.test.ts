@@ -1,5 +1,5 @@
 import { createPrivateKey, createPublicKey, generateKeyPairSync } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -18,6 +18,12 @@ vi.mock("@harpoc/core", async (importOriginal) => {
   return { ...actual, analyzeKeyMaterial: vi.fn(actual.analyzeKeyMaterial) };
 });
 
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, readFileSync: vi.fn(actual.readFileSync) };
+});
+
+const MARKER = "zq-foreign-text-marker";
 const PASSPHRASE = "correct horse battery";
 const TYPED_PASSPHRASE = "sentinel-passphrase-xyz";
 
@@ -83,6 +89,23 @@ describe("readSecretValueFromFile", () => {
   it("rejects a file over the 1 MiB cap", () => {
     const path = writeTemp("big.bin", Buffer.alloc(MAX_SECRET_FILE_BYTES + 1));
     expect(() => readSecretValueFromFile(path)).toThrow(/1 MiB/);
+  });
+
+  it("a file that vanishes between its check and its read is INVALID_INPUT naming the path, never node's text", async () => {
+    const path = writeTemp("vanishing.txt", "value");
+    vi.mocked(readFileSync).mockImplementationOnce(() => {
+      rmSync(path);
+      throw Object.assign(new Error(MARKER), { code: "ENOENT" });
+    });
+
+    const err = await expectVaultError(
+      () => readSecretValueFromFile(path),
+      ErrorCode.INVALID_INPUT,
+    );
+    expectAbsent(err.message, MARKER, "the message");
+    expect(err.message).toBe(`Cannot read file: ${path}`);
+    expect(err.details).toBeUndefined();
+    expect(err.cause).toBeUndefined();
   });
 });
 

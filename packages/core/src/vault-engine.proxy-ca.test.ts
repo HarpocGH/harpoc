@@ -252,7 +252,8 @@ describe("createProxyCa — secret://harpoc-ca", () => {
       original.call(this, key, value);
     });
 
-    await expect(engine.createProxyCa(CA)).rejects.toThrow("injected meta write failure");
+    const err = await expectVaultError(() => engine.createProxyCa(CA), ErrorCode.INTERNAL_ERROR);
+    expect(err.message).toBe("the proxy CA creation failed unexpectedly");
     vi.restoreAllMocks();
 
     expect(stored()).toEqual({ secrets: [], certificates: [], hosts: undefined });

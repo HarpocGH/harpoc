@@ -23,10 +23,6 @@ function collectSources(dir: URL, prefix: string): { path: string; url: URL }[] 
 const RAW_THROW = /\b(?:new\s+)?Error\s*\(/g;
 
 const ALLOWED: Record<string, { count: number; reason: string }> = {
-  "utils/prompt.ts": {
-    count: 1,
-    reason: "the hidden prompt's Ctrl+C is a cancellation, not an input refusal (C-8)",
-  },
   "commands/cert/import.ts": {
     count: 1,
     reason:

@@ -10,6 +10,7 @@ import {
   unlinkSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
+import { domainToASCII } from "node:url";
 import type {
   AccessPolicy,
   Agent,
@@ -83,6 +84,7 @@ import {
   distinctRenderSlots,
   echoField,
   echoHandle,
+  errnoOf,
   ErrorCode,
   formatHandle,
   injectionPolicyInputSchema,
@@ -193,7 +195,7 @@ import {
   executeDockerRegistryAction,
 } from "./injection/docker/docker-injector.js";
 import { leaveError, leaveFixed } from "./injection/error-pass.js";
-import { REMOTE_ERROR_CODES } from "./injection/error-words.js";
+import { unreachedEndpoint } from "./injection/error-words.js";
 import { GitInjector } from "./injection/git-injector.js";
 import { HttpInjector } from "./injection/http-injector.js";
 import type { ImapExecution, ImapOAuth } from "./injection/imap-injector.js";
@@ -614,13 +616,13 @@ function decryptText(
   }
 }
 
-/** A token-endpoint POST that `fetch` failed: its timeout, or the code node's fetch puts on the error's `cause`. */
-function unreachedTokenEndpoint(err: unknown): VaultText {
-  const failure = err as { name?: unknown; cause?: { code?: unknown } | null } | null | undefined;
-  if (failure?.name === "TimeoutError") {
-    return vaultText`the token endpoint could not be reached (timeout)`;
-  }
-  return vaultText`the token endpoint could not be reached (${token(failure?.cause?.code, REMOTE_ERROR_CODES, "unknown error")})`;
+/** Each value also as the URL parser writes a host: lower-cased, percent-decoded, IDNA-mapped. */
+function hostForms(values: readonly string[]): string[] {
+  return values.flatMap((value) => {
+    const ascii = domainToASCII(value);
+    const forms = [value, value.toLowerCase()];
+    return ascii !== "" && ascii !== value ? [...forms, ascii] : forms;
+  });
 }
 
 /**
@@ -676,6 +678,17 @@ function toVaultError(err: unknown): VaultError {
 function toUseError(err: unknown): VaultError {
   if (isRecordedRefusal(err)) return err;
   return VaultError.internalError(vaultText`the use failed unexpectedly`);
+}
+
+/** The exit of a path past its decrypt: the use path's pass with the value, read through a view of it. */
+function leaveDecrypted(
+  err: VaultError,
+  value: Uint8Array | undefined,
+  handle: string | undefined,
+): VaultError {
+  if (value === undefined) return err;
+  const text = Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString("utf8");
+  return leaveError(err, [text], { handle });
 }
 
 /**
@@ -3285,6 +3298,7 @@ export class VaultEngine {
     }
     let request: Record<string, unknown> = { context: "proxy", method, origin, path };
     let secret: Secret | undefined;
+    let value: Uint8Array | undefined;
     try {
       let denied = { handle, ...request };
       if (tokenless) {
@@ -3391,7 +3405,6 @@ export class VaultEngine {
       const use = this.openUse(s, secret.id, { ...request }, attribution);
       attribution = use.attribution;
       try {
-        let value: Uint8Array;
         try {
           if (secret.type === SecretType.OAUTH_TOKEN) {
             const accessToken = await this.getOAuthAccessToken(secret.id, handle, caller, s);
@@ -3404,40 +3417,41 @@ export class VaultEngine {
           await this.terminateAfterRow(s, secret.id, "secret_unusable", attribution);
           throw toVaultError(err);
         }
-        if (use.sealed) {
-          wipeBuffer(value);
-          throw VaultError.vaultLocked();
-        }
+        if (use.sealed) throw VaultError.vaultLocked();
 
-        try {
-          // A seal during the awaits above has drained the open leases already: no
-          // lease opens on a sealed engine.
-          this.assertUnlocked();
-          this.assertCallKeys(s);
-          return this.openProxyLease(
-            secret.id,
-            value.slice(),
-            caPem,
-            request,
-            attribution,
-            plainHttp,
-          );
-        } finally {
-          wipeBuffer(value);
-        }
+        // A seal during the awaits above has drained the open leases already: no
+        // lease opens on a sealed engine.
+        this.assertUnlocked();
+        this.assertCallKeys(s);
+        return this.openProxyLease(
+          secret.id,
+          value.slice(),
+          caPem,
+          request,
+          attribution,
+          plainHttp,
+        );
       } finally {
         this.openUses.delete(use);
       }
     } catch (err) {
-      if (isRecordedRefusal(err)) throw err;
-      try {
-        this.auditDenied(s, AuditEventType.SECRET_USE, err, request, secret?.id, caller);
-      } catch (auditErr) {
-        throw auditErr instanceof VaultError
-          ? auditErr
-          : VaultError.internalError("the audit write failed unexpectedly");
+      let answer: VaultError;
+      if (isRecordedRefusal(err)) {
+        answer = err;
+      } else {
+        try {
+          this.auditDenied(s, AuditEventType.SECRET_USE, err, request, secret?.id, caller);
+          answer = VaultError.internalError(vaultText`the proxy resolution failed unexpectedly`);
+        } catch (auditErr) {
+          answer =
+            auditErr instanceof VaultError
+              ? auditErr
+              : VaultError.internalError(vaultText`the audit write failed unexpectedly`);
+        }
       }
-      throw VaultError.internalError("the proxy resolution failed unexpectedly");
+      throw leaveDecrypted(answer, value, handle);
+    } finally {
+      if (value !== undefined) wipeBuffer(value);
     }
   }
 
@@ -3611,6 +3625,8 @@ export class VaultEngine {
     let failed: { detail: Record<string, unknown>; secretId?: string } = {
       detail: { context: "ssh_agent" },
     };
+    let handle: string | undefined;
+    let value: Uint8Array | undefined;
     try {
       const { flags, binding, forwarding } = request;
       const keyBlob = Buffer.from(request.keyBlob);
@@ -3643,7 +3659,7 @@ export class VaultEngine {
         this.auditDenied(s, AuditEventType.SECRET_USE, err, unresolved, undefined, caller);
         throw err;
       }
-      const handle = served?.handle ?? this.handleOf(s, secret);
+      handle = served?.handle ?? this.handleOf(s, secret);
       const detail = { context: "ssh_agent", key_type: new SshReader(keyBlob).readCString() };
       failed = { detail, secretId: secret.id };
       const denied = { handle, ...detail };
@@ -3730,17 +3746,13 @@ export class VaultEngine {
       attribution = use.attribution;
       let signature: Buffer;
       try {
-        let value: Uint8Array;
         try {
           value = await this.decryptJudged(s, handle, secret.id);
         } catch (err) {
           this.auditDenied(s, AuditEventType.SECRET_USE, err, denied, secret.id, caller, use);
           throw toVaultError(err);
         }
-        if (use.sealed) {
-          wipeBuffer(value);
-          throw VaultError.vaultLocked();
-        }
+        if (use.sealed) throw VaultError.vaultLocked();
         try {
           // A seal during the decrypt: no signature leaves a sealed engine.
           this.assertUnlockedWithoutSlide();
@@ -3753,8 +3765,6 @@ export class VaultEngine {
         } catch (err) {
           if (err instanceof VaultError && err.code === ErrorCode.VAULT_LOCKED) throw err;
           throw refuse(toVaultError(err), host);
-        } finally {
-          wipeBuffer(value);
         }
         this.auditUse(s, secret.id, { ...detail, ...host }, true, attribution);
       } finally {
@@ -3764,15 +3774,30 @@ export class VaultEngine {
       this.touchSession();
       return signature;
     } catch (err) {
-      if (isRecordedRefusal(err)) throw err;
-      try {
-        this.auditDenied(s, AuditEventType.SECRET_USE, err, failed.detail, failed.secretId, caller);
-      } catch (auditErr) {
-        throw auditErr instanceof VaultError
-          ? auditErr
-          : VaultError.internalError("the audit write failed unexpectedly");
+      let answer: VaultError;
+      if (isRecordedRefusal(err)) {
+        answer = err;
+      } else {
+        try {
+          this.auditDenied(
+            s,
+            AuditEventType.SECRET_USE,
+            err,
+            failed.detail,
+            failed.secretId,
+            caller,
+          );
+          answer = VaultError.internalError(vaultText`the signature failed unexpectedly`);
+        } catch (auditErr) {
+          answer =
+            auditErr instanceof VaultError
+              ? auditErr
+              : VaultError.internalError(vaultText`the audit write failed unexpectedly`);
+        }
       }
-      throw VaultError.internalError("the signature failed unexpectedly");
+      throw leaveDecrypted(answer, value, handle);
+    } finally {
+      if (value !== undefined) wipeBuffer(value);
     }
   }
 
@@ -5541,31 +5566,36 @@ export class VaultEngine {
     project?: string,
     caller?: CallerContext,
   ): Promise<{ handle: string; secretId: string }> {
-    const s = this.assertUnlocked();
-    let secretId: string | undefined;
-    let denialAudited = false;
     try {
-      return await this.doCreateOAuthSecret(
-        s,
-        name,
-        providerConfig,
-        (id) => (secretId = id),
-        () => (denialAudited = true),
-        project,
-        caller,
-      );
-    } catch (err) {
-      if (!denialAudited) {
-        this.auditDenied(
+      const s = this.assertUnlocked();
+      let secretId: string | undefined;
+      let denialAudited = false;
+      try {
+        return await this.doCreateOAuthSecret(
           s,
-          AuditEventType.OAUTH_AUTHORIZE,
-          err,
-          { name, provider: providerConfig.provider, grant_type: providerConfig.grant_type },
-          secretId,
+          name,
+          providerConfig,
+          (id) => (secretId = id),
+          () => (denialAudited = true),
+          project,
           caller,
         );
+      } catch (err) {
+        if (!denialAudited) {
+          this.auditDenied(
+            s,
+            AuditEventType.OAUTH_AUTHORIZE,
+            err,
+            { name, provider: providerConfig.provider, grant_type: providerConfig.grant_type },
+            secretId,
+            caller,
+          );
+        }
+        throw err;
       }
-      throw err;
+    } catch (err) {
+      if (err instanceof VaultError) throw err;
+      throw VaultError.internalError(vaultText`the OAuth setup failed unexpectedly`);
     }
   }
 
@@ -5714,19 +5744,24 @@ export class VaultEngine {
     refreshToken?: string,
     expiresAt?: number,
   ): Promise<void> {
-    const s = this.assertUnlocked();
     try {
-      this.doCompleteOAuthFlow(s, secretId, accessToken, refreshToken, expiresAt);
+      const s = this.assertUnlocked();
+      try {
+        this.doCompleteOAuthFlow(s, secretId, accessToken, refreshToken, expiresAt);
+      } catch (err) {
+        const status = s.store.getSecret(secretId)?.status;
+        this.auditDenied(
+          s,
+          AuditEventType.OAUTH_CALLBACK,
+          err,
+          status === undefined ? {} : { status },
+          secretId,
+        );
+        throw err;
+      }
     } catch (err) {
-      const status = s.store.getSecret(secretId)?.status;
-      this.auditDenied(
-        s,
-        AuditEventType.OAUTH_CALLBACK,
-        err,
-        status === undefined ? {} : { status },
-        secretId,
-      );
-      throw err;
+      if (err instanceof VaultError) throw err;
+      throw VaultError.internalError(vaultText`the OAuth completion failed unexpectedly`);
     }
   }
 
@@ -5800,10 +5835,15 @@ export class VaultEngine {
    * secret to a provider that expects something else is a credential
    * disclosure, so it fails closed.
    */
-  private storedAuthMethod(row: OAuthTokenRow): "client_secret_post" | "client_secret_basic" {
+  private storedAuthMethod(
+    row: OAuthTokenRow,
+    values: readonly string[],
+  ): "client_secret_post" | "client_secret_basic" {
     const method = row.token_endpoint_auth_method;
     if (method === "client_secret_post" || method === "client_secret_basic") return method;
-    throw VaultError.vaultCorrupted(`unknown token_endpoint_auth_method "${method}"`);
+    throw VaultError.vaultCorrupted(
+      vaultText`unknown token_endpoint_auth_method "${outside(String(method), values)}"`,
+    );
   }
 
   /**
@@ -5828,19 +5868,24 @@ export class VaultEngine {
     caller?: CallerContext,
     handle?: string,
   ): Promise<number | null> {
-    const s = this.assertUnlocked();
-    // Deny before joining an in-flight refresh: a denied caller must neither
-    // trigger a refresh_token POST nor await another principal's result.
-    this.checkResolvedCallerPolicy(
-      s,
-      secretId,
-      caller,
-      "rotate",
-      AuditEventType.OAUTH_REFRESH,
-      { action: "refresh" },
-      handle,
-    );
-    return this.joinOrStartRefresh(secretId, caller);
+    try {
+      const s = this.assertUnlocked();
+      // Deny before joining an in-flight refresh: a denied caller must neither
+      // trigger a refresh_token POST nor await another principal's result.
+      this.checkResolvedCallerPolicy(
+        s,
+        secretId,
+        caller,
+        "rotate",
+        AuditEventType.OAUTH_REFRESH,
+        { action: "refresh" },
+        handle,
+      );
+      return await this.joinOrStartRefresh(secretId, caller);
+    } catch (err) {
+      if (err instanceof VaultError) throw err;
+      throw VaultError.internalError(vaultText`the token refresh failed unexpectedly`);
+    }
   }
 
   /**
@@ -5907,9 +5952,22 @@ export class VaultEngine {
 
     const clientCredentials = oauthRow.grant_type === OAuthGrantType.CLIENT_CREDENTIALS;
     let params: URLSearchParams;
+    let refreshToken: string | undefined;
     if (clientCredentials) {
       params = new URLSearchParams({ grant_type: "client_credentials" });
-      const scopes = oauthRow.scopes === null ? [] : (JSON.parse(oauthRow.scopes) as string[]);
+      let scopes: string[] = [];
+      if (oauthRow.scopes !== null) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(oauthRow.scopes);
+        } catch {
+          parsed = undefined;
+        }
+        if (!Array.isArray(parsed) || !parsed.every((scope) => typeof scope === "string")) {
+          throw VaultError.vaultCorrupted("the stored OAuth scopes do not parse");
+        }
+        scopes = parsed;
+      }
       if (scopes.length > 0) {
         params.set(
           "scope",
@@ -5926,7 +5984,7 @@ export class VaultEngine {
       }
 
       // Decrypt refresh token
-      const refreshToken = decryptText(
+      refreshToken = decryptText(
         s.kek,
         oauthRow.refresh_token_encrypted,
         oauthRow.refresh_token_iv,
@@ -5960,6 +6018,9 @@ export class VaultEngine {
         AAD_OAUTH_CLIENT_SECRET(secretId),
       );
     }
+    const values = [refreshToken, clientSecret].filter(
+      (value): value is string => value !== undefined,
+    );
     if (clientCredentials && clientSecret === undefined) {
       throw VaultError.oauthRefreshFailed(
         "No client secret stored for the client credentials grant",
@@ -5967,10 +6028,22 @@ export class VaultEngine {
     }
 
     // Validate token endpoint (SSRF protection)
-    await validateUrl(oauthRow.token_endpoint);
+    let endpointHost: string;
+    try {
+      endpointHost = new URL(oauthRow.token_endpoint).hostname;
+    } catch {
+      throw new VaultError(
+        ErrorCode.URL_INVALID,
+        vaultText`the stored token endpoint does not parse`,
+      );
+    }
+    await validateUrl(oauthRow.token_endpoint, undefined, {
+      parts: outside(endpointHost, hostForms(values)),
+      values,
+    });
 
     // POST to token endpoint. Client authentication follows the stored method; an unknown value is corruption (fail closed).
-    const authMethod = this.storedAuthMethod(oauthRow);
+    const authMethod = this.storedAuthMethod(oauthRow, values);
     const headers: Record<string, string> = {
       "Content-Type": "application/x-www-form-urlencoded",
       Accept: "application/json",
@@ -5988,18 +6061,23 @@ export class VaultEngine {
         headers,
         body: params.toString(),
         signal: AbortSignal.timeout(30_000),
+        redirect: "manual",
       });
     } catch (err) {
-      throw VaultError.oauthRefreshFailed(unreachedTokenEndpoint(err));
+      throw VaultError.oauthRefreshFailed(unreachedEndpoint("token endpoint", err));
     }
 
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => undefined);
+      throw VaultError.oauthRefreshFailed(vaultText`the token endpoint answered with a redirect`);
+    }
     if (!response.ok) {
       throw VaultError.oauthRefreshFailed(`Token endpoint returned HTTP ${response.status}`);
     }
 
     let tokenResponse: {
-      access_token?: string;
-      refresh_token?: string;
+      access_token?: unknown;
+      refresh_token?: unknown;
       expires_in?: number;
     };
     try {
@@ -6010,6 +6088,9 @@ export class VaultEngine {
 
     if (!tokenResponse.access_token) {
       throw VaultError.oauthRefreshFailed("No access_token in response");
+    }
+    if (typeof tokenResponse.access_token !== "string") {
+      throw VaultError.oauthRefreshFailed("the token endpoint's answer holds no usable token");
     }
 
     // Encrypt new access token
@@ -6029,6 +6110,9 @@ export class VaultEngine {
 
     let tokenUpdate: Parameters<typeof s.store.updateOAuthToken>[1] = accessUpdate;
     if (tokenResponse.refresh_token) {
+      if (typeof tokenResponse.refresh_token !== "string") {
+        throw VaultError.oauthRefreshFailed("the token endpoint's answer holds no usable token");
+      }
       const newRefreshBytes = new Uint8Array(Buffer.from(tokenResponse.refresh_token, "utf8"));
       const newRefreshEnc = encrypt(s.kek, newRefreshBytes, AAD_OAUTH_REFRESH_TOKEN(secretId));
       tokenUpdate = {
@@ -6103,7 +6187,7 @@ export class VaultEngine {
       has_refresh_token: oauthRow.refresh_token_encrypted !== null,
       last_refreshed_at: secret?.updated_at ?? null,
       refresh_status: computeOAuthRefreshStatus(oauthRow),
-      token_endpoint_auth_method: this.storedAuthMethod(oauthRow),
+      token_endpoint_auth_method: this.storedAuthMethod(oauthRow, []),
     };
     this.auditConfigRead(s, secretId, caller, { config: "oauth_status" });
     return status;
@@ -6302,19 +6386,24 @@ export class VaultEngine {
     project?: string,
     caller?: CallerContext,
   ): Promise<{ handle: string; secretId: string }> {
-    const s = this.assertUnlocked();
     try {
-      return await this.doImportCertificate(s, name, privateKeyPem, opts, project, caller);
+      const s = this.assertUnlocked();
+      try {
+        return await this.doImportCertificate(s, name, privateKeyPem, opts, project, caller);
+      } catch (err) {
+        this.auditDenied(
+          s,
+          AuditEventType.CERT_ISSUE,
+          err,
+          { name, action: "import_certificate" },
+          undefined,
+          caller,
+        );
+        throw err;
+      }
     } catch (err) {
-      this.auditDenied(
-        s,
-        AuditEventType.CERT_ISSUE,
-        err,
-        { name, action: "import_certificate" },
-        undefined,
-        caller,
-      );
-      throw err;
+      if (err instanceof VaultError) throw err;
+      throw VaultError.internalError(vaultText`the certificate import failed unexpectedly`);
     }
   }
 
@@ -6502,24 +6591,29 @@ export class VaultEngine {
     opts?: { renewed?: boolean; handle?: string },
     caller?: CallerContext,
   ): Promise<void> {
-    const s = this.assertUnlocked();
-    const eventType =
-      opts?.renewed === true ? AuditEventType.CERT_RENEW : AuditEventType.CERT_ISSUE;
-    this.checkResolvedCallerPolicy(
-      s,
-      secretId,
-      caller,
-      "rotate",
-      eventType,
-      { action: "update_certificate" },
-      opts?.handle,
-    );
-
     try {
-      await this.doUpdateCertificate(s, secretId, certificatePem, eventType, chainPem, caller);
+      const s = this.assertUnlocked();
+      const eventType =
+        opts?.renewed === true ? AuditEventType.CERT_RENEW : AuditEventType.CERT_ISSUE;
+      this.checkResolvedCallerPolicy(
+        s,
+        secretId,
+        caller,
+        "rotate",
+        eventType,
+        { action: "update_certificate" },
+        opts?.handle,
+      );
+
+      try {
+        await this.doUpdateCertificate(s, secretId, certificatePem, eventType, chainPem, caller);
+      } catch (err) {
+        this.auditDenied(s, eventType, err, { action: "update_certificate" }, secretId, caller);
+        throw err;
+      }
     } catch (err) {
-      this.auditDenied(s, eventType, err, { action: "update_certificate" }, secretId, caller);
-      throw err;
+      if (err instanceof VaultError) throw err;
+      throw VaultError.internalError(vaultText`the certificate update failed unexpectedly`);
     }
   }
 
@@ -6546,7 +6640,13 @@ export class VaultEngine {
     }
 
     const keyPem = await this.getCertificatePrivateKey(secretId);
-    if (!cert.checkPrivateKey(createPrivateKey(keyPem))) {
+    let key: ReturnType<typeof createPrivateKey>;
+    try {
+      key = createPrivateKey(keyPem);
+    } catch {
+      throw VaultError.vaultCorrupted("the stored certificate key does not parse");
+    }
+    if (!cert.checkPrivateKey(key)) {
       throw VaultError.certPrivateKeyMismatch();
     }
     const notAfter = new Date(cert.validTo).getTime();
@@ -6708,47 +6808,52 @@ export class VaultEngine {
     caller?: CallerContext,
     handle?: string,
   ): Promise<string> {
-    const s = this.assertUnlocked();
-    this.checkResolvedCallerPolicy(
-      s,
-      secretId,
-      caller,
-      "read",
-      AuditEventType.SECRET_READ,
-      { config: "certificate_private_key" },
-      handle,
-    );
-
-    const row = s.store.getCertificate(secretId);
-    if (!row) {
-      this.refuseAudited(
+    try {
+      const s = this.assertUnlocked();
+      this.checkResolvedCallerPolicy(
         s,
-        AuditEventType.SECRET_READ,
-        VaultError.certNotConfigured(),
-        { config: "certificate_private_key" },
+        secretId,
         caller,
-        { secretId },
+        "read",
+        AuditEventType.SECRET_READ,
+        { config: "certificate_private_key" },
+        handle,
       );
+
+      const row = s.store.getCertificate(secretId);
+      if (!row) {
+        this.refuseAudited(
+          s,
+          AuditEventType.SECRET_READ,
+          VaultError.certNotConfigured(),
+          { config: "certificate_private_key" },
+          caller,
+          { secretId },
+        );
+      }
+
+      const pem = decrypt(
+        s.kek,
+        row.private_key_encrypted,
+        row.private_key_iv,
+        row.private_key_tag,
+        AAD_CERT_PRIVATE_KEY(secretId),
+      );
+
+      s.auditLogger.log({
+        eventType: AuditEventType.SECRET_READ,
+        secretId,
+        ...callerColumns(caller),
+        detail: { config: "certificate_private_key", ...callerInterfaceDetail(caller) },
+        sessionId: this.sessionId ?? undefined,
+        success: true,
+      });
+
+      return Buffer.from(pem).toString("utf8");
+    } catch (err) {
+      if (err instanceof VaultError) throw err;
+      throw VaultError.internalError(vaultText`the certificate read failed unexpectedly`);
     }
-
-    const pem = decrypt(
-      s.kek,
-      row.private_key_encrypted,
-      row.private_key_iv,
-      row.private_key_tag,
-      AAD_CERT_PRIVATE_KEY(secretId),
-    );
-
-    s.auditLogger.log({
-      eventType: AuditEventType.SECRET_READ,
-      secretId,
-      ...callerColumns(caller),
-      detail: { config: "certificate_private_key", ...callerInterfaceDetail(caller) },
-      sessionId: this.sessionId ?? undefined,
-      success: true,
-    });
-
-    return Buffer.from(pem).toString("utf8");
   }
 
   /**
@@ -6832,51 +6937,56 @@ export class VaultEngine {
     caller?: CallerContext,
     handle?: string,
   ): Promise<string | null> {
-    const s = this.assertUnlocked();
-    this.checkResolvedCallerPolicy(
-      s,
-      secretId,
-      caller,
-      "read",
-      AuditEventType.SECRET_READ,
-      { config: "acme_account" },
-      handle,
-    );
-
-    const row = s.store.getCertificate(secretId);
-    if (!row) {
-      this.refuseAudited(
+    try {
+      const s = this.assertUnlocked();
+      this.checkResolvedCallerPolicy(
         s,
-        AuditEventType.SECRET_READ,
-        VaultError.certNotConfigured(),
-        { config: "acme_account" },
+        secretId,
         caller,
-        { secretId },
+        "read",
+        AuditEventType.SECRET_READ,
+        { config: "acme_account" },
+        handle,
       );
+
+      const row = s.store.getCertificate(secretId);
+      if (!row) {
+        this.refuseAudited(
+          s,
+          AuditEventType.SECRET_READ,
+          VaultError.certNotConfigured(),
+          { config: "acme_account" },
+          caller,
+          { secretId },
+        );
+      }
+      if (!row.acme_account_encrypted || !row.acme_account_iv || !row.acme_account_tag) {
+        this.auditVaultRead(s, caller, { operation: "acme_account", found: false });
+        return null;
+      }
+
+      const dec = decrypt(
+        s.kek,
+        row.acme_account_encrypted,
+        row.acme_account_iv,
+        row.acme_account_tag,
+        AAD_CERT_ACME_ACCOUNT(secretId),
+      );
+
+      s.auditLogger.log({
+        eventType: AuditEventType.SECRET_READ,
+        secretId,
+        ...callerColumns(caller),
+        detail: { config: "acme_account", ...callerInterfaceDetail(caller) },
+        sessionId: this.sessionId ?? undefined,
+        success: true,
+      });
+
+      return Buffer.from(dec).toString("utf8");
+    } catch (err) {
+      if (err instanceof VaultError) throw err;
+      throw VaultError.internalError(vaultText`the certificate read failed unexpectedly`);
     }
-    if (!row.acme_account_encrypted || !row.acme_account_iv || !row.acme_account_tag) {
-      this.auditVaultRead(s, caller, { operation: "acme_account", found: false });
-      return null;
-    }
-
-    const dec = decrypt(
-      s.kek,
-      row.acme_account_encrypted,
-      row.acme_account_iv,
-      row.acme_account_tag,
-      AAD_CERT_ACME_ACCOUNT(secretId),
-    );
-
-    s.auditLogger.log({
-      eventType: AuditEventType.SECRET_READ,
-      secretId,
-      ...callerColumns(caller),
-      detail: { config: "acme_account", ...callerInterfaceDetail(caller) },
-      sessionId: this.sessionId ?? undefined,
-      success: true,
-    });
-
-    return Buffer.from(dec).toString("utf8");
   }
 
   // ---------------------------------------------------------------------------
@@ -8385,8 +8495,7 @@ export class VaultEngine {
           }
         }
       }
-      const code = err instanceof Error ? (err as NodeJS.ErrnoException).code : undefined;
-      const failure = err instanceof VaultError ? err : unwritten(code ?? "unknown error");
+      const failure = err instanceof VaultError ? err : unwritten(errnoOf(err) ?? "unknown error");
       try {
         this.auditDenied(s, AuditEventType.VAULT_BACKUP, failure, detail);
       } catch {
@@ -8417,60 +8526,65 @@ export class VaultEngine {
    * `unconstrained`).
    */
   async createProxyCa(input: CreateProxyCaInput): Promise<ProxyCaCreated> {
-    const s = this.assertUnlocked();
-    let secretId: string | undefined;
     try {
-      const { cert, root } = proxyCaCertificatesOf(input);
-      const hosts = [...input.hosts];
-      if (hosts.length === 0 || !hosts.every((host) => typeof host === "string" && host !== "")) {
-        throw VaultError.invalidInput(
-          "the Harpoc CA needs at least one host (harpoc proxy ca init --name-constraints <host>)",
-        );
-      }
-      const unconstrained = input.unconstrained === true;
-      const existing = await this.findProxyCaSecret(s);
-      this.assertCallKeys(s);
-      if (existing !== undefined) {
-        secretId = existing.id;
-        if (input.force !== true) throw VaultError.proxyCaExists();
-        await this.revokeSecret(PROXY_CA_HANDLE);
-        secretId = undefined;
-      }
-      const { handle } = await this.doImportCertificate(
-        s,
-        PROXY_CA_NAME,
-        input.keyPem,
-        { certificatePem: input.certPem, chainPem: input.rootPem, autoRenew: false },
-        undefined,
-        undefined,
-        {
-          action: PROXY_CA_ACTION,
-          detail: { hosts, unconstrained },
-          onCommit: (id) => {
-            const meta: ProxyCaMeta = { secret_id: id, hosts, unconstrained };
-            s.store.setMeta(PROXY_CA_META, JSON.stringify(meta));
+      const s = this.assertUnlocked();
+      let secretId: string | undefined;
+      try {
+        const { cert, root } = proxyCaCertificatesOf(input);
+        const hosts = [...input.hosts];
+        if (hosts.length === 0 || !hosts.every((host) => typeof host === "string" && host !== "")) {
+          throw VaultError.invalidInput(
+            "the Harpoc CA needs at least one host (harpoc proxy ca init --name-constraints <host>)",
+          );
+        }
+        const unconstrained = input.unconstrained === true;
+        const existing = await this.findProxyCaSecret(s);
+        this.assertCallKeys(s);
+        if (existing !== undefined) {
+          secretId = existing.id;
+          if (input.force !== true) throw VaultError.proxyCaExists();
+          await this.revokeSecret(PROXY_CA_HANDLE);
+          secretId = undefined;
+        }
+        const { handle } = await this.doImportCertificate(
+          s,
+          PROXY_CA_NAME,
+          input.keyPem,
+          { certificatePem: input.certPem, chainPem: input.rootPem, autoRenew: false },
+          undefined,
+          undefined,
+          {
+            action: PROXY_CA_ACTION,
+            detail: { hosts, unconstrained },
+            onCommit: (id) => {
+              const meta: ProxyCaMeta = { secret_id: id, hosts, unconstrained };
+              s.store.setMeta(PROXY_CA_META, JSON.stringify(meta));
+            },
           },
-        },
-      );
-      return {
-        handle,
-        hosts,
-        unconstrained,
-        notAfter: cert.validToDate.getTime(),
-        fingerprint256: cert.fingerprint256,
-        rootNotAfter: root.validToDate.getTime(),
-        rootFingerprint256: root.fingerprint256,
-        replaced: existing !== undefined,
-      };
+        );
+        return {
+          handle,
+          hosts,
+          unconstrained,
+          notAfter: cert.validToDate.getTime(),
+          fingerprint256: cert.fingerprint256,
+          rootNotAfter: root.validToDate.getTime(),
+          rootFingerprint256: root.fingerprint256,
+          replaced: existing !== undefined,
+        };
+      } catch (err) {
+        this.auditDenied(
+          s,
+          AuditEventType.CERT_ISSUE,
+          err,
+          { handle: PROXY_CA_HANDLE, action: PROXY_CA_ACTION },
+          secretId,
+        );
+        throw err;
+      }
     } catch (err) {
-      this.auditDenied(
-        s,
-        AuditEventType.CERT_ISSUE,
-        err,
-        { handle: PROXY_CA_HANDLE, action: PROXY_CA_ACTION },
-        secretId,
-      );
-      throw err;
+      if (err instanceof VaultError) throw err;
+      throw VaultError.internalError(vaultText`the proxy CA creation failed unexpectedly`);
     }
   }
 
@@ -8488,78 +8602,83 @@ export class VaultEngine {
    * decrypted. The key never reaches a log line, a row or a reply.
    */
   async loadProxyCa(): Promise<ProxyCaMaterial | null> {
-    const s = this.assertUnlocked();
-    const secret = await this.findProxyCaSecret(s);
-    if (secret === undefined) {
-      this.auditVaultRead(s, undefined, { operation: "proxy_ca", found: false });
-      return null;
-    }
-    const row = isVaultManagedCertificate(s.store, secret)
-      ? s.store.getCertificate(secret.id)
-      : undefined;
-    let certPem: string;
-    let rootPem: string;
-    let meta: ProxyCaMeta;
-    let cert: X509Certificate;
     try {
-      const stored = parseProxyCaMeta(s.store.getMeta(PROXY_CA_META), secret.id);
-      if (
-        row === undefined ||
-        row.certificate_pem === null ||
-        row.chain_pem === null ||
-        stored === undefined
-      ) {
-        throw VaultError.certNotConfigured(PROXY_CA_HANDLE);
+      const s = this.assertUnlocked();
+      const secret = await this.findProxyCaSecret(s);
+      if (secret === undefined) {
+        this.auditVaultRead(s, undefined, { operation: "proxy_ca", found: false });
+        return null;
       }
-      meta = stored;
-      if (row.not_after !== null && row.not_after <= Date.now()) {
-        throw VaultError.proxyCaExpired(new Date(row.not_after).toISOString());
-      }
-      certPem = row.certificate_pem;
-      rootPem = row.chain_pem;
+      const row = isVaultManagedCertificate(s.store, secret)
+        ? s.store.getCertificate(secret.id)
+        : undefined;
+      let certPem: string;
+      let rootPem: string;
+      let meta: ProxyCaMeta;
+      let cert: X509Certificate;
       try {
-        cert = new X509Certificate(certPem);
-      } catch {
-        throw VaultError.certInvalid("the Harpoc CA's stored certificate is not parseable");
+        const stored = parseProxyCaMeta(s.store.getMeta(PROXY_CA_META), secret.id);
+        if (
+          row === undefined ||
+          row.certificate_pem === null ||
+          row.chain_pem === null ||
+          stored === undefined
+        ) {
+          throw VaultError.certNotConfigured(PROXY_CA_HANDLE);
+        }
+        meta = stored;
+        if (row.not_after !== null && row.not_after <= Date.now()) {
+          throw VaultError.proxyCaExpired(new Date(row.not_after).toISOString());
+        }
+        certPem = row.certificate_pem;
+        rootPem = row.chain_pem;
+        try {
+          cert = new X509Certificate(certPem);
+        } catch {
+          throw VaultError.certInvalid("the Harpoc CA's stored certificate is not parseable");
+        }
+      } catch (err) {
+        this.auditDenied(
+          s,
+          AuditEventType.SECRET_READ,
+          err,
+          { config: "certificate_private_key" },
+          secret.id,
+        );
+        throw err;
       }
-    } catch (err) {
-      this.auditDenied(
-        s,
-        AuditEventType.SECRET_READ,
-        err,
-        { config: "certificate_private_key" },
-        secret.id,
+      const key = decrypt(
+        s.kek,
+        row.private_key_encrypted,
+        row.private_key_iv,
+        row.private_key_tag,
+        AAD_CERT_PRIVATE_KEY(secret.id),
       );
-      throw err;
-    }
-    const key = decrypt(
-      s.kek,
-      row.private_key_encrypted,
-      row.private_key_iv,
-      row.private_key_tag,
-      AAD_CERT_PRIVATE_KEY(secret.id),
-    );
-    try {
-      s.auditLogger.log({
-        eventType: AuditEventType.SECRET_READ,
-        secretId: secret.id,
-        detail: { config: "certificate_private_key" },
-        sessionId: this.sessionId ?? undefined,
-        success: true,
-      });
+      try {
+        s.auditLogger.log({
+          eventType: AuditEventType.SECRET_READ,
+          secretId: secret.id,
+          detail: { config: "certificate_private_key" },
+          sessionId: this.sessionId ?? undefined,
+          success: true,
+        });
+      } catch (err) {
+        wipeBuffer(key);
+        throw err;
+      }
+      return {
+        certPem,
+        keyPem: Buffer.from(key.buffer, key.byteOffset, key.byteLength),
+        rootPem,
+        hosts: meta.hosts,
+        unconstrained: meta.unconstrained,
+        notAfter: cert.validToDate.getTime(),
+        fingerprint256: cert.fingerprint256,
+      };
     } catch (err) {
-      wipeBuffer(key);
-      throw err;
+      if (err instanceof VaultError) throw err;
+      throw VaultError.internalError(vaultText`the proxy CA read failed unexpectedly`);
     }
-    return {
-      certPem,
-      keyPem: Buffer.from(key.buffer, key.byteOffset, key.byteLength),
-      rootPem,
-      hosts: meta.hosts,
-      unconstrained: meta.unconstrained,
-      notAfter: cert.validToDate.getTime(),
-      fingerprint256: cert.fingerprint256,
-    };
   }
 
   /**
@@ -8572,43 +8691,48 @@ export class VaultEngine {
    * each with its one failed row.
    */
   async proxyCaCertificate(): Promise<ProxyCaCertificate | null> {
-    const s = this.assertUnlocked();
-    const secret = await this.findProxyCaSecret(s);
-    if (secret === undefined) {
-      this.auditVaultRead(s, undefined, { operation: "proxy_ca", found: false });
-      return null;
-    }
-    let rootPem: string;
-    let root: X509Certificate;
     try {
-      const pem = isVaultManagedCertificate(s.store, secret)
-        ? (s.store.getCertificate(secret.id)?.chain_pem ?? null)
-        : null;
-      if (pem === null) throw VaultError.certNotConfigured(PROXY_CA_HANDLE);
-      rootPem = pem;
-      try {
-        root = new X509Certificate(rootPem);
-      } catch {
-        throw VaultError.certInvalid("the Harpoc CA's stored root certificate is not parseable");
+      const s = this.assertUnlocked();
+      const secret = await this.findProxyCaSecret(s);
+      if (secret === undefined) {
+        this.auditVaultRead(s, undefined, { operation: "proxy_ca", found: false });
+        return null;
       }
+      let rootPem: string;
+      let root: X509Certificate;
+      try {
+        const pem = isVaultManagedCertificate(s.store, secret)
+          ? (s.store.getCertificate(secret.id)?.chain_pem ?? null)
+          : null;
+        if (pem === null) throw VaultError.certNotConfigured(PROXY_CA_HANDLE);
+        rootPem = pem;
+        try {
+          root = new X509Certificate(rootPem);
+        } catch {
+          throw VaultError.certInvalid("the Harpoc CA's stored root certificate is not parseable");
+        }
+      } catch (err) {
+        this.auditDenied(
+          s,
+          AuditEventType.SECRET_READ,
+          err,
+          { config: "certificate_pem" },
+          secret.id,
+        );
+        throw err;
+      }
+      this.auditConfigRead(s, secret.id, undefined, { config: "certificate_pem" });
+      return {
+        handle: PROXY_CA_HANDLE,
+        certPem: rootPem,
+        notBefore: root.validFromDate.getTime(),
+        notAfter: root.validToDate.getTime(),
+        fingerprint256: root.fingerprint256,
+      };
     } catch (err) {
-      this.auditDenied(
-        s,
-        AuditEventType.SECRET_READ,
-        err,
-        { config: "certificate_pem" },
-        secret.id,
-      );
-      throw err;
+      if (err instanceof VaultError) throw err;
+      throw VaultError.internalError(vaultText`the proxy CA read failed unexpectedly`);
     }
-    this.auditConfigRead(s, secret.id, undefined, { config: "certificate_pem" });
-    return {
-      handle: PROXY_CA_HANDLE,
-      certPem: rootPem,
-      notBefore: root.validFromDate.getTime(),
-      notAfter: root.validToDate.getTime(),
-      fingerprint256: root.fingerprint256,
-    };
   }
 
   /** The live `harpoc-ca` secret, or undefined: a revoked one is no CA. */

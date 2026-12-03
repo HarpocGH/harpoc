@@ -6,6 +6,7 @@ import type { OAuthManager } from "@harpoc/oauth-proxy";
 import {
   assertBindAllowed,
   buildAllowedHostSet,
+  errnoOf,
   ErrorCode,
   VaultError,
   VaultState,
@@ -39,7 +40,7 @@ function tcpAddress(host: string, port: number): string {
 }
 
 function listenRefusal(err: unknown, host: string, port: number): VaultError {
-  const errno = (err as NodeJS.ErrnoException | null | undefined)?.code;
+  const errno = errnoOf(err);
   const address = tcpAddress(host, port);
   const message =
     errno === "EADDRINUSE"
@@ -53,7 +54,7 @@ function listenRefusal(err: unknown, host: string, port: number): VaultError {
 }
 
 function listenerFailure(err: unknown, host: string, port: number): VaultError {
-  const errno = (err as NodeJS.ErrnoException | null | undefined)?.code;
+  const errno = errnoOf(err);
   return new VaultError(
     ErrorCode.INTERNAL_ERROR,
     `${LABEL}: the listener on ${tcpAddress(host, port)} failed (${errno ?? "unknown error"})`,

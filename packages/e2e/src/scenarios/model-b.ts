@@ -36,7 +36,15 @@ export const NEGATIVE_CONTROL_VALUE = "b6-negative-control-value-4f1a";
 
 const NEGATIVE_CONTROL_PASSWORD = "b6-negative-control-pw-1";
 const REDACTED = "[REDACTED]";
-const ENCODED_FORMS: readonly string[] = ["base64", "base64url", "hex", "hexUpper"];
+const ENCODED_FORMS: readonly string[] = [
+  "rawUpper",
+  "base64",
+  "base64Upper",
+  "base64url",
+  "base64urlUpper",
+  "hex",
+  "hexUpper",
+];
 
 const HEADLESS = "b-headless-fake-credential";
 const VALUE_ROUTE = "b-two-uid-value-route";

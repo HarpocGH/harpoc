@@ -3,15 +3,16 @@ import { ErrorCode, recordOf } from "@harpoc/shared";
 
 const lookupMock = vi.hoisted(() => vi.fn());
 
-vi.mock("node:dns", () => ({
-  promises: { lookup: lookupMock },
-  lookup: vi.fn(),
-}));
+vi.mock("node:dns", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:dns")>();
+  return { ...actual, promises: { ...actual.promises, lookup: lookupMock }, lookup: vi.fn() };
+});
 
 import { validateHostPort, validateUrl } from "./url-validator.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 const NODE_TEXT = "node-own-text-5b1d";
+const MARKER = "zq-foreign-text-marker";
 
 function resolverFailures(host: string): [string, unknown, string][] {
   return [
@@ -169,7 +170,7 @@ describe("validateHostPort DNS resolution", () => {
   });
 });
 
-describe("a refusal without a subject is built from strings, as the proxy's and the OAuth leg's callers get it", () => {
+describe("a refusal without a subject is built from strings, as the egress proxy, a redirect hop and oauth-proxy's flows get it", () => {
   beforeEach(() => {
     lookupMock.mockReset();
   });
@@ -224,4 +225,20 @@ describe("a refusal without a subject is built from strings, as the proxy's and 
 
     expect(recordOf(err)).toBeUndefined();
   });
+
+  it.each<[string, () => Promise<unknown>, string]>([
+    ["validateUrl", () => validateUrl("https://missing.example.com/"), "missing.example.com"],
+    ["validateHostPort", () => validateHostPort("db.example.test", 5432), "db.example.test"],
+  ])(
+    "%s: a failed lookup whose code is no errno name reads unknown error",
+    async (_case, call, host) => {
+      lookupMock.mockRejectedValue(Object.assign(new Error("getaddrinfo"), { code: MARKER }));
+
+      const err = await expectVaultError(call, ErrorCode.DNS_RESOLUTION_FAILED);
+
+      expectAbsent(err.message, MARKER);
+      expect(err.message).toBe(`DNS resolution failed for ${host}: unknown error`);
+      expect([err.details, err.cause]).toEqual([undefined, undefined]);
+    },
+  );
 });

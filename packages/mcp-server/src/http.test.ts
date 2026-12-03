@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import type { MockInstance } from "vitest";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import type { VaultEngine } from "@harpoc/core";
 import { OAuthManager } from "@harpoc/oauth-proxy";
 import { ErrorCode, VaultError } from "@harpoc/shared";
@@ -56,6 +57,7 @@ vi.mock("./guards/injection-guard.js", async (importOriginal) => {
 });
 
 const TOKEN = "valid.jwt.token";
+const MARKER = "zq-foreign-text-marker";
 
 function tokenPayload(scope: string[] = ["use", "list"]): Record<string, unknown> {
   return {
@@ -209,6 +211,31 @@ describe("startMcpHttpServer", () => {
     const { port, endpoint } = await start(mockEngine());
     expect(port).toBeGreaterThan(0);
     expect(endpoint).toBe("/mcp");
+  });
+
+  it("a request that fails past the gates is a 500 and one stderr line in fixed words, never the error's", async () => {
+    const { port } = await start(mockEngine());
+    const serve = vi
+      .spyOn(NodeStreamableHTTPServerTransport.prototype, "handleRequest")
+      .mockRejectedValueOnce(new Error(MARKER));
+    const write = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    let lines: string[];
+    let res: RawResponse;
+    try {
+      res = await rawRequest(
+        port,
+        rpcHeaders({ authorization: `Bearer ${TOKEN}` }),
+        JSON.stringify(INIT_BODY),
+      );
+      lines = write.mock.calls.map(([chunk]) => String(chunk));
+    } finally {
+      write.mockRestore();
+      serve.mockRestore();
+    }
+    for (const line of lines) expectAbsent(line, MARKER, "the stderr line");
+    expectAbsent(res.body, MARKER, "the answer");
+    expect(lines).toEqual(["[harpoc] MCP HTTP request failed: unexpected failure\n"]);
+    expect(res.status).toBe(500);
   });
 
   it("completes an initialize handshake and lists all 9 tools", async () => {
@@ -855,6 +882,21 @@ describe("startMcpHttpServer — a refused bind and a failed listener", () => {
     expect(engine.auditServerStart).not.toHaveBeenCalled();
   });
 
+  it("a bind refused with a code off the list is INVALID_INPUT naming the address (unknown error), the code nowhere, no details", async () => {
+    failNextBind(Object.assign(new Error(MARKER), { code: MARKER, syscall: "listen" }));
+
+    const err = await expectVaultError(
+      () => startMcpHttpServer({ engine: mockEngine(), port: 4100 }),
+      ErrorCode.INVALID_INPUT,
+    );
+    expectAbsent(err.message, MARKER, "the message");
+    expect(err.message).toBe(
+      "MCP Streamable HTTP: cannot listen on 127.0.0.1:4100 (unknown error)",
+    );
+    expect(err.details).toBeUndefined();
+    expect(err.cause).toBeUndefined();
+  });
+
   it("a taken port on ::1 is INVALID_INPUT naming the address bracketed ([::1]:4100) and EADDRINUSE", async () => {
     failNextBind(
       Object.assign(new Error("listen EADDRINUSE: address already in use ::1:4100"), {
@@ -902,6 +944,21 @@ describe("startMcpHttpServer — a refused bind and a failed listener", () => {
       `MCP Streamable HTTP: the listener on 127.0.0.1:${String(server.port)} failed (unknown error)`,
     );
     expect(err.details).toBeUndefined();
+  });
+
+  it("a listener error with a code off the list is handed to onListenerError naming the bound address (unknown error), the code nowhere, no details", async () => {
+    const onListenerError = vi.fn<(err: VaultError) => void>();
+    server = await startMcpHttpServer({ engine: mockEngine(), port: 0, onListenerError });
+
+    boundServer().emit("error", Object.assign(new Error(MARKER), { code: MARKER }));
+    expect(onListenerError).toHaveBeenCalledTimes(1);
+    const err = onListenerError.mock.calls[0]?.[0] as VaultError;
+    expectAbsent(err.message, MARKER, "the message");
+    expect(err.message).toBe(
+      `MCP Streamable HTTP: the listener on 127.0.0.1:${String(server.port)} failed (unknown error)`,
+    );
+    expect(err.details).toBeUndefined();
+    expect(err.cause).toBeUndefined();
   });
 
   it("with the bound server's address() throwing after the bind, an accept error's emit throws nothing and onListenerError receives once the message naming the port taken at the bind", async () => {
@@ -1358,6 +1415,30 @@ describe("the 2026-07-28 leg (dual-era)", () => {
       "Token revoked",
     );
     await client.close().catch(() => undefined);
+  });
+
+  it("a per-request server that cannot be built is one stderr line in fixed words, never the error's", async () => {
+    vi.mocked(engine.verifyToken)
+      .mockReturnValueOnce(tokenPayload() as unknown as VaultApiToken)
+      .mockImplementationOnce(() => {
+        throw new Error(MARKER);
+      });
+    const write = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    let lines: string[];
+    let res: RawResponse;
+    try {
+      res = await rawRequest(
+        server.port,
+        rpcHeaders({ authorization: `Bearer ${TOKEN}`, ...MODERN_HEADERS }),
+        MODERN_LIST_BODY,
+      );
+      lines = write.mock.calls.map(([chunk]) => String(chunk));
+    } finally {
+      write.mockRestore();
+    }
+    for (const line of lines) expectAbsent(line, MARKER, "the stderr line");
+    expectAbsent(res.body, MARKER, "the answer");
+    expect(lines).toEqual(["[harpoc] MCP modern-era request failed: unexpected failure\n"]);
   });
 
   it("refuses a modern request without a bearer before any handler runs", async () => {

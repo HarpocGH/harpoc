@@ -1,8 +1,8 @@
 import * as dns from "node:dns";
 import { constants } from "node:os";
 import { getSystemErrorMap } from "node:util";
-import type { TextPart } from "@harpoc/shared";
-import { token } from "@harpoc/shared";
+import type { TextPart, VaultText } from "@harpoc/shared";
+import { token, vaultText } from "@harpoc/shared";
 
 /** The error codes of the local system: libuv's errno names, node's dns codes, and `UNKNOWN`. */
 export const LOCAL_ERROR_CODES: ReadonlySet<string> = new Set([
@@ -78,4 +78,33 @@ export const SIGNAL_WORDS: ReadonlySet<string> = new Set(Object.keys(constants.s
 
 export function errnoToken(code: unknown, other = "unknown error"): TextPart {
   return token(code, LOCAL_ERROR_CODES, other);
+}
+
+/** The code of a failed request: on its `cause` where node's fetch puts it, else on the failure. */
+export function remoteErrorToken(failure: unknown, other = "unknown error"): TextPart {
+  let code: unknown;
+  try {
+    const outer = failure as
+      { code?: unknown; cause?: { code?: unknown } | null } | null | undefined;
+    code = outer?.cause?.code ?? outer?.code;
+  } catch {
+    code = undefined;
+  }
+  return token(code, REMOTE_ERROR_CODES, other);
+}
+
+const REMOTE_ENDPOINTS = {
+  "token endpoint": vaultText`token endpoint`,
+  "device authorization endpoint": vaultText`device authorization endpoint`,
+};
+
+export type RemoteEndpoint = keyof typeof REMOTE_ENDPOINTS;
+
+/** A POST that `fetch` failed: its timeout, or the remote code the failure carries. */
+export function unreachedEndpoint(endpoint: RemoteEndpoint, failure: unknown): VaultText {
+  const name = REMOTE_ENDPOINTS[endpoint];
+  if ((failure as { name?: unknown } | null | undefined)?.name === "TimeoutError") {
+    return vaultText`the ${name} could not be reached (timeout)`;
+  }
+  return vaultText`the ${name} could not be reached (${remoteErrorToken(failure)})`;
 }

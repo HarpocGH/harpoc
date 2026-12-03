@@ -264,6 +264,7 @@ export const MAX_DOCKER_TIMEOUT_MS = 1_800_000; // 30 minutes
  * (docker, 30 min) plus a minute for the route's own work.
  */
 export const REST_USE_CLIENT_TIMEOUT_MS = MAX_DOCKER_TIMEOUT_MS + 60_000;
+export const REST_CONNECT_TIMEOUT_MS = 10_000; // a use's connect bound over REST — undici's default, the bound fetch gives every other request
 export const DEFAULT_DOCKER_TIMEOUT_MS = 300_000;
 export const DEFAULT_SMTP_TLS_PORT = 465;
 export const DEFAULT_SMTP_STARTTLS_PORT = 587;

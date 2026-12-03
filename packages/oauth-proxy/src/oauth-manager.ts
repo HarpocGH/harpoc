@@ -1,6 +1,6 @@
 import type { VaultEngine } from "@harpoc/core";
 import type { CallerContext, OAuthFlowResult, OAuthProviderConfig } from "@harpoc/shared";
-import { ErrorCode, VaultError, LOOPBACK_URL_HOSTS } from "@harpoc/shared";
+import { ErrorCode, VaultError, LOOPBACK_URL_HOSTS, errnoOf } from "@harpoc/shared";
 import { AuthorizationCodeFlow, buildAuthorizationUrl } from "./flows/authorization-code.js";
 import { ClientCredentialsFlow } from "./flows/client-credentials.js";
 import { DeviceCodeFlow } from "./flows/device-code.js";
@@ -85,9 +85,11 @@ export async function defaultOpenBrowser(url: string): Promise<void> {
 }
 
 function toFlowError(err: unknown): VaultError {
-  return err instanceof VaultError
-    ? err
-    : VaultError.oauthFlowFailed(err instanceof Error ? err.message : "Unknown error");
+  if (err instanceof VaultError) return err;
+  const code = errnoOf(err);
+  return VaultError.oauthFlowFailed(
+    code === undefined ? "unexpected failure" : `unexpected failure (${code})`,
+  );
 }
 
 /**
@@ -561,7 +563,7 @@ export class OAuthManager {
     } catch (err) {
       this.unregisterPendingFlow(secretId, pending);
       predecessor?.controller.abort();
-      throw err;
+      throw toFlowError(err);
     }
     predecessor?.controller.abort();
 
@@ -595,9 +597,15 @@ export class OAuthManager {
     secretId: string,
     pending: PendingFlow,
   ): Promise<void> {
-    const completion = flow
-      .pollForToken(deviceCode, interval, config, expiresIn, pending.controller.signal)
-      .then(async (tokens) => {
+    const completion = (async () => {
+      try {
+        const tokens = await flow.pollForToken(
+          deviceCode,
+          interval,
+          config,
+          expiresIn,
+          pending.controller.signal,
+        );
         this.assertNotSuperseded(pending);
         const expiresAt = tokens.expires_in ? Date.now() + tokens.expires_in * 1000 : undefined;
         await this.engine.completeOAuthFlow(
@@ -606,7 +614,10 @@ export class OAuthManager {
           tokens.refresh_token,
           expiresAt,
         );
-      });
+      } catch (err) {
+        throw toFlowError(err);
+      }
+    })();
     // Derived chain: keeps onBackgroundFlowError semantics AND marks the
     // rejection handled, so an unawaited `completion` never becomes an
     // unhandled rejection.

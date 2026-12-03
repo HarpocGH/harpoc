@@ -1,7 +1,7 @@
 import { chmodSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import type { Server, Socket } from "node:net";
-import { ErrorCode, VaultError, agentSocketCaller } from "@harpoc/shared";
+import { ErrorCode, VaultError, agentSocketCaller, errnoOf } from "@harpoc/shared";
 import type { CallerContext, ServerTransport } from "@harpoc/shared";
 import { createAgentConnectionResponder } from "./agent-connection.js";
 import type {
@@ -67,11 +67,12 @@ function internalAgentSocketError(): VaultError {
 /** A bind failure as a code, never node's text (hard rule 9). */
 function bindRefusal(err: unknown, path: string): VaultError {
   if (err instanceof VaultError) return err;
-  const code = (err as NodeJS.ErrnoException | null | undefined)?.code;
-  if (code === "EADDRINUSE") {
+  if (errnoOf(err) === "EADDRINUSE") {
     return VaultError.invalidInput(`${LABEL}: another process is listening on ${path}`);
   }
-  return VaultError.invalidInput(`${LABEL}: cannot listen on ${path} (${code ?? "unknown error"})`);
+  return VaultError.invalidInput(
+    `${LABEL}: cannot listen on ${path} (${errnoOf(err) ?? "unknown error"})`,
+  );
 }
 
 /**

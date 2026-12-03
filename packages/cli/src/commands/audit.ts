@@ -9,6 +9,7 @@ import {
   auditEventTypeSchema,
   auditQuerySchema,
   auditScopeFromToken,
+  errnoOf,
 } from "@harpoc/shared";
 import { resolveVaultDir, loadUnlockedEngine } from "../utils/vault-loader.js";
 import { handleError, printTable, printJson, formatTimestamp } from "../utils/output.js";
@@ -247,10 +248,9 @@ export function registerAuditCommand(program: Command): void {
             try {
               writeFileSync(options.out, payload + "\n", { encoding: "utf8", flag: "wx" });
             } catch (err) {
-              const code = err instanceof Error ? (err as NodeJS.ErrnoException).code : undefined;
               throw new VaultError(
                 ErrorCode.FILE_IO_ERROR,
-                `could not write the anchor file ${options.out} (${code ?? "unknown error"})`,
+                `could not write the anchor file ${options.out} (${errnoOf(err) ?? "unknown error"})`,
               );
             }
             console.error(`Anchor written to ${options.out} (row ${anchor.last_id}).`);

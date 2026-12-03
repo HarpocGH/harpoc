@@ -13,6 +13,7 @@ import type {
 } from "@harpoc/shared";
 import {
   AuditEventType,
+  errnoOf,
   permissionListSchema,
   secretIdListSchema,
   SQLITE_PRAGMAS,
@@ -21,13 +22,22 @@ import {
 import { baselineSchema } from "./migrations/baseline.js";
 import { CREATE_AUDIT_PRINCIPAL_ACTIVE_INDEX, LATEST_SCHEMA_VERSION } from "./schema.js";
 
+/** A failure as SQLite's result code, else a listed errno code (the open's file error), else `unknown`. */
+function storeCode(err: unknown): string {
+  let code: unknown;
+  try {
+    code = err instanceof Error ? (err as { code?: unknown }).code : undefined;
+  } catch {
+    return "unknown";
+  }
+  if (typeof code === "string" && /^SQLITE_[A-Z_]+$/.test(code)) return code;
+  return errnoOf(err) ?? "unknown";
+}
+
 /** True for a better-sqlite3 UNIQUE/PRIMARY-KEY constraint violation. */
 export function isUniqueConstraintError(err: unknown): boolean {
-  return (
-    err instanceof Error &&
-    "code" in err &&
-    (err.code === "SQLITE_CONSTRAINT_UNIQUE" || err.code === "SQLITE_CONSTRAINT_PRIMARYKEY")
-  );
+  const code = storeCode(err);
+  return code === "SQLITE_CONSTRAINT_UNIQUE" || code === "SQLITE_CONSTRAINT_PRIMARYKEY";
 }
 
 /** A bootstrap's mark on a secret (`vault_meta`): the claim of the call that wrote it and when. */
@@ -310,9 +320,7 @@ export class SqliteStore {
       }
       this.db = new Database(path);
     } catch (err) {
-      throw VaultError.databaseError(
-        `Failed to open database: ${err instanceof Error ? err.message : "unknown"}`,
-      );
+      throw VaultError.databaseError(`Failed to open database (${storeCode(err)})`);
     }
 
     restrictDatabasePermissions(path);
@@ -370,14 +378,7 @@ export class SqliteStore {
       this.db.transaction(run)();
     } catch (err) {
       if (err instanceof VaultError) throw err;
-      const code =
-        err instanceof Error &&
-        "code" in err &&
-        typeof err.code === "string" &&
-        /^SQLITE_[A-Z_]+$/.test(err.code)
-          ? err.code
-          : "unknown";
-      throw VaultError.databaseError(`${step} could not be applied (${code})`);
+      throw VaultError.databaseError(`${step} could not be applied (${storeCode(err)})`);
     }
   }
 
@@ -498,9 +499,7 @@ export class SqliteStore {
       // Preserve a UNIQUE-constraint violation so the caller can map it to
       // DUPLICATE_SECRET (it knows the plaintext name); other failures wrap.
       if (isUniqueConstraintError(err)) throw err;
-      throw VaultError.databaseError(
-        `Failed to insert secret: ${err instanceof Error ? err.message : "unknown"}`,
-      );
+      throw VaultError.databaseError(`Failed to insert secret (${storeCode(err)})`);
     }
   }
 
@@ -1095,9 +1094,7 @@ export class SqliteStore {
           record.token_endpoint_auth_method,
         );
     } catch (err) {
-      throw VaultError.databaseError(
-        `Failed to insert OAuth token: ${err instanceof Error ? err.message : "unknown"}`,
-      );
+      throw VaultError.databaseError(`Failed to insert OAuth token (${storeCode(err)})`);
     }
   }
 
@@ -1218,9 +1215,7 @@ export class SqliteStore {
           record.acme_account_tag ? Buffer.from(record.acme_account_tag) : null,
         );
     } catch (err) {
-      throw VaultError.databaseError(
-        `Failed to insert certificate: ${err instanceof Error ? err.message : "unknown"}`,
-      );
+      throw VaultError.databaseError(`Failed to insert certificate (${storeCode(err)})`);
     }
   }
 
@@ -1325,9 +1320,7 @@ export class SqliteStore {
           record.updated_at,
         );
     } catch (err) {
-      throw VaultError.databaseError(
-        `Failed to upsert injection policy: ${err instanceof Error ? err.message : "unknown"}`,
-      );
+      throw VaultError.databaseError(`Failed to upsert injection policy (${storeCode(err)})`);
     }
   }
 
@@ -1371,9 +1364,7 @@ export class SqliteStore {
           record.updated_at,
         );
     } catch (err) {
-      throw VaultError.databaseError(
-        `Failed to upsert MCP server config: ${err instanceof Error ? err.message : "unknown"}`,
-      );
+      throw VaultError.databaseError(`Failed to upsert MCP server config (${storeCode(err)})`);
     }
   }
 
@@ -1414,9 +1405,7 @@ export class SqliteStore {
           record.updated_at,
         );
     } catch (err) {
-      throw VaultError.databaseError(
-        `Failed to upsert connection config: ${err instanceof Error ? err.message : "unknown"}`,
-      );
+      throw VaultError.databaseError(`Failed to upsert connection config (${storeCode(err)})`);
     }
   }
 

@@ -62,6 +62,7 @@ import {
   RATE_LIMIT_USE_SECRET,
   RENDER_CONNECT_TIMEOUT_SEC,
   RENDER_SLOT_LIMIT_PER_MINUTE,
+  REST_CONNECT_TIMEOUT_MS,
   REST_USE_CLIENT_TIMEOUT_MS,
   SESSION_CLEANUP_INTERVAL_MS,
   SESSION_FILE_NAME,
@@ -369,6 +370,10 @@ describe("vault defaults", () => {
 
   it("REST_USE_CLIENT_TIMEOUT_MS is 31 minutes — the docker budget's 30 and one for the route", () => {
     expect(REST_USE_CLIENT_TIMEOUT_MS).toBe(1_860_000);
+  });
+
+  it("REST_CONNECT_TIMEOUT_MS is 10 seconds — undici's connect bound, which fetch applies", () => {
+    expect(REST_CONNECT_TIMEOUT_MS).toBe(10_000);
   });
 
   it("MAX_HTTP_RESPONSE_BYTES is 4 MiB", () => {

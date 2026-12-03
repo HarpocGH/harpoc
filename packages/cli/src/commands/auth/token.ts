@@ -5,6 +5,7 @@ import {
   ErrorCode,
   MAX_TOKEN_TTL_MS,
   VaultError,
+  errnoOf,
   permissionSchema,
   tokenPrincipalTypeSchema,
 } from "@harpoc/shared";
@@ -14,8 +15,7 @@ import { parsePositiveInteger } from "../../utils/options.js";
 import { assertNewOutFile } from "../../utils/out-file.js";
 
 function errnoCode(err: unknown): string {
-  const code = err instanceof Error ? (err as NodeJS.ErrnoException).code : undefined;
-  return code ?? "unknown error";
+  return errnoOf(err) ?? "unknown error";
 }
 
 function jtiOf(token: string): string {

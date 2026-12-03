@@ -23,6 +23,27 @@ import {
 const MCP_ENTRY = resolve(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
 const CHILD_TIMEOUT_MS = 25_000;
 const KILL_GRACE_MS = 2_000;
+const MARKER = "zq-foreign-text-marker";
+
+/** Core's entry as the binary resolves it: through mcp-server's own link, links followed as Node's resolver follows them. */
+const CORE_ENTRY = pathToFileURL(
+  realpathSync(
+    resolve(dirname(MCP_ENTRY), "..", "node_modules", "@harpoc", "core", "dist", "index.js"),
+  ),
+).href;
+
+/** A `--import` preload that patches the `VaultEngine` the binary itself loads; `writeSync` writes to the binary's fd 2. */
+function enginePreload(patch: string): string {
+  return `data:text/javascript,${encodeURIComponent(
+    'import { writeSync } from "node:fs";\n' +
+      `import { VaultEngine } from ${JSON.stringify(CORE_ENTRY)};\n` +
+      patch,
+  )}`;
+}
+
+function failureLines(stderr: string): string[] {
+  return stderr.split(/\r?\n/).filter((line) => /^(?:Error|Fatal):/.test(line));
+}
 
 interface McpResult {
   code: number | null;
@@ -293,20 +314,13 @@ describe("harpoc-mcp --url holds no engine (spawned binary under the resolve-hoo
  */
 describe("harpoc-mcp declares the daemon under --http alone (spawned binary)", () => {
   const DECLARED = "DAEMON_DECLARED";
-  const coreEntry = pathToFileURL(
-    realpathSync(
-      resolve(dirname(MCP_ENTRY), "..", "node_modules", "@harpoc", "core", "dist", "index.js"),
-    ),
-  ).href;
-  const preload = `data:text/javascript,${encodeURIComponent(
-    'import { writeSync } from "node:fs";\n' +
-      `import { VaultEngine } from ${JSON.stringify(coreEntry)};\n` +
-      "const declare = VaultEngine.prototype.declareDaemon;\n" +
+  const preload = enginePreload(
+    "const declare = VaultEngine.prototype.declareDaemon;\n" +
       "VaultEngine.prototype.declareDaemon = function (paths) {\n" +
       `  writeSync(2, "${DECLARED} " + JSON.stringify(paths) + "\\n");\n` +
       "  return declare.call(this, paths);\n" +
       "};\n",
-  )}`;
+  );
 
   it("harpoc-mcp --http declares the daemon with no path, once, before the vault is found locked", async () => {
     const result = await spawnMcp(
@@ -331,6 +345,91 @@ describe("harpoc-mcp declares the daemon under --http alone (spawned binary)", (
     expect(result.stderr).not.toContain(DECLARED);
     expect(result.stderr).toContain("Error: Vault is locked.");
     expect(result.code).toBe(1);
+  }, 30_000);
+});
+
+/**
+ * A failed start and the last resort print fixed words and no stack: each preload makes core's
+ * `loadSession` fail its own way on the empty directory's vault.
+ */
+describe("harpoc-mcp's failed start and last resort (spawned binary)", () => {
+  const STACK_FRAME = /\n\s+at /;
+  const STOP_DURING_LOAD = "preload: a stop arrived during the session load";
+
+  function runWithPreload(patch: string): Promise<McpResult> {
+    return spawnMcp(
+      ["--vault-dir", vaultDir],
+      childEnv({ HOME: vaultDir, USERPROFILE: vaultDir }),
+      vaultDir,
+      ["--import", enginePreload(patch)],
+    );
+  }
+
+  it("a start that rejects with a plain Error prints one fixed Fatal line", async () => {
+    const result = await runWithPreload(
+      "VaultEngine.prototype.loadSession = function () {\n" +
+        `  return Promise.reject(new Error(${JSON.stringify(MARKER)}));\n` +
+        "};\n",
+    );
+    expectAbsent(result.stderr, MARKER, "stderr");
+    expect(STACK_FRAME.test(result.stderr)).toBe(false);
+    expect({ code: result.code, failures: failureLines(result.stderr) }).toEqual({
+      code: 1,
+      failures: ["Fatal: the start failed unexpectedly"],
+    });
+    expect(result.stdout).toBe("");
+  }, 30_000);
+
+  it.each([
+    {
+      label: "an unhandled rejection",
+      raise: `Promise.reject(new Error(${JSON.stringify(MARKER)}));`,
+    },
+    {
+      label: "an uncaught exception",
+      raise: `throw new Error(${JSON.stringify(MARKER)});`,
+    },
+    { label: "a rejection with undefined", raise: "Promise.reject(undefined);" },
+    { label: "a thrown string", raise: `throw ${JSON.stringify(MARKER)};` },
+    {
+      label: "a thrown object whose message getter throws",
+      raise: `throw Object.defineProperty({}, "message", { get() { throw new Error(${JSON.stringify(MARKER)}); } });`,
+    },
+  ])(
+    "$label prints the last resort",
+    async ({ raise }) => {
+      const result = await runWithPreload(
+        "VaultEngine.prototype.loadSession = function () {\n" +
+          `  setTimeout(() => { ${raise} }, 0);\n` +
+          "  return new Promise(() => {});\n" +
+          "};\n",
+      );
+      expectAbsent(result.stderr, MARKER, "stderr");
+      expect(STACK_FRAME.test(result.stderr)).toBe(false);
+      expect({ code: result.code, failures: failureLines(result.stderr) }).toEqual({
+        code: 1,
+        failures: ["Fatal: the process failed unexpectedly"],
+      });
+      expect(result.stdout).toBe("");
+    },
+    30_000,
+  );
+
+  it("a stop during the load of a locked vault exits 0 in silence", async () => {
+    const result = await runWithPreload(
+      "const load = VaultEngine.prototype.loadSession;\n" +
+        "VaultEngine.prototype.loadSession = function (...args) {\n" +
+        `  writeSync(2, ${JSON.stringify(`${STOP_DURING_LOAD}\n`)});\n` +
+        '  process.emit("SIGTERM");\n' +
+        "  return load.apply(this, args);\n" +
+        "};\n",
+    );
+    expect(result.stderr).toContain(STOP_DURING_LOAD);
+    expect({ code: result.code, failures: failureLines(result.stderr) }).toEqual({
+      code: 0,
+      failures: [],
+    });
+    expect(result.stdout).toBe("");
   }, 30_000);
 });
 

@@ -34,7 +34,12 @@ export function readSecretValueFromFile(path: string): Buffer {
   if (size > MAX_SECRET_FILE_BYTES) {
     throw VaultError.invalidInput(`File exceeds the 1 MiB secret-value limit: ${path}`);
   }
-  const value = readFileSync(path);
+  let value: Buffer;
+  try {
+    value = readFileSync(path);
+  } catch {
+    throw VaultError.invalidInput(`Cannot read file: ${path}`);
+  }
   if (value.length === 0) {
     throw VaultError.invalidInput("Secret value cannot be empty.");
   }

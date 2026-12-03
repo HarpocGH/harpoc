@@ -26,7 +26,9 @@ import {
   createFakeOAuthManager,
   createMockEngine,
 } from "./__fixtures__/direct-client-fixtures.js";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+
+const MARKER = "zq-foreign-text-marker";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -1034,6 +1036,28 @@ describe("DirectClient", () => {
       } finally {
         client.close();
         stub.close();
+      }
+    });
+
+    it("the default onBackgroundFlowError writes a fixed line, never the error's own text", async () => {
+      const client = new DirectClient(createMockEngine() as never);
+      const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      try {
+        // The default is handed to the lazily built manager; no public method calls it.
+        const internals = client as never as { loadOAuthManager(): Promise<unknown> };
+        const manager = (await internals.loadOAuthManager()) as {
+          onBackgroundFlowError?: (secretId: string, err: unknown) => void;
+        };
+        manager.onBackgroundFlowError?.("uuid-gh", new Error(MARKER));
+
+        const [line] = write.mock.calls.map(([chunk]) => chunk);
+        expectAbsent(line, MARKER, "the line");
+        expect(write.mock.calls).toEqual([
+          ["[harpoc] OAuth background flow failed (uuid-gh): the flow failed unexpectedly\n"],
+        ]);
+      } finally {
+        write.mockRestore();
+        client.close();
       }
     });
 

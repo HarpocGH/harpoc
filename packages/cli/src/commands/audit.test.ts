@@ -44,6 +44,7 @@ const run = buildCli(registerAuditCommand, ["audit"]);
 
 const SECRET_ID = "0190c9d2-7b4a-7c3e-8f12-3456789abcde";
 const NODE_TEXT = "node-own-text-7c2e";
+const MARKER = "zq-foreign-text-marker";
 
 function codedError(code: string): NodeJS.ErrnoException {
   const err: NodeJS.ErrnoException = new Error(`${code}: ${NODE_TEXT}`);
@@ -593,6 +594,20 @@ describe("audit anchor / verify --anchor", () => {
       [`Error: [INVALID_INPUT] --out: ${out} exists; the anchor is written to a new file only`],
     ]);
     expect(loadUnlockedEngine).toHaveBeenCalledTimes(1);
+  });
+
+  it("a write that fails with a code off the errno list names unknown error, the code nowhere", async () => {
+    mockEngine.getAuditChainTail.mockReturnValue(validAnchor);
+    const out = join(tempDir, "vault.anchor");
+    vi.mocked(writeFileSync).mockImplementationOnce(() => {
+      throw codedError(MARKER);
+    });
+
+    await expect(run(["anchor", "--out", out])).rejects.toThrow("process.exit");
+    expectAbsent(spies.stderr(), MARKER, "stderr");
+    expect(spies.errorSpy.mock.calls).toEqual([
+      [`Error: [FILE_IO_ERROR] could not write the anchor file ${out} (unknown error)`],
+    ]);
   });
 
   it("exits non-zero when there are no chained rows to anchor", async () => {

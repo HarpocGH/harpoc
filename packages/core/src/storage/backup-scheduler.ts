@@ -1,4 +1,4 @@
-import { ErrorCode, VaultError } from "@harpoc/shared";
+import { ErrorCode, VaultError, errnoOf } from "@harpoc/shared";
 import type { VaultEngine } from "../vault-engine.js";
 import { freeBackupTime, newestBackupAt, removeBackupTemps } from "./backup-names.js";
 
@@ -26,10 +26,9 @@ const MAX_INTERVAL_MS = 2_147_483_647;
 
 function directoryFailure(err: unknown): unknown {
   if (err instanceof VaultError) return err;
-  const code = err instanceof Error ? (err as NodeJS.ErrnoException).code : undefined;
   return new VaultError(
     ErrorCode.FILE_IO_ERROR,
-    `could not read the backup directory (${code ?? "unknown error"})`,
+    `could not read the backup directory (${errnoOf(err) ?? "unknown error"})`,
   );
 }
 

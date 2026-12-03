@@ -8,6 +8,7 @@ import {
   Permission,
   VaultError,
   assertBindAllowed,
+  failureText,
   isDecimalInteger,
 } from "@harpoc/shared";
 import type { ServerStopTrigger, ServerTransport } from "@harpoc/shared";
@@ -466,7 +467,7 @@ export function registerServerCommand(program: Command): void {
             try {
               assertBindAllowed(opts.host, opts.allowedHost);
             } catch (err) {
-              console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+              console.error(`Error: ${failureText(err, "the bind check failed unexpectedly")}`);
               process.exit(1);
             }
           }
@@ -825,7 +826,9 @@ export function registerServerCommand(program: Command): void {
             });
             const handle = serveStdio(factory, {
               onerror: (error) =>
-                process.stderr.write(`[harpoc] MCP stdio error: ${error.message}\n`),
+                process.stderr.write(
+                  `[harpoc] MCP stdio error: ${failureText(error, "unexpected failure")}\n`,
+                ),
             });
             mcpServer = handle;
             // The SDK transport listens for data and error only: an MCP host
@@ -984,7 +987,7 @@ export function registerServerCommand(program: Command): void {
                 // A refresh racing shutdown fails with vaultLocked — not operator-actionable.
                 if (shuttingDown) return;
                 console.error(
-                  `Warning: OAuth token refresh failed (${secretId}): ${err instanceof Error ? err.message : String(err)}`,
+                  `Warning: OAuth token refresh failed (${secretId}): ${failureText(err, "unexpected failure")}`,
                 );
               },
             });
@@ -1005,7 +1008,7 @@ export function registerServerCommand(program: Command): void {
               {
                 onRenewError: (secretId, err, phase) => {
                   if (shuttingDown) return;
-                  const detail = err instanceof Error ? err.message : String(err);
+                  const detail = failureText(err, "unexpected failure");
                   console.error(
                     phase === "audit"
                       ? `Warning: the failed-renewal audit row could not be written (${secretId}): ${detail}`

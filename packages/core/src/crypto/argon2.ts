@@ -9,6 +9,7 @@ import {
   ARGON2_VERSION,
   ErrorCode,
   VaultError,
+  vaultText,
 } from "@harpoc/shared";
 
 /**
@@ -36,10 +37,7 @@ export async function deriveKey(password: string, salt: Uint8Array): Promise<Uin
       raw: true,
     });
     return new Uint8Array(result);
-  } catch (err) {
-    throw new VaultError(
-      ErrorCode.KEY_DERIVATION_ERROR,
-      `Key derivation failed: ${err instanceof Error ? err.message : "unknown error"}`,
-    );
+  } catch {
+    throw new VaultError(ErrorCode.KEY_DERIVATION_ERROR, vaultText`Key derivation failed`);
   }
 }

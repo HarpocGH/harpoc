@@ -253,6 +253,8 @@ export {
 } from "./injection/allowlist.js";
 export type { DaemonPaths } from "./injection/local-path.js";
 export { redactSecretEncodings, mapStringLeaves } from "./injection/output-sanitizer.js";
+export { remoteErrorToken, unreachedEndpoint } from "./injection/error-words.js";
+export type { RemoteEndpoint } from "./injection/error-words.js";
 export { sanitizeUseSecretResult } from "./injection/sanitize-result.js";
 export { renderEntryDetail, renderEntryDigest } from "./injection/render-entry-digest.js";
 export type { RenderEntryDetail } from "./injection/render-entry-digest.js";

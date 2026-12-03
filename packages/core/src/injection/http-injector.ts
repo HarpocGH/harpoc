@@ -27,7 +27,7 @@ import type { AuditLogger } from "../audit/audit-logger.js";
 import { isRecordedRefusal } from "../audit/unwritten-row.js";
 import { matchesUrlAllowlist } from "./allowlist.js";
 import { passError } from "./error-pass.js";
-import { outside, redactSecretEncodings } from "./output-sanitizer.js";
+import { outside, redactSecretEncodings, redactValuesTracked } from "./output-sanitizer.js";
 import type { ValidationSubject } from "./url-validator.js";
 import { validateUrl } from "./url-validator.js";
 
@@ -176,11 +176,6 @@ function redactHttpResult(result: HttpResult, valueStr: string): boolean {
       result.headers[key] = out;
     }
   }
-  if (result.redirect_warning) {
-    const out = redactSecretEncodings(result.redirect_warning, valueStr);
-    changed = changed || out !== result.redirect_warning;
-    result.redirect_warning = out;
-  }
   return changed;
 }
 
@@ -241,9 +236,9 @@ export class HttpInjector {
         },
       });
 
-      let response: HttpResult;
+      let fetched: { response: HttpResult; originRedacted: boolean };
       try {
-        response = await this.fetchWithRedirects(
+        fetched = await this.fetchWithRedirects(
           finalUrl,
           request.method,
           headers,
@@ -266,14 +261,15 @@ export class HttpInjector {
         // nothing is left to drain.
         await dispatcher.destroy();
       }
+      const { response } = fetched;
 
       // Value + encodings redaction (I2a) — the injector's own, so the flag
       // lands on the row it writes; skipped only under the policy-gated
       // `full` opt-out.
-      let sanitized = false;
+      let sanitized = fetched.originRedacted;
       if ((request.responseMode ?? "filtered") !== "full") {
         const valueStr = Buffer.from(secretValue).toString("utf8");
-        if (valueStr.length > 0) sanitized = redactHttpResult(response, valueStr);
+        if (valueStr.length > 0) sanitized = redactHttpResult(response, valueStr) || sanitized;
       }
 
       this.auditLogger?.log(
@@ -378,7 +374,7 @@ export class HttpInjector {
     pins: Map<string, string[]>,
     dispatcher: Agent,
     subject: ValidationSubject,
-  ): Promise<HttpResult> {
+  ): Promise<{ response: HttpResult; originRedacted: boolean }> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -386,7 +382,7 @@ export class HttpInjector {
     let currentTarget = subject.parts;
     let currentHeaders = { ...headers };
     let remainingRedirects = HttpInjector.MAX_REDIRECTS;
-    let redirectWarning: string | undefined;
+    let redirectWarning: { text: string; originRedacted: boolean } | undefined;
 
     try {
       while (true) {
@@ -407,14 +403,19 @@ export class HttpInjector {
             responseMode,
             responseHeaderAllowlist,
           );
-          if (redirectWarning) result.redirect_warning = redirectWarning;
-          return result;
+          if (redirectWarning) result.redirect_warning = redirectWarning.text;
+          return { response: result, originRedacted: redirectWarning?.originRedacted ?? false };
         }
 
         const location = response.headers.get("location");
 
         if (followRedirects === "none" || !location) {
-          return this.buildResponse(response, currentTarget, responseMode, responseHeaderAllowlist);
+          return this.buildResponse(
+            response,
+            currentTarget,
+            responseMode,
+            responseHeaderAllowlist,
+          ).then((result) => ({ response: result, originRedacted: false }));
         }
 
         // This hop's body is never read — release the connection before following.
@@ -478,7 +479,14 @@ export class HttpInjector {
             );
           }
 
-          redirectWarning = `Cross-origin redirect to ${redirectUrl.origin} — credentials stripped`;
+          const shown =
+            responseMode === "full"
+              ? { text: redirectUrl.origin, changed: false }
+              : redactValuesTracked(redirectUrl.origin, subject.values);
+          redirectWarning = {
+            text: `Cross-origin redirect to ${shown.text} — credentials stripped`,
+            originRedacted: shown.changed,
+          };
         }
 
         currentUrl = redirectUrl.toString();

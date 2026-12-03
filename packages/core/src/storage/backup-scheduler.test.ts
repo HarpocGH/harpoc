@@ -10,14 +10,20 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ErrorCode, VaultError } from "@harpoc/shared";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import type { VaultEngine } from "../vault-engine.js";
-import { backupFileName } from "./backup-names.js";
+import { backupFileName, removeBackupTemps } from "./backup-names.js";
 import { BACKUP_STOP_DRAIN_TIMEOUT_MS, BackupScheduler } from "./backup-scheduler.js";
 import type { BackupSchedulerOptions } from "./backup-scheduler.js";
 
+vi.mock("./backup-names.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./backup-names.js")>();
+  return { ...actual, removeBackupTemps: vi.fn(actual.removeBackupTemps) };
+});
+
+const MARKER = "zq-foreign-text-marker";
 const T0 = Date.UTC(2026, 10, 19, 10, 15, 0);
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -428,6 +434,19 @@ describe("BackupScheduler", () => {
     expect(backup).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(backup).toHaveBeenCalledTimes(1);
+  });
+
+  it("a sweep that fails with an unlisted code is reported as unknown error, never the error's text", () => {
+    vi.mocked(removeBackupTemps).mockImplementationOnce(() => {
+      throw Object.assign(new Error(MARKER), { code: MARKER });
+    });
+    startScheduler();
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    const reported = onError.mock.calls[0]?.[0] as VaultError;
+    expectAbsent(reported.message, MARKER);
+    expectReadFailure(reported, "unknown error");
+    expect([reported.details, reported.cause]).toEqual([undefined, undefined]);
   });
 
   it("a directory that cannot be read at start is reported once and backed up at once", async () => {

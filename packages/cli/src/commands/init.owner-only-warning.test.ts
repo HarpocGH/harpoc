@@ -66,6 +66,11 @@ describe("init: a failed owner-only chmod of the vault directory", () => {
       new Error(`chmod failed ${HELPER_TEXT}`),
       "unknown error",
     ],
+    [
+      "names unknown error for a code off the errno list, the code nowhere",
+      Object.assign(new Error(`chmod failed ${HELPER_TEXT}`), { code: HELPER_TEXT }),
+      "unknown error",
+    ],
   ])("the warning %s", async (_case, failure, named) => {
     vi.mocked(chmodSync).mockImplementationOnce(() => {
       throw failure;

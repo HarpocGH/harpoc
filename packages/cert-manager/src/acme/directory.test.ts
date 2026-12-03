@@ -1,20 +1,48 @@
 import { describe, expect, it } from "vitest";
 import { ErrorCode, VaultError } from "@harpoc/shared";
-import { LETS_ENCRYPT_PRODUCTION, LETS_ENCRYPT_STAGING, validateAcmeUrl } from "./directory.js";
-import { expectAbsent } from "@harpoc/test-utils";
+import {
+  LETS_ENCRYPT_PRODUCTION,
+  LETS_ENCRYPT_STAGING,
+  validateAcmeUrl,
+  validateDirectoryUrl,
+} from "./directory.js";
+import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 const acmeFailed = expect.objectContaining({ code: ErrorCode.CERT_ACME_FAILED });
 
 const messageOf = (url: string): string => {
   try {
-    validateAcmeUrl(url);
+    validateDirectoryUrl(url);
   } catch (error) {
     return (error as VaultError).message;
   }
   return "";
 };
+const outcomeOf = (validate: (url: string) => void, url: string): string => {
+  try {
+    validate(url);
+  } catch (error) {
+    return (error as VaultError).code;
+  }
+  return "admitted";
+};
+const DIRECTORY_URLS = [
+  "https://acme.example.com/dir",
+  "https://127.0.0.1:14000/dir",
+  "http://localhost:14000/dir",
+  "http://127.0.0.1:14000/dir",
+  "http://[::1]:14000/dir",
+  "http://acme.example.com/dir",
+  "http://127.0.0.1.evil.example.com/dir",
+  "http://0.0.0.0:14000/dir",
+  "ftp://acme.example.com/dir",
+  "file:///etc/passwd",
+  "not a url",
+  "",
+];
 const QUERY_TOKEN = "SECRET";
 const PASSWORD_WITH_AT = "pw@";
+const MARKER = "zq-foreign-text-marker";
 
 describe("directory constants", () => {
   it("pins the Let's Encrypt production and staging directory URLs", () => {
@@ -72,6 +100,27 @@ describe("validateAcmeUrl", () => {
     expect(() => validateAcmeUrl("")).toThrow(acmeFailed);
   });
 
+  it.each([
+    { what: "its scheme", url: `${MARKER}://x/f`, role: "the order response's finalize member" },
+    { what: "its host", url: `http://${MARKER}.example/f`, role: undefined },
+  ])(
+    "names a URL an ACME server named by its role, never by any part of it — the marker in $what",
+    async ({ url, role }) => {
+      const err = await expectVaultError(
+        () => validateAcmeUrl(url, role),
+        ErrorCode.CERT_ACME_FAILED,
+      );
+
+      expectAbsent(err.message, MARKER);
+      expect(err.message).toBe(
+        `ACME operation failed: ${role ?? "URL"} must use HTTPS (plain HTTP is allowed for loopback only)`,
+      );
+      expect([err.details, err.cause]).toEqual([undefined, undefined]);
+    },
+  );
+});
+
+describe("validateDirectoryUrl", () => {
   it("names the origin only — never the path, query, fragment or userinfo", () => {
     const message = messageOf(
       `http://user:${PASSWORD_WITH_AT}acme.example.com/dir/secret?token=${QUERY_TOKEN}#frag`,
@@ -98,5 +147,22 @@ describe("validateAcmeUrl", () => {
     const message = messageOf("http://[bad");
     expect(message).toContain("not parseable");
     expect(message).not.toContain("bad");
+  });
+
+  it("validateDirectoryUrl admits and refuses exactly what validateAcmeUrl does", () => {
+    const outcomes = DIRECTORY_URLS.map((url) => ({
+      url,
+      directory: outcomeOf(validateDirectoryUrl, url),
+      acme: outcomeOf(validateAcmeUrl, url),
+    }));
+
+    expect(outcomes.filter(({ directory, acme }) => directory !== acme)).toEqual([]);
+    expect(outcomes.filter(({ acme }) => acme === "admitted").map(({ url }) => url)).toEqual([
+      "https://acme.example.com/dir",
+      "https://127.0.0.1:14000/dir",
+      "http://localhost:14000/dir",
+      "http://127.0.0.1:14000/dir",
+      "http://[::1]:14000/dir",
+    ]);
   });
 });

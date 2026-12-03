@@ -1,6 +1,7 @@
-import { validateUrl } from "@harpoc/core";
-import { VaultError, applyTokenEndpointAuth } from "@harpoc/shared";
+import { unreachedEndpoint, validateUrl } from "@harpoc/core";
+import { VaultError, applyTokenEndpointAuth, renderVaultText } from "@harpoc/shared";
 import type { OAuthProviderConfig } from "@harpoc/shared";
+import { jsonObject, oauthErrorWord, shownUserCode, shownVerificationUri } from "../oauth-codes.js";
 import { getScopesSeparator } from "../providers.js";
 
 export interface DeviceCodeStartResult {
@@ -50,39 +51,53 @@ export class DeviceCodeFlow {
         },
         body: params.toString(),
         signal: AbortSignal.timeout(30_000),
+        redirect: "manual",
       });
     } catch (err) {
-      throw VaultError.oauthFlowFailed(err instanceof Error ? err.message : "Network error");
+      throw VaultError.oauthFlowFailed(
+        renderVaultText(unreachedEndpoint("device authorization endpoint", err)),
+      );
     }
 
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => undefined);
+      throw VaultError.oauthFlowFailed(
+        "the device authorization endpoint answered with a redirect",
+      );
+    }
     if (!response.ok) {
       throw VaultError.oauthFlowFailed(
         `Device authorization endpoint returned HTTP ${response.status}`,
       );
     }
 
-    let body: Record<string, unknown>;
-    try {
-      body = (await response.json()) as Record<string, unknown>;
-    } catch {
+    const body = await jsonObject(response);
+    if (body === undefined) {
       throw VaultError.oauthFlowFailed("Invalid JSON response from device authorization endpoint");
     }
 
     const deviceCode = body.device_code as string | undefined;
-    const userCode = body.user_code as string | undefined;
-    const verificationUri = body.verification_uri as string | undefined;
 
-    if (!deviceCode || !userCode || !verificationUri) {
+    if (!deviceCode || !body.user_code || !body.verification_uri) {
       throw VaultError.oauthFlowFailed(
         "Missing device_code, user_code, or verification_uri in response",
       );
     }
 
+    const userCode = shownUserCode(body.user_code);
+    const verificationUri = shownVerificationUri(body.verification_uri);
+    if (userCode === undefined || verificationUri === undefined) {
+      throw VaultError.oauthFlowFailed("the device authorization answer is not usable");
+    }
+    const verificationUriComplete = shownVerificationUri(body.verification_uri_complete);
+
     return {
       device_code: deviceCode,
       user_code: userCode,
       verification_uri: verificationUri,
-      verification_uri_complete: (body.verification_uri_complete as string) ?? undefined,
+      ...(verificationUriComplete === undefined
+        ? {}
+        : { verification_uri_complete: verificationUriComplete }),
       expires_in: typeof body.expires_in === "number" ? body.expires_in : 900,
       interval: typeof body.interval === "number" ? body.interval : 5,
     };
@@ -132,15 +147,19 @@ export class DeviceCodeFlow {
           headers,
           body: params.toString(),
           signal: AbortSignal.timeout(30_000),
+          redirect: "manual",
         });
       } catch (err) {
-        throw VaultError.oauthFlowFailed(err instanceof Error ? err.message : "Network error");
+        throw VaultError.oauthFlowFailed(renderVaultText(unreachedEndpoint("token endpoint", err)));
       }
 
-      let body: Record<string, unknown>;
-      try {
-        body = (await response.json()) as Record<string, unknown>;
-      } catch {
+      if (response.status >= 300 && response.status < 400) {
+        await response.body?.cancel().catch(() => undefined);
+        throw VaultError.oauthFlowFailed("the token endpoint answered with a redirect");
+      }
+
+      const body = await jsonObject(response);
+      if (body === undefined) {
         throw VaultError.oauthFlowFailed("Invalid JSON response from token endpoint");
       }
 
@@ -152,7 +171,7 @@ export class DeviceCodeFlow {
         };
       }
 
-      const error = body.error as string | undefined;
+      const error = body.error;
       if (error === "authorization_pending") {
         continue;
       } else if (error === "slow_down") {
@@ -164,7 +183,7 @@ export class DeviceCodeFlow {
         throw VaultError.oauthCallbackTimeout();
       } else {
         throw VaultError.oauthFlowFailed(
-          `Token endpoint error: ${error ?? `HTTP ${response.status}`}`,
+          `Token endpoint error: ${error === undefined ? `HTTP ${response.status}` : oauthErrorWord(error)}`,
         );
       }
     }

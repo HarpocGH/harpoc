@@ -15,7 +15,6 @@ import {
   parseHandle,
   renderApprovalSchema,
   renderEntryInputSchema,
-  renderPolicySchema,
   renderSchemaIssues,
   VaultError,
 } from "@harpoc/shared";
@@ -30,6 +29,7 @@ import { promptConfirm } from "../../utils/prompt.js";
 import { resolveTokenCallerForHandle, TOKEN_OPTION_DESCRIPTION } from "../../utils/token-caller.js";
 import { restModeOf, restModeUnsupported, runRestMode } from "../../utils/rest-mode.js";
 import { escapeForTerminal, jsonForTerminal } from "../../utils/terminal-escape.js";
+import { readablePolicy } from "../../utils/policy-answer.js";
 
 interface RenderOptions {
   token?: string;
@@ -72,8 +72,6 @@ interface PolicyAccess {
 
 const WRITE_OPTIONS = { acknowledge_interpreters: false };
 const DIGEST_CHANGED = "the entry's digest changed; approvals of the old digest no longer hold";
-const RENDER_UNREADABLE =
-  "the server's answer holds no render policy this client reads; the server may be of another version";
 
 function collect(value: string, acc: string[]): string[] {
   acc.push(value);
@@ -89,17 +87,6 @@ function engineAccess(engine: VaultEngine, caller: CallerContext | undefined): P
     read: (handle) => engine.getInjectionPolicy(handle, caller),
     write: (handle, policy) => engine.setInjectionPolicy(handle, policy, WRITE_OPTIONS, caller),
   };
-}
-
-function readablePolicy(answer: unknown): InjectionPolicy {
-  if (
-    typeof answer === "object" &&
-    answer !== null &&
-    renderPolicySchema.safeParse((answer as { render?: unknown }).render).success
-  ) {
-    return answer as InjectionPolicy;
-  }
-  throw VaultError.internalError(RENDER_UNREADABLE);
 }
 
 function restAccess(client: RestClient): PolicyAccess {

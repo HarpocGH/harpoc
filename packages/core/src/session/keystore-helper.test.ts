@@ -1,10 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { spawn } from "node:child_process";
+import { describe, expect, it, vi } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { runKeystoreHelper } from "./keystore-helper.js";
 
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, spawn: vi.fn(actual.spawn) };
+});
+
 const NODE = process.execPath;
 const HELPER_TEXT = "helper-text-marker-3f9c";
+const MARKER = "zq-foreign-text-marker";
 
 /**
  * Direct pins for the generic bridge-runner guards: output caps,
@@ -135,5 +142,23 @@ describe("runKeystoreHelper — generic guards", () => {
       ErrorCode.SESSION_FILE_ERROR,
     );
     expect(err.message).toBe("Session file error: Ghost helper failed to start: ENOENT");
+  });
+
+  it("a helper whose start fails with an unlisted code reads unknown error, never the error's text", async () => {
+    const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    vi.mocked(spawn).mockImplementationOnce((command, args, options) => {
+      const child = actual.spawn(command, args, options);
+      queueMicrotask(() => child.emit("error", Object.assign(new Error(MARKER), { code: MARKER })));
+      return child;
+    });
+
+    const err = await expectVaultError(
+      () => runKeystoreHelper(NODE, ["-e", "setTimeout(() => {}, 60000)"], "", { label: "Ghost" }),
+      ErrorCode.SESSION_FILE_ERROR,
+    );
+
+    expectAbsent(err.message, MARKER);
+    expect(err.message).toBe("Session file error: Ghost helper failed to start: unknown error");
+    expect([err.details, err.cause]).toEqual([undefined, undefined]);
   });
 });

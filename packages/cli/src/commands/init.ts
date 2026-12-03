@@ -1,7 +1,7 @@
 import { chmodSync, mkdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import type { Command } from "commander";
-import { VAULT_DB_NAME } from "@harpoc/shared";
+import { VAULT_DB_NAME, errnoOf } from "@harpoc/shared";
 import { resolveVaultDir, createEngine } from "../utils/vault-loader.js";
 import { promptPassword } from "../utils/prompt.js";
 import { handleError, printSuccess } from "../utils/output.js";
@@ -33,9 +33,8 @@ export function registerInitCommand(program: Command): void {
           try {
             chmodSync(vaultDir, 0o700);
           } catch (err) {
-            const code = err instanceof Error ? (err as NodeJS.ErrnoException).code : undefined;
             console.error(
-              `Warning: could not restrict ${vaultDir} to owner-only access (${typeof code === "string" ? code : "unknown error"})`,
+              `Warning: could not restrict ${vaultDir} to owner-only access (${errnoOf(err) ?? "unknown error"})`,
             );
           }
         }

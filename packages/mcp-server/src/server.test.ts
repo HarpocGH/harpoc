@@ -1,11 +1,19 @@
 import { describe, it, expect, vi } from "vitest";
 import type { McpServer } from "@modelcontextprotocol/server";
-import { expectAbsent, expectVaultError, inMemoryClientFor } from "@harpoc/test-utils";
+import {
+  connectInMemoryClient,
+  expectAbsent,
+  expectVaultError,
+  inMemoryClientFor,
+  invokeHandler,
+} from "@harpoc/test-utils";
 import type { VaultEngine } from "@harpoc/core";
 import { ErrorCode, VaultError } from "@harpoc/shared";
-import { createMcpServer, createStdioServerFactory } from "./server.js";
+import { HANDLER_FAILED_TEXT } from "./handler-net.js";
+import { createDefaultOAuthManager, createMcpServer, createStdioServerFactory } from "./server.js";
 
 const REFUSED_LAUNCH_TOKEN_PART = "refused-launch-token";
+const MARKER = "zq-foreign-text-marker";
 
 async function callTool(server: McpServer, name: string, args: Record<string, unknown>) {
   return (await inMemoryClientFor(server)).callTool(name, args);
@@ -370,6 +378,121 @@ describe("createMcpServer — launch-token revocation wiring", () => {
       stderrSpy.mockRestore();
     }
     expect(isTokenRevoked).not.toHaveBeenCalled();
+  });
+});
+
+/** Arguments each tool's schema accepts, so every call reaches its handler and the engine. */
+const TOOL_ARGS: Readonly<Record<string, Record<string, unknown>>> = {
+  list_secrets: {},
+  get_secret_info: { handle: "secret://my-key" },
+  use_secret: {
+    handle: "secret://my-key",
+    action: {
+      type: "http",
+      method: "GET",
+      url: "https://api.example.com/v1/me",
+      injection: { type: "bearer" },
+    },
+  },
+  create_secret: { name: "new-key", type: "api_key" },
+  rotate_secret: { handle: "secret://my-key" },
+  revoke_secret: { handle: "secret://my-key" },
+  check_secret_health: {},
+  start_oauth_flow: { name: "gh", provider: "github", grant_type: "device_code", client_id: "cid" },
+  renew_certificate: { handle: "secret://my-key" },
+};
+
+/** An engine whose every member throws a plain Error with the marker; the tokenless start row alone is written. */
+function throwingEngine(): VaultEngine {
+  return new Proxy(
+    {},
+    {
+      get: (_target, member) =>
+        member === "auditServerStart"
+          ? () => undefined
+          : () => {
+              throw new Error(MARKER);
+            },
+    },
+  ) as VaultEngine;
+}
+
+describe("createMcpServer — the handler net", () => {
+  it("every listed tool, resource and template answers the net's fixed text when the engine throws a plain Error, never its words", async () => {
+    const warning = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    let listing: McpServer;
+    let failing: McpServer;
+    try {
+      listing = createMcpServer({ engine: mockEngine(), allowTokenless: true });
+      failing = createMcpServer({ engine: throwingEngine(), allowTokenless: true });
+    } finally {
+      warning.mockRestore();
+    }
+    const lister = await connectInMemoryClient(listing);
+    const client = await connectInMemoryClient(failing);
+    try {
+      const tools = (await lister.listTools()).map((tool) => tool.name);
+      const reads = [
+        ...(await lister.client.listResources()).resources.map((resource) => resource.uri),
+        ...(await lister.client.listResourceTemplates()).resourceTemplates.map((template) =>
+          template.uriTemplate.replace(/\{[^}]+\}/g, "my-key"),
+        ),
+      ];
+      expect(tools.length).toBeGreaterThan(0);
+      expect(reads.length).toBeGreaterThan(0);
+
+      const toolAnswers: Array<{ tool: string; isError?: boolean; text: string }> = [];
+      for (const tool of tools) {
+        const result = await client.callTool(tool, TOOL_ARGS[tool] ?? {});
+        toolAnswers.push({
+          tool,
+          isError: result.isError,
+          text: (result.content[0] as { text: string }).text,
+        });
+      }
+      const readAnswers: Array<{ uri: string; message: string }> = [];
+      for (const uri of reads) {
+        let thrown: unknown;
+        try {
+          await client.readResource(uri);
+        } catch (err) {
+          thrown = err;
+        }
+        readAnswers.push({ uri, message: (thrown as Error).message });
+      }
+      for (const answer of toolAnswers) expectAbsent(answer.text, MARKER, answer.tool);
+      for (const answer of readAnswers) expectAbsent(answer.message, MARKER, answer.uri);
+      const listRefusal = await expectVaultError(
+        () => invokeHandler(failing, "resources/list", {}),
+        ErrorCode.INTERNAL_ERROR,
+      );
+      expectAbsent(listRefusal.message, MARKER, "resources/list");
+      expect(toolAnswers).toEqual(
+        tools.map((tool) => ({ tool, isError: true, text: HANDLER_FAILED_TEXT })),
+      );
+      for (const answer of readAnswers) expect(answer.message).toContain(HANDLER_FAILED_TEXT);
+      expect(listRefusal.message).toBe(HANDLER_FAILED_TEXT);
+    } finally {
+      await lister.close();
+      await client.close();
+    }
+  });
+
+  it("the default OAuth manager's background-flow line holds fixed words, never the error's own text", () => {
+    const manager = createDefaultOAuthManager(mockEngine()) as unknown as {
+      onBackgroundFlowError?: (secretId: string, err: unknown) => void;
+    };
+    const write = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      manager.onBackgroundFlowError?.("uuid-gh", new Error(MARKER));
+      const [line] = write.mock.calls.map(([chunk]) => chunk);
+      expectAbsent(line, MARKER, "the line");
+      expect(write.mock.calls).toEqual([
+        ["[harpoc] OAuth background flow failed (uuid-gh): the flow failed unexpectedly\n"],
+      ]);
+    } finally {
+      write.mockRestore();
+    }
   });
 });
 

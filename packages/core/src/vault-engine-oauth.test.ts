@@ -22,6 +22,7 @@ import {
   sqliteErrorCode,
 } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
+import type { ProxyTarget } from "./vault-engine.js";
 import { decryptedFor, resetDecrypted } from "./__fixtures__/aes-gcm-recorder.js";
 import { registerAgents, registryOf } from "./__fixtures__/engine-seams.js";
 import { allZero, quiet } from "./__fixtures__/render-suite.js";
@@ -29,6 +30,21 @@ import { allZero, quiet } from "./__fixtures__/render-suite.js";
 const BEARER_ACCESS_TOKEN = "bearer-token-value";
 const REFRESHED_ACCESS_TOKEN = "refreshed-access-token";
 const REFRESHED_REFRESH_TOKEN = "refreshed-refresh-token";
+const MARKER = "zq-foreign-text-marker";
+const LABEL_CLIENT_SECRET = "zq-client-secret-label";
+const LABEL_REFRESH_TOKEN = "zq-refresh-token-label";
+const UPPER_HEX_SECRET = "ABCDEF0123456789";
+const UPPER_HEX_SECRET_LOWER = "abcdef0123456789";
+const MIXED_CASE_SECRET = "Zq-Mixed-Case-Label";
+const MIXED_CASE_SECRET_LOWER = "zq-mixed-case-label";
+const IDNA_SECRET = "zq-sécret-label";
+const IDNA_SECRET_ASCII = "xn--zq-scret-label-ekb";
+const NUMERIC_LABEL_SECRET = "Zq-Numeric-Label.7";
+const NUMERIC_LABEL_SECRET_LOWER = "zq-numeric-label.7";
+const URL_USER = "user";
+const CREDENTIALED_ENDPOINT = `https://${URL_USER}:pw-${MARKER}@idp.invalid/token?key=${MARKER}`;
+
+const lookupMock = vi.hoisted(() => vi.fn());
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -37,6 +53,11 @@ vi.mock("./crypto/argon2.js", async (importOriginal) =>
 vi.mock("./crypto/aes-gcm.js", async (importOriginal) =>
   (await import("./__fixtures__/aes-gcm-recorder.js")).aesGcmRecorder(importOriginal),
 );
+
+vi.mock("node:dns", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:dns")>();
+  return { ...actual, promises: { ...actual.promises, lookup: lookupMock } };
+});
 
 let tempDir: string;
 let dbPath: string;
@@ -106,6 +127,10 @@ afterAll(() => {
 
 beforeEach(() => {
   resetDecrypted();
+  lookupMock.mockReset();
+  lookupMock.mockRejectedValue(
+    Object.assign(new Error("getaddrinfo ENOTFOUND"), { code: "ENOTFOUND" }),
+  );
   tempDir = join(tmpdir(), `harpoc-oauth-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   mkdirSync(tempDir, { recursive: true });
   dbPath = join(tempDir, "test.vault.db");
@@ -245,9 +270,11 @@ describe("createOAuthSecret", () => {
       .spyOn(manager as { createSecret(): Promise<unknown> }, "createSecret")
       .mockRejectedValueOnce(new Error("disk on fire"));
     try {
-      await expect(engine.createOAuthSecret("raw-fail", defaultProviderConfig())).rejects.toThrow(
-        "disk on fire",
+      const err = await expectVaultError(
+        () => engine.createOAuthSecret("raw-fail", defaultProviderConfig()),
+        ErrorCode.INTERNAL_ERROR,
       );
+      expect(err.message).toBe("the OAuth setup failed unexpectedly");
     } finally {
       spy.mockRestore();
     }
@@ -1432,6 +1459,321 @@ describe("refreshOAuthToken — a POST that fails names a code", () => {
     );
   });
 });
+
+describe("refreshOAuthToken — a stored or answered value that does not parse has a code of its own", () => {
+  beforeEach(async () => {
+    await engine.initVault("password");
+  });
+
+  function failedRefreshErrors(): unknown[] {
+    return engine
+      .queryAudit({ eventType: AuditEventType.OAUTH_REFRESH, success: false })
+      .map((row) => row.detail?.error);
+  }
+
+  it("a stored scope list that does not parse answers VAULT_CORRUPTED, its failed oauth.refresh row the same", async () => {
+    const { secretId } = await engine.createOAuthSecret(
+      "bad-scopes",
+      defaultProviderConfig({ grant_type: "client_credentials" }),
+    );
+    await engine.completeOAuthFlow(secretId, "old-access", undefined, Date.now() - 1000);
+    const db = new Database(dbPath);
+    try {
+      db.prepare("UPDATE oauth_tokens SET scopes = ? WHERE secret_id = ?").run(
+        "{not json",
+        secretId,
+      );
+    } finally {
+      db.close();
+    }
+
+    const err = await expectVaultError(
+      () => engine.refreshOAuthToken(secretId),
+      ErrorCode.VAULT_CORRUPTED,
+    );
+
+    expect(err.message).toBe("Vault corrupted: the stored OAuth scopes do not parse");
+    expect(failedRefreshErrors()).toEqual([ErrorCode.VAULT_CORRUPTED]);
+  });
+
+  it.each(["null", '"x"', '{"length":1}', "[7]"])(
+    "a stored scope list that parses to no list of strings (%s) answers VAULT_CORRUPTED, its failed oauth.refresh row the same",
+    async (stored) => {
+      const { secretId } = await engine.createOAuthSecret(
+        "odd-scopes",
+        defaultProviderConfig({ grant_type: "client_credentials" }),
+      );
+      await engine.completeOAuthFlow(secretId, "old-access", undefined, Date.now() - 1000);
+      const db = new Database(dbPath);
+      try {
+        db.prepare("UPDATE oauth_tokens SET scopes = ? WHERE secret_id = ?").run(stored, secretId);
+      } finally {
+        db.close();
+      }
+
+      const err = await expectVaultError(
+        () => engine.refreshOAuthToken(secretId),
+        ErrorCode.VAULT_CORRUPTED,
+      );
+
+      expect(err.message).toBe("Vault corrupted: the stored OAuth scopes do not parse");
+      expect(failedRefreshErrors()).toEqual([ErrorCode.VAULT_CORRUPTED]);
+    },
+  );
+
+  it.each([
+    { what: "an access token that is no string", answer: '{"access_token": 7}' },
+    {
+      what: "a refresh token that is no string",
+      answer: '{"access_token": "fresh-access", "refresh_token": {}}',
+    },
+  ])(
+    "$what answers OAUTH_REFRESH_FAILED, its failed oauth.refresh row the same",
+    async ({ answer }) => {
+      tokenEndpointHandler = (_req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(answer);
+      };
+      const { secretId } = await engine.createOAuthSecret("bad-answer", defaultProviderConfig());
+      await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", Date.now() - 1000);
+
+      const err = await expectVaultError(
+        () => engine.refreshOAuthToken(secretId),
+        ErrorCode.OAUTH_REFRESH_FAILED,
+      );
+
+      expect(err.message).toBe(
+        "OAuth token refresh failed: the token endpoint's answer holds no usable token",
+      );
+      expect(failedRefreshErrors()).toEqual([ErrorCode.OAUTH_REFRESH_FAILED]);
+    },
+  );
+});
+
+// ---------------------------------------------------------------------------
+// The leg's texts: its own list, the stored endpoint's host alone, no redirect
+// ---------------------------------------------------------------------------
+
+describe.each(["refreshOAuthToken", "a use whose token has expired", "resolveForProxy"] as const)(
+  "the refresh leg's texts, through %s",
+  (route) => {
+    const HANDLE = "secret://leg";
+    const PROXY_TARGET: ProxyTarget = {
+      method: "GET",
+      origin: "https://api.example.test",
+      path: "/user",
+    };
+    const PROXY_CALLER: CallerContext = {
+      principal_type: PrincipalType.AGENT,
+      principal_id: "proxy-agent",
+      interface: "proxy",
+    };
+
+    let beyond: Server;
+    let beyondUrl: string;
+    let beyondRequests: number;
+
+    beforeAll(async () => {
+      beyond = createServer((_req, res) => {
+        beyondRequests += 1;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ access_token: REFRESHED_ACCESS_TOKEN, expires_in: 3600 }));
+      });
+      await new Promise<void>((resolve) => {
+        beyond.listen(0, "127.0.0.1", () => resolve());
+      });
+      beyondUrl = `http://127.0.0.1:${(beyond.address() as { port: number }).port}/token`;
+    });
+
+    afterAll(() => {
+      beyond.closeAllConnections();
+      beyond.close();
+    });
+
+    beforeEach(async () => {
+      beyondRequests = 0;
+      await engine.initVault("password");
+    });
+
+    async function legSecret(
+      setup: {
+        clientSecret?: string;
+        refreshToken?: string;
+        endpoint?: string;
+        authMethod?: string;
+      } = {},
+    ): Promise<void> {
+      const { secretId } = await engine.createOAuthSecret(
+        "leg",
+        defaultProviderConfig({ client_secret: setup.clientSecret ?? "my-client-secret" }),
+      );
+      await engine.completeOAuthFlow(
+        secretId,
+        "old-access",
+        setup.refreshToken ?? "old-refresh",
+        Date.now() - 1000,
+      );
+      await engine.setInjectionPolicy(HANDLE, {
+        url_allowlist: [`${targetServerUrl}/*`, "https://api.example.test/*"],
+        proxy: true,
+      });
+      registerAgents(engine, "proxy-agent");
+      engine.grantPolicy(
+        { secretId, principalType: "agent", principalId: "proxy-agent", permissions: ["use"] },
+        "test-admin",
+      );
+      const db = new Database(dbPath);
+      try {
+        if (setup.endpoint !== undefined) {
+          db.prepare("UPDATE oauth_tokens SET token_endpoint = ? WHERE secret_id = ?").run(
+            setup.endpoint,
+            secretId,
+          );
+        }
+        if (setup.authMethod !== undefined) {
+          dropOAuthAuthMethodConstraint(db);
+          db.prepare(
+            "UPDATE oauth_tokens SET token_endpoint_auth_method = ? WHERE secret_id = ?",
+          ).run(setup.authMethod, secretId);
+        }
+      } finally {
+        db.close();
+      }
+    }
+
+    async function legFailure(code: ErrorCode) {
+      const secretId = await engine.resolveSecretId(HANDLE);
+      switch (route) {
+        case "refreshOAuthToken":
+          return expectVaultError(() => engine.refreshOAuthToken(secretId), code);
+        case "a use whose token has expired":
+          return expectVaultError(
+            () =>
+              engine.useSecret(HANDLE, {
+                type: "http",
+                method: "GET",
+                url: `${targetServerUrl}/api/data`,
+                injection: { type: "bearer" },
+              }),
+            code,
+          );
+        case "resolveForProxy":
+          return expectVaultError(
+            () => engine.resolveForProxy(HANDLE, PROXY_CALLER, PROXY_TARGET),
+            code,
+          );
+      }
+    }
+
+    it("a stored endpoint whose host spells the client secret is named with the marker in its place", async () => {
+      await legSecret({
+        clientSecret: LABEL_CLIENT_SECRET,
+        endpoint: `https://${LABEL_CLIENT_SECRET}.invalid/token`,
+      });
+
+      const err = await legFailure(ErrorCode.DNS_RESOLUTION_FAILED);
+
+      expectAbsent(err.message, LABEL_CLIENT_SECRET);
+      expect(err.message).toBe("DNS resolution failed for [REDACTED].invalid: ENOTFOUND");
+      expect([err.details, err.cause]).toEqual([undefined, undefined]);
+    });
+
+    it("a stored endpoint whose host spells the refresh token is named with the marker in its place", async () => {
+      await legSecret({
+        refreshToken: LABEL_REFRESH_TOKEN,
+        endpoint: `https://${LABEL_REFRESH_TOKEN}.invalid/token`,
+      });
+
+      const err = await legFailure(ErrorCode.DNS_RESOLUTION_FAILED);
+
+      expectAbsent(err.message, LABEL_REFRESH_TOKEN);
+      expect(err.message).toBe("DNS resolution failed for [REDACTED].invalid: ENOTFOUND");
+      expect([err.details, err.cause]).toEqual([undefined, undefined]);
+    });
+
+    it.each([
+      {
+        what: "upper-case hex",
+        secret: UPPER_HEX_SECRET,
+        forms: [UPPER_HEX_SECRET, UPPER_HEX_SECRET_LOWER],
+      },
+      {
+        what: "mixed case",
+        secret: MIXED_CASE_SECRET,
+        forms: [MIXED_CASE_SECRET, MIXED_CASE_SECRET_LOWER],
+      },
+      {
+        what: "a non-ASCII letter",
+        secret: IDNA_SECRET,
+        forms: [IDNA_SECRET, IDNA_SECRET_ASCII],
+      },
+      {
+        what: "mixed case that no host parse takes alone",
+        secret: NUMERIC_LABEL_SECRET,
+        forms: [NUMERIC_LABEL_SECRET, NUMERIC_LABEL_SECRET_LOWER],
+      },
+    ])(
+      "a client secret of $what that the stored host spells is marked in the host's parsed form",
+      async ({ secret, forms }) => {
+        await legSecret({ clientSecret: secret, endpoint: `https://${secret}.invalid/token` });
+
+        const err = await legFailure(ErrorCode.DNS_RESOLUTION_FAILED);
+
+        for (const form of forms) expectAbsent(err.message, form);
+        expect(err.message).toBe("DNS resolution failed for [REDACTED].invalid: ENOTFOUND");
+        expect([err.details, err.cause]).toEqual([undefined, undefined]);
+      },
+    );
+
+    it("a stored endpoint with a user, a password, a path and a query is named by its host alone", async () => {
+      await legSecret({ endpoint: CREDENTIALED_ENDPOINT });
+
+      const err = await legFailure(ErrorCode.DNS_RESOLUTION_FAILED);
+
+      expectAbsent(err.message, URL_USER);
+      expectAbsent(err.message, MARKER);
+      expect(err.message).toBe("DNS resolution failed for idp.invalid: ENOTFOUND");
+      expect([err.details, err.cause]).toEqual([undefined, undefined]);
+    });
+
+    it("a stored endpoint that is no URL answers URL_INVALID in fixed words", async () => {
+      await legSecret({ endpoint: `${MARKER} is no URL` });
+
+      const err = await legFailure(ErrorCode.URL_INVALID);
+
+      expectAbsent(err.message, MARKER);
+      expect(err.message).toBe("the stored token endpoint does not parse");
+      expect([err.details, err.cause]).toEqual([undefined, undefined]);
+      expect(lookupMock).not.toHaveBeenCalled();
+    });
+
+    it("a stored auth method that spells the client secret is named as the marker", async () => {
+      await legSecret({ clientSecret: LABEL_CLIENT_SECRET, authMethod: LABEL_CLIENT_SECRET });
+
+      const err = await legFailure(ErrorCode.VAULT_CORRUPTED);
+
+      expectAbsent(err.message, LABEL_CLIENT_SECRET);
+      expect(err.message).toBe('Vault corrupted: unknown token_endpoint_auth_method "[REDACTED]"');
+      expect([err.details, err.cause]).toEqual([undefined, undefined]);
+    });
+
+    it("a token endpoint that answers 307 is not followed: the refresh fails in fixed words", async () => {
+      tokenEndpointHandler = (_req, res) => {
+        res.writeHead(307, { Location: beyondUrl });
+        res.end();
+      };
+      await legSecret();
+
+      const err = await legFailure(ErrorCode.OAUTH_REFRESH_FAILED);
+
+      expect(err.message).toBe(
+        "OAuth token refresh failed: the token endpoint answered with a redirect",
+      );
+      expect([err.details, err.cause]).toEqual([undefined, undefined]);
+      expect(beyondRequests).toBe(0);
+    });
+  },
+);
 
 // ---------------------------------------------------------------------------
 // Caller policy enforcement on the OAuth entry points

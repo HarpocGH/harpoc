@@ -6,7 +6,7 @@ import { generateCertKeyPair } from "../key-pair.js";
 import { jwkThumbprint, publicJwk } from "./jws.js";
 import { AcmeClient } from "./acme-client.js";
 import type { AcmeClientOptions } from "./acme-client.js";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 const delays = vi.hoisted(() => [] as number[]);
 vi.mock("node:timers/promises", async (importOriginal) => ({
@@ -41,6 +41,15 @@ const PEM_CHAIN =
   "-----BEGIN CERTIFICATE-----\naXNzdWVy\n-----END CERTIFICATE-----\n";
 
 const BAD_NONCE_TYPE = "urn:ietf:params:acme:error:badNonce";
+
+const MARKER = "zq-foreign-text-marker";
+const LONG_PROBLEM_TYPE = `${MARKER} ${"A".repeat(200 - MARKER.length - 1)}`;
+const UNLISTED_PROBLEM_TYPES = [
+  { what: "the marker", type: MARKER },
+  { what: "200 printable characters", type: LONG_PROBLEM_TYPE },
+];
+const MARKER_CERTIFICATE_URL = `https://${MARKER}.example/acme/cert/1`;
+const OPERATOR_DIRECTORY_URL = "https://acme.operator.example/directory";
 
 const accountKeyPem = generateCertKeyPair({ algorithm: "ec" }).privateKeyPem;
 const accountJwk = publicJwk(accountKeyPem);
@@ -619,29 +628,79 @@ describe("AcmeClient problem documents", () => {
       }),
     );
     const message = await messageOf(() => registeredClient(ca).getAuthorization(AUTHZ_URL));
-    expect(message).toContain("504");
+    expect(message).toBe(
+      "ACME operation failed: server rejected the request: unknown problem (status 504)",
+    );
     expect(message).not.toContain("edge-42");
     expect(message).not.toContain("html");
   });
 
-  it("strips control characters from a hostile problem type and truncates it at 128", async () => {
-    const ca = caWith(nonce("n1"), problem(400, `urn:evil\n\r${"A".repeat(500)}`, "detail"));
-    const message = await messageOf(() => registeredClient(ca).getAuthorization(AUTHZ_URL));
-    const truncated = `urn:evil${"A".repeat(120)}`;
-    expect(truncated).toHaveLength(128);
-    expect(message).toContain(`${truncated}... (status 400)`);
-    expect(message).not.toContain(`${truncated}A`);
-    expect(message).not.toContain("\n");
-    expect(message).not.toContain("\r");
+  it.each(UNLISTED_PROBLEM_TYPES)(
+    "a problem type that is no ACME error type reads unknown problem — $what",
+    async ({ type }) => {
+      const ca = caWith(nonce("n1"), problem(400, type, "detail"));
+
+      const err = await expectVaultError(
+        () => registeredClient(ca).getAuthorization(AUTHZ_URL),
+        ErrorCode.CERT_ACME_FAILED,
+      );
+
+      expectAbsent(err.message, MARKER);
+      expect(err.message).toBe(
+        "ACME operation failed: server rejected the request: unknown problem (status 400)",
+      );
+      expect([err.details, err.cause]).toEqual([undefined, undefined]);
+    },
+  );
+
+  it("a listed problem type reads itself with its status", async () => {
+    const ca = caWith(nonce("n1"), problem(429, "urn:ietf:params:acme:error:rateLimited", MARKER));
+
+    const err = await expectVaultError(
+      () => registeredClient(ca).getAuthorization(AUTHZ_URL),
+      ErrorCode.CERT_ACME_FAILED,
+    );
+
+    expectAbsent(err.message, MARKER);
+    expect(err.message).toBe(
+      "ACME operation failed: server rejected the request: urn:ietf:params:acme:error:rateLimited (status 429)",
+    );
+    expect([err.details, err.cause]).toEqual([undefined, undefined]);
   });
 
-  it("keeps a problem type that is exactly at the limit intact", async () => {
-    const exact = `urn:x:${"B".repeat(122)}`;
-    const ca = caWith(nonce("n1"), problem(400, exact, "detail"));
-    const message = await messageOf(() => registeredClient(ca).getAuthorization(AUTHZ_URL));
-    expect(exact).toHaveLength(128);
-    expect(message).toContain(`${exact} (status 400)`);
-    expect(message).not.toContain("...");
+  it.each([
+    { what: "a number past every status", status: 1e300, shown: 400 },
+    { what: "a fraction", status: 404.5, shown: 400 },
+    { what: "99", status: 99, shown: 400 },
+    { what: "600", status: 600, shown: 400 },
+    { what: "100", status: 100, shown: 100 },
+    { what: "599", status: 599, shown: 599 },
+  ])(
+    "a problem's status reads itself only as an integer from 100 to 599, else the HTTP status — $what",
+    async ({ status, shown }) => {
+      const ca = caWith(
+        nonce("n1"),
+        json(
+          { type: "urn:ietf:params:acme:error:malformed", status, detail: "detail" },
+          { status: 400, headers: { "content-type": "application/problem+json" } },
+        ),
+      );
+
+      const err = await expectVaultError(
+        () => registeredClient(ca).getAuthorization(AUTHZ_URL),
+        ErrorCode.CERT_ACME_FAILED,
+      );
+
+      expect(err.message).toBe(
+        `ACME operation failed: server rejected the request: urn:ietf:params:acme:error:malformed (status ${shown})`,
+      );
+    },
+  );
+
+  it("carries no problem-type cleaner of its own — the word comes from acme-words.ts (tripwire)", () => {
+    const source = readFileSync(new URL("./acme-client.ts", import.meta.url), "utf8");
+    expect(source.includes("safeProblemType")).toBe(false);
+    expect(source).toContain("acmeProblemWord(");
   });
 
   it("refuses a directory response that is not a JSON object", async () => {
@@ -787,8 +846,9 @@ describe("AcmeClient redirects and body size", () => {
       }),
     );
     const message = await messageOf(() => registeredClient(ca).getAuthorization(AUTHZ_URL));
-    expect(message).toContain("302");
-    expect(message).toContain("https://acme.example.com");
+    expect(message).toBe(
+      "ACME operation failed: the authorization URL answered with redirect status 302, which is not followed",
+    );
     expect(message).not.toContain("evil.example.com");
     expect(message).not.toContain("steal");
     expect(ca.posts()).toHaveLength(1);
@@ -812,8 +872,9 @@ describe("AcmeClient redirects and body size", () => {
       new Response("{}", { status: 200, headers: { "content-length": "1048577" } }),
     );
     const message = await messageOf(() => registeredClient(ca).getAuthorization(AUTHZ_URL));
-    expect(message).toContain("too large");
-    expect(message).toContain("https://acme.example.com");
+    expect(message).toBe(
+      "ACME operation failed: response body from the authorization URL is too large",
+    );
   });
 
   it("refuses a Content-Length-less body that streams past the 1 MiB cap", async () => {
@@ -825,8 +886,9 @@ describe("AcmeClient redirects and body size", () => {
     });
     const ca = caWith(nonce("n1"), new Response(body, { status: 200 }));
     const message = await messageOf(() => registeredClient(ca).getAuthorization(AUTHZ_URL));
-    expect(message).toContain("too large");
-    expect(message).toContain("https://acme.example.com");
+    expect(message).toBe(
+      "ACME operation failed: response body from the authorization URL is too large",
+    );
   });
 
   it("accepts a response sitting exactly on the cap", async () => {
@@ -840,6 +902,155 @@ describe("AcmeClient redirects and body size", () => {
     const authorization = await registeredClient(ca).getAuthorization(AUTHZ_URL);
     expect(authorization.domain).toBe("a.example.com");
   });
+});
+
+describe("AcmeClient — a URL the ACME server named is named by its role", () => {
+  it("names the order's finalize URL by its role — the marker in its scheme", async () => {
+    const ca = caWith(
+      nonce("n1"),
+      json(
+        { status: "pending", authorizations: [AUTHZ_URL], finalize: `${MARKER}://x/f` },
+        { status: 201, headers: { location: ORDER_URL } },
+      ),
+    );
+
+    const err = await expectVaultError(
+      () => registeredClient(ca).newOrder(["a.example.com"]),
+      ErrorCode.CERT_ACME_FAILED,
+    );
+
+    expectAbsent(err.message, MARKER);
+    expect(err.message).toBe(
+      "ACME operation failed: the order response's finalize member must use HTTPS (plain HTTP is allowed for loopback only)",
+    );
+    expect([err.details, err.cause]).toEqual([undefined, undefined]);
+  });
+
+  it("names a Location header by its role — the marker in its host", async () => {
+    const ca = caWith(
+      nonce("n1"),
+      json(
+        { status: "valid" },
+        { status: 201, headers: { location: `http://${MARKER}.example/acct/1` } },
+      ),
+    );
+
+    const err = await expectVaultError(
+      () => makeClient(ca).ensureAccount("ops@example.com"),
+      ErrorCode.CERT_ACME_FAILED,
+    );
+
+    expectAbsent(err.message, MARKER);
+    expect(err.message).toBe(
+      "ACME operation failed: the newAccount response's Location header must use HTTPS (plain HTTP is allowed for loopback only)",
+    );
+    expect([err.details, err.cause]).toEqual([undefined, undefined]);
+  });
+
+  it.each([
+    {
+      what: "fails",
+      answer: (): Promise<Response> => Promise.reject(new Error(MARKER)),
+      text: "network request to the certificate URL failed",
+    },
+    {
+      what: "redirects",
+      answer: (): Promise<Response> =>
+        Promise.resolve(
+          new Response(null, { status: 302, headers: { location: `https://${MARKER}.example/x` } }),
+        ),
+      text: "the certificate URL answered with redirect status 302, which is not followed",
+    },
+    {
+      what: "answers a body over the cap",
+      answer: (): Promise<Response> =>
+        Promise.resolve(
+          new Response("{}", { status: 200, headers: { "content-length": "1048577" } }),
+        ),
+      text: "response body from the certificate URL is too large",
+    },
+    {
+      what: "answers a body that cannot be read",
+      answer: (): Promise<Response> =>
+        Promise.resolve(
+          new Response(
+            new ReadableStream<Uint8Array>({
+              pull(controller) {
+                controller.error(new Error(MARKER));
+              },
+            }),
+            { status: 200 },
+          ),
+        ),
+      text: "response body from the certificate URL could not be read",
+    },
+  ])(
+    "names the order's certificate URL by its role when the request to it $what — the marker in its host",
+    async ({ answer, text }) => {
+      const ca = caWith(
+        nonce("n1"),
+        json(
+          { status: "valid", certificate: MARKER_CERTIFICATE_URL },
+          { headers: { "replay-nonce": "n2" } },
+        ),
+      );
+      const fetchImpl: typeof fetch = (input, init) =>
+        String(input) === MARKER_CERTIFICATE_URL ? answer() : ca.fetch(input, init);
+      const client = registeredClient(ca, { fetchImpl });
+      const { certificateUrl } = await client.pollOrder(ORDER_URL);
+
+      const err = await expectVaultError(
+        () => client.downloadCertificate(certificateUrl as string),
+        ErrorCode.CERT_ACME_FAILED,
+      );
+
+      expectAbsent(err.message, MARKER);
+      expect(err.message).toBe(`ACME operation failed: ${text}`);
+      expect([err.details, err.cause]).toEqual([undefined, undefined]);
+    },
+  );
+
+  it.each([
+    {
+      what: "a plain-http directory URL",
+      run: (): unknown =>
+        new AcmeClient({ directoryUrl: "http://acme.operator.example/directory", accountKeyPem }),
+      text: "URL must use HTTPS (plain HTTP is allowed for loopback only): http://acme.operator.example",
+    },
+    {
+      what: "a directory request that fails",
+      run: (): Promise<string> =>
+        new AcmeClient({
+          directoryUrl: OPERATOR_DIRECTORY_URL,
+          accountKeyPem,
+          fetchImpl: () => Promise.reject(new Error("socket hang up")),
+        }).ensureAccount("ops@example.com"),
+      text: "network request to https://acme.operator.example failed",
+    },
+    {
+      what: "a directory that redirects",
+      run: (): Promise<string> =>
+        new AcmeClient({
+          directoryUrl: OPERATOR_DIRECTORY_URL,
+          accountKeyPem,
+          fetchImpl: () =>
+            Promise.resolve(
+              new Response(null, {
+                status: 302,
+                headers: { location: "https://elsewhere.example/" },
+              }),
+            ),
+        }).ensureAccount("ops@example.com"),
+      text: "https://acme.operator.example answered with redirect status 302, which is not followed",
+    },
+  ])(
+    "still names the operator's own directory URL by its origin — $what",
+    async ({ run, text }) => {
+      const err = await expectVaultError(run, ErrorCode.CERT_ACME_FAILED);
+
+      expect(err.message).toBe(`ACME operation failed: ${text}`);
+    },
+  );
 });
 
 describe("AcmeClient challenge polling", () => {
@@ -889,6 +1100,48 @@ describe("AcmeClient challenge polling", () => {
     const message = await messageOf(() => registeredClient(ca).respondChallenge(HTTP01_URL));
     expect(message).toContain("urn:ietf:params:acme:error:dns");
     expect(message).not.toContain("status");
+  });
+
+  it.each(UNLISTED_PROBLEM_TYPES)(
+    "a challenge error whose type is no ACME error type reads unknown problem — $what",
+    async ({ type }) => {
+      const ca = caWith(
+        nonce("n1"),
+        json({ status: "invalid", error: { type, status: 403, detail: "detail" } }),
+      );
+
+      const err = await expectVaultError(
+        () => registeredClient(ca).respondChallenge(HTTP01_URL),
+        ErrorCode.CERT_ACME_FAILED,
+      );
+
+      expectAbsent(err.message, MARKER);
+      expect(err.message).toBe(
+        "ACME operation failed: challenge failed validation: unknown problem (status 403)",
+      );
+      expect([err.details, err.cause]).toEqual([undefined, undefined]);
+    },
+  );
+
+  it("a challenge error of a listed type reads itself with its status", async () => {
+    const ca = caWith(
+      nonce("n1"),
+      json({
+        status: "invalid",
+        error: { type: "urn:ietf:params:acme:error:dns", status: 400, detail: MARKER },
+      }),
+    );
+
+    const err = await expectVaultError(
+      () => registeredClient(ca).respondChallenge(HTTP01_URL),
+      ErrorCode.CERT_ACME_FAILED,
+    );
+
+    expectAbsent(err.message, MARKER);
+    expect(err.message).toBe(
+      "ACME operation failed: challenge failed validation: urn:ietf:params:acme:error:dns (status 400)",
+    );
+    expect([err.details, err.cause]).toEqual([undefined, undefined]);
   });
 
   it("says so plainly when an invalid challenge carries no error object", async () => {

@@ -1,3 +1,4 @@
+import { PassThrough } from "node:stream";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // ── Hoisted mocks (available inside vi.mock factories) ─────────────
@@ -278,15 +279,22 @@ describe("oauth connect", () => {
     },
   );
 
-  it("a cancelled client-secret prompt releases the loaded engine", async () => {
-    vi.mocked(promptHidden).mockRejectedValue(new Error("User cancelled"));
+  it("a cancelled client-secret prompt prints the prompt's words as INVALID_INPUT and releases the loaded engine", async () => {
+    const actual =
+      await vi.importActual<typeof import("../../utils/prompt.js")>("../../utils/prompt.js");
+    vi.mocked(promptHidden).mockImplementationOnce((message) => {
+      const input = new PassThrough();
+      const cancelled = actual.promptHidden(message, input, new PassThrough());
+      input.write("\x03");
+      return cancelled;
+    });
 
     await expect(
       run(["gh-token", "--provider", "github", "--client-id", "client-1"]),
     ).rejects.toThrow("process.exit");
 
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
-    expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("User cancelled"));
+    expect(spies.errorSpy.mock.calls).toEqual([["Error: [INVALID_INPUT] User cancelled"]]);
     expect(vi.mocked(loadUnlockedEngine)).toHaveBeenCalledTimes(1);
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
     expect(managerCtorCalls).toHaveLength(0);

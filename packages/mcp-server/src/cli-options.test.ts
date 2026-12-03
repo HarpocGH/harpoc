@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { fstatSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_MCP_HTTP_PORT } from "./http.js";
 import {
   MAX_LAUNCH_TOKEN_FILE_BYTES,
@@ -14,9 +14,21 @@ import {
   parseVaultDirOption,
   readLaunchTokenFile,
 } from "./cli-options.js";
+import type { TokenFileRead } from "./cli-options.js";
 import { expectAbsent } from "@harpoc/test-utils";
 
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, openSync: vi.fn(actual.openSync), fstatSync: vi.fn(actual.fstatSync) };
+});
+
 const URL_CREDENTIAL = "s3cret";
+const MARKER = "zq-foreign-text-marker";
+
+function refusalMessage(read: TokenFileRead): string {
+  if (read.ok) throw new Error("the token file was read, not refused");
+  return read.message;
+}
 
 describe("parseHttpPortOption", () => {
   it("defaults to DEFAULT_MCP_HTTP_PORT when --port is absent", () => {
@@ -71,12 +83,39 @@ describe("readLaunchTokenFile", () => {
     expect(readLaunchTokenFile(path)).toEqual({ ok: true, token: "a.b.c" });
   });
 
-  it("refuses a missing file, naming the path", () => {
+  it("refuses a missing file, naming the path and ENOENT, never node's sentence", () => {
     const path = join(dir, "missing");
-    const result = readLaunchTokenFile(path);
-    expect(result.ok).toBe(false);
-    expect((result as { message: string }).message).toContain(`Cannot read --token-file ${path}`);
-    expect((result as { message: string }).message.endsWith("\n")).toBe(true);
+    expect(readLaunchTokenFile(path)).toEqual({
+      ok: false,
+      message: `Error: Cannot read --token-file ${path} (ENOENT)\n`,
+    });
+  });
+
+  it("a read that fails after the open names the path and the error's listed code, never its words", () => {
+    const path = join(dir, "token");
+    writeFileSync(path, "a.b.c\n", "utf8");
+    vi.mocked(fstatSync).mockImplementationOnce(() => {
+      throw Object.assign(new Error(MARKER), { code: "EIO" });
+    });
+    const message = refusalMessage(readLaunchTokenFile(path));
+    expectAbsent(message, MARKER, "the refusal");
+    expect(message).toBe(`Error: Cannot read --token-file ${path} (EIO)\n`);
+  });
+
+  it.each([
+    { label: "no code", error: () => new Error(MARKER) },
+    {
+      label: "a code off the list",
+      error: () => Object.assign(new Error(MARKER), { code: MARKER }),
+    },
+  ])("an open that fails with $label reads unknown error, never the error's words", ({ error }) => {
+    const path = join(dir, "token");
+    vi.mocked(openSync).mockImplementationOnce(() => {
+      throw error();
+    });
+    const message = refusalMessage(readLaunchTokenFile(path));
+    expectAbsent(message, MARKER, "the refusal");
+    expect(message).toBe(`Error: Cannot read --token-file ${path} (unknown error)\n`);
   });
 
   it("refuses an empty or whitespace-only file", () => {

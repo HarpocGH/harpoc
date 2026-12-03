@@ -1664,6 +1664,33 @@ describe("secret allow under --url: the bootstrap flags are judged as in-process
   });
 });
 
+describe("secret allow under --url against an answer that holds no policy this client reads", () => {
+  const RENDER_UNREADABLE =
+    "the server's answer holds no render policy this client reads; the server may be of another version";
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { render: _omitted, ...withoutRender } = STORED_POLICY;
+
+  it.each<[string, unknown]>([
+    ["null", null],
+    ["a policy without render", withoutRender],
+  ])(
+    "an answer of %s ends as secret render's unreadable answer, nothing written back",
+    async (_answer, body) => {
+      mockClient.getInjectionPolicy.mockResolvedValue(body);
+      await expect(
+        run([...rest, "secret", "allow", "secret://k", "--proxy", "--json"]),
+      ).rejects.toThrow("process.exit");
+      expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+      expect(spies.errorSpy.mock.calls).toEqual([
+        [JSON.stringify({ error: "INTERNAL_ERROR", message: RENDER_UNREADABLE })],
+      ]);
+      expect(clientCalls()).toEqual({ getInjectionPolicy: [["secret://k"]] });
+      expect(mockClient.setInjectionPolicy).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe("secret connection under --url: each of the 10 input flags alone is a set", () => {
   const CA = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
   const KNOWN_HOST = "h ssh-ed25519 AAAA";
@@ -1903,7 +1930,7 @@ describe("the REST-mode refusals (the root preAction hook), before any prompt, v
     expect(spies.errorSpy.mock.calls).toEqual([
       [
         expect.stringMatching(
-          /^Error: \[INVALID_INPUT\] Cannot read --token-file .*missing\.jwt: /,
+          /^Error: \[INVALID_INPUT\] Cannot read --token-file .*missing\.jwt \(ENOENT\)$/,
         ),
       ],
     ]);
@@ -2078,7 +2105,7 @@ describe("the commands' own --url and --token-file after the command stay theirs
     ).rejects.toThrow("process.exit");
     expect(vi.mocked(readLaunchTokenFile).mock.calls).toEqual([[missingLaunchToken()]]);
     expect(spies.errorSpy.mock.calls[0]).toEqual([
-      expect.stringMatching(/^Error: Cannot read --token-file .*no-launch-token: /),
+      expect.stringMatching(/^Error: Cannot read --token-file .*no-launch-token \(ENOENT\)$/),
     ]);
     expect(MockRestClient).not.toHaveBeenCalled();
     expect(loadUnlockedEngine).not.toHaveBeenCalled();

@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { ErrorCode, VaultError } from "@harpoc/shared";
+import { expectAbsent } from "@harpoc/test-utils";
 import { printTable, printJson, printRecord, handleError, formatTimestamp } from "./output.js";
+
+const MARKER = "zq-foreign-text-marker";
 
 let consoleOutput: string[];
 let consoleErrorOutput: string[];
@@ -102,14 +105,90 @@ describe("handleError", () => {
     expect(parsed.error).toBe(ErrorCode.VAULT_LOCKED);
   });
 
-  it("handles generic Error", () => {
+  it("a plain Error prints the fixed text, never its own message", () => {
     const exitSpy = vi.spyOn(process, "exit").mockImplementation(() => {
       throw new Error("process.exit");
     });
 
-    expect(() => handleError(new Error("something failed"))).toThrow("process.exit");
+    expect(() => handleError(new Error(MARKER))).toThrow("process.exit");
+    expectAbsent(consoleErrorOutput.join("\n"), MARKER, "stderr");
     expect(exitSpy).toHaveBeenCalledWith(1);
-    expect(consoleErrorOutput[0]).toContain("something failed");
+    expect(consoleErrorOutput).toEqual(["Error: the command failed unexpectedly"]);
+  });
+
+  it("a plain Error with a listed errno code prints the fixed text and the code", () => {
+    vi.spyOn(process, "exit").mockImplementation(() => {
+      throw new Error("process.exit");
+    });
+
+    expect(() => handleError(Object.assign(new Error(MARKER), { code: "EPIPE" }))).toThrow(
+      "process.exit",
+    );
+    expectAbsent(consoleErrorOutput.join("\n"), MARKER, "stderr");
+    expect(consoleErrorOutput).toEqual(["Error: the command failed unexpectedly (EPIPE)"]);
+  });
+
+  it("a code off the list is not printed", () => {
+    vi.spyOn(process, "exit").mockImplementation(() => {
+      throw new Error("process.exit");
+    });
+
+    expect(() => handleError(Object.assign(new Error(MARKER), { code: MARKER }))).toThrow(
+      "process.exit",
+    );
+    expectAbsent(consoleErrorOutput.join("\n"), MARKER, "stderr");
+    expect(consoleErrorOutput).toEqual(["Error: the command failed unexpectedly"]);
+  });
+
+  it("under --json a plain Error is the UNKNOWN envelope with the fixed text", () => {
+    vi.spyOn(process, "exit").mockImplementation(() => {
+      throw new Error("process.exit");
+    });
+
+    expect(() => handleError(new Error(MARKER), true)).toThrow("process.exit");
+    expectAbsent(consoleErrorOutput.join("\n"), MARKER, "stderr");
+    expect(consoleErrorOutput).toEqual([
+      JSON.stringify({ error: "UNKNOWN", message: "the command failed unexpectedly" }),
+    ]);
+  });
+
+  it.each<[string, () => unknown]>([
+    ["a thrown string", () => MARKER],
+    ["undefined", () => undefined],
+    [
+      "an object whose message getter throws",
+      () => ({
+        get message(): string {
+          throw new Error(MARKER);
+        },
+      }),
+    ],
+  ])("%s prints the fixed text and the net itself does not throw", (_case, thrown) => {
+    vi.spyOn(process, "exit").mockImplementation(() => {
+      throw new Error("process.exit");
+    });
+
+    let raised: unknown;
+    try {
+      handleError(thrown());
+    } catch (err) {
+      raised = err;
+    }
+    expect((raised as Error).message).toBe("process.exit");
+    expectAbsent(consoleErrorOutput.join("\n"), MARKER, "stderr");
+    expect(consoleErrorOutput).toEqual(["Error: the command failed unexpectedly"]);
+
+    consoleErrorOutput.length = 0;
+    raised = undefined;
+    try {
+      handleError(thrown(), true);
+    } catch (err) {
+      raised = err;
+    }
+    expect((raised as Error).message).toBe("process.exit");
+    expect(consoleErrorOutput).toEqual([
+      JSON.stringify({ error: "UNKNOWN", message: "the command failed unexpectedly" }),
+    ]);
   });
 });
 

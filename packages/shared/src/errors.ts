@@ -351,6 +351,12 @@ const STATUS_MAP: Record<ErrorCode, number> = {
   [ErrorCode.SESSION_KEYSTORE_UNAVAILABLE]: 501,
 };
 
+const ERROR_CODES: ReadonlySet<string> = new Set(Object.values(ErrorCode));
+
+export function isErrorCode(value: unknown): value is ErrorCode {
+  return typeof value === "string" && ERROR_CODES.has(value);
+}
+
 /** The closed set of upstream-failure classes the egress proxy may name — never an upstream error's text (hard rule 4). */
 export type ProxyUpstreamFailureReason = "refused" | "timeout" | "tls";
 
@@ -634,10 +640,10 @@ export class VaultError extends Error {
     return new VaultError(ErrorCode.SESSION_FILE_ERROR, msg);
   }
 
-  static sessionKeystoreUnavailable(scheme: string, cause: string): VaultError {
+  static sessionKeystoreUnavailable(scheme: string, cause?: string): VaultError {
     return new VaultError(
       ErrorCode.SESSION_KEYSTORE_UNAVAILABLE,
-      `Session keystore unavailable: the ${scheme} keystore could not protect the session key (${cause}). Repair the keystore and unlock again, or set HARPOC_SESSION_KEYSTORE=off to keep the session under file permissions only`,
+      `Session keystore unavailable: the ${scheme} keystore could not protect the session key${cause === undefined ? "" : ` (${cause})`}. Repair the keystore and unlock again, or set HARPOC_SESSION_KEYSTORE=off to keep the session under file permissions only`,
     );
   }
 

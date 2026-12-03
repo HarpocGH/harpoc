@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { contentLengthExceeds, readBodyCapped, VaultError } from "@harpoc/shared";
-import { validateAcmeUrl } from "./directory.js";
+import { acmeProblemWord } from "./acme-words.js";
+import { validateAcmeUrl, validateDirectoryUrl } from "./directory.js";
 import { jwkThumbprint, jwsAlgForCurve, publicJwk, signJws } from "./jws.js";
 
 export interface AcmeClientOptions {
@@ -41,14 +42,12 @@ const JOSE_CONTENT_TYPE = "application/jose+json";
 const PEM_CHAIN_CONTENT_TYPE = "application/pem-certificate-chain";
 const PEM_CERTIFICATE_MARKER = "-----BEGIN CERTIFICATE-----";
 const BAD_NONCE_TYPE = "urn:ietf:params:acme:error:badNonce";
-const DEFAULT_PROBLEM_TYPE = "about:blank";
 const MAX_POST_ATTEMPTS = 3;
 const MAX_POLL_ATTEMPTS = 30;
 const DEFAULT_MAX_RETRY_AFTER_MS = 10_000;
 const DEFAULT_POLL_INTERVAL_MS = 1_000;
 const REQUEST_TIMEOUT_MS = 30_000;
 const MAX_RESPONSE_BYTES = 1_048_576; // 1 MiB, matching the repo's other body caps
-const MAX_PROBLEM_TYPE_CHARS = 128;
 const UNSETTLED_STATES = new Set(["pending", "processing"]);
 
 interface AcmeDirectory {
@@ -81,7 +80,7 @@ export class AcmeClient {
   private account: string | null = null;
 
   constructor(options: AcmeClientOptions) {
-    validateAcmeUrl(options.directoryUrl);
+    validateDirectoryUrl(options.directoryUrl);
     this.directoryUrl = options.directoryUrl;
     this.accountKeyPem = options.accountKeyPem;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
@@ -99,7 +98,7 @@ export class AcmeClient {
   }
 
   set accountUrl(url: string | null) {
-    if (url !== null) validateAcmeUrl(url);
+    if (url !== null) validateAcmeUrl(url, "the account URL");
     this.account = url;
   }
 
@@ -110,7 +109,7 @@ export class AcmeClient {
   async ensureAccount(email: string): Promise<string> {
     if (this.account !== null) return this.account;
     const directory = await this.directory();
-    const response = await this.signedPost(directory.newAccount, {
+    const response = await this.signedPost(directory.newAccount, "the newAccount URL", {
       termsOfServiceAgreed: true,
       contact: [`mailto:${email}`],
     });
@@ -128,7 +127,7 @@ export class AcmeClient {
     }
     this.requireAccount();
     const directory = await this.directory();
-    const response = await this.signedPost(directory.newOrder, {
+    const response = await this.signedPost(directory.newOrder, "the newOrder URL", {
       identifiers: domains.map((value) => ({ type: "dns", value })),
     });
     const body = jsonObject(response.body, "order");
@@ -141,7 +140,7 @@ export class AcmeClient {
 
   async getAuthorization(url: string): Promise<AcmeAuthorization> {
     this.requireAccount();
-    const response = await this.signedPost(url, "");
+    const response = await this.signedPost(url, "the authorization URL", "");
     const body = jsonObject(response.body, "authorization");
     return {
       domain: identifierDomain(body),
@@ -152,7 +151,7 @@ export class AcmeClient {
 
   async respondChallenge(url: string): Promise<void> {
     this.requireAccount();
-    let response = await this.signedPost(url, {});
+    let response = await this.signedPost(url, "the challenge URL", {});
     for (let poll = 0; ; poll++) {
       const body = jsonObject(response.body, "challenge");
       const status = stringMember(body, "status", "challenge");
@@ -166,20 +165,20 @@ export class AcmeClient {
         );
       }
       await this.waitFor(response.headers);
-      response = await this.signedPost(url, "");
+      response = await this.signedPost(url, "the challenge URL", "");
     }
   }
 
   async pollOrder(orderUrl: string): Promise<AcmeOrderStatus> {
     this.requireAccount();
     for (let poll = 1; poll <= MAX_POLL_ATTEMPTS; poll++) {
-      const response = await this.signedPost(orderUrl, "");
+      const response = await this.signedPost(orderUrl, "the order URL", "");
       const body = jsonObject(response.body, "order");
       const status = stringMember(body, "status", "order");
       if (!UNSETTLED_STATES.has(status)) {
         const certificate = body["certificate"];
         if (typeof certificate !== "string" || certificate === "") return { status };
-        validateAcmeUrl(certificate);
+        validateAcmeUrl(certificate, "the order response's certificate member");
         return { status, certificateUrl: certificate };
       }
       if (poll < MAX_POLL_ATTEMPTS) await this.waitFor(response.headers);
@@ -190,12 +189,19 @@ export class AcmeClient {
   async finalize(finalizeUrl: string, csrDer: Uint8Array): Promise<void> {
     if (csrDer.length === 0) throw VaultError.certAcmeFailed("CSR is empty");
     this.requireAccount();
-    await this.signedPost(finalizeUrl, { csr: Buffer.from(csrDer).toString("base64url") });
+    await this.signedPost(finalizeUrl, "the finalize URL", {
+      csr: Buffer.from(csrDer).toString("base64url"),
+    });
   }
 
   async downloadCertificate(certificateUrl: string): Promise<string> {
     this.requireAccount();
-    const response = await this.signedPost(certificateUrl, "", PEM_CHAIN_CONTENT_TYPE);
+    const response = await this.signedPost(
+      certificateUrl,
+      "the certificate URL",
+      "",
+      PEM_CHAIN_CONTENT_TYPE,
+    );
     if (!response.body.includes(PEM_CERTIFICATE_MARKER)) {
       throw VaultError.certAcmeFailed("certificate response carried no PEM certificate");
     }
@@ -210,7 +216,11 @@ export class AcmeClient {
 
   private async directory(): Promise<AcmeDirectory> {
     if (this.cachedDirectory !== null) return this.cachedDirectory;
-    const response = await this.request(this.directoryUrl, { method: "GET" });
+    const response = await this.request(
+      this.directoryUrl,
+      { method: "GET" },
+      new URL(this.directoryUrl).origin,
+    );
     assertNoProblem(response, "the directory request");
     const body = jsonObject(response.body, "directory");
     const directory: AcmeDirectory = {
@@ -226,7 +236,7 @@ export class AcmeClient {
     const pooled = this.nonces.pop();
     if (pooled !== undefined) return pooled;
     const directory = await this.directory();
-    const response = await this.request(directory.newNonce, { method: "HEAD" });
+    const response = await this.request(directory.newNonce, { method: "HEAD" }, "the newNonce URL");
     assertNoProblem(response, "the newNonce request");
     const fresh = this.nonces.pop();
     if (fresh === undefined) {
@@ -237,10 +247,11 @@ export class AcmeClient {
 
   private async signedPost(
     url: string,
+    role: string,
     payload: object | "",
     accept?: string,
   ): Promise<AcmeResponse> {
-    validateAcmeUrl(url);
+    validateAcmeUrl(url, role);
     for (let attempt = 1; ; attempt++) {
       const nonce = await this.takeNonce();
       const headers: Record<string, string> = { "content-type": JOSE_CONTENT_TYPE };
@@ -250,11 +261,11 @@ export class AcmeClient {
         protectedHeader: this.protectedHeader(url, nonce),
         privateKeyPem: this.accountKeyPem,
       });
-      const response = await this.request(url, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(jws),
-      });
+      const response = await this.request(
+        url,
+        { method: "POST", headers, body: JSON.stringify(jws) },
+        role,
+      );
       if (response.status < 400) return response;
       const problem = readProblem(response);
       if (problem.type === BAD_NONCE_TYPE && attempt < MAX_POST_ATTEMPTS) continue;
@@ -268,7 +279,11 @@ export class AcmeClient {
       : { alg: this.alg, kid: this.account, nonce, url };
   }
 
-  private async request(url: string, init: RequestInit): Promise<AcmeResponse> {
+  /**
+   * `target` names the URL in a text: the origin of the operator's own directory
+   * URL, else the role of a URL an ACME server named.
+   */
+  private async request(url: string, init: RequestInit, target: string): Promise<AcmeResponse> {
     /* SSRF posture, deliberate and different from core's HTTP injector: ACME
      * endpoints are operator-trusted CA targets (the pinned Let's Encrypt
      * directories or an admin-configured one), so this choke point does
@@ -277,8 +292,7 @@ export class AcmeClient {
      * which is only true because redirects are refused rather than followed:
      * a followed hop would reach a host no validateAcmeUrl ever saw, and would
      * re-send a JWS whose protected url names the original target anyway. */
-    validateAcmeUrl(url);
-    const origin = new URL(url).origin;
+    validateAcmeUrl(url, target);
     let response: Response;
     try {
       response = await this.fetchImpl(url, {
@@ -287,27 +301,27 @@ export class AcmeClient {
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
     } catch {
-      throw VaultError.certAcmeFailed(`network request to ${origin} failed`);
+      throw VaultError.certAcmeFailed(`network request to ${target} failed`);
     }
     if (response.status >= 300 && response.status < 400) {
       throw VaultError.certAcmeFailed(
-        `${origin} answered with redirect status ${response.status}, which is not followed`,
+        `${target} answered with redirect status ${response.status}, which is not followed`,
       );
     }
     const nonce = response.headers.get("replay-nonce");
     if (nonce !== null && nonce !== "") this.nonces.push(nonce);
     if (contentLengthExceeds(response.headers, MAX_RESPONSE_BYTES)) {
       await response.body?.cancel().catch(() => undefined);
-      throw VaultError.certAcmeFailed(`response body from ${origin} is too large`);
+      throw VaultError.certAcmeFailed(`response body from ${target} is too large`);
     }
     let read: Awaited<ReturnType<typeof readBodyCapped>>;
     try {
       read = await readBodyCapped(response.body, MAX_RESPONSE_BYTES);
     } catch {
-      throw VaultError.certAcmeFailed(`response body from ${origin} could not be read`);
+      throw VaultError.certAcmeFailed(`response body from ${target} could not be read`);
     }
     if (!read.ok) {
-      throw VaultError.certAcmeFailed(`response body from ${origin} is too large`);
+      throw VaultError.certAcmeFailed(`response body from ${target} is too large`);
     }
     const body = new TextDecoder().decode(read.bytes);
     return { status: response.status, headers: response.headers, body };
@@ -343,7 +357,7 @@ function locationOf(response: AcmeResponse, what: string): string {
   if (location === null || location === "") {
     throw VaultError.certAcmeFailed(`${what} response carried no Location header`);
   }
-  validateAcmeUrl(location);
+  validateAcmeUrl(location, `the ${what} response's Location header`);
   return location;
 }
 
@@ -398,26 +412,19 @@ function readProblem(response: AcmeResponse): AcmeProblem {
   } catch {
     parsed = null;
   }
-  return isRecord(parsed)
-    ? problemOf(parsed, response.status)
-    : { type: DEFAULT_PROBLEM_TYPE, status: response.status };
+  return problemOf(isRecord(parsed) ? parsed : {}, response.status);
 }
 
 function problemOf(source: Record<string, unknown>, fallbackStatus: number | null): AcmeProblem {
-  const type = source["type"];
   const status = source["status"];
   return {
-    type: safeProblemType(typeof type === "string" ? type : DEFAULT_PROBLEM_TYPE),
-    status: typeof status === "number" && Number.isFinite(status) ? status : fallbackStatus,
+    type: acmeProblemWord(source["type"]),
+    status: isHttpStatus(status) ? status : fallbackStatus,
   };
 }
 
-function safeProblemType(type: string): string {
-  const printable = type.replace(/[^ -~]/g, "");
-  if (printable === "") return DEFAULT_PROBLEM_TYPE;
-  return printable.length > MAX_PROBLEM_TYPE_CHARS
-    ? `${printable.slice(0, MAX_PROBLEM_TYPE_CHARS)}...`
-    : printable;
+function isHttpStatus(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 100 && value <= 599;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -445,7 +452,7 @@ function stringMember(source: Record<string, unknown>, member: string, what: str
 
 function urlMember(source: Record<string, unknown>, member: string, what: string): string {
   const url = stringMember(source, member, what);
-  validateAcmeUrl(url);
+  validateAcmeUrl(url, `the ${what} response's ${member} member`);
   return url;
 }
 
@@ -458,7 +465,7 @@ function urlArrayMember(source: Record<string, unknown>, member: string, what: s
     if (typeof entry !== "string" || entry === "") {
       throw VaultError.certAcmeFailed(`${what} response has a non-URL ${member} entry`);
     }
-    validateAcmeUrl(entry);
+    validateAcmeUrl(entry, `the ${what} response's ${member} entry`);
     return entry;
   });
 }

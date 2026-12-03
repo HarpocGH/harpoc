@@ -9,6 +9,8 @@ import {
   injectionPolicyInputSchema,
   SecretStatus,
   SecretType,
+  VaultError,
+  vaultText,
 } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
@@ -20,6 +22,7 @@ import {
   retainDecryptedValues,
   storeInjectionPolicyBlob,
 } from "./__fixtures__/engine-seams.js";
+import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import { ENTRY } from "./injection/__fixtures__/render-entries.js";
 import { BLOCK } from "./injection/__fixtures__/ssh-public-keys.js";
 import type { SecretManager } from "./secrets/secret-manager.js";
@@ -58,6 +61,7 @@ const UNCONFIRMED =
   "SSH bootstrap unconfirmed: a bootstrap of this secret has no confirmed outcome, so the secret was ended; a key and a sudoers drop-in may be installed on the host";
 const MALFORMED_TARGET =
   "Invalid proxy target: an https origin and a path without query or fragment";
+const ONE_LETTER = "e";
 
 let tempDir: string;
 let engine: VaultEngine;
@@ -811,5 +815,90 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
 
     expect(err.message).toBe(MALFORMED_TARGET);
     expect(nonReadAuditCount(engine)).toBe(before);
+  });
+});
+
+describe("resolveForProxy — after the decrypt, an error leaves through the use path's pass", () => {
+  const SHORT = "secret://short";
+  const openLease = () =>
+    vi.spyOn(
+      engine as unknown as { openProxyLease: (...args: unknown[]) => unknown },
+      "openProxyLease",
+    );
+
+  async function addOneLetterSecret(): Promise<void> {
+    await engine.createSecret({
+      name: "short",
+      type: SecretType.API_KEY,
+      value: new Uint8Array(Buffer.from(ONE_LETTER)),
+    });
+    const id = await engine.resolveSecretId(SHORT);
+    await engine.setInjectionPolicy(SHORT, {
+      url_allowlist: ["https://api.github.com/*"],
+      proxy: true,
+    });
+    engine.grantPolicy(
+      { secretId: id, principalType: "agent", principalId: "alice", permissions: ["use"] },
+      "test-admin",
+    );
+  }
+
+  it("an error without a record whose text holds the value leaves redacted", async () => {
+    openLease().mockImplementation(() => {
+      throw new VaultError(ErrorCode.INTERNAL_ERROR, `x ${PLAINTEXT} y`);
+    });
+
+    const err = await expectVaultError(
+      () => engine.resolveForProxy(HANDLE, proxyCaller("alice"), TARGET),
+      ErrorCode.INTERNAL_ERROR,
+    );
+
+    expectAbsent(err.message, PLAINTEXT);
+    expect(err.message).toBe("x [REDACTED] y");
+  });
+
+  it.each([
+    {
+      thrown: "a recorded refusal",
+      raise: (): never => {
+        throw new VaultError(ErrorCode.INTERNAL_ERROR, vaultText`the lease could not be opened`);
+      },
+      message: "the lease could not be opened",
+    },
+    {
+      thrown: "a raw error, answered with the net's own text,",
+      raise: (): never => {
+        throw new Error("boom");
+      },
+      message: "the proxy resolution failed unexpectedly",
+    },
+  ])(
+    "$thrown leaves with its record's text under a one-letter value",
+    async ({ raise, message }) => {
+      await addOneLetterSecret();
+      openLease().mockImplementation(raise);
+
+      const err = await expectVaultError(
+        () => engine.resolveForProxy(SHORT, proxyCaller("alice"), TARGET),
+        ErrorCode.INTERNAL_ERROR,
+      );
+
+      expect(err.message).toBe(message);
+    },
+  );
+
+  it("a denied row that cannot be written is still answered as the unwritten row", async () => {
+    openLease().mockImplementation(() => {
+      throw new Error("boom");
+    });
+    const insert = vi.spyOn(liveStore(), "insertAuditEvent").mockImplementation(() => {
+      throw new Error("audit unavailable");
+    });
+
+    await expectUnwritten(() => engine.resolveForProxy(HANDLE, proxyCaller("alice"), TARGET));
+
+    expect(insert).toHaveBeenCalledTimes(1);
+    vi.restoreAllMocks();
+    expect(useRows(secretId)).toHaveLength(0);
   });
 });

@@ -63,6 +63,7 @@ const run = buildCli(
   ["auth", "token"],
 );
 const NODE_TEXT = "node-own-text-5b1d";
+const MARKER = "zq-foreign-text-marker";
 const JTI_LINE = /^JTI\s+019a0000-0000-7000-8000-000000000001$/m;
 const FLAG_AS_PATH =
   "Error: [INVALID_INPUT] --out: a flag, not a path (give a path that starts with a dash as ./-name)";
@@ -464,14 +465,14 @@ describe("auth token --out", () => {
 
   it("a failed close after the write carries the path and the errno code", async () => {
     const out = join(dir, "launch-token");
-    await failCloseOnce("EDQUOT");
+    await failCloseOnce("EIO");
 
     await expect(run(["--agent", "bot-1", "--out", out])).rejects.toThrow("process.exit");
     expectAbsent(spies.stdout(), MINTED_TOKEN, "stdout");
     expectAbsent(spies.stderr(), MINTED_TOKEN, "stderr");
     expectAbsent(spies.stderr(), NODE_TEXT, "stderr");
     expect(spies.errorSpy.mock.calls).toEqual([
-      [`Error: [FILE_IO_ERROR] could not write the token file ${out} (EDQUOT)`],
+      [`Error: [FILE_IO_ERROR] could not write the token file ${out} (EIO)`],
     ]);
     expect(closeSync).toHaveBeenCalledTimes(1);
     expect(existsSync(out)).toBe(false);
@@ -480,7 +481,7 @@ describe("auth token --out", () => {
     spies.errorSpy.mockClear();
     mockEngine.revokeToken.mockClear();
     const jsonOut = join(dir, "launch-token.json-mode");
-    await failCloseOnce("EDQUOT");
+    await failCloseOnce("EIO");
     await expect(run(["--agent", "bot-1", "--out", jsonOut, "--json"])).rejects.toThrow(
       "process.exit",
     );
@@ -491,7 +492,7 @@ describe("auth token --out", () => {
       [
         JSON.stringify({
           error: "FILE_IO_ERROR",
-          message: `could not write the token file ${jsonOut} (EDQUOT)`,
+          message: `could not write the token file ${jsonOut} (EIO)`,
         }),
       ],
     ]);
@@ -586,6 +587,24 @@ describe("auth token --out", () => {
     expect(spies.errorSpy.mock.calls).toEqual([
       [`Warning: could not remove ${out} after the failed write (EPERM)`],
       [`Error: [FILE_IO_ERROR] could not write the token file ${out} (ENOSPC)`],
+    ]);
+    expect(mockEngine.revokeToken.mock.calls).toEqual([[MINTED_JTI]]);
+  });
+
+  it("a code off the errno list names unknown error in the refusal and the warning, the code nowhere", async () => {
+    const out = join(dir, "launch-token");
+    vi.mocked(writeSync).mockImplementationOnce(() => {
+      throw Object.assign(new Error(MARKER), { code: MARKER });
+    });
+    vi.mocked(unlinkSync).mockImplementationOnce(() => {
+      throw Object.assign(new Error(MARKER), { code: MARKER });
+    });
+
+    await expect(run(["--agent", "bot-1", "--out", out])).rejects.toThrow("process.exit");
+    expectAbsent(spies.stderr(), MARKER, "stderr");
+    expect(spies.errorSpy.mock.calls).toEqual([
+      [`Warning: could not remove ${out} after the failed write (unknown error)`],
+      [`Error: [FILE_IO_ERROR] could not write the token file ${out} (unknown error)`],
     ]);
     expect(mockEngine.revokeToken.mock.calls).toEqual([[MINTED_JTI]]);
   });

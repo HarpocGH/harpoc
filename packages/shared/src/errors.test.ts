@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ErrorCode, VaultError } from "./errors.js";
+import { ErrorCode, VaultError, isErrorCode } from "./errors.js";
 import { ENCRYPTED_KEY_IMPORT_REFUSAL } from "./pem.js";
 
 describe("VaultError", () => {
@@ -214,6 +214,15 @@ describe("HTTP status mapping", () => {
   });
 });
 
+describe("isErrorCode", () => {
+  it("holds for every ErrorCode value and for nothing else", () => {
+    for (const code of Object.values(ErrorCode)) {
+      expect(isErrorCode(code), code).toBe(true);
+    }
+    expect([isErrorCode("NOPE"), isErrorCode(1), isErrorCode(null)]).toEqual([false, false, false]);
+  });
+});
+
 describe("factory methods", () => {
   it("vaultLocked()", () => {
     const err = VaultError.vaultLocked();
@@ -408,6 +417,14 @@ describe("factory methods", () => {
     expect(err.statusCode).toBe(501);
     expect(err.message).toBe(
       "Session keystore unavailable: the dpapi keystore could not protect the session key (helper timed out). Repair the keystore and unlock again, or set HARPOC_SESSION_KEYSTORE=off to keep the session under file permissions only",
+    );
+  });
+
+  it("sessionKeystoreUnavailable() without a cause names the scheme and the opt-out alone", () => {
+    const err = VaultError.sessionKeystoreUnavailable("dpapi");
+    expect(err.code).toBe(ErrorCode.SESSION_KEYSTORE_UNAVAILABLE);
+    expect(err.message).toBe(
+      "Session keystore unavailable: the dpapi keystore could not protect the session key. Repair the keystore and unlock again, or set HARPOC_SESSION_KEYSTORE=off to keep the session under file permissions only",
     );
   });
 

@@ -17,6 +17,7 @@ import { parseIntOption } from "../../utils/options.js";
 import { MAX_PORT, MIN_PORT } from "../../utils/option-bounds.js";
 import { resolveTokenCallerForHandle, TOKEN_OPTION_DESCRIPTION } from "../../utils/token-caller.js";
 import { restModeOf, runRestMode } from "../../utils/rest-mode.js";
+import { readablePolicy } from "../../utils/policy-answer.js";
 
 function collect(value: string, acc: string[]): string[] {
   acc.push(value);
@@ -371,7 +372,7 @@ export function registerSecretAllowCommand(secret: Command): void {
               printJson(await client.getInjectionPolicy(handle));
               return;
             }
-            const current = await client.getInjectionPolicy(handle);
+            const current = readablePolicy(await client.getInjectionPolicy(handle));
             const connection =
               options.sshAgentSocket === true
                 ? await client.getConnectionConfig(handle)

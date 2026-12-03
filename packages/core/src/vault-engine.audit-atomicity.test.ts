@@ -5,14 +5,20 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { agentSocketCaller, AuditEventType, ErrorCode, SecretStatus } from "@harpoc/shared";
-import type { OAuthProviderConfig } from "@harpoc/shared";
+import {
+  agentSocketCaller,
+  AuditEventType,
+  ErrorCode,
+  PrincipalType,
+  SecretStatus,
+} from "@harpoc/shared";
+import type { CallerContext, OAuthProviderConfig } from "@harpoc/shared";
 import { VaultEngine } from "./vault-engine.js";
-import { registerAgents, registryOf } from "./__fixtures__/engine-seams.js";
+import { nonReadAuditCount, registerAgents, registryOf } from "./__fixtures__/engine-seams.js";
 import { expectUnwritten, UNWRITTEN_TEXT } from "./__fixtures__/unwritten-row.js";
 import { STDIO_CONFIG } from "./injection/__fixtures__/mcp-downstream.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -22,6 +28,8 @@ vi.mock("./crypto/argon2.js", async (importOriginal) =>
 // SQLite transaction as its audit row. These tests force the audit INSERT to
 // fail and assert the paired state write rolled back — and that the vault
 // stays healthy for a retry once the audit log is writable again.
+
+const MARKER = "zq-foreign-text-marker";
 
 let tempDir: string;
 let engine: VaultEngine;
@@ -445,9 +453,11 @@ describe("fail-closed audit: tokens, OAuth flow, password change", () => {
       throw new Error("oauth row unavailable");
     });
 
-    await expect(engine.createOAuthSecret("oauth-atomic", providerConfig())).rejects.toThrow(
-      "oauth row unavailable",
+    const err = await expectVaultError(
+      () => engine.createOAuthSecret("oauth-atomic", providerConfig()),
+      ErrorCode.INTERNAL_ERROR,
     );
+    expect(err.message).toBe("the OAuth setup failed unexpectedly");
 
     // Base row, OAuth row and the success audit row roll back together — no
     // PENDING secret is left without its OAuth row. What survives is the denial
@@ -476,9 +486,11 @@ describe("fail-closed audit: tokens, OAuth flow, password change", () => {
       throw new Error("oauth row unavailable");
     });
 
-    await expect(engine.createOAuthSecret("oauth-resume", providerConfig())).rejects.toThrow(
-      "oauth row unavailable",
+    const err = await expectVaultError(
+      () => engine.createOAuthSecret("oauth-resume", providerConfig()),
+      ErrorCode.INTERNAL_ERROR,
     );
+    expect(err.message).toBe("the OAuth setup failed unexpectedly");
 
     // The delete + re-insert + audit row roll back together, so the
     // previous provider row and the original create's audit row both stand.
@@ -1055,6 +1067,233 @@ describe("fail-closed audit: every row a method writes outside the use path", ()
       await expectUnwritten(call);
 
       expect(tableRows(tables)).toStrictEqual(before);
+    },
+  );
+
+  type Statement =
+    | "getSecretsByNameHmac"
+    | "getSecret"
+    | "getOAuthToken"
+    | "getCertificate"
+    | "listPoliciesByPrincipal";
+
+  const AGENT: CallerContext = {
+    principal_type: PrincipalType.AGENT,
+    principal_id: "agent-1",
+    interface: "rest",
+  };
+  const CERT_READ = "the certificate read failed unexpectedly";
+  const PROXY_CA_READ = "the proxy CA read failed unexpectedly";
+
+  function failNext(statement: Statement): void {
+    vi.spyOn(
+      liveStore() as unknown as Record<Statement, () => never>,
+      statement,
+    ).mockImplementationOnce(() => {
+      throw new Error(MARKER);
+    });
+  }
+
+  async function csrCertificate(): Promise<string> {
+    return (
+      await engine.importCertificate("row-cert", cert("rsa-key.pem"), {
+        csrPem: CSR,
+        subject: "CN=row.example.com",
+      })
+    ).secretId;
+  }
+
+  // `rows`: the non-read rows the same fault wrote at 85321b0, before the net.
+  const NETS: {
+    method: string;
+    text: string;
+    statement: Statement;
+    rows: number;
+    arrange: () => Call | Promise<Call>;
+  }[] = [
+    {
+      method: "createOAuthSecret",
+      text: "the OAuth setup failed unexpectedly",
+      statement: "getSecretsByNameHmac",
+      rows: 1,
+      arrange: () => () => engine.createOAuthSecret("row-oauth", providerConfig()),
+    },
+    {
+      method: "completeOAuthFlow",
+      text: "the OAuth completion failed unexpectedly",
+      statement: "getSecret",
+      rows: 1,
+      arrange: async () => {
+        const secretId = await oauthSecret();
+        return () => engine.completeOAuthFlow(secretId, "access", "refresh");
+      },
+    },
+    {
+      method: "refreshOAuthToken",
+      text: "the token refresh failed unexpectedly",
+      statement: "getOAuthToken",
+      rows: 1,
+      arrange: async () => {
+        const secretId = await oauthSecret();
+        return () => engine.refreshOAuthToken(secretId);
+      },
+    },
+    {
+      method: "importCertificate",
+      text: "the certificate import failed unexpectedly",
+      statement: "getSecretsByNameHmac",
+      rows: 1,
+      arrange: () => () =>
+        engine.importCertificate("row-cert", cert("rsa-key.pem"), {
+          certificatePem: cert("rsa-cert.pem"),
+        }),
+    },
+    {
+      method: "updateCertificate",
+      text: "the certificate update failed unexpectedly",
+      statement: "getCertificate",
+      rows: 1,
+      arrange: async () => {
+        const secretId = await csrCertificate();
+        return () => engine.updateCertificate(secretId, cert("rsa-cert.pem"));
+      },
+    },
+    {
+      method: "getCertificatePrivateKey",
+      text: CERT_READ,
+      statement: "getCertificate",
+      rows: 0,
+      arrange: async () => {
+        const secretId = await certificate();
+        return () => engine.getCertificatePrivateKey(secretId);
+      },
+    },
+    {
+      method: "getAcmeAccount",
+      text: CERT_READ,
+      statement: "getCertificate",
+      rows: 0,
+      arrange: async () => {
+        const secretId = await certificate();
+        return () => engine.getAcmeAccount(secretId);
+      },
+    },
+    {
+      method: "createProxyCa",
+      text: "the proxy CA creation failed unexpectedly",
+      statement: "getSecretsByNameHmac",
+      rows: 1,
+      arrange: () => () => engine.createProxyCa(PROXY_CA),
+    },
+    {
+      method: "loadProxyCa",
+      text: PROXY_CA_READ,
+      statement: "getSecretsByNameHmac",
+      rows: 0,
+      arrange: async () => {
+        await engine.createProxyCa(PROXY_CA);
+        return () => engine.loadProxyCa();
+      },
+    },
+    {
+      method: "proxyCaCertificate",
+      text: PROXY_CA_READ,
+      statement: "getSecretsByNameHmac",
+      rows: 0,
+      arrange: () => () => engine.proxyCaCertificate(),
+    },
+  ];
+
+  it.each(NETS)(
+    "$method answers INTERNAL_ERROR with its fixed text when its first read ($statement) throws a foreign error, its rows as before",
+    async ({ text, statement, rows, arrange }) => {
+      const call = await arrange();
+      const before = nonReadAuditCount(engine);
+      failNext(statement);
+
+      const err = await expectVaultError(call, ErrorCode.INTERNAL_ERROR);
+
+      expectAbsent(err.message, MARKER);
+      expect(err.message).toBe(text);
+      expect([err.details, err.cause]).toEqual([undefined, undefined]);
+      expect(nonReadAuditCount(engine) - before).toBe(rows);
+    },
+  );
+
+  // The reads that stood before a method's own catch, and the gates of the two methods without one.
+  const UNCAUGHT: {
+    site: string;
+    text: string;
+    statement: Statement;
+    rows: number;
+    arrange: () => Call | Promise<Call>;
+  }[] = [
+    {
+      site: "refreshOAuthToken's gate",
+      text: "the token refresh failed unexpectedly",
+      statement: "listPoliciesByPrincipal",
+      rows: 0,
+      arrange: async () => {
+        const secretId = await oauthSecret();
+        return () => engine.refreshOAuthToken(secretId, AGENT);
+      },
+    },
+    {
+      site: "updateCertificate's gate",
+      text: "the certificate update failed unexpectedly",
+      statement: "listPoliciesByPrincipal",
+      rows: 0,
+      arrange: async () => {
+        const secretId = await csrCertificate();
+        return () =>
+          engine.updateCertificate(secretId, cert("rsa-cert.pem"), undefined, undefined, AGENT);
+      },
+    },
+    {
+      site: "loadProxyCa's certificate read",
+      text: PROXY_CA_READ,
+      statement: "getCertificate",
+      rows: 0,
+      arrange: async () => {
+        await engine.createProxyCa(PROXY_CA);
+        return () => engine.loadProxyCa();
+      },
+    },
+    {
+      site: "getCertificatePrivateKey's gate",
+      text: CERT_READ,
+      statement: "listPoliciesByPrincipal",
+      rows: 0,
+      arrange: async () => {
+        const secretId = await certificate();
+        return () => engine.getCertificatePrivateKey(secretId, AGENT);
+      },
+    },
+    {
+      site: "getAcmeAccount's gate",
+      text: CERT_READ,
+      statement: "listPoliciesByPrincipal",
+      rows: 0,
+      arrange: async () => {
+        const secretId = await certificate();
+        return () => engine.getAcmeAccount(secretId, AGENT);
+      },
+    },
+  ];
+
+  it.each(UNCAUGHT)(
+    "$site: a foreign error ($statement) answers INTERNAL_ERROR with the method's fixed text, its rows as before",
+    async ({ text, statement, rows, arrange }) => {
+      const call = await arrange();
+      const before = nonReadAuditCount(engine);
+      failNext(statement);
+
+      const err = await expectVaultError(call, ErrorCode.INTERNAL_ERROR);
+
+      expectAbsent(err.message, MARKER);
+      expect(err.message).toBe(text);
+      expect([err.details, err.cause]).toEqual([undefined, undefined]);
+      expect(nonReadAuditCount(engine) - before).toBe(rows);
     },
   );
 });

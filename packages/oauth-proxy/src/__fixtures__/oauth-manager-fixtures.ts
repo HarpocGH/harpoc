@@ -21,6 +21,95 @@ export const defaultTokenHandler: Handler = (_req, res) => {
   );
 };
 
+/** Reads the request whole, then closes the socket unanswered: `fetch` fails with undici's `UND_ERR_SOCKET`. */
+export const closingHandler: Handler = (req) => {
+  req.resume();
+  req.on("end", () => {
+    req.socket.destroy();
+  });
+};
+
+/** Answers `307` to `/beyond` on its own server; a request that follows it is counted and served a token. */
+export function redirectingHandler(): { handler: Handler; followed: () => number } {
+  let followed = 0;
+  return {
+    handler: (req, res) => {
+      if (req.url === "/beyond") {
+        followed += 1;
+        defaultTokenHandler(req, res);
+        return;
+      }
+      res.writeHead(307, { Location: "/beyond" });
+      res.end();
+    },
+    followed: () => followed,
+  };
+}
+
+/** `fetch` failures whose texts carry `marker`, each with the word a text must name it by. */
+export function fetchFailures(
+  marker: string,
+): { what: string; thrown: () => unknown; word: string }[] {
+  return [
+    {
+      what: "a listed code on the cause",
+      thrown: () =>
+        Object.assign(new TypeError(marker), {
+          cause: Object.assign(new Error(marker), { code: "ECONNRESET" }),
+        }),
+      word: "ECONNRESET",
+    },
+    {
+      what: "an unlisted code",
+      thrown: () =>
+        Object.assign(new TypeError(marker), {
+          cause: Object.assign(new Error(marker), { code: marker }),
+        }),
+      word: "unknown error",
+    },
+    {
+      what: "the timeout",
+      thrown: () => new DOMException(marker, "TimeoutError"),
+      word: "timeout",
+    },
+  ];
+}
+
+/** JSON answers that parse to no object; the string and the array carry `marker`. */
+export function nonObjectAnswers(marker: string): { what: string; answer: string }[] {
+  return [
+    { what: "null", answer: "null" },
+    { what: "a number", answer: "7" },
+    { what: "a string", answer: JSON.stringify(marker) },
+    { what: "an array", answer: JSON.stringify([marker]) },
+  ];
+}
+
+/** Answers `200` with `text` as its JSON body. */
+export function jsonTextHandler(text: string): Handler {
+  return (_req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(text);
+  };
+}
+
+/** A usable device authorization answer, its `https` address included; `fields` replace or add to it. */
+export function deviceAnswerHandler(fields: Record<string, unknown> = {}): Handler {
+  return (_req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify({
+        device_code: "dc-1",
+        user_code: "USER-1",
+        verification_uri: "https://example.com/device",
+        interval: 60,
+        expires_in: 600,
+        ...fields,
+      }),
+    );
+  };
+}
+
 /** Two loopback servers for the file; each request goes to the handler the getter returns now. */
 export function useLoopbackEndpoints(
   tokenHandler: () => Handler,

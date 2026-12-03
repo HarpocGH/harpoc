@@ -12,10 +12,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SessionFile } from "@harpoc/shared";
-import { DEFAULT_SESSION_TTL_MS, ErrorCode, MAX_SESSION_TTL_MS } from "@harpoc/shared";
+import { DEFAULT_SESSION_TTL_MS, ErrorCode, MAX_SESSION_TTL_MS, VaultError } from "@harpoc/shared";
 import { SessionManager } from "./session-manager.js";
 import type { SessionKeyProtector } from "./session-key-protector.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+
+const MARKER = "zq-foreign-text-marker";
 
 let sessionDir: string;
 let sessionPath: string;
@@ -380,9 +382,40 @@ describe("session-key protection", () => {
       ErrorCode.SESSION_KEYSTORE_UNAVAILABLE,
     );
     expect(err.message).toContain("the dpapi keystore could not protect the session key");
-    expect(err.message).toContain("keystore unavailable");
     expect(err.message).toContain("HARPOC_SESSION_KEYSTORE=off");
     expect(existsSync(sessionPath)).toBe(false);
+    expect(readdirSync(sessionDir)).toEqual([]);
+  });
+
+  it("names the keystore's failure only where the protector threw a VaultError, nothing of any other error", async () => {
+    const failures: unknown[] = [
+      new Error(MARKER),
+      VaultError.sessionFileError("Keychain read failed (exit 36)"),
+    ];
+    const messages: string[] = [];
+    for (const failure of failures) {
+      const mgr = new SessionManager(sessionPath, {
+        protector: {
+          scheme: "dpapi",
+          protect: async () => {
+            throw failure;
+          },
+          unprotect: async (blob) => blob,
+        },
+      });
+      const err = await expectVaultError(
+        () => mgr.writeSession(makeValidSession()),
+        ErrorCode.SESSION_KEYSTORE_UNAVAILABLE,
+      );
+      expect([err.details, err.cause]).toEqual([undefined, undefined]);
+      messages.push(err.message);
+    }
+
+    for (const message of messages) expectAbsent(message, MARKER);
+    expect(messages).toEqual([
+      "Session keystore unavailable: the dpapi keystore could not protect the session key. Repair the keystore and unlock again, or set HARPOC_SESSION_KEYSTORE=off to keep the session under file permissions only",
+      "Session keystore unavailable: the dpapi keystore could not protect the session key (Session file error: Keychain read failed (exit 36)). Repair the keystore and unlock again, or set HARPOC_SESSION_KEYSTORE=off to keep the session under file permissions only",
+    ]);
     expect(readdirSync(sessionDir)).toEqual([]);
   });
 

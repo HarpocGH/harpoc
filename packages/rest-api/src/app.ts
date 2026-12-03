@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import type { VaultEngine } from "@harpoc/core";
 import { CertManager } from "@harpoc/cert-manager";
 import { OAuthManager } from "@harpoc/oauth-proxy";
-import { buildAllowedHostSet } from "@harpoc/shared";
+import { buildAllowedHostSet, failureText } from "@harpoc/shared";
 import { errorHandler } from "./middleware/error-handler.js";
 import { authMiddleware } from "./middleware/auth.js";
 import { hostAllowlistMiddleware } from "./middleware/host-allowlist.js";
@@ -65,7 +65,7 @@ export function createDefaultOAuthManager(engine: VaultEngine): OAuthManager {
     callbackPort: 0,
     onBackgroundFlowError: (secretId, err) =>
       console.error(
-        `[harpoc] OAuth background flow failed (${secretId}): ${err instanceof Error ? err.message : String(err)}`,
+        `[harpoc] OAuth background flow failed (${secretId}): ${failureText(err, "the flow failed unexpectedly")}`,
       ),
   });
 }

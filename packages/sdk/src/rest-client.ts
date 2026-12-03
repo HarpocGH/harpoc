@@ -28,7 +28,13 @@ import type {
   UseSecretAction,
   UseSecretResponse,
 } from "@harpoc/shared";
-import { ErrorCode, REST_USE_CLIENT_TIMEOUT_MS, VaultError } from "@harpoc/shared";
+import {
+  ErrorCode,
+  REST_CONNECT_TIMEOUT_MS,
+  REST_USE_CLIENT_TIMEOUT_MS,
+  VaultError,
+  isErrorCode,
+} from "@harpoc/shared";
 import type { AuditQueryOptions, DecryptedAuditEvent, SecretInfo } from "@harpoc/core";
 import type {
   AuditChainReport,
@@ -63,9 +69,14 @@ const SENDERS: ReadonlyMap<string, Send> = new Map<string, Send>([
 
 interface Envelope<T> {
   data?: T;
-  error?: string;
-  message?: string;
+  error?: unknown;
+  message?: unknown;
 }
+
+const HTTP_WHITESPACE_EDGES = /^[\t\n\r ]+|[\t\n\r ]+$/g;
+const HEADER_VALUE = /^[\t\x20-\x7e\x80-\xff]*$/;
+// node's TIMEOUT_MAX: a longer timer is set to 1 ms with a TimeoutOverflowWarning.
+const TIMER_MAX_MS = 2_147_483_647;
 
 function originOf(baseUrl: string): string {
   let origin: string;
@@ -83,6 +94,25 @@ function hasOrigin(url: string, origin: string): boolean {
   } catch {
     return false;
   }
+}
+
+function useTarget(url: string, origin: string): { url: URL; send: Send } | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return undefined;
+  }
+  const send = SENDERS.get(parsed.protocol);
+  if (
+    send === undefined ||
+    parsed.origin !== origin ||
+    parsed.username !== "" ||
+    parsed.password !== ""
+  ) {
+    return undefined;
+  }
+  return { url: parsed, send };
 }
 
 function unreachable(origin: string): VaultError {
@@ -106,6 +136,35 @@ function deadlinePassed(ms: number, method: string, path: string): VaultError {
   );
 }
 
+function bearer(token: string): string {
+  if (typeof token !== "string" || !HEADER_VALUE.test(token)) {
+    throw VaultError.invalidInput("the token is not a valid header value");
+  }
+  return `Bearer ${token}`;
+}
+
+function deadline(ms: number): AbortSignal {
+  if (!Number.isInteger(ms) || ms < 0 || ms > TIMER_MAX_MS) {
+    throw VaultError.invalidInput("timeoutMs is out of range");
+  }
+  return AbortSignal.timeout(ms);
+}
+
+function serialized(body: unknown): string {
+  try {
+    return JSON.stringify(body);
+  } catch {
+    throw VaultError.invalidInput("the request body cannot be serialized");
+  }
+}
+
+function notJson(status: number): VaultError {
+  return new VaultError(
+    ErrorCode.INTERNAL_ERROR,
+    `Server returned non-JSON response (HTTP ${status})`,
+  );
+}
+
 async function readAnswer<T>(
   status: number,
   ok: boolean,
@@ -117,16 +176,13 @@ async function readAnswer<T>(
   } catch {
     json = undefined;
   }
-  if (typeof json !== "object" || json === null) {
-    throw new VaultError(
-      ErrorCode.INTERNAL_ERROR,
-      `Server returned non-JSON response (HTTP ${status})`,
-    );
-  }
+  if (typeof json !== "object" || json === null) throw notJson(status);
   const envelope = json as Envelope<T>;
   if (!ok) {
-    const code = (envelope.error ?? ErrorCode.INTERNAL_ERROR) as ErrorCode;
-    throw new VaultError(code, envelope.message ?? "Request failed");
+    if (!isErrorCode(envelope.error) || typeof envelope.message !== "string") {
+      throw notJson(status);
+    }
+    throw new VaultError(envelope.error, envelope.message);
   }
   return envelope.data as T;
 }
@@ -139,7 +195,10 @@ export class RestClient implements VaultClient {
 
   constructor(options: RestClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
-    this.token = options.token;
+    this.token =
+      typeof options.token === "string"
+        ? options.token.replace(HTTP_WHITESPACE_EDGES, "")
+        : options.token;
     this.timeoutMs = options.timeoutMs;
     this.origin = originOf(this.baseUrl);
   }
@@ -483,23 +542,15 @@ export class RestClient implements VaultClient {
     const url = `${this.baseUrl}${path}`;
     if (!hasOrigin(url, this.origin)) throw unreachable(this.origin);
     const timeoutMs = this.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
-    const headers: Record<string, string> = {
-      authorization: `Bearer ${this.token}`,
-    };
-
-    const init: RequestInit = {
-      method,
-      headers,
-      signal: AbortSignal.timeout(timeoutMs),
-    };
-
-    if (body !== undefined) {
-      headers["content-type"] = "application/json";
-      init.body = JSON.stringify(body);
-    }
 
     let response: Response;
     try {
+      const headers: Record<string, string> = { authorization: bearer(this.token) };
+      const init: RequestInit = { method, headers, signal: deadline(timeoutMs) };
+      if (body !== undefined) {
+        headers["content-type"] = "application/json";
+        init.body = serialized(body);
+      }
       response = await fetch(url, init);
     } catch (err) {
       if (err instanceof VaultError) throw err;
@@ -512,18 +563,23 @@ export class RestClient implements VaultClient {
     return readAnswer<T>(response.status, response.ok, () => response.json());
   }
 
-  private requestUse<T>(path: string, body: unknown): Promise<T> {
+  private async requestUse<T>(path: string, body: unknown): Promise<T> {
     const timeoutMs = this.timeoutMs ?? REST_USE_CLIENT_TIMEOUT_MS;
-    const payload = JSON.stringify(body);
-    const signal = AbortSignal.timeout(timeoutMs);
+    const target = useTarget(`${this.baseUrl}${path}`, this.origin);
+    if (target === undefined) throw unreachable(this.origin);
+    const authorization = bearer(this.token);
+    const signal = deadline(timeoutMs);
+    const payload = serialized(body);
     return new Promise<T>((resolve, reject) => {
       let req: ClientRequest | undefined;
+      let connectTimer: ReturnType<typeof setTimeout> | undefined;
       let written = false;
       let answered = false;
       let settled = false;
       const fail = (): void => {
         if (settled) return;
         settled = true;
+        clearTimeout(connectTimer);
         req?.destroy();
         if (signal.aborted) reject(deadlinePassed(timeoutMs, "POST", path));
         else reject(written ? endedBeforeAnswer(this.origin) : unreachable(this.origin));
@@ -550,32 +606,28 @@ export class RestClient implements VaultClient {
         });
       };
       try {
-        const url = new URL(`${this.baseUrl}${path}`);
-        const send = SENDERS.get(url.protocol);
-        if (
-          send === undefined ||
-          url.origin !== this.origin ||
-          url.username !== "" ||
-          url.password !== ""
-        ) {
-          fail();
-          return;
-        }
-        const { hostname, port, path: target } = urlToHttpOptions(url);
+        const { hostname, port, path: requestPath } = urlToHttpOptions(target.url);
         const options: RequestOptions = {
           hostname,
           port,
-          path: target,
+          path: requestPath,
           method: "POST",
           headers: {
-            authorization: `Bearer ${this.token}`,
+            authorization,
             "content-type": "application/json",
             "content-length": Buffer.byteLength(payload),
           },
           agent: false,
           signal,
         };
-        req = send(options, answer);
+        req = target.send(options, answer);
+        connectTimer = setTimeout(fail, REST_CONNECT_TIMEOUT_MS);
+        const connected = target.url.protocol === "https:" ? "secureConnect" : "connect";
+        req.on("socket", (socket) => {
+          socket.once(connected, () => {
+            clearTimeout(connectTimer);
+          });
+        });
         req.setSocketKeepAlive(true, 60_000);
         req.on("error", fail);
         req.on("finish", () => {

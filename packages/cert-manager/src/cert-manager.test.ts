@@ -164,6 +164,18 @@ const acmeFailed = expect.objectContaining({ code: ErrorCode.CERT_ACME_FAILED })
 const csrFailed = expect.objectContaining({ code: ErrorCode.CERT_CSR_FAILED });
 const certInvalid = expect.objectContaining({ code: ErrorCode.CERT_INVALID });
 
+const MARKER = "zq-foreign-text-marker";
+const ASKED_DOMAIN = "good.example";
+const FOREIGN_DOMAIN = "evil.example";
+const SERVER_SPELLING = "GOOD.EXAMPLE";
+const KELVIN_ASKED = "work.example";
+const KELVIN_SPELLING = "worK.example";
+const MARKER_ACCOUNT_ORIGIN = `https://${MARKER}.example`;
+const NO_DIRECTORY_FOR_ACCOUNT =
+  "ACME operation failed: no ACME directory is known for the stored account's origin — set CertManagerOptions.directoryUrl";
+const NOT_ASKED_FOR =
+  "ACME operation failed: the server answered an authorization for a domain that was not asked for";
+
 const KEY_MARKER = "MARKER-6b1f0e9a3c5d2874";
 const MARKED_KEY_PEM = `-----BEGIN PRIVATE KEY-----\n${KEY_MARKER}\n-----END PRIVATE KEY-----\n`;
 
@@ -203,6 +215,20 @@ function dnsOnlyAuthorization(domain: string, status = "pending"): ScriptedAutho
       {
         type: "dns-01",
         url: `https://acme-v02.api.letsencrypt.org/c/${domain}/dns`,
+        token: `t-${domain}`,
+      },
+    ],
+  };
+}
+
+function httpOnlyAuthorization(domain: string): ScriptedAuthorization {
+  return {
+    domain,
+    status: "pending",
+    challenges: [
+      {
+        type: "http-01",
+        url: `https://acme-v02.api.letsencrypt.org/c/${domain}/http`,
         token: `t-${domain}`,
       },
     ],
@@ -765,6 +791,152 @@ describe("CertManager", () => {
       expect(engine.importCertificate).not.toHaveBeenCalled();
     });
 
+    it.each([
+      { status: MARKER, word: "unknown status" },
+      { status: "invalid", word: "invalid" },
+    ])("an order that finishes with status $status reads $word", async ({ status, word }) => {
+      scenario.orderStatus = { status };
+
+      const err = await expectVaultError(
+        () => manager.issueWithAcme("web", { ...issueOptions, algorithm: "ec" }),
+        ErrorCode.CERT_ACME_FAILED,
+      );
+
+      expectAbsent(err.message, MARKER);
+      expect(err.message).toBe(`ACME operation failed: order finished with status ${word}`);
+      expect([err.details, err.cause]).toEqual([undefined, undefined]);
+      expect(engine.importCertificate).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { mode: "http-01", status: "pending" },
+      { mode: "http-01", status: "valid" },
+      { mode: "dns-01", status: "pending" },
+    ])(
+      "an authorization for a domain that was not asked for ends the issuance, its domain in no text — $mode, $status",
+      async ({ mode, status }) => {
+        scenario.authorizations = { [AUTHZ_URL]: httpAuthorization(FOREIGN_DOMAIN, status) };
+        const dns01 = vi.fn(async () => undefined);
+
+        const err = await expectVaultError(
+          () =>
+            manager.issueWithAcme("web", {
+              domains: [ASKED_DOMAIN],
+              email: "ops@example.com",
+              algorithm: "ec",
+              dns01: mode === "dns-01" ? dns01 : undefined,
+            }),
+          ErrorCode.CERT_ACME_FAILED,
+        );
+
+        expectAbsent(err.message, FOREIGN_DOMAIN);
+        expect(err.message).toBe(NOT_ASKED_FOR);
+        expect([err.details, err.cause]).toEqual([undefined, undefined]);
+        expect(dns01).not.toHaveBeenCalled();
+        expect(scenario.solverStarts).toHaveLength(0);
+        expect(issued().finalize).not.toHaveBeenCalled();
+        expect(engine.importCertificate).not.toHaveBeenCalled();
+      },
+    );
+
+    it("solves an authorization that spells the asked domain in another case for the asked domain", async () => {
+      scenario.authorizations = { [AUTHZ_URL]: dnsOnlyAuthorization(SERVER_SPELLING) };
+      const dns01 = vi.fn(async () => undefined);
+
+      await manager.issueWithAcme("web", {
+        domains: [ASKED_DOMAIN],
+        email: "ops@example.com",
+        algorithm: "ec",
+        dns01,
+      });
+
+      expect(dns01).toHaveBeenCalledWith(ASKED_DOMAIN, expect.any(String));
+      expect(engine.importCertificate).toHaveBeenCalledTimes(1);
+    });
+
+    it("names the asked domain when its authorization offers no dns-01 challenge", async () => {
+      scenario.authorizations = { [AUTHZ_URL]: httpOnlyAuthorization(SERVER_SPELLING) };
+      const dns01 = vi.fn(async () => undefined);
+
+      const err = await expectVaultError(
+        () =>
+          manager.issueWithAcme("web", {
+            domains: [ASKED_DOMAIN],
+            email: "ops@example.com",
+            algorithm: "ec",
+            dns01,
+          }),
+        ErrorCode.CERT_ACME_FAILED,
+      );
+
+      expectAbsent(err.message, SERVER_SPELLING);
+      expect(err.message).toBe(`ACME operation failed: ${ASKED_DOMAIN} offers no dns-01 challenge`);
+      expect([err.details, err.cause]).toEqual([undefined, undefined]);
+      expect(dns01).not.toHaveBeenCalled();
+    });
+
+    it("solves a wildcard's authorization, which names the domain without its *., for that domain", async () => {
+      scenario.authorizations = { [AUTHZ_URL]: dnsOnlyAuthorization(ASKED_DOMAIN) };
+      const dns01 = vi.fn(async () => undefined);
+
+      await manager.issueWithAcme("web", {
+        domains: [`*.${ASKED_DOMAIN}`],
+        email: "ops@example.com",
+        algorithm: "ec",
+        dns01,
+      });
+
+      expect(dns01).toHaveBeenCalledWith(ASKED_DOMAIN, expect.any(String));
+      expect(engine.importCertificate).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      {
+        what: "a wildcard order's apex authorization without the flag",
+        asked: `*.${ASKED_DOMAIN}`,
+        sent: { wildcard: false },
+      },
+      {
+        what: "a plain order's authorization with the flag",
+        asked: ASKED_DOMAIN,
+        sent: { wildcard: true },
+      },
+    ])("serves $what, solving it for the asked domain", async ({ asked, sent }) => {
+      scenario.authorizations = {
+        [AUTHZ_URL]: { ...dnsOnlyAuthorization(ASKED_DOMAIN), ...sent },
+      };
+      const dns01 = vi.fn(async () => undefined);
+
+      await manager.issueWithAcme("web", {
+        domains: [asked],
+        email: "ops@example.com",
+        algorithm: "ec",
+        dns01,
+      });
+
+      expect(dns01).toHaveBeenCalledWith(ASKED_DOMAIN, expect.any(String));
+      expect(engine.importCertificate).toHaveBeenCalledTimes(1);
+    });
+
+    it("folds A to Z only: an identifier whose KELVIN SIGN lowercases to k is not the asked domain", async () => {
+      scenario.authorizations = { [AUTHZ_URL]: httpAuthorization(KELVIN_SPELLING) };
+
+      const err = await expectVaultError(
+        () =>
+          manager.issueWithAcme("web", {
+            domains: [KELVIN_ASKED],
+            email: "ops@example.com",
+            algorithm: "ec",
+          }),
+        ErrorCode.CERT_ACME_FAILED,
+      );
+
+      expectAbsent(err.message, KELVIN_SPELLING);
+      expect(err.message).toBe(NOT_ASKED_FOR);
+      expect(scenario.solverStarts).toHaveLength(0);
+      expect(engine.importCertificate).not.toHaveBeenCalled();
+    });
+
     it("skips solving an authorization the CA already counts as valid", async () => {
       scenario.authorizations = {
         [AUTHZ_URL]: httpAuthorization("fixture.example.com", "valid"),
@@ -1015,12 +1187,40 @@ describe("CertManager", () => {
       await expect(manager.renewCertificate(SECRET_ID)).rejects.toThrow(
         expect.objectContaining({
           code: ErrorCode.CERT_ACME_FAILED,
-          message: expect.stringContaining("https://acme.other-ca.example.com"),
+          message: NO_DIRECTORY_FOR_ACCOUNT,
         }),
       );
       expect(scenario.instances).toHaveLength(0);
       expect(engine.updateCertificate).not.toHaveBeenCalled();
     });
+
+    it.each([
+      {
+        what: "an https account URL at an unknown CA",
+        accountUrl: `${MARKER_ACCOUNT_ORIGIN}/acme/acct/9`,
+        text: NO_DIRECTORY_FOR_ACCOUNT,
+      },
+      {
+        what: "a plain-http account URL",
+        accountUrl: `http://${MARKER}.example/acme/acct/9`,
+        text: "ACME operation failed: the stored ACME account URL must use HTTPS (plain HTTP is allowed for loopback only)",
+      },
+    ])(
+      "names no part of a stored account URL — the marker in the host of $what",
+      async ({ accountUrl, text }) => {
+        primeRenewal(accountUrl);
+
+        const err = await expectVaultError(
+          () => manager.renewCertificate(SECRET_ID),
+          ErrorCode.CERT_ACME_FAILED,
+        );
+
+        expectAbsent(err.message, MARKER);
+        expect(err.message).toBe(text);
+        expect([err.details, err.cause]).toEqual([undefined, undefined]);
+        expect(scenario.instances).toHaveLength(0);
+      },
+    );
 
     it("renews an account at an unknown CA when a directory URL is configured", async () => {
       const custom = "https://acme.other-ca.example.com/directory";
@@ -1156,6 +1356,25 @@ describe("CertManager", () => {
       );
       expect(scenario.instances).toHaveLength(0);
     });
+
+    it.each(["pending", "valid"])(
+      "a renewal authorization for a domain that was not asked for ends the renewal, its domain in no text — %s",
+      async (status) => {
+        primeRenewal();
+        scenario.authorizations = { [AUTHZ_URL]: httpAuthorization(FOREIGN_DOMAIN, status) };
+
+        const err = await expectVaultError(
+          () => manager.renewCertificate(SECRET_ID),
+          ErrorCode.CERT_ACME_FAILED,
+        );
+
+        expectAbsent(err.message, FOREIGN_DOMAIN);
+        expect(err.message).toBe(NOT_ASKED_FOR);
+        expect([err.details, err.cause]).toEqual([undefined, undefined]);
+        expect(scenario.solverStarts).toHaveLength(0);
+        expect(engine.updateCertificate).not.toHaveBeenCalled();
+      },
+    );
 
     it("treats an invalid renewal order as a failure", async () => {
       primeRenewal();

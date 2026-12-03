@@ -11,6 +11,7 @@ import type { DecryptedAuditEvent, SecretInfo, VaultEngine } from "@harpoc/core"
 import { AuditEventType, ErrorCode, HARPOC_VERSION, VaultError, VaultState } from "@harpoc/shared";
 import type { ExpiringOAuthTokenInfo, UseSecretAction, VaultApiToken } from "@harpoc/shared";
 import { createBridgeServer, restClientFromTokenFile } from "./bridge.js";
+import { HANDLER_FAILED_TEXT } from "./handler-net.js";
 import { createMcpServer, createStdioServerFactory } from "./server.js";
 import type { InMemoryMcpClient, InMemoryToolResult } from "@harpoc/test-utils";
 import {
@@ -18,6 +19,7 @@ import {
   connectModernInMemoryClient,
   expectAbsent,
   expectVaultError,
+  invokeHandler,
   silenceAuditLines,
 } from "@harpoc/test-utils";
 
@@ -26,6 +28,7 @@ silenceAuditLines();
 const DAY_MS = 24 * 60 * 60 * 1000;
 const BASE_URL = "http://127.0.0.1:1";
 const NET_MARKER = "bridge-net-marker-5c1e";
+const MARKER = "zq-foreign-text-marker";
 
 const SECRETS: SecretInfo[] = [
   {
@@ -656,6 +659,110 @@ describe("the bridge's audit resource leaves read rows out of its window", () =>
   });
 });
 
+/** Arguments each tool's schema accepts, so every call reaches its handler and the client. */
+const TOOL_ARGS: Readonly<Record<string, Record<string, unknown>>> = {
+  list_secrets: {},
+  get_secret_info: { handle: "secret://my-key" },
+  use_secret: {
+    handle: "secret://my-key",
+    action: {
+      type: "http",
+      method: "GET",
+      url: "https://api.example.com/v1/me",
+      injection: { type: "bearer" },
+    },
+  },
+  create_secret: { name: "new-key", type: "api_key" },
+  rotate_secret: { handle: "secret://my-key" },
+  revoke_secret: { handle: "secret://my-key" },
+  check_secret_health: {},
+  start_oauth_flow: { name: "gh", provider: "github", grant_type: "device_code", client_id: "cid" },
+  renew_certificate: { handle: "secret://my-key" },
+};
+
+/** rotate_secret refuses before any call; revoke_secret answers its own words, the client's answer unread. */
+const READS_NO_ANSWER: ReadonlySet<string> = new Set(["rotate_secret", "revoke_secret"]);
+
+/** An answer of the wrong shape: no array and no field, every read of one throws a plain Error with the marker. */
+function wrongShape(): unknown {
+  return new Proxy(
+    {},
+    {
+      get: (_target, member) => {
+        if (member === "then") return undefined;
+        throw new Error(MARKER);
+      },
+    },
+  );
+}
+
+function wrongShapeClient(): VaultClient {
+  return new Proxy(
+    {},
+    {
+      get: (_target, member) =>
+        member === "then" ? undefined : () => Promise.resolve(wrongShape()),
+    },
+  ) as VaultClient;
+}
+
+describe("the bridge's handler net", () => {
+  it("every listed tool, resource and template that reads an answer of the wrong shape answers the net's fixed text, never the error's words", async () => {
+    const client = parityClient();
+    const lister = await connectInMemoryClient(
+      createBridgeServer({ client: () => client, baseUrl: BASE_URL }),
+    );
+    const failing = createBridgeServer({ client: wrongShapeClient, baseUrl: BASE_URL });
+    const bridge = await connectInMemoryClient(failing);
+    try {
+      const tools = (await lister.listTools()).map((tool) => tool.name);
+      const reads = [
+        ...(await lister.client.listResources()).resources
+          .map((resource) => resource.uri)
+          .filter((uri) => !uri.startsWith("secret://vault/secrets/")),
+        ...(await lister.client.listResourceTemplates()).resourceTemplates.map((template) =>
+          template.uriTemplate.replace(/\{[^}]+\}/g, "my-key"),
+        ),
+      ];
+      expect(tools.length).toBeGreaterThan(0);
+      expect(reads.length).toBeGreaterThan(0);
+
+      const toolAnswers: Array<{ tool: string; isError?: boolean; text: string }> = [];
+      for (const tool of tools) {
+        const result = await bridge.callTool(tool, TOOL_ARGS[tool] ?? {});
+        toolAnswers.push({ tool, isError: result.isError, text: text(result) });
+      }
+      const readAnswers: Array<{ uri: string; message: string }> = [];
+      for (const uri of reads) {
+        let thrown: unknown;
+        try {
+          await bridge.readResource(uri);
+        } catch (err) {
+          thrown = err;
+        }
+        readAnswers.push({ uri, message: (thrown as Error).message });
+      }
+      for (const answer of toolAnswers) expectAbsent(answer.text, MARKER, answer.tool);
+      for (const answer of readAnswers) expectAbsent(answer.message, MARKER, answer.uri);
+      const listRefusal = await expectVaultError(
+        () => invokeHandler(failing, "resources/list", {}),
+        ErrorCode.INTERNAL_ERROR,
+      );
+      expectAbsent(listRefusal.message, MARKER, "resources/list");
+      const reading = tools.filter((tool) => !READS_NO_ANSWER.has(tool));
+      expect(reading.length).toBe(tools.length - READS_NO_ANSWER.size);
+      expect(toolAnswers.filter((answer) => reading.includes(answer.tool))).toEqual(
+        reading.map((tool) => ({ tool, isError: true, text: HANDLER_FAILED_TEXT })),
+      );
+      for (const answer of readAnswers) expect(answer.message).toContain(HANDLER_FAILED_TEXT);
+      expect(listRefusal.message).toBe(HANDLER_FAILED_TEXT);
+    } finally {
+      await lister.close();
+      await bridge.close();
+    }
+  });
+});
+
 describe("the bridge's client failures", () => {
   it("an unreachable REST server is the client's coded error, passed on as it is", async () => {
     const client = {
@@ -732,6 +839,11 @@ describe("the bridge's client failures", () => {
 
     it("refuses a call whose file can no longer be read FILE_IO_ERROR, by path", async () => {
       const path = join(dir, "token.jwt");
+      const gone = await expectVaultError(
+        () => restClientFromTokenFile(BASE_URL, path)(),
+        ErrorCode.FILE_IO_ERROR,
+      );
+      expect(gone.message).toBe(`Cannot read --token-file ${path} (ENOENT)`);
       writeFileSync(path, "\n", "utf8");
       const err = await expectVaultError(
         () => restClientFromTokenFile(BASE_URL, path)(),

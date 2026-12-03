@@ -490,7 +490,10 @@ export class SecretManager {
       throw VaultError.secretNotFound(handle);
     }
     if (candidates.length > 1) {
-      throw new VaultError(ErrorCode.AMBIGUOUS_HANDLE, `Ambiguous handle: ${handle}`);
+      throw new VaultError(
+        ErrorCode.AMBIGUOUS_HANDLE,
+        vaultText`Ambiguous handle: ${echoHandle(handle)}`,
+      );
     }
     return candidates[0] as Secret;
   }

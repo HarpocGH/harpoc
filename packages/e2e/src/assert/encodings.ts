@@ -3,6 +3,15 @@ export interface Encoding {
   needle: string;
 }
 
+const HEX_SHAPED = /^[0-9a-fA-F]+$/;
+
+/** The form, and its upper case where the form is hex-shaped (hex is case-insensitive on the wire). */
+function withUpper(label: string, needle: string): Encoding[] {
+  const forms = [{ label, needle }];
+  if (HEX_SHAPED.test(needle)) forms.push({ label: `${label}Upper`, needle: needle.toUpperCase() });
+  return forms;
+}
+
 /**
  * The shapes a credential can wear on its way out. Sanitization that matches
  * only the raw string is defeated by any of the others. Encodings that
@@ -18,9 +27,9 @@ export interface Encoding {
 export function encodingsOf(secret: string): Encoding[] {
   const buf = Buffer.from(secret, "utf8");
   const candidates: Encoding[] = [
-    { label: "raw", needle: secret },
-    { label: "base64", needle: buf.toString("base64") },
-    { label: "base64url", needle: buf.toString("base64url") },
+    ...withUpper("raw", secret),
+    ...withUpper("base64", buf.toString("base64")),
+    ...withUpper("base64url", buf.toString("base64url")),
     { label: "hex", needle: buf.toString("hex") },
     { label: "hexUpper", needle: buf.toString("hex").toUpperCase() },
     { label: "urlEncoded", needle: encodeURIComponent(secret) },

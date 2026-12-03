@@ -15,7 +15,9 @@ import { join, resolve } from "node:path";
 import { Command } from "commander";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { Mock } from "vitest";
-import { ErrorCode, VaultError } from "@harpoc/shared";
+import { ErrorCode, VaultError, assertBindAllowed } from "@harpoc/shared";
+
+const MARKER = "zq-foreign-text-marker";
 
 // ── Hoisted mocks (available inside vi.mock factories) ─────────────
 
@@ -167,6 +169,11 @@ vi.mock("@harpoc/cert-manager", () => ({
 vi.mock("@harpoc/egress-proxy", () => ({
   createEgressProxy: vi.fn().mockReturnValue(mockEgressProxy),
 }));
+
+vi.mock("@harpoc/shared", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@harpoc/shared")>();
+  return { ...actual, assertBindAllowed: vi.fn(actual.assertBindAllowed) };
+});
 
 // server.ts reaches core only for AgentSocketServer, the unlock key's three readers, the link
 // probe, the token rotation's scheduler, the backup directory's judgement and the backup scheduler
@@ -358,6 +365,21 @@ describe("server start", () => {
     expect(loadUnlockedEngine).not.toHaveBeenCalled();
   });
 
+  it("a bind check that throws a plain Error prints fixed words, never its text, before the vault opens", async () => {
+    const { loadUnlockedEngine } = await import("../utils/vault-loader.js");
+    vi.mocked(assertBindAllowed).mockImplementationOnce(() => {
+      throw Object.assign(new Error(MARKER), { code: "EINVAL" });
+    });
+
+    await expect(run(["--rest"])).rejects.toThrow("process.exit");
+    expectAbsent(spies.stderr(), MARKER, "stderr");
+    expect(spies.exitSpy).toHaveBeenCalledWith(1);
+    expect(spies.errorSpy.mock.calls[0]).toEqual([
+      "Error: the bind check failed unexpectedly (EINVAL)",
+    ]);
+    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+  });
+
   it("hands every --allowed-host to startServer with the bind address", async () => {
     const { startServer } = await import("@harpoc/rest-api");
     await run([
@@ -488,6 +510,28 @@ describe("server start", () => {
     expect(typeof vi.mocked(serveStdio).mock.calls[0]?.[1]?.onerror).toBe("function");
   });
 
+  it("the stdio transport's error line holds fixed words for a plain Error and a VaultError's own message", async () => {
+    const { serveStdio } = await import("@modelcontextprotocol/server/stdio");
+    await run(["--mcp"]);
+    const onerror = vi.mocked(serveStdio).mock.calls[0]?.[1]?.onerror as (error: Error) => void;
+
+    const write = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      onerror(new Error(MARKER));
+      onerror(Object.assign(new Error(MARKER), { code: "EPIPE" }));
+      onerror(VaultError.invalidInput("the vault's own words"));
+      const lines = write.mock.calls.map(([chunk]) => String(chunk));
+      for (const line of lines) expectAbsent(line, MARKER, "the stderr line");
+      expect(lines).toEqual([
+        "[harpoc] MCP stdio error: unexpected failure\n",
+        "[harpoc] MCP stdio error: unexpected failure (EPIPE)\n",
+        "[harpoc] MCP stdio error: the vault's own words\n",
+      ]);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
   it("passes allowTokenless with --mcp --allow-tokenless", async () => {
     const { createStdioServerFactory } = await import("@harpoc/mcp-server");
 
@@ -532,7 +576,7 @@ describe("server start", () => {
     const { loadUnlockedEngine } = await import("../utils/vault-loader.js");
     (readLaunchTokenFile as ReturnType<typeof vi.fn>).mockReturnValueOnce({
       ok: false,
-      message: "Error: Cannot read --token-file /tmp/launch-token: ENOENT\n",
+      message: "Error: Cannot read --token-file /tmp/launch-token (ENOENT)\n",
     });
 
     await expect(run(["--mcp", "--token-file", "/tmp/launch-token"])).rejects.toThrow(
@@ -540,7 +584,7 @@ describe("server start", () => {
     );
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
     expect(spies.errorSpy).toHaveBeenCalledWith(
-      "Error: Cannot read --token-file /tmp/launch-token: ENOENT",
+      "Error: Cannot read --token-file /tmp/launch-token (ENOENT)",
     );
     expect(loadUnlockedEngine).not.toHaveBeenCalled();
     expect(createStdioServerFactory).not.toHaveBeenCalled();
@@ -5186,17 +5230,26 @@ describe("server start", () => {
     expect(mockEngine.destroy).toHaveBeenCalled();
   });
 
-  it("onRefreshError prints a Warning: line to stderr", async () => {
+  it("onRefreshError prints a Warning: line to stderr: fixed words for a plain Error, a VaultError's own message", async () => {
     await run(["--oauth-refresh"]);
 
     const options = schedulerCtorCalls[0]?.options as {
       onRefreshError: (secretId: string, err: unknown) => void;
     };
-    options.onRefreshError("secret-1", new Error("provider offline"));
-
-    expect(spies.errorSpy).toHaveBeenCalledWith(
-      "Warning: OAuth token refresh failed (secret-1): provider offline",
+    spies.errorSpy.mockClear();
+    options.onRefreshError("secret-1", new Error(MARKER));
+    options.onRefreshError("secret-1", Object.assign(new Error(MARKER), { code: "ECONNRESET" }));
+    options.onRefreshError(
+      "secret-1",
+      new VaultError(ErrorCode.OAUTH_REFRESH_FAILED, "the provider refused"),
     );
+
+    expectAbsent(spies.stderr(), MARKER, "stderr");
+    expect(spies.errorSpy.mock.calls).toEqual([
+      ["Warning: OAuth token refresh failed (secret-1): unexpected failure"],
+      ["Warning: OAuth token refresh failed (secret-1): unexpected failure (ECONNRESET)"],
+      ["Warning: OAuth token refresh failed (secret-1): the provider refused"],
+    ]);
   });
 
   it("onRefreshError is suppressed once shutdown began", async () => {
@@ -5365,17 +5418,31 @@ describe("server start", () => {
     expect(mockRenewalScheduler.start).not.toHaveBeenCalled();
   });
 
-  it("onRenewError prints a Warning: line to stderr", async () => {
+  it("onRenewError prints a Warning: line to stderr: fixed words for a plain Error, a VaultError's own message", async () => {
     await run(["--cert-renew"]);
 
     const options = renewalSchedulerCtorCalls[0]?.options as {
       onRenewError: (secretId: string, err: unknown, phase: "renewal" | "audit") => void;
     };
-    options.onRenewError("secret-1", new Error("CA unreachable"), "renewal");
-
-    expect(spies.errorSpy).toHaveBeenCalledWith(
-      "Warning: certificate renewal failed (secret-1): CA unreachable",
+    spies.errorSpy.mockClear();
+    options.onRenewError("secret-1", new Error(MARKER), "renewal");
+    options.onRenewError(
+      "secret-1",
+      Object.assign(new Error(MARKER), { code: "ETIMEDOUT" }),
+      "renewal",
     );
+    options.onRenewError(
+      "secret-1",
+      new VaultError(ErrorCode.CERT_ACME_FAILED, "the ACME server refused the order"),
+      "renewal",
+    );
+
+    expectAbsent(spies.stderr(), MARKER, "stderr");
+    expect(spies.errorSpy.mock.calls).toEqual([
+      ["Warning: certificate renewal failed (secret-1): unexpected failure"],
+      ["Warning: certificate renewal failed (secret-1): unexpected failure (ETIMEDOUT)"],
+      ["Warning: certificate renewal failed (secret-1): the ACME server refused the order"],
+    ]);
   });
 
   it("onRenewError labels an audit-write failure as such, never as a renewal failure", async () => {
@@ -5384,11 +5451,17 @@ describe("server start", () => {
     const options = renewalSchedulerCtorCalls[0]?.options as {
       onRenewError: (secretId: string, err: unknown, phase: "renewal" | "audit") => void;
     };
-    options.onRenewError("secret-1", new Error("Vault is locked"), "audit");
+    spies.errorSpy.mockClear();
+    options.onRenewError("secret-1", VaultError.vaultLocked(), "audit");
+    options.onRenewError("secret-1", new Error(MARKER), "audit");
 
-    expect(spies.errorSpy).toHaveBeenCalledWith(
-      "Warning: the failed-renewal audit row could not be written (secret-1): Vault is locked",
-    );
+    expectAbsent(spies.stderr(), MARKER, "stderr");
+    expect(spies.errorSpy.mock.calls).toEqual([
+      [
+        `Warning: the failed-renewal audit row could not be written (secret-1): ${VaultError.vaultLocked().message}`,
+      ],
+      ["Warning: the failed-renewal audit row could not be written (secret-1): unexpected failure"],
+    ]);
     expect(spies.errorSpy).not.toHaveBeenCalledWith(
       expect.stringContaining("certificate renewal failed"),
     );

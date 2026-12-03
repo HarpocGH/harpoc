@@ -6,6 +6,7 @@ import {
   LOOPBACK_BIND_HOSTS,
   LOOPBACK_URL_HOSTS,
   VaultError,
+  renderVaultText,
   token,
   vaultText,
 } from "@harpoc/shared";
@@ -284,12 +285,12 @@ function failedLookup(
   err: unknown,
   subject: ValidationSubject | undefined,
 ): VaultError {
-  const code = errnoCode(err);
+  const code = errnoToken(errnoCode(err));
   return new VaultError(
     ErrorCode.DNS_RESOLUTION_FAILED,
     subject === undefined
-      ? `DNS resolution failed for ${hostname}: ${typeof code === "string" ? code : "unknown error"}`
-      : vaultText`DNS resolution failed for ${subject.parts}: ${errnoToken(code)}`,
+      ? `DNS resolution failed for ${hostname}: ${renderVaultText(vaultText`${code}`)}`
+      : vaultText`DNS resolution failed for ${subject.parts}: ${code}`,
   );
 }
 

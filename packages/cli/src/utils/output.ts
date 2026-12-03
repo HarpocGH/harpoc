@@ -1,4 +1,4 @@
-import { ErrorCode, VaultError } from "@harpoc/shared";
+import { ErrorCode, VaultError, failureText } from "@harpoc/shared";
 
 /**
  * Print a table of objects to stdout.
@@ -72,16 +72,8 @@ export function handleError(err: unknown, json = false): never {
     process.exit(1);
   }
 
-  if (err instanceof Error) {
-    if (json) {
-      console.error(JSON.stringify({ error: "UNKNOWN", message: err.message }));
-    } else {
-      console.error(`Error: ${err.message}`);
-    }
-    process.exit(1);
-  }
-
-  console.error("Error: An unexpected error occurred");
+  const message = failureText(err, "the command failed unexpectedly");
+  console.error(json ? JSON.stringify({ error: "UNKNOWN", message }) : `Error: ${message}`);
   process.exit(1);
 }
 

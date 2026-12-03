@@ -1,5 +1,6 @@
 import { StringDecoder } from "node:string_decoder";
 import type { Readable } from "node:stream";
+import { VaultError } from "@harpoc/shared";
 
 type HiddenPromptInput = Readable & {
   isRaw?: boolean;
@@ -227,7 +228,7 @@ export function promptHidden(
         // Handle Ctrl+C
         if (char === "\x03") {
           finish(Buffer.alloc(0));
-          reject(new Error("User cancelled"));
+          reject(VaultError.invalidInput("User cancelled"));
           return;
         }
         if (scanKeys && char < " ") continue;
