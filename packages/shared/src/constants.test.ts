@@ -38,6 +38,7 @@ import {
   MAX_MCP_WRAPPER_FAILURE_CHARS,
   MAX_NAME_LENGTH,
   MAX_PROCESS_OUTPUT_BYTES,
+  MAX_PROXY_PASS_TUNNELS,
   MAX_PROXY_REFUSAL_OPERATION_CHARS,
   MAX_RENDER_APPROVALS,
   MAX_RENDER_ENTRIES,
@@ -53,6 +54,10 @@ import {
   LOCKOUT_DURATIONS_MS,
   LOCKOUT_MAX_ATTEMPTS,
   MAX_SESSION_TTL_MS,
+  PROXY_PASS_TUNNEL_IDLE_MS,
+  PROXY_PASS_TUNNEL_RECHECK_MS,
+  PROXY_PEER_LOOKUP_REPORT_MS,
+  PROXY_PEER_LOOKUP_TIMEOUT_MS,
   RATE_LIMIT_AUTH_ATTEMPTS,
   RATE_LIMIT_AUTH_WINDOW_MS,
   RATE_LIMIT_GLOBAL,
@@ -299,6 +304,32 @@ describe("rate limit constants", () => {
 
   it("MAX_PROXY_REFUSAL_OPERATION_CHARS is 300", () => {
     expect(MAX_PROXY_REFUSAL_OPERATION_CHARS).toBe(300);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Egress proxy
+// ---------------------------------------------------------------------------
+
+describe("egress proxy constants", () => {
+  it("MAX_PROXY_PASS_TUNNELS is 64 per principal", () => {
+    expect(MAX_PROXY_PASS_TUNNELS).toBe(64);
+  });
+
+  it("PROXY_PASS_TUNNEL_IDLE_MS is 10 minutes", () => {
+    expect(PROXY_PASS_TUNNEL_IDLE_MS).toBe(600_000);
+  });
+
+  it("PROXY_PASS_TUNNEL_RECHECK_MS is 30 seconds", () => {
+    expect(PROXY_PASS_TUNNEL_RECHECK_MS).toBe(30_000);
+  });
+
+  it("PROXY_PEER_LOOKUP_TIMEOUT_MS is 2 seconds", () => {
+    expect(PROXY_PEER_LOOKUP_TIMEOUT_MS).toBe(2_000);
+  });
+
+  it("PROXY_PEER_LOOKUP_REPORT_MS is 1 minute", () => {
+    expect(PROXY_PEER_LOOKUP_REPORT_MS).toBe(60_000);
   });
 });
 

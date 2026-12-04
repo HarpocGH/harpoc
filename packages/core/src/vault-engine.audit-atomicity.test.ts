@@ -911,6 +911,10 @@ describe("fail-closed audit: every row a method writes outside the use path", ()
         engine.auditProxyRefusal(undefined, "CONNECT api.example.com:443", ErrorCode.ACCESS_DENIED),
     },
     {
+      method: "auditProxyPass",
+      arrange: () => () => engine.auditProxyPass(undefined, "CONNECT api.example.com:443"),
+    },
+    {
       method: "registerAgent",
       tables: ["agents"],
       arrange: () => () => engine.registerAgent({ name: "alpha" }),

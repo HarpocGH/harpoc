@@ -1,3 +1,4 @@
+import { open, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import { Option } from "commander";
@@ -8,10 +9,12 @@ import {
   Permission,
   VaultError,
   assertBindAllowed,
+  errnoOf,
   failureText,
   isDecimalInteger,
 } from "@harpoc/shared";
 import type { ServerStopTrigger, ServerTransport } from "@harpoc/shared";
+import type { ProxyServed } from "@harpoc/egress-proxy";
 import { resolveVaultDir, loadUnlockedEngine, unlockEngineWithKey } from "../utils/vault-loader.js";
 import { handleError } from "../utils/output.js";
 import { parseIntOption } from "../utils/options.js";
@@ -38,6 +41,8 @@ import {
 } from "../utils/runtime-dir.js";
 import { assertIssueTokenFile, parseIssueTokenSpecs } from "../utils/issue-token-spec.js";
 import { parseProxyTrustSpecs } from "../utils/proxy-trust-spec.js";
+import { parseProxyTrustUidSpecs, type ProxyTrustUidSpec } from "../utils/proxy-trust-uid-spec.js";
+import { specRefusal } from "../utils/spec-grammar.js";
 import {
   connectSummary,
   loadProxyCaWiring,
@@ -46,6 +51,80 @@ import {
 } from "../utils/proxy-ca.js";
 
 const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGBREAK"] as const;
+
+/** The number the kernel shows for a uid it cannot name to the reader, by default. */
+const DEFAULT_OVERFLOW_UID = 65_534;
+
+/** The kernel's overflow uid, the default where `/proc/sys/kernel/overflowuid` cannot be read. */
+async function readOverflowUid(): Promise<number> {
+  const text = await readFile("/proc/sys/kernel/overflowuid", "utf8").catch(() => undefined);
+  const value = text?.trim();
+  return value !== undefined && isDecimalInteger(value) ? Number(value) : DEFAULT_OVERFLOW_UID;
+}
+
+/**
+ * The ranges `/etc/subuid` assigns, one `<owner>:<start>:<count>` per line; none where it is
+ * missing. One that cannot be read refuses the option: its ranges are not known.
+ */
+async function readSubuidRanges(): Promise<{ start: number; count: number }[]> {
+  let text: string;
+  try {
+    text = await readFile("/etc/subuid", "utf8");
+  } catch (err) {
+    const code = errnoOf(err);
+    if (code === "ENOENT") return [];
+    throw specRefusal(
+      "--proxy-trust-uid",
+      `/etc/subuid cannot be read (${code ?? "unknown error"})`,
+    );
+  }
+  return text.split("\n").flatMap((line) => {
+    const [, start, count, ...rest] = line.split(":").map((field) => field.trim());
+    return start !== undefined &&
+      count !== undefined &&
+      rest.length === 0 &&
+      isDecimalInteger(start) &&
+      isDecimalInteger(count)
+      ? [{ start: Number(start), count: Number(count) }]
+      : [];
+  });
+}
+
+/**
+ * `--proxy-trust-uid`'s specs, judged before the vault opens: the option requires `--proxy` and
+ * Linux, each uid is judged against what this host says of it, and the daemon reads
+ * `/proc/net/tcp` once itself — every peer lookup reads that table.
+ */
+async function parseTrustUidOption(
+  values: readonly string[],
+  proxy: boolean,
+): Promise<ProxyTrustUidSpec[]> {
+  if (values.length === 0) return [];
+  if (!proxy) throw VaultError.invalidInput("--proxy-trust-uid requires --proxy");
+  if (process.platform !== "linux") {
+    throw specRefusal(
+      "--proxy-trust-uid",
+      `not supported on ${process.platform} (the peer's uid is read from Linux's /proc/net/tcp)`,
+    );
+  }
+  const specs = parseProxyTrustUidSpecs(values, {
+    daemonUid: (process.geteuid as () => number)(),
+    overflowUid: await readOverflowUid(),
+    subuidRanges: await readSubuidRanges(),
+  });
+  try {
+    const table = await open("/proc/net/tcp", "r");
+    try {
+      await table.read({ buffer: Buffer.alloc(1) });
+    } finally {
+      await table.close();
+    }
+  } catch (err) {
+    const code = errnoOf(err) ?? "unknown error";
+    throw specRefusal("--proxy-trust-uid", `/proc/net/tcp cannot be read (${code})`);
+  }
+  return specs;
+}
 
 function resolveUiDistDir(): string {
   const require = createRequire(import.meta.url);
@@ -116,8 +195,24 @@ export function registerServerCommand(program: Command): void {
       "Egress proxy: the longest silence between two chunks of an upstream's response body (1-3600 seconds, default 30; requires --proxy)",
     )
     .option(
+      "--proxy-log",
+      "Egress proxy: print one [audit] proxy line per request served — its method, origin (a blind tunnel's host and port), status, principal, secret handle and tokenless mark, never a path, a query, a header or a body (requires --proxy)",
+    )
+    .option(
       "--proxy-trust-socket <spec>",
       "Serve <consumer>/proxy-trusted.sock, on which a request without a token is brokered as that consumer for use alone (repeatable; requires --proxy and a consumer directory; not on Windows): agent=<name>,secrets=<pattern>[+<pattern>…]",
+      collect,
+      [],
+    )
+    .option(
+      "--proxy-trust-uid <spec>",
+      "Admit a CONNECT without a token on the TCP listener as the consumer whose uid owns the client's end of the connection, for use alone — every process of that uid that reaches the loopback port is the consumer (repeatable; requires --proxy; Linux only): agent=<name>,uid=<n>,secrets=<pattern>[+<pattern>…]",
+      collect,
+      [],
+    )
+    .option(
+      "--proxy-pass-connect <spec>",
+      "Serve the agent's CONNECT to a host outside the Harpoc CA's names as a blind TCP tunnel — recorded, bounded, never to a loopback or private address (repeatable; requires --proxy): agent=<name>,hosts=<entry>[+<entry>…], an entry <host>[:<port>] (a name, an address, *.<suffix> or *; the port 443 unless written)",
       collect,
       [],
     )
@@ -185,7 +280,10 @@ export function registerServerCommand(program: Command): void {
           proxyPort: string;
           proxyHeadTimeout?: string;
           proxyIdleTimeout?: string;
+          proxyLog?: boolean;
           proxyTrustSocket: string[];
+          proxyTrustUid: string[];
+          proxyPassConnect: string[];
           sshAgent?: boolean;
           unlockKeyFile?: string;
           unlockCredential?: string;
@@ -307,6 +405,13 @@ export function registerServerCommand(program: Command): void {
           }
           const rotationSpecs = parseIssueTokenSpecs(opts.issueToken);
           const trustSpecs = parseProxyTrustSpecs(opts.proxyTrustSocket);
+          const passSpecs =
+            opts.proxyPassConnect.length === 0
+              ? []
+              : (await import("../utils/proxy-pass-connect-spec.js")).parseProxyPassConnectSpecs(
+                  opts.proxyPassConnect,
+                );
+          const trustUidSpecs = await parseTrustUidOption(opts.proxyTrustUid, opts.proxy === true);
           const win32 = process.platform === "win32";
           // An ambient $RUNTIME_DIRECTORY is the default only for a
           // per-consumer feature (--proxy's and --ssh-agent's sockets): a unit's
@@ -381,6 +486,12 @@ export function registerServerCommand(program: Command): void {
           }
           if (cmd.getOptionValueSource("proxyIdleTimeout") === "cli" && !opts.proxy) {
             throw VaultError.invalidInput("--proxy-idle-timeout requires --proxy");
+          }
+          if (opts.proxyLog && !opts.proxy) {
+            throw VaultError.invalidInput("--proxy-log requires --proxy");
+          }
+          if (passSpecs.length > 0 && !opts.proxy) {
+            throw VaultError.invalidInput("--proxy-pass-connect requires --proxy");
           }
           if (trustSpecs.length > 0) {
             if (!opts.proxy) throw VaultError.invalidInput("--proxy-trust-socket requires --proxy");
@@ -662,6 +773,7 @@ export function registerServerCommand(program: Command): void {
           let egressProxy: { close(): Promise<void> } | undefined;
           let proxyBoundPort: number | undefined;
           const trustedConsumers: string[] = [];
+          const trustedUidConsumers: string[] = [];
           const agentSockets: { readonly consumer: string; stop(): Promise<void> }[] = [];
 
           const startedAt = Date.now();
@@ -726,6 +838,9 @@ export function registerServerCommand(program: Command): void {
                 for (const consumer of trustedConsumers) {
                   auditStop("proxy", true, undefined, trigger, consumer);
                 }
+                for (const consumer of trustedUidConsumers) {
+                  auditStop("proxy", true, proxyBoundPort, trigger, consumer);
+                }
                 await settle(() => egressProxy?.close());
               }
               for (const agentSocket of agentSockets) {
@@ -769,10 +884,13 @@ export function registerServerCommand(program: Command): void {
             console.log = console.error;
           }
 
-          // Every token file is written before the first listener accepts a request; a refused
-          // first mint (an unknown or inactive agent, an unwritable file) fails the start.
+          // The token files are written before the first listener accepts a request; an inactive
+          // agent's spec is skipped with its warning and its file left as it was, and any other
+          // refused first mint (an unknown agent, an unwritable file) fails the start.
           if (rotationSpecs.length > 0) {
             const { TokenRotationScheduler } = await import("@harpoc/core");
+            const written: string[] = [];
+            let firstMints = true;
             const scheduler = new TokenRotationScheduler(engine, rotationSpecs, {
               onError: (spec, err) => {
                 // The code alone: the refusal's row is the engine's, and no message reaches stderr.
@@ -780,15 +898,21 @@ export function registerServerCommand(program: Command): void {
                 const code = err instanceof VaultError ? err.code : ErrorCode.INTERNAL_ERROR;
                 console.error(`Warning: --issue-token agent=${spec.agent}: ${code}`);
               },
+              onRotate: (spec) => {
+                if (firstMints) written.push(spec.agent);
+              },
             });
             await scheduler.start();
+            firstMints = false;
             rotationScheduler = scheduler;
-            const count = rotationSpecs.length;
-            const agents = rotationSpecs.map((spec) => spec.agent).join(", ");
+            const count = written.length;
+            const agents = written.join(", ");
             console.error(
-              count === 1
-                ? `[harpoc] token rotation: 1 token file written (${agents}), re-minted at half its TTL`
-                : `[harpoc] token rotation: ${String(count)} token files written (${agents}), each re-minted at half its TTL`,
+              count === 0
+                ? "[harpoc] token rotation: no token file written"
+                : count === 1
+                  ? `[harpoc] token rotation: 1 token file written (${agents}), re-minted at half its TTL`
+                  : `[harpoc] token rotation: ${String(count)} token files written (${agents}), each re-minted at half its TTL`,
             );
           }
 
@@ -908,10 +1032,20 @@ export function registerServerCommand(program: Command): void {
 
           if (opts.proxy) {
             const { createEgressProxy } = await import("@harpoc/egress-proxy");
-            // The code alone, and no 407: git draws that challenge on every healthy CONNECT and answers it.
-            const onError = (err: VaultError, status: number): void => {
-              if (shuttingDown || status === 407) return;
-              console.error(`[harpoc] egress proxy: ${err.code}`);
+            // The code, a refused CONNECT's target after it, and nothing for a missing
+            // credential's 407: git draws that challenge on every healthy CONNECT and answers it.
+            const onError = (err: VaultError, status: number, target?: string): void => {
+              if (shuttingDown || (status === 407 && err.code === ErrorCode.INVALID_TOKEN)) return;
+              console.error(
+                `[harpoc] egress proxy: ${err.code}${target === undefined ? "" : ` ${target}`}`,
+              );
+            };
+            const onServed = (served: ProxyServed): void => {
+              if (shuttingDown) return;
+              const secret = served.handle === undefined ? "" : ` secret=${served.handle}`;
+              console.error(
+                `[audit] proxy ${served.method} ${served.target} → ${String(served.status)} principal=${served.principal ?? "-"}${secret}${served.tokenless ? " tokenless" : ""}`,
+              );
             };
             // The proxy parses the key when it is created (caSigner) and keeps no reference to
             // the bytes: they are zero-filled here, whether the creation succeeds or throws.
@@ -920,8 +1054,10 @@ export function registerServerCommand(program: Command): void {
               proxy = createEgressProxy({
                 engine,
                 ...(proxyCa === undefined ? {} : { ca: proxyCa.options }),
+                ...(passSpecs.length === 0 ? {} : { passConnect: passSpecs }),
                 onListenerError: failStop,
                 onError,
+                ...(opts.proxyLog ? { onServed } : {}),
                 ...proxyLimits,
               });
             } finally {
@@ -935,6 +1071,10 @@ export function registerServerCommand(program: Command): void {
               await proxy.listenTrustedSocket(socketPath, consumer, secrets);
               trustedConsumers.push(consumer);
             }
+            for (const { uid, agent, secrets } of trustUidSpecs) {
+              proxy.trustPeerUid(uid, agent, secrets);
+              trustedUidConsumers.push(agent);
+            }
             const sockets =
               runtimeDir === undefined
                 ? " (TCP only: no --runtime-dir)"
@@ -947,9 +1087,13 @@ export function registerServerCommand(program: Command): void {
               trustedSockets.length === 0
                 ? ""
                 : ` and ${String(trustedSockets.length)} trusted socket${trustedSockets.length === 1 ? "" : "s"} (<consumer>/proxy-trusted.sock)`;
+            const uids =
+              trustUidSpecs.length === 0
+                ? ""
+                : ` and ${String(trustUidSpecs.length)} trusted uid${trustUidSpecs.length === 1 ? "" : "s"} (${trustUidSpecs.map(({ agent }) => agent).join(", ")})`;
             const connect = proxyCa === undefined ? "" : connectSummary(proxyCa);
             console.error(
-              `[harpoc] egress proxy listening on http://127.0.0.1:${String(boundPort)}${sockets}${trusted}${connect}`,
+              `[harpoc] egress proxy listening on http://127.0.0.1:${String(boundPort)}${sockets}${trusted}${uids}${connect}`,
             );
           }
 

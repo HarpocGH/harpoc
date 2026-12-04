@@ -88,7 +88,7 @@ export interface AuditFilter {
    * instead of the visible remainder of the newest `limit` rows. Rows without
    * a `secret_id` stay visible, except a failed row of a per-secret event type
    * or `access.denied`, whose detail may name a handle the caller may not
-   * address, and a `vault.read` row.
+   * address; no row of a type in `HIDDEN_FROM_SCOPED_READER_TYPES` is visible.
    */
   visibleSecretIds?: string[];
 }
@@ -117,12 +117,98 @@ const HIDE_SECRETLESS_FAILURES =
   [...HIDDEN_SECRETLESS_FAILURE_TYPES].map((type) => `'${type}'`).join(",") +
   "))";
 
-const HIDDEN_FROM_SCOPED_READER_TYPES: ReadonlySet<string> = new Set([AuditEventType.VAULT_READ]);
+const HIDDEN_FROM_SCOPED_READER_TYPES: ReadonlySet<string> = new Set([
+  AuditEventType.VAULT_READ,
+  AuditEventType.PROXY_PASS,
+]);
 
 const HIDE_FROM_SCOPED_READERS =
   " AND event_type NOT IN (" +
   [...HIDDEN_FROM_SCOPED_READER_TYPES].map((type) => `'${type}'`).join(",") +
   ")";
+
+/** The rows of one event type a filter admits, by outcome. */
+export interface AuditEventCount {
+  event_type: AuditEventType;
+  succeeded: number;
+  failed: number;
+}
+
+/**
+ * The `WHERE` clause a filter makes, its `limit` aside. A visibility list that fits beside the
+ * other parameters is part of it; one past `MAX_SQL_VARIABLES` is left to `scopedReaderSees`
+ * over the rows it admits, as `visibleInJs`.
+ */
+function auditWhereClause(filter: AuditFilter | undefined): {
+  where: string;
+  params: unknown[];
+  visibleInJs?: ReadonlySet<string>;
+} {
+  let where = "1=1";
+  const params: unknown[] = [];
+
+  if (filter?.secretId) {
+    where += " AND secret_id = ?";
+    params.push(filter.secretId);
+  }
+  if (filter?.eventType) {
+    where += " AND event_type = ?";
+    params.push(filter.eventType);
+  }
+  if (filter?.excludeEventType) {
+    where += " AND event_type != ?";
+    params.push(filter.excludeEventType);
+  }
+  if (filter?.principalType) {
+    where += " AND principal_type = ?";
+    params.push(filter.principalType);
+  }
+  if (filter?.principalId) {
+    where += " AND principal_id = ?";
+    params.push(filter.principalId);
+  }
+  if (filter?.since) {
+    where += " AND timestamp >= ?";
+    params.push(filter.since);
+  }
+  if (filter?.until) {
+    where += " AND timestamp <= ?";
+    params.push(filter.until);
+  }
+  if (filter?.success !== undefined) {
+    where += " AND success = ?";
+    params.push(filter.success ? 1 : 0);
+  }
+
+  const ids = filter?.visibleSecretIds;
+  if (ids === undefined) return { where, params };
+  if (params.length + ids.length > MAX_SQL_VARIABLES) {
+    return { where, params, visibleInJs: new Set(ids) };
+  }
+  // An empty visibility list is a scope that matches no secret: only the
+  // visible secret-less rows remain (`IN ()` is not valid SQLite).
+  where +=
+    ids.length === 0
+      ? " AND secret_id IS NULL"
+      : ` AND (secret_id IS NULL OR secret_id IN (${ids.map(() => "?").join(",")}))`;
+  where += HIDE_SECRETLESS_FAILURES;
+  where += HIDE_FROM_SCOPED_READERS;
+  params.push(...ids);
+  return { where, params };
+}
+
+/** The visibility `auditWhereClause` writes into SQL, judged on one row: the path past `MAX_SQL_VARIABLES`. */
+function scopedReaderSees(
+  row: { event_type: string; secret_id: string | null; success: boolean },
+  visible: ReadonlySet<string>,
+): boolean {
+  return (
+    !HIDDEN_FROM_SCOPED_READER_TYPES.has(row.event_type) &&
+    (row.secret_id === null
+      ? row.success || !HIDDEN_SECRETLESS_FAILURE_TYPES.has(row.event_type)
+      : visible.has(row.secret_id))
+  );
+}
 
 /** Raw audit row plus its chain link, for tamper-evidence verification. */
 export interface AuditChainRow {
@@ -767,77 +853,66 @@ export class SqliteStore {
   }
 
   queryAuditLog(filter?: AuditFilter): AuditEvent[] {
-    let sql = "SELECT * FROM audit_log WHERE 1=1";
-    const params: unknown[] = [];
+    const { where, params, visibleInJs } = auditWhereClause(filter);
+    let sql = `SELECT * FROM audit_log WHERE ${where} ORDER BY timestamp DESC, id DESC`;
 
-    if (filter?.secretId) {
-      sql += " AND secret_id = ?";
-      params.push(filter.secretId);
-    }
-    if (filter?.eventType) {
-      sql += " AND event_type = ?";
-      params.push(filter.eventType);
-    }
-    if (filter?.excludeEventType) {
-      sql += " AND event_type != ?";
-      params.push(filter.excludeEventType);
-    }
-    if (filter?.principalType) {
-      sql += " AND principal_type = ?";
-      params.push(filter.principalType);
-    }
-    if (filter?.principalId) {
-      sql += " AND principal_id = ?";
-      params.push(filter.principalId);
-    }
-    if (filter?.since) {
-      sql += " AND timestamp >= ?";
-      params.push(filter.since);
-    }
-    if (filter?.until) {
-      sql += " AND timestamp <= ?";
-      params.push(filter.until);
-    }
-    if (filter?.success !== undefined) {
-      sql += " AND success = ?";
-      params.push(filter.success ? 1 : 0);
-    }
-
-    const ids = filter?.visibleSecretIds;
-    const inlineVisibility = ids !== undefined && params.length + ids.length <= MAX_SQL_VARIABLES;
-    if (ids !== undefined && inlineVisibility) {
-      // An empty visibility list is a scope that matches no secret: only the
-      // visible secret-less rows remain (`IN ()` is not valid SQLite).
-      sql +=
-        ids.length === 0
-          ? " AND secret_id IS NULL"
-          : ` AND (secret_id IS NULL OR secret_id IN (${ids.map(() => "?").join(",")}))`;
-      sql += HIDE_SECRETLESS_FAILURES;
-      sql += HIDE_FROM_SCOPED_READERS;
-      params.push(...ids);
-    }
-
-    sql += " ORDER BY timestamp DESC, id DESC";
-
-    if (filter?.limit && (ids === undefined || inlineVisibility)) {
+    if (filter?.limit && visibleInJs === undefined) {
       sql += " LIMIT ?";
       params.push(filter.limit);
     }
 
     const rows = this.db.prepare(sql).all(...params) as Record<string, unknown>[];
     let events = rows.map((row) => this.rowToAuditEvent(row));
-    if (ids !== undefined && !inlineVisibility) {
-      const visible = new Set(ids);
-      events = events.filter(
-        (event) =>
-          !HIDDEN_FROM_SCOPED_READER_TYPES.has(event.event_type) &&
-          (event.secret_id === null
-            ? event.success || !HIDDEN_SECRETLESS_FAILURE_TYPES.has(event.event_type)
-            : visible.has(event.secret_id)),
-      );
+    if (visibleInJs !== undefined) {
+      events = events.filter((event) => scopedReaderSees(event, visibleInJs));
       if (filter?.limit) events = events.slice(0, filter.limit);
     }
     return events;
+  }
+
+  /**
+   * The rows `queryAuditLog` lists for the filter without a limit, counted per event type and
+   * sorted by it; no detail is read. Past `MAX_SQL_VARIABLES` the rows are grouped by event type,
+   * secret and outcome, and each group judged as the listing judges its rows.
+   */
+  countAuditLog(filter?: Omit<AuditFilter, "limit">): AuditEventCount[] {
+    const { where, params, visibleInJs } = auditWhereClause(filter);
+    const columns =
+      visibleInJs === undefined ? "event_type, success" : "event_type, secret_id, success";
+    const groups = this.db
+      .prepare(
+        `SELECT ${columns}, COUNT(*) AS row_count FROM audit_log WHERE ${where}
+         GROUP BY ${columns} ORDER BY event_type`,
+      )
+      .all(...params) as {
+      event_type: AuditEventType;
+      secret_id?: string | null;
+      success: number;
+      row_count: number;
+    }[];
+
+    const counts = new Map<string, AuditEventCount>();
+    for (const group of groups) {
+      const success = group.success === 1;
+      if (
+        visibleInJs !== undefined &&
+        !scopedReaderSees(
+          { event_type: group.event_type, secret_id: group.secret_id ?? null, success },
+          visibleInJs,
+        )
+      ) {
+        continue;
+      }
+      const count = counts.get(group.event_type) ?? {
+        event_type: group.event_type,
+        succeeded: 0,
+        failed: 0,
+      };
+      if (success) count.succeeded += group.row_count;
+      else count.failed += group.row_count;
+      counts.set(group.event_type, count);
+    }
+    return [...counts.values()];
   }
 
   // ---------------------------------------------------------------------------

@@ -10,7 +10,6 @@ import {
 } from "node:fs";
 import { Agent, request } from "node:http";
 import type { OutgoingHttpHeaders } from "node:http";
-import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TLSSocket } from "node:tls";
@@ -29,9 +28,15 @@ import type { EgressProxy } from "./proxy.js";
 import { RefusalBudget } from "./refusal-budget.js";
 import { SECRET_VALUE, TOKENS, engineDouble } from "./__fixtures__/engine-double.js";
 import type { EngineDouble } from "./__fixtures__/engine-double.js";
-import { PROXY_CLIENT_TIMEOUT_MS, proxyRequest } from "./__fixtures__/proxy-client.js";
+import {
+  PROXY_CLIENT_TIMEOUT_MS,
+  proxyRequest,
+  rawProxyExchange,
+  rawProxyExchangeEnding,
+  socketAccepts,
+} from "./__fixtures__/proxy-client.js";
 import type { ProxyReply } from "./__fixtures__/proxy-client.js";
-import { exchangeInTunnel, openTunnel } from "./__fixtures__/tunnel-client.js";
+import { exchangeInTunnel, openEagerTunnel, openTunnel } from "./__fixtures__/tunnel-client.js";
 import {
   CAN_SET_DEFAULT_CA,
   startUpstream,
@@ -54,35 +59,6 @@ const NOT_SERVED = {
   message: "Access denied: The trusted socket does not serve this secret",
 };
 const SPENT = { error: ErrorCode.RATE_LIMIT_EXCEEDED, message: "Proxy refusal budget exceeded" };
-
-/** Every byte the proxy sends back on a raw connection to the Unix socket, until it closes. */
-function rawSocketExchange(socketPath: string, text: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const socket = connect(socketPath);
-    const chunks: Buffer[] = [];
-    socket.setTimeout(PROXY_CLIENT_TIMEOUT_MS, () =>
-      socket.destroy(new Error("raw exchange timed out")),
-    );
-    socket.on("data", (chunk: Buffer) => chunks.push(chunk));
-    socket.on("error", reject);
-    socket.on("close", () => resolve(Buffer.concat(chunks).toString("latin1")));
-    socket.write(text);
-  });
-}
-
-/** Whether a connect to the Unix socket at `socketPath` is accepted. */
-function socketAccepts(socketPath: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const probe = connect(socketPath);
-    probe.setTimeout(PROXY_CLIENT_TIMEOUT_MS, () => probe.destroy());
-    probe.on("connect", () => {
-      probe.destroy();
-      resolve(true);
-    });
-    probe.on("error", () => resolve(false));
-    probe.on("close", () => resolve(false));
-  });
-}
 
 interface KeptReply {
   status: number;
@@ -274,7 +250,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
       await listenTrusted();
       const padding = Array.from({ length: 1000 }, (_, i) => `p${String(i)}: a\r\n`).join("");
 
-      const answer = await rawSocketExchange(
+      const answer = await rawProxyExchange(
         path,
         `GET /127.0.0.1:${upstream.port}/v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\n${padding}Proxy-Authorization: Bearer\r\nx-api-key: harpoc:api-key\r\nConnection: close\r\n\r\n`,
       );
@@ -499,8 +475,12 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
           restore();
         });
 
-        it("is served after one gate call: no refusal row, no charge, nothing resolved, the upstream's answer relayed", async () => {
+        it("is served after one gate call and then one proxy.pass row as the consumer, before the upstream records the request: no refusal row, no charge, nothing resolved, the upstream's answer relayed", async () => {
           await listenTrusted();
+          const seenAtRow: number[] = [];
+          double.auditProxyPass.mockImplementation(() => {
+            seenAtRow.push(upstream.seen.length);
+          });
 
           const reply = await send(
             {},
@@ -513,6 +493,13 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
           expect(upstream.seen[0]?.url).toBe("/plain");
           expect(double.assertProxyConsumer).toHaveBeenCalledTimes(1);
           expect(double.assertProxyConsumer).toHaveBeenCalledWith(TRUSTED);
+          expect(double.auditProxyPass.mock.calls).toEqual([
+            [TRUSTED, `GET ${upstream.origin}`, undefined],
+          ]);
+          expect(double.assertProxyConsumer.mock.invocationCallOrder[0] as number).toBeLessThan(
+            double.auditProxyPass.mock.invocationCallOrder[0] as number,
+          );
+          expect(seenAtRow).toEqual([0]);
           expect(double.auditProxyRefusal).not.toHaveBeenCalled();
           expect(double.auditScopeRefusal).not.toHaveBeenCalled();
           expect(charge).not.toHaveBeenCalled();
@@ -545,30 +532,143 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
     });
   });
 
-  it("a CONNECT without Proxy-Authorization is 407 on a trusted socket with a CA; nothing gated or verified", async () => {
-    await proxy.close();
-    const hosts = ["example.com"];
-    const ca = createCa({ permittedHosts: hosts, validityDays: 30 });
-    proxy = createEgressProxy({
-      engine: double.engine,
-      refusalBudget: budget,
-      ca: { certPem: ca.certPem, keyPem: ca.keyPem, hosts },
-    });
-    await listenTrusted();
+  describe("a CONNECT on a trusted socket with a CA", () => {
+    const hosts = ["127.0.0.1"];
+    let ca: ReturnType<typeof createCa>;
 
-    const answer = await rawSocketExchange(
-      path,
-      "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n",
+    beforeAll(() => {
+      ca = createCa({ permittedHosts: hosts, validityDays: 30 });
+    });
+
+    beforeEach(async () => {
+      await proxy.close();
+      proxy = createEgressProxy({
+        engine: double.engine,
+        refusalBudget: budget,
+        ca: { certPem: ca.certPem, keyPem: ca.keyPem, hosts },
+      });
+      await listenTrusted();
+    });
+
+    const authority = (): string => `127.0.0.1:${upstream.port}`;
+    const inTunnel = (fields = ""): string =>
+      `GET /v1/messages HTTP/1.1\r\nHost: ${authority()}\r\nx-api-key: harpoc:api-key\r\n${fields}Connection: close\r\n\r\n`;
+    const headerless = (fields: string[] = []) =>
+      openTunnel({ socketPath: path, authority: authority(), fields, ca: ca.rootPem });
+
+    it("without Proxy-Authorization is the consumer's: 200 after one gate call; the request inside it is gated again and resolved under the consumer's proxySocketCaller, its lease completed; a Proxy-Authorization sent inside it is ignored and never goes upstream; nothing verified", async () => {
+      const tunnel = await headerless();
+      expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+      expect(double.assertProxyConsumer.mock.calls).toEqual([[TRUSTED]]);
+
+      const answer = await exchangeInTunnel(
+        tunnel.socket as TLSSocket,
+        inTunnel(`Proxy-Authorization: Bearer ${TOKENS.revoked}\r\n`),
+      );
+
+      expect(answer.startsWith("HTTP/1.1 200 ")).toBe(true);
+      expect(upstream.seen).toHaveLength(1);
+      expect(upstream.seen[0]?.headers["x-api-key"]).toBe(SECRET_VALUE);
+      expect(upstream.seen[0]?.headers["proxy-authorization"]).toBeUndefined();
+      expect(double.assertProxyConsumer.mock.calls).toEqual([[TRUSTED], [TRUSTED]]);
+      expect(double.resolveForProxy.mock.calls[0]?.[1]).toEqual(TRUSTED);
+      expect(double.verifyToken).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(double.leases[0]?.complete).toHaveBeenCalled());
+      expect(double.leases[0]?.complete).toHaveBeenCalledTimes(1);
+      expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+    });
+
+    it("an inactive agent is 403 AGENT_INACTIVE at the CONNECT after one access.denied row naming CONNECT <host>:<port> and one charge; no tunnel", async () => {
+      double.assertProxyConsumer.mockImplementation(() => {
+        throw VaultError.agentInactive(CONSUMER);
+      });
+
+      const answer = await headerless();
+
+      expect(answer.established.startsWith("HTTP/1.1 403 Forbidden\r\n")).toBe(true);
+      expect(answer.socket).toBeUndefined();
+      expect(JSON.parse(answer.body ?? "")).toMatchObject({ error: ErrorCode.AGENT_INACTIVE });
+      expect(double.auditProxyRefusal.mock.calls).toEqual([
+        [TRUSTED, `CONNECT ${authority()}`, ErrorCode.AGENT_INACTIVE],
+      ]);
+      expect(charge.mock.calls).toEqual([[BUDGET_KEY]]);
+      expect(double.resolveForProxy).not.toHaveBeenCalled();
+    });
+
+    it("an agent deactivated after its tunnel opened: the request inside it is 403 AGENT_INACTIVE after one row naming the request and one charge; nothing resolved or sent upstream", async () => {
+      const tunnel = await headerless();
+      expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+      double.assertProxyConsumer.mockImplementation(() => {
+        throw VaultError.agentInactive(CONSUMER);
+      });
+
+      const answer = await exchangeInTunnel(tunnel.socket as TLSSocket, inTunnel());
+
+      expect(answer.startsWith("HTTP/1.1 403 ")).toBe(true);
+      expect(answer).toContain(`"error":"${ErrorCode.AGENT_INACTIVE}"`);
+      expect(double.auditProxyRefusal.mock.calls).toEqual([
+        [TRUSTED, `GET ${upstream.origin}`, ErrorCode.AGENT_INACTIVE],
+      ]);
+      expect(charge.mock.calls).toEqual([[BUDGET_KEY]]);
+      expect(double.resolveForProxy).not.toHaveBeenCalled();
+      expect(upstream.seen).toHaveLength(0);
+    });
+
+    it.each([
+      ["empty", ""],
+      ["a Bearer scheme without a value", "Bearer"],
+      ["an undecodable Basic credential", "Basic !!!"],
+    ])(
+      "a Proxy-Authorization that is %s is 401, never the consumer: nothing gated or verified",
+      async (_title, header) => {
+        const answer = await headerless([`Proxy-Authorization: ${header}`]);
+
+        expect(answer.established.startsWith("HTTP/1.1 401 Unauthorized\r\n")).toBe(true);
+        expect(JSON.parse(answer.body ?? "")).toEqual(MALFORMED);
+        expect(double.assertProxyConsumer).not.toHaveBeenCalled();
+        expect(double.verifyToken).not.toHaveBeenCalled();
+      },
     );
 
-    const lines = answer.slice(0, answer.indexOf("\r\n\r\n")).split("\r\n");
-    expect(lines[0]).toBe("HTTP/1.1 407 Proxy Authentication Required");
-    expect(lines.filter((line) => line.startsWith("proxy-authenticate: "))).toEqual([
-      'proxy-authenticate: Basic realm="harpoc"',
-      'proxy-authenticate: Bearer realm="harpoc"',
-    ]);
-    expect(double.assertProxyConsumer).not.toHaveBeenCalled();
-    expect(double.verifyToken).not.toHaveBeenCalled();
+    it.each([
+      ["in the CONNECT's own write", (): Promise<unknown> | undefined => undefined],
+      ["right after the CONNECT", (): Promise<unknown> | undefined => Promise.resolve()],
+    ])(
+      "a client that writes its TLS hello %s, before the 200: the handshake completes and the tunnel serves",
+      async (_title, helloAfter) => {
+        const after = helloAfter();
+        const tunnel = await openEagerTunnel({
+          socketPath: path,
+          authority: authority(),
+          fields: [],
+          ca: ca.rootPem,
+          ...(after === undefined ? {} : { helloAfter: after }),
+        });
+        expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+
+        const answer = await exchangeInTunnel(tunnel.socket as TLSSocket, inTunnel());
+
+        expect(answer.startsWith("HTTP/1.1 200 ")).toBe(true);
+        expect(upstream.seen).toHaveLength(1);
+      },
+    );
+
+    it.each(["end", "destroy"] as const)(
+      "a client that ends its connection (%s) right after its header-less CONNECT and hello bytes ends only its own: no unhandled error, the next CONNECT is served",
+      async (ending) => {
+        await rawProxyExchangeEnding(
+          path,
+          `CONNECT ${authority()} HTTP/1.1\r\nHost: ${authority()}\r\n\r\n\x16\x03\x01\x00\x05hello`,
+          Promise.resolve(),
+          ending,
+        );
+
+        const next = await headerless();
+
+        expect(next.established).toBe("HTTP/1.1 200 Connection Established");
+        next.socket?.destroy();
+      },
+    );
   });
 
   describe("listenTrustedSocket", () => {

@@ -22,6 +22,12 @@ export class RefusalBudget {
     return window;
   }
 
+  /** What is left of the key's open window by this budget's clock, in ms; 0 without one. */
+  remainingMs(key: string): number {
+    const window = this.windows.get(key);
+    return window === undefined ? 0 : Math.max(0, window.opened + this.windowMs - this.now());
+  }
+
   spent(key: string): boolean {
     const window = this.live(key);
     return window !== undefined && window.charges >= this.limit;

@@ -1,5 +1,5 @@
 import type { ErrorHandler } from "hono";
-import { ErrorCode, VaultError } from "@harpoc/shared";
+import { ErrorCode, VaultError, retryAfterSeconds } from "@harpoc/shared";
 import type { HarpocEnv } from "../types.js";
 
 export const errorHandler: ErrorHandler<HarpocEnv> = (err, c) => {
@@ -10,6 +10,8 @@ export const errorHandler: ErrorHandler<HarpocEnv> = (err, c) => {
     if (err.details) {
       body.details = err.details;
     }
+    const retryAfter = status === 429 ? retryAfterSeconds(err) : undefined;
+    if (retryAfter !== undefined) c.header("Retry-After", String(retryAfter));
     return c.json(body, status as 400);
   }
 

@@ -40,3 +40,10 @@ export const DEFAULT_BACKUP_KEEP = 7;
  */
 export const MIN_PROXY_TIMEOUT_SECONDS = 1;
 export const MAX_PROXY_TIMEOUT_SECONDS = 3_600;
+
+/**
+ * `server start --proxy-trust-uid`'s uid: root's 0 and the kernel's `(uid_t)-1`, 4294967295, are
+ * no consumer's.
+ */
+export const MIN_TRUST_UID = 1;
+export const MAX_TRUST_UID = 4_294_967_294;

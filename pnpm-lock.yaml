@@ -252,6 +252,9 @@ importers:
       '@harpoc/core':
         specifier: workspace:*
         version: link:../core
+      '@harpoc/egress-proxy':
+        specifier: workspace:*
+        version: link:../egress-proxy
       '@harpoc/mcp-server':
         specifier: workspace:*
         version: link:../mcp-server

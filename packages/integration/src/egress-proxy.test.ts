@@ -29,9 +29,9 @@ import { expectAbsent } from "@harpoc/test-utils";
  * and the token in a URL-scoped `http.extraHeader`; both ride the environment
  * (`GIT_CONFIG_COUNT`), never argv, and curl reads its proxy header from stdin.
  * git first probes without a credential (a pass-through the fixture answers
- * 401), then sends the placeholder; only the requests carrying it are brokered
- * and audited. The two-UID exposure rows through the proxy are the model-B e2e
- * suite's.
+ * 401, recorded by one `proxy.pass` row), then sends the placeholder; only the
+ * requests carrying it are brokered, each with its `secret.use` row. The two-UID
+ * exposure rows through the proxy are the model-B e2e suite's.
  */
 
 const GIT = resolveSupportedGit([2, 31]);
@@ -369,6 +369,25 @@ describe.skipIf(GIT === null)(
         expect(row.detail?.["sanitized"]).toBe(
           row.detail?.["path"] === "/leaky.git/info/refs" ? true : undefined,
         );
+      }
+    }, 60_000);
+
+    it("one proxy.pass row per credential-less probe of git — the method and the origin, never a path — and none for a brokered request", async () => {
+      const probes = (fixture?.requests ?? []).filter((r) => r.headers.authorization === undefined);
+      expect(probes.length).toBeGreaterThan(0);
+      const rows = await auditRows(AuditEventType.PROXY_PASS);
+      expect(rows.map((r) => String(r.detail?.["operation"])).sort()).toEqual(
+        probes.map((r) => `${r.method} https://${fixtureHost()}`).sort(),
+      );
+      for (const row of rows) {
+        expect(row).toMatchObject({
+          secret_id: null,
+          principal_id: AGENT,
+          ip_address: "127.0.0.1",
+          success: true,
+        });
+        expect(Object.keys(row.detail ?? {})).toEqual(["operation", "interface"]);
+        expect(row.detail?.["interface"]).toBe("proxy");
       }
     }, 60_000);
 

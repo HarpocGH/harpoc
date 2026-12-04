@@ -36,8 +36,8 @@ describe("enum member counts", () => {
     expect(Object.values(Permission)).toHaveLength(7);
   });
 
-  it("AuditEventType has 40 members", () => {
-    expect(Object.values(AuditEventType)).toHaveLength(40);
+  it("AuditEventType has 41 members", () => {
+    expect(Object.values(AuditEventType)).toHaveLength(41);
   });
 
   it("PrincipalType has 4 members", () => {
@@ -76,10 +76,10 @@ describe("enum member counts", () => {
     expect(Object.values(OAuthProviderPreset)).toHaveLength(5);
   });
 
-  it("ErrorCode has 135 members", () => {
+  it("ErrorCode has 136 members", () => {
     // Filter out reverse mappings (numeric keys) from TypeScript enum
     const members = Object.values(ErrorCode).filter((v) => typeof v === "string");
-    expect(members).toHaveLength(135);
+    expect(members).toHaveLength(136);
   });
 
   it("TokenPrincipalType has 3 members and excludes project", () => {
@@ -267,5 +267,11 @@ describe("ErrorCode deployment model B values (proxy CONNECT)", () => {
 describe("AuditEventType audit completeness values", () => {
   it("AuditEventType carries the vault's read event", () => {
     expect(AuditEventType.VAULT_READ).toBe("vault.read");
+  });
+});
+
+describe("AuditEventType egress proxy values", () => {
+  it("AuditEventType carries the proxy's pass event", () => {
+    expect(AuditEventType.PROXY_PASS).toBe("proxy.pass");
   });
 });

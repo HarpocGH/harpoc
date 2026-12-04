@@ -1,7 +1,12 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import type { Command } from "commander";
-import type { AuditChainVerification, DecryptedAuditEvent, VaultEngine } from "@harpoc/core";
-import type { AuditChainAnchor, AuditEventType } from "@harpoc/shared";
+import type {
+  AuditChainVerification,
+  AuditCounts,
+  DecryptedAuditEvent,
+  VaultEngine,
+} from "@harpoc/core";
+import type { AuditChainAnchor, AuditEventType, PrincipalType } from "@harpoc/shared";
 import {
   ErrorCode,
   VaultError,
@@ -21,6 +26,7 @@ import {
 import { parsePositiveInteger } from "../utils/options.js";
 import { assertNewOutFile } from "../utils/out-file.js";
 import { restModeOf, restModeUnsupported, runRestMode } from "../utils/rest-mode.js";
+import { escapeForTerminal, jsonTextForTerminal } from "../utils/terminal-escape.js";
 
 const OFF_HOST_GUIDANCE =
   "Store this anchor OFF-HOST (another machine, a sync target the attacker cannot write, or paper).\n" +
@@ -65,6 +71,58 @@ function parseEventTypeOption(
   return parsed.data;
 }
 
+function parseDateOption(value: string | undefined, option: string): number | undefined {
+  if (value === undefined) return undefined;
+  const time = new Date(value).getTime();
+  if (Number.isNaN(time)) {
+    throw VaultError.invalidInput(
+      `${option} must be a valid date (e.g. 2026-07-01 or 2026-07-01T12:00:00Z)`,
+    );
+  }
+  return time;
+}
+
+/** `--principal <type>:<id>`, split at the first colon and judged as the REST route judges the pair. */
+function parsePrincipalOption(value: string | undefined): {
+  principalType?: PrincipalType;
+  principalId?: string;
+} {
+  if (value === undefined) return {};
+  const colon = value.indexOf(":");
+  if (colon !== -1) {
+    const type = auditQuerySchema.shape.principal_type.safeParse(value.slice(0, colon));
+    const id = auditQuerySchema.shape.principal_id.safeParse(value.slice(colon + 1));
+    if (type.success && id.success) return { principalType: type.data, principalId: id.data };
+  }
+  throw VaultError.invalidInput(
+    "--principal: not <type>:<id> (the type agent, tool, project or user)",
+  );
+}
+
+/**
+ * A detail value no reader takes for a second pair: compact JSON where it is no scalar or could
+ * spell one, which reads back as JSON; any other bare, which then holds no backslash of its own.
+ */
+function detailValue(value: unknown): string {
+  const json =
+    typeof value === "string"
+      ? value === "" || /[ ="\\]/.test(value)
+      : value !== null && typeof value === "object";
+  if (json) return jsonTextForTerminal(JSON.stringify(value));
+  return escapeForTerminal(String(value), { lineFeed: "escape" });
+}
+
+/** The detail as `key=value` pairs in stored order, one line a terminal shows as it is. */
+function detailCell(event: DecryptedAuditEvent): string {
+  if (event.detail_unreadable) return "(unreadable)";
+  if (event.detail === null) return "-";
+  return Object.entries(event.detail)
+    .map(
+      ([key, value]) => `${escapeForTerminal(key, { lineFeed: "escape" })}=${detailValue(value)}`,
+    )
+    .join(" ");
+}
+
 /** A claimed token is refused the vault-wide chain, its governance row written first. */
 function refuseClaimedToken(
   engine: Pick<VaultEngine, "auditGovernanceRefusal">,
@@ -77,9 +135,12 @@ function refuseClaimedToken(
   }
 }
 
-/** The audit events: the table, or the events as JSON under `--json`. */
-function printAuditEvents(events: DecryptedAuditEvent[], json: boolean | undefined): void {
-  if (json) {
+/** The audit events: the table, with a Detail column under `--detail`, or the events as JSON under `--json`. */
+function printAuditEvents(
+  events: DecryptedAuditEvent[],
+  options: { json?: boolean; detail?: boolean },
+): void {
+  if (options.json) {
     printJson(events);
   } else {
     // NULL principal columns render "-", never "local": rows written
@@ -94,9 +155,29 @@ function printAuditEvents(events: DecryptedAuditEvent[], json: boolean | undefin
       IP: e.ip_address ?? "-",
       Session: e.session_id ? e.session_id.slice(0, 8) + "..." : "-",
       Success: e.success ? "yes" : "no",
+      ...(options.detail ? { Detail: detailCell(e) } : {}),
     }));
     printTable(rows);
   }
+}
+
+/** The counts: a line per event type and the total, which an empty trail prints as 0; under `--json` the object. */
+function printAuditCounts(counts: AuditCounts, json: boolean | undefined): void {
+  if (json) {
+    printJson(counts);
+    return;
+  }
+  if (counts.by_event.length > 0) {
+    printTable(
+      counts.by_event.map((count) => ({
+        Event: count.event_type,
+        Succeeded: count.succeeded,
+        Failed: count.failed,
+        Total: count.succeeded + count.failed,
+      })),
+    );
+  }
+  console.log(`Total: ${counts.total}`);
 }
 
 /** The chain's verdict: the OK line on stdout, or the BROKEN line on stderr. */
@@ -120,7 +201,12 @@ export function registerAuditCommand(program: Command): void {
     .option("--event <type>", "Filter by event type")
     .option("--exclude-event <type>", "Exclude an event type")
     .option("--since <date>", "Filter events after date (ISO 8601)")
+    .option("--until <date>", "Filter events up to date (ISO 8601)")
+    .option("--principal <type>:<id>", "Filter by principal (e.g. agent:deploy-bot)")
+    .option("--failed", "Only failed events")
     .option("--limit <count>", "Maximum number of events", "50")
+    .option("--detail", "Add each event's detail as a last column")
+    .option("--count", "Count the events per type instead of listing them (no --limit)")
     .option("--json", "Output as JSON")
     .option("--token <jwt>", TOKEN_OPTION_DESCRIPTION)
     .action(
@@ -130,7 +216,12 @@ export function registerAuditCommand(program: Command): void {
           event?: string;
           excludeEvent?: string;
           since?: string;
+          until?: string;
+          principal?: string;
+          failed?: boolean;
           limit?: string;
+          detail?: boolean;
+          count?: boolean;
           json?: boolean;
           token?: string;
         },
@@ -138,18 +229,18 @@ export function registerAuditCommand(program: Command): void {
       ) => {
         const vaultDir = resolveVaultDir(cmd.optsWithGlobals().vaultDir);
         try {
+          if (options.count && cmd.getOptionValueSource("limit") === "cli") {
+            throw VaultError.invalidInput(
+              "--count counts every row the filters admit and takes no --limit",
+            );
+          }
           const limit = parsePositiveInteger(
             options.limit ?? "50",
             "--limit must be a positive number",
           );
 
-          const since = options.since !== undefined ? new Date(options.since).getTime() : undefined;
-          if (since !== undefined && Number.isNaN(since)) {
-            throw VaultError.invalidInput(
-              "--since must be a valid date (e.g. 2026-07-01 or 2026-07-01T12:00:00Z)",
-            );
-          }
-
+          const since = parseDateOption(options.since, "--since");
+          const until = parseDateOption(options.until, "--until");
           const eventType = parseEventTypeOption(options.event, "--event");
           const excludeEventType = parseEventTypeOption(options.excludeEvent, "--exclude-event");
           if (
@@ -158,18 +249,21 @@ export function registerAuditCommand(program: Command): void {
           ) {
             throw VaultError.invalidInput("--secret: not a secret id");
           }
+          const filters = {
+            secretId: options.secret,
+            eventType,
+            excludeEventType,
+            since,
+            until,
+            ...parsePrincipalOption(options.principal),
+            success: options.failed ? false : undefined,
+          };
 
           const rest = restModeOf(cmd);
           if (rest) {
+            if (options.count) throw restModeUnsupported("audit --count");
             await runRestMode(rest, async (client) => {
-              const events = await client.queryAudit({
-                secretId: options.secret,
-                eventType,
-                excludeEventType,
-                since,
-                limit,
-              });
-              printAuditEvents(events, options.json);
+              printAuditEvents(await client.queryAudit({ ...filters, limit }), options);
             });
             return;
           }
@@ -187,19 +281,15 @@ export function registerAuditCommand(program: Command): void {
               "audit",
             );
 
-            const events = engine.queryAudit(
-              {
-                secretId: options.secret,
-                eventType,
-                excludeEventType,
-                since,
-                limit,
-              },
-              resolved ? auditScopeFromToken(resolved.payload) : undefined,
-              resolved?.caller,
-            );
-
-            printAuditEvents(events, options.json);
+            const scope = resolved ? auditScopeFromToken(resolved.payload) : undefined;
+            if (options.count) {
+              printAuditCounts(engine.countAudit(filters, scope, resolved?.caller), options.json);
+            } else {
+              printAuditEvents(
+                engine.queryAudit({ ...filters, limit }, scope, resolved?.caller),
+                options,
+              );
+            }
           } finally {
             await engine.destroy();
           }

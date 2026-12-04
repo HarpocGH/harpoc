@@ -68,8 +68,9 @@ interface StatusReport {
   }>;
 }
 
-// --runtime-dir is refused on win32 (the owner and mode of a directory cannot be checked there),
-// so `server start --ssh-agent` cannot start on the Windows legs until the named-pipe layout.
+// POSIX: on win32 `server start --ssh-agent` judges the directories by their access lists, each
+// consumer directory named for a local account, and serves a named pipe per consumer, while these
+// rows drive `<consumer>/ssh-agent.sock`.
 describe.skipIf(process.platform === "win32")(
   "the agent socket on the built CLI (server start --ssh-agent, session-bind, ssh-agent status)",
   () => {

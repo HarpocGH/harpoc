@@ -799,7 +799,10 @@ describe("audit_log visibility — failed rows without a secret_id and read rows
     AuditEventType.VAULT_UNLOCK_KEY_REVOKE,
     AuditEventType.VAULT_BACKUP,
   ];
-  const HIDDEN_FROM_SCOPED_READERS: AuditEventType[] = [AuditEventType.VAULT_READ];
+  const HIDDEN_FROM_SCOPED_READERS: AuditEventType[] = [
+    AuditEventType.VAULT_READ,
+    AuditEventType.PROXY_PASS,
+  ];
   const BEYOND_SQL_CEILING = ["id-a", ...Array.from({ length: 40_000 }, (_, i) => `unseen-${i}`)];
 
   function insert(
@@ -836,10 +839,10 @@ describe("audit_log visibility — failed rows without a secret_id and read rows
       .map((event) => event.event_type)
       .sort();
 
-  it("self-check: the three lists classify all 40 audit event types exactly once", () => {
+  it("self-check: the three lists classify all 41 audit event types exactly once", () => {
     const classified = [...HIDDEN_WHEN_FAILED, ...VAULT_LEVEL, ...HIDDEN_FROM_SCOPED_READERS];
-    expect(classified).toHaveLength(40);
-    expect(new Set(classified).size).toBe(40);
+    expect(classified).toHaveLength(41);
+    expect(new Set(classified).size).toBe(41);
     expect([...classified].sort()).toEqual([...Object.values(AuditEventType)].sort());
   });
 
@@ -924,12 +927,108 @@ describe("audit_log visibility — failed rows without a secret_id and read rows
     ).toEqual([AuditEventType.VAULT_UNLOCK]);
   });
 
+  it("a scoped read hides every proxy.pass row, success or failure, and keeps the other rows", () => {
+    insert(AuditEventType.PROXY_PASS, null, true);
+    insert(AuditEventType.PROXY_PASS, null, false);
+    insert(AuditEventType.VAULT_UNLOCK, null, true);
+    for (const visibleSecretIds of [["id-a"], []]) {
+      expect(store.queryAuditLog({ visibleSecretIds }).map((event) => event.event_type)).toEqual([
+        AuditEventType.VAULT_UNLOCK,
+      ]);
+    }
+  });
+
+  it("a visibility list past the SQL variable ceiling (the JS filter) hides every proxy.pass row, success or failure", () => {
+    insert(AuditEventType.PROXY_PASS, null, true);
+    insert(AuditEventType.PROXY_PASS, null, false);
+    insert(AuditEventType.VAULT_UNLOCK, null, true);
+    expect(
+      store
+        .queryAuditLog({ visibleSecretIds: BEYOND_SQL_CEILING })
+        .map((event) => event.event_type),
+    ).toEqual([AuditEventType.VAULT_UNLOCK]);
+  });
+
   it("control: an unscoped read returns the vault.read rows, success and failure", () => {
     insert(AuditEventType.VAULT_READ, null, true);
     insert(AuditEventType.VAULT_READ, null, false);
     expect(store.queryAuditLog().map((event) => [event.event_type, event.success])).toEqual([
       [AuditEventType.VAULT_READ, false],
       [AuditEventType.VAULT_READ, true],
+    ]);
+  });
+
+  const countedByHand = (
+    events: AuditEvent[],
+  ): { event_type: string; succeeded: number; failed: number }[] => {
+    const counts = new Map<string, { event_type: string; succeeded: number; failed: number }>();
+    for (const event of events) {
+      const count = counts.get(event.event_type) ?? {
+        event_type: event.event_type,
+        succeeded: 0,
+        failed: 0,
+      };
+      if (event.success) count.succeeded += 1;
+      else count.failed += 1;
+      counts.set(event.event_type, count);
+    }
+    return [...counts.values()].sort((a, b) => (a.event_type < b.event_type ? -1 : 1));
+  };
+
+  function insertMixedTrail(): void {
+    insertFailedSecretless();
+    for (const type of [...HIDDEN_WHEN_FAILED, ...VAULT_LEVEL, ...HIDDEN_FROM_SCOPED_READERS]) {
+      insert(type, null, true);
+    }
+    for (const type of HIDDEN_FROM_SCOPED_READERS) insert(type, null, false);
+    for (const secretId of ["id-a", "id-b"]) {
+      insert(AuditEventType.SECRET_READ, secretId, true);
+      insert(AuditEventType.SECRET_USE, secretId, false);
+    }
+  }
+
+  it("countAuditLog counts what the listing holds, by event type: scoped on the SQL path and past the SQL variable ceiling, and unscoped", () => {
+    insertMixedTrail();
+    const unscoped = store.countAuditLog();
+    for (const visibleSecretIds of [["id-a"], [], BEYOND_SQL_CEILING]) {
+      const scoped = store.countAuditLog({ visibleSecretIds });
+      expect(scoped).toEqual(countedByHand(store.queryAuditLog({ visibleSecretIds })));
+      expect(scoped).not.toEqual(unscoped);
+    }
+    expect(unscoped).toEqual(countedByHand(store.queryAuditLog()));
+  });
+
+  it("countAuditLog applies a filter beside the scope as the listing does, on both paths", () => {
+    insertMixedTrail();
+    const filters = [
+      { success: false },
+      { eventType: AuditEventType.SECRET_USE },
+      { excludeEventType: AuditEventType.VAULT_UNLOCK },
+    ];
+    for (const visibleSecretIds of [["id-a"], BEYOND_SQL_CEILING]) {
+      for (const filter of filters) {
+        expect(store.countAuditLog({ ...filter, visibleSecretIds })).toEqual(
+          countedByHand(store.queryAuditLog({ ...filter, visibleSecretIds })),
+        );
+      }
+    }
+  });
+
+  it("a scoped reader whose every row is hidden counts none, on both paths; the unscoped reader counts them", () => {
+    for (const type of HIDDEN_FROM_SCOPED_READERS) {
+      insert(type, null, true);
+      insert(type, null, false);
+    }
+    insert(AuditEventType.ACCESS_DENIED, null, false);
+    insert(AuditEventType.SECRET_READ, "id-b", true);
+    for (const visibleSecretIds of [["id-a"], [], BEYOND_SQL_CEILING]) {
+      expect(store.countAuditLog({ visibleSecretIds })).toEqual([]);
+    }
+    expect(store.countAuditLog()).toEqual([
+      { event_type: AuditEventType.ACCESS_DENIED, succeeded: 0, failed: 1 },
+      { event_type: AuditEventType.PROXY_PASS, succeeded: 1, failed: 1 },
+      { event_type: AuditEventType.SECRET_READ, succeeded: 1, failed: 0 },
+      { event_type: AuditEventType.VAULT_READ, succeeded: 1, failed: 1 },
     ]);
   });
 });

@@ -621,6 +621,27 @@ describe.skipIf(GIT === null)(
         }
       }, 60_000);
 
+      it("one proxy.pass row per credential-less probe of git inside a tunnel — the method and the tunnelled origin, never a path — and none for a brokered request", async () => {
+        const probes = (fixture?.requests ?? []).filter(
+          (r) => r.headers.authorization === undefined,
+        );
+        expect(probes.length).toBeGreaterThan(0);
+        const rows = await auditRows(AuditEventType.PROXY_PASS);
+        expect(rows.map((r) => String(r.detail?.["operation"])).sort()).toEqual(
+          probes.map((r) => `${r.method} https://${fixtureHost()}`).sort(),
+        );
+        for (const row of rows) {
+          expect(row).toMatchObject({
+            secret_id: null,
+            principal_id: AGENT,
+            ip_address: "127.0.0.1",
+            success: true,
+          });
+          expect(Object.keys(row.detail ?? {})).toEqual(["operation", "interface"]);
+          expect(row.detail?.["interface"]).toBe("proxy");
+        }
+      }, 60_000);
+
       it("a CONNECT to a host outside the CA's constraints is refused 403 PROXY_CONNECT_DENIED before any contact and leaves one access.denied row", async () => {
         const before = fixture?.requests.length;
         const rowsBefore = (await auditRows(AuditEventType.SECRET_USE)).length;

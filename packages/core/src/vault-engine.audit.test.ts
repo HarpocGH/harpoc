@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallerContext, PrincipalType } from "@harpoc/shared";
 import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
+import type { AuditCounts, DecryptedAuditEvent } from "./audit/audit-query.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
 import type { VaultEngineOptions } from "./vault-engine.js";
@@ -591,6 +592,120 @@ describe("the trail's own reads write their vault.read row", () => {
     expect(JSON.stringify(row?.detail).includes(secretId)).toBe(false);
   });
 
+  it("countAudit writes one row after the read: vault.read, the caller's principal, operation audit_count, count the total; the total does not hold it", () => {
+    const before = rowCount();
+
+    const counts = engine.countAudit(undefined, undefined, READER);
+
+    expect(counts.total).toBe(before);
+    expect(rowCount()).toBe(before + 1);
+    const [row] = engine.queryAudit({ eventType: AuditEventType.VAULT_READ });
+    expect(row).toMatchObject({
+      event_type: AuditEventType.VAULT_READ,
+      secret_id: null,
+      principal_type: "agent",
+      principal_id: "agent-1",
+      ip_address: "127.0.0.1",
+      success: true,
+    });
+    expect(row?.detail).toEqual({ operation: "audit_count", count: before, interface: "rest" });
+  });
+
+  it("countAudit records every filter as the listing records them, a limit not among them", async () => {
+    const secretId = await engine.resolveSecretId("secret://finance/ledger");
+
+    const counts = engine.countAudit(
+      {
+        secretId,
+        eventType: AuditEventType.SECRET_CREATE,
+        excludeEventType: AuditEventType.VAULT_READ,
+        principalType: "agent",
+        principalId: "payroll-reader",
+        since: 1,
+        until: Date.now() + 60_000,
+        success: false,
+        limit: 3,
+      },
+      undefined,
+      READER,
+    );
+
+    const [row] = engine.queryAudit({ eventType: AuditEventType.VAULT_READ });
+    expect(row?.detail).toEqual({
+      operation: "audit_count",
+      event_type: "secret.create",
+      exclude_event_type: "vault.read",
+      principal_type: "agent",
+      principal_id: true,
+      secret_id: true,
+      since: true,
+      until: true,
+      success: false,
+      count: counts.total,
+      interface: "rest",
+    });
+    expect(JSON.stringify(row?.detail).includes(secretId)).toBe(false);
+  });
+
+  it("a limit in countAudit's options is ignored: the counts cover every row the filters admit", () => {
+    const options = { excludeEventType: AuditEventType.VAULT_READ };
+
+    const all = engine.countAudit(options);
+    const limited = engine.countAudit({ ...options, limit: 1 });
+
+    expect(all.total).toBeGreaterThan(1);
+    expect(limited).toEqual(all);
+  });
+
+  const countedByHand = (events: DecryptedAuditEvent[]): AuditCounts => {
+    const byEvent = new Map<string, AuditCounts["by_event"][number]>();
+    for (const event of events) {
+      const count = byEvent.get(event.event_type) ?? {
+        event_type: event.event_type,
+        succeeded: 0,
+        failed: 0,
+      };
+      if (event.success) count.succeeded += 1;
+      else count.failed += 1;
+      byEvent.set(event.event_type, count);
+    }
+    return {
+      total: events.length,
+      by_event: [...byEvent.values()].sort((a, b) => (a.event_type < b.event_type ? -1 : 1)),
+    };
+  };
+
+  it("countAudit equals the listing grouped by hand, unscoped and for a scoped reader, which counts less", async () => {
+    await expect(engine.getSecretValue("secret://no-such-secret")).rejects.toMatchObject({
+      code: ErrorCode.SECRET_NOT_FOUND,
+    });
+    const options = { excludeEventType: AuditEventType.VAULT_READ };
+    const scope = { project: "finance" };
+
+    const unscoped = engine.countAudit(options, undefined, UNSCOPED);
+    expect(unscoped).toEqual(countedByHand(engine.queryAudit(options, undefined, UNSCOPED)));
+
+    const scoped = engine.countAudit({}, scope, READER);
+    expect(scoped).toEqual(countedByHand(engine.queryAudit({}, scope, READER)));
+    expect(scoped.total).toBeGreaterThan(0);
+    expect(scoped.total).toBeLessThan(unscoped.total);
+    expect(scoped.by_event.map((count) => count.event_type)).not.toContain(
+      AuditEventType.VAULT_READ,
+    );
+  });
+
+  it("a scoped reader whose every row is hidden counts zero, the unscoped reader does not; an empty trail counts zero", () => {
+    engine.queryAudit({}, undefined, UNSCOPED);
+    const reads = { eventType: AuditEventType.VAULT_READ };
+
+    expect(engine.countAudit(reads, { project: "finance" }, READER)).toEqual({
+      total: 0,
+      by_event: [],
+    });
+    expect(engine.countAudit(reads, undefined, UNSCOPED).total).toBeGreaterThan(0);
+    expect(engine.countAudit({ until: 1 })).toEqual({ total: 0, by_event: [] });
+  });
+
   it("verifyAuditChain writes audit_verify before the walk: checked counts it, the tail is that row, no audit_anchor row", () => {
     const before = rowCount();
 
@@ -636,6 +751,7 @@ describe("the trail's own reads write their vault.read row", () => {
 
   it.each([
     ["queryAudit", () => engine.queryAudit({ limit: 5 }, undefined, READER)],
+    ["countAudit", () => engine.countAudit({}, { project: "finance" }, READER)],
     ["verifyAuditChain", () => engine.verifyAuditChain(undefined, READER)],
     ["getAuditChainTail", () => engine.getAuditChainTail(READER)],
   ])(

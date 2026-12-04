@@ -156,6 +156,7 @@ import { AuditLogger } from "./audit/audit-logger.js";
 import { AuditQuery } from "./audit/audit-query.js";
 import type {
   AuditChainVerification,
+  AuditCounts,
   AuditQueryOptions,
   DecryptedAuditEvent,
 } from "./audit/audit-query.js";
@@ -7059,17 +7060,38 @@ export class VaultEngine {
    * engine throws `VAULT_LOCKED` from here instead.
    */
   auditProxyRefusal(caller: CallerContext | undefined, operation: string, code: ErrorCode): void {
+    this.auditProxyRow(AuditEventType.ACCESS_DENIED, caller, operation, false, {
+      error: code,
+      reason: "proxy",
+      ...callerInterfaceDetail(caller),
+    });
+  }
+
+  /**
+   * The `proxy.pass` row of what the egress proxy lets leave without a secret:
+   * failed where `error` is given. A sealed engine throws `VAULT_LOCKED` from
+   * here instead.
+   */
+  auditProxyPass(caller: CallerContext | undefined, operation: string, error?: ErrorCode): void {
+    this.auditProxyRow(AuditEventType.PROXY_PASS, caller, operation, error === undefined, {
+      ...callerInterfaceDetail(caller),
+      ...(error === undefined ? {} : { error }),
+    });
+  }
+
+  private auditProxyRow(
+    eventType: AuditEventType,
+    caller: CallerContext | undefined,
+    operation: string,
+    success: boolean,
+    detail: Record<string, unknown>,
+  ): void {
     const s = this.assertUnlocked();
     s.auditLogger.log({
-      eventType: AuditEventType.ACCESS_DENIED,
+      eventType,
       ...callerColumns(caller),
-      detail: {
-        operation: operation.slice(0, MAX_PROXY_REFUSAL_OPERATION_CHARS),
-        error: code,
-        reason: "proxy",
-        ...callerInterfaceDetail(caller),
-      },
-      success: false,
+      detail: { operation: operation.slice(0, MAX_PROXY_REFUSAL_OPERATION_CHARS), ...detail },
+      success,
       sessionId: this.sessionId ?? undefined,
     });
   }
@@ -7630,8 +7652,9 @@ export class VaultEngine {
    * can no longer read every secret's audit detail — nor use `secret_id` as a
    * targeted oracle. Rows without a `secret_id` (vault lifecycle, token
    * issuance, server start) stay visible, except a failed row of a per-secret
-   * event type or `access.denied`, whose detail may name a handle, and a
-   * `vault.read` row.
+   * event type or `access.denied`, whose detail may name a handle; no row of a
+   * type in the store's `HIDDEN_FROM_SCOPED_READER_TYPES` is visible to a
+   * scoped token.
    *
    * The visibility filter is applied inside the query, ahead of `limit`, so a
    * scoped token gets up to `limit` rows it may see. An absent scope is the
@@ -7643,39 +7666,69 @@ export class VaultEngine {
     caller?: CallerContext,
   ): DecryptedAuditEvent[] {
     const s = this.assertUnlocked();
-    let page: DecryptedAuditEvent[];
-    if (!scope || (scope.project === undefined && !scope.secrets?.length)) {
-      page = s.auditQuery.query(options);
-    } else {
-      const visible = s.secretManager
-        .listSecretsWithIds()
-        .filter(
-          (entry) =>
-            (scope.project === undefined || entry.info.project === scope.project) &&
-            matchesSecretNameScope(entry.info.name, scope.secrets),
-        )
-        .map((entry) => entry.id);
-      page = s.auditQuery.query({ ...options, visibleSecretIds: visible });
-    }
-
-    this.auditVaultRead(s, caller, {
-      operation: "audit_query",
-      ...auditQueryFilters(options),
-      count: page.length,
-    });
+    const page = s.auditQuery.query(this.scopedAuditOptions(s, options, scope));
+    this.auditTrailRead(s, caller, "audit_query", options, page.length);
     return page;
   }
 
   /**
-   * Record a server start in the tamper-evident trail — one row per process
-   * or listener start on every transport. The stdio MCP
-   * server writes it before its guard and server are constructed: the waiver
-   * (`tokenless: true`), the token-bearing start (`tokenless: false` plus the
-   * launch token's `subject`) and the refused start (`success: false` with
-   * the refusal code). The MCP Streamable HTTP and REST listeners write it
-   * once per listener with the bound `port` and `host`, never per session; a
-   * consumer's ssh-agent socket once per socket with its `consumer`
-   * (`tokenless: true` — the ssh-agent protocol carries no token).
+   * Count what `queryAudit` would list for the same options, scope and caller, every row the
+   * filters admit: a `limit` is ignored and no detail is read. Its `vault.read` row is written
+   * after the read, so the total does not hold it.
+   */
+  countAudit(
+    options?: AuditQueryOptions,
+    scope?: AuditVisibilityScope,
+    caller?: CallerContext,
+  ): AuditCounts {
+    const s = this.assertUnlocked();
+    const counts = s.auditQuery.count(this.scopedAuditOptions(s, options, scope));
+    this.auditTrailRead(s, caller, "audit_count", { ...options, limit: undefined }, counts.total);
+    return counts;
+  }
+
+  /** The options with the secrets a scoped reader may see; an absent or empty scope restricts nothing. */
+  private scopedAuditOptions(
+    s: UnlockedState,
+    options: AuditQueryOptions | undefined,
+    scope: AuditVisibilityScope | undefined,
+  ): AuditQueryOptions | undefined {
+    if (!scope || (scope.project === undefined && !scope.secrets?.length)) return options;
+    const visible = s.secretManager
+      .listSecretsWithIds()
+      .filter(
+        (entry) =>
+          (scope.project === undefined || entry.info.project === scope.project) &&
+          matchesSecretNameScope(entry.info.name, scope.secrets),
+      )
+      .map((entry) => entry.id);
+    return { ...options, visibleSecretIds: visible };
+  }
+
+  /** A trail query's `vault.read` row: its operation, its filters, and the rows it read. */
+  private auditTrailRead(
+    s: UnlockedState,
+    caller: CallerContext | undefined,
+    operation: "audit_query" | "audit_count",
+    options: AuditQueryOptions | undefined,
+    count: number,
+  ): void {
+    this.auditVaultRead(s, caller, { operation, ...auditQueryFilters(options), count });
+  }
+
+  /**
+   * Record a server start in the tamper-evident trail — one row per stdio
+   * server start, per listener (a `proxy.sock` aside) and per trusted uid.
+   * The stdio MCP server writes it before its guard and server are
+   * constructed: the waiver (`tokenless: true`), the token-bearing start
+   * (`tokenless: false` plus the launch token's `subject`) and the refused
+   * start (`success: false` with the refusal code). The MCP Streamable HTTP,
+   * REST and egress proxy TCP listeners write it once per listener with the
+   * bound `port` and `host`, never per session; a consumer's ssh-agent socket
+   * once per socket with its `consumer` (`tokenless: true` — the ssh-agent
+   * protocol carries no token). The egress proxy writes one more per trusted
+   * socket, with its `consumer`, and per trusted uid, with its `consumer`, the
+   * `uid` and the TCP listener's `port` and `host` (both `tokenless: true`).
    *
    * Deliberately unattributed (NULL principal columns, `vault.unlock` shape):
    * a server start is a process-level event, not a requesting principal's
@@ -7696,6 +7749,7 @@ export class VaultEngine {
     port?: number;
     host?: string;
     consumer?: string;
+    uid?: number;
     success?: false;
     error?: ErrorCode;
   }): void {
@@ -7710,6 +7764,7 @@ export class VaultEngine {
         ...(options.port !== undefined ? { port: options.port } : {}),
         ...(options.host !== undefined ? { host: options.host } : {}),
         ...(options.consumer !== undefined ? { consumer: options.consumer } : {}),
+        ...(options.uid !== undefined ? { uid: options.uid } : {}),
         ...(options.error ? { error: options.error } : {}),
       },
       success: options.success ?? true,

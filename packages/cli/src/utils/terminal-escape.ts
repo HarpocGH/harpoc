@@ -31,16 +31,22 @@ export function escapeForTerminal(
 }
 
 /**
- * `JSON.stringify(data, null, 2)` for a terminal: every code point of `escapeForTerminal`'s
- * classes that JSON leaves raw (U+007F–U+009F, format characters, the line and paragraph
- * separators, space separators but the space, private-use and unassigned code points) as `\uXXXX`
- * per UTF-16 unit, so the output parses to the same value.
+ * A JSON text for a terminal: every code point of `escapeForTerminal`'s classes that JSON leaves
+ * raw (U+007F–U+009F, format characters, the line and paragraph separators, space separators but
+ * the space, private-use and unassigned code points) as `\uXXXX` per UTF-16 unit, so the text
+ * parses to the same value; no backslash is doubled. JSON escapes the C0 controls and an unpaired
+ * surrogate itself.
  */
-export function jsonForTerminal(data: Record<string, unknown>): string {
-  return JSON.stringify(data, null, 2).replace(LEFT_RAW_BY_JSON, (char) =>
+export function jsonTextForTerminal(json: string): string {
+  return json.replace(LEFT_RAW_BY_JSON, (char) =>
     Array.from(
       { length: char.length },
       (_, i) => `\\u${char.charCodeAt(i).toString(16).padStart(4, "0")}`,
     ).join(""),
   );
+}
+
+/** `JSON.stringify(data, null, 2)` for a terminal, through `jsonTextForTerminal`. */
+export function jsonForTerminal(data: Record<string, unknown>): string {
+  return jsonTextForTerminal(JSON.stringify(data, null, 2));
 }

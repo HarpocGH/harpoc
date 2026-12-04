@@ -27,9 +27,9 @@ export class RateLimiter {
   }
 
   checkGlobal(): void {
-    this.refill(this.globalBucket, this.globalLimit);
+    const now = this.refill(this.globalBucket, this.globalLimit);
     if (this.globalBucket.tokens <= 0) {
-      throw new VaultError(ErrorCode.RATE_LIMIT_EXCEEDED, "Global rate limit exceeded");
+      throw refusal("Global rate limit exceeded", this.globalBucket, this.globalLimit, now);
     }
     this.globalBucket.tokens--;
   }
@@ -41,9 +41,9 @@ export class RateLimiter {
       bucket = { tokens: limit, lastRefill: Date.now() };
       this.secretBuckets.set(secretId, bucket);
     }
-    this.refill(bucket, limit);
+    const now = this.refill(bucket, limit);
     if (bucket.tokens <= 0) {
-      throw new VaultError(ErrorCode.RATE_LIMIT_EXCEEDED, "Per-secret rate limit exceeded");
+      throw refusal("Per-secret rate limit exceeded", bucket, limit, now);
     }
     bucket.tokens--;
   }
@@ -54,7 +54,7 @@ export class RateLimiter {
     if (secretId) this.checkSecret(secretId, isUseSecret);
   }
 
-  private refill(bucket: Bucket, limit: number): void {
+  private refill(bucket: Bucket, limit: number): number {
     const now = Date.now();
     const elapsed = now - bucket.lastRefill;
     const tokensToAdd = Math.floor((elapsed / 60_000) * limit);
@@ -79,5 +79,28 @@ export class RateLimiter {
         }
       }
     }
+    return now;
   }
+}
+
+/**
+ * A spent bucket's refusal. `retry_after_ms` is the time to its next token: the
+ * refill adds one `60_000 / limit` ms after the bucket's last refill.
+ */
+function refusal(message: string, bucket: Bucket, limit: number, now: number): VaultError {
+  return new VaultError(ErrorCode.RATE_LIMIT_EXCEEDED, message, {
+    retry_after_ms: Math.max(1, Math.ceil(bucket.lastRefill + 60_000 / limit - now)),
+  });
+}
+
+/**
+ * The whole seconds a `retry-after` field names for a refusal that carries
+ * `retry_after_ms` (the limiter's, a lockout's): rounded up, at least 1;
+ * `undefined` for any other error.
+ */
+export function retryAfterSeconds(err: unknown): number | undefined {
+  if (!(err instanceof VaultError)) return undefined;
+  const retryAfterMs = err.details?.retry_after_ms;
+  if (typeof retryAfterMs !== "number" || !Number.isFinite(retryAfterMs)) return undefined;
+  return Math.max(1, Math.ceil(retryAfterMs / 1000));
 }

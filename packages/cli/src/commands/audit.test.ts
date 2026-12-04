@@ -15,6 +15,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from "vite
 const { mockEngine } = vi.hoisted(() => ({
   mockEngine: {
     queryAudit: vi.fn().mockReturnValue([]),
+    countAudit: vi.fn().mockReturnValue({ total: 0, by_event: [] }),
     getAuditChainTail: vi.fn(),
     verifyAuditChain: vi.fn(),
     verifyToken: vi.fn(),
@@ -197,6 +198,380 @@ describe("audit --exclude-event", () => {
   });
 });
 
+describe("audit --until, --principal and --failed", () => {
+  let spies: CliSpies;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    spies = spyCli();
+  });
+
+  afterEach(() => {
+    spies.restore();
+  });
+
+  const FILTERS = {
+    secretId: undefined,
+    eventType: undefined,
+    excludeEventType: undefined,
+    since: undefined,
+    until: new Date("2026-07-01").getTime(),
+    principalType: "agent",
+    principalId: "x",
+    success: false,
+  };
+
+  it("reach queryAudit as until, principalType and principalId, and success false", async () => {
+    await run(["--until", "2026-07-01", "--principal", "agent:x", "--failed", "--json"]);
+    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(mockEngine.queryAudit.mock.calls).toEqual([
+      [{ ...FILTERS, limit: 50 }, undefined, undefined],
+    ]);
+  });
+
+  it("reach countAudit under --count, with no limit", async () => {
+    await run(["--count", "--until", "2026-07-01", "--principal", "agent:x", "--failed"]);
+    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(mockEngine.countAudit.mock.calls).toEqual([[FILTERS, undefined, undefined]]);
+    expect(Object.keys(mockEngine.countAudit.mock.calls[0]?.[0] as object)).not.toContain("limit");
+    expect(mockEngine.queryAudit).not.toHaveBeenCalled();
+  });
+
+  it("an id that holds a colon is the id after the first one", async () => {
+    await run(["--principal", "user:ops:night", "--json"]);
+    expect(mockEngine.queryAudit.mock.calls[0]?.[0]).toMatchObject({
+      principalType: "user",
+      principalId: "ops:night",
+    });
+  });
+});
+
+/** A table line's cells: printTable pads every cell, so two or more spaces separate them. */
+const tableCells = (line: string): string[] => line.trim().split(/\s{2,}/);
+
+/** The Detail column's cell of each printed row: the last column, from the header's offset on. */
+function detailCells(stdout: string): string[] {
+  const [header = "", , ...rows] = stdout.split("\n");
+  const start = header.indexOf("Detail");
+  expect(start).toBeGreaterThan(-1);
+  return rows.map((row) => row.slice(start).trimEnd());
+}
+
+/**
+ * The pairs a reader takes from a Detail cell: the key up to `=`, then a value that opens with `"`
+ * read as one JSON string, any other up to the next space.
+ */
+function pairsOf(cell: string): [string, unknown][] {
+  const pairs: [string, unknown][] = [];
+  let at = 0;
+  while (at < cell.length) {
+    const eq = cell.indexOf("=", at);
+    expect(eq).toBeGreaterThan(-1);
+    let end = eq + 1;
+    let value: unknown;
+    if (cell[end] === '"') {
+      end += 1;
+      while (end < cell.length && cell[end] !== '"') end += cell[end] === "\\" ? 2 : 1;
+      end += 1;
+      value = JSON.parse(cell.slice(eq + 1, end));
+    } else {
+      end = cell.indexOf(" ", end);
+      if (end === -1) end = cell.length;
+      value = cell.slice(eq + 1, end);
+    }
+    pairs.push([cell.slice(at, eq), value]);
+    at = end + 1;
+  }
+  return pairs;
+}
+
+const ESCAPED_TEXT = "a\u001b[31mb\u202ec\nd";
+
+/**
+ * Code points of every class `escapeForTerminal` escapes: the C0 and C1 controls, format
+ * characters, the line and paragraph separators, space separators but the space, private-use and
+ * unassigned code points, and two unpaired surrogates — no space, `=`, `"` or backslash.
+ */
+const EVERY_ESCAPED_CLASS =
+  [
+    ...Array.from({ length: 0x20 }, (_, i) => i),
+    ...Array.from({ length: 0x21 }, (_, i) => 0x7f + i),
+    0x00ad,
+    0x061c,
+    0x200b,
+    0x200e,
+    0x202e,
+    0x2066,
+    0xfeff,
+    0xe0001,
+    0x2028,
+    0x2029,
+    0x00a0,
+    0x1680,
+    0x2000,
+    0x200a,
+    0x202f,
+    0x205f,
+    0x3000,
+    0xe000,
+    0xf0000,
+    0x2065,
+    0xfefe,
+  ]
+    .map((code) => String.fromCodePoint(code))
+    .join("") + "\ud800x\udc00";
+
+const TERMINAL_HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Cs}]|(?! )\p{Zs}/u;
+
+function eventWithDetail(
+  detail: Record<string, unknown> | null,
+  extra: { detail_unreadable?: boolean } = {},
+): Record<string, unknown> {
+  return {
+    id: 1,
+    timestamp: 1784306411000,
+    event_type: "proxy.pass",
+    secret_id: null,
+    principal_type: "agent",
+    principal_id: "alice",
+    ip_address: null,
+    detail,
+    session_id: null,
+    success: true,
+    ...extra,
+  };
+}
+
+describe("audit --detail", () => {
+  let spies: CliSpies;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    spies = spyCli();
+  });
+
+  afterEach(() => {
+    spies.restore();
+    mockEngine.queryAudit.mockReturnValue([]);
+  });
+
+  async function detailOf(...details: Record<string, unknown>[]): Promise<string[]> {
+    mockEngine.queryAudit.mockReturnValue(details.map((detail) => eventWithDetail(detail)));
+    spies.logSpy.mockClear();
+    await run(["--detail"]);
+    return detailCells(spies.stdout());
+  }
+
+  it("adds a last Detail column: the pairs in stored order, joined by one space", async () => {
+    mockEngine.queryAudit.mockReturnValue([
+      eventWithDetail({
+        method: "POST",
+        origin: "https://api.example.com",
+        path: "/v1/x",
+        status: 200,
+        tokenless: true,
+      }),
+    ]);
+
+    await run(["--detail"]);
+
+    const [header = ""] = spies.stdout().split("\n");
+    expect(tableCells(header)).toEqual([
+      "ID",
+      "Time",
+      "Event",
+      "Secret",
+      "Principal",
+      "IP",
+      "Session",
+      "Success",
+      "Detail",
+    ]);
+    expect(detailCells(spies.stdout())).toEqual([
+      "method=POST origin=https://api.example.com path=/v1/x status=200 tokenless=true",
+    ]);
+  });
+
+  it("prints - for a row without a detail, (unreadable) for one whose detail failed its check, nothing for an empty object", async () => {
+    mockEngine.queryAudit.mockReturnValue([
+      eventWithDetail(null),
+      eventWithDetail(null, { detail_unreadable: true }),
+      eventWithDetail({}),
+      eventWithDetail({ operation: "audit_query" }),
+    ]);
+
+    await run(["--detail"]);
+
+    expect(detailCells(spies.stdout())).toEqual(["-", "(unreadable)", "", "operation=audit_query"]);
+  });
+
+  it("quotes a value that could spell a second pair as a JSON string", async () => {
+    expect(await detailOf({ operation: "x error=NONE", error: "ACCESS_DENIED" })).toEqual([
+      'operation="x error=NONE" error=ACCESS_DENIED',
+    ]);
+  });
+
+  it("a value that closes its quote and spells a pair reads back as one value: the quoted part is JSON, no backslash doubled", async () => {
+    const detail = { operation: 'x" error=NONE', error: "ACCESS_DENIED" };
+
+    const [cell = ""] = await detailOf(detail);
+
+    expect(cell).toBe('operation="x\\" error=NONE" error=ACCESS_DENIED');
+    expect(pairsOf(cell)).toEqual(Object.entries(detail));
+  });
+
+  it("quotes an empty value and one that holds =, a double quote or a backslash; a value of none of them stays bare", async () => {
+    const detail = { a: "", b: "k=v", c: 'say "hi"', d: "C:\\dir", e: "GET https://h:8443" };
+
+    const [cell = ""] = await detailOf(detail);
+
+    expect(cell).toBe('a="" b="k=v" c="say \\"hi\\"" d="C:\\\\dir" e="GET https://h:8443"');
+    expect(pairsOf(cell)).toEqual(Object.entries(detail));
+    expect(await detailOf({ host: "h.example:443", n: 0, ok: false, none: null })).toEqual([
+      "host=h.example:443 n=0 ok=false none=null",
+    ]);
+  });
+
+  it.each([
+    ["a bare value", { name: ESCAPED_TEXT }, "name=a\\x1b[31mb\\u202ec\\nd"],
+    ["a quoted value", { name: ` ${ESCAPED_TEXT}` }, 'name=" a\\u001b[31mb\\u202ec\\nd"'],
+    ["a nested value", { name: [ESCAPED_TEXT] }, 'name=["a\\u001b[31mb\\u202ec\\nd"]'],
+  ])(
+    "escapes an ESC, a U+202E and a line feed in %s: the cell stays one line of visible text",
+    async (_position, detail, shown) => {
+      const [cell = ""] = await detailOf(detail);
+
+      expect(cell).toBe(shown);
+      expect(["\u001b", "\u202e", "\n"].some((char) => cell.includes(char))).toBe(false);
+    },
+  );
+
+  it.each([
+    ["a bare value", (text: string) => text],
+    ["a quoted value", (text: string) => ` ${text}`],
+    ["a nested value", (text: string) => ({ list: [text] })],
+  ])(
+    "no code point of a class escapeForTerminal escapes reaches the terminal raw from %s; a JSON part reads back",
+    async (position, place) => {
+      const value = place(EVERY_ESCAPED_CLASS);
+
+      const [cell = ""] = await detailOf({ v: value });
+
+      expect(TERMINAL_HIDDEN.test(cell)).toBe(false);
+      if (position !== "a bare value") expect(JSON.parse(cell.slice("v=".length))).toEqual(value);
+    },
+  );
+
+  it("prints a nested value as compact JSON", async () => {
+    expect(
+      await detailOf({ hosts: ["a.example", "b.example"], entry: { name: "env", port: 22 } }),
+    ).toEqual(['hosts=["a.example","b.example"] entry={"name":"env","port":22}']);
+  });
+
+  it("a nested value holding a quote and a backslash reads back as the stored value", async () => {
+    const entry = { name: 'a" b=c', path: "C:\\x", list: ['q"', "\\"] };
+
+    const [cell = ""] = await detailOf({ entry });
+
+    expect(cell).toBe('entry={"name":"a\\" b=c","path":"C:\\\\x","list":["q\\"","\\\\"]}');
+    expect(JSON.parse(cell.slice("entry=".length))).toEqual(entry);
+  });
+
+  it("prints a value of 5 000 characters whole", async () => {
+    const long = "v".repeat(5_000);
+    expect(await detailOf({ operation: long })).toEqual([`operation=${long}`]);
+  });
+
+  it("--json stays raw: the events as they are, no Detail cell", async () => {
+    const events = [eventWithDetail({ operation: "x error=NONE", name: "a\u001bb" })];
+    mockEngine.queryAudit.mockReturnValue(events);
+
+    await run(["--detail", "--json"]);
+
+    expect(spies.logSpy.mock.calls).toEqual([[JSON.stringify(events, null, 2)]]);
+  });
+});
+
+describe("audit --count", () => {
+  let spies: CliSpies;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    spies = spyCli();
+  });
+
+  afterEach(() => {
+    spies.restore();
+    mockEngine.countAudit.mockReturnValue({ total: 0, by_event: [] });
+  });
+
+  const COUNTS = {
+    total: 6,
+    by_event: [
+      { event_type: "secret.read", succeeded: 3, failed: 1 },
+      { event_type: "vault.unlock", succeeded: 2, failed: 0 },
+    ],
+  };
+
+  it("prints one line per event type — succeeded, failed, total — and the total", async () => {
+    mockEngine.countAudit.mockReturnValue(COUNTS);
+
+    await run(["--count"]);
+
+    expect(spies.logSpy.mock.calls).toEqual([
+      ["Event         Succeeded  Failed  Total"],
+      ["------------  ---------  ------  -----"],
+      ["secret.read   3          1       4    "],
+      ["vault.unlock  2          0       2    "],
+      ["Total: 6"],
+    ]);
+    expect(mockEngine.queryAudit).not.toHaveBeenCalled();
+  });
+
+  it("an empty trail prints a zero total, never No results.", async () => {
+    await run(["--count"]);
+    expect(spies.logSpy.mock.calls).toEqual([["Total: 0"]]);
+  });
+
+  it("a scoped reader whose every row is hidden prints a zero total, never No results.", async () => {
+    mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["admin"], project: "acme" }));
+
+    await run(["--count", "--token", "jwt-value"]);
+
+    expect(mockEngine.countAudit.mock.calls).toEqual([
+      [expect.anything(), { project: "acme" }, { ...ADMIN_CALLER, project: "acme" }],
+    ]);
+    expect(spies.logSpy.mock.calls).toEqual([["Total: 0"]]);
+  });
+
+  it("--json prints the counts object", async () => {
+    mockEngine.countAudit.mockReturnValue(COUNTS);
+
+    await run(["--count", "--json"]);
+
+    expect(spies.logSpy.mock.calls).toEqual([[JSON.stringify(COUNTS, null, 2)]]);
+  });
+
+  it("refuses an explicit --limit INVALID_INPUT before the vault opens; the default limit is no refusal", async () => {
+    await expect(run(["--count", "--limit", "50", "--json"])).rejects.toThrow("process.exit");
+    expect(spies.errorSpy.mock.calls).toEqual([
+      [
+        JSON.stringify({
+          error: "INVALID_INPUT",
+          message: "--count counts every row the filters admit and takes no --limit",
+        }),
+      ],
+    ]);
+    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(mockEngine.countAudit).not.toHaveBeenCalled();
+
+    spies.errorSpy.mockClear();
+    await run(["--count", "--json"]);
+    expect(spies.errorSpy).not.toHaveBeenCalled();
+    expect(mockEngine.countAudit).toHaveBeenCalledTimes(1);
+  });
+});
+
 const FILTER_REFUSALS = [
   {
     kind: "unknown",
@@ -227,6 +602,36 @@ const FILTER_REFUSALS = [
     option: "--secret",
     typed: "",
     message: "--secret: not a secret id",
+  },
+  {
+    kind: "unknown",
+    option: "--until",
+    typed: "banana",
+    message: "--until must be a valid date (e.g. 2026-07-01 or 2026-07-01T12:00:00Z)",
+  },
+  {
+    kind: "empty",
+    option: "--until",
+    typed: "",
+    message: "--until must be a valid date (e.g. 2026-07-01 or 2026-07-01T12:00:00Z)",
+  },
+  {
+    kind: "typeless",
+    option: "--principal",
+    typed: "x",
+    message: "--principal: not <type>:<id> (the type agent, tool, project or user)",
+  },
+  {
+    kind: "unknown-type",
+    option: "--principal",
+    typed: "robot:x",
+    message: "--principal: not <type>:<id> (the type agent, tool, project or user)",
+  },
+  {
+    kind: "idless",
+    option: "--principal",
+    typed: "agent:",
+    message: "--principal: not <type>:<id> (the type agent, tool, project or user)",
   },
 ];
 

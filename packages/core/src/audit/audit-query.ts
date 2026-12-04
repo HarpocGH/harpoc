@@ -2,7 +2,7 @@ import type { AuditEvent, AuditEventType, PrincipalType } from "@harpoc/shared";
 import { AAD_AUDIT_DETAIL_V2 } from "@harpoc/shared";
 import { decrypt } from "../crypto/aes-gcm.js";
 import { wipeBuffer } from "../crypto/random.js";
-import type { AuditFilter, SqliteStore } from "../storage/sqlite-store.js";
+import type { AuditEventCount, AuditFilter, SqliteStore } from "../storage/sqlite-store.js";
 import {
   AUDIT_CHAIN_GENESIS_BYTES,
   auditHmacEqual,
@@ -62,6 +62,26 @@ export interface AuditQueryOptions {
   visibleSecretIds?: string[];
 }
 
+/** Every row a query's filters admit, counted: the total, and each event type's rows by outcome, sorted by `event_type`. */
+export interface AuditCounts {
+  total: number;
+  by_event: AuditEventCount[];
+}
+
+function auditFilter(options: AuditQueryOptions | undefined): Omit<AuditFilter, "limit"> {
+  return {
+    secretId: options?.secretId,
+    eventType: options?.eventType,
+    excludeEventType: options?.excludeEventType,
+    since: options?.since,
+    until: options?.until,
+    success: options?.success,
+    principalType: options?.principalType,
+    principalId: options?.principalId,
+    visibleSecretIds: options?.visibleSecretIds,
+  };
+}
+
 /**
  * Queries audit log entries and decrypts their detail fields.
  */
@@ -72,21 +92,17 @@ export class AuditQuery {
   ) {}
 
   query(options?: AuditQueryOptions): DecryptedAuditEvent[] {
-    const filter: AuditFilter = {
-      secretId: options?.secretId,
-      eventType: options?.eventType,
-      excludeEventType: options?.excludeEventType,
-      since: options?.since,
-      until: options?.until,
-      limit: options?.limit,
-      success: options?.success,
-      principalType: options?.principalType,
-      principalId: options?.principalId,
-      visibleSecretIds: options?.visibleSecretIds,
-    };
-
-    const events = this.store.queryAuditLog(filter);
+    const events = this.store.queryAuditLog({ ...auditFilter(options), limit: options?.limit });
     return events.map((event) => this.decryptEvent(event));
+  }
+
+  /** What `query` lists for the options without a limit, counted per event type; nothing is decrypted. */
+  count(options?: AuditQueryOptions): AuditCounts {
+    const byEvent = this.store.countAuditLog(auditFilter(options));
+    return {
+      total: byEvent.reduce((sum, count) => sum + count.succeeded + count.failed, 0),
+      by_event: byEvent,
+    };
   }
 
   /** The newest row's link — the anchorable tail — or null when the log is empty or its last row carries no link. */

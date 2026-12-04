@@ -1,13 +1,21 @@
 // Proxy
 export { createEgressProxy } from "./proxy.js";
-export type { EgressProxy, EgressProxyOptions, ProxyEngine } from "./proxy.js";
+export type { EgressProxy, EgressProxyOptions, ProxyEngine, ProxyServed } from "./proxy.js";
 export { RefusalBudget } from "./refusal-budget.js";
+
+// The peer's uid
+export { clientSocketLine, createPeerUidLookup } from "./peer-uid.js";
+export type { PeerUidLookup, TcpPair } from "./peer-uid.js";
 
 // CONNECT mode
 export { DEFAULT_LEAF_CACHE_SIZE, DEFAULT_LEAF_TTL_MS, createLeafCache } from "./ca.js";
 export type { LeafCache, LeafCacheOptions, LeafIssuer, ProxyCaOptions } from "./ca.js";
 export { CONNECT_ESTABLISHED, parseConnectTarget } from "./connect.js";
 export type { ConnectTargetParse } from "./connect.js";
+
+// Blind tunnels
+export { parsePassConnectEntry, passConnectAdmits } from "./pass-connect.js";
+export type { PassConnectEntry, PassConnectSpec } from "./pass-connect.js";
 
 // Placeholders
 export { findPlaceholder, parsePlaceholder } from "./placeholder.js";

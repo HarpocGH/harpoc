@@ -22,7 +22,11 @@ import { createEgressProxy } from "./proxy.js";
 import type { EgressProxy } from "./proxy.js";
 import { SECRET_VALUE, TOKENS, engineDouble } from "./__fixtures__/engine-double.js";
 import type { EngineDouble } from "./__fixtures__/engine-double.js";
-import { PROXY_CLIENT_TIMEOUT_MS, proxyRequest } from "./__fixtures__/proxy-client.js";
+import {
+  PROXY_CLIENT_TIMEOUT_MS,
+  proxyRequest,
+  socketAccepts,
+} from "./__fixtures__/proxy-client.js";
 import { startUpstream } from "./__fixtures__/upstream-server.js";
 import type { UpstreamFixture } from "./__fixtures__/upstream-server.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
@@ -62,20 +66,6 @@ function tcpAccepts(port: number): Promise<boolean> {
       resolve(true);
     });
     probe.on("error", () => resolve(false));
-  });
-}
-
-/** Whether a connect to the Unix socket at `path` is accepted. */
-function socketAccepts(path: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const probe = connect(path);
-    probe.setTimeout(PROXY_CLIENT_TIMEOUT_MS, () => probe.destroy());
-    probe.on("connect", () => {
-      probe.destroy();
-      resolve(true);
-    });
-    probe.on("error", () => resolve(false));
-    probe.on("close", () => resolve(false));
   });
 }
 

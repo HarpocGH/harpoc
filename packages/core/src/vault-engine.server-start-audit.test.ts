@@ -192,6 +192,28 @@ describe("auditServerStart on every transport", () => {
     });
   });
 
+  it("a trusted uid's start carries its consumer and uid beside the TCP listener's port and host", () => {
+    engine.auditServerStart({
+      transport: "proxy",
+      tokenless: true,
+      port: 8080,
+      host: "127.0.0.1",
+      consumer: "ci-bot",
+      uid: 1001,
+    });
+    const [row] = engine.queryAudit({ eventType: AuditEventType.SERVER_START });
+    expect(row?.principal_type).toBeNull();
+    expect(row?.detail).toEqual({
+      transport: "proxy",
+      tokenless: true,
+      tty_prompt: false,
+      port: 8080,
+      host: "127.0.0.1",
+      consumer: "ci-bot",
+      uid: 1001,
+    });
+  });
+
   it("the waiver row keeps its exact shape", () => {
     engine.auditServerStart({
       transport: "stdio",

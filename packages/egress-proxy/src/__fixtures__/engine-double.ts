@@ -74,6 +74,7 @@ export interface EngineDouble {
   verifyToken: Mock<ProxyEngine["verifyToken"]>;
   auditScopeRefusal: Mock<ProxyEngine["auditScopeRefusal"]>;
   auditProxyRefusal: Mock<ProxyEngine["auditProxyRefusal"]>;
+  auditProxyPass: Mock<ProxyEngine["auditProxyPass"]>;
   auditServerStart: Mock<ProxyEngine["auditServerStart"]>;
   assertProxyConsumer: Mock<ProxyEngine["assertProxyConsumer"]>;
   resolveForProxy: Mock<ProxyEngine["resolveForProxy"]>;
@@ -88,6 +89,7 @@ export function engineDouble(): EngineDouble {
     verifyToken: vi.fn<ProxyEngine["verifyToken"]>(verify),
     auditScopeRefusal: vi.fn<ProxyEngine["auditScopeRefusal"]>(),
     auditProxyRefusal: vi.fn<ProxyEngine["auditProxyRefusal"]>(),
+    auditProxyPass: vi.fn<ProxyEngine["auditProxyPass"]>(),
     auditServerStart: vi.fn<ProxyEngine["auditServerStart"]>(),
     assertProxyConsumer: vi.fn<ProxyEngine["assertProxyConsumer"]>(),
     resolveForProxy: vi.fn<ProxyEngine["resolveForProxy"]>(async () => {
@@ -102,6 +104,7 @@ export function engineDouble(): EngineDouble {
     verifyToken: double.verifyToken,
     auditScopeRefusal: double.auditScopeRefusal,
     auditProxyRefusal: double.auditProxyRefusal,
+    auditProxyPass: double.auditProxyPass,
     auditServerStart: double.auditServerStart,
     assertProxyConsumer: double.assertProxyConsumer,
     resolveForProxy: double.resolveForProxy,

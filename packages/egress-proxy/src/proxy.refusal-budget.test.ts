@@ -111,6 +111,15 @@ async function spend(): Promise<void> {
 
 const statusLine = (answer: TunnelOpen): string | undefined => answer.established.split("\r\n")[0];
 
+/** Every `retry-after` value of a response head. */
+const retryAfterOf = (head: string): string[] =>
+  head
+    .split("\r\n")
+    .filter((field) => field.startsWith("retry-after: "))
+    .map((field) => field.slice("retry-after: ".length));
+
+const headOf = (answer: string): string => answer.slice(0, answer.indexOf("\r\n\r\n"));
+
 const rows = (): [string, ErrorCode][] =>
   double.auditProxyRefusal.mock.calls.map(([, operation, code]): [string, ErrorCode] => [
     operation,
@@ -200,6 +209,19 @@ describe("the refusal budget — checked after authentication, charged by every 
       "proxy refusal budget",
       ErrorCode.RATE_LIMIT_EXCEEDED,
     );
+  });
+
+  it("an SSH_BOOTSTRAP_IN_FLIGHT 409 out of resolveForProxy charges the budget once", async () => {
+    const charge = vi.spyOn(budget, "charge");
+    double.resolveForProxy.mockRejectedValueOnce(VaultError.sshBootstrapInFlight());
+
+    const reply = await brokered();
+
+    expect(reply.status).toBe(409);
+    expect(JSON.parse(reply.body)).toMatchObject({ error: ErrorCode.SSH_BOOTSTRAP_IN_FLIGHT });
+    expect(charge).toHaveBeenCalledTimes(1);
+    expect(charge).toHaveBeenCalledWith(KEY);
+    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
   });
 
   it("the three new refusals each charge", async () => {
@@ -330,6 +352,86 @@ describe("the refusal budget — checked after authentication, charged by every 
       });
     },
   );
+});
+
+describe("the refusal budget — a spent principal's 429 names the seconds to its window's end", () => {
+  it("on a request: retry-after 59 one second in, 1 in its last 200 ms", async () => {
+    await spend();
+
+    clock = 1_000;
+    const early = await brokered();
+    clock = 59_800;
+    const late = await brokered();
+
+    expect([early.status, late.status]).toEqual([429, 429]);
+    expect([early.headers["retry-after"], late.headers["retry-after"]]).toEqual(["59", "1"]);
+    expect([JSON.parse(early.body), JSON.parse(late.body)]).toEqual([SPENT, SPENT]);
+  });
+
+  it("inside a tunnel: retry-after 59 one second in, 1 in its last 200 ms", async () => {
+    const authority = `127.0.0.1:${upstream.port}`;
+    const tunnels = [await connectTo(authority), await connectTo(authority)];
+    expect(tunnels.map(statusLine)).toEqual([
+      "HTTP/1.1 200 Connection Established",
+      "HTTP/1.1 200 Connection Established",
+    ]);
+    await spend();
+    const request = `GET /user HTTP/1.1\r\nHost: ${authority}\r\nAuthorization: Bearer harpoc:gh-pat\r\nConnection: close\r\n\r\n`;
+
+    clock = 1_000;
+    const early = await exchangeInTunnel(tunnels[0]?.socket as TLSSocket, request);
+    clock = 59_800;
+    const late = await exchangeInTunnel(tunnels[1]?.socket as TLSSocket, request);
+
+    const heads = [headOf(early), headOf(late)];
+    expect(heads.map((head) => head.split("\r\n")[0])).toEqual([
+      "HTTP/1.1 429 Too Many Requests",
+      "HTTP/1.1 429 Too Many Requests",
+    ]);
+    expect(heads.map(retryAfterOf)).toEqual([["59"], ["1"]]);
+    expect(upstream.seen).toHaveLength(0);
+  });
+
+  it("at a CONNECT: retry-after 59 one second in, 1 in its last 200 ms", async () => {
+    await spend();
+
+    clock = 1_000;
+    const early = await connectTo(EVIL);
+    clock = 59_800;
+    const late = await connectTo(EVIL);
+
+    expect([early, late].map(statusLine)).toEqual([
+      "HTTP/1.1 429 Too Many Requests",
+      "HTTP/1.1 429 Too Many Requests",
+    ]);
+    expect([early, late].map((answer) => retryAfterOf(answer.established))).toEqual([
+      ["59"],
+      ["1"],
+    ]);
+    expect([JSON.parse(early.body ?? ""), JSON.parse(late.body ?? "")]).toEqual([SPENT, SPENT]);
+  });
+
+  it("a clock stepped back before the window opened: retry-after is the window's true remainder in whole seconds, 61", async () => {
+    await spend();
+
+    clock = -1_000;
+    const reply = await brokered();
+
+    expect(reply.status).toBe(429);
+    expect(reply.headers["retry-after"]).toBe("61");
+  });
+
+  it("a window that ended this millisecond, after the budget was read as spent: retry-after is 1, never 0", async () => {
+    await spend();
+    vi.spyOn(budget, "spent").mockReturnValueOnce(true);
+
+    clock = 60_000;
+    const reply = await brokered();
+
+    expect(reply.status).toBe(429);
+    expect(budget.remainingMs(KEY)).toBe(0);
+    expect(reply.headers["retry-after"]).toBe("1");
+  });
 });
 
 describe("the refusal budget — a refused CONNECT host costs once per window, the trip is reported once", () => {

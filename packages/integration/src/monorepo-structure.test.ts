@@ -955,7 +955,7 @@ const ERROR_TEXT_READS: Record<string, readonly string[]> = {
     ': new VaultError(err.code, redactText(err.message, needles, "").text);',
     'reported: new VaultError(err.code, redactText(err.message, secret, "").text),',
     "return refuse(res, { status: 400, error: VaultError.invalidInput(parsed.message) });",
-    "error: VaultError.invalidInput(target.message),",
+    "return refused({ status: 400, error: VaultError.invalidInput(target.message) });",
   ],
   "packages/mcp-server/src/bridge.ts": [
     ": result.message;",
@@ -1042,7 +1042,7 @@ const ERROR_TEXT_NOT_JUDGED_SAFE: Record<
     "packages/core/src/vault-engine.ts": ["new VaultError(ErrorCode.FILE_IO_ERROR, `${reason}`);"],
     "packages/egress-proxy/src/proxy.ts": [
       "return refuse(res, { status: 400, error: VaultError.invalidInput(parsed.message) });",
-      "error: VaultError.invalidInput(target.message),",
+      "return refused({ status: 400, error: VaultError.invalidInput(target.message) });",
     ],
     "packages/mcp-server/src/bridge.ts": [
       ": result.message;",

@@ -34,6 +34,7 @@ export { SqliteStore } from "./storage/sqlite-store.js";
 export type {
   SecretFilter,
   AuditFilter,
+  AuditEventCount,
   OAuthTokenRow,
   CertificateRow,
   InjectionPolicyRow,
@@ -120,6 +121,7 @@ export type {
   AuditChainAnchorInput,
   AuditChainTailLink,
   AuditChainVerification,
+  AuditCounts,
   AuditQueryOptions,
   DecryptedAuditEvent,
 } from "./audit/audit-query.js";

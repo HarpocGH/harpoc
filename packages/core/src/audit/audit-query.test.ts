@@ -3,8 +3,13 @@ import { AuditEventType } from "@harpoc/shared";
 import { generateRandomBytes } from "../crypto/random.js";
 import { SqliteStore } from "../storage/sqlite-store.js";
 import { deriveAuditChainKey } from "./audit-chain.js";
-import { AuditLogger } from "./audit-logger.js";
-import { AuditQuery } from "./audit-query.js";
+import { AuditLogger, type AuditLogOptions } from "./audit-logger.js";
+import {
+  AuditQuery,
+  type AuditCounts,
+  type AuditQueryOptions,
+  type DecryptedAuditEvent,
+} from "./audit-query.js";
 
 vi.mock("./audit-chain.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./audit-chain.js")>();
@@ -172,5 +177,113 @@ describe("AuditQuery", () => {
     expect(derive).toHaveBeenCalledOnce();
     const chainKey = derive.mock.results[0]?.value as Uint8Array;
     expect(chainKey.every((b) => b === 0)).toBe(true);
+  });
+});
+
+describe("AuditQuery.count", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function logAt(timestamp: number, options: AuditLogOptions): void {
+    vi.setSystemTime(timestamp);
+    logger.log(options);
+  }
+
+  function seedTrail(): void {
+    logAt(1000, { eventType: AuditEventType.VAULT_UNLOCK });
+    logAt(1500, {
+      eventType: AuditEventType.SECRET_READ,
+      secretId: "s1",
+      principalType: "agent",
+      principalId: "alpha",
+    });
+    logAt(2000, {
+      eventType: AuditEventType.SECRET_READ,
+      secretId: "s2",
+      principalType: "agent",
+      principalId: "beta",
+      success: false,
+    });
+    logAt(2500, {
+      eventType: AuditEventType.SECRET_USE,
+      secretId: "s1",
+      principalType: "user",
+      principalId: "alpha",
+      detail: { context: "http" },
+    });
+    logAt(3000, {
+      eventType: AuditEventType.ACCESS_DENIED,
+      principalType: "agent",
+      principalId: "alpha",
+      success: false,
+    });
+    logAt(3500, { eventType: AuditEventType.VAULT_READ, detail: { operation: "audit_query" } });
+  }
+
+  const countedByHand = (events: DecryptedAuditEvent[]): AuditCounts => {
+    const byEvent = new Map<string, AuditCounts["by_event"][number]>();
+    for (const event of events) {
+      const count = byEvent.get(event.event_type) ?? {
+        event_type: event.event_type,
+        succeeded: 0,
+        failed: 0,
+      };
+      if (event.success) count.succeeded += 1;
+      else count.failed += 1;
+      byEvent.set(event.event_type, count);
+    }
+    return {
+      total: events.length,
+      by_event: [...byEvent.values()].sort((a, b) => (a.event_type < b.event_type ? -1 : 1)),
+    };
+  };
+
+  it.each<[string, AuditQueryOptions]>([
+    ["secretId", { secretId: "s1" }],
+    ["eventType", { eventType: AuditEventType.SECRET_READ }],
+    ["excludeEventType", { excludeEventType: AuditEventType.SECRET_READ }],
+    ["since", { since: 2000 }],
+    ["until", { until: 2000 }],
+    ["success true", { success: true }],
+    ["success false", { success: false }],
+    ["principalType", { principalType: "agent" }],
+    ["principalId", { principalId: "alpha" }],
+    ["principalType and principalId", { principalType: "agent", principalId: "alpha" }],
+    ["visibleSecretIds", { visibleSecretIds: ["s1"] }],
+  ])(
+    "the counts under %s equal a listing without a limit grouped by hand, a part of the trail",
+    (_filter, options) => {
+      seedTrail();
+
+      const counts = query.count(options);
+
+      expect(counts).toEqual(countedByHand(query.query(options)));
+      expect(counts.total).toBeGreaterThan(0);
+      expect(counts.total).toBeLessThan(query.count().total);
+    },
+  );
+
+  it("without a filter the counts cover the whole trail", () => {
+    seedTrail();
+    expect(query.count()).toEqual(countedByHand(query.query()));
+    expect(query.count().total).toBe(6);
+  });
+
+  it("a limit in the options is ignored: the counts cover every row the filters admit", () => {
+    seedTrail();
+    expect(query.count({ limit: 1 })).toEqual(query.count());
+    expect(query.count({ success: false, limit: 1 })).toEqual(
+      countedByHand(query.query({ success: false })),
+    );
+    expect(query.count({ success: false }).total).toBe(2);
+  });
+
+  it("an empty trail counts { total: 0, by_event: [] }", () => {
+    expect(query.count()).toEqual({ total: 0, by_event: [] });
   });
 });

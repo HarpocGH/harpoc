@@ -220,7 +220,7 @@ describe.skipIf(!CAN_SET_DEFAULT_CA)(
       restore();
     });
 
-    it("onError hears of it once; no lease", async () => {
+    it("onError hears of it once; no lease, and the cut adds no row to the succeeded proxy.pass row written before it", async () => {
       const upstreamSide = holdAfterFirstChunk();
 
       const reply = await streamThroughProxy(PASS_THROUGH, () => upstreamSide.cut());
@@ -231,6 +231,10 @@ describe.skipIf(!CAN_SET_DEFAULT_CA)(
       expect(reply.complete).toBe(false);
       expect(double.resolveForProxy).not.toHaveBeenCalled();
       expect(reportedAs()).toEqual([[ErrorCode.PROXY_UPSTREAM_FAILED, 502]]);
+      expect(double.auditProxyPass.mock.calls).toEqual([
+        [expect.objectContaining({ principal_id: "agent-a" }), `GET ${upstream.origin}`, undefined],
+      ]);
+      expect(double.auditProxyRefusal).not.toHaveBeenCalled();
     });
   },
 );

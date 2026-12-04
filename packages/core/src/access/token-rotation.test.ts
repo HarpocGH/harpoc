@@ -389,6 +389,76 @@ describe("TokenRotationScheduler on a recording engine double", () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
+  it("start() skips a spec whose first mint is refused AGENT_INACTIVE: the others written and armed, onError hears it once, nothing mints it later", async () => {
+    vi.useFakeTimers();
+    const double = engineDouble();
+    const bot = specFor("bot");
+    const ci = specFor("ci");
+    const ops = specFor("ops");
+    const onError = vi.fn<OnError>();
+    const onRotate = vi.fn<OnRotate>();
+    const refusal = VaultError.agentInactive("ci");
+    double.refuse("ci", refusal);
+    const rotation = scheduler(double.engine, [bot, ci, ops], { onError, onRotate });
+
+    await rotation.start();
+
+    expect(holds(bot.file, double.minted[0])).toBe(true);
+    expect(holds(ops.file, double.minted[1])).toBe(true);
+    expect(existsSync(ci.file)).toBe(false);
+    expect(temporariesIn(join(dir, "ci"))).toEqual([]);
+    expect(vi.getTimerCount()).toBe(2);
+    expect(onError.mock.calls).toEqual([[ci, refusal]]);
+    expect(onRotate.mock.calls).toEqual([
+      [bot, "jti-bot-1"],
+      [ops, "jti-ops-2"],
+    ]);
+
+    await vi.advanceTimersByTimeAsync(3 * HALF);
+    await rotation.rotateNow();
+    expect(double.callsFor("ci")).toBe(1);
+    expect(double.callsFor("bot")).toBe(5);
+    expect(double.callsFor("ops")).toBe(5);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  const startFailures: [ErrorCode, (double: EngineDouble) => void][] = [
+    [ErrorCode.AGENT_NOT_FOUND, (double) => double.refuse("ci", VaultError.agentNotFound("ci"))],
+    [
+      ErrorCode.FILE_IO_ERROR,
+      () =>
+        rmSync(join(dir, "ci"), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }),
+    ],
+    [ErrorCode.VAULT_LOCKED, (double) => double.refuse("ci", VaultError.vaultLocked())],
+  ];
+
+  it.each(startFailures)(
+    "start() still rejects %s on the second of three first mints: the third never minted, no timer, onError silent",
+    async (code, arrange) => {
+      vi.useFakeTimers();
+      const double = engineDouble();
+      const bot = specFor("bot");
+      const ci = specFor("ci");
+      const ops = specFor("ops");
+      const onError = vi.fn<OnError>();
+      const onRotate = vi.fn<OnRotate>();
+      arrange(double);
+
+      await expectVaultError(
+        () => scheduler(double.engine, [bot, ci, ops], { onError, onRotate }).start(),
+        code,
+      );
+
+      expect(holds(bot.file, double.minted[0])).toBe(true);
+      expect(existsSync(ci.file)).toBe(false);
+      expect(double.callsFor("ops")).toBe(0);
+      expect(existsSync(ops.file)).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(onError).not.toHaveBeenCalled();
+      expect(onRotate.mock.calls).toEqual([[bot, "jti-bot-1"]]);
+    },
+  );
+
   it("start() with a file it cannot create rejects FILE_IO_ERROR naming the path and mints nothing", async () => {
     const double = engineDouble();
     const file = join(dir, "missing", "token.jwt");
@@ -789,6 +859,31 @@ describe("TokenRotationScheduler on a real engine", () => {
     expect(onError).toHaveBeenCalledTimes(1);
     expect((onError.mock.calls[0]?.[1] as VaultError).code).toBe(ErrorCode.AGENT_NOT_FOUND);
     expect(rotationRows(live, false).map((row) => row.error)).toEqual(["AGENT_NOT_FOUND"]);
+  });
+
+  it("a start beside a deactivated agent: one failed token.create row, no file written for it, its old file's bytes unchanged, the other spec minted", async () => {
+    const live = await openEngine("bot", "ci");
+    const bot = specFor("bot");
+    const ci = specFor("ci");
+    const before = scheduler(live, [bot, ci]);
+    await before.start();
+    await before.stop();
+    const old = readFileSync(bot.file);
+    live.deactivateAgent("bot");
+    const onError = vi.fn<OnError>();
+
+    await scheduler(live, [bot, ci], { onError }).start();
+
+    expect(readFileSync(bot.file).equals(old)).toBe(true);
+    expect(temporariesIn(join(dir, "bot"))).toEqual([]);
+    expect(rotationRows(live, false)).toEqual([
+      { subject: "bot", principal_type: "agent", rotation: true, error: "AGENT_INACTIVE" },
+    ]);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect((onError.mock.calls[0]?.[1] as VaultError).code).toBe(ErrorCode.AGENT_INACTIVE);
+    expect(rotationRows(live, true)).toHaveLength(3);
+    expect(live.verifyToken(tokenIn(ci.file)).jti).toBe(rotationRows(live, true)[0]?.jti);
+    expect(vi.getTimerCount()).toBe(1);
   });
 
   it("stops every spec when lock() sealed the engine, writing no row", async () => {

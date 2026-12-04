@@ -65,7 +65,8 @@ export interface TokenRotationEngine {
 
 export interface TokenRotationSchedulerOptions {
   /**
-   * A spec stopped by a failed re-mint or write — the engine's `VaultError`
+   * A spec stopped by a failed re-mint or write, or skipped at the start for
+   * an inactive agent — the engine's `VaultError`
    * (a code and a value-free message), never the token. Default: no-op — core
    * is console-free; the CLI prints the code.
    */
@@ -90,9 +91,10 @@ interface SpecState {
  * (≤ 24 h). A refused re-mint — the replaced token revoked (`TOKEN_REVOKED`),
  * the agent deactivated (`AGENT_INACTIVE`) or deleted (`AGENT_NOT_FOUND`) —
  * or a failed write stops that spec for good; a sealed engine
- * (`VAULT_LOCKED`) stops every spec. The engine audits each mint and each
- * refusal (`token.create`, `rotation: true`); nothing but the file ever holds
- * the token.
+ * (`VAULT_LOCKED`) stops every spec. At the start an inactive agent's spec is
+ * skipped as a re-mint would stop it, and any other refusal fails the start
+ * (`start()`). The engine audits each mint and each refusal (`token.create`,
+ * `rotation: true`); nothing but the file ever holds the token.
  */
 export class TokenRotationScheduler {
   private readonly states: SpecState[];
@@ -124,12 +126,14 @@ export class TokenRotationScheduler {
 
   /**
    * Mint every spec's first token at once, before any listener accepts, and
-   * arm each spec's re-mint. The first refusal or failed write rejects the
-   * start with the engine's error and clears every armed timer; the files of
-   * the specs before it keep the tokens they were given (each dies at its
-   * `exp`, a restart re-mints over it). A start mints afresh, naming no
-   * replaced token, as a daemon restart does; a second call while running is
-   * a no-op.
+   * arm each spec's re-mint. A first mint refused `AGENT_INACTIVE` is treated
+   * as the re-mint treats it: that spec is not armed, `onError` hears of it,
+   * its file stays as it was, and the others go on. Any other refusal or a
+   * failed write rejects the start with its error and clears every armed
+   * timer; the files of the specs before it keep the tokens they were given
+   * (each dies at its `exp`, a restart re-mints over it). A start mints
+   * afresh, naming no replaced token, as a daemon restart does; a second call
+   * while running is a no-op.
    */
   async start(): Promise<void> {
     if (this.running) return;
@@ -139,7 +143,15 @@ export class TokenRotationScheduler {
         if (!this.running) return;
         state.live = true;
         state.previousJti = undefined;
-        const jti = this.mint(state);
+        let jti: string;
+        try {
+          jti = this.mint(state);
+        } catch (err) {
+          if (!(err instanceof VaultError && err.code === ErrorCode.AGENT_INACTIVE)) throw err;
+          state.live = false;
+          this.notify(() => this.options.onError?.(state.spec, err));
+          continue;
+        }
         this.arm(state);
         this.notify(() => this.options.onRotate?.(state.spec, jti));
       }

@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { Mock } from "vitest";
 import { createCa } from "@harpoc/cert-manager";
 import { VaultEngine } from "@harpoc/core";
-import { AuditEventType, ErrorCode } from "@harpoc/shared";
+import { AuditEventType, ErrorCode, auditScopeFromToken, callerFromToken } from "@harpoc/shared";
 import type { ProxyCaOptions } from "./ca.js";
 import { createEgressProxy } from "./proxy.js";
 import type { EgressProxy, ProxyEngine } from "./proxy.js";
@@ -65,7 +65,7 @@ beforeEach(async () => {
   await engine.initVault("password");
   engine.registerAgent({ name: "agent-a" });
   resolveForProxy = vi.fn<ProxyEngine["resolveForProxy"]>();
-  // The real engine behind the six members; resolveForProxy is the engine
+  // The real engine behind the seven members; resolveForProxy is the engine
   // lane's, so these rows reach it only to prove they never do.
   proxyEngine = {
     verifyToken: (token) => engine.verifyToken(token),
@@ -73,6 +73,7 @@ beforeEach(async () => {
       engine.auditScopeRefusal(caller, operation, reason),
     auditProxyRefusal: (caller, operation, code) =>
       engine.auditProxyRefusal(caller, operation, code),
+    auditProxyPass: (caller, operation, error) => engine.auditProxyPass(caller, operation, error),
     auditServerStart: (options) => engine.auditServerStart(options),
     assertProxyConsumer: (caller) => engine.assertProxyConsumer(caller),
     resolveForProxy,
@@ -124,24 +125,64 @@ describe.skipIf(!CAN_SET_DEFAULT_CA)("a pass-through against a real engine", () 
     restore();
   });
 
-  it("a live use token passes a request through; the engine writes no secret.use row", async () => {
+  it("a live use token passes a request through; the engine writes one proxy.pass row with the caller's columns, the method and origin and the interface, and no secret.use row", async () => {
     const token = engine.createToken("agent-a", ["use"]);
     const reply = await send(token);
 
     expect(reply.status).toBe(200);
     expect(upstream.seen).toHaveLength(1);
     expect(engine.queryAudit({ eventType: AuditEventType.SECRET_USE })).toHaveLength(0);
+    const rows = engine.queryAudit({ eventType: AuditEventType.PROXY_PASS });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      secret_id: null,
+      principal_type: "agent",
+      principal_id: "agent-a",
+      ip_address: "127.0.0.1",
+      success: true,
+    });
+    expect(rows[0]?.detail).toEqual({ operation: `GET ${upstream.origin}`, interface: "proxy" });
+  });
+
+  it("a name-scoped reader's trail query does not hold the proxy.pass row", async () => {
+    engine.registerAgent({ name: "reader" });
+    const reader = engine.verifyToken(
+      engine.createToken("reader", ["admin"], undefined, { secrets: ["gh-*"] }),
+    );
+    expect((await send(engine.createToken("agent-a", ["use"]))).status).toBe(200);
+
+    expect(
+      engine.queryAudit(
+        { eventType: AuditEventType.PROXY_PASS },
+        auditScopeFromToken(reader),
+        callerFromToken(reader, "rest"),
+      ),
+    ).toEqual([]);
+    expect(engine.queryAudit({ eventType: AuditEventType.PROXY_PASS })).toHaveLength(1);
   });
 });
 
 describe("the proxy against a real engine", () => {
+  it("an expired token is 407 TOKEN_EXPIRED with the Basic and the Bearer challenge and no WWW-Authenticate, and writes no audit row", async () => {
+    const token = engine.createToken("agent-a", ["use"], 0);
+    const rowsBefore = nonReadAuditCount(engine);
+
+    const reply = await send(token, { authorization: "Bearer harpoc:gh-pat" });
+
+    expect(reply.status).toBe(407);
+    expect(reply.headers["proxy-authenticate"]).toBe('Basic realm="harpoc", Bearer realm="harpoc"');
+    expect(reply.headers["www-authenticate"]).toBeUndefined();
+    expect(JSON.parse(reply.body)).toMatchObject({ error: ErrorCode.TOKEN_EXPIRED });
+    expect(nonReadAuditCount(engine)).toBe(rowsBefore);
+    expect(resolveForProxy).not.toHaveBeenCalled();
+    expect(upstream.seen).toHaveLength(0);
+  });
+
   it.each([
-    ["an expired token", "expired", 401, ErrorCode.TOKEN_EXPIRED],
     ["a revoked token", "revoked", 401, ErrorCode.TOKEN_REVOKED],
     ["a malformed token", "malformed", 401, ErrorCode.INVALID_TOKEN],
   ])("%s (%s) is %i %s and writes no audit row", async (_title, kind, status, code) => {
     let token = "not-a-jwt";
-    if (kind === "expired") token = engine.createToken("agent-a", ["use"], 0);
     if (kind === "revoked") {
       token = engine.createToken("agent-a", ["use"]);
       engine.revokeToken(engine.verifyToken(token).jti);

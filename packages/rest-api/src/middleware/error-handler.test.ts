@@ -1,6 +1,6 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { Hono } from "hono";
-import { ErrorCode, VaultError } from "@harpoc/shared";
+import { ErrorCode, RateLimiter, VaultError } from "@harpoc/shared";
 import { errorHandler } from "./error-handler.js";
 import type { HarpocEnv } from "../types.js";
 
@@ -117,6 +117,54 @@ describe("errorHandler", () => {
     const body = (await res.json()) as ErrorBody;
     expect(body.error).toBe(ErrorCode.LOCKOUT_ACTIVE);
     expect(body.details).toEqual({ retry_after_ms: 30000 });
+  });
+
+  describe("Retry-After on a 429 whose details hold retry_after_ms", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("a route's per-secret 429 carries Retry-After, and its body the limiter's detail", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const limiter = new RateLimiter(1_000, 1);
+      const app = new Hono<HarpocEnv>();
+      app.onError(errorHandler);
+      app.get("/test", (c) => {
+        limiter.checkSecret("secret://k", false);
+        return c.json({ ok: true });
+      });
+
+      expect((await app.request("/test")).status).toBe(200);
+      const res = await app.request("/test");
+
+      expect(res.status).toBe(429);
+      expect(res.headers.get("retry-after")).toBe("60");
+      const body = (await res.json()) as ErrorBody;
+      expect(body.error).toBe(ErrorCode.RATE_LIMIT_EXCEEDED);
+      expect(body.details).toEqual({ retry_after_ms: 60_000 });
+    });
+
+    it("a lockout's 429 carries Retry-After in whole seconds, rounded up", async () => {
+      const app = createTestApp(() => {
+        throw VaultError.lockoutActive(30_500);
+      });
+
+      const res = await app.request("/test");
+
+      expect(res.status).toBe(429);
+      expect(res.headers.get("retry-after")).toBe("31");
+    });
+
+    it("a 429 without the detail carries none", async () => {
+      const app = createTestApp(() => {
+        throw new VaultError(ErrorCode.RATE_LIMIT_EXCEEDED, "Too many");
+      });
+
+      const res = await app.request("/test");
+
+      expect(res.status).toBe(429);
+      expect(res.headers.get("retry-after")).toBeNull();
+    });
   });
 
   it("omits details when VaultError has no details", async () => {

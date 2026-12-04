@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { escapeForTerminal, jsonForTerminal } from "./terminal-escape.js";
+import { escapeForTerminal, jsonForTerminal, jsonTextForTerminal } from "./terminal-escape.js";
 
 const hex = (code: number, width: number): string => code.toString(16).padStart(width, "0");
 const codes = (...ranges: [number, number][]): [string, number][] =>
@@ -154,5 +154,16 @@ describe("jsonForTerminal", () => {
   it("writes JSON without such a code point as JSON.stringify writes it", () => {
     const data = { a: [1, "x"], b: null };
     expect(jsonForTerminal(data)).toBe(JSON.stringify(data, null, 2));
+  });
+});
+
+describe("jsonTextForTerminal", () => {
+  it("escapes in a JSON text what JSON leaves raw and doubles no backslash: the text parses back to the same value", () => {
+    const value = ["\u202e", 'a"b\\c', "\u0085\u00a0", "\ud800", "\u001b"];
+
+    const text = jsonTextForTerminal(JSON.stringify(value));
+
+    expect(text).toBe('["\\u202e","a\\"b\\\\c","\\u0085\\u00a0","\\ud800","\\u001b"]');
+    expect(JSON.parse(text)).toStrictEqual(value);
   });
 });

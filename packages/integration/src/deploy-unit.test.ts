@@ -103,6 +103,13 @@ describe("the systemd unit (deployment model B)", () => {
     expect(values(unitText(), "StateDirectoryMode")).toEqual(["0700"]);
   });
 
+  it("the peer's uid stays readable to --proxy-trust-uid: no ProcSubset= (it hides /proc/net/tcp), no PrivateNetwork= (a namespace of the unit's own empties the table) and no PrivateUsers= (a user namespace rewrites its uids)", () => {
+    const keys = directives(unitText()).map(([k]) => k);
+    expect(keys).not.toContain("ProcSubset");
+    expect(keys).not.toContain("PrivateNetwork");
+    expect(keys).not.toContain("PrivateUsers");
+  });
+
   it("a key the vault refuses stops the restarts after three starts, before the fifth failure would lock the password out", () => {
     const text = unitText();
     expect(values(text, "Restart")).toEqual(["on-failure"]);

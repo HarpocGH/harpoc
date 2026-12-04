@@ -8,6 +8,7 @@ import {
   auditScopeFromToken,
   callerFromToken,
   ErrorCode,
+  proxySocketCaller,
   SecretType,
 } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
@@ -50,6 +51,10 @@ afterEach(async () => {
 
 function deniedRows() {
   return engine.queryAudit({ eventType: AuditEventType.ACCESS_DENIED });
+}
+
+function passRows() {
+  return engine.queryAudit({ eventType: AuditEventType.PROXY_PASS });
 }
 
 describe("VaultEngine.auditProxyRefusal — the egress proxy's access.denied row", () => {
@@ -147,5 +152,111 @@ describe("VaultEngine.auditProxyRefusal — the egress proxy's access.denied row
 
     expect(deniedRows()).toHaveLength(3);
     expect(engine.verifyAuditChain().valid).toBe(true);
+  });
+});
+
+describe("VaultEngine.auditProxyPass — the row of what the proxy carries without a secret", () => {
+  const PASS = "GET https://api.example.com";
+
+  it("writes one succeeded proxy.pass row with the caller's columns, the operation and the interface", () => {
+    engine.auditProxyPass(caller, PASS);
+
+    const rows = passRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      secret_id: null,
+      principal_type: "agent",
+      principal_id: "agent-a",
+      ip_address: "127.0.0.1",
+      success: true,
+    });
+    expect(rows[0]?.detail).toEqual({ operation: PASS, interface: "proxy" });
+  });
+
+  it("a trusted socket's caller marks the row tokenless", () => {
+    engine.auditProxyPass(proxySocketCaller("agent-a", ["*"]), "CONNECT api.example.com:443");
+
+    const rows = passRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      secret_id: null,
+      principal_type: "agent",
+      principal_id: "agent-a",
+      ip_address: null,
+      success: true,
+    });
+    expect(rows[0]?.detail).toEqual({
+      operation: "CONNECT api.example.com:443",
+      interface: "proxy",
+      tokenless: true,
+    });
+  });
+
+  it("with an error the row is failed and holds the code, after the caller's interface", () => {
+    engine.auditProxyPass(
+      proxySocketCaller("agent-a", ["*"]),
+      "GET https://unresolved.example",
+      ErrorCode.DNS_RESOLUTION_FAILED,
+    );
+
+    const rows = passRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.success).toBe(false);
+    expect(rows[0]?.detail).toEqual({
+      operation: "GET https://unresolved.example",
+      interface: "proxy",
+      tokenless: true,
+      error: "DNS_RESOLUTION_FAILED",
+    });
+    expect(Object.keys(rows[0]?.detail ?? {})).toEqual([
+      "operation",
+      "interface",
+      "tokenless",
+      "error",
+    ]);
+  });
+
+  it("cuts an operation of 400 characters at 300", () => {
+    const operation = `GET https://${"a".repeat(388)}`;
+    expect(operation).toHaveLength(400);
+    engine.auditProxyPass(caller, operation);
+
+    const rows = passRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.detail?.operation).toBe(operation.slice(0, 300));
+  });
+
+  it("a sealed engine refuses VAULT_LOCKED and writes nothing", async () => {
+    const before = nonReadAuditCount(engine);
+    await engine.lock();
+
+    await expectVaultError(() => engine.auditProxyPass(caller, PASS), ErrorCode.VAULT_LOCKED);
+
+    await engine.unlock("password");
+    expect(passRows()).toHaveLength(0);
+    expect(nonReadAuditCount(engine)).toBe(before + 2);
+  });
+
+  it("a scoped reader does not see the row", async () => {
+    await engine.createSecret({
+      name: "billing",
+      type: SecretType.API_KEY,
+      project: "finance",
+      value: new Uint8Array(Buffer.from("v")),
+    });
+    registerAgents(engine, "finance-reader");
+    const reader = engine.verifyToken(
+      engine.createToken("finance-reader", ["admin"], undefined, { project: "finance" }),
+    );
+    engine.auditProxyPass(caller, PASS);
+
+    expect(
+      engine.queryAudit(
+        { eventType: AuditEventType.PROXY_PASS },
+        auditScopeFromToken(reader),
+        callerFromToken(reader, "rest"),
+      ),
+    ).toEqual([]);
+    expect(passRows()).toHaveLength(1);
   });
 });

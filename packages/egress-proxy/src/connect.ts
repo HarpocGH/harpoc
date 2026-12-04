@@ -7,18 +7,33 @@ import type { SecureContext } from "node:tls";
 import type { VaultError } from "@harpoc/shared";
 import type { ParsedTarget, TargetParse } from "./upstream.js";
 
-/** One CONNECT tunnel: where it leads and who opened it. */
-export interface Tunnel {
+/** The consumer a request without `Proxy-Authorization` is served as — a trusted socket's or a trusted uid's — and its secret-name patterns. */
+export interface TrustedConsumer {
+  consumer: string;
+  secrets: readonly string[];
+}
+
+/** One CONNECT tunnel: where it leads and who opened it — a token or a consumer, exactly one. */
+export type Tunnel = {
   /** `<host>:<port>` as the CONNECT line named it — the host lower-cased, an IPv6 literal bracketed. */
   authority: string;
   /** The host without brackets. */
   host: string;
   port: number;
-  /** The raw token the CONNECT carried: every request inside the tunnel is re-verified with it. */
-  token: string;
   /** The client's address, read from the raw socket before the TLS wrap. */
   peer: string | undefined;
-}
+} & (
+  | {
+      /** The raw token the CONNECT carried: every request inside the tunnel is re-verified with it. */
+      token: string;
+      trusted?: undefined;
+    }
+  | {
+      token?: undefined;
+      /** The consumer a tokenless CONNECT was admitted as: every request inside the tunnel is its, gated again. */
+      trusted: TrustedConsumer;
+    }
+);
 
 export type ConnectTargetParse =
   { ok: true; host: string; port: number; authority: string } | { ok: false; message: string };
@@ -100,8 +115,44 @@ export function connectReply(
   );
 }
 
+export interface HeldConnect {
+  /** Stop reading: the CONNECT's `head` and every byte read behind it, in order — what the tunnel reads first. */
+  release(): Buffer;
+  /** Stop holding: the bytes are dropped and the socket is read on, so it closes once the refused client ends its side; one whose client keeps it open stays until the proxy's `close()` destroys it. */
+  drop(): void;
+}
+
+/**
+ * A CONNECT's bytes while it is admitted — a TLS hello sent before the 200
+ * among them — are read into a buffer of its own: a stream that nobody reads
+ * never emits `end`, and a half-close must be seen. Once they reach the
+ * socket's high-water mark, its `head` counted, the socket is destroyed: the
+ * admission then ends as a reset client's does, unanswered.
+ */
+export function holdConnect(socket: Socket, head: Buffer): HeldConnect {
+  const chunks: Buffer[] = [];
+  let held = 0;
+  const read = (chunk: Buffer): void => {
+    chunks.push(chunk);
+    held += chunk.length;
+    if (held >= socket.readableHighWaterMark) socket.destroy();
+  };
+  read(head);
+  socket.on("data", read);
+  return {
+    release() {
+      socket.pause();
+      socket.off("data", read);
+      return Buffer.concat(chunks);
+    },
+    drop() {
+      socket.off("data", read);
+    },
+  };
+}
+
 export interface TunnelHost {
-  /** Answer the CONNECT 200, wrap the socket in TLS with `context` and serve its requests. */
+  /** Answer the CONNECT 200, wrap the socket in TLS with `context` and serve its requests; `head` is every byte the client sent behind the CONNECT, in order. */
   open(socket: Socket, head: Buffer, tunnel: Tunnel, context: SecureContext): void;
   /** The tunnel a request arrived on (keyed on `req.socket`, the TLS socket). */
   tunnelOf(req: IncomingMessage): Tunnel | undefined;
@@ -114,10 +165,14 @@ export interface TunnelHost {
  * tunnel's TLS socket is handed to (`emit("connection")`), so keep-alive,
  * framing and the request parser are node's own. ALPN offers `http/1.1`
  * alone — the handler is HTTP/1.1; a client that offers only `h2` fails the
- * handshake with `no_application_protocol`. A tunnel that carries no byte
- * for `tunnelTimeoutMs` in a gap — before its first request, between
- * requests, a stalled partial head — is destroyed; the deadline is suspended
- * while a request is in flight, whose upstream budgets bound it instead.
+ * handshake with `no_application_protocol`. Until its first request a
+ * tunnel is destroyed once `tunnelTimeoutMs` passes without a byte of a
+ * request: the deadline runs from the `200`, the bytes of the TLS handshake
+ * do not restart it, and node's `headersTimeout` does not apply (this server
+ * never listens). After each response the deadline runs again beside node's
+ * own keep-alive timer, and the first of the two to expire ends the tunnel.
+ * The deadline is suspended while a request is in flight, whose upstream
+ * budgets bound it instead.
  */
 export function createTunnelHost(
   handler: (req: IncomingMessage, res: ServerResponse) => void,

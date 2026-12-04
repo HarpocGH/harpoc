@@ -10,12 +10,15 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { open, readFile } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Command } from "commander";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { Mock } from "vitest";
 import { ErrorCode, VaultError, assertBindAllowed } from "@harpoc/shared";
+import type { ProxyServed } from "@harpoc/egress-proxy";
 
 const MARKER = "zq-foreign-text-marker";
 
@@ -89,6 +92,7 @@ const {
     listenTcp: vi.fn(async (port: number) => ({ port })),
     listenSocket: vi.fn().mockResolvedValue(undefined),
     listenTrustedSocket: vi.fn().mockResolvedValue(undefined),
+    trustPeerUid: vi.fn(),
     close: vi.fn().mockResolvedValue(undefined),
   },
   mockAgentSocketServer: {
@@ -102,7 +106,13 @@ const {
     readUnlockKeyDpapi: vi.fn(),
   },
   mockRotationScheduler: {
-    start: vi.fn().mockResolvedValue(undefined),
+    /** Every spec's first file written, each reported to the last scheduler's onRotate. */
+    start: vi.fn(async (): Promise<void> => {
+      const built = rotationSchedulerCtorCalls.at(-1);
+      const onRotate = built?.options.onRotate as
+        ((spec: unknown, jti: string) => void) | undefined;
+      for (const spec of (built?.specs ?? []) as unknown[]) onRotate?.(spec, "jti");
+    }),
     stop: vi.fn().mockResolvedValue(undefined),
   },
   rotationSchedulerCtorCalls: [] as {
@@ -166,9 +176,21 @@ vi.mock("@harpoc/cert-manager", () => ({
   }),
 }));
 
-vi.mock("@harpoc/egress-proxy", () => ({
-  createEgressProxy: vi.fn().mockReturnValue(mockEgressProxy),
-}));
+// --proxy-pass-connect's entries are judged by the proxy's own grammar.
+vi.mock("@harpoc/egress-proxy", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@harpoc/egress-proxy")>();
+  return {
+    createEgressProxy: vi.fn().mockReturnValue(mockEgressProxy),
+    parsePassConnectEntry: actual.parsePassConnectEntry,
+  };
+});
+
+// server.ts's reads of the host for --proxy-trust-uid (the overflow uid, /etc/subuid, the TCP
+// table), so a row hands each its own answer; no other source of the CLI reads through this module.
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, readFile: vi.fn(actual.readFile), open: vi.fn(actual.open) };
+});
 
 vi.mock("@harpoc/shared", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@harpoc/shared")>();
@@ -770,8 +792,9 @@ describe("server start", () => {
       expect(assertRuntimeDir).not.toHaveBeenCalled();
     });
 
-    // mkdtemp creates the directory 0700, owned by this user (mkdtemp(3));
-    // win32 refuses the option (the runIf row below).
+    // mkdtemp creates the directory 0700, owned by this user (mkdtemp(3)); a win32 host cannot
+    // check that owner and mode, and on win32 the directory is judged by its access list (the
+    // Windows row below).
     it.skipIf(process.platform === "win32")(
       "asserts --runtime-dir before the vault opens, then starts the daemon (POSIX)",
       async () => {
@@ -872,6 +895,7 @@ describe("server start", () => {
         onListenerError: expect.any(Function),
         onError: expect.any(Function),
       });
+      expect("onServed" in (vi.mocked(createEgressProxy).mock.calls[0]?.[0] as object)).toBe(false);
       expect(mockEgressProxy.listenTcp.mock.calls).toEqual([[3128, "127.0.0.1"]]);
       expect(mockEgressProxy.listenSocket).not.toHaveBeenCalled();
       expect(spies.errorSpy).toHaveBeenCalledWith(
@@ -880,7 +904,7 @@ describe("server start", () => {
       expect(spies.exitSpy).not.toHaveBeenCalled();
     });
 
-    it("the proxy's onError prints the code alone, nothing for a 407, nothing once shutdown began", async () => {
+    it("the proxy's onError prints the code alone, nothing for a 407 INVALID_TOKEN, nothing once shutdown began", async () => {
       const { createEgressProxy } = await import("@harpoc/egress-proxy");
       const onSpy = vi.spyOn(process, "on");
       spies.exitSpy.mockImplementation(() => undefined as never);
@@ -909,6 +933,146 @@ describe("server start", () => {
       expect(spies.errorSpy).not.toHaveBeenCalled();
 
       onSpy.mockRestore();
+    });
+
+    it("the proxy's onError names a refused CONNECT's target after its code; a 407 TOKEN_EXPIRED prints its code, a 407 INVALID_TOKEN nothing", async () => {
+      const { createEgressProxy } = await import("@harpoc/egress-proxy");
+
+      await run(["--session", "memory", "--proxy"]);
+      const onError = vi.mocked(createEgressProxy).mock.calls[0]?.[0].onError as (
+        err: VaultError,
+        status: number,
+        target?: string,
+      ) => void;
+      spies.errorSpy.mockClear();
+      onError(
+        new VaultError(
+          ErrorCode.PROXY_CONNECT_DENIED,
+          "CONNECT to evil.example:443 is not permitted",
+        ),
+        403,
+        "evil.example:443",
+      );
+      onError(new VaultError(ErrorCode.INVALID_TOKEN, "Missing Proxy-Authorization header"), 407);
+      onError(VaultError.tokenExpired(), 407);
+
+      expect(spies.errorSpy.mock.calls).toEqual([
+        ["[harpoc] egress proxy: PROXY_CONNECT_DENIED evil.example:443"],
+        ["[harpoc] egress proxy: TOKEN_EXPIRED"],
+      ]);
+    });
+
+    describe("--proxy-log", () => {
+      async function servedHook(): Promise<(served: ProxyServed) => void> {
+        const { createEgressProxy } = await import("@harpoc/egress-proxy");
+        await run(["--session", "memory", "--proxy", "--proxy-log"]);
+        expect(createEgressProxy).toHaveBeenCalledWith({
+          engine: mockEngine,
+          onListenerError: expect.any(Function),
+          onError: expect.any(Function),
+          onServed: expect.any(Function),
+        });
+        spies.errorSpy.mockClear();
+        return vi.mocked(createEgressProxy).mock.calls[0]?.[0].onServed as (
+          served: ProxyServed,
+        ) => void;
+      }
+
+      it("prints one [audit] proxy line per request served: a brokered request with its secret, a pass-through without, a blind tunnel's CONNECT; ` tokenless` last", async () => {
+        const onServed = await servedHook();
+
+        onServed({
+          method: "GET",
+          target: "https://api.github.com",
+          status: 200,
+          principal: "agent1",
+          handle: "secret://gh-pat",
+          tokenless: false,
+        });
+        onServed({
+          method: "POST",
+          target: "https://api.github.com:8443",
+          status: 404,
+          principal: "agent1",
+          tokenless: false,
+        });
+        onServed({
+          method: "CONNECT",
+          target: "upstream.example:443",
+          status: 200,
+          principal: "agent1",
+          tokenless: true,
+        });
+        onServed({
+          method: "GET",
+          target: "https://api.github.com",
+          status: 201,
+          principal: "agent1",
+          handle: "secret://team/api-key",
+          tokenless: true,
+        });
+
+        expect(spies.errorSpy.mock.calls).toEqual([
+          [
+            "[audit] proxy GET https://api.github.com → 200 principal=agent1 secret=secret://gh-pat",
+          ],
+          ["[audit] proxy POST https://api.github.com:8443 → 404 principal=agent1"],
+          ["[audit] proxy CONNECT upstream.example:443 → 200 principal=agent1 tokenless"],
+          [
+            "[audit] proxy GET https://api.github.com → 201 principal=agent1 secret=secret://team/api-key tokenless",
+          ],
+        ]);
+      });
+
+      it("prints a principal of undefined as -", async () => {
+        const onServed = await servedHook();
+
+        onServed({
+          method: "GET",
+          target: "https://api.github.com",
+          status: 200,
+          principal: undefined,
+          tokenless: false,
+        });
+
+        expect(spies.errorSpy.mock.calls).toEqual([
+          ["[audit] proxy GET https://api.github.com → 200 principal=-"],
+        ]);
+      });
+
+      it("prints nothing once the stop began, as onError", async () => {
+        const onSpy = vi.spyOn(process, "on");
+        spies.exitSpy.mockImplementation(() => undefined as never);
+        const onServed = await servedHook();
+
+        const sigtermCall = onSpy.mock.calls.find((call) => call[0] === "SIGTERM");
+        (sigtermCall?.[1] as () => void)();
+        await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalledWith(0));
+        spies.errorSpy.mockClear();
+        onServed({
+          method: "CONNECT",
+          target: "upstream.example:443",
+          status: 200,
+          principal: "agent1",
+          tokenless: false,
+        });
+
+        expect(spies.errorSpy).not.toHaveBeenCalled();
+        onSpy.mockRestore();
+      });
+
+      it("--proxy-log without --proxy is refused INVALID_INPUT before the vault opens", async () => {
+        const { loadUnlockedEngine } = await import("../utils/vault-loader.js");
+        const { createEgressProxy } = await import("@harpoc/egress-proxy");
+
+        await expect(run(["--rest", "--proxy-log"])).rejects.toThrow("process.exit");
+        expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+        expect(spies.errorSpy.mock.calls).toEqual([
+          ["Error: [INVALID_INPUT] --proxy-log requires --proxy"],
+        ]);
+        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(createEgressProxy).not.toHaveBeenCalled();
+      });
     });
 
     it("--proxy-port moves the TCP listener", async () => {
@@ -986,7 +1150,8 @@ describe("server start", () => {
       expect(loadUnlockedEngine).not.toHaveBeenCalled();
     });
 
-    // --runtime-dir is refused on win32: the socket half is POSIX-only.
+    // The socket half is POSIX-only: on win32 the proxy serves no socket and a runtime directory
+    // is judged by its access list; and a win32 host cannot check the real ladder's owner and mode.
     it.skipIf(process.platform === "win32")(
       "opens one proxy.sock per consumer directory, by name, after the TCP listener (POSIX)",
       async () => {
@@ -1745,6 +1910,473 @@ describe("server start", () => {
       });
     });
 
+    describe("--proxy-trust-uid", () => {
+      const SPEC = "agent=agent1,uid=1001,secrets=api-key";
+      const SECOND = "agent=agent2,uid=1002,secrets=db-*";
+      const PROXY_LINE =
+        "[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: no --runtime-dir)";
+      const EUID = Object.getOwnPropertyDescriptor(process, "geteuid");
+
+      /**
+       * What the host says of a uid, as server.ts reads it, so a row runs on every platform: the
+       * daemon's effective uid (999 unless named), `/proc/sys/kernel/overflowuid` and `/etc/subuid`
+       * (missing where no text is given) and `/proc/net/tcp`, readable unless `table` names the
+       * errno code its open fails with.
+       */
+      function stubHost(
+        host: { euid?: number; overflow?: string; subuid?: string; table?: string } = {},
+      ): void {
+        Object.defineProperty(process, "geteuid", {
+          value: () => host.euid ?? 999,
+          configurable: true,
+        });
+        const files = new Map([
+          ["/proc/sys/kernel/overflowuid", host.overflow],
+          ["/etc/subuid", host.subuid],
+        ]);
+        (
+          vi.mocked(readFile) as unknown as Mock<(path: unknown) => Promise<string>>
+        ).mockImplementation(async (path) => {
+          const text = files.get(path as string);
+          if (text === undefined) throw Object.assign(new Error(MARKER), { code: "ENOENT" });
+          return text;
+        });
+        (
+          vi.mocked(open) as unknown as Mock<(path: unknown) => Promise<FileHandle>>
+        ).mockImplementation(async () => {
+          if (host.table !== undefined) {
+            throw Object.assign(new Error(MARKER), { code: host.table });
+          }
+          return {
+            read: async () => ({ bytesRead: 1, buffer: Buffer.alloc(1) }),
+            close: async () => undefined,
+          } as unknown as FileHandle;
+        });
+      }
+
+      afterEach(() => {
+        vi.mocked(readFile).mockReset();
+        vi.mocked(open).mockReset();
+        vi.mocked(assertRuntimeDir).mockReset();
+        vi.mocked(consumerSocketPaths).mockReset();
+        if (EUID === undefined) Reflect.deleteProperty(process, "geteuid");
+        else Object.defineProperty(process, "geteuid", EUID);
+      });
+
+      function start(...specs: string[]): Promise<void> {
+        return run([
+          "--session",
+          "memory",
+          "--proxy",
+          ...specs.flatMap((spec) => ["--proxy-trust-uid", spec]),
+        ]);
+      }
+
+      /** A start refused before the vault opens and the proxy is created: its line alone, exit 1. */
+      async function refusedBeforeTheVault(argv: string[], line: string): Promise<void> {
+        const { loadUnlockedEngine } = await import("../utils/vault-loader.js");
+        const { createEgressProxy } = await import("@harpoc/egress-proxy");
+
+        await expect(run(argv)).rejects.toThrow("process.exit");
+        expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+        expect(spies.errorSpy.mock.calls).toEqual([[line]]);
+        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(createEgressProxy).not.toHaveBeenCalled();
+      }
+
+      it("trusts the spec's uid after listenTcp: trustPeerUid once with the uid, the consumer and the patterns, the host read before the vault opens; the start line names the consumer", async () => {
+        const { loadUnlockedEngine } = await import("../utils/vault-loader.js");
+        stubHost();
+
+        await start(SPEC);
+
+        expect(mockEgressProxy.trustPeerUid.mock.calls).toEqual([[1001, "agent1", ["api-key"]]]);
+        const [listened] = mockEgressProxy.listenTcp.mock.invocationCallOrder;
+        const [trusted] = mockEgressProxy.trustPeerUid.mock.invocationCallOrder;
+        expect(listened as number).toBeLessThan(trusted as number);
+        expect(
+          vi
+            .mocked(readFile)
+            .mock.calls.map(([path]) => path)
+            .sort(),
+        ).toEqual(["/etc/subuid", "/proc/sys/kernel/overflowuid"]);
+        expect(vi.mocked(open).mock.calls.map(([path]) => path)).toEqual(["/proc/net/tcp"]);
+        const [opened] = vi.mocked(open).mock.invocationCallOrder;
+        const [loaded] = vi.mocked(loadUnlockedEngine).mock.invocationCallOrder;
+        expect(opened as number).toBeLessThan(loaded as number);
+        expect(spies.errorSpy.mock.calls).toEqual([
+          [MEMORY_SESSION],
+          [`${PROXY_LINE} and 1 trusted uid (agent1)`],
+        ]);
+        expect(spies.exitSpy).not.toHaveBeenCalled();
+      });
+
+      it("two specs: trustPeerUid per spec in the specs' order; the plural clause names both consumers, after the trusted sockets' clause", async () => {
+        stubHost();
+        mkdirSync(join(dir, "agent1"));
+        vi.mocked(assertRuntimeDir).mockImplementation(() => undefined);
+        vi.mocked(consumerSocketPaths).mockImplementation((_runtimeDir, socketName) => [
+          join(dir, "agent1", socketName),
+        ]);
+
+        await run([
+          "--session",
+          "memory",
+          "--proxy",
+          "--runtime-dir",
+          dir,
+          "--proxy-trust-socket",
+          "agent=agent1,secrets=api-key",
+          "--proxy-trust-uid",
+          SECOND,
+          "--proxy-trust-uid",
+          SPEC,
+        ]);
+
+        expect(mockEgressProxy.trustPeerUid.mock.calls).toEqual([
+          [1002, "agent2", ["db-*"]],
+          [1001, "agent1", ["api-key"]],
+        ]);
+        expect(spies.errorSpy.mock.calls).toEqual([
+          [MEMORY_SESSION],
+          [
+            "[harpoc] egress proxy listening on http://127.0.0.1:3128 and 1 consumer socket (<consumer>/proxy.sock) and 1 trusted socket (<consumer>/proxy-trusted.sock) and 2 trusted uids (agent2, agent1)",
+          ],
+        ]);
+      });
+
+      it("without --proxy is refused INVALID_INPUT before the host is read and the vault opens", async () => {
+        stubHost();
+
+        await refusedBeforeTheVault(
+          ["--rest", "--proxy-trust-uid", SPEC],
+          "Error: [INVALID_INPUT] --proxy-trust-uid requires --proxy",
+        );
+        expect(readFile).not.toHaveBeenCalled();
+        expect(open).not.toHaveBeenCalled();
+      });
+
+      it.each(["darwin", "win32"] as const)(
+        "on %s (the platform stubbed) is refused INVALID_INPUT before the host is read and the vault opens",
+        async (platform) => {
+          stubHost();
+          vi.stubEnv("RUNTIME_DIRECTORY", undefined);
+          stubPlatform(platform);
+
+          await refusedBeforeTheVault(
+            ["--session", "memory", "--proxy", "--proxy-trust-uid", SPEC],
+            `Error: [INVALID_INPUT] --proxy-trust-uid: not supported on ${platform} (the peer's uid is read from Linux's /proc/net/tcp)`,
+          );
+          expect(readFile).not.toHaveBeenCalled();
+          expect(open).not.toHaveBeenCalled();
+        },
+      );
+
+      it.each([
+        { code: "EACCES", named: "EACCES" },
+        { code: "ENOENT", named: "ENOENT" },
+        { code: "EFOREIGN", named: "unknown error" },
+      ])(
+        "a /proc/net/tcp whose open fails $code is refused INVALID_INPUT naming $named alone, before the vault opens",
+        async ({ code, named }) => {
+          stubHost({ table: code });
+
+          await refusedBeforeTheVault(
+            ["--session", "memory", "--proxy", "--proxy-trust-uid", SPEC],
+            `Error: [INVALID_INPUT] --proxy-trust-uid: /proc/net/tcp cannot be read (${named})`,
+          );
+          expect(vi.mocked(open).mock.calls.map(([path]) => path)).toEqual(["/proc/net/tcp"]);
+        },
+      );
+
+      it("refuses the daemon's own uid, as geteuid names it, before the vault opens", async () => {
+        stubHost({ euid: 1001 });
+
+        await refusedBeforeTheVault(
+          ["--session", "memory", "--proxy", "--proxy-trust-uid", SPEC],
+          "Error: [INVALID_INPUT] --proxy-trust-uid: uid 1001 is the daemon's own",
+        );
+      });
+
+      it("a missing overflowuid reads as 65534: uid 65534 refused as the kernel's overflow uid", async () => {
+        stubHost();
+
+        await refusedBeforeTheVault(
+          [
+            "--session",
+            "memory",
+            "--proxy",
+            "--proxy-trust-uid",
+            "agent=agent1,uid=65534,secrets=a",
+          ],
+          "Error: [INVALID_INPUT] --proxy-trust-uid: uid 65534 is the kernel's overflow uid",
+        );
+      });
+
+      it("the overflow uid the file names is refused", async () => {
+        stubHost({ overflow: "65533\n" });
+
+        await refusedBeforeTheVault(
+          [
+            "--session",
+            "memory",
+            "--proxy",
+            "--proxy-trust-uid",
+            "agent=agent1,uid=65533,secrets=a",
+          ],
+          "Error: [INVALID_INPUT] --proxy-trust-uid: uid 65533 is the kernel's overflow uid",
+        );
+      });
+
+      it("beside an overflowuid of 65533, uid 65534 is served", async () => {
+        stubHost({ overflow: "65533\n" });
+
+        await start("agent=agent1,uid=65534,secrets=a");
+
+        expect(mockEgressProxy.trustPeerUid.mock.calls).toEqual([[65534, "agent1", ["a"]]]);
+      });
+
+      it("a missing /etc/subuid is no refusal: a uid of a usual subordinate range is served", async () => {
+        stubHost();
+
+        await start("agent=agent1,uid=100000,secrets=a");
+
+        expect(mockEgressProxy.trustPeerUid.mock.calls).toEqual([[100000, "agent1", ["a"]]]);
+        expect(spies.exitSpy).not.toHaveBeenCalled();
+      });
+
+      it.each([100000, 231071])(
+        "refuses uid %i, inside a range /etc/subuid assigns, before the vault opens",
+        async (uid) => {
+          stubHost({ subuid: "dev:100000:65536\nharpoc:165536:65536\n" });
+
+          await refusedBeforeTheVault(
+            [
+              "--session",
+              "memory",
+              "--proxy",
+              "--proxy-trust-uid",
+              `agent=agent1,uid=${String(uid)},secrets=a`,
+            ],
+            `Error: [INVALID_INPUT] --proxy-trust-uid: uid ${String(uid)} lies in a subordinate range of /etc/subuid`,
+          );
+        },
+      );
+
+      it("serves the uid one past the last range of /etc/subuid", async () => {
+        stubHost({ subuid: "dev:100000:65536\nharpoc:165536:65536\n" });
+
+        await start("agent=agent1,uid=231072,secrets=a");
+
+        expect(mockEgressProxy.trustPeerUid.mock.calls).toEqual([[231072, "agent1", ["a"]]]);
+      });
+
+      it.each([
+        { code: "EACCES", named: "EACCES" },
+        { code: "EFOREIGN", named: "unknown error" },
+      ])(
+        "an /etc/subuid whose read fails $code is refused INVALID_INPUT naming $named alone, before the vault opens: its ranges are not known",
+        async ({ code, named }) => {
+          stubHost();
+          (
+            vi.mocked(readFile) as unknown as Mock<(path: unknown) => Promise<string>>
+          ).mockImplementation(async (path) => {
+            throw Object.assign(new Error(MARKER), {
+              code: path === "/etc/subuid" ? code : "ENOENT",
+            });
+          });
+
+          await refusedBeforeTheVault(
+            ["--session", "memory", "--proxy", "--proxy-trust-uid", SPEC],
+            `Error: [INVALID_INPUT] --proxy-trust-uid: /etc/subuid cannot be read (${named})`,
+          );
+        },
+      );
+
+      it.each([
+        {
+          specs: ["agent=agent1,uid=007,secrets=api-key"],
+          text: 'uid "007" is not a uid (a whole number from 1 to 4294967294)',
+        },
+        { specs: ["agent=agent1,uid=1001,secrets="], text: "secrets is empty" },
+        {
+          specs: [SPEC, "agent=agent2,uid=1001,secrets=db-*"],
+          text: "uid 1001 is named by two specs (one agent per uid)",
+        },
+        {
+          specs: [SPEC, "agent=agent1,uid=1002,secrets=db-*"],
+          text: 'agent "agent1" is named by two specs (one trusted uid per agent)',
+        },
+      ])(
+        "a spec the parser refuses is reported before the vault opens: $text",
+        async ({ specs, text }) => {
+          stubHost();
+
+          await refusedBeforeTheVault(
+            [
+              "--session",
+              "memory",
+              "--proxy",
+              ...specs.flatMap((spec) => ["--proxy-trust-uid", spec]),
+            ],
+            `Error: [INVALID_INPUT] --proxy-trust-uid: ${text}`,
+          );
+        },
+      );
+
+      it("SIGTERM: the proxy's row, then one tokenless server.stop row naming the TCP listener's port and the consumer of each trusted uid, before the proxy's close(); destroy last", async () => {
+        const onSpy = vi.spyOn(process, "on");
+        spies.exitSpy.mockImplementation(() => undefined as never);
+        stubHost();
+
+        await start(SPEC, SECOND);
+        const sigtermCall = onSpy.mock.calls.find((call) => call[0] === "SIGTERM");
+        (sigtermCall?.[1] as () => void)();
+        await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalledWith(0));
+
+        const row = (consumer?: string) => ({
+          transport: "proxy",
+          tokenless: consumer !== undefined,
+          port: 3128,
+          ...(consumer === undefined ? {} : { consumer }),
+          uptimeMs: expect.any(Number),
+          trigger: "SIGTERM",
+        });
+        expect(mockEngine.auditServerStop.mock.calls).toEqual([
+          [row()],
+          [row("agent1")],
+          [row("agent2")],
+        ]);
+        const rows = mockEngine.auditServerStop.mock.invocationCallOrder;
+        const close = mockEgressProxy.close.mock.invocationCallOrder[0] as number;
+        const destroy = mockEngine.destroy.mock.invocationCallOrder[0] as number;
+        expect(rows[2] as number).toBeLessThan(close);
+        expect(close).toBeLessThan(destroy);
+
+        onSpy.mockRestore();
+      });
+
+      it("a uid the proxy refuses after the first: the proxy's and the first uid's start_failed rows before the close, none for the refused one; the refusal alone, exit 1", async () => {
+        stubHost();
+        mockEgressProxy.trustPeerUid
+          .mockImplementationOnce(() => undefined)
+          .mockImplementationOnce(() => {
+            throw VaultError.invalidInput("Egress proxy: the proxy is closed: uid 1002");
+          });
+
+        await expect(start(SPEC, SECOND)).rejects.toThrow("process.exit");
+        expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+        expect(spies.errorSpy.mock.calls).toEqual([
+          [MEMORY_SESSION],
+          ["Error: [INVALID_INPUT] Egress proxy: the proxy is closed: uid 1002"],
+        ]);
+        expect(mockEgressProxy.trustPeerUid).toHaveBeenCalledTimes(2);
+        expect(mockEngine.auditServerStop.mock.calls).toEqual([
+          [
+            {
+              transport: "proxy",
+              tokenless: false,
+              port: 3128,
+              uptimeMs: expect.any(Number),
+              trigger: "start_failed",
+            },
+          ],
+          [
+            {
+              transport: "proxy",
+              tokenless: true,
+              port: 3128,
+              consumer: "agent1",
+              uptimeMs: expect.any(Number),
+              trigger: "start_failed",
+            },
+          ],
+        ]);
+        const [, uidRow] = mockEngine.auditServerStop.mock.invocationCallOrder as number[];
+        const close = mockEgressProxy.close.mock.invocationCallOrder[0] as number;
+        expect(uidRow as number).toBeLessThan(close);
+        expect(mockEgressProxy.close).toHaveBeenCalledTimes(1);
+        expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    describe("--proxy-pass-connect", () => {
+      it("hands the proxy every spec's agent and entries as passConnect, in the specs' order; the start line unchanged", async () => {
+        const { createEgressProxy } = await import("@harpoc/egress-proxy");
+
+        await run([
+          "--session",
+          "memory",
+          "--proxy",
+          "--proxy-pass-connect",
+          "agent=agent1,hosts=api.example.com+*.example.org:8443",
+          "--proxy-pass-connect",
+          "agent=agent2,hosts=*",
+        ]);
+
+        expect(createEgressProxy).toHaveBeenCalledWith({
+          engine: mockEngine,
+          onListenerError: expect.any(Function),
+          onError: expect.any(Function),
+          passConnect: [
+            {
+              agent: "agent1",
+              entries: [
+                { host: "api.example.com", port: 443 },
+                { host: "*.example.org", port: 8443 },
+              ],
+            },
+            { agent: "agent2", entries: [{ host: "*", port: 443 }] },
+          ],
+        });
+        expect(spies.errorSpy.mock.calls).toEqual([
+          [MEMORY_SESSION],
+          ["[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: no --runtime-dir)"],
+        ]);
+        expect(spies.exitSpy).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        {
+          label: "without --proxy",
+          argv: ["--rest", "--proxy-pass-connect", "agent=agent1,hosts=*"],
+          line: "--proxy-pass-connect requires --proxy",
+        },
+        {
+          label: "an entry the proxy's grammar refuses",
+          argv: ["--session", "memory", "--proxy", "--proxy-pass-connect", "agent=a,hosts=b:0"],
+          line: '--proxy-pass-connect: hosts: "b:0" is not a host entry (a name, an address, *.<suffix> or *, with an optional :<port>)',
+        },
+        {
+          label: "an empty hosts",
+          argv: ["--session", "memory", "--proxy", "--proxy-pass-connect", "agent=a,hosts="],
+          line: "--proxy-pass-connect: hosts is empty",
+        },
+        {
+          label: "two specs for one agent",
+          argv: [
+            "--session",
+            "memory",
+            "--proxy",
+            "--proxy-pass-connect",
+            "agent=a,hosts=b.example",
+            "--proxy-pass-connect",
+            "agent=a,hosts=c.example",
+          ],
+          line: '--proxy-pass-connect: agent "a" is named by two specs (one host list per agent)',
+        },
+      ])("refuses $label INVALID_INPUT before the vault opens", async ({ argv, line }) => {
+        const { loadUnlockedEngine } = await import("../utils/vault-loader.js");
+        const { createEgressProxy } = await import("@harpoc/egress-proxy");
+
+        await expect(run(argv)).rejects.toThrow("process.exit");
+        expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+        expect(spies.errorSpy.mock.calls).toEqual([[`Error: [INVALID_INPUT] ${line}`]]);
+        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(createEgressProxy).not.toHaveBeenCalled();
+      });
+    });
+
     describe("--proxy-head-timeout and --proxy-idle-timeout", () => {
       const HANDED = {
         engine: mockEngine,
@@ -2227,7 +2859,8 @@ describe("server start", () => {
 
     /**
      * The runtime-directory ladder stubbed for one start, so a start row runs on every platform
-     * (--runtime-dir is refused on win32; the real ladder's rows are runtime-dir.test.ts's,
+     * (a win32 host cannot check the real ladder's owner and mode, and on win32 a runtime
+     * directory is judged by its access list; the real ladder's rows are runtime-dir.test.ts's,
      * the --proxy describe's and the POSIX rows below): the directory passes, and the listing
      * names `<dir>/<consumer>/<socket>` for each consumer, by name.
      */
@@ -3134,8 +3767,9 @@ describe("server start", () => {
       onceSpy.mockRestore();
     });
 
-    // The real ladder: mkdtemp creates the directory 0700, owned by this user (mkdtemp(3)), and
-    // --runtime-dir is refused on win32.
+    // The real ladder: mkdtemp creates the directory 0700, owned by this user (mkdtemp(3)); a
+    // win32 host cannot check that owner and mode, and on win32 a runtime directory is judged by
+    // its access list and --ssh-agent serves a named pipe per consumer.
     it.skipIf(process.platform === "win32")(
       "opens one ssh-agent.sock per real consumer directory, by name; a plain file is no consumer (POSIX)",
       async () => {
@@ -3960,7 +4594,7 @@ describe("server start", () => {
         {
           engine: mockEngine,
           specs: [parsed("alice")],
-          options: { onError: expect.any(Function) },
+          options: { onError: expect.any(Function), onRotate: expect.any(Function) },
         },
       ]);
       expect(mockRotationScheduler.start).toHaveBeenCalledTimes(1);
@@ -4045,6 +4679,68 @@ describe("server start", () => {
       ]);
       expect(startServer).not.toHaveBeenCalled();
       expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
+    });
+
+    /** The scheduler's start as it runs beside an inactive agent: `skipped` heard by onError, every other spec written. */
+    function startSkipping(...skipped: string[]): void {
+      mockRotationScheduler.start.mockImplementationOnce(async (): Promise<void> => {
+        const built = rotationSchedulerCtorCalls[0];
+        const options = built?.options as {
+          onError: (spec: unknown, err: unknown) => void;
+          onRotate: (spec: unknown, jti: string) => void;
+        };
+        for (const spec of built?.specs as { agent: string }[]) {
+          if (skipped.includes(spec.agent)) {
+            options.onError(spec, VaultError.agentInactive(spec.agent));
+          } else {
+            options.onRotate(spec, "jti");
+          }
+        }
+      });
+    }
+
+    it("an inactive agent's first mint skipped: the re-mint's warning, the line counting the two files written, the listeners started", async () => {
+      const { startServer } = await import("@harpoc/rest-api");
+      trustedThreeListing();
+      startSkipping("bob");
+
+      await run([
+        "--session",
+        "memory",
+        "--rest",
+        "--issue-token",
+        spec("alice"),
+        "--issue-token",
+        spec("bob"),
+        "--issue-token",
+        spec("carol"),
+      ]);
+
+      expect(spies.errorSpy.mock.calls).toEqual([
+        [MEMORY_SESSION],
+        ["Warning: --issue-token agent=bob: AGENT_INACTIVE"],
+        [
+          "[harpoc] token rotation: 2 token files written (alice, carol), each re-minted at half its TTL",
+        ],
+      ]);
+      expect(startServer).toHaveBeenCalledTimes(1);
+      expect(spies.exitSpy).not.toHaveBeenCalled();
+    });
+
+    it("the one spec's agent inactive: its warning, a line that no token file was written, the listeners started", async () => {
+      const { startServer } = await import("@harpoc/rest-api");
+      trustedThreeListing();
+      startSkipping("alice");
+
+      await run(["--session", "memory", "--rest", "--issue-token", spec("alice")]);
+
+      expect(spies.errorSpy.mock.calls).toEqual([
+        [MEMORY_SESSION],
+        ["Warning: --issue-token agent=alice: AGENT_INACTIVE"],
+        ["[harpoc] token rotation: no token file written"],
+      ]);
+      expect(startServer).toHaveBeenCalledTimes(1);
+      expect(spies.exitSpy).not.toHaveBeenCalled();
     });
 
     it("SIGTERM stops the rotation first: before the refresh drain, every stop row and destroy", async () => {

@@ -71,6 +71,26 @@ describe("RefusalBudget — a fixed window from a principal's first charge", () 
     expect(subject.spent(KEY)).toBe(true);
   });
 
+  it("remainingMs is what is left of the key's open window, 0 without one", () => {
+    const subject = budget();
+    expect(subject.remainingMs(KEY)).toBe(0);
+    subject.charge(KEY);
+    const left = [1_000, 59_800, 59_999, 60_000, 61_000].map((at) => {
+      clock = at;
+      return subject.remainingMs(KEY);
+    });
+    expect(left).toEqual([59_000, 200, 1, 0, 0]);
+    expect(subject.remainingMs("agent:b")).toBe(0);
+  });
+
+  it("remainingMs under a clock stepped back before the window opened is the window's true remainder", () => {
+    const subject = budget();
+    expect(trip(subject)).toEqual([false, false, true]);
+    clock = -1_000;
+    expect(subject.spent(KEY)).toBe(true);
+    expect(subject.remainingMs(KEY)).toBe(61_000);
+  });
+
   it("the key holds the principal's type and id", () => {
     const agent = refusalBudgetKey({ principal_type: "agent", principal_id: "a" });
     const tool = refusalBudgetKey({ principal_type: "tool", principal_id: "a" });

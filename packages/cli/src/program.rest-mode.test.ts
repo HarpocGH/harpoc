@@ -720,6 +720,22 @@ const REST_ROWS: RestRow[] = [
     },
   },
   {
+    argv: ["audit", "--until", "2026-07-01", "--principal", "agent:x", "--failed", "--detail"],
+    calls: {
+      queryAudit: [
+        [
+          {
+            until: new Date("2026-07-01").getTime(),
+            principalType: "agent",
+            principalId: "x",
+            success: false,
+            limit: 50,
+          },
+        ],
+      ],
+    },
+  },
+  {
     argv: ["audit", "verify"],
     calls: { verifyAuditChain: [[]] },
     restOutput: { stdout: "Audit chain OK — 12 row(s) verified.", stderr: "", written: "" },
@@ -1368,6 +1384,32 @@ describe("the rendering twins print the same bytes in-process and under --url", 
     },
   );
 
+  it.each(MODES)("audit --detail prints the detail as its last column (%s)", async (mode) => {
+    const DETAILED = { ...EVENT, detail: { operation: "x error=NONE", interface: "rest" } };
+    mockEngine.queryAudit.mockReturnValue([UNATTRIBUTED, DETAILED]);
+    mockClient.queryAudit.mockResolvedValue([UNATTRIBUTED, DETAILED]);
+
+    expect(await printed(inMode(mode, ["audit", "--detail"]))).toEqual([
+      [
+        "stdout",
+        "ID  Time                  Event         Secret  Principal  IP         Session      Success  Detail                                 ",
+      ],
+      [
+        "stdout",
+        "--  --------------------  ------------  ------  ---------  ---------  -----------  -------  ---------------------------------------",
+      ],
+      [
+        "stdout",
+        "8   2023-11-14 22:14:20Z  vault.unlock  -       -          127.0.0.1  -            no       -                                      ",
+      ],
+      [
+        "stdout",
+        '7   2023-11-14 22:13:20Z  secret.read   sid-1   agent:bot  -          01234567...  yes      operation="x error=NONE" interface=rest',
+      ],
+    ]);
+    expectBranch(mode, 1);
+  });
+
   const BROKEN = { valid: false, checked: 3, firstBrokenId: 4 };
   const TAIL_LINE = `Tail link: row 12 · hmac ${"ab".repeat(32)} · 2023-11-14 22:13:20Z`;
 
@@ -1489,6 +1531,24 @@ describe("audit's filters under --url are judged before any request", () => {
     },
     { kind: "empty", option: "--event", typed: "", message: "--event: not an audit event type" },
     { kind: "empty", option: "--secret", typed: "", message: "--secret: not a secret id" },
+    {
+      kind: "unknown",
+      option: "--until",
+      typed: "banana",
+      message: "--until must be a valid date (e.g. 2026-07-01 or 2026-07-01T12:00:00Z)",
+    },
+    {
+      kind: "typeless",
+      option: "--principal",
+      typed: "x",
+      message: "--principal: not <type>:<id> (the type agent, tool, project or user)",
+    },
+    {
+      kind: "unknown-type",
+      option: "--principal",
+      typed: "robot:x",
+      message: "--principal: not <type>:<id> (the type agent, tool, project or user)",
+    },
   ])(
     "refuses an $kind $option value as the fixed INVALID_INPUT envelope, the server never contacted",
     async ({ option, typed, message }) => {
@@ -1973,6 +2033,16 @@ describe("REST_MODE_UNSUPPORTED: the commands without a REST mode", () => {
       args: ["audit", "verify", "--anchor", NO_ANCHOR_FILE, "--json"],
       message: "audit verify --anchor has no REST mode; run it on the vault host",
       json: true,
+    },
+    {
+      args: ["audit", "--count", "--json"],
+      message: "audit --count has no REST mode; run it on the vault host",
+      json: true,
+    },
+    {
+      args: ["audit", "--count"],
+      message: "audit --count has no REST mode; run it on the vault host",
+      json: false,
     },
     {
       args: ["auth", "token", "--agent", "bot", "--json"],

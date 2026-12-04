@@ -90,6 +90,8 @@ export const AuditEventType = {
   VAULT_UNLOCK_KEY_REVOKE: "vault.unlock_key.revoke",
   VAULT_READ: "vault.read",
   VAULT_BACKUP: "vault.backup",
+  /** The egress proxy let a request or a tunnel leave without a secret. */
+  PROXY_PASS: "proxy.pass",
 } as const;
 export type AuditEventType = (typeof AuditEventType)[keyof typeof AuditEventType];
 

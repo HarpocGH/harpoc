@@ -92,6 +92,14 @@ export const RATE_LIMIT_PROXY_REFUSALS = 60; // per window
 export const RATE_LIMIT_PROXY_REFUSAL_WINDOW_MS = 60_000; // 1 minute
 export const MAX_PROXY_REFUSAL_OPERATION_CHARS = 300;
 
+// -- Egress proxy ------------------------------------------------------------
+
+export const PROXY_PEER_LOOKUP_TIMEOUT_MS = 2_000; // a read of /proc/net/tcp (and tcp6) longer than this is a fault
+export const PROXY_PEER_LOOKUP_REPORT_MS = 60_000; // a lookup fault reaches the daemon's line at most once per this
+export const MAX_PROXY_PASS_TUNNELS = 64; // open blind tunnels per principal
+export const PROXY_PASS_TUNNEL_IDLE_MS = 600_000; // 10 minutes silent in both directions ends a blind tunnel
+export const PROXY_PASS_TUNNEL_RECHECK_MS = 30_000; // a blind tunnel's admission is checked again before a byte past this
+
 // -- Lockout -----------------------------------------------------------------
 
 export const LOCKOUT_MAX_ATTEMPTS = 5;

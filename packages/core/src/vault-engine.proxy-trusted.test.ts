@@ -168,6 +168,27 @@ describe("resolveForProxy — a trusted socket's caller", () => {
     });
   });
 
+  it("a lease left open at lock(): the failed VAULT_LOCKED row wipeKeys writes carries the tokenless mark", async () => {
+    await engine.resolveForProxy(HANDLE, proxySocketCaller(AGENT, [NAME]), TARGET);
+    await engine.lock();
+
+    await engine.unlock("password");
+    const rows = useRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      success: false,
+      secret_id: secretId,
+      principal_type: "agent",
+      principal_id: AGENT,
+    });
+    expect(rows[0]?.detail).toEqual({
+      ...REQUEST,
+      error: ErrorCode.VAULT_LOCKED,
+      interface: "proxy",
+      tokenless: true,
+    });
+  });
+
   it("the same agent deactivated is refused AGENT_INACTIVE with one failed secret.use row marked tokenless, before any decrypt", async () => {
     engine.deactivateAgent(AGENT);
     const decrypt = vi.spyOn(secretManagerOf(), "getSecretValue");

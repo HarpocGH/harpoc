@@ -1,6 +1,7 @@
 import { request } from "node:http";
 import type { IncomingHttpHeaders, OutgoingHttpHeaders } from "node:http";
 import { connect } from "node:net";
+import type { Socket } from "node:net";
 
 /** Every request a suite sends has a socket deadline (testing.md: `rawGet` takes one). */
 export const PROXY_CLIENT_TIMEOUT_MS = 10_000;
@@ -131,10 +132,29 @@ export function proxyStream(
   });
 }
 
-/** A raw request line written to the proxy's TCP port; resolves with every byte the proxy sent back. */
-export function rawProxyExchange(port: number, text: string): Promise<string> {
+/** Whether a connect to the Unix socket at `path` is accepted. */
+export function socketAccepts(path: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const probe = connect(path);
+    probe.setTimeout(PROXY_CLIENT_TIMEOUT_MS, () => probe.destroy());
+    probe.on("connect", () => {
+      probe.destroy();
+      resolve(true);
+    });
+    probe.on("error", () => resolve(false));
+    probe.on("close", () => resolve(false));
+  });
+}
+
+/** The proxy's TCP port on 127.0.0.1, or its Unix socket's path. */
+function rawConnect(target: number | string): Socket {
+  return typeof target === "number" ? connect(target, "127.0.0.1") : connect(target);
+}
+
+/** A raw request written to the proxy (a TCP port or a socket path); resolves with every byte the proxy sent back until the connection closes. */
+export function rawProxyExchange(target: number | string, text: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    const socket = connect(port, "127.0.0.1");
+    const socket = rawConnect(target);
     const chunks: Buffer[] = [];
     socket.setTimeout(PROXY_CLIENT_TIMEOUT_MS, () =>
       socket.destroy(new Error("raw exchange timed out")),
@@ -144,6 +164,79 @@ export function rawProxyExchange(port: number, text: string): Promise<string> {
     socket.on("close", () => resolve(Buffer.concat(chunks).toString("latin1")));
     socket.write(text);
   });
+}
+
+/**
+ * `rawProxyExchange` whose client, once `after` settles, writes `late` and
+ * then half-closes its side (`end`), resets a TCP connection (RST) or closes a
+ * socket path's abruptly (`destroy`, a Unix socket has no RST); resolves with
+ * every byte the proxy sent back until the connection closed — for an abrupt
+ * end, those before it.
+ */
+export function rawProxyExchangeEnding(
+  target: number | string,
+  text: string,
+  after: Promise<unknown>,
+  ending: "end" | "reset" | "destroy",
+  late = "",
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = rawConnect(target);
+    const chunks: Buffer[] = [];
+    socket.setTimeout(PROXY_CLIENT_TIMEOUT_MS, () =>
+      socket.destroy(new Error("raw exchange timed out")),
+    );
+    socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+    socket.on("error", reject);
+    socket.on("close", () => resolve(Buffer.concat(chunks).toString("latin1")));
+    socket.write(text);
+    const close = (): void => {
+      if (late !== "") socket.write(late);
+      if (ending === "end") socket.end();
+      else if (ending === "reset") socket.resetAndDestroy();
+      else socket.destroy();
+    };
+    void after.then(close, close);
+  });
+}
+
+/** Bytes far past the hold's mark (a socket's high-water mark, node's default: 16 KiB on Windows, 64 KiB on Linux and macOS) that a CONNECT's client sends before its answer. */
+export const OVERFLOW_BYTES = 1024 * 1024;
+
+/**
+ * A raw connection to the proxy's TCP port that its row writes and ends itself; `answer` resolves
+ * with every byte the proxy sent back once the connection closed, whatever closed it — the
+ * proxy's own reset included.
+ */
+export function rawProxyConnection(port: number): { socket: Socket; answer: Promise<string> } {
+  const socket = connect(port, "127.0.0.1");
+  const chunks: Buffer[] = [];
+  socket.setTimeout(PROXY_CLIENT_TIMEOUT_MS, () => socket.destroy());
+  socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+  socket.on("error", () => undefined);
+  const answer = new Promise<string>((resolve) =>
+    socket.once("close", () => resolve(Buffer.concat(chunks).toString("latin1"))),
+  );
+  return { socket, answer };
+}
+
+/**
+ * `OVERFLOW_BYTES` sent on `client` behind its CONNECT; once the proxy's side of the connection
+ * (`proxySide`) is destroyed or has stopped reading, the client half-closes (`end`) or resets (RST).
+ */
+export async function overflowThenEnd(
+  client: Socket,
+  proxySide: Socket,
+  ending: "end" | "reset",
+): Promise<void> {
+  client.write(Buffer.alloc(OVERFLOW_BYTES, 0x61));
+  const deadline = Date.now() + PROXY_CLIENT_TIMEOUT_MS;
+  while (!proxySide.destroyed && !proxySide.isPaused()) {
+    if (Date.now() > deadline) throw new Error("the proxy neither closed nor stopped reading");
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  if (ending === "end") client.end();
+  else client.resetAndDestroy();
 }
 
 /** `rawProxyExchange`, but the client resets the connection (RST) on the first answer bytes, as curl does. */

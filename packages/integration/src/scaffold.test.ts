@@ -12,5 +12,6 @@ describe("integration", () => {
     "@harpoc/sdk",
     "@harpoc/oauth-proxy",
     "@harpoc/cert-manager",
+    "@harpoc/egress-proxy",
   ]);
 });

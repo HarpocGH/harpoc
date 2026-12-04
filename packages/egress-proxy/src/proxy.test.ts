@@ -1,9 +1,18 @@
 import { request } from "node:http";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { validateUrl } from "@harpoc/core";
-import { ErrorCode, RateLimiter, VaultError } from "@harpoc/shared";
-import type { EgressProxy, EgressProxyOptions } from "./proxy.js";
+import {
+  ErrorCode,
+  RATE_LIMIT_PROXY_REFUSALS,
+  RATE_LIMIT_USE_SECRET,
+  RateLimiter,
+  TokenPrincipalType,
+  VaultError,
+} from "@harpoc/shared";
+import type { VaultApiToken } from "@harpoc/shared";
+import type { EgressProxy, EgressProxyOptions, ProxyServed } from "./proxy.js";
 import { createEgressProxy } from "./proxy.js";
+import { RefusalBudget } from "./refusal-budget.js";
 import {
   SECRET_VALUE,
   TOKENS,
@@ -33,12 +42,14 @@ vi.mock("@harpoc/core", async (importOriginal) => {
 });
 
 const MARKER = "[REDACTED]";
+const OTHER_TOKEN = "tok-other";
 
 let upstream: UpstreamFixture;
 let double: EngineDouble;
 let proxy: EgressProxy;
 let port: number;
 let errors: VaultError[];
+let served: ProxyServed[];
 
 beforeAll(async () => {
   upstream = await startUpstream();
@@ -51,9 +62,11 @@ afterAll(async () => {
 async function startProxy(extra: Partial<EgressProxyOptions> = {}): Promise<void> {
   double = engineDouble();
   errors = [];
+  served = [];
   proxy = createEgressProxy({
     engine: double.engine,
     onError: (err) => errors.push(err),
+    onServed: (each) => served.push(each),
     ...extra,
   });
   port = (await proxy.listenTcp(0, "127.0.0.1")).port;
@@ -69,6 +82,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await proxy.close();
 });
 
@@ -229,12 +243,16 @@ describe.skipIf(!CAN_SET_DEFAULT_CA)("pass-through — no placeholder", () => {
     restore();
   });
 
-  it("is forwarded with the client's own fields: no engine call, no lease, Content-Length kept", async () => {
+  it("is forwarded with the client's own fields after one proxy.pass row naming the method and the origin, written before the upstream records the request: no lease, Content-Length kept", async () => {
+    const seenAtRow: number[] = [];
+    double.auditProxyPass.mockImplementation(() => {
+      seenAtRow.push(upstream.seen.length);
+    });
     upstream.script((_req, res) => {
       res.writeHead(200, { "content-type": "text/plain", "content-length": "2" });
       res.end("ok");
     });
-    const reply = await send("/plain", { "accept-encoding": "gzip", "x-custom": "1" });
+    const reply = await send("/plain?q=1", { "accept-encoding": "gzip", "x-custom": "1" });
 
     expect(reply.status).toBe(200);
     expect(reply.body).toBe("ok");
@@ -242,7 +260,77 @@ describe.skipIf(!CAN_SET_DEFAULT_CA)("pass-through — no placeholder", () => {
     expect(upstream.seen[0]?.headers["accept-encoding"]).toBe("gzip");
     expect(upstream.seen[0]?.headers["x-custom"]).toBe("1");
     expect(upstream.seen[0]?.headers["proxy-authorization"]).toBeUndefined();
+    expect(double.auditProxyPass.mock.calls).toEqual([
+      [
+        {
+          principal_type: "agent",
+          principal_id: "agent-a",
+          interface: "proxy",
+          remote_address: "127.0.0.1",
+        },
+        `GET ${upstream.origin}`,
+        undefined,
+      ],
+    ]);
+    expect(seenAtRow).toEqual([0]);
+    expect(upstream.seen).toHaveLength(1);
+    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
     expect(double.resolveForProxy).not.toHaveBeenCalled();
+  });
+
+  it("a proxy.pass row that cannot be written answers 503 VAULT_LOCKED in its place, reported, and the upstream sees nothing", async () => {
+    double.auditProxyPass.mockImplementation(() => {
+      throw VaultError.vaultLocked();
+    });
+
+    const reply = await send("/plain");
+
+    expect(reply.status).toBe(503);
+    expect(JSON.parse(reply.body)).toEqual({
+      error: ErrorCode.VAULT_LOCKED,
+      message: "Vault is locked",
+    });
+    expect(errors.map((err) => err.code)).toEqual([ErrorCode.VAULT_LOCKED]);
+    expect(double.auditProxyPass).toHaveBeenCalledTimes(1);
+    expect(upstream.seen).toHaveLength(0);
+  });
+
+  it("the 121st pass-through of a principal in a burst is 429 with retry-after, reported, with no row and no charge; a second principal's pass-through and the first's brokered request are served", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const budget = new RefusalBudget();
+    const charge = vi.spyOn(budget, "charge");
+    await proxy.close();
+    await startProxy({ refusalBudget: budget });
+    const verify = double.verifyToken.getMockImplementation() as (token: string) => VaultApiToken;
+    double.verifyToken.mockImplementation((token) =>
+      token === OTHER_TOKEN ? { ...verify(TOKENS.use), sub: "agent-b" } : verify(token),
+    );
+    const passesOf = (principal: string): number =>
+      double.auditProxyPass.mock.calls.filter(([caller]) => caller?.principal_id === principal)
+        .length;
+
+    const statuses: number[] = [];
+    for (let n = 0; n < RATE_LIMIT_USE_SECRET; n++) statuses.push((await send("/plain")).status);
+    const limited = await send("/plain");
+    const other = await send("/plain", {}, { token: OTHER_TOKEN });
+    const brokered = await send("/user", { authorization: "Bearer harpoc:gh-pat" });
+
+    expect(statuses).toEqual(Array.from({ length: RATE_LIMIT_USE_SECRET }, () => 200));
+    expect(limited.status).toBe(429);
+    expect(limited.headers["retry-after"]).toBe("1");
+    expect(JSON.parse(limited.body)).toEqual({
+      error: ErrorCode.RATE_LIMIT_EXCEEDED,
+      message: "Rate limit exceeded for traffic without a secret",
+    });
+    expect(other.status).toBe(200);
+    expect(brokered.status).toBe(200);
+    expect(errors.map((err) => err.code)).toEqual([ErrorCode.RATE_LIMIT_EXCEEDED]);
+    expect(passesOf("agent-a")).toBe(RATE_LIMIT_USE_SECRET);
+    expect(passesOf("agent-b")).toBe(1);
+    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+    expect(charge).not.toHaveBeenCalled();
+    expect(double.resolveForProxy).toHaveBeenCalledTimes(1);
+    expect(upstream.seen).toHaveLength(RATE_LIMIT_USE_SECRET + 2);
   });
 
   it.each([
@@ -345,14 +433,6 @@ describe("caller authentication — Proxy-Authorization on every request", () =>
       ErrorCode.INVALID_TOKEN,
     ],
     [
-      "an expired token",
-      401,
-      `Bearer ${TOKENS.expired}`,
-      TOKENS.expired,
-      TOKENS.expired,
-      ErrorCode.TOKEN_EXPIRED,
-    ],
-    [
       "a revoked token",
       401,
       `Bearer ${TOKENS.revoked}`,
@@ -385,6 +465,32 @@ describe("caller authentication — Proxy-Authorization on every request", () =>
       expect(upstream.seen).toHaveLength(0);
     },
   );
+
+  it("an expired token is 407 TOKEN_EXPIRED with the Basic and the Bearer challenge and no WWW-Authenticate; no row, no lease, nothing upstream", async () => {
+    const reply = await proxyRequest({
+      port,
+      path: `/127.0.0.1:${upstream.port}/user`,
+      headers: {
+        "proxy-authorization": `Bearer ${TOKENS.expired}`,
+        authorization: "Bearer harpoc:gh-pat",
+      },
+    });
+
+    expectAbsent(reply.raw, TOKENS.expired);
+    expect(reply.status).toBe(407);
+    expect(reply.headers["proxy-authenticate"]).toBe('Basic realm="harpoc", Bearer realm="harpoc"');
+    expect(reply.headers["www-authenticate"]).toBeUndefined();
+    expect(JSON.parse(reply.body)).toEqual({
+      error: ErrorCode.TOKEN_EXPIRED,
+      message: "Token expired",
+    });
+    expect(double.verifyToken).toHaveBeenCalledWith(TOKENS.expired);
+    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+    expect(double.auditScopeRefusal).not.toHaveBeenCalled();
+    expect(double.resolveForProxy).not.toHaveBeenCalled();
+    expect(upstream.seen).toHaveLength(0);
+  });
+
   it.each(["/127.0.0.1:<p>/user", "http://127.0.0.1:<p>/user"])(
     "Basic base64(<user>:<token>) authenticates a plain request (%s); the user is ignored",
     async (form) => {
@@ -554,6 +660,24 @@ describe("refusals before the lease", () => {
     expect(double.resolveForProxy).toHaveBeenCalledTimes(2);
     expect((await brokered("other")).status).toBe(200);
   });
+
+  it("the per-handle 429 carries retry-after: 1, the bucket's next token in whole seconds rounded up", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const limiter = new RateLimiter();
+    await proxy.close();
+    await startProxy({ rateLimiter: limiter });
+    for (let n = 0; n < RATE_LIMIT_USE_SECRET; n++) limiter.checkSecret("secret://gh-pat", true);
+
+    const limited = await send("/user", { authorization: "Bearer harpoc:gh-pat" });
+
+    expect(limited.status).toBe(429);
+    expect(limited.headers["retry-after"]).toBe("1");
+    expect(JSON.parse(limited.body)).toEqual({
+      error: ErrorCode.RATE_LIMIT_EXCEEDED,
+      message: "Per-secret rate limit exceeded",
+    });
+    expect(double.resolveForProxy).not.toHaveBeenCalled();
+  });
 });
 
 describe("the upstream leg", () => {
@@ -601,7 +725,7 @@ describe("the upstream leg", () => {
     expect(upstream.seen).toHaveLength(0);
   });
 
-  it("the SSRF floor refuses a private literal on a pass-through: 403 after one access.denied row naming the origin, no resolution", async () => {
+  it("the SSRF floor refuses a private literal on a pass-through: 403 after one access.denied row naming the origin and no proxy.pass row, no resolution", async () => {
     const reply = await proxyRequest({
       port,
       path: "/10.0.0.1/x?q=1",
@@ -616,10 +740,11 @@ describe("the upstream leg", () => {
       "GET https://10.0.0.1",
       ErrorCode.SSRF_BLOCKED,
     );
+    expect(double.auditProxyPass).not.toHaveBeenCalled();
     expect(double.resolveForProxy).not.toHaveBeenCalled();
   });
 
-  it("a pass-through whose name does not resolve leaves no row", async () => {
+  it("a pass-through whose name does not resolve leaves one failed proxy.pass row with DNS_RESOLUTION_FAILED and is answered its 502", async () => {
     vi.mocked(validateUrl).mockRejectedValueOnce(
       new VaultError(
         ErrorCode.DNS_RESOLUTION_FAILED,
@@ -634,6 +759,13 @@ describe("the upstream leg", () => {
 
     expect(reply.status).toBe(502);
     expect(JSON.parse(reply.body)).toMatchObject({ error: ErrorCode.DNS_RESOLUTION_FAILED });
+    expect(double.auditProxyPass.mock.calls).toEqual([
+      [
+        expect.objectContaining({ principal_id: "agent-a", interface: "proxy" }),
+        "GET https://unresolvable.invalid",
+        ErrorCode.DNS_RESOLUTION_FAILED,
+      ],
+    ]);
     expect(double.auditProxyRefusal).not.toHaveBeenCalled();
     expect(upstream.seen).toHaveLength(0);
   });
@@ -878,6 +1010,41 @@ describe("the upstream leg", () => {
     expect(lease.complete).toHaveBeenCalledWith({ error: ErrorCode.PROXY_UPSTREAM_FAILED });
   });
 
+  it.each([
+    ["admits the target", undefined],
+    ["refuses it SSRF_BLOCKED", ErrorCode.SSRF_BLOCKED],
+    ["finds no address for it", ErrorCode.DNS_RESOLUTION_FAILED],
+  ])(
+    "close() while a pass-through's validation is held: a validation that then %s records nothing — no proxy.pass row, no access.denied row — and nothing goes upstream",
+    async (_title, code) => {
+      let validating = (): void => undefined;
+      const held = new Promise<void>((resolve) => {
+        validating = resolve;
+      });
+      let release = (): void => undefined;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      vi.mocked(validateUrl).mockImplementationOnce(async (url) => {
+        validating();
+        await released;
+        if (code !== undefined) throw new VaultError(code, "Refused by the held validation");
+        return { url: new URL(url) };
+      });
+      const pending = send("/plain").catch((err: unknown) => err);
+      await held;
+
+      const closing = proxy.close();
+      release();
+      await closing;
+      await pending;
+
+      expect(double.auditProxyPass).not.toHaveBeenCalled();
+      expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+      expect(upstream.seen).toHaveLength(0);
+    },
+  );
+
   it("CONNECT without a proxy CA is answered 501 naming proxy ca init, before authentication", async () => {
     const answer = await rawProxyExchange(
       port,
@@ -893,6 +1060,85 @@ describe("the upstream leg", () => {
     });
     expect(double.verifyToken).not.toHaveBeenCalled();
     expect(upstream.seen).toHaveLength(0);
+  });
+
+  describe("with a blind-tunnel spec and no CA, CONNECT is served in its order, never 501", () => {
+    const PASS_CONNECT = [{ agent: "agent-a", entries: [{ host: "upstream.example", port: 443 }] }];
+    const connect = (authority: string, auth: string): string =>
+      `CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n${auth}\r\n`;
+    const headOf = (answer: string): string[] =>
+      answer.slice(0, answer.indexOf("\r\n\r\n")).split("\r\n");
+    const bodyOf = (answer: string): unknown =>
+      JSON.parse(answer.slice(answer.indexOf("\r\n\r\n") + 4));
+
+    it.each([
+      [
+        "no Proxy-Authorization: the admission's 407",
+        "upstream.example:443",
+        "",
+        "HTTP/1.1 407 Proxy Authentication Required",
+        ErrorCode.INVALID_TOKEN,
+      ],
+      [
+        "a malformed target: 400",
+        "upstream.example",
+        `Proxy-Authorization: Bearer ${TOKENS.use}\r\n`,
+        "HTTP/1.1 400 Bad Request",
+        ErrorCode.INVALID_INPUT,
+      ],
+      [
+        "a target outside the spec: 403 PROXY_CONNECT_DENIED",
+        "other.example:443",
+        `Proxy-Authorization: Bearer ${TOKENS.use}\r\n`,
+        "HTTP/1.1 403 Forbidden",
+        ErrorCode.PROXY_CONNECT_DENIED,
+      ],
+    ])("%s", async (_title, authority, auth, status, code) => {
+      await proxy.close();
+      await startProxy({ passConnect: PASS_CONNECT });
+
+      const answer = await rawProxyExchange(port, connect(authority, auth));
+
+      expect(headOf(answer)[0]).toBe(status);
+      expect(bodyOf(answer)).toMatchObject({ error: code });
+      expect(double.auditProxyPass).not.toHaveBeenCalled();
+    });
+
+    it("the 403 of a target outside the spec leaves today's access.denied row and charge", async () => {
+      const budget = new RefusalBudget();
+      const charge = vi.spyOn(budget, "charge");
+      await proxy.close();
+      await startProxy({ passConnect: PASS_CONNECT, refusalBudget: budget });
+
+      await rawProxyExchange(
+        port,
+        connect("other.example:443", `Proxy-Authorization: Bearer ${TOKENS.use}\r\n`),
+      );
+
+      expect(double.auditProxyRefusal.mock.calls).toEqual([
+        [
+          expect.objectContaining({ principal_id: "agent-a" }),
+          "CONNECT other.example:443",
+          ErrorCode.PROXY_CONNECT_DENIED,
+        ],
+      ]);
+      expect(charge).toHaveBeenCalledTimes(1);
+    });
+
+    it("a spent refusal budget is the budget's 429 before the target is read", async () => {
+      const budget = new RefusalBudget();
+      for (let n = 0; n < RATE_LIMIT_PROXY_REFUSALS; n++) budget.charge("agent:agent-a");
+      await proxy.close();
+      await startProxy({ passConnect: PASS_CONNECT, refusalBudget: budget });
+
+      const answer = await rawProxyExchange(
+        port,
+        connect("upstream.example", `Proxy-Authorization: Bearer ${TOKENS.use}\r\n`),
+      );
+
+      expect(headOf(answer)[0]).toBe("HTTP/1.1 429 Too Many Requests");
+      expect(bodyOf(answer)).toMatchObject({ error: ErrorCode.RATE_LIMIT_EXCEEDED });
+    });
   });
 
   it("a client that resets the connection on the 501 leaves the proxy serving: the next request is answered", async () => {
@@ -972,12 +1218,12 @@ describe("the upstream leg", () => {
     ],
     ["a sealed vault", `Bearer ${TOKENS.sealed}`, 503, ErrorCode.VAULT_LOCKED],
   ])(
-    "onError receives the status the refusal answered: %s",
+    "onError receives the status the refusal answered, and no third argument: %s",
     async (_title, header, status, code) => {
-      const seen: [string, number][] = [];
+      const seen: [string, number, string | undefined][] = [];
       await proxy.close();
       await startProxy({
-        onError: (err, answered) => seen.push([err.code, answered]),
+        onError: (err, answered, target) => seen.push([err.code, answered, target]),
       });
 
       const reply = await proxyRequest({
@@ -987,7 +1233,7 @@ describe("the upstream leg", () => {
       });
 
       expect(reply.status).toBe(status);
-      expect(seen).toEqual([[code, status]]);
+      expect(seen).toEqual([[code, status, undefined]]);
     },
   );
 
@@ -1027,5 +1273,148 @@ describe("the upstream leg", () => {
 
     expect(lease.complete.mock.calls).toEqual([[{ status: 407, sanitized: false }]]);
     expect(seen).toEqual([[ErrorCode.VAULT_LOCKED, 500]]);
+  });
+});
+
+describe("onServed — what the proxy served, for the daemon's journal", () => {
+  it("a brokered request once its lease has completed: the method, the origin, the relayed status, the principal and the handle — no path, no query", async () => {
+    const completedAtServed: number[] = [];
+    await proxy.close();
+    await startProxy({
+      onServed: (each) => {
+        served.push(each);
+        completedAtServed.push(double.leases[0]?.complete.mock.calls.length ?? -1);
+      },
+    });
+    upstream.script((_req, res) => {
+      res.writeHead(201, { "content-type": "text/plain" });
+      res.end("created");
+    });
+
+    const reply = await send(
+      "/user?x=1",
+      { authorization: "Bearer harpoc:gh-pat" },
+      { method: "POST", body: "payload" },
+    );
+
+    expect(reply.status).toBe(201);
+    await vi.waitFor(() => expect(served).toHaveLength(1));
+    expect(served).toStrictEqual([
+      {
+        method: "POST",
+        target: upstream.origin,
+        status: 201,
+        principal: "agent-a",
+        handle: "secret://gh-pat",
+        tokenless: false,
+      },
+    ]);
+    expect(completedAtServed).toEqual([1]);
+  });
+
+  it("a refusal is never served: of a 407, a two-placeholder 403, a 500 after the lease and an unreachable upstream's 502, none; the answered request after them once", async () => {
+    const dead = await deadPort();
+    const brokered = { authorization: "Bearer harpoc:gh-pat" };
+    double.resolveForProxy.mockResolvedValueOnce(
+      recordingLease(`${SECRET_VALUE}\r\nx-injected: 1`),
+    );
+
+    const statuses = [
+      (await send("/user", brokered)).status,
+      (await send("/user", brokered, { token: null })).status,
+      (await send("/q?token=harpoc:other", brokered)).status,
+      (
+        await proxyRequest({
+          port,
+          path: `/127.0.0.1:${dead}/x`,
+          headers: { "proxy-authorization": `Bearer ${TOKENS.use}`, ...brokered },
+        })
+      ).status,
+      (await send("/user", brokered)).status,
+    ];
+
+    expect(statuses).toEqual([500, 407, 403, 502, 200]);
+    await vi.waitFor(() => expect(served).toHaveLength(1));
+    expect(served.map((each) => each.status)).toEqual([200]);
+  });
+
+  it("the principal is the caller's id where it has an agent name's letters, else undefined: a user's mail address and an id holding an escape are undefined, a tool's id of name letters is kept", async () => {
+    const subjects: Record<string, [string, TokenPrincipalType]> = {
+      "tok-mail": ["ops@example.com", TokenPrincipalType.USER],
+      "tok-escape": ["ops\u001b[2Jx", TokenPrincipalType.USER],
+      "tok-tool": ["ci_bot-2", TokenPrincipalType.TOOL],
+    };
+    const verify = double.verifyToken.getMockImplementation() as (token: string) => VaultApiToken;
+    double.verifyToken.mockImplementation((token) => {
+      const subject = subjects[token];
+      if (subject === undefined) return verify(token);
+      return { ...verify(TOKENS.use), sub: subject[0], principal_type: subject[1] };
+    });
+
+    for (const token of Object.keys(subjects)) {
+      const reply = await send("/user", { authorization: "Bearer harpoc:gh-pat" }, { token });
+      expect(reply.status).toBe(200);
+    }
+
+    await vi.waitFor(() => expect(served).toHaveLength(3));
+    expect(served.map((each) => each.principal)).toEqual([undefined, undefined, "ci_bot-2"]);
+    expect(served.every((each) => each.tokenless === false)).toBe(true);
+  });
+
+  describe.skipIf(!CAN_SET_DEFAULT_CA)("a pass-through (the fixture CA trusted by default)", () => {
+    let restore: () => void;
+
+    beforeAll(() => {
+      restore = trustFixtureCaByDefault();
+    });
+
+    afterAll(() => {
+      restore();
+    });
+
+    it("a pass-through once at its response's head, while its body is still open: the origin alone, no handle", async () => {
+      let finish = (): void => undefined;
+      upstream.script((_req, res) => {
+        res.writeHead(404, { "content-type": "text/plain" });
+        res.write("not ");
+        finish = () => res.end("found");
+      });
+
+      const replying = send("/missing?q=1");
+      await vi.waitFor(() => expect(served).toHaveLength(1));
+      expect(served).toStrictEqual([
+        {
+          method: "GET",
+          target: upstream.origin,
+          status: 404,
+          principal: "agent-a",
+          tokenless: false,
+        },
+      ]);
+      finish();
+      const reply = await replying;
+
+      expect(reply.status).toBe(404);
+      expect(reply.body).toBe("not found");
+      expect(served).toHaveLength(1);
+    });
+
+    it("an onServed hook that throws changes no answer: a pass-through and a brokered request are answered whole, the lease completed once, nothing reported", async () => {
+      await proxy.close();
+      await startProxy({
+        onServed: () => {
+          throw new Error("hook failed");
+        },
+      });
+
+      const passed = await send("/plain");
+      const brokered = await send("/user", { authorization: "Bearer harpoc:gh-pat" });
+
+      expect([passed.status, passed.body]).toEqual([200, "ok"]);
+      expect([brokered.status, brokered.body]).toEqual([200, "ok"]);
+      await vi.waitFor(() => expect(double.leases[0]?.complete).toHaveBeenCalledTimes(1));
+      expect(double.leases[0]?.complete).toHaveBeenCalledWith({ status: 200, sanitized: false });
+      expect(errors).toEqual([]);
+    });
   });
 });

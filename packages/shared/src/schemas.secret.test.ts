@@ -84,6 +84,10 @@ describe("enum schemas", () => {
     expect(auditEventTypeSchema.parse("vault.unlock_key.revoke")).toBe("vault.unlock_key.revoke");
   });
 
+  it("auditEventTypeSchema accepts the egress proxy's pass event type", () => {
+    expect(auditEventTypeSchema.parse("proxy.pass")).toBe("proxy.pass");
+  });
+
   it("principalTypeSchema accepts valid values", () => {
     for (const p of ["agent", "tool", "project", "user"]) {
       expect(principalTypeSchema.parse(p)).toBe(p);

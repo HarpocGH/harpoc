@@ -167,6 +167,7 @@ export enum ErrorCode {
   UNLOCK_KEY_SOURCE_UNSAFE = "UNLOCK_KEY_SOURCE_UNSAFE",
   UNLOCK_KEY_PASSWORD_REQUIRED = "UNLOCK_KEY_PASSWORD_REQUIRED",
   PROXY_CONNECT_DENIED = "PROXY_CONNECT_DENIED",
+  PROXY_PEER_LOOKUP_FAILED = "PROXY_PEER_LOOKUP_FAILED",
 
   // System
   INTERNAL_ERROR = "INTERNAL_ERROR",
@@ -340,6 +341,7 @@ const STATUS_MAP: Record<ErrorCode, number> = {
   [ErrorCode.UNLOCK_KEY_SOURCE_UNSAFE]: 400,
   [ErrorCode.UNLOCK_KEY_PASSWORD_REQUIRED]: 403,
   [ErrorCode.PROXY_CONNECT_DENIED]: 403,
+  [ErrorCode.PROXY_PEER_LOOKUP_FAILED]: 503,
 
   // System
   [ErrorCode.INTERNAL_ERROR]: 500,
@@ -1290,6 +1292,10 @@ export class VaultError extends Error {
       ErrorCode.PROXY_CONNECT_DENIED,
       `CONNECT to ${authority}:${String(port)} is outside the proxy CA's name constraints (harpoc proxy ca init --name-constraints <host>…)`,
     );
+  }
+
+  static proxyPeerLookupFailed(): VaultError {
+    return new VaultError(ErrorCode.PROXY_PEER_LOOKUP_FAILED, vaultText`The peer lookup failed`);
   }
 
   static proxyCaExists(): VaultError {
