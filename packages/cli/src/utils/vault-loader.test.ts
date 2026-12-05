@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +14,8 @@ import {
   AuditEventType,
   type CallerContext,
   ErrorCode,
+  SESSION_FILE_NAME,
+  type SessionFile,
   VAULT_DB_NAME,
   VAULT_DIR_NAME,
   VaultError,
@@ -24,6 +34,7 @@ import {
   resolveSecretId,
   resolveVaultDir,
   unlockEngineWithKey,
+  vaultDirEntries,
 } from "./vault-loader.js";
 import { registerLockCommand } from "../commands/lock.js";
 import { registerSecretListCommand } from "../commands/secret/list.js";
@@ -167,6 +178,40 @@ describe("refuseEmptyVaultDir (the root preAction hook)", () => {
   });
 });
 
+describe("vaultDirEntries", () => {
+  it("counts a dangling link at the session path as a session file: lstat, the link not followed", () => {
+    // A junction needs no privilege on win32; elsewhere the type is ignored and a symlink is made.
+    symlinkSync(join(tempDir, "gone"), join(tempDir, SESSION_FILE_NAME), "junction");
+    expect(vaultDirEntries(tempDir)).toEqual({
+      sessionFile: true,
+      regularFile: false,
+      database: false,
+    });
+  });
+
+  it("answers a regular file at the session path as one", () => {
+    writeFileSync(join(tempDir, SESSION_FILE_NAME), "");
+    expect(vaultDirEntries(tempDir)).toEqual({
+      sessionFile: true,
+      regularFile: true,
+      database: false,
+    });
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "answers nothing there where the vault directory is a file (ENOTDIR; POSIX: win32 answers ENOENT for a path through a file)",
+    () => {
+      const file = join(tempDir, "not-a-directory");
+      writeFileSync(file, "");
+      expect(vaultDirEntries(file)).toEqual({
+        sessionFile: false,
+        regularFile: false,
+        database: false,
+      });
+    },
+  );
+});
+
 describe("createEngine", () => {
   it("returns a VaultEngine instance", () => {
     const engine = createEngine(tempDir);
@@ -198,6 +243,21 @@ describe("createEngine", () => {
 });
 
 describe("loadUnlockedEngine", () => {
+  /** A vault whose session file a setup engine wrote, then rewritten with `overrides`; its path. */
+  async function vaultWithSession(overrides: Partial<SessionFile>): Promise<string> {
+    const dbPath = join(tempDir, VAULT_DB_NAME);
+    const sessionPath = join(tempDir, "session.json");
+    const setupEngine = new VaultEngine({ dbPath, sessionPath });
+    try {
+      await setupEngine.initVault("test-password");
+    } finally {
+      await setupEngine.destroy();
+    }
+    const stored = JSON.parse(readFileSync(sessionPath, "utf8")) as SessionFile;
+    writeFileSync(sessionPath, JSON.stringify({ ...stored, ...overrides }));
+    return sessionPath;
+  }
+
   it("returns unlocked engine when session is active", async () => {
     // First init a vault to create a valid session
     const dbPath = join(tempDir, VAULT_DB_NAME);
@@ -223,6 +283,42 @@ describe("loadUnlockedEngine", () => {
 
     await expectVaultError(() => loadUnlockedEngine(tempDir), ErrorCode.VAULT_LOCKED);
   });
+
+  it("over an expired session file rejects VAULT_LOCKED and erases the file", async () => {
+    const sessionPath = await vaultWithSession({ expires_at: Date.now() - 1_000 });
+
+    await expectVaultError(() => loadUnlockedEngine(tempDir), ErrorCode.VAULT_LOCKED);
+
+    expect(existsSync(sessionPath)).toBe(false);
+  });
+
+  it("over a live session file of another vault rejects VAULT_LOCKED and leaves the file as it was", async () => {
+    const sessionPath = await vaultWithSession({ vault_id: "another-vault" });
+    const before = readFileSync(sessionPath);
+
+    await expectVaultError(() => loadUnlockedEngine(tempDir), ErrorCode.VAULT_LOCKED);
+
+    expect(readFileSync(sessionPath).equals(before)).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "in a vault directory it may not write (0500) an expired file's erase warns once and the load still rejects VAULT_LOCKED (POSIX, not as root)",
+    async () => {
+      await vaultWithSession({ expires_at: Date.now() - 1_000 });
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      chmodSync(tempDir, 0o500);
+      try {
+        await expectVaultError(() => loadUnlockedEngine(tempDir), ErrorCode.VAULT_LOCKED);
+
+        expect(errorSpy).toHaveBeenCalledTimes(1);
+        expect(String(errorSpy.mock.calls[0]?.[0])).toMatch(/^Warning: /);
+      } finally {
+        chmodSync(tempDir, 0o700);
+        errorSpy.mockRestore();
+      }
+    },
+    60_000,
+  );
 
   it("in memory mode installs the administrator's session and leaves its file on lock", async () => {
     const dbPath = join(tempDir, VAULT_DB_NAME);

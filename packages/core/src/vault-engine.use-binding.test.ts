@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallerContext, UseSecretAction } from "@harpoc/shared";
 import { agentSocketCaller, AuditEventType, ErrorCode, SecretType } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
+import { allZero } from "./__fixtures__/buffers.js";
 import { registerAgents, retainDecryptedValues } from "./__fixtures__/engine-seams.js";
 import {
   buildUserauthRequest,
@@ -175,8 +176,6 @@ function useRows() {
     .queryAudit({ eventType: AuditEventType.SECRET_USE })
     .map((row) => ({ secret_id: row.secret_id, success: row.success, detail: row.detail }));
 }
-
-const allZero = (buf: Uint8Array): boolean => buf.every((b) => b === 0);
 
 describe("useSecret — the decrypt bound to the secret the call judged", () => {
   const refused = { handle: HANDLE, context: "http", error: ErrorCode.SECRET_REVOKED };

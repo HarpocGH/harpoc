@@ -134,7 +134,10 @@ export class DpapiSessionKeyProtector implements SessionKeyProtector {
     if (!BASE64_PATTERN.test(text)) {
       throw VaultError.sessionFileError(`DPAPI ${method} returned malformed output`);
     }
-    return new Uint8Array(Buffer.from(text, "base64"));
+    const decoded = Buffer.from(text, "base64");
+    const out = new Uint8Array(decoded);
+    wipeBuffer(decoded);
+    return out;
   }
 }
 

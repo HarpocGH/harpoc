@@ -445,7 +445,7 @@ describe("session keystore protection", () => {
     await engineA.destroy();
   });
 
-  it("fails closed when the keystore cannot protect the session: SESSION_KEYSTORE_UNAVAILABLE, sealed, no file", async () => {
+  it("fails closed when the keystore cannot protect the session: SESSION_KEYSTORE_UNAVAILABLE, sealed, no file, no vault", async () => {
     class FailingProtector implements SessionKeyProtector {
       readonly scheme = "dpapi" as const;
       async protect(): Promise<Uint8Array> {
@@ -470,10 +470,11 @@ describe("session keystore protection", () => {
     expect(existsSync(sessionPath)).toBe(false);
     await expectVaultError(() => failing.listSecrets(), ErrorCode.VAULT_LOCKED);
 
-    // The vault itself was initialised; the none protector (the vitest
-    // HARPOC_SESSION_KEYSTORE=off environment) opens it.
+    // The failed init left no vault; the none protector (the vitest
+    // HARPOC_SESSION_KEYSTORE=off environment) makes it.
     const plain = secondEngine({ dbPath, sessionPath });
-    await plain.unlock("password");
+    await expectVaultError(() => plain.unlock("password"), ErrorCode.VAULT_NOT_FOUND);
+    await plain.initVault("password");
     expect(plain.getState()).toBe(VaultState.UNLOCKED);
     await plain.lock();
 

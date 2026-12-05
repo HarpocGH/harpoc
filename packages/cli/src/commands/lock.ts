@@ -1,7 +1,21 @@
 import type { Command } from "commander";
-import { resolveVaultDir, loadUnlockedEngine } from "../utils/vault-loader.js";
-import { handleError, printSuccess } from "../utils/output.js";
+import { VaultError, errnoOf } from "@harpoc/shared";
+import {
+  resolveVaultDir,
+  createEngine,
+  createSessionManager,
+  vaultDirEntries,
+} from "../utils/vault-loader.js";
+import { errorText, handleError, printSuccess } from "../utils/output.js";
 import { restModeOf, runRestMode } from "../utils/rest-mode.js";
+
+const ERASED = "Vault locked. No session could be loaded; the session file was erased.";
+
+function loadFailureText(err: unknown): string {
+  if (err instanceof VaultError) return errorText(err);
+  const code = errnoOf(err) ?? "unknown error";
+  return `the session could not be loaded (${code})`;
+}
 
 export function registerLockCommand(program: Command): void {
   program
@@ -18,10 +32,29 @@ export function registerLockCommand(program: Command): void {
           });
           return;
         }
-        const engine = await loadUnlockedEngine(vaultDir);
+        const there = vaultDirEntries(vaultDir);
+        if (!there.database) {
+          const outcome = there.regularFile
+            ? await createSessionManager(vaultDir).eraseSessionIf({})
+            : "absent";
+          if (outcome !== "erased") throw VaultError.vaultNotFound();
+          printSuccess(ERASED);
+          return;
+        }
+        const engine = createEngine(vaultDir);
         try {
+          const loaded = await engine.loadSession().catch((err: unknown) => {
+            console.error(`Warning: ${loadFailureText(err)}`);
+            return false;
+          });
           await engine.lock();
-          printSuccess("Vault locked.");
+          if (loaded) {
+            printSuccess("Vault locked.");
+          } else if (there.sessionFile) {
+            printSuccess(ERASED);
+          } else {
+            printSuccess("Vault locked. There was no session file.");
+          }
         } finally {
           await engine.destroy();
         }

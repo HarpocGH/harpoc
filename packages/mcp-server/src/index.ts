@@ -217,6 +217,7 @@ async function main(): Promise<void> {
   if (values.http) engine.declareDaemon({ protectedDirs: [], protectedFiles: [] });
 
   const loaded = await engine.loadSession();
+  if (!loaded) await engine.eraseExpiredSession();
 
   // A stop that arrived while the session loaded: nothing has started and
   // nothing is recorded, so the start is skipped rather than begun, locked or not.

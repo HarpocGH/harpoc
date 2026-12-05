@@ -58,22 +58,28 @@ export function printSuccess(message: string): void {
   console.error(`OK: ${message}`);
 }
 
+const UNEXPECTED_FAILURE = "the command failed unexpectedly";
+
+/**
+ * The text `handleError` prints after `Error: ` outside `--json`.
+ */
+export function errorText(err: unknown): string {
+  return err instanceof VaultError ? formatVaultError(err) : failureText(err, UNEXPECTED_FAILURE);
+}
+
 /**
  * Print an error message to stderr and exit.
  */
 export function handleError(err: unknown, json = false): never {
-  if (err instanceof VaultError) {
-    if (json) {
-      console.error(JSON.stringify({ error: err.code, message: err.message }));
-    } else {
-      const msg = formatVaultError(err);
-      console.error(`Error: ${msg}`);
-    }
-    process.exit(1);
+  if (!json) {
+    console.error(`Error: ${errorText(err)}`);
+  } else if (err instanceof VaultError) {
+    console.error(JSON.stringify({ error: err.code, message: err.message }));
+  } else {
+    console.error(
+      JSON.stringify({ error: "UNKNOWN", message: failureText(err, UNEXPECTED_FAILURE) }),
+    );
   }
-
-  const message = failureText(err, "the command failed unexpectedly");
-  console.error(json ? JSON.stringify({ error: "UNKNOWN", message }) : `Error: ${message}`);
   process.exit(1);
 }
 

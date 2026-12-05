@@ -12,16 +12,19 @@ import {
 } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import type { AuditLogger } from "./audit/audit-logger.js";
-import type { SessionManager } from "./session/session-manager.js";
+import { SessionManager } from "./session/session-manager.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
 import {
   holdSessionRead,
   liveKeys,
   registryOf,
+  sealAtNextCall,
   seedLiveStdioEntry,
+  useSessionManager,
 } from "./__fixtures__/engine-seams.js";
-import { allZero, deferred } from "./__fixtures__/render-suite.js";
+import { allZero } from "./__fixtures__/buffers.js";
+import { deferred } from "./__fixtures__/render-suite.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -42,6 +45,7 @@ interface Internals {
   sessionManager: SessionManager;
   sessionSlide: Promise<void> | null;
   sessionMonitorInterval: ReturnType<typeof setInterval> | null;
+  lifecycle: Promise<void>;
   sessionMonitorTick(): Promise<void>;
 }
 
@@ -331,9 +335,8 @@ describe("the vault.lock row", () => {
 
   it("lock() on a sealed file-mode engine removes a present session file and writes no vault.lock row", async () => {
     await open();
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(Date.now() + DEFAULT_SESSION_TTL_MS + 1);
-    await expectVaultError(() => engine.listSecrets(), ErrorCode.VAULT_LOCKED);
+    await sealAtNextCall(engine);
+    await at().lifecycle;
     expect(existsSync(sessionPath)).toBe(true);
 
     await engine.lock();
@@ -367,9 +370,10 @@ describe("the session monitor in the queue", () => {
     const erased = deferred<undefined>();
     const gate = deferred<undefined>();
     vi.spyOn(manager, "eraseSession").mockImplementation(async () => {
-      await erase();
+      const outcome = await erase();
       erased.resolve(undefined);
       await gate.promise;
+      return outcome;
     });
     const locking = engine.lock();
     await erased.promise;
@@ -380,6 +384,39 @@ describe("the session monitor in the queue", () => {
     await engine.unlock(PASSWORD);
 
     expect(Object.is(at().store, store)).toBe(true);
+  });
+});
+
+describe("a session-key protector that never answers", () => {
+  it("a lock() behind a re-unlock held in protect completes: the unlock SESSION_KEYSTORE_UNAVAILABLE at the deadline, sealed, every key buffer zero", async () => {
+    await open();
+    const entered = deferred<undefined>();
+    useSessionManager(
+      engine,
+      new SessionManager(sessionPath, {
+        protector: {
+          scheme: "dpapi",
+          protect: () => {
+            entered.resolve(undefined);
+            return new Promise<Uint8Array>(() => undefined);
+          },
+          unprotect: () => new Promise<Uint8Array>(() => undefined),
+        },
+        protectorTimeoutMs: 50,
+      }),
+    );
+    const old = liveKeys(engine);
+
+    const unlocking = engine.unlock(PASSWORD);
+    await entered.promise;
+    const installed = liveKeys(engine);
+    expect(installed.map(allZero)).toEqual([false, false, false]);
+    const locking = engine.lock();
+
+    await expectVaultError(() => unlocking, ErrorCode.SESSION_KEYSTORE_UNAVAILABLE);
+    await expect(locking).resolves.toBeUndefined();
+    expect(engine.getState()).toBe(VaultState.SEALED);
+    expect([...old, ...installed].map(allZero)).toEqual([true, true, true, true, true, true]);
   });
 });
 

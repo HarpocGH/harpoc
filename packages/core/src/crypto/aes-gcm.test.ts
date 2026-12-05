@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { MockInstance } from "vitest";
 import { AES_KEY_LENGTH, ErrorCode, recordOf } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
-import { allZero } from "../__fixtures__/render-suite.js";
+import { allZero } from "../__fixtures__/buffers.js";
 import { decrypt, encrypt } from "./aes-gcm.js";
 
 const decipherSpies: {

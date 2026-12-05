@@ -44,7 +44,8 @@ import type { SqliteStore } from "./storage/sqlite-store.js";
 import type { ProxyTarget, SshBootstrapSeam } from "./vault-engine.js";
 import { VaultEngine } from "./vault-engine.js";
 import { isAlive } from "./injection/__fixtures__/spawn-children.js";
-import { allZero, deferred, quiet } from "./__fixtures__/render-suite.js";
+import { allZero } from "./__fixtures__/buffers.js";
+import { deferred, quiet } from "./__fixtures__/render-suite.js";
 import { mcpTestServer } from "./injection/__fixtures__/mcp-downstream.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>

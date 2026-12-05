@@ -9,7 +9,7 @@ import {
   setInjectionPolicyRequestSchema,
   useSecretBodySchema,
 } from "@harpoc/shared";
-import { InjectionGuard, sanitizeUseSecretResult } from "@harpoc/core";
+import { InjectionGuard, sanitizeUseSecretResult, wipeBuffer } from "@harpoc/core";
 import type { HarpocEnv } from "../types.js";
 import {
   checkScope,
@@ -108,8 +108,15 @@ export function createSecretRoutes(): Hono<HarpocEnv> {
     const handle = buildHandle(c.req.param("handle"));
     c.get("limiter").checkSecret(handle);
     const value = await engine.getSecretValue(handle, callerOf(c));
-
-    return c.json({ data: { value: Buffer.from(value).toString("base64") } });
+    try {
+      return c.json({
+        data: {
+          value: Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString("base64"),
+        },
+      });
+    } finally {
+      wipeBuffer(value);
+    }
   });
 
   // Revoke secret

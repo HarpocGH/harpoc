@@ -25,7 +25,8 @@ import { VaultEngine } from "./vault-engine.js";
 import type { ProxyTarget } from "./vault-engine.js";
 import { decryptedFor, resetDecrypted } from "./__fixtures__/aes-gcm-recorder.js";
 import { registerAgents, registryOf } from "./__fixtures__/engine-seams.js";
-import { allZero, quiet } from "./__fixtures__/render-suite.js";
+import { allZero, copiesOf } from "./__fixtures__/buffers.js";
+import { quiet } from "./__fixtures__/render-suite.js";
 
 const BEARER_ACCESS_TOKEN = "bearer-token-value";
 const REFRESHED_ACCESS_TOKEN = "refreshed-access-token";
@@ -696,14 +697,19 @@ describe("refreshOAuthToken", () => {
     { what: "refresh token", aad: AAD_OAUTH_REFRESH_TOKEN },
     { what: "client id", aad: AAD_OAUTH_CLIENT_ID },
     { what: "client secret", aad: AAD_OAUTH_CLIENT_SECRET },
-  ])("a refresh zeroes the $what it decrypted", async ({ aad }) => {
+  ])("a refresh zeroes the $what it decrypted and copies none of it", async ({ aad }) => {
     await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", Date.now() - 1000);
+    const from = vi.spyOn(Buffer, "from");
+    try {
+      await engine.refreshOAuthToken(secretId);
 
-    await engine.refreshOAuthToken(secretId);
-
-    const plaintexts = decryptedFor(aad(secretId));
-    expect(plaintexts.length).toBe(1);
-    expect(plaintexts.every(allZero)).toBe(true);
+      const plaintexts = decryptedFor(aad(secretId));
+      expect(plaintexts.length).toBe(1);
+      expect(plaintexts.every(allZero)).toBe(true);
+      expect(plaintexts.map((plaintext) => copiesOf(from, plaintext).length)).toEqual([0]);
+    } finally {
+      from.mockRestore();
+    }
   });
 });
 
@@ -1006,26 +1012,36 @@ describe("getOAuthAccessToken", () => {
     expect(token).toBe(REFRESHED_ACCESS_TOKEN);
   });
 
-  it("a read of a stored token zeroes the access token it decrypted", async () => {
+  it("a read of a stored token zeroes the access token it decrypted and copies none of it", async () => {
     await engine.completeOAuthFlow(secretId, BEARER_ACCESS_TOKEN, "refresh", Date.now() + 3600_000);
+    const from = vi.spyOn(Buffer, "from");
+    try {
+      const token = await engine["getOAuthAccessToken"](secretId);
 
-    const token = await engine["getOAuthAccessToken"](secretId);
-
-    expect(token).toBe(BEARER_ACCESS_TOKEN);
-    const plaintexts = decryptedFor(AAD_OAUTH_ACCESS_TOKEN(secretId));
-    expect(plaintexts.length).toBe(1);
-    expect(plaintexts.every(allZero)).toBe(true);
+      expect(token).toBe(BEARER_ACCESS_TOKEN);
+      const plaintexts = decryptedFor(AAD_OAUTH_ACCESS_TOKEN(secretId));
+      expect(plaintexts.length).toBe(1);
+      expect(plaintexts.every(allZero)).toBe(true);
+      expect(plaintexts.map((plaintext) => copiesOf(from, plaintext).length)).toEqual([0]);
+    } finally {
+      from.mockRestore();
+    }
   });
 
-  it("a read after an auto-refresh zeroes the refreshed access token it decrypted", async () => {
+  it("a read after an auto-refresh zeroes the refreshed access token it decrypted and copies none of it", async () => {
     await engine.completeOAuthFlow(secretId, "expired-token", "refresh-tok", Date.now() - 5000);
+    const from = vi.spyOn(Buffer, "from");
+    try {
+      const token = await engine["getOAuthAccessToken"](secretId);
 
-    const token = await engine["getOAuthAccessToken"](secretId);
-
-    expect(token).toBe(REFRESHED_ACCESS_TOKEN);
-    const plaintexts = decryptedFor(AAD_OAUTH_ACCESS_TOKEN(secretId));
-    expect(plaintexts.length).toBe(1);
-    expect(plaintexts.every(allZero)).toBe(true);
+      expect(token).toBe(REFRESHED_ACCESS_TOKEN);
+      const plaintexts = decryptedFor(AAD_OAUTH_ACCESS_TOKEN(secretId));
+      expect(plaintexts.length).toBe(1);
+      expect(plaintexts.every(allZero)).toBe(true);
+      expect(plaintexts.map((plaintext) => copiesOf(from, plaintext).length)).toEqual([0]);
+    } finally {
+      from.mockRestore();
+    }
   });
 
   it("an auto-refresh attributes its oauth.refresh row to the caller whose use triggered it", async () => {

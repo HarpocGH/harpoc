@@ -16,6 +16,8 @@ import type { SessionManager } from "./session/session-manager.js";
 import { VaultEngine } from "./vault-engine.js";
 import type { VaultEngineOptions } from "./vault-engine.js";
 import { expectVaultError } from "@harpoc/test-utils";
+import { allZero } from "./__fixtures__/buffers.js";
+import { liveKeys } from "./__fixtures__/engine-seams.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -64,12 +66,6 @@ type SessionInternals = {
   sessionMonitorTick(): Promise<void>;
 };
 const internals = (e: VaultEngine): SessionInternals => e as unknown as SessionInternals;
-
-const allZero = (buf: Uint8Array): boolean => buf.every((b) => b === 0);
-function liveKeys(e: VaultEngine): Uint8Array[] {
-  const keys = e as unknown as { kek: Uint8Array; jwtKey: Uint8Array; auditKey: Uint8Array };
-  return [keys.kek, keys.jwtKey, keys.auditKey];
-}
 
 // The two fields a case compares — never the whole file, which holds the session key.
 function storedSession(): { sessionId: string; expiresAt: number } {
@@ -191,14 +187,14 @@ describe("no session file", () => {
   });
 });
 
-describe("no monitor, no slide, no idle seal", () => {
-  it("arms no monitor: no timer, and past the idle TTL and the 24 h ceiling it still serves (fake timers)", async () => {
+describe("no slide, no idle seal", () => {
+  it("arms the memory-mode monitor, one timer that seals nothing: past the idle TTL and the 24 h ceiling it still serves (fake timers)", async () => {
     vi.useFakeTimers();
     const daemon = memoryEngine();
     await daemon.initVault(PASSWORD);
 
-    expect(vi.getTimerCount()).toBe(0);
-    expect(internals(daemon).sessionMonitorInterval).toBeNull();
+    expect(vi.getTimerCount()).toBe(1);
+    expect(internals(daemon).sessionMonitorInterval).not.toBeNull();
 
     await vi.advanceTimersByTimeAsync(MAX_SESSION_TTL_MS + SESSION_CLEANUP_INTERVAL_MS);
 
@@ -251,7 +247,7 @@ describe("no monitor, no slide, no idle seal", () => {
 });
 
 describe("loadSession detaches", () => {
-  it("takes the keys from the administrator's session.json and holds no session of its own: no id, no expiry, no monitor — and enrols nothing", async () => {
+  it("takes the keys from the administrator's session.json and holds no session of its own: no id, no expiry, the memory-mode monitor — and enrols nothing", async () => {
     await admin.initVault(PASSWORD);
     const daemon = memoryEngine();
 
@@ -259,7 +255,7 @@ describe("loadSession detaches", () => {
 
     expect(internals(daemon).sessionId).toBeNull();
     expect(internals(daemon).sessionExpiresAt).toBeNull();
-    expect(internals(daemon).sessionMonitorInterval).toBeNull();
+    expect(internals(daemon).sessionMonitorInterval).not.toBeNull();
     expect(daemon.listSecrets()).toEqual([]);
     await expectVaultError(() => daemon.enrollUnlockKey(), ErrorCode.UNLOCK_KEY_PASSWORD_REQUIRED);
   });

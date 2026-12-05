@@ -1,8 +1,17 @@
 import type { Command } from "commander";
+import { wipeBuffer } from "@harpoc/core";
 import { resolveVaultDir, loadUnlockedEngine } from "../../utils/vault-loader.js";
 import { handleError, printRecord, printJson, formatTimestamp } from "../../utils/output.js";
 import { resolveTokenCallerForHandle, TOKEN_OPTION_DESCRIPTION } from "../../utils/token-caller.js";
 import { restModeOf, runRestMode } from "../../utils/rest-mode.js";
+
+function decodeAndWipe(value: Uint8Array): string {
+  try {
+    return new TextDecoder().decode(value);
+  } finally {
+    wipeBuffer(value);
+  }
+}
 
 export function registerSecretGetCommand(secret: Command): void {
   secret
@@ -23,7 +32,7 @@ export function registerSecretGetCommand(secret: Command): void {
           if (rest) {
             await runRestMode(rest, async (client) => {
               if (options.value) {
-                const text = new TextDecoder().decode(await client.getSecretValue(handle));
+                const text = decodeAndWipe(await client.getSecretValue(handle));
                 if (options.json) {
                   printJson({ handle, value: text });
                 } else {
@@ -62,8 +71,7 @@ export function registerSecretGetCommand(secret: Command): void {
               "secret get",
             );
             if (options.value) {
-              const value = await engine.getSecretValue(handle, resolved?.caller);
-              const text = new TextDecoder().decode(value);
+              const text = decodeAndWipe(await engine.getSecretValue(handle, resolved?.caller));
               if (options.json) {
                 printJson({ handle, value: text });
               } else {

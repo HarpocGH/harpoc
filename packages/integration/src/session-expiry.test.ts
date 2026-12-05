@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { VaultEngine, SessionManager } from "@harpoc/core";
 import { createMcpServer } from "@harpoc/mcp-server";
@@ -10,6 +10,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { createTestVault, destroyTestVault, registerAgents } from "./helpers/engine-factory.js";
 import type { TestVault } from "./helpers/engine-factory.js";
 import { callTool } from "./helpers/mcp-helpers.js";
+import { runCli } from "./helpers/spawn-cli.js";
 import { silenceAuditLines } from "@harpoc/test-utils";
 
 silenceAuditLines();
@@ -214,5 +215,35 @@ describe("Session Expiry", () => {
     expect(session).not.toBeNull();
 
     await engine.destroy();
+  });
+
+  // ---- Test 8: a command of the built CLI erases an expired session file --
+  it("secret list through the built CLI over an expired session file exits 1 with the locked text and erases the file", async () => {
+    const engine1 = new VaultEngine({ dbPath: vault.dbPath, sessionPath: vault.sessionPath });
+    await engine1.unlock(PASSWORD);
+    await engine1.destroy();
+    tamperSessionExpiry(vault.sessionPath, -1);
+
+    const run = await runCli(["secret", "list"], { vaultDir: vault.tmpDir });
+
+    expect(run.code).toBe(1);
+    expect(run.stderr).toBe("Error: Vault is locked. Run 'harpoc unlock' first.\n");
+    expect(existsSync(vault.sessionPath)).toBe(false);
+  });
+
+  // ---- Test 9: lock through the built CLI erases an expired session file ---
+  it("lock through the built CLI over an expired session file exits 0, says the file was erased and leaves none", async () => {
+    const engine1 = new VaultEngine({ dbPath: vault.dbPath, sessionPath: vault.sessionPath });
+    await engine1.unlock(PASSWORD);
+    await engine1.destroy();
+    tamperSessionExpiry(vault.sessionPath, -1);
+
+    const run = await runCli(["lock"], { vaultDir: vault.tmpDir });
+
+    expect(run.code).toBe(0);
+    expect(run.stderr).toBe(
+      "OK: Vault locked. No session could be loaded; the session file was erased.\n",
+    );
+    expect(existsSync(vault.sessionPath)).toBe(false);
   });
 });

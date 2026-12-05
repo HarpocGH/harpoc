@@ -1,12 +1,24 @@
 import { randomBytes } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ErrorCode, VaultError } from "@harpoc/shared";
+import { allZero } from "../__fixtures__/buffers.js";
+import { runKeystoreHelper } from "./keystore-helper.js";
 import {
   DpapiSessionKeyProtector,
   NoneSessionKeyProtector,
   createSessionKeyProtector,
 } from "./session-key-protector.js";
 import { expectVaultError } from "@harpoc/test-utils";
+
+vi.mock("./keystore-helper.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./keystore-helper.js")>();
+  return { ...actual, runKeystoreHelper: vi.fn(actual.runKeystoreHelper) };
+});
+
+afterEach(() => {
+  vi.mocked(runKeystoreHelper).mockReset();
+  vi.restoreAllMocks();
+});
 
 describe("NoneSessionKeyProtector", () => {
   it("has scheme none and passes data through unchanged", async () => {
@@ -102,6 +114,34 @@ describe("createSessionKeyProtector", () => {
     expect(createSessionKeyProtector("win32", { HARPOC_SESSION_KEYSTORE: "" }).scheme).toBe(
       "dpapi",
     );
+  });
+});
+
+// Every platform: the helper answers through the mock.
+describe("DpapiSessionKeyProtector's decode of the helper's answer", () => {
+  it("unprotect zeroes the buffer its base64 decode made; the key it answers is a buffer of its own", async () => {
+    const key = new Uint8Array(randomBytes(32));
+    const text = Buffer.from(key).toString("base64");
+    vi.mocked(runKeystoreHelper).mockResolvedValueOnce({
+      stdout: `${text}\r\n`,
+      stderr: "",
+      exitCode: 0,
+    });
+    const from = vi.spyOn(Buffer, "from");
+
+    const unwrapped = await new DpapiSessionKeyProtector().unprotect(
+      new Uint8Array(randomBytes(64)),
+    );
+
+    const decodes = (from.mock.calls as unknown[][]).flatMap((args, index) =>
+      args[0] === text && args[1] === "base64" ? [from.mock.results[index]?.value as Buffer] : [],
+    );
+    from.mockRestore();
+    expect(decodes.length).toBe(1);
+    const decoded = decodes[0] as Buffer;
+    expect(allZero(decoded)).toBe(true);
+    expect(Object.is(unwrapped.buffer, decoded.buffer)).toBe(false);
+    expect(Buffer.from(unwrapped).equals(Buffer.from(key))).toBe(true);
   });
 });
 

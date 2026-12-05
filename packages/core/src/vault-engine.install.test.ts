@@ -26,16 +26,26 @@ import {
   VaultError,
   VaultState,
 } from "@harpoc/shared";
+import type { SessionFile } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import type { AuditLogger } from "./audit/audit-logger.js";
-import type { SessionManager } from "./session/session-manager.js";
+import { NoneSessionKeyProtector } from "./session/session-key-protector.js";
+import { SessionManager } from "./session/session-manager.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
 import type { VaultEngineOptions } from "./vault-engine.js";
 import { decryptedFor, encryptedFor, resetDecrypted } from "./__fixtures__/aes-gcm-recorder.js";
 import { derivation } from "./__fixtures__/argon2-stub.js";
-import { holdSessionRead, liveKeys, sealAtNextCall } from "./__fixtures__/engine-seams.js";
-import { allZero, deferred, quiet } from "./__fixtures__/render-suite.js";
+import {
+  holdSessionRead,
+  holdSlide,
+  holdWrite,
+  liveKeys,
+  refuseSessionKeyProtector,
+  sealAtNextCall,
+} from "./__fixtures__/engine-seams.js";
+import { allZero } from "./__fixtures__/buffers.js";
+import { deferred, quiet } from "./__fixtures__/render-suite.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -51,6 +61,28 @@ const HANDLE = "secret://held";
 const STORED = "held-value";
 const UNLOCK_FAILED = "the unlock failed unexpectedly";
 const FOREIGN_SESSION = '{"session_id":"administrator"}';
+const OTHER_SESSION = "01890000-0000-7000-8000-00000000ffff";
+
+/** Another process's live session file, one that parses: an erase by id reads it and keeps it. */
+function foreignLiveSession(): string {
+  const b64 = (text: string): string => Buffer.from(text).toString("base64");
+  return JSON.stringify(
+    SessionManager.createSessionData(
+      OTHER_SESSION,
+      "another-vault",
+      b64("k"),
+      b64("a"),
+      b64("b"),
+      b64("c"),
+      b64("d"),
+      b64("e"),
+      b64("f"),
+      b64("g"),
+      b64("h"),
+      b64("i"),
+    ),
+  );
+}
 
 interface Internals {
   kek: Uint8Array | null;
@@ -160,20 +192,6 @@ function captureInstalls(): { keys: Uint8Array[]; store: SqliteStore }[] {
   return installs;
 }
 
-/** Hold the next session write until `release`; `entered` settles once it has begun. */
-function holdWrite(): { entered: Promise<undefined>; release: () => void } {
-  const manager = at().sessionManager;
-  const write = manager.writeSession.bind(manager);
-  const entered = deferred<undefined>();
-  const gate = deferred<undefined>();
-  vi.spyOn(manager, "writeSession").mockImplementationOnce(async (session) => {
-    entered.resolve(undefined);
-    await gate.promise;
-    return write(session);
-  });
-  return { entered: entered.promise, release: () => gate.resolve(undefined) };
-}
-
 const OPENERS: readonly {
   install: string;
   open: () => Promise<() => Promise<unknown>>;
@@ -193,6 +211,27 @@ const OPENERS: readonly {
     },
   },
   { install: "initVault", open: async () => () => engine.initVault(PASSWORD) },
+];
+
+const RE_UNLOCKS: readonly {
+  install: string;
+  open: () => Promise<() => Promise<void>>;
+}[] = [
+  {
+    install: "unlock",
+    open: async () => {
+      await initialised();
+      return () => engine.unlock(PASSWORD);
+    },
+  },
+  {
+    install: "unlockWithKey",
+    open: async () => {
+      await initialised();
+      const key = await engine.enrollUnlockKey();
+      return () => engine.unlockWithKey(key);
+    },
+  },
 ];
 
 describe("a failed session write seals and leaves no file", () => {
@@ -265,6 +304,112 @@ describe("a vault.unlock row that cannot be written", () => {
   });
 });
 
+describe("a failed install leaves no session file of the session it began or ended", () => {
+  it.each(OPENERS)(
+    "(a) $install, its session write rejecting after its rename: INTERNAL_ERROR with its fixed text, sealed, no session file, and a fresh engine loads none",
+    async ({ open }) => {
+      const run = await open();
+      const manager = at().sessionManager;
+      const write = manager.writeSession.bind(manager);
+      const written: boolean[] = [];
+      vi.spyOn(manager, "writeSession").mockImplementationOnce(async (session) => {
+        await write(session);
+        written.push(existsSync(sessionPath));
+        throw new Error("a warning callback threw");
+      });
+
+      const err = await expectVaultError(run, ErrorCode.INTERNAL_ERROR);
+
+      expect(err.message).toBe(UNLOCK_FAILED);
+      expect(written).toEqual([true]);
+      expect(engine.getState()).toBe(VaultState.SEALED);
+      expect(existsSync(sessionPath)).toBe(false);
+      await expect(secondEngine({}).loadSession()).resolves.toBe(false);
+    },
+  );
+
+  it.each(RE_UNLOCKS)(
+    "(b) $install over a live engine, its session-key protector refusing: SESSION_KEYSTORE_UNAVAILABLE, sealed, the old session's file gone, and a fresh engine loads none",
+    async ({ open }) => {
+      const run = await open();
+      expect(existsSync(sessionPath)).toBe(true);
+      refuseSessionKeyProtector(engine);
+
+      await expectVaultError(run, ErrorCode.SESSION_KEYSTORE_UNAVAILABLE);
+
+      expect(engine.getState()).toBe(VaultState.SEALED);
+      expect(existsSync(sessionPath)).toBe(false);
+      await expect(secondEngine({}).loadSession()).resolves.toBe(false);
+    },
+  );
+
+  it.each(RE_UNLOCKS)(
+    "(c) $install over a live engine whose file a second manager replaced by a session of another id, its protector refusing: SESSION_KEYSTORE_UNAVAILABLE, that file byte-identical and still loading",
+    async ({ open }) => {
+      const run = await open();
+      const stored = JSON.parse(readFileSync(sessionPath, "utf8")) as SessionFile;
+      const other = new SessionManager(sessionPath, { protector: new NoneSessionKeyProtector() });
+      await other.writeSession({ ...stored, session_id: OTHER_SESSION });
+      const written = sessionDigest();
+      refuseSessionKeyProtector(engine);
+
+      await expectVaultError(run, ErrorCode.SESSION_KEYSTORE_UNAVAILABLE);
+
+      expect(written).not.toBeNull();
+      expect(sessionDigest()).toBe(written);
+      await expect(secondEngine({}).loadSession()).resolves.toBe(true);
+    },
+  );
+
+  it.each(RE_UNLOCKS)(
+    "(d) $install over a live engine, a destroy() called while its write is held, the write then refused by its protector: SESSION_KEYSTORE_UNAVAILABLE, no session file, nothing unhandled",
+    async ({ open }) => {
+      const run = await open();
+      refuseSessionKeyProtector(engine);
+      const held = holdWrite(engine);
+      const unhandled = vi.fn();
+      process.on("unhandledRejection", unhandled);
+      try {
+        const unlocking = quiet(run());
+        let destroying: Promise<void>;
+        try {
+          await held.entered;
+          destroying = engine.destroy();
+        } finally {
+          held.release();
+        }
+
+        await expectVaultError(() => unlocking, ErrorCode.SESSION_KEYSTORE_UNAVAILABLE);
+        await destroying;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+
+        expect(unhandled).not.toHaveBeenCalled();
+        expect(engine.getState()).toBe(VaultState.SEALED);
+        expect(existsSync(sessionPath)).toBe(false);
+        await expect(secondEngine({}).loadSession()).resolves.toBe(false);
+      } finally {
+        process.off("unhandledRejection", unhandled);
+      }
+    },
+  );
+});
+
+describe("an initVault whose session write fails leaves no vault", () => {
+  it("its protector refusing: SESSION_KEYSTORE_UNAVAILABLE; then, with a working protector, an unlock there VAULT_NOT_FOUND and an initVault there resolves", async () => {
+    refuseSessionKeyProtector(engine);
+
+    await expectVaultError(
+      () => engine.initVault(PASSWORD),
+      ErrorCode.SESSION_KEYSTORE_UNAVAILABLE,
+    );
+
+    const working = secondEngine({});
+    await expectVaultError(() => working.unlock(PASSWORD), ErrorCode.VAULT_NOT_FOUND);
+    await working.initVault(PASSWORD);
+    expect(working.getState()).toBe(VaultState.UNLOCKED);
+  });
+});
+
 describe("a loadSession that fails after its wipe", () => {
   it("its managers failing once: INTERNAL_ERROR with the fixed text, sealed, every key buffer zero, the store closed", async () => {
     await initialised();
@@ -308,32 +453,11 @@ describe("a loadSession whose session decrypts in part", () => {
 });
 
 describe("a call during a re-unlock's session write is refused", () => {
-  const RE_UNLOCKS: readonly {
-    install: string;
-    open: () => Promise<() => Promise<void>>;
-  }[] = [
-    {
-      install: "unlock",
-      open: async () => {
-        await initialised();
-        return () => engine.unlock(PASSWORD);
-      },
-    },
-    {
-      install: "unlockWithKey",
-      open: async () => {
-        await initialised();
-        const key = await engine.enrollUnlockKey();
-        return () => engine.unlockWithKey(key);
-      },
-    },
-  ];
-
   it.each(RE_UNLOCKS)(
     "$install over a live engine: VAULT_LOCKED while it writes, served after",
     async ({ open }) => {
       const run = await open();
-      const held = holdWrite();
+      const held = holdWrite(engine);
       const unlocking = run();
       try {
         await held.entered;
@@ -362,29 +486,6 @@ async function heldIn(
   const installing = quiet(install());
   await Promise.race([hold.entered, installing.catch(() => undefined)]);
   return { installing, release: hold.release };
-}
-
-/**
- * Hold the install in its settle of a session slide until `release`: on a live engine a slide
- * of the old session whose write waits; a sealed engine runs none, so there the slide is set on
- * the private field. `entered` settles once the install has begun to settle it.
- */
-function holdSlide(): { entered: Promise<undefined>; release: () => void } {
-  const slide = deferred<null>();
-  if (engine.getState() === VaultState.UNLOCKED) {
-    vi.spyOn(at().sessionManager, "extendSession").mockReturnValueOnce(slide.promise);
-    at().lastSessionSlideAt = 0;
-    engine.listSecrets();
-  } else {
-    at().sessionSlide = slide.promise.then(() => undefined);
-  }
-  const entered = deferred<undefined>();
-  const settle = at().settleSessionSlide.bind(engine);
-  vi.spyOn(at(), "settleSessionSlide").mockImplementationOnce(() => {
-    entered.resolve(undefined);
-    return settle();
-  });
-  return { entered: entered.promise, release: () => slide.resolve(null) };
 }
 
 /** {@link initialised} with an enrolled unlock key handed back, its slide settled. */
@@ -471,7 +572,7 @@ const HELD: readonly Held[] = [
     derived: unwrappedUnder(AAD_VAULT_KEK),
     open: async () => {
       await initialised();
-      return () => heldIn(holdSlide(), () => engine.unlock(PASSWORD));
+      return () => heldIn(holdSlide(engine), () => engine.unlock(PASSWORD));
     },
   },
   {
@@ -482,7 +583,7 @@ const HELD: readonly Held[] = [
     derived: unwrappedUnder(AAD_VAULT_KEK),
     open: async () => {
       await locked();
-      return () => heldIn(holdWrite(), () => engine.unlock(PASSWORD));
+      return () => heldIn(holdWrite(engine), () => engine.unlock(PASSWORD));
     },
   },
   {
@@ -494,7 +595,7 @@ const HELD: readonly Held[] = [
     derived: unwrappedUnder(AAD_VAULT_KEK),
     open: async () => {
       await initialised();
-      return () => heldIn(holdWrite(), () => engine.unlock(PASSWORD));
+      return () => heldIn(holdWrite(engine), () => engine.unlock(PASSWORD));
     },
   },
   {
@@ -505,7 +606,7 @@ const HELD: readonly Held[] = [
     derived: unwrappedUnder(AAD_UNLOCK_KEY_WRAP),
     open: async () => {
       const key = await liveWithKey();
-      return () => heldIn(holdSlide(), () => engine.unlockWithKey(key));
+      return () => heldIn(holdSlide(engine), () => engine.unlockWithKey(key));
     },
   },
   {
@@ -516,7 +617,7 @@ const HELD: readonly Held[] = [
     derived: unwrappedUnder(AAD_UNLOCK_KEY_WRAP),
     open: async () => {
       const key = await lockedWithKey();
-      return () => heldIn(holdWrite(), () => engine.unlockWithKey(key));
+      return () => heldIn(holdWrite(engine), () => engine.unlockWithKey(key));
     },
   },
   {
@@ -528,7 +629,7 @@ const HELD: readonly Held[] = [
     derived: unwrappedUnder(AAD_UNLOCK_KEY_WRAP),
     open: async () => {
       const key = await liveWithKey();
-      return () => heldIn(holdWrite(), () => engine.unlockWithKey(key));
+      return () => heldIn(holdWrite(engine), () => engine.unlockWithKey(key));
     },
   },
   {
@@ -545,7 +646,7 @@ const HELD: readonly Held[] = [
     wipes: true,
     writes: 0,
     derived: generatedKeys,
-    open: async () => () => heldIn(holdSlide(), () => engine.initVault(PASSWORD)),
+    open: async () => () => heldIn(holdSlide(engine), () => engine.initVault(PASSWORD)),
   },
   {
     entry: "initVault, held in its session write",
@@ -553,7 +654,7 @@ const HELD: readonly Held[] = [
     wipes: true,
     writes: 1,
     derived: generatedKeys,
-    open: async () => () => heldIn(holdWrite(), () => engine.initVault(PASSWORD)),
+    open: async () => () => heldIn(holdWrite(engine), () => engine.initVault(PASSWORD)),
   },
   {
     entry: "loadSession, held after its session read",
@@ -592,7 +693,7 @@ const HELD: readonly Held[] = [
     derived: sessionKeys,
     open: async () => {
       await initialised();
-      return () => heldIn(holdSlide(), () => engine.loadSession());
+      return () => heldIn(holdSlide(engine), () => engine.loadSession());
     },
   },
 ];
@@ -655,9 +756,10 @@ async function sealInWait(
   const seals = vi.spyOn(at(), "sealExpired");
   const stores = storesRead();
   const { installing, release } = await start();
-  const writes = vi.spyOn(at().sessionManager, "writeSession");
+  let writes: MockInstance;
   let sealing: Promise<void>;
   try {
+    writes = vi.spyOn(at().sessionManager, "writeSession");
     sealing = seal();
   } finally {
     release();
@@ -1080,11 +1182,12 @@ describe("memory mode in the queue", () => {
     "%s whose vault.unlock row cannot be written, beside a foreign session.json: its bytes and mtime unchanged, no erase",
     async (_, prepare) => {
       const install = await prepare();
-      writeFileSync(sessionPath, FOREIGN_SESSION, "utf8");
+      writeFileSync(sessionPath, foreignLiveSession(), "utf8");
       const bytes = readFileSync(sessionPath);
       const { mtimeMs } = statSync(sessionPath);
       const daemon = secondEngine({ sessionMode: "memory" });
       const erase = vi.spyOn(at(daemon).sessionManager, "eraseSession");
+      const eraseIf = vi.spyOn(at(daemon).sessionManager, "eraseSessionIf");
       vi.spyOn(SqliteStore.prototype, "insertAuditEvent").mockImplementationOnce(() => {
         throw new Error("disk I/O error");
       });
@@ -1093,11 +1196,35 @@ describe("memory mode in the queue", () => {
 
       expect(daemon.getState()).toBe(VaultState.SEALED);
       expect(erase).not.toHaveBeenCalled();
+      expect(eraseIf).not.toHaveBeenCalled();
       expect(existsSync(sessionPath)).toBe(true);
       expect(readFileSync(sessionPath).equals(bytes)).toBe(true);
       expect(statSync(sessionPath).mtimeMs).toBe(mtimeMs);
     },
   );
+
+  it("a re-unlock over a live engine whose vault.unlock row cannot be written, beside another process's live session file: no erase tried, that file byte-identical and still loading", async () => {
+    await initialised();
+    const bytes = readFileSync(sessionPath);
+    const { mtimeMs } = statSync(sessionPath);
+    const daemon = secondEngine({ sessionMode: "memory" });
+    await daemon.unlock(PASSWORD);
+    const manager = at(daemon).sessionManager;
+    const erase = vi.spyOn(manager, "eraseSession");
+    const eraseIf = vi.spyOn(manager, "eraseSessionIf");
+    vi.spyOn(SqliteStore.prototype, "insertAuditEvent").mockImplementationOnce(() => {
+      throw new Error("disk I/O error");
+    });
+
+    await expectUnwritten(() => daemon.unlock(PASSWORD));
+
+    expect(daemon.getState()).toBe(VaultState.SEALED);
+    expect(erase).not.toHaveBeenCalled();
+    expect(eraseIf).not.toHaveBeenCalled();
+    expect(readFileSync(sessionPath).equals(bytes)).toBe(true);
+    expect(statSync(sessionPath).mtimeMs).toBe(mtimeMs);
+    await expect(secondEngine({}).loadSession()).resolves.toBe(true);
+  });
 });
 
 describe("two unlocks at once", () => {
@@ -1128,6 +1255,74 @@ describe("two unlocks at once", () => {
     expect(attempts).toEqual(["1", "0"]);
     expect(engine.getState()).toBe(VaultState.UNLOCKED);
     expect(engine.queryAudit({ eventType: AuditEventType.VAULT_UNLOCK })).toHaveLength(2);
+  });
+});
+
+describe("the failed-attempt count of the right password after two wrong ones", () => {
+  /** {@link locked}, then two wrong passwords counted. */
+  async function twoGuesses(): Promise<void> {
+    await locked();
+    await expectVaultError(() => engine.unlock(WRONG), ErrorCode.INVALID_PASSWORD);
+    await expectVaultError(() => engine.unlock(WRONG), ErrorCode.INVALID_PASSWORD);
+    expect(readMeta("failed_attempts")).toBe("2");
+  }
+
+  const GIVE_WAYS = [
+    ["its settle of a slide set on the field", () => holdSlide(engine)],
+    ["its session write, at the test after it", () => holdWrite(engine)],
+  ] as const;
+
+  it.each(GIVE_WAYS)(
+    "a lock requested in %s: VAULT_LOCKED, the count as it stood, nothing unhandled",
+    async (_, hold) => {
+      await twoGuesses();
+      const unhandled = vi.fn();
+      process.on("unhandledRejection", unhandled);
+      try {
+        const held = hold();
+        const unlocking = quiet(engine.unlock(PASSWORD));
+        let locking: Promise<void>;
+        try {
+          await held.entered;
+          locking = engine.lock();
+        } finally {
+          held.release();
+        }
+
+        await expectVaultError(() => unlocking, ErrorCode.VAULT_LOCKED);
+        await locking;
+        expect(readMeta("failed_attempts")).toBe("2");
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(unhandled).not.toHaveBeenCalled();
+      } finally {
+        process.off("unhandledRejection", unhandled);
+      }
+    },
+  );
+
+  it("an unlock that completes: the count reset, its vault.unlock row written", async () => {
+    await twoGuesses();
+    const unlocksBefore = sessionsOf(AuditEventType.VAULT_UNLOCK).length;
+
+    await engine.unlock(PASSWORD);
+
+    expect(engine.getState()).toBe(VaultState.UNLOCKED);
+    expect(readMeta("failed_attempts")).toBe("0");
+    const unlocks = sessionsOf(AuditEventType.VAULT_UNLOCK);
+    expect(unlocks.length).toBe(unlocksBefore + 1);
+    expect(unlocks.at(-1)).toBe(at().sessionId);
+  });
+
+  it("an unlock whose vault.unlock row cannot be written: the reset rolls back with the row, the count as it stood", async () => {
+    await twoGuesses();
+    vi.spyOn(SqliteStore.prototype, "insertAuditEvent").mockImplementationOnce(() => {
+      throw new Error("disk I/O error");
+    });
+
+    await expectUnwritten(() => engine.unlock(PASSWORD));
+
+    expect(engine.getState()).toBe(VaultState.SEALED);
+    expect(readMeta("failed_attempts")).toBe("2");
   });
 });
 

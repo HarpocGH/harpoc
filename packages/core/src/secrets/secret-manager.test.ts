@@ -133,6 +133,13 @@ describe("createSecret", () => {
     });
     expect(result.handle).toBe("secret://good-name");
   });
+
+  it("compile-time pin: onCommit answers undefined, so an async function, whose promise the insert's transaction would not wait for, is refused", () => {
+    const call = (): Promise<unknown> =>
+      // @ts-expect-error an async onCommit answers a promise, not undefined
+      manager.createSecret({ name: "async-commit", type: "api_key" }, async () => undefined);
+    expect(typeof call).toBe("function");
+  });
 });
 
 describe("setSecretValue", () => {

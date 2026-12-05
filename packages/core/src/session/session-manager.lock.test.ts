@@ -486,19 +486,19 @@ describe("the lock warnings name the errno code alone", () => {
       onPermissionRepairFailure: (err) => failures.push(err),
     });
     await manager.writeSession(sessionExpiringSoon());
+    const outcomes: string[] = [];
     for (const failure of markerErrors()) {
       vi.mocked(mkdirSync).mockImplementation(() => {
         throw failure;
       });
-      await manager.eraseSession();
+      outcomes.push(await manager.eraseSession());
     }
 
     for (const failure of failures) expectAbsent(failure.message, MARKER);
     expect(failures.map((err) => err.message)).toEqual([
       `proceeding without the session lock at ${lockPath} (unknown error)`,
-      `proceeding without the session lock at ${lockPath} (unknown error)`,
-      `proceeding without the session lock at ${lockPath} (EACCES)`,
     ]);
+    expect(outcomes).toEqual(["erased", "absent", "absent"]);
   });
 
   it("the release's warning reads unknown error without a listed code, never the error's text", async () => {

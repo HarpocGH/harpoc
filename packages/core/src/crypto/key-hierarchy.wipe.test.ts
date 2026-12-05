@@ -6,6 +6,7 @@ import {
   AAD_WRAPPED_JWT_KEY,
   HKDF_INFO_NAME_INDEX,
 } from "@harpoc/shared";
+import { allZero } from "../__fixtures__/buffers.js";
 
 // Capture every buffer the real decrypt returns, and allow forcing a failure
 // on a specific AAD so we can drive the unwrap-failure path.
@@ -102,8 +103,6 @@ const {
   unlockVaultWithKey,
   wrapKekWithUnlockKey,
 } = await import("./key-hierarchy.js");
-
-const allZero = (buf: Uint8Array): boolean => buf.every((b) => b === 0);
 
 beforeEach(() => {
   decryptResults.length = 0;

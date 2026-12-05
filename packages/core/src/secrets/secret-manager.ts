@@ -80,7 +80,7 @@ export class SecretManager {
    */
   async createSecret(
     input: CreateSecretInput,
-    onCommit?: (result: CreateSecretResponse, secretId: string) => void,
+    onCommit?: (result: CreateSecretResponse, secretId: string) => undefined,
   ): Promise<CreateSecretResponse> {
     const { name, type, project, value, expiresAt } = input;
 

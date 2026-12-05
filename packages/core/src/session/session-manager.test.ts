@@ -155,7 +155,7 @@ describe("eraseSession", () => {
   });
 
   it("does not throw for missing file", async () => {
-    await expect(manager.eraseSession()).resolves.not.toThrow();
+    await expect(manager.eraseSession()).resolves.toBe("absent");
   });
 });
 
@@ -278,8 +278,8 @@ describe("secure erase", () => {
     const session = makeValidSession();
     await manager.writeSession(session);
 
-    await manager.eraseSession();
-    await expect(manager.eraseSession()).resolves.not.toThrow();
+    expect(await manager.eraseSession()).toBe("erased");
+    await expect(manager.eraseSession()).resolves.toBe("absent");
   });
 
   it("after erase, neither a tmp file nor the lock directory remains", async () => {

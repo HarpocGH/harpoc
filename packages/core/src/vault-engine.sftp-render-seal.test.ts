@@ -20,8 +20,8 @@ import type { RenderControl } from "./injection/sftp-render.js";
 import type { SecretManager } from "./secrets/secret-manager.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
+import { allZero } from "./__fixtures__/buffers.js";
 import {
-  allZero,
   API,
   BOT,
   DB,

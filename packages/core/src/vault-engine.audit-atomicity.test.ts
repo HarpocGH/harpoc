@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import type { Server } from "node:http";
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -664,9 +664,12 @@ describe("fail-closed audit: every row a method writes outside the use path", ()
     return tables.map((table) => liveStore().db.prepare(`SELECT * FROM ${table}`).all());
   }
 
+  const backups = (): string => join(tempDir, "backups");
+
   const METHODS: {
     method: string;
     tables?: readonly string[];
+    target?: () => string;
     arrange: () => Call | Promise<Call>;
   }[] = [
     {
@@ -1038,11 +1041,13 @@ describe("fail-closed audit: every row a method writes outside the use path", ()
     { method: "unlockKeyStatus", arrange: () => () => engine.unlockKeyStatus() },
     {
       method: "backupToDirectory",
-      arrange: () => () => engine.backupToDirectory(tempDir, { keep: 1, label: "backup" }),
+      target: backups,
+      arrange: () => () => engine.backupToDirectory(backups(), { keep: 1, label: "backup" }),
     },
     {
       method: "backupToFile",
-      arrange: () => () => engine.backupToFile(join(tempDir, "row-copy.db")),
+      target: backups,
+      arrange: () => () => engine.backupToFile(join(backups(), "row-copy.db")),
     },
     {
       method: "createProxyCa",
@@ -1061,7 +1066,8 @@ describe("fail-closed audit: every row a method writes outside the use path", ()
 
   it.each(METHODS)(
     "$method answers INTERNAL_ERROR with the fixed text when its row cannot be written, its own tables unchanged",
-    async ({ tables = [], arrange }) => {
+    async ({ tables = [], target, arrange }) => {
+      if (target) mkdirSync(target(), { mode: 0o700 });
       const call = await arrange();
       const before = tableRows(tables);
       vi.spyOn(SqliteStore.prototype, "insertAuditEvent").mockImplementation(() => {
@@ -1071,6 +1077,7 @@ describe("fail-closed audit: every row a method writes outside the use path", ()
       await expectUnwritten(call);
 
       expect(tableRows(tables)).toStrictEqual(before);
+      if (target) expect(readdirSync(target())).toEqual([]);
     },
   );
 

@@ -35,9 +35,9 @@ import type { SecretManager } from "./secrets/secret-manager.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
 import type { RenderSpawnAuditKeyRecord, SshBootstrapSeam } from "./vault-engine.js";
 import { VaultEngine } from "./vault-engine.js";
+import { allZero } from "./__fixtures__/buffers.js";
 import {
   agent,
-  allZero,
   API,
   BOT,
   bytes,

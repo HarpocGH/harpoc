@@ -10,6 +10,7 @@ import { VaultEngine } from "./vault-engine.js";
 import type { VaultEngineOptions } from "./vault-engine.js";
 import type { SessionKeyProtector } from "./session/session-key-protector.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
+import { allZero } from "./__fixtures__/buffers.js";
 import { nonReadAuditCount } from "./__fixtures__/engine-seams.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
@@ -114,7 +115,6 @@ function failOnMetaKey(key: string): void {
   });
 }
 
-const allZero = (buf: Uint8Array): boolean => buf.every((b) => b === 0);
 const wrongKey = (): Uint8Array => new Uint8Array(randomBytes(32));
 
 /** A vault with an enrolled slot; `engine` stays unlocked by password. */
@@ -367,7 +367,7 @@ describe("unlockWithKey", () => {
     expect(loaded.getState()).toBe(VaultState.UNLOCKED);
   });
 
-  it("a session write that fails seals it: SESSION_KEYSTORE_UNAVAILABLE, no session file, nothing counted, the key wiped", async () => {
+  it("a session write that fails seals it: SESSION_KEYSTORE_UNAVAILABLE, no session file, the count as it stood, the key wiped", async () => {
     class FailingProtector implements SessionKeyProtector {
       readonly scheme = "dpapi" as const;
       async protect(): Promise<Uint8Array> {
@@ -379,6 +379,7 @@ describe("unlockWithKey", () => {
     }
     const key = await enrolledVault();
     await engine.lock();
+    const counted = readMeta("failed_attempts");
 
     const failing = secondEngine({
       dbPath,
@@ -392,7 +393,7 @@ describe("unlockWithKey", () => {
 
     expect(failing.getState()).toBe(VaultState.SEALED);
     expect(existsSync(sessionPath)).toBe(false);
-    expect(readMeta("failed_attempts")).toBe("0");
+    expect(readMeta("failed_attempts")).toBe(counted);
     expect(allZero(key)).toBe(true);
   });
 

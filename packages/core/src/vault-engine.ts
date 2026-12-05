@@ -248,6 +248,7 @@ import type { SecretInfo, SecretListEntry } from "./secrets/secret-manager.js";
 import { SecretManager } from "./secrets/secret-manager.js";
 import { isVaultManagedCertificate } from "./secrets/vault-managed-certificate.js";
 import {
+  aclFailureText,
   holdsOnlyVaultAccounts,
   listWindowsAclSync,
   restrictWindowsAclToVaultAccounts,
@@ -258,7 +259,7 @@ import {
   assertUnlinkedDir,
   isHeldPath,
 } from "./session/path-trust.js";
-import { SessionManager } from "./session/session-manager.js";
+import { SessionManager, eraseFailureCode } from "./session/session-manager.js";
 import type { SessionExpectation } from "./session/session-manager.js";
 import type { SessionKeyProtector } from "./session/session-key-protector.js";
 import {
@@ -275,13 +276,18 @@ import { takeVaultCopy } from "./storage/vault-copy.js";
 export interface VaultEngineOptions {
   dbPath: string;
   sessionPath: string;
-  /** Override the session-key protector (default: platform keystore — DPAPI on Windows, none elsewhere). */
+  /**
+   * Override the session-key protector (default: `createSessionKeyProtector()` — DPAPI on
+   * Windows, the Keychain on macOS, Secret Service or the kernel keyring on Linux where its helper
+   * is found, none elsewhere and under `HARPOC_SESSION_KEYSTORE=off`).
+   */
   sessionKeyProtector?: SessionKeyProtector;
   /**
    * Surface a failed owner-only permission repair on the session file — the
-   * POSIX chmod or the Windows icacls step (default: silent — core never
-   * logs). A keystore failure is not reported here: it fails the unlock with
-   * `SESSION_KEYSTORE_UNAVAILABLE`.
+   * POSIX chmod or the Windows icacls step — and the session manager's other
+   * warnings, and an expired session file whose erase failed (default: silent —
+   * core never logs). A keystore failure is not reported here: it fails the
+   * unlock with `SESSION_KEYSTORE_UNAVAILABLE`.
    */
   onSessionFilePermissionRepairFailure?: (error: Error) => void;
   /**
@@ -297,8 +303,9 @@ export interface VaultEngineOptions {
   sessionTtlMs?: number;
   /**
    * `"memory"` (deployment model B, M2): no session file is written, slid or watched, and `lock()`
-   * erases none — the keys stay in this process until `lock()` or `destroy()`. Default `"file"`,
-   * the session file as before.
+   * erases none — the keys stay in this process until `lock()` or `destroy()`; the monitor's tick
+   * only erases an expired session file at the session path. Default `"file"`, the session file
+   * as before.
    */
   sessionMode?: "file" | "memory";
 }
@@ -599,6 +606,11 @@ function computeOAuthRefreshStatus(row: OAuthTokenRow): OAuthTokenStatus["refres
   return "ok";
 }
 
+/** A value's UTF-8 text, read through a view of its buffer: no copy is made. */
+function textOf(value: Uint8Array): string {
+  return Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString("utf8");
+}
+
 /** A decrypted UTF-8 value as a string; the plaintext buffer is zeroed once it is read. */
 function decryptText(
   key: Uint8Array,
@@ -609,12 +621,34 @@ function decryptText(
 ): string {
   const plaintext = decrypt(key, ciphertext, iv, tag, aad);
   try {
-    return Buffer.from(plaintext.buffer, plaintext.byteOffset, plaintext.byteLength).toString(
-      "utf8",
-    );
+    return textOf(plaintext);
   } finally {
     wipeBuffer(plaintext);
   }
+}
+
+/** A UTF-8 text encrypted from a buffer of its own, zeroed once it is encrypted. */
+function encryptText(key: Uint8Array, text: string, aad: string): ReturnType<typeof encrypt> {
+  const plaintext = new TextEncoder().encode(text);
+  try {
+    return encrypt(key, plaintext, aad);
+  } finally {
+    wipeBuffer(plaintext);
+  }
+}
+
+/** The warning of an expired session file's erase that failed, naming the unlink's errno code. */
+function expiredEraseWarning(err: unknown): Error {
+  return new Error(
+    `the expired session file could not be erased (${eraseFailureCode(err) ?? "unknown error"})`,
+  );
+}
+
+/** The warning of a failure path's erase of a session file that failed, naming the unlink's errno code. */
+function sessionEraseWarning(err: unknown): Error {
+  return new Error(
+    `the session file could not be erased (${eraseFailureCode(err) ?? "unknown error"})`,
+  );
 }
 
 /** Each value also as the URL parser writes a host: lower-cased, percent-decoded, IDNA-mapped. */
@@ -688,8 +722,7 @@ function leaveDecrypted(
   handle: string | undefined,
 ): VaultError {
   if (value === undefined) return err;
-  const text = Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString("utf8");
-  return leaveError(err, [text], { handle });
+  return leaveError(err, [textOf(value)], { handle });
 }
 
 /**
@@ -702,7 +735,7 @@ function configCorrupted(
   value: Uint8Array | undefined,
   paths?: readonly string[],
 ): VaultError {
-  const values = value === undefined ? [] : [Buffer.from(value).toString("utf8")];
+  const values = value === undefined ? [] : [textOf(value)];
   const id = outside(secretId, values);
   return VaultError.vaultCorrupted(
     paths === undefined
@@ -1507,6 +1540,12 @@ export class VaultEngine {
   private daemonPaths: DaemonPaths | undefined;
   private sessionManager: SessionManager;
   private sessionMonitorInterval: ReturnType<typeof setInterval> | null = null;
+  /** The memory-mode tick's erase is running; a tick meanwhile does nothing. */
+  private expiredEraseRunning = false;
+  /** The memory-mode tick's last erase failed and was told: the next failure is not. */
+  private expiredEraseFailing = false;
+  /** The session-file warnings of the memory-mode tick's running erase, held for its latch; null outside one. */
+  private heldSessionWarnings: Error[] | null = null;
   private lastSessionSlideAt = 0;
   private sessionSlide: Promise<void> | null = null;
   private lifecycle: Promise<void> = Promise.resolve();
@@ -1565,7 +1604,7 @@ export class VaultEngine {
   constructor(private readonly options: VaultEngineOptions) {
     this.sessionManager = new SessionManager(options.sessionPath, {
       protector: options.sessionKeyProtector,
-      onPermissionRepairFailure: options.onSessionFilePermissionRepairFailure,
+      onPermissionRepairFailure: (error) => this.tellSessionFileWarning(error),
     });
     setJobWrapperUnavailableHandler(options.onJobWrapperUnavailable ?? null);
     this.sessionTtlMs = Math.min(
@@ -1580,23 +1619,29 @@ export class VaultEngine {
   // ---------------------------------------------------------------------------
 
   /**
-   * Initialize a new vault: generate keys, create database, write session. One turn of
-   * the lifecycle queue that installs its keys as `unlockFromSlot` does: sealed until the
-   * session file and the `vault.unlock` row are written, sealed again by any failure from
-   * the install on, with this turn's session file erased. A `lock()` or `destroy()` called
-   * after this call, before its turn or during it, makes it give way, `VAULT_LOCKED`, with no
-   * row written: at the test after the key derivation with the keys zeroed and nothing
-   * written, the database file the turn opened left holding no vault (a later `initVault`
-   * there succeeds); at the tests after the slide's settle and the session write through that
-   * failure path, the vault's wrapped keys already committed.
+   * Initialize a new vault: generate keys, write session, commit. One turn of the lifecycle
+   * queue that installs its keys as `unlockFromSlot` does, sealed until it commits: after its
+   * last give-way test, with no wait between, one transaction tests again that the database
+   * holds no vault (`VAULT_ALREADY_EXISTS`) and writes the vault's meta, its wrapped keys and
+   * the `vault.unlock` row; then the state turns to unlocked. Any failure from the install on
+   * seals the engine, erases the session file by session id as `unlockFromSlot`'s failure path
+   * erases it, and leaves no vault, the database file the turn opened holding none (a later
+   * `initVault` there succeeds). A `lock()` or `destroy()` called after this call, before its
+   * turn or during it, makes it give way, `VAULT_LOCKED`, with no row written: at the test
+   * after the key derivation with the keys zeroed and nothing written, at the tests after the
+   * slide's settle and the session write through that failure path.
    */
   async initVault(password: string): Promise<{ vaultId: string }> {
     this.validatePassword(password);
     const requests = this.sealRequests;
 
     return this.runLifecycle(async () => {
+      let gaveWay = false;
       const giveWay = (): void => {
-        if (this.sealRequests !== requests) throw VaultError.vaultLocked();
+        if (this.sealRequests !== requests) {
+          gaveWay = true;
+          throw VaultError.vaultLocked();
+        }
       };
       const ownStore = this.store === null;
       const store = this.store ?? new SqliteStore(this.options.dbPath);
@@ -1620,30 +1665,8 @@ export class VaultEngine {
         throw VaultError.vaultLocked();
       }
 
-      try {
-        store.transaction(() => {
-          store.setMeta("vault_id", keys.vaultId);
-          store.setMeta("vault_version", VAULT_VERSION);
-
-          // Store wrapped KEK
-          store.setMeta("kdf_salt", Buffer.from(keys.salt).toString("base64"));
-          store.setMeta("wrapped_kek", Buffer.from(keys.wrappedKek).toString("base64"));
-          store.setMeta("wrapped_kek_iv", Buffer.from(keys.wrappedKekIv).toString("base64"));
-          store.setMeta("wrapped_kek_tag", Buffer.from(keys.wrappedKekTag).toString("base64"));
-
-          // Store wrapped JWT and audit keys in vault_meta
-          this.storeWrappedKey(store, "wrapped_jwt_key", keys.wrappedJwtKey);
-          this.storeWrappedKey(store, "wrapped_audit_key", keys.wrappedAuditKey);
-        });
-      } catch (err) {
-        wipeBuffer(keys.kek);
-        wipeBuffer(keys.jwtKey);
-        wipeBuffer(keys.auditKey);
-        if (ownStore) store.close();
-        throw err;
-      }
-
-      let wroteSession = false;
+      const sessionId = generateUUIDv7();
+      const ended = this.sessionId;
       try {
         try {
           if (this.holdsSession()) {
@@ -1659,14 +1682,32 @@ export class VaultEngine {
           this.unlockedBy = "password";
 
           this.initManagers();
-          await this.writeNewSession(giveWay);
-          wroteSession = true;
+          await this.writeNewSession(sessionId, giveWay);
           giveWay();
 
           const logger = this.auditLogger as AuditLogger;
-          logger.log({
-            eventType: AuditEventType.VAULT_UNLOCK,
-            sessionId: this.sessionId ?? undefined,
+          store.transaction(() => {
+            // Another engine on this file may have committed a vault during this turn's waits.
+            if (store.getMeta("vault_id") !== undefined) {
+              throw VaultError.vaultAlreadyExists();
+            }
+            store.setMeta("vault_id", keys.vaultId);
+            store.setMeta("vault_version", VAULT_VERSION);
+
+            // Store wrapped KEK
+            store.setMeta("kdf_salt", Buffer.from(keys.salt).toString("base64"));
+            store.setMeta("wrapped_kek", Buffer.from(keys.wrappedKek).toString("base64"));
+            store.setMeta("wrapped_kek_iv", Buffer.from(keys.wrappedKekIv).toString("base64"));
+            store.setMeta("wrapped_kek_tag", Buffer.from(keys.wrappedKekTag).toString("base64"));
+
+            // Store wrapped JWT and audit keys in vault_meta
+            this.storeWrappedKey(store, "wrapped_jwt_key", keys.wrappedJwtKey);
+            this.storeWrappedKey(store, "wrapped_audit_key", keys.wrappedAuditKey);
+
+            logger.log({
+              eventType: AuditEventType.VAULT_UNLOCK,
+              sessionId: this.sessionId ?? undefined,
+            });
           });
 
           this.state = VaultState.UNLOCKED;
@@ -1676,9 +1717,7 @@ export class VaultEngine {
           return { vaultId: keys.vaultId };
         } catch (err) {
           this.sealExpired();
-          if (wroteSession && this.sessionMode === "file") {
-            await this.sessionManager.eraseSession();
-          }
+          await this.eraseSessionsById(gaveWay ? [sessionId] : [sessionId, ended]);
           throw err;
         }
       } catch (err) {
@@ -1777,11 +1816,15 @@ export class VaultEngine {
    * The path both KEK slots share, one turn of the lifecycle queue: the store
    * opened or reused, the version guard, the one lockout counter and the slot's
    * own unwrap — a failure there leaves the engine as it was; then whatever the
-   * engine holds wiped, the keys installed sealed, the counter reset, the session
-   * written and the `vault.unlock` row written — `detail.method` on the key path
-   * only, the password row as it always was — and the state turned to unlocked
-   * last. A failure from the wipe on seals the engine, erases the session file
-   * this turn wrote and leaves as its `VaultError` or as `INTERNAL_ERROR`.
+   * engine holds wiped, the keys installed sealed, the session written, the counter
+   * reset in one transaction with the `vault.unlock` row — `detail.method` on the key
+   * path only, the password row as it always was — and the state turned to unlocked
+   * last. A failure from the wipe on leaves the counter as it stood, seals the
+   * engine, erases (file mode) the session file where it is the session's this
+   * turn began or, unless the turn gave way, the one its wipe ended — another
+   * session's is kept, an erase that fails is told to the warning seam — and leaves
+   * as its `VaultError` or as `INTERNAL_ERROR`. A give-way so leaves the old
+   * session's file to the seal behind it.
    * A `lock()` or `destroy()` called after this call, before its turn or during
    * it, makes it give way, `VAULT_LOCKED`: at the test after the unwrap — a
    * wrong key counted first, as ever — with the keys zeroed, nothing written and
@@ -1796,8 +1839,12 @@ export class VaultEngine {
   ): Promise<void> {
     const requests = this.sealRequests;
     await this.runLifecycle(async () => {
+      let gaveWay = false;
       const giveWay = (): void => {
-        if (this.sealRequests !== requests) throw VaultError.vaultLocked();
+        if (this.sealRequests !== requests) {
+          gaveWay = true;
+          throw VaultError.vaultLocked();
+        }
       };
       const ownStore = this.store === null;
       const opened = this.store ?? new SqliteStore(this.options.dbPath);
@@ -1842,7 +1889,8 @@ export class VaultEngine {
         throw VaultError.vaultLocked();
       }
 
-      let wroteSession = false;
+      const sessionId = generateUUIDv7();
+      const ended = this.sessionId;
       try {
         try {
           // By what the engine holds, as a defence that does not rest on the state.
@@ -1859,19 +1907,18 @@ export class VaultEngine {
           this.vaultId = vaultId;
           this.unlockedBy = method;
 
-          // Reset lockout on success
-          store.setMeta("failed_attempts", "0");
-
           this.initManagers();
-          await this.writeNewSession(giveWay);
-          wroteSession = true;
+          await this.writeNewSession(sessionId, giveWay);
           giveWay();
 
           const logger = this.auditLogger as AuditLogger;
-          logger.log({
-            eventType: AuditEventType.VAULT_UNLOCK,
-            ...(method === "credential" ? { detail: { method } } : {}),
-            sessionId: this.sessionId ?? undefined,
+          store.transaction(() => {
+            store.setMeta("failed_attempts", "0");
+            logger.log({
+              eventType: AuditEventType.VAULT_UNLOCK,
+              ...(method === "credential" ? { detail: { method } } : {}),
+              sessionId: this.sessionId ?? undefined,
+            });
           });
 
           this.state = VaultState.UNLOCKED;
@@ -1880,9 +1927,7 @@ export class VaultEngine {
           this.startSessionMonitor();
         } catch (err) {
           this.sealExpired();
-          if (wroteSession && this.sessionMode === "file") {
-            await this.sessionManager.eraseSession();
-          }
+          await this.eraseSessionsById(gaveWay ? [sessionId] : [sessionId, ended]);
           throw err;
         }
       } catch (err) {
@@ -1925,7 +1970,7 @@ export class VaultEngine {
       this.assertVaultVersionOpenable(store, ownStore);
 
       // Unwrap KEK and JWT key from session
-      const sessionKeyBytes = new Uint8Array(Buffer.from(session.session_key, "base64"));
+      const sessionKeyBytes = Buffer.from(session.session_key, "base64");
       let kek: Uint8Array | null = null;
       let jwtKey: Uint8Array | null = null;
       let keys: { kek: Uint8Array; jwtKey: Uint8Array; auditKey: Uint8Array };
@@ -2089,6 +2134,21 @@ export class VaultEngine {
     });
   }
 
+  /**
+   * Erase the session file at the session path where it has expired, in either session mode
+   * (`eraseSessionIf({ expired: true })`): a file that is live, cannot be read or does not parse is
+   * kept. Takes no key and is no turn of the lifecycle queue. Never throws: a failed erase is told
+   * through `onSessionFilePermissionRepairFailure` and answers `"kept"`.
+   */
+  async eraseExpiredSession(): Promise<"erased" | "absent" | "kept"> {
+    try {
+      return await this.sessionManager.eraseSessionIf({ expired: true });
+    } catch (err) {
+      this.tellSessionFileWarning(expiredEraseWarning(err));
+      return "kept";
+    }
+  }
+
   getState(): VaultState {
     return this.state;
   }
@@ -2213,13 +2273,18 @@ export class VaultEngine {
       throw await this.concealHandleError(s, err, handle, caller);
     }
 
-    s.auditLogger.log({
-      eventType: AuditEventType.SECRET_READ,
-      secretId,
-      ...callerColumns(caller),
-      detail: { handle, action: "get_value", ...callerInterfaceDetail(caller) },
-      sessionId: this.sessionId ?? undefined,
-    });
+    try {
+      s.auditLogger.log({
+        eventType: AuditEventType.SECRET_READ,
+        secretId,
+        ...callerColumns(caller),
+        detail: { handle, action: "get_value", ...callerInterfaceDetail(caller) },
+        sessionId: this.sessionId ?? undefined,
+      });
+    } catch (err) {
+      wipeBuffer(value);
+      throw err;
+    }
 
     return value;
   }
@@ -2689,7 +2754,7 @@ export class VaultEngine {
       try {
         if (plan === undefined && secret.type === SecretType.OAUTH_TOKEN) {
           const accessToken = await this.getOAuthAccessToken(secret.id, handle, caller, s);
-          value = new Uint8Array(Buffer.from(accessToken, "utf8"));
+          value = new TextEncoder().encode(accessToken);
         } else {
           value = await this.decryptJudged(s, handle, secret.id);
         }
@@ -2913,7 +2978,7 @@ export class VaultEngine {
           // the opt-out, and `assertSmtpUsageAllowed` has already refused that
           // combination above.
           const tlsOptOut = action.security === "tls" && mail?.tls === false;
-          const secretValue = Buffer.from(value).toString("utf8");
+          const secretValue = textOf(value);
           const oauth: SmtpOAuth | undefined =
             secret.type === SecretType.OAUTH_TOKEN
               ? // XOAUTH2 authenticates the envelope sender's mailbox; the
@@ -2976,7 +3041,7 @@ export class VaultEngine {
             ...buildImapAuditDetails(action, { affected: 0 }),
           };
 
-          const imapSecretValue = Buffer.from(value).toString("utf8");
+          const imapSecretValue = textOf(value);
           const imapOAuth: ImapOAuth | undefined =
             secret.type === SecretType.OAUTH_TOKEN
               ? // `assertImapUsageAllowed` guarantees `account` is present on
@@ -3193,12 +3258,12 @@ export class VaultEngine {
               ? auditErr
               : VaultError.internalError(vaultText`the audit write failed unexpectedly`);
           if (plan !== undefined) throw leaveFixed(unrecorded, { action, handle });
-          throw leaveError(unrecorded, [Buffer.from(value).toString("utf8")], { action, handle });
+          throw leaveError(unrecorded, [textOf(value)], { action, handle });
         }
       }
       const thrown = toVaultError(err);
       if (plan !== undefined) throw leaveFixed(thrown, { action, handle });
-      throw leaveError(thrown, [Buffer.from(value).toString("utf8")], { action, handle });
+      throw leaveError(thrown, [textOf(value)], { action, handle });
     } finally {
       wipeBuffer(value);
       if (use !== undefined) this.openUses.delete(use);
@@ -3409,7 +3474,7 @@ export class VaultEngine {
         try {
           if (secret.type === SecretType.OAUTH_TOKEN) {
             const accessToken = await this.getOAuthAccessToken(secret.id, handle, caller, s);
-            value = new Uint8Array(Buffer.from(accessToken, "utf8"));
+            value = new TextEncoder().encode(accessToken);
           } else {
             value = await this.decryptJudged(s, handle, secret.id);
           }
@@ -4811,7 +4876,7 @@ export class VaultEngine {
         render: { entries: [], approvals: [] },
       };
     }
-    const bytes = decrypt(
+    const text = decryptText(
       s.kek,
       row.policy_encrypted,
       row.policy_iv,
@@ -4820,7 +4885,7 @@ export class VaultEngine {
     );
     let raw: unknown;
     try {
-      raw = JSON.parse(Buffer.from(bytes).toString("utf8"));
+      raw = JSON.parse(text);
     } catch {
       throw VaultError.vaultCorrupted(`injection policy for secret ${secretId} is not JSON`);
     }
@@ -5044,12 +5109,7 @@ export class VaultEngine {
       throw VaultError.interpreterNotAcknowledged(addedInterpreters, addedWrappers);
     }
 
-    const json = JSON.stringify(input);
-    const enc = encrypt(
-      s.kek,
-      new Uint8Array(Buffer.from(json, "utf8")),
-      AAD_INJECTION_POLICY(secret.id),
-    );
+    const enc = encryptText(s.kek, JSON.stringify(input), AAD_INJECTION_POLICY(secret.id));
     const now = Date.now();
     // Policy write + audit row(s) in one transaction: the acknowledged-
     // interpreter row commits with the grant it acknowledges.
@@ -5171,7 +5231,7 @@ export class VaultEngine {
   ): McpServerConfig | undefined {
     const row = s.store.getMcpServer(secretId);
     if (!row) return undefined;
-    const bytes = decrypt(
+    const text = decryptText(
       s.kek,
       row.config_encrypted,
       row.config_iv,
@@ -5180,7 +5240,7 @@ export class VaultEngine {
     );
     let raw: unknown;
     try {
-      raw = JSON.parse(Buffer.from(bytes).toString("utf8"));
+      raw = JSON.parse(text);
     } catch {
       throw configCorrupted(vaultText`MCP server config`, secretId, value);
     }
@@ -5249,10 +5309,9 @@ export class VaultEngine {
       );
     }
 
-    const json = JSON.stringify(validated.data);
-    const enc = encrypt(
+    const enc = encryptText(
       s.kek,
-      new Uint8Array(Buffer.from(json, "utf8")),
+      JSON.stringify(validated.data),
       AAD_MCP_SERVER_CONFIG(secret.id),
     );
     const now = Date.now();
@@ -5372,7 +5431,7 @@ export class VaultEngine {
   ): ConnectionConfig | undefined {
     const row = s.store.getConnectionConfig(secretId);
     if (!row) return undefined;
-    const bytes = decrypt(
+    const text = decryptText(
       s.kek,
       row.config_encrypted,
       row.config_iv,
@@ -5381,7 +5440,7 @@ export class VaultEngine {
     );
     let raw: unknown;
     try {
-      raw = JSON.parse(Buffer.from(bytes).toString("utf8"));
+      raw = JSON.parse(text);
     } catch {
       throw configCorrupted(vaultText`Connection config`, secretId, value);
     }
@@ -5428,10 +5487,9 @@ export class VaultEngine {
       },
     );
 
-    const json = JSON.stringify(validated.data);
-    const enc = encrypt(
+    const enc = encryptText(
       s.kek,
-      new Uint8Array(Buffer.from(json, "utf8")),
+      JSON.stringify(validated.data),
       AAD_CONNECTION_CONFIG(secret.id),
     );
     const now = Date.now();
@@ -5617,14 +5675,20 @@ export class VaultEngine {
     // transaction: `createSecret`'s own on the fresh path, the replace
     // transaction on the resume path.
     const commitOAuthRow = (secretId: string, handle: string, resumed: boolean): void => {
-      const clientIdBytes = new Uint8Array(Buffer.from(providerConfig.client_id, "utf8"));
-      const clientIdEnc = encrypt(s.kek, clientIdBytes, AAD_OAUTH_CLIENT_ID(secretId));
+      const clientIdEnc = encryptText(
+        s.kek,
+        providerConfig.client_id,
+        AAD_OAUTH_CLIENT_ID(secretId),
+      );
 
       let clientSecretEnc: { ciphertext: Uint8Array; iv: Uint8Array; tag: Uint8Array } | null =
         null;
       if (providerConfig.client_secret) {
-        const clientSecretBytes = new Uint8Array(Buffer.from(providerConfig.client_secret, "utf8"));
-        clientSecretEnc = encrypt(s.kek, clientSecretBytes, AAD_OAUTH_CLIENT_SECRET(secretId));
+        clientSecretEnc = encryptText(
+          s.kek,
+          providerConfig.client_secret,
+          AAD_OAUTH_CLIENT_SECRET(secretId),
+        );
       }
 
       s.store.insertOAuthToken({
@@ -5787,8 +5851,7 @@ export class VaultEngine {
     if (!oauthRow) throw VaultError.oauthNotConfigured();
 
     // Encrypt access token with KEK
-    const accessTokenBytes = new Uint8Array(Buffer.from(accessToken, "utf8"));
-    const accessTokenEnc = encrypt(s.kek, accessTokenBytes, AAD_OAUTH_ACCESS_TOKEN(secretId));
+    const accessTokenEnc = encryptText(s.kek, accessToken, AAD_OAUTH_ACCESS_TOKEN(secretId));
 
     const accessUpdate = {
       access_token_encrypted: accessTokenEnc.ciphertext,
@@ -5799,8 +5862,7 @@ export class VaultEngine {
 
     let tokenUpdate: Parameters<typeof s.store.updateOAuthToken>[1] = accessUpdate;
     if (refreshToken) {
-      const refreshTokenBytes = new Uint8Array(Buffer.from(refreshToken, "utf8"));
-      const refreshTokenEnc = encrypt(s.kek, refreshTokenBytes, AAD_OAUTH_REFRESH_TOKEN(secretId));
+      const refreshTokenEnc = encryptText(s.kek, refreshToken, AAD_OAUTH_REFRESH_TOKEN(secretId));
       tokenUpdate = {
         ...accessUpdate,
         refresh_token_encrypted: refreshTokenEnc.ciphertext,
@@ -6095,8 +6157,11 @@ export class VaultEngine {
     }
 
     // Encrypt new access token
-    const newAccessTokenBytes = new Uint8Array(Buffer.from(tokenResponse.access_token, "utf8"));
-    const newAccessTokenEnc = encrypt(s.kek, newAccessTokenBytes, AAD_OAUTH_ACCESS_TOKEN(secretId));
+    const newAccessTokenEnc = encryptText(
+      s.kek,
+      tokenResponse.access_token,
+      AAD_OAUTH_ACCESS_TOKEN(secretId),
+    );
 
     const newExpiresAt = tokenResponse.expires_in
       ? Date.now() + tokenResponse.expires_in * 1000
@@ -6114,8 +6179,11 @@ export class VaultEngine {
       if (typeof tokenResponse.refresh_token !== "string") {
         throw VaultError.oauthRefreshFailed("the token endpoint's answer holds no usable token");
       }
-      const newRefreshBytes = new Uint8Array(Buffer.from(tokenResponse.refresh_token, "utf8"));
-      const newRefreshEnc = encrypt(s.kek, newRefreshBytes, AAD_OAUTH_REFRESH_TOKEN(secretId));
+      const newRefreshEnc = encryptText(
+        s.kek,
+        tokenResponse.refresh_token,
+        AAD_OAUTH_REFRESH_TOKEN(secretId),
+      );
       tokenUpdate = {
         ...accessUpdate,
         refresh_token_encrypted: newRefreshEnc.ciphertext,
@@ -6502,19 +6570,11 @@ export class VaultEngine {
           sessionId: this.sessionId ?? undefined,
         });
 
-        const keyEnc = encrypt(
-          s.kek,
-          new Uint8Array(Buffer.from(privateKeyPem, "utf8")),
-          AAD_CERT_PRIVATE_KEY(id),
-        );
+        const keyEnc = encryptText(s.kek, privateKeyPem, AAD_CERT_PRIVATE_KEY(id));
         const accountEnc =
           o.acmeAccountJson === undefined
             ? null
-            : encrypt(
-                s.kek,
-                new Uint8Array(Buffer.from(o.acmeAccountJson, "utf8")),
-                AAD_CERT_ACME_ACCOUNT(id),
-              );
+            : encryptText(s.kek, o.acmeAccountJson, AAD_CERT_ACME_ACCOUNT(id));
 
         s.store.insertCertificate({
           secret_id: id,
@@ -6833,7 +6893,7 @@ export class VaultEngine {
         );
       }
 
-      const pem = decrypt(
+      const pem = decryptText(
         s.kek,
         row.private_key_encrypted,
         row.private_key_iv,
@@ -6850,7 +6910,7 @@ export class VaultEngine {
         success: true,
       });
 
-      return Buffer.from(pem).toString("utf8");
+      return pem;
     } catch (err) {
       if (err instanceof VaultError) throw err;
       throw VaultError.internalError(vaultText`the certificate read failed unexpectedly`);
@@ -6966,7 +7026,7 @@ export class VaultEngine {
         return null;
       }
 
-      const dec = decrypt(
+      const account = decryptText(
         s.kek,
         row.acme_account_encrypted,
         row.acme_account_iv,
@@ -6983,7 +7043,7 @@ export class VaultEngine {
         success: true,
       });
 
-      return Buffer.from(dec).toString("utf8");
+      return account;
     } catch (err) {
       if (err instanceof VaultError) throw err;
       throw VaultError.internalError(vaultText`the certificate read failed unexpectedly`);
@@ -8204,7 +8264,9 @@ export class VaultEngine {
    * the keys the call began under after each key derivation, before its key is used, and
    * again with no wait before a wrong old password's count and before the commit: a lock or
    * destroy called meanwhile, or a synchronous seal, ends it `VAULT_LOCKED` with nothing
-   * written. A session write that fails after the commit seals the engine.
+   * written. A session write that fails after the commit seals the engine and erases (file
+   * mode) the session file where it is the old session's or the new one's; a synchronous seal
+   * that lands during a write that resolved leaves the call resolved and the new file erased.
    */
   async changePassword(oldPassword: string, newPassword: string): Promise<void> {
     this.validatePassword(newPassword);
@@ -8279,15 +8341,19 @@ export class VaultEngine {
       // initVault and unlock do. The salt and the wrapped-KEK triple are already
       // committed, so an engine whose new session could not be written must not
       // stay unlocked on keys no session file describes.
+      const sessionId = generateUUIDv7();
+      const ended = this.sessionId;
       try {
-        await this.writeNewSession();
+        await this.writeNewSession(sessionId);
       } catch (err) {
         this.sealAfterFailedSessionWrite();
+        await this.eraseSessionsById([sessionId, ended]);
         if (err instanceof VaultError) throw err;
         throw VaultError.internalError(
           vaultText`the password is changed; the session could not be written`,
         );
       }
+      if (this.auditLogger !== s.auditLogger) await this.eraseSessionsById([sessionId]);
     });
   }
 
@@ -8550,7 +8616,10 @@ export class VaultEngine {
           }
         }
       }
-      const failure = err instanceof VaultError ? err : unwritten(errnoOf(err) ?? "unknown error");
+      const failure =
+        err instanceof VaultError
+          ? err
+          : unwritten(aclFailureText(err) ?? errnoOf(err) ?? "unknown error");
       try {
         this.auditDenied(s, AuditEventType.VAULT_BACKUP, failure, detail);
       } catch {
@@ -9122,7 +9191,9 @@ export class VaultEngine {
       this.sessionExpiresAt !== null &&
       Date.now() > this.sessionExpiresAt
     ) {
+      const ended = this.sessionId;
       this.sealExpired();
+      if (ended !== null) this.eraseAfterLazySeal(ended);
     }
     if (this.state !== VaultState.UNLOCKED) {
       throw VaultError.vaultLocked();
@@ -9263,7 +9334,7 @@ export class VaultEngine {
   // Private: session
   // ---------------------------------------------------------------------------
 
-  private async writeNewSession(afterSettle: () => void = () => undefined): Promise<void> {
+  private async writeNewSession(sessionId: string, afterSettle?: () => void): Promise<void> {
     // Memory mode keeps the keys in this process alone: there is no file to write.
     if (this.sessionMode === "memory") return;
     this.sessionWriteInFlight = true;
@@ -9273,7 +9344,7 @@ export class VaultEngine {
       // the two writers cannot collide on the write-then-rename, and so an old
       // session's slide lands before the new expiry is set, never after it.
       await this.settleSessionSlide();
-      afterSettle();
+      afterSettle?.();
 
       const kek = this.kek as Uint8Array;
       const jwtKey = this.jwtKey as Uint8Array;
@@ -9282,8 +9353,7 @@ export class VaultEngine {
 
       const sessionKey = generateRandomBytes(AES_KEY_LENGTH);
       try {
-        const sessionIdVal = generateUUIDv7();
-        this.sessionId = sessionIdVal;
+        this.sessionId = sessionId;
 
         // Wrap KEK, JWT key, and audit key with session key
         const wrappedKek = encrypt(sessionKey, kek, AAD_SESSION_KEK);
@@ -9291,9 +9361,11 @@ export class VaultEngine {
         const wrappedAudit = encrypt(sessionKey, auditKey, AAD_SESSION_AUDIT);
 
         const session = SessionManager.createSessionData(
-          sessionIdVal,
+          sessionId,
           vaultId,
-          Buffer.from(sessionKey).toString("base64"),
+          Buffer.from(sessionKey.buffer, sessionKey.byteOffset, sessionKey.byteLength).toString(
+            "base64",
+          ),
           Buffer.from(wrappedKek.ciphertext).toString("base64"),
           Buffer.from(wrappedKek.iv).toString("base64"),
           Buffer.from(wrappedKek.tag).toString("base64"),
@@ -9317,12 +9389,14 @@ export class VaultEngine {
   }
 
   private startSessionMonitor(): void {
-    // Memory mode has no session file to watch: no monitor, no idle seal.
-    if (this.sessionMode === "memory") return;
     this.stopSessionMonitor();
     this.lastSessionSlideAt = 0;
+    const tick =
+      this.sessionMode === "memory"
+        ? (): Promise<void> => this.eraseExpiredSessionOnTick()
+        : (): Promise<void> => this.sessionMonitorTick();
     this.sessionMonitorInterval = setInterval(() => {
-      void this.sessionMonitorTick();
+      void tick();
     }, SESSION_CLEANUP_INTERVAL_MS);
 
     // Don't block Node.js exit
@@ -9341,7 +9415,8 @@ export class VaultEngine {
    * different `session_id` was written by another process's unlock, and one
    * whose `key_protection` is not this protector's scheme is a downgraded
    * copy. Either way the keys in memory belong to a session that is gone, so
-   * the tick seals instead of running on.
+   * the tick seals instead of running on, and then erases the file of the
+   * session it held where that file has expired (by its id: another's is kept).
    */
   private async sessionMonitorTick(): Promise<void> {
     await this.runLifecycle(async () => {
@@ -9360,6 +9435,7 @@ export class VaultEngine {
         return;
       }
       // Session expired or removed — close store and seal
+      const ended = this.sessionId;
       this.state = VaultState.SEALED;
       try {
         await this.mcpRegistry?.closeAll("session_expired");
@@ -9368,8 +9444,74 @@ export class VaultEngine {
         this.store?.close();
         this.store = null;
         this.stopSessionMonitor();
+        if (ended !== null) {
+          await this.sessionManager
+            .eraseSessionIf({ expired: true, sessionIds: [ended] })
+            .catch((err: unknown) => {
+              this.tellSessionFileWarning(expiredEraseWarning(err));
+            });
+        }
       }
     }).catch(() => undefined);
+  }
+
+  /**
+   * A memory-mode engine's monitor tick, outside the lifecycle queue: the erase of an expired
+   * session file beside it, one at a time — a tick while one runs does nothing. An attempt fails
+   * where it throws or the session manager warns during it; a failure is told once, the manager's
+   * warnings then the erase's own, until an attempt no longer fails.
+   */
+  private async eraseExpiredSessionOnTick(): Promise<void> {
+    if (this.expiredEraseRunning) return;
+    this.expiredEraseRunning = true;
+    const held: Error[] = [];
+    this.heldSessionWarnings = held;
+    let failure: Error | null = null;
+    try {
+      await this.sessionManager.eraseSessionIf({ expired: true });
+    } catch (err) {
+      failure = expiredEraseWarning(err);
+    } finally {
+      this.heldSessionWarnings = null;
+      this.expiredEraseRunning = false;
+    }
+    const warnings = failure ? [...held, failure] : held;
+    if (warnings.length === 0) {
+      this.expiredEraseFailing = false;
+      return;
+    }
+    if (!this.expiredEraseFailing) {
+      for (const warning of warnings) this.tellSessionFileWarning(warning);
+    }
+    this.expiredEraseFailing = true;
+  }
+
+  /**
+   * The lazy seal's erase of the session it ended, where that session's file has expired: one
+   * turn of the lifecycle queue, awaited by no one, a failure told to the warning seam.
+   */
+  private eraseAfterLazySeal(sessionId: string): void {
+    void this.runLifecycle(() =>
+      this.sessionManager.eraseSessionIf({ expired: true, sessionIds: [sessionId] }),
+    ).catch((err: unknown) => {
+      this.tellSessionFileWarning(expiredEraseWarning(err));
+    });
+  }
+
+  /**
+   * A failure path's erase (file mode): the session file where its `session_id` is one of
+   * `sessionIds`, another session's kept; a failed erase is told to the warning seam, never thrown,
+   * so the caller's own error stays the answer.
+   */
+  private async eraseSessionsById(sessionIds: readonly (string | null)[]): Promise<void> {
+    if (this.sessionMode !== "file") return;
+    try {
+      await this.sessionManager.eraseSessionIf({
+        sessionIds: sessionIds.filter((id): id is string => id !== null),
+      });
+    } catch (err) {
+      this.tellSessionFileWarning(sessionEraseWarning(err));
+    }
   }
 
   private runLifecycle<T>(turn: () => Promise<T>): Promise<T> {
@@ -9480,6 +9622,22 @@ export class VaultEngine {
     if (this.sessionMonitorInterval) {
       clearInterval(this.sessionMonitorInterval);
       this.sessionMonitorInterval = null;
+    }
+  }
+
+  /**
+   * The session-file warning seam, the session manager's warnings among them: held while the
+   * memory-mode tick's erase runs, else told to `onSessionFilePermissionRepairFailure`.
+   */
+  private tellSessionFileWarning(warning: Error): void {
+    if (this.heldSessionWarnings) {
+      this.heldSessionWarnings.push(warning);
+      return;
+    }
+    try {
+      this.options.onSessionFilePermissionRepairFailure?.(warning);
+    } catch {
+      /* a warning is told; it cannot fail the step it tells of */
     }
   }
 

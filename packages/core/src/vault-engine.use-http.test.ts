@@ -9,6 +9,7 @@ import { AuditEventType, ErrorCode, MAX_HTTP_RESPONSE_BYTES } from "@harpoc/shar
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import { validateUrl } from "./injection/url-validator.js";
+import { allZero } from "./__fixtures__/buffers.js";
 import { retainDecryptedValues } from "./__fixtures__/engine-seams.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -576,7 +577,6 @@ describe("audit trail for failed useSecret", () => {
 // The seam keeps the buffer the secret manager hands the engine, by reference.
 describe("useSecret wipes the decrypted plaintext when it settles", () => {
   const PLAINTEXT = "c5-plaintext-credential";
-  const allZero = (buf: Uint8Array): boolean => buf.every((b) => b === 0);
   let retained: Uint8Array[];
 
   beforeEach(async () => {

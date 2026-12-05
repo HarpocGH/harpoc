@@ -1,7 +1,21 @@
 import { spawnSync } from "node:child_process";
 import { userInfo } from "node:os";
+import type { VaultText } from "@harpoc/shared";
+import { num, renderVaultText, vaultText } from "@harpoc/shared";
 import { system32Path } from "../win32-paths.js";
 import { runKeystoreHelper } from "./keystore-helper.js";
+
+/** A failure of the access-list restriction step, in the vault's own words. */
+export class AclFailure extends Error {
+  constructor(readonly text: VaultText) {
+    super(renderVaultText(text));
+  }
+}
+
+/** The text of an `AclFailure`, else undefined. */
+export function aclFailureText(err: unknown): string | undefined {
+  return err instanceof AclFailure ? renderVaultText(err.text) : undefined;
+}
 
 /**
  * Reduce a file's Windows ACL to the current user — the counterpart of a POSIX
@@ -24,8 +38,10 @@ export function restrictWindowsAclToOwner(path: string): void {
     [path, "/inheritance:r", "/grant:r", `${account}:F`],
     { shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], timeout: 15_000 },
   );
-  if (res.error) throw new Error("ACL restriction failed to run");
-  if (res.status !== 0) throw new Error(`ACL restriction failed (exit ${String(res.status)})`);
+  if (res.error) throw new AclFailure(vaultText`ACL restriction failed to run`);
+  if (res.status !== 0) {
+    throw new AclFailure(vaultText`ACL restriction failed (exit ${num(res.status)})`);
+  }
 }
 
 /**
@@ -49,8 +65,10 @@ export function restrictWindowsAclToVaultAccounts(path: string): void {
     ],
     { shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], timeout: 15_000 },
   );
-  if (res.error) throw new Error("ACL restriction failed to run");
-  if (res.status !== 0) throw new Error(`ACL restriction failed (exit ${String(res.status)})`);
+  if (res.error) throw new AclFailure(vaultText`ACL restriction failed to run`);
+  if (res.status !== 0) {
+    throw new AclFailure(vaultText`ACL restriction failed (exit ${num(res.status)})`);
+  }
 }
 
 /** One access rule by SID; `allow` is false for a deny rule. */

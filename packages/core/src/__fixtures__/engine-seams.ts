@@ -1,10 +1,17 @@
 import { vi } from "vitest";
-import { AAD_INJECTION_POLICY, AuditEventType, ErrorCode, VaultError } from "@harpoc/shared";
+import {
+  AAD_INJECTION_POLICY,
+  AuditEventType,
+  ErrorCode,
+  VaultError,
+  VaultState,
+} from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { encrypt } from "../crypto/aes-gcm.js";
 import type { McpConnectionEntry, McpConnectionRegistry } from "../injection/mcp-registry.js";
 import type { RenderControl, RenderPlan, RenderRun } from "../injection/sftp-render.js";
 import type { SecretManager } from "../secrets/secret-manager.js";
+import type { SessionKeyProtector } from "../session/session-key-protector.js";
 import type { SessionManager } from "../session/session-manager.js";
 import type { SqliteStore } from "../storage/sqlite-store.js";
 import type { SftpRenderSeam, VaultEngine } from "../vault-engine.js";
@@ -78,6 +85,75 @@ export function holdSessionRead(engine: VaultEngine): {
     return session;
   });
   return { read: read.promise, release: () => gate.resolve(undefined) };
+}
+
+/** Hold the engine's next session write until `release` (test seam — private field); `entered` settles once it has begun. */
+export function holdWrite(engine: VaultEngine): {
+  entered: Promise<undefined>;
+  release: () => void;
+} {
+  const manager = (engine as unknown as { sessionManager: SessionManager }).sessionManager;
+  const write = manager.writeSession.bind(manager);
+  const entered = deferred<undefined>();
+  const gate = deferred<undefined>();
+  vi.spyOn(manager, "writeSession").mockImplementationOnce(async (session) => {
+    entered.resolve(undefined);
+    await gate.promise;
+    return write(session);
+  });
+  return { entered: entered.promise, release: () => gate.resolve(undefined) };
+}
+
+/**
+ * Hold the engine in its settle of a session slide until `release` (test seam — private fields):
+ * on a live engine a slide of the old session whose write waits; a sealed engine runs none, so
+ * there the slide is set on the private field. `entered` settles once the engine has begun to
+ * settle it.
+ */
+export function holdSlide(engine: VaultEngine): {
+  entered: Promise<undefined>;
+  release: () => void;
+} {
+  const at = engine as unknown as {
+    sessionManager: SessionManager;
+    lastSessionSlideAt: number;
+    sessionSlide: Promise<void> | null;
+    settleSessionSlide(): Promise<void>;
+  };
+  const slide = deferred<null>();
+  if (engine.getState() === VaultState.UNLOCKED) {
+    vi.spyOn(at.sessionManager, "extendSession").mockReturnValueOnce(slide.promise);
+    at.lastSessionSlideAt = 0;
+    engine.listSecrets();
+  } else {
+    at.sessionSlide = slide.promise.then(() => undefined);
+  }
+  const entered = deferred<undefined>();
+  const settle = at.settleSessionSlide.bind(engine);
+  vi.spyOn(at, "settleSessionSlide").mockImplementationOnce(() => {
+    entered.resolve(undefined);
+    return settle();
+  });
+  return { entered: entered.promise, release: () => slide.resolve(null) };
+}
+
+/**
+ * Give the engine's session manager a session-key protector that refuses every call (test seam —
+ * private fields): its next session write throws `SESSION_KEYSTORE_UNAVAILABLE` before any file step.
+ */
+export function refuseSessionKeyProtector(engine: VaultEngine): void {
+  const refuse = (): Promise<Uint8Array> => Promise.reject(new Error("the keystore refused"));
+  const manager = (engine as unknown as { sessionManager: SessionManager }).sessionManager;
+  (manager as unknown as { protector: SessionKeyProtector }).protector = {
+    scheme: "dpapi",
+    protect: refuse,
+    unprotect: refuse,
+  };
+}
+
+/** Put `manager` in the place of the engine's session manager (test seam — private field). */
+export function useSessionManager(engine: VaultEngine, manager: SessionManager): void {
+  (engine as unknown as { sessionManager: SessionManager }).sessionManager = manager;
 }
 
 /** The engine's three key buffers, the KEK, the JWT key and the audit key, by reference (test seam — private fields). */

@@ -80,6 +80,7 @@ export const SESSION_SLIDE_INTERVAL_MS = 30 * 1_000; // 30 seconds
 export const SESSION_CLEANUP_INTERVAL_MS = 30 * 1_000; // 30 seconds
 export const SESSION_LOCK_STALE_MS = 10 * 1_000; // 10 seconds — a lock older than this was left by a dead process
 export const SESSION_LOCK_POLL_MS = 25;
+export const SESSION_PROTECTOR_TIMEOUT_MS = 90 * 1_000; // 90 seconds — above the built-in protectors' worst case, four keystore helper calls of 15 s
 
 // -- Rate limits -------------------------------------------------------------
 

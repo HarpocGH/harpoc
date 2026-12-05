@@ -19,7 +19,7 @@ import { AES_KEY_LENGTH, ErrorCode, VaultError, errnoOf } from "@harpoc/shared";
 import type { UnlockKeySourceUnsafeReason } from "@harpoc/shared";
 import { wipeBuffer } from "../crypto/random.js";
 import { UNLOCK_KEY_DPAPI_ENTROPY, dpapiBlobScope, dpapiProtect, dpapiUnprotect } from "./dpapi.js";
-import { listWindowsAcl, restrictWindowsAclToOwner } from "./owner-only.js";
+import { aclFailureText, listWindowsAcl, restrictWindowsAclToOwner } from "./owner-only.js";
 import type { WindowsAcl } from "./owner-only.js";
 
 /** Why a source is refused before a byte of it is read, and what was seen (never the key). */
@@ -456,7 +456,7 @@ export async function writeUnlockKeyDpapi(path: string, key: Uint8Array): Promis
 }
 
 function failureReason(err: unknown): string {
-  return errnoOf(err) ?? "unknown error";
+  return aclFailureText(err) ?? errnoOf(err) ?? "unknown error";
 }
 
 /** The owner-only, exclusive, `fsync`ed write both unlock key writers share. */

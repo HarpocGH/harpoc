@@ -1,9 +1,21 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { SessionManager, SqliteStore } from "@harpoc/core";
+import { SESSION_FILE_NAME, VAULT_DB_NAME } from "@harpoc/shared";
+import type { SessionFile } from "@harpoc/shared";
 import {
   expectAbsent,
   FORBIDDEN_MODULE_MARKER,
@@ -345,6 +357,72 @@ describe("harpoc-mcp declares the daemon under --http alone (spawned binary)", (
     expect(result.stderr).not.toContain(DECLARED);
     expect(result.stderr).toContain("Error: Vault is locked.");
     expect(result.code).toBe(1);
+  }, 30_000);
+});
+
+/**
+ * A start whose session load answers false erases the session file where it has expired, and
+ * only there, before it refuses with the locked line. The session file is written by hand (none
+ * protector, as the child runs under `HARPOC_SESSION_KEYSTORE=off`), the vault's id by the store.
+ */
+describe("harpoc-mcp's start over a session file it cannot load (spawned binary)", () => {
+  const LOCKED = {
+    code: 1,
+    failures: ["Error: Vault is locked. Run `harpoc unlock` first."],
+  };
+
+  function writeSessionFile(overrides: Partial<SessionFile>): string {
+    const b64 = (text: string): string => Buffer.from(text).toString("base64");
+    const sessionPath = join(vaultDir, SESSION_FILE_NAME);
+    const session = SessionManager.createSessionData(
+      "01890000-0000-7000-8000-000000000001",
+      "vault-1",
+      b64("session-key"),
+      b64("a"),
+      b64("b"),
+      b64("c"),
+      b64("d"),
+      b64("e"),
+      b64("f"),
+      b64("g"),
+      b64("h"),
+      b64("i"),
+    );
+    writeFileSync(sessionPath, JSON.stringify({ ...session, ...overrides }));
+    return sessionPath;
+  }
+
+  function runLocked(): Promise<McpResult> {
+    return spawnMcp(
+      ["--vault-dir", vaultDir],
+      childEnv({ HARPOC_SESSION_KEYSTORE: "off", HOME: vaultDir, USERPROFILE: vaultDir }),
+      vaultDir,
+    );
+  }
+
+  it("an expired session file: the locked line, exit 1, the file erased", async () => {
+    const sessionPath = writeSessionFile({ expires_at: Date.now() - 1_000 });
+
+    const result = await runLocked();
+
+    expect({ code: result.code, failures: failureLines(result.stderr) }).toEqual(LOCKED);
+    expect(existsSync(sessionPath)).toBe(false);
+  }, 30_000);
+
+  it("a live session file of another vault: the locked line, exit 1, the file as it was", async () => {
+    const store = new SqliteStore(join(vaultDir, VAULT_DB_NAME));
+    try {
+      store.setMeta("vault_id", "vault-2");
+    } finally {
+      store.close();
+    }
+    const sessionPath = writeSessionFile({ vault_id: "vault-1" });
+    const before = readFileSync(sessionPath);
+
+    const result = await runLocked();
+
+    expect({ code: result.code, failures: failureLines(result.stderr) }).toEqual(LOCKED);
+    expect(readFileSync(sessionPath).equals(before)).toBe(true);
   }, 30_000);
 });
 

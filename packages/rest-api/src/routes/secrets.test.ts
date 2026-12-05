@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import type { MockInstance } from "vitest";
 import type { Hono } from "hono";
 import { ErrorCode, VaultError } from "@harpoc/shared";
 import type { HarpocEnv } from "../types.js";
@@ -12,6 +13,10 @@ import {
 } from "./__fixtures__/secrets-app.js";
 
 type ListBody = { data: [{ name: string }] };
+
+const VALUE_TEXT = "zq-rest-value-route";
+const VALUE_BASE64 = Buffer.from(VALUE_TEXT).toString("base64");
+const realFrom = Buffer.from.bind(Buffer) as unknown as (...args: unknown[]) => Buffer;
 
 let app: Hono<HarpocEnv>;
 let engine: ReturnType<typeof createMockEngine>;
@@ -170,11 +175,71 @@ describe("secret routes", () => {
   });
 
   describe("GET /api/v1/secrets/:handle/value", () => {
+    let from: MockInstance<typeof Buffer.from>;
+
+    beforeEach(() => {
+      from = vi.spyOn(Buffer, "from");
+    });
+
+    afterEach(() => {
+      from.mockRestore();
+    });
+
     it("returns secret value as base64", async () => {
       const res = await app.request("/api/v1/secrets/test-key/value", { headers: AUTH });
       expect(res.status).toBe(200);
       const body = (await res.json()) as { data: { value: string } };
       expect(body.data.value).toBe(Buffer.from("Hello").toString("base64"));
+    });
+
+    it("encodes the value through a view of it, no copy made, and zeroes it once answered", async () => {
+      const value = new TextEncoder().encode(VALUE_TEXT);
+      engine.getSecretValue.mockResolvedValue(value);
+
+      const res = await app.request("/api/v1/secrets/test-key/value", { headers: AUTH });
+      const body = (await res.json()) as { data: { value: string } };
+
+      expect(res.status).toBe(200);
+      expect(body.data.value === VALUE_BASE64).toBe(true);
+      expect(from.mock.calls.filter((args) => args.length === 1 && args[0] === value).length).toBe(
+        0,
+      );
+      expect(value.every((byte) => byte === 0)).toBe(true);
+    });
+
+    it("encodes a value that is a view into a larger buffer: its own bytes alone, the bytes around it neither answered nor zeroed", async () => {
+      const bytes = new TextEncoder().encode(VALUE_TEXT);
+      const outer = new Uint8Array(bytes.length + 32).fill(0x41);
+      outer.set(bytes, 16);
+      const value = outer.subarray(16, 16 + bytes.length);
+      engine.getSecretValue.mockResolvedValue(value);
+
+      const res = await app.request("/api/v1/secrets/test-key/value", { headers: AUTH });
+      const body = (await res.json()) as { data: { value: string } };
+
+      expect(res.status).toBe(200);
+      expect(body.data.value === VALUE_BASE64).toBe(true);
+      expect(value.every((byte) => byte === 0)).toBe(true);
+      const around = [...outer.subarray(0, 16), ...outer.subarray(16 + bytes.length)];
+      expect(around.length === 32 && around.every((byte) => byte === 0x41)).toBe(true);
+    });
+
+    it("zeroes the value where the encode throws after the engine answered", async () => {
+      const value = new TextEncoder().encode(VALUE_TEXT);
+      engine.getSecretValue.mockResolvedValue(value);
+      from.mockImplementation(((...args: unknown[]) => {
+        if (args[0] === value || args[0] === value.buffer) throw new Error("the encode failed");
+        return realFrom(...args);
+      }) as typeof Buffer.from);
+
+      const res = await app.request("/api/v1/secrets/test-key/value", { headers: AUTH });
+
+      expect(res.status).toBe(500);
+      expect(await res.json()).toEqual({
+        error: ErrorCode.INTERNAL_ERROR,
+        message: "Internal server error",
+      });
+      expect(value.every((byte) => byte === 0)).toBe(true);
     });
   });
 

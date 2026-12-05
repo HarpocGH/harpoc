@@ -45,6 +45,7 @@ export type {
   IssuedTokenFilter,
 } from "./storage/sqlite-store.js";
 export { VAULT_COPY_WORKER_SOURCE, takeVaultCopy } from "./storage/vault-copy.js";
+export { databaseHoldsVault } from "./storage/vault-probe.js";
 export {
   backupFileName,
   isBackupTempName,

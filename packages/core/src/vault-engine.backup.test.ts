@@ -57,7 +57,15 @@ vi.mock("./session/path-trust.js", async (importOriginal) => {
   };
 });
 
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, spawnSync: vi.fn(actual.spawnSync) };
+});
+
 const realUnlink = (await vi.importActual<typeof import("node:fs")>("node:fs")).unlinkSync;
+const realSpawnSync = (
+  await vi.importActual<typeof import("node:child_process")>("node:child_process")
+).spawnSync;
 const realCopy = (
   await vi.importActual<typeof import("./storage/vault-copy.js")>("./storage/vault-copy.js")
 ).takeVaultCopy;
@@ -108,6 +116,7 @@ afterEach(async () => {
   vi.mocked(assertOwnerOnlyDir).mockReset();
   vi.mocked(assertHeldDir).mockReset();
   vi.mocked(isHeldPath).mockReset();
+  vi.mocked(spawnSync).mockReset();
   vi.restoreAllMocks();
   for (const other of opened.splice(0)) await other.destroy();
   await engine.destroy();
@@ -296,6 +305,50 @@ describe("VaultEngine backups", () => {
       expect(sizes).toEqual([0]);
       expect(lists).toHaveLength(1);
       expectVaultAccountsAlone(lists[0] as WindowsAclListing);
+    },
+  );
+
+  // The access-list step runs on win32 alone; POSIX closes the file by its mode.
+  it.runIf(win32)(
+    "on win32 a temporary file whose access list cannot be restricted fails the run naming the step's words, else a listed code, else unknown error, never the error's text, and leaves no file",
+    async () => {
+      const runs = [
+        { status: 5 },
+        { status: null, error: Object.assign(new Error(MARKER), { code: "ETIMEDOUT" }) },
+        Object.assign(new Error(MARKER), { code: "EACCES" }),
+        new Error(MARKER),
+      ];
+      const messages: string[] = [];
+      for (const run of runs) {
+        vi.mocked(spawnSync).mockImplementation((command, args, options) => {
+          if (!/icacls\.exe$/i.test(command)) return realSpawnSync(command, args, options);
+          if (run instanceof Error) throw run;
+          return {
+            signal: null,
+            output: [],
+            pid: 1,
+            stdout: Buffer.from(MARKER),
+            stderr: Buffer.from(MARKER),
+            ...run,
+          } as unknown as ReturnType<typeof spawnSync>;
+        });
+
+        const err = await expectVaultError(() => scheduled(), ErrorCode.FILE_IO_ERROR);
+
+        messages.push(err.message);
+        expect(readdirSync(backups)).toEqual([]);
+      }
+
+      for (const message of messages) expectAbsent(message, MARKER);
+      expect(messages).toEqual([
+        "could not write the backup (ACL restriction failed (exit 5))",
+        "could not write the backup (ACL restriction failed to run)",
+        "could not write the backup (EACCES)",
+        "could not write the backup (unknown error)",
+      ]);
+      expect(backupRows(engine)).toEqual(
+        runs.flatMap(() => [failed(SCHEDULED, ErrorCode.FILE_IO_ERROR), done(SCHEDULED)]),
+      );
     },
   );
 

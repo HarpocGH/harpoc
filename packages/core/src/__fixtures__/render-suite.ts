@@ -58,10 +58,6 @@ export function quiet<T>(promise: Promise<T>): Promise<T> {
   return promise;
 }
 
-export function allZero(array: Uint8Array): boolean {
-  return array.every((byte) => byte === 0);
-}
-
 export function grant(
   engine: VaultEngine,
   secretId: string,

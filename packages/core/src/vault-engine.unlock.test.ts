@@ -15,6 +15,8 @@ import { expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import type { VaultEngineOptions } from "./vault-engine.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
+import { allZero } from "./__fixtures__/buffers.js";
+import { liveKeys } from "./__fixtures__/engine-seams.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -266,8 +268,6 @@ describe("unlock() store handle on failure paths", () => {
 });
 
 describe("key-buffer wiping on re-unlock / re-load", () => {
-  const allZero = (buf: Uint8Array): boolean => buf.every((b) => b === 0);
-
   it("wipes the old KEK/JWT/audit buffers when unlock() runs over a live engine", async () => {
     await engine.initVault("password");
     const oldKek = (engine as unknown as { kek: Uint8Array }).kek;
@@ -313,13 +313,6 @@ describe("key-buffer wiping on re-unlock / re-load", () => {
 // Every seal path's wipeKeys() call and the
 // session key's two wipes, observed on the live buffers.
 describe("key-buffer wiping on the seal paths and of the session key", () => {
-  const allZero = (buf: Uint8Array): boolean => buf.every((b) => b === 0);
-
-  function liveKeys(e: VaultEngine): Uint8Array[] {
-    const keys = e as unknown as { kek: Uint8Array; jwtKey: Uint8Array; auditKey: Uint8Array };
-    return [keys.kek, keys.jwtKey, keys.auditKey];
-  }
-
   afterEach(() => {
     vi.useRealTimers();
   });

@@ -99,6 +99,7 @@ const {
       listIssuedTokens: vi.fn(),
       revokeToken: vi.fn(),
       lock: vi.fn(),
+      loadSession: vi.fn().mockResolvedValue(true),
       verifyToken: vi.fn(),
       destroy: vi.fn().mockResolvedValue(undefined),
     },
@@ -119,6 +120,8 @@ const {
 vi.mock("./utils/vault-loader.js", () => ({
   resolveVaultDir: vi.fn().mockReturnValue("/mock/.harpoc"),
   loadUnlockedEngine: vi.fn().mockResolvedValue(mockEngine),
+  createEngine: vi.fn().mockReturnValue(mockEngine),
+  vaultDirEntries: vi.fn().mockReturnValue({ sessionFile: false, database: true }),
   resolveSecretId: vi.fn().mockResolvedValue("sid-1"),
   refuseEmptyVaultDir: vi.fn(),
 }));

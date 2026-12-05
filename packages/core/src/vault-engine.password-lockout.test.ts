@@ -1,14 +1,21 @@
-import { mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuditEventType, ErrorCode, VaultState } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
+import type { SessionManager } from "./session/session-manager.js";
 import { VaultEngine } from "./vault-engine.js";
 import type { VaultEngineOptions } from "./vault-engine.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
 import { derivation } from "./__fixtures__/argon2-stub.js";
-import { nonReadAuditCount, sealAtNextCall } from "./__fixtures__/engine-seams.js";
+import {
+  holdSlide,
+  holdWrite,
+  nonReadAuditCount,
+  refuseSessionKeyProtector,
+  sealAtNextCall,
+} from "./__fixtures__/engine-seams.js";
 import { quiet } from "./__fixtures__/render-suite.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
@@ -312,6 +319,102 @@ describe("password change at a seal", () => {
 
       expect(stored().failedAttempts).toBe("1");
     });
+  });
+});
+
+describe("a password change's session write", () => {
+  const PASSWORD = "change-pass1";
+  const NEW_PASSWORD = "change-new1";
+  const CHANGED_UNWRITTEN = "the password is changed; the session could not be written";
+
+  const internals = (): {
+    sessionManager: SessionManager;
+    sessionId: string | null;
+    sessionSlide: Promise<void> | null;
+  } =>
+    engine as unknown as {
+      sessionManager: SessionManager;
+      sessionId: string | null;
+      sessionSlide: Promise<void> | null;
+    };
+
+  it("(f) refused by its session-key protector before its rename: SESSION_KEYSTORE_UNAVAILABLE, sealed, no session file, and a fresh engine loads none", async () => {
+    await engine.initVault(PASSWORD);
+    expect(existsSync(sessionPath)).toBe(true);
+    refuseSessionKeyProtector(engine);
+
+    await expectVaultError(
+      () => engine.changePassword(PASSWORD, NEW_PASSWORD),
+      ErrorCode.SESSION_KEYSTORE_UNAVAILABLE,
+    );
+
+    expect(engine.getState()).toBe(VaultState.SEALED);
+    expect(existsSync(sessionPath)).toBe(false);
+    await expect(secondEngine({ dbPath, sessionPath }).loadSession()).resolves.toBe(false);
+  });
+
+  it("(g) rejecting after its rename: INTERNAL_ERROR with its fixed text, sealed, no session file, and a fresh engine loads none", async () => {
+    await engine.initVault(PASSWORD);
+    const manager = internals().sessionManager;
+    const write = manager.writeSession.bind(manager);
+    const written: boolean[] = [];
+    vi.spyOn(manager, "writeSession").mockImplementationOnce(async (session) => {
+      await write(session);
+      written.push(existsSync(sessionPath));
+      throw new Error("a warning callback threw");
+    });
+
+    const err = await expectVaultError(
+      () => engine.changePassword(PASSWORD, NEW_PASSWORD),
+      ErrorCode.INTERNAL_ERROR,
+    );
+
+    expect(err.message).toBe(CHANGED_UNWRITTEN);
+    expect(written).toEqual([true]);
+    expect(engine.getState()).toBe(VaultState.SEALED);
+    expect(existsSync(sessionPath)).toBe(false);
+    await expect(secondEngine({ dbPath, sessionPath }).loadSession()).resolves.toBe(false);
+  });
+
+  it("(h) held while a synchronous seal lands, then released: resolves, sealed, no session file, and the new password unlocks", async () => {
+    await engine.initVault(PASSWORD);
+    const held = holdWrite(engine);
+    const changing = quiet(engine.changePassword(PASSWORD, NEW_PASSWORD));
+    try {
+      await held.entered;
+      await sealAtNextCall(engine);
+    } finally {
+      held.release();
+    }
+
+    await expect(changing).resolves.toBeUndefined();
+
+    expect(engine.getState()).toBe(VaultState.SEALED);
+    expect(existsSync(sessionPath)).toBe(false);
+    await engine.unlock(NEW_PASSWORD);
+    expect(engine.getState()).toBe(VaultState.UNLOCKED);
+  });
+
+  it("(i) an old session's slide held while its session write settles it: resolves, the file on disk the new session's, the engine serving", async () => {
+    await engine.initVault(PASSWORD);
+    const old = internals().sessionId;
+    const held = holdSlide(engine);
+    const slide = internals().sessionSlide;
+    const changing = quiet(engine.changePassword(PASSWORD, NEW_PASSWORD));
+    try {
+      await Promise.race([held.entered, changing.catch(() => undefined)]);
+    } finally {
+      held.release();
+    }
+
+    await expect(changing).resolves.toBeUndefined();
+    await slide;
+
+    const stored = JSON.parse(readFileSync(sessionPath, "utf8")) as { session_id: string };
+    expect(stored.session_id).toBe(internals().sessionId);
+    expect(stored.session_id).not.toBe(old);
+    expect(engine.getState()).toBe(VaultState.UNLOCKED);
+    expect(engine.listSecrets()).toEqual([]);
   });
 });
 

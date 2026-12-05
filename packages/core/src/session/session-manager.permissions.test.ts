@@ -235,8 +235,8 @@ describe("session file permissions (owner-only from creation)", () => {
         expectAbsent(failures[0]?.message, HELPER_TEXT);
         expectAbsent(failures[1]?.message, HELPER_TEXT);
         expect(failures.map((err) => err.message)).toEqual([
-          "failed to restrict session file permissions to owner-only (unknown error)",
-          "failed to restrict session file permissions to owner-only (unknown error)",
+          "failed to restrict session file permissions to owner-only (ACL restriction failed (exit 5))",
+          "failed to restrict session file permissions to owner-only (ACL restriction failed to run)",
         ]);
       });
     });
@@ -413,12 +413,23 @@ describe("the permission warnings name a listed code alone", () => {
     });
   });
 
-  it("the access-list step's warning reads unknown error without a listed code, never the error's text; EACCES reads the code", async () => {
+  it("the access-list step's warning reads the step's own words, else unknown error without a listed code, never the error's text; EACCES reads the code", async () => {
     await withPlatform("win32", async () => {
       const failures: Error[] = [];
       const manager = new SessionManager(sessionPath, {
         onPermissionRepairFailure: (err) => failures.push(err),
       });
+      for (const run of [{ status: 5 }, { status: null, error: codedError("ETIMEDOUT", MARKER) }]) {
+        vi.mocked(spawnSync).mockReturnValueOnce({
+          signal: null,
+          output: [],
+          pid: 1,
+          stdout: Buffer.from(MARKER),
+          stderr: Buffer.from(MARKER),
+          ...run,
+        } as unknown as ReturnType<typeof spawnSync>);
+        await manager.writeSession(makeValidSession());
+      }
       for (const failure of markerErrors()) {
         vi.mocked(restrictWindowsAclToOwner).mockImplementationOnce(() => {
           throw failure;
@@ -428,6 +439,8 @@ describe("the permission warnings name a listed code alone", () => {
 
       for (const failure of failures) expectAbsent(failure.message, MARKER);
       expect(failures.map((err) => err.message)).toEqual([
+        "failed to restrict session file permissions to owner-only (ACL restriction failed (exit 5))",
+        "failed to restrict session file permissions to owner-only (ACL restriction failed to run)",
         "failed to restrict session file permissions to owner-only (unknown error)",
         "failed to restrict session file permissions to owner-only (unknown error)",
         "failed to restrict session file permissions to owner-only (EACCES)",

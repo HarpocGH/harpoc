@@ -15,6 +15,7 @@ import {
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import type { ProxyTarget } from "./vault-engine.js";
+import { allZero } from "./__fixtures__/buffers.js";
 import {
   nonReadAuditCount,
   registerAgents,
@@ -85,7 +86,6 @@ function useRows(id?: string) {
   return engine.queryAudit({ eventType: AuditEventType.SECRET_USE, secretId: id });
 }
 
-const allZero = (buf: Uint8Array): boolean => buf.every((b) => b === 0);
 const liveStore = (): SqliteStore => (engine as unknown as { store: SqliteStore }).store;
 
 /** A copy of `base` whose `field` is a getter that throws. */

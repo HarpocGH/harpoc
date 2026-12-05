@@ -23,7 +23,7 @@ import { baselineSchema } from "./migrations/baseline.js";
 import { CREATE_AUDIT_PRINCIPAL_ACTIVE_INDEX, LATEST_SCHEMA_VERSION } from "./schema.js";
 
 /** A failure as SQLite's result code, else a listed errno code (the open's file error), else `unknown`. */
-function storeCode(err: unknown): string {
+export function storeCode(err: unknown): string {
   let code: unknown;
   try {
     code = err instanceof Error ? (err as { code?: unknown }).code : undefined;

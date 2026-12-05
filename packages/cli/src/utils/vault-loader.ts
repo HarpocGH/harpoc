@@ -1,10 +1,10 @@
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Command } from "commander";
 import { VAULT_DB_NAME, VAULT_DIR_NAME, SESSION_FILE_NAME, VaultError } from "@harpoc/shared";
 import type { AuditEventType, CallerContext } from "@harpoc/shared";
-import { VaultEngine, wipeBuffer } from "@harpoc/core";
+import { SessionManager, VaultEngine, wipeBuffer } from "@harpoc/core";
 import type { VaultEngineOptions } from "@harpoc/core";
 import { handleError } from "./output.js";
 
@@ -47,6 +47,31 @@ export function refuseEmptyVaultDir(program: Command, actionCommand: Command): v
 }
 
 /**
+ * What the vault directory holds, read without creating anything: an entry at the session path (a
+ * link counts; only `ENOENT` and `ENOTDIR` mean none), whether that entry is a regular file (a link
+ * is not, whatever it leads to), and the database file.
+ */
+export function vaultDirEntries(vaultDir: string): {
+  sessionFile: boolean;
+  regularFile: boolean;
+  database: boolean;
+} {
+  let sessionFile = true;
+  let regularFile = false;
+  try {
+    regularFile = lstatSync(join(vaultDir, SESSION_FILE_NAME)).isFile();
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    sessionFile = code !== "ENOENT" && code !== "ENOTDIR";
+  }
+  return { sessionFile, regularFile, database: existsSync(join(vaultDir, VAULT_DB_NAME)) };
+}
+
+function warnOfSessionFile(error: Error): void {
+  console.error(`Warning: ${error.message}`);
+}
+
+/**
  * Create a VaultEngine instance pointed at the resolved vault directory. Without `options` the
  * engine is built with no `sessionMode` key — the engine's file default.
  */
@@ -57,14 +82,19 @@ export function createEngine(vaultDir: string, options?: EngineOptions): VaultEn
     dbPath,
     sessionPath,
     ...(options?.sessionMode !== undefined ? { sessionMode: options.sessionMode } : {}),
-    onSessionFilePermissionRepairFailure: (error) => {
-      console.error(`Warning: ${error.message}`);
-    },
+    onSessionFilePermissionRepairFailure: warnOfSessionFile,
     onJobWrapperUnavailable: (reason) => {
       console.error(
         `Warning: the Windows job wrapper is unavailable (${reason}); spawns run on the taskkill tier and strict_tree_exit secrets refuse`,
       );
     },
+  });
+}
+
+/** The vault directory's session file without an engine, its warnings printed as an engine's are. */
+export function createSessionManager(vaultDir: string): SessionManager {
+  return new SessionManager(join(vaultDir, SESSION_FILE_NAME), {
+    onPermissionRepairFailure: warnOfSessionFile,
   });
 }
 
@@ -85,8 +115,9 @@ export async function resolveSecretId(
 
 /**
  * Load a VaultEngine with an active session (for commands that need an unlocked vault).
- * Throws VaultError.vaultLocked() if no valid session. In memory mode the engine installs the
- * session's keys and holds no session of its own (`server start --session memory`).
+ * Throws VaultError.vaultLocked() if no valid session, after erasing a session file that has
+ * expired. In memory mode the engine installs the session's keys and holds no session of its own
+ * (`server start --session memory`).
  */
 export async function loadUnlockedEngine(
   vaultDir: string,
@@ -95,6 +126,7 @@ export async function loadUnlockedEngine(
   const engine = createEngine(vaultDir, options);
   const loaded = await engine.loadSession();
   if (!loaded) {
+    await engine.eraseExpiredSession();
     await engine.destroy();
     const { VaultError } = await import("@harpoc/shared");
     throw VaultError.vaultLocked();

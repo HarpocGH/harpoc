@@ -1,0 +1,165 @@
+import { randomBytes } from "node:crypto";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ErrorCode } from "@harpoc/shared";
+import { expectVaultError } from "@harpoc/test-utils";
+import { VaultEngine } from "../vault-engine.js";
+import { SqliteStore } from "./sqlite-store.js";
+import { databaseHoldsVault } from "./vault-probe.js";
+
+vi.mock("../crypto/argon2.js", async (importOriginal) =>
+  (await import("../__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
+);
+
+const NOT_A_DATABASE = "Database error: Failed to open database (SQLITE_NOTADB)";
+const LONG_AGO = new Date("2020-01-02T03:04:05Z");
+
+let dir: string;
+let dbPath: string;
+const opened: SqliteStore[] = [];
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "harpoc-probe-"));
+  dbPath = join(dir, "probe.vault.db");
+});
+
+afterEach(() => {
+  for (const store of opened.splice(0)) store.close();
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+function emptyFile(): void {
+  writeFileSync(dbPath, "");
+}
+
+function databaseWithoutVaultMeta(): void {
+  const db = new Database(dbPath);
+  db.pragma("journal_mode = WAL");
+  db.exec("CREATE TABLE other (key TEXT PRIMARY KEY, value TEXT)");
+  db.close();
+}
+
+function schemaOnly(): void {
+  new SqliteStore(dbPath).close();
+}
+
+function randomFile(): void {
+  writeFileSync(dbPath, randomBytes(4096));
+}
+
+async function realVault(): Promise<void> {
+  const engine = new VaultEngine({ dbPath, sessionPath: join(dir, "session.json") });
+  try {
+    await engine.initVault("probe-password-1");
+  } finally {
+    await engine.destroy();
+  }
+}
+
+/** A store left open whose `vault_id` row stands in its write-ahead log, not yet in the file. */
+function vaultInTheLog(): SqliteStore {
+  const store = new SqliteStore(dbPath);
+  opened.push(store);
+  store.setMeta("vault_id", "01890000-0000-7000-8000-000000000001");
+  return store;
+}
+
+describe("databaseHoldsVault", () => {
+  it("no file: false, and none is made", () => {
+    expect(databaseHoldsVault(dbPath)).toBe(false);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it("no file, a log left beside its name: false, and nothing is made", () => {
+    writeFileSync(`${dbPath}-wal`, "");
+
+    expect(databaseHoldsVault(dbPath)).toBe(false);
+    expect(readdirSync(dir)).toEqual(["probe.vault.db-wal"]);
+  });
+
+  it("an empty file: false", () => {
+    emptyFile();
+    expect(databaseHoldsVault(dbPath)).toBe(false);
+  });
+
+  it("a database without vault_meta: false", () => {
+    databaseWithoutVaultMeta();
+    expect(databaseHoldsVault(dbPath)).toBe(false);
+  });
+
+  it("a store opened and closed, schema only, no vault_id row: false", () => {
+    schemaOnly();
+    expect(databaseHoldsVault(dbPath)).toBe(false);
+  });
+
+  it("a file that is no database: DATABASE_ERROR naming SQLite's code, never the driver's text", async () => {
+    randomFile();
+
+    const err = await expectVaultError(() => databaseHoldsVault(dbPath), ErrorCode.DATABASE_ERROR);
+
+    expect(err.message).toBe(NOT_A_DATABASE);
+    expect([err.details, err.cause]).toEqual([undefined, undefined]);
+  });
+
+  it("a vault made by initVault: true", async () => {
+    await realVault();
+    expect(databaseHoldsVault(dbPath)).toBe(true);
+  });
+
+  it("a vault whose vault_id row stands in the write-ahead log of a live connection: true", () => {
+    vaultInTheLog();
+    expect(existsSync(`${dbPath}-wal`)).toBe(true);
+    expect(databaseHoldsVault(dbPath)).toBe(true);
+  });
+
+  it("its handle is closed when it answers: the live connection's close is the last, its log and index go with it", () => {
+    const store = vaultInTheLog();
+    expect(databaseHoldsVault(dbPath)).toBe(true);
+
+    store.close();
+
+    expect(readdirSync(dir)).toEqual(["probe.vault.db"]);
+  });
+
+  const AT_REST = [
+    ["an empty file", emptyFile],
+    ["a database without vault_meta", databaseWithoutVaultMeta],
+    ["a schema-only database", schemaOnly],
+    ["a file that is no database", randomFile],
+    ["a vault", realVault],
+    ["a vault beside a live connection", vaultInTheLog],
+  ] as const;
+
+  it.each(AT_REST)(
+    "%s: its bytes and modification time unchanged, and no file beside it that was not there",
+    async (_, make) => {
+      await make();
+      utimesSync(dbPath, LONG_AGO, LONG_AGO);
+      const bytes = readFileSync(dbPath);
+      const { mtimeMs } = statSync(dbPath);
+      const entries = readdirSync(dir);
+
+      try {
+        databaseHoldsVault(dbPath);
+      } catch {
+        /* a file that is no database answers by its throw */
+      }
+
+      expect(readFileSync(dbPath).equals(bytes)).toBe(true);
+      expect(statSync(dbPath).mtimeMs).toBe(mtimeMs);
+      expect(readdirSync(dir)).toEqual(entries);
+    },
+  );
+});

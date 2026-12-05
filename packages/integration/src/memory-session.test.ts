@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { SessionManager } from "@harpoc/core";
 import {
   AuditEventType,
   ErrorCode,
@@ -360,6 +361,36 @@ describe("the memory session on the built CLI (server start --session memory, th
     expect(locked.code).toBe(1);
     expect(locked.stderr).toContain("Vault is locked");
     expect(await secretsStatus(originOf(credentialed))).toBe(200);
+  }, 60_000);
+
+  it("beside the memory-mode daemon a session file past its expires_at is erased by the daemon's tick within 45 s, and the daemon still answers its health route", async () => {
+    const b64 = (text: string): string => Buffer.from(text).toString("base64");
+    const session = SessionManager.createSessionData(
+      "01890000-0000-7000-8000-0000000000e1",
+      "an-administrators-vault",
+      b64("k"),
+      b64("a"),
+      b64("b"),
+      b64("c"),
+      b64("d"),
+      b64("e"),
+      b64("f"),
+      b64("g"),
+      b64("h"),
+      b64("i"),
+    );
+    writeFileSync(sessionPath, JSON.stringify({ ...session, expires_at: Date.now() - 1_000 }));
+
+    // The daemon's own monitor timer, every SESSION_CLEANUP_INTERVAL_MS: a bounded real-clock wait.
+    await vi.waitFor(() => expect(existsSync(sessionPath)).toBe(false), {
+      timeout: 45_000,
+      interval: 250,
+    });
+    const health = await fetch(`${originOf(credentialed)}/api/v1/health`);
+    expect(health.status).toBe(200);
+    expect(((await health.json()) as { data: { state: string } }).data.state).toBe(
+      VaultState.UNLOCKED,
+    );
   }, 60_000);
 
   // The rotation rows run on the POSIX legs: on Windows the token file lives in an access-listed consumer directory under %ProgramData%, measured by the two-identity-windows e2e job.

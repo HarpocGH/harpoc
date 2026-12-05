@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import type { Command } from "commander";
+import { databaseHoldsVault } from "@harpoc/core";
 import { VAULT_DB_NAME, errnoOf } from "@harpoc/shared";
 import { resolveVaultDir, createEngine } from "../utils/vault-loader.js";
 import { promptPassword } from "../utils/prompt.js";
@@ -14,7 +15,7 @@ export function registerInitCommand(program: Command): void {
       const vaultDir = resolveVaultDir(cmd.optsWithGlobals().vaultDir);
       try {
         const dbPath = join(vaultDir, VAULT_DB_NAME);
-        if (existsSync(dbPath)) {
+        if (existsSync(dbPath) && databaseHoldsVault(dbPath)) {
           console.error(
             `Error: a vault already exists at ${dbPath}.\n` +
               `Use 'harpoc unlock' to open it. To start over, delete the vault directory manually.`,

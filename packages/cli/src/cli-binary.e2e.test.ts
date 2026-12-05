@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import {
@@ -9,12 +10,13 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { auditChainAnchorSchema, VAULT_DB_NAME } from "@harpoc/shared";
+import { auditChainAnchorSchema, SESSION_FILE_NAME, VAULT_DB_NAME } from "@harpoc/shared";
 import { SqliteStore } from "@harpoc/core";
 import type { AuditChainAnchor } from "@harpoc/shared";
 import { expectAbsent } from "@harpoc/test-utils";
@@ -562,6 +564,69 @@ describe("compiled binary smoke: an empty --vault-dir", () => {
     expect(result.stdout).toBe("");
     expect(result.stderr).toBe("Error: [INVALID_INPUT] --vault-dir: empty path\n");
   });
+});
+
+describe("compiled binary smoke: lock on a vault without a session file", () => {
+  it("exits 0 and says there was no session file", async () => {
+    const freshDir = join(
+      tmpdir(),
+      `harpoc-locked-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    );
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    delete env.HARPOC_TOKEN;
+    try {
+      const init = await spawnCli(freshDir, ["init"], env, {
+        stdin: `${MASTER_PASSWORD}\n${MASTER_PASSWORD}\n`,
+        timeoutMs: 55_000,
+      });
+      expect(init.code).toBe(0);
+      const first = await spawnCli(freshDir, ["lock"], env);
+      expect(first.code).toBe(0);
+      expect(existsSync(join(freshDir, SESSION_FILE_NAME))).toBe(false);
+
+      const result = await spawnCli(freshDir, ["lock"], env);
+
+      expect(result).toEqual({
+        code: 0,
+        stdout: "",
+        stderr: "OK: Vault locked. There was no session file.\n",
+      });
+    } finally {
+      rmSync(freshDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  }, 120_000);
+
+  // On the binary: the store's raw error leaves its handle open, which only the process's end releases.
+  it("over a database file that is no database beside a live session file: the load's warning, then the erase, exit 0", async () => {
+    const freshDir = join(
+      tmpdir(),
+      `harpoc-notadb-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    );
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    delete env.HARPOC_TOKEN;
+    try {
+      const init = await spawnCli(freshDir, ["init"], env, {
+        stdin: `${MASTER_PASSWORD}\n${MASTER_PASSWORD}\n`,
+        timeoutMs: 55_000,
+      });
+      expect(init.code).toBe(0);
+      expect(existsSync(join(freshDir, SESSION_FILE_NAME))).toBe(true);
+      writeFileSync(join(freshDir, VAULT_DB_NAME), randomBytes(4096));
+
+      const result = await spawnCli(freshDir, ["lock"], env);
+
+      expect(result).toEqual({
+        code: 0,
+        stdout: "",
+        stderr:
+          "Warning: the session could not be loaded (unknown error)\n" +
+          "OK: Vault locked. No session could be loaded; the session file was erased.\n",
+      });
+      expect(existsSync(join(freshDir, SESSION_FILE_NAME))).toBe(false);
+    } finally {
+      rmSync(freshDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  }, 120_000);
 });
 
 describe("compiled binary smoke: a flag taken as the --vault-dir path", () => {

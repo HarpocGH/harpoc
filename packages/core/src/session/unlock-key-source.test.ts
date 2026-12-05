@@ -89,6 +89,35 @@ function expectNoKeyIn(message: string): void {
   for (const form of KEY_FORMS) expectAbsent(message, form);
 }
 
+/** The access-list step's icacls run failing: an exit 5, a run that did not complete, a thrown errno-carrying error, any other thrown error. */
+function aclStepFailures(): (() => ReturnType<typeof spawnSync>)[] {
+  const ran = (run: object) => (): ReturnType<typeof spawnSync> =>
+    ({
+      signal: null,
+      output: [],
+      pid: 1,
+      stdout: Buffer.from(MARKER),
+      stderr: Buffer.from(MARKER),
+      ...run,
+    }) as unknown as ReturnType<typeof spawnSync>;
+  const thrown = (err: Error) => (): never => {
+    throw err;
+  };
+  return [
+    ran({ status: 5 }),
+    ran({ status: null, error: Object.assign(new Error(MARKER), { code: "ETIMEDOUT" }) }),
+    thrown(Object.assign(new Error(MARKER), { code: "EACCES" })),
+    thrown(new Error(MARKER)),
+  ];
+}
+
+const ACL_STEP_REASONS = [
+  "ACL restriction failed (exit 5)",
+  "ACL restriction failed to run",
+  "EACCES",
+  "unknown error",
+];
+
 beforeEach(() => {
   vi.resetAllMocks();
   dir = mkdtempSync(join(tmpdir(), "harpoc-unlock-key-"));
@@ -558,17 +587,22 @@ describe("writeUnlockKeyFile", () => {
     expect(readFileSync(path).equals(KEY)).toBe(true);
   });
 
-  it("a failed access-list reduction removes the file and refuses FILE_IO_ERROR — nothing of the key reaches the disk", async () => {
+  it("a failed access-list reduction removes the file and refuses FILE_IO_ERROR naming the step's words, else a listed code, else unknown error — nothing of the key reaches the disk", async () => {
     const path = join(dir, "unlock.key");
-    vi.mocked(restrictWindowsAclToOwner).mockImplementationOnce(() => {
-      throw new Error("ACL restriction failed (exit 5)");
-    });
-    const error = await withPlatform("win32", () =>
-      expectVaultError(() => writeUnlockKeyFile(path, KEY), ErrorCode.FILE_IO_ERROR),
+    const messages: string[] = [];
+    for (const failure of aclStepFailures()) {
+      vi.mocked(spawnSync).mockImplementationOnce(failure);
+      const error = await withPlatform("win32", () =>
+        expectVaultError(() => writeUnlockKeyFile(path, KEY), ErrorCode.FILE_IO_ERROR),
+      );
+      expectNoKeyIn(error.message);
+      messages.push(error.message);
+      expect(existsSync(path)).toBe(false);
+    }
+    for (const message of messages) expectAbsent(message, MARKER);
+    expect(messages).toEqual(
+      ACL_STEP_REASONS.map((reason) => `could not write the unlock key file ${path} (${reason})`),
     );
-    expectNoKeyIn(error.message);
-    expect(error.message).toBe(`could not write the unlock key file ${path} (unknown error)`);
-    expect(existsSync(path)).toBe(false);
   });
 
   it("the access-list step's refusal names the file, never icacls' output", async () => {
@@ -586,7 +620,9 @@ describe("writeUnlockKeyFile", () => {
     );
     expectAbsent(error.message, HELPER_TEXT);
     expectNoKeyIn(error.message);
-    expect(error.message).toBe(`could not write the unlock key file ${path} (unknown error)`);
+    expect(error.message).toBe(
+      `could not write the unlock key file ${path} (ACL restriction failed (exit 5))`,
+    );
     expect(existsSync(path)).toBe(false);
   });
 
@@ -836,19 +872,24 @@ describe("writeUnlockKeyDpapi", () => {
     expect(blob.every((byte) => byte === 0)).toBe(true);
   });
 
-  it("a failed access-list reduction removes the file and refuses FILE_IO_ERROR naming the sealed file", async () => {
+  it("a failed access-list reduction removes the file and refuses FILE_IO_ERROR naming the sealed file and the step's words, else a listed code, else unknown error", async () => {
     const path = join(dir, "unlock.key.dpapi");
-    vi.mocked(dpapiProtect).mockResolvedValueOnce(blobHeader(262, 0));
-    vi.mocked(restrictWindowsAclToOwner).mockImplementationOnce(() => {
-      throw new Error("ACL restriction failed (exit 5)");
-    });
-    const error = await withPlatform("win32", () =>
-      expectVaultError(() => writeUnlockKeyDpapi(path, KEY), ErrorCode.FILE_IO_ERROR),
+    const messages: string[] = [];
+    for (const failure of aclStepFailures()) {
+      vi.mocked(dpapiProtect).mockResolvedValueOnce(blobHeader(262, 0));
+      vi.mocked(spawnSync).mockImplementationOnce(failure);
+      const error = await withPlatform("win32", () =>
+        expectVaultError(() => writeUnlockKeyDpapi(path, KEY), ErrorCode.FILE_IO_ERROR),
+      );
+      messages.push(error.message);
+      expect(existsSync(path)).toBe(false);
+    }
+    for (const message of messages) expectAbsent(message, MARKER);
+    expect(messages).toEqual(
+      ACL_STEP_REASONS.map(
+        (reason) => `could not write the sealed unlock key file ${path} (${reason})`,
+      ),
     );
-    expect(error.message).toBe(
-      `could not write the sealed unlock key file ${path} (unknown error)`,
-    );
-    expect(existsSync(path)).toBe(false);
   });
 });
 

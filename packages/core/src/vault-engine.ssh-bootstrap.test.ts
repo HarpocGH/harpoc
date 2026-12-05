@@ -15,6 +15,7 @@ import {
   vaultText,
 } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { allZero } from "./__fixtures__/buffers.js";
 import {
   nonReadAuditCount,
   registerAgents,
@@ -206,10 +207,6 @@ function statusOf(at: VaultEngine = engine): string | undefined {
 
 function spyDecrypt(at: VaultEngine = engine) {
   return vi.spyOn(internals(at).secretManager, "getSecretValue");
-}
-
-function allZero(bytes: Uint8Array): boolean {
-  return bytes.every((byte) => byte === 0);
 }
 
 /** From now on, the `nth` audit insert throws; every other one is written. */

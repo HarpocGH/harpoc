@@ -20,6 +20,7 @@ import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import { loadPrivateKey } from "./injection/ssh-agent/key-loader.js";
 import type { AgentBinding, AgentSignRequest } from "./injection/ssh-agent/agent-connection.js";
+import { allZero } from "./__fixtures__/buffers.js";
 import {
   nonReadAuditCount,
   registerAgents,
@@ -161,7 +162,6 @@ const listingRows = () =>
   engine
     .queryAudit({ eventType: AuditEventType.VAULT_READ })
     .filter((row) => row.detail?.["operation"] === LISTING);
-const allZero = (buf: Uint8Array): boolean => buf.every((b) => b === 0);
 
 /** Every buffer `Buffer.from` copied out of one of `values` while `run` ran, by reference. */
 async function copiesOf(values: Uint8Array[], run: () => Promise<unknown>): Promise<Buffer[]> {
