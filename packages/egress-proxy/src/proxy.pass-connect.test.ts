@@ -8,19 +8,24 @@ import { createCa } from "@harpoc/cert-manager";
 import {
   ErrorCode,
   MAX_PROXY_PASS_TUNNELS,
+  PROXY_CONNECT_HOLD_BYTES,
+  PROXY_PASS_DIAL_STAGGER_MS,
   PROXY_PASS_TUNNEL_IDLE_MS,
   PROXY_PASS_TUNNEL_RECHECK_MS,
+  RATE_LIMIT_USE_SECRET,
   RateLimiter,
   TokenPrincipalType,
   VaultError,
   proxySocketCaller,
 } from "@harpoc/shared";
 import type { VaultApiToken } from "@harpoc/shared";
+import { expectVaultError } from "@harpoc/test-utils";
 import type { ProxyCaOptions } from "./ca.js";
 import type { PassConnectSpec } from "./pass-connect.js";
+import { createPassTunnels } from "./pass-tunnel.js";
 import type { PeerUidLookup } from "./peer-uid.js";
 import { createEgressProxy } from "./proxy.js";
-import type { EgressProxy, EgressProxyOptions, ProxyServed } from "./proxy.js";
+import type { EgressProxy, EgressProxyOptions, ProxyReported, ProxyServed } from "./proxy.js";
 import { RefusalBudget } from "./refusal-budget.js";
 import { TOKENS, engineDouble } from "./__fixtures__/engine-double.js";
 import type { EngineDouble } from "./__fixtures__/engine-double.js";
@@ -44,8 +49,16 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, networkInterfaces: vi.fn(actual.networkInterfaces) };
 });
 
+/** The order row records the place's reservation through the proxy's own blind tunnels. */
+vi.mock("./pass-tunnel.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./pass-tunnel.js")>();
+  return { ...actual, createPassTunnels: vi.fn(actual.createPassTunnels) };
+});
+
 const real = await vi.importActual<typeof import("node:net")>("node:net");
 const realOs = await vi.importActual<typeof import("node:os")>("node:os");
+const realPassTunnels =
+  await vi.importActual<typeof import("./pass-tunnel.js")>("./pass-tunnel.js");
 
 const AGENT = "agent-a";
 const OTHER_AGENT = "agent-b";
@@ -59,9 +72,12 @@ const NAT64_PUBLIC = "64:ff9b::cb00:7107";
 /** The vault host's own interface addresses where a row lists them (`interfaceTable`). */
 const OWN_IPV4 = "198.51.100.10";
 const OWN_IPV6 = "2001:db8::10";
-/** The resolver's answers; any other name does not resolve. */
-const ANSWERS: Readonly<Record<string, string>> = {
+/** Three addresses of which only `PUBLIC`, the last, connects. */
+const SEVERAL = "several.example";
+/** The resolver's answers, in its order; any other name does not resolve. */
+const ANSWERS: Readonly<Record<string, string | readonly string[]>> = {
   [NAME]: PUBLIC,
+  [SEVERAL]: ["203.0.113.9", "203.0.113.10", PUBLIC],
   "dead.example": "203.0.113.9",
   "private.example": "10.0.0.1",
   "shared.example": "100.64.0.1",
@@ -91,11 +107,27 @@ const TOKEN_CALLER = {
   remote_address: "127.0.0.1",
 };
 const TRUSTED = proxySocketCaller(CONSUMER, PATTERNS);
+/** What a report names of the token caller, `CONNECT <authority>` its operation. */
+const reportedFor = (authority: string): ProxyReported => ({
+  operation: `CONNECT ${authority}`,
+  principal: AGENT,
+  tokenless: false,
+});
 const TOOL_TOKEN = "tok-tool";
 const USER_TOKEN = "tok-user";
 const OTHER_TOKEN = "tok-other";
 /** The first bytes of a TLS record a client sends before the proxy's answer. */
 const HELLO = "\x16\x03\x01\x00\x05hello";
+/** A denied CONNECT's text after `CONNECT to <host>:<port> `, by its reason. */
+const CA_TEXT =
+  "is outside the proxy CA's name constraints (harpoc proxy ca init --name-constraints <host>…)";
+const SPEC_TEXT =
+  "is neither a name of a loaded proxy CA nor among the caller's --proxy-pass-connect hosts (a wildcard admits names alone; an address and a port other than 443 need their own entry)";
+const NO_CA_TEXT =
+  "is not served: no proxy CA is loaded and no --proxy-pass-connect spec names the caller";
+const BROKERED_TEXT =
+  "is not carried as a blind tunnel: a secret the caller may use through the proxy is allowed for that host and no proxy CA name covers it (harpoc proxy ca init --name-constraints <host>…)";
+const PASS_LIMITED = "Rate limit exceeded for traffic without a secret";
 
 interface Accepted {
   socket: Socket;
@@ -124,6 +156,8 @@ let charge: MockInstance<RefusalBudget["charge"]>;
 let proxy: EgressProxy;
 let port: number;
 let errors: [ErrorCode, number][];
+/** Each report's object, in the order of `errors`. */
+let named: (ProxyReported | undefined)[];
 let served: ProxyServed[];
 let lookup: MockInstance;
 /** Awaited by every lookup before it answers. */
@@ -200,6 +234,7 @@ beforeEach(() => {
   upstream.quiet = false;
   upstream.hold = false;
   errors = [];
+  named = [];
   served = [];
   dials = [];
   dialled = [];
@@ -208,11 +243,12 @@ beforeEach(() => {
   lookupHold = async () => undefined;
   lookup = vi.spyOn(dnsPromises, "lookup").mockImplementation((async (hostname: string) => {
     await lookupHold();
-    const address = ANSWERS[hostname];
-    if (address === undefined) {
+    const answer = ANSWERS[hostname];
+    if (answer === undefined) {
       throw Object.assign(new Error("not found"), { code: "ENOTFOUND" });
     }
-    return [{ address, family: isIP(address) }];
+    const addresses = typeof answer === "string" ? [answer] : answer;
+    return addresses.map((address) => ({ address, family: isIP(address) }));
   }) as unknown as typeof dnsPromises.lookup);
   vi.mocked(createConnection).mockImplementation(dial as unknown as typeof createConnection);
 });
@@ -249,7 +285,10 @@ async function startProxy(extra: Partial<EgressProxyOptions> = {}, withCa = true
     ...(withCa ? { ca: CA_OPTIONS } : {}),
     refusalBudget: budget,
     passConnect: [spec([[NAME, 443]])],
-    onError: (err, status) => errors.push([err.code, status]),
+    onError: (err, status, reported) => {
+      errors.push([err.code, status]);
+      named.push(reported);
+    },
     onServed: (each) => served.push(each),
     ...extra,
   });
@@ -333,7 +372,10 @@ async function refusedConnect(
   await blind.closed;
   return {
     lines: blind.head.split("\r\n"),
-    body: JSON.parse(blind.read()) as { error: string; message: string },
+    body: JSON.parse(Buffer.from(blind.read(), "latin1").toString("utf8")) as {
+      error: string;
+      message: string;
+    },
   };
 }
 
@@ -383,6 +425,33 @@ async function expectCapFree(lines: string[]): Promise<void> {
   const over = await connectBlind(`${NAME}:443`, { fields: lines });
   expect(over.head.split("\r\n")[0]).toBe("HTTP/1.1 429 Too Many Requests");
   for (const blind of open) blind.socket.destroy();
+}
+
+/** The handles' limiter, recording each key it is asked to draw, and `bucket` into `steps` where given. */
+function recordingLimiter(steps?: string[]): {
+  limiter: Pick<RateLimiter, "checkSecret">;
+  drawn: string[];
+} {
+  const limiter = new RateLimiter();
+  const drawn: string[] = [];
+  return {
+    drawn,
+    limiter: {
+      checkSecret(key, use) {
+        drawn.push(key);
+        steps?.push("bucket");
+        limiter.checkSecret(key, use);
+      },
+    },
+  };
+}
+
+/** A request without a placeholder to `http://<host>/`: the whole answer, once the proxy closed the connection. */
+function plainRequest(host: string, token: string = TOKENS.use): Promise<string> {
+  return rawProxyExchange(
+    port,
+    `GET http://${host}/ HTTP/1.1\r\nHost: ${host}\r\nProxy-Authorization: Bearer ${token}\r\nConnection: close\r\n\r\n`,
+  );
 }
 
 describe("blind tunnels — a CONNECT outside the CA's names that the caller's spec admits", () => {
@@ -541,7 +610,7 @@ describe("blind tunnels — a CONNECT outside the CA's names that the caller's s
   });
 });
 
-describe("blind tunnels — the steps after the spec's match: the bucket, the cap, the floor, the row, one connection", () => {
+describe("blind tunnels — the steps after the spec's match: the cap, the bucket, the engine, the floor, the row, one connection", () => {
   it("the principal's pass bucket: past it a CONNECT is 429 with retry-after, reported, before the floor — no lookup, no dial, no row, no charge", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     await startProxy({ rateLimiter: new RateLimiter(1000, 60, 2) });
@@ -558,6 +627,7 @@ describe("blind tunnels — the steps after the spec's match: the bucket, the ca
       message: "Rate limit exceeded for traffic without a secret",
     });
     expect(errors).toEqual([[ErrorCode.RATE_LIMIT_EXCEEDED, 429]]);
+    expect(named).toEqual([{ ...reportedFor(`${NAME}:443`), limit: "pass" }]);
     expect(lookup).toHaveBeenCalledTimes(2);
     expect(dials).toHaveLength(2);
     expect(double.auditProxyPass).toHaveBeenCalledTimes(2);
@@ -582,6 +652,7 @@ describe("blind tunnels — the steps after the spec's match: the bucket, the ca
       message: `Blind tunnel limit exceeded: ${MAX_PROXY_PASS_TUNNELS} open tunnels per principal`,
     });
     expect(errors).toEqual([[ErrorCode.RATE_LIMIT_EXCEEDED, 429]]);
+    expect(named).toEqual([{ ...reportedFor(`${NAME}:443`), limit: "tunnels" }]);
     expect(other.head).toBe(ESTABLISHED);
     expect(lookup).toHaveBeenCalledTimes(MAX_PROXY_PASS_TUNNELS + 1);
     expect(dials).toHaveLength(MAX_PROXY_PASS_TUNNELS + 1);
@@ -608,6 +679,7 @@ describe("blind tunnels — the steps after the spec's match: the bucket, the ca
     expect(refused.lines[0]).toBe("HTTP/1.1 503 Service Unavailable");
     expect(refused.body).toEqual({ error: ErrorCode.VAULT_LOCKED, message: "Vault is locked" });
     expect(errors).toEqual([[ErrorCode.VAULT_LOCKED, 503]]);
+    expect(named).toEqual([reportedFor(`${NAME}:443`)]);
     expect(double.auditProxyPass).toHaveBeenCalledTimes(1);
     expect(dials).toEqual([]);
   });
@@ -627,6 +699,7 @@ describe("blind tunnels — the steps after the spec's match: the bucket, the ca
       [TOKEN_CALLER, "CONNECT dead.example:443", undefined],
     ]);
     expect(errors).toEqual([[ErrorCode.PROXY_UPSTREAM_FAILED, 502]]);
+    expect(named).toEqual([reportedFor("dead.example:443")]);
   });
 
   it("an upstream connection still pending once timeoutMs has passed is 502 PROXY_UPSTREAM_FAILED (timeout), and not before; the pending socket is destroyed", async () => {
@@ -653,9 +726,189 @@ describe("blind tunnels — the steps after the spec's match: the bucket, the ca
     });
     expect(dialled[0]?.destroyed).toBe(true);
   });
+
+  it("a name whose first addresses refuse is carried to the next that connects: the addresses validated dialled in the resolver's order, from one lookup, the refused sockets destroyed; one proxy.pass row, nothing reported", async () => {
+    await startProxy({ passConnect: [spec([[SEVERAL, 443]])] });
+
+    const blind = await connectBlind(`${SEVERAL}:443`, { early: HELLO });
+
+    expect(blind.head).toBe(ESTABLISHED);
+    await vi.waitFor(() => expect(blind.read()).toBe(HELLO));
+    expect(dials).toEqual([
+      { host: "203.0.113.9", port: 443 },
+      { host: "203.0.113.10", port: 443 },
+      { host: PUBLIC, port: 443 },
+    ]);
+    expect(dialled.map((socket) => socket.destroyed)).toEqual([true, true, false]);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(double.auditProxyPass.mock.calls).toEqual([
+      [TOKEN_CALLER, `CONNECT ${SEVERAL}:443`, undefined],
+    ]);
+    expect(errors).toEqual([]);
+  });
+
+  it("the order: the place under the cap, then the pass bucket, then the engine, then the floor", async () => {
+    const steps: string[] = [];
+    vi.mocked(createPassTunnels).mockImplementationOnce(() => {
+      const tunnels = realPassTunnels.createPassTunnels();
+      return {
+        ...tunnels,
+        reserve: (principal, cap) => {
+          steps.push("place");
+          return tunnels.reserve(principal, cap);
+        },
+      };
+    });
+    await startProxy({ rateLimiter: recordingLimiter(steps).limiter });
+    double.proxyBrokersAuthority.mockImplementation(() => {
+      steps.push("engine");
+      return false;
+    });
+    lookupHold = async () => {
+      steps.push("floor");
+    };
+
+    const blind = await connectBlind(`${NAME}:443`);
+
+    expect(blind.head).toBe(ESTABLISHED);
+    expect(steps).toEqual(["place", "bucket", "engine", "floor"]);
+  });
+
+  it("a spec with tunnels: 2 carries two and refuses the third 429 naming its cap, retry-after: 1, reported limit tunnels — the bucket not drawn and the engine not asked for it", async () => {
+    const { limiter, drawn } = recordingLimiter();
+    await startProxy({
+      passConnect: [{ ...spec([[NAME, 443]]), tunnels: 2 }],
+      rateLimiter: limiter,
+    });
+
+    const open = [await connectBlind(`${NAME}:443`), await connectBlind(`${NAME}:443`)];
+    const over = await refusedConnect(`${NAME}:443`);
+
+    expect(open.map((blind) => blind.head)).toEqual([ESTABLISHED, ESTABLISHED]);
+    expect(over.lines[0]).toBe("HTTP/1.1 429 Too Many Requests");
+    expect(over.lines).toContain("retry-after: 1");
+    expect(over.body).toEqual({
+      error: ErrorCode.RATE_LIMIT_EXCEEDED,
+      message: "Blind tunnel limit exceeded: 2 open tunnels per principal",
+    });
+    expect(errors).toEqual([[ErrorCode.RATE_LIMIT_EXCEEDED, 429]]);
+    expect(named).toEqual([{ ...reportedFor(`${NAME}:443`), limit: "tunnels" }]);
+    expect(drawn).toEqual([`pass agent:${AGENT}`, `pass agent:${AGENT}`]);
+    expect(double.proxyBrokersAuthority).toHaveBeenCalledTimes(2);
+    expect(double.auditProxyPass).toHaveBeenCalledTimes(2);
+  });
+
+  it("a spec with rate: 2 refuses its third CONNECT in a minute by its pass bucket, 429 with retry-after, reported limit pass; that CONNECT's place is free again: once a token refilled, the next is carried under tunnels: 3", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    await startProxy({ passConnect: [{ ...spec([[NAME, 443]]), tunnels: 3, rate: 2 }] });
+
+    const open = [await connectBlind(`${NAME}:443`), await connectBlind(`${NAME}:443`)];
+    const limited = await refusedConnect(`${NAME}:443`);
+    vi.setSystemTime(Date.now() + 30_000);
+    const next = await connectBlind(`${NAME}:443`);
+
+    expect(open.map((blind) => blind.head)).toEqual([ESTABLISHED, ESTABLISHED]);
+    expect(limited.lines[0]).toBe("HTTP/1.1 429 Too Many Requests");
+    expect(limited.lines).toContain("retry-after: 30");
+    expect(limited.body).toEqual({ error: ErrorCode.RATE_LIMIT_EXCEEDED, message: PASS_LIMITED });
+    expect(named).toEqual([{ ...reportedFor(`${NAME}:443`), limit: "pass" }]);
+    expect(next.head).toBe(ESTABLISHED);
+    expect(double.proxyBrokersAuthority).toHaveBeenCalledTimes(3);
+  });
+
+  it("an agent whose spec gives rate draws that bucket with a request without a placeholder too: under rate: 2 a request and a CONNECT spend it, and the next request and CONNECT are 429 pass", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    await startProxy({ passConnect: [{ ...spec([[NAME, 443]]), rate: 2 }] });
+
+    const unresolved = await plainRequest("nowhere.example");
+    const blind = await connectBlind(`${NAME}:443`);
+    const limitedRequest = await plainRequest("nowhere.example");
+    const limitedConnect = await refusedConnect(`${NAME}:443`);
+
+    expect(unresolved.startsWith("HTTP/1.1 502 Bad Gateway\r\n")).toBe(true);
+    expect(blind.head).toBe(ESTABLISHED);
+    expect(limitedRequest.startsWith("HTTP/1.1 429 Too Many Requests\r\n")).toBe(true);
+    expect(limitedRequest.endsWith(`${PASS_LIMITED}"}`)).toBe(true);
+    expect(limitedConnect.lines[0]).toBe("HTTP/1.1 429 Too Many Requests");
+    expect(errors).toEqual([
+      [ErrorCode.DNS_RESOLUTION_FAILED, 502],
+      [ErrorCode.RATE_LIMIT_EXCEEDED, 429],
+      [ErrorCode.RATE_LIMIT_EXCEEDED, 429],
+    ]);
+    expect(named.map((reported) => reported?.limit)).toEqual([undefined, "pass", "pass"]);
+  });
+
+  it("an agent without a spec, and a spec without rate, keep the handles' limiter: each is refused at the 121st, by request and by CONNECT", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    await startProxy({
+      passConnect: [
+        { ...spec([[NAME, 443]]), tunnels: 256 },
+        { ...spec([[NAME, 443]], "agent-c"), rate: 2 },
+      ],
+    });
+
+    const requests: string[] = [];
+    for (let n = 0; n <= RATE_LIMIT_USE_SECRET; n++) {
+      requests.push((await plainRequest("nowhere.example", OTHER_TOKEN)).slice(0, 12));
+    }
+    const open = await Promise.all(
+      Array.from({ length: RATE_LIMIT_USE_SECRET }, () => connectBlind(`${NAME}:443`)),
+    );
+    const over = await refusedConnect(`${NAME}:443`);
+
+    expect(requests).toEqual([
+      ...Array.from({ length: RATE_LIMIT_USE_SECRET }, () => "HTTP/1.1 502"),
+      "HTTP/1.1 429",
+    ]);
+    expect(open.every((blind) => blind.head === ESTABLISHED)).toBe(true);
+    expect(over.lines[0]).toBe("HTTP/1.1 429 Too Many Requests");
+    expect(over.body).toEqual({ error: ErrorCode.RATE_LIMIT_EXCEEDED, message: PASS_LIMITED });
+    for (const blind of open) blind.socket.destroy();
+  });
+
+  it.each([
+    ["tunnels: 0", { tunnels: 0 }, "tunnels 0"],
+    ["tunnels: 1.5", { tunnels: 1.5 }, "tunnels 1.5"],
+    ["rate: 0", { rate: 0 }, "rate 0"],
+  ])(
+    "createEgressProxy refuses a spec whose %s is no whole number of at least 1: INVALID_INPUT",
+    async (_title, numbers, given) => {
+      const error = await expectVaultError(
+        () =>
+          createEgressProxy({
+            engine: engineDouble().engine,
+            passConnect: [{ ...spec([[NAME, 443]]), ...numbers }],
+          }),
+        ErrorCode.INVALID_INPUT,
+      );
+
+      expect(error.message).toBe(
+        `Egress proxy: the blind-tunnel spec of agent "${AGENT}" has ${given}, not a whole number of at least 1`,
+      );
+    },
+  );
+
+  it("createEgressProxy refuses two specs that name one agent, the second with hosts and limits of its own: INVALID_INPUT", async () => {
+    const error = await expectVaultError(
+      () =>
+        createEgressProxy({
+          engine: engineDouble().engine,
+          passConnect: [
+            spec([[NAME, 443]]),
+            spec([[PUBLIC, 443]], OTHER_AGENT),
+            { ...spec([["other.example", 443]]), tunnels: 2, rate: 3 },
+          ],
+        }),
+      ErrorCode.INVALID_INPUT,
+    );
+
+    expect(error.message).toBe(
+      `Egress proxy: agent "${AGENT}" is named by two blind-tunnel specs (one spec per agent)`,
+    );
+  });
 });
 
-describe("blind tunnels — a CONNECT the spec does not serve is today's 403", () => {
+describe("blind tunnels — a CONNECT the spec does not serve is 403, in the words of its reason", () => {
   it.each([
     ["a host the spec does not name", "other.example:443"],
     ["a port the spec does not name", `${NAME}:8443`],
@@ -673,6 +926,7 @@ describe("blind tunnels — a CONNECT the spec does not serve is today's 403", (
       expect(double.auditProxyRefusal.mock.calls).toEqual([
         [TOKEN_CALLER, `CONNECT ${authority}`, ErrorCode.PROXY_CONNECT_DENIED],
       ]);
+      expect(named).toEqual([{ ...reportedFor(authority), reason: "spec" }]);
       expect(charge).toHaveBeenCalledTimes(1);
       expect(lookup).not.toHaveBeenCalled();
       expect(dials).toEqual([]);
@@ -704,15 +958,213 @@ describe("blind tunnels — a CONNECT the spec does not serve is today's 403", (
     },
   );
 
-  it("another agent's spec serves only that agent: agent-b's CONNECT under agent-a's spec is 403", async () => {
+  it("another agent's spec serves only that agent: agent-b's CONNECT under agent-a's spec, with a CA, is 403 for the reason ca, in its words; the engine not asked", async () => {
     await startProxy();
 
     const refused = await refusedConnect(`${NAME}:443`, fields(OTHER_TOKEN));
 
     expect(refused.lines[0]).toBe("HTTP/1.1 403 Forbidden");
-    expect(refused.body).toMatchObject({ error: ErrorCode.PROXY_CONNECT_DENIED });
+    expect(refused.body).toEqual({
+      error: ErrorCode.PROXY_CONNECT_DENIED,
+      message: `CONNECT to ${NAME}:443 ${CA_TEXT}`,
+    });
+    expect(named).toEqual([
+      { ...reportedFor(`${NAME}:443`), principal: OTHER_AGENT, reason: "ca" },
+    ]);
     expect(dials).toEqual([]);
+    expect(double.proxyBrokersAuthority).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["with a CA", "an address under *", true, `${PUBLIC}:443`, "*", 443],
+    ["with a CA", "port 80 under the name's entry", true, `${NAME}:80`, NAME, 443],
+    ["without a CA", "an address under *", false, `${PUBLIC}:443`, "*", 443],
+    ["without a CA", "port 80 under the name's entry", false, `${NAME}:80`, NAME, 443],
+  ])(
+    "a spec for the caller that does not admit the target, %s (%s), is 403 for the reason spec, in its words, after one access.denied row and a charge; the engine not asked",
+    async (_ca, _target, withCa, authority, host, entryPort) => {
+      await startProxy({ passConnect: [spec([[host, entryPort]])] }, withCa);
+
+      const refused = await refusedConnect(authority);
+
+      expect(refused.lines[0]).toBe("HTTP/1.1 403 Forbidden");
+      expect(refused.body).toEqual({
+        error: ErrorCode.PROXY_CONNECT_DENIED,
+        message: `CONNECT to ${authority} ${SPEC_TEXT}`,
+      });
+      expect(named).toEqual([{ ...reportedFor(authority), reason: "spec" }]);
+      expect(double.auditProxyRefusal.mock.calls).toEqual([
+        [TOKEN_CALLER, `CONNECT ${authority}`, ErrorCode.PROXY_CONNECT_DENIED],
+      ]);
+      expect(charge).toHaveBeenCalledTimes(1);
+      expect(double.proxyBrokersAuthority).not.toHaveBeenCalled();
+      expect(dials).toEqual([]);
+    },
+  );
+
+  it("specs for another agent alone and no CA: the caller's CONNECT is 403 for the reason no_ca, in its words, after one access.denied row and a charge", async () => {
+    await startProxy({ passConnect: [spec([[NAME, 443]], OTHER_AGENT)] }, false);
+
+    const refused = await refusedConnect(`${NAME}:443`);
+
+    expect(refused.lines[0]).toBe("HTTP/1.1 403 Forbidden");
+    expect(refused.body).toEqual({
+      error: ErrorCode.PROXY_CONNECT_DENIED,
+      message: `CONNECT to ${NAME}:443 ${NO_CA_TEXT}`,
+    });
+    expect(named).toEqual([{ ...reportedFor(`${NAME}:443`), reason: "no_ca" }]);
+    expect(double.auditProxyRefusal.mock.calls).toEqual([
+      [TOKEN_CALLER, `CONNECT ${NAME}:443`, ErrorCode.PROXY_CONNECT_DENIED],
+    ]);
+    expect(charge).toHaveBeenCalledTimes(1);
+    expect(double.proxyBrokersAuthority).not.toHaveBeenCalled();
+  });
+});
+
+describe("blind tunnels — a host a secret of the caller is brokered for is never carried blind (§ 5.6)", () => {
+  it.each([
+    ["a token's caller", "token"],
+    ["a tokenless consumer", "tokenless"],
+  ] as const)(
+    "%s, the engine answering true: 403 in the reason brokered's words after one access.denied row CONNECT <host>:<port> and one charge, reported; nothing looked up or dialled, no proxy.pass row; a repeat in the window is 403 with no row, no charge and no report, and the engine is asked again",
+    async (_title, kind) => {
+      if (kind === "token") await startProxy();
+      else await startTokenless();
+      const caller = kind === "token" ? TOKEN_CALLER : TRUSTED;
+      const lines = kind === "token" ? fields() : [];
+      double.proxyBrokersAuthority.mockReturnValue(true);
+
+      const first = await refusedConnect(`${NAME}:443`, lines);
+      const again = await refusedConnect(`${NAME}:443`, lines);
+
+      expect(first.lines[0]).toBe("HTTP/1.1 403 Forbidden");
+      expect(first.body).toEqual({
+        error: ErrorCode.PROXY_CONNECT_DENIED,
+        message: `CONNECT to ${NAME}:443 ${BROKERED_TEXT}`,
+      });
+      expect(again.lines[0]).toBe("HTTP/1.1 403 Forbidden");
+      expect(again.body).toEqual(first.body);
+      expect(double.auditProxyRefusal.mock.calls).toEqual([
+        [caller, `CONNECT ${NAME}:443`, ErrorCode.PROXY_CONNECT_DENIED],
+      ]);
+      expect(charge).toHaveBeenCalledTimes(1);
+      expect(errors).toEqual([[ErrorCode.PROXY_CONNECT_DENIED, 403]]);
+      expect(named).toEqual([
+        {
+          operation: `CONNECT ${NAME}:443`,
+          principal: kind === "token" ? AGENT : CONSUMER,
+          tokenless: kind === "tokenless",
+          reason: "brokered",
+        },
+      ]);
+      expect(double.proxyBrokersAuthority.mock.calls).toEqual([
+        [caller, `https://${NAME}`],
+        [caller, `https://${NAME}`],
+      ]);
+      expect(lookup).not.toHaveBeenCalled();
+      expect(dials).toEqual([]);
+      expect(double.auditProxyPass).not.toHaveBeenCalled();
+      expect(served).toEqual([]);
+    },
+  );
+
+  it("a remembered authority is asked again: the engine then answering false carries the next CONNECT, its proxy.pass row the only one beside the refusal's", async () => {
+    await startProxy();
+    double.proxyBrokersAuthority.mockReturnValueOnce(true);
+
+    const refused = await refusedConnect(`${NAME}:443`);
+    const blind = await connectBlind(`${NAME}:443`);
+
+    expect(refused.lines[0]).toBe("HTTP/1.1 403 Forbidden");
+    expect(blind.head).toBe(ESTABLISHED);
+    expect(double.proxyBrokersAuthority).toHaveBeenCalledTimes(2);
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(1);
+    expect(double.auditProxyPass.mock.calls).toEqual([
+      [TOKEN_CALLER, `CONNECT ${NAME}:443`, undefined],
+    ]);
+  });
+
+  it("a brokered refusal draws one token of the pass bucket and frees its place: under tunnels: 1 the next CONNECT, the engine answering false, is carried", async () => {
+    const { limiter, drawn } = recordingLimiter();
+    await startProxy({
+      passConnect: [{ ...spec([[NAME, 443]]), tunnels: 1 }],
+      rateLimiter: limiter,
+    });
+    double.proxyBrokersAuthority.mockReturnValueOnce(true);
+
+    const refused = await refusedConnect(`${NAME}:443`);
+    const drawnByRefusal = drawn.length;
+    const blind = await connectBlind(`${NAME}:443`);
+
+    expect(refused.lines[0]).toBe("HTTP/1.1 403 Forbidden");
+    expect(drawnByRefusal).toBe(1);
+    expect(blind.head).toBe(ESTABLISHED);
+    expect(drawn).toEqual([`pass agent:${AGENT}`, `pass agent:${AGENT}`]);
+  });
+
+  it.each([
+    [
+      "an IPv6 literal keeps its brackets",
+      "[2001:DB8::1]:443",
+      "[2001:db8::1]",
+      443,
+      "https://[2001:db8::1]",
+    ],
+    ["0x7f.1 is the address URL spells", "0x7f.1:443", "127.0.0.1", 443, "https://127.0.0.1"],
+    ["a port other than 443 is named", `${NAME}:8443`, NAME, 8443, `https://${NAME}:8443`],
+  ])(
+    "the engine is asked the origin as the URL parser spells it, never the CONNECT's text: %s",
+    async (_title, authority, entry, entryPort, origin) => {
+      await startProxy({ passConnect: [spec([[entry, entryPort]])] });
+      double.proxyBrokersAuthority.mockReturnValue(true);
+
+      const refused = await refusedConnect(authority);
+
+      expect(refused.lines[0]).toBe("HTTP/1.1 403 Forbidden");
+      expect(double.proxyBrokersAuthority.mock.calls).toEqual([[TOKEN_CALLER, origin]]);
+      expect(named).toEqual([{ ...reportedFor(authority.toLowerCase()), reason: "brokered" }]);
+    },
+  );
+
+  it.each([
+    [
+      "VAULT_LOCKED",
+      () => VaultError.vaultLocked(),
+      "HTTP/1.1 503 Service Unavailable",
+      [ErrorCode.VAULT_LOCKED, 503],
+      { error: ErrorCode.VAULT_LOCKED, message: "Vault is locked" },
+    ],
+    [
+      "INTERNAL_ERROR",
+      () => VaultError.internalError("the blind tunnel's admission failed unexpectedly"),
+      "HTTP/1.1 500 Internal Server Error",
+      [ErrorCode.INTERNAL_ERROR, 500],
+      {
+        error: ErrorCode.INTERNAL_ERROR,
+        message: "the blind tunnel's admission failed unexpectedly",
+      },
+    ],
+  ] as const)(
+    "the engine throwing %s refuses the CONNECT with it, reported — no row, no charge, nothing looked up or dialled",
+    async (_title, thrown, status, reported, body) => {
+      await startProxy();
+      double.proxyBrokersAuthority.mockImplementation(() => {
+        throw thrown();
+      });
+
+      const refused = await refusedConnect(`${NAME}:443`);
+
+      expect(refused.lines[0]).toBe(status);
+      expect(refused.body).toEqual(body);
+      expect(errors).toEqual([reported]);
+      expect(named).toEqual([reportedFor(`${NAME}:443`)]);
+      expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+      expect(double.auditProxyPass).not.toHaveBeenCalled();
+      expect(charge).not.toHaveBeenCalled();
+      expect(lookup).not.toHaveBeenCalled();
+      expect(dials).toEqual([]);
+    },
+  );
 });
 
 describe("blind tunnels — the floor: no loopback name, every address public, the address dialled the one validated", () => {
@@ -743,6 +1195,7 @@ describe("blind tunnels — the floor: no loopback name, every address public, t
       expect(double.auditProxyRefusal.mock.calls).toEqual([
         [TOKEN_CALLER, `CONNECT ${authority}`, ErrorCode.SSRF_BLOCKED],
       ]);
+      expect(named).toEqual([reportedFor(authority)]);
       expect(charge).toHaveBeenCalledTimes(1);
       expect(dials).toEqual([]);
       expect(double.auditProxyPass).not.toHaveBeenCalled();
@@ -805,6 +1258,7 @@ describe("blind tunnels — the floor: no loopback name, every address public, t
     expect(double.auditProxyPass.mock.calls).toEqual([
       [TOKEN_CALLER, "CONNECT nowhere.example:443", ErrorCode.DNS_RESOLUTION_FAILED],
     ]);
+    expect(named).toEqual([reportedFor("nowhere.example:443")]);
     expect(double.auditProxyRefusal).not.toHaveBeenCalled();
     expect(charge).not.toHaveBeenCalled();
     expect(dials).toEqual([]);
@@ -1213,4 +1667,133 @@ describe("blind tunnels — a client that leaves while its floor or its upstream
       expect(double.auditProxyPass).toHaveBeenCalledTimes(MAX_PROXY_PASS_TUNNELS + 1);
     },
   );
+
+  it.each([
+    ["resets", "reset"],
+    ["half-closes", "end"],
+  ] as const)(
+    "a client that %s while two dial attempts are pending gets no 200: both pending sockets are destroyed, no further address is dialled, a late error on either ends nothing; the row written before it left is the only one, nothing reported, nothing unhandled; its slot is free",
+    async (_title, ending) => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown): void => {
+        unhandled.push(reason);
+      };
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        await startProxy({
+          passConnect: [
+            spec([
+              [SEVERAL, 443],
+              [NAME, 443],
+            ]),
+          ],
+        });
+        holdConnects = true;
+        let leave = (): void => undefined;
+        const left = new Promise<void>((resolve) => {
+          leave = resolve;
+        });
+
+        const answer = rawProxyExchangeEnding(
+          port,
+          connectText(`${SEVERAL}:443`),
+          left,
+          ending,
+          HELLO,
+        );
+        await until(() => dialled.length === 1);
+        vi.advanceTimersByTime(PROXY_PASS_DIAL_STAGGER_MS);
+        expect(dialled).toHaveLength(2);
+        leave();
+
+        expect(await answer).toBe("");
+        await until(() => dialled.every((socket) => socket.destroyed));
+        vi.advanceTimersByTime(PROXY_PASS_DIAL_STAGGER_MS * 2);
+        expect(dials.map((each) => each.host)).toEqual(["203.0.113.9", "203.0.113.10"]);
+        for (const socket of dialled) {
+          expect(() => socket.emit("error", new Error("late"))).not.toThrow();
+        }
+        await flushed();
+        expect(unhandled).toEqual([]);
+        expect(double.auditProxyPass).toHaveBeenCalledTimes(1);
+        expect(errors).toEqual([]);
+        vi.useRealTimers();
+        holdConnects = false;
+        await expectCapFree(fields());
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+      }
+    },
+  );
+
+  it("a client that resets after its place is reserved and before the engine answers gets no 200: its place is freed, no row is written once the reset is seen, nothing reported, no unhandled error, and the next CONNECTs are served", async () => {
+    await startTokenless();
+    const client = rawProxyConnection(port);
+    double.proxyBrokersAuthority.mockImplementationOnce(() => {
+      client.socket.resetAndDestroy();
+      return false;
+    });
+    const lookingUp = holdLookups(() =>
+      Promise.race([emitted(proxySide as Socket, "close"), emitted(proxySide as Socket, "end")]),
+    );
+
+    client.socket.write(connectText(`${NAME}:443`, []));
+    await lookingUp;
+    expect(double.proxyBrokersAuthority).toHaveBeenCalledTimes(1);
+
+    expect(await client.answer).toBe("");
+    await until(() => proxySide?.destroyed === true);
+    await flushed();
+    expect(dials).toEqual([]);
+    expect(double.auditProxyPass).not.toHaveBeenCalled();
+    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+    expect(errors).toEqual([]);
+    lookupHold = async () => undefined;
+    await expectCapFree([]);
+  });
+});
+
+describe("the hold's mark: PROXY_CONNECT_HOLD_BYTES on every platform, the bytes read with the CONNECT counted", () => {
+  /** A header-less CONNECT and `behind` bytes in one write; its uid is named once the proxy has read every byte or closed the connection. */
+  async function sendBehind(behind: number): Promise<{ answer: Promise<string> }> {
+    const written = Buffer.concat([
+      Buffer.from(connectText(`${NAME}:443`, [])),
+      Buffer.alloc(behind, 0x61),
+    ]);
+    await startTokenless({
+      peerUid: async (socket) => {
+        proxySide = socket;
+        await until(() => socket.destroyed || socket.bytesRead >= written.length);
+        return UID;
+      },
+    });
+    const client = rawProxyConnection(port);
+    clients.push(client.socket);
+    client.socket.write(written);
+    return { answer: client.answer };
+  }
+
+  it("PROXY_CONNECT_HOLD_BYTES bytes behind a CONNECT close it unanswered at the mark: no tunnel, nothing dialled, no row, nothing reported", async () => {
+    const { answer } = await sendBehind(PROXY_CONNECT_HOLD_BYTES);
+
+    expect(await answer).toBe("");
+    await until(() => proxySide?.destroyed === true);
+    await flushed();
+    expect(dials).toEqual([]);
+    expect(double.auditProxyPass).not.toHaveBeenCalled();
+    expect(errors).toEqual([]);
+  });
+
+  it("one byte fewer is held whole: the tunnel opens and the upstream reads every byte sent behind the CONNECT, in order", async () => {
+    const behind = PROXY_CONNECT_HOLD_BYTES - 1;
+    await sendBehind(behind);
+
+    await vi.waitFor(() => expect(upstream.accepted[0]?.size).toBe(behind), {
+      timeout: PROXY_CLIENT_TIMEOUT_MS,
+    });
+    expect(upstream.accepted[0]?.read().equals(Buffer.alloc(behind, 0x61))).toBe(true);
+    expect(proxySide?.destroyed).toBe(false);
+    expect(double.auditProxyPass).toHaveBeenCalledTimes(1);
+  });
 });

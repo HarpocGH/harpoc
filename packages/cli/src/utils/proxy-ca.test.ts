@@ -10,7 +10,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ErrorCode } from "@harpoc/shared";
+import type { MockInstance } from "vitest";
+import { ErrorCode, VaultError } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -130,7 +131,7 @@ describe("writeConsumerCaFiles", () => {
 
 describe("loadProxyCaWiring", () => {
   it("is undefined without a CA", async () => {
-    expect(await loadProxyCaWiring({ loadProxyCa: vi.fn().mockResolvedValue(null) })).toBe(
+    expect(await loadProxyCaWiring({ loadProxyCa: vi.fn().mockResolvedValue(null) }, false)).toBe(
       undefined,
     );
   });
@@ -138,12 +139,49 @@ describe("loadProxyCaWiring", () => {
   it("hands the proxy the intermediate, the key bytes and the host list — the root and the flag stay the daemon's", async () => {
     const loaded = material();
 
-    expect(await loadProxyCaWiring({ loadProxyCa: vi.fn().mockResolvedValue(loaded) })).toEqual({
+    expect(
+      await loadProxyCaWiring({ loadProxyCa: vi.fn().mockResolvedValue(loaded) }, false),
+    ).toEqual({
       options: { certPem: CERT_PEM, keyPem: loaded.keyPem, hosts: ["api.github.com", "127.0.0.1"] },
       rootPem: ROOT_PEM,
       unconstrained: false,
       notAfter: NOT_AFTER,
       fingerprint256: FP,
+    });
+  });
+
+  describe("an expired CA", () => {
+    const EXPIRED = "[harpoc] Harpoc CA expired at 2026-11-01T00:00:00.000Z";
+    let errorSpy: MockInstance<typeof console.error>;
+
+    beforeEach(() => {
+      errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    });
+
+    afterEach(() => {
+      errorSpy.mockRestore();
+    });
+
+    const expired = () => ({
+      loadProxyCa: vi.fn().mockRejectedValue(VaultError.proxyCaExpired("2026-11-01T00:00:00.000Z")),
+    });
+
+    it("without a blind-tunnel spec: undefined, and the line says no host is intercepted until a new CA", async () => {
+      expect(await loadProxyCaWiring(expired(), false)).toBe(undefined);
+
+      expect(errorSpy.mock.calls).toEqual([
+        [`${EXPIRED} — no host is intercepted until harpoc proxy ca init --force`],
+      ]);
+    });
+
+    it("beside a blind-tunnel spec: undefined, and the line adds that blind tunnels stay served and a brokered host is refused", async () => {
+      expect(await loadProxyCaWiring(expired(), true)).toBe(undefined);
+
+      expect(errorSpy.mock.calls).toEqual([
+        [
+          `${EXPIRED} — no host is intercepted until harpoc proxy ca init --force; blind tunnels stay served, a brokered host is refused`,
+        ],
+      ]);
     });
   });
 });
@@ -154,7 +192,10 @@ describe("the startup line's CONNECT clause", () => {
   });
 
   it("a constrained CA: the host count in the form integration's CONNECT rows match", async () => {
-    const wiring = await loadProxyCaWiring({ loadProxyCa: vi.fn().mockResolvedValue(material()) });
+    const wiring = await loadProxyCaWiring(
+      { loadProxyCa: vi.fn().mockResolvedValue(material()) },
+      false,
+    );
 
     expect(connectSummary(wiring as NonNullable<typeof wiring>)).toBe(
       " — CONNECT for 2 host(s) (Harpoc CA SHA-256 AB:CD:EF:01:23:45:67:89…)",
@@ -162,9 +203,10 @@ describe("the startup line's CONNECT clause", () => {
   });
 
   it("the fallback: the same count, the certificates unconstrained and their expiry", async () => {
-    const wiring = await loadProxyCaWiring({
-      loadProxyCa: vi.fn().mockResolvedValue(material(true)),
-    });
+    const wiring = await loadProxyCaWiring(
+      { loadProxyCa: vi.fn().mockResolvedValue(material(true)) },
+      false,
+    );
 
     expect(connectSummary(wiring as NonNullable<typeof wiring>)).toBe(
       " — CONNECT for 2 host(s), certificates unconstrained (Harpoc CA SHA-256 AB:CD:EF:01:23:45:67:89…, until 2026-11-16T10:00:00.000Z)",

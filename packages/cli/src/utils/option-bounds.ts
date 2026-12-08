@@ -47,3 +47,13 @@ export const MAX_PROXY_TIMEOUT_SECONDS = 3_600;
  */
 export const MIN_TRUST_UID = 1;
 export const MAX_TRUST_UID = 4_294_967_294;
+
+/**
+ * `server start --proxy-pass-connect`'s `tunnels` (the agent's open blind tunnels at most) and
+ * `rate` (its pass bucket, a minute): refused outside the range, never clamped; without the key the
+ * proxy keeps its own default.
+ */
+export const MIN_PASS_TUNNELS = 1;
+export const MAX_PASS_TUNNELS = 256;
+export const MIN_PASS_RATE = 1;
+export const MAX_PASS_RATE = 1_200;

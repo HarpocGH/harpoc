@@ -81,6 +81,7 @@ const OTHER_METHODS = {
     "auditProxyRefusal",
     "auditProxyPass",
     "assertProxyConsumer",
+    "proxyBrokersAuthority",
     "registerAgent",
     "getAgent",
     "listAgents",

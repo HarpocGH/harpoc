@@ -1,12 +1,17 @@
+import { mkdtempSync, rmSync } from "node:fs";
 import type { Socket } from "node:net";
-import { getDefaultHighWaterMark } from "node:stream";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { TLSSocket } from "node:tls";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock, MockInstance } from "vitest";
 import { createCa } from "@harpoc/cert-manager";
 import {
   ErrorCode,
+  MAX_PROXY_UNTRUSTED_UID_REPORTS,
+  PROXY_CONNECT_HOLD_BYTES,
   PROXY_PEER_LOOKUP_REPORT_MS,
+  PROXY_UNTRUSTED_UID_REPORT_MS,
   VaultError,
   proxySocketCaller,
 } from "@harpoc/shared";
@@ -15,11 +20,12 @@ import type { ProxyCaOptions } from "./ca.js";
 import { createPeerUidLookup } from "./peer-uid.js";
 import type { PeerUidLookup } from "./peer-uid.js";
 import { createEgressProxy } from "./proxy.js";
-import type { EgressProxy, EgressProxyOptions } from "./proxy.js";
+import type { EgressProxy, EgressProxyOptions, ProxyReported } from "./proxy.js";
 import { RefusalBudget } from "./refusal-budget.js";
 import { SECRET_VALUE, TOKENS, engineDouble } from "./__fixtures__/engine-double.js";
 import type { EngineDouble } from "./__fixtures__/engine-double.js";
 import {
+  OVERFLOW_BYTES,
   PROXY_CLIENT_TIMEOUT_MS,
   overflowThenEnd,
   proxyRequest,
@@ -48,10 +54,23 @@ const CHALLENGES = [
   'proxy-authenticate: Bearer realm="harpoc"',
 ];
 const MISSING = { error: ErrorCode.INVALID_TOKEN, message: "Missing Proxy-Authorization header" };
+/** A missing credential's 407 as its client reads it, byte for byte, as `connect.test.ts` pins it. */
+const MISSING_ANSWER =
+  "HTTP/1.1 407 Proxy Authentication Required\r\n" +
+  `${CHALLENGES.join("\r\n")}\r\n` +
+  "content-type: application/json\r\ncontent-length: 72\r\nconnection: close\r\n\r\n" +
+  '{"error":"INVALID_TOKEN","message":"Missing Proxy-Authorization header"}';
+const EXPIRED = { error: ErrorCode.TOKEN_EXPIRED, message: "Token expired" };
 const MALFORMED = {
   error: ErrorCode.INVALID_TOKEN,
   message: "Malformed Proxy-Authorization header",
 };
+const NOT_SERVED = {
+  error: ErrorCode.ACCESS_DENIED,
+  message: "Access denied: The trusted uid does not serve this secret",
+};
+/** What a report names of the uid's consumer. */
+const CONSUMER_REPORTED: ProxyReported = { principal: CONSUMER, tokenless: true };
 /** The first bytes of a TLS record a client sends before the proxy's answer. */
 const HELLO_BYTES = "\x16\x03\x01\x00\x05hello";
 /** 999 fields after `Host`, so the next one is a request's 1 001st. */
@@ -67,6 +86,8 @@ let lookup: Mock<PeerUidLookup>;
 let proxy: EgressProxy;
 let port: number;
 let errors: [ErrorCode, number][];
+/** Each report's object, in the order of `errors`. */
+let named: (ProxyReported | undefined)[];
 const proxies: EgressProxy[] = [];
 
 beforeAll(async () => {
@@ -88,6 +109,7 @@ beforeEach(() => {
   charge = vi.spyOn(budget, "charge");
   lookup = vi.fn<PeerUidLookup>(async () => UID);
   errors = [];
+  named = [];
 });
 
 afterEach(async () => {
@@ -101,7 +123,10 @@ function makeProxy(extra: Partial<EgressProxyOptions> = {}): void {
     ca: CA_OPTIONS,
     refusalBudget: budget,
     peerUid: lookup,
-    onError: (err, status) => errors.push([err.code, status]),
+    onError: (err, status, reported) => {
+      errors.push([err.code, status]);
+      named.push(reported);
+    },
     ...extra,
   });
   proxies.push(proxy);
@@ -123,12 +148,14 @@ function onPlatform<T>(platform: NodeJS.Platform, run: () => T): T {
   }
 }
 
-function trust(patterns: readonly string[] = PATTERNS, consumer = CONSUMER): void {
-  onPlatform("linux", () => proxy.trustPeerUid(UID, consumer, patterns));
+function trust(patterns: readonly string[] = PATTERNS, consumer = CONSUMER, uid = UID): void {
+  onPlatform("linux", () => proxy.trustPeerUid(uid, consumer, patterns));
 }
 
 const authority = (): string => `127.0.0.1:${upstream.port}`;
-const connectText = (): string => `CONNECT ${authority()} HTTP/1.1\r\nHost: ${authority()}\r\n\r\n`;
+const connectTo = (target: string, fields = ""): string =>
+  `CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n${fields}\r\n`;
+const connectText = (): string => connectTo(authority());
 const inTunnel = (fields = ""): string =>
   `GET /v1/messages HTTP/1.1\r\nHost: ${authority()}\r\nx-api-key: harpoc:api-key\r\n${fields}Connection: close\r\n\r\n`;
 const headerless = (fields: string[] = [], target: number = port) =>
@@ -327,25 +354,26 @@ describe("a CONNECT on the TCP listener where a uid is declared", () => {
   });
 
   it.each([
-    ["another uid", UID + 1],
-    ["uid 0", 0],
-    ["no uid", undefined],
+    ["another uid", UID + 1, UID + 1],
+    ["uid 0", 0, 0],
+    ["no uid", undefined, null],
   ])(
-    "without Proxy-Authorization, whose lookup answers %s, is 407 with both challenges: nothing gated or verified",
-    async (_title, answered) => {
+    "without Proxy-Authorization, whose lookup answers %s, is the missing credential's 407 byte for byte, reported with that uid (null for none) and its target: nothing gated or verified, no row, no charge",
+    async (_title, answered, uid) => {
       lookup.mockResolvedValue(answered);
       await startProxy();
       trust();
 
       const answer = await headerless();
 
-      const lines = answer.established.split("\r\n");
-      expect(lines[0]).toBe("HTTP/1.1 407 Proxy Authentication Required");
-      expect(lines.filter((line) => line.startsWith("proxy-authenticate: "))).toEqual(CHALLENGES);
-      expect(JSON.parse(answer.body ?? "")).toEqual(MISSING);
+      expect(`${answer.established}\r\n\r\n${answer.body ?? ""}`).toBe(MISSING_ANSWER);
+      expect(errors).toEqual([[ErrorCode.INVALID_TOKEN, 407]]);
+      expect(named).toStrictEqual([{ uid, operation: `CONNECT ${authority()}` }]);
       expect(lookup).toHaveBeenCalledTimes(1);
       expect(double.assertProxyConsumer).not.toHaveBeenCalled();
       expect(double.verifyToken).not.toHaveBeenCalled();
+      expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+      expect(charge).not.toHaveBeenCalled();
     },
   );
 
@@ -380,11 +408,12 @@ describe("a CONNECT on the TCP listener where a uid is declared", () => {
       [ErrorCode.PROXY_PEER_LOOKUP_FAILED, 503],
       [ErrorCode.PROXY_PEER_LOOKUP_FAILED, 503],
     ]);
+    expect(named).toEqual([undefined, undefined]);
     expect(lookup).toHaveBeenCalledTimes(6);
     expect(double.assertProxyConsumer).not.toHaveBeenCalled();
   });
 
-  it("a header-less plain request from the declared uid is 407 with both challenges: the lookup not called, nothing gated or sent upstream", async () => {
+  it("a header-less plain request from the declared uid is 407 with both challenges, reported with nothing beside its code: the lookup not called, nothing gated or sent upstream", async () => {
     await startProxy();
     trust();
 
@@ -397,6 +426,8 @@ describe("a CONNECT on the TCP listener where a uid is declared", () => {
     expect(reply.status).toBe(407);
     expect(reply.headers["proxy-authenticate"]).toBe('Basic realm="harpoc", Bearer realm="harpoc"');
     expect(JSON.parse(reply.body)).toEqual(MISSING);
+    expect(errors).toEqual([[ErrorCode.INVALID_TOKEN, 407]]);
+    expect(named).toEqual([undefined]);
     expect(lookup).not.toHaveBeenCalled();
     expect(double.assertProxyConsumer).not.toHaveBeenCalled();
     expect(upstream.seen).toHaveLength(0);
@@ -469,6 +500,194 @@ describe("no uid declared", () => {
     ]).toContain(capped.established.split("\r\n")[0]);
     expect(lookup).not.toHaveBeenCalled();
   });
+
+  it("a header-less CONNECT is the missing credential's 407 byte for byte, reported with nothing beside its code: the lookup never called", async () => {
+    await startProxy();
+
+    const answer = await rawProxyExchange(port, connectText());
+
+    expect(answer).toBe(MISSING_ANSWER);
+    expect(errors).toEqual([[ErrorCode.INVALID_TOKEN, 407]]);
+    expect(named).toEqual([undefined]);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+    expect(charge).not.toHaveBeenCalled();
+  });
+});
+
+describe("a header-less CONNECT from a uid no spec names: the missing credential's 407, its report naming the uid where due (§ 5.3)", () => {
+  /** The uid these rows declare: the lookup's `UID` is one no spec names here. */
+  const DECLARED = 1000;
+  const TARGET = "example.com:443";
+  const reportedFor = (uid: number | null): ProxyReported => ({
+    uid,
+    operation: `CONNECT ${TARGET}`,
+  });
+  const refusedAt = (target = TARGET): Promise<string> => rawProxyExchange(port, connectTo(target));
+
+  async function startDeclaring(): Promise<void> {
+    await startProxy();
+    trust(PATTERNS, CONSUMER, DECLARED);
+  }
+
+  /** No row, no charge, nothing gated or verified. */
+  function expectUnrecorded(): void {
+    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+    expect(double.auditScopeRefusal).not.toHaveBeenCalled();
+    expect(double.auditProxyPass).not.toHaveBeenCalled();
+    expect(charge).not.toHaveBeenCalled();
+    expect(double.assertProxyConsumer).not.toHaveBeenCalled();
+    expect(double.verifyToken).not.toHaveBeenCalled();
+  }
+
+  it.each([
+    ["uid 1001", UID, UID],
+    ["no uid (the key null)", undefined, null],
+  ])(
+    "whose lookup names %s is reported with it and its target at 0 ms, with nothing beside its code 30 s later, with both again at exactly PROXY_UNTRUSTED_UID_REPORT_MS under a faked clock; each the missing credential's 407 byte for byte, no row, no charge (review focus 4)",
+    async (_title, answered, uid) => {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      lookup.mockResolvedValue(answered);
+      await startDeclaring();
+
+      expect(performance.now()).toBe(0);
+      const answers = [await refusedAt()];
+      vi.advanceTimersByTime(30_000);
+      answers.push(await refusedAt());
+      vi.advanceTimersByTime(PROXY_UNTRUSTED_UID_REPORT_MS - 30_000);
+      answers.push(await refusedAt());
+
+      expect(answers).toEqual([MISSING_ANSWER, MISSING_ANSWER, MISSING_ANSWER]);
+      expect(errors).toEqual([
+        [ErrorCode.INVALID_TOKEN, 407],
+        [ErrorCode.INVALID_TOKEN, 407],
+        [ErrorCode.INVALID_TOKEN, 407],
+      ]);
+      expect(named).toStrictEqual([reportedFor(uid), undefined, reportedFor(uid)]);
+      expect(lookup).toHaveBeenCalledTimes(3);
+      expectUnrecorded();
+    },
+  );
+
+  it("64 keys in one minute, null among them, are each reported once and a sixty-fifth uid with nothing beside its code; in the next minute the sixty-fifth and a key of the last minute are reported again, under a faked clock; each the missing credential's 407 byte for byte, no row, no charge (review focus 4)", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const numbered = Array.from(
+      { length: MAX_PROXY_UNTRUSTED_UID_REPORTS - 1 },
+      (_, i) => 2000 + i,
+    );
+    const sixtyFifth = 2000 + numbered.length;
+    const lookedUp: (number | undefined)[] = [
+      ...numbered,
+      undefined,
+      sixtyFifth,
+      sixtyFifth,
+      undefined,
+    ];
+    lookup.mockImplementation(async () => lookedUp.shift());
+    await startDeclaring();
+
+    const answers: string[] = [];
+    for (let i = 0; i <= MAX_PROXY_UNTRUSTED_UID_REPORTS; i++) answers.push(await refusedAt());
+    vi.advanceTimersByTime(PROXY_UNTRUSTED_UID_REPORT_MS);
+    answers.push(await refusedAt(), await refusedAt());
+
+    expect(lookedUp).toEqual([]);
+    expect(answers).toHaveLength(MAX_PROXY_UNTRUSTED_UID_REPORTS + 3);
+    expect(answers.filter((answer) => answer !== MISSING_ANSWER)).toEqual([]);
+    expect(errors).toEqual(answers.map(() => [ErrorCode.INVALID_TOKEN, 407]));
+    expect(named).toStrictEqual([
+      ...numbered.map(reportedFor),
+      reportedFor(null),
+      undefined,
+      reportedFor(sixtyFifth),
+      reportedFor(null),
+    ]);
+    expectUnrecorded();
+  });
+
+  it("a target without a port is reported with its uid alone: the missing credential's 407 byte for byte, no row, no charge", async () => {
+    await startDeclaring();
+
+    const answer = await refusedAt("example.com");
+
+    expect(answer).toBe(MISSING_ANSWER);
+    expect(errors).toEqual([[ErrorCode.INVALID_TOKEN, 407]]);
+    expect(named).toStrictEqual([{ uid: UID }]);
+    expectUnrecorded();
+  });
+
+  it("a CONNECT closed unanswered at the hold's mark while its uid is looked up is reported nothing and fills no key: the uid's next CONNECT is reported with it", async () => {
+    lookup.mockImplementationOnce(async (socket) => {
+      const deadline = Date.now() + PROXY_CLIENT_TIMEOUT_MS;
+      while (!socket.destroyed) {
+        if (Date.now() > deadline) throw new Error("the proxy never closed the connection");
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      return UID;
+    });
+    await startDeclaring();
+
+    const client = rawProxyConnection(port);
+    client.socket.write(
+      Buffer.concat([Buffer.from(connectTo(TARGET)), Buffer.alloc(OVERFLOW_BYTES, 0x61)]),
+    );
+    expect((await client.answer).length).toBe(0);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(errors).toEqual([]);
+    const answer = await refusedAt();
+
+    expect(answer).toBe(MISSING_ANSWER);
+    expect(errors).toEqual([[ErrorCode.INVALID_TOKEN, 407]]);
+    expect(named).toStrictEqual([reportedFor(UID)]);
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expectUnrecorded();
+  });
+
+  it("a CONNECT that carries Proxy-Authorization is judged by it, never by its uid: an expired token's 407 is reported with nothing beside its code, the lookup not called", async () => {
+    await startDeclaring();
+
+    const answer = await rawProxyExchange(
+      port,
+      connectTo(TARGET, `Proxy-Authorization: Bearer ${TOKENS.expired}\r\n`),
+    );
+
+    expect(headOf(answer)[0]).toBe("HTTP/1.1 407 Proxy Authentication Required");
+    expect(JSON.parse(answer.slice(answer.indexOf("\r\n\r\n") + 4))).toEqual(EXPIRED);
+    expect(errors).toEqual([[ErrorCode.TOKEN_EXPIRED, 407]]);
+    expect(named).toEqual([undefined]);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+    expect(charge).not.toHaveBeenCalled();
+  });
+
+  // A trusted socket exists on POSIX only (proxy.trusted-socket.test.ts).
+  it.skipIf(process.platform === "win32")(
+    "on a trusted socket a CONNECT that carries Proxy-Authorization is judged by it: an expired token's 407 is reported with nothing beside its code, the lookup not called",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "harpoc-uid-407-"));
+      try {
+        await startDeclaring();
+        const path = join(dir, "proxy-trusted.sock");
+        await proxy.listenTrustedSocket(path, CONSUMER, PATTERNS);
+
+        const answer = await rawProxyExchange(
+          path,
+          connectTo(TARGET, `Proxy-Authorization: Bearer ${TOKENS.expired}\r\n`),
+        );
+
+        expect(headOf(answer)[0]).toBe("HTTP/1.1 407 Proxy Authentication Required");
+        expect(JSON.parse(answer.slice(answer.indexOf("\r\n\r\n") + 4))).toEqual(EXPIRED);
+        expect(errors).toEqual([[ErrorCode.TOKEN_EXPIRED, 407]]);
+        expect(named).toEqual([undefined]);
+        expect(lookup).not.toHaveBeenCalled();
+        expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+        expect(charge).not.toHaveBeenCalled();
+      } finally {
+        await proxy.close();
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      }
+    },
+  );
 });
 
 describe("the engine's gate on the uid's tunnel", () => {
@@ -487,8 +706,27 @@ describe("the engine's gate on the uid's tunnel", () => {
     expect(double.auditProxyRefusal.mock.calls).toEqual([
       [TRUSTED, `CONNECT ${authority()}`, ErrorCode.AGENT_INACTIVE],
     ]);
+    expect(named).toEqual([{ operation: `CONNECT ${authority()}`, ...CONSUMER_REPORTED }]);
     expect(charge.mock.calls).toEqual([[BUDGET_KEY]]);
     expect(double.resolveForProxy).not.toHaveBeenCalled();
+  });
+
+  it("a raw fault of the gate at the CONNECT is the generic 500, reported with nothing beside its code", async () => {
+    await startProxy();
+    trust();
+    double.assertProxyConsumer.mockImplementation(() => {
+      throw new Error("not a refusal");
+    });
+
+    const answer = await headerless();
+
+    expect(answer.established.startsWith("HTTP/1.1 500 Internal Server Error\r\n")).toBe(true);
+    expect(JSON.parse(answer.body ?? "")).toEqual({
+      error: ErrorCode.INTERNAL_ERROR,
+      message: "Internal proxy error",
+    });
+    expect(errors).toEqual([[ErrorCode.INTERNAL_ERROR, 500]]);
+    expect(named).toEqual([undefined]);
   });
 
   it("an agent deactivated after its tunnel opened: the request inside it is 403 AGENT_INACTIVE after one row naming the request and one charge; nothing resolved or sent upstream", async () => {
@@ -507,7 +745,36 @@ describe("the engine's gate on the uid's tunnel", () => {
     expect(double.auditProxyRefusal.mock.calls).toEqual([
       [TRUSTED, `GET ${upstream.origin}`, ErrorCode.AGENT_INACTIVE],
     ]);
+    expect(named).toEqual([{ operation: `GET ${upstream.origin}`, ...CONSUMER_REPORTED }]);
     expect(charge.mock.calls).toEqual([[BUDGET_KEY]]);
+    expect(double.resolveForProxy).not.toHaveBeenCalled();
+    expect(upstream.seen).toHaveLength(0);
+  });
+
+  it("a handle outside the uid's patterns inside its tunnel is 403 ACCESS_DENIED in the uid's words, after one scope refusal row and one charge, reported with its handle; nothing resolved", async () => {
+    await startProxy();
+    trust();
+    const tunnel = await headerless();
+    expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+
+    const answer = await exchangeInTunnel(
+      tunnel.socket as TLSSocket,
+      `GET /v1/messages HTTP/1.1\r\nHost: ${authority()}\r\nx-api-key: harpoc:other-key\r\nConnection: close\r\n\r\n`,
+    );
+
+    expect(answer.startsWith("HTTP/1.1 403 ")).toBe(true);
+    expect(JSON.parse(answer.slice(answer.indexOf("\r\n\r\n") + 4))).toEqual(NOT_SERVED);
+    expect(double.auditScopeRefusal.mock.calls).toEqual([
+      [TRUSTED, `GET ${upstream.origin}/v1/messages`, "secret"],
+    ]);
+    expect(charge.mock.calls).toEqual([[BUDGET_KEY]]);
+    expect(named).toEqual([
+      {
+        operation: `GET ${upstream.origin}`,
+        ...CONSUMER_REPORTED,
+        handle: "secret://other-key",
+      },
+    ]);
     expect(double.resolveForProxy).not.toHaveBeenCalled();
     expect(upstream.seen).toHaveLength(0);
   });
@@ -737,7 +1004,7 @@ describe("the client's bytes and its end while the lookup is held (review focus 
   it("a client whose bytes behind the CONNECT reach the hold's mark, those read with the CONNECT itself counted, is closed unanswered — no gate, no tunnel, nothing reported", async () => {
     const written = Buffer.concat([
       Buffer.from(connectText()),
-      Buffer.alloc(getDefaultHighWaterMark(false), 0x61),
+      Buffer.alloc(PROXY_CONNECT_HOLD_BYTES, 0x61),
     ]);
     let proxySide: Socket | undefined;
     lookup.mockImplementation(async (socket) => {

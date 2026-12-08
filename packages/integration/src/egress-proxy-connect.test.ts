@@ -33,7 +33,9 @@ import { canon, expectAbsent } from "@harpoc/test-utils";
  * the host outside the constraints is the loopback name `localhost`, refused
  * before any resolution or contact. curl takes the token on stdin
  * (`--proxy-header @-`); git takes it as the Basic password of `http.proxy`
- * through `GIT_CONFIG_COUNT`, never argv. The plain-HTTP rows are
+ * through `GIT_CONFIG_COUNT`, never argv. Before the CA, a daemon with a blind-tunnel spec for the
+ * agent refuses a host that a secret the agent may use through the proxy is allowed for, and
+ * carries it once that secret's `proxy` is switched off (design § 5.6). The plain-HTTP rows are
  * `egress-proxy.test.ts`'s; this file holds the CONNECT ones.
  */
 
@@ -51,6 +53,19 @@ const OUTSIDE_HOST = "localhost";
 const PROXY_READY = /\[harpoc\] egress proxy listening on http:\/\/127\.0\.0\.1:(\d+)/;
 const CONNECT_READY =
   /\[harpoc\] egress proxy listening on http:\/\/127\.0\.0\.1:\d+.* — CONNECT for 1 host\(s\)/;
+const BLIND_READY = new RegExp(
+  `\\[harpoc\\] egress proxy listening on http://127\\.0\\.0\\.1:\\d+.* and blind tunnels for 1 agent \\(${AGENT}\\)`,
+);
+const BROKERED_SECRET = "brokered-cred";
+// Never decrypted on the CONNECT path: the engine reads the secret's policy alone.
+const BROKERED_VALUE = "egress-connect-brokered-pw-71c4";
+// A documentation address (RFC 5737, TEST-NET-3): the floor admits it and nothing answers on it.
+const BLIND_HOST = "203.0.113.5";
+const BLIND_OPERATION = `CONNECT ${BLIND_HOST}:443`;
+const BROKERED_LINE = new RegExp(
+  `^\\[harpoc\\] egress proxy: PROXY_CONNECT_DENIED CONNECT 203\\.0\\.113\\.5:443 principal=${AGENT} reason=brokered\\r?$`,
+  "m",
+);
 const SEED_README = `the fixture password is ${VALUE}\n`.repeat(16);
 const GIT_TRACE_VARIABLES = new Set(["GIT_TRACE", "GIT_TRACE_CURL", "GIT_CURL_VERBOSE"]);
 // An inherited proxy, bypass list or trust file would decide the rows instead of their own options.
@@ -325,7 +340,7 @@ describe.skipIf(GIT === null)(
       ) as AuditRow[];
     }
 
-    function startDaemon(withRuntimeDir: boolean, ready: RegExp) {
+    function startDaemon(withRuntimeDir: boolean, ready: RegExp, options: string[] = []) {
       return startCliServerOnFreePort(
         (port) => [
           "server",
@@ -336,6 +351,7 @@ describe.skipIf(GIT === null)(
           "--session",
           "memory",
           ...(withRuntimeDir ? ["--runtime-dir", runtimeDir] : []),
+          ...options,
         ],
         {
           vaultDir,
@@ -460,6 +476,106 @@ describe.skipIf(GIT === null)(
           "harpoc proxy ca init",
         );
         expect(fixture?.requests.length).toBe(0);
+      }, 60_000);
+    });
+
+    describe("before a CA is enrolled, with a blind-tunnel spec for the agent and a secret it may use through the proxy allowed for that host", () => {
+      let daemon: CliServer | undefined;
+      let proxyPort = 0;
+
+      const blindRows = async (event: string): Promise<AuditRow[]> =>
+        (await auditRows(event)).filter((r) => r.detail?.["operation"] === BLIND_OPERATION);
+
+      beforeAll(async () => {
+        await cli(["secret", "set", BROKERED_SECRET], `${BROKERED_VALUE}\n`);
+        await cli([
+          "secret",
+          "allow",
+          `secret://${BROKERED_SECRET}`,
+          "--url",
+          `https://${BLIND_HOST}/*`,
+          "--proxy",
+        ]);
+        await cli([
+          "policy",
+          "grant",
+          `secret://${BROKERED_SECRET}`,
+          "--principal-type",
+          "agent",
+          "--principal-id",
+          AGENT,
+          "--permissions",
+          "use",
+        ]);
+        const started = await startDaemon(false, BLIND_READY, [
+          "--proxy-pass-connect",
+          `agent=${AGENT},hosts=${BLIND_HOST}`,
+          "--proxy-head-timeout",
+          "1",
+        ]);
+        daemon = started.server;
+        proxyPort = started.port;
+      }, 60_000);
+
+      afterAll(async () => {
+        await daemon?.stop();
+        if (daemon !== undefined) outputs.push(daemon.stdoutSoFar(), daemon.stderrSoFar());
+      });
+
+      it("a CONNECT with the agent's token to a host its spec admits is refused 403 in the brokered words before any contact: one access.denied row, no proxy.pass row, no vault.read row of the agent, and the journal's line with reason=brokered", async () => {
+        const answer = await rawConnect(proxyPort, `${BLIND_HOST}:443`, {
+          "Proxy-Authorization": `Bearer ${useToken}`,
+        });
+        expectAbsent(answer.body, useToken);
+        expect(answer.status).toBe(403);
+        expect(JSON.parse(answer.body)).toEqual({
+          error: ErrorCode.PROXY_CONNECT_DENIED,
+          message: `CONNECT to ${BLIND_HOST}:443 is not carried as a blind tunnel: a secret the caller may use through the proxy is allowed for that host and no proxy CA name covers it (harpoc proxy ca init --name-constraints <host>…)`,
+        });
+        const refusals = await blindRows(AuditEventType.ACCESS_DENIED);
+        expect(refusals).toHaveLength(1);
+        expect(refusals[0]).toMatchObject({
+          secret_id: null,
+          principal_id: AGENT,
+          ip_address: "127.0.0.1",
+          success: false,
+          detail: {
+            operation: BLIND_OPERATION,
+            error: ErrorCode.PROXY_CONNECT_DENIED,
+            reason: "proxy",
+            interface: "proxy",
+          },
+        });
+        expect(await blindRows(AuditEventType.PROXY_PASS)).toHaveLength(0);
+        const agentReads = (await auditRows(AuditEventType.VAULT_READ)).filter(
+          (r) => r.principal_id === AGENT,
+        );
+        expect(agentReads).toHaveLength(0);
+        await (daemon as CliServer).waitForStderr(BROKERED_LINE);
+      }, 60_000);
+
+      it("after secret allow --no-proxy on the running daemon the next CONNECT passes the check: its proxy.pass row, then 502 PROXY_UPSTREAM_FAILED from a host nothing answers on", async () => {
+        await cli(["secret", "allow", `secret://${BROKERED_SECRET}`, "--no-proxy"]);
+        const answer = await rawConnect(proxyPort, `${BLIND_HOST}:443`, {
+          "Proxy-Authorization": `Bearer ${useToken}`,
+        });
+        expectAbsent(answer.body, useToken);
+        expect(answer.status).toBe(502);
+        const body = JSON.parse(answer.body) as { error: string; message: string };
+        expect(body.error).toBe(ErrorCode.PROXY_UPSTREAM_FAILED);
+        expect(body.message).toMatch(
+          /^Egress proxy upstream request failed(?: \([a-z]+\))?: https:\/\/203\.0\.113\.5$/,
+        );
+        const passes = await blindRows(AuditEventType.PROXY_PASS);
+        expect(passes).toHaveLength(1);
+        expect(passes[0]).toMatchObject({
+          secret_id: null,
+          principal_id: AGENT,
+          ip_address: "127.0.0.1",
+          success: true,
+        });
+        expect(passes[0]?.detail).toEqual({ operation: BLIND_OPERATION, interface: "proxy" });
+        expect(await blindRows(AuditEventType.ACCESS_DENIED)).toHaveLength(1);
       }, 60_000);
     });
 
@@ -626,7 +742,9 @@ describe.skipIf(GIT === null)(
           (r) => r.headers.authorization === undefined,
         );
         expect(probes.length).toBeGreaterThan(0);
-        const rows = await auditRows(AuditEventType.PROXY_PASS);
+        const rows = (await auditRows(AuditEventType.PROXY_PASS)).filter(
+          (r) => r.detail?.["operation"] !== BLIND_OPERATION,
+        );
         expect(rows.map((r) => String(r.detail?.["operation"])).sort()).toEqual(
           probes.map((r) => `${r.method} https://${fixtureHost()}`).sort(),
         );
@@ -647,7 +765,7 @@ describe.skipIf(GIT === null)(
         const rowsBefore = (await auditRows(AuditEventType.SECRET_USE)).length;
         const proxyRefusals = async (): Promise<AuditRow[]> =>
           (await auditRows(AuditEventType.ACCESS_DENIED)).filter(
-            (r) => r.detail?.["reason"] === "proxy",
+            (r) => r.detail?.["reason"] === "proxy" && r.detail?.["operation"] !== BLIND_OPERATION,
           );
         expect(await proxyRefusals()).toHaveLength(0);
         const authority = `${OUTSIDE_HOST}:${fixturePort()}`;
@@ -842,6 +960,7 @@ describe.skipIf(GIT === null)(
         ];
         for (const text of swept) {
           expectAbsent(text, VALUE, "a swept output");
+          expectAbsent(text, BROKERED_VALUE, "a swept output");
           expectAbsent(text, useToken, "a swept output");
           for (const needle of PRIVATE_KEY_NEEDLES)
             expectAbsent(canon(text), needle, "a swept output");

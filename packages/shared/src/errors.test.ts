@@ -1230,15 +1230,48 @@ describe("factory methods", () => {
     ["::1", 443, "CONNECT to [::1]:443"],
     ["[::1]", 443, "CONNECT to [::1]:443"],
   ] as const)(
-    "proxyConnectDenied(%s, %d) maps to 403 and names the host and port alone",
+    "proxyConnectDenied(%s, %d, ca) maps to 403 and names the host and port alone",
     (host, port, head) => {
-      const err = VaultError.proxyConnectDenied(host, port);
+      const err = VaultError.proxyConnectDenied(host, port, "ca");
       expect(err.code).toBe(ErrorCode.PROXY_CONNECT_DENIED);
       expect(err.statusCode).toBe(403);
       expect(err.message).toBe(
         `${head} is outside the proxy CA's name constraints (harpoc proxy ca init --name-constraints <host>…)`,
       );
       expect(err.details).toBeUndefined();
+    },
+  );
+
+  it.each([
+    [
+      "ca",
+      "is outside the proxy CA's name constraints (harpoc proxy ca init --name-constraints <host>…)",
+    ],
+    [
+      "spec",
+      "is neither a name of a loaded proxy CA nor among the caller's --proxy-pass-connect hosts (a wildcard admits names alone; an address and a port other than 443 need their own entry)",
+    ],
+    [
+      "no_ca",
+      "is not served: no proxy CA is loaded and no --proxy-pass-connect spec names the caller",
+    ],
+    [
+      "brokered",
+      "is not carried as a blind tunnel: a secret the caller may use through the proxy is allowed for that host and no proxy CA name covers it (harpoc proxy ca init --name-constraints <host>…)",
+    ],
+  ] as const)(
+    "proxyConnectDenied(…, %s) is 403 PROXY_CONNECT_DENIED with its reason's own text after the authority",
+    (reason, text) => {
+      for (const [host, authority] of [
+        ["example.com", "example.com:443"],
+        ["2001:db8::1", "[2001:db8::1]:443"],
+      ] as const) {
+        const err = VaultError.proxyConnectDenied(host, 443, reason);
+        expect(err.code).toBe(ErrorCode.PROXY_CONNECT_DENIED);
+        expect(err.statusCode).toBe(403);
+        expect(err.message).toBe(`CONNECT to ${authority} ${text}`);
+        expect(err.details).toBeUndefined();
+      }
     },
   );
 

@@ -52,19 +52,23 @@ export interface ProxyCaWiring {
 
 /**
  * The engine's one load, shaped for the daemon; undefined when the vault holds no CA, and when
- * it holds an expired one: the line on stderr, the daemon started without CONNECT.
+ * it holds an expired one: the line on stderr, the daemon started intercepting no host — a CONNECT
+ * then answers 501, or beside a `--proxy-pass-connect` spec (`blindTunnels`) is served as a blind
+ * tunnel where the caller's spec admits it and a brokered host is refused.
  */
-export async function loadProxyCaWiring(engine: {
-  loadProxyCa(): Promise<ProxyCaMaterial | null>;
-}): Promise<ProxyCaWiring | undefined> {
+export async function loadProxyCaWiring(
+  engine: { loadProxyCa(): Promise<ProxyCaMaterial | null> },
+  blindTunnels: boolean,
+): Promise<ProxyCaWiring | undefined> {
   let material: ProxyCaMaterial | null;
   try {
     material = await engine.loadProxyCa();
   } catch (err) {
     if (!(err instanceof VaultError) || err.code !== ErrorCode.CERT_EXPIRED) throw err;
     const expiredAt = EXPIRED_AT.exec(err.message)?.[1] ?? "<unknown>";
+    const served = blindTunnels ? "; blind tunnels stay served, a brokered host is refused" : "";
     console.error(
-      `[harpoc] Harpoc CA expired at ${expiredAt} — CONNECT disabled until harpoc proxy ca init --force`,
+      `[harpoc] Harpoc CA expired at ${expiredAt} — no host is intercepted until harpoc proxy ca init --force${served}`,
     );
     return undefined;
   }

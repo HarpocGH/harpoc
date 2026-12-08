@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { ErrorCode } from "@harpoc/shared";
 import type { VaultError } from "@harpoc/shared";
 import { expectAbsent } from "@harpoc/test-utils";
-import type { EgressProxy, EgressProxyOptions } from "./proxy.js";
+import type { EgressProxy, EgressProxyOptions, ProxyReported } from "./proxy.js";
 import { createEgressProxy } from "./proxy.js";
 import {
   SECRET_VALUE,
@@ -31,6 +31,8 @@ let double: EngineDouble;
 let proxy: EgressProxy;
 let port: number;
 let reported: [VaultError, number][];
+/** Each report's object, in the order of `reported`. */
+let named: (ProxyReported | undefined)[];
 
 beforeAll(async () => {
   upstream = await startUpstream();
@@ -43,9 +45,13 @@ afterAll(async () => {
 async function startProxy(extra: Partial<EgressProxyOptions> = {}): Promise<void> {
   double = engineDouble();
   reported = [];
+  named = [];
   proxy = createEgressProxy({
     engine: double.engine,
-    onError: (err, status) => reported.push([err, status]),
+    onError: (err, status, object) => {
+      reported.push([err, status]);
+      named.push(object);
+    },
     ...extra,
   });
   port = (await proxy.listenTcp(0, "127.0.0.1")).port;
@@ -167,7 +173,7 @@ describe("a brokered body the upstream cuts after its head", () => {
     ]);
   });
 
-  it("its socket destroyed mid-body: the same outcome, onError once", async () => {
+  it("its socket destroyed mid-body: the same outcome, onError once, naming the request and its handle", async () => {
     const upstreamSide = holdAfterFirstChunk();
 
     const reply = await streamThroughProxy(BROKERED, () => upstreamSide.cut());
@@ -180,6 +186,14 @@ describe("a brokered body the upstream cuts after its head", () => {
       [{ status: 200, error: "PROXY_UPSTREAM_FAILED", sanitized: false }],
     ]);
     expect(reportedAs()).toEqual([[ErrorCode.PROXY_UPSTREAM_FAILED, 502]]);
+    expect(named).toEqual([
+      {
+        operation: `GET ${upstream.origin}`,
+        principal: "agent-a",
+        tokenless: false,
+        handle: "secret://gh-pat",
+      },
+    ]);
   });
 
   it.each([
@@ -220,7 +234,7 @@ describe.skipIf(!CAN_SET_DEFAULT_CA)(
       restore();
     });
 
-    it("onError hears of it once; no lease, and the cut adds no row to the succeeded proxy.pass row written before it", async () => {
+    it("onError hears of it once, naming the request and no handle; no lease, and the cut adds no row to the succeeded proxy.pass row written before it", async () => {
       const upstreamSide = holdAfterFirstChunk();
 
       const reply = await streamThroughProxy(PASS_THROUGH, () => upstreamSide.cut());
@@ -231,6 +245,9 @@ describe.skipIf(!CAN_SET_DEFAULT_CA)(
       expect(reply.complete).toBe(false);
       expect(double.resolveForProxy).not.toHaveBeenCalled();
       expect(reportedAs()).toEqual([[ErrorCode.PROXY_UPSTREAM_FAILED, 502]]);
+      expect(named).toEqual([
+        { operation: `GET ${upstream.origin}`, principal: "agent-a", tokenless: false },
+      ]);
       expect(double.auditProxyPass.mock.calls).toEqual([
         [expect.objectContaining({ principal_id: "agent-a" }), `GET ${upstream.origin}`, undefined],
       ]);

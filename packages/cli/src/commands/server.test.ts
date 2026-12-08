@@ -18,7 +18,7 @@ import { Command } from "commander";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { Mock } from "vitest";
 import { ErrorCode, VaultError, assertBindAllowed } from "@harpoc/shared";
-import type { ProxyServed } from "@harpoc/egress-proxy";
+import type { ProxyReported, ProxyServed } from "@harpoc/egress-proxy";
 
 const MARKER = "zq-foreign-text-marker";
 
@@ -128,6 +128,12 @@ const {
 }));
 
 // ── Module mocks ───────────────────────────────────────────────────
+
+const { BUILD_NAME } = vi.hoisted(() => ({ BUILD_NAME: "1.5.0+0123456789ab.modified" }));
+
+vi.mock("../utils/build-stamp.js", () => ({
+  buildName: vi.fn(() => BUILD_NAME),
+}));
 
 vi.mock("../utils/vault-loader.js", () => ({
   resolveVaultDir: vi.fn().mockReturnValue("/mock/.harpoc"),
@@ -280,9 +286,11 @@ function stubPlatform(value: NodeJS.Platform): void {
   Object.defineProperty(process, "platform", { value, configurable: true });
 }
 
+/** The build's line, the first a start prints, once its options have passed and before the vault opens. */
+const BUILD_LINE = `[harpoc] harpoc ${BUILD_NAME}`;
 /** The memory session's line, printed once the engine opens. */
 const MEMORY_SESSION =
-  "[harpoc] memory session: the vault stays unlocked in this process alone (no session file, no idle seal) until POST /api/v1/vault/lock or SIGTERM";
+  "[harpoc] memory session: the vault stays unlocked in this process alone (no session file of its own, no idle seal; an expired session file in the vault directory is erased every 30 seconds) until POST /api/v1/vault/lock or SIGTERM";
 const CA_KEY_BODY = "fixturecaKEYbody";
 
 // ── Tests ──────────────────────────────────────────────────────────
@@ -669,6 +677,50 @@ describe("server start", () => {
     expect(readLaunchTokenFile).toHaveBeenCalledWith("./-launch-token");
   });
 
+  // ── The build's line ───────────────────────────────────────────
+
+  describe("the build's line", () => {
+    afterEach(() => {
+      mockUnlockKeySource.readUnlockKeyFile.mockReset();
+    });
+
+    it("is the first line, printed once the options have passed and before the vault opens", async () => {
+      const { buildName } = await import("../utils/build-stamp.js");
+      const { loadUnlockedEngine } = await import("../utils/vault-loader.js");
+
+      await run(["--session", "memory", "--rest"]);
+
+      expect(vi.mocked(buildName).mock.calls).toEqual([[]]);
+      expect(spies.errorSpy.mock.calls).toEqual([[BUILD_LINE], [MEMORY_SESSION]]);
+      const [named] = spies.errorSpy.mock.invocationCallOrder;
+      const [opened] = vi.mocked(loadUnlockedEngine).mock.invocationCallOrder;
+      expect(named as number).toBeLessThan(opened as number);
+    });
+
+    it.each<[string, string[], () => void, string]>([
+      ["an option's refusal", ["--rest", "--port", "0"], () => {}, "Invalid port"],
+      [
+        "the unlock key file's refusal",
+        ["--session", "memory", "--rest", "--unlock-key-file", "/etc/harpoc/missing.key"],
+        () => {
+          mockUnlockKeySource.readUnlockKeyFile.mockRejectedValue(
+            VaultError.invalidInput("--unlock-key-file: /etc/harpoc/missing.key cannot be read"),
+          );
+        },
+        "Error: [INVALID_INPUT] --unlock-key-file: /etc/harpoc/missing.key cannot be read",
+      ],
+    ])("is not printed where %s ends the start", async (_label, argv, arrange, refusal) => {
+      const { buildName } = await import("../utils/build-stamp.js");
+      arrange();
+
+      await expect(run(argv)).rejects.toThrow("process.exit");
+
+      expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+      expect(spies.errorSpy.mock.calls).toEqual([[expect.stringContaining(refusal)]]);
+      expect(buildName).not.toHaveBeenCalled();
+    });
+  });
+
   // ── HARPOC_TOKEN environment variable ───────────────────────────
 
   describe("HARPOC_TOKEN environment variable", () => {
@@ -935,14 +987,14 @@ describe("server start", () => {
       onSpy.mockRestore();
     });
 
-    it("the proxy's onError names a refused CONNECT's target after its code; a 407 TOKEN_EXPIRED prints its code, a 407 INVALID_TOKEN nothing", async () => {
+    it("the proxy's onError names a denied CONNECT's operation whole, its principal and its reason after its code; a 407 TOKEN_EXPIRED prints its code, a 407 INVALID_TOKEN without a uid nothing", async () => {
       const { createEgressProxy } = await import("@harpoc/egress-proxy");
 
       await run(["--session", "memory", "--proxy"]);
       const onError = vi.mocked(createEgressProxy).mock.calls[0]?.[0].onError as (
         err: VaultError,
         status: number,
-        target?: string,
+        reported?: ProxyReported,
       ) => void;
       spies.errorSpy.mockClear();
       onError(
@@ -951,15 +1003,192 @@ describe("server start", () => {
           "CONNECT to evil.example:443 is not permitted",
         ),
         403,
-        "evil.example:443",
+        {
+          operation: "CONNECT evil.example:443",
+          principal: "agent1",
+          tokenless: false,
+          reason: "ca",
+        },
       );
       onError(new VaultError(ErrorCode.INVALID_TOKEN, "Missing Proxy-Authorization header"), 407);
       onError(VaultError.tokenExpired(), 407);
 
       expect(spies.errorSpy.mock.calls).toEqual([
-        ["[harpoc] egress proxy: PROXY_CONNECT_DENIED evil.example:443"],
+        [
+          "[harpoc] egress proxy: PROXY_CONNECT_DENIED CONNECT evil.example:443 principal=agent1 reason=ca",
+        ],
         ["[harpoc] egress proxy: TOKEN_EXPIRED"],
       ]);
+    });
+
+    describe("the refusal line", () => {
+      type RefusalHook = (err: VaultError, status: number, reported?: ProxyReported) => void;
+
+      /** The proxy's onError of a start with `argv` beside `--session memory --proxy`, stderr cleared. */
+      async function refusalHook(...argv: string[]): Promise<RefusalHook> {
+        const { createEgressProxy } = await import("@harpoc/egress-proxy");
+        await run(["--session", "memory", "--proxy", ...argv]);
+        spies.errorSpy.mockClear();
+        return vi.mocked(createEgressProxy).mock.calls[0]?.[0].onError as RefusalHook;
+      }
+
+      const BROKERED: ProxyReported = {
+        operation: "GET https://api.example.com",
+        principal: "a",
+        tokenless: true,
+        handle: "secret://k",
+      };
+
+      it.each<{
+        label: string;
+        code: ErrorCode;
+        status: number;
+        reported: ProxyReported | undefined;
+        line: string;
+      }>([
+        {
+          label: "a code alone",
+          code: ErrorCode.URL_NOT_ALLOWED,
+          status: 403,
+          reported: undefined,
+          line: "URL_NOT_ALLOWED",
+        },
+        {
+          label:
+            "the operation, the principal and the tokenless mark, the handle not without --proxy-log",
+          code: ErrorCode.ACCESS_DENIED,
+          status: 403,
+          reported: BROKERED,
+          line: "ACCESS_DENIED GET https://api.example.com principal=a tokenless",
+        },
+        {
+          label: "a principal whose id is no agent name as -",
+          code: ErrorCode.ACCESS_DENIED,
+          status: 403,
+          reported: { operation: "GET https://api.example.com", principal: null, tokenless: false },
+          line: "ACCESS_DENIED GET https://api.example.com principal=-",
+        },
+        {
+          label: "the limit a 429 met",
+          code: ErrorCode.RATE_LIMIT_EXCEEDED,
+          status: 429,
+          reported: {
+            operation: "CONNECT r.example:443",
+            principal: "a",
+            tokenless: false,
+            limit: "tunnels",
+          },
+          line: "RATE_LIMIT_EXCEEDED CONNECT r.example:443 principal=a limit=tunnels",
+        },
+        {
+          label: "the budget's trip: the principal and its limit, no operation",
+          code: ErrorCode.RATE_LIMIT_EXCEEDED,
+          status: 429,
+          reported: { principal: "a", tokenless: false, limit: "refusals" },
+          line: "RATE_LIMIT_EXCEEDED principal=a limit=refusals",
+        },
+        {
+          label: "a denied CONNECT's reason before the tokenless mark",
+          code: ErrorCode.PROXY_CONNECT_DENIED,
+          status: 403,
+          reported: {
+            operation: "CONNECT a.example:443",
+            principal: "a",
+            tokenless: true,
+            reason: "brokered",
+          },
+          line: "PROXY_CONNECT_DENIED CONNECT a.example:443 principal=a reason=brokered tokenless",
+        },
+        {
+          label: "a 407 INVALID_TOKEN whose report carries the kernel's uid",
+          code: ErrorCode.INVALID_TOKEN,
+          status: 407,
+          reported: { operation: "CONNECT a.example:443", uid: 1001 },
+          line: "INVALID_TOKEN CONNECT a.example:443 uid=1001",
+        },
+        {
+          label: "a 407 INVALID_TOKEN whose lookup named no uid as -",
+          code: ErrorCode.INVALID_TOKEN,
+          status: 407,
+          reported: { operation: "CONNECT a.example:443", uid: null },
+          line: "INVALID_TOKEN CONNECT a.example:443 uid=-",
+        },
+        {
+          label: "a 407 INVALID_TOKEN whose target did not parse: the uid alone",
+          code: ErrorCode.INVALID_TOKEN,
+          status: 407,
+          reported: { uid: 1001 },
+          line: "INVALID_TOKEN uid=1001",
+        },
+        {
+          label: "a malformed credential's 401 INVALID_TOKEN: its code",
+          code: ErrorCode.INVALID_TOKEN,
+          status: 401,
+          reported: undefined,
+          line: "INVALID_TOKEN",
+        },
+      ])("prints $label", async ({ code, status, reported, line }) => {
+        const onError = await refusalHook();
+
+        onError(new VaultError(code, "a message that names a value"), status, reported);
+
+        expect(spies.errorSpy.mock.calls).toEqual([[`[harpoc] egress proxy: ${line}`]]);
+      });
+
+      it("with --proxy-log prints the refused handle as secret= before the tokenless mark", async () => {
+        const onError = await refusalHook("--proxy-log");
+
+        onError(new VaultError(ErrorCode.ACCESS_DENIED, "a message"), 403, BROKERED);
+
+        expect(spies.errorSpy.mock.calls).toEqual([
+          [
+            "[harpoc] egress proxy: ACCESS_DENIED GET https://api.example.com principal=a secret=secret://k tokenless",
+          ],
+        ]);
+      });
+
+      it("a 407 INVALID_TOKEN whose report carries no uid prints nothing, an operation beside it or not", async () => {
+        const onError = await refusalHook();
+
+        onError(
+          new VaultError(ErrorCode.INVALID_TOKEN, "Missing Proxy-Authorization header"),
+          407,
+          {
+            operation: "CONNECT a.example:443",
+          },
+        );
+        onError(new VaultError(ErrorCode.INVALID_TOKEN, "Missing Proxy-Authorization header"), 407);
+
+        expect(spies.errorSpy).not.toHaveBeenCalled();
+      });
+
+      it("prints nothing once the stop began, whatever the report carries", async () => {
+        const onSpy = vi.spyOn(process, "on");
+        spies.exitSpy.mockImplementation(() => undefined as never);
+        const onError = await refusalHook("--proxy-log");
+
+        const sigtermCall = onSpy.mock.calls.find((call) => call[0] === "SIGTERM");
+        (sigtermCall?.[1] as () => void)();
+        await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalledWith(0));
+        spies.errorSpy.mockClear();
+        onError(
+          new VaultError(ErrorCode.INVALID_TOKEN, "Missing Proxy-Authorization header"),
+          407,
+          {
+            operation: "CONNECT a.example:443",
+            uid: 1001,
+          },
+        );
+        onError(new VaultError(ErrorCode.ACCESS_DENIED, "a message"), 403, BROKERED);
+        onError(new VaultError(ErrorCode.RATE_LIMIT_EXCEEDED, "a message"), 429, {
+          principal: "a",
+          tokenless: false,
+          limit: "refusals",
+        });
+
+        expect(spies.errorSpy).not.toHaveBeenCalled();
+        onSpy.mockRestore();
+      });
     });
 
     describe("--proxy-log", () => {
@@ -1342,6 +1571,7 @@ describe("server start", () => {
         expect(spies.exitSpy.mock.calls).toEqual([[1]]);
         expect(unhandled.mock.calls.map(([reason]) => reason)).toEqual([new Error("process.exit")]);
         expect(spies.errorSpy.mock.calls).toEqual([
+          [BUILD_LINE],
           [MEMORY_SESSION],
           ["[harpoc] MCP server (Streamable HTTP) listening on http://127.0.0.1:3001/mcp"],
           ["[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: no --runtime-dir)"],
@@ -1418,6 +1648,7 @@ describe("server start", () => {
 
         expectAbsent(spies.stderr(), marker);
         expect(spies.errorSpy.mock.calls).toEqual([
+          [BUILD_LINE],
           [MEMORY_SESSION],
           ["[harpoc] MCP server (Streamable HTTP) listening on http://127.0.0.1:3001/mcp"],
           ["[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: no --runtime-dir)"],
@@ -1465,6 +1696,7 @@ describe("server start", () => {
 
       expect(spies.exitSpy.mock.calls).toEqual([[0]]);
       expect(spies.errorSpy.mock.calls).toEqual([
+        [BUILD_LINE],
         [MEMORY_SESSION],
         ["[harpoc] MCP server (Streamable HTTP) listening on http://127.0.0.1:3001/mcp"],
         ["[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: no --runtime-dir)"],
@@ -1505,6 +1737,7 @@ describe("server start", () => {
 
       expect(spies.exitSpy.mock.calls).toEqual([[1]]);
       expect(spies.errorSpy.mock.calls).toEqual([
+        [BUILD_LINE],
         [MEMORY_SESSION],
         ["[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: no --runtime-dir)"],
         ["Error: [INTERNAL_ERROR] REST API: the listener on 127.0.0.1:3000 failed (ENOBUFS)"],
@@ -1568,6 +1801,7 @@ describe("server start", () => {
         expect(spies.exitSpy.mock.calls).toEqual([[1]]);
         expect(unhandled.mock.calls.map(([reason]) => reason)).toEqual([new Error("process.exit")]);
         expect(spies.errorSpy.mock.calls).toEqual([
+          [BUILD_LINE],
           [MEMORY_SESSION],
           ["[harpoc] MCP server (Streamable HTTP) listening on http://127.0.0.1:3001/mcp"],
           ["[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: no --runtime-dir)"],
@@ -1611,6 +1845,7 @@ describe("server start", () => {
         expect(spies.exitSpy.mock.calls).toEqual([[1]]);
         expect(unhandled.mock.calls.map(([reason]) => reason)).toEqual([new Error("process.exit")]);
         expect(spies.errorSpy.mock.calls).toEqual([
+          [BUILD_LINE],
           [MEMORY_SESSION],
           ["[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: no --runtime-dir)"],
           ["Error: [INTERNAL_ERROR] Egress proxy: the listener on 127.0.0.1:3128 failed (ENOBUFS)"],
@@ -1681,6 +1916,7 @@ describe("server start", () => {
         expect(sockets).toHaveLength(2);
         expect(sockets[1] as number).toBeLessThan(trusted as number);
         expect(spies.errorSpy.mock.calls).toEqual([
+          [BUILD_LINE],
           [MEMORY_SESSION],
           [`${PROXY_LINE} and 1 trusted socket (<consumer>/proxy-trusted.sock)`],
         ]);
@@ -1697,6 +1933,7 @@ describe("server start", () => {
           [join(dir, "agent1", "proxy-trusted.sock"), "agent1", ["api-key"]],
         ]);
         expect(spies.errorSpy.mock.calls).toEqual([
+          [BUILD_LINE],
           [MEMORY_SESSION],
           [`${PROXY_LINE} and 2 trusted sockets (<consumer>/proxy-trusted.sock)`],
         ]);
@@ -1711,7 +1948,7 @@ describe("server start", () => {
         expect(mockEgressProxy.listenSocket).toHaveBeenCalledTimes(2);
         expect(mockEgressProxy.listenTrustedSocket).not.toHaveBeenCalled();
         expect(trustedProxySockets).not.toHaveBeenCalled();
-        expect(spies.errorSpy.mock.calls).toEqual([[MEMORY_SESSION], [PROXY_LINE]]);
+        expect(spies.errorSpy.mock.calls).toEqual([[BUILD_LINE], [MEMORY_SESSION], [PROXY_LINE]]);
       });
 
       it.each([
@@ -1840,6 +2077,7 @@ describe("server start", () => {
         await expect(start(SPEC, "agent=agent2,secrets=db-*")).rejects.toThrow("process.exit");
         expect(spies.exitSpy.mock.calls).toEqual([[1]]);
         expect(spies.errorSpy.mock.calls).toEqual([
+          [BUILD_LINE],
           [MEMORY_SESSION],
           [`Error: [INVALID_INPUT] Egress proxy socket: ${refused} exists and is not a socket`],
         ]);
@@ -2005,6 +2243,7 @@ describe("server start", () => {
         const [loaded] = vi.mocked(loadUnlockedEngine).mock.invocationCallOrder;
         expect(opened as number).toBeLessThan(loaded as number);
         expect(spies.errorSpy.mock.calls).toEqual([
+          [BUILD_LINE],
           [MEMORY_SESSION],
           [`${PROXY_LINE} and 1 trusted uid (agent1)`],
         ]);
@@ -2038,11 +2277,46 @@ describe("server start", () => {
           [1001, "agent1", ["api-key"]],
         ]);
         expect(spies.errorSpy.mock.calls).toEqual([
+          [BUILD_LINE],
           [MEMORY_SESSION],
           [
             "[harpoc] egress proxy listening on http://127.0.0.1:3128 and 1 consumer socket (<consumer>/proxy.sock) and 1 trusted socket (<consumer>/proxy-trusted.sock) and 2 trusted uids (agent2, agent1)",
           ],
         ]);
+      });
+
+      it("beside a blind-tunnel spec and the Harpoc CA the start line names the trusted uid, then the blind tunnels, then CONNECT", async () => {
+        stubHost();
+        mockEngine.loadProxyCa.mockResolvedValue({
+          certPem:
+            "-----BEGIN CERTIFICATE-----\nMIIBfixtureINTERMEDIATE\n-----END CERTIFICATE-----\n",
+          keyPem: Buffer.from("fixture key bytes", "utf8"),
+          rootPem: "-----BEGIN CERTIFICATE-----\nMIIBfixtureROOT\n-----END CERTIFICATE-----\n",
+          hosts: ["api.github.com"],
+          unconstrained: false,
+          notAfter: Date.UTC(2036, 10, 6, 10, 33, 14),
+          fingerprint256:
+            "AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89",
+        });
+        try {
+          await run([
+            "--session",
+            "memory",
+            "--proxy",
+            "--proxy-trust-uid",
+            SPEC,
+            "--proxy-pass-connect",
+            "agent=agent2,hosts=*",
+          ]);
+        } finally {
+          mockEngine.loadProxyCa.mockReset();
+          mockEngine.loadProxyCa.mockResolvedValue(null);
+        }
+
+        expect(spies.errorSpy.mock.calls.at(-1)).toEqual([
+          `${PROXY_LINE} and 1 trusted uid (agent1) and blind tunnels for 1 agent (agent2) — CONNECT for 1 host(s) (Harpoc CA SHA-256 AB:CD:EF:01:23:45:67:89…)`,
+        ]);
+        expect(spies.exitSpy).not.toHaveBeenCalled();
       });
 
       it("without --proxy is refused INVALID_INPUT before the host is read and the vault opens", async () => {
@@ -2171,6 +2445,45 @@ describe("server start", () => {
         expect(mockEgressProxy.trustPeerUid.mock.calls).toEqual([[231072, "agent1", ["a"]]]);
       });
 
+      it("an /etc/subuid line that does not read as <name>:<start>:<count> refuses INVALID_INPUT naming its number, never its text, before the vault opens", async () => {
+        stubHost({ subuid: "dev:100000:65536\ngarbage\nharpoc:165536:65536\n" });
+
+        await refusedBeforeTheVault(
+          [
+            "--session",
+            "memory",
+            "--proxy",
+            "--proxy-trust-uid",
+            "agent=agent1,uid=231072,secrets=a",
+          ],
+          "Error: [INVALID_INPUT] --proxy-trust-uid: /etc/subuid holds a line that cannot be read (line 2)",
+        );
+      });
+
+      it("a blank line and the last line feed of /etc/subuid are no unreadable line: the uid past both ranges is served", async () => {
+        stubHost({ subuid: "dev:100000:65536\n\n  \nharpoc:165536:65536\n" });
+
+        await start("agent=agent1,uid=231072,secrets=a");
+
+        expect(mockEgressProxy.trustPeerUid.mock.calls).toEqual([[231072, "agent1", ["a"]]]);
+        expect(spies.exitSpy).not.toHaveBeenCalled();
+      });
+
+      it("the range after a blank line of /etc/subuid is read: a uid in it refused", async () => {
+        stubHost({ subuid: "dev:100000:65536\n\nharpoc:165536:65536\n" });
+
+        await refusedBeforeTheVault(
+          [
+            "--session",
+            "memory",
+            "--proxy",
+            "--proxy-trust-uid",
+            "agent=agent1,uid=231071,secrets=a",
+          ],
+          "Error: [INVALID_INPUT] --proxy-trust-uid: uid 231071 lies in a subordinate range of /etc/subuid",
+        );
+      });
+
       it.each([
         { code: "EACCES", named: "EACCES" },
         { code: "EFOREIGN", named: "unknown error" },
@@ -2224,7 +2537,7 @@ describe("server start", () => {
         },
       );
 
-      it("SIGTERM: the proxy's row, then one tokenless server.stop row naming the TCP listener's port and the consumer of each trusted uid, before the proxy's close(); destroy last", async () => {
+      it("SIGTERM: the proxy's row, then one tokenless server.stop row naming the TCP listener's port, the consumer and the uid of each trusted uid, before the proxy's close(); destroy last", async () => {
         const onSpy = vi.spyOn(process, "on");
         spies.exitSpy.mockImplementation(() => undefined as never);
         stubHost();
@@ -2234,18 +2547,18 @@ describe("server start", () => {
         (sigtermCall?.[1] as () => void)();
         await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalledWith(0));
 
-        const row = (consumer?: string) => ({
+        const row = (trusted?: { consumer: string; uid: number }) => ({
           transport: "proxy",
-          tokenless: consumer !== undefined,
+          tokenless: trusted !== undefined,
           port: 3128,
-          ...(consumer === undefined ? {} : { consumer }),
+          ...trusted,
           uptimeMs: expect.any(Number),
           trigger: "SIGTERM",
         });
-        expect(mockEngine.auditServerStop.mock.calls).toEqual([
+        expect(mockEngine.auditServerStop.mock.calls).toStrictEqual([
           [row()],
-          [row("agent1")],
-          [row("agent2")],
+          [row({ consumer: "agent1", uid: 1001 })],
+          [row({ consumer: "agent2", uid: 1002 })],
         ]);
         const rows = mockEngine.auditServerStop.mock.invocationCallOrder;
         const close = mockEgressProxy.close.mock.invocationCallOrder[0] as number;
@@ -2256,7 +2569,7 @@ describe("server start", () => {
         onSpy.mockRestore();
       });
 
-      it("a uid the proxy refuses after the first: the proxy's and the first uid's start_failed rows before the close, none for the refused one; the refusal alone, exit 1", async () => {
+      it("a uid the proxy refuses after the first: the proxy's and the first uid's start_failed rows before the close, the first naming its uid, none for the refused one; the refusal alone, exit 1", async () => {
         stubHost();
         mockEgressProxy.trustPeerUid
           .mockImplementationOnce(() => undefined)
@@ -2267,6 +2580,7 @@ describe("server start", () => {
         await expect(start(SPEC, SECOND)).rejects.toThrow("process.exit");
         expect(spies.exitSpy.mock.calls).toEqual([[1]]);
         expect(spies.errorSpy.mock.calls).toEqual([
+          [BUILD_LINE],
           [MEMORY_SESSION],
           ["Error: [INVALID_INPUT] Egress proxy: the proxy is closed: uid 1002"],
         ]);
@@ -2287,6 +2601,7 @@ describe("server start", () => {
               tokenless: true,
               port: 3128,
               consumer: "agent1",
+              uid: 1001,
               uptimeMs: expect.any(Number),
               trigger: "start_failed",
             },
@@ -2301,7 +2616,7 @@ describe("server start", () => {
     });
 
     describe("--proxy-pass-connect", () => {
-      it("hands the proxy every spec's agent and entries as passConnect, in the specs' order; the start line unchanged", async () => {
+      it("hands the proxy every spec's agent, entries and limits as passConnect, in the specs' order; the start line names both agents' blind tunnels", async () => {
         const { createEgressProxy } = await import("@harpoc/egress-proxy");
 
         await run([
@@ -2309,31 +2624,70 @@ describe("server start", () => {
           "memory",
           "--proxy",
           "--proxy-pass-connect",
-          "agent=agent1,hosts=api.example.com+*.example.org:8443",
+          "agent=agent1,hosts=api.example.com+*.example.org:8443,tunnels=128,rate=600",
           "--proxy-pass-connect",
           "agent=agent2,hosts=*",
         ]);
 
-        expect(createEgressProxy).toHaveBeenCalledWith({
-          engine: mockEngine,
-          onListenerError: expect.any(Function),
-          onError: expect.any(Function),
-          passConnect: [
+        expect(vi.mocked(createEgressProxy).mock.calls).toStrictEqual([
+          [
             {
-              agent: "agent1",
-              entries: [
-                { host: "api.example.com", port: 443 },
-                { host: "*.example.org", port: 8443 },
+              engine: mockEngine,
+              onListenerError: expect.any(Function),
+              onError: expect.any(Function),
+              passConnect: [
+                {
+                  agent: "agent1",
+                  entries: [
+                    { host: "api.example.com", port: 443 },
+                    { host: "*.example.org", port: 8443 },
+                  ],
+                  tunnels: 128,
+                  rate: 600,
+                },
+                { agent: "agent2", entries: [{ host: "*", port: 443 }] },
               ],
             },
-            { agent: "agent2", entries: [{ host: "*", port: 443 }] },
           ],
-        });
+        ]);
         expect(spies.errorSpy.mock.calls).toEqual([
+          [BUILD_LINE],
           [MEMORY_SESSION],
-          ["[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: no --runtime-dir)"],
+          [
+            "[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: no --runtime-dir) and blind tunnels for 2 agents (agent1, agent2)",
+          ],
         ]);
         expect(spies.exitSpy).not.toHaveBeenCalled();
+      });
+
+      it("the option's help gives the spec's grammar with its two limits", () => {
+        const program = new Command();
+        registerServerCommand(program);
+        const start = program.commands
+          .find((command) => command.name() === "server")
+          ?.commands.find((command) => command.name() === "start");
+        const pass = start?.options.find((option) => option.long === "--proxy-pass-connect");
+        expect(pass?.description).toContain(
+          "agent=<name>,hosts=<entry>[+<entry>…][,tunnels=<n>][,rate=<n>]",
+        );
+      });
+
+      it("one spec: the start line names its agent's blind tunnels in the singular", async () => {
+        await run([
+          "--session",
+          "memory",
+          "--proxy",
+          "--proxy-pass-connect",
+          "agent=agent1,hosts=*",
+        ]);
+
+        expect(spies.errorSpy.mock.calls).toEqual([
+          [BUILD_LINE],
+          [MEMORY_SESSION],
+          [
+            "[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: no --runtime-dir) and blind tunnels for 1 agent (agent1)",
+          ],
+        ]);
       });
 
       it.each([
@@ -2364,6 +2718,28 @@ describe("server start", () => {
             "agent=a,hosts=c.example",
           ],
           line: '--proxy-pass-connect: agent "a" is named by two specs (one host list per agent)',
+        },
+        {
+          label: "tunnels past its bound",
+          argv: [
+            "--session",
+            "memory",
+            "--proxy",
+            "--proxy-pass-connect",
+            "agent=a,hosts=*,tunnels=257",
+          ],
+          line: '--proxy-pass-connect: tunnels "257" is not a number of tunnels (a whole number from 1 to 256)',
+        },
+        {
+          label: "a rate of 0",
+          argv: [
+            "--session",
+            "memory",
+            "--proxy",
+            "--proxy-pass-connect",
+            "agent=a,hosts=*,rate=0",
+          ],
+          line: '--proxy-pass-connect: rate "0" is not a rate (a whole number from 1 to 1200 a minute)',
         },
       ])("refuses $label INVALID_INPUT before the vault opens", async ({ argv, line }) => {
         const { loadUnlockedEngine } = await import("../utils/vault-loader.js");
@@ -2679,7 +3055,7 @@ describe("server start", () => {
       },
     );
 
-    it("an expired CA prints the line and starts without CONNECT (createEgressProxy called without ca; no ca.pem written)", async () => {
+    it("an expired CA prints the line and starts intercepting no host (createEgressProxy called without ca; no ca.pem written)", async () => {
       const { createEgressProxy } = await import("@harpoc/egress-proxy");
       const { startServer } = await import("@harpoc/rest-api");
       mockEngine.loadProxyCa.mockRejectedValueOnce(
@@ -2708,7 +3084,7 @@ describe("server start", () => {
       }
 
       expect(spies.errorSpy.mock.calls).toContainEqual([
-        "[harpoc] Harpoc CA expired at 2026-11-01T00:00:00.000Z — CONNECT disabled until harpoc proxy ca init --force",
+        "[harpoc] Harpoc CA expired at 2026-11-01T00:00:00.000Z — no host is intercepted until harpoc proxy ca init --force",
       ]);
       expect(createEgressProxy).toHaveBeenCalledWith({
         engine: mockEngine,
@@ -2724,7 +3100,7 @@ describe("server start", () => {
       expect(spies.exitSpy).not.toHaveBeenCalled();
     });
 
-    it("an expired CA whose refusal names no instant takes the same path: the line with <unknown>, the daemon started without CONNECT", async () => {
+    it("an expired CA whose refusal names no instant takes the same path: the line with <unknown>, the daemon started intercepting no host", async () => {
       const { createEgressProxy } = await import("@harpoc/egress-proxy");
       mockEngine.loadProxyCa.mockRejectedValueOnce(
         new VaultError(ErrorCode.CERT_EXPIRED, "Certificate expired"),
@@ -2733,12 +3109,39 @@ describe("server start", () => {
       await run(["--session", "memory", "--proxy"]);
 
       expect(spies.errorSpy.mock.calls).toContainEqual([
-        "[harpoc] Harpoc CA expired at <unknown> — CONNECT disabled until harpoc proxy ca init --force",
+        "[harpoc] Harpoc CA expired at <unknown> — no host is intercepted until harpoc proxy ca init --force",
       ]);
       expect(createEgressProxy).toHaveBeenCalledWith({
         engine: mockEngine,
         onListenerError: expect.any(Function),
         onError: expect.any(Function),
+      });
+      expect(spies.exitSpy).not.toHaveBeenCalled();
+    });
+
+    it("an expired CA beside a --proxy-pass-connect spec: the line says blind tunnels stay served and a brokered host is refused; the proxy gets the spec and no ca", async () => {
+      const { createEgressProxy } = await import("@harpoc/egress-proxy");
+      mockEngine.loadProxyCa.mockRejectedValueOnce(
+        VaultError.proxyCaExpired("2026-11-01T00:00:00.000Z"),
+      );
+
+      await run(["--session", "memory", "--proxy", "--proxy-pass-connect", "agent=agent1,hosts=*"]);
+
+      expect(spies.errorSpy.mock.calls).toEqual([
+        [BUILD_LINE],
+        [MEMORY_SESSION],
+        [
+          "[harpoc] Harpoc CA expired at 2026-11-01T00:00:00.000Z — no host is intercepted until harpoc proxy ca init --force; blind tunnels stay served, a brokered host is refused",
+        ],
+        [
+          "[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: no --runtime-dir) and blind tunnels for 1 agent (agent1)",
+        ],
+      ]);
+      expect(createEgressProxy).toHaveBeenCalledWith({
+        engine: mockEngine,
+        onListenerError: expect.any(Function),
+        onError: expect.any(Function),
+        passConnect: [{ agent: "agent1", entries: [{ host: "*", port: 443 }] }],
       });
       expect(spies.exitSpy).not.toHaveBeenCalled();
     });
@@ -3118,6 +3521,7 @@ describe("server start", () => {
 
       expect(mockAgentSocketServer.start).toHaveBeenCalledTimes(1);
       expect(spies.errorSpy.mock.calls).toEqual([
+        [BUILD_LINE],
         [MEMORY_SESSION],
         [
           `[harpoc] ssh-agent listening on 1 consumer socket (<consumer>/ssh-agent.sock) under ${dir}`,
@@ -3301,6 +3705,7 @@ describe("server start", () => {
       );
       expect(spies.exitSpy.mock.calls).toEqual([[1]]);
       expect(spies.errorSpy.mock.calls).toEqual([
+        [BUILD_LINE],
         [MEMORY_SESSION],
         [`Error: [INVALID_INPUT] Egress proxy socket: another process is listening on ${refused}`],
       ]);
@@ -3341,6 +3746,7 @@ describe("server start", () => {
       ).rejects.toThrow("process.exit");
       expect(spies.exitSpy.mock.calls).toEqual([[1]]);
       expect(spies.errorSpy.mock.calls).toEqual([
+        [BUILD_LINE],
         [MEMORY_SESSION],
         [
           "[harpoc] egress proxy listening on http://127.0.0.1:3128 and 2 consumer sockets (<consumer>/proxy.sock)",
@@ -3416,6 +3822,7 @@ describe("server start", () => {
       ).rejects.toThrow("process.exit");
       expectAbsent(spies.stderr(), marker);
       expect(spies.errorSpy.mock.calls).toEqual([
+        [BUILD_LINE],
         [MEMORY_SESSION],
         [
           "[harpoc] egress proxy listening on http://127.0.0.1:3128 and 2 consumer sockets (<consumer>/proxy.sock)",
@@ -3480,7 +3887,7 @@ describe("server start", () => {
           },
         ],
       ]);
-      expect(spies.errorSpy.mock.calls).toEqual([[MEMORY_SESSION]]);
+      expect(spies.errorSpy.mock.calls).toEqual([[BUILD_LINE], [MEMORY_SESSION]]);
       expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
 
       onSpy.mockRestore();
@@ -3548,6 +3955,7 @@ describe("server start", () => {
         ],
       ]);
       expect(spies.errorSpy.mock.calls).toEqual([
+        [BUILD_LINE],
         [MEMORY_SESSION],
         ["[harpoc] MCP server (Streamable HTTP) listening on http://127.0.0.1:3001/mcp"],
       ]);
@@ -3621,6 +4029,7 @@ describe("server start", () => {
 
       expect(spies.exitSpy.mock.calls).toEqual([[1]]);
       expect(spies.errorSpy.mock.calls).toEqual([
+        [BUILD_LINE],
         [MEMORY_SESSION],
         [`Error: [INVALID_INPUT] Egress proxy socket: another process is listening on ${refused}`],
       ]);
@@ -3680,6 +4089,7 @@ describe("server start", () => {
 
       expect(spies.exitSpy.mock.calls).toEqual([[1]]);
       expect(spies.errorSpy.mock.calls).toEqual([
+        [BUILD_LINE],
         [MEMORY_SESSION],
         ["[harpoc] MCP server (Streamable HTTP) listening on http://127.0.0.1:3001/mcp"],
         [
@@ -3971,8 +4381,12 @@ describe("server start", () => {
       expect(read as number).toBeLessThan(unlocked as number);
       expect(unlocked as number).toBeLessThan(served as number);
       expect(startServer).toHaveBeenCalledWith(expect.objectContaining({ engine: mockEngine }));
-      // The standing warning, exactly once, then the memory session's line.
-      expect(spies.errorSpy.mock.calls).toEqual([[standing(KEY_FILE)], [MEMORY_SESSION]]);
+      // The build's line, the standing warning exactly once, then the memory session's line.
+      expect(spies.errorSpy.mock.calls).toEqual([
+        [BUILD_LINE],
+        [standing(KEY_FILE)],
+        [MEMORY_SESSION],
+      ]);
       expect(spies.exitSpy).not.toHaveBeenCalled();
     });
 
@@ -3990,7 +4404,7 @@ describe("server start", () => {
       expect(mockUnlockKeySource.readUnlockKeyFile).not.toHaveBeenCalled();
       await expectUnlockedWithKey();
       expect(loadUnlockedEngine).not.toHaveBeenCalled();
-      expect(spies.errorSpy.mock.calls).toEqual([[MEMORY_SESSION]]);
+      expect(spies.errorSpy.mock.calls).toEqual([[BUILD_LINE], [MEMORY_SESSION]]);
       expect(spies.exitSpy).not.toHaveBeenCalled();
     });
 
@@ -4008,6 +4422,7 @@ describe("server start", () => {
 
       expectNoKeyBytes();
       expect(spies.errorSpy.mock.calls).toEqual([
+        [BUILD_LINE],
         [standing("/mnt/usb/unlock.key")],
         [
           "Warning: --unlock-key-file: /mnt/usb/unlock.key is on a vfat filesystem — its modes are the mount's options, not the file's",
@@ -4224,7 +4639,7 @@ describe("server start", () => {
         ).rejects.toThrow("process.exit");
         expectNoKeyBytes();
         expect(spies.exitSpy.mock.calls).toEqual([[1]]);
-        expect(spies.errorSpy.mock.calls).toEqual([[line(err)]]);
+        expect(spies.errorSpy.mock.calls).toEqual([[BUILD_LINE], [line(err)]]);
         expect(startServer).not.toHaveBeenCalled();
         expect(mockEngine.destroy).not.toHaveBeenCalled();
       },
@@ -4242,7 +4657,7 @@ describe("server start", () => {
       expect(vi.mocked(unlockEngineWithKey).mock.calls.length).toBe(0);
       expect(mockUnlockKeySource.readUnlockKeyFile).not.toHaveBeenCalled();
       expect(mockUnlockKeySource.readUnlockCredential.mock.calls.length).toBe(0);
-      expect(spies.errorSpy).not.toHaveBeenCalled();
+      expect(spies.errorSpy.mock.calls).toEqual([[BUILD_LINE]]);
     });
 
     describe("--unlock-key-dpapi (the DPAPI-sealed key)", () => {
@@ -4366,7 +4781,7 @@ describe("server start", () => {
         const [served] = vi.mocked(startServer).mock.invocationCallOrder;
         expect(read as number).toBeLessThan(unlocked as number);
         expect(unlocked as number).toBeLessThan(served as number);
-        expect(spies.errorSpy.mock.calls).toEqual([[MEMORY_SESSION]]);
+        expect(spies.errorSpy.mock.calls).toEqual([[BUILD_LINE], [MEMORY_SESSION]]);
         expect(spies.exitSpy).not.toHaveBeenCalled();
       });
     });
@@ -4401,9 +4816,9 @@ describe("server start", () => {
       expect(vi.mocked(loadUnlockedEngine).mock.calls).toEqual([
         ["/mock/.harpoc", { sessionMode: "memory" }],
       ]);
-      expect(spies.errorSpy.mock.calls).toEqual([[MEMORY_SESSION]]);
+      expect(spies.errorSpy.mock.calls).toEqual([[BUILD_LINE], [MEMORY_SESSION]]);
       const [loaded] = vi.mocked(loadUnlockedEngine).mock.invocationCallOrder;
-      const [line] = spies.errorSpy.mock.invocationCallOrder;
+      const [, line] = spies.errorSpy.mock.invocationCallOrder;
       const [served] = vi.mocked(startServer).mock.invocationCallOrder;
       expect(loaded as number).toBeLessThan(line as number);
       expect(line as number).toBeLessThan(served as number);
@@ -4420,7 +4835,7 @@ describe("server start", () => {
         await run(argv);
 
         expect(vi.mocked(loadUnlockedEngine).mock.calls).toEqual([["/mock/.harpoc"]]);
-        expect(spies.errorSpy).not.toHaveBeenCalled();
+        expect(spies.errorSpy.mock.calls).toEqual([[BUILD_LINE]]);
         expect(spies.exitSpy).not.toHaveBeenCalled();
       },
     );
@@ -4435,7 +4850,7 @@ describe("server start", () => {
       expect(calls[0]?.[0]).toBe("/mock/.harpoc");
       expect(calls[0]?.[2]).toEqual({ sessionMode: "memory" });
       expect(loadUnlockedEngine).not.toHaveBeenCalled();
-      expect(spies.errorSpy.mock.calls).toEqual([[MEMORY_SESSION]]);
+      expect(spies.errorSpy.mock.calls).toEqual([[BUILD_LINE], [MEMORY_SESSION]]);
     });
 
     it.each([
@@ -4517,6 +4932,18 @@ describe("server start", () => {
         expect(spies.errorSpy.mock.calls).toEqual([[conflictLine(flag)]]);
       },
     );
+
+    it("the --session help says what the memory session does with a session file", () => {
+      const program = new Command();
+      registerServerCommand(program);
+      const start = program.commands
+        .find((command) => command.name() === "server")
+        ?.commands.find((command) => command.name() === "start");
+      const session = start?.options.find((option) => option.long === "--session");
+      expect(session?.description).toContain(
+        "memory keeps the keys from the unlock in this process alone — it writes no session file and has no idle seal, erases an expired session file in its vault directory, and is locked by POST /api/v1/vault/lock or SIGTERM",
+      );
+    });
 
     // Model A's line is byte-identical: --session is not a start mode.
     it("--session memory alone meets the at-least-one-mode refusal, its line unchanged", async () => {
@@ -4606,6 +5033,7 @@ describe("server start", () => {
       expect(built as number).toBeLessThan(started as number);
       expect(started as number).toBeLessThan(served as number);
       expect(spies.errorSpy.mock.calls).toEqual([
+        [BUILD_LINE],
         [MEMORY_SESSION],
         ["[harpoc] token rotation: 1 token file written (alice), re-minted at half its TTL"],
       ]);
@@ -4674,6 +5102,7 @@ describe("server start", () => {
       ).rejects.toThrow("process.exit");
       expect(spies.exitSpy.mock.calls).toEqual([[1]]);
       expect(spies.errorSpy.mock.calls).toEqual([
+        [BUILD_LINE],
         [MEMORY_SESSION],
         [`Error: [AGENT_NOT_FOUND] ${refusal.message}`],
       ]);
@@ -4717,6 +5146,7 @@ describe("server start", () => {
       ]);
 
       expect(spies.errorSpy.mock.calls).toEqual([
+        [BUILD_LINE],
         [MEMORY_SESSION],
         ["Warning: --issue-token agent=bob: AGENT_INACTIVE"],
         [
@@ -4735,6 +5165,7 @@ describe("server start", () => {
       await run(["--session", "memory", "--rest", "--issue-token", spec("alice")]);
 
       expect(spies.errorSpy.mock.calls).toEqual([
+        [BUILD_LINE],
         [MEMORY_SESSION],
         ["Warning: --issue-token agent=alice: AGENT_INACTIVE"],
         ["[harpoc] token rotation: no token file written"],
@@ -5305,7 +5736,7 @@ describe("server start", () => {
       expect(judged as number).toBeLessThan(loaded as number);
       expect(loaded as number).toBeLessThan(built as number);
       expect(built as number).toBeLessThan(started as number);
-      expect(spies.errorSpy.mock.calls).toEqual([[MEMORY_SESSION]]);
+      expect(spies.errorSpy.mock.calls).toEqual([[BUILD_LINE], [MEMORY_SESSION]]);
       expect(spies.exitSpy).not.toHaveBeenCalled();
     });
 
@@ -5491,7 +5922,7 @@ describe("server start", () => {
         argv: ["--rest"],
         served: async (): Promise<number | undefined> =>
           vi.mocked((await import("@harpoc/rest-api")).startServer).mock.invocationCallOrder[0],
-        stderr: [] as string[][],
+        stderr: [[BUILD_LINE]],
       },
       {
         label: "--mcp (standard input alone)",
@@ -5499,7 +5930,7 @@ describe("server start", () => {
         served: async (): Promise<number | undefined> =>
           vi.mocked((await import("@modelcontextprotocol/server/stdio")).serveStdio).mock
             .invocationCallOrder[0],
-        stderr: [["[harpoc] MCP server running on stdio"]],
+        stderr: [[BUILD_LINE], ["[harpoc] MCP server running on stdio"]],
       },
     ])(
       "every start declares the daemon: a file-mode $label start declares no path and the loader still gets the vault directory alone",

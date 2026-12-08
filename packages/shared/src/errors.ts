@@ -363,6 +363,21 @@ export function isErrorCode(value: unknown): value is ErrorCode {
 export type ProxyUpstreamFailureReason = "refused" | "timeout" | "tls";
 
 /**
+ * Why the egress proxy refused a CONNECT: the CA's names with no spec for the
+ * caller, the caller's `--proxy-pass-connect` spec, no CA and no spec, or a
+ * host a secret of the caller is brokered for.
+ */
+export type ProxyConnectDenial = "ca" | "spec" | "no_ca" | "brokered";
+
+const PROXY_CONNECT_DENIAL_TEXT: Record<ProxyConnectDenial, string> = {
+  ca: "is outside the proxy CA's name constraints (harpoc proxy ca init --name-constraints <host>…)",
+  spec: "is neither a name of a loaded proxy CA nor among the caller's --proxy-pass-connect hosts (a wildcard admits names alone; an address and a port other than 443 need their own entry)",
+  no_ca: "is not served: no proxy CA is loaded and no --proxy-pass-connect spec names the caller",
+  brokered:
+    "is not carried as a blind tunnel: a secret the caller may use through the proxy is allowed for that host and no proxy CA name covers it (harpoc proxy ca init --name-constraints <host>…)",
+};
+
+/**
  * Why a consumer's ssh-agent socket refused a signature on its connection's
  * session binding or on the data to sign (deployment model B, M5) — a closed
  * vocabulary, never a host key, a session identifier or the data to sign
@@ -1283,14 +1298,14 @@ export class VaultError extends Error {
   }
 
   /**
-   * A CONNECT to a host outside the proxy CA's host list (deployment model B, M4(ii)):
-   * the host and port only, an IPv6 literal bracketed.
+   * A CONNECT the egress proxy does not serve (deployment model B, M4(ii)): the
+   * host and port only, an IPv6 literal bracketed, then the reason's own text.
    */
-  static proxyConnectDenied(host: string, port: number): VaultError {
+  static proxyConnectDenied(host: string, port: number, reason: ProxyConnectDenial): VaultError {
     const authority = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
     return new VaultError(
       ErrorCode.PROXY_CONNECT_DENIED,
-      `CONNECT to ${authority}:${String(port)} is outside the proxy CA's name constraints (harpoc proxy ca init --name-constraints <host>…)`,
+      `CONNECT to ${authority}:${String(port)} ${PROXY_CONNECT_DENIAL_TEXT[reason]}`,
     );
   }
 

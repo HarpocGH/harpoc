@@ -1,7 +1,7 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { AuditEventType } from "@harpoc/shared";
+import { AuditEventType, PROXY_UNTRUSTED_UID_REPORT_MS } from "@harpoc/shared";
 import { assertTierAvailable } from "./helpers/platform-tiers.js";
 import {
   CLI_ENTRY,
@@ -18,7 +18,8 @@ import {
  * vault user with the Harpoc CA for one name and `--proxy-trust-uid` for the agent user's uid. A
  * CONNECT to that name without `Proxy-Authorization` from a client started as the agent user is
  * served; the same from the suite's own account, and a plain request without the header from the
- * agent, get a missing credential's 407. The CONNECT names a host among the CA's names, so its
+ * agent, get a missing credential's 407 — the account's first such CONNECT of a minute named in
+ * the daemon's standard error with its uid. The CONNECT names a host among the CA's names, so its
  * 200 contacts no upstream and resolves no name.
  *
  * Linux only: /proc/net/tcp and `sudo -n -u`, the accounts of the `two-uid` tier
@@ -37,16 +38,20 @@ const PROXY_READY = new RegExp(
   `\\[harpoc\\] egress proxy listening on http://127\\.0\\.0\\.1:\\d+.* and 1 trusted uid \\(${AGENT}\\) — CONNECT for 1 host\\(s\\)`,
 );
 
+// A malformed credential's 401 is printed with its code alone, each time.
+const MALFORMED_LINE = /^\[harpoc\] egress proxy: INVALID_TOKEN\r?$/m;
+
 /**
  * One request head on a raw socket to the proxy, the answer's status line printed, under its own
- * deadline: argv is the port, the method, the request target, the Host and the deadline in ms.
+ * deadline: argv is the port, the method, the request target, the Host, the deadline in ms and
+ * any further header fields.
  */
 const STATUS_LINE_CLIENT = [
-  "const [port, method, target, host, deadline] = process.argv.slice(1);",
+  "const [port, method, target, host, deadline, ...fields] = process.argv.slice(1);",
   "const socket = require('node:net').connect(Number(port), '127.0.0.1');",
   "let head = Buffer.alloc(0);",
   "const timer = setTimeout(() => socket.destroy(new Error('no answer in ' + deadline + ' ms')), Number(deadline));",
-  "socket.on('connect', () => socket.write(method + ' ' + target + ' HTTP/1.1\\r\\nHost: ' + host + '\\r\\n\\r\\n'));",
+  "socket.on('connect', () => socket.write([method + ' ' + target + ' HTTP/1.1', 'Host: ' + host, ...fields, '', ''].join('\\r\\n')));",
   "socket.on('data', (chunk) => {",
   "  head = Buffer.concat([head, chunk]);",
   "  const end = head.indexOf('\\r\\n');",
@@ -79,12 +84,13 @@ describe.skipIf(process.platform !== "linux")(
     const asVault = (args: string[], opts: { stdin?: string; timeoutMs?: number } = {}) =>
       runCliAs(vault, args, { vaultDir: vaultDir as string, ...opts });
 
-    /** The status a request head without `Proxy-Authorization` is answered with, sent as `user` (the suite's own account where none). */
+    /** The status a request head with `fields` beside its Host — no `Proxy-Authorization` where none — is answered with, sent as `user` (the suite's own account where none). */
     async function statusAs(
       user: string | undefined,
       method: string,
       target: string,
       host: string,
+      fields: string[] = [],
     ): Promise<number> {
       const argv = [
         "-e",
@@ -94,6 +100,7 @@ describe.skipIf(process.platform !== "linux")(
         target,
         host,
         String(RAW_GET_TIMEOUT_MS),
+        ...fields,
       ];
       const run =
         user === undefined ? await runNode(argv) : await runAs(user, [process.execPath, ...argv]);
@@ -186,11 +193,28 @@ describe.skipIf(process.platform !== "linux")(
       expect(await statusAs(agent, "CONNECT", `${CA_NAME}:443`, `${CA_NAME}:443`)).toBe(200);
     }, 60_000);
 
-    it("the same CONNECT from the suite's own account, whose uid no spec names, is 407", async (ctx) => {
+    it("the same CONNECT from the suite's own account, whose uid no spec names, is 407, and so is one more inside its minute; the daemon's standard error names that uid and the target once", async (ctx) => {
       if (!available) return ctx.skip();
       const own = (process.getuid as () => number)();
       expect(new Set([own, agentUid, vaultUid]).size).toBe(3);
+      const started = performance.now();
       expect(await statusAs(undefined, "CONNECT", `${CA_NAME}:443`, `${CA_NAME}:443`)).toBe(407);
+      expect(await statusAs(undefined, "CONNECT", `${CA_NAME}:443`, `${CA_NAME}:443`)).toBe(407);
+      expect(performance.now() - started).toBeLessThan(PROXY_UNTRUSTED_UID_REPORT_MS);
+      // Its line follows any line of the two 407s on the same stream: once it is read, so are they.
+      const malformed = ["Proxy-Authorization: Malformed"];
+      expect(
+        await statusAs(undefined, "CONNECT", `${CA_NAME}:443`, `${CA_NAME}:443`, malformed),
+      ).toBe(401);
+      const server = daemon as CliServer;
+      await server.waitForStderr(MALFORMED_LINE);
+      const uidLines = server
+        .stderrSoFar()
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith("[harpoc] egress proxy: INVALID_TOKEN CONNECT "));
+      expect(uidLines).toEqual([
+        `[harpoc] egress proxy: INVALID_TOKEN CONNECT ${CA_NAME}:443 uid=${String(own)}`,
+      ]);
     }, 60_000);
 
     it("a plain request without Proxy-Authorization from the agent user is 407: only a CONNECT is admitted by uid", async (ctx) => {

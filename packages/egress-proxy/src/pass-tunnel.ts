@@ -3,7 +3,8 @@ import type { Socket } from "node:net";
 import { isPrivateIp, validateUrl } from "@harpoc/core";
 import {
   ErrorCode,
-  MAX_PROXY_PASS_TUNNELS,
+  MAX_PROXY_PASS_DIAL_ADDRESSES,
+  PROXY_PASS_DIAL_STAGGER_MS,
   PROXY_PASS_TUNNEL_IDLE_MS,
   PROXY_PASS_TUNNEL_RECHECK_MS,
   VaultError,
@@ -26,17 +27,17 @@ function blocked(hostname: string, why: string): VaultError {
  * every address the validation returned public (no loopback, private,
  * link-local or unspecified one, in any spelling `URL` reads as one), none of
  * the vault host's own interface addresses, read now, and none in a non-global
- * range (`refusedAddress`). Resolves with the address to dial: the first the
- * validation's lookup returned, or the literal as `URL` spells it — never the
- * CONNECT's text, never a second lookup.
+ * range (`refusedAddress`). Resolves with the addresses to dial: the first
+ * `MAX_PROXY_PASS_DIAL_ADDRESSES` the validation's lookup returned, in its
+ * order, or the literal as `URL` spells it — never the CONNECT's text, never a
+ * second lookup.
  */
-export async function passFloor(url: URL): Promise<string> {
+export async function passFloor(url: URL): Promise<string[]> {
   if (LOOPBACK_NAME.test(url.hostname)) throw blocked(url.hostname, "is a loopback name");
   const validated = await validateUrl(url.origin);
   const literal = validated.url.hostname.replace(/^\[|\]$/g, "");
   const addresses = validated.resolvedAddresses ?? (isIP(literal) === 0 ? [] : [literal]);
-  const [address] = addresses;
-  if (address === undefined || addresses.some((each) => isPrivateIp(each))) {
+  if (addresses.length === 0 || addresses.some((each) => isPrivateIp(each))) {
     throw blocked(
       url.hostname,
       "resolves to a loopback, private, link-local or unspecified address",
@@ -49,51 +50,85 @@ export async function passFloor(url: URL): Promise<string> {
       "resolves to one of the vault host's own addresses or a non-global one",
     );
   }
-  return address;
+  return addresses.slice(0, MAX_PROXY_PASS_DIAL_ADDRESSES);
 }
 
-/** How a dial ended: connected, failed (its class, never its text), or the client left first. */
+/** How a dial ended: connected, failed (the last attempt's class, never its text), or the client left first. */
 export type PassDial =
   { upstream: Socket } | { failed: ProxyUpstreamFailureReason | undefined } | { gone: true };
 
+function connectPass(address: string, port: number): Socket {
+  return createConnection({ host: address, port, allowHalfOpen: true });
+}
+
 /**
- * One TCP connection to `address`, within `timeoutMs`. A client that closes or
- * half-closes meanwhile ends it: the pending socket is destroyed.
+ * One TCP connection to the first of `addresses` that connects, within
+ * `timeoutMs`: at most `MAX_PROXY_PASS_DIAL_ADDRESSES` of them, tried in turn —
+ * the next starts when the one before failed, or after
+ * `PROXY_PASS_DIAL_STAGGER_MS` without a connection. The first to connect is
+ * kept and every other attempt destroyed; where all fail, the dial fails with
+ * the class of the last address's failure. A client that closes or half-closes
+ * meanwhile ends every attempt.
  */
 export function dialPass(
-  address: string,
+  addresses: readonly string[],
   port: number,
   timeoutMs: number,
   client: Socket,
+  connect: (address: string, port: number) => Socket = connectPass,
 ): Promise<PassDial> {
+  const candidates = addresses.slice(0, MAX_PROXY_PASS_DIAL_ADDRESSES);
   return new Promise((resolve) => {
-    const upstream = createConnection({ host: address, port, allowHalfOpen: true });
-    upstream.on("error", () => upstream.destroy());
+    const attempts: Socket[] = [];
+    let failures = 0;
+    let last: ProxyUpstreamFailureReason | undefined;
+    let settled = false;
+    let stagger: ReturnType<typeof setTimeout> | undefined;
     const settle = (dial: PassDial): void => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
-      upstream.off("connect", connected);
-      upstream.off("error", failed);
+      clearTimeout(stagger);
       client.off("close", left);
       client.off("end", left);
-      if (!("upstream" in dial)) upstream.destroy();
+      for (const attempt of attempts) {
+        if (!("upstream" in dial) || attempt !== dial.upstream) attempt.destroy();
+      }
       resolve(dial);
     };
-    const connected = (): void => settle({ upstream });
-    const failed = (err: unknown): void => settle({ failed: failureClass(err) });
+    const start = (): void => {
+      const index = attempts.length;
+      const address = candidates[index];
+      if (address === undefined) return;
+      const attempt = connect(address, port);
+      attempts.push(attempt);
+      attempt.on("error", () => attempt.destroy());
+      attempt.once("connect", () => settle({ upstream: attempt }));
+      attempt.once("error", (err: unknown) => {
+        if (settled) return;
+        failures += 1;
+        if (index === candidates.length - 1) last = failureClass(err);
+        if (failures === candidates.length) return settle({ failed: last });
+        if (index === attempts.length - 1) start();
+      });
+      clearTimeout(stagger);
+      if (attempts.length < candidates.length) {
+        stagger = setTimeout(start, PROXY_PASS_DIAL_STAGGER_MS);
+      }
+    };
     const left = (): void => settle({ gone: true });
     const timer = setTimeout(() => settle({ failed: "timeout" }), timeoutMs);
-    upstream.once("connect", connected);
-    upstream.once("error", failed);
     client.once("close", left);
     client.once("end", left);
+    start();
   });
 }
 
-/** The cap's refusal: `retry-after: 1`. */
-export function passTunnelLimit(): VaultError {
+/** The refusal at a cap of `cap` open tunnels: `retry-after: 1`. */
+export function passTunnelLimit(cap: number): VaultError {
   return new VaultError(
     ErrorCode.RATE_LIMIT_EXCEEDED,
-    `Blind tunnel limit exceeded: ${MAX_PROXY_PASS_TUNNELS} open tunnels per principal`,
+    `Blind tunnel limit exceeded: ${cap} open tunnels per principal`,
     { retry_after_ms: 1_000 },
   );
 }
@@ -104,15 +139,16 @@ export interface PassSlot {
 }
 
 export interface PassTunnels {
-  /** A place under `MAX_PROXY_PASS_TUNNELS` for the principal keyed `principal`; `undefined` at the cap. */
-  reserve(principal: string): PassSlot | undefined;
+  /** A place under `cap` open tunnels for the principal keyed `principal`; `undefined` at the cap. */
+  reserve(principal: string, cap: number): PassSlot | undefined;
   /**
    * Answer the CONNECT `200` and carry bytes both ways, `head` — every byte
    * the client sent behind the CONNECT — upstream first. Once
    * `PROXY_PASS_TUNNEL_RECHECK_MS` have passed since the admission was last
    * checked (`admittedAt`, `performance.now()`), `readmitted` checks it again
    * before the `200` and before a byte is carried; a refusal destroys both
-   * ends. The slot is freed when either end closes.
+   * ends. The slot is freed when either end closes. `false` where the check
+   * before the `200` refused: the client is destroyed in its place.
    */
   open(
     client: Socket,
@@ -121,7 +157,7 @@ export interface PassTunnels {
     slot: PassSlot,
     admittedAt: number,
     readmitted: () => boolean,
-  ): void;
+  ): boolean;
   /** Destroy every open blind tunnel. */
   close(): void;
 }
@@ -137,9 +173,9 @@ export function createPassTunnels(): PassTunnels {
   const live = new Set<() => void>();
 
   return {
-    reserve(principal) {
+    reserve(principal, cap) {
       const count = held.get(principal) ?? 0;
-      if (count >= MAX_PROXY_PASS_TUNNELS) return undefined;
+      if (count >= cap) return undefined;
       held.set(principal, count + 1);
       let freed = false;
       return {
@@ -189,7 +225,10 @@ export function createPassTunnels(): PassTunnels {
           if (!fresh()) return end();
           if (!to.write(chunk)) from.pause();
         };
-      if (!fresh()) return end();
+      if (!fresh()) {
+        end();
+        return false;
+      }
       timer = setTimeout(idle, PROXY_PASS_TUNNEL_IDLE_MS);
       client.write(CONNECT_ESTABLISHED);
       if (head.length > 0) upstream.write(head);
@@ -200,6 +239,7 @@ export function createPassTunnels(): PassTunnels {
       client.on("end", () => upstream.end());
       upstream.on("end", () => client.end());
       if (!upstream.writableNeedDrain) client.resume();
+      return true;
     },
 
     close() {

@@ -10,6 +10,8 @@ import {
   MAX_BACKUP_INTERVAL_MINUTES,
   MAX_BACKUP_KEEP,
   MAX_CA_DAYS,
+  MAX_PASS_RATE,
+  MAX_PASS_TUNNELS,
   MAX_PORT,
   MAX_PROXY_TIMEOUT_SECONDS,
   MAX_RENEW_BEFORE_DAYS,
@@ -18,6 +20,8 @@ import {
   MIN_BACKUP_INTERVAL_MINUTES,
   MIN_BACKUP_KEEP,
   MIN_CA_DAYS,
+  MIN_PASS_RATE,
+  MIN_PASS_TUNNELS,
   MIN_PORT,
   MIN_PROXY_TIMEOUT_SECONDS,
   MIN_RENEW_BEFORE_DAYS,
@@ -80,9 +84,16 @@ describe("option-bounds", () => {
     expect(MAX_TRUST_UID).toBe(4_294_967_294);
   });
 
+  it("names a blind-tunnel spec's bounds: tunnels 1-256, rate 1-1200 a minute", () => {
+    expect(MIN_PASS_TUNNELS).toBe(1);
+    expect(MAX_PASS_TUNNELS).toBe(256);
+    expect(MIN_PASS_RATE).toBe(1);
+    expect(MAX_PASS_RATE).toBe(1_200);
+  });
+
   it("no command declares a bound of its own (tripwire)", () => {
     const declaration =
-      /^\s*(?:export )?const (?:MIN|MAX|DEFAULT)_(?:PORT|RENEW_BEFORE_DAYS|CA_DAYS|UNCONSTRAINED_CA_DAYS|BACKUP_INTERVAL_MINUTES|BACKUP_KEEP|PROXY_TIMEOUT_SECONDS|TRUST_UID)\b/m;
+      /^\s*(?:export )?const (?:MIN|MAX|DEFAULT)_(?:PORT|RENEW_BEFORE_DAYS|CA_DAYS|UNCONSTRAINED_CA_DAYS|BACKUP_INTERVAL_MINUTES|BACKUP_KEEP|PROXY_TIMEOUT_SECONDS|TRUST_UID|PASS_TUNNELS|PASS_RATE)\b/m;
     const offenders = collectSources(new URL("../commands/", import.meta.url))
       .filter(({ url }) => declaration.test(readFileSync(url, "utf8")))
       .map(({ path }) => path)

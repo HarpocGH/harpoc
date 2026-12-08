@@ -10,6 +10,7 @@
         "$TURBO_ROOT$/package.json",
         "$TURBO_ROOT$/pnpm-workspace.yaml",
         "$TURBO_ROOT$/.prettierignore",
+        "$TURBO_ROOT$/.gitignore",
         "$TURBO_ROOT$/packages/*/package.json",
         "$TURBO_ROOT$/packages/*/src/**/*.ts",
         "$TURBO_ROOT$/packages/*/src/**/*.tsx",

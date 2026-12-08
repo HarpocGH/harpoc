@@ -5,10 +5,17 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { Mock } from "vitest";
 import { createCa } from "@harpoc/cert-manager";
 import { VaultEngine } from "@harpoc/core";
-import { AuditEventType, ErrorCode, auditScopeFromToken, callerFromToken } from "@harpoc/shared";
+import {
+  AuditEventType,
+  ErrorCode,
+  TokenPrincipalType,
+  auditScopeFromToken,
+  callerFromToken,
+} from "@harpoc/shared";
+import type { VaultError } from "@harpoc/shared";
 import type { ProxyCaOptions } from "./ca.js";
 import { createEgressProxy } from "./proxy.js";
-import type { EgressProxy, ProxyEngine } from "./proxy.js";
+import type { EgressProxy, ProxyEngine, ProxyReported } from "./proxy.js";
 import { proxyRequest } from "./__fixtures__/proxy-client.js";
 import type { ProxyReply } from "./__fixtures__/proxy-client.js";
 import { openTunnel } from "./__fixtures__/tunnel-client.js";
@@ -42,6 +49,11 @@ let resolveForProxy: Mock<ProxyEngine["resolveForProxy"]>;
 let proxyEngine: ProxyEngine;
 let proxy: EgressProxy;
 let port: number;
+/** Each report's code, status and object. */
+let reports: [ErrorCode, number, ProxyReported | undefined][];
+const onError = (err: VaultError, status: number, reported?: ProxyReported): void => {
+  reports.push([err.code, status, reported]);
+};
 
 beforeAll(async () => {
   upstream = await startUpstream();
@@ -65,7 +77,7 @@ beforeEach(async () => {
   await engine.initVault("password");
   engine.registerAgent({ name: "agent-a" });
   resolveForProxy = vi.fn<ProxyEngine["resolveForProxy"]>();
-  // The real engine behind the seven members; resolveForProxy is the engine
+  // The real engine behind the eight members; resolveForProxy is the engine
   // lane's, so these rows reach it only to prove they never do.
   proxyEngine = {
     verifyToken: (token) => engine.verifyToken(token),
@@ -76,9 +88,11 @@ beforeEach(async () => {
     auditProxyPass: (caller, operation, error) => engine.auditProxyPass(caller, operation, error),
     auditServerStart: (options) => engine.auditServerStart(options),
     assertProxyConsumer: (caller) => engine.assertProxyConsumer(caller),
+    proxyBrokersAuthority: (caller, origin) => engine.proxyBrokersAuthority(caller, origin),
     resolveForProxy,
   };
-  proxy = createEgressProxy({ engine: proxyEngine });
+  reports = [];
+  proxy = createEgressProxy({ engine: proxyEngine, onError });
   port = (await proxy.listenTcp(0, "127.0.0.1")).port;
 });
 
@@ -237,9 +251,34 @@ describe("the proxy against a real engine", () => {
     expect(upstream.seen).toHaveLength(0);
   });
 
-  it("a CONNECT to a host outside the CA's names is 403 after one access.denied row naming the host", async () => {
+  it("a tool token whose subject is no agent name is refused its brokered request with its row, and reported principal: null", async () => {
+    const token = engine.createToken("ops.bot", ["read"], undefined, {
+      principalType: TokenPrincipalType.TOOL,
+    });
+
+    const reply = await send(token, { authorization: "Bearer harpoc:gh-pat" });
+
+    expect(reply.status).toBe(403);
+    const rows = engine.queryAudit({ eventType: AuditEventType.ACCESS_DENIED });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ principal_type: "tool", principal_id: "ops.bot" });
+    expect(reports).toEqual([
+      [
+        ErrorCode.ACCESS_DENIED,
+        403,
+        {
+          operation: `GET ${upstream.origin}`,
+          principal: null,
+          tokenless: false,
+          handle: "secret://gh-pat",
+        },
+      ],
+    ]);
+  });
+
+  it("a CONNECT to a host outside the CA's names is 403 after one access.denied row naming the host, reported with its operation, its caller and the reason ca", async () => {
     await proxy.close();
-    proxy = createEgressProxy({ engine: proxyEngine, ca: CA_OPTIONS });
+    proxy = createEgressProxy({ engine: proxyEngine, ca: CA_OPTIONS, onError });
     port = (await proxy.listenTcp(0, "127.0.0.1")).port;
     const token = engine.createToken("agent-a", ["use"]);
     const rowsBefore = nonReadAuditCount(engine);
@@ -269,6 +308,18 @@ describe("the proxy against a real engine", () => {
         interface: "proxy",
       },
     });
+    expect(reports).toEqual([
+      [
+        ErrorCode.PROXY_CONNECT_DENIED,
+        403,
+        {
+          operation: "CONNECT evil.example:443",
+          principal: "agent-a",
+          tokenless: false,
+          reason: "ca",
+        },
+      ],
+    ]);
     expect(resolveForProxy).not.toHaveBeenCalled();
   });
 

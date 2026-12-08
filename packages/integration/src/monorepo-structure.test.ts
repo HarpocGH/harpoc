@@ -602,6 +602,7 @@ const OUT_OF_PACKAGE_INPUTS = [
   "$TURBO_ROOT$/package.json",
   "$TURBO_ROOT$/pnpm-workspace.yaml",
   "$TURBO_ROOT$/.prettierignore",
+  "$TURBO_ROOT$/.gitignore",
   "$TURBO_ROOT$/packages/*/package.json",
   "$TURBO_ROOT$/packages/*/src/**/*.ts",
   "$TURBO_ROOT$/packages/*/src/**/*.tsx",
@@ -654,6 +655,22 @@ describe("the root test script and the lockfile's formatting", () => {
   it("the build ledger is outside prettier's scope", () => {
     const ignored = readFileSync(resolve(monorepoRoot, ".prettierignore"), "utf-8").split(/\r?\n/);
     expect(ignored).toContain(".superpowers/");
+  });
+});
+
+describe("the root build names itself", () => {
+  it("pnpm build removes the stamp, runs turbo, and writes the stamp only after turbo ended with success", () => {
+    const root = JSON.parse(readFileSync(resolve(monorepoRoot, "package.json"), "utf-8")) as {
+      scripts: Record<string, string>;
+    };
+    expect(root.scripts["build"]).toBe(
+      "node packages/cli/scripts/stamp-build.mjs --clear && turbo run build && node packages/cli/scripts/stamp-build.mjs",
+    );
+  });
+
+  it("git ignores the stamp, so it moves no turbo hash", () => {
+    const ignored = readFileSync(resolve(monorepoRoot, ".gitignore"), "utf-8").split(/\r?\n/);
+    expect(ignored).toContain("packages/cli/build-stamp.json");
   });
 });
 
@@ -947,6 +964,9 @@ const ERROR_TEXT_READS: Record<string, readonly string[]> = {
     "this.lastLockError = err instanceof Error ? err : new Error(String(err));",
   ],
   "packages/core/src/vault-engine.ts": ["new VaultError(ErrorCode.FILE_IO_ERROR, `${reason}`);"],
+  "packages/egress-proxy/src/connect-path.ts": [
+    "return refused({ status: 400, error: VaultError.invalidInput(target.message) });",
+  ],
   "packages/egress-proxy/src/connect.ts": [
     "const body = JSON.stringify({ error: error.code, message: error.message });",
   ],
@@ -955,7 +975,6 @@ const ERROR_TEXT_READS: Record<string, readonly string[]> = {
     ': new VaultError(err.code, redactText(err.message, needles, "").text);',
     'reported: new VaultError(err.code, redactText(err.message, secret, "").text),',
     "return refuse(res, { status: 400, error: VaultError.invalidInput(parsed.message) });",
-    "return refused({ status: 400, error: VaultError.invalidInput(target.message) });",
   ],
   "packages/mcp-server/src/bridge.ts": [
     ": result.message;",
@@ -1040,9 +1059,11 @@ const ERROR_TEXT_NOT_JUDGED_SAFE: Record<
       "ws.send(action.message);",
     ],
     "packages/core/src/vault-engine.ts": ["new VaultError(ErrorCode.FILE_IO_ERROR, `${reason}`);"],
+    "packages/egress-proxy/src/connect-path.ts": [
+      "return refused({ status: 400, error: VaultError.invalidInput(target.message) });",
+    ],
     "packages/egress-proxy/src/proxy.ts": [
       "return refuse(res, { status: 400, error: VaultError.invalidInput(parsed.message) });",
-      "return refused({ status: 400, error: VaultError.invalidInput(target.message) });",
     ],
     "packages/mcp-server/src/bridge.ts": [
       ": result.message;",

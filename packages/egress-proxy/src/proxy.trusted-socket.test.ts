@@ -24,7 +24,7 @@ import {
 } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { createEgressProxy } from "./proxy.js";
-import type { EgressProxy } from "./proxy.js";
+import type { EgressProxy, ProxyReported } from "./proxy.js";
 import { RefusalBudget } from "./refusal-budget.js";
 import { SECRET_VALUE, TOKENS, engineDouble } from "./__fixtures__/engine-double.js";
 import type { EngineDouble } from "./__fixtures__/engine-double.js";
@@ -59,6 +59,8 @@ const NOT_SERVED = {
   message: "Access denied: The trusted socket does not serve this secret",
 };
 const SPENT = { error: ErrorCode.RATE_LIMIT_EXCEEDED, message: "Proxy refusal budget exceeded" };
+/** What a report names of the socket's consumer. */
+const CONSUMER_REPORTED: ProxyReported = { principal: CONSUMER, tokenless: true };
 
 interface KeptReply {
   status: number;
@@ -104,6 +106,11 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
   let budget: RefusalBudget;
   let charge: MockInstance<RefusalBudget["charge"]>;
   let proxy: EgressProxy;
+  /** Each report's code, status and object. */
+  let reports: [ErrorCode, number, ProxyReported | undefined][];
+  const onError = (err: VaultError, status: number, reported?: ProxyReported): void => {
+    reports.push([err.code, status, reported]);
+  };
 
   beforeAll(async () => {
     upstream = await startUpstream();
@@ -124,7 +131,8 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
     double = engineDouble();
     budget = new RefusalBudget();
     charge = vi.spyOn(budget, "charge");
-    proxy = createEgressProxy({ engine: double.engine, refusalBudget: budget });
+    reports = [];
+    proxy = createEgressProxy({ engine: double.engine, refusalBudget: budget, onError });
   });
 
   afterEach(async () => {
@@ -337,6 +345,9 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
           `POST ${upstream.origin}`,
           code,
         );
+        expect(reports).toEqual([
+          [code, status, { operation: `POST ${upstream.origin}`, ...CONSUMER_REPORTED }],
+        ]);
         expect(charge).toHaveBeenCalledTimes(1);
         expect(charge).toHaveBeenCalledWith(BUDGET_KEY);
         expect(double.resolveForProxy).not.toHaveBeenCalled();
@@ -510,7 +521,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
   });
 
   describe("the secret-name patterns", () => {
-    it("a handle outside them is 403 ACCESS_DENIED after one scope refusal row and one charge; nothing resolved", async () => {
+    it("a handle outside them is 403 ACCESS_DENIED in the socket's words after one scope refusal row and one charge, reported with its handle; nothing resolved", async () => {
       await listenTrusted();
 
       const reply = await send({ "x-api-key": "harpoc:other-key" });
@@ -524,6 +535,17 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
         `POST ${upstream.origin}/v1/messages`,
         "secret",
       );
+      expect(reports).toEqual([
+        [
+          ErrorCode.ACCESS_DENIED,
+          403,
+          {
+            operation: `POST ${upstream.origin}`,
+            ...CONSUMER_REPORTED,
+            handle: "secret://other-key",
+          },
+        ],
+      ]);
       expect(charge).toHaveBeenCalledTimes(1);
       expect(charge).toHaveBeenCalledWith(BUDGET_KEY);
       expect(double.auditProxyRefusal).not.toHaveBeenCalled();
@@ -546,6 +568,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
         engine: double.engine,
         refusalBudget: budget,
         ca: { certPem: ca.certPem, keyPem: ca.keyPem, hosts },
+        onError,
       });
       await listenTrusted();
     });
@@ -612,6 +635,31 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
       expect(charge.mock.calls).toEqual([[BUDGET_KEY]]);
       expect(double.resolveForProxy).not.toHaveBeenCalled();
       expect(upstream.seen).toHaveLength(0);
+    });
+
+    it("a handle outside the socket's patterns inside its tunnel is 403 ACCESS_DENIED in the socket's words, reported with its handle; nothing resolved", async () => {
+      const tunnel = await headerless();
+      expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+
+      const answer = await exchangeInTunnel(
+        tunnel.socket as TLSSocket,
+        `GET /v1/messages HTTP/1.1\r\nHost: ${authority()}\r\nx-api-key: harpoc:other-key\r\nConnection: close\r\n\r\n`,
+      );
+
+      expect(answer.startsWith("HTTP/1.1 403 ")).toBe(true);
+      expect(JSON.parse(answer.slice(answer.indexOf("\r\n\r\n") + 4))).toEqual(NOT_SERVED);
+      expect(reports).toEqual([
+        [
+          ErrorCode.ACCESS_DENIED,
+          403,
+          {
+            operation: `GET ${upstream.origin}`,
+            ...CONSUMER_REPORTED,
+            handle: "secret://other-key",
+          },
+        ],
+      ]);
+      expect(double.resolveForProxy).not.toHaveBeenCalled();
     });
 
     it.each([

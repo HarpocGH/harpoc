@@ -1,6 +1,13 @@
 // Proxy
 export { createEgressProxy } from "./proxy.js";
-export type { EgressProxy, EgressProxyOptions, ProxyEngine, ProxyServed } from "./proxy.js";
+export type {
+  EgressProxy,
+  EgressProxyOptions,
+  ProxyEngine,
+  ProxyLimit,
+  ProxyReported,
+  ProxyServed,
+} from "./proxy.js";
 export { RefusalBudget } from "./refusal-budget.js";
 
 // The peer's uid
@@ -14,7 +21,7 @@ export { CONNECT_ESTABLISHED, parseConnectTarget } from "./connect.js";
 export type { ConnectTargetParse } from "./connect.js";
 
 // Blind tunnels
-export { parsePassConnectEntry, passConnectAdmits } from "./pass-connect.js";
+export { parsePassConnectEntry, passConnectAdmits, passConnectSpec } from "./pass-connect.js";
 export type { PassConnectEntry, PassConnectSpec } from "./pass-connect.js";
 
 // Placeholders

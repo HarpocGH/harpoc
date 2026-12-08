@@ -1,5 +1,5 @@
 import { isIPv4 } from "node:net";
-import { TokenPrincipalType } from "@harpoc/shared";
+import { TokenPrincipalType, VaultError } from "@harpoc/shared";
 import type { CallerContext } from "@harpoc/shared";
 import { parseConnectTarget } from "./connect.js";
 
@@ -9,10 +9,49 @@ export interface PassConnectEntry {
   port: number;
 }
 
-/** The hosts the agent named `agent` may reach through blind tunnels (`server start --proxy-pass-connect`). */
+/** The hosts the agent named `agent` may reach through blind tunnels (`server start --proxy-pass-connect`), and its limits there. */
 export interface PassConnectSpec {
   agent: string;
   entries: readonly PassConnectEntry[];
+  /** The most blind tunnels the agent holds open at once; `MAX_PROXY_PASS_TUNNELS` where not given. */
+  tunnels?: number;
+  /** The agent's whole pass bucket, blind tunnels and requests without a placeholder: it holds `rate` and refills at `rate` a minute; the handles' limiter where not given. */
+  rate?: number;
+}
+
+/** A spec's `tunnels` and `rate`, where given, are whole numbers of at least 1 (`INVALID_INPUT`); their upper bounds are the CLI's. */
+export function assertPassConnectLimits(spec: PassConnectSpec): void {
+  for (const [key, value] of [
+    ["tunnels", spec.tunnels],
+    ["rate", spec.rate],
+  ] as const) {
+    if (value === undefined || (Number.isInteger(value) && value >= 1)) continue;
+    throw VaultError.invalidInput(
+      `Egress proxy: the blind-tunnel spec of agent ${JSON.stringify(spec.agent)} has ${key} ${String(value)}, not a whole number of at least 1`,
+    );
+  }
+}
+
+/** No two specs name one agent (`INVALID_INPUT`): a second spec's hosts and limits would go unread. */
+export function assertOneSpecPerAgent(specs: readonly PassConnectSpec[]): void {
+  const agents = new Set<string>();
+  for (const { agent } of specs) {
+    if (agents.has(agent)) {
+      throw VaultError.invalidInput(
+        `Egress proxy: agent ${JSON.stringify(agent)} is named by two blind-tunnel specs (one spec per agent)`,
+      );
+    }
+    agents.add(agent);
+  }
+}
+
+/** The spec that names the caller's agent — type `agent` and that id —, or undefined; one spec per agent (`assertOneSpecPerAgent`), else the first. */
+export function passConnectSpec(
+  specs: readonly PassConnectSpec[],
+  caller: CallerContext,
+): PassConnectSpec | undefined {
+  if (caller.principal_type !== TokenPrincipalType.AGENT) return undefined;
+  return specs.find((spec) => spec.agent === caller.principal_id);
 }
 
 const DEFAULT_PORT = 443;
@@ -83,27 +122,19 @@ export function passConnectAdmits(
 }
 
 /**
- * The CONNECT target as `URL` spells it, where a spec serves the caller
- * there: a caller whose principal is the agent of the spec's name — type
- * `agent` and that id, never a `tool` or `user` subject of the same spelling
- * — by a token or without one. `undefined` otherwise.
+ * The CONNECT target as `URL` spells it, where the caller's spec
+ * (`passConnectSpec`) admits it there; `undefined` otherwise.
  */
 export function passConnectTarget(
-  specs: readonly PassConnectSpec[],
-  caller: CallerContext,
+  spec: PassConnectSpec,
   authority: string,
   port: number,
 ): URL | undefined {
-  if (caller.principal_type !== TokenPrincipalType.AGENT) return undefined;
   let url: URL;
   try {
     url = new URL(`https://${authority}`);
   } catch {
     return undefined;
   }
-  const served = specs.some(
-    (spec) =>
-      spec.agent === caller.principal_id && passConnectAdmits(spec.entries, url.hostname, port),
-  );
-  return served ? url : undefined;
+  return passConnectAdmits(spec.entries, url.hostname, port) ? url : undefined;
 }

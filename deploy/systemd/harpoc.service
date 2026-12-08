@@ -32,9 +32,12 @@ User=harpoc
 Group=harpoc
 # An absolute path: a missing credential fails the start instead of being skipped.
 LoadCredentialEncrypted=harpoc-unlock:/etc/credstore.encrypted/harpoc-unlock.cred
-# The memory session: the keys stay in this process and no session file is written or
-# read, so an administrator's own unlock or lock as harpoc leaves the daemon serving;
-# systemctl stop (SIGTERM) or POST /api/v1/vault/lock with an admin token locks it.
+# The memory session: the keys stay in this process and the daemon writes no session
+# file of its own. Unlocked by its credential, as this unit starts it, it reads none;
+# a daemon started without an unlock key after an administrator's unlock reads that
+# unlock's session file once. The daemon erases one that has expired, every 30 seconds.
+# An administrator's own unlock or lock as harpoc leaves the daemon serving; systemctl
+# stop (SIGTERM) or POST /api/v1/vault/lock with an admin token locks it.
 ExecStart=/usr/local/bin/harpoc --vault-dir /var/lib/harpoc server start --rest --session memory --unlock-credential harpoc-unlock --runtime-dir /run/harpoc --backup-dir /var/lib/harpoc/backups --backup-interval 1440
 # /run/harpoc is /etc/tmpfiles.d/harpoc.conf's, never RuntimeDirectory='s: systemd
 # would remove it, consumer directories included, whenever the unit stops.

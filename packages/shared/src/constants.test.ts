@@ -38,8 +38,10 @@ import {
   MAX_MCP_WRAPPER_FAILURE_CHARS,
   MAX_NAME_LENGTH,
   MAX_PROCESS_OUTPUT_BYTES,
+  MAX_PROXY_PASS_DIAL_ADDRESSES,
   MAX_PROXY_PASS_TUNNELS,
   MAX_PROXY_REFUSAL_OPERATION_CHARS,
+  MAX_PROXY_UNTRUSTED_UID_REPORTS,
   MAX_RENDER_APPROVALS,
   MAX_RENDER_ENTRIES,
   MAX_RENDER_HOST_KEYS,
@@ -54,10 +56,14 @@ import {
   LOCKOUT_DURATIONS_MS,
   LOCKOUT_MAX_ATTEMPTS,
   MAX_SESSION_TTL_MS,
+  PROXY_CONNECT_HOLD_BYTES,
+  PROXY_PASS_DIAL_STAGGER_MS,
   PROXY_PASS_TUNNEL_IDLE_MS,
   PROXY_PASS_TUNNEL_RECHECK_MS,
   PROXY_PEER_LOOKUP_REPORT_MS,
   PROXY_PEER_LOOKUP_TIMEOUT_MS,
+  PROXY_REFUSED_CONNECT_LINGER_MS,
+  PROXY_UNTRUSTED_UID_REPORT_MS,
   RATE_LIMIT_AUTH_ATTEMPTS,
   RATE_LIMIT_AUTH_WINDOW_MS,
   RATE_LIMIT_GLOBAL,
@@ -331,6 +337,30 @@ describe("egress proxy constants", () => {
   it("PROXY_PEER_LOOKUP_REPORT_MS is 1 minute", () => {
     expect(PROXY_PEER_LOOKUP_REPORT_MS).toBe(60_000);
   });
+
+  it("PROXY_UNTRUSTED_UID_REPORT_MS is 1 minute", () => {
+    expect(PROXY_UNTRUSTED_UID_REPORT_MS).toBe(60_000);
+  });
+
+  it("MAX_PROXY_UNTRUSTED_UID_REPORTS is 64 uids", () => {
+    expect(MAX_PROXY_UNTRUSTED_UID_REPORTS).toBe(64);
+  });
+
+  it("MAX_PROXY_PASS_DIAL_ADDRESSES is 4", () => {
+    expect(MAX_PROXY_PASS_DIAL_ADDRESSES).toBe(4);
+  });
+
+  it("PROXY_PASS_DIAL_STAGGER_MS is 250 ms", () => {
+    expect(PROXY_PASS_DIAL_STAGGER_MS).toBe(250);
+  });
+
+  it("PROXY_CONNECT_HOLD_BYTES is 64 KiB", () => {
+    expect(PROXY_CONNECT_HOLD_BYTES).toBe(65_536);
+  });
+
+  it("PROXY_REFUSED_CONNECT_LINGER_MS is 10 seconds", () => {
+    expect(PROXY_REFUSED_CONNECT_LINGER_MS).toBe(10_000);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -501,8 +531,9 @@ describe("MCP stderr caps", () => {
 /**
  * The product version is one constant and fifteen manifests. A bump that
  * misses one, or a manifest bumped without the constant, fails here — so
- * `harpoc --version`, the MCP serverInfo and GET /health can never disagree
- * with the package they ship in.
+ * the MCP serverInfo, GET /health and the version before the `+` of
+ * `harpoc --version` (`<HARPOC_VERSION>+<build>`) can never disagree with the
+ * package they ship in.
  */
 describe("HARPOC_VERSION", () => {
   const packagesDir = fileURLToPath(new URL("../../", import.meta.url));

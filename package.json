@@ -20,7 +20,7 @@
   "type": "module",
   "packageManager": "pnpm@10.11.0",
   "scripts": {
-    "build": "turbo run build",
+    "build": "node packages/cli/scripts/stamp-build.mjs --clear && turbo run build && node packages/cli/scripts/stamp-build.mjs",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test --continue=dependencies-successful",
     "test:coverage": "pnpm -r --workspace-concurrency=1 exec vitest run --coverage",

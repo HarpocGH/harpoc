@@ -77,12 +77,13 @@ export interface EngineDouble {
   auditProxyPass: Mock<ProxyEngine["auditProxyPass"]>;
   auditServerStart: Mock<ProxyEngine["auditServerStart"]>;
   assertProxyConsumer: Mock<ProxyEngine["assertProxyConsumer"]>;
+  proxyBrokersAuthority: Mock<ProxyEngine["proxyBrokersAuthority"]>;
   resolveForProxy: Mock<ProxyEngine["resolveForProxy"]>;
   /** Every lease the default `resolveForProxy` handed out, in order. */
   leases: RecordingLease[];
 }
 
-/** The engine surface with `resolveForProxy` answering a fresh recording lease per call. */
+/** The engine surface with `resolveForProxy` answering a fresh recording lease per call and `proxyBrokersAuthority` false. */
 export function engineDouble(): EngineDouble {
   const leases: RecordingLease[] = [];
   const double: EngineDouble = {
@@ -92,6 +93,7 @@ export function engineDouble(): EngineDouble {
     auditProxyPass: vi.fn<ProxyEngine["auditProxyPass"]>(),
     auditServerStart: vi.fn<ProxyEngine["auditServerStart"]>(),
     assertProxyConsumer: vi.fn<ProxyEngine["assertProxyConsumer"]>(),
+    proxyBrokersAuthority: vi.fn<ProxyEngine["proxyBrokersAuthority"]>(() => false),
     resolveForProxy: vi.fn<ProxyEngine["resolveForProxy"]>(async () => {
       const lease = recordingLease();
       leases.push(lease);
@@ -107,6 +109,7 @@ export function engineDouble(): EngineDouble {
     auditProxyPass: double.auditProxyPass,
     auditServerStart: double.auditServerStart,
     assertProxyConsumer: double.assertProxyConsumer,
+    proxyBrokersAuthority: double.proxyBrokersAuthority,
     resolveForProxy: double.resolveForProxy,
   };
   return double;

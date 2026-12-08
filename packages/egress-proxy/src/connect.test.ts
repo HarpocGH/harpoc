@@ -1,15 +1,20 @@
-import { connect } from "node:net";
-import type { Socket } from "node:net";
+import { Socket, connect } from "node:net";
 import type { TLSSocket } from "node:tls";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MockInstance } from "vitest";
 import { ProxyAgent, request } from "undici";
 import { createCa } from "@harpoc/cert-manager";
-import { ErrorCode, MAX_PROXY_REFUSAL_OPERATION_CHARS, VaultError } from "@harpoc/shared";
+import {
+  ErrorCode,
+  MAX_PROXY_REFUSAL_OPERATION_CHARS,
+  PROXY_REFUSED_CONNECT_LINGER_MS,
+  VaultError,
+} from "@harpoc/shared";
 import type { VaultApiToken } from "@harpoc/shared";
 import type { ProxyCaOptions } from "./ca.js";
 import { parseConnectTarget, tunnelTarget } from "./connect.js";
 import type { Tunnel } from "./connect.js";
-import type { EgressProxy, EgressProxyOptions, ProxyServed } from "./proxy.js";
+import type { EgressProxy, EgressProxyOptions, ProxyReported, ProxyServed } from "./proxy.js";
 import { createEgressProxy } from "./proxy.js";
 import { RefusalBudget } from "./refusal-budget.js";
 import { SECRET_VALUE, TOKENS, engineDouble } from "./__fixtures__/engine-double.js";
@@ -30,11 +35,23 @@ const CA = createCa({ permittedHosts: HOSTS, validityDays: 30 });
 /** The proxy signs with the intermediate and serves it after each leaf; the clients trust the root alone. */
 const CA_OPTIONS: ProxyCaOptions = { certPem: CA.certPem, keyPem: CA.keyPem, hosts: HOSTS };
 
+/** What a report names of the double's token caller. */
+const AGENT_A: ProxyReported = { principal: "agent-a", tokenless: false };
+
+/** A missing credential's 407 as its client reads it, byte for byte: a uid's 407 repeats it (`proxy.trust-uid.test.ts`). */
+const MISSING_ANSWER =
+  "HTTP/1.1 407 Proxy Authentication Required\r\n" +
+  'proxy-authenticate: Basic realm="harpoc"\r\n' +
+  'proxy-authenticate: Bearer realm="harpoc"\r\n' +
+  "content-type: application/json\r\ncontent-length: 72\r\nconnection: close\r\n\r\n" +
+  '{"error":"INVALID_TOKEN","message":"Missing Proxy-Authorization header"}';
+
 let upstream: UpstreamFixture;
 let double: EngineDouble;
 let proxy: EgressProxy;
 let port: number;
 let errors: VaultError[];
+let reports: [ErrorCode, number, ProxyReported | undefined][];
 let served: ProxyServed[];
 const agents: ProxyAgent[] = [];
 
@@ -49,11 +66,15 @@ afterAll(async () => {
 async function startProxy(extra: Partial<EgressProxyOptions> = {}): Promise<void> {
   double = engineDouble();
   errors = [];
+  reports = [];
   served = [];
   proxy = createEgressProxy({
     engine: double.engine,
     ca: CA_OPTIONS,
-    onError: (err) => errors.push(err),
+    onError: (err, status, reported) => {
+      errors.push(err);
+      reports.push([err.code, status, reported]);
+    },
     onServed: (each) => served.push(each),
     ...extra,
   });
@@ -128,6 +149,52 @@ function refusedHeldOpen(
       const answer = Buffer.concat(chunks).toString("latin1");
       resolve({ status: answer.slice(0, answer.indexOf("\r\n")), socket });
     });
+    socket.write(text);
+  });
+}
+
+/** The proxy's side of each CONNECT refused while `ended` watched `Socket.prototype.end`: the socket its answer was written to. */
+function refusedSides(ended: MockInstance): Socket[] {
+  return ended.mock.calls.flatMap((call, index) =>
+    typeof call[0] === "string" && call[0].startsWith("HTTP/1.1 ")
+      ? [ended.mock.contexts[index] as Socket]
+      : [],
+  );
+}
+
+/** Settles once `socket` emits `close` — asked before the act that closes it: `socket.closed` turns true before net emits the event. */
+function closeOf(socket: Socket): Promise<void> {
+  return new Promise((resolve) => socket.once("close", () => resolve()));
+}
+
+/**
+ * Write one request into an open tunnel and resolve with its whole response — a brokered one,
+ * which the proxy sends chunked — while the tunnel stays open.
+ */
+function responseInTunnel(socket: TLSSocket, text: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let answer = "";
+    const done = (): void => {
+      clearTimeout(deadline);
+      socket.off("data", read);
+      socket.off("close", closed);
+    };
+    const read = (chunk: Buffer): void => {
+      answer += chunk.toString("latin1");
+      if (!answer.endsWith("\r\n0\r\n\r\n")) return;
+      done();
+      resolve(answer);
+    };
+    const closed = (): void => {
+      done();
+      reject(new Error("the tunnel closed before its response ended"));
+    };
+    const deadline = setTimeout(() => {
+      done();
+      reject(new Error("the response did not end in time"));
+    }, PROXY_CLIENT_TIMEOUT_MS);
+    socket.on("data", read);
+    socket.once("close", closed);
     socket.write(text);
   });
 }
@@ -272,7 +339,7 @@ describe("CONNECT — the tunnel", () => {
     expect(double.verifyToken.mock.calls.every(([token]) => token === TOKENS.use)).toBe(true);
   });
 
-  it("a token revoked mid-tunnel: the next request is 401 TOKEN_REVOKED with connection: close, the tunnel ends, nothing more upstream", async () => {
+  it("a token revoked mid-tunnel: the next request is 401 TOKEN_REVOKED with connection: close, the tunnel ends, nothing more upstream; each refusal's report names nothing", async () => {
     const verify = double.verifyToken.getMockImplementation() as (token: string) => VaultApiToken;
     double.verifyToken.mockImplementation((token) => {
       if (double.verifyToken.mock.calls.length > 2) throw VaultError.tokenRevoked();
@@ -291,6 +358,8 @@ describe("CONNECT — the tunnel", () => {
     expect(replies[1]).toContain(`"error":"${ErrorCode.TOKEN_REVOKED}"`);
     expect(upstream.seen.map((seen) => seen.url)).toEqual(["/one"]);
     expect(double.resolveForProxy).toHaveBeenCalledTimes(1);
+    expect(reports.length).toBeGreaterThan(0);
+    for (const report of reports) expect(report).toEqual([ErrorCode.TOKEN_REVOKED, 401, undefined]);
   });
 
   it("a token that expires while its tunnel is open: the next request is 401 TOKEN_EXPIRED with its one WWW-Authenticate and connection: close, the tunnel ends", async () => {
@@ -404,11 +473,12 @@ describe("CONNECT — the tunnel", () => {
     expect(reply.headers["x-echo"]).toBe(`Bearer ${MARKER}`);
   });
 
-  it("a host among the CA's names is intercepted as today whatever a blind-tunnel spec says: under hosts=* the CONNECT gets the CA's leaf, and no proxy.pass row", async () => {
+  it("a host among the CA's names is intercepted as today whatever a blind-tunnel spec says: under hosts=* the CONNECT gets the CA's leaf, and no proxy.pass row; the engine is not asked whether a secret is brokered for it", async () => {
     await proxy.close();
     await startProxy({
       passConnect: [{ agent: "agent-a", entries: [{ host: "*", port: upstream.port }] }],
     });
+    double.proxyBrokersAuthority.mockReturnValue(true);
 
     const tunnel = await openTunnel({
       port,
@@ -422,6 +492,7 @@ describe("CONNECT — the tunnel", () => {
     expect(tunnel.socket?.getPeerCertificate().subjectaltname).toBe("DNS:localhost");
     expect(double.auditProxyPass).not.toHaveBeenCalled();
     expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+    expect(double.proxyBrokersAuthority).not.toHaveBeenCalled();
     tunnel.socket?.destroy();
   });
 
@@ -490,7 +561,7 @@ describe("CONNECT — the tunnel", () => {
 });
 
 describe("CONNECT — refusals before the 200, each closing the connection, none reaching the engine's resolve", () => {
-  it("a missing Proxy-Authorization is 407 with the Basic and the Bearer challenge; nothing is verified", async () => {
+  it("a missing Proxy-Authorization is 407 with the Basic and the Bearer challenge, its answer pinned byte for byte and reported with nothing beside its code; nothing is verified", async () => {
     const answer = await openTunnel({
       port,
       authority: `127.0.0.1:${upstream.port}`,
@@ -509,6 +580,8 @@ describe("CONNECT — refusals before the 200, each closing the connection, none
       error: ErrorCode.INVALID_TOKEN,
       message: "Missing Proxy-Authorization header",
     });
+    expect(`${answer.established}\r\n\r\n${answer.body ?? ""}`).toBe(MISSING_ANSWER);
+    expect(reports).toEqual([[ErrorCode.INVALID_TOKEN, 407, undefined]]);
     expect(double.verifyToken).not.toHaveBeenCalled();
   });
 
@@ -573,7 +646,7 @@ describe("CONNECT — refusals before the 200, each closing the connection, none
     expect(JSON.parse(answer.body ?? "")).toMatchObject({ error: code });
   });
 
-  it("a host outside the CA's hosts is 403 PROXY_CONNECT_DENIED naming host and port after one access.denied row; no leaf, no resolution", async () => {
+  it("a host outside the CA's hosts, with no spec for the caller, is 403 PROXY_CONNECT_DENIED naming host and port in the reason ca's words after one access.denied row, reported with reason ca; no leaf, no resolution", async () => {
     const answer = await openTunnel({
       port,
       authority: "evil.example:443",
@@ -582,10 +655,18 @@ describe("CONNECT — refusals before the 200, each closing the connection, none
     });
 
     expect(answer.established.startsWith("HTTP/1.1 403 Forbidden\r\n")).toBe(true);
-    const body = JSON.parse(answer.body ?? "") as { error: string; message: string };
-    expect(body.error).toBe(ErrorCode.PROXY_CONNECT_DENIED);
-    expect(body.message).toContain("evil.example:443");
-    expect(errors.map((err) => err.code)).toEqual([ErrorCode.PROXY_CONNECT_DENIED]);
+    expect(JSON.parse(answer.body ?? "")).toEqual({
+      error: ErrorCode.PROXY_CONNECT_DENIED,
+      message:
+        "CONNECT to evil.example:443 is outside the proxy CA's name constraints (harpoc proxy ca init --name-constraints <host>…)",
+    });
+    expect(reports).toEqual([
+      [
+        ErrorCode.PROXY_CONNECT_DENIED,
+        403,
+        { operation: "CONNECT evil.example:443", ...AGENT_A, reason: "ca" },
+      ],
+    ]);
     expect(double.auditProxyRefusal).toHaveBeenCalledTimes(1);
     expect(double.auditProxyRefusal).toHaveBeenCalledWith(
       expect.objectContaining({ principal_id: "agent-a", interface: "proxy" }),
@@ -727,7 +808,13 @@ describe("CONNECT — refusals before the 200, each closing the connection, none
     expect(lines).toContain("connection: close");
     expect(answer.socket).toBeUndefined();
     expect(JSON.parse(answer.body ?? "")).toMatchObject({ error: ErrorCode.CERT_EXPIRED });
-    expect(errors.map((err) => err.code)).toEqual([ErrorCode.CERT_EXPIRED]);
+    expect(reports).toEqual([
+      [
+        ErrorCode.CERT_EXPIRED,
+        410,
+        { operation: `CONNECT 127.0.0.1:${upstream.port}`, ...AGENT_A },
+      ],
+    ]);
     expect(double.resolveForProxy).not.toHaveBeenCalled();
   });
 
@@ -763,12 +850,9 @@ describe("CONNECT — refusals before the 200, each closing the connection, none
     );
   });
 
-  it("onError's third argument is a refused host's authority as parseConnectTarget admitted it; the 407, the 400 and a refusal whose row failed have none", async () => {
-    const seen: [string, number, string | undefined][] = [];
+  it("onError's report names a denied CONNECT's operation as parseConnectTarget admitted it, its caller and its reason; the 407 names nothing, the 400 its caller alone, a refusal whose row failed no reason", async () => {
     await proxy.close();
-    await startProxy({
-      onError: (err, answered, target) => seen.push([err.code, answered, target]),
-    });
+    await startProxy();
     const connectTo = (authority: string, lines: string[] = fields()) =>
       openTunnel({ port, authority, fields: lines, ca: CA.rootPem });
 
@@ -781,32 +865,72 @@ describe("CONNECT — refusals before the 200, each closing the connection, none
     });
     await connectTo("other.example:443");
 
-    expect(seen).toEqual([
+    expect(reports).toEqual([
       [ErrorCode.INVALID_TOKEN, 407, undefined],
-      [ErrorCode.INVALID_INPUT, 400, undefined],
-      [ErrorCode.PROXY_CONNECT_DENIED, 403, "evil.example:443"],
-      [ErrorCode.PROXY_CONNECT_DENIED, 403, "[2001:db8::1]:443"],
-      [ErrorCode.VAULT_LOCKED, 503, undefined],
+      [ErrorCode.INVALID_INPUT, 400, { ...AGENT_A }],
+      [
+        ErrorCode.PROXY_CONNECT_DENIED,
+        403,
+        { operation: "CONNECT evil.example:443", ...AGENT_A, reason: "ca" },
+      ],
+      [
+        ErrorCode.PROXY_CONNECT_DENIED,
+        403,
+        { operation: "CONNECT [2001:db8::1]:443", ...AGENT_A, reason: "ca" },
+      ],
+      [ErrorCode.VAULT_LOCKED, 503, { operation: "CONNECT other.example:443", ...AGENT_A }],
     ]);
   });
 
-  it("a refused host's authority reaches onError cut at MAX_PROXY_REFUSAL_OPERATION_CHARS, after the budget's trip its charge spent, which has none", async () => {
-    const seen: [string, number, string | undefined][] = [];
+  it("a denied CONNECT's operation reaches onError cut at MAX_PROXY_REFUSAL_OPERATION_CHARS, after the budget's trip its charge spent, which names its caller and its limit and no operation", async () => {
     await proxy.close();
-    await startProxy({
-      refusalBudget: new RefusalBudget(1),
-      onError: (err, answered, target) => seen.push([err.code, answered, target]),
-    });
+    await startProxy({ refusalBudget: new RefusalBudget(1) });
     const authority = `${"a".repeat(200)}.${"b".repeat(200)}.example:443`;
 
     const answer = await openTunnel({ port, authority, fields: fields(), ca: CA.rootPem });
 
     expect(answer.established.startsWith("HTTP/1.1 403 Forbidden\r\n")).toBe(true);
     expect(authority.length).toBeGreaterThan(MAX_PROXY_REFUSAL_OPERATION_CHARS);
-    expect(seen).toEqual([
-      [ErrorCode.RATE_LIMIT_EXCEEDED, 429, undefined],
-      [ErrorCode.PROXY_CONNECT_DENIED, 403, authority.slice(0, MAX_PROXY_REFUSAL_OPERATION_CHARS)],
+    const operation = `CONNECT ${authority}`.slice(0, MAX_PROXY_REFUSAL_OPERATION_CHARS);
+    expect(operation).toHaveLength(300);
+    expect(reports).toEqual([
+      [ErrorCode.RATE_LIMIT_EXCEEDED, 429, { ...AGENT_A, limit: "refusals" }],
+      [ErrorCode.PROXY_CONNECT_DENIED, 403, { operation, ...AGENT_A, reason: "ca" }],
     ]);
+  });
+
+  it("an onError hook that throws on a denied CONNECT's object changes no answer: the 403 is answered whole, its row written, and the next CONNECT served (review focus 1)", async () => {
+    const handed: ProxyReported[] = [];
+    await proxy.close();
+    await startProxy({
+      onError: (_err, _status, reported) => {
+        if (reported === undefined) return;
+        handed.push(reported);
+        throw new Error("hook failed on the object");
+      },
+    });
+
+    const refused = await openTunnel({
+      port,
+      authority: "evil.example:443",
+      fields: fields(),
+      ca: CA.rootPem,
+    });
+    const tunnel = await openTunnel({
+      port,
+      authority: `127.0.0.1:${upstream.port}`,
+      fields: fields(),
+      ca: CA.rootPem,
+    });
+
+    expect(handed).toEqual([{ operation: "CONNECT evil.example:443", ...AGENT_A, reason: "ca" }]);
+    expect(refused.established.startsWith("HTTP/1.1 403 Forbidden\r\n")).toBe(true);
+    expect(JSON.parse(refused.body ?? "")).toMatchObject({
+      error: ErrorCode.PROXY_CONNECT_DENIED,
+    });
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(1);
+    expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+    tunnel.socket?.destroy();
   });
 });
 
@@ -877,7 +1001,7 @@ describe("CONNECT — the TLS side and the lifecycle", () => {
       error: ErrorCode.INTERNAL_ERROR,
       message: "Internal proxy error",
     });
-    expect(errors.map((err) => err.code)).toEqual([ErrorCode.INTERNAL_ERROR]);
+    expect(reports).toEqual([[ErrorCode.INTERNAL_ERROR, 500, undefined]]);
 
     const served = await openTunnel({
       port,
@@ -946,6 +1070,106 @@ describe("CONNECT — the TLS side and the lifecycle", () => {
     }
 
     expect(outcome).toBe("resolved");
+  });
+
+  it("a refused CONNECT whose client keeps its end open — a 501 without a CA, a 407 without a credential — is destroyed PROXY_REFUSED_CONNECT_LINGER_MS after its refusal and not before, and is gone from the sockets close() destroys", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const ended = vi.spyOn(Socket.prototype, "end");
+    const bare = createEgressProxy({ engine: double.engine });
+    const held: Socket[] = [];
+    try {
+      const barePort = (await bare.listenTcp(0, "127.0.0.1")).port;
+      const authority = `127.0.0.1:${upstream.port}`;
+      const text = `CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`;
+      const answers = [await refusedHeldOpen(barePort, text), await refusedHeldOpen(port, text)];
+      held.push(...answers.map((each) => each.socket));
+      const sides = refusedSides(ended);
+      expect(answers.map((each) => each.status)).toEqual([
+        "HTTP/1.1 501 Not Implemented",
+        "HTTP/1.1 407 Proxy Authentication Required",
+      ]);
+      expect(sides).toHaveLength(2);
+
+      vi.advanceTimersByTime(PROXY_REFUSED_CONNECT_LINGER_MS - 1);
+      expect(sides.map((side) => side.destroyed)).toEqual([false, false]);
+      const sidesClosed = Promise.all(sides.map((side) => closeOf(side)));
+      vi.advanceTimersByTime(1);
+      expect(sides.map((side) => side.destroyed)).toEqual([true, true]);
+
+      await sidesClosed;
+      const destroyed = sides.map((side) => vi.spyOn(side, "destroy"));
+      await Promise.all([bare.close(), proxy.close()]);
+      expect(destroyed.map((spy) => spy.mock.calls.length)).toEqual([0, 0]);
+    } finally {
+      ended.mockRestore();
+      for (const socket of held) socket.destroy();
+      await bare.close();
+    }
+  });
+
+  it.each<[string, (client: Socket) => Promise<void>]>([
+    [
+      "its client closes",
+      async (client) => {
+        client.destroy();
+      },
+    ],
+    ["close() runs", () => proxy.close()],
+  ])(
+    "a refused CONNECT whose socket ends before the deadline because %s leaves no linger behind: its timer is cleared",
+    async (_title, ending) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const ended = vi.spyOn(Socket.prototype, "end");
+      let client: Socket | undefined;
+      try {
+        const authority = `127.0.0.1:${upstream.port}`;
+        const answer = await refusedHeldOpen(
+          port,
+          `CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`,
+        );
+        client = answer.socket;
+        const [side] = refusedSides(ended);
+        expect(answer.status).toBe("HTTP/1.1 407 Proxy Authentication Required");
+        expect(vi.getTimerCount()).toBe(1);
+
+        vi.advanceTimersByTime(PROXY_REFUSED_CONNECT_LINGER_MS / 2);
+        const sideClosed = closeOf(side as Socket);
+        await ending(client);
+        await sideClosed;
+
+        expect(side?.destroyed).toBe(true);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        ended.mockRestore();
+        client?.destroy();
+      }
+    },
+  );
+
+  it("an intercepted tunnel idle between requests lives to its own deadline: under tunnelTimeoutMs 10 000 a request 7 s after the first response is served on the same tunnel, and that response said Keep-Alive: timeout=10", async () => {
+    await proxy.close();
+    await startProxy({ tunnelTimeoutMs: 10_000 });
+    upstream.script((_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("ok");
+    });
+    const socket = await tunnelToUpstream();
+    const first = await responseInTunnel(socket, line("/first"));
+    const servedAt = performance.now();
+    let closedAfterMs: number | undefined;
+    socket.once("close", () => {
+      closedAfterMs = performance.now() - servedAt;
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 7_000));
+
+    expect(closedAfterMs).toBeUndefined();
+    const second = await exchangeInTunnel(socket, line("/second", true));
+    expect(second.startsWith("HTTP/1.1 200 ")).toBe(true);
+    expect(upstream.seen.map((seen) => seen.url)).toEqual(["/first", "/second"]);
+    const head = first.slice(0, first.indexOf("\r\n\r\n"));
+    expect(head.startsWith("HTTP/1.1 200 ")).toBe(true);
+    expect(head).toMatch(/^keep-alive: timeout=10$/im);
   });
 
   it("a tunnel that stays silent after the handshake is destroyed once its own deadline, tunnelTimeoutMs, passes, and not before", async () => {

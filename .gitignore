@@ -1,5 +1,6 @@
 node_modules/
 dist/
+packages/cli/build-stamp.json
 *.vault.db
 session.json
 .env

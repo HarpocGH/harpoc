@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { parsePassConnectEntry, passConnectAdmits } from "./pass-connect.js";
-import type { PassConnectEntry } from "./pass-connect.js";
+import { TokenPrincipalType, proxySocketCaller } from "@harpoc/shared";
+import type { CallerContext } from "@harpoc/shared";
+import { parsePassConnectEntry, passConnectAdmits, passConnectSpec } from "./pass-connect.js";
+import type { PassConnectEntry, PassConnectSpec } from "./pass-connect.js";
 
 /** The entries a spec's `hosts=` would hold, each through the grammar. */
 function entries(...texts: string[]): PassConnectEntry[] {
@@ -133,5 +135,35 @@ describe("passConnectAdmits — a host as URL spells it, at a port", () => {
 
   it("no entry admits nothing", () => {
     expect(passConnectAdmits([], "example.com", 443)).toBe(false);
+  });
+});
+
+describe("passConnectSpec — the spec that names the caller's agent", () => {
+  const AGENT_SPEC: PassConnectSpec = { agent: "agent-a", entries: entries("*"), tunnels: 2 };
+  const OTHER_SPEC: PassConnectSpec = { agent: "agent-b", entries: entries("*"), rate: 3 };
+  const SPECS = [AGENT_SPEC, OTHER_SPEC];
+  const caller = (principal_type: TokenPrincipalType, principal_id: string): CallerContext => ({
+    principal_type,
+    principal_id,
+    interface: "proxy",
+  });
+
+  it("an agent's caller, by a token or without one, gets the spec of its name, numbers and all", () => {
+    expect(passConnectSpec(SPECS, caller(TokenPrincipalType.AGENT, "agent-a"))).toBe(AGENT_SPEC);
+    expect(passConnectSpec(SPECS, caller(TokenPrincipalType.AGENT, "agent-b"))).toBe(OTHER_SPEC);
+    expect(passConnectSpec(SPECS, proxySocketCaller("agent-a", ["api-key"]))).toBe(AGENT_SPEC);
+  });
+
+  it.each([
+    ["a tool subject of the spec's spelling", caller(TokenPrincipalType.TOOL, "agent-a")],
+    ["a user subject of the spec's spelling", caller(TokenPrincipalType.USER, "agent-a")],
+    ["an agent no spec names", caller(TokenPrincipalType.AGENT, "agent-c")],
+    ["an agent whose name differs in case", caller(TokenPrincipalType.AGENT, "Agent-A")],
+  ])("%s gets none", (_title, who) => {
+    expect(passConnectSpec(SPECS, who)).toBeUndefined();
+  });
+
+  it("no spec names nobody", () => {
+    expect(passConnectSpec([], caller(TokenPrincipalType.AGENT, "agent-a"))).toBeUndefined();
   });
 });

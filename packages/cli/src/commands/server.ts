@@ -14,9 +14,10 @@ import {
   isDecimalInteger,
 } from "@harpoc/shared";
 import type { ServerStopTrigger, ServerTransport } from "@harpoc/shared";
-import type { ProxyServed } from "@harpoc/egress-proxy";
+import type { ProxyReported, ProxyServed } from "@harpoc/egress-proxy";
 import { resolveVaultDir, loadUnlockedEngine, unlockEngineWithKey } from "../utils/vault-loader.js";
 import { handleError } from "../utils/output.js";
+import { buildName } from "../utils/build-stamp.js";
 import { parseIntOption } from "../utils/options.js";
 import {
   DEFAULT_BACKUP_INTERVAL_MINUTES,
@@ -55,6 +56,26 @@ const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGBREAK"] as const;
 /** The number the kernel shows for a uid it cannot name to the reader, by default. */
 const DEFAULT_OVERFLOW_UID = 65_534;
 
+/**
+ * The journal's line for a refusal the egress proxy reports: its code, then each field the report
+ * gives, in this order — `[harpoc] egress proxy: <CODE>[ <operation>][ principal=<id or ->]
+ * [ limit=<limit>][ reason=<reason>][ uid=<n or ->][ secret=<handle>][ tokenless]`. The handle only
+ * under `--proxy-log` (`handles`), the one option that puts handles in the journal.
+ */
+function refusalLine(code: string, reported: ProxyReported | undefined, handles: boolean): string {
+  const parts = [`[harpoc] egress proxy: ${code}`];
+  if (reported?.operation !== undefined) parts.push(reported.operation);
+  if (reported?.principal !== undefined) parts.push(`principal=${reported.principal ?? "-"}`);
+  if (reported?.limit !== undefined) parts.push(`limit=${reported.limit}`);
+  if (reported?.reason !== undefined) parts.push(`reason=${reported.reason}`);
+  if (reported?.uid !== undefined) {
+    parts.push(`uid=${reported.uid === null ? "-" : String(reported.uid)}`);
+  }
+  if (handles && reported?.handle !== undefined) parts.push(`secret=${reported.handle}`);
+  if (reported?.tokenless === true) parts.push("tokenless");
+  return parts.join(" ");
+}
+
 /** The kernel's overflow uid, the default where `/proc/sys/kernel/overflowuid` cannot be read. */
 async function readOverflowUid(): Promise<number> {
   const text = await readFile("/proc/sys/kernel/overflowuid", "utf8").catch(() => undefined);
@@ -63,8 +84,9 @@ async function readOverflowUid(): Promise<number> {
 }
 
 /**
- * The ranges `/etc/subuid` assigns, one `<owner>:<start>:<count>` per line; none where it is
- * missing. One that cannot be read refuses the option: its ranges are not known.
+ * The ranges `/etc/subuid` assigns, one `<owner>:<start>:<count>` per line, a blank line skipped;
+ * none where it is missing. A file that cannot be read, and a line that does not read so, refuse
+ * the option — its ranges are not known —, the line by its number, never its text.
  */
 async function readSubuidRanges(): Promise<{ start: number; count: number }[]> {
   let text: string;
@@ -78,15 +100,22 @@ async function readSubuidRanges(): Promise<{ start: number; count: number }[]> {
       `/etc/subuid cannot be read (${code ?? "unknown error"})`,
     );
   }
-  return text.split("\n").flatMap((line) => {
+  return text.split("\n").flatMap((line, index) => {
+    if (line.trim() === "") return [];
     const [, start, count, ...rest] = line.split(":").map((field) => field.trim());
-    return start !== undefined &&
-      count !== undefined &&
-      rest.length === 0 &&
-      isDecimalInteger(start) &&
-      isDecimalInteger(count)
-      ? [{ start: Number(start), count: Number(count) }]
-      : [];
+    if (
+      start === undefined ||
+      count === undefined ||
+      rest.length > 0 ||
+      !isDecimalInteger(start) ||
+      !isDecimalInteger(count)
+    ) {
+      throw specRefusal(
+        "--proxy-trust-uid",
+        `/etc/subuid holds a line that cannot be read (line ${String(index + 1)})`,
+      );
+    }
+    return [{ start: Number(start), count: Number(count) }];
   });
 }
 
@@ -212,7 +241,7 @@ export function registerServerCommand(program: Command): void {
     )
     .option(
       "--proxy-pass-connect <spec>",
-      "Serve the agent's CONNECT to a host outside the Harpoc CA's names as a blind TCP tunnel — recorded, bounded, never to a loopback or private address (repeatable; requires --proxy): agent=<name>,hosts=<entry>[+<entry>…], an entry <host>[:<port>] (a name, an address, *.<suffix> or *; the port 443 unless written)",
+      "Serve the agent's CONNECT to a host outside the Harpoc CA's names as a blind TCP tunnel — recorded, bounded, never to a loopback or private address (repeatable; requires --proxy): agent=<name>,hosts=<entry>[+<entry>…][,tunnels=<n>][,rate=<n>], an entry <host>[:<port>] (a name, an address, *.<suffix> or *; the port 443 unless written); tunnels the agent's blind tunnels open at once (1-256, default 64), rate its blind tunnels and requests without a placeholder a minute (1-1200, default 120)",
       collect,
       [],
     )
@@ -234,7 +263,7 @@ export function registerServerCommand(program: Command): void {
     )
     .option(
       "--session <mode>",
-      "Session mode: file runs the daemon on the vault's session file (sealed after 15 min idle or 24 h); memory keeps the keys from the unlock in this process alone — no session file, no idle seal, locked by POST /api/v1/vault/lock or SIGTERM (required by --issue-token, --unlock-credential, --unlock-key-file, --unlock-key-dpapi, --proxy, --ssh-agent and --backup-dir)",
+      "Session mode: file runs the daemon on the vault's session file (sealed after 15 min idle or 24 h); memory keeps the keys from the unlock in this process alone — it writes no session file and has no idle seal, erases an expired session file in its vault directory, and is locked by POST /api/v1/vault/lock or SIGTERM (required by --issue-token, --unlock-credential, --unlock-key-file, --unlock-key-dpapi, --proxy, --ssh-agent and --backup-dir)",
       "file",
     )
     .option(
@@ -714,22 +743,27 @@ export function registerServerCommand(program: Command): void {
           // session — and handed to the engine, which wipes it. Without either option the
           // daemon loads the session as before.
           let unlockKey: Uint8Array | undefined;
+          const unlockKeyWarnings: string[] = [];
           if (opts.unlockKeyFile !== undefined) {
             const { readUnlockKeyFile } = await import("@harpoc/core");
-            const warnings: string[] = [];
             unlockKey = await readUnlockKeyFile(opts.unlockKeyFile, {
-              onWarning: (warning) => warnings.push(warning),
+              onWarning: (warning) => unlockKeyWarnings.push(warning),
             });
-            console.error(
-              `Warning: --unlock-key-file is a password file by another name: without a sealer, whoever can read ${opts.unlockKeyFile} unlocks the vault.`,
-            );
-            for (const warning of warnings) console.error(`Warning: --unlock-key-file: ${warning}`);
           } else if (opts.unlockCredential !== undefined) {
             const { readUnlockCredential } = await import("@harpoc/core");
             unlockKey = await readUnlockCredential(opts.unlockCredential, process.env);
           } else if (opts.unlockKeyDpapi !== undefined) {
             const { readUnlockKeyDpapi } = await import("@harpoc/core");
             unlockKey = await readUnlockKeyDpapi(opts.unlockKeyDpapi);
+          }
+          console.error(`[harpoc] harpoc ${buildName()}`);
+          if (opts.unlockKeyFile !== undefined) {
+            console.error(
+              `Warning: --unlock-key-file is a password file by another name: without a sealer, whoever can read ${opts.unlockKeyFile} unlocks the vault.`,
+            );
+            for (const warning of unlockKeyWarnings) {
+              console.error(`Warning: --unlock-key-file: ${warning}`);
+            }
           }
           // Model A's calls stay byte-identical: the options object in memory mode only.
           const engineOptions: [] | [{ sessionMode: "memory" }] =
@@ -758,7 +792,7 @@ export function registerServerCommand(program: Command): void {
           });
           if (opts.session === "memory") {
             console.error(
-              "[harpoc] memory session: the vault stays unlocked in this process alone (no session file, no idle seal) until POST /api/v1/vault/lock or SIGTERM",
+              "[harpoc] memory session: the vault stays unlocked in this process alone (no session file of its own, no idle seal; an expired session file in the vault directory is erased every 30 seconds) until POST /api/v1/vault/lock or SIGTERM",
             );
           }
 
@@ -773,7 +807,7 @@ export function registerServerCommand(program: Command): void {
           let egressProxy: { close(): Promise<void> } | undefined;
           let proxyBoundPort: number | undefined;
           const trustedConsumers: string[] = [];
-          const trustedUidConsumers: string[] = [];
+          const trustedUids: { readonly agent: string; readonly uid: number }[] = [];
           const agentSockets: { readonly consumer: string; stop(): Promise<void> }[] = [];
 
           const startedAt = Date.now();
@@ -789,6 +823,7 @@ export function registerServerCommand(program: Command): void {
             listenerPort: number | undefined,
             trigger: ServerStopTrigger,
             consumer?: string,
+            uid?: number,
           ): void => {
             try {
               engine?.auditServerStop({
@@ -796,6 +831,7 @@ export function registerServerCommand(program: Command): void {
                 tokenless,
                 ...(listenerPort !== undefined ? { port: listenerPort } : {}),
                 ...(consumer !== undefined ? { consumer } : {}),
+                ...(uid !== undefined ? { uid } : {}),
                 uptimeMs: Date.now() - startedAt,
                 trigger,
               });
@@ -838,8 +874,8 @@ export function registerServerCommand(program: Command): void {
                 for (const consumer of trustedConsumers) {
                   auditStop("proxy", true, undefined, trigger, consumer);
                 }
-                for (const consumer of trustedUidConsumers) {
-                  auditStop("proxy", true, proxyBoundPort, trigger, consumer);
+                for (const { agent, uid } of trustedUids) {
+                  auditStop("proxy", true, proxyBoundPort, trigger, agent, uid);
                 }
                 await settle(() => egressProxy?.close());
               }
@@ -919,9 +955,10 @@ export function registerServerCommand(program: Command): void {
           // The Harpoc CA: loaded once, after the vault opens and before the first listener,
           // and its certificate written into every consumer directory — a write that fails refuses
           // the start before any listener's row. Without a CA, or with an expired one (a
-          // line on stderr), CONNECT keeps answering 501 and the proxy is created as before.
+          // line on stderr), no host is intercepted: CONNECT answers 501, or beside a
+          // --proxy-pass-connect spec is a blind tunnel where the caller's spec admits it.
           if (opts.proxy) {
-            proxyCa = await loadProxyCaWiring(engine);
+            proxyCa = await loadProxyCaWiring(engine, passSpecs.length > 0);
             if (proxyCa !== undefined) {
               const caDirs = win32
                 ? windowsConsumers.map(({ dir }) => dir)
@@ -1032,13 +1069,18 @@ export function registerServerCommand(program: Command): void {
 
           if (opts.proxy) {
             const { createEgressProxy } = await import("@harpoc/egress-proxy");
-            // The code, a refused CONNECT's target after it, and nothing for a missing
-            // credential's 407: git draws that challenge on every healthy CONNECT and answers it.
-            const onError = (err: VaultError, status: number, target?: string): void => {
-              if (shuttingDown || (status === 407 && err.code === ErrorCode.INVALID_TOKEN)) return;
-              console.error(
-                `[harpoc] egress proxy: ${err.code}${target === undefined ? "" : ` ${target}`}`,
-              );
+            // Nothing for a missing credential's 407 but where its report carries the kernel's
+            // uid: git draws that challenge on every healthy CONNECT and answers it.
+            const onError = (err: VaultError, status: number, reported?: ProxyReported): void => {
+              if (shuttingDown) return;
+              if (
+                status === 407 &&
+                err.code === ErrorCode.INVALID_TOKEN &&
+                reported?.uid === undefined
+              ) {
+                return;
+              }
+              console.error(refusalLine(err.code, reported, opts.proxyLog === true));
             };
             const onServed = (served: ProxyServed): void => {
               if (shuttingDown) return;
@@ -1073,7 +1115,7 @@ export function registerServerCommand(program: Command): void {
             }
             for (const { uid, agent, secrets } of trustUidSpecs) {
               proxy.trustPeerUid(uid, agent, secrets);
-              trustedUidConsumers.push(agent);
+              trustedUids.push({ agent, uid });
             }
             const sockets =
               runtimeDir === undefined
@@ -1091,9 +1133,13 @@ export function registerServerCommand(program: Command): void {
               trustUidSpecs.length === 0
                 ? ""
                 : ` and ${String(trustUidSpecs.length)} trusted uid${trustUidSpecs.length === 1 ? "" : "s"} (${trustUidSpecs.map(({ agent }) => agent).join(", ")})`;
+            const blind =
+              passSpecs.length === 0
+                ? ""
+                : ` and blind tunnels for ${String(passSpecs.length)} agent${passSpecs.length === 1 ? "" : "s"} (${passSpecs.map(({ agent }) => agent).join(", ")})`;
             const connect = proxyCa === undefined ? "" : connectSummary(proxyCa);
             console.error(
-              `[harpoc] egress proxy listening on http://127.0.0.1:${String(boundPort)}${sockets}${trusted}${uids}${connect}`,
+              `[harpoc] egress proxy listening on http://127.0.0.1:${String(boundPort)}${sockets}${trusted}${uids}${blind}${connect}`,
             );
           }
 

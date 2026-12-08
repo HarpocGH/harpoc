@@ -4,13 +4,15 @@ import { isIP } from "node:net";
 import type { Socket } from "node:net";
 import { TLSSocket } from "node:tls";
 import type { SecureContext } from "node:tls";
+import { PROXY_CONNECT_HOLD_BYTES } from "@harpoc/shared";
 import type { VaultError } from "@harpoc/shared";
 import type { ParsedTarget, TargetParse } from "./upstream.js";
 
-/** The consumer a request without `Proxy-Authorization` is served as — a trusted socket's or a trusted uid's — and its secret-name patterns. */
+/** The consumer a request without `Proxy-Authorization` is served as — a trusted socket's or a trusted uid's —, its secret-name patterns and the way it came in. */
 export interface TrustedConsumer {
   consumer: string;
   secrets: readonly string[];
+  by: "socket" | "uid";
 }
 
 /** One CONNECT tunnel: where it leads and who opened it — a token or a consumer, exactly one. */
@@ -42,8 +44,16 @@ const CONNECT_TARGET_REFUSAL = "Not a CONNECT target: send CONNECT <host>:<port>
 const TUNNEL_TARGET_REFUSAL =
   "Not a request inside the tunnel: send an origin-form target (/<path>) or the tunnel's own https:// authority";
 
-/** `host:port` (RFC 9110 § 9.3.6) — a DNS name or IPv4 literal, or a bracketed IPv6 literal; the port required. */
-const AUTHORITY = /^(?:([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)|\[([0-9A-Fa-f:.]+)\]):(\d{1,5})$/;
+/** A DNS name or IPv4 literal, or a bracketed IPv6 literal. */
+const HOST = String.raw`(?:([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)|\[([0-9A-Fa-f:.]+)\])`;
+/** `host:port` (RFC 9110 § 9.3.6), the port required. */
+const AUTHORITY = new RegExp(String.raw`^${HOST}:(\d{1,5})$`);
+const HOST_ALONE = new RegExp(`^${HOST}$`);
+
+/** Whether a CONNECT line could name `host`, as `URL.hostname` spells it — an IPv6 literal bracketed. */
+export function isConnectHost(host: string): boolean {
+  return HOST_ALONE.test(host);
+}
 
 /** The 200 a tunnel opens with; every client measured accepts the reason phrase (and `OK`). */
 export const CONNECT_ESTABLISHED = "HTTP/1.1 200 Connection Established\r\n\r\n";
@@ -118,15 +128,15 @@ export function connectReply(
 export interface HeldConnect {
   /** Stop reading: the CONNECT's `head` and every byte read behind it, in order — what the tunnel reads first. */
   release(): Buffer;
-  /** Stop holding: the bytes are dropped and the socket is read on, so it closes once the refused client ends its side; one whose client keeps it open stays until the proxy's `close()` destroys it. */
+  /** Stop holding: the bytes are dropped and the socket is read on, so it closes once the refused client ends its side; one whose client keeps it open stays until `PROXY_REFUSED_CONNECT_LINGER_MS` after its refusal, or the proxy's `close()`, destroys it. */
   drop(): void;
 }
 
 /**
  * A CONNECT's bytes while it is admitted — a TLS hello sent before the 200
  * among them — are read into a buffer of its own: a stream that nobody reads
- * never emits `end`, and a half-close must be seen. Once they reach the
- * socket's high-water mark, its `head` counted, the socket is destroyed: the
+ * never emits `end`, and a half-close must be seen. Once they reach
+ * `PROXY_CONNECT_HOLD_BYTES`, its `head` counted, the socket is destroyed: the
  * admission then ends as a reset client's does, unanswered.
  */
 export function holdConnect(socket: Socket, head: Buffer): HeldConnect {
@@ -135,7 +145,7 @@ export function holdConnect(socket: Socket, head: Buffer): HeldConnect {
   const read = (chunk: Buffer): void => {
     chunks.push(chunk);
     held += chunk.length;
-    if (held >= socket.readableHighWaterMark) socket.destroy();
+    if (held >= PROXY_CONNECT_HOLD_BYTES) socket.destroy();
   };
   read(head);
   socket.on("data", read);
@@ -169,10 +179,11 @@ export interface TunnelHost {
  * tunnel is destroyed once `tunnelTimeoutMs` passes without a byte of a
  * request: the deadline runs from the `200`, the bytes of the TLS handshake
  * do not restart it, and node's `headersTimeout` does not apply (this server
- * never listens). After each response the deadline runs again beside node's
- * own keep-alive timer, and the first of the two to expire ends the tunnel.
- * The deadline is suspended while a request is in flight, whose upstream
- * budgets bound it instead.
+ * never listens). After each response the deadline runs again; node's own
+ * keep-alive timer is set to the same length, so it never ends a tunnel ahead
+ * of its deadline, and each response tells the client `Keep-Alive:
+ * timeout=<tunnelTimeoutMs in seconds>`. The deadline is suspended while a
+ * request is in flight, whose upstream budgets bound it instead.
  */
 export function createTunnelHost(
   handler: (req: IncomingMessage, res: ServerResponse) => void,
@@ -193,6 +204,7 @@ export function createTunnelHost(
     }
     handler(req, res);
   });
+  server.keepAliveTimeout = tunnelTimeoutMs;
   let closed = false;
 
   return {

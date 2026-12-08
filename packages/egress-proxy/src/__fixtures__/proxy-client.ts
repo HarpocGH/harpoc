@@ -200,7 +200,7 @@ export function rawProxyExchangeEnding(
   });
 }
 
-/** Bytes far past the hold's mark (a socket's high-water mark, node's default: 16 KiB on Windows, 64 KiB on Linux and macOS) that a CONNECT's client sends before its answer. */
+/** Bytes far past the hold's mark (`PROXY_CONNECT_HOLD_BYTES`, 64 KiB on every platform) that a CONNECT's client sends before its answer. */
 export const OVERFLOW_BYTES = 1024 * 1024;
 
 /**

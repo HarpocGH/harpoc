@@ -840,11 +840,26 @@ function isProxySocketCaller(caller: CallerContext | undefined): caller is Calle
 
 /** Active and unexpired by the clock, the read-only twin of `assertUsable` an enumeration may apply. */
 function isServableNow(secret: Secret): boolean {
+  return isUsableNow(secret) && secret.type !== SecretType.OAUTH_TOKEN;
+}
+
+/** `assertUsable`'s rule without its throw and its lazy expiry: active and unexpired by the clock, an OAuth token's secret included. */
+function isUsableNow(secret: Secret): boolean {
   return (
     secret.status === SecretStatus.ACTIVE &&
-    (secret.expires_at === null || secret.expires_at > Date.now()) &&
-    secret.type !== SecretType.OAUTH_TOKEN
+    (secret.expires_at === null || secret.expires_at > Date.now())
   );
+}
+
+/** The URL of an `https:` origin spelled as the URL parser spells it, or null. */
+function httpsOriginUrl(origin: string): URL | null {
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return null;
+  }
+  return url.protocol === "https:" && url.origin === origin ? url : null;
 }
 
 /** The block's key lines read with their list; a line that does not parse is corruption. */
@@ -3308,6 +3323,37 @@ export class VaultEngine {
     }
     const s = this.assertUnlocked();
     s.agentRegistry.assertActive(caller.principal_id);
+  }
+
+  /**
+   * Whether the egress proxy brokers a secret the caller may use to `origin`,
+   * an `https:` origin as the URL parser spells it: a secret the caller's
+   * principals hold `use` or `admin` on, usable now by `assertUsable`'s rule,
+   * whose policy has `proxy` and whose URL allowlist names that scheme, host
+   * and port. It decrypts policies alone and writes no row — the CONNECT it is
+   * a step of records itself. Another origin is `INVALID_INPUT`, a sealed
+   * vault `VAULT_LOCKED`, any other fault `INTERNAL_ERROR` with a fixed text.
+   */
+  proxyBrokersAuthority(caller: CallerContext, origin: string): boolean {
+    const url = httpsOriginUrl(origin);
+    if (url === null) {
+      throw VaultError.invalidInput("proxyBrokersAuthority needs an https origin");
+    }
+    try {
+      const s = this.assertUnlocked();
+      const grants = s.policyEngine.grantedPermissionsBySecret(this.callerPrincipals(caller));
+      for (const [secretId, held] of grants) {
+        if (!held.has("use") && !held.has("admin")) continue;
+        const secret = s.store.getSecret(secretId);
+        if (!secret || !isUsableNow(secret)) continue;
+        const policy = this.loadInjectionPolicy(s, secretId);
+        if (policy.proxy && allowlistNamesAuthority(url, policy.url_allowlist)) return true;
+      }
+      return false;
+    } catch (err) {
+      if (err instanceof VaultError && err.code === ErrorCode.VAULT_LOCKED) throw err;
+      throw VaultError.internalError(vaultText`the blind tunnel's admission failed unexpectedly`);
+    }
   }
 
   /**
@@ -7845,6 +7891,7 @@ export class VaultEngine {
     tokenless: boolean;
     port?: number;
     consumer?: string;
+    uid?: number;
     uptimeMs: number;
     trigger: ServerStopTrigger;
   }): void {
@@ -7856,6 +7903,7 @@ export class VaultEngine {
         tokenless: options.tokenless,
         ...(options.port !== undefined ? { port: options.port } : {}),
         ...(options.consumer !== undefined ? { consumer: options.consumer } : {}),
+        ...(options.uid !== undefined ? { uid: options.uid } : {}),
         uptime_ms: options.uptimeMs,
         trigger: options.trigger,
       },

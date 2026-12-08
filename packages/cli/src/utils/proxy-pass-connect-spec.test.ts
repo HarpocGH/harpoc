@@ -3,10 +3,12 @@ import { ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { parseProxyPassConnectSpecs } from "./proxy-pass-connect-spec.js";
 
-const KEYS = "(agent, hosts)";
+const KEYS = "(agent, hosts, tunnels, rate)";
 const REQUIRED = "(agent and hosts are required)";
 const NOT_AN_ENTRY =
   "is not a host entry (a name, an address, *.<suffix> or *, with an optional :<port>)";
+const NOT_TUNNELS = "is not a number of tunnels (a whole number from 1 to 256)";
+const NOT_A_RATE = "is not a rate (a whole number from 1 to 1200 a minute)";
 
 async function refusal(specs: string[]): Promise<string> {
   const err = await expectVaultError(
@@ -89,6 +91,55 @@ describe("parseProxyPassConnectSpecs", () => {
       `--proxy-pass-connect: hosts: ${JSON.stringify(entry)} ${NOT_AN_ENTRY}`,
     );
   });
+
+  it("parses tunnels and rate beside agent and hosts", () => {
+    expect(parseProxyPassConnectSpecs(["agent=a,hosts=*,tunnels=128,rate=600"])).toStrictEqual([
+      { agent: "a", entries: [{ host: "*", port: 443 }], tunnels: 128, rate: 600 },
+    ]);
+  });
+
+  it("without the two keys neither field is set: the proxy's defaults hold", () => {
+    expect(parseProxyPassConnectSpecs(["agent=a,hosts=*"])).toStrictEqual([
+      { agent: "a", entries: [{ host: "*", port: 443 }] },
+    ]);
+  });
+
+  it("takes each bound itself: tunnels 1 and 256, rate 1 and 1200", () => {
+    expect(
+      parseProxyPassConnectSpecs([
+        "agent=a,hosts=*,tunnels=256,rate=1200",
+        "agent=b,hosts=*,tunnels=1,rate=1",
+      ]),
+    ).toStrictEqual([
+      { agent: "a", entries: [{ host: "*", port: 443 }], tunnels: 256, rate: 1200 },
+      { agent: "b", entries: [{ host: "*", port: 443 }], tunnels: 1, rate: 1 },
+    ]);
+  });
+
+  it.each([
+    { label: "tunnels 0", part: "tunnels=0", message: `tunnels "0" ${NOT_TUNNELS}` },
+    { label: "tunnels 257", part: "tunnels=257", message: `tunnels "257" ${NOT_TUNNELS}` },
+    {
+      label: "tunnels with a leading zero",
+      part: "tunnels=064",
+      message: `tunnels "064" ${NOT_TUNNELS}`,
+    },
+    {
+      label: "tunnels in exponent form",
+      part: "tunnels=1e2",
+      message: `tunnels "1e2" ${NOT_TUNNELS}`,
+    },
+    { label: "tunnels after a space", part: "tunnels= 8", message: `tunnels " 8" ${NOT_TUNNELS}` },
+    { label: "rate 0", part: "rate=0", message: `rate "0" ${NOT_A_RATE}` },
+    { label: "rate 1201", part: "rate=1201", message: `rate "1201" ${NOT_A_RATE}` },
+    { label: "an empty tunnels", part: "tunnels=", message: "tunnels is empty" },
+    { label: "tunnels given twice", part: "tunnels=8,tunnels=9", message: "tunnels given twice" },
+  ])(
+    "refuses $label INVALID_INPUT in the spec's words, never clamped",
+    async ({ part, message }) => {
+      expect(await refusal([`agent=a,hosts=*,${part}`])).toBe(`--proxy-pass-connect: ${message}`);
+    },
+  );
 
   it("refuses one agent named by two specs", async () => {
     expect(await refusal(["agent=agent1,hosts=a.example", "agent=agent1,hosts=b.example"])).toBe(

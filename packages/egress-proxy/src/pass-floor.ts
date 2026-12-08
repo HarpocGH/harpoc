@@ -15,8 +15,9 @@ function blockList(subnets: readonly (readonly [string, number])[]): BlockList {
 /**
  * The non-global ranges core's `isPrivateIp` leaves public: shared address
  * space, IETF protocol assignments, benchmarking, multicast and reserved; and
- * site-local, multicast, 6to4, IPv4-compatible, IPv4-translated and local-use
- * NAT64. `BlockList` judges an IPv4-mapped spelling as the IPv4 address.
+ * site-local, multicast, 6to4, IPv4-compatible, IPv4-translated, local-use
+ * NAT64, Teredo, benchmarking, discard-only and SRv6 SIDs. `BlockList` judges
+ * an IPv4-mapped spelling as the IPv4 address.
  */
 const NON_GLOBAL = blockList([
   ["100.64.0.0", 10],
@@ -30,6 +31,10 @@ const NON_GLOBAL = blockList([
   ["::", 96],
   ["::ffff:0:0:0", 96],
   ["64:ff9b:1::", 48],
+  ["2001::", 32],
+  ["2001:2::", 48],
+  ["100::", 64],
+  ["5f00::", 16],
 ]);
 
 /** The well-known NAT64 prefix: a DNS64 network reaches an IPv4-only host there, at the address its last 32 bits embed. */

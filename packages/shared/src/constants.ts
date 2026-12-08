@@ -100,6 +100,12 @@ export const PROXY_PEER_LOOKUP_REPORT_MS = 60_000; // a lookup fault reaches the
 export const MAX_PROXY_PASS_TUNNELS = 64; // open blind tunnels per principal
 export const PROXY_PASS_TUNNEL_IDLE_MS = 600_000; // 10 minutes silent in both directions ends a blind tunnel
 export const PROXY_PASS_TUNNEL_RECHECK_MS = 30_000; // a blind tunnel's admission is checked again before a byte past this
+export const PROXY_UNTRUSTED_UID_REPORT_MS = 60_000; // a 407 from a uid no spec names reaches the daemon's line at most once per this, per uid
+export const MAX_PROXY_UNTRUSTED_UID_REPORTS = 64; // uids remembered in the running window; a 407 past them is reported without its uid
+export const MAX_PROXY_PASS_DIAL_ADDRESSES = 4; // a blind tunnel dials at most this many of the addresses its floor validated
+export const PROXY_PASS_DIAL_STAGGER_MS = 250; // a blind tunnel's next dial attempt starts after this without a connection
+export const PROXY_CONNECT_HOLD_BYTES = 65_536; // a CONNECT's held bytes reaching this end its admission
+export const PROXY_REFUSED_CONNECT_LINGER_MS = 10_000; // a refused CONNECT's socket is destroyed this long after its refusal
 
 // -- Lockout -----------------------------------------------------------------
 
@@ -130,10 +136,12 @@ export const VAULT_VERSION = "1.5.0";
  */
 export const VAULT_VERSION_FLOOR = "1.5.0";
 /**
- * The product version — what `harpoc --version`, the MCP serverInfo and
- * GET /health report. Distinct from VAULT_VERSION (the format stamped into a
- * vault) and VAULT_VERSION_FLOOR (the oldest format this binary opens): the
- * three are equal strings at 1.5.0 and diverge the first time a release
+ * The product version — what the MCP serverInfo and GET /health report, and
+ * what `harpoc --version` prints before `+<build>` (the build: the commit's
+ * first 12 digits, `.modified` after them for a tree that was not clean,
+ * `nogit` or `unstamped`). Distinct from VAULT_VERSION (the format stamped
+ * into a vault) and VAULT_VERSION_FLOOR (the oldest format this binary opens):
+ * the three are equal strings at 1.5.0 and diverge the first time a release
  * changes nothing in the vault format. Pinned to every workspace manifest by
  * constants.test.ts.
  */

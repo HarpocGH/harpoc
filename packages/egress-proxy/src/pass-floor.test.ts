@@ -42,6 +42,26 @@ describe("refusedAddress — the non-global ranges core's floor leaves public", 
       ["64:ff9b:1::", "64:ff9b:1:ffff:ffff:ffff:ffff:ffff"],
       ["64:ff9b:2::", "64:ff9b:0:ffff::"],
     ],
+    [
+      "2001::/32",
+      ["2001::", "2001::1", "2001:0:ffff:ffff:ffff:ffff:ffff:ffff"],
+      ["2000:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "2001:1::1"],
+    ],
+    [
+      "2001:2::/48",
+      ["2001:2::", "2001:2::1", "2001:2:0:ffff:ffff:ffff:ffff:ffff"],
+      ["2001:1:ffff:ffff:ffff:ffff:ffff:ffff", "2001:2:1::"],
+    ],
+    [
+      "100::/64",
+      ["100::", "100::1", "100::ffff:ffff:ffff:ffff"],
+      ["ff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "100:0:0:1::"],
+    ],
+    [
+      "5f00::/16",
+      ["5f00::", "5f00::1", "5f00:ffff:ffff:ffff:ffff:ffff:ffff:ffff"],
+      ["5eff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "5f01::"],
+    ],
   ])("%s: %j refused, %j not", (_range, refused, admitted) => {
     expect(refused.filter((address) => !refusedAddress(address, NONE))).toEqual([]);
     expect(admitted.filter((address) => refusedAddress(address, NONE))).toEqual([]);

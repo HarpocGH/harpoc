@@ -307,6 +307,46 @@ describe("auditServerStop", () => {
     ]);
   });
 
+  it("a trusted uid's stop carries its uid beside its consumer and the TCP listener's port; a stop without one stores none", () => {
+    engine.auditServerStop({
+      transport: "proxy",
+      tokenless: true,
+      port: 8080,
+      consumer: "ci-bot",
+      uid: 1001,
+      uptimeMs: 7,
+      trigger: "SIGTERM",
+    });
+    engine.auditServerStop({
+      transport: "proxy",
+      tokenless: true,
+      port: 8080,
+      consumer: "deploy-bot",
+      uptimeMs: 7,
+      trigger: "SIGTERM",
+    });
+    const rows = engine.queryAudit({ eventType: AuditEventType.SERVER_STOP });
+    expect(rows.map((row) => row.detail)).toEqual([
+      {
+        transport: "proxy",
+        tokenless: true,
+        port: 8080,
+        consumer: "deploy-bot",
+        uptime_ms: 7,
+        trigger: "SIGTERM",
+      },
+      {
+        transport: "proxy",
+        tokenless: true,
+        port: 8080,
+        consumer: "ci-bot",
+        uid: 1001,
+        uptime_ms: 7,
+        trigger: "SIGTERM",
+      },
+    ]);
+  });
+
   it("refuses on a sealed vault — the callers make it best-effort", async () => {
     await engine.lock();
     expect(() =>

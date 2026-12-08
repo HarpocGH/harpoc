@@ -1,5 +1,5 @@
 import { Command, type ParseOptionsResult } from "commander";
-import { HARPOC_VERSION } from "@harpoc/shared";
+import { buildName } from "./utils/build-stamp.js";
 import { refuseEmptyVaultDir } from "./utils/vault-loader.js";
 import { extractRestModeOptions, prepareRestMode, REST_MODE_HELP } from "./utils/rest-mode.js";
 import { registerInitCommand } from "./commands/init.js";
@@ -63,7 +63,7 @@ export function buildProgram(): Command {
   program
     .name("harpoc")
     .description("Secret vault for AI agents")
-    .version(HARPOC_VERSION)
+    .version(buildName())
     .option("--vault-dir <path>", "Path to vault directory")
     .addHelpText("after", REST_MODE_HELP)
     .hook("preAction", refuseEmptyVaultDir)

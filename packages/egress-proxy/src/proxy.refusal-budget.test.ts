@@ -4,7 +4,7 @@ import { createCa } from "@harpoc/cert-manager";
 import { ErrorCode, TokenPrincipalType, VaultError } from "@harpoc/shared";
 import type { VaultApiToken } from "@harpoc/shared";
 import type { ProxyCaOptions } from "./ca.js";
-import type { EgressProxy } from "./proxy.js";
+import type { EgressProxy, ProxyReported } from "./proxy.js";
 import { createEgressProxy } from "./proxy.js";
 import { RefusalBudget, refusalBudgetKey } from "./refusal-budget.js";
 import { TOKENS, engineDouble } from "./__fixtures__/engine-double.js";
@@ -25,6 +25,13 @@ const SPENT = { error: ErrorCode.RATE_LIMIT_EXCEEDED, message: "Proxy refusal bu
 const KEY = refusalBudgetKey({ principal_type: TokenPrincipalType.AGENT, principal_id: "agent-a" });
 const EVIL = "evil.example:443";
 const REFUSED = ["a.example:443", "b.example:443", "c.example:443"];
+const AGENT_A: ProxyReported = { principal: "agent-a", tokenless: false };
+/** A denied CONNECT's report object. */
+const denied = (authority: string): ProxyReported => ({
+  operation: `CONNECT ${authority}`,
+  ...AGENT_A,
+  reason: "ca",
+});
 
 let upstream: UpstreamFixture;
 let dead: number;
@@ -34,6 +41,8 @@ let port: number;
 let clock: number;
 let budget: RefusalBudget;
 let reports: [string, number][];
+/** Each report's object, in the order of `reports`. */
+let named: (ProxyReported | undefined)[];
 
 beforeAll(async () => {
   upstream = await startUpstream();
@@ -50,6 +59,7 @@ beforeEach(async () => {
   double = engineDouble();
   budget = new RefusalBudget(3, 60_000, () => clock);
   reports = [];
+  named = [];
   proxy = createEgressProxy({
     engine: double.engine,
     ca: CA_OPTIONS,
@@ -61,7 +71,10 @@ beforeEach(async () => {
       },
     },
     refusalBudget: budget,
-    onError: (err, status) => reports.push([err.code, status]),
+    onError: (err, status, reported) => {
+      reports.push([err.code, status]);
+      named.push(reported);
+    },
   });
   port = (await proxy.listenTcp(0, "127.0.0.1")).port;
 });
@@ -451,6 +464,7 @@ describe("the refusal budget — a refused CONNECT host costs once per window, t
     expect(charge).toHaveBeenCalledTimes(1);
     expect(budget.spent(KEY)).toBe(false);
     expect(reports).toEqual([[ErrorCode.PROXY_CONNECT_DENIED, 403]]);
+    expect(named).toEqual([denied(EVIL)]);
   });
 
   it("refused CONNECTs to as many hosts as the limit trip the budget", async () => {
@@ -469,13 +483,19 @@ describe("the refusal budget — a refused CONNECT host costs once per window, t
     expect(JSON.parse(next.body ?? "")).toEqual(SPENT);
   });
 
-  it("the trip is reported once and the 429s after it are not", async () => {
+  it("the trip is reported once, naming its caller and the limit refusals and no operation, and the 429s after it are not", async () => {
     for (const authority of REFUSED) await connectTo(authority);
     expect(reports).toEqual([
       [ErrorCode.PROXY_CONNECT_DENIED, 403],
       [ErrorCode.PROXY_CONNECT_DENIED, 403],
       [ErrorCode.RATE_LIMIT_EXCEEDED, 429],
       [ErrorCode.PROXY_CONNECT_DENIED, 403],
+    ]);
+    expect(named).toEqual([
+      denied(REFUSED[0] as string),
+      denied(REFUSED[1] as string),
+      { ...AGENT_A, limit: "refusals" },
+      denied(REFUSED[2] as string),
     ]);
 
     const after: (string | number | undefined)[] = [];
@@ -491,7 +511,7 @@ describe("the refusal budget — a refused CONNECT host costs once per window, t
     expect(double.auditProxyRefusal).toHaveBeenCalledTimes(4);
   });
 
-  it("the per-handle limiter's 429 is still reported", async () => {
+  it("the per-handle limiter's 429 is still reported, naming its handle and the limit secret", async () => {
     const answer = await brokered("limited");
 
     expect(answer.status).toBe(429);
@@ -500,6 +520,14 @@ describe("the refusal budget — a refused CONNECT host costs once per window, t
       message: "Per-secret rate limit exceeded",
     });
     expect(reports).toEqual([[ErrorCode.RATE_LIMIT_EXCEEDED, 429]]);
+    expect(named).toEqual([
+      {
+        operation: `GET ${upstream.origin}`,
+        ...AGENT_A,
+        handle: LIMITED_HANDLE,
+        limit: "secret",
+      },
+    ]);
   });
 
   it("a CONNECT refusal whose row cannot be written is not remembered", async () => {
