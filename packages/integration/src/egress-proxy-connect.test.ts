@@ -35,7 +35,8 @@ import { canon, expectAbsent } from "@harpoc/test-utils";
  * (`--proxy-header @-`); git takes it as the Basic password of `http.proxy`
  * through `GIT_CONFIG_COUNT`, never argv. Before the CA, a daemon with a blind-tunnel spec for the
  * agent refuses a host that a secret the agent may use through the proxy is allowed for, and
- * carries it once that secret's `proxy` is switched off (design § 5.6). The plain-HTTP rows are
+ * carries it once that secret's `proxy` is switched off (design § 5.6), and one whose spec denies
+ * a name refuses that name and records the spec in its start row. The plain-HTTP rows are
  * `egress-proxy.test.ts`'s; this file holds the CONNECT ones.
  */
 
@@ -64,6 +65,14 @@ const BLIND_HOST = "203.0.113.5";
 const BLIND_OPERATION = `CONNECT ${BLIND_HOST}:443`;
 const BROKERED_LINE = new RegExp(
   `^\\[harpoc\\] egress proxy: PROXY_CONNECT_DENIED CONNECT 203\\.0\\.113\\.5:443 principal=${AGENT} reason=brokered\\r?$`,
+  "m",
+);
+// A name of the reserved .invalid TLD (RFC 6761) that no hosts entry admits: refused as deny, or
+// as spec without the deny, before anything resolves it.
+const DENIED_HOST = "denied.invalid";
+const DENIED_OPERATION = `CONNECT ${DENIED_HOST}:443`;
+const DENIED_LINE = new RegExp(
+  `^\\[harpoc\\] egress proxy: PROXY_CONNECT_DENIED CONNECT denied\\.invalid:443 principal=${AGENT} reason=deny\\r?$`,
   "m",
 );
 const SEED_README = `the fixture password is ${VALUE}\n`.repeat(16);
@@ -579,6 +588,66 @@ describe.skipIf(GIT === null)(
       }, 60_000);
     });
 
+    describe("before a CA is enrolled, with a blind-tunnel spec for the agent that denies a name", () => {
+      let daemon: CliServer | undefined;
+      let proxyPort = 0;
+
+      const deniedRows = async (event: string): Promise<AuditRow[]> =>
+        (await auditRows(event)).filter((r) => r.detail?.["operation"] === DENIED_OPERATION);
+
+      beforeAll(async () => {
+        const started = await startDaemon(false, BLIND_READY, [
+          "--proxy-pass-connect",
+          `agent=${AGENT},hosts=${BLIND_HOST},deny=${DENIED_HOST}`,
+        ]);
+        daemon = started.server;
+        proxyPort = started.port;
+      }, 60_000);
+
+      afterAll(async () => {
+        await daemon?.stop();
+        if (daemon !== undefined) outputs.push(daemon.stdoutSoFar(), daemon.stderrSoFar());
+      });
+
+      it("a CONNECT with the agent's token to the denied name is refused 403 in the deny's words before anything resolves it: one access.denied row, no proxy.pass row, and the journal's line with reason=deny", async () => {
+        const answer = await rawConnect(proxyPort, `${DENIED_HOST}:443`, {
+          "Proxy-Authorization": `Bearer ${useToken}`,
+        });
+        expectAbsent(answer.body, useToken);
+        expect(answer.status).toBe(403);
+        expect(JSON.parse(answer.body)).toEqual({
+          error: ErrorCode.PROXY_CONNECT_DENIED,
+          message: `CONNECT to ${DENIED_HOST}:443 is not carried as a blind tunnel: the caller's --proxy-pass-connect spec denies it`,
+        });
+        const refusals = await deniedRows(AuditEventType.ACCESS_DENIED);
+        expect(refusals).toHaveLength(1);
+        expect(refusals[0]).toMatchObject({
+          secret_id: null,
+          principal_id: AGENT,
+          ip_address: "127.0.0.1",
+          success: false,
+        });
+        expect(refusals[0]?.detail).toStrictEqual({
+          operation: DENIED_OPERATION,
+          error: ErrorCode.PROXY_CONNECT_DENIED,
+          reason: "proxy",
+          interface: "proxy",
+        });
+        expect(await deniedRows(AuditEventType.PROXY_PASS)).toHaveLength(0);
+        await (daemon as CliServer).waitForStderr(DENIED_LINE);
+      }, 60_000);
+
+      it("the proxy's TCP listener's server.start row holds the spec as pass_connect, its hosts entry with the port and its deny entry as written", async () => {
+        const rows = (await auditRows(AuditEventType.SERVER_START)).filter(
+          (r) => r.detail?.["transport"] === "proxy" && r.detail?.["port"] === proxyPort,
+        );
+        expect(rows).toHaveLength(1);
+        expect(rows[0]?.detail?.["pass_connect"]).toStrictEqual([
+          { agent: AGENT, hosts: [`${BLIND_HOST}:443`], deny: [DENIED_HOST] },
+        ]);
+      }, 60_000);
+    });
+
     describe("with the Harpoc CA enrolled for 127.0.0.1", () => {
       let daemon: CliServer | undefined;
       let proxyPort = 0;
@@ -765,7 +834,10 @@ describe.skipIf(GIT === null)(
         const rowsBefore = (await auditRows(AuditEventType.SECRET_USE)).length;
         const proxyRefusals = async (): Promise<AuditRow[]> =>
           (await auditRows(AuditEventType.ACCESS_DENIED)).filter(
-            (r) => r.detail?.["reason"] === "proxy" && r.detail?.["operation"] !== BLIND_OPERATION,
+            (r) =>
+              r.detail?.["reason"] === "proxy" &&
+              r.detail?.["operation"] !== BLIND_OPERATION &&
+              r.detail?.["operation"] !== DENIED_OPERATION,
           );
         expect(await proxyRefusals()).toHaveLength(0);
         const authority = `${OUTSIDE_HOST}:${fixturePort()}`;

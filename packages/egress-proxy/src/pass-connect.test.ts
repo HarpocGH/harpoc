@@ -1,8 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { TokenPrincipalType, proxySocketCaller } from "@harpoc/shared";
 import type { CallerContext } from "@harpoc/shared";
-import { parsePassConnectEntry, passConnectAdmits, passConnectSpec } from "./pass-connect.js";
-import type { PassConnectEntry, PassConnectSpec } from "./pass-connect.js";
+import {
+  parsePassConnectDenyEntry,
+  parsePassConnectEntry,
+  passConnectAdmits,
+  passConnectDeniedWhole,
+  passConnectDenies,
+  passConnectEntryText,
+  passConnectSpec,
+} from "./pass-connect.js";
+import type { PassConnectDenyEntry, PassConnectEntry, PassConnectSpec } from "./pass-connect.js";
 
 /** The entries a spec's `hosts=` would hold, each through the grammar. */
 function entries(...texts: string[]): PassConnectEntry[] {
@@ -12,6 +20,24 @@ function entries(...texts: string[]): PassConnectEntry[] {
     return entry;
   });
 }
+
+const hostsEntry = (text: string): PassConnectEntry => entries(text)[0] as PassConnectEntry;
+
+/** The entries a spec's `deny=` would hold, each through its reader. */
+function denied(...texts: string[]): PassConnectDenyEntry[] {
+  return texts.map((text) => {
+    const entry = parsePassConnectDenyEntry(text);
+    if (entry === undefined) throw new Error(`not a deny entry: ${text}`);
+    return entry;
+  });
+}
+
+/** A spec under `hosts=*` whose `deny=` holds `texts`. */
+const denying = (...texts: string[]): PassConnectSpec => ({
+  agent: "agent-a",
+  entries: entries("*"),
+  deny: denied(...texts),
+});
 
 /** A host as `URL.hostname` spells it — the form the match is handed. */
 const spelled = (host: string): string => new URL(`https://${host}/`).hostname;
@@ -165,5 +191,129 @@ describe("passConnectSpec — the spec that names the caller's agent", () => {
 
   it("no spec names nobody", () => {
     expect(passConnectSpec([], caller(TokenPrincipalType.AGENT, "agent-a"))).toBeUndefined();
+  });
+});
+
+describe("parsePassConnectDenyEntry — a name or *.<suffix> as URL spells it, its port only where written", () => {
+  it.each([
+    ["downloads.claude.ai", { host: "downloads.claude.ai" }],
+    ["Downloads.Claude.AI:8443", { host: "downloads.claude.ai", port: 8443 }],
+    ["*.claude.ai", { host: "*.claude.ai" }],
+    ["intranet", { host: "intranet" }],
+    ["a_b.example", { host: "a_b.example" }],
+    ["bücher.example", { host: "xn--bcher-kva.example" }],
+  ])("%j reads as %j", (text, entry) => {
+    expect(parsePassConnectDenyEntry(text)).toStrictEqual(entry);
+  });
+
+  it.each([
+    ["the wildcard alone", "*"],
+    ["an address", "203.0.113.5"],
+    ["an address in a hex spelling", "0x7f.1"],
+    ["a bracketed IPv6 literal", "[2001:db8::1]"],
+    ["a trailing dot", "a.example."],
+    ["a fullwidth asterisk before the suffix", "＊.example"],
+    ["a port with a leading zero", "a.example:0443"],
+    ["a port above 65535", "a.example:70000"],
+    ["the empty text", ""],
+  ])("refused: %s (%j)", (_title, text) => {
+    expect(parsePassConnectDenyEntry(text)).toBeUndefined();
+  });
+});
+
+describe("passConnectDenies — a host as URL spells it, its trailing dots dropped, at a port; never an address", () => {
+  it("an entry without a port denies its name at 443 and at 8443", () => {
+    const spec = denying("downloads.claude.ai");
+    expect(passConnectDenies(spec, "downloads.claude.ai", 443)).toBe(true);
+    expect(passConnectDenies(spec, "downloads.claude.ai", 8443)).toBe(true);
+  });
+
+  it("an entry with :443 denies its name at 443 and not at 8443", () => {
+    const spec = denying("downloads.claude.ai:443");
+    expect(passConnectDenies(spec, "downloads.claude.ai", 443)).toBe(true);
+    expect(passConnectDenies(spec, "downloads.claude.ai", 8443)).toBe(false);
+  });
+
+  it("*.claude.ai denies downloads.claude.ai and a.b.claude.ai, neither evilclaude.ai nor claude.ai", () => {
+    const spec = denying("*.claude.ai");
+    expect(passConnectDenies(spec, "downloads.claude.ai", 443)).toBe(true);
+    expect(passConnectDenies(spec, "a.b.claude.ai", 443)).toBe(true);
+    expect(passConnectDenies(spec, "evilclaude.ai", 443)).toBe(false);
+    expect(passConnectDenies(spec, "claude.ai", 443)).toBe(false);
+  });
+
+  it("claude.ai denies itself and neither notclaude.ai nor downloads.claude.ai", () => {
+    const spec = denying("claude.ai");
+    expect(passConnectDenies(spec, "claude.ai", 443)).toBe(true);
+    expect(passConnectDenies(spec, "notclaude.ai", 443)).toBe(false);
+    expect(passConnectDenies(spec, "downloads.claude.ai", 443)).toBe(false);
+  });
+
+  it.each([
+    ["one trailing dot", "downloads.claude.ai."],
+    ["two trailing dots", "downloads.claude.ai.."],
+  ])("a host with %s is denied as the name without them (%j)", (_title, host) => {
+    expect(passConnectDenies(denying("downloads.claude.ai"), host, 443)).toBe(true);
+  });
+
+  it("an address is denied by no entry, not even one no reader gives that names it", () => {
+    const spec: PassConnectSpec = {
+      agent: "agent-a",
+      entries: entries("*"),
+      deny: [{ host: "203.0.113.5" }, { host: "*.0.113.5" }],
+    };
+    expect(passConnectDenies(spec, "203.0.113.5", 443)).toBe(false);
+  });
+
+  it("a spec without deny denies nothing", () => {
+    const spec: PassConnectSpec = { agent: "agent-a", entries: entries("*") };
+    expect(passConnectDenies(spec, "downloads.claude.ai", 443)).toBe(false);
+  });
+});
+
+describe("passConnectDeniedWhole — whether deny leaves nothing of a hosts entry", () => {
+  it("downloads.example.com:443 is denied whole by downloads.example.com and by *.example.com, not by downloads.example.com:8443", () => {
+    const entry = hostsEntry("downloads.example.com:443");
+    expect(passConnectDeniedWhole(entry, denied("downloads.example.com"))).toBe(true);
+    expect(passConnectDeniedWhole(entry, denied("*.example.com"))).toBe(true);
+    expect(passConnectDeniedWhole(entry, denied("downloads.example.com:8443"))).toBe(false);
+  });
+
+  it("*.a.example.com and *.example.com are denied whole by *.example.com", () => {
+    const deny = denied("*.example.com");
+    expect(passConnectDeniedWhole(hostsEntry("*.a.example.com"), deny)).toBe(true);
+    expect(passConnectDeniedWhole(hostsEntry("*.example.com"), deny)).toBe(true);
+  });
+
+  it("*.example.com is not denied whole by downloads.example.com: the carve-out", () => {
+    expect(
+      passConnectDeniedWhole(hostsEntry("*.example.com"), denied("downloads.example.com")),
+    ).toBe(false);
+  });
+
+  it("* and an address are denied whole by nothing, not even entries no reader gives", () => {
+    const deny = [
+      ...denied("*.example.com", "downloads.example.com"),
+      { host: "*" },
+      { host: "203.0.113.5" },
+      { host: "*.0.113.5" },
+    ];
+    expect(passConnectDeniedWhole(hostsEntry("*"), deny)).toBe(false);
+    expect(passConnectDeniedWhole(hostsEntry("203.0.113.5"), deny)).toBe(false);
+  });
+});
+
+describe("passConnectEntryText — an entry as the trail writes it", () => {
+  it.each([
+    ["a hosts entry", { host: "a.example", port: 443 }, "a.example:443"],
+    [
+      "a hosts entry of an IPv6 literal",
+      { host: "[2001:db8::1]", port: 8443 },
+      "[2001:db8::1]:8443",
+    ],
+    ["a deny entry without a port", { host: "*.a.example" }, "*.a.example"],
+    ["a deny entry with a port", { host: "a.example", port: 8443 }, "a.example:8443"],
+  ])("%s: %j is written %j", (_title, entry, text) => {
+    expect(passConnectEntryText(entry)).toBe(text);
   });
 });

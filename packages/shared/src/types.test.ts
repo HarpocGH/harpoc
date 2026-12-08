@@ -76,10 +76,10 @@ describe("enum member counts", () => {
     expect(Object.values(OAuthProviderPreset)).toHaveLength(5);
   });
 
-  it("ErrorCode has 136 members", () => {
+  it("ErrorCode has 137 members", () => {
     // Filter out reverse mappings (numeric keys) from TypeScript enum
     const members = Object.values(ErrorCode).filter((v) => typeof v === "string");
-    expect(members).toHaveLength(136);
+    expect(members).toHaveLength(137);
   });
 
   it("TokenPrincipalType has 3 members and excludes project", () => {
@@ -261,6 +261,12 @@ describe("ErrorCode deployment model B values (unlock-key slot)", () => {
 describe("ErrorCode deployment model B values (proxy CONNECT)", () => {
   it("ErrorCode carries the CONNECT refusal of a host outside the Harpoc CA", () => {
     expect(ErrorCode.PROXY_CONNECT_DENIED).toBe("PROXY_CONNECT_DENIED");
+  });
+});
+
+describe("ErrorCode deployment model B values (proxy pass)", () => {
+  it("ErrorCode carries the refusal of a request without a placeholder to a host the caller's spec denies", () => {
+    expect(ErrorCode.PROXY_PASS_DENIED).toBe("PROXY_PASS_DENIED");
   });
 });
 

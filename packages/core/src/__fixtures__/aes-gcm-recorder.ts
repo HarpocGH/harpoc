@@ -8,6 +8,11 @@ export function decryptedFor(aad: string): Uint8Array[] {
   return decrypted.filter((entry) => entry.aad === aad).map((entry) => entry.plaintext);
 }
 
+/** The AAD of every `decrypt` that returned since the last reset, in the order of the calls. */
+export function decryptedAads(): string[] {
+  return decrypted.map((entry) => entry.aad);
+}
+
 /** Every plaintext `encrypt` was handed under `aad` since the last reset, the caller's own buffer. */
 export function encryptedFor(aad: string): Uint8Array[] {
   return encrypted.filter((entry) => entry.aad === aad).map((entry) => entry.plaintext);
@@ -21,7 +26,8 @@ export function resetDecrypted(): void {
 /**
  * `aes-gcm.js` whose `decrypt` keeps each plaintext it returns and whose `encrypt` keeps each
  * plaintext it is handed, by reference, never a copy, so a suite can observe its caller's wipe
- * through {@link decryptedFor} and {@link encryptedFor}; every other export stays real.
+ * through {@link decryptedFor} and {@link encryptedFor}, and every AAD it decrypted under
+ * through {@link decryptedAads}; every other export stays real.
  *
  *   vi.mock("./crypto/aes-gcm.js", async (importOriginal) =>
  *     (await import("./__fixtures__/aes-gcm-recorder.js")).aesGcmRecorder(importOriginal),

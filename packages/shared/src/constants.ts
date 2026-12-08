@@ -102,6 +102,7 @@ export const PROXY_PASS_TUNNEL_IDLE_MS = 600_000; // 10 minutes silent in both d
 export const PROXY_PASS_TUNNEL_RECHECK_MS = 30_000; // a blind tunnel's admission is checked again before a byte past this
 export const PROXY_UNTRUSTED_UID_REPORT_MS = 60_000; // a 407 from a uid no spec names reaches the daemon's line at most once per this, per uid
 export const MAX_PROXY_UNTRUSTED_UID_REPORTS = 64; // uids remembered in the running window; a 407 past them is reported without its uid
+export const PROXY_CREDENTIAL_REPORT_MS = 60_000; // a credential refused before its caller is admitted reaches the daemon's line at most once per this, per code
 export const MAX_PROXY_PASS_DIAL_ADDRESSES = 4; // a blind tunnel dials at most this many of the addresses its floor validated
 export const PROXY_PASS_DIAL_STAGGER_MS = 250; // a blind tunnel's next dial attempt starts after this without a connection
 export const PROXY_CONNECT_HOLD_BYTES = 65_536; // a CONNECT's held bytes reaching this end its admission

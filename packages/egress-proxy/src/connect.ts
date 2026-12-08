@@ -74,6 +74,10 @@ export function parseConnectTarget(requestUrl: string): ConnectTargetParse {
   return { ok: true, host, port, authority: `${host}:${port}` };
 }
 
+export function connectOperation(authority: string): string {
+  return `CONNECT ${authority}`;
+}
+
 /**
  * The upstream target of a request inside a tunnel: the tunnel's authority
  * and the request's origin-form path, appended as a string (never resolved

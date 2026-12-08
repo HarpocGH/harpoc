@@ -3,10 +3,11 @@ import { ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { parseProxyPassConnectSpecs } from "./proxy-pass-connect-spec.js";
 
-const KEYS = "(agent, hosts, tunnels, rate)";
+const KEYS = "(agent, hosts, deny, tunnels, rate)";
 const REQUIRED = "(agent and hosts are required)";
 const NOT_AN_ENTRY =
   "is not a host entry (a name, an address, *.<suffix> or *, with an optional :<port>)";
+const NOT_A_DENY_ENTRY = "is not a deny entry (a name or *.<suffix>, with an optional :<port>)";
 const NOT_TUNNELS = "is not a number of tunnels (a whole number from 1 to 256)";
 const NOT_A_RATE = "is not a rate (a whole number from 1 to 1200 a minute)";
 
@@ -140,6 +141,115 @@ describe("parseProxyPassConnectSpecs", () => {
       expect(await refusal([`agent=a,hosts=*,${part}`])).toBe(`--proxy-pass-connect: ${message}`);
     },
   );
+
+  it("parses deny beside agent and hosts, an entry without a port left without one", () => {
+    expect(parseProxyPassConnectSpecs(["agent=a,hosts=*,deny=downloads.claude.ai"])).toStrictEqual([
+      { agent: "a", entries: [{ host: "*", port: 443 }], deny: [{ host: "downloads.claude.ai" }] },
+    ]);
+  });
+
+  it("splits deny on + in order, each entry's port only where written", () => {
+    expect(
+      parseProxyPassConnectSpecs(["agent=a,hosts=*,deny=a.example:8443+*.b.example"]),
+    ).toStrictEqual([
+      {
+        agent: "a",
+        entries: [{ host: "*", port: 443 }],
+        deny: [{ host: "a.example", port: 8443 }, { host: "*.b.example" }],
+      },
+    ]);
+  });
+
+  it("parses deny written before hosts alike", () => {
+    expect(parseProxyPassConnectSpecs(["agent=a,deny=downloads.claude.ai,hosts=*"])).toStrictEqual([
+      { agent: "a", entries: [{ host: "*", port: 443 }], deny: [{ host: "downloads.claude.ai" }] },
+    ]);
+  });
+
+  it.each([
+    { label: "*", deny: "*", entry: "*" },
+    { label: "an address", deny: "203.0.113.5", entry: "203.0.113.5" },
+    { label: "a name with a trailing dot", deny: "a.example.", entry: "a.example." },
+    { label: "an empty first entry", deny: "+a.example", entry: "" },
+    { label: "an empty last entry", deny: "a.example+", entry: "" },
+    { label: "a name after a space, never trimmed", deny: " a.example", entry: " a.example" },
+  ])(
+    "refuses a deny entry that is $label INVALID_INPUT, naming the entry",
+    async ({ deny, entry }) => {
+      expect(await refusal([`agent=a,hosts=*,deny=${deny}`])).toBe(
+        `--proxy-pass-connect: deny: ${JSON.stringify(entry)} ${NOT_A_DENY_ENTRY}`,
+      );
+    },
+  );
+
+  it.each([
+    { label: "an empty deny", part: "deny=", message: "deny is empty" },
+    {
+      label: "deny given twice",
+      part: "deny=a.example,deny=b.example",
+      message: "deny given twice",
+    },
+  ])("refuses $label INVALID_INPUT in the spec's words", async ({ part, message }) => {
+    expect(await refusal([`agent=a,hosts=*,${part}`])).toBe(`--proxy-pass-connect: ${message}`);
+  });
+
+  it.each([
+    {
+      label: "a name under a denied suffix",
+      spec: "hosts=downloads.example.com,deny=*.example.com",
+      hosts: "downloads.example.com",
+      deny: "*.example.com",
+    },
+    {
+      label: "a name denied by its own text",
+      spec: "hosts=a.example,deny=a.example",
+      hosts: "a.example",
+      deny: "a.example",
+    },
+    {
+      label: "a suffix under a denied suffix",
+      spec: "hosts=*.a.example.com,deny=*.example.com",
+      hosts: "*.a.example.com",
+      deny: "*.example.com",
+    },
+    {
+      label: "a suffix denied by its own text",
+      spec: "hosts=*.example.com,deny=*.example.com",
+      hosts: "*.example.com",
+      deny: "*.example.com",
+    },
+    {
+      label: "a name denied at its port",
+      spec: "hosts=a.example:8443,deny=a.example:8443",
+      hosts: "a.example:8443",
+      deny: "a.example:8443",
+    },
+    {
+      label: "the entries as the spec wrote them",
+      spec: "hosts=*+API.Example.com,deny=b.example+api.EXAMPLE.com",
+      hosts: "API.Example.com",
+      deny: "api.EXAMPLE.com",
+    },
+  ])(
+    "refuses a hosts entry that deny leaves nothing of INVALID_INPUT: $label",
+    async ({ spec, hosts, deny }) => {
+      expect(await refusal([`agent=a,${spec}`])).toBe(
+        `--proxy-pass-connect: hosts: ${JSON.stringify(hosts)} admits nothing: deny ${JSON.stringify(deny)} covers it`,
+      );
+    },
+  );
+
+  it("takes a name denied under an admitted suffix: the carve-out deny is for", () => {
+    expect(
+      parseProxyPassConnectSpecs(["agent=a,hosts=*.example.com,deny=downloads.example.com"]),
+    ).toStrictEqual([
+      {
+        agent: "a",
+        entries: [{ host: "*.example.com", port: 443 }],
+        deny: [{ host: "downloads.example.com" }],
+      },
+    ]);
+  });
 
   it("refuses one agent named by two specs", async () => {
     expect(await refusal(["agent=agent1,hosts=a.example", "agent=agent1,hosts=b.example"])).toBe(

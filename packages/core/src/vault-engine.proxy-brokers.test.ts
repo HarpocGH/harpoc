@@ -4,16 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallerContext, OAuthProviderConfig, Permission } from "@harpoc/shared";
 import {
-  AAD_CONNECTION_CONFIG,
-  AAD_DEK_WRAP,
   AAD_INJECTION_POLICY,
-  AAD_METADATA,
-  AAD_NAME_ENCRYPTION,
-  AAD_OAUTH_ACCESS_TOKEN,
-  AAD_OAUTH_CLIENT_ID,
-  AAD_OAUTH_CLIENT_SECRET,
-  AAD_OAUTH_REFRESH_TOKEN,
-  AuditEventType,
   callerFromToken,
   ErrorCode,
   SecretStatus,
@@ -21,13 +12,14 @@ import {
 } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
-import { decryptedFor, resetDecrypted } from "./__fixtures__/aes-gcm-recorder.js";
+import { decryptedAads, decryptedFor, resetDecrypted } from "./__fixtures__/aes-gcm-recorder.js";
 import {
   nonReadAuditCount,
+  readAuditCount,
   registerAgents,
   storeInjectionPolicyBlob,
+  storeOf,
 } from "./__fixtures__/engine-seams.js";
-import type { SqliteStore } from "./storage/sqlite-store.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -42,8 +34,6 @@ const FIXED_TEXT = "the blind tunnel's admission failed unexpectedly";
 
 let tempDir: string;
 let engine: VaultEngine;
-
-const liveStore = (): SqliteStore => (engine as unknown as { store: SqliteStore }).store;
 
 function agent(id: string): CallerContext {
   return { principal_type: "agent", principal_id: id, interface: "proxy" };
@@ -60,9 +50,23 @@ async function secretFor(name: string, entries: string[], proxy = true): Promise
   return engine.resolveSecretId(`secret://${name}`);
 }
 
-function grant(secretId: string, principalId: string, permissions: Permission[]): void {
+function grant(
+  secretId: string,
+  principalId: string,
+  permissions: Permission[],
+  expiresAt?: number,
+): void {
   registerAgents(engine, principalId);
-  engine.grantPolicy({ secretId, principalType: "agent", principalId, permissions }, "test-admin");
+  engine.grantPolicy(
+    {
+      secretId,
+      principalType: "agent",
+      principalId,
+      permissions,
+      ...(expiresAt === undefined ? {} : { expiresAt }),
+    },
+    "test-admin",
+  );
 }
 
 function oauthConfig(): OAuthProviderConfig {
@@ -75,13 +79,6 @@ function oauthConfig(): OAuthProviderConfig {
     client_secret: "my-client-secret",
     scopes: ["repo"],
   };
-}
-
-function vaultReadCount(): number {
-  const row = liveStore()
-    .db.prepare("SELECT COUNT(*) AS count FROM audit_log WHERE event_type = ?")
-    .get(AuditEventType.VAULT_READ) as { count: number };
-  return row.count;
 }
 
 beforeEach(async () => {
@@ -143,6 +140,12 @@ describe("proxyBrokersAuthority — whose grants count", () => {
     expect(engine.proxyBrokersAuthority(agent("carol"), API)).toBe(false);
     expect(engine.proxyBrokersAuthority(agent("dave"), API)).toBe(false);
   });
+
+  it("is false for a use grant that has expired", async () => {
+    grant(await secretFor("gh", [API_ENTRY]), "alice", ["use"], Date.now() - 1_000);
+
+    expect(engine.proxyBrokersAuthority(agent("alice"), API)).toBe(false);
+  });
 });
 
 describe("proxyBrokersAuthority — which secrets count", () => {
@@ -162,12 +165,35 @@ describe("proxyBrokersAuthority — which secrets count", () => {
   it("is false for a secret expired by the clock, and writes no lazy expiry", async () => {
     const secretId = await secretFor("gh", [API_ENTRY]);
     grant(secretId, "alice", ["use"]);
-    liveStore().updateSecret(secretId, { expires_at: Date.now() - 1_000 });
+    storeOf(engine).updateSecret(secretId, { expires_at: Date.now() - 1_000 });
     const rows = nonReadAuditCount(engine);
 
     expect(engine.proxyBrokersAuthority(agent("alice"), API)).toBe(false);
-    expect(liveStore().getSecret(secretId)?.status).toBe(SecretStatus.ACTIVE);
+    expect(storeOf(engine).getSecret(secretId)?.status).toBe(SecretStatus.ACTIVE);
     expect(nonReadAuditCount(engine)).toBe(rows);
+  });
+
+  it("is false for a pending secret, created without a value, whose policy names the host", async () => {
+    await engine.createSecret({ name: "gh", type: SecretType.API_KEY });
+    await engine.setInjectionPolicy("secret://gh", { url_allowlist: [API_ENTRY], proxy: true });
+    const secretId = await engine.resolveSecretId("secret://gh");
+    grant(secretId, "alice", ["use"]);
+    expect(storeOf(engine).getSecret(secretId)?.status).toBe(SecretStatus.PENDING);
+
+    expect(engine.proxyBrokersAuthority(agent("alice"), API)).toBe(false);
+  });
+
+  it("is false for a granted secret without a stored policy", async () => {
+    await engine.createSecret({
+      name: "gh",
+      type: SecretType.API_KEY,
+      value: new Uint8Array(Buffer.from("gh-value")),
+    });
+    const secretId = await engine.resolveSecretId("secret://gh");
+    grant(secretId, "alice", ["use"]);
+    expect(storeOf(engine).getInjectionPolicy(secretId)).toBeUndefined();
+
+    expect(engine.proxyBrokersAuthority(agent("alice"), API)).toBe(false);
   });
 });
 
@@ -255,7 +281,7 @@ describe("proxyBrokersAuthority — what it leaves", () => {
   it("writes no row of its own: ten answers leave the non-read rows and the vault.read rows as they were", async () => {
     await grantedEverywhere();
     const rows = nonReadAuditCount(engine);
-    const reads = vaultReadCount();
+    const reads = readAuditCount(engine);
 
     for (let i = 0; i < 5; i++) {
       expect(engine.proxyBrokersAuthority(agent("alice"), API)).toBe(true);
@@ -263,10 +289,10 @@ describe("proxyBrokersAuthority — what it leaves", () => {
     }
 
     expect(nonReadAuditCount(engine)).toBe(rows);
-    expect(vaultReadCount()).toBe(reads);
+    expect(readAuditCount(engine)).toBe(reads);
   });
 
-  it("decrypts policies alone: no key, value, name, metadata, OAuth part or connection config of a granted secret", async () => {
+  it("decrypts policies alone: every AAD the answers decrypt under is a granted secret's injection policy, each granted secret's among them", async () => {
     const ids = await grantedEverywhere();
     resetDecrypted();
 
@@ -275,20 +301,8 @@ describe("proxyBrokersAuthority — what it leaves", () => {
       engine.proxyBrokersAuthority(agent("alice"), "https://example.org");
     }
 
-    for (const id of ids) {
-      expect(decryptedFor(AAD_INJECTION_POLICY(id)).length).toBeGreaterThan(0);
-      for (const aad of [
-        AAD_DEK_WRAP(id),
-        AAD_NAME_ENCRYPTION(id),
-        AAD_METADATA(id),
-        AAD_OAUTH_ACCESS_TOKEN(id),
-        AAD_OAUTH_REFRESH_TOKEN(id),
-        AAD_OAUTH_CLIENT_ID(id),
-        AAD_OAUTH_CLIENT_SECRET(id),
-        AAD_CONNECTION_CONFIG(id),
-      ]) {
-        expect(decryptedFor(aad).length, aad).toBe(0);
-      }
-    }
+    const policies = ids.map((id) => AAD_INJECTION_POLICY(id));
+    for (const aad of policies) expect(decryptedFor(aad).length, aad).toBeGreaterThan(0);
+    expect(decryptedAads().filter((aad) => !policies.includes(aad))).toEqual([]);
   });
 });

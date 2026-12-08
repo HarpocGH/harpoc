@@ -188,6 +188,8 @@ vi.mock("@harpoc/egress-proxy", async (importOriginal) => {
   return {
     createEgressProxy: vi.fn().mockReturnValue(mockEgressProxy),
     parsePassConnectEntry: actual.parsePassConnectEntry,
+    parsePassConnectDenyEntry: actual.parsePassConnectDenyEntry,
+    passConnectDeniedWhole: actual.passConnectDeniedWhole,
   };
 });
 
@@ -1098,6 +1100,30 @@ describe("server start", () => {
             reason: "brokered",
           },
           line: "PROXY_CONNECT_DENIED CONNECT a.example:443 principal=a reason=brokered tokenless",
+        },
+        {
+          label: "a request the caller's spec denies: its operation, its principal, reason=deny",
+          code: ErrorCode.PROXY_PASS_DENIED,
+          status: 403,
+          reported: {
+            operation: "GET https://a.example",
+            principal: "a",
+            tokenless: false,
+            reason: "deny",
+          },
+          line: "PROXY_PASS_DENIED GET https://a.example principal=a reason=deny",
+        },
+        {
+          label: "a CONNECT the caller's spec denies: reason=deny",
+          code: ErrorCode.PROXY_CONNECT_DENIED,
+          status: 403,
+          reported: {
+            operation: "CONNECT a.example:443",
+            principal: "a",
+            tokenless: false,
+            reason: "deny",
+          },
+          line: "PROXY_CONNECT_DENIED CONNECT a.example:443 principal=a reason=deny",
         },
         {
           label: "a 407 INVALID_TOKEN whose report carries the kernel's uid",
@@ -2668,8 +2694,50 @@ describe("server start", () => {
           ?.commands.find((command) => command.name() === "start");
         const pass = start?.options.find((option) => option.long === "--proxy-pass-connect");
         expect(pass?.description).toContain(
-          "agent=<name>,hosts=<entry>[+<entry>…][,tunnels=<n>][,rate=<n>]",
+          "agent=<name>,hosts=<entry>[+<entry>…][,deny=<entry>[+<entry>…]][,tunnels=<n>][,rate=<n>]",
         );
+      });
+
+      it("the option's help says a host one of the agent's proxied secrets is allowed for is never carried blind", () => {
+        const program = new Command();
+        registerServerCommand(program);
+        const start = program.commands
+          .find((command) => command.name() === "server")
+          ?.commands.find((command) => command.name() === "start");
+        const pass = start?.options.find((option) => option.long === "--proxy-pass-connect");
+        expect(pass?.description).toContain(
+          "never to a host one of the agent's proxied secrets is allowed for",
+        );
+      });
+
+      it("hands the proxy a spec's deny as parsed, beside its entries", async () => {
+        const { createEgressProxy } = await import("@harpoc/egress-proxy");
+
+        await run([
+          "--session",
+          "memory",
+          "--proxy",
+          "--proxy-pass-connect",
+          "agent=agent1,hosts=*,deny=downloads.claude.ai+*.example.org:8443",
+        ]);
+
+        expect(vi.mocked(createEgressProxy).mock.calls).toStrictEqual([
+          [
+            {
+              engine: mockEngine,
+              onListenerError: expect.any(Function),
+              onError: expect.any(Function),
+              passConnect: [
+                {
+                  agent: "agent1",
+                  entries: [{ host: "*", port: 443 }],
+                  deny: [{ host: "downloads.claude.ai" }, { host: "*.example.org", port: 8443 }],
+                },
+              ],
+            },
+          ],
+        ]);
+        expect(spies.exitSpy).not.toHaveBeenCalled();
       });
 
       it("one spec: the start line names its agent's blind tunnels in the singular", async () => {

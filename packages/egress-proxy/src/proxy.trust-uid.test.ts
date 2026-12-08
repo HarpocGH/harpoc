@@ -485,6 +485,41 @@ describe("a CONNECT on the TCP listener where a uid is declared", () => {
   });
 });
 
+describe("a CONNECT on proxy.sock where a uid is declared", () => {
+  // A proxy.sock exists on POSIX only: proxy.listen.test.ts holds its refusal on Windows.
+  it.skipIf(process.platform === "win32")(
+    "without Proxy-Authorization is the missing credential's 407 byte for byte, reported with nothing beside its code: the lookup, which would name the declared uid, never called; nothing gated, no row, no charge",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "harpoc-uid-sock-"));
+      try {
+        await startProxy();
+        trust();
+        const path = join(dir, "proxy.sock");
+        await proxy.listenSocket(path);
+
+        const answer = await openTunnel({
+          socketPath: path,
+          authority: authority(),
+          fields: [],
+          ca: CA.rootPem,
+        });
+        answer.socket?.destroy();
+
+        expect(`${answer.established}\r\n\r\n${answer.body ?? ""}`).toBe(MISSING_ANSWER);
+        expect(errors).toEqual([[ErrorCode.INVALID_TOKEN, 407]]);
+        expect(named).toStrictEqual([undefined]);
+        expect(lookup).not.toHaveBeenCalled();
+        expect(double.assertProxyConsumer).not.toHaveBeenCalled();
+        expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+        expect(charge).not.toHaveBeenCalled();
+      } finally {
+        await proxy.close();
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      }
+    },
+  );
+});
+
 describe("no uid declared", () => {
   it("the lookup is never called, and the TCP listener keeps node's cap: a Proxy-Authorization as the 1 001st field is never judged", async () => {
     await startProxy();

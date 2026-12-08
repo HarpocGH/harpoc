@@ -38,7 +38,7 @@ const PROXY_READY = new RegExp(
   `\\[harpoc\\] egress proxy listening on http://127\\.0\\.0\\.1:\\d+.* and 1 trusted uid \\(${AGENT}\\) — CONNECT for 1 host\\(s\\)`,
 );
 
-// A malformed credential's 401 is printed with its code alone, each time.
+// A malformed credential's 401 is printed with its code alone, at most once a minute for its code.
 const MALFORMED_LINE = /^\[harpoc\] egress proxy: INVALID_TOKEN\r?$/m;
 
 /**

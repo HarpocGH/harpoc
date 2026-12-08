@@ -2,87 +2,34 @@ import type { IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 import {
   ErrorCode,
-  MAX_PROXY_REFUSAL_OPERATION_CHARS,
   MAX_PROXY_UNTRUSTED_UID_REPORTS,
+  PROXY_CREDENTIAL_REPORT_MS,
   PROXY_PEER_LOOKUP_REPORT_MS,
   PROXY_UNTRUSTED_UID_REPORT_MS,
   VaultError,
-  agentNameSchema,
   callerFromToken,
   normalizeSocketPeer,
   proxySocketCaller,
-  retryAfterSeconds,
 } from "@harpoc/shared";
 import type { CallerContext, VaultApiToken } from "@harpoc/shared";
-import { parseConnectTarget } from "./connect.js";
+import { connectOperation, parseConnectTarget } from "./connect.js";
 import type { TrustedConsumer, Tunnel } from "./connect.js";
 import type { PeerUidLookup } from "./peer-uid.js";
-import type { ProxyEngine, ProxyReported } from "./proxy.js";
+import { reportedText, statusOf } from "./proxy-refusal.js";
+import type { Refusal } from "./proxy-refusal.js";
+import type { ProxyEngine } from "./proxy-types.js";
 
 const CHALLENGE = 'Bearer realm="harpoc"';
 
 /** Every 407 offers both schemes, Basic first: curl's and git's `anyauth` answer a Basic challenge only. */
 const PROXY_CHALLENGES: string[] = ['Basic realm="harpoc"', CHALLENGE];
 
-export interface Refusal {
-  status: number;
-  error: VaultError;
-  headers?: Record<string, string | string[]>;
-  /** What `onError` receives instead of `error` — a post-lease refusal behind the generic 500. */
-  reported?: VaultError;
-  /** The fields this refusal adds to its report over those its request or CONNECT has given: a limit, a reason, or — before a CONNECT has given any — a due untrusted uid's `uid` and `operation`. */
-  fields?: ProxyReported;
-  /** Not handed to `onError`. */
-  silent?: true;
-}
-
-/** The caller's id where `agentNameSchema` takes it: a `tool` or `user` subject has no enforced alphabet. */
-export function agentPrincipal(caller: CallerContext): string | undefined {
-  return agentNameSchema.safeParse(caller.principal_id).success ? caller.principal_id : undefined;
-}
-
-/** A report's caller: its agent name, `null` for an id that is none, and whether it came without a token. */
-export function reportedCaller(caller: CallerContext): ProxyReported {
-  return { principal: agentPrincipal(caller) ?? null, tokenless: caller.tokenless === true };
-}
-
-/** A report's operation or handle, cut at `MAX_PROXY_REFUSAL_OPERATION_CHARS`. */
-export function reportedText(text: string): string {
-  return text.slice(0, MAX_PROXY_REFUSAL_OPERATION_CHARS);
-}
-
-/** What a refusal reports: the fields its request or CONNECT has given, then its own; none where neither has any. */
-export function reportedWith(
-  given: ProxyReported | undefined,
-  own: ProxyReported | undefined,
-): ProxyReported | undefined {
-  return own === undefined ? given : { ...given, ...own };
-}
-
-export function internalProxyError(): VaultError {
-  return new VaultError(ErrorCode.INTERNAL_ERROR, "Internal proxy error");
-}
-
-export const BUDGET_EXCEEDED = "Proxy refusal budget exceeded";
-
-/** A refusal's `retry-after`, where its error carries `retry_after_ms`: whole seconds, rounded up, at least 1. */
-export function retryAfter(error: VaultError): Pick<Refusal, "headers"> {
-  const seconds = retryAfterSeconds(error);
-  return seconds === undefined ? {} : { headers: { "retry-after": String(seconds) } };
-}
-
-/** A spent budget's 429, unreported; `retry-after` the seconds to its window's end. */
-export function budgetExceeded(remainingMs: number): Refusal {
-  const error = new VaultError(ErrorCode.RATE_LIMIT_EXCEEDED, BUDGET_EXCEEDED, {
-    retry_after_ms: remainingMs,
-  });
-  return { status: error.statusCode, error, silent: true, ...retryAfter(error) };
-}
-
-/** REST's remap: a sealed vault is a temporarily unavailable service (`error-handler.ts`). */
-export function statusOf(err: VaultError): number {
-  return err.code === ErrorCode.VAULT_LOCKED ? 503 : err.statusCode;
-}
+/** The codes of a token `verify` refuses as a credential — its signature, format or payload, a revocation, an expiry; a sealed vault's is none. */
+const CREDENTIAL_CODES: ReadonlySet<ErrorCode> = new Set([
+  ErrorCode.INVALID_TOKEN,
+  ErrorCode.TOKEN_REVOKED,
+  ErrorCode.TOKEN_EXPIRED,
+]);
 
 interface TokenAuthenticated {
   token: VaultApiToken;
@@ -146,6 +93,8 @@ export interface Admission {
     connect?: Socket,
   ) => Promise<Authenticated | Refusal>;
   tunnelled: (tunnel: Tunnel) => Authenticated | Refusal;
+  /** A refused credential whose code's minute is spent, marked silent; any other refusal as it is. A call that hands a refused credential back unsilenced spends its code's minute. */
+  bounded: (refusal: Refusal) => Refusal;
 }
 
 export function createAdmission({
@@ -157,6 +106,35 @@ export function createAdmission({
   let lookupReportedAt: number | undefined;
   /** Each uid whose `407` was reported with it — `null` for a lookup that named none — at that report, on `performance.now()`. */
   const untrustedUidReportedAt = new Map<number | null, number>();
+  /** Each refused credential `authenticate` or `verify` made, until `bounded` judges it. */
+  const refusedCredentials = new WeakSet<Refusal>();
+  /** Each code of a refused credential at its last report, on `performance.now()`. */
+  const credentialReportedAt = new Map<ErrorCode, number>();
+
+  /**
+   * A credential refused before its caller is admitted — a malformed header,
+   * a token `verify` refuses for one of `CREDENTIAL_CODES` — marked where it
+   * is made; its minute is spent only where it is about to be reported
+   * (`bounded`), never here: a blind tunnel's re-check goes through `verify`
+   * and reports nothing. The missing credential's `407`, which carries
+   * `INVALID_TOKEN` too, is none.
+   */
+  function credentialRefused(refusal: Refusal): Refusal {
+    refusedCredentials.add(refusal);
+    return refusal;
+  }
+
+  function bounded(refusal: Refusal): Refusal {
+    if (!refusedCredentials.delete(refusal)) return refusal;
+    const code = refusal.error.code;
+    const now = performance.now();
+    const reportedAt = credentialReportedAt.get(code);
+    if (reportedAt === undefined || now - reportedAt >= PROXY_CREDENTIAL_REPORT_MS) {
+      credentialReportedAt.set(code, now);
+      return refusal;
+    }
+    return { ...refusal, silent: true };
+  }
 
   /**
    * `Proxy-Authorization: Bearer <jwt>` or `Basic base64(<user>:<jwt>)`, the
@@ -173,19 +151,19 @@ export function createAdmission({
     const basic = match === null ? /^Basic\s+(\S+)$/i.exec(header) : null;
     const raw = match ? (match[1] as string) : basic ? basicToken(basic[1] as string) : null;
     if (raw === null) {
-      return {
+      return credentialRefused({
         status: 401,
         error: new VaultError(ErrorCode.INVALID_TOKEN, "Malformed Proxy-Authorization header"),
         headers: { "www-authenticate": CHALLENGE },
-      };
+      });
     }
     const verified = verify(raw, peerOf(req));
     if ("error" in verified && verified.error.code === ErrorCode.TOKEN_EXPIRED) {
-      return {
+      return credentialRefused({
         status: 407,
         error: verified.error,
         headers: { "proxy-authenticate": PROXY_CHALLENGES },
-      };
+      });
     }
     return verified;
   }
@@ -197,11 +175,12 @@ export function createAdmission({
     } catch (err) {
       if (!(err instanceof VaultError)) throw err;
       const status = statusOf(err);
-      return {
+      const refusal: Refusal = {
         status,
         error: err,
         ...(status === 401 ? { headers: { "www-authenticate": CHALLENGE } } : {}),
       };
+      return CREDENTIAL_CODES.has(err.code) ? credentialRefused(refusal) : refusal;
     }
     return { token, caller: callerFromToken(token, "proxy", peer), raw };
   }
@@ -257,7 +236,9 @@ export function createAdmission({
     const refusal = missingCredential();
     if (connect.destroyed || !untrustedUidReportDue(uid)) return refusal;
     const target = parseConnectTarget(req.url ?? "");
-    const operation = target.ok ? { operation: reportedText(`CONNECT ${target.authority}`) } : {};
+    const operation = target.ok
+      ? { operation: reportedText(connectOperation(target.authority)) }
+      : {};
     return { ...refusal, fields: { uid, ...operation } };
   }
 
@@ -297,5 +278,5 @@ export function createAdmission({
     return tunnel.token === undefined ? served(tunnel.trusted) : verify(tunnel.token, tunnel.peer);
   }
 
-  return { admit, tunnelled };
+  return { admit, tunnelled, bounded };
 }

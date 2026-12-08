@@ -229,6 +229,81 @@ describe("auditServerStart on every transport", () => {
   });
 });
 
+describe("auditServerStart with the egress proxy's blind-tunnel specs", () => {
+  const LISTENER = {
+    transport: "proxy",
+    tokenless: false,
+    port: 8080,
+    host: "127.0.0.1",
+  } as const;
+  const SPEC = {
+    agent: "a",
+    hosts: ["*:443", "[2001:db8::1]:8443"],
+    deny: ["downloads.claude.ai", "*.x.example:8443"],
+    tunnels: 8,
+    rate: 30,
+  };
+
+  it("a TCP listener's start with passConnect of one spec writes pass_connect equal to it", () => {
+    engine.auditServerStart({ ...LISTENER, passConnect: [SPEC] });
+
+    const [row] = engine.queryAudit({ eventType: AuditEventType.SERVER_START });
+    expect(row?.detail).toEqual({
+      transport: "proxy",
+      tokenless: false,
+      tty_prompt: false,
+      port: 8080,
+      host: "127.0.0.1",
+      pass_connect: [SPEC],
+    });
+  });
+
+  it("a spec handed with a key beyond the five is written without it: agent and hosts, and deny, tunnels and rate where given", () => {
+    const whole = { ...SPEC, entries: [{ host: "*", port: 443 }] };
+    const least = { agent: "b", hosts: ["a.example:443"], note: "handed" };
+
+    engine.auditServerStart({ ...LISTENER, passConnect: [whole, least] });
+
+    const [row] = engine.queryAudit({ eventType: AuditEventType.SERVER_START });
+    expect(row?.detail?.pass_connect).toEqual([SPEC, { agent: "b", hosts: ["a.example:443"] }]);
+  });
+
+  it.each([
+    ["without the option", {}],
+    ["with an empty list", { passConnect: [] }],
+  ])("a TCP listener's start %s writes no pass_connect", (_case, extra) => {
+    engine.auditServerStart({ ...LISTENER, ...extra });
+
+    const [row] = engine.queryAudit({ eventType: AuditEventType.SERVER_START });
+    expect("pass_connect" in (row?.detail as object)).toBe(false);
+    expect(row?.detail).toEqual({
+      transport: "proxy",
+      tokenless: false,
+      tty_prompt: false,
+      port: 8080,
+      host: "127.0.0.1",
+    });
+  });
+
+  it("the starts of stdio, http, rest and ssh-agent hold no pass_connect", () => {
+    engine.auditServerStart({ transport: "stdio", tokenless: true });
+    engine.auditServerStart({ transport: "http", tokenless: false, port: 3001, host: "::1" });
+    engine.auditServerStart({ transport: "rest", tokenless: false, port: 3000, host: "::1" });
+    engine.auditServerStart({ transport: "ssh-agent", tokenless: true, consumer: "ci-bot" });
+
+    const details = engine
+      .queryAudit({ eventType: AuditEventType.SERVER_START })
+      .map((row) => row.detail as object);
+    expect(details.map((detail) => (detail as { transport: string }).transport).sort()).toEqual([
+      "http",
+      "rest",
+      "ssh-agent",
+      "stdio",
+    ]);
+    for (const detail of details) expect("pass_connect" in detail).toBe(false);
+  });
+});
+
 describe("auditServerStop", () => {
   it("writes an unattributed server.stop row after the start, chain intact", () => {
     engine.auditServerStart({

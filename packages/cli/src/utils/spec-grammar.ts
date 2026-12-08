@@ -1,5 +1,7 @@
 import { VaultError, agentNameSchema, isValidSecretNamePattern } from "@harpoc/shared";
 
+export const SPEC_DECIMAL = /^[1-9]\d*$/;
+
 /** `INVALID_INPUT` naming the option: `<flag>: <text>`. */
 export function specRefusal(flag: string, text: string): VaultError {
   return VaultError.invalidInput(`${flag}: ${text}`);

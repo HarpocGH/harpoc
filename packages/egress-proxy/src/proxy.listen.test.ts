@@ -18,8 +18,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { MockInstance } from "vitest";
 import { prepareUnixSocketPath } from "@harpoc/core";
 import { ErrorCode, VaultError, maxUnixSocketPathBytes } from "@harpoc/shared";
+import type { PassConnectSpec } from "./pass-connect.js";
 import { createEgressProxy } from "./proxy.js";
-import type { EgressProxy } from "./proxy.js";
+import type { EgressProxy, ProxyEngine } from "./proxy.js";
 import { SECRET_VALUE, TOKENS, engineDouble } from "./__fixtures__/engine-double.js";
 import type { EngineDouble } from "./__fixtures__/engine-double.js";
 import {
@@ -43,9 +44,27 @@ vi.mock("@harpoc/core", async (importOriginal) => {
 
 const REAL_PLATFORM = process.platform;
 const MARKER = "zq-foreign-text-marker";
+const SPEC: PassConnectSpec = {
+  agent: "a",
+  entries: [
+    { host: "*", port: 443 },
+    { host: "[2001:db8::1]", port: 8443 },
+  ],
+  deny: [{ host: "downloads.claude.ai" }, { host: "*.x.example", port: 8443 }],
+  tunnels: 8,
+};
+/** `SPEC` as the TCP listener's start row records it. */
+const RECORDED = {
+  agent: "a",
+  hosts: ["*:443", "[2001:db8::1]:8443"],
+  deny: ["downloads.claude.ai", "*.x.example:8443"],
+  tunnels: 8,
+};
 
 let double: EngineDouble;
 let proxy: EgressProxy;
+/** The proxies a row made with `withSpecs`. */
+const specProxies: EgressProxy[] = [];
 
 beforeEach(() => {
   double = engineDouble();
@@ -54,7 +73,17 @@ beforeEach(() => {
 
 afterEach(async () => {
   await proxy.close();
+  await Promise.all(specProxies.splice(0).map((created) => created.close()));
 });
+
+function withSpecs(
+  passConnect: readonly PassConnectSpec[],
+  engine: ProxyEngine = double.engine,
+): EgressProxy {
+  const created = createEgressProxy({ engine, passConnect });
+  specProxies.push(created);
+  return created;
+}
 
 /** Whether a TCP connect to the loopback port is accepted. */
 function tcpAccepts(port: number): Promise<boolean> {
@@ -345,6 +374,107 @@ describe("listenTcp", () => {
   });
 });
 
+describe("the TCP listener's start row and the blind-tunnel specs", () => {
+  it("records a spec as passConnect: its agent, its hosts as <host>:<port>, its deny as <host> or <host>:<port>, its tunnels, and no rate key", async () => {
+    const { port } = await withSpecs([SPEC]).listenTcp(0, "127.0.0.1");
+
+    expect(double.auditServerStart.mock.calls).toStrictEqual([
+      [{ transport: "proxy", tokenless: false, port, host: "127.0.0.1", passConnect: [RECORDED] }],
+    ]);
+  });
+
+  it("records two specs in their order, the second's rate without deny or tunnels", async () => {
+    const second: PassConnectSpec = {
+      agent: "b",
+      entries: [{ host: "api.example.com", port: 443 }],
+      rate: 30,
+    };
+
+    const { port } = await withSpecs([SPEC, second]).listenTcp(0, "127.0.0.1");
+
+    expect(double.auditServerStart.mock.calls).toStrictEqual([
+      [
+        {
+          transport: "proxy",
+          tokenless: false,
+          port,
+          host: "127.0.0.1",
+          passConnect: [RECORDED, { agent: "b", hosts: ["api.example.com:443"], rate: 30 }],
+        },
+      ],
+    ]);
+  });
+
+  it("records a spec without deny, tunnels or rate as its agent and hosts alone", async () => {
+    const { port } = await withSpecs([
+      { agent: "c", entries: [{ host: "*.example.org", port: 8443 }] },
+    ]).listenTcp(0, "127.0.0.1");
+
+    expect(double.auditServerStart.mock.calls).toStrictEqual([
+      [
+        {
+          transport: "proxy",
+          tokenless: false,
+          port,
+          host: "127.0.0.1",
+          passConnect: [{ agent: "c", hosts: ["*.example.org:8443"] }],
+        },
+      ],
+    ]);
+  });
+
+  it("without a spec the start option is today's, with no passConnect key", async () => {
+    const { port } = await proxy.listenTcp(0, "127.0.0.1");
+
+    expect(double.auditServerStart.mock.calls).toStrictEqual([
+      [{ transport: "proxy", tokenless: false, port, host: "127.0.0.1" }],
+    ]);
+  });
+
+  it("an unwritable start row, the one that records the spec, undoes the bind", async () => {
+    const asked: Parameters<ProxyEngine["auditServerStart"]>[0][] = [];
+    const probe = withSpecs([SPEC], {
+      ...double.engine,
+      auditServerStart: (options) => {
+        asked.push(options);
+        throw VaultError.vaultLocked();
+      },
+    });
+
+    await expectVaultError(() => probe.listenTcp(0, "127.0.0.1"), ErrorCode.VAULT_LOCKED);
+
+    const bound = asked[0]?.port ?? 0;
+    expect(bound).toBeGreaterThan(0);
+    expect(asked).toStrictEqual([
+      {
+        transport: "proxy",
+        tokenless: false,
+        port: bound,
+        host: "127.0.0.1",
+        passConnect: [RECORDED],
+      },
+    ]);
+    expect(await tcpAccepts(bound)).toBe(false);
+  });
+
+  it("a trusted uid's start row beside a spec is today's, with no passConnect key (the platform stubbed to linux)", async () => {
+    const created = withSpecs([SPEC]);
+    const { port } = await created.listenTcp(0, "127.0.0.1");
+
+    stubPlatform("linux");
+    try {
+      created.trustPeerUid(1001, "a", ["api-key"]);
+    } finally {
+      stubPlatform(REAL_PLATFORM);
+    }
+
+    expect(double.auditServerStart.mock.calls).toStrictEqual([
+      [{ transport: "proxy", tokenless: false, port, host: "127.0.0.1", passConnect: [RECORDED] }],
+      [{ transport: "proxy", tokenless: true, consumer: "a", uid: 1001, port, host: "127.0.0.1" }],
+    ]);
+  });
+});
+
 describe.runIf(process.platform === "win32")("listenSocket on Windows", () => {
   it("is refused INVALID_INPUT (no socket directory mode to rely on)", async () => {
     const err = await expectVaultError(
@@ -544,6 +674,14 @@ describe.skipIf(process.platform === "win32")("listenSocket (POSIX)", () => {
     await proxy.close();
 
     expect(existsSync(path)).toBe(false);
+  });
+
+  it("a trusted socket's start row beside a spec is today's, with no passConnect key", async () => {
+    await withSpecs([SPEC]).listenTrustedSocket(join(dir, "proxy-trusted.sock"), "a", ["api-key"]);
+
+    expect(double.auditServerStart.mock.calls).toStrictEqual([
+      [{ transport: "proxy", tokenless: true, consumer: "a" }],
+    ]);
   });
 
   describe("through a spy on Server.prototype.listen", () => {

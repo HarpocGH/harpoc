@@ -53,8 +53,9 @@ export interface ProxyCaWiring {
 /**
  * The engine's one load, shaped for the daemon; undefined when the vault holds no CA, and when
  * it holds an expired one: the line on stderr, the daemon started intercepting no host — a CONNECT
- * then answers 501, or beside a `--proxy-pass-connect` spec (`blindTunnels`) is served as a blind
- * tunnel where the caller's spec admits it and a brokered host is refused.
+ * then answers 501, or beside a `--proxy-pass-connect` spec (`blindTunnels`) is a blind tunnel
+ * where the caller's spec admits it and no secret is brokered for it, else
+ * `403 PROXY_CONNECT_DENIED`.
  */
 export async function loadProxyCaWiring(
   engine: { loadProxyCa(): Promise<ProxyCaMaterial | null> },

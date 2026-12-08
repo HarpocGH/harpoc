@@ -37,6 +37,11 @@ export function registryOf(engine: VaultEngine): McpConnectionRegistry {
   return (engine as unknown as { mcpRegistry: McpConnectionRegistry }).mcpRegistry;
 }
 
+/** The engine's live store, read at the call (test seam — private field). */
+export function storeOf(engine: VaultEngine): SqliteStore {
+  return (engine as unknown as { store: SqliteStore }).store;
+}
+
 /**
  * Publish a ready stdio entry into the engine's registry without spawning a
  * child: something live to tear down, closed through `close`.
@@ -260,9 +265,19 @@ export function installRenderSeam(
  * engine's store rather than through `queryAudit` (test seam — private field).
  */
 export function nonReadAuditCount(engine: VaultEngine): number {
-  const { db } = (engine as unknown as { store: SqliteStore }).store;
-  const row = db
-    .prepare("SELECT COUNT(*) AS count FROM audit_log WHERE event_type != ?")
+  const row = storeOf(engine)
+    .db.prepare("SELECT COUNT(*) AS count FROM audit_log WHERE event_type != ?")
+    .get(AuditEventType.VAULT_READ) as { count: number };
+  return row.count;
+}
+
+/**
+ * The number of `vault.read` audit rows, the ones {@link nonReadAuditCount}
+ * leaves out, counted in the engine's store (test seam — private field).
+ */
+export function readAuditCount(engine: VaultEngine): number {
+  const row = storeOf(engine)
+    .db.prepare("SELECT COUNT(*) AS count FROM audit_log WHERE event_type = ?")
     .get(AuditEventType.VAULT_READ) as { count: number };
   return row.count;
 }

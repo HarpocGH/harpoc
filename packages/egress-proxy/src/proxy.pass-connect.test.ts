@@ -128,6 +128,9 @@ const NO_CA_TEXT =
 const BROKERED_TEXT =
   "is not carried as a blind tunnel: a secret the caller may use through the proxy is allowed for that host and no proxy CA name covers it (harpoc proxy ca init --name-constraints <host>…)";
 const PASS_LIMITED = "Rate limit exceeded for traffic without a secret";
+/** `createEgressProxy`'s refusals of a spec's deny. */
+const DENY_UNREAD = `Egress proxy: the blind-tunnel spec of agent "${AGENT}" holds a deny entry its reader would not have given (a name or *.<suffix> as the URL parser spells it, a port from 1 to 65535)`;
+const DENIED_WHOLE = `Egress proxy: the blind-tunnel spec of agent "${AGENT}" holds a hosts entry its deny leaves nothing of`;
 
 interface Accepted {
   socket: Socket;
@@ -905,6 +908,87 @@ describe("blind tunnels — the steps after the spec's match: the cap, the bucke
     expect(error.message).toBe(
       `Egress proxy: agent "${AGENT}" is named by two blind-tunnel specs (one spec per agent)`,
     );
+  });
+
+  it.each([
+    ["the wildcard alone", { host: "*" }],
+    ["a name in upper case", { host: "Downloads.claude.ai" }],
+    ["a trailing dot", { host: "a.example." }],
+    ["an address", { host: "203.0.113.5" }],
+    ["port 0", { host: "a.example", port: 0 }],
+    ["port 70000", { host: "a.example", port: 70000 }],
+    ["port 1.5", { host: "a.example", port: 1.5 }],
+  ])(
+    "createEgressProxy refuses a deny entry its reader would not have given, %s (%j), beside one it would: INVALID_INPUT",
+    async (_title, entry) => {
+      const error = await expectVaultError(
+        () =>
+          createEgressProxy({
+            engine: engineDouble().engine,
+            passConnect: [{ ...spec([[NAME, 443]]), deny: [{ host: "downloads.example" }, entry] }],
+          }),
+        ErrorCode.INVALID_INPUT,
+      );
+
+      expect(error.message).toBe(DENY_UNREAD);
+    },
+  );
+
+  it("createEgressProxy refuses a spec whose one hosts entry, *.example.com, its deny leaves nothing of: INVALID_INPUT", async () => {
+    const error = await expectVaultError(
+      () =>
+        createEgressProxy({
+          engine: engineDouble().engine,
+          passConnect: [{ ...spec([["*.example.com", 443]]), deny: [{ host: "*.example.com" }] }],
+        }),
+      ErrorCode.INVALID_INPUT,
+    );
+
+    expect(error.message).toBe(DENIED_WHOLE);
+  });
+
+  it("createEgressProxy takes the carve-out the key is for: hosts *.example.com, deny downloads.example.com", () => {
+    expect(() =>
+      proxies.push(
+        createEgressProxy({
+          engine: engineDouble().engine,
+          passConnect: [
+            { ...spec([["*.example.com", 443]]), deny: [{ host: "downloads.example.com" }] },
+          ],
+        }),
+      ),
+    ).not.toThrow();
+  });
+
+  it("createEgressProxy answers a spec that fails its limits and its deny in the limits' words: INVALID_INPUT", async () => {
+    const error = await expectVaultError(
+      () =>
+        createEgressProxy({
+          engine: engineDouble().engine,
+          passConnect: [{ ...spec([[NAME, 443]]), tunnels: 0, deny: [{ host: "*" }] }],
+        }),
+      ErrorCode.INVALID_INPUT,
+    );
+
+    expect(error.message).toBe(
+      `Egress proxy: the blind-tunnel spec of agent "${AGENT}" has tunnels 0, not a whole number of at least 1`,
+    );
+  });
+
+  it("createEgressProxy answers two specs that name one agent, the first with a deny entry its reader would not have given, in the deny's words: INVALID_INPUT", async () => {
+    const error = await expectVaultError(
+      () =>
+        createEgressProxy({
+          engine: engineDouble().engine,
+          passConnect: [
+            { ...spec([[NAME, 443]]), deny: [{ host: "*" }] },
+            spec([["other.example", 443]]),
+          ],
+        }),
+      ErrorCode.INVALID_INPUT,
+    );
+
+    expect(error.message).toBe(DENY_UNREAD);
   });
 });
 

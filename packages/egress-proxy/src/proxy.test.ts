@@ -728,6 +728,54 @@ describe("refusals before the lease", () => {
     });
     expect(double.resolveForProxy).not.toHaveBeenCalled();
   });
+
+  it("a limiter whose checkSecret throws VAULT_LOCKED for the pass key answers 503 with its own code, its report without limit; nothing upstream", async () => {
+    const checkSecret = vi.fn<RateLimiter["checkSecret"]>((key) => {
+      if (key.startsWith("pass ")) throw VaultError.vaultLocked();
+    });
+    await proxy.close();
+    await startProxy({ rateLimiter: { checkSecret } });
+
+    const reply = await send("/plain");
+
+    expect(reply.status).toBe(503);
+    expect(JSON.parse(reply.body)).toEqual({
+      error: ErrorCode.VAULT_LOCKED,
+      message: "Vault is locked",
+    });
+    expect(checkSecret.mock.calls).toEqual([["pass agent:agent-a", true]]);
+    expect(reports).toEqual([
+      [ErrorCode.VAULT_LOCKED, 503, { operation: `GET ${upstream.origin}`, ...AGENT_A }],
+    ]);
+    expect(double.auditProxyPass).not.toHaveBeenCalled();
+    expect(upstream.seen).toHaveLength(0);
+  });
+
+  it("a limiter whose checkSecret throws VAULT_LOCKED for a handle's key answers 503 with its own code, its report without limit; the engine not asked", async () => {
+    const checkSecret = vi.fn<RateLimiter["checkSecret"]>((key) => {
+      if (key === "secret://gh-pat") throw VaultError.vaultLocked();
+    });
+    await proxy.close();
+    await startProxy({ rateLimiter: { checkSecret } });
+
+    const reply = await send("/user", { authorization: "Bearer harpoc:gh-pat" });
+
+    expect(reply.status).toBe(503);
+    expect(JSON.parse(reply.body)).toEqual({
+      error: ErrorCode.VAULT_LOCKED,
+      message: "Vault is locked",
+    });
+    expect(checkSecret.mock.calls).toEqual([["secret://gh-pat", true]]);
+    expect(reports).toEqual([
+      [
+        ErrorCode.VAULT_LOCKED,
+        503,
+        { operation: `GET ${upstream.origin}`, ...AGENT_A, handle: "secret://gh-pat" },
+      ],
+    ]);
+    expect(double.resolveForProxy).not.toHaveBeenCalled();
+    expect(upstream.seen).toHaveLength(0);
+  });
 });
 
 describe("the upstream leg", () => {

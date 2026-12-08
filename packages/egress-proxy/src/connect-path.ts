@@ -2,25 +2,25 @@ import type { IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 import { MAX_PROXY_PASS_TUNNELS, VaultError, normalizeSocketPeer } from "@harpoc/shared";
 import type { CallerContext, ErrorCode, ProxyConnectDenial } from "@harpoc/shared";
+import type { Admission } from "./admission.js";
+import { hostPermitted } from "./ca.js";
+import type { LeafCache } from "./ca.js";
+import { connectOperation, parseConnectTarget } from "./connect.js";
+import type { HeldConnect, TrustedConsumer, Tunnel, TunnelHost } from "./connect.js";
+import { passConnectAdmits, passConnectDenies, passConnectSpec } from "./pass-connect.js";
+import type { PassConnectSpec } from "./pass-connect.js";
+import { dialPass, passFloor, passTunnelLimit } from "./pass-tunnel.js";
+import type { PassTunnels } from "./pass-tunnel.js";
 import {
   budgetExceeded,
   internalProxyError,
   reportedCaller,
   reportedText,
-  reportedWith,
   retryAfter,
   statusOf,
-} from "./admission.js";
-import type { Admission, Refusal } from "./admission.js";
-import { hostPermitted } from "./ca.js";
-import type { LeafCache } from "./ca.js";
-import { parseConnectTarget } from "./connect.js";
-import type { HeldConnect, TrustedConsumer, Tunnel, TunnelHost } from "./connect.js";
-import { passConnectSpec, passConnectTarget } from "./pass-connect.js";
-import type { PassConnectSpec } from "./pass-connect.js";
-import { dialPass, passFloor, passTunnelLimit } from "./pass-tunnel.js";
-import type { PassTunnels } from "./pass-tunnel.js";
-import type { Pass, ProxyEngine, ProxyReported, ProxyServed } from "./proxy.js";
+} from "./proxy-refusal.js";
+import type { Refusal } from "./proxy-refusal.js";
+import type { Pass, ProxyEngine, ProxyReported, ProxyServed } from "./proxy-types.js";
 import { refusalBudgetKey } from "./refusal-budget.js";
 import type { RefusalBudget } from "./refusal-budget.js";
 
@@ -41,11 +41,16 @@ export interface ConnectPathState {
   /** Whether `close()` began, read at each step. */
   closed: () => boolean;
   gate: (caller: CallerContext, operation: string) => Refusal | undefined;
-  audited: (caller: CallerContext, operation: string, refusal: Refusal) => Refusal;
+  hostRefused: (
+    caller: CallerContext,
+    authority: string,
+    operation: string,
+    refusal: Refusal,
+  ) => Refusal;
   passLimited: (caller: CallerContext) => Refusal | undefined;
   passRecorded: (pass: Pass, error?: ErrorCode) => Refusal | undefined;
   passRefused: (pass: Pass, refusal: Refusal) => Refusal;
-  refuseConnect: (socket: Socket, refusal: Refusal) => void;
+  refuseConnect: (socket: Socket, refusal: Refusal, given?: ProxyReported) => void;
   journal: (
     caller: CallerContext,
     served: Pick<ProxyServed, "method" | "target" | "status">,
@@ -61,10 +66,20 @@ export interface ConnectPath {
   ) => Promise<void>;
 }
 
+/** A CONNECT's authority as the URL parser spells it — the spelling a spec's `deny` and `hosts` are judged on; `undefined` where it does not parse. */
+function authorityUrl(authority: string): URL | undefined {
+  try {
+    return new URL(`https://${authority}`);
+  } catch {
+    return undefined;
+  }
+}
+
 export function createConnectPath(state: ConnectPathState): ConnectPath {
   const { engine, budget, passSpecs, passTunnels, tunnels, timeoutMs, closed } = state;
-  const { admit, tunnelled } = state.admission;
-  const { gate, audited, passLimited, passRecorded, passRefused, refuseConnect, journal } = state;
+  const { admit, tunnelled, bounded } = state.admission;
+  const { gate, hostRefused, passLimited, passRecorded, passRefused, refuseConnect, journal } =
+    state;
 
   async function tunnelAdmitted(
     req: IncomingMessage,
@@ -76,7 +91,7 @@ export function createConnectPath(state: ConnectPathState): ConnectPath {
     let given: ProxyReported | undefined;
     const refused = (refusal: Refusal): void => {
       held.drop();
-      refuseConnect(socket, { ...refusal, fields: reportedWith(given, refusal.fields) });
+      refuseConnect(socket, refusal, given);
     };
     try {
       const auth = await admit(req, listener.trusted, listener.tcp ? socket : undefined);
@@ -84,7 +99,7 @@ export function createConnectPath(state: ConnectPathState): ConnectPath {
         socket.destroy();
         return;
       }
-      if ("error" in auth) return refused(auth);
+      if ("error" in auth) return refused(bounded(auth));
       const key = refusalBudgetKey(auth.caller);
       if (budget.spent(key)) return refused(budgetExceeded(budget.remainingMs(key)));
       given = reportedCaller(auth.caller);
@@ -92,7 +107,7 @@ export function createConnectPath(state: ConnectPathState): ConnectPath {
       if (!target.ok) {
         return refused({ status: 400, error: VaultError.invalidInput(target.message) });
       }
-      const operation = `CONNECT ${target.authority}`;
+      const operation = connectOperation(target.authority);
       given = { ...given, operation: reportedText(operation) };
       if (auth.token === undefined) {
         const refusal = gate(auth.caller, operation);
@@ -110,8 +125,14 @@ export function createConnectPath(state: ConnectPathState): ConnectPath {
         if (spec === undefined) {
           return denied(auth.caller, tunnel, listener.ca === undefined ? "no_ca" : "ca", refused);
         }
-        const url = passConnectTarget(spec, target.authority, target.port);
+        const url = authorityUrl(target.authority);
         if (url === undefined) return denied(auth.caller, tunnel, "spec", refused);
+        if (passConnectDenies(spec, url.hostname, target.port)) {
+          return denied(auth.caller, tunnel, "deny", refused);
+        }
+        if (!passConnectAdmits(spec.entries, url.hostname, target.port)) {
+          return denied(auth.caller, tunnel, "spec", refused);
+        }
         await blindTunnel(socket, held, refused, auth.caller, spec, tunnel, url);
         return;
       }
@@ -130,25 +151,18 @@ export function createConnectPath(state: ConnectPathState): ConnectPath {
     }
   }
 
-  /**
-   * A denied CONNECT, on the host refusal's path: the first refusal of its
-   * authority in the principal's window writes one `access.denied` row
-   * `CONNECT <host>:<port>`, charges and is remembered; a repeat is answered
-   * with neither, unreported.
-   */
+  /** A denied CONNECT, on the host refusal's path (`hostRefused`) under its authority and `CONNECT <host>:<port>`. */
   function denied(
     caller: CallerContext,
     tunnel: Tunnel,
     reason: ProxyConnectDenial,
     refused: (refusal: Refusal) => void,
   ): void {
-    const key = refusalBudgetKey(caller);
     const error = VaultError.proxyConnectDenied(tunnel.host, tunnel.port, reason);
     const refusal: Refusal = { status: error.statusCode, error, fields: { reason } };
-    if (budget.refused(key, tunnel.authority)) return refused({ ...refusal, silent: true });
-    const answer = audited(caller, `CONNECT ${tunnel.authority}`, refusal);
-    if (answer === refusal) budget.remember(key, tunnel.authority);
-    return refused(answer);
+    return refused(
+      hostRefused(caller, tunnel.authority, connectOperation(tunnel.authority), refusal),
+    );
   }
 
   /**
@@ -200,7 +214,7 @@ export function createConnectPath(state: ConnectPathState): ConnectPath {
         return refused({ status: statusOf(err), error: err });
       }
       if (brokered) return denied(caller, tunnel, "brokered", refused);
-      const pass: Pass = { caller, operation: `CONNECT ${tunnel.authority}` };
+      const pass: Pass = { caller, operation: connectOperation(tunnel.authority) };
       let addresses: string[] | VaultError;
       try {
         addresses = await passFloor(url);

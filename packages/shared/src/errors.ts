@@ -168,6 +168,7 @@ export enum ErrorCode {
   UNLOCK_KEY_PASSWORD_REQUIRED = "UNLOCK_KEY_PASSWORD_REQUIRED",
   PROXY_CONNECT_DENIED = "PROXY_CONNECT_DENIED",
   PROXY_PEER_LOOKUP_FAILED = "PROXY_PEER_LOOKUP_FAILED",
+  PROXY_PASS_DENIED = "PROXY_PASS_DENIED",
 
   // System
   INTERNAL_ERROR = "INTERNAL_ERROR",
@@ -342,6 +343,7 @@ const STATUS_MAP: Record<ErrorCode, number> = {
   [ErrorCode.UNLOCK_KEY_PASSWORD_REQUIRED]: 403,
   [ErrorCode.PROXY_CONNECT_DENIED]: 403,
   [ErrorCode.PROXY_PEER_LOOKUP_FAILED]: 503,
+  [ErrorCode.PROXY_PASS_DENIED]: 403,
 
   // System
   [ErrorCode.INTERNAL_ERROR]: 500,
@@ -364,10 +366,10 @@ export type ProxyUpstreamFailureReason = "refused" | "timeout" | "tls";
 
 /**
  * Why the egress proxy refused a CONNECT: the CA's names with no spec for the
- * caller, the caller's `--proxy-pass-connect` spec, no CA and no spec, or a
- * host a secret of the caller is brokered for.
+ * caller, the caller's `--proxy-pass-connect` spec, no CA and no spec, a host
+ * a secret of the caller is brokered for, or a host the spec's `deny` names.
  */
-export type ProxyConnectDenial = "ca" | "spec" | "no_ca" | "brokered";
+export type ProxyConnectDenial = "ca" | "spec" | "no_ca" | "brokered" | "deny";
 
 const PROXY_CONNECT_DENIAL_TEXT: Record<ProxyConnectDenial, string> = {
   ca: "is outside the proxy CA's name constraints (harpoc proxy ca init --name-constraints <host>…)",
@@ -375,7 +377,12 @@ const PROXY_CONNECT_DENIAL_TEXT: Record<ProxyConnectDenial, string> = {
   no_ca: "is not served: no proxy CA is loaded and no --proxy-pass-connect spec names the caller",
   brokered:
     "is not carried as a blind tunnel: a secret the caller may use through the proxy is allowed for that host and no proxy CA name covers it (harpoc proxy ca init --name-constraints <host>…)",
+  deny: "is not carried as a blind tunnel: the caller's --proxy-pass-connect spec denies it",
 };
+
+function bracketedHost(host: string): string {
+  return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+}
 
 /**
  * Why a consumer's ssh-agent socket refused a signature on its connection's
@@ -1302,10 +1309,21 @@ export class VaultError extends Error {
    * host and port only, an IPv6 literal bracketed, then the reason's own text.
    */
   static proxyConnectDenied(host: string, port: number, reason: ProxyConnectDenial): VaultError {
-    const authority = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
     return new VaultError(
       ErrorCode.PROXY_CONNECT_DENIED,
-      `CONNECT to ${authority}:${String(port)} ${PROXY_CONNECT_DENIAL_TEXT[reason]}`,
+      `CONNECT to ${bracketedHost(host)}:${String(port)} ${PROXY_CONNECT_DENIAL_TEXT[reason]}`,
+    );
+  }
+
+  /**
+   * A request without a placeholder the egress proxy does not carry, its host
+   * denied by the caller's spec: the host and port only, an IPv6 literal
+   * bracketed, then fixed words.
+   */
+  static proxyPassDenied(host: string, port: number): VaultError {
+    return new VaultError(
+      ErrorCode.PROXY_PASS_DENIED,
+      `Request to ${bracketedHost(host)}:${String(port)} is not carried without a secret: the caller's --proxy-pass-connect spec denies it`,
     );
   }
 

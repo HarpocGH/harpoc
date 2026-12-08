@@ -7835,6 +7835,9 @@ export class VaultEngine {
    * protocol carries no token). The egress proxy writes one more per trusted
    * socket, with its `consumer`, and per trusted uid, with its `consumer`, the
    * `uid` and the TCP listener's `port` and `host` (both `tokenless: true`).
+   * The TCP listener's row also records the blind-tunnel specs the proxy holds
+   * as `pass_connect`, one `{ agent, hosts, deny?, tunnels?, rate? }` per spec
+   * in their order, where it is handed a list that is not empty.
    *
    * Deliberately unattributed (NULL principal columns, `vault.unlock` shape):
    * a server start is a process-level event, not a requesting principal's
@@ -7856,6 +7859,13 @@ export class VaultEngine {
     host?: string;
     consumer?: string;
     uid?: number;
+    passConnect?: readonly {
+      agent: string;
+      hosts: readonly string[];
+      deny?: readonly string[];
+      tunnels?: number;
+      rate?: number;
+    }[];
     success?: false;
     error?: ErrorCode;
   }): void {
@@ -7871,6 +7881,17 @@ export class VaultEngine {
         ...(options.host !== undefined ? { host: options.host } : {}),
         ...(options.consumer !== undefined ? { consumer: options.consumer } : {}),
         ...(options.uid !== undefined ? { uid: options.uid } : {}),
+        ...(options.passConnect !== undefined && options.passConnect.length > 0
+          ? {
+              pass_connect: options.passConnect.map((spec) => ({
+                agent: spec.agent,
+                hosts: spec.hosts,
+                ...(spec.deny !== undefined ? { deny: spec.deny } : {}),
+                ...(spec.tunnels !== undefined ? { tunnels: spec.tunnels } : {}),
+                ...(spec.rate !== undefined ? { rate: spec.rate } : {}),
+              })),
+            }
+          : {}),
         ...(options.error ? { error: options.error } : {}),
       },
       success: options.success ?? true,

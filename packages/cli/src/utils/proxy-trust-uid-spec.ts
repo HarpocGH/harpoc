@@ -1,5 +1,6 @@
 import { MAX_TRUST_UID, MIN_TRUST_UID } from "./option-bounds.js";
 import {
+  SPEC_DECIMAL,
   parseSecretPatterns,
   parseSpecAgent,
   parseSpecParts,
@@ -22,10 +23,9 @@ export interface ProxyTrustUidHost {
 
 const FLAG = "--proxy-trust-uid";
 const KEYS = ["agent", "uid", "secrets"] as const;
-const DECIMAL_UID = /^[1-9]\d*$/;
 
 function parseUid(value: string, host: ProxyTrustUidHost): number {
-  const uid = DECIMAL_UID.test(value) ? Number(value) : Number.NaN;
+  const uid = SPEC_DECIMAL.test(value) ? Number(value) : Number.NaN;
   if (!(uid >= MIN_TRUST_UID && uid <= MAX_TRUST_UID)) {
     throw specRefusal(
       FLAG,

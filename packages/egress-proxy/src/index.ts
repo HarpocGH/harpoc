@@ -21,8 +21,15 @@ export { CONNECT_ESTABLISHED, parseConnectTarget } from "./connect.js";
 export type { ConnectTargetParse } from "./connect.js";
 
 // Blind tunnels
-export { parsePassConnectEntry, passConnectAdmits, passConnectSpec } from "./pass-connect.js";
-export type { PassConnectEntry, PassConnectSpec } from "./pass-connect.js";
+export {
+  parsePassConnectDenyEntry,
+  parsePassConnectEntry,
+  passConnectAdmits,
+  passConnectDeniedWhole,
+  passConnectDenies,
+  passConnectSpec,
+} from "./pass-connect.js";
+export type { PassConnectDenyEntry, PassConnectEntry, PassConnectSpec } from "./pass-connect.js";
 
 // Placeholders
 export { findPlaceholder, parsePlaceholder } from "./placeholder.js";

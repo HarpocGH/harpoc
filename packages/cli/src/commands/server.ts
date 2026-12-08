@@ -241,7 +241,7 @@ export function registerServerCommand(program: Command): void {
     )
     .option(
       "--proxy-pass-connect <spec>",
-      "Serve the agent's CONNECT to a host outside the Harpoc CA's names as a blind TCP tunnel — recorded, bounded, never to a loopback or private address (repeatable; requires --proxy): agent=<name>,hosts=<entry>[+<entry>…][,tunnels=<n>][,rate=<n>], an entry <host>[:<port>] (a name, an address, *.<suffix> or *; the port 443 unless written); tunnels the agent's blind tunnels open at once (1-256, default 64), rate its blind tunnels and requests without a placeholder a minute (1-1200, default 120)",
+      "Serve the agent's CONNECT to a host outside the Harpoc CA's names as a blind TCP tunnel — recorded, bounded, never to a loopback or private address and never to a host one of the agent's proxied secrets is allowed for (repeatable; requires --proxy): agent=<name>,hosts=<entry>[+<entry>…][,deny=<entry>[+<entry>…]][,tunnels=<n>][,rate=<n>], an entry <host>[:<port>] (a name, an address, *.<suffix> or *; the port 443 unless written); deny the names never carried for the agent without a secret, as a blind tunnel or as a request without a placeholder (a name or *.<suffix>; every port unless one is written); tunnels the agent's blind tunnels open at once (1-256, default 64), rate its blind tunnels and requests without a placeholder a minute (1-1200, default 120)",
       collect,
       [],
     )
@@ -956,7 +956,8 @@ export function registerServerCommand(program: Command): void {
           // and its certificate written into every consumer directory — a write that fails refuses
           // the start before any listener's row. Without a CA, or with an expired one (a
           // line on stderr), no host is intercepted: CONNECT answers 501, or beside a
-          // --proxy-pass-connect spec is a blind tunnel where the caller's spec admits it.
+          // --proxy-pass-connect spec is a blind tunnel where the caller's spec admits it and no
+          // secret is brokered for it, else 403 PROXY_CONNECT_DENIED.
           if (opts.proxy) {
             proxyCa = await loadProxyCaWiring(engine, passSpecs.length > 0);
             if (proxyCa !== undefined) {

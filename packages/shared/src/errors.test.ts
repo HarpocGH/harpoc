@@ -177,6 +177,7 @@ const STATUS_CASES = [
   [ErrorCode.UNLOCK_KEY_PASSWORD_REQUIRED, 403],
   [ErrorCode.PROXY_CONNECT_DENIED, 403],
   [ErrorCode.PROXY_PEER_LOOKUP_FAILED, 503],
+  [ErrorCode.PROXY_PASS_DENIED, 403],
   // System
   [ErrorCode.INTERNAL_ERROR, 500],
   [ErrorCode.DATABASE_ERROR, 500],
@@ -1259,6 +1260,7 @@ describe("factory methods", () => {
       "brokered",
       "is not carried as a blind tunnel: a secret the caller may use through the proxy is allowed for that host and no proxy CA name covers it (harpoc proxy ca init --name-constraints <host>…)",
     ],
+    ["deny", "is not carried as a blind tunnel: the caller's --proxy-pass-connect spec denies it"],
   ] as const)(
     "proxyConnectDenied(…, %s) is 403 PROXY_CONNECT_DENIED with its reason's own text after the authority",
     (reason, text) => {
@@ -1274,6 +1276,22 @@ describe("factory methods", () => {
       }
     },
   );
+
+  it("proxyPassDenied(host, port) is 403 PROXY_PASS_DENIED and names the host and port alone", () => {
+    const err = VaultError.proxyPassDenied("downloads.claude.ai", 8443);
+    expect(err.code).toBe(ErrorCode.PROXY_PASS_DENIED);
+    expect(err.statusCode).toBe(403);
+    expect(err.message).toBe(
+      "Request to downloads.claude.ai:8443 is not carried without a secret: the caller's --proxy-pass-connect spec denies it",
+    );
+    expect(err.details).toBeUndefined();
+  });
+
+  it("proxyPassDenied(2001:db8::1, 443) brackets the IPv6 literal", () => {
+    expect(VaultError.proxyPassDenied("2001:db8::1", 443).message).toBe(
+      "Request to [2001:db8::1]:443 is not carried without a secret: the caller's --proxy-pass-connect spec denies it",
+    );
+  });
 
   it("proxyCaExists() is DUPLICATE_SECRET (409) and names --force", () => {
     const err = VaultError.proxyCaExists();
