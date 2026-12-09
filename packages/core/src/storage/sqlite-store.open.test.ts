@@ -1,0 +1,225 @@
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MockInstance } from "vitest";
+import { ErrorCode } from "@harpoc/shared";
+import { expectVaultError } from "@harpoc/test-utils";
+import { LATEST_SCHEMA_VERSION } from "./schema.js";
+import { SqliteStore } from "./sqlite-store.js";
+
+const TEXT = "a file of text, no database\n".repeat(8);
+const NOT_A_VAULT = "Database error: Failed to open database (not a vault)";
+
+let dir: string;
+let store: SqliteStore | null = null;
+let close: MockInstance;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "harpoc-open-"));
+  close = vi.spyOn(Database.prototype, "close");
+});
+
+afterEach(() => {
+  store?.close();
+  store = null;
+  vi.restoreAllMocks();
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+function onRawDb<T>(path: string, run: (db: Database.Database) => T): T {
+  const db = new Database(path);
+  try {
+    return run(db);
+  } finally {
+    db.close();
+  }
+}
+
+function schemaNames(path: string): string[] {
+  return onRawDb(path, (db) =>
+    (db.prepare("SELECT name FROM sqlite_master ORDER BY name").all() as { name: string }[]).map(
+      (row) => row.name,
+    ),
+  );
+}
+
+describe("the constructor over a file it cannot open as a store", () => {
+  it("a file of text: DATABASE_ERROR naming SQLITE_NOTADB, the driver's handle closed and the file removable right after", async () => {
+    const path = join(dir, "text.vault.db");
+    writeFileSync(path, TEXT);
+
+    const err = await expectVaultError(() => new SqliteStore(path), ErrorCode.DATABASE_ERROR);
+
+    expect(err.message).toBe("Database error: Failed to open database (SQLITE_NOTADB)");
+    expect(close).toHaveBeenCalledTimes(1);
+    unlinkSync(path);
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it.skipIf(process.getuid?.() === 0)(
+    "a read-only rollback-mode database that holds vault_meta: DATABASE_ERROR naming SQLITE_READONLY, the driver's handle closed and the file removable right after (skipped as root, whom a file's mode does not refuse)",
+    async () => {
+      const path = join(dir, "read-only.vault.db");
+      const made = new SqliteStore(path);
+      made.db.pragma("journal_mode = DELETE");
+      made.close();
+      chmodSync(path, 0o444);
+      close.mockClear();
+
+      const err = await expectVaultError(() => new SqliteStore(path), ErrorCode.DATABASE_ERROR);
+
+      expect(err.message).toBe("Database error: Failed to open database (SQLITE_READONLY)");
+      expect(close).toHaveBeenCalledTimes(1);
+      unlinkSync(path);
+      expect(existsSync(path)).toBe(false);
+    },
+  );
+});
+
+describe("SqliteStore.openExisting", () => {
+  const ABSENT: readonly (readonly [string, () => string])[] = [
+    ["a path without a file", () => join(dir, "absent.vault.db")],
+    ["a path in a directory that does not exist", () => join(dir, "missing", "absent.vault.db")],
+    [
+      "a path whose parent is a file",
+      () => {
+        writeFileSync(join(dir, "parent"), TEXT);
+        return join(dir, "parent", "absent.vault.db");
+      },
+    ],
+  ];
+
+  it.each(ABSENT)("null for %s, nothing created", (_, place) => {
+    const path = place();
+    const before = readdirSync(dir);
+
+    store = SqliteStore.openExisting(path);
+
+    expect(store).toBeNull();
+    expect(readdirSync(dir)).toEqual(before);
+  });
+
+  it("DATABASE_ERROR for a directory at the path, the directory left as it was", async () => {
+    const path = join(dir, "a-directory");
+    mkdirSync(path);
+
+    const err = await expectVaultError(() => {
+      store = SqliteStore.openExisting(path);
+    }, ErrorCode.DATABASE_ERROR);
+
+    expect(err.message.startsWith("Database error: Failed to open database (")).toBe(true);
+    expect(readdirSync(path)).toEqual([]);
+  });
+
+  it("a zero-byte file opens as an empty store", () => {
+    const path = join(dir, "empty.vault.db");
+    writeFileSync(path, "");
+
+    store = SqliteStore.openExisting(path);
+
+    expect(store).not.toBeNull();
+    expect(store?.getMeta("schema_version")).toBe(String(LATEST_SCHEMA_VERSION));
+    expect(store?.getMeta("vault_id")).toBeUndefined();
+  });
+
+  it.each([
+    ["the empty path", ""],
+    ["a path of spaces", "  "],
+  ])("%s throws what the constructor throws for the empty path", async (_, path) => {
+    const refused = await expectVaultError(() => new SqliteStore(""), ErrorCode.DATABASE_ERROR);
+
+    const err = await expectVaultError(() => {
+      store = SqliteStore.openExisting(path);
+    }, ErrorCode.DATABASE_ERROR);
+
+    expect(err.message).toBe(refused.message);
+  });
+});
+
+describe("a database that is no vault's", () => {
+  const WAYS = [
+    ["the constructor", (path: string) => new SqliteStore(path)],
+    ["openExisting", (path: string) => SqliteStore.openExisting(path)],
+  ] as const;
+
+  it.each(WAYS)(
+    "a rollback-mode database with a table of its own: %s throws DATABASE_ERROR (not a vault), the driver's handle closed, its bytes unchanged and nothing beside it",
+    async (_, open) => {
+      const path = join(dir, "other.db");
+      onRawDb(path, (db) =>
+        db.exec(
+          "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT); INSERT INTO notes (body) VALUES ('kept');",
+        ),
+      );
+      const bytes = readFileSync(path);
+      expect([bytes[18], bytes[19]]).toEqual([1, 1]);
+      close.mockClear();
+
+      const err = await expectVaultError(() => {
+        store = open(path);
+      }, ErrorCode.DATABASE_ERROR);
+
+      expect(err.message).toBe(NOT_A_VAULT);
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(readFileSync(path).equals(bytes)).toBe(true);
+      expect(readdirSync(dir)).toEqual(["other.db"]);
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "a rollback-mode database with a table of its own at mode 0644: the constructor throws DATABASE_ERROR (not a vault) and its mode reads 0644 afterwards (off win32 alone, where the store sets no mode)",
+    async () => {
+      const path = join(dir, "other.db");
+      onRawDb(path, (db) => db.exec("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);"));
+      chmodSync(path, 0o644);
+
+      const err = await expectVaultError(() => {
+        store = new SqliteStore(path);
+      }, ErrorCode.DATABASE_ERROR);
+
+      expect(err.message).toBe(NOT_A_VAULT);
+      expect(statSync(path).mode & 0o777).toBe(0o644);
+    },
+  );
+
+  const TAKEN: readonly (readonly [string, (path: string) => void])[] = [
+    ["an empty file", (path) => writeFileSync(path, "")],
+    [
+      "a database without objects",
+      (path) => {
+        onRawDb(path, (db) => db.exec("CREATE TABLE gone (x); DROP TABLE gone;"));
+        expect(schemaNames(path)).toEqual([]);
+      },
+    ],
+    [
+      "a database that holds SQLite's own tables alone (sqlite_stat1 and sqlite_stat4, as ANALYZE leaves them)",
+      (path) => {
+        onRawDb(path, (db) => db.exec("ANALYZE;"));
+        expect(schemaNames(path)).toEqual(["sqlite_stat1", "sqlite_stat4"]);
+      },
+    ],
+  ];
+
+  it.each(TAKEN)("%s is taken as an empty store", (_, make) => {
+    const path = join(dir, "taken.vault.db");
+    make(path);
+
+    store = new SqliteStore(path);
+
+    expect(store.getMeta("schema_version")).toBe(String(LATEST_SCHEMA_VERSION));
+    expect(store.getMeta("vault_id")).toBeUndefined();
+  });
+});

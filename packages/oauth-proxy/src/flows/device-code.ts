@@ -1,7 +1,8 @@
-import { unreachedEndpoint, validateUrl } from "@harpoc/core";
+import { answerObject, pinnedPost, unreachedEndpoint, validateUrl } from "@harpoc/core";
+import type { PinnedAnswer } from "@harpoc/core";
 import { VaultError, applyTokenEndpointAuth, renderVaultText } from "@harpoc/shared";
 import type { OAuthProviderConfig } from "@harpoc/shared";
-import { jsonObject, oauthErrorWord, shownUserCode, shownVerificationUri } from "../oauth-codes.js";
+import { oauthErrorWord, shownUserCode, shownVerificationUri } from "../oauth-codes.js";
 import { getScopesSeparator } from "../providers.js";
 
 export interface DeviceCodeStartResult {
@@ -39,44 +40,44 @@ export class DeviceCodeFlow {
       params.set("scope", config.scopes.join(separator));
     }
 
-    await validateUrl(config.device_authorization_endpoint);
+    const validated = await validateUrl(config.device_authorization_endpoint);
 
-    let response: Response;
+    let answer: PinnedAnswer;
     try {
-      response = await fetch(config.device_authorization_endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          Accept: "application/json",
+      answer = await pinnedPost(
+        validated,
+        {
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            Accept: "application/json",
+          },
+          body: params.toString(),
         },
-        body: params.toString(),
-        signal: AbortSignal.timeout(30_000),
-        redirect: "manual",
-      });
+        30_000,
+      );
     } catch (err) {
       throw VaultError.oauthFlowFailed(
         renderVaultText(unreachedEndpoint("device authorization endpoint", err)),
       );
     }
 
-    if (response.status >= 300 && response.status < 400) {
-      await response.body?.cancel().catch(() => undefined);
+    if (answer.status >= 300 && answer.status < 400) {
       throw VaultError.oauthFlowFailed(
         "the device authorization endpoint answered with a redirect",
       );
     }
-    if (!response.ok) {
+    if (answer.status < 200 || answer.status > 299) {
       throw VaultError.oauthFlowFailed(
-        `Device authorization endpoint returned HTTP ${response.status}`,
+        `Device authorization endpoint returned HTTP ${answer.status}`,
       );
     }
 
-    const body = await jsonObject(response);
+    const body = answerObject(answer.text);
     if (body === undefined) {
       throw VaultError.oauthFlowFailed("Invalid JSON response from device authorization endpoint");
     }
 
-    const deviceCode = body.device_code as string | undefined;
+    const deviceCode = body.device_code;
 
     if (!deviceCode || !body.user_code || !body.verification_uri) {
       throw VaultError.oauthFlowFailed(
@@ -86,7 +87,7 @@ export class DeviceCodeFlow {
 
     const userCode = shownUserCode(body.user_code);
     const verificationUri = shownVerificationUri(body.verification_uri);
-    if (userCode === undefined || verificationUri === undefined) {
+    if (typeof deviceCode !== "string" || userCode === undefined || verificationUri === undefined) {
       throw VaultError.oauthFlowFailed("the device authorization answer is not usable");
     }
     const verificationUriComplete = shownVerificationUri(body.verification_uri_complete);
@@ -114,7 +115,7 @@ export class DeviceCodeFlow {
     expiresIn: number,
     signal?: AbortSignal,
   ): Promise<DeviceCodeTokenResult> {
-    await validateUrl(config.token_endpoint);
+    const validated = await validateUrl(config.token_endpoint);
 
     let currentInterval = interval;
     const deadline = Date.now() + expiresIn * 1000;
@@ -140,33 +141,34 @@ export class DeviceCodeFlow {
       };
       applyTokenEndpointAuth(config, params, headers);
 
-      let response: Response;
+      let answer: PinnedAnswer;
       try {
-        response = await fetch(config.token_endpoint, {
-          method: "POST",
-          headers,
-          body: params.toString(),
-          signal: AbortSignal.timeout(30_000),
-          redirect: "manual",
-        });
+        answer = await pinnedPost(validated, { headers, body: params.toString() }, 30_000);
       } catch (err) {
         throw VaultError.oauthFlowFailed(renderVaultText(unreachedEndpoint("token endpoint", err)));
       }
 
-      if (response.status >= 300 && response.status < 400) {
-        await response.body?.cancel().catch(() => undefined);
+      if (answer.status >= 300 && answer.status < 400) {
         throw VaultError.oauthFlowFailed("the token endpoint answered with a redirect");
       }
 
-      const body = await jsonObject(response);
+      const body = answerObject(answer.text);
       if (body === undefined) {
         throw VaultError.oauthFlowFailed("Invalid JSON response from token endpoint");
       }
 
-      if (response.ok && body.access_token) {
+      const accessToken = body.access_token;
+      if (answer.status >= 200 && answer.status <= 299 && accessToken) {
+        if (typeof accessToken !== "string") {
+          throw VaultError.oauthFlowFailed("the token endpoint's answer holds no usable token");
+        }
+        const refreshToken = body.refresh_token || undefined;
+        if (refreshToken !== undefined && typeof refreshToken !== "string") {
+          throw VaultError.oauthFlowFailed("the token endpoint's answer holds no usable token");
+        }
         return {
-          access_token: body.access_token as string,
-          refresh_token: (body.refresh_token as string) ?? undefined,
+          access_token: accessToken,
+          refresh_token: refreshToken,
           expires_in: typeof body.expires_in === "number" ? body.expires_in : undefined,
         };
       }
@@ -183,7 +185,7 @@ export class DeviceCodeFlow {
         throw VaultError.oauthCallbackTimeout();
       } else {
         throw VaultError.oauthFlowFailed(
-          `Token endpoint error: ${error === undefined ? `HTTP ${response.status}` : oauthErrorWord(error)}`,
+          `Token endpoint error: ${error === undefined ? `HTTP ${answer.status}` : oauthErrorWord(error)}`,
         );
       }
     }

@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ImapAction, ImapResult, InjectionPolicy, InjectionPolicyInput } from "@harpoc/shared";
-import { ActionType, ErrorCode, VaultError, injectionPolicyInputSchema } from "@harpoc/shared";
+import {
+  ActionType,
+  ErrorCode,
+  VaultError,
+  imapActionSchema,
+  injectionPolicyInputSchema,
+} from "@harpoc/shared";
 import type { ImapConnectOptions, ImapMessage } from "./mail/imap-client.js";
 import type {
   ImapClientLike,
@@ -332,6 +338,69 @@ describe("ImapInjector — host allowlist", () => {
       ErrorCode.VAULT_LOCKED,
     );
     expect(opts.length).toBe(0);
+  });
+
+  it("a parsed action whose host embeds port 2525 hands the connector 2525", async () => {
+    const { fn, opts } = connectReturning(makeFakeClient());
+    const injector = new ImapInjector({ connectImap: fn });
+    const action = imapActionSchema.parse({
+      type: "imap",
+      host: "127.0.0.1:2525",
+      operation: { kind: "search", unseen: true },
+    });
+
+    await injector.run(
+      action,
+      SECRET,
+      basePolicy({ host_allowlist: ["127.0.0.1:2525"] }),
+      undefined,
+      undefined,
+    );
+    expect(opts.map((o) => o.port)).toEqual([2525]);
+  });
+
+  it("a parsed action whose host embeds a port is refused quoting the host as sent", async () => {
+    const { fn, calls } = connectMustNotBeCalled();
+    const injector = new ImapInjector({ connectImap: fn });
+    const action = imapActionSchema.parse({
+      type: "imap",
+      host: "imap.example.com:2525",
+      operation: { kind: "search", unseen: true },
+    });
+
+    const err = await expectVaultError(
+      () =>
+        injector.run(
+          action,
+          SECRET,
+          basePolicy({ host_allowlist: ["imap.example.com:143"] }),
+          undefined,
+          undefined,
+        ),
+      ErrorCode.HOST_NOT_ALLOWED,
+    );
+    expect(err.message).toMatch(/: imap\.example\.com:2525$/);
+    expect(calls).toEqual([]);
+  });
+
+  it("a parsed action's sent port wins over the port its host embeds", async () => {
+    const { fn, opts } = connectReturning(makeFakeClient());
+    const injector = new ImapInjector({ connectImap: fn });
+    const action = imapActionSchema.parse({
+      type: "imap",
+      host: "127.0.0.1:2525",
+      port: 143,
+      operation: { kind: "search", unseen: true },
+    });
+
+    await injector.run(
+      action,
+      SECRET,
+      basePolicy({ host_allowlist: ["127.0.0.1:143"] }),
+      undefined,
+      undefined,
+    );
+    expect(opts.map((o) => o.port)).toEqual([143]);
   });
 });
 

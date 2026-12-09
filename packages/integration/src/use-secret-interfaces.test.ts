@@ -42,6 +42,7 @@ const REST_AGENT = "uif-rest-agent";
 const MCP_TOOL = "uif-mcp-tool";
 const HOST = "127.0.0.1";
 const UNUSED_HOST = "192.0.2.1";
+const EMBEDDED_PORT_PASSWORD = "uif-imap-embedded-port-pw-5b20e4";
 
 type Via = "rest" | "mcp";
 
@@ -350,6 +351,63 @@ describe("use_secret through REST and MCP Streamable HTTP — the v1.3 contexts 
     expect(vault.engine.queryAudit({ eventType: AuditEventType.SECRET_USE })).toHaveLength(10);
     expect(vault.engine.verifyAuditChain().valid).toBe(true);
   });
+});
+
+describe("use_secret imap through REST and MCP Streamable HTTP — the port the host embeds is dialled", () => {
+  for (const via of VIAS) {
+    it(`imap via ${via}: a host holding the fake's port and no port searches the mailbox at the fake`, async () => {
+      const name = `uif-imap-embedded-port-${via}`;
+      const handle = `secret://${name}`;
+      const password = `${EMBEDDED_PORT_PASSWORD}-${via}`;
+      await vault.engine.createSecret({
+        name,
+        type: SecretType.API_KEY,
+        value: new Uint8Array(Buffer.from(`uif-imap-user:${password}`, "utf8")),
+      });
+      const host = `${HOST}:${String(imap.port)}`;
+      await vault.engine.setInjectionPolicy(handle, { host_allowlist: [host] });
+      await vault.engine.setConnectionConfig(handle, { mail: { tls: { ca: FIXTURE_CA_PEM } } });
+      if (via === "rest") await grantOn(vault.engine, handle, REST_AGENT, ["use"]);
+      else await grantOn(vault.engine, handle, MCP_TOOL, ["use"], "tool");
+
+      const action: UseSecretAction = {
+        type: "imap",
+        host,
+        mailbox: "INBOX",
+        operation: { kind: "search", subject: `uif-embedded-${via}` },
+      };
+      const rendered = via === "rest" ? await viaRest(name, action) : await viaMcp(name, action);
+
+      expectAbsent(rendered.text, password);
+      expect(rendered.refused, rendered.text).toBe(false);
+      const payload = JSON.parse(rendered.text) as { data?: unknown };
+      expect(via === "rest" ? payload.data : payload).toEqual({
+        type: "imap",
+        operation: "search",
+        uids: [301, 302],
+      });
+      const commands = imap.commands();
+      expect(commands.find((c) => c.name === "LOGIN")?.text).toContain(password);
+      expect(commands.find((c) => c.name === "UID SEARCH")?.text).toContain(`uif-embedded-${via}`);
+
+      const secretId = await vault.engine.resolveSecretId(handle);
+      const rows = vault.engine.queryAudit({ eventType: AuditEventType.SECRET_USE, secretId });
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        success: true,
+        principal_type: via === "rest" ? "agent" : "tool",
+        principal_id: via === "rest" ? REST_AGENT : MCP_TOOL,
+      });
+      expect(rows[0]?.detail).toEqual({
+        context: "imap",
+        host,
+        mailbox: "INBOX",
+        operation: "search",
+        uid_count: 2,
+        interface: INTERFACE[via],
+      });
+    });
+  }
 });
 
 describe("use_secret smtp through REST — the vault's own files are no attachment source", () => {

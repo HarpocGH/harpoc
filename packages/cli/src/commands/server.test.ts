@@ -2495,6 +2495,98 @@ describe("server start", () => {
         expect(spies.exitSpy).not.toHaveBeenCalled();
       });
 
+      it.each([
+        {
+          line: "# subordinate ids",
+          subuid: "dev:100000:65536\n# subordinate ids\nharpoc:165536:65536\n",
+        },
+        { line: "#text", subuid: "dev:100000:65536\n#text\nharpoc:165536:65536\n" },
+        {
+          line: "# BEGIN ANSIBLE MANAGED BLOCK",
+          subuid: "dev:100000:65536\n# BEGIN ANSIBLE MANAGED BLOCK\nharpoc:165536:65536\n",
+        },
+        { line: "#a:b", subuid: "dev:100000:65536\n#a:b\nharpoc:165536:65536\n" },
+        { line: "#a::c", subuid: "dev:100000:65536\n#a::c\nharpoc:165536:65536\n" },
+        { line: "#::", subuid: "dev:100000:65536\n#::\nharpoc:165536:65536\n" },
+        { line: "# text after a tab", subuid: "dev:100000:65536\n\t# text\nharpoc:165536:65536\n" },
+        {
+          line: "# text, a CR at every line end",
+          subuid: "dev:100000:65536\r\n# text\r\nharpoc:165536:65536\r\n",
+        },
+        {
+          line: "# text, last, without a line feed",
+          subuid: "dev:100000:65536\nharpoc:165536:65536\n# text",
+        },
+      ])(
+        "an /etc/subuid line led by # that holds fewer than three fields or an empty one among its first three is skipped ($line): the uid past both ranges is served",
+        async ({ subuid }) => {
+          stubHost({ subuid });
+
+          let thrown: unknown;
+          try {
+            await start("agent=agent1,uid=231072,secrets=a");
+          } catch (err) {
+            thrown = err;
+          }
+
+          expect(spies.errorSpy.mock.calls).toEqual([
+            [BUILD_LINE],
+            [MEMORY_SESSION],
+            [`${PROXY_LINE} and 1 trusted uid (agent1)`],
+          ]);
+          expect(thrown).toBeUndefined();
+          expect(mockEgressProxy.trustPeerUid.mock.calls).toEqual([[231072, "agent1", ["a"]]]);
+        },
+      );
+
+      it("the range after a skipped # line of /etc/subuid is read: a uid in it refused", async () => {
+        stubHost({ subuid: "dev:100000:65536\n# text\nharpoc:165536:65536\n" });
+
+        await refusedBeforeTheVault(
+          [
+            "--session",
+            "memory",
+            "--proxy",
+            "--proxy-trust-uid",
+            "agent=agent1,uid=231071,secrets=a",
+          ],
+          "Error: [INVALID_INPUT] --proxy-trust-uid: uid 231071 lies in a subordinate range of /etc/subuid",
+        );
+      });
+
+      it("an /etc/subuid line #alice:100000:65536 is a range: uid 100000 refused as one in a range of /etc/subuid", async () => {
+        stubHost({ subuid: "dev:165536:65536\n#alice:100000:65536\nharpoc:231072:65536\n" });
+
+        await refusedBeforeTheVault(
+          [
+            "--session",
+            "memory",
+            "--proxy",
+            "--proxy-trust-uid",
+            "agent=agent1,uid=100000,secrets=a",
+          ],
+          "Error: [INVALID_INPUT] --proxy-trust-uid: uid 100000 lies in a subordinate range of /etc/subuid",
+        );
+      });
+
+      it.each(["#x:0x186a0:65536", "#a:b:c", "#alice:100000:65536:x"])(
+        "an /etc/subuid line %s, led by # with three fields or more and none of its first three empty, is judged as any line: refused INVALID_INPUT naming line 2, before the vault opens",
+        async (line) => {
+          stubHost({ subuid: `dev:100000:65536\n${line}\nharpoc:165536:65536\n` });
+
+          await refusedBeforeTheVault(
+            [
+              "--session",
+              "memory",
+              "--proxy",
+              "--proxy-trust-uid",
+              "agent=agent1,uid=231072,secrets=a",
+            ],
+            "Error: [INVALID_INPUT] --proxy-trust-uid: /etc/subuid holds a line that cannot be read (line 2)",
+          );
+        },
+      );
+
       it("the range after a blank line of /etc/subuid is read: a uid in it refused", async () => {
         stubHost({ subuid: "dev:100000:65536\n\nharpoc:165536:65536\n" });
 

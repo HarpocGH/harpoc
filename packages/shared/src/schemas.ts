@@ -4,7 +4,6 @@ import {
   AGENT_DESCRIPTION_MAX_LENGTH,
   AGENT_OWNER_MAX_LENGTH,
   DEFAULT_DOCKER_TIMEOUT_MS,
-  DEFAULT_IMAP_PORT,
   DEFAULT_WS_COLLECT_WINDOW_MS,
   MAX_DOCKER_TIMEOUT_MS,
   MAX_IMAP_FETCH_UIDS,
@@ -736,7 +735,7 @@ const imapOperationSchema = z.discriminatedUnion("kind", [
 export const imapActionSchema = z.strictObject({
   type: z.literal(ActionType.IMAP),
   host: hostPattern,
-  port: z.number().int().positive().max(65_535).optional().default(DEFAULT_IMAP_PORT),
+  port: z.number().int().positive().max(65_535).optional(),
   mailbox: imapMailboxSchema.optional().default("INBOX"),
   // XOAUTH2 identity: the mailbox account the access token is bound to.
   // Required by the engine for an OAuth-type secret (SMTP reads the same

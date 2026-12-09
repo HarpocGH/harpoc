@@ -100,7 +100,7 @@ function repositoryAt(top: string): ServedRepository {
   mkdirSync(top, { recursive: true });
   chmodSync(top, 0o755);
   const entry = gitDirectory(join(top, ".git"));
-  return { top, entry, gitDir: entry, commonDir: null };
+  return { top, entry, gitDir: entry, gitDirNamed: null, commonDir: null, commonDirNamed: null };
 }
 
 /** The paths the judgement reads, in its order. */
@@ -167,7 +167,7 @@ describe.skipIf(WIN32)(
       const commonDir = gitDirectory(join(root, "common"));
       writeFileSync(join(repo.gitDir, "commondir"), `${commonDir}\n`);
       chmodSync(join(repo.gitDir, "commondir"), 0o644);
-      repo = { ...repo, commonDir };
+      repo = { ...repo, commonDir, commonDirNamed: commonDir };
       return repo;
     }
 
@@ -229,7 +229,7 @@ describe.skipIf(WIN32)(
       chmodSync(wt, 0o755);
       const entry = written(join(wt, ".git"));
       writeFileSync(entry, `gitdir: ${gitDir}\n`);
-      return { top: wt, entry, gitDir, commonDir: null };
+      return { top: wt, entry, gitDir, gitDirNamed: gitDir, commonDir: null, commonDirNamed: null };
     }
 
     it.each([false, true])(
@@ -256,7 +256,14 @@ describe.skipIf(WIN32)(
         mkdirSync(linkedTop);
         chmodSync(linkedTop, 0o755);
         symlinkSync(gitDir, join(linkedTop, ".git"));
-        return { top: linkedTop, entry: join(linkedTop, ".git"), gitDir, commonDir: null };
+        return {
+          top: linkedTop,
+          entry: join(linkedTop, ".git"),
+          gitDir,
+          gitDirNamed: null,
+          commonDir: null,
+          commonDirNamed: null,
+        };
       }
 
       it.each([false, true])(
@@ -413,6 +420,22 @@ describe.skipIf(WIN32)(
         return open;
       }
 
+      /** `path` made a directory of the account's own, `0o755`. */
+      function heldDirectory(path: string): string {
+        mkdirSync(path);
+        chmodSync(path, 0o755);
+        return path;
+      }
+
+      async function expectRefusedInADaemonAlone(judged: ServedRepository): Promise<void> {
+        const err = await expectVaultError(
+          () => assertRepositoryOwned(judged, true),
+          ErrorCode.INVALID_GIT_CONFIG,
+        );
+        expect(err.message).toBe(CHANGEABLE);
+        await expect(assertRepositoryOwned(judged, false)).resolves.toBeUndefined();
+      }
+
       it("a parent 0777 holding the repository refuses, outside a daemon it is served", async () => {
         const held = repositoryAt(join(openParent(0o777), "repo"));
         const err = await expectVaultError(
@@ -434,7 +457,9 @@ describe.skipIf(WIN32)(
           top: wt,
           entry: join(wt, ".git"),
           gitDir,
+          gitDirNamed: gitDir,
           commonDir: null,
+          commonDirNamed: null,
         };
         const err = await expectVaultError(
           () => assertRepositoryOwned(held, true),
@@ -466,7 +491,9 @@ describe.skipIf(WIN32)(
             top: made,
             entry: gitDirectory(join(made, ".git")),
             gitDir: join(made, ".git"),
+            gitDirNamed: null,
             commonDir: null,
+            commonDirNamed: null,
           };
           await expect(assertRepositoryOwned(held, true)).resolves.toBeUndefined();
         } finally {
@@ -485,7 +512,9 @@ describe.skipIf(WIN32)(
           top: wt,
           entry: join(wt, ".git"),
           gitDir,
+          gitDirNamed: gitDir,
           commonDir: null,
+          commonDirNamed: null,
         };
         const err = await expectVaultError(
           () => assertRepositoryOwned(held, true),
@@ -508,7 +537,14 @@ describe.skipIf(WIN32)(
         chmodSync(wt, 0o755);
         writeFileSync(join(wt, ".git"), `gitdir: ${gitDir}\n`);
         chmodSync(join(wt, ".git"), 0o644);
-        const held: ServedRepository = { top: wt, entry: join(wt, ".git"), gitDir, commonDir };
+        const held: ServedRepository = {
+          top: wt,
+          entry: join(wt, ".git"),
+          gitDir,
+          gitDirNamed: gitDir,
+          commonDir,
+          commonDirNamed: commonDir,
+        };
         const err = await expectVaultError(
           () => assertRepositoryOwned(held, true),
           ErrorCode.INVALID_GIT_CONFIG,
@@ -518,13 +554,6 @@ describe.skipIf(WIN32)(
       });
 
       describe("and those above a linked path's target as the link spells it, which is no link", () => {
-        /** `path` made a directory of the account's own, `0o755`. */
-        function held(path: string): string {
-          mkdirSync(path);
-          chmodSync(path, 0o755);
-          return path;
-        }
-
         interface LinkedPath {
           /** The path that becomes the link. */
           link: string;
@@ -542,7 +571,7 @@ describe.skipIf(WIN32)(
           place: (target: string) => void,
           gitDir?: string,
         ): LinkedPath {
-          const linkedTop = held(join(root, "linked"));
+          const linkedTop = heldDirectory(join(root, "linked"));
           const link = join(linkedTop, ".git");
           return {
             link,
@@ -552,18 +581,11 @@ describe.skipIf(WIN32)(
               top: linkedTop,
               entry: link,
               gitDir: gitDir ?? realpathSync(link),
+              gitDirNamed: gitDir ?? null,
               commonDir: null,
+              commonDirNamed: null,
             }),
           };
-        }
-
-        async function expectRefusedInADaemonAlone(judged: ServedRepository): Promise<void> {
-          const err = await expectVaultError(
-            () => assertRepositoryOwned(judged, true),
-            ErrorCode.INVALID_GIT_CONFIG,
-          );
-          expect(err.message).toBe(CHANGEABLE);
-          await expect(assertRepositoryOwned(judged, false)).resolves.toBeUndefined();
         }
 
         const GIT_DIRECTORY_LINK = "the .git entry, a link to a git directory";
@@ -611,7 +633,7 @@ describe.skipIf(WIN32)(
                 place: (target) => {
                   writeFileSync(written(target), `${commonDir}\n`);
                 },
-                served: () => ({ ...repo, commonDir }),
+                served: () => ({ ...repo, commonDir, commonDirNamed: commonDir }),
               };
             },
           ],
@@ -641,7 +663,7 @@ describe.skipIf(WIN32)(
           [
             "a link to a link whose final target is held",
             (_link, name, place) => {
-              const store = held(join(root, "store"));
+              const store = heldDirectory(join(root, "store"));
               place(join(store, name));
               const hop = join(store, "hop");
               symlinkSync(join(store, name), hop);
@@ -651,9 +673,9 @@ describe.skipIf(WIN32)(
           [
             "a target spelled through a linked directory, <held>/alias/<name>",
             (_link, name, place) => {
-              const real = held(join(root, "real"));
+              const real = heldDirectory(join(root, "real"));
               place(join(real, name));
-              const store = held(join(root, "store"));
+              const store = heldDirectory(join(root, "store"));
               symlinkSync(real, join(store, "alias"));
               return join(store, "alias", name);
             },
@@ -661,9 +683,9 @@ describe.skipIf(WIN32)(
           [
             "a target spelled through a linked directory and a doubled separator, <held>/alias//<name>",
             (_link, name, place) => {
-              const real = held(join(root, "real"));
+              const real = heldDirectory(join(root, "real"));
               place(join(real, name));
-              const store = held(join(root, "store"));
+              const store = heldDirectory(join(root, "store"));
               symlinkSync(real, join(store, "alias"));
               return [store, "alias", "", name].join(sep);
             },
@@ -671,11 +693,11 @@ describe.skipIf(WIN32)(
           [
             "a target spelled <held>/alias/../real/<name>, <held>/real/<name> there too",
             (_link, name, place) => {
-              const store = held(join(root, "store"));
-              place(join(held(join(store, "real")), name));
-              const elsewhere = held(join(store, "elsewhere"));
-              place(join(held(join(elsewhere, "real")), name));
-              symlinkSync(held(join(elsewhere, "inner")), join(store, "alias"));
+              const store = heldDirectory(join(root, "store"));
+              place(join(heldDirectory(join(store, "real")), name));
+              const elsewhere = heldDirectory(join(store, "elsewhere"));
+              place(join(heldDirectory(join(elsewhere, "real")), name));
+              symlinkSync(heldDirectory(join(elsewhere, "inner")), join(store, "alias"));
               return [store, "alias", "..", "real", name].join(sep);
             },
           ],
@@ -685,14 +707,14 @@ describe.skipIf(WIN32)(
           [
             "a relative target, ../store/<name>",
             (link, name, place) => {
-              place(join(held(join(dirname(link), "..", "store")), name));
+              place(join(heldDirectory(join(dirname(link), "..", "store")), name));
               return ["..", "store", name].join(sep);
             },
           ],
           [
             "an absolute target",
             (_link, name, place) => {
-              const target = join(held(join(root, "store")), name);
+              const target = join(heldDirectory(join(root, "store")), name);
               place(target);
               return target;
             },
@@ -731,7 +753,7 @@ describe.skipIf(WIN32)(
           "the .git entry linked to <held>/hop%s, hop a link to a held git directory, refuses in a daemon, outside one it is served",
           async (trailing) => {
             const entry = linkedEntry("real.git", gitDirectory);
-            const store = held(join(root, "store"));
+            const store = heldDirectory(join(root, "store"));
             const hop = join(store, "hop");
             symlinkSync(gitDirectory(join(store, "real.git")), hop);
             symlinkSync(`${hop}${trailing}`, entry.link);
@@ -741,7 +763,7 @@ describe.skipIf(WIN32)(
 
         it("the .git entry linked to <held>/hop/, hop a link to <0777>/hop2 and hop2 one to a held git directory, refuses in a daemon, outside one it is served", async () => {
           const entry = linkedEntry("real.git", gitDirectory);
-          const store = held(join(root, "store"));
+          const store = heldDirectory(join(root, "store"));
           const hop2 = join(openParent(0o777), "hop2");
           symlinkSync(gitDirectory(join(store, "real.git")), hop2);
           const hop = join(store, "hop");
@@ -754,7 +776,7 @@ describe.skipIf(WIN32)(
           "the .git entry linked to <held>/real.git%s, no further link, is served in a daemon and outside one",
           async (trailing) => {
             const entry = linkedEntry("real.git", gitDirectory);
-            const real = gitDirectory(join(held(join(root, "store")), "real.git"));
+            const real = gitDirectory(join(heldDirectory(join(root, "store")), "real.git"));
             symlinkSync(`${real}${trailing}`, entry.link);
             const judged = entry.served();
             await expect(assertRepositoryOwned(judged, true)).resolves.toBeUndefined();
@@ -765,7 +787,7 @@ describe.skipIf(WIN32)(
         it("a target lstat cannot read refuses in a daemon, outside one it is served", async () => {
           const config = join(repo.gitDir, "config");
           unlinkSync(config);
-          const target = written(join(held(join(root, "store")), "config"));
+          const target = written(join(heldDirectory(join(root, "store")), "config"));
           symlinkSync(target, config);
           refuseLstat(target, "EACCES");
           await expectRefusedInADaemonAlone(repo);
@@ -776,8 +798,8 @@ describe.skipIf(WIN32)(
           async () => {
             const config = join(repo.gitDir, "config");
             unlinkSync(config);
-            const store = held(join(root, "store"));
-            written(join(held(join(store, "\uFFFD")), "config"));
+            const store = heldDirectory(join(root, "store"));
+            written(join(heldDirectory(join(store, "\uFFFD")), "config"));
             const raw = Buffer.concat([Buffer.from(`${store}${sep}`), Buffer.from([0xff])]);
             mkdirSync(raw);
             chmodSync(raw, 0o755);
@@ -802,6 +824,124 @@ describe.skipIf(WIN32)(
           },
         );
       });
+
+      describe("and those of a gitfile's and a commondir's path as spelled, which is no link", () => {
+        /** A top `<root>/wt` of the account's own whose `.git` is a gitfile naming `named`, which resolves to `gitDir`. */
+        function behindGitfileNamed(named: string, gitDir: string): ServedRepository {
+          const wt = heldDirectory(join(root, "wt"));
+          const entry = written(join(wt, ".git"));
+          writeFileSync(entry, `gitdir: ${named}\n`);
+          return {
+            top: wt,
+            entry,
+            gitDir,
+            gitDirNamed: named,
+            commonDir: null,
+            commonDirNamed: null,
+          };
+        }
+
+        /** The suite's repository whose git directory's `commondir` names `named`, which resolves to `commonDir`. */
+        function commondirNamed(named: string, commonDir: string): ServedRepository {
+          const file = written(join(repo.gitDir, "commondir"));
+          writeFileSync(file, `${named}\n`);
+          return { ...repo, commonDir, commonDirNamed: named };
+        }
+
+        /** `<root>/store/alias` a link to `<root>/real`, both held: `<root>/real/<name>` made a git directory, and its spelling through the link. */
+        function throughLinkedDirectory(name: string): { named: string; resolved: string } {
+          const real = heldDirectory(join(root, "real"));
+          const resolved = gitDirectory(join(real, name));
+          const store = heldDirectory(join(root, "store"));
+          symlinkSync(real, join(store, "alias"));
+          return { named: join(store, "alias", name), resolved };
+        }
+
+        /** `<root>/store/<name>` a link to the held git directory `<root>/store/real-<name>`. */
+        function lastNameLinked(name: string): { named: string; resolved: string } {
+          const store = heldDirectory(join(root, "store"));
+          const resolved = gitDirectory(join(store, `real-${name}`));
+          symlinkSync(resolved, join(store, name));
+          return { named: join(store, name), resolved };
+        }
+
+        const SPELLED_REFUSED: ReadonlyArray<readonly [string, () => ServedRepository]> = [
+          [
+            "a gitfile's path through a linked directory, <held>/alias/sep.git, every directory it reaches held",
+            () => {
+              const { named, resolved } = throughLinkedDirectory("sep.git");
+              return behindGitfileNamed(named, resolved);
+            },
+          ],
+          [
+            "a gitfile's path whose last name is a link to a held git directory",
+            () => {
+              const { named, resolved } = lastNameLinked("sep.git");
+              return behindGitfileNamed(named, resolved);
+            },
+          ],
+          [
+            "a commondir's path through a linked directory, <held>/alias/common, every directory it reaches held",
+            () => {
+              const { named, resolved } = throughLinkedDirectory("common");
+              return commondirNamed(named, resolved);
+            },
+          ],
+          [
+            "a commondir's path whose last name is a link to a held common directory",
+            () => {
+              const { named, resolved } = lastNameLinked("common");
+              return commondirNamed(named, resolved);
+            },
+          ],
+          [
+            "a gitfile's path that climbs with .. out of a 0777 directory, <0777>/../sep.git",
+            () => {
+              const gitDir = gitDirectory(join(root, "sep.git"));
+              return behindGitfileNamed([openParent(0o777), "..", "sep.git"].join(sep), gitDir);
+            },
+          ],
+        ];
+
+        it.each(SPELLED_REFUSED)(
+          "%s refuses in a daemon, outside one it is served",
+          async (_label, make) => {
+            await expectRefusedInADaemonAlone(make());
+          },
+        );
+
+        const SPELLED_SERVED: ReadonlyArray<readonly [string, () => ServedRepository]> = [
+          [
+            "a gitfile's path with . and .. inside held directories, <held>/wt/../store/./sep.git",
+            () => {
+              const gitDir = gitDirectory(join(heldDirectory(join(root, "store")), "sep.git"));
+              return behindGitfileNamed(
+                [join(root, "wt"), "..", "store", ".", "sep.git"].join(sep),
+                gitDir,
+              );
+            },
+          ],
+          [
+            "a commondir's path with . and .. inside held directories, <git directory>/./../../common.git",
+            () => {
+              const commonDir = gitDirectory(join(root, "common.git"));
+              return commondirNamed(
+                [repo.gitDir, ".", "..", "..", "common.git"].join(sep),
+                commonDir,
+              );
+            },
+          ],
+        ];
+
+        it.each(SPELLED_SERVED)(
+          "%s is served in a daemon and outside one",
+          async (_label, make) => {
+            const judged = make();
+            await expect(assertRepositoryOwned(judged, true)).resolves.toBeUndefined();
+            await expect(assertRepositoryOwned(judged, false)).resolves.toBeUndefined();
+          },
+        );
+      });
     });
   },
 );
@@ -814,7 +954,9 @@ it.runIf(WIN32)(
       top: absent,
       entry: join(absent, ".git"),
       gitDir: join(absent, ".git"),
+      gitDirNamed: join(absent, ".git"),
       commonDir: join(absent, "common"),
+      commonDirNamed: join(absent, "common"),
     };
     await expect(assertRepositoryOwned(repo, false)).resolves.toBeUndefined();
     await expect(assertRepositoryOwned(repo, true)).resolves.toBeUndefined();

@@ -365,7 +365,6 @@ const V13_CONTEXTS: ContextRow[] = [
     {
       type: "imap",
       host: "127.0.0.1",
-      port: 993,
       mailbox: "INBOX",
       operation: { kind: "search", unseen: true },
     },

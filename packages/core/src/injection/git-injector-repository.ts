@@ -14,13 +14,17 @@ import { holdsNameNotWrittenAsStored, holdsNameWin32ReadsDifferently } from "./l
  * names the git directory `gitDir`; `commonDir` is the directory its
  * `commondir` file names, or null where it holds none. `top`, `gitDir` and
  * `commonDir` are resolved; `entry` is `top`'s `.git` itself, a link where it
- * is one.
+ * is one. `gitDirNamed` is the gitfile's path joined to `top` (null where
+ * `.git` is a directory) and `commonDirNamed` the `commondir` file's joined to
+ * `gitDir` (null without the file), each as spelled.
  */
 export interface ServedRepository {
   top: string;
   entry: string;
   gitDir: string;
+  gitDirNamed: string | null;
   commonDir: string | null;
+  commonDirNamed: string | null;
 }
 
 export const NOT_A_SERVED_REPOSITORY = vaultText`working_directory is not in a repository the vault serves`;
@@ -220,12 +224,16 @@ function readsAsAnother(path: string): boolean {
   );
 }
 
-async function commonDirectory(gitDir: string): Promise<string | null> {
+async function commonDirectory(
+  gitDir: string,
+): Promise<Pick<ServedRepository, "commonDir" | "commonDirNamed">> {
   const file = join(gitDir, "commondir");
   try {
     await lstat(file);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      return { commonDir: null, commonDirNamed: null };
+    }
     throw err;
   }
   const path = commondirPath(await smallRegularFile(file, await stat(file)), process.platform);
@@ -234,25 +242,26 @@ async function commonDirectory(gitDir: string): Promise<string | null> {
   if (readsAsAnother(named)) throw notServed();
   const commonDir = await realpath(named);
   if (readsAsAnother(commonDir)) throw notServed();
-  return commonDir;
+  return { commonDir, commonDirNamed: named };
 }
 
 async function servedRepository(resolvedDir: string): Promise<ServedRepository> {
   const top = await topOf(resolvedDir);
   const entry = join(top, ".git");
   const found = await stat(entry);
-  let named = entry;
+  let gitDirNamed: string | null = null;
   if (!found.isDirectory()) {
     const path = gitfilePath(await smallRegularFile(entry, found), process.platform);
     if (path === null) throw notServed();
-    named = relativeTo(top, path);
+    gitDirNamed = relativeTo(top, path);
   }
+  const named = gitDirNamed ?? entry;
   if (readsAsAnother(named)) throw notServed();
   const gitDir = await realpath(named);
   if (readsAsAnother(gitDir)) throw notServed();
   if ((await gitDirectoryShape(gitDir)) !== "shape") throw notServed();
   if (!(await answersNoEntry(join(gitDir, ".git")))) throw notServed();
-  return { top, entry, gitDir, commonDir: await commonDirectory(gitDir) };
+  return { top, entry, gitDir, gitDirNamed, ...(await commonDirectory(gitDir)) };
 }
 
 /**
@@ -349,21 +358,34 @@ function singleSeparators(path: string): string {
 }
 
 /**
+ * Whether `spelled`, its separators as `singleSeparators` writes them and
+ * every `.` and `..` kept, is no link (`lstat`) and lies under held
+ * directories (`isHeldPath`); false where it cannot be read. Off win32 alone.
+ */
+async function heldAsSpelled(spelled: string, ownGroup: number | undefined): Promise<boolean> {
+  const path = singleSeparators(spelled);
+  try {
+    if ((await lstat(path)).isSymbolicLink()) return false;
+    return await isHeldPath(path, ownGroup);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Whether the target `link` spells — valid UTF-8, a relative one joined to the
- * link's directory by text, its separators as `singleSeparators` writes them,
- * every `.` and `..` kept — is no link and lies under held directories
- * (`isHeldPath`); false where it cannot be read. Off win32 alone.
+ * link's directory by text — is held as spelled (`heldAsSpelled`); false
+ * where it cannot be read. Off win32 alone.
  */
 async function targetHeld(link: string, ownGroup: number | undefined): Promise<boolean> {
   try {
     const bytes = await readlink(link, { encoding: "buffer" });
     if (!isUtf8(bytes)) return false;
     const spelled = bytes.toString("utf8");
-    const target = singleSeparators(
+    return await heldAsSpelled(
       isAbsolute(spelled) ? spelled : `${dirname(link)}${sep}${spelled}`,
+      ownGroup,
     );
-    if ((await lstat(target)).isSymbolicLink()) return false;
-    return await isHeldPath(target, ownGroup);
   } catch {
     return false;
   }
@@ -376,10 +398,11 @@ async function targetHeld(link: string, ownGroup: number | undefined): Promise<b
  * and where it leads. In a daemon no other account may write one of them (a
  * group's write bit passes for the account's own primary group alone), the
  * directories above the entry, the git directory's `config` and the common
- * directory's `config` are held (`isHeldPath`), and each judged path that is
- * a link spells a target that is no link and lies under held directories
- * (`targetHeld`). Every owner is judged before any bit; the refusals name no
- * path.
+ * directory's `config` are held (`isHeldPath`), the gitfile's and the
+ * `commondir` file's paths as spelled are no link and lie under held
+ * directories (`heldAsSpelled`), and each judged path that is a link spells a
+ * target that does too (`targetHeld`). Every owner is judged before any bit;
+ * the refusals name no path.
  */
 export async function assertRepositoryOwned(
   repo: ServedRepository,
@@ -406,6 +429,9 @@ export async function assertRepositoryOwned(
   ];
   for (const path of walked) {
     if (!(await isHeldPath(path, ownGroup))) throw changeable();
+  }
+  for (const spelled of [repo.gitDirNamed, repo.commonDirNamed]) {
+    if (spelled !== null && !(await heldAsSpelled(spelled, ownGroup))) throw changeable();
   }
   for (const link of links) {
     if (!(await targetHeld(link, ownGroup))) throw changeable();

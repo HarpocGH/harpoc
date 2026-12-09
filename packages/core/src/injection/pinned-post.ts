@@ -1,0 +1,74 @@
+import { MAX_HTTP_RESPONSE_BYTES, readBodyCapped } from "@harpoc/shared";
+import { Agent, fetch as undiciFetch } from "undici";
+import type { Response as UndiciResponse } from "undici";
+import { createPinnedLookup } from "./http-injector.js";
+import type { ValidatedUrl } from "./url-validator.js";
+
+export interface PinnedAnswer {
+  status: number;
+  text: string | undefined;
+}
+
+/**
+ * One POST that connects only to the addresses `validateUrl` approved. It
+ * rejects, with the failure as undici threw it, only where no answer's head
+ * arrived; a `3xx`'s body is cancelled unread, and a body whose read fails or
+ * passes `MAX_HTTP_RESPONSE_BYTES` answers `text: undefined`.
+ */
+export async function pinnedPost(
+  validated: ValidatedUrl,
+  request: { headers: Record<string, string>; body: string },
+  timeoutMs: number,
+): Promise<PinnedAnswer> {
+  const pins = new Map<string, string[]>();
+  if (validated.resolvedAddresses) {
+    pins.set(validated.url.hostname.toLowerCase(), validated.resolvedAddresses);
+  }
+  const dispatcher = new Agent({ connect: { lookup: createPinnedLookup(pins) } });
+  try {
+    const response = await undiciFetch(validated.url, {
+      method: "POST",
+      headers: request.headers,
+      body: request.body,
+      signal: AbortSignal.timeout(timeoutMs),
+      redirect: "manual",
+      dispatcher,
+    });
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => undefined);
+      return { status: response.status, text: undefined };
+    }
+    return { status: response.status, text: await bodyText(response) };
+  } finally {
+    // Only after the read: a dispatcher destroyed during it fails the read
+    // with `UND_ERR_DESTROYED`.
+    await dispatcher.destroy();
+  }
+}
+
+async function bodyText(response: UndiciResponse): Promise<string | undefined> {
+  try {
+    const read = await readBodyCapped(
+      response.body as ReadableStream<Uint8Array> | null,
+      MAX_HTTP_RESPONSE_BYTES,
+    );
+    // A leading byte order mark is dropped, as `response.json()` drops it.
+    return read.ok ? new TextDecoder().decode(read.bytes) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The JSON object a token answer's text holds; `undefined` for any other text. */
+export function answerObject(text: string | undefined): Record<string, unknown> | undefined {
+  if (text === undefined) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}

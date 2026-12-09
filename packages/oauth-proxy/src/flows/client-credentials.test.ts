@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import type { Server } from "node:http";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { pinnedPost } from "@harpoc/core";
 import type { OAuthProviderConfig } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import { ClientCredentialsFlow } from "./client-credentials.js";
@@ -10,8 +11,14 @@ import {
   fetchFailures,
   jsonTextHandler,
   nonObjectAnswers,
+  nonStringValues,
   redirectingHandler,
 } from "../__fixtures__/oauth-manager-fixtures.js";
+
+vi.mock("@harpoc/core", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@harpoc/core")>();
+  return { ...actual, pinnedPost: vi.fn(actual.pinnedPost) };
+});
 
 const OAUTH_CLIENT_SECRET = "service-secret";
 const MARKER = "zq-foreign-text-marker";
@@ -131,7 +138,7 @@ describe("ClientCredentialsFlow — a token endpoint it cannot use is named in f
   const flow = new ClientCredentialsFlow();
 
   afterEach(() => {
-    vi.unstubAllGlobals();
+    vi.mocked(pinnedPost).mockReset();
   });
 
   it("a token endpoint that closes the socket reads its code", async () => {
@@ -151,7 +158,7 @@ describe("ClientCredentialsFlow — a token endpoint it cannot use is named in f
   it.each(fetchFailures(MARKER))(
     "a POST that fails names a code, never fetch's text — $what",
     async ({ thrown, word }) => {
-      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(thrown()));
+      vi.mocked(pinnedPost).mockRejectedValue(thrown());
 
       const err = await expectVaultError(
         () => flow.authenticate(makeConfig()),
@@ -194,6 +201,28 @@ describe("ClientCredentialsFlow — a token endpoint it cannot use is named in f
       expectAbsent(err.message, MARKER);
       expect(err.message).toBe(
         "OAuth token exchange failed: Invalid JSON response from token endpoint",
+      );
+      expect([err.details, err.cause]).toEqual([undefined, undefined]);
+    },
+  );
+});
+
+describe("ClientCredentialsFlow — a token the answer holds is taken only as a string", () => {
+  const flow = new ClientCredentialsFlow();
+
+  it.each(nonStringValues(MARKER))(
+    "an access_token that is $what ends the exchange: the token endpoint's answer holds no usable token",
+    async ({ value }) => {
+      tokenHandler = jsonTextHandler(JSON.stringify({ access_token: value }));
+
+      const err = await expectVaultError(
+        () => flow.authenticate(makeConfig()),
+        ErrorCode.OAUTH_TOKEN_EXCHANGE_FAILED,
+      );
+
+      expectAbsent(err.message, MARKER);
+      expect(err.message).toBe(
+        "OAuth token exchange failed: the token endpoint's answer holds no usable token",
       );
       expect([err.details, err.cause]).toEqual([undefined, undefined]);
     },

@@ -1,5 +1,14 @@
 import { generateKeyPairSync } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import type { Stats } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -191,9 +200,8 @@ describe.skipIf(WIN32 || GIT === null)(
       );
     }
 
-    /** spawnCaptured answers by argv: the read of the ref storage as absent, the probe, a pull's top level, the push's HEAD, the fetch's remote; every other step succeeds. */
-    function script(): void {
-      const gitDir = join(tree(), ".git");
+    /** spawnCaptured answers by argv: the read of the ref storage as absent, the probe (its git directory `gitDir`), a pull's top level, the push's HEAD, the fetch's remote; every other step succeeds. */
+    function script(gitDir: string = join(tree(), ".git")): void {
       spawnMock.mockImplementation((_cmd, args) => {
         if (args.includes("extensions.refStorage")) {
           return Promise.resolve({ ...OK_STEP, exit_code: 1 });
@@ -274,6 +282,34 @@ describe.skipIf(WIN32 || GIT === null)(
         }
       },
     );
+
+    it("a gitfile spelled through a linked directory, every directory it reaches held, is refused before any git step for a fetch with a daemon's floor; with a floor of no daemon the first spawned step is the probe", async () => {
+      const real = join(root, "real");
+      mkdirSync(real);
+      chmodSync(real, 0o755);
+      const gitDir = join(real, "sep.git");
+      renameSync(join(tree(), ".git"), gitDir);
+      const store = join(root, "store");
+      mkdirSync(store);
+      chmodSync(store, 0o755);
+      symlinkSync(real, join(store, "alias"));
+      writeFileSync(join(tree(), ".git"), `gitdir: ${join(store, "alias", "sep.git")}\n`);
+      chmodSync(join(tree(), ".git"), 0o644);
+      script(gitDir);
+      await expectRefused(
+        () => use("fetch", floorAt(vaultDir, NO_PATHS)),
+        CHANGEABLE,
+        refusedRow("fetch"),
+      );
+
+      spawnMock.mockClear();
+      const result = await use("fetch", floorAt(vaultDir));
+      expect(result.exit_code).toBe(0);
+      const [, args, opts] = calls(spawnMock)[0] as SpawnCall;
+      expect(gitSubcommand(args)).toBe("rev-parse");
+      expect(args).toContain("--absolute-git-dir");
+      expect(opts.cwd).toBe(tree());
+    });
 
     it.each(TREE_OPERATIONS)(
       "without a floor the owner is still judged: %s in a repository whose config is another account's",

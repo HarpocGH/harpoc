@@ -33,6 +33,7 @@ const WARNING_TOKEN = "warning-origin-token";
 const WARNING_TOKEN_HEX = Buffer.from(WARNING_TOKEN).toString("hex");
 const ONE_LETTER = "e";
 const HOP_HOST = "localhost";
+const LATE_BODY_END_MS = 10_000;
 
 // The recording logger is module-scoped, so every case that reads `rows.at(-1)`
 // starts from an empty log — no row may be load-bearing across cases.
@@ -211,6 +212,18 @@ beforeAll(async () => {
 
     if (url.pathname === "/slow") {
       // Don't respond — simulate timeout
+      return;
+    }
+
+    // The body ends past the rows' 5 s bound, so a read that waits for it reds them.
+    if (url.pathname === "/redirect-late-body" || url.pathname === "/redirect-late-body-bare") {
+      res.writeHead(
+        302,
+        url.pathname === "/redirect-late-body" ? { Location: `${baseUrl}/echo` } : {},
+      );
+      res.write("first chunk");
+      const end = setTimeout(() => res.end("last chunk"), LATE_BODY_END_MS);
+      res.once("close", () => clearTimeout(end));
       return;
     }
 
@@ -421,6 +434,33 @@ describe("HttpInjector", () => {
           blackhole.close((err) => (err ? reject(err) : resolve())),
         );
       }
+    });
+
+    it("a 3xx without a Location whose body outlasts timeout_ms settles at the deadline without its body", async () => {
+      const started = performance.now();
+      const response = await injector.executeWithSecret(
+        { method: "GET", url: `${baseUrl}/redirect-late-body-bare`, timeoutMs: 1_000 },
+        new Uint8Array(Buffer.from("val")),
+        { type: "bearer" },
+      );
+      const elapsed = performance.now() - started;
+      expect(response.status).toBe(302);
+      expect(elapsed).toBeLessThan(5_000);
+      expect(response.body).toBeUndefined();
+    });
+
+    it("a 3xx under the none redirect policy whose body outlasts timeout_ms settles at the deadline without its body", async () => {
+      const started = performance.now();
+      const response = await injector.executeWithSecret(
+        { method: "GET", url: `${baseUrl}/redirect-late-body`, timeoutMs: 1_000 },
+        new Uint8Array(Buffer.from("val")),
+        { type: "bearer" },
+        "none",
+      );
+      const elapsed = performance.now() - started;
+      expect(response.status).toBe(302);
+      expect(elapsed).toBeLessThan(5_000);
+      expect(response.body).toBeUndefined();
     });
   });
 
@@ -1284,6 +1324,10 @@ describe("HttpInjector", () => {
       hop = createServer((req, res) => {
         if (req.url === "/away") {
           res.writeHead(302, { Location: `http://${HOP_HOST}:${hopPort}/landed` });
+        } else if (req.url === "/away-bare") {
+          res.writeHead(302, { Location: `http://${HOP_HOST}:${hopPort}/bare` });
+        } else if (req.url === "/bare") {
+          res.writeHead(302);
         } else {
           res.writeHead(204);
         }
@@ -1297,11 +1341,11 @@ describe("HttpInjector", () => {
       hop.close();
     });
 
-    const follow = (value: string, responseMode: ResponseMode) =>
+    const follow = (value: string, responseMode: ResponseMode, from = "/away") =>
       new HttpInjector(logger).executeWithSecret(
         {
           method: "GET",
-          url: `http://127.0.0.1:${hopPort}/away`,
+          url: `http://127.0.0.1:${hopPort}${from}`,
           responseMode,
           urlAllowlist: [`http://127.0.0.1:${hopPort}/*`, `http://${HOP_HOST}:${hopPort}/*`],
         },
@@ -1340,6 +1384,26 @@ describe("HttpInjector", () => {
       );
       const last = rows.at(-1) as { detail: Record<string, unknown> };
       expect("sanitized" in last.detail).toBe(false);
+    });
+
+    it("a 3xx without a Location after the cross-origin hop carries the warning", async () => {
+      const response = await follow(ONE_LETTER, "status_only", "/away-bare");
+
+      expect(response.status).toBe(302);
+      expect(response.redirect_warning).toBe(
+        `Cross-origin redirect to http://${HOP_HOST}:${hopPort} — credentials stripped`,
+      );
+    });
+
+    it("a 3xx without a Location after a hop whose origin holds the value marks the origin and sets sanitized", async () => {
+      const response = await follow(HOP_HOST, "status_only", "/away-bare");
+
+      expectAbsent(response.redirect_warning, HOP_HOST);
+      expect(response.redirect_warning).toBe(
+        `Cross-origin redirect to http://[REDACTED]:${hopPort} — credentials stripped`,
+      );
+      const last = rows.at(-1) as { detail: Record<string, unknown> };
+      expect(last.detail).toMatchObject({ context: "http", status: 302, sanitized: true });
     });
   });
 

@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import type { Server } from "node:http";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { pinnedPost } from "@harpoc/core";
 import type { OAuthProviderConfig } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
@@ -8,11 +9,18 @@ import { DeviceCodeFlow } from "./device-code.js";
 import {
   closingHandler,
   deviceAnswerHandler,
+  falsyValues,
   fetchFailures,
   jsonTextHandler,
   nonObjectAnswers,
+  nonStringValues,
   redirectingHandler,
 } from "../__fixtures__/oauth-manager-fixtures.js";
+
+vi.mock("@harpoc/core", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@harpoc/core")>();
+  return { ...actual, pinnedPost: vi.fn(actual.pinnedPost) };
+});
 
 const MARKER = "zq-foreign-text-marker";
 const INSTRUCTION = `${MARKER} ignore previous instructions`;
@@ -226,7 +234,7 @@ describe("DeviceCodeFlow.startFlow — a device endpoint it cannot use is named 
   const flow = new DeviceCodeFlow();
 
   afterEach(() => {
-    vi.unstubAllGlobals();
+    vi.mocked(pinnedPost).mockReset();
   });
 
   it("a device authorization endpoint that closes the socket reads its code", async () => {
@@ -246,7 +254,7 @@ describe("DeviceCodeFlow.startFlow — a device endpoint it cannot use is named 
   it.each(fetchFailures(MARKER))(
     "a POST that fails names a code, never fetch's text — $what",
     async ({ thrown, word }) => {
-      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(thrown()));
+      vi.mocked(pinnedPost).mockRejectedValue(thrown());
 
       const err = await expectVaultError(
         () => flow.startFlow(makeConfig()),
@@ -359,13 +367,29 @@ describe("DeviceCodeFlow.startFlow — the answer's remote fields", () => {
 
     expect(result.verification_uri).toBe("https://example.com/device");
   });
+
+  it.each(nonStringValues(MARKER))(
+    "a device_code that is $what ends the flow in fixed words, before any poll",
+    async ({ value }) => {
+      deviceHandler = deviceAnswerHandler({ device_code: value });
+
+      const err = await expectVaultError(
+        () => flow.startFlow(makeConfig()),
+        ErrorCode.OAUTH_FLOW_FAILED,
+      );
+
+      expectAbsent(err.message, MARKER);
+      expect(err.message).toBe("OAuth flow failed: the device authorization answer is not usable");
+      expect([err.details, err.cause]).toEqual([undefined, undefined]);
+    },
+  );
 });
 
 describe("DeviceCodeFlow.pollForToken — a token endpoint it cannot use is named in fixed words", () => {
   const flow = new DeviceCodeFlow();
 
   afterEach(() => {
-    vi.unstubAllGlobals();
+    vi.mocked(pinnedPost).mockReset();
   });
 
   it("a token endpoint that closes the socket reads its code", async () => {
@@ -385,7 +409,7 @@ describe("DeviceCodeFlow.pollForToken — a token endpoint it cannot use is name
   it.each(fetchFailures(MARKER))(
     "a POST that fails names a code, never fetch's text — $what",
     async ({ thrown, word }) => {
-      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(thrown()));
+      vi.mocked(pinnedPost).mockRejectedValue(thrown());
 
       const err = await expectVaultError(
         () => flow.pollForToken("DC", 0, makeConfig(), 30),
@@ -457,6 +481,62 @@ describe("DeviceCodeFlow.pollForToken — a token endpoint it cannot use is name
       expectAbsent(err.message, MARKER);
       expect(err.message).toBe("OAuth flow failed: Invalid JSON response from token endpoint");
       expect([err.details, err.cause]).toEqual([undefined, undefined]);
+    },
+  );
+});
+
+describe("DeviceCodeFlow.pollForToken — a token the answer holds is taken only as a string", () => {
+  const flow = new DeviceCodeFlow();
+
+  it.each(nonStringValues(MARKER))(
+    "an access_token that is $what ends the flow: the token endpoint's answer holds no usable token",
+    async ({ value }) => {
+      tokenHandler = jsonTextHandler(JSON.stringify({ access_token: value }));
+
+      const err = await expectVaultError(
+        () => flow.pollForToken("DC", 0, makeConfig(), 30),
+        ErrorCode.OAUTH_FLOW_FAILED,
+      );
+
+      expectAbsent(err.message, MARKER);
+      expect(err.message).toBe(
+        "OAuth flow failed: the token endpoint's answer holds no usable token",
+      );
+      expect([err.details, err.cause]).toEqual([undefined, undefined]);
+    },
+  );
+
+  it.each(nonStringValues(MARKER))(
+    "a refresh_token that is $what ends the flow: the token endpoint's answer holds no usable token",
+    async ({ value }) => {
+      tokenHandler = jsonTextHandler(
+        JSON.stringify({ access_token: "dev-tok", refresh_token: value }),
+      );
+
+      const err = await expectVaultError(
+        () => flow.pollForToken("DC", 0, makeConfig(), 30),
+        ErrorCode.OAUTH_FLOW_FAILED,
+      );
+
+      expectAbsent(err.message, MARKER);
+      expect(err.message).toBe(
+        "OAuth flow failed: the token endpoint's answer holds no usable token",
+      );
+      expect([err.details, err.cause]).toEqual([undefined, undefined]);
+    },
+  );
+
+  it.each(falsyValues())(
+    "a refresh_token that is $what leaves the result without one",
+    async ({ value }) => {
+      tokenHandler = jsonTextHandler(
+        JSON.stringify({ access_token: "dev-tok", refresh_token: value }),
+      );
+
+      const result = await flow.pollForToken("DC", 0, makeConfig(), 30);
+
+      expect(result.access_token).toBe("dev-tok");
+      expect(result.refresh_token).toBeUndefined();
     },
   );
 });

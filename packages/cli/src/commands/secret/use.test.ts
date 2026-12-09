@@ -944,7 +944,7 @@ describe("secret use — buildAction maps each documented flag", () => {
     text: "body text",
   };
   const IMAP_ARGS = ["--action", "imap", "--host", "127.0.0.1"];
-  const IMAP_ACTION = { type: "imap", host: "127.0.0.1", port: 993, mailbox: "INBOX" };
+  const IMAP_ACTION = { type: "imap", host: "127.0.0.1", mailbox: "INBOX" };
   const BOOTSTRAP_KEY =
     "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBCz9X9B5Ls3wqgwaWax6lXZilG0yR+qBdY+tYQpr1fpizTydsdzfyl0ESyVBtR6XYCQum8+x0NktMqPL7ISyqGU=";
   const BOOTSTRAP_ARGS = [
@@ -1115,6 +1115,24 @@ describe("secret use — buildAction maps each documented flag", () => {
   it("imap: --port reaches port in place of the 993 default", async () => {
     await run(["secret://k", ...IMAP_ARGS, "--operation", "expunge", "--port", "1993"]);
     expect(actionOf()).toEqual({ ...IMAP_ACTION, port: 1993, operation: { kind: "expunge" } });
+  });
+
+  it("imap: --host with an embedded port and no --port hands on no port", async () => {
+    await run([
+      "secret://k",
+      "--action",
+      "imap",
+      "--host",
+      "127.0.0.1:1993",
+      "--operation",
+      "expunge",
+    ]);
+    expect(actionOf()).toEqual({
+      type: "imap",
+      host: "127.0.0.1:1993",
+      mailbox: "INBOX",
+      operation: { kind: "expunge" },
+    });
   });
 
   it("--operation bootstrap with --public-key and --sudoers builds the bootstrap action", async () => {

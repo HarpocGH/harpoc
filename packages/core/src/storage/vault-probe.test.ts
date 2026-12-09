@@ -24,6 +24,7 @@ vi.mock("../crypto/argon2.js", async (importOriginal) =>
 );
 
 const NOT_A_DATABASE = "Database error: Failed to open database (SQLITE_NOTADB)";
+const NOT_A_VAULT = "Database error: Failed to open database (not a vault)";
 const LONG_AGO = new Date("2020-01-02T03:04:05Z");
 
 let dir: string;
@@ -94,9 +95,13 @@ describe("databaseHoldsVault", () => {
     expect(databaseHoldsVault(dbPath)).toBe(false);
   });
 
-  it("a database without vault_meta: false", () => {
+  it("a database without vault_meta, a table of its own: DATABASE_ERROR (not a vault), the store's text, not wrapped as (unknown)", async () => {
     databaseWithoutVaultMeta();
-    expect(databaseHoldsVault(dbPath)).toBe(false);
+
+    const err = await expectVaultError(() => databaseHoldsVault(dbPath), ErrorCode.DATABASE_ERROR);
+
+    expect(err.message).toBe(NOT_A_VAULT);
+    expect([err.details, err.cause]).toEqual([undefined, undefined]);
   });
 
   it("a store opened and closed, schema only, no vault_id row: false", () => {
@@ -154,7 +159,7 @@ describe("databaseHoldsVault", () => {
       try {
         databaseHoldsVault(dbPath);
       } catch {
-        /* a file that is no database answers by its throw */
+        /* a file that is no database and a database without vault_meta answer by their throw */
       }
 
       expect(readFileSync(dbPath).equals(bytes)).toBe(true);

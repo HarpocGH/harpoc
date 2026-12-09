@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, existsSync, openSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, lstatSync, openSync } from "node:fs";
 import Database from "better-sqlite3";
 import type {
   AccessPolicy,
@@ -22,6 +22,20 @@ import {
 import { baselineSchema } from "./migrations/baseline.js";
 import { CREATE_AUDIT_PRINCIPAL_ACTIVE_INDEX, LATEST_SCHEMA_VERSION } from "./schema.js";
 
+/** The handle `openExisting` opened, taken by the constructor it calls next. */
+let existingHandle: Database.Database | undefined;
+
+/** Whether nothing stands at `path`, read from `lstat` and never from a failed open. */
+function nothingAt(path: string): boolean {
+  try {
+    lstatSync(path);
+    return false;
+  } catch (err) {
+    const code = errnoOf(err);
+    return code === "ENOENT" || code === "ENOTDIR";
+  }
+}
+
 /** A failure as SQLite's result code, else a listed errno code (the open's file error), else `unknown`. */
 export function storeCode(err: unknown): string {
   let code: unknown;
@@ -32,6 +46,21 @@ export function storeCode(err: unknown): string {
   }
   if (typeof code === "string" && /^SQLITE_[A-Z_]+$/.test(code)) return code;
   return errnoOf(err) ?? "unknown";
+}
+
+/**
+ * Whether the database holds an object of its own and no `vault_meta`: another application's.
+ * SQLite's own objects (`sqlite_…`, such as the statistics tables `ANALYZE` leaves) do not count.
+ */
+export function isForeignDatabase(db: Database.Database): boolean {
+  const row = db
+    .prepare(
+      `SELECT
+         EXISTS (SELECT 1 FROM sqlite_master WHERE substr(name, 1, 7) <> 'sqlite_') AS own,
+         EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vault_meta') AS vault`,
+    )
+    .get() as { own: number; vault: number };
+  return row.own === 1 && row.vault === 0;
 }
 
 /** True for a better-sqlite3 UNIQUE/PRIMARY-KEY constraint violation. */
@@ -399,25 +428,59 @@ export class SqliteStore {
 
   readonly db: Database.Database;
 
+  /**
+   * Open the store at `path`, creating the file where none stands. The open and every step
+   * after it run in one `try`: a failure closes the handle where one is open, which would
+   * otherwise hold the file on Windows, and leaves as its `VaultError` or as `DATABASE_ERROR`.
+   * Another application's database is refused before the mode, the pragmas and the migrations
+   * write to it.
+   */
   constructor(path: string) {
+    const existing = existingHandle;
+    existingHandle = undefined;
+    let db: Database.Database | undefined;
     try {
-      if (!path.startsWith(":") && !existsSync(path)) {
-        closeSync(openSync(path, "a", 0o600));
+      if (existing !== undefined) {
+        db = existing;
+      } else {
+        if (!path.startsWith(":") && !existsSync(path)) {
+          closeSync(openSync(path, "a", 0o600));
+        }
+        db = new Database(path);
       }
-      this.db = new Database(path);
-    } catch (err) {
-      throw VaultError.databaseError(`Failed to open database (${storeCode(err)})`);
-    }
-
-    restrictDatabasePermissions(path);
-    this.setPragmas();
-    try {
+      if (isForeignDatabase(db)) {
+        throw VaultError.databaseError("Failed to open database (not a vault)");
+      }
+      this.db = db;
+      restrictDatabasePermissions(path);
+      this.setPragmas();
       this.runMigrations();
     } catch (err) {
-      // A refused open must not leak the handle, which would lock the file on Windows.
-      this.db.close();
-      throw err;
+      db?.close();
+      if (err instanceof VaultError) throw err;
+      throw VaultError.databaseError(`Failed to open database (${storeCode(err)})`);
     }
+  }
+
+  /**
+   * The store at `path` without creating a file: `null` where the driver's open fails and
+   * nothing stands at the path, else what the constructor answers or throws. A path empty
+   * once trimmed is refused as the constructor refuses the empty path, since the driver
+   * would open SQLite's anonymous temporary database for it.
+   */
+  static openExisting(path: string): SqliteStore | null {
+    if (path.trim() === "") {
+      throw VaultError.databaseError("Failed to open database (ENOENT)");
+    }
+    let db: Database.Database;
+    try {
+      db = new Database(path, { fileMustExist: true });
+    } catch (err) {
+      if (nothingAt(path)) return null;
+      throw VaultError.databaseError(`Failed to open database (${storeCode(err)})`);
+    }
+    existingHandle = db;
+    return new SqliteStore(path);
   }
 
   private setPragmas(): void {

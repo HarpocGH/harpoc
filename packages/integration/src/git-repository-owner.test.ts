@@ -465,6 +465,34 @@ describe.skipIf(process.platform !== "linux" || GIT === null)(
         expect(removed.code, removed.stderr).toBe(0);
       }, 60_000);
 
+      it("(i2) a gitfile of the account's own spelled through a link in the agent's directory to a git directory the account holds is refused before the link can be exchanged; the agent can exchange it", async (ctx) => {
+        if (!available) return ctx.skip();
+        const sticky = await madeByAgent("1777");
+        const alias = join(sticky, "alias");
+        const moved = join(sticky, "moved");
+        const real = join(root, "real-alias");
+        const wt = join(root, "wt-alias");
+        const elsewhere = join(clone, "docs");
+        let removed: Ran;
+        try {
+          mkdirSync(real);
+          chmodSync(real, 0o755);
+          await git(root, "clone", "-q", `--separate-git-dir=${join(real, "sep.git")}`, bare, wt);
+          await git(wt, "remote", "set-url", "origin", repoUrl);
+          symlinkSync(real, alias);
+          writeFileSync(join(wt, ".git"), `gitdir: ${join(alias, "sep.git")}\n`);
+          await refused(realpathSync(wt), CHANGEABLE);
+          const renamed = await runAs(agent, ["mv", "--", alias, moved]);
+          expect(renamed.code, renamed.stderr).toBe(0);
+          const linked = await runAs(agent, ["ln", "-s", elsewhere, alias]);
+          expect(linked.code, linked.stderr).toBe(0);
+          expect(readlinkSync(alias)).toBe(elsewhere);
+        } finally {
+          removed = await removeAsAgent(sticky);
+        }
+        expect(removed.code, removed.stderr).toBe(0);
+      }, 60_000);
+
       it("(j) a config linked to the account's own file under the agent's directory is refused before the file can be exchanged; the agent can exchange it", async (ctx) => {
         if (!available) return ctx.skip();
         const sticky = await madeByAgent("1777");

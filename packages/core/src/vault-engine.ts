@@ -205,6 +205,8 @@ import type { DaemonPaths } from "./injection/local-path.js";
 import { McpInjector } from "./injection/mcp-injector.js";
 import { McpConnectionRegistry } from "./injection/mcp-registry.js";
 import { outside } from "./injection/output-sanitizer.js";
+import type { PinnedAnswer } from "./injection/pinned-post.js";
+import { answerObject, pinnedPost } from "./injection/pinned-post.js";
 import { ProcessInjector } from "./injection/process-injector.js";
 import type { RenderEntryDetail } from "./injection/render-entry-digest.js";
 import { renderEntryDetail, renderEntryDigest } from "./injection/render-entry-digest.js";
@@ -1862,7 +1864,8 @@ export class VaultEngine {
         }
       };
       const ownStore = this.store === null;
-      const opened = this.store ?? new SqliteStore(this.options.dbPath);
+      const opened = this.store ?? SqliteStore.openExisting(this.options.dbPath);
+      if (opened === null) throw VaultError.vaultNotFound();
 
       const vaultId = opened.getMeta("vault_id");
       if (!vaultId) {
@@ -1883,7 +1886,8 @@ export class VaultEngine {
           // Wrong password or unlock key — the shared lockout counter counts it
           // (persisted synchronously) on an open store: a synchronous seal during
           // the derivation has closed the engine's.
-          const counter = opened.db.open ? opened : new SqliteStore(this.options.dbPath);
+          const counter = opened.db.open ? opened : SqliteStore.openExisting(this.options.dbPath);
+          if (counter === null) throw VaultError.vaultNotFound();
           try {
             this.incrementLockout(counter);
           } finally {
@@ -1917,7 +1921,8 @@ export class VaultEngine {
           this.kek = keys.kek;
           this.jwtKey = keys.jwtKey;
           this.auditKey = keys.auditKey;
-          const store = opened.db.open ? opened : new SqliteStore(this.options.dbPath);
+          const store = opened.db.open ? opened : SqliteStore.openExisting(this.options.dbPath);
+          if (store === null) throw VaultError.vaultNotFound();
           this.store = store;
           this.vaultId = vaultId;
           this.unlockedBy = method;
@@ -1970,7 +1975,8 @@ export class VaultEngine {
       if (!session) return false;
 
       const ownStore = this.store === null;
-      const store = this.store ?? new SqliteStore(this.options.dbPath);
+      const store = this.store ?? SqliteStore.openExisting(this.options.dbPath);
+      if (store === null) return false;
       const vaultId = store.getMeta("vault_id");
       if (!vaultId || vaultId !== session.vault_id) {
         if (ownStore) store.close();
@@ -6146,7 +6152,7 @@ export class VaultEngine {
         vaultText`the stored token endpoint does not parse`,
       );
     }
-    await validateUrl(oauthRow.token_endpoint, undefined, {
+    const validated = await validateUrl(oauthRow.token_endpoint, undefined, {
       parts: outside(endpointHost, hostForms(values)),
       values,
     });
@@ -6163,35 +6169,22 @@ export class VaultEngine {
       headers,
     );
 
-    let response: Response;
+    let answer: PinnedAnswer;
     try {
-      response = await fetch(oauthRow.token_endpoint, {
-        method: "POST",
-        headers,
-        body: params.toString(),
-        signal: AbortSignal.timeout(30_000),
-        redirect: "manual",
-      });
+      answer = await pinnedPost(validated, { headers, body: params.toString() }, 30_000);
     } catch (err) {
       throw VaultError.oauthRefreshFailed(unreachedEndpoint("token endpoint", err));
     }
 
-    if (response.status >= 300 && response.status < 400) {
-      await response.body?.cancel().catch(() => undefined);
+    if (answer.status >= 300 && answer.status < 400) {
       throw VaultError.oauthRefreshFailed(vaultText`the token endpoint answered with a redirect`);
     }
-    if (!response.ok) {
-      throw VaultError.oauthRefreshFailed(`Token endpoint returned HTTP ${response.status}`);
+    if (answer.status < 200 || answer.status > 299) {
+      throw VaultError.oauthRefreshFailed(`Token endpoint returned HTTP ${answer.status}`);
     }
 
-    let tokenResponse: {
-      access_token?: unknown;
-      refresh_token?: unknown;
-      expires_in?: number;
-    };
-    try {
-      tokenResponse = (await response.json()) as typeof tokenResponse;
-    } catch {
+    const tokenResponse = answerObject(answer.text);
+    if (tokenResponse === undefined) {
       throw VaultError.oauthRefreshFailed("Invalid JSON response from token endpoint");
     }
 
@@ -6209,9 +6202,8 @@ export class VaultEngine {
       AAD_OAUTH_ACCESS_TOKEN(secretId),
     );
 
-    const newExpiresAt = tokenResponse.expires_in
-      ? Date.now() + tokenResponse.expires_in * 1000
-      : null;
+    const expiresIn = tokenResponse.expires_in as number | undefined;
+    const newExpiresAt = expiresIn ? Date.now() + expiresIn * 1000 : null;
 
     const accessUpdate = {
       access_token_encrypted: newAccessTokenEnc.ciphertext,

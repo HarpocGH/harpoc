@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { unreachedEndpoint, validateUrl } from "@harpoc/core";
+import { answerObject, pinnedPost, unreachedEndpoint, validateUrl } from "@harpoc/core";
+import type { PinnedAnswer } from "@harpoc/core";
 import { VaultError, applyTokenEndpointAuth, renderVaultText } from "@harpoc/shared";
 import type { OAuthProviderConfig } from "@harpoc/shared";
-import { jsonObject } from "../oauth-codes.js";
 import { generateCodeChallenge, generateCodeVerifier } from "../pkce.js";
 import { getScopesSeparator } from "../providers.js";
 
@@ -87,44 +87,48 @@ export class AuthorizationCodeFlow {
     };
     applyTokenEndpointAuth(config, params, headers);
 
-    await validateUrl(config.token_endpoint);
+    const validated = await validateUrl(config.token_endpoint);
 
-    let response: Response;
+    let answer: PinnedAnswer;
     try {
-      response = await fetch(config.token_endpoint, {
-        method: "POST",
-        headers,
-        body: params.toString(),
-        signal: AbortSignal.timeout(30_000),
-        redirect: "manual",
-      });
+      answer = await pinnedPost(validated, { headers, body: params.toString() }, 30_000);
     } catch (err) {
       throw VaultError.oauthTokenExchangeFailed(
         renderVaultText(unreachedEndpoint("token endpoint", err)),
       );
     }
 
-    if (response.status >= 300 && response.status < 400) {
-      await response.body?.cancel().catch(() => undefined);
+    if (answer.status >= 300 && answer.status < 400) {
       throw VaultError.oauthTokenExchangeFailed("the token endpoint answered with a redirect");
     }
-    if (!response.ok) {
-      throw VaultError.oauthTokenExchangeFailed(`Token endpoint returned HTTP ${response.status}`);
+    if (answer.status < 200 || answer.status > 299) {
+      throw VaultError.oauthTokenExchangeFailed(`Token endpoint returned HTTP ${answer.status}`);
     }
 
-    const body = await jsonObject(response);
+    const body = answerObject(answer.text);
     if (body === undefined) {
       throw VaultError.oauthTokenExchangeFailed("Invalid JSON response from token endpoint");
     }
 
-    const accessToken = body.access_token as string | undefined;
+    const accessToken = body.access_token;
     if (!accessToken) {
       throw VaultError.oauthTokenExchangeFailed("No access_token in response");
+    }
+    if (typeof accessToken !== "string") {
+      throw VaultError.oauthTokenExchangeFailed(
+        "the token endpoint's answer holds no usable token",
+      );
+    }
+    const refreshToken = body.refresh_token || undefined;
+    if (refreshToken !== undefined && typeof refreshToken !== "string") {
+      throw VaultError.oauthTokenExchangeFailed(
+        "the token endpoint's answer holds no usable token",
+      );
     }
 
     return {
       access_token: accessToken,
-      refresh_token: (body.refresh_token as string) ?? undefined,
+      refresh_token: refreshToken,
       expires_in: typeof body.expires_in === "number" ? body.expires_in : undefined,
     };
   }

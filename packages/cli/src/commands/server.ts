@@ -85,8 +85,13 @@ async function readOverflowUid(): Promise<number> {
 
 /**
  * The ranges `/etc/subuid` assigns, one `<owner>:<start>:<count>` per line, a blank line skipped;
- * none where it is missing. A file that cannot be read, and a line that does not read so, refuse
- * the option — its ranges are not known —, the line by its number, never its text.
+ * none where it is missing. A line whose first non-blank character is `#` is skipped where it holds
+ * fewer than three colon-separated fields or an empty one among its first three, the fields as
+ * split and not trimmed: no shadow version takes such a line as an entry. Any other `#` line is
+ * judged as every line is, since shadow, which knows no comment, may take it as a range of an
+ * owner named `#…`. A file that cannot be read, and a line that does not read as
+ * `<owner>:<start>:<count>`, refuse the option — its ranges are not known —, the line by its
+ * number, never its text.
  */
 async function readSubuidRanges(): Promise<{ start: number; count: number }[]> {
   let text: string;
@@ -102,7 +107,14 @@ async function readSubuidRanges(): Promise<{ start: number; count: number }[]> {
   }
   return text.split("\n").flatMap((line, index) => {
     if (line.trim() === "") return [];
-    const [, start, count, ...rest] = line.split(":").map((field) => field.trim());
+    const fields = line.split(":");
+    if (
+      line.trimStart().startsWith("#") &&
+      (fields.length < 3 || fields.slice(0, 3).includes(""))
+    ) {
+      return [];
+    }
+    const [, start, count, ...rest] = fields.map((field) => field.trim());
     if (
       start === undefined ||
       count === undefined ||

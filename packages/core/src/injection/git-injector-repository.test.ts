@@ -20,6 +20,7 @@ import { HEAD_REF, inDirectory } from "./__fixtures__/git-suite.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import {
+  assertRepositoryOwned,
   commondirPath,
   derivedCloneDirectory,
   findServedRepository,
@@ -315,8 +316,19 @@ describe("findServedRepository", () => {
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
-  function served(top: string, gitDir: string, commonDir: string | null = null): ServedRepository {
-    return { top, entry: join(top, ".git"), gitDir, commonDir };
+  function served(
+    top: string,
+    gitDir: string,
+    gitDirNamed: string | null = null,
+    commonDir: string | null = null,
+    commonDirNamed: string | null = null,
+  ): ServedRepository {
+    return { top, entry: join(top, ".git"), gitDir, gitDirNamed, commonDir, commonDirNamed };
+  }
+
+  /** A relative `value` of a gitfile or a `commondir` file joined to `base` as the vault joins it: by text off win32, by `join` on win32. */
+  function spelledFrom(base: string, value: string): string {
+    return WIN32 ? join(base, value) : `${base}${sep}${value}`;
   }
 
   function gitfile(content: string | Buffer): void {
@@ -366,7 +378,7 @@ describe("findServedRepository", () => {
         "a gitfile with an absolute path",
         () => {
           gitfile(`gitdir: ${gitDirectory(gd)}\n`);
-          return { named: wt, repo: served(wt, gd) };
+          return { named: wt, repo: served(wt, gd, gd) };
         },
       ],
       [
@@ -374,7 +386,7 @@ describe("findServedRepository", () => {
         () => {
           gitDirectory(gd);
           gitfile("gitdir: ../gd\n");
-          return { named: wt, repo: served(wt, gd) };
+          return { named: wt, repo: served(wt, gd, spelledFrom(wt, "../gd")) };
         },
       ],
       [
@@ -382,7 +394,7 @@ describe("findServedRepository", () => {
         () => {
           gitDirectory(gd);
           gitfile("gitdir: ../gd\r\n");
-          return { named: wt, repo: served(wt, gd) };
+          return { named: wt, repo: served(wt, gd, spelledFrom(wt, "../gd")) };
         },
       ],
       [
@@ -403,7 +415,10 @@ describe("findServedRepository", () => {
           writeFileSync(join(linked, "HEAD"), HEAD_REF);
           writeFileSync(join(linked, "commondir"), "../..\n");
           gitfile(`gitdir: ${linked}\n`);
-          return { named: wt, repo: served(wt, linked, main) };
+          return {
+            named: wt,
+            repo: served(wt, linked, linked, main, spelledFrom(linked, "../..")),
+          };
         },
       ],
       [
@@ -416,7 +431,10 @@ describe("findServedRepository", () => {
           writeFileSync(join(linked, "HEAD"), HEAD_REF);
           writeFileSync(join(linked, "commondir"), `${join(root, "main-link")}\n`);
           gitfile(`gitdir: ${linked}\n`);
-          return { named: wt, repo: served(wt, linked, main) };
+          return {
+            named: wt,
+            repo: served(wt, linked, linked, main, join(root, "main-link")),
+          };
         },
       ],
     ];
@@ -435,7 +453,7 @@ describe("findServedRepository", () => {
       writeFileSync(join(kept, "gitfile"), "gitdir: ../gd\n");
       mkdirSync(wt);
       symlinkSync(join(kept, "gitfile"), join(wt, ".git"));
-      expect(await findServedRepository(wt)).toEqual(served(wt, gd));
+      expect(await findServedRepository(wt)).toEqual(served(wt, gd, spelledFrom(wt, "../gd")));
     },
   );
 
@@ -639,7 +657,7 @@ describe("findServedRepository", () => {
       await fromRoot(() => expectNotServed(wt));
 
       gitfile(`gitdir: ${gd}\n`);
-      expect(await findServedRepository(wt)).toEqual(served(wt, gd));
+      expect(await findServedRepository(wt)).toEqual(served(wt, gd, gd));
     },
   );
 
@@ -655,7 +673,7 @@ describe("findServedRepository", () => {
       await fromRoot(() => expectNotServed(wt));
 
       writeFileSync(join(linked, "commondir"), `${main}\n`);
-      expect(await findServedRepository(wt)).toEqual(served(wt, linked, main));
+      expect(await findServedRepository(wt)).toEqual(served(wt, linked, linked, main, main));
     },
   );
 
@@ -675,7 +693,7 @@ describe("findServedRepository", () => {
       await expectNotServed(wt);
 
       gitfile("gitdir: ../gd\n");
-      expect(await findServedRepository(wt)).toEqual(served(wt, gd));
+      expect(await findServedRepository(wt)).toEqual(served(wt, gd, spelledFrom(wt, "../gd")));
     },
   );
 
@@ -686,7 +704,7 @@ describe("findServedRepository", () => {
     await expectNotServed(wt);
 
     gitfile(line + "\n".repeat(MAX_GITFILE_BYTES - line.length));
-    expect(await findServedRepository(wt)).toEqual(served(wt, gd));
+    expect(await findServedRepository(wt)).toEqual(served(wt, gd, spelledFrom(wt, "../gd")));
   });
 
   it("refused: a gitfile of 1 048 577 bytes whose stat answered a small regular file, judged again on its handle", async () => {
@@ -903,6 +921,46 @@ describe.skipIf(GIT === null)(
     it.each(READINGS)("%s", async (_label, make) => {
       await expectGitsReading(make());
     });
+
+    /** The label, the work tree, and whether its git directory holds a `commondir`. */
+    const DAEMON_READINGS: ReadonlyArray<readonly [string, () => string, boolean]> = [
+      [
+        "a linked work tree",
+        () => {
+          const linked = join(root, "daemon-linked");
+          git(clone("daemon-main"), "worktree", "add", "-b", "daemon-linked", linked);
+          return linked;
+        },
+        true,
+      ],
+      [
+        "a submodule",
+        () => {
+          const superproject = clone("daemon-super");
+          git(superproject, "-c", "protocol.file.allow=always", "submodule", "add", bareUrl, "mod");
+          return join(superproject, "mod");
+        },
+        false,
+      ],
+      [
+        "a work tree made with --separate-git-dir",
+        () => clone("daemon-separate", `--separate-git-dir=${join(root, "daemon-separate.git")}`),
+        false,
+      ],
+    ];
+
+    it.skipIf(WIN32).each(DAEMON_READINGS)(
+      "%s as git writes it, found by findServedRepository, passes assertRepositoryOwned as a daemon (skipped on win32, where the vault reads no owner)",
+      async (_label, make, holdsCommondir) => {
+        const repo = await findServedRepository(realpathSync.native(make()));
+        expect(
+          [repo.gitDirNamed, repo.commonDirNamed].map((named) =>
+            named === null ? "none" : typeof named,
+          ),
+        ).toEqual(["string", holdsCommondir ? "string" : "none"]);
+        await expect(assertRepositoryOwned(repo, true)).resolves.toBeUndefined();
+      },
+    );
 
     // A symbolic link needs a privilege on win32, whose path layer collapses a `..` by text anyway.
     it.skipIf(WIN32)(

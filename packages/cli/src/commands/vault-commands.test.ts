@@ -87,6 +87,23 @@ async function sealedVault(): Promise<void> {
   await engine.destroy();
 }
 
+/**
+ * A rollback-mode database of another application at the vault's path, one table of its own,
+ * made through a scratch store's handle: better-sqlite3 stays out of this package.
+ */
+function foreignDatabase(): void {
+  mkdirSync(vaultDir, { recursive: true });
+  const scratch = new SqliteStore(join(tempDir, "scratch.db"));
+  try {
+    scratch.db.prepare("ATTACH DATABASE ? AS other").run(dbPath());
+    scratch.db.exec(
+      "CREATE TABLE other.notes (id INTEGER PRIMARY KEY, body TEXT); INSERT INTO other.notes (body) VALUES ('kept'); DETACH DATABASE other;",
+    );
+  } finally {
+    scratch.close();
+  }
+}
+
 /** The stored session file rewritten with `overrides`. */
 function rewriteSession(overrides: Partial<SessionFile>): void {
   const stored = JSON.parse(readFileSync(sessionPath(), "utf8")) as SessionFile;
@@ -180,6 +197,22 @@ describe("harpoc init", () => {
     expect(readdirSync(vaultDir)).toEqual([VAULT_DB_NAME]);
   });
 
+  it("refuses a database that is no vault's before prompting: DATABASE_ERROR (not a vault), exit 1, the file untouched", async () => {
+    foreignDatabase();
+    const before = readFileSync(dbPath());
+    expect([before[18], before[19]]).toEqual([1, 1]);
+
+    await expect(run(["init"])).rejects.toThrow("process.exit");
+
+    expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+    expect(spies.errorSpy.mock.calls).toEqual([
+      ["Error: [DATABASE_ERROR] Database error: Failed to open database (not a vault)"],
+    ]);
+    expect(mockPromptPassword).not.toHaveBeenCalled();
+    expect(readFileSync(dbPath()).equals(before)).toBe(true);
+    expect(readdirSync(vaultDir)).toEqual([VAULT_DB_NAME]);
+  });
+
   it("refuses a mismatched confirmation and creates no database", async () => {
     answer(PASSWORD, "another-password");
     await expect(run(["init"])).rejects.toThrow("process.exit");
@@ -239,6 +272,34 @@ describe("harpoc unlock", () => {
     ]);
     expect(existsSync(sessionPath())).toBe(false);
   }, 120_000);
+
+  it("over a file that is no database: DATABASE_ERROR naming SQLite's code, exit 1", async () => {
+    mkdirSync(vaultDir, { recursive: true });
+    writeFileSync(dbPath(), randomBytes(4096));
+    answer(PASSWORD);
+
+    await expect(run(["unlock"])).rejects.toThrow("process.exit");
+
+    expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+    expect(spies.errorSpy.mock.calls).toEqual([
+      ["Error: [DATABASE_ERROR] Database error: Failed to open database (SQLITE_NOTADB)"],
+    ]);
+  });
+
+  it("over a database that is no vault's: DATABASE_ERROR (not a vault), exit 1, the file untouched", async () => {
+    foreignDatabase();
+    const before = readFileSync(dbPath());
+    answer(PASSWORD);
+
+    await expect(run(["unlock"])).rejects.toThrow("process.exit");
+
+    expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+    expect(spies.errorSpy.mock.calls).toEqual([
+      ["Error: [DATABASE_ERROR] Database error: Failed to open database (not a vault)"],
+    ]);
+    expect(readFileSync(dbPath()).equals(before)).toBe(true);
+    expect(readdirSync(vaultDir)).toEqual([VAULT_DB_NAME]);
+  });
 });
 
 describe("harpoc lock", () => {

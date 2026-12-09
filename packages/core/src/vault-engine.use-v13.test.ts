@@ -33,6 +33,7 @@ import { ImapInjector } from "./injection/imap-injector.js";
 import type { ImapConnectOptions } from "./injection/mail/imap-client.js";
 import type { SmtpSendOptions } from "./injection/mail/smtp-client.js";
 import type { NetworkIsolationMechanism } from "./injection/network-isolation.js";
+import { pinnedPost } from "./injection/pinned-post.js";
 import type { SftpExecution } from "./injection/sftp-injector.js";
 import type { MailTlsConfig, SmtpExecution, SmtpOAuth } from "./injection/smtp-injector.js";
 import { SmtpInjector } from "./injection/smtp-injector.js";
@@ -43,6 +44,11 @@ import type { SqliteStore } from "./storage/sqlite-store.js";
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
 );
+
+vi.mock("./injection/pinned-post.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./injection/pinned-post.js")>();
+  return { ...actual, pinnedPost: vi.fn(actual.pinnedPost) };
+});
 
 let tempDir: string;
 let engine: VaultEngine;
@@ -1001,29 +1007,28 @@ describe("useSecret (imap) — the account field is refused for the username:pas
 
 describe("useSecret (imap) — both refusals run before the credential is produced", () => {
   it("the OAuth×imap refusal happens before any token fetch or refresh", async () => {
+    vi.mocked(pinnedPost).mockClear();
     // A stub that would succeed: if the refusal is late, the refresh runs to
     // completion — POST, persisted rotation and the `oauth.refresh` row.
-    const fetchSpy = vi.fn(
-      async () =>
-        new Response(
-          JSON.stringify({
-            access_token: `${ACCESS_TOKEN_PREFIX}rotated-access-token`,
-            refresh_token: "rt-rotated",
-            expires_in: 3600,
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-    );
-    vi.stubGlobal("fetch", fetchSpy);
+    const postSpy = vi.mocked(pinnedPost).mockResolvedValue({
+      status: 200,
+      text: JSON.stringify({
+        access_token: `${ACCESS_TOKEN_PREFIX}rotated-access-token`,
+        refresh_token: "rt-rotated",
+        expires_in: 3600,
+      }),
+    });
     try {
       await engine.initVault("password");
       const { handle, secretId } = await engine.createOAuthSecret("mailbox", {
         provider: "google",
         grant_type: "client_credentials",
-        // Loopback: the SSRF pre-flight skips DNS for it, so a refresh that is
-        // allowed to start really does reach the stubbed fetch.
+        // Loopback, so the SSRF pre-flight skips DNS, and a client secret,
+        // without which a client-credentials refresh stops before its POST: a
+        // refresh that is allowed to start really does reach the stubbed pinnedPost.
         token_endpoint: "http://127.0.0.1:1/token",
         client_id: "cid",
+        client_secret: "cid-secret",
       });
       // Arm the auto-refresh: an access token expiring inside the 60 s window
       // with a refresh_token beside it is exactly the shape
@@ -1036,10 +1041,10 @@ describe("useSecret (imap) — both refusals run before the credential is produc
       });
 
       expect(calls.imap).toHaveLength(0);
-      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(postSpy).not.toHaveBeenCalled();
       expect(engine.queryAudit({ eventType: AuditEventType.OAUTH_REFRESH })).toHaveLength(0);
     } finally {
-      vi.unstubAllGlobals();
+      vi.mocked(pinnedPost).mockReset();
     }
   });
 

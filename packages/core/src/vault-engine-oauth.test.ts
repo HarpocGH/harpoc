@@ -23,6 +23,7 @@ import {
 } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import type { ProxyTarget } from "./vault-engine.js";
+import { pinnedPost } from "./injection/pinned-post.js";
 import { decryptedFor, resetDecrypted } from "./__fixtures__/aes-gcm-recorder.js";
 import { registerAgents, registryOf } from "./__fixtures__/engine-seams.js";
 import { allZero, copiesOf } from "./__fixtures__/buffers.js";
@@ -58,6 +59,11 @@ vi.mock("./crypto/aes-gcm.js", async (importOriginal) =>
 vi.mock("node:dns", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:dns")>();
   return { ...actual, promises: { ...actual.promises, lookup: lookupMock } };
+});
+
+vi.mock("./injection/pinned-post.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./injection/pinned-post.js")>();
+  return { ...actual, pinnedPost: vi.fn(actual.pinnedPost) };
 });
 
 let tempDir: string;
@@ -128,6 +134,7 @@ afterAll(() => {
 
 beforeEach(() => {
   resetDecrypted();
+  vi.mocked(pinnedPost).mockReset();
   lookupMock.mockReset();
   lookupMock.mockRejectedValue(
     Object.assign(new Error("getaddrinfo ENOTFOUND"), { code: "ENOTFOUND" }),
@@ -1312,21 +1319,16 @@ describe("useSecret with OAuth", () => {
 describe("refreshOAuthToken — the SSRF floor on the token endpoint", () => {
   const PRIVATE_ENDPOINTS = ["https://10.0.0.1/token", "https://169.254.169.254/token"];
 
-  /** A global `fetch` that would complete the refresh: a call to it is the failure under test. */
-  function stubTokenFetch() {
-    const fetchSpy = vi.fn(
-      async () =>
-        new Response(
-          JSON.stringify({
-            access_token: "private-endpoint-access-token",
-            refresh_token: "private-endpoint-refresh-token",
-            expires_in: 3600,
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-    );
-    vi.stubGlobal("fetch", fetchSpy);
-    return fetchSpy;
+  /** A `pinnedPost` that would complete the refresh: a call to it is the failure under test. */
+  function stubTokenPost() {
+    return vi.mocked(pinnedPost).mockResolvedValue({
+      status: 200,
+      text: JSON.stringify({
+        access_token: "private-endpoint-access-token",
+        refresh_token: "private-endpoint-refresh-token",
+        expires_in: 3600,
+      }),
+    });
   }
 
   async function activePrivateSecret(endpoint: string, expiresAt: number): Promise<string> {
@@ -1363,19 +1365,15 @@ describe("refreshOAuthToken — the SSRF floor on the token endpoint", () => {
     await engine.initVault("password");
   });
 
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
   it.each(PRIVATE_ENDPOINTS)(
     "refuses an explicit refresh against %s before any POST",
     async (endpoint) => {
-      const fetchSpy = stubTokenFetch();
+      const postSpy = stubTokenPost();
       const secretId = await activePrivateSecret(endpoint, Date.now() - 1000);
 
       await expectVaultError(() => engine.refreshOAuthToken(secretId), ErrorCode.SSRF_BLOCKED);
 
-      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(postSpy).not.toHaveBeenCalled();
       expectOneRefusedRefresh(secretId);
     },
   );
@@ -1383,12 +1381,12 @@ describe("refreshOAuthToken — the SSRF floor on the token endpoint", () => {
   it.each(PRIVATE_ENDPOINTS)(
     "refuses the on-use auto-refresh of an expired token against %s: the use fails SSRF_BLOCKED",
     async (endpoint) => {
-      const fetchSpy = stubTokenFetch();
+      const postSpy = stubTokenPost();
       const secretId = await activePrivateSecret(endpoint, Date.now() - 5000);
 
       await expectVaultError(useOnTarget, ErrorCode.SSRF_BLOCKED);
 
-      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(postSpy).not.toHaveBeenCalled();
       expectOneRefusedRefresh(secretId);
       const useRows = engine.queryAudit({ secretId, eventType: AuditEventType.SECRET_USE });
       expect(useRows).toHaveLength(1);
@@ -1402,14 +1400,14 @@ describe("refreshOAuthToken — the SSRF floor on the token endpoint", () => {
   it.each(PRIVATE_ENDPOINTS)(
     "a refused in-window auto-refresh against %s falls back to the unexpired token",
     async (endpoint) => {
-      const fetchSpy = stubTokenFetch();
+      const postSpy = stubTokenPost();
       const secretId = await activePrivateSecret(endpoint, Date.now() + 30_000);
 
       const response = await useOnTarget();
 
       if (response.type !== "http") throw new Error("expected http result");
       expect(response.status).toBe(200);
-      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(postSpy).not.toHaveBeenCalled();
       expectOneRefusedRefresh(secretId);
     },
   );
@@ -1426,10 +1424,6 @@ describe("refreshOAuthToken — a POST that fails names a code", () => {
     await engine.initVault("password");
     ({ secretId } = await engine.createOAuthSecret("unreachable", defaultProviderConfig()));
     await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", Date.now() - 1000);
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
   });
 
   it.each([
@@ -1462,7 +1456,7 @@ describe("refreshOAuthToken — a POST that fails names a code", () => {
       absent: "stored",
     },
   ])("a failed refresh names a code — $what", async ({ thrown, word, absent }) => {
-    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(thrown()));
+    vi.mocked(pinnedPost).mockRejectedValue(thrown());
 
     const err = await expectVaultError(
       () => engine.refreshOAuthToken(secretId),
@@ -1564,6 +1558,54 @@ describe("refreshOAuthToken — a stored or answered value that does not parse h
       expect(failedRefreshErrors()).toEqual([ErrorCode.OAUTH_REFRESH_FAILED]);
     },
   );
+
+  function answerWith(answer: string): void {
+    tokenEndpointHandler = (_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(answer);
+    };
+  }
+
+  it.each(["null", "7", '"x"', "[]", "true"])(
+    "a token answer of %s, which is no JSON object, answers OAUTH_REFRESH_FAILED Invalid JSON response from token endpoint, its failed oauth.refresh row the same",
+    async (answer) => {
+      answerWith(answer);
+      const { secretId } = await engine.createOAuthSecret("no-object", defaultProviderConfig());
+      await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", Date.now() - 1000);
+
+      const err = await expectVaultError(
+        () => engine.refreshOAuthToken(secretId),
+        ErrorCode.OAUTH_REFRESH_FAILED,
+      );
+
+      expect(err.message).toBe(
+        "OAuth token refresh failed: Invalid JSON response from token endpoint",
+      );
+      expect(failedRefreshErrors()).toEqual([ErrorCode.OAUTH_REFRESH_FAILED]);
+    },
+  );
+
+  it("a use whose token is past its expiry and whose refresh answers null leaves the same failed oauth.refresh row", async () => {
+    answerWith("null");
+    const { secretId } = await engine.createOAuthSecret("no-object", defaultProviderConfig());
+    await engine.setInjectionPolicy("secret://no-object", {
+      url_allowlist: [`${targetServerUrl}/*`],
+    });
+    await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", Date.now() - 1000);
+
+    await expectVaultError(
+      () =>
+        engine.useSecret("secret://no-object", {
+          type: "http",
+          method: "GET",
+          url: `${targetServerUrl}/api/data`,
+          injection: { type: "bearer" },
+        }),
+      ErrorCode.OAUTH_REFRESH_FAILED,
+    );
+
+    expect(failedRefreshErrors()).toEqual([ErrorCode.OAUTH_REFRESH_FAILED]);
+  });
 });
 
 // ---------------------------------------------------------------------------

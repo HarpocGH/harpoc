@@ -1343,3 +1343,32 @@ describe("an unlock after destroy()", () => {
     expect(Buffer.from(await engine.getSecretValue(HANDLE)).toString("utf8")).toBe(STORED);
   });
 });
+
+describe("an entry path where no database stands", () => {
+  it("unlock in a directory without a database: VAULT_NOT_FOUND, the directory holds no entry afterwards", async () => {
+    await expectVaultError(() => engine.unlock(PASSWORD), ErrorCode.VAULT_NOT_FOUND);
+
+    expect(readdirSync(tempDir)).toEqual([]);
+  });
+
+  it("unlock in a directory that does not exist: VAULT_NOT_FOUND, nothing created", async () => {
+    const missing = join(tempDir, "missing");
+    const elsewhere = secondEngine({
+      dbPath: join(missing, "test.vault.db"),
+      sessionPath: join(missing, "session.json"),
+    });
+
+    await expectVaultError(() => elsewhere.unlock(PASSWORD), ErrorCode.VAULT_NOT_FOUND);
+
+    expect(readdirSync(tempDir)).toEqual([]);
+  });
+
+  it("loadSession beside another vault's live session file and no database: false, the directory's entries unchanged", async () => {
+    writeFileSync(sessionPath, foreignLiveSession(), "utf8");
+    const entries = readdirSync(tempDir);
+
+    await expect(engine.loadSession()).resolves.toBe(false);
+
+    expect(readdirSync(tempDir)).toEqual(entries);
+  });
+});

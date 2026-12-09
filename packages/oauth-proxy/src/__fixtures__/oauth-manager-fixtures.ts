@@ -85,6 +85,25 @@ export function nonObjectAnswers(marker: string): { what: string; answer: string
   ];
 }
 
+/** Truthy JSON values that are no string; the object and the array carry `marker`. */
+export function nonStringValues(marker: string): { what: string; value: unknown }[] {
+  return [
+    { what: "a number", value: 7 },
+    { what: "an object", value: { text: marker } },
+    { what: "an array", value: [marker] },
+    { what: "true", value: true },
+  ];
+}
+
+/** Falsy JSON values other than `null`. */
+export function falsyValues(): { what: string; value: unknown }[] {
+  return [
+    { what: "an empty string", value: "" },
+    { what: "0", value: 0 },
+    { what: "false", value: false },
+  ];
+}
+
 /** Answers `200` with `text` as its JSON body. */
 export function jsonTextHandler(text: string): Handler {
   return (_req, res) => {

@@ -3,8 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { AuditEvent } from "@harpoc/shared";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AuditEvent, VaultError } from "@harpoc/shared";
 import { AAD_AUDIT_DETAIL_V2, AuditEventType, ErrorCode } from "@harpoc/shared";
 import {
   AUDIT_CHAIN_GENESIS_BYTES,
@@ -261,14 +261,23 @@ describe("schema 13 — the last-active partial index, a step past the frozen ba
   });
 
   it("fails a baseline that cannot complete as DATABASE_ERROR naming no driver text, nothing created", async () => {
-    onRawDb((db) => db.exec("CREATE TABLE secrets (x INTEGER) STRICT;"));
-    const before = onRawDb(schemaObjects);
-
-    const err = await expectVaultError(() => new SqliteStore(dbPath), ErrorCode.DATABASE_ERROR);
+    const exec = Database.prototype.exec;
+    const standIn = vi.spyOn(Database.prototype, "exec").mockImplementation(function (
+      this: Database.Database,
+      source: string,
+    ) {
+      return exec.call(this, `CREATE TABLE secrets (x INTEGER) STRICT;\n${source}`);
+    });
+    let err: VaultError;
+    try {
+      err = await expectVaultError(() => new SqliteStore(dbPath), ErrorCode.DATABASE_ERROR);
+    } finally {
+      standIn.mockRestore();
+    }
     expect(err.message).toBe(
       "Database error: the v1.5 baseline (schema 12) could not be applied (SQLITE_ERROR)",
     );
 
-    onRawDb((db) => expect(schemaObjects(db)).toEqual(before));
+    onRawDb((db) => expect(schemaObjects(db)).toEqual([]));
   });
 });

@@ -395,8 +395,12 @@ export class HttpInjector {
           dispatcher,
         });
 
-        // Not a redirect — return response
-        if (response.status < 300 || response.status >= 400) {
+        const location =
+          response.status >= 300 && response.status < 400 ? response.headers.get("location") : null;
+
+        // Awaited here: handed back as a bare promise, its body would be read
+        // after the `finally` below has cleared the deadline.
+        if (followRedirects === "none" || !location) {
           const result = await this.buildResponse(
             response,
             currentTarget,
@@ -405,17 +409,6 @@ export class HttpInjector {
           );
           if (redirectWarning) result.redirect_warning = redirectWarning.text;
           return { response: result, originRedacted: redirectWarning?.originRedacted ?? false };
-        }
-
-        const location = response.headers.get("location");
-
-        if (followRedirects === "none" || !location) {
-          return this.buildResponse(
-            response,
-            currentTarget,
-            responseMode,
-            responseHeaderAllowlist,
-          ).then((result) => ({ response: result, originRedacted: false }));
         }
 
         // This hop's body is never read — release the connection before following.

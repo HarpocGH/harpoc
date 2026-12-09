@@ -35,16 +35,3 @@ const USER_CODE = /^[A-Za-z0-9-]{1,32}$/;
 export function shownUserCode(value: unknown): string | undefined {
   return typeof value === "string" && USER_CODE.test(value) ? value : undefined;
 }
-
-/** An answer's JSON when it parses to an object; `undefined` when it does not parse or is no object. */
-export async function jsonObject(response: Response): Promise<Record<string, unknown> | undefined> {
-  let value: unknown;
-  try {
-    value = await response.json();
-  } catch {
-    return undefined;
-  }
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}

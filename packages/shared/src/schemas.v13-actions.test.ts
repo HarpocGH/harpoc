@@ -253,14 +253,17 @@ describe("v1.3 action schemas", () => {
       }),
     ).toThrow();
   });
-  it("imap: port defaults to 993", () => {
-    expect(
-      imapActionSchema.parse({
-        type: "imap",
-        host: "h",
-        operation: { kind: "search", unseen: true },
-      }).port,
-    ).toBe(993);
+  it("imap: a parse leaves a missing port out and an undefined one undefined", () => {
+    const operation = { kind: "search", unseen: true };
+    const missing = imapActionSchema.parse({ type: "imap", host: "h", operation });
+    expect("port" in missing).toBe(false);
+    const sentUndefined = imapActionSchema.parse({
+      type: "imap",
+      host: "h",
+      port: undefined,
+      operation,
+    });
+    expect(sentUndefined.port).toBeUndefined();
   });
   const ws = { type: "websocket", injection: { type: "bearer" } };
   it.each<[string, SchemaIssue[]]>([

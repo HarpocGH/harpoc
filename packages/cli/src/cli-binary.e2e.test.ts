@@ -596,7 +596,6 @@ describe("compiled binary smoke: lock on a vault without a session file", () => 
     }
   }, 120_000);
 
-  // On the binary: the store's raw error leaves its handle open, which only the process's end releases.
   it("over a database file that is no database beside a live session file: the load's warning, then the erase, exit 0", async () => {
     const freshDir = join(
       tmpdir(),
@@ -619,7 +618,7 @@ describe("compiled binary smoke: lock on a vault without a session file", () => 
         code: 0,
         stdout: "",
         stderr:
-          "Warning: the session could not be loaded (unknown error)\n" +
+          "Warning: [DATABASE_ERROR] Database error: Failed to open database (SQLITE_NOTADB)\n" +
           "OK: Vault locked. No session could be loaded; the session file was erased.\n",
       });
       expect(existsSync(join(freshDir, SESSION_FILE_NAME))).toBe(false);
