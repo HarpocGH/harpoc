@@ -3,9 +3,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-// The light theme and the OS default are CSS-only — jsdom applies no stylesheet
-// and evaluates no media query — so the contract is pinned on the stylesheet's
-// source and the entry HTML, located the way posture.test.ts locates them.
+// The light theme and the OS default are CSS-only — the suite's jsdom is handed
+// no stylesheet (vitest empties a CSS import) — so the contract is pinned on the
+// stylesheet's source and the entry HTML, located the way posture.test.ts locates them.
 const SRC = dirname(fileURLToPath(import.meta.url));
 const CSS = readFileSync(join(SRC, "styles", "app.css"), "utf-8").replace(/\/\*[\s\S]*?\*\//g, "");
 const ENTRY_HTML = readFileSync(join(dirname(SRC), "index.html"), "utf-8");

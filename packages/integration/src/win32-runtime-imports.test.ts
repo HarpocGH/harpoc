@@ -55,6 +55,11 @@ function packageDir(from: string, name: string): string {
   return dirname(createRequire(from).resolve(`${name}/package.json`));
 }
 
+/** The file Node loads for the package `name` from the file at `from`. */
+function entryOf(from: string, name: string): string {
+  return createRequire(from).resolve(name);
+}
+
 /** The workspace's win32-x64 native binaries, each resolved along the dependency chain that installs it. */
 function nativeBinaries(): Record<string, string> {
   const rootManifest = join(repoRoot, "package.json");
@@ -63,6 +68,8 @@ function nativeBinaries(): Record<string, string> {
   const vite = packageDir(join(packageDir(rootManifest, "vitest"), "package.json"), "vite");
   const esbuild = packageDir(join(vite, "package.json"), "esbuild");
   const rollup = packageDir(join(vite, "package.json"), "rollup");
+  const rolldown = entryOf(join(vite, "package.json"), "rolldown");
+  const lightningcss = entryOf(join(vite, "package.json"), "lightningcss");
   const argon2 = packageDir(coreManifest, "argon2");
   const nodeGypBuild = createRequire(join(argon2, "package.json"))("node-gyp-build") as {
     path: (dir: string) => string;
@@ -81,6 +88,8 @@ function nativeBinaries(): Record<string, string> {
       packageDir(join(rollup, "package.json"), "@rollup/rollup-win32-x64-msvc"),
       "rollup.win32-x64-msvc.node",
     ),
+    "rolldown-binding.win32-x64-msvc.node": entryOf(rolldown, "@rolldown/binding-win32-x64-msvc"),
+    "lightningcss.win32-x64-msvc.node": entryOf(lightningcss, "lightningcss-win32-x64-msvc"),
     "better-sqlite3 prebuilds/win32-x64.node": join(
       packageDir(coreManifest, "better-sqlite3"),
       "prebuilds",
@@ -108,6 +117,8 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
     it.each([
       "esbuild.exe",
       "rollup.win32-x64-msvc.node",
+      "rolldown-binding.win32-x64-msvc.node",
+      "lightningcss.win32-x64-msvc.node",
       "better-sqlite3 prebuilds/win32-x64.node",
       "argon2's win32-x64 prebuild",
     ])(
