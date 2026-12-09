@@ -289,10 +289,10 @@ describe("REST background authorization-code flow", () => {
 
     expect((await vault.engine.getSecretInfo(handle)).status).toBe(SecretStatus.REVOKED);
     expect(vault.engine.getOAuthTokenStatus(secretId).has_access_token).toBe(false);
-    expect(mock.requests.length).toBe(exchangesBefore + 1);
     await vi.waitFor(() => {
       expect(backgroundErrors.filter((e) => e.secretId === secretId)).toHaveLength(1);
     });
+    expect(mock.requests.length).toBe(exchangesBefore + 1);
     expect(backgroundErrors.find((e) => e.secretId === secretId)?.err).toMatchObject({
       code: ErrorCode.SECRET_REVOKED,
     });

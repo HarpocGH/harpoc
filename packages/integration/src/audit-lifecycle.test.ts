@@ -170,14 +170,21 @@ function acceptErrorEnv(): NodeJS.ProcessEnv {
   return preloadEnv("accept-error-preload.cjs", ACCEPT_ERROR_PRELOAD);
 }
 
+function newestId(engine: VaultEngine): number {
+  return Math.max(0, ...engine.queryAudit({}).map((row) => row.id));
+}
+
 function serverRowsOf(
   engine: VaultEngine,
   transport: string,
   port: number,
+  mark: number,
 ): Array<[string, Record<string, unknown> | null]> {
   return [AuditEventType.SERVER_START, AuditEventType.SERVER_STOP]
     .flatMap((eventType) => engine.queryAudit({ eventType }))
-    .filter((row) => row.detail?.transport === transport && row.detail?.port === port)
+    .filter(
+      (row) => row.id > mark && row.detail?.transport === transport && row.detail?.port === port,
+    )
     .sort((a, b) => a.id - b.id)
     .map((row) => [row.event_type, row.detail]);
 }
@@ -310,6 +317,7 @@ describe("server lifecycle rows through the spawned CLI", () => {
   // leaves nothing behind and the operator gets the error instead of an
   // unhandled 'error' event killing the process mid-start.
   it("a REST start on an occupied port exits 1 with the one line Error: [INVALID_INPUT] REST API: another process is listening on 127.0.0.1:<port> (EADDRINUSE) and leaves no start row", async () => {
+    const mark = newestId(engine as VaultEngine);
     const port = await freePort();
     const blocker = createServer();
     await new Promise<void>((resolve) => blocker.listen(port, "127.0.0.1", () => resolve()));
@@ -329,7 +337,7 @@ describe("server lifecycle rows through the spawned CLI", () => {
 
     const starts = (engine as VaultEngine)
       .queryAudit({ eventType: AuditEventType.SERVER_START })
-      .filter((r) => r.detail?.port === port);
+      .filter((r) => r.id > mark && r.detail?.port === port);
     expect(starts).toHaveLength(0);
     expect((engine as VaultEngine).verifyAuditChain().valid).toBe(true);
   }, 60_000);
@@ -350,6 +358,7 @@ describe("server lifecycle rows through the spawned CLI", () => {
       const regularFile = join(runtimeDir, "bob", "proxy.sock");
       writeFileSync(regularFile, "");
 
+      const mark = newestId(engine as VaultEngine);
       const { server, port: proxyPort } = await startCliServerOnFreePort(
         (p) => [
           "server",
@@ -376,7 +385,7 @@ describe("server lifecycle rows through the spawned CLI", () => {
         `Error: [INVALID_INPUT] Egress proxy socket: ${regularFile} exists and is not a socket`,
       ]);
       expect(existsSync(join(runtimeDir, "alice", "proxy.sock"))).toBe(false);
-      expect(serverRowsOf(engine as VaultEngine, "proxy", proxyPort)).toEqual([
+      expect(serverRowsOf(engine as VaultEngine, "proxy", proxyPort, mark)).toEqual([
         [
           AuditEventType.SERVER_START,
           {
@@ -404,6 +413,7 @@ describe("server lifecycle rows through the spawned CLI", () => {
   );
 
   it("a REST listener that fails after its bind (an accept ENOBUFS) exits 1 with the one line Error: [INTERNAL_ERROR] REST API: the listener on 127.0.0.1:<port> failed (ENOBUFS) and pairs the rest server.start with a server.stop whose trigger is listener_failed", async () => {
+    const mark = newestId(engine as VaultEngine);
     const { server, port } = await startCliServerOnFreePort(
       (p) => ["server", "start", "--rest", "--port", String(p)],
       {
@@ -419,7 +429,7 @@ describe("server lifecycle rows through the spawned CLI", () => {
     expect(failureLines(server.stderrSoFar())).toEqual([
       `Error: [INTERNAL_ERROR] REST API: the listener on 127.0.0.1:${String(port)} failed (ENOBUFS)`,
     ]);
-    expect(serverRowsOf(engine as VaultEngine, "rest", port)).toEqual([
+    expect(serverRowsOf(engine as VaultEngine, "rest", port, mark)).toEqual([
       [
         AuditEventType.SERVER_START,
         { transport: "rest", tokenless: false, tty_prompt: false, port, host: "127.0.0.1" },
@@ -819,6 +829,7 @@ describe("server lifecycle rows through the spawned harpoc-mcp binary", () => {
   it.runIf(process.platform !== "win32")(
     "SIGTERM is a graceful stop of the Streamable HTTP listener when its close reports an error and the store's close throws inside the engine's destroy: both steps run, exit 0, neither failure printed, the http start paired with a SIGTERM stop",
     async () => {
+      const mark = newestId(engine as VaultEngine);
       const { mcp, port } = await httpOnFreePort(
         preloadEnv(
           "stop-steps-error-preload.cjs",
@@ -834,7 +845,7 @@ describe("server lifecycle rows through the spawned harpoc-mcp binary", () => {
       expect(code).toBe(0);
       expect(mcp.stderrSoFar()).not.toContain("listener close failed");
       expect(mcp.stderrSoFar()).not.toContain("store close failed");
-      expect(serverRowsOf(engine as VaultEngine, "http", port)).toEqual([
+      expect(serverRowsOf(engine as VaultEngine, "http", port, mark)).toEqual([
         [
           AuditEventType.SERVER_START,
           { transport: "http", tokenless: false, tty_prompt: false, port, host: "127.0.0.1" },
@@ -855,6 +866,7 @@ describe("server lifecycle rows through the spawned harpoc-mcp binary", () => {
   );
 
   it("a Streamable HTTP listener that fails after its bind (an accept ENOBUFS) exits 1 with the one line Fatal: MCP Streamable HTTP: the listener on 127.0.0.1:<port> failed (ENOBUFS) and pairs the http server.start with a server.stop whose trigger is listener_failed", async () => {
+    const mark = newestId(engine as VaultEngine);
     const { mcp, port } = await failingHttpOnFreePort(acceptErrorEnv());
     const { code } = await mcp.closed(LISTENER_FAILURE_BOUND_MS);
 
@@ -862,7 +874,7 @@ describe("server lifecycle rows through the spawned harpoc-mcp binary", () => {
     expect(failureLines(mcp.stderrSoFar())).toEqual([
       `Fatal: MCP Streamable HTTP: the listener on 127.0.0.1:${String(port)} failed (ENOBUFS)`,
     ]);
-    expect(serverRowsOf(engine as VaultEngine, "http", port)).toEqual([
+    expect(serverRowsOf(engine as VaultEngine, "http", port, mark)).toEqual([
       [
         AuditEventType.SERVER_START,
         { transport: "http", tokenless: false, tty_prompt: false, port, host: "127.0.0.1" },
@@ -1195,17 +1207,13 @@ describe("the MCP server's refusals write their failed rows on a real engine", (
       .filter((row) => row.id > mark && row.detail?.operation !== "audit_query");
   }
 
-  function newestId(): number {
-    return Math.max(0, ...vault.engine.queryAudit({}).map((row) => row.id));
-  }
-
   it.each(["modern", "legacy"] as const)(
     "create_secret on a taken name, %s leg: DUPLICATE_SECRET with the name check's vault.read row and one failed secret.create row, neither naming the secret",
     async (leg) => {
       const secretName = `taken-ledger-${leg}`;
       await vault.engine.createSecret({ name: secretName, type: SecretType.API_KEY });
       const launchToken = vault.engine.createToken("mcp-creator", ["create"]);
-      const mark = newestId();
+      const mark = newestId(vault.engine);
       const factory = () => createMcpServer({ engine: vault.engine, launchToken });
       const session =
         leg === "modern"
@@ -1258,7 +1266,7 @@ describe("the MCP server's refusals write their failed rows on a real engine", (
       } else {
         expected = ErrorCode.TOKEN_EXPIRED;
       }
-      const mark = newestId();
+      const mark = newestId(vault.engine);
       const pastExpiry = Date.now() + 120_000;
 
       if (kind === "expired") {
