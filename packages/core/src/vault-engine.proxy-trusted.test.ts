@@ -2,7 +2,13 @@ import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AccessPolicy, CallerContext, Permission, VaultApiToken } from "@harpoc/shared";
+import type {
+  AccessPolicy,
+  CallerContext,
+  Permission,
+  ProxyTrustedBy,
+  VaultApiToken,
+} from "@harpoc/shared";
 import {
   AuditEventType,
   callerFromToken,
@@ -13,7 +19,13 @@ import {
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import type { ProxyTarget } from "./vault-engine.js";
-import { registerAgents } from "./__fixtures__/engine-seams.js";
+import {
+  nonReadAuditCount,
+  registerAgents,
+  registryOf,
+  seedLiveStdioEntry,
+  storeOf,
+} from "./__fixtures__/engine-seams.js";
 import type { SecretManager } from "./secrets/secret-manager.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -28,6 +40,8 @@ const UNREGISTERED = "ghost";
 const TARGET: ProxyTarget = { method: "GET", origin: "https://api.github.com", path: "/user" };
 const REQUEST = { context: "proxy", ...TARGET };
 const NOT_TRUSTED = "assertProxyConsumer needs a trusted socket's caller";
+const NO_TOKEN_CALLER = "resolveForProxy needs the token caller of the request";
+const MARK_AT = 1_700_000_000_000;
 
 let tempDir: string;
 let engine: VaultEngine;
@@ -71,27 +85,52 @@ function tokenCaller(
   );
 }
 
-const withProject = (): CallerContext => ({ ...proxySocketCaller(AGENT, ["*"]), project: "p" });
+const withProject = (): CallerContext => ({
+  ...proxySocketCaller(AGENT, ["*"], "socket"),
+  project: "p",
+});
 
 const withAdminFlag = (): CallerContext => ({
   ...tokenCaller(AGENT, ["admin"]),
-  ...proxySocketCaller(AGENT, ["*"]),
+  ...proxySocketCaller(AGENT, ["*"], "socket"),
 });
 
 const ONE_CONDITION_FAILS: { label: string; caller: () => CallerContext }[] = [
   {
     label: "on another interface",
-    caller: () => ({ ...proxySocketCaller(AGENT, [NAME]), interface: "mcp" }),
+    caller: () => ({ ...proxySocketCaller(AGENT, [NAME], "socket"), interface: "mcp" }),
   },
   {
     label: "of user type",
-    caller: () => ({ ...proxySocketCaller(AGENT, [NAME]), principal_type: "user" }),
+    caller: () => ({ ...proxySocketCaller(AGENT, [NAME], "socket"), principal_type: "user" }),
   },
   {
     label: "whose tokenless mark is not true",
-    caller: () => ({ ...proxySocketCaller(AGENT, [NAME]), tokenless: false as unknown as true }),
+    caller: () => ({
+      ...proxySocketCaller(AGENT, [NAME], "socket"),
+      tokenless: false as unknown as true,
+    }),
+  },
+  {
+    label: "without the way it came in",
+    caller: () => ({
+      principal_type: "agent",
+      principal_id: AGENT,
+      secrets: [NAME],
+      interface: "proxy",
+      tokenless: true,
+    }),
+  },
+  {
+    label: "whose way is a third word",
+    caller: () => ({
+      ...proxySocketCaller(AGENT, [NAME], "socket"),
+      trusted_by: "tcp" as unknown as ProxyTrustedBy,
+    }),
   },
 ];
+
+const NO_CALLER = [undefined, null] as unknown as CallerContext[];
 
 const secretManagerOf = (): SecretManager =>
   (engine as unknown as { secretManager: SecretManager }).secretManager;
@@ -127,7 +166,11 @@ afterEach(async () => {
 
 describe("resolveForProxy — a trusted socket's caller", () => {
   it("a registered, active, granted agent opens a lease; its completed row says interface proxy and tokenless", async () => {
-    const lease = await engine.resolveForProxy(HANDLE, proxySocketCaller(AGENT, [NAME]), TARGET);
+    const lease = await engine.resolveForProxy(
+      HANDLE,
+      proxySocketCaller(AGENT, [NAME], "socket"),
+      TARGET,
+    );
     expect(Buffer.from(lease.value).equals(Buffer.from(PLAINTEXT))).toBe(true);
     lease.complete({ status: 200, sanitized: false });
 
@@ -144,11 +187,16 @@ describe("resolveForProxy — a trusted socket's caller", () => {
       status: 200,
       interface: "proxy",
       tokenless: true,
+      trusted_by: "socket",
     });
   });
 
   it("a lease whose body its upstream cut, completed with a status and a code, writes one failed row carrying both and the tokenless mark", async () => {
-    const lease = await engine.resolveForProxy(HANDLE, proxySocketCaller(AGENT, [NAME]), TARGET);
+    const lease = await engine.resolveForProxy(
+      HANDLE,
+      proxySocketCaller(AGENT, [NAME], "socket"),
+      TARGET,
+    );
     lease.complete({ status: 200, error: ErrorCode.PROXY_UPSTREAM_FAILED, sanitized: false });
 
     const rows = useRows();
@@ -165,11 +213,12 @@ describe("resolveForProxy — a trusted socket's caller", () => {
       error: ErrorCode.PROXY_UPSTREAM_FAILED,
       interface: "proxy",
       tokenless: true,
+      trusted_by: "socket",
     });
   });
 
   it("a lease left open at lock(): the failed VAULT_LOCKED row wipeKeys writes carries the tokenless mark", async () => {
-    await engine.resolveForProxy(HANDLE, proxySocketCaller(AGENT, [NAME]), TARGET);
+    await engine.resolveForProxy(HANDLE, proxySocketCaller(AGENT, [NAME], "socket"), TARGET);
     await engine.lock();
 
     await engine.unlock("password");
@@ -186,6 +235,7 @@ describe("resolveForProxy — a trusted socket's caller", () => {
       error: ErrorCode.VAULT_LOCKED,
       interface: "proxy",
       tokenless: true,
+      trusted_by: "socket",
     });
   });
 
@@ -194,7 +244,7 @@ describe("resolveForProxy — a trusted socket's caller", () => {
     const decrypt = vi.spyOn(secretManagerOf(), "getSecretValue");
 
     const err = await expectVaultError(
-      () => engine.resolveForProxy(HANDLE, proxySocketCaller(AGENT, [NAME]), TARGET),
+      () => engine.resolveForProxy(HANDLE, proxySocketCaller(AGENT, [NAME], "socket"), TARGET),
       ErrorCode.AGENT_INACTIVE,
     );
     expect(err.message).toBe(
@@ -215,6 +265,7 @@ describe("resolveForProxy — a trusted socket's caller", () => {
       error: ErrorCode.AGENT_INACTIVE,
       interface: "proxy",
       tokenless: true,
+      trusted_by: "socket",
     });
   });
 
@@ -222,7 +273,8 @@ describe("resolveForProxy — a trusted socket's caller", () => {
     const decrypt = vi.spyOn(secretManagerOf(), "getSecretValue");
 
     await expectVaultError(
-      () => engine.resolveForProxy(HANDLE, proxySocketCaller(UNREGISTERED, [NAME]), TARGET),
+      () =>
+        engine.resolveForProxy(HANDLE, proxySocketCaller(UNREGISTERED, [NAME], "socket"), TARGET),
       ErrorCode.AGENT_NOT_FOUND,
     );
     expect(decrypt).not.toHaveBeenCalled();
@@ -240,6 +292,7 @@ describe("resolveForProxy — a trusted socket's caller", () => {
       error: ErrorCode.AGENT_NOT_FOUND,
       interface: "proxy",
       tokenless: true,
+      trusted_by: "socket",
     });
   });
 
@@ -262,7 +315,7 @@ describe("resolveForProxy — a trusted socket's caller", () => {
     const decrypt = vi.spyOn(secretManagerOf(), "getSecretValue");
 
     await expectVaultError(
-      () => engine.resolveForProxy(HANDLE, proxySocketCaller(AGENT, []), TARGET),
+      () => engine.resolveForProxy(HANDLE, proxySocketCaller(AGENT, [], "socket"), TARGET),
       ErrorCode.INVALID_INPUT,
     );
     expect(decrypt).not.toHaveBeenCalled();
@@ -284,6 +337,22 @@ describe("resolveForProxy — a trusted socket's caller", () => {
     },
   );
 
+  it.each(NO_CALLER)(
+    "refuses %s in the caller's place INVALID_INPUT without a row",
+    async (caller) => {
+      const before = nonReadAuditCount(engine);
+      const decrypt = vi.spyOn(secretManagerOf(), "getSecretValue");
+
+      const err = await expectVaultError(
+        () => engine.resolveForProxy(HANDLE, caller, TARGET),
+        ErrorCode.INVALID_INPUT,
+      );
+      expect(err.message).toBe(NO_TOKEN_CALLER);
+      expect(decrypt).not.toHaveBeenCalled();
+      expect(nonReadAuditCount(engine)).toBe(before);
+    },
+  );
+
   it("a token caller of a deactivated agent is served as today, its row without the tokenless mark", async () => {
     engine.deactivateAgent(AGENT);
 
@@ -302,7 +371,7 @@ describe("resolveForProxy — a trusted socket's caller", () => {
   });
 
   it("a grant revoked after the socket is trusted is refused by the use ladder, its failed row marked tokenless", async () => {
-    const caller = proxySocketCaller(AGENT, [NAME]);
+    const caller = proxySocketCaller(AGENT, [NAME], "socket");
     engine.assertProxyConsumer(caller);
     engine.revokePolicy(policy.id);
 
@@ -325,13 +394,71 @@ describe("resolveForProxy — a trusted socket's caller", () => {
       error: ErrorCode.ACCESS_DENIED,
       interface: "proxy",
       tokenless: true,
+      trusted_by: "socket",
     });
+  });
+
+  it("a use refused by the use ladder ends the secret's live child, its mcp.terminate row marked tokenless with the way right after the mark", async () => {
+    await seedLiveStdioEntry(engine, secretId);
+    engine.revokePolicy(policy.id);
+
+    await expectVaultError(
+      () => engine.resolveForProxy(HANDLE, proxySocketCaller(AGENT, [NAME], "socket"), TARGET),
+      ErrorCode.SECRET_NOT_FOUND,
+    );
+    expect(registryOf(engine).get(secretId)).toBeUndefined();
+    const rows = engine.queryAudit({ eventType: AuditEventType.MCP_TERMINATE, secretId });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ success: true, principal_type: "agent", principal_id: AGENT });
+    expect(rows[0]?.detail).toMatchObject({
+      server: "docs",
+      transport: "stdio",
+      reason: "use_denied",
+      interface: "proxy",
+      tokenless: true,
+      trusted_by: "socket",
+    });
+    expect(Object.keys(rows[0]?.detail ?? {})).toEqual([
+      "server",
+      "transport",
+      "reason",
+      "uptime_ms",
+      "interface",
+      "tokenless",
+      "trusted_by",
+    ]);
+  });
+
+  it("a use that meets another's bootstrap mark ends the secret, its secret.revoke row marked tokenless with the way right after the mark", async () => {
+    storeOf(engine).claimBootstrapMark(secretId, "claim-other", MARK_AT);
+
+    await expectVaultError(
+      () => engine.resolveForProxy(HANDLE, proxySocketCaller(AGENT, [NAME], "uid"), TARGET),
+      ErrorCode.SSH_BOOTSTRAP_UNCONFIRMED,
+    );
+    const rows = engine.queryAudit({ eventType: AuditEventType.SECRET_REVOKE, secretId });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ success: true, principal_type: "agent", principal_id: AGENT });
+    expect(rows[0]?.detail).toEqual({
+      handle: HANDLE,
+      reason: "ssh_bootstrap",
+      interface: "proxy",
+      tokenless: true,
+      trusted_by: "uid",
+    });
+    expect(Object.keys(rows[0]?.detail ?? {})).toEqual([
+      "handle",
+      "reason",
+      "interface",
+      "tokenless",
+      "trusted_by",
+    ]);
   });
 });
 
 describe("VaultEngine.assertProxyConsumer", () => {
   it("passes a registered, active agent's trusted caller, writing no row", () => {
-    engine.assertProxyConsumer(proxySocketCaller(AGENT, [NAME]));
+    engine.assertProxyConsumer(proxySocketCaller(AGENT, [NAME], "socket"));
 
     expectAbsent(trailPrincipals(), AGENT, "the trail's principals");
   });
@@ -340,7 +467,7 @@ describe("VaultEngine.assertProxyConsumer", () => {
     engine.deactivateAgent(AGENT);
 
     await expectVaultError(
-      () => engine.assertProxyConsumer(proxySocketCaller(AGENT, [NAME])),
+      () => engine.assertProxyConsumer(proxySocketCaller(AGENT, [NAME], "socket")),
       ErrorCode.AGENT_INACTIVE,
     );
     expectAbsent(trailPrincipals(), AGENT, "the trail's principals");
@@ -348,7 +475,7 @@ describe("VaultEngine.assertProxyConsumer", () => {
 
   it("refuses an unregistered agent AGENT_NOT_FOUND, writing no row", async () => {
     const err = await expectVaultError(
-      () => engine.assertProxyConsumer(proxySocketCaller(UNREGISTERED, [NAME])),
+      () => engine.assertProxyConsumer(proxySocketCaller(UNREGISTERED, [NAME], "socket")),
       ErrorCode.AGENT_NOT_FOUND,
     );
     expect(err.message).toBe(
@@ -361,7 +488,7 @@ describe("VaultEngine.assertProxyConsumer", () => {
     await engine.lock();
 
     await expectVaultError(
-      () => engine.assertProxyConsumer(proxySocketCaller(AGENT, [NAME])),
+      () => engine.assertProxyConsumer(proxySocketCaller(AGENT, [NAME], "socket")),
       ErrorCode.VAULT_LOCKED,
     );
   });
@@ -380,7 +507,7 @@ describe("VaultEngine.assertProxyConsumer", () => {
 
   it("refuses a trusted caller holding no secret-name pattern INVALID_INPUT, writing no row", async () => {
     const err = await expectVaultError(
-      () => engine.assertProxyConsumer(proxySocketCaller(AGENT, [])),
+      () => engine.assertProxyConsumer(proxySocketCaller(AGENT, [], "socket")),
       ErrorCode.INVALID_INPUT,
     );
     expect(err.message).toBe(NOT_TRUSTED);
@@ -412,4 +539,12 @@ describe("VaultEngine.assertProxyConsumer", () => {
       expectAbsent(trailPrincipals(), AGENT, "the trail's principals");
     },
   );
+
+  it.each(NO_CALLER)("refuses %s in the caller's place INVALID_INPUT", async (caller) => {
+    const err = await expectVaultError(
+      () => engine.assertProxyConsumer(caller),
+      ErrorCode.INVALID_INPUT,
+    );
+    expect(err.message).toBe(NOT_TRUSTED);
+  });
 });

@@ -3,6 +3,7 @@ import { RATE_LIMIT_PROXY_REFUSALS, RATE_LIMIT_PROXY_REFUSAL_WINDOW_MS } from "@
 import { RefusalBudget, refusalBudgetKey } from "./refusal-budget.js";
 
 const KEY = "agent:a";
+const OPENED = new Date("2026-11-18T12:00:00Z");
 let clock = 0;
 
 function budget(): RefusalBudget {
@@ -107,6 +108,31 @@ describe("RefusalBudget — a fixed window from a principal's first charge", () 
     expect(subject.spent(KEY)).toBe(true);
     vi.advanceTimersByTime(1);
     expect(subject.spent(KEY)).toBe(false);
+  });
+
+  it("a default budget, tripped, is open again once a faked performance clock has passed its window while Date stands where the window opened", () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance"], now: OPENED });
+    const subject = new RefusalBudget();
+    for (let n = 0; n < RATE_LIMIT_PROXY_REFUSALS; n++) subject.charge(KEY);
+    expect(subject.spent(KEY)).toBe(true);
+
+    vi.advanceTimersByTime(RATE_LIMIT_PROXY_REFUSAL_WINDOW_MS);
+    vi.setSystemTime(OPENED);
+
+    expect(Date.now()).toBe(OPENED.getTime());
+    expect(subject.spent(KEY)).toBe(false);
+  });
+
+  it("a default budget, tripped, is still spent, its whole window left, when Date alone has moved past its window", () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance"], now: OPENED });
+    const subject = new RefusalBudget();
+    for (let n = 0; n < RATE_LIMIT_PROXY_REFUSALS; n++) subject.charge(KEY);
+
+    vi.setSystemTime(OPENED.getTime() + RATE_LIMIT_PROXY_REFUSAL_WINDOW_MS);
+
+    expect(performance.now()).toBe(0);
+    expect(subject.spent(KEY)).toBe(true);
+    expect(subject.remainingMs(KEY)).toBe(RATE_LIMIT_PROXY_REFUSAL_WINDOW_MS);
   });
 
   it("the package entry exports the class the proxy's refusalBudget option takes", async () => {

@@ -387,6 +387,12 @@ export interface VaultApiToken {
 export type AccessInterface = "rest" | "mcp" | "mcp-http" | "cli" | "proxy" | "ssh_agent";
 
 /**
+ * The way the egress proxy admitted a caller without a token: a consumer's
+ * trusted socket, or a declared uid's CONNECT on the TCP listener.
+ */
+export type ProxyTrustedBy = "socket" | "uid";
+
+/**
  * Token-derived caller identity threaded from an interface layer into the
  * engine for per-secret access-policy enforcement (thesis §4.6). An absent
  * caller marks the trusted local path (tokenless CLI, in-process SDK) —
@@ -427,6 +433,8 @@ export interface CallerContext {
   admin_scope?: true;
   /** Set only by proxySocketCaller: the request is served without a token. */
   tokenless?: true;
+  /** Set only by proxySocketCaller, beside `tokenless`: the way the request was admitted. */
+  trusted_by?: ProxyTrustedBy;
 }
 
 /**

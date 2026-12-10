@@ -7,13 +7,17 @@ interface RefusalWindow {
   authorities: Set<string>;
 }
 
+function monotonicNow(): number {
+  return performance.now();
+}
+
 export class RefusalBudget {
   private readonly windows = new Map<string, RefusalWindow>();
 
   constructor(
     private readonly limit = RATE_LIMIT_PROXY_REFUSALS,
     private readonly windowMs = RATE_LIMIT_PROXY_REFUSAL_WINDOW_MS,
-    private readonly now: () => number = Date.now,
+    private readonly now: () => number = monotonicNow,
   ) {}
 
   private live(key: string): RefusalWindow | undefined {

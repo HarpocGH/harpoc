@@ -11,6 +11,8 @@ import {
 } from "@harpoc/shared";
 import type { ProxyUpstreamFailureReason } from "@harpoc/shared";
 import { CONNECT_ESTABLISHED } from "./connect.js";
+import { createConnectSlots } from "./connect-slots.js";
+import type { ConnectSlot } from "./connect-slots.js";
 import { hostAddresses, refusedAddress } from "./pass-floor.js";
 import { failureClass } from "./upstream.js";
 
@@ -61,14 +63,19 @@ function connectPass(address: string, port: number): Socket {
   return createConnection({ host: address, port, allowHalfOpen: true });
 }
 
+function destroyOnError(this: Socket): void {
+  this.destroy();
+}
+
 /**
  * One TCP connection to the first of `addresses` that connects, within
  * `timeoutMs`: at most `MAX_PROXY_PASS_DIAL_ADDRESSES` of them, tried in turn —
  * the next starts when the one before failed, or after
  * `PROXY_PASS_DIAL_STAGGER_MS` without a connection. The first to connect is
- * kept and every other attempt destroyed; where all fail, the dial fails with
- * the class of the last address's failure. A client that closes or half-closes
- * meanwhile ends every attempt.
+ * kept, its one `error` listener destroying it, and every other attempt
+ * destroyed; where all fail, the dial fails with the class of the last
+ * address's failure. A client that closes or half-closes meanwhile ends every
+ * attempt.
  */
 export function dialPass(
   addresses: readonly string[],
@@ -94,6 +101,7 @@ export function dialPass(
       for (const attempt of attempts) {
         if (!("upstream" in dial) || attempt !== dial.upstream) attempt.destroy();
       }
+      attempts.length = 0;
       resolve(dial);
     };
     const start = (): void => {
@@ -102,15 +110,25 @@ export function dialPass(
       if (address === undefined) return;
       const attempt = connect(address, port);
       attempts.push(attempt);
-      attempt.on("error", () => attempt.destroy());
-      attempt.once("connect", () => settle({ upstream: attempt }));
-      attempt.once("error", (err: unknown) => {
+      const destroy = (): void => {
+        attempt.destroy();
+      };
+      const failed = (err: unknown): void => {
         if (settled) return;
         failures += 1;
         if (index === candidates.length - 1) last = failureClass(err);
         if (failures === candidates.length) return settle({ failed: last });
         if (index === attempts.length - 1) start();
+      };
+      attempt.on("error", destroy);
+      attempt.once("connect", () => {
+        if (settled) return;
+        attempt.on("error", destroyOnError);
+        attempt.off("error", destroy);
+        attempt.off("error", failed);
+        settle({ upstream: attempt });
       });
+      attempt.once("error", failed);
       clearTimeout(stagger);
       if (attempts.length < candidates.length) {
         stagger = setTimeout(start, PROXY_PASS_DIAL_STAGGER_MS);
@@ -133,14 +151,9 @@ export function passTunnelLimit(cap: number): VaultError {
   );
 }
 
-/** A principal's place under the cap, held from the cap's check until its tunnel closes or the attempt ends. */
-export interface PassSlot {
-  free(): void;
-}
-
 export interface PassTunnels {
-  /** A place under `cap` open tunnels for the principal keyed `principal`; `undefined` at the cap. */
-  reserve(principal: string, cap: number): PassSlot | undefined;
+  /** A place under `cap` open blind tunnels for the principal keyed `principal`; `undefined` at the cap. */
+  reserve(principal: string, cap: number): ConnectSlot | undefined;
   /**
    * Answer the CONNECT `200` and carry bytes both ways, `head` — every byte
    * the client sent behind the CONNECT — upstream first. Once
@@ -154,7 +167,7 @@ export interface PassTunnels {
     client: Socket,
     head: Buffer,
     upstream: Socket,
-    slot: PassSlot,
+    slot: ConnectSlot,
     admittedAt: number,
     readmitted: () => boolean,
   ): boolean;
@@ -169,24 +182,12 @@ export interface PassTunnels {
  * other until it drains.
  */
 export function createPassTunnels(): PassTunnels {
-  const held = new Map<string, number>();
+  const slots = createConnectSlots();
   const live = new Set<() => void>();
 
   return {
     reserve(principal, cap) {
-      const count = held.get(principal) ?? 0;
-      if (count >= cap) return undefined;
-      held.set(principal, count + 1);
-      let freed = false;
-      return {
-        free() {
-          if (freed) return;
-          freed = true;
-          const left = (held.get(principal) ?? 1) - 1;
-          if (left === 0) held.delete(principal);
-          else held.set(principal, left);
-        },
-      };
+      return slots.reserve(principal, cap);
     },
 
     open(client, head, upstream, slot, admittedAt, readmitted) {

@@ -107,6 +107,8 @@ export const MAX_PROXY_PASS_DIAL_ADDRESSES = 4; // a blind tunnel dials at most 
 export const PROXY_PASS_DIAL_STAGGER_MS = 250; // a blind tunnel's next dial attempt starts after this without a connection
 export const PROXY_CONNECT_HOLD_BYTES = 65_536; // a CONNECT's held bytes reaching this end its admission
 export const PROXY_REFUSED_CONNECT_LINGER_MS = 10_000; // a refused CONNECT's socket is destroyed this long after its refusal
+export const PROXY_TUNNEL_KEEP_ALIVE_MARGIN_MS = 5_000; // after a response an intercepted tunnel is held this long past the timeout its Keep-Alive advertises
+export const MAX_PROXY_INTERCEPT_TUNNELS = 256; // open intercepted tunnels per principal
 
 // -- Lockout -----------------------------------------------------------------
 

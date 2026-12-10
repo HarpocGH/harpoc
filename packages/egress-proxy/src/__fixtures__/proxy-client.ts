@@ -6,6 +6,14 @@ import type { Socket } from "node:net";
 /** Every request a suite sends has a socket deadline (testing.md: `rawGet` takes one). */
 export const PROXY_CLIENT_TIMEOUT_MS = 10_000;
 
+/** A missing credential's 407 as its client reads it, byte for byte: a CONNECT's on every listener, and a uid's that names no trusted consumer. */
+export const MISSING_ANSWER =
+  "HTTP/1.1 407 Proxy Authentication Required\r\n" +
+  'proxy-authenticate: Basic realm="harpoc"\r\n' +
+  'proxy-authenticate: Bearer realm="harpoc"\r\n' +
+  "content-type: application/json\r\ncontent-length: 72\r\nconnection: close\r\n\r\n" +
+  '{"error":"INVALID_TOKEN","message":"Missing Proxy-Authorization header"}';
+
 export interface ProxyReply {
   status: number;
   headers: IncomingHttpHeaders;

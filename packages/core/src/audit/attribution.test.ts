@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CallerContext, VaultApiToken } from "@harpoc/shared";
+import type { CallerContext, ProxyTrustedBy, VaultApiToken } from "@harpoc/shared";
 import { callerFromToken, proxySocketCaller } from "@harpoc/shared";
 import {
   attributionFromCaller,
@@ -144,8 +144,52 @@ describe("tokenless", () => {
     principal_type: "agent",
   };
 
-  it("the detail built for a proxySocketCaller holds interface proxy and tokenless true", () => {
-    const caller = proxySocketCaller("agent1", ["a", "b-*"]);
+  it("the detail built for a proxySocketCaller holds interface proxy, tokenless true and the way it came in, in that order", () => {
+    const caller = proxySocketCaller("agent1", ["a-*"], "uid");
+    const attribution = attributionFromCaller(caller, "sess-1");
+    expect(attribution).toEqual({
+      principal_type: "agent",
+      principal_id: "agent1",
+      interface: "proxy",
+      tokenless: true,
+      trusted_by: "uid",
+      session_id: "sess-1",
+    });
+    const merged = withAttribution(proxyUse(), attribution).detail;
+    expect(merged).toEqual({
+      context: "proxy",
+      interface: "proxy",
+      tokenless: true,
+      trusted_by: "uid",
+    });
+    expect(Object.keys(merged ?? {})).toEqual(["context", "interface", "tokenless", "trusted_by"]);
+    const engineDetail = callerInterfaceDetail(caller);
+    expect(engineDetail).toEqual({ interface: "proxy", tokenless: true, trusted_by: "uid" });
+    expect(Object.keys(engineDetail)).toEqual(["interface", "tokenless", "trusted_by"]);
+  });
+
+  it('a caller with a token to which a test adds trusted_by "uid" leaves no trusted_by key', () => {
+    const caller: CallerContext = { ...callerFromToken(proxyToken, "proxy"), trusted_by: "uid" };
+    const attribution = attributionFromCaller(caller, "sess-1");
+    expect("trusted_by" in (attribution as object)).toBe(false);
+    const detail = withAttribution(proxyUse(), { ...attribution, trusted_by: "uid" }).detail;
+    expect(detail).toEqual({ context: "proxy", interface: "proxy" });
+    expect("trusted_by" in (detail as object)).toBe(false);
+    const engineDetail = callerInterfaceDetail(caller);
+    expect(engineDetail).toEqual({ interface: "proxy" });
+    expect("trusted_by" in engineDetail).toBe(false);
+  });
+
+  it("a hand-built tokenless caller whose way is a third word leaves tokenless true and no trusted_by key", () => {
+    const third = "tcp" as unknown as ProxyTrustedBy;
+    const caller: CallerContext = {
+      principal_type: "agent",
+      principal_id: "agent1",
+      secrets: ["a-*"],
+      interface: "proxy",
+      tokenless: true,
+      trusted_by: third,
+    };
     const attribution = attributionFromCaller(caller, "sess-1");
     expect(attribution).toEqual({
       principal_type: "agent",
@@ -154,12 +198,13 @@ describe("tokenless", () => {
       tokenless: true,
       session_id: "sess-1",
     });
-    expect(withAttribution(proxyUse(), attribution).detail).toEqual({
-      context: "proxy",
-      interface: "proxy",
-      tokenless: true,
-    });
-    expect(callerInterfaceDetail(caller)).toEqual({ interface: "proxy", tokenless: true });
+    expect("trusted_by" in (attribution as object)).toBe(false);
+    const detail = withAttribution(proxyUse(), { ...attribution, trusted_by: third }).detail;
+    expect(detail).toEqual({ context: "proxy", interface: "proxy", tokenless: true });
+    expect("trusted_by" in (detail as object)).toBe(false);
+    const engineDetail = callerInterfaceDetail(caller);
+    expect(engineDetail).toEqual({ interface: "proxy", tokenless: true });
+    expect("trusted_by" in engineDetail).toBe(false);
   });
 
   it('the detail built for a callerFromToken(…, "proxy") caller holds no tokenless key', () => {

@@ -3,7 +3,11 @@ import type { Socket } from "node:net";
 import { Duplex } from "node:stream";
 import { connect as tlsConnect } from "node:tls";
 import type { ConnectionOptions, TLSSocket } from "node:tls";
+import type { MockInstance } from "vitest";
+import { TOKENS } from "./engine-double.js";
 import { PROXY_CLIENT_TIMEOUT_MS } from "./proxy-client.js";
+
+const ESTABLISHED = "HTTP/1.1 200 Connection Established";
 
 export interface TunnelOpen {
   /** The proxy's answer to the CONNECT: its status line and fields, up to the blank line. */
@@ -172,4 +176,172 @@ export function exchangeInTunnel(socket: TLSSocket, text: string): Promise<strin
     socket.once("close", () => resolve(Buffer.concat(chunks).toString("latin1")));
     socket.write(text);
   });
+}
+
+/** Write `text` into an open tunnel and resolve with the one response it answers — its head and `content-length` bytes of body —, the tunnel left open. */
+export function answerInTunnel(socket: TLSSocket, text: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let answer = Buffer.alloc(0);
+    const done = (): void => {
+      clearTimeout(deadline);
+      socket.off("data", read);
+      socket.off("close", closed);
+    };
+    const read = (chunk: Buffer): void => {
+      answer = Buffer.concat([answer, chunk]);
+      const end = answer.indexOf("\r\n\r\n");
+      if (end === -1) return;
+      const length = /\r\ncontent-length: (\d+)\r\n/i.exec(
+        `${answer.subarray(0, end).toString("latin1")}\r\n`,
+      );
+      if (length === null || answer.length < end + 4 + Number(length[1])) return;
+      done();
+      resolve(answer.toString("latin1"));
+    };
+    const closed = (): void => {
+      done();
+      reject(new Error("the tunnel closed before its response ended"));
+    };
+    const deadline = setTimeout(() => {
+      done();
+      reject(new Error("the response did not end in time"));
+    }, PROXY_CLIENT_TIMEOUT_MS);
+    socket.on("data", read);
+    socket.once("close", closed);
+    socket.write(text);
+  });
+}
+
+/** A CONNECT's `Proxy-Authorization` field for `token`, `TOKENS.use` unless given. */
+export const fields = (token: string = TOKENS.use): string[] => [
+  `Proxy-Authorization: Bearer ${token}`,
+];
+
+/** A CONNECT to `authority` written by hand, `lines` its fields after `Host`. */
+export const connectText = (authority: string, lines: string[] = fields()): string =>
+  `CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n${lines.map((line) => `${line}\r\n`).join("")}\r\n`;
+
+export interface Blind {
+  /** The proxy's answer to the CONNECT: its status line and fields, up to the blank line. */
+  head: string;
+  socket: Socket;
+  /** Every byte the proxy sent after the head, so far, as latin1. */
+  read(): string;
+  closed: Promise<void>;
+}
+
+/** A refused CONNECT as `refusedConnect` reads it. */
+export interface RefusedConnect {
+  lines: string[];
+  body: { error: string; message: string };
+}
+
+/** A suite's proxy for its raw CONNECT clients: its TCP port, read at each CONNECT, and the list its teardown destroys, each client socket pushed to it as it opens. */
+export interface ConnectTarget {
+  port: () => number;
+  clients: Socket[];
+}
+
+export interface ConnectClients {
+  connectBlind(authority: string, options?: { fields?: string[]; early?: string }): Promise<Blind>;
+  refusedConnect(authority: string, lines?: string[]): Promise<RefusedConnect>;
+}
+
+/** The raw CONNECT clients of the suite whose proxy `target` names. */
+export function connectClients(target: ConnectTarget): ConnectClients {
+  /** A CONNECT written by hand, `early` in its own write; resolves with the answer's head and the raw socket, which stays open. */
+  function connectBlind(
+    authority: string,
+    options: { fields?: string[]; early?: string } = {},
+  ): Promise<Blind> {
+    return new Promise((resolve, reject) => {
+      const socket = connect(target.port(), "127.0.0.1");
+      target.clients.push(socket);
+      socket.setTimeout(PROXY_CLIENT_TIMEOUT_MS, () => socket.destroy());
+      socket.on("error", () => undefined);
+      const closed = new Promise<void>((done) => socket.once("close", () => done()));
+      let buffered = Buffer.alloc(0);
+      let head: string | undefined;
+      socket.on("data", (chunk: Buffer) => {
+        buffered = Buffer.concat([buffered, chunk]);
+        if (head !== undefined) return;
+        const end = buffered.indexOf("\r\n\r\n");
+        if (end === -1) return;
+        head = buffered.subarray(0, end).toString("latin1");
+        buffered = buffered.subarray(end + 4);
+        resolve({ head, socket, read: () => buffered.toString("latin1"), closed });
+      });
+      socket.once("close", () => {
+        if (head === undefined) reject(new Error("the proxy closed before answering the CONNECT"));
+      });
+      socket.write(connectText(authority, options.fields ?? fields()) + (options.early ?? ""));
+    });
+  }
+
+  /** A refused CONNECT: its status line, its fields and its JSON body, once the proxy closed; a tunnel opened instead is closed at once, its body empty. */
+  async function refusedConnect(
+    authority: string,
+    lines: string[] = fields(),
+  ): Promise<RefusedConnect> {
+    const blind = await connectBlind(authority, { fields: lines });
+    if (blind.head === ESTABLISHED) {
+      blind.socket.destroy();
+      return { lines: [blind.head], body: { error: "", message: "" } };
+    }
+    await blind.closed;
+    return {
+      lines: blind.head.split("\r\n"),
+      body: JSON.parse(Buffer.from(blind.read(), "latin1").toString("utf8")) as {
+        error: string;
+        message: string;
+      },
+    };
+  }
+
+  return { connectBlind, refusedConnect };
+}
+
+/**
+ * A raw CONNECT whose client, once the proxy has answered and ended its side, keeps its own end
+ * open; resolves with the answer's status line and the client's socket.
+ */
+export function refusedHeldOpen(
+  target: number,
+  text: string,
+): Promise<{ status: string; socket: Socket }> {
+  return new Promise((resolve, reject) => {
+    const socket = connect({ port: target, host: "127.0.0.1", allowHalfOpen: true });
+    const chunks: Buffer[] = [];
+    socket.setTimeout(PROXY_CLIENT_TIMEOUT_MS, () =>
+      socket.destroy(new Error("the refusal never arrived")),
+    );
+    socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+    socket.on("error", reject);
+    socket.once("end", () => {
+      socket.setTimeout(0);
+      const answer = Buffer.concat(chunks).toString("latin1");
+      resolve({ status: answer.slice(0, answer.indexOf("\r\n")), socket });
+    });
+    socket.write(text);
+  });
+}
+
+/** The proxy's side of each CONNECT refused while `ended` watched `Socket.prototype.end`: the socket its answer was written to. */
+export function refusedSides(ended: MockInstance): Socket[] {
+  return ended.mock.calls.flatMap((call, index) =>
+    typeof call[0] === "string" && call[0].startsWith("HTTP/1.1 ")
+      ? [ended.mock.contexts[index] as Socket]
+      : [],
+  );
+}
+
+/** Settles once `socket` emits `close` — asked before the act that closes it: `socket.closed` turns true before net emits the event. */
+export function closeOf(socket: Socket): Promise<void> {
+  return new Promise((resolve) => socket.once("close", () => resolve()));
+}
+
+/** Settles once `socket` has emitted `event`, at once where it already has. */
+export function emitted(socket: Socket, event: "end" | "close"): Promise<void> {
+  if (event === "end" ? socket.readableEnded : socket.destroyed) return Promise.resolve();
+  return new Promise((resolve) => socket.once(event, () => resolve()));
 }

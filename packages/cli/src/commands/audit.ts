@@ -79,6 +79,9 @@ function parseDateOption(value: string | undefined, option: string): number | un
       `${option} must be a valid date (e.g. 2026-07-01 or 2026-07-01T12:00:00Z)`,
     );
   }
+  if (time < 0) {
+    throw VaultError.invalidInput(`${option} must not be earlier than 1970-01-01T00:00:00Z`);
+  }
   return time;
 }
 

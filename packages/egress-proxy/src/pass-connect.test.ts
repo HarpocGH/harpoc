@@ -177,7 +177,9 @@ describe("passConnectSpec — the spec that names the caller's agent", () => {
   it("an agent's caller, by a token or without one, gets the spec of its name, numbers and all", () => {
     expect(passConnectSpec(SPECS, caller(TokenPrincipalType.AGENT, "agent-a"))).toBe(AGENT_SPEC);
     expect(passConnectSpec(SPECS, caller(TokenPrincipalType.AGENT, "agent-b"))).toBe(OTHER_SPEC);
-    expect(passConnectSpec(SPECS, proxySocketCaller("agent-a", ["api-key"]))).toBe(AGENT_SPEC);
+    expect(passConnectSpec(SPECS, proxySocketCaller("agent-a", ["api-key"], "uid"))).toBe(
+      AGENT_SPEC,
+    );
   });
 
   it.each([

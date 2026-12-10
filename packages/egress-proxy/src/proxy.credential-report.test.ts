@@ -1,5 +1,8 @@
+import { mkdtempSync, rmSync } from "node:fs";
 import { createConnection } from "node:net";
 import type { Server, Socket, TcpNetConnectOpts } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { TLSSocket } from "node:tls";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCa } from "@harpoc/cert-manager";
@@ -16,7 +19,13 @@ import type { EgressProxy, EgressProxyOptions, ProxyReported } from "./proxy.js"
 import { TOKENS, engineDouble } from "./__fixtures__/engine-double.js";
 import type { EngineDouble } from "./__fixtures__/engine-double.js";
 import { PROXY_CLIENT_TIMEOUT_MS, rawProxyExchange } from "./__fixtures__/proxy-client.js";
-import { exchangeInTunnel, openTunnel } from "./__fixtures__/tunnel-client.js";
+import {
+  answerInTunnel,
+  closeOf,
+  connectClients,
+  exchangeInTunnel,
+  openTunnel,
+} from "./__fixtures__/tunnel-client.js";
 
 /** A blind tunnel's dial goes to the suite's TCP upstream, whatever address the floor validated. */
 vi.mock("node:net", async (importOriginal) => {
@@ -43,6 +52,12 @@ const REVOKED_REPORT: Report = [ErrorCode.TOKEN_REVOKED, 401, undefined];
 const EXPIRED_REPORT: Report = [ErrorCode.TOKEN_EXPIRED, 407, undefined];
 const MISSING_REPORT: Report = [ErrorCode.INVALID_TOKEN, 407, undefined];
 const SEALED_REPORT: Report = [ErrorCode.VAULT_LOCKED, 503, undefined];
+/** `report` carrying the count of its code's refusals its minute kept out. */
+const counted = (report: Report, unreported: number): Report => [
+  report[0],
+  report[1],
+  { unreported },
+];
 const MALFORMED_BODY = {
   error: ErrorCode.INVALID_TOKEN,
   message: "Malformed Proxy-Authorization header",
@@ -117,11 +132,18 @@ function revokeEveryToken(): void {
   });
 }
 
-/** A plain request the admission refuses, with `credential` as its `Proxy-Authorization` or without the header; resolves with the answer as its client reads it. */
-function refused(credential?: string): Promise<string> {
+/** Every token the engine verifies from now on fails its signature: `INVALID_TOKEN`, a malformed header's code. */
+function forgeEveryToken(): void {
+  double.verifyToken.mockImplementation(() => {
+    throw new VaultError(ErrorCode.INVALID_TOKEN, "Invalid token signature");
+  });
+}
+
+/** A plain request the admission refuses, with `credential` as its `Proxy-Authorization` or without the header, on the TCP listener or the socket at `to`; resolves with the answer as its client reads it. */
+function refused(credential?: string, to: number | string = port): Promise<string> {
   const header = credential === undefined ? "" : `Proxy-Authorization: ${credential}\r\n`;
   return rawProxyExchange(
-    port,
+    to,
     `GET /127.0.0.1:9/x HTTP/1.1\r\nHost: 127.0.0.1\r\n${header}Connection: close\r\n\r\n`,
   );
 }
@@ -160,30 +182,21 @@ async function interceptedTunnel(): Promise<TLSSocket> {
 
 const IN_TUNNEL = `GET /x HTTP/1.1\r\nHost: ${TUNNELLED}\r\n\r\n`;
 
-/** A blind tunnel to `PUBLIC` opened with `TOKENS.use`: the answer's head and the client's socket, which stays open. */
-function blindTunnel(): Promise<{ head: string; socket: Socket; closed: Promise<void> }> {
-  return new Promise((resolve, reject) => {
-    const socket = real.connect(port, "127.0.0.1");
-    clients.push(socket);
-    socket.setTimeout(PROXY_CLIENT_TIMEOUT_MS, () => socket.destroy());
-    socket.on("error", () => undefined);
-    const closed = new Promise<void>((done) => socket.once("close", () => done()));
-    let buffered = "";
-    let answered = false;
-    socket.on("data", (chunk: Buffer) => {
-      buffered += chunk.toString("latin1");
-      const end = buffered.indexOf("\r\n\r\n");
-      if (answered || end === -1) return;
-      answered = true;
-      resolve({ head: buffered.slice(0, end), socket, closed });
-    });
-    socket.once("close", () => {
-      if (!answered) reject(new Error("the proxy closed before answering the CONNECT"));
-    });
-    socket.write(
-      `CONNECT ${PUBLIC}:443 HTTP/1.1\r\nHost: ${PUBLIC}:443\r\nProxy-Authorization: Bearer ${TOKENS.use}\r\n\r\n`,
-    );
-  });
+const { connectBlind } = connectClients({ port: () => port, clients });
+
+/** `settled` once it settles within `PROXY_CLIENT_TIMEOUT_MS`, else a rejection naming `what`. */
+async function inTime(settled: Promise<void>, what: string): Promise<void> {
+  let deadline: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      settled,
+      new Promise<never>((_, reject) => {
+        deadline = setTimeout(() => reject(new Error(what)), PROXY_CLIENT_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(deadline);
+  }
 }
 
 describe("a credential refused before its caller is admitted: reported at most once in PROXY_CREDENTIAL_REPORT_MS for its code, its answer unchanged (§ 5.5)", () => {
@@ -199,7 +212,7 @@ describe("a credential refused before its caller is admitted: reported at most o
     vi.advanceTimersByTime(1);
     answers.push(await refused(MALFORMED));
 
-    expect(reports).toEqual([MALFORMED_REPORT, MALFORMED_REPORT]);
+    expect(reports).toEqual([MALFORMED_REPORT, counted(MALFORMED_REPORT, 1)]);
     const first = answers[0] as string;
     expect(statusLine(first)).toBe("HTTP/1.1 401 Unauthorized");
     expect(bodyOf(first)).toEqual(MALFORMED_BODY);
@@ -238,7 +251,7 @@ describe("a credential refused before its caller is admitted: reported at most o
     vi.advanceTimersByTime(PROXY_CREDENTIAL_REPORT_MS - 1_000);
     const reported = await refused(`Bearer ${FORGED_TOKEN}`);
 
-    expect(reports).toEqual([MALFORMED_REPORT, [ErrorCode.INVALID_TOKEN, 401, undefined]]);
+    expect(reports).toEqual([MALFORMED_REPORT, [ErrorCode.INVALID_TOKEN, 401, { unreported: 1 }]]);
     expect(double.verifyToken.mock.calls).toEqual([[FORGED_TOKEN], [FORGED_TOKEN]]);
     expect(statusLine(silent)).toBe("HTTP/1.1 401 Unauthorized");
     expect(bodyOf(silent)).toEqual({
@@ -259,7 +272,7 @@ describe("a credential refused before its caller is admitted: reported at most o
     vi.advanceTimersByTime(PROXY_CREDENTIAL_REPORT_MS - 1_000);
     const reported = await refusedConnect(MALFORMED);
 
-    expect(reports).toEqual([MALFORMED_REPORT, MALFORMED_REPORT]);
+    expect(reports).toEqual([MALFORMED_REPORT, counted(MALFORMED_REPORT, 1)]);
     expect(statusLine(silent)).toBe("HTTP/1.1 401 Unauthorized");
     expect(bodyOf(silent)).toEqual(MALFORMED_BODY);
     expect(silent).toBe(reported);
@@ -274,14 +287,16 @@ describe("a credential refused before its caller is admitted: reported at most o
     await refused(`Bearer ${TOKENS.revoked}`);
     revokeEveryToken();
     vi.advanceTimersByTime(1_000);
-    const silent = await exchangeInTunnel(silentTunnel, IN_TUNNEL);
+    const silentClosed = closeOf(silentTunnel);
+    const silent = await answerInTunnel(silentTunnel, IN_TUNNEL);
+    expect(silent.split("\r\n")).toContain("Connection: close");
+    await inTime(silentClosed, "the tunnel did not close after its Connection: close");
     expect(reports).toEqual([REVOKED_REPORT]);
     vi.advanceTimersByTime(PROXY_CREDENTIAL_REPORT_MS - 1_000);
     const reported = await exchangeInTunnel(laterTunnel, IN_TUNNEL);
 
-    expect(reports).toEqual([REVOKED_REPORT, REVOKED_REPORT]);
+    expect(reports).toEqual([REVOKED_REPORT, counted(REVOKED_REPORT, 1)]);
     expect(statusLine(silent)).toBe("HTTP/1.1 401 Unauthorized");
-    expect(silent.split("\r\n")).toContain("Connection: close");
     expect(bodyOf(silent)).toEqual(REVOKED_BODY);
     expect(undated(silent)).toBe(undated(reported));
     expect(silentTunnel.destroyed).toBe(true);
@@ -292,7 +307,7 @@ describe("a credential refused before its caller is admitted: reported at most o
     await startProxy({
       passConnect: [{ agent: "agent-a", entries: [{ host: PUBLIC, port: 443 }] }],
     });
-    const blind = await blindTunnel();
+    const blind = await connectBlind(`${PUBLIC}:443`);
     expect(blind.head).toBe(ESTABLISHED);
     revokeEveryToken();
 
@@ -339,5 +354,191 @@ describe("a credential refused before its caller is admitted: reported at most o
     expect(statusLine(first)).toBe("HTTP/1.1 503 Service Unavailable");
     expect(bodyOf(first)).toEqual({ error: ErrorCode.VAULT_LOCKED, message: "Vault is locked" });
     expect(undated(answers[1] as string)).toBe(undated(first));
+  });
+});
+
+/** Where a refused credential is made, and its answer as two of its kind compare: a request's but for node's `Date`, a CONNECT's whole. */
+interface Venue {
+  refuse: () => Promise<string>;
+  compared: (answer: string) => string;
+}
+
+const whole = (answer: string): string => answer;
+
+/** A refusal inside the next of `tunnels`, each opened before `forgeEveryToken`: its token refused `INVALID_TOKEN`. */
+const inTunnel = (tunnels: TLSSocket[]): Venue => ({
+  refuse: () => exchangeInTunnel(tunnels.shift() as TLSSocket, IN_TUNNEL),
+  compared: undated,
+});
+
+/** One refused credential at each of `venues` in turn inside one minute, then one at `next` once the minute ended: `next`'s two answers, as its venue compares them. */
+async function acrossTheMinute(venues: Record<string, Venue>, next: string): Promise<string[]> {
+  const venue = venues[next] as Venue;
+  const answers: string[] = [];
+  for (const [name, each] of Object.entries(venues)) {
+    const answer = await each.refuse();
+    if (name === next) answers.push(answer);
+  }
+  vi.advanceTimersByTime(PROXY_CREDENTIAL_REPORT_MS);
+  answers.push(await venue.refuse());
+  return answers.map(venue.compared);
+}
+
+describe("a refused credential's count: each of its code its minute marked silent, carried as unreported by that code's next report (§ 5.4)", () => {
+  it("three malformed headers in one minute are reported once, without a field; the first after the minute reports unreported: 2; each answer the first's byte for byte", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    await startProxy();
+
+    const answers = [await refused(MALFORMED)];
+    vi.advanceTimersByTime(1_000);
+    answers.push(await refused(MALFORMED), await refused(MALFORMED));
+    expect(reports).toEqual([MALFORMED_REPORT]);
+    vi.advanceTimersByTime(PROXY_CREDENTIAL_REPORT_MS - 1_000);
+    answers.push(await refused(MALFORMED));
+
+    expect(reports).toEqual([MALFORMED_REPORT, counted(MALFORMED_REPORT, 2)]);
+    const first = answers[0] as string;
+    expect(statusLine(first)).toBe("HTTP/1.1 401 Unauthorized");
+    expect(bodyOf(first)).toEqual(MALFORMED_BODY);
+    expect(answers.map(undated)).toEqual(answers.map(() => undated(first)));
+  });
+
+  it("the count starts again at each report: a refusal after a minute that kept none out reports no field; each answer the first's byte for byte", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    await startProxy();
+
+    const answers = [await refused(MALFORMED)];
+    vi.advanceTimersByTime(1_000);
+    answers.push(await refused(MALFORMED));
+    vi.advanceTimersByTime(PROXY_CREDENTIAL_REPORT_MS - 1_000);
+    answers.push(await refused(MALFORMED));
+    expect(reports).toEqual([MALFORMED_REPORT, counted(MALFORMED_REPORT, 1)]);
+    vi.advanceTimersByTime(PROXY_CREDENTIAL_REPORT_MS);
+    answers.push(await refused(MALFORMED));
+
+    expect(reports).toEqual([MALFORMED_REPORT, counted(MALFORMED_REPORT, 1), MALFORMED_REPORT]);
+    const first = answers[0] as string;
+    expect(answers.map(undated)).toEqual(answers.map(() => undated(first)));
+  });
+
+  it("a revoked token's count stands apart from a malformed header's: after the minute each code reports its own; each answer the first of its kind's byte for byte", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    await startProxy();
+
+    const malformed = [await refused(MALFORMED)];
+    const revoked = [await refused(`Bearer ${TOKENS.revoked}`)];
+    vi.advanceTimersByTime(1_000);
+    malformed.push(await refused(MALFORMED), await refused(MALFORMED));
+    revoked.push(await refused(`Bearer ${TOKENS.revoked}`));
+    expect(reports).toEqual([MALFORMED_REPORT, REVOKED_REPORT]);
+    vi.advanceTimersByTime(PROXY_CREDENTIAL_REPORT_MS - 1_000);
+    revoked.push(await refused(`Bearer ${TOKENS.revoked}`));
+    malformed.push(await refused(MALFORMED));
+
+    expect(reports).toEqual([
+      MALFORMED_REPORT,
+      REVOKED_REPORT,
+      counted(REVOKED_REPORT, 1),
+      counted(MALFORMED_REPORT, 2),
+    ]);
+    const [firstMalformed, firstRevoked] = [malformed[0] as string, revoked[0] as string];
+    expect(bodyOf(firstMalformed)).toEqual(MALFORMED_BODY);
+    expect(bodyOf(firstRevoked)).toEqual(REVOKED_BODY);
+    expect(malformed.map(undated)).toEqual(malformed.map(() => undated(firstMalformed)));
+    expect(revoked.map(undated)).toEqual(revoked.map(() => undated(firstRevoked)));
+  });
+
+  it("a missing credential's 407 after the minute, its code INVALID_TOKEN too, carries no count and leaves it: the malformed header after it reports unreported: 1", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    await startProxy();
+
+    await refused(MALFORMED);
+    vi.advanceTimersByTime(1_000);
+    await refused(MALFORMED);
+    vi.advanceTimersByTime(PROXY_CREDENTIAL_REPORT_MS - 1_000);
+    const missing = await refused();
+    await refused(MALFORMED);
+
+    expect(reports).toEqual([MALFORMED_REPORT, MISSING_REPORT, counted(MALFORMED_REPORT, 1)]);
+    expect(statusLine(missing)).toBe("HTTP/1.1 407 Proxy Authentication Required");
+  });
+
+  it("a blind tunnel whose re-check fails on its revoked token, inside the minute a revoked token spent, adds to no count: the revoked token after the minute reports no field, its answer the first's byte for byte", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    await startProxy({
+      passConnect: [{ agent: "agent-a", entries: [{ host: PUBLIC, port: 443 }] }],
+    });
+    const blind = await connectBlind(`${PUBLIC}:443`);
+    expect(blind.head).toBe(ESTABLISHED);
+    const answers = [await refused(`Bearer ${TOKENS.revoked}`)];
+    revokeEveryToken();
+
+    vi.advanceTimersByTime(PROXY_PASS_TUNNEL_RECHECK_MS + 1_000);
+    blind.socket.write("after-the-re-check");
+    await blind.closed;
+    expect(reports).toEqual([REVOKED_REPORT]);
+    vi.advanceTimersByTime(PROXY_CREDENTIAL_REPORT_MS - PROXY_PASS_TUNNEL_RECHECK_MS - 1_000);
+    answers.push(await refused(`Bearer ${TOKENS.revoked}`));
+
+    expect(double.verifyToken).toHaveBeenCalledTimes(4);
+    expect(reports).toEqual([REVOKED_REPORT, REVOKED_REPORT]);
+    expect(undated(answers[1] as string)).toBe(undated(answers[0] as string));
+  });
+
+  it.each(["a request", "a CONNECT", "a tunnel"])(
+    "a malformed header on a request and on a CONNECT on the TCP listener and a token refused INVALID_TOKEN inside a tunnel, in one minute, are one count: the next after the minute, on %s, reports unreported: 2, its answer its venue's first byte for byte (review focus 4)",
+    async (next) => {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      await startProxy();
+      const tunnels = [await interceptedTunnel(), await interceptedTunnel()];
+      clients.push(...tunnels);
+      forgeEveryToken();
+
+      const [first, again] = await acrossTheMinute(
+        {
+          "a request": { refuse: () => refused(MALFORMED), compared: undated },
+          "a CONNECT": { refuse: () => refusedConnect(MALFORMED), compared: whole },
+          "a tunnel": inTunnel(tunnels),
+        },
+        next,
+      );
+
+      expect(reports).toEqual([MALFORMED_REPORT, counted(MALFORMED_REPORT, 2)]);
+      expect(again).toBe(first);
+    },
+  );
+
+  // A proxy.sock exists on POSIX only: proxy.listen.test.ts holds its refusal on Windows.
+  describe.skipIf(process.platform === "win32")("on a consumer's socket (POSIX)", () => {
+    it.each(["the TCP listener", "a consumer's socket", "a tunnel"])(
+      "a malformed header on the TCP listener and on a consumer's socket and a token refused INVALID_TOKEN inside a tunnel, in one minute, are one count: the next after the minute, on %s, reports unreported: 2, its answer its venue's first byte for byte (review focus 4)",
+      async (next) => {
+        const dir = mkdtempSync(join(tmpdir(), "harpoc-count-sock-"));
+        try {
+          vi.useFakeTimers({ toFake: ["performance"] });
+          await startProxy();
+          const path = join(dir, "proxy.sock");
+          await proxy.listenSocket(path);
+          const tunnels = [await interceptedTunnel(), await interceptedTunnel()];
+          clients.push(...tunnels);
+          forgeEveryToken();
+
+          const [first, again] = await acrossTheMinute(
+            {
+              "the TCP listener": { refuse: () => refused(MALFORMED), compared: undated },
+              "a consumer's socket": { refuse: () => refused(MALFORMED, path), compared: undated },
+              "a tunnel": inTunnel(tunnels),
+            },
+            next,
+          );
+
+          expect(reports).toEqual([MALFORMED_REPORT, counted(MALFORMED_REPORT, 2)]);
+          expect(again).toBe(first);
+        } finally {
+          await proxy.close();
+          rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        }
+      },
+    );
   });
 });

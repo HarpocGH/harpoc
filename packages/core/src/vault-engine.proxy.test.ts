@@ -2,11 +2,12 @@ import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CallerContext, Permission } from "@harpoc/shared";
+import type { CallerContext, Permission, ProxyTrustedBy } from "@harpoc/shared";
 import {
   AuditEventType,
   ErrorCode,
   injectionPolicyInputSchema,
+  proxySocketCaller,
   SecretStatus,
   SecretType,
   VaultError,
@@ -95,6 +96,15 @@ function throwingField<T extends object>(base: T, field: string): T {
     get: () => {
       throw new Error(`the ${field} getter failed`);
     },
+  });
+}
+
+/** A copy of `base` whose `trusted_by` answers `first` at its first read and `after` at every read after. */
+function shiftingWay(base: CallerContext, first: string, after: string): CallerContext {
+  let reads = 0;
+  return Object.defineProperty({ ...base }, "trusted_by", {
+    enumerable: true,
+    get: () => (reads++ === 0 ? first : after),
   });
 }
 
@@ -814,6 +824,68 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
     );
 
     expect(err.message).toBe(MALFORMED_TARGET);
+    expect(nonReadAuditCount(engine)).toBe(before);
+  });
+
+  it("refuses a tokenless caller whose trusted_by getter throws INVALID_INPUT with the malformed target's text, unaudited", async () => {
+    const before = nonReadAuditCount(engine);
+
+    const err = await expectVaultError(
+      () =>
+        engine.resolveForProxy(
+          HANDLE,
+          throwingField(proxySocketCaller("alice", ["gh"], "uid"), "trusted_by"),
+          TARGET,
+        ),
+      ErrorCode.INVALID_INPUT,
+    );
+
+    expect(err.message).toBe(MALFORMED_TARGET);
+    expect(nonReadAuditCount(engine)).toBe(before);
+  });
+
+  it('serves a tokenless caller whose way reads "uid" first and "tcp" after as the first read judged, its row holding "uid" or no way, never "tcp"', async () => {
+    const caller = shiftingWay(proxySocketCaller("alice", ["gh"], "uid"), "uid", "tcp");
+
+    const lease = await engine.resolveForProxy(HANDLE, caller, TARGET);
+    lease.complete({ status: 200, sanitized: false });
+
+    const rows = useRows(secretId);
+    expect(rows).toHaveLength(1);
+    const { trusted_by: way, ...detail } = rows[0]?.detail ?? ({} as Record<string, unknown>);
+    expect(detail).toEqual({
+      context: "proxy",
+      method: "GET",
+      origin: "https://api.github.com",
+      path: "/user",
+      status: 200,
+      interface: "proxy",
+      tokenless: true,
+    });
+    expect([undefined, "uid"]).toContain(way);
+  });
+
+  it.each([
+    {
+      way: 'reads "tcp" first and "uid" after',
+      caller: () => shiftingWay(proxySocketCaller("alice", ["gh"], "uid"), "tcp", "uid"),
+    },
+    {
+      way: "is the number 7",
+      caller: (): CallerContext => ({
+        ...proxySocketCaller("alice", ["gh"], "uid"),
+        trusted_by: 7 as unknown as ProxyTrustedBy,
+      }),
+    },
+  ])("refuses a tokenless caller whose way $way INVALID_INPUT, unaudited", async ({ caller }) => {
+    const before = nonReadAuditCount(engine);
+
+    const err = await expectVaultError(
+      () => engine.resolveForProxy(HANDLE, caller(), TARGET),
+      ErrorCode.INVALID_INPUT,
+    );
+
+    expect(err.message).toBe("resolveForProxy needs a trusted socket's caller");
     expect(nonReadAuditCount(engine)).toBe(before);
   });
 });

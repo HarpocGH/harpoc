@@ -3,6 +3,7 @@ import type {
   CallerContext,
   ErrorCode,
   ProxyConnectDenial,
+  ProxyTrustedBy,
   ScopeRefusalReason,
   ServerTransport,
   VaultApiToken,
@@ -57,10 +58,12 @@ export interface ProxyServed {
   handle?: string;
   /** The caller was served without a token. */
   tokenless: boolean;
+  /** The way a caller served without a token came in: with `tokenless: true` alone. */
+  trustedBy?: ProxyTrustedBy;
 }
 
-/** Which limit a `429` met: the handle's bucket, the pass bucket, the blind tunnels' cap, or the refusal budget at its trip. */
-export type ProxyLimit = "secret" | "pass" | "tunnels" | "refusals";
+/** Which limit a `429` met: the handle's bucket, the pass bucket, the blind tunnels' cap, the intercepted tunnels' cap, or the refusal budget at its trip. */
+export type ProxyLimit = "secret" | "pass" | "tunnels" | "intercepted" | "refusals";
 
 /**
  * What a refusal's report names beside its error and status, for the daemon's
@@ -68,12 +71,14 @@ export type ProxyLimit = "secret" | "pass" | "tunnels" | "refusals";
  * header or a body.
  */
 export interface ProxyReported {
-  /** `CONNECT <host>:<port>` or `<METHOD> <origin>`, cut at `MAX_PROXY_REFUSAL_OPERATION_CHARS`: once the target has parsed and its host is one a CONNECT line can name. */
+  /** `CONNECT <host>:<port>` or `<METHOD> <origin>` — a denied request's under its host as judged, its trailing dots dropped —, cut at `MAX_PROXY_REFUSAL_OPERATION_CHARS`: once the target has parsed and its host is one a CONNECT line can name. */
   operation?: string;
   /** The caller's id where `agentNameSchema` takes it, `null` where it does not: once a caller is admitted. */
   principal?: string | null;
   /** The caller was admitted without a token: with `principal`. */
   tokenless?: boolean;
+  /** The way a caller admitted without a token came in: with `tokenless: true` alone. */
+  trustedBy?: ProxyTrustedBy;
   /** The one placeholder's handle, cut at `MAX_PROXY_REFUSAL_OPERATION_CHARS`. */
   handle?: string;
   /** On a `429` of a limit and on the refusal budget's trip. */
@@ -82,6 +87,8 @@ export interface ProxyReported {
   reason?: ProxyConnectDenial;
   /** The uid the kernel named for a `407` under the uid rule, `null` where it named none. */
   uid?: number | null;
+  /** How many credentials of its code were refused unreported since that code's last report: on a refused credential's report alone, where above 0. */
+  unreported?: number;
 }
 
 /** What the proxy carries without a secret: its caller and its `proxy.pass` operation. */

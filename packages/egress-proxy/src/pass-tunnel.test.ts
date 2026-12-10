@@ -71,7 +71,7 @@ describe("dialPass — the addresses the floor validated, tried in turn within t
     for (const each of attempts) each.socket.destroy();
   });
 
-  it("the first address refusing, the second is dialled at once and kept", async () => {
+  it("the first address refusing, the second is dialled at once and kept, with exactly one error listener: an error on it then destroys it, leaves the client open and leaves nothing unhandled", async () => {
     const { result } = dial(ADDRESSES.slice(0, 2));
     expect(addresses()).toEqual(ADDRESSES.slice(0, 1));
 
@@ -83,6 +83,35 @@ describe("dialPass — the addresses the floor validated, tried in turn within t
     expect(attempts.every((each) => each.port === PORT)).toBe(true);
     expect(attempt(0).destroyed).toBe(true);
     expect(attempt(1).destroyed).toBe(false);
+    expect(attempt(1).listenerCount("error")).toBe(1);
+
+    const uncaught: unknown[] = [];
+    const onUncaught = (err: unknown): void => {
+      uncaught.push(err);
+    };
+    process.on("uncaughtException", onUncaught);
+    try {
+      process.nextTick(() => attempt(1).emit("error", failure("ECONNRESET")));
+      await flushed();
+    } finally {
+      process.off("uncaughtException", onUncaught);
+    }
+    expect(uncaught).toEqual([]);
+    expect(attempt(1).destroyed).toBe(true);
+    expect(client.destroyed).toBe(false);
+  });
+
+  it("the winners of two dials keep one and the same error listener: a function that holds nothing of its dial", async () => {
+    const first = dial(ADDRESSES.slice(0, 1));
+    attempt(0).emit("connect");
+    const second = dial(ADDRESSES.slice(1, 2));
+    attempt(1).emit("connect");
+
+    expect(upstreamOf(await first.result)).toBe(attempt(0));
+    expect(upstreamOf(await second.result)).toBe(attempt(1));
+    expect(attempt(0).listeners("error")).toHaveLength(1);
+    expect(attempt(1).listeners("error")).toHaveLength(1);
+    expect(attempt(1).listeners("error")[0]).toBe(attempt(0).listeners("error")[0]);
   });
 
   it("the first silent, the second starts PROXY_PASS_DIAL_STAGGER_MS after it and not before; the second connects and is kept, the first's socket destroyed", async () => {
@@ -183,17 +212,11 @@ describe("passFloor — every address judged, the first MAX_PROXY_PASS_DIAL_ADDR
     expect(lookup).toHaveBeenCalledTimes(1);
   });
 
-  it.each([["a non-global address core's floor leaves public, 100.64.0.1", "100.64.0.1"]])(
-    "%s as the sixth of six refuses them all: SSRF_BLOCKED",
-    async (_title, address) => {
-      answers = [...ADDRESSES.slice(0, 5), address];
+  it("a non-global address core's floor leaves public, 100.64.0.1 as the sixth of six refuses them all: SSRF_BLOCKED", async () => {
+    answers = [...ADDRESSES.slice(0, 5), "100.64.0.1"];
 
-      await expectVaultError(
-        () => passFloor(new URL("https://six.example")),
-        ErrorCode.SSRF_BLOCKED,
-      );
-    },
-  );
+    await expectVaultError(() => passFloor(new URL("https://six.example")), ErrorCode.SSRF_BLOCKED);
+  });
 
   it.each([
     ["2001::/32", "2001::1"],

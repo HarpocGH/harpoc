@@ -3,6 +3,7 @@ import type {
   AuditVisibilityScope,
   CallerContext,
   Permission,
+  ProxyTrustedBy,
   VaultApiToken,
 } from "./types.js";
 import { TokenPrincipalType } from "./types.js";
@@ -82,20 +83,31 @@ export function agentSocketCaller(consumer: string): CallerContext {
   };
 }
 
+/** Whether a value is one of the two ways: a hand-built caller's or a hook's field is no proof of its type. */
+export function isProxyTrustedBy(value: unknown): value is ProxyTrustedBy {
+  return value === "socket" || value === "uid";
+}
+
 /**
- * The caller of a consumer's trusted proxy socket: the registered agent the
- * consumer directory is named for, without a token, on the interface `proxy`,
- * holding a copy of the secret-name patterns the administrator opted in. An
- * agent-type principal without `admin_scope`, so every per-secret grant
- * applies; no project and no socket peer. The only caller marked `tokenless`.
+ * The caller the egress proxy serves without a token, on a consumer's trusted
+ * socket or under a declared uid: the registered agent the consumer names, on
+ * the interface `proxy`, holding a copy of the secret-name patterns the
+ * administrator opted in and the way it came in (`trusted_by`). An agent-type
+ * principal without `admin_scope`, so every per-secret grant applies; no
+ * project and no socket peer. The only caller marked `tokenless`.
  */
-export function proxySocketCaller(consumer: string, secrets: readonly string[]): CallerContext {
+export function proxySocketCaller(
+  consumer: string,
+  secrets: readonly string[],
+  by: ProxyTrustedBy,
+): CallerContext {
   return {
     principal_type: TokenPrincipalType.AGENT,
     principal_id: consumer,
     secrets: [...secrets],
     interface: "proxy",
     tokenless: true,
+    trusted_by: by,
   };
 }
 

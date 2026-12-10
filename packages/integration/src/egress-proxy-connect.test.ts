@@ -62,9 +62,10 @@ const BROKERED_SECRET = "brokered-cred";
 const BROKERED_VALUE = "egress-connect-brokered-pw-71c4";
 // A documentation address (RFC 5737, TEST-NET-3): the floor admits it and nothing answers on it.
 const BLIND_HOST = "203.0.113.5";
+const BLIND_HOST_PATTERN = BLIND_HOST.replaceAll(".", "\\.");
 const BLIND_OPERATION = `CONNECT ${BLIND_HOST}:443`;
 const BROKERED_LINE = new RegExp(
-  `^\\[harpoc\\] egress proxy: PROXY_CONNECT_DENIED CONNECT 203\\.0\\.113\\.5:443 principal=${AGENT} reason=brokered\\r?$`,
+  `^\\[harpoc\\] egress proxy: PROXY_CONNECT_DENIED CONNECT ${BLIND_HOST_PATTERN}:443 principal=${AGENT} reason=brokered\\r?$`,
   "m",
 );
 // A name of the reserved .invalid TLD (RFC 6761) that no hosts entry admits: refused as deny, or
@@ -110,6 +111,7 @@ const PRIVATE_KEY_NEEDLES = [
 ];
 
 interface AuditRow {
+  id: number;
   event_type: string;
   secret_id: string | null;
   principal_id: string | null;
@@ -573,7 +575,9 @@ describe.skipIf(GIT === null)(
         const body = JSON.parse(answer.body) as { error: string; message: string };
         expect(body.error).toBe(ErrorCode.PROXY_UPSTREAM_FAILED);
         expect(body.message).toMatch(
-          /^Egress proxy upstream request failed(?: \([a-z]+\))?: https:\/\/203\.0\.113\.5$/,
+          new RegExp(
+            `^Egress proxy upstream request failed(?: \\([a-z]+\\))?: https://${BLIND_HOST_PATTERN}$`,
+          ),
         );
         const passes = await blindRows(AuditEventType.PROXY_PASS);
         expect(passes).toHaveLength(1);
@@ -591,11 +595,16 @@ describe.skipIf(GIT === null)(
     describe("before a CA is enrolled, with a blind-tunnel spec for the agent that denies a name", () => {
       let daemon: CliServer | undefined;
       let proxyPort = 0;
+      let lastStartBefore = 0;
 
       const deniedRows = async (event: string): Promise<AuditRow[]> =>
         (await auditRows(event)).filter((r) => r.detail?.["operation"] === DENIED_OPERATION);
 
       beforeAll(async () => {
+        lastStartBefore = Math.max(
+          0,
+          ...(await auditRows(AuditEventType.SERVER_START)).map((r) => r.id),
+        );
         const started = await startDaemon(false, BLIND_READY, [
           "--proxy-pass-connect",
           `agent=${AGENT},hosts=${BLIND_HOST},deny=${DENIED_HOST}`,
@@ -639,7 +648,10 @@ describe.skipIf(GIT === null)(
 
       it("the proxy's TCP listener's server.start row holds the spec as pass_connect, its hosts entry with the port and its deny entry as written", async () => {
         const rows = (await auditRows(AuditEventType.SERVER_START)).filter(
-          (r) => r.detail?.["transport"] === "proxy" && r.detail?.["port"] === proxyPort,
+          (r) =>
+            r.id > lastStartBefore &&
+            r.detail?.["transport"] === "proxy" &&
+            r.detail?.["port"] === proxyPort,
         );
         expect(rows).toHaveLength(1);
         expect(rows[0]?.detail?.["pass_connect"]).toStrictEqual([

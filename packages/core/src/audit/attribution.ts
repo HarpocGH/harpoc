@@ -1,5 +1,5 @@
-import type { AccessInterface, CallerContext, PrincipalType } from "@harpoc/shared";
-import { ErrorCode, VaultError } from "@harpoc/shared";
+import type { AccessInterface, CallerContext, PrincipalType, ProxyTrustedBy } from "@harpoc/shared";
+import { ErrorCode, isProxyTrustedBy, VaultError } from "@harpoc/shared";
 import type { AuditLogOptions } from "./audit-logger.js";
 
 export interface UseMark {
@@ -24,6 +24,8 @@ export interface AuditAttribution {
   remote_address?: string;
   /** Carried from a tokenless caller (`proxySocketCaller`) into the encrypted detail. */
   tokenless?: true;
+  /** Beside `tokenless` only: the way the caller came in, written right after the mark. */
+  trusted_by?: ProxyTrustedBy;
   use?: UseMark;
 }
 
@@ -43,7 +45,11 @@ export function attributionFromCaller(
     attribution.principal_id = caller.principal_id;
     if (caller.interface) attribution.interface = caller.interface;
     if (caller.remote_address) attribution.remote_address = caller.remote_address;
-    if (caller.tokenless) attribution.tokenless = true;
+    if (caller.tokenless) {
+      attribution.tokenless = true;
+      const by = caller.trusted_by;
+      if (isProxyTrustedBy(by)) attribution.trusted_by = by;
+    }
   }
   if (sessionId) attribution.session_id = sessionId;
   return attribution;
@@ -53,11 +59,16 @@ export function attributionFromCaller(
  * Interface tag for the encrypted detail of a caller-attributed engine row —
  * the engine's own audit sites stamp the principal columns directly and add
  * only this to their detail ("through which interface", ch4 §4.3.4), with
- * `tokenless: true` where the caller carries it.
+ * `tokenless: true` where the caller carries it and, after it, the way it came
+ * in where that is one of the two.
  */
 export function callerInterfaceDetail(caller: CallerContext | undefined): Record<string, unknown> {
   const detail: Record<string, unknown> = caller?.interface ? { interface: caller.interface } : {};
-  if (caller?.tokenless) detail.tokenless = true;
+  if (caller?.tokenless) {
+    detail.tokenless = true;
+    const by = caller.trusted_by;
+    if (isProxyTrustedBy(by)) detail.trusted_by = by;
+  }
   return detail;
 }
 
@@ -81,9 +92,9 @@ export function callerColumns(
 
 /**
  * Merge an attribution into an audit entry: principal, session and peer land
- * in the plaintext columns (covered by the row-chain HMAC), the interface and
- * the tokenless mark in the encrypted detail — ch4 §4.3.4 keeps the plaintext
- * envelope minimal.
+ * in the plaintext columns (covered by the row-chain HMAC), the interface, the
+ * tokenless mark and the caller's way in the encrypted detail — ch4 §4.3.4
+ * keeps the plaintext envelope minimal.
  */
 export function withAttribution(
   options: AuditLogOptions,
@@ -102,7 +113,14 @@ export function withAttribution(
       interface: attribution.interface,
     };
   }
-  if (attribution.tokenless) merged.detail = { ...(merged.detail ?? {}), tokenless: true };
+  if (attribution.tokenless) {
+    const by = attribution.trusted_by;
+    merged.detail = {
+      ...(merged.detail ?? {}),
+      tokenless: true,
+      ...(isProxyTrustedBy(by) ? { trusted_by: by } : {}),
+    };
+  }
   return merged;
 }
 

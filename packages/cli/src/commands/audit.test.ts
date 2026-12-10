@@ -246,6 +246,41 @@ describe("audit --until, --principal and --failed", () => {
   });
 });
 
+describe("audit --since and --until at the epoch", () => {
+  let spies: CliSpies;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    spies = spyCli();
+  });
+
+  afterEach(() => {
+    spies.restore();
+  });
+
+  const EPOCH = "1970-01-01T00:00:00Z";
+
+  it("--until 1970-01-01T00:00:00Z hands the engine 0, to the listing and to the count", async () => {
+    await expect(run(["--until", EPOCH, "--json"])).resolves.toBeUndefined();
+    await expect(run(["--count", "--until", EPOCH, "--json"])).resolves.toBeUndefined();
+
+    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(mockEngine.queryAudit.mock.calls).toEqual([
+      [{ until: 0, limit: 50 }, undefined, undefined],
+    ]);
+    expect(mockEngine.countAudit.mock.calls).toEqual([[{ until: 0 }, undefined, undefined]]);
+  });
+
+  it("--since and --until both at 1970-01-01T00:00:00Z hand the engine 0 for both", async () => {
+    await expect(run(["--since", EPOCH, "--until", EPOCH, "--json"])).resolves.toBeUndefined();
+
+    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(mockEngine.queryAudit.mock.calls).toEqual([
+      [{ since: 0, until: 0, limit: 50 }, undefined, undefined],
+    ]);
+  });
+});
+
 /** A table line's cells: printTable pads every cell, so two or more spaces separate them. */
 const tableCells = (line: string): string[] => line.trim().split(/\s{2,}/);
 
@@ -614,6 +649,18 @@ const FILTER_REFUSALS = [
     option: "--until",
     typed: "",
     message: "--until must be a valid date (e.g. 2026-07-01 or 2026-07-01T12:00:00Z)",
+  },
+  {
+    kind: "early",
+    option: "--since",
+    typed: "1969-12-31T23:59:59.999Z",
+    message: "--since must not be earlier than 1970-01-01T00:00:00Z",
+  },
+  {
+    kind: "early",
+    option: "--until",
+    typed: "1969-12-31T23:59:59.999Z",
+    message: "--until must not be earlier than 1970-01-01T00:00:00Z",
   },
   {
     kind: "typeless",

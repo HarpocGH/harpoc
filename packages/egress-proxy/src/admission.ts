@@ -93,7 +93,7 @@ export interface Admission {
     connect?: Socket,
   ) => Promise<Authenticated | Refusal>;
   tunnelled: (tunnel: Tunnel) => Authenticated | Refusal;
-  /** A refused credential whose code's minute is spent, marked silent; any other refusal as it is. A call that hands a refused credential back unsilenced spends its code's minute. */
+  /** A refused credential whose code's minute is spent, marked silent and counted; any other refusal as it is. A call that hands a refused credential back unsilenced spends its code's minute and carries the count of its code since its last report as `unreported`, where above 0. */
   bounded: (refusal: Refusal) => Refusal;
 }
 
@@ -110,14 +110,16 @@ export function createAdmission({
   const refusedCredentials = new WeakSet<Refusal>();
   /** Each code of a refused credential at its last report, on `performance.now()`. */
   const credentialReportedAt = new Map<ErrorCode, number>();
+  /** Each code's refused credentials marked silent since its last report. */
+  const credentialUnreported = new Map<ErrorCode, number>();
 
   /**
    * A credential refused before its caller is admitted — a malformed header,
    * a token `verify` refuses for one of `CREDENTIAL_CODES` — marked where it
-   * is made; its minute is spent only where it is about to be reported
-   * (`bounded`), never here: a blind tunnel's re-check goes through `verify`
-   * and reports nothing. The missing credential's `407`, which carries
-   * `INVALID_TOKEN` too, is none.
+   * is made; its minute is spent, and a silenced one counted, only where it is
+   * about to be reported (`bounded`), never here: a blind tunnel's re-check
+   * goes through `verify` and reports and counts nothing. The missing
+   * credential's `407`, which carries `INVALID_TOKEN` too, is none.
    */
   function credentialRefused(refusal: Refusal): Refusal {
     refusedCredentials.add(refusal);
@@ -129,10 +131,14 @@ export function createAdmission({
     const code = refusal.error.code;
     const now = performance.now();
     const reportedAt = credentialReportedAt.get(code);
+    const unreported = credentialUnreported.get(code) ?? 0;
     if (reportedAt === undefined || now - reportedAt >= PROXY_CREDENTIAL_REPORT_MS) {
       credentialReportedAt.set(code, now);
-      return refusal;
+      credentialUnreported.delete(code);
+      if (unreported === 0) return refusal;
+      return { ...refusal, fields: { ...refusal.fields, unreported } };
     }
+    credentialUnreported.set(code, unreported + 1);
     return { ...refusal, silent: true };
   }
 
@@ -186,7 +192,7 @@ export function createAdmission({
   }
 
   function served(trusted: TrustedConsumer): ConsumerAuthenticated {
-    return { caller: proxySocketCaller(trusted.consumer, trusted.secrets), trusted };
+    return { caller: proxySocketCaller(trusted.consumer, trusted.secrets, trusted.by), trusted };
   }
 
   /**

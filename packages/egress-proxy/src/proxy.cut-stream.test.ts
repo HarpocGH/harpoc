@@ -21,7 +21,9 @@ import {
 } from "./__fixtures__/upstream-server.js";
 import type { UpstreamFixture } from "./__fixtures__/upstream-server.js";
 
-const IDLE_LIMIT_MS = 1_000;
+const IDLE_LIMIT_MS = 1_500;
+/** undici's fast timer ticks every 499 ms and dates a timer's start back to the tick before: its idle limit can fire up to a tick early, counted from the request's start. */
+const UNDICI_TICK_MS = 499;
 const FIRST_CHUNK = "data: one\n\n";
 const MARKER = "[REDACTED]";
 const ORIGIN_HOST_VALUE = "127.0.0.1";
@@ -160,7 +162,9 @@ describe("a brokered body the upstream cuts after its head", () => {
     expect(reply.status).toBe(200);
     expect(reply.body).toBe(FIRST_CHUNK);
     expect(reply.complete).toBe(false);
-    expect(reply.elapsedMs).toBeGreaterThanOrEqual(IDLE_LIMIT_MS);
+    expect(reply.elapsedMs).toBeGreaterThanOrEqual(
+      UNDICI_TICK_MS * (Math.ceil(IDLE_LIMIT_MS / UNDICI_TICK_MS) - 1),
+    );
     expect(double.leases[0]?.complete.mock.calls).toEqual([
       [{ status: 200, error: "PROXY_UPSTREAM_FAILED", sanitized: false }],
     ]);
@@ -259,13 +263,18 @@ describe.skipIf(!CAN_SET_DEFAULT_CA)(
 describe("a body the upstream does not cut keeps today's outcome", () => {
   it("the client hangs up mid-body: the lease completes { status: 200, sanitized: false }, onError is not called", async () => {
     holdAfterFirstChunk();
+    const lease = recordingLease();
+    double.resolveForProxy.mockResolvedValueOnce(lease);
+    const completed = new Promise<void>((resolve) => {
+      lease.complete.mockImplementation(() => resolve());
+    });
 
     const reply = await streamThroughProxy(BROKERED, (req) => req.destroy());
-    await vi.waitFor(() => expect(double.leases[0]?.complete).toHaveBeenCalled());
+    await completed;
     await proxy.close();
 
     expect(reply.body).toBe(FIRST_CHUNK);
-    expect(double.leases[0]?.complete.mock.calls).toEqual([[{ status: 200, sanitized: false }]]);
+    expect(lease.complete.mock.calls).toEqual([[{ status: 200, sanitized: false }]]);
     expect(reported).toEqual([]);
   });
 

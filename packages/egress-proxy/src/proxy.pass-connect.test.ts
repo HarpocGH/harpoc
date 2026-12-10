@@ -37,6 +37,9 @@ import {
   rawProxyExchangeEnding,
 } from "./__fixtures__/proxy-client.js";
 import { interfaceTable } from "./__fixtures__/interface-table.js";
+import { stubPlatform } from "./__fixtures__/platform.js";
+import { connectClients, connectText, emitted, fields } from "./__fixtures__/tunnel-client.js";
+import type { Blind } from "./__fixtures__/tunnel-client.js";
 import { deadPort } from "./__fixtures__/upstream-server.js";
 
 vi.mock("node:net", async (importOriginal) => {
@@ -60,6 +63,7 @@ const realOs = await vi.importActual<typeof import("node:os")>("node:os");
 const realPassTunnels =
   await vi.importActual<typeof import("./pass-tunnel.js")>("./pass-tunnel.js");
 
+const REAL_PLATFORM = process.platform;
 const AGENT = "agent-a";
 const OTHER_AGENT = "agent-b";
 const CONSUMER = "agent1";
@@ -106,7 +110,7 @@ const TOKEN_CALLER = {
   interface: "proxy",
   remote_address: "127.0.0.1",
 };
-const TRUSTED = proxySocketCaller(CONSUMER, PATTERNS);
+const TRUSTED = proxySocketCaller(CONSUMER, PATTERNS, "uid");
 /** What a report names of the token caller, `CONNECT <authority>` its operation. */
 const reportedFor = (authority: string): ProxyReported => ({
   operation: `CONNECT ${authority}`,
@@ -310,83 +314,15 @@ async function startTokenless(extra: Partial<EgressProxyOptions> = {}): Promise<
     passConnect: [spec([[NAME, 443]]), spec([[NAME, 443]], CONSUMER)],
     ...extra,
   });
-  const platform = Object.getOwnPropertyDescriptor(process, "platform") as PropertyDescriptor;
-  Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+  stubPlatform("linux");
   try {
     proxy.trustPeerUid(UID, CONSUMER, PATTERNS);
   } finally {
-    Object.defineProperty(process, "platform", platform);
+    stubPlatform(REAL_PLATFORM);
   }
 }
 
-const fields = (token: string = TOKENS.use): string[] => [`Proxy-Authorization: Bearer ${token}`];
-
-const connectText = (authority: string, lines: string[] = fields()): string =>
-  `CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n${lines.map((line) => `${line}\r\n`).join("")}\r\n`;
-
-interface Blind {
-  /** The proxy's answer to the CONNECT: its status line and fields, up to the blank line. */
-  head: string;
-  socket: Socket;
-  /** Every byte the proxy sent after the head, so far, as latin1. */
-  read(): string;
-  closed: Promise<void>;
-}
-
-/** A CONNECT written by hand, `early` in its own write; resolves with the answer's head and the raw socket, which stays open. */
-function connectBlind(
-  authority: string,
-  options: { fields?: string[]; early?: string } = {},
-): Promise<Blind> {
-  return new Promise((resolve, reject) => {
-    const socket = real.connect(port, "127.0.0.1");
-    clients.push(socket);
-    socket.setTimeout(PROXY_CLIENT_TIMEOUT_MS, () => socket.destroy());
-    socket.on("error", () => undefined);
-    const closed = new Promise<void>((done) => socket.once("close", () => done()));
-    let buffered = Buffer.alloc(0);
-    let head: string | undefined;
-    socket.on("data", (chunk: Buffer) => {
-      buffered = Buffer.concat([buffered, chunk]);
-      if (head !== undefined) return;
-      const end = buffered.indexOf("\r\n\r\n");
-      if (end === -1) return;
-      head = buffered.subarray(0, end).toString("latin1");
-      buffered = buffered.subarray(end + 4);
-      resolve({ head, socket, read: () => buffered.toString("latin1"), closed });
-    });
-    socket.once("close", () => {
-      if (head === undefined) reject(new Error("the proxy closed before answering the CONNECT"));
-    });
-    socket.write(connectText(authority, options.fields ?? fields()) + (options.early ?? ""));
-  });
-}
-
-/** A refused CONNECT: its status line, its fields and its JSON body, once the proxy closed; a tunnel opened instead is closed at once, its body empty. */
-async function refusedConnect(
-  authority: string,
-  lines: string[] = fields(),
-): Promise<{ lines: string[]; body: { error: string; message: string } }> {
-  const blind = await connectBlind(authority, { fields: lines });
-  if (blind.head === ESTABLISHED) {
-    blind.socket.destroy();
-    return { lines: [blind.head], body: { error: "", message: "" } };
-  }
-  await blind.closed;
-  return {
-    lines: blind.head.split("\r\n"),
-    body: JSON.parse(Buffer.from(blind.read(), "latin1").toString("utf8")) as {
-      error: string;
-      message: string;
-    },
-  };
-}
-
-/** Settles once `socket` has emitted `event`, at once where it already has. */
-function emitted(socket: Socket, event: "end" | "close"): Promise<void> {
-  if (event === "end" ? socket.readableEnded : socket.destroyed) return Promise.resolve();
-  return new Promise((resolve) => socket.once(event, () => resolve()));
-}
+const { connectBlind, refusedConnect } = connectClients({ port: () => port, clients });
 
 /** Every lookup waits until `until` settles; the promise settles when the first has begun. */
 function holdLookups(until: () => Promise<unknown>): Promise<void> {
@@ -581,7 +517,7 @@ describe("blind tunnels — a CONNECT outside the CA's names that the caller's s
     ]);
   });
 
-  it("a tokenless consumer's blind tunnel is served as tokenless, its principal the consumer", async () => {
+  it("a tokenless consumer's blind tunnel is served as tokenless, its principal the consumer, the way it came in its uid", async () => {
     await startTokenless();
 
     const blind = await connectBlind(`${NAME}:443`, { fields: [] });
@@ -594,6 +530,7 @@ describe("blind tunnels — a CONNECT outside the CA's names that the caller's s
         status: 200,
         principal: CONSUMER,
         tokenless: true,
+        trustedBy: "uid",
       },
     ]);
   });
@@ -1133,11 +1070,12 @@ describe("blind tunnels — a host a secret of the caller is brokered for is nev
       ]);
       expect(charge).toHaveBeenCalledTimes(1);
       expect(errors).toEqual([[ErrorCode.PROXY_CONNECT_DENIED, 403]]);
-      expect(named).toEqual([
+      expect(named).toStrictEqual([
         {
           operation: `CONNECT ${NAME}:443`,
           principal: kind === "token" ? AGENT : CONSUMER,
           tokenless: kind === "tokenless",
+          ...(kind === "tokenless" ? { trustedBy: "uid" } : {}),
           reason: "brokered",
         },
       ]);
@@ -1810,32 +1748,6 @@ describe("blind tunnels — a client that leaves while its floor or its upstream
       }
     },
   );
-
-  it("a client that resets after its place is reserved and before the engine answers gets no 200: its place is freed, no row is written once the reset is seen, nothing reported, no unhandled error, and the next CONNECTs are served", async () => {
-    await startTokenless();
-    const client = rawProxyConnection(port);
-    double.proxyBrokersAuthority.mockImplementationOnce(() => {
-      client.socket.resetAndDestroy();
-      return false;
-    });
-    const lookingUp = holdLookups(() =>
-      Promise.race([emitted(proxySide as Socket, "close"), emitted(proxySide as Socket, "end")]),
-    );
-
-    client.socket.write(connectText(`${NAME}:443`, []));
-    await lookingUp;
-    expect(double.proxyBrokersAuthority).toHaveBeenCalledTimes(1);
-
-    expect(await client.answer).toBe("");
-    await until(() => proxySide?.destroyed === true);
-    await flushed();
-    expect(dials).toEqual([]);
-    expect(double.auditProxyPass).not.toHaveBeenCalled();
-    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
-    expect(errors).toEqual([]);
-    lookupHold = async () => undefined;
-    await expectCapFree([]);
-  });
 });
 
 describe("the hold's mark: PROXY_CONNECT_HOLD_BYTES on every platform, the bytes read with the CONNECT counted", () => {

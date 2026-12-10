@@ -4,15 +4,20 @@ import { isIP } from "node:net";
 import type { Socket } from "node:net";
 import { TLSSocket } from "node:tls";
 import type { SecureContext } from "node:tls";
-import { PROXY_CONNECT_HOLD_BYTES } from "@harpoc/shared";
-import type { VaultError } from "@harpoc/shared";
+import {
+  ErrorCode,
+  PROXY_CONNECT_HOLD_BYTES,
+  PROXY_TUNNEL_KEEP_ALIVE_MARGIN_MS,
+  VaultError,
+} from "@harpoc/shared";
+import type { ProxyTrustedBy } from "@harpoc/shared";
 import type { ParsedTarget, TargetParse } from "./upstream.js";
 
 /** The consumer a request without `Proxy-Authorization` is served as — a trusted socket's or a trusted uid's —, its secret-name patterns and the way it came in. */
 export interface TrustedConsumer {
   consumer: string;
   secrets: readonly string[];
-  by: "socket" | "uid";
+  by: ProxyTrustedBy;
 }
 
 /** One CONNECT tunnel: where it leads and who opened it — a token or a consumer, exactly one. */
@@ -129,6 +134,15 @@ export function connectReply(
   );
 }
 
+/** The refusal at a cap of `cap` open intercepted tunnels: `retry-after: 1`. */
+export function interceptTunnelLimit(cap: number): VaultError {
+  return new VaultError(
+    ErrorCode.RATE_LIMIT_EXCEEDED,
+    `Intercepted tunnel limit exceeded: ${cap} open tunnels per principal`,
+    { retry_after_ms: 1_000 },
+  );
+}
+
 export interface HeldConnect {
   /** Stop reading: the CONNECT's `head` and every byte read behind it, in order — what the tunnel reads first. */
   release(): Buffer;
@@ -170,6 +184,8 @@ export interface TunnelHost {
   open(socket: Socket, head: Buffer, tunnel: Tunnel, context: SecureContext): void;
   /** The tunnel a request arrived on (keyed on `req.socket`, the TLS socket). */
   tunnelOf(req: IncomingMessage): Tunnel | undefined;
+  /** Make `res` end its tunnel: not kept alive, and without the `Keep-Alive` header the host set. */
+  closing(res: ServerResponse): void;
   /** Destroy every tunnel; in-flight requests are the proxy's to await. */
   close(): void;
 }
@@ -183,11 +199,17 @@ export interface TunnelHost {
  * tunnel is destroyed once `tunnelTimeoutMs` passes without a byte of a
  * request: the deadline runs from the `200`, the bytes of the TLS handshake
  * do not restart it, and node's `headersTimeout` does not apply (this server
- * never listens). After each response the deadline runs again; node's own
- * keep-alive timer is set to the same length, so it never ends a tunnel ahead
- * of its deadline, and each response tells the client `Keep-Alive:
- * timeout=<tunnelTimeoutMs in seconds>`. The deadline is suspended while a
- * request is in flight, whose upstream budgets bound it instead.
+ * never listens). Each kept-alive HTTP/1.1 response tells the client
+ * `Keep-Alive: timeout=<tunnelTimeoutMs in seconds>`, and after each response
+ * the tunnel is held longer than that, `tunnelTimeoutMs +
+ * PROXY_TUNNEL_KEEP_ALIVE_MARGIN_MS`, so a client that comes back on the
+ * second it was told finds it open. The raw socket's deadline is the one
+ * timer: node's keep-alive timer, which runs the length its own header names
+ * (a second more from node 22.9 and 24.0 on), is off (`keepAliveTimeout = 0`),
+ * and the host writes the header itself, for an HTTP/1.1 request node will
+ * keep alive — below 1.1 node decides only at the response's head, so none is
+ * written. The deadline is suspended while a request is in flight, whose
+ * upstream budgets bound it instead.
  */
 export function createTunnelHost(
   handler: (req: IncomingMessage, res: ServerResponse) => void,
@@ -196,6 +218,7 @@ export function createTunnelHost(
   const tunnels = new WeakMap<Socket, Tunnel>();
   const raws = new WeakMap<Socket, { raw: Socket; inFlight: number }>();
   const open = new Set<Socket>();
+  const keepAlive = `timeout=${Math.floor(tunnelTimeoutMs / 1000)}`;
   const server = createServer((req, res) => {
     const held = raws.get(req.socket);
     if (held !== undefined) {
@@ -203,12 +226,15 @@ export function createTunnelHost(
       held.inFlight += 1;
       res.once("close", () => {
         held.inFlight -= 1;
-        if (held.inFlight === 0 && !held.raw.destroyed) held.raw.setTimeout(tunnelTimeoutMs);
+        if (held.inFlight === 0 && !held.raw.destroyed) {
+          held.raw.setTimeout(tunnelTimeoutMs + PROXY_TUNNEL_KEEP_ALIVE_MARGIN_MS);
+        }
       });
     }
+    if (req.httpVersion === "1.1" && res.shouldKeepAlive) res.setHeader("Keep-Alive", keepAlive);
     handler(req, res);
   });
-  server.keepAliveTimeout = tunnelTimeoutMs;
+  server.keepAliveTimeout = 0;
   let closed = false;
 
   return {
@@ -237,6 +263,10 @@ export function createTunnelHost(
       server.emit("connection", tlsSocket);
     },
     tunnelOf: (req) => tunnels.get(req.socket),
+    closing(res) {
+      res.shouldKeepAlive = false;
+      res.removeHeader("Keep-Alive");
+    },
     close() {
       closed = true;
       for (const socket of open) socket.destroy();

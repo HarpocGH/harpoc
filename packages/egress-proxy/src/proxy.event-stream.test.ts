@@ -13,6 +13,8 @@ import { holdResponse, startUpstream } from "./__fixtures__/upstream-server.js";
 import type { HeldResponse, UpstreamFixture } from "./__fixtures__/upstream-server.js";
 
 const IDLE_LIMIT_MS = 1_500;
+/** undici's fast timer ticks every 499 ms and dates a timer's start back to the tick before: its idle limit can fire up to a tick early, counted from the request's start. */
+const UNDICI_TICK_MS = 499;
 const SHORT_SILENCE_MS = 700;
 const STEPPED_ROW_BUDGET_MS = 5_000;
 const MARKER = "[REDACTED]";
@@ -207,7 +209,9 @@ describe("the idle limit on a brokered event stream (bodyIdleTimeoutMs: 1_500)",
     expect(reply.events).toEqual(sent);
     expect(reply.body).toBe(sent.join(""));
     expect(reply.complete).toBe(false);
-    expect(reply.elapsedMs).toBeGreaterThanOrEqual(IDLE_LIMIT_MS);
+    expect(reply.elapsedMs).toBeGreaterThanOrEqual(
+      UNDICI_TICK_MS * (Math.ceil(IDLE_LIMIT_MS / UNDICI_TICK_MS) - 1),
+    );
     expect(double.leases[0]?.complete.mock.calls).toEqual([
       [{ status: 200, error: ErrorCode.PROXY_UPSTREAM_FAILED, sanitized: false }],
     ]);

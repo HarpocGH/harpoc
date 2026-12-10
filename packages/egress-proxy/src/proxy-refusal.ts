@@ -14,7 +14,7 @@ export interface Refusal {
   headers?: Record<string, string | string[]>;
   /** What `onError` receives instead of `error` — a post-lease refusal behind the generic 500. */
   reported?: VaultError;
-  /** The fields this refusal adds to its report over those its request or CONNECT has given: a limit, a reason, or — before a CONNECT has given any — a due untrusted uid's `uid` and `operation`. */
+  /** The fields this refusal adds to its report over those its request or CONNECT has given: a limit, a reason — a denied request's with its operation as judged —, a refused credential's count (`unreported`), or — before a CONNECT has given any — a due untrusted uid's `uid` and `operation`. */
   fields?: ProxyReported;
   /** Not handed to `onError`. */
   silent?: true;
@@ -25,9 +25,19 @@ export function agentPrincipal(caller: CallerContext): string | undefined {
   return agentNameSchema.safeParse(caller.principal_id).success ? caller.principal_id : undefined;
 }
 
-/** A report's caller: its agent name, `null` for an id that is none, and whether it came without a token. */
+/** The way a caller served without a token came in, as a report's or a served request's field; none for a caller with a token. */
+export function reportedWay(caller: CallerContext): Pick<ProxyReported, "trustedBy"> {
+  const by = caller.tokenless === true ? caller.trusted_by : undefined;
+  return by === undefined ? {} : { trustedBy: by };
+}
+
+/** A report's caller: its agent name, `null` for an id that is none, whether it came without a token and, for one that did, the way it came in. */
 export function reportedCaller(caller: CallerContext): ProxyReported {
-  return { principal: agentPrincipal(caller) ?? null, tokenless: caller.tokenless === true };
+  return {
+    principal: agentPrincipal(caller) ?? null,
+    tokenless: caller.tokenless === true,
+    ...reportedWay(caller),
+  };
 }
 
 /** A report's operation or handle, cut at `MAX_PROXY_REFUSAL_OPERATION_CHARS`. */

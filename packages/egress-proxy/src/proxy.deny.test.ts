@@ -1,4 +1,4 @@
-import { promises as dnsPromises } from "node:dns";
+import { promises as dnsPromises, getDefaultResultOrder, setDefaultResultOrder } from "node:dns";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createConnection } from "node:net";
 import type { TcpNetConnectOpts } from "node:net";
@@ -24,8 +24,14 @@ import type { EgressProxy, EgressProxyOptions, ProxyReported } from "./proxy.js"
 import { RefusalBudget } from "./refusal-budget.js";
 import { TOKENS, engineDouble } from "./__fixtures__/engine-double.js";
 import type { EngineDouble } from "./__fixtures__/engine-double.js";
-import { PROXY_CLIENT_TIMEOUT_MS, rawProxyExchange } from "./__fixtures__/proxy-client.js";
-import { exchangeInTunnel, openTunnel } from "./__fixtures__/tunnel-client.js";
+import { stubPlatform } from "./__fixtures__/platform.js";
+import { rawProxyExchange } from "./__fixtures__/proxy-client.js";
+import {
+  answerInTunnel,
+  exchangeInTunnel,
+  fields,
+  openTunnel,
+} from "./__fixtures__/tunnel-client.js";
 import type { TunnelOpen } from "./__fixtures__/tunnel-client.js";
 import {
   CAN_SET_DEFAULT_CA,
@@ -43,6 +49,7 @@ vi.mock("node:net", async (importOriginal) => {
 
 const real = await vi.importActual<typeof import("node:net")>("node:net");
 
+const REAL_PLATFORM = process.platform;
 const AGENT = "agent-a";
 const OTHER_AGENT = "agent-b";
 const CONSUMER = "agent1";
@@ -67,7 +74,8 @@ const TOKEN_CALLER = {
   interface: "proxy",
   remote_address: "127.0.0.1",
 };
-const TOKENLESS = proxySocketCaller(CONSUMER, PATTERNS);
+const TOKENLESS_UID = proxySocketCaller(CONSUMER, PATTERNS, "uid");
+const TOKENLESS_SOCKET = proxySocketCaller(CONSUMER, PATTERNS, "socket");
 const TOOL_TOKEN = "tok-tool";
 const OTHER_TOKEN = "tok-other";
 const DENY_TEXT =
@@ -117,6 +125,18 @@ let named: (ProxyReported | undefined)[];
 let drawn: string[];
 let lookup: MockInstance;
 const proxies: EgressProxy[] = [];
+
+/** The rows that reach the upstream fixture by `localhost` get 127.0.0.1, where it listens, first: none rests on node falling from `::1` to it. */
+let resultOrder: ReturnType<typeof getDefaultResultOrder>;
+
+beforeAll(() => {
+  resultOrder = getDefaultResultOrder();
+  setDefaultResultOrder("ipv4first");
+});
+
+afterAll(() => {
+  setDefaultResultOrder(resultOrder);
+});
 
 beforeAll(async () => {
   upstream = await startUpstream();
@@ -194,16 +214,13 @@ async function startTokenless(denied: PassConnectSpec["deny"] = [{ host: DENIED 
     peerUid,
     passConnect: [denying([{ host: DENIED }]), denying(denied, {}, CONSUMER)],
   });
-  const platform = Object.getOwnPropertyDescriptor(process, "platform") as PropertyDescriptor;
-  Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+  stubPlatform("linux");
   try {
     proxy.trustPeerUid(UID, CONSUMER, PATTERNS);
   } finally {
-    Object.defineProperty(process, "platform", platform);
+    stubPlatform(REAL_PLATFORM);
   }
 }
-
-const fields = (token: string = TOKENS.use): string[] => [`Proxy-Authorization: Bearer ${token}`];
 
 /** A CONNECT to `authority` on the TCP listener, TLS over it verified against `ca` where it opens. */
 const connectTo = (
@@ -245,40 +262,6 @@ async function send(
 const inTunnel = (path: string, lines: string[] = [], last = false): string =>
   `GET ${path} HTTP/1.1\r\nHost: ${LOOPBACK}:${upstream.port}\r\n` +
   `${lines.map((line) => `${line}\r\n`).join("")}${last ? "Connection: close\r\n" : ""}\r\n`;
-
-/** Write `text` into an open tunnel and resolve with the one response it answers — its head and `content-length` bytes of body —, the tunnel left open. */
-function answerInTunnel(socket: TLSSocket, text: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let answer = Buffer.alloc(0);
-    const done = (): void => {
-      clearTimeout(deadline);
-      socket.off("data", read);
-      socket.off("close", closed);
-    };
-    const read = (chunk: Buffer): void => {
-      answer = Buffer.concat([answer, chunk]);
-      const end = answer.indexOf("\r\n\r\n");
-      if (end === -1) return;
-      const length = /\r\ncontent-length: (\d+)\r\n/i.exec(
-        `${answer.subarray(0, end).toString("latin1")}\r\n`,
-      );
-      if (length === null || answer.length < end + 4 + Number(length[1])) return;
-      done();
-      resolve(answer.toString("latin1"));
-    };
-    const closed = (): void => {
-      done();
-      reject(new Error("the tunnel closed before its response ended"));
-    };
-    const deadline = setTimeout(() => {
-      done();
-      reject(new Error("the response did not end in time"));
-    }, PROXY_CLIENT_TIMEOUT_MS);
-    socket.on("data", read);
-    socket.once("close", closed);
-    socket.write(text);
-  });
-}
 
 describe("the deny — a CONNECT to a denied name (§ 5.3)", () => {
   it("is 403 PROXY_CONNECT_DENIED in the deny's words, reported with reason deny, its principal and CONNECT <host>:<port>, after one access.denied row and one charge, nothing looked up; a repeat in the window is answered alike with no row, no charge and no report", async () => {
@@ -323,7 +306,7 @@ describe("the deny — a CONNECT to a denied name (§ 5.3)", () => {
     async (_title, kind) => {
       if (kind === "token") await startProxy();
       else await startTokenless();
-      const caller = kind === "token" ? TOKEN_CALLER : TOKENLESS;
+      const caller = kind === "token" ? TOKEN_CALLER : TOKENLESS_UID;
 
       const refused = await connectTo(`${DENIED}:443`, kind === "token" ? fields() : []);
 
@@ -331,11 +314,12 @@ describe("the deny — a CONNECT to a denied name (§ 5.3)", () => {
         status: FORBIDDEN,
         body: connectDenied(`${DENIED}:443`),
       });
-      expect(named).toEqual([
+      expect(named).toStrictEqual([
         {
           operation: `CONNECT ${DENIED}:443`,
           principal: kind === "token" ? AGENT : CONSUMER,
           tokenless: kind === "tokenless",
+          ...(kind === "tokenless" ? { trustedBy: "uid" } : {}),
           reason: "deny",
         },
       ]);
@@ -517,6 +501,26 @@ describe("the deny — a CONNECT to a denied name (§ 5.3)", () => {
     expect(named.map((reported) => reported?.reason)).toEqual(["deny", "spec", "spec"]);
     expect(lookup).not.toHaveBeenCalled();
   });
+
+  it("a spec created with tunnels: 1 whose caller then sets its object's tunnels to 2 keeps the cap it was created with: with one blind tunnel open the second is 429 naming 1", async () => {
+    const handed = denying([{ host: DENIED }], { tunnels: 1 });
+    await startProxy({ passConnect: [handed] });
+
+    handed.tunnels = 2;
+    const open = await connectTo(`${NAME}:443`, fields(), FIXTURE_CA_PEM);
+    const second = await connectTo(`${NAME}:443`, fields(), FIXTURE_CA_PEM);
+    open.socket?.destroy();
+    second.socket?.destroy();
+
+    expect(open.established).toBe(ESTABLISHED);
+    expect(refusalOf(second)).toEqual({
+      status: "HTTP/1.1 429 Too Many Requests",
+      body: {
+        error: ErrorCode.RATE_LIMIT_EXCEEDED,
+        message: "Blind tunnel limit exceeded: 1 open tunnels per principal",
+      },
+    });
+  });
 });
 
 describe("the deny — a request without a placeholder to a denied name (§ 5.3)", () => {
@@ -568,7 +572,7 @@ describe("the deny — a request without a placeholder to a denied name (§ 5.3)
     ["one trailing dot in the absolute http:// form", "http", `${DENIED}.`],
     ["two trailing dots in the absolute http:// form", "http", `${DENIED}..`],
   ])(
-    "the host spelled with %s is refused as the name without them, reported without an operation; a second in the window, spelled without the dot, is silent",
+    "the host spelled with %s is refused as the name without them, its row and its report under GET https://<the name without them>; a second in the window, spelled without the dot, is silent",
     async (_title, scheme, spelled) => {
       await startProxy();
 
@@ -579,14 +583,45 @@ describe("the deny — a request without a placeholder to a denied name (§ 5.3)
       expect(JSON.parse(dotted.body)).toEqual(passDenied(`${DENIED}:443`));
       expect(plain.status).toBe(FORBIDDEN);
       expect(JSON.parse(plain.body)).toEqual(passDenied(`${DENIED}:443`));
-      expect(named).toEqual([reportedDeny()]);
+      expect(named).toEqual([reportedDeny(`GET https://${DENIED}`)]);
       expect(double.auditProxyRefusal.mock.calls).toEqual([
-        [TOKEN_CALLER, `GET https://${spelled}`, ErrorCode.PROXY_PASS_DENIED],
+        [TOKEN_CALLER, `GET https://${DENIED}`, ErrorCode.PROXY_PASS_DENIED],
       ]);
       expect(charge).toHaveBeenCalledTimes(1);
       expect(lookup).not.toHaveBeenCalled();
     },
   );
+
+  it("the host spelled with a trailing dot and a port keeps the port: its row and its report under GET https://<the name>:<port>, its text <the name>:<port>; a second in the window, spelled without the dot, is silent", async () => {
+    await startProxy();
+
+    const dotted = await send(`https://${DENIED}.:8443/x`);
+    const plain = await send(`https://${DENIED}:8443/x`);
+
+    expect(dotted.status).toBe(FORBIDDEN);
+    expect(JSON.parse(dotted.body)).toEqual(passDenied(`${DENIED}:8443`));
+    expect(plain.status).toBe(FORBIDDEN);
+    expect(JSON.parse(plain.body)).toEqual(passDenied(`${DENIED}:8443`));
+    expect(named).toEqual([reportedDeny(`GET https://${DENIED}:8443`)]);
+    expect(double.auditProxyRefusal.mock.calls).toEqual([
+      [TOKEN_CALLER, `GET https://${DENIED}:8443`, ErrorCode.PROXY_PASS_DENIED],
+    ]);
+    expect(charge).toHaveBeenCalledTimes(1);
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it("a host spelled with a trailing dot that the spec does not deny keeps the client's spelling in its proxy.pass row: only the deny's row is written under the host as judged", async () => {
+    await startProxy();
+
+    const carried = await send("https://carried.example./x");
+
+    expect(carried.status).toBe("HTTP/1.1 502 Bad Gateway");
+    expect(JSON.parse(carried.body)).toMatchObject({ error: ErrorCode.DNS_RESOLUTION_FAILED });
+    expect(double.auditProxyPass.mock.calls).toEqual([
+      [TOKEN_CALLER, "GET https://carried.example.", ErrorCode.DNS_RESOLUTION_FAILED],
+    ]);
+    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+  });
 
   it("a CONNECT refused first makes the request's refusal silent in that window: no row, no charge, no report", async () => {
     await startProxy();
@@ -803,11 +838,12 @@ describe("the deny — inside an intercepted tunnel to the denied name", () => {
         operation: `GET https://${LOOPBACK}:${upstream.port}`,
         principal: CONSUMER,
         tokenless: true,
+        trustedBy: "uid",
         reason: "deny",
       },
     ]);
     expect(double.auditProxyRefusal.mock.calls).toEqual([
-      [TOKENLESS, `GET https://${LOOPBACK}:${upstream.port}`, ErrorCode.PROXY_PASS_DENIED],
+      [TOKENLESS_UID, `GET https://${LOOPBACK}:${upstream.port}`, ErrorCode.PROXY_PASS_DENIED],
     ]);
     expect(charge).toHaveBeenCalledTimes(1);
   });
@@ -893,10 +929,16 @@ describe.skipIf(process.platform === "win32")("the deny — on a trusted socket 
 
     expect(refusalOf(refused)).toEqual({ status: FORBIDDEN, body: connectDenied(`${DENIED}:443`) });
     expect(named).toEqual([
-      { operation: `CONNECT ${DENIED}:443`, principal: CONSUMER, tokenless: true, reason: "deny" },
+      {
+        operation: `CONNECT ${DENIED}:443`,
+        principal: CONSUMER,
+        tokenless: true,
+        trustedBy: "socket",
+        reason: "deny",
+      },
     ]);
     expect(double.auditProxyRefusal.mock.calls).toEqual([
-      [TOKENLESS, `CONNECT ${DENIED}:443`, ErrorCode.PROXY_CONNECT_DENIED],
+      [TOKENLESS_SOCKET, `CONNECT ${DENIED}:443`, ErrorCode.PROXY_CONNECT_DENIED],
     ]);
     expect(charge).toHaveBeenCalledTimes(1);
   });
@@ -907,10 +949,16 @@ describe.skipIf(process.platform === "win32")("the deny — on a trusted socket 
     expect(refused.status).toBe(FORBIDDEN);
     expect(JSON.parse(refused.body)).toEqual(passDenied(`${DENIED}:443`));
     expect(named).toEqual([
-      { operation: `GET https://${DENIED}`, principal: CONSUMER, tokenless: true, reason: "deny" },
+      {
+        operation: `GET https://${DENIED}`,
+        principal: CONSUMER,
+        tokenless: true,
+        trustedBy: "socket",
+        reason: "deny",
+      },
     ]);
     expect(double.auditProxyRefusal.mock.calls).toEqual([
-      [TOKENLESS, `GET https://${DENIED}`, ErrorCode.PROXY_PASS_DENIED],
+      [TOKENLESS_SOCKET, `GET https://${DENIED}`, ErrorCode.PROXY_PASS_DENIED],
     ]);
     expect(charge).toHaveBeenCalledTimes(1);
     expect(lookup).not.toHaveBeenCalled();

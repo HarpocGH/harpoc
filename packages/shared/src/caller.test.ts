@@ -5,6 +5,7 @@ import {
   callerFromToken,
   checkTokenScope,
   isAdminUserCaller,
+  isProxyTrustedBy,
   proxySocketCaller,
   TOKENLESS_STDIO_PRINCIPAL,
   tokenlessStdioCaller,
@@ -295,31 +296,45 @@ describe("agentSocketCaller", () => {
 });
 
 describe("proxySocketCaller", () => {
-  it("is the consumer as an agent-type principal on the proxy interface, holding the patterns, marked tokenless", () => {
-    const caller = proxySocketCaller("agent1", ["a", "b-*"]);
-    expect(caller).toEqual({
-      principal_type: TokenPrincipalType.AGENT,
-      principal_id: "agent1",
-      secrets: ["a", "b-*"],
-      interface: "proxy",
-      tokenless: true,
-    });
-    expect(Object.keys(caller).sort()).toEqual([
-      "interface",
-      "principal_id",
-      "principal_type",
-      "secrets",
-      "tokenless",
-    ]);
-    expect("admin_scope" in caller).toBe(false);
-  });
+  it.each(["uid", "socket"] as const)(
+    "by %s is the consumer as an agent-type principal on the proxy interface, holding the patterns, marked tokenless and by the way it came in, its keys in that order",
+    (by) => {
+      const caller = proxySocketCaller("agent1", ["a-*"], by);
+      expect(caller).toEqual({
+        principal_type: "agent",
+        principal_id: "agent1",
+        secrets: ["a-*"],
+        interface: "proxy",
+        tokenless: true,
+        trusted_by: by,
+      });
+      expect(Object.keys(caller)).toEqual([
+        "principal_type",
+        "principal_id",
+        "secrets",
+        "interface",
+        "tokenless",
+        "trusted_by",
+      ]);
+      expect("admin_scope" in caller).toBe(false);
+    },
+  );
 
   it("returns a copy of the patterns it was given", () => {
     const patterns = ["a", "b-*"];
-    const caller = proxySocketCaller("agent1", patterns);
+    const caller = proxySocketCaller("agent1", patterns, "socket");
     expect(Object.is(caller.secrets, patterns)).toBe(false);
     patterns.push("c");
     expect(caller.secrets).toEqual(["a", "b-*"]);
+  });
+});
+
+describe("isProxyTrustedBy", () => {
+  it("takes the two ways, socket and uid, and no other value", () => {
+    expect(isProxyTrustedBy("socket")).toBe(true);
+    expect(isProxyTrustedBy("uid")).toBe(true);
+    const others: unknown[] = ["tcp", "UID", "", undefined, null, true, 1, {}, ["uid"]];
+    expect(others.filter((value) => isProxyTrustedBy(value))).toEqual([]);
   });
 });
 

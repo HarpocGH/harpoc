@@ -1169,6 +1169,14 @@ describe("RestClient", () => {
       expect(call[0]).toBe(`${BASE_URL}/api/v1/audit`);
     });
 
+    it("sends since and until at 0: each is a filter, not an absent one", async () => {
+      mockFetchResponse([]);
+      await client.queryAudit({ since: 0, until: 0 });
+
+      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      expect(call[0]).toBe(`${BASE_URL}/api/v1/audit?since=0&until=0`);
+    });
+
     it("forwards success, principalType and principalId", async () => {
       mockFetchResponse([]);
       await client.queryAudit({ success: false, principalType: "agent", principalId: "x" });

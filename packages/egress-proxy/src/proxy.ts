@@ -35,6 +35,7 @@ import {
 } from "./connect.js";
 import type { TrustedConsumer } from "./connect.js";
 import { createConnectPath } from "./connect-path.js";
+import { createConnectSlots } from "./connect-slots.js";
 import {
   assertOneSpecPerAgent,
   assertPassConnectDeny,
@@ -58,6 +59,7 @@ import {
   limiterRefusal,
   reportedCaller,
   reportedText,
+  reportedWay,
   reportedWith,
   retryAfter,
   statusOf,
@@ -89,7 +91,7 @@ export interface EgressProxyOptions {
   timeoutMs?: number;
   /** Upstream idle budget between response body chunks; `DEFAULT_HTTP_TIMEOUT_MS` by default. */
   bodyIdleTimeoutMs?: number;
-  /** A tunnel's deadline — its TLS handshake and the gaps between its requests, node's keep-alive timer set to it (`createTunnelHost`); `DEFAULT_HTTP_TIMEOUT_MS` by default. */
+  /** A tunnel's deadline before its first request, its TLS handshake included, and the number each kept-alive HTTP/1.1 response inside it advertises (`Keep-Alive: timeout=<seconds>`); after a response the tunnel is held `PROXY_TUNNEL_KEEP_ALIVE_MARGIN_MS` longer (`createTunnelHost`); `DEFAULT_HTTP_TIMEOUT_MS` by default. */
   tunnelTimeoutMs?: number;
   /**
    * Every refusal and failure but six, value-free: a spent budget's 429, a
@@ -114,7 +116,9 @@ export interface EgressProxyOptions {
    * except a CONNECT's `407` from a uid no spec names, which carries that uid,
    * and its target where it parses, where due (at most once in
    * `PROXY_UNTRUSTED_UID_REPORT_MS` per uid, for at most
-   * `MAX_PROXY_UNTRUSTED_UID_REPORTS` uids). The budget's trip is reported
+   * `MAX_PROXY_UNTRUSTED_UID_REPORTS` uids), and a refused credential's,
+   * which carries how many of its code went unreported since that code's last
+   * report (`unreported`) where any did. The budget's trip is reported
    * once, with its own error, the 429 the principal gets from then on, its
    * caller and its limit. A hook that throws changes no answer.
    */
@@ -146,13 +150,13 @@ export interface EgressProxyOptions {
 }
 
 export interface EgressProxy {
-  /** Listen on loopback TCP; `host` must be 127.0.0.1, ::1 or localhost. One `server.start` row after the bind, naming each `passConnect` spec; a row that cannot be written undoes the bind. Resolves with the bound port. */
+  /** Listen on loopback TCP; `host` must be 127.0.0.1, ::1 or localhost; every request field is read. One `server.start` row after the bind, naming each `passConnect` spec; a row that cannot be written undoes the bind. Refused on a closed proxy, before the bind and again after it, before the row (nothing listens, no row). Resolves with the bound port. */
   listenTcp(port: number, host: string): Promise<{ port: number }>;
-  /** Listen on a Unix socket (`<runtime-dir>/<consumer>/proxy.sock`), mode 0660, no row of its own; refused on Windows. */
+  /** Listen on a Unix socket (`<runtime-dir>/<consumer>/proxy.sock`), mode 0660, no row of its own; refused on Windows and on a closed proxy — before the ladder, before the bind and again after it (no file). */
   listenSocket(path: string): Promise<void>;
-  /** Listen on a consumer's trusted Unix socket (`<runtime-dir>/<consumer>/proxy-trusted.sock`), mode 0660, then one `server.start` row naming the consumer; a request or a CONNECT outside a tunnel without `Proxy-Authorization` is served as `consumer`, limited to the `secrets` patterns. Refused on Windows, for an empty `secrets` and on a closed proxy — before the ladder and again after the bind, before the row (no file, no row); a `close()` at the listening tick leaves the call unsettled, one after the start row leaves the row and resolves the call, the file removed either way. */
+  /** Listen on a consumer's trusted Unix socket (`<runtime-dir>/<consumer>/proxy-trusted.sock`), mode 0660, then one `server.start` row naming the consumer; a request or a CONNECT outside a tunnel without `Proxy-Authorization` is served as `consumer`, limited to the `secrets` patterns. Refused on Windows, for an empty `secrets` and on a closed proxy — before the ladder, before the bind and again after it, before the row (no file, no row); a `close()` at the listening tick leaves the call unsettled, one after the start row leaves the row and resolves the call, the file removed either way. */
   listenTrustedSocket(path: string, consumer: string, secrets: readonly string[]): Promise<void>;
-  /** Serve a CONNECT without `Proxy-Authorization` on the TCP listener as `consumer`, limited to the `secrets` patterns, where the client's end of the connection is `uid`'s; the TCP listener then reads every request field. One `server.start` row naming the consumer, the uid and the TCP listener first; refused off Linux, for an empty `secrets`, on a closed proxy, without a TCP listener and for a uid already trusted (no row). */
+  /** Serve a CONNECT without `Proxy-Authorization` on the TCP listener as `consumer`, limited to the `secrets` patterns, where the client's end of the connection is `uid`'s. One `server.start` row naming the consumer, the uid and the TCP listener first; refused off Linux, for an empty `secrets`, on a closed proxy, without a TCP listener and for a uid already trusted (no row). */
   trustPeerUid(uid: number, consumer: string, secrets: readonly string[]): void;
   /** Close every listener and tunnel, destroy every CONNECT still admitted and every refused one its client keeps open, end every in-flight request (its lease completed), remove the socket files. */
   close(): Promise<void>;
@@ -194,6 +198,10 @@ function closedRefusal(path: string): VaultError {
 
 function tcpAddress(host: string, port: number): string {
   return host.includes(":") ? `[${host}]:${String(port)}` : `${host}:${String(port)}`;
+}
+
+function closedTcpRefusal(host: string, port: number): VaultError {
+  return VaultError.invalidInput(`${TCP_LABEL}: the proxy is closed: ${tcpAddress(host, port)}`);
 }
 
 function tcpRefusal(err: unknown, host: string, port: number): VaultError {
@@ -284,6 +292,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
     options.ca === undefined ? null : createLeafCache({ ca: options.ca });
   const tunnels = createTunnelHost((req, res) => track(req, res), tunnelTimeoutMs);
   const passTunnels = createPassTunnels();
+  const interceptSlots = createConnectSlots();
   const peerUid = options.peerUid ?? createPeerUidLookup();
   const trustedUids = new Map<number, TrustedConsumer>();
   const tcpListeners: { server: Server; port: number; host: string }[] = [];
@@ -302,6 +311,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
     budget,
     passSpecs,
     passTunnels,
+    interceptSlots,
     tunnels,
     timeoutMs,
     closed: () => closed,
@@ -322,7 +332,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
     }
   }
 
-  /** A served request to `onServed`, its principal and tokenless mark the caller's. */
+  /** A served request to `onServed`, its principal, tokenless mark and way the caller's. */
   function journal(
     caller: CallerContext,
     served: Pick<ProxyServed, "method" | "target" | "status" | "handle">,
@@ -333,6 +343,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
         ...served,
         principal: agentPrincipal(caller),
         tokenless: caller.tokenless === true,
+        ...reportedWay(caller),
       });
     } catch {
       /* a throwing hook changes no answer */
@@ -404,19 +415,24 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
   /**
    * A request without a placeholder whose host the caller's spec denies: its
    * host without its trailing dots, its port the one the vault would dial,
-   * refused on the host refusal's path under `<host>:<port>`.
+   * refused on the host refusal's path under `<host>:<port>`, its row under
+   * `<METHOD> https://<host>[:<port>]`, the port as the URL holds it; its
+   * report names that operation only where `isConnectHost` takes the host as
+   * judged.
    */
-  function passDenied(caller: CallerContext, url: URL, operation: string): Refusal | undefined {
+  function passDenied(caller: CallerContext, method: string, url: URL): Refusal | undefined {
     const spec = passConnectSpec(passSpecs, caller);
     if (spec === undefined) return undefined;
     const host = withoutTrailingDots(url.hostname);
     const port = url.port === "" ? 443 : Number(url.port);
     if (!passConnectDenies(spec, host, port)) return undefined;
     const error = VaultError.proxyPassDenied(host, port);
+    const operation = `${method} https://${host}${url.port === "" ? "" : `:${url.port}`}`;
+    const named = isConnectHost(host) ? { operation: reportedText(operation) } : {};
     return hostRefused(caller, `${host}:${String(port)}`, operation, {
       status: error.statusCode,
       error,
-      fields: { reason: "deny" },
+      fields: { ...named, reason: "deny" },
     });
   }
 
@@ -744,7 +760,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
     // an expiry or a revocation mid-tunnel answers this request and ends the tunnel.
     const auth = tunnel === undefined ? await admit(req, trusted) : tunnelled(tunnel);
     if ("error" in auth) {
-      if (tunnel !== undefined) res.shouldKeepAlive = false;
+      if (tunnel !== undefined) tunnels.closing(res);
       return refuse(res, bounded(auth));
     }
     const key = refusalBudgetKey(auth.caller);
@@ -778,7 +794,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
       // No placeholder: pass-through — no lease, the client's own
       // Accept-Encoding, the deny of the caller's spec, the principal's pass
       // bucket, the SSRF floor still underneath, then its one row.
-      const denied = passDenied(auth.caller, parsed.target.url, operation);
+      const denied = passDenied(auth.caller, req.method ?? "GET", parsed.target.url);
       if (denied !== undefined) return refuse(res, denied);
       const limited = passLimited(auth.caller);
       if (limited !== undefined) return refuse(res, limited);
@@ -806,11 +822,8 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
 
   function refuseConnect(socket: Socket, refusal: Refusal, given?: ProxyReported): void {
     if (refusal.silent !== true) {
-      report(
-        refusal.reported ?? refusal.error,
-        refusal.status,
-        reportedWith(given, refusal.fields),
-      );
+      const fields = reportedWith(given, refusal.fields);
+      report(refusal.reported ?? refusal.error, refusal.status, fields);
     }
     const headers = Object.entries(refusal.headers ?? {}).flatMap(([name, value]) =>
       (Array.isArray(value) ? value : [value]).map((entry): [string, string] => [name, entry]),
@@ -831,18 +844,19 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
    * `CONNECT <host>:<port>`: the admission (`admit`; on the TCP listener a
    * CONNECT without `Proxy-Authorization` by its peer's trusted uid) → the
    * refusal budget → the target → for a tokenless caller the engine's gate →
-   * the CA's hosts → the host's leaf → `200` and the TLS tunnel, whose
-   * requests the ladder serves with the target fixed to the tunnel's origin;
-   * a host outside the CA's names that the caller's spec admits and does not
-   * deny is a blind tunnel instead (`blindTunnel`). Without a CA and without
-   * a spec CONNECT answers 501 before authentication. While it is admitted
-   * the client's bytes are held (`holdConnect`) and handed to the tunnel
-   * first; a client that reset or half-closed meanwhile gets no tunnel, and
-   * one that sent the hold's mark is closed there unanswered. Every refusal
-   * precedes the 200 and ends the proxy's side of the connection; one whose
-   * client keeps its own end open is destroyed
-   * `PROXY_REFUSED_CONNECT_LINGER_MS` after its refusal, or by `close()`
-   * before.
+   * the CA's hosts → a place under `MAX_PROXY_INTERCEPT_TUNNELS` open
+   * intercepted tunnels per principal (`429` at the cap) → the host's leaf →
+   * `200` and the TLS tunnel, whose requests the ladder serves with the
+   * target fixed to the tunnel's origin; a host outside the CA's names that
+   * the caller's spec admits and does not deny is a blind tunnel instead
+   * (`blindTunnel`). Without a CA and without a spec CONNECT answers 501
+   * before authentication. While it is admitted the client's bytes are held
+   * (`holdConnect`) and handed to the tunnel first; a client that reset or
+   * half-closed meanwhile gets no tunnel, and one that sent the hold's mark
+   * is closed there unanswered. Every refusal precedes the 200 and ends the
+   * proxy's side of the connection; one whose client keeps its own end open
+   * is destroyed `PROXY_REFUSED_CONNECT_LINGER_MS` after its refusal, or by
+   * `close()` before.
    */
   function onConnect(
     req: IncomingMessage,
@@ -872,14 +886,17 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
   }
 
   /**
-   * A trusted server, and the TCP listener once a uid is trusted, read every
+   * A trusted server, and every TCP listener from its creation, read every
    * request field (no `maxHeadersCount` cap), so a `Proxy-Authorization` past
    * node's default cap is judged, never dropped and the request taken for a
-   * header-less one.
+   * header-less one; node fixes the cap per connection when it accepts it, so
+   * a TCP listener lifted only at `trustPeerUid` would leave the connections
+   * it accepted before under the cap. A `proxy.sock` never serves without a
+   * token and keeps node's cap.
    */
   function newServer(trusted?: TrustedConsumer, tcp = false): Server {
     const server = createServer((req, res) => track(req, res, trusted));
-    if (trusted !== undefined || (tcp && trustedUids.size > 0)) server.maxHeadersCount = 0;
+    if (trusted !== undefined || tcp) server.maxHeadersCount = 0;
     server.on("connect", (req: IncomingMessage, socket: Socket, head: Buffer) =>
       onConnect(req, socket, head, trusted, tcp),
     );
@@ -914,13 +931,18 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
       throw "path" in target ? err : tcpRefusal(err, target.host, target.port);
     }
     try {
+      if (closed) {
+        throw "path" in target
+          ? closedRefusal(target.path)
+          : closedTcpRefusal(target.host, target.port);
+      }
       if ("path" in target) {
-        if (consumer !== undefined && closed) throw closedRefusal(target.path);
         chmodSync(target.path, 0o660);
         // A proxy.sock rides the TCP listener's row pair, with no row of its own;
         // a trusted socket has a pair of its own, naming its consumer.
-        if (consumer === undefined) return;
-        engine.auditServerStart({ transport: "proxy", tokenless: true, consumer });
+        if (consumer !== undefined) {
+          engine.auditServerStart({ transport: "proxy", tokenless: true, consumer });
+        }
         return;
       }
       boundPort = (server.address() as AddressInfo).port;
@@ -947,16 +969,15 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
         `${SOCKET_LABEL}: not supported on Windows (no socket directory mode to rely on): ${path}`,
       );
     }
-    if (trusted !== undefined) {
-      if (trusted.secrets.length === 0) {
-        throw VaultError.invalidInput(
-          `${SOCKET_LABEL}: a trusted socket needs at least one secret-name pattern: ${path}`,
-        );
-      }
-      if (closed) throw closedRefusal(path);
+    if (trusted !== undefined && trusted.secrets.length === 0) {
+      throw VaultError.invalidInput(
+        `${SOCKET_LABEL}: a trusted socket needs at least one secret-name pattern: ${path}`,
+      );
     }
+    if (closed) throw closedRefusal(path);
     try {
       await prepareUnixSocketPath(path, SOCKET_LABEL);
+      if (closed) throw closedRefusal(path);
       await startListener(newServer(trusted), { path }, trusted?.consumer);
     } catch (err) {
       throw socketRefusal(err, path);
@@ -975,6 +996,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
       if (!Number.isInteger(port) || port < 0 || port > 65535) {
         throw VaultError.invalidInput(`Egress proxy: port ${String(port)} is not 0-65535`);
       }
+      if (closed) throw closedTcpRefusal(bindHost, port);
       const server = newServer(undefined, true);
       await startListener(server, { port, host: bindHost });
       const bound = (server.address() as AddressInfo).port;
@@ -1024,7 +1046,6 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
         port: tcp.port,
         host: tcp.host,
       });
-      for (const listener of tcpListeners) listener.server.maxHeadersCount = 0;
       trustedUids.set(uid, { consumer, secrets: [...secrets], by: "uid" });
     },
 

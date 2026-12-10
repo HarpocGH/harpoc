@@ -1,12 +1,18 @@
 import type { IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
-import { MAX_PROXY_PASS_TUNNELS, VaultError, normalizeSocketPeer } from "@harpoc/shared";
+import {
+  MAX_PROXY_INTERCEPT_TUNNELS,
+  MAX_PROXY_PASS_TUNNELS,
+  VaultError,
+  normalizeSocketPeer,
+} from "@harpoc/shared";
 import type { CallerContext, ErrorCode, ProxyConnectDenial } from "@harpoc/shared";
 import type { Admission } from "./admission.js";
 import { hostPermitted } from "./ca.js";
 import type { LeafCache } from "./ca.js";
-import { connectOperation, parseConnectTarget } from "./connect.js";
+import { connectOperation, interceptTunnelLimit, parseConnectTarget } from "./connect.js";
 import type { HeldConnect, TrustedConsumer, Tunnel, TunnelHost } from "./connect.js";
+import type { ConnectSlots } from "./connect-slots.js";
 import { passConnectAdmits, passConnectDenies, passConnectSpec } from "./pass-connect.js";
 import type { PassConnectSpec } from "./pass-connect.js";
 import { dialPass, passFloor, passTunnelLimit } from "./pass-tunnel.js";
@@ -36,6 +42,8 @@ export interface ConnectPathState {
   budget: RefusalBudget;
   passSpecs: readonly PassConnectSpec[];
   passTunnels: PassTunnels;
+  /** The places of the intercepted tunnels, `MAX_PROXY_INTERCEPT_TUNNELS` per principal: a count of their own, apart from the blind tunnels'. */
+  interceptSlots: ConnectSlots;
   tunnels: TunnelHost;
   timeoutMs: number;
   /** Whether `close()` began, read at each step. */
@@ -76,7 +84,8 @@ function authorityUrl(authority: string): URL | undefined {
 }
 
 export function createConnectPath(state: ConnectPathState): ConnectPath {
-  const { engine, budget, passSpecs, passTunnels, tunnels, timeoutMs, closed } = state;
+  const { engine, budget, passSpecs, passTunnels, interceptSlots, tunnels, timeoutMs, closed } =
+    state;
   const { admit, tunnelled, bounded } = state.admission;
   const { gate, hostRefused, passLimited, passRecorded, passRefused, refuseConnect, journal } =
     state;
@@ -136,18 +145,55 @@ export function createConnectPath(state: ConnectPathState): ConnectPath {
         await blindTunnel(socket, held, refused, auth.caller, spec, tunnel, url);
         return;
       }
-      const context = listener.ca.leaves.contextFor(target.host);
-      if (socket.readableEnded) {
-        socket.destroy();
-        return;
-      }
-      tunnels.open(socket, held.release(), tunnel, context);
+      intercepted(socket, held, refused, key, tunnel, listener.ca.leaves);
     } catch (err) {
       // An expired CA refuses every leaf: the admitted caller gets CERT_EXPIRED and its status.
       if (err instanceof VaultError) return refused({ status: statusOf(err), error: err });
       // The generic 500 names nothing of what the CONNECT gave before the fault.
       given = undefined;
       return refused({ status: 500, error: internalProxyError() });
+    }
+  }
+
+  /**
+   * An intercepted tunnel to a host among the CA's names: a place under
+   * `MAX_PROXY_INTERCEPT_TUNNELS` open intercepted tunnels of the principal
+   * keyed `key` (else `429`, no row and no charge) → the host's leaf → `200`
+   * and the TLS tunnel. The place is taken before the leaf is chosen, so a
+   * CONNECT refused at the cap has asked for no leaf and holds no place; it is
+   * given back when the raw socket closes, and by every way out before the
+   * tunnel opens — a leaf that cannot be made, a client that half-closed.
+   */
+  function intercepted(
+    socket: Socket,
+    held: HeldConnect,
+    refused: (refusal: Refusal) => void,
+    key: string,
+    tunnel: Tunnel,
+    leaves: LeafCache,
+  ): void {
+    const slot = interceptSlots.reserve(key, MAX_PROXY_INTERCEPT_TUNNELS);
+    if (slot === undefined) {
+      const error = interceptTunnelLimit(MAX_PROXY_INTERCEPT_TUNNELS);
+      return refused({
+        status: error.statusCode,
+        error,
+        ...retryAfter(error),
+        fields: { limit: "intercepted" },
+      });
+    }
+    let opened = false;
+    try {
+      const context = leaves.contextFor(tunnel.host);
+      if (socket.readableEnded) {
+        socket.destroy();
+        return;
+      }
+      socket.once("close", () => slot.free());
+      tunnels.open(socket, held.release(), tunnel, context);
+      opened = true;
+    } finally {
+      if (!opened) slot.free();
     }
   }
 

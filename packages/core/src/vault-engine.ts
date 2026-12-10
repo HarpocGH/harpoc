@@ -92,6 +92,7 @@ import {
   isAdminUserCaller,
   isNormalRemotePath,
   isPlainUpstreamHost,
+  isProxyTrustedBy,
   isSingleSlotTemplate,
   isValidName,
   isValidSecretNamePattern,
@@ -271,7 +272,7 @@ import {
   pruneBackups,
   removeBackupTemps,
 } from "./storage/backup-names.js";
-import { SqliteStore } from "./storage/sqlite-store.js";
+import { SqliteStore, isTimeFilter } from "./storage/sqlite-store.js";
 import type { AgentRow, CertificateRow, OAuthTokenRow } from "./storage/sqlite-store.js";
 import { takeVaultCopy } from "./storage/vault-copy.js";
 
@@ -824,17 +825,20 @@ function isAgentSocketCaller(caller: CallerContext | undefined): caller is Calle
 /**
  * A trusted proxy socket's caller (`proxySocketCaller`): an agent-type
  * principal on the `proxy` interface, marked tokenless, holding at least one
- * secret-name pattern — an empty list restricts no name — and carrying
- * nothing that widens it: no project, no admin flag.
+ * secret-name pattern — an empty list restricts no name — and one of the two
+ * ways it came in, and carrying nothing that widens it: no project, no admin
+ * flag.
  */
 function isProxySocketCaller(caller: CallerContext | undefined): caller is CallerContext {
   return (
     caller !== undefined &&
+    caller !== null &&
     caller.principal_type === PrincipalType.AGENT &&
     caller.interface === "proxy" &&
     caller.tokenless === true &&
     Array.isArray(caller.secrets) &&
     caller.secrets.length > 0 &&
+    isProxyTrustedBy(caller.trusted_by) &&
     caller.project === undefined &&
     caller.admin_scope === undefined
   );
@@ -1487,8 +1491,8 @@ function auditQueryFilters(options: AuditQueryOptions | undefined): Record<strin
   }
   if (options?.principalId) filters.principal_id = true;
   if (options?.secretId) filters.secret_id = true;
-  if (options?.since) filters.since = true;
-  if (options?.until) filters.until = true;
+  if (isTimeFilter(options?.since)) filters.since = true;
+  if (isTimeFilter(options?.until)) filters.until = true;
   if (options?.success !== undefined) filters.success = Boolean(options.success);
   if (options?.limit) filters.limit = Number(options.limit);
   return filters;

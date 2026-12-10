@@ -647,6 +647,97 @@ describe("the trail's own reads write their vault.read row", () => {
     expect(JSON.stringify(row?.detail).includes(secretId)).toBe(false);
   });
 
+  function readDetails(): unknown[] {
+    return engine.queryAudit({ eventType: AuditEventType.VAULT_READ }).map((row) => row.detail);
+  }
+
+  it("until: 0 lists no row and counts none, each read recorded with until true", () => {
+    const page = engine.queryAudit({ until: 0 }, undefined, READER);
+    const counts = engine.countAudit({ until: 0 }, undefined, READER);
+
+    expect(page).toEqual([]);
+    expect(counts).toEqual({ total: 0, by_event: [] });
+    expect(readDetails()).toEqual([
+      { operation: "audit_count", until: true, count: 0, interface: "rest" },
+      { operation: "audit_query", until: true, count: 0, interface: "rest" },
+    ]);
+  });
+
+  it("since: 0 lists every row and counts them all, each read recorded with since true", () => {
+    const before = rowCount();
+
+    const page = engine.queryAudit({ since: 0 }, undefined, READER);
+    const counts = engine.countAudit({ since: 0 }, undefined, READER);
+
+    expect(page).toHaveLength(before);
+    expect(counts.total).toBe(before + 1);
+    expect(readDetails()).toEqual([
+      { operation: "audit_count", since: true, count: before + 1, interface: "rest" },
+      { operation: "audit_query", since: true, count: before, interface: "rest" },
+    ]);
+  });
+
+  it("since and until both at 0, 1970-01-01T00:00:00Z: nothing listed or counted, both filters recorded", () => {
+    const page = engine.queryAudit({ since: 0, until: 0 }, undefined, READER);
+    const counts = engine.countAudit({ since: 0, until: 0 }, undefined, READER);
+
+    expect(page).toEqual([]);
+    expect(counts).toEqual({ total: 0, by_event: [] });
+    expect(readDetails()).toEqual([
+      { operation: "audit_count", since: true, until: true, count: 0, interface: "rest" },
+      { operation: "audit_query", since: true, until: true, count: 0, interface: "rest" },
+    ]);
+  });
+
+  it.each([
+    ["since", { since: NaN }],
+    ["until", { until: NaN }],
+  ])("%s: NaN filters nothing and is not recorded", (_filter, options) => {
+    const before = rowCount();
+
+    const page = engine.queryAudit(options, undefined, READER);
+    const counts = engine.countAudit(options, undefined, READER);
+
+    expect(page).toHaveLength(before);
+    expect(counts.total).toBe(before + 1);
+    expect(readDetails()).toEqual([
+      { operation: "audit_count", count: before + 1, interface: "rest" },
+      { operation: "audit_query", count: before, interface: "rest" },
+    ]);
+  });
+
+  it("since: Infinity stays a filter: no row listed or counted, each read recorded with since true", () => {
+    const page = engine.queryAudit({ since: Infinity }, undefined, READER);
+    const counts = engine.countAudit({ since: Infinity }, undefined, READER);
+
+    expect(page).toEqual([]);
+    expect(counts).toEqual({ total: 0, by_event: [] });
+    expect(readDetails()).toEqual([
+      { operation: "audit_count", since: true, count: 0, interface: "rest" },
+      { operation: "audit_query", since: true, count: 0, interface: "rest" },
+    ]);
+  });
+
+  it.each<[string, (at: number) => unknown]>([
+    ["a digit string", (at) => String(at)],
+    ["a bigint", (at) => BigInt(at)],
+  ])(
+    "since handed untyped as %s stays a filter: a minute ahead lists and counts no row, each read recorded with since true",
+    (_value, untyped) => {
+      const since = untyped(Date.now() + 60_000) as number;
+
+      const page = engine.queryAudit({ since }, undefined, READER);
+      const counts = engine.countAudit({ since }, undefined, READER);
+
+      expect(page).toEqual([]);
+      expect(counts).toEqual({ total: 0, by_event: [] });
+      expect(readDetails()).toEqual([
+        { operation: "audit_count", since: true, count: 0, interface: "rest" },
+        { operation: "audit_query", since: true, count: 0, interface: "rest" },
+      ]);
+    },
+  );
+
   it("a limit in countAudit's options is ignored: the counts cover every row the filters admit", () => {
     const options = { excludeEventType: AuditEventType.VAULT_READ };
 

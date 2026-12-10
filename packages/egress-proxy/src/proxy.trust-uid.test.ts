@@ -20,11 +20,13 @@ import type { ProxyCaOptions } from "./ca.js";
 import { createPeerUidLookup } from "./peer-uid.js";
 import type { PeerUidLookup } from "./peer-uid.js";
 import { createEgressProxy } from "./proxy.js";
-import type { EgressProxy, EgressProxyOptions, ProxyReported } from "./proxy.js";
+import type { EgressProxy, EgressProxyOptions, ProxyReported, ProxyServed } from "./proxy.js";
 import { RefusalBudget } from "./refusal-budget.js";
 import { SECRET_VALUE, TOKENS, engineDouble } from "./__fixtures__/engine-double.js";
 import type { EngineDouble } from "./__fixtures__/engine-double.js";
+import { stubPlatform } from "./__fixtures__/platform.js";
 import {
+  MISSING_ANSWER,
   OVERFLOW_BYTES,
   PROXY_CLIENT_TIMEOUT_MS,
   overflowThenEnd,
@@ -41,10 +43,11 @@ import {
 } from "./__fixtures__/upstream-server.js";
 import type { UpstreamFixture } from "./__fixtures__/upstream-server.js";
 
+const REAL_PLATFORM = process.platform;
 const CONSUMER = "agent1";
 const PATTERNS = ["api-key"];
 const UID = 1001;
-const TRUSTED = proxySocketCaller(CONSUMER, PATTERNS);
+const TRUSTED = proxySocketCaller(CONSUMER, PATTERNS, "uid");
 const BUDGET_KEY = "agent:agent1";
 const HOSTS = ["127.0.0.1"];
 const CA = createCa({ permittedHosts: HOSTS, validityDays: 30 });
@@ -54,12 +57,6 @@ const CHALLENGES = [
   'proxy-authenticate: Bearer realm="harpoc"',
 ];
 const MISSING = { error: ErrorCode.INVALID_TOKEN, message: "Missing Proxy-Authorization header" };
-/** A missing credential's 407 as its client reads it, byte for byte, as `connect.test.ts` pins it. */
-const MISSING_ANSWER =
-  "HTTP/1.1 407 Proxy Authentication Required\r\n" +
-  `${CHALLENGES.join("\r\n")}\r\n` +
-  "content-type: application/json\r\ncontent-length: 72\r\nconnection: close\r\n\r\n" +
-  '{"error":"INVALID_TOKEN","message":"Missing Proxy-Authorization header"}';
 const EXPIRED = { error: ErrorCode.TOKEN_EXPIRED, message: "Token expired" };
 const MALFORMED = {
   error: ErrorCode.INVALID_TOKEN,
@@ -70,7 +67,7 @@ const NOT_SERVED = {
   message: "Access denied: The trusted uid does not serve this secret",
 };
 /** What a report names of the uid's consumer. */
-const CONSUMER_REPORTED: ProxyReported = { principal: CONSUMER, tokenless: true };
+const CONSUMER_REPORTED: ProxyReported = { principal: CONSUMER, tokenless: true, trustedBy: "uid" };
 /** The first bytes of a TLS record a client sends before the proxy's answer. */
 const HELLO_BYTES = "\x16\x03\x01\x00\x05hello";
 /** 999 fields after `Host`, so the next one is a request's 1 001st. */
@@ -88,6 +85,7 @@ let port: number;
 let errors: [ErrorCode, number][];
 /** Each report's object, in the order of `errors`. */
 let named: (ProxyReported | undefined)[];
+let served: ProxyServed[];
 const proxies: EgressProxy[] = [];
 
 beforeAll(async () => {
@@ -110,6 +108,7 @@ beforeEach(() => {
   lookup = vi.fn<PeerUidLookup>(async () => UID);
   errors = [];
   named = [];
+  served = [];
 });
 
 afterEach(async () => {
@@ -127,6 +126,7 @@ function makeProxy(extra: Partial<EgressProxyOptions> = {}): void {
       errors.push([err.code, status]);
       named.push(reported);
     },
+    onServed: (each) => served.push(each),
     ...extra,
   });
   proxies.push(proxy);
@@ -137,19 +137,23 @@ async function startProxy(extra: Partial<EgressProxyOptions> = {}): Promise<void
   port = (await proxy.listenTcp(0, "127.0.0.1")).port;
 }
 
-/** `run` while `process.platform` reads `platform`: trustPeerUid's platform test reads it at the call. */
-function onPlatform<T>(platform: NodeJS.Platform, run: () => T): T {
-  const real = process.platform;
-  Object.defineProperty(process, "platform", { value: platform, configurable: true });
+/** `proxy.trustPeerUid(uid, consumer, patterns)` while `process.platform` reads `platform`: its platform test reads it at the call. */
+function trustOn(
+  platform: NodeJS.Platform,
+  patterns: readonly string[] = PATTERNS,
+  consumer = CONSUMER,
+  uid = UID,
+): void {
+  stubPlatform(platform);
   try {
-    return run();
+    proxy.trustPeerUid(uid, consumer, patterns);
   } finally {
-    Object.defineProperty(process, "platform", { value: real, configurable: true });
+    stubPlatform(REAL_PLATFORM);
   }
 }
 
 function trust(patterns: readonly string[] = PATTERNS, consumer = CONSUMER, uid = UID): void {
-  onPlatform("linux", () => proxy.trustPeerUid(uid, consumer, patterns));
+  trustOn("linux", patterns, consumer, uid);
 }
 
 const authority = (): string => `127.0.0.1:${upstream.port}`;
@@ -267,10 +271,7 @@ describe("trustPeerUid", () => {
     async (platform) => {
       await startProxy();
 
-      const err = await expectVaultError(
-        () => onPlatform(platform, () => proxy.trustPeerUid(UID, CONSUMER, PATTERNS)),
-        ErrorCode.INVALID_INPUT,
-      );
+      const err = await expectVaultError(() => trustOn(platform), ErrorCode.INVALID_INPUT);
 
       expect(err.message).toBe(
         `Egress proxy: a trusted uid is not supported on ${platform} (the peer's uid is read from Linux's /proc/net/tcp): uid 1001`,
@@ -351,6 +352,29 @@ describe("a CONNECT on the TCP listener where a uid is declared", () => {
     expect(double.leases[0]?.complete).toHaveBeenCalledTimes(1);
     expect(double.verifyToken).not.toHaveBeenCalled();
     expect(lookup).toHaveBeenCalledTimes(1);
+  });
+
+  it("without Proxy-Authorization, whose lookup names the declared uid: the request inside its tunnel is served as tokenless, its principal the consumer, the way it came in its uid", async () => {
+    await startProxy();
+    trust();
+    const tunnel = await headerless();
+    expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+
+    const answer = await exchangeInTunnel(tunnel.socket as TLSSocket, inTunnel());
+
+    expect(answer.startsWith("HTTP/1.1 200 ")).toBe(true);
+    await vi.waitFor(() => expect(served).toHaveLength(1));
+    expect(served).toStrictEqual([
+      {
+        method: "GET",
+        target: upstream.origin,
+        status: 200,
+        principal: CONSUMER,
+        handle: "secret://api-key",
+        tokenless: true,
+        trustedBy: "uid",
+      },
+    ]);
   });
 
   it.each([
@@ -452,6 +476,30 @@ describe("a CONNECT on the TCP listener where a uid is declared", () => {
     },
   );
 
+  it("on a kept-alive connection that answered one request before the trust, a CONNECT whose malformed Proxy-Authorization is its 1 001st header field is judged by that header: 401, never the consumer; the lookup not called", async () => {
+    await startProxy();
+    const { socket, answer } = rawProxyConnection(port);
+    const answered = new Promise<void>((resolve) => socket.once("data", () => resolve()));
+    socket.write(
+      `GET /${authority()}/v1/messages HTTP/1.1\r\nHost: 127.0.0.1:${String(port)}\r\n\r\n`,
+    );
+    await answered;
+    trust();
+
+    socket.write(
+      connectTo(authority(), `${[...PADDING, "Proxy-Authorization: Bearer"].join("\r\n")}\r\n`),
+    );
+    const both = await answer;
+
+    expect(both.match(/HTTP\/1\.1 \d{3} [^\r]*/g)).toEqual([
+      "HTTP/1.1 407 Proxy Authentication Required",
+      "HTTP/1.1 401 Unauthorized",
+    ]);
+    expect(JSON.parse(both.slice(both.lastIndexOf("\r\n\r\n") + 4))).toEqual(MALFORMED);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(double.assertProxyConsumer).not.toHaveBeenCalled();
+  });
+
   it("a malformed Proxy-Authorization is 401, never the consumer: the lookup not called, nothing gated", async () => {
     await startProxy();
     trust();
@@ -488,7 +536,7 @@ describe("a CONNECT on the TCP listener where a uid is declared", () => {
 describe("a CONNECT on proxy.sock where a uid is declared", () => {
   // A proxy.sock exists on POSIX only: proxy.listen.test.ts holds its refusal on Windows.
   it.skipIf(process.platform === "win32")(
-    "without Proxy-Authorization is the missing credential's 407 byte for byte, reported with nothing beside its code: the lookup, which would name the declared uid, never called; nothing gated, no row, no charge",
+    "without Proxy-Authorization is the missing credential's 407 byte for byte, reported with nothing beside its code: the lookup, which would name the declared uid, never called; nothing gated, no row, no charge — and the same CONNECT on the TCP listener after it is 200, the lookup called once",
     async () => {
       const dir = mkdtempSync(join(tmpdir(), "harpoc-uid-sock-"));
       try {
@@ -512,6 +560,12 @@ describe("a CONNECT on proxy.sock where a uid is declared", () => {
         expect(double.assertProxyConsumer).not.toHaveBeenCalled();
         expect(double.auditProxyRefusal).not.toHaveBeenCalled();
         expect(charge).not.toHaveBeenCalled();
+
+        const onTcp = await headerless();
+        onTcp.socket?.destroy();
+
+        expect(onTcp.established.split("\r\n")[0]).toBe("HTTP/1.1 200 Connection Established");
+        expect(lookup).toHaveBeenCalledTimes(1);
       } finally {
         await proxy.close();
         rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -521,20 +575,47 @@ describe("a CONNECT on proxy.sock where a uid is declared", () => {
 });
 
 describe("no uid declared", () => {
-  it("the lookup is never called, and the TCP listener keeps node's cap: a Proxy-Authorization as the 1 001st field is never judged", async () => {
+  it("the lookup is never called, and the TCP listener reads every field: a malformed Proxy-Authorization as the 1 001st field is judged, 401", async () => {
     await startProxy();
 
     const bare = await headerless();
-    const capped = await headerless([...PADDING, "Proxy-Authorization: Bearer"]);
+    const judged = await headerless([...PADDING, "Proxy-Authorization: Bearer"]);
 
     expect(bare.established.startsWith("HTTP/1.1 407 ")).toBe(true);
-    // Node 24.13.1 drops a field past its cap (a header-less CONNECT, 407), on Windows and on Linux; 24.23.0 refuses the head 431 (seen on Linux).
-    expect([
-      "HTTP/1.1 407 Proxy Authentication Required",
-      "HTTP/1.1 431 Request Header Fields Too Large",
-    ]).toContain(capped.established.split("\r\n")[0]);
+    expect(judged.established.startsWith("HTTP/1.1 401 Unauthorized\r\n")).toBe(true);
+    expect(JSON.parse(judged.body ?? "")).toEqual(MALFORMED);
     expect(lookup).not.toHaveBeenCalled();
   });
+
+  // A proxy.sock exists on POSIX only: proxy.listen.test.ts holds its refusal on Windows.
+  it.skipIf(process.platform === "win32")(
+    "a proxy.sock keeps node's cap: a Proxy-Authorization as the 1 001st field is never judged",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "harpoc-uid-sock-"));
+      try {
+        makeProxy();
+        const path = join(dir, "proxy.sock");
+        await proxy.listenSocket(path);
+
+        const capped = await openTunnel({
+          socketPath: path,
+          authority: authority(),
+          fields: [...PADDING, "Proxy-Authorization: Bearer"],
+          ca: CA.rootPem,
+        });
+        capped.socket?.destroy();
+
+        // Node 24.13.1 drops a field past its cap (a header-less CONNECT, 407), on Linux; 24.23.0 refuses the head 431 (seen on Linux).
+        expect([
+          "HTTP/1.1 407 Proxy Authentication Required",
+          "HTTP/1.1 431 Request Header Fields Too Large",
+        ]).toContain(capped.established.split("\r\n")[0]);
+      } finally {
+        await proxy.close();
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      }
+    },
+  );
 
   it("a header-less CONNECT is the missing credential's 407 byte for byte, reported with nothing beside its code: the lookup never called", async () => {
     await startProxy();

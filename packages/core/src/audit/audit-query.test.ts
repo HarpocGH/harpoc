@@ -286,4 +286,65 @@ describe("AuditQuery.count", () => {
   it("an empty trail counts { total: 0, by_event: [] }", () => {
     expect(query.count()).toEqual({ total: 0, by_event: [] });
   });
+
+  it("until: 0 is a filter: a trail stamped after the epoch lists no row and counts none", () => {
+    seedTrail();
+
+    expect(query.query({ until: 0 })).toEqual([]);
+    expect(query.count({ until: 0 })).toEqual({ total: 0, by_event: [] });
+    expect(query.count().total).toBe(6);
+  });
+
+  it("since: 0 is a filter: every row from the epoch on is listed and counted, a row stamped before it left out", () => {
+    store.insertAuditEvent(
+      {
+        timestamp: -1,
+        event_type: AuditEventType.VAULT_UNLOCK,
+        secret_id: null,
+        principal_type: null,
+        principal_id: null,
+        detail_encrypted: null,
+        detail_iv: null,
+        detail_tag: null,
+        ip_address: null,
+        session_id: null,
+        success: true,
+      },
+      new Uint8Array(32),
+    );
+    seedTrail();
+
+    const listed = query.query({ since: 0 });
+
+    expect(listed.map((event) => event.timestamp)).toEqual([3500, 3000, 2500, 2000, 1500, 1000]);
+    expect(query.count({ since: 0 })).toEqual(countedByHand(listed));
+    expect(query.count().total).toBe(7);
+  });
+
+  it.each<[string, AuditQueryOptions]>([
+    ["since: NaN", { since: NaN }],
+    ["until: NaN", { until: NaN }],
+  ])("%s is no filter: every row is listed and counted", (_filter, options) => {
+    seedTrail();
+
+    expect(query.query(options)).toEqual(query.query());
+    expect(query.count(options)).toEqual(query.count());
+    expect(query.count(options).total).toBe(6);
+  });
+
+  it.each<[string, AuditQueryOptions]>([
+    ["a digit string", { since: "2500" as unknown as number }],
+    ["a bigint", { since: 2500n as unknown as number }],
+  ])(
+    "since handed untyped as %s still filters: the rows from it on are listed and counted",
+    (_value, options) => {
+      seedTrail();
+
+      const listed = query.query(options);
+
+      expect(listed.map((event) => event.timestamp)).toEqual([3500, 3000, 2500]);
+      expect(query.count(options)).toEqual(countedByHand(listed));
+      expect(query.count().total).toBe(6);
+    },
+  );
 });

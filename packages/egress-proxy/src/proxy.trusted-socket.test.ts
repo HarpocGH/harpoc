@@ -24,7 +24,7 @@ import {
 } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { createEgressProxy } from "./proxy.js";
-import type { EgressProxy, ProxyReported } from "./proxy.js";
+import type { EgressProxy, ProxyReported, ProxyServed } from "./proxy.js";
 import { RefusalBudget } from "./refusal-budget.js";
 import { SECRET_VALUE, TOKENS, engineDouble } from "./__fixtures__/engine-double.js";
 import type { EngineDouble } from "./__fixtures__/engine-double.js";
@@ -44,9 +44,15 @@ import {
 } from "./__fixtures__/upstream-server.js";
 import type { UpstreamFixture } from "./__fixtures__/upstream-server.js";
 
+/** The `close()` row reads the proxy's own removal of the socket's file: node's own close of a Unix socket server unlinks it too. */
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, rmSync: vi.fn(actual.rmSync) };
+});
+
 const CONSUMER = "agent1";
 const PATTERNS = ["api-key"];
-const TRUSTED = proxySocketCaller(CONSUMER, PATTERNS);
+const TRUSTED = proxySocketCaller(CONSUMER, PATTERNS, "socket");
 const BUDGET_KEY = "agent:agent1";
 const CHALLENGES = 'Basic realm="harpoc", Bearer realm="harpoc"';
 const MISSING = { error: ErrorCode.INVALID_TOKEN, message: "Missing Proxy-Authorization header" };
@@ -60,7 +66,11 @@ const NOT_SERVED = {
 };
 const SPENT = { error: ErrorCode.RATE_LIMIT_EXCEEDED, message: "Proxy refusal budget exceeded" };
 /** What a report names of the socket's consumer. */
-const CONSUMER_REPORTED: ProxyReported = { principal: CONSUMER, tokenless: true };
+const CONSUMER_REPORTED: ProxyReported = {
+  principal: CONSUMER,
+  tokenless: true,
+  trustedBy: "socket",
+};
 
 interface KeptReply {
   status: number;
@@ -111,6 +121,10 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
   const onError = (err: VaultError, status: number, reported?: ProxyReported): void => {
     reports.push([err.code, status, reported]);
   };
+  let served: ProxyServed[];
+  const onServed = (each: ProxyServed): void => {
+    served.push(each);
+  };
 
   beforeAll(async () => {
     upstream = await startUpstream();
@@ -132,7 +146,8 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
     budget = new RefusalBudget();
     charge = vi.spyOn(budget, "charge");
     reports = [];
-    proxy = createEgressProxy({ engine: double.engine, refusalBudget: budget, onError });
+    served = [];
+    proxy = createEgressProxy({ engine: double.engine, refusalBudget: budget, onError, onServed });
   });
 
   afterEach(async () => {
@@ -171,7 +186,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
       expect(double.resolveForProxy).toHaveBeenCalledTimes(1);
       expect(double.resolveForProxy.mock.calls[0]?.[0]).toBe("secret://api-key");
       expect(double.resolveForProxy.mock.calls[0]?.[1]).toEqual(
-        proxySocketCaller("agent1", ["api-key"]),
+        proxySocketCaller("agent1", ["api-key"], "socket"),
       );
       expect(double.assertProxyConsumer).toHaveBeenCalledTimes(1);
       expect(double.assertProxyConsumer).toHaveBeenCalledWith(TRUSTED);
@@ -180,6 +195,26 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
       );
       expect(double.verifyToken).not.toHaveBeenCalled();
       expect(double.leases[0]?.complete).toHaveBeenCalledTimes(1);
+    });
+
+    it("is served as tokenless, its principal the consumer, the way it came in its socket", async () => {
+      await listenTrusted();
+
+      const reply = await send({ "x-api-key": "harpoc:api-key" });
+
+      expect(reply.status).toBe(200);
+      await vi.waitFor(() => expect(served).toHaveLength(1));
+      expect(served).toStrictEqual([
+        {
+          method: "POST",
+          target: upstream.origin,
+          status: 200,
+          principal: CONSUMER,
+          handle: "secret://api-key",
+          tokenless: true,
+          trustedBy: "socket",
+        },
+      ]);
     });
 
     it("on a socket opened by listenSocket is 407 with both challenges; nothing is gated or resolved", async () => {
@@ -569,6 +604,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
         refusalBudget: budget,
         ca: { certPem: ca.certPem, keyPem: ca.keyPem, hosts },
         onError,
+        onServed,
       });
       await listenTrusted();
     });
@@ -599,6 +635,27 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
       await vi.waitFor(() => expect(double.leases[0]?.complete).toHaveBeenCalled());
       expect(double.leases[0]?.complete).toHaveBeenCalledTimes(1);
       expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+    });
+
+    it("without Proxy-Authorization: the request inside its tunnel is served as tokenless, its principal the consumer, the way it came in its socket", async () => {
+      const tunnel = await headerless();
+      expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+
+      const answer = await exchangeInTunnel(tunnel.socket as TLSSocket, inTunnel());
+
+      expect(answer.startsWith("HTTP/1.1 200 ")).toBe(true);
+      await vi.waitFor(() => expect(served).toHaveLength(1));
+      expect(served).toStrictEqual([
+        {
+          method: "GET",
+          target: upstream.origin,
+          status: 200,
+          principal: CONSUMER,
+          handle: "secret://api-key",
+          tokenless: true,
+          trustedBy: "socket",
+        },
+      ]);
     });
 
     it("an inactive agent is 403 AGENT_INACTIVE at the CONNECT after one access.denied row naming CONNECT <host>:<port> and one charge; no tunnel", async () => {
@@ -780,6 +837,9 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
       await listenTrusted();
       await proxy.close();
 
+      expect(vi.mocked(rmSync).mock.calls.filter(([target]) => target === path)).toEqual([
+        [path, { force: true }],
+      ]);
       expect(existsSync(path)).toBe(false);
     });
 
@@ -818,7 +878,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
       expect(double.auditServerStart).not.toHaveBeenCalled();
     });
 
-    it("a close() that lands while it binds undoes the bind: INVALID_INPUT, nothing accepts, no file, no row", async () => {
+    it("a close() during its ladder is refused before the bind: INVALID_INPUT, nothing accepts, no file, no row", async () => {
       const refused = expectVaultError(() => listenTrusted(), ErrorCode.INVALID_INPUT);
       await proxy.close();
 
@@ -830,13 +890,15 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
       expect(double.auditServerStart).not.toHaveBeenCalled();
     });
 
-    it("listenSocket after close() is unchanged: it binds proxy.sock, which accepts, with no row of its own", async () => {
+    it("listenSocket after close() is refused INVALID_INPUT as closed: no file, nothing accepts, no row", async () => {
       const plain = join(dir, "proxy.sock");
       await proxy.close();
 
-      await proxy.listenSocket(plain);
+      const err = await expectVaultError(() => proxy.listenSocket(plain), ErrorCode.INVALID_INPUT);
 
-      expect(await socketAccepts(plain)).toBe(true);
+      expect(err.message).toBe(`Egress proxy socket: the proxy is closed: ${plain}`);
+      expect(await socketAccepts(plain)).toBe(false);
+      expect(existsSync(plain)).toBe(false);
       expect(double.auditServerStart).not.toHaveBeenCalled();
     });
   });

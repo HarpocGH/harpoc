@@ -108,6 +108,13 @@ describe("audit routes", () => {
     );
   });
 
+  it("reads ?since=0&until=0 as two zeros and hands the engine both", async () => {
+    const res = await app.request("/api/v1/audit?since=0&until=0", { headers: AUTH });
+
+    expect(res.status).toBe(200);
+    expect(engine.queryAudit).toHaveBeenCalledWith({ since: 0, until: 0 }, undefined, ADMIN_CALLER);
+  });
+
   it("requires admin scope", async () => {
     engine = createMockEngine(NON_ADMIN_TOKEN);
     app = new Hono<HarpocEnv>();

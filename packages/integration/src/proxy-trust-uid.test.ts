@@ -1,7 +1,7 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { AuditEventType, PROXY_UNTRUSTED_UID_REPORT_MS } from "@harpoc/shared";
+import { AuditEventType, ErrorCode, PROXY_UNTRUSTED_UID_REPORT_MS } from "@harpoc/shared";
 import { assertTierAvailable } from "./helpers/platform-tiers.js";
 import {
   CLI_ENTRY,
@@ -20,7 +20,8 @@ import {
  * served; the same from the suite's own account, and a plain request without the header from the
  * agent, get a missing credential's 407 — the account's first such CONNECT of a minute named in
  * the daemon's standard error with its uid. The CONNECT names a host among the CA's names, so its
- * 200 contacts no upstream and resolves no name.
+ * 200 contacts no upstream and resolves no name; the agent's CONNECT to a name outside them is
+ * refused before any TLS, its row and its line naming the way it came in.
  *
  * Linux only: /proc/net/tcp and `sudo -n -u`, the accounts of the `two-uid` tier
  * (HARPOC_TWO_UID_VAULT_USER, HARPOC_TWO_UID_AGENT_USER); where that tier is required, a missing
@@ -33,25 +34,41 @@ const AGENT_USER = process.env["HARPOC_TWO_UID_AGENT_USER"];
 const PASSWORD = "trust-uid-master-pw-1";
 const AGENT = "agent-u";
 const CA_NAME = "trust-uid.harpoc.test";
+// Two names outside the CA's: a host refused again in the agent's window prints no second line.
+const OUTSIDE_NAME = "outside.harpoc.test";
+const MARKER_NAME = "marker.harpoc.test";
 const ARGON2_TIMEOUT_MS = 110_000;
 const PROXY_READY = new RegExp(
   `\\[harpoc\\] egress proxy listening on http://127\\.0\\.0\\.1:\\d+.* and 1 trusted uid \\(${AGENT}\\) — CONNECT for 1 host\\(s\\)`,
 );
 
-// A malformed credential's 401 is printed with its code alone, at most once a minute for its code.
-const MALFORMED_LINE = /^\[harpoc\] egress proxy: INVALID_TOKEN\r?$/m;
+/** The daemon's line for the CONNECT to `name` refused 403, whatever follows its target. */
+function deniedLine(name: string): RegExp {
+  return new RegExp(
+    `^\\[harpoc\\] egress proxy: PROXY_CONNECT_DENIED CONNECT ${name.replaceAll(".", "\\.")}:443 `,
+    "m",
+  );
+}
+
+/** The lines of the daemon's standard error written from `from` on that begin with `prefix`. */
+function linesSince(server: CliServer, from: number, prefix: string): string[] {
+  return server
+    .stderrSoFar()
+    .slice(from)
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith(prefix));
+}
 
 /**
  * One request head on a raw socket to the proxy, the answer's status line printed, under its own
- * deadline: argv is the port, the method, the request target, the Host, the deadline in ms and
- * any further header fields.
+ * deadline: argv is the port, the method, the request target, the Host and the deadline in ms.
  */
 const STATUS_LINE_CLIENT = [
-  "const [port, method, target, host, deadline, ...fields] = process.argv.slice(1);",
+  "const [port, method, target, host, deadline] = process.argv.slice(1);",
   "const socket = require('node:net').connect(Number(port), '127.0.0.1');",
   "let head = Buffer.alloc(0);",
   "const timer = setTimeout(() => socket.destroy(new Error('no answer in ' + deadline + ' ms')), Number(deadline));",
-  "socket.on('connect', () => socket.write([method + ' ' + target + ' HTTP/1.1', 'Host: ' + host, ...fields, '', ''].join('\\r\\n')));",
+  "socket.on('connect', () => socket.write([method + ' ' + target + ' HTTP/1.1', 'Host: ' + host, '', ''].join('\\r\\n')));",
   "socket.on('data', (chunk) => {",
   "  head = Buffer.concat([head, chunk]);",
   "  const end = head.indexOf('\\r\\n');",
@@ -66,6 +83,8 @@ const STATUS_LINE_CLIENT = [
 
 interface AuditRow {
   event_type: string;
+  principal_id: string | null;
+  success: boolean;
   detail: Record<string, unknown> | null;
 }
 
@@ -84,13 +103,12 @@ describe.skipIf(process.platform !== "linux")(
     const asVault = (args: string[], opts: { stdin?: string; timeoutMs?: number } = {}) =>
       runCliAs(vault, args, { vaultDir: vaultDir as string, ...opts });
 
-    /** The status a request head with `fields` beside its Host — no `Proxy-Authorization` where none — is answered with, sent as `user` (the suite's own account where none). */
+    /** The status a request head without `Proxy-Authorization` is answered with, sent as `user` (the suite's own account where none). */
     async function statusAs(
       user: string | undefined,
       method: string,
       target: string,
       host: string,
-      fields: string[] = [],
     ): Promise<number> {
       const argv = [
         "-e",
@@ -100,7 +118,6 @@ describe.skipIf(process.platform !== "linux")(
         target,
         host,
         String(RAW_GET_TIMEOUT_MS),
-        ...fields,
       ];
       const run =
         user === undefined ? await runNode(argv) : await runAs(user, [process.execPath, ...argv]);
@@ -195,6 +212,8 @@ describe.skipIf(process.platform !== "linux")(
 
     it("the same CONNECT from the suite's own account, whose uid no spec names, is 407, and so is one more inside its minute; the daemon's standard error names that uid and the target once", async (ctx) => {
       if (!available) return ctx.skip();
+      const server = daemon as CliServer;
+      const from = server.stderrSoFar().length;
       const own = (process.getuid as () => number)();
       expect(new Set([own, agentUid, vaultUid]).size).toBe(3);
       const started = performance.now();
@@ -202,19 +221,59 @@ describe.skipIf(process.platform !== "linux")(
       expect(await statusAs(undefined, "CONNECT", `${CA_NAME}:443`, `${CA_NAME}:443`)).toBe(407);
       expect(performance.now() - started).toBeLessThan(PROXY_UNTRUSTED_UID_REPORT_MS);
       // Its line follows any line of the two 407s on the same stream: once it is read, so are they.
-      const malformed = ["Proxy-Authorization: Malformed"];
-      expect(
-        await statusAs(undefined, "CONNECT", `${CA_NAME}:443`, `${CA_NAME}:443`, malformed),
-      ).toBe(401);
-      const server = daemon as CliServer;
-      await server.waitForStderr(MALFORMED_LINE);
-      const uidLines = server
-        .stderrSoFar()
-        .split(/\r?\n/)
-        .filter((line) => line.startsWith("[harpoc] egress proxy: INVALID_TOKEN CONNECT "));
-      expect(uidLines).toEqual([
+      expect(await statusAs(agent, "CONNECT", `${MARKER_NAME}:443`, `${MARKER_NAME}:443`)).toBe(
+        403,
+      );
+      await server.waitForStderr(deniedLine(MARKER_NAME));
+      expect(linesSince(server, from, "[harpoc] egress proxy: INVALID_TOKEN CONNECT ")).toEqual([
         `[harpoc] egress proxy: INVALID_TOKEN CONNECT ${CA_NAME}:443 uid=${String(own)}`,
       ]);
+    }, 60_000);
+
+    it("a CONNECT from the agent user to a name outside the CA's names is 403 PROXY_CONNECT_DENIED: one access.denied row with tokenless: true and trusted_by: \"uid\", and the daemon's line ends tokenless=uid", async (ctx) => {
+      if (!available) return ctx.skip();
+      const server = daemon as CliServer;
+      const from = server.stderrSoFar().length;
+      const operation = `CONNECT ${OUTSIDE_NAME}:443`;
+      expect(await statusAs(agent, "CONNECT", `${OUTSIDE_NAME}:443`, `${OUTSIDE_NAME}:443`)).toBe(
+        403,
+      );
+      await server.waitForStderr(deniedLine(OUTSIDE_NAME));
+      const lines = linesSince(server, from, "[harpoc] egress proxy: PROXY_CONNECT_DENIED ");
+      const audit = await asVault([
+        "audit",
+        "--event",
+        AuditEventType.ACCESS_DENIED,
+        "--limit",
+        "500",
+        "--json",
+      ]);
+      expect(audit.code, audit.stderr).toBe(0);
+      const rows = (JSON.parse(audit.stdout) as AuditRow[]).filter(
+        (row) => row.detail?.["operation"] === operation,
+      );
+      expect({
+        lines,
+        rows: rows.map((row) => [row.success, row.principal_id, row.detail]),
+      }).toEqual({
+        lines: [
+          `[harpoc] egress proxy: PROXY_CONNECT_DENIED ${operation} principal=${AGENT} reason=ca tokenless=uid`,
+        ],
+        rows: [
+          [
+            false,
+            AGENT,
+            {
+              operation,
+              error: ErrorCode.PROXY_CONNECT_DENIED,
+              reason: "proxy",
+              interface: "proxy",
+              tokenless: true,
+              trusted_by: "uid",
+            },
+          ],
+        ],
+      });
     }, 60_000);
 
     it("a plain request without Proxy-Authorization from the agent user is 407: only a CONNECT is admitted by uid", async (ctx) => {

@@ -286,6 +286,7 @@ describe.skipIf(process.platform === "win32")(
         plain_http: true,
         status: 200,
         tokenless: true,
+        trusted_by: "socket",
       });
     }, 60_000);
 
@@ -331,6 +332,7 @@ describe.skipIf(process.platform === "win32")(
         reason: "proxy",
         interface: "proxy",
         tokenless: true,
+        trusted_by: "socket",
       });
     }, 60_000);
 

@@ -1541,6 +1541,18 @@ describe("audit's filters under --url are judged before any request", () => {
       message: "--until must be a valid date (e.g. 2026-07-01 or 2026-07-01T12:00:00Z)",
     },
     {
+      kind: "early",
+      option: "--since",
+      typed: "1969-12-31T23:59:59.999Z",
+      message: "--since must not be earlier than 1970-01-01T00:00:00Z",
+    },
+    {
+      kind: "early",
+      option: "--until",
+      typed: "1969-12-31T23:59:59.999Z",
+      message: "--until must not be earlier than 1970-01-01T00:00:00Z",
+    },
+    {
       kind: "typeless",
       option: "--principal",
       typed: "x",
@@ -1592,6 +1604,15 @@ describe("audit's filters under --url are judged before any request", () => {
     expect(clientCalls()).toEqual({
       queryAudit: [[{ secretId, eventType: undefined, since: undefined, limit: 50 }]],
     });
+  });
+
+  it("--since and --until both at 1970-01-01T00:00:00Z reach the client as 0", async () => {
+    const epoch = "1970-01-01T00:00:00Z";
+    await expect(
+      run([...rest, "audit", "--since", epoch, "--until", epoch, "--json"]),
+    ).resolves.toBeUndefined();
+    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(clientCalls()).toEqual({ queryAudit: [[{ since: 0, until: 0, limit: 50 }]] });
   });
 });
 

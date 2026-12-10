@@ -4,6 +4,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { Option } from "commander";
 import type { Command } from "commander";
 import {
+  DEFAULT_HTTP_TIMEOUT_MS,
   ErrorCode,
   MAX_TOKEN_TTL_MS,
   Permission,
@@ -12,6 +13,7 @@ import {
   errnoOf,
   failureText,
   isDecimalInteger,
+  isProxyTrustedBy,
 } from "@harpoc/shared";
 import type { ServerStopTrigger, ServerTransport } from "@harpoc/shared";
 import type { ProxyReported, ProxyServed } from "@harpoc/egress-proxy";
@@ -57,13 +59,25 @@ const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGBREAK"] as const;
 const DEFAULT_OVERFLOW_UID = 65_534;
 
 /**
+ * A journal line's last part for a caller without a token: `tokenless=<way>` where the way is one of
+ * the two, else the bare word — a hook's object is no proof of its type.
+ */
+function tokenlessPart(trustedBy: unknown): string {
+  return isProxyTrustedBy(trustedBy) ? `tokenless=${trustedBy}` : "tokenless";
+}
+
+/**
  * The journal's line for a refusal the egress proxy reports: its code, then each field the report
- * gives, in this order — `[harpoc] egress proxy: <CODE>[ <operation>][ principal=<id or ->]
- * [ limit=<limit>][ reason=<reason>][ uid=<n or ->][ secret=<handle>][ tokenless]`. The handle only
- * under `--proxy-log` (`handles`), the one option that puts handles in the journal.
+ * gives, in this order — `[harpoc] egress proxy: <CODE>[ (+<n> since the last line)][ <operation>]
+ * [ principal=<id or ->][ limit=<limit>][ reason=<reason>][ uid=<n or ->][ secret=<handle>]
+ * [ tokenless[=<way>]]`. The handle only under `--proxy-log` (`handles`), the one option that puts
+ * handles in the journal.
  */
 function refusalLine(code: string, reported: ProxyReported | undefined, handles: boolean): string {
   const parts = [`[harpoc] egress proxy: ${code}`];
+  if (reported?.unreported !== undefined) {
+    parts.push(`(+${String(reported.unreported)} since the last line)`);
+  }
   if (reported?.operation !== undefined) parts.push(reported.operation);
   if (reported?.principal !== undefined) parts.push(`principal=${reported.principal ?? "-"}`);
   if (reported?.limit !== undefined) parts.push(`limit=${reported.limit}`);
@@ -72,7 +86,7 @@ function refusalLine(code: string, reported: ProxyReported | undefined, handles:
     parts.push(`uid=${reported.uid === null ? "-" : String(reported.uid)}`);
   }
   if (handles && reported?.handle !== undefined) parts.push(`secret=${reported.handle}`);
-  if (reported?.tokenless === true) parts.push("tokenless");
+  if (reported?.tokenless === true) parts.push(tokenlessPart(reported.trustedBy));
   return parts.join(" ");
 }
 
@@ -229,15 +243,15 @@ export function registerServerCommand(program: Command): void {
     .option("--proxy-port <port>", "Egress proxy port (loopback)", String(DEFAULT_PROXY_PORT))
     .option(
       "--proxy-head-timeout <seconds>",
-      "Egress proxy: the time an upstream gets to connect and, again, to send its response headers (1-3600 seconds, default 30; requires --proxy)",
+      `Egress proxy: the time an upstream gets to connect and, again, to send its response headers (1-3600 seconds, default ${DEFAULT_HTTP_TIMEOUT_MS / 1_000}; requires --proxy)`,
     )
     .option(
       "--proxy-idle-timeout <seconds>",
-      "Egress proxy: the longest silence between two chunks of an upstream's response body (1-3600 seconds, default 30; requires --proxy)",
+      `Egress proxy: the longest silence between two chunks of an upstream's response body (1-3600 seconds, default ${DEFAULT_HTTP_TIMEOUT_MS / 1_000}; requires --proxy)`,
     )
     .option(
       "--proxy-log",
-      "Egress proxy: print one [audit] proxy line per request served — its method, origin (a blind tunnel's host and port), status, principal, secret handle and tokenless mark, never a path, a query, a header or a body (requires --proxy)",
+      "Egress proxy: print one [audit] proxy line per request served — its method, origin (a blind tunnel's host and port), status, principal, secret handle and, for a caller served without a token, the way it came in (tokenless=socket or tokenless=uid), never a path, a query, a header or a body (requires --proxy)",
     )
     .option(
       "--proxy-trust-socket <spec>",
@@ -1099,7 +1113,7 @@ export function registerServerCommand(program: Command): void {
               if (shuttingDown) return;
               const secret = served.handle === undefined ? "" : ` secret=${served.handle}`;
               console.error(
-                `[audit] proxy ${served.method} ${served.target} → ${String(served.status)} principal=${served.principal ?? "-"}${secret}${served.tokenless ? " tokenless" : ""}`,
+                `[audit] proxy ${served.method} ${served.target} → ${String(served.status)} principal=${served.principal ?? "-"}${secret}${served.tokenless ? ` ${tokenlessPart(served.trustedBy)}` : ""}`,
               );
             };
             // The proxy parses the key when it is created (caSigner) and keeps no reference to

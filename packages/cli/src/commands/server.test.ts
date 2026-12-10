@@ -15,9 +15,11 @@ import type { FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Command } from "commander";
+import type { Option } from "commander";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { Mock } from "vitest";
-import { ErrorCode, VaultError, assertBindAllowed } from "@harpoc/shared";
+import { DEFAULT_HTTP_TIMEOUT_MS, ErrorCode, VaultError, assertBindAllowed } from "@harpoc/shared";
+import type { ProxyTrustedBy } from "@harpoc/shared";
 import type { ProxyReported, ProxyServed } from "@harpoc/egress-proxy";
 
 const MARKER = "zq-foreign-text-marker";
@@ -286,6 +288,15 @@ const REAL_PLATFORM = process.platform;
  */
 function stubPlatform(value: NodeJS.Platform): void {
   Object.defineProperty(process, "platform", { value, configurable: true });
+}
+
+function startOption(flag: string): Option | undefined {
+  const program = new Command();
+  registerServerCommand(program);
+  return program.commands
+    .find((command) => command.name() === "server")
+    ?.commands.find((command) => command.name() === "start")
+    ?.options.find((option) => option.long === flag);
 }
 
 /** The build's line, the first a start prints, once its options have passed and before the vault opens. */
@@ -1102,6 +1113,32 @@ describe("server start", () => {
           line: "PROXY_CONNECT_DENIED CONNECT a.example:443 principal=a reason=brokered tokenless",
         },
         {
+          label: "a caller admitted without a token on its trusted socket as tokenless=socket",
+          code: ErrorCode.AGENT_INACTIVE,
+          status: 403,
+          reported: { principal: "a", tokenless: true, trustedBy: "socket" },
+          line: "AGENT_INACTIVE principal=a tokenless=socket",
+        },
+        {
+          label: "a caller admitted without a token by its uid as tokenless=uid",
+          code: ErrorCode.AGENT_INACTIVE,
+          status: 403,
+          reported: { principal: "a", tokenless: true, trustedBy: "uid" },
+          line: "AGENT_INACTIVE principal=a tokenless=uid",
+        },
+        {
+          label:
+            "a way outside the two as the bare tokenless (a hook's object is no proof of its type)",
+          code: ErrorCode.AGENT_INACTIVE,
+          status: 403,
+          reported: {
+            principal: "a",
+            tokenless: true,
+            trustedBy: "tcp" as unknown as ProxyTrustedBy,
+          },
+          line: "AGENT_INACTIVE principal=a tokenless",
+        },
+        {
           label: "a request the caller's spec denies: its operation, its principal, reason=deny",
           code: ErrorCode.PROXY_PASS_DENIED,
           status: 403,
@@ -1152,6 +1189,32 @@ describe("server start", () => {
           status: 401,
           reported: undefined,
           line: "INVALID_TOKEN",
+        },
+        {
+          label: "the count of refused credentials a minute kept out right after the code",
+          code: ErrorCode.INVALID_TOKEN,
+          status: 401,
+          reported: { unreported: 41 },
+          line: "INVALID_TOKEN (+41 since the last line)",
+        },
+        {
+          label: "a 407 TOKEN_EXPIRED's count",
+          code: ErrorCode.TOKEN_EXPIRED,
+          status: 407,
+          reported: { unreported: 2 },
+          line: "TOKEN_EXPIRED (+2 since the last line)",
+        },
+        {
+          label: "the count between the code and the operation, the principal after them",
+          code: ErrorCode.TOKEN_REVOKED,
+          status: 401,
+          reported: {
+            operation: "GET https://a.example",
+            principal: "a",
+            tokenless: false,
+            unreported: 3,
+          },
+          line: "TOKEN_REVOKED (+3 since the last line) GET https://a.example principal=a",
         },
       ])("prints $label", async ({ code, status, reported, line }) => {
         const onError = await refusalHook();
@@ -1233,7 +1296,7 @@ describe("server start", () => {
         ) => void;
       }
 
-      it("prints one [audit] proxy line per request served: a brokered request with its secret, a pass-through without, a blind tunnel's CONNECT; ` tokenless` last", async () => {
+      it("prints one [audit] proxy line per request served: a brokered request with its secret, a pass-through without, a blind tunnel's CONNECT; ` tokenless=<way>` last", async () => {
         const onServed = await servedHook();
 
         onServed({
@@ -1257,6 +1320,7 @@ describe("server start", () => {
           status: 200,
           principal: "agent1",
           tokenless: true,
+          trustedBy: "uid",
         });
         onServed({
           method: "GET",
@@ -1265,6 +1329,7 @@ describe("server start", () => {
           principal: "agent1",
           handle: "secret://team/api-key",
           tokenless: true,
+          trustedBy: "socket",
         });
 
         expect(spies.errorSpy.mock.calls).toEqual([
@@ -1272,6 +1337,34 @@ describe("server start", () => {
             "[audit] proxy GET https://api.github.com → 200 principal=agent1 secret=secret://gh-pat",
           ],
           ["[audit] proxy POST https://api.github.com:8443 → 404 principal=agent1"],
+          ["[audit] proxy CONNECT upstream.example:443 → 200 principal=agent1 tokenless=uid"],
+          [
+            "[audit] proxy GET https://api.github.com → 201 principal=agent1 secret=secret://team/api-key tokenless=socket",
+          ],
+        ]);
+      });
+
+      it("prints the bare ` tokenless` for a request served without a token whose object gives no way, or a way outside the two (a hook's object is no proof of its type)", async () => {
+        const onServed = await servedHook();
+
+        onServed({
+          method: "CONNECT",
+          target: "upstream.example:443",
+          status: 200,
+          principal: "agent1",
+          tokenless: true,
+        });
+        onServed({
+          method: "GET",
+          target: "https://api.github.com",
+          status: 201,
+          principal: "agent1",
+          handle: "secret://team/api-key",
+          tokenless: true,
+          trustedBy: "tcp" as unknown as ProxyTrustedBy,
+        });
+
+        expect(spies.errorSpy.mock.calls).toEqual([
           ["[audit] proxy CONNECT upstream.example:443 → 200 principal=agent1 tokenless"],
           [
             "[audit] proxy GET https://api.github.com → 201 principal=agent1 secret=secret://team/api-key tokenless",
@@ -1327,6 +1420,12 @@ describe("server start", () => {
         ]);
         expect(loadUnlockedEngine).not.toHaveBeenCalled();
         expect(createEgressProxy).not.toHaveBeenCalled();
+      });
+
+      it("the option's help names what a line holds, the way a caller served without a token came in among it", () => {
+        expect(startOption("--proxy-log")?.description).toBe(
+          "Egress proxy: print one [audit] proxy line per request served — its method, origin (a blind tunnel's host and port), status, principal, secret handle and, for a caller served without a token, the way it came in (tokenless=socket or tokenless=uid), never a path, a query, a header or a body (requires --proxy)",
+        );
       });
     });
 
@@ -2779,25 +2878,13 @@ describe("server start", () => {
       });
 
       it("the option's help gives the spec's grammar with its two limits", () => {
-        const program = new Command();
-        registerServerCommand(program);
-        const start = program.commands
-          .find((command) => command.name() === "server")
-          ?.commands.find((command) => command.name() === "start");
-        const pass = start?.options.find((option) => option.long === "--proxy-pass-connect");
-        expect(pass?.description).toContain(
+        expect(startOption("--proxy-pass-connect")?.description).toContain(
           "agent=<name>,hosts=<entry>[+<entry>…][,deny=<entry>[+<entry>…]][,tunnels=<n>][,rate=<n>]",
         );
       });
 
       it("the option's help says a host one of the agent's proxied secrets is allowed for is never carried blind", () => {
-        const program = new Command();
-        registerServerCommand(program);
-        const start = program.commands
-          .find((command) => command.name() === "server")
-          ?.commands.find((command) => command.name() === "start");
-        const pass = start?.options.find((option) => option.long === "--proxy-pass-connect");
-        expect(pass?.description).toContain(
+        expect(startOption("--proxy-pass-connect")?.description).toContain(
           "never to a host one of the agent's proxied secrets is allowed for",
         );
       });
@@ -2940,6 +3027,15 @@ describe("server start", () => {
         });
         expect(spies.exitSpy).not.toHaveBeenCalled();
       });
+
+      it.each(["--proxy-head-timeout", "--proxy-idle-timeout"])(
+        "%s's help gives its default from DEFAULT_HTTP_TIMEOUT_MS, in seconds",
+        (flag) => {
+          expect(startOption(flag)?.description).toContain(
+            `default ${DEFAULT_HTTP_TIMEOUT_MS / 1_000};`,
+          );
+        },
+      );
 
       it.each([
         { flag: "--proxy-head-timeout", value: "600", key: "timeoutMs", ms: 600_000 },
@@ -4053,6 +4149,46 @@ describe("server start", () => {
       onSpy.mockRestore();
     });
 
+    it("a proxy socket refused for a closed proxy after SIGTERM's shutdown began ends as the stop does: the proxy's SIGTERM row alone, one close, no error line, one destroy, exit 0", async () => {
+      const onSpy = vi.spyOn(process, "on");
+      spies.exitSpy.mockImplementation(() => undefined as never);
+      stubConsumers("alice", "bob");
+      const refused = join(dir, "bob", "proxy.sock");
+      let refuseBob: () => void = () => undefined;
+      mockEgressProxy.listenSocket.mockResolvedValueOnce(undefined).mockReturnValueOnce(
+        new Promise<void>((_resolve, reject) => {
+          refuseBob = () =>
+            reject(VaultError.invalidInput(`Egress proxy socket: the proxy is closed: ${refused}`));
+        }),
+      );
+
+      const started = run(["--session", "memory", "--proxy", "--runtime-dir", dir]);
+      await vi.waitFor(() => expect(mockEgressProxy.listenSocket).toHaveBeenCalledTimes(2));
+      const sigtermCall = onSpy.mock.calls.find((call) => call[0] === "SIGTERM");
+      (sigtermCall?.[1] as () => void)();
+      await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalledWith(0));
+      refuseBob();
+      await started;
+
+      expect(spies.exitSpy.mock.calls).toEqual([[0]]);
+      expect(spies.errorSpy.mock.calls).toEqual([[BUILD_LINE], [MEMORY_SESSION]]);
+      expect(mockEngine.auditServerStop.mock.calls).toEqual([
+        [
+          {
+            transport: "proxy",
+            tokenless: false,
+            port: 3128,
+            uptimeMs: expect.any(Number),
+            trigger: "SIGTERM",
+          },
+        ],
+      ]);
+      expect(mockEgressProxy.close).toHaveBeenCalledTimes(1);
+      expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
+
+      onSpy.mockRestore();
+    });
+
     it("SIGTERM while a socket's start is pending, then the MCP listener's onListenerError, then that start's refusal keeps the exit at 0: every stop row SIGTERM, no error line, one destroy", async () => {
       const { startMcpHttpServer } = await import("@harpoc/mcp-server");
       const onSpy = vi.spyOn(process, "on");
@@ -5094,13 +5230,7 @@ describe("server start", () => {
     );
 
     it("the --session help says what the memory session does with a session file", () => {
-      const program = new Command();
-      registerServerCommand(program);
-      const start = program.commands
-        .find((command) => command.name() === "server")
-        ?.commands.find((command) => command.name() === "start");
-      const session = start?.options.find((option) => option.long === "--session");
-      expect(session?.description).toContain(
+      expect(startOption("--session")?.description).toContain(
         "memory keeps the keys from the unlock in this process alone — it writes no session file and has no idle seal, erases an expired session file in its vault directory, and is locked by POST /api/v1/vault/lock or SIGTERM",
       );
     });
@@ -6021,13 +6151,7 @@ describe("server start", () => {
     });
 
     it("the --session help names --backup-dir among the flags that need the memory session", () => {
-      const program = new Command();
-      registerServerCommand(program);
-      const start = program.commands
-        .find((command) => command.name() === "server")
-        ?.commands.find((command) => command.name() === "start");
-      const session = start?.options.find((option) => option.long === "--session");
-      expect(session?.description).toContain(
+      expect(startOption("--session")?.description).toContain(
         "(required by --issue-token, --unlock-credential, --unlock-key-file, --unlock-key-dpapi, --proxy, --ssh-agent and --backup-dir)",
       );
     });

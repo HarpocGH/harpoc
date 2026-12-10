@@ -78,6 +78,33 @@ describe("VaultEngine.auditProxyRefusal — the egress proxy's access.denied row
     });
   });
 
+  it("a caller served without a token marks the row tokenless, the way it came in right after the mark", () => {
+    engine.auditProxyRefusal(
+      proxySocketCaller("agent-a", ["*"], "uid"),
+      CONNECT,
+      ErrorCode.AGENT_INACTIVE,
+    );
+
+    const rows = deniedRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.detail).toEqual({
+      operation: CONNECT,
+      error: "AGENT_INACTIVE",
+      reason: "proxy",
+      interface: "proxy",
+      tokenless: true,
+      trusted_by: "uid",
+    });
+    expect(Object.keys(rows[0]?.detail ?? {})).toEqual([
+      "operation",
+      "error",
+      "reason",
+      "interface",
+      "tokenless",
+      "trusted_by",
+    ]);
+  });
+
   it("cuts an operation at 300 characters", () => {
     const operation = `CONNECT ${"a".repeat(5_000)}:443`;
     engine.auditProxyRefusal(caller, operation, ErrorCode.PROXY_CONNECT_DENIED);
@@ -174,7 +201,10 @@ describe("VaultEngine.auditProxyPass — the row of what the proxy carries witho
   });
 
   it("a trusted socket's caller marks the row tokenless", () => {
-    engine.auditProxyPass(proxySocketCaller("agent-a", ["*"]), "CONNECT api.example.com:443");
+    engine.auditProxyPass(
+      proxySocketCaller("agent-a", ["*"], "socket"),
+      "CONNECT api.example.com:443",
+    );
 
     const rows = passRows();
     expect(rows).toHaveLength(1);
@@ -189,12 +219,13 @@ describe("VaultEngine.auditProxyPass — the row of what the proxy carries witho
       operation: "CONNECT api.example.com:443",
       interface: "proxy",
       tokenless: true,
+      trusted_by: "socket",
     });
   });
 
   it("with an error the row is failed and holds the code, after the caller's interface", () => {
     engine.auditProxyPass(
-      proxySocketCaller("agent-a", ["*"]),
+      proxySocketCaller("agent-a", ["*"], "socket"),
       "GET https://unresolved.example",
       ErrorCode.DNS_RESOLUTION_FAILED,
     );
@@ -206,12 +237,14 @@ describe("VaultEngine.auditProxyPass — the row of what the proxy carries witho
       operation: "GET https://unresolved.example",
       interface: "proxy",
       tokenless: true,
+      trusted_by: "socket",
       error: "DNS_RESOLUTION_FAILED",
     });
     expect(Object.keys(rows[0]?.detail ?? {})).toEqual([
       "operation",
       "interface",
       "tokenless",
+      "trusted_by",
       "error",
     ]);
   });

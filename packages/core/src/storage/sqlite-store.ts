@@ -164,6 +164,17 @@ export interface AuditEventCount {
 }
 
 /**
+ * Whether a `since` or `until` is a filter: 0 and every truthy value are, so `undefined`, `NaN`,
+ * `null` and `""` are none (`NaN` bound to SQLite would list nothing). It is truthiness with 0
+ * added and no type test, so that no answer above 0 changes: an infinity, and a digit string or
+ * a bigint an untyped caller hands, is bound and filters, where a type test would drop it and
+ * list every row without a sign.
+ */
+export function isTimeFilter(value: number | undefined): value is number {
+  return value === 0 || Boolean(value);
+}
+
+/**
  * The `WHERE` clause a filter makes, its `limit` aside. A visibility list that fits beside the
  * other parameters is part of it; one past `MAX_SQL_VARIABLES` is left to `scopedReaderSees`
  * over the rows it admits, as `visibleInJs`.
@@ -196,11 +207,11 @@ function auditWhereClause(filter: AuditFilter | undefined): {
     where += " AND principal_id = ?";
     params.push(filter.principalId);
   }
-  if (filter?.since) {
+  if (isTimeFilter(filter?.since)) {
     where += " AND timestamp >= ?";
     params.push(filter.since);
   }
-  if (filter?.until) {
+  if (isTimeFilter(filter?.until)) {
     where += " AND timestamp <= ?";
     params.push(filter.until);
   }

@@ -13,6 +13,7 @@ import {
   AuditEventType,
   ErrorCode,
   PrincipalType,
+  proxySocketCaller,
 } from "@harpoc/shared";
 import type { CallerContext, OAuthProviderConfig, Permission } from "@harpoc/shared";
 import {
@@ -1068,6 +1069,43 @@ describe("getOAuthAccessToken", () => {
     expect(rows[0]?.principal_type).toBe("agent");
     expect(rows[0]?.principal_id).toBe("reader-1");
     expect(rows[0]?.detail).toMatchObject({ interface: "mcp" });
+  });
+
+  it("a proxied use's auto-refresh for a caller served without a token marks its oauth.refresh row tokenless, the way it came in right after the mark", async () => {
+    await engine.completeOAuthFlow(secretId, "expired-token", "refresh-tok", Date.now() - 5000);
+    await engine.setInjectionPolicy("secret://access-test", {
+      url_allowlist: ["https://api.example.test/*"],
+      proxy: true,
+    });
+    registerAgents(engine, "reader-1");
+    engine.grantPolicy(
+      { secretId, principalType: "agent", principalId: "reader-1", permissions: ["use"] },
+      "test-admin",
+    );
+
+    const lease = await engine.resolveForProxy(
+      "secret://access-test",
+      proxySocketCaller("reader-1", ["access-test"], "uid"),
+      { method: "GET", origin: "https://api.example.test", path: "/user" },
+    );
+    lease.complete({ status: 200, sanitized: false });
+
+    const rows = engine
+      .queryAudit({ secretId, eventType: AuditEventType.OAUTH_REFRESH })
+      .filter((row) => row.success);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ principal_type: "agent", principal_id: "reader-1" });
+    expect(rows[0]?.detail).toMatchObject({
+      interface: "proxy",
+      tokenless: true,
+      trusted_by: "uid",
+    });
+    expect(Object.keys(rows[0]?.detail ?? {})).toEqual([
+      "new_expires_at",
+      "interface",
+      "tokenless",
+      "trusted_by",
+    ]);
   });
 
   it("a failed auto-refresh attributes its oauth.refresh denial row to the caller whose use triggered it", async () => {
