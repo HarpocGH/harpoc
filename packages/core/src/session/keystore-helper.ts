@@ -70,6 +70,7 @@ export function runKeystoreHelper(
     }, timeoutMs);
 
     child.on("error", (err) => {
+      if (child.pid !== undefined) return;
       finish(
         VaultError.sessionFileError(
           `${label} helper failed to start: ${errnoOf(err) ?? "unknown error"}`,

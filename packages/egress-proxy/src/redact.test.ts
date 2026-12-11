@@ -118,8 +118,9 @@ describe("createRedactingTransform — exact-value redaction of a response strea
 
   it("a needle wholly inside one chunk", async () => {
     const result = await redact([`{"token":"${NEEDLE}"}`], [NEEDLE]);
-    expectAbsent(result.output.toString(), NEEDLE);
-    expect(result.output.toString()).toBe(`{"token":"${MARK}"}`);
+    const redacted = result.output.toString();
+    expectAbsent(redacted, NEEDLE);
+    expect(redacted).toBe(`{"token":"${MARK}"}`);
     expect(result.changed).toBe(true);
   });
 
@@ -130,8 +131,9 @@ describe("createRedactingTransform — exact-value redaction of a response strea
         [`before ${NEEDLE.slice(0, offset)}`, `${NEEDLE.slice(offset)} after`],
         [NEEDLE],
       );
-      expectAbsent(result.output.toString(), NEEDLE);
-      expect(result.output.toString()).toBe(`before ${MARK} after`);
+      const redacted = result.output.toString();
+      expectAbsent(redacted, NEEDLE);
+      expect(redacted).toBe(`before ${MARK} after`);
       expect(result.changed).toBe(true);
     },
   );
@@ -152,21 +154,21 @@ describe("createRedactingTransform — exact-value redaction of a response strea
   });
 
   it("two occurrences in one chunk", async () => {
-    const result = await redact([`a ${NEEDLE} b ${NEEDLE} c`], [NEEDLE]);
-    expectAbsent(result.output.toString(), NEEDLE);
-    expect(result.output.toString()).toBe(`a ${MARK} b ${MARK} c`);
+    const redacted = (await redact([`a ${NEEDLE} b ${NEEDLE} c`], [NEEDLE])).output.toString();
+    expectAbsent(redacted, NEEDLE);
+    expect(redacted).toBe(`a ${MARK} b ${MARK} c`);
   });
 
   it("back-to-back occurrences are two markers", async () => {
-    const result = await redact([`${NEEDLE}${NEEDLE}`], [NEEDLE]);
-    expectAbsent(result.output.toString(), NEEDLE);
-    expect(result.output.toString()).toBe(`${MARK}${MARK}`);
+    const redacted = (await redact([`${NEEDLE}${NEEDLE}`], [NEEDLE])).output.toString();
+    expectAbsent(redacted, NEEDLE);
+    expect(redacted).toBe(`${MARK}${MARK}`);
   });
 
   it("a needle at the very end is redacted by the flush", async () => {
-    const result = await redact(["0123456789", `ok ${NEEDLE}`], [NEEDLE]);
-    expectAbsent(result.output.toString(), NEEDLE);
-    expect(result.output.toString()).toBe(`0123456789ok ${MARK}`);
+    const redacted = (await redact(["0123456789", `ok ${NEEDLE}`], [NEEDLE])).output.toString();
+    expectAbsent(redacted, NEEDLE);
+    expect(redacted).toBe(`0123456789ok ${MARK}`);
   });
 
   it("a needle that is the whole body", async () => {
@@ -184,13 +186,12 @@ describe("createRedactingTransform — exact-value redaction of a response strea
 
   it("the basic-auth base64 needle beside the raw value in one body", async () => {
     const encoded = Buffer.from(`x-access-token:${NEEDLE}`).toString("base64");
-    const result = await redact(
-      [`{"echo":"Basic ${encoded}","raw":"`, `${NEEDLE}"}`],
-      [NEEDLE, encoded],
-    );
-    expectAbsent(result.output.toString(), NEEDLE);
-    expectAbsent(result.output.toString(), encoded);
-    expect(result.output.toString()).toBe(`{"echo":"Basic ${MARK}","raw":"${MARK}"}`);
+    const redacted = (
+      await redact([`{"echo":"Basic ${encoded}","raw":"`, `${NEEDLE}"}`], [NEEDLE, encoded])
+    ).output.toString();
+    expectAbsent(redacted, NEEDLE);
+    expectAbsent(redacted, encoded);
+    expect(redacted).toBe(`{"echo":"Basic ${MARK}","raw":"${MARK}"}`);
   });
 
   it("no occurrence: the bytes pass unchanged and changed stays false", async () => {
@@ -243,7 +244,7 @@ describe("createRedactingTransform — exact-value redaction of a response strea
     ).toBe(true);
   });
 
-  it("differential: 2 000 seeded bodies over two symbols, cut at every position and at one byte, equal the whole-body reference", async () => {
+  it("differential: 2 000 seeded bodies over two symbols and the line feed, each case's needles holding a prefix pair and a quarter of them a line feed, cut at every position and at one byte, equal the whole-body reference", async () => {
     const next = xorshift(0xab_5eed);
     const word = (length: number): string =>
       Array.from({ length }, () => (next() % 2 === 0 ? "a" : "b")).join("");
@@ -260,7 +261,14 @@ describe("createRedactingTransform — exact-value redaction of a response strea
           needles.push(word(before) + base + word(next() % (6 - base.length - before)));
         }
       }
+      const first = needles[0] as string;
+      needles.push(
+        first.length > 1
+          ? first.slice(0, 1 + (next() % (first.length - 1)))
+          : first + word(1 + (next() % 4)),
+      );
       const lineFeeds = next() % 2 === 0;
+      if (lineFeeds && next() % 2 === 0) needles.push(`${word(next() % 3)}\n${word(next() % 3)}`);
       let body = "";
       for (let length = next() % 41; length > 0; length--) {
         body += lineFeeds && next() % 5 === 0 ? "\n" : word(1);
@@ -316,9 +324,11 @@ describe("createRedactingTransform — exact-value redaction of a response strea
   it("a multibyte UTF-8 needle split inside a code point", async () => {
     const needle = Buffer.from(MULTIBYTE_NEEDLE);
     const body = Buffer.concat([Buffer.from("«"), needle, Buffer.from("»")]);
-    const result = await redact([body.subarray(0, 4), body.subarray(4)], [needle]);
-    expectAbsent(result.output.toString(), MULTIBYTE_NEEDLE);
-    expect(result.output.toString()).toBe(`«${MARK}»`);
+    const redacted = (
+      await redact([body.subarray(0, 4), body.subarray(4)], [needle])
+    ).output.toString();
+    expectAbsent(redacted, MULTIBYTE_NEEDLE);
+    expect(redacted).toBe(`«${MARK}»`);
   });
 
   it("a needle among arbitrary binary bytes, split mid-needle", async () => {
@@ -502,8 +512,9 @@ describe("redactBytes — the same match over one complete value (a response hea
     ],
   ])("%s", (_label, value, expected, changed) => {
     const result = redactBytes(Buffer.from(value), [Buffer.from(NEEDLE)]);
-    expectAbsent(result.output.toString(), NEEDLE);
-    expect(result.output.toString()).toBe(expected);
+    const redacted = result.output.toString();
+    expectAbsent(redacted, NEEDLE);
+    expect(redacted).toBe(expected);
     expect(result.changed).toBe(changed);
   });
 });

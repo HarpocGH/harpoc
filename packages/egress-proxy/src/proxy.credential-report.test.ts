@@ -18,8 +18,9 @@ import { createEgressProxy } from "./proxy.js";
 import type { EgressProxy, EgressProxyOptions, ProxyReported } from "./proxy.js";
 import { TOKENS, engineDouble } from "./__fixtures__/engine-double.js";
 import type { EngineDouble } from "./__fixtures__/engine-double.js";
-import { PROXY_CLIENT_TIMEOUT_MS, rawProxyExchange } from "./__fixtures__/proxy-client.js";
+import { inTime, rawProxyExchange } from "./__fixtures__/proxy-client.js";
 import {
+  ESTABLISHED,
   answerInTunnel,
   closeOf,
   connectClients,
@@ -42,7 +43,6 @@ const CA_OPTIONS: ProxyCaOptions = { certPem: CA.certPem, keyPem: CA.keyPem, hos
 const TUNNELLED = "127.0.0.1:443";
 /** A documentation address the blind-tunnel spec admits by its own entry, so the floor resolves no name. */
 const PUBLIC = "203.0.113.7";
-const ESTABLISHED = "HTTP/1.1 200 Connection Established";
 const MALFORMED = "Basic !!!!";
 const FORGED_TOKEN = "tok-forged";
 
@@ -184,23 +184,8 @@ const IN_TUNNEL = `GET /x HTTP/1.1\r\nHost: ${TUNNELLED}\r\n\r\n`;
 
 const { connectBlind } = connectClients({ port: () => port, clients });
 
-/** `settled` once it settles within `PROXY_CLIENT_TIMEOUT_MS`, else a rejection naming `what`. */
-async function inTime(settled: Promise<void>, what: string): Promise<void> {
-  let deadline: NodeJS.Timeout | undefined;
-  try {
-    await Promise.race([
-      settled,
-      new Promise<never>((_, reject) => {
-        deadline = setTimeout(() => reject(new Error(what)), PROXY_CLIENT_TIMEOUT_MS);
-      }),
-    ]);
-  } finally {
-    clearTimeout(deadline);
-  }
-}
-
 describe("a credential refused before its caller is admitted: reported at most once in PROXY_CREDENTIAL_REPORT_MS for its code, its answer unchanged (§ 5.5)", () => {
-  it("a malformed Proxy-Authorization at 0 ms and at 59 999 ms is reported once, a third at exactly PROXY_CREDENTIAL_REPORT_MS again, under a faked clock; each answer the first's byte for byte (review focus 4)", async () => {
+  it("a malformed Proxy-Authorization at 0 ms and at 59 999 ms is reported once, a third at exactly PROXY_CREDENTIAL_REPORT_MS again, under a faked clock; each answer the first's byte for byte", async () => {
     vi.useFakeTimers({ toFake: ["performance"] });
     await startProxy();
 
@@ -486,7 +471,7 @@ describe("a refused credential's count: each of its code its minute marked silen
   });
 
   it.each(["a request", "a CONNECT", "a tunnel"])(
-    "a malformed header on a request and on a CONNECT on the TCP listener and a token refused INVALID_TOKEN inside a tunnel, in one minute, are one count: the next after the minute, on %s, reports unreported: 2, its answer its venue's first byte for byte (review focus 4)",
+    "a malformed header on a request and on a CONNECT on the TCP listener and a token refused INVALID_TOKEN inside a tunnel, in one minute, are one count: the next after the minute, on %s, reports unreported: 2, its answer its venue's first byte for byte",
     async (next) => {
       vi.useFakeTimers({ toFake: ["performance"] });
       await startProxy();
@@ -511,7 +496,7 @@ describe("a refused credential's count: each of its code its minute marked silen
   // A proxy.sock exists on POSIX only: proxy.listen.test.ts holds its refusal on Windows.
   describe.skipIf(process.platform === "win32")("on a consumer's socket (POSIX)", () => {
     it.each(["the TCP listener", "a consumer's socket", "a tunnel"])(
-      "a malformed header on the TCP listener and on a consumer's socket and a token refused INVALID_TOKEN inside a tunnel, in one minute, are one count: the next after the minute, on %s, reports unreported: 2, its answer its venue's first byte for byte (review focus 4)",
+      "a malformed header on the TCP listener and on a consumer's socket and a token refused INVALID_TOKEN inside a tunnel, in one minute, are one count: the next after the minute, on %s, reports unreported: 2, its answer its venue's first byte for byte",
       async (next) => {
         const dir = mkdtempSync(join(tmpdir(), "harpoc-count-sock-"));
         try {

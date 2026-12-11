@@ -746,7 +746,7 @@ describe("audit's filters are judged before the vault opens", () => {
   );
 });
 
-describe("audit table Principal column (by whom, thesis §4.3.4)", () => {
+describe("audit table Principal column (by whom, thesis §4.2.4)", () => {
   let spies: CliSpies;
 
   beforeEach(() => {

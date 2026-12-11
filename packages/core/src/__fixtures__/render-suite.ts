@@ -3,7 +3,6 @@ import type { CallerContext, InjectionPolicy, RateLimiter } from "@harpoc/shared
 import { PrincipalType } from "@harpoc/shared";
 import type { PolicyEngine } from "../access/policy-engine.js";
 import type { SecretManager } from "../secrets/secret-manager.js";
-import type { SqliteStore } from "../storage/sqlite-store.js";
 import type { SftpRenderSeam, VaultEngine } from "../vault-engine.js";
 
 export const KEY = "secret://deploy-key";
@@ -19,7 +18,6 @@ export const HOOK_TIMEOUT_MS = 120_000;
 
 export interface EngineInternals {
   secretManager: SecretManager;
-  store: SqliteStore;
   sftpRender: SftpRenderSeam;
   renderHolds: Set<string>;
   renderSlotLimiter: RateLimiter;

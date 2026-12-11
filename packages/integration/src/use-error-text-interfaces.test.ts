@@ -1,5 +1,6 @@
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { realpathSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { createApp } from "@harpoc/rest-api";
@@ -116,9 +117,14 @@ async function viaMcp(action: HttpAction): Promise<Returned> {
   return { raw, refusal: () => ({ refused: result.isError ?? false, code: undefined, text: raw }) };
 }
 
-async function viaCli(leading: string[], action: HttpAction): Promise<Returned> {
+async function viaCli(
+  leading: string[],
+  action: HttpAction,
+  nodeOptions?: string,
+): Promise<Returned> {
   const env = { ...process.env };
   delete env.HARPOC_TOKEN;
+  if (nodeOptions !== undefined) env.NODE_OPTIONS = nodeOptions;
   const run = await runCommand(
     process.execPath,
     [
@@ -144,6 +150,22 @@ async function viaCli(leading: string[], action: HttpAction): Promise<Returned> 
   };
 }
 
+/** Core's and shared's entries as the CLI child resolves them: through cli's own links, links followed. */
+function childEntry(pkg: "core" | "shared"): string {
+  return pathToFileURL(
+    realpathSync(
+      resolve(dirname(CLI_ENTRY), "..", "node_modules", "@harpoc", pkg, "dist", "index.js"),
+    ),
+  ).href;
+}
+const REJECTING_INJECTOR = `--import data:text/javascript,${encodeURIComponent(
+  `import { HttpInjector } from ${JSON.stringify(childEntry("core"))};\n` +
+    `import { ErrorCode, VaultError } from ${JSON.stringify(childEntry("shared"))};\n` +
+    "HttpInjector.prototype.executeWithSecret = function () {\n" +
+    `  return Promise.reject(new VaultError(ErrorCode.TLS_ERROR, ${JSON.stringify(SEAM_TEXT)}));\n` +
+    "};\n",
+)}`;
+
 const SURFACES: Record<Surface, (action: HttpAction) => Promise<Returned>> = {
   REST: viaRest,
   RestClient: (action) =>
@@ -155,14 +177,11 @@ const SURFACES: Record<Surface, (action: HttpAction) => Promise<Returned>> = {
     viaCli(["--url", rest.baseUrl, "--token-file", tokenFile], action),
 };
 
-/** The surfaces whose engine is this process's, where a seam of the engine can be replaced. */
-const IN_PROCESS: Surface[] = [
-  "REST",
-  "RestClient",
-  "DirectClient",
-  "MCP use_secret",
-  "CLI secret use --url",
-];
+/** Every surface with the engine's http injector rejecting: this process's engine, and the CLI child's through a preload. */
+const UNRECORDED: Record<Surface, (action: HttpAction) => Promise<Returned>> = {
+  ...SURFACES,
+  "CLI secret use": (action) => viaCli(["--vault-dir", vault.tmpDir], action, REJECTING_INJECTOR),
+};
 
 function refusalOn(surface: Surface, code: ErrorCode, text: string): Refusal {
   return { refused: true, code: surface === "MCP use_secret" ? undefined : code, text };
@@ -236,9 +255,9 @@ describe("an unrecorded error forced through the engine's http injector is redac
     (vault.engine as unknown as { httpInjector: unknown }).httpInjector = original;
   });
 
-  for (const surface of IN_PROCESS) {
+  for (const surface of Object.keys(UNRECORDED) as Surface[]) {
     it(`${surface}: the value is absent and a marker stands`, async () => {
-      const returned = await SURFACES[surface](httpAction(INSIDE_URL));
+      const returned = await UNRECORDED[surface](httpAction(INSIDE_URL));
 
       expectAbsent(returned.raw, VALUE_WORD);
       expect(returned.refusal()).toEqual(

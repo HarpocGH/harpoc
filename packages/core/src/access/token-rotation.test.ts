@@ -622,7 +622,8 @@ describe("writeTokenFile", () => {
   );
 
   // POSIX: rename(2) replaces the path atomically. On win32 a rename over a file another handle
-  // holds open fails EPERM (measured, Node v24.13.1) and the write is refused.
+  // holds open fails EPERM and is retried, and a reader past the retries refuses the write (the
+  // win32 rows below).
   it.skipIf(process.platform === "win32")(
     "a reader on another thread sees only whole tokens while the file is replaced",
     async () => {

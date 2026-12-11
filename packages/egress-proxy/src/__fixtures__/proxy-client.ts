@@ -6,6 +6,24 @@ import type { Socket } from "node:net";
 /** Every request a suite sends has a socket deadline (testing.md: `rawGet` takes one). */
 export const PROXY_CLIENT_TIMEOUT_MS = 10_000;
 
+/** undici's fast timer ticks every 499 ms and dates a timer's start back to the tick before: its idle limit can fire up to a tick early, counted from the request's start. */
+export const UNDICI_TICK_MS = 499;
+
+/** `settled` once it settles within `PROXY_CLIENT_TIMEOUT_MS`, else a rejection naming `what`. */
+export async function inTime(settled: Promise<void>, what: string): Promise<void> {
+  let deadline: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      settled,
+      new Promise<never>((_, reject) => {
+        deadline = setTimeout(() => reject(new Error(what)), PROXY_CLIENT_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(deadline);
+  }
+}
+
 /** A missing credential's 407 as its client reads it, byte for byte: a CONNECT's on every listener, and a uid's that names no trusted consumer. */
 export const MISSING_ANSWER =
   "HTTP/1.1 407 Proxy Authentication Required\r\n" +

@@ -62,6 +62,11 @@ interface EchoArrival {
 }
 const echoArrivals: EchoArrival[] = [];
 const BEARER_TOKEN = "my-bearer-token";
+const WIPED_PLAINTEXT = "wiped-plaintext-credential";
+const MODES_CREDENTIAL = "modes-user:modes-wire-credential";
+const HTTP_BODY_CREDENTIAL = "http-body-credential";
+const PRE_ROTATION_VALUE = "pre-rotation-value";
+const POST_ROTATION_VALUE = "post-rotation-value";
 
 /** The `validateUrl` call for `url`, read field by field so a red prints no value: the URL, the default schemes and a subject that names the action's `url`. */
 function expectValidatedWithSubject(url: string): void {
@@ -170,7 +175,7 @@ describe("useSecret (HTTP injection)", () => {
     await engine.createSecret({
       name: "api-token",
       type: "api_key",
-      value: new Uint8Array(Buffer.from("my-bearer-token")),
+      value: new Uint8Array(Buffer.from(BEARER_TOKEN)),
     });
     await engine.setInjectionPolicy("secret://api-token", {
       url_allowlist: [`${baseUrl}/*`],
@@ -576,7 +581,6 @@ describe("audit trail for failed useSecret", () => {
 // useSecret's `finally { wipeBuffer(value) }`.
 // The seam keeps the buffer the secret manager hands the engine, by reference.
 describe("useSecret wipes the decrypted plaintext when it settles", () => {
-  const PLAINTEXT = "c5-plaintext-credential";
   let retained: Uint8Array[];
 
   beforeEach(async () => {
@@ -584,7 +588,7 @@ describe("useSecret wipes the decrypted plaintext when it settles", () => {
     await engine.createSecret({
       name: "wipe",
       type: "api_key",
-      value: new Uint8Array(Buffer.from(PLAINTEXT)),
+      value: new Uint8Array(Buffer.from(WIPED_PLAINTEXT)),
     });
     await engine.setInjectionPolicy("secret://wipe", {
       url_allowlist: [`${baseUrl}/allowed/*`],
@@ -603,7 +607,7 @@ describe("useSecret wipes the decrypted plaintext when it settles", () => {
     if (res.type !== "http") throw new Error("expected http result");
     expect(res.status).toBe(200);
     expect(retained).toHaveLength(1);
-    expect(retained[0]?.length).toBe(PLAINTEXT.length);
+    expect(retained[0]?.length).toBe(WIPED_PLAINTEXT.length);
     expect(allZero(retained[0] as Uint8Array)).toBe(true);
   });
 
@@ -620,7 +624,7 @@ describe("useSecret wipes the decrypted plaintext when it settles", () => {
     );
 
     expect(retained).toHaveLength(1);
-    expect(retained[0]?.length).toBe(PLAINTEXT.length);
+    expect(retained[0]?.length).toBe(WIPED_PLAINTEXT.length);
     expect(allZero(retained[0] as Uint8Array)).toBe(true);
   });
 
@@ -651,7 +655,7 @@ describe("useSecret wipes the decrypted plaintext when it settles", () => {
     expect(retained).toHaveLength(1);
     expect(handed).toEqual([retained[0]]);
     expect(handed[0]).toBe(retained[0]);
-    expect(retained[0]?.length).toBe(PLAINTEXT.length);
+    expect(retained[0]?.length).toBe(WIPED_PLAINTEXT.length);
     expect(allZero(retained[0] as Uint8Array)).toBe(true);
   });
 });
@@ -664,7 +668,7 @@ describe("rotation while a use is in flight", () => {
     await engine.createSecret({
       name: "inflight",
       type: "api_key",
-      value: new Uint8Array(Buffer.from("pre-rotation-value")),
+      value: new Uint8Array(Buffer.from(PRE_ROTATION_VALUE)),
     });
     await engine.setInjectionPolicy("secret://inflight", {
       url_allowlist: [`${baseUrl}/hold*`],
@@ -696,9 +700,9 @@ describe("rotation while a use is in flight", () => {
       await arrived;
       await engine.rotateSecret(
         "secret://inflight",
-        new Uint8Array(Buffer.from("post-rotation-value")),
+        new Uint8Array(Buffer.from(POST_ROTATION_VALUE)),
       );
-      expect(holdArrivals).toEqual(["Bearer pre-rotation-value"]);
+      expect(holdArrivals).toEqual([`Bearer ${PRE_ROTATION_VALUE}`]);
 
       release();
       const first = await inFlight;
@@ -706,7 +710,10 @@ describe("rotation while a use is in flight", () => {
 
       if (first.type !== "http" || second.type !== "http") throw new Error("expected http results");
       expect([first.status, second.status]).toEqual([200, 200]);
-      expect(holdArrivals).toEqual(["Bearer pre-rotation-value", "Bearer post-rotation-value"]);
+      expect(holdArrivals).toEqual([
+        `Bearer ${PRE_ROTATION_VALUE}`,
+        `Bearer ${POST_ROTATION_VALUE}`,
+      ]);
     } finally {
       release();
     }
@@ -717,14 +724,12 @@ describe("rotation while a use is in flight", () => {
 // the engine — the credential where the mode puts it on the wire, and redacted
 // in the echoed result.
 describe("HTTP injection modes on the wire", () => {
-  const VALUE = "i14-user:i14-wire-credential";
-
   beforeEach(async () => {
     await engine.initVault("password");
     await engine.createSecret({
       name: "modes",
       type: "api_key",
-      value: new Uint8Array(Buffer.from(VALUE)),
+      value: new Uint8Array(Buffer.from(MODES_CREDENTIAL)),
     });
     await engine.setInjectionPolicy("secret://modes", { url_allowlist: [`${baseUrl}/echo*`] });
     echoArrivals.length = 0;
@@ -743,9 +748,9 @@ describe("HTTP injection modes on the wire", () => {
     expect(res.status).toBe(200);
     expect(echoArrivals).toHaveLength(1);
     const raw = res.body ?? "";
-    expectAbsent(raw, VALUE);
-    expectAbsent(raw, Buffer.from(VALUE).toString("base64"));
-    expectAbsent(raw, encodeURIComponent(VALUE));
+    expectAbsent(raw, MODES_CREDENTIAL);
+    expectAbsent(raw, Buffer.from(MODES_CREDENTIAL).toString("base64"));
+    expectAbsent(raw, encodeURIComponent(MODES_CREDENTIAL));
     return { arrival: echoArrivals[0] as EchoArrival, echoed: JSON.parse(raw) as EchoArrival };
   }
 
@@ -758,7 +763,7 @@ describe("HTTP injection modes on the wire", () => {
   it("header: the named header carries the value, nothing else does, and the echo is redacted", async () => {
     const { arrival, echoed } = await useEcho({ type: "header", header_name: "X-Api-Key" });
 
-    expect(arrival.headers["x-api-key"]).toBe(VALUE);
+    expect(arrival.headers["x-api-key"]).toBe(MODES_CREDENTIAL);
     expect(arrival.headers.authorization).toBeUndefined();
     expect(arrival.url).toBe("/echo");
     expect(echoed.headers["x-api-key"]).toBe("[REDACTED]");
@@ -771,7 +776,7 @@ describe("HTTP injection modes on the wire", () => {
   it("query: the named parameter carries the value in the URL the server saw, and the echo is redacted", async () => {
     const { arrival, echoed } = await useEcho({ type: "query", query_param: "api_key" });
 
-    expect(new URL(arrival.url, baseUrl).searchParams.get("api_key")).toBe(VALUE);
+    expect(new URL(arrival.url, baseUrl).searchParams.get("api_key")).toBe(MODES_CREDENTIAL);
     expect(arrival.headers.authorization).toBeUndefined();
     expect(echoed.url).toBe("/echo?api_key=[REDACTED]");
     expect(useRow()).toMatchObject({
@@ -785,7 +790,9 @@ describe("HTTP injection modes on the wire", () => {
 
     const auth = arrival.headers.authorization ?? "";
     expect(auth).toMatch(/^Basic /);
-    expect(Buffer.from(auth.slice("Basic ".length), "base64").toString("utf8")).toBe(VALUE);
+    expect(Buffer.from(auth.slice("Basic ".length), "base64").toString("utf8")).toBe(
+      MODES_CREDENTIAL,
+    );
     expect(arrival.url).toBe("/echo");
     expect(echoed.headers.authorization).toBe("Basic [REDACTED]");
     expect(useRow()).toMatchObject({
@@ -801,11 +808,11 @@ describe("HTTP bodies, request headers, the response cap and the scheme floor", 
   beforeEach(async () => {
     await engine.initVault("password");
     await engine.createSecret({
-      name: "p218",
+      name: "http-body",
       type: "api_key",
-      value: new Uint8Array(Buffer.from("p218-credential")),
+      value: new Uint8Array(Buffer.from(HTTP_BODY_CREDENTIAL)),
     });
-    await engine.setInjectionPolicy("secret://p218", {
+    await engine.setInjectionPolicy("secret://http-body", {
       url_allowlist: [`${baseUrl}/*`, "http://192.0.2.1/*"],
     });
     echoArrivals.length = 0;
@@ -820,7 +827,7 @@ describe("HTTP bodies, request headers, the response cap and the scheme floor", 
 
   it.each(["PUT", "PATCH"] as const)("%s delivers its body verbatim", async (method) => {
     const body = JSON.stringify({ method, items: [1, 2, 3], note: "ünïcode ✓" });
-    const res = await engine.useSecret("secret://p218", {
+    const res = await engine.useSecret("secret://http-body", {
       type: "http",
       method,
       url: `${baseUrl}/echo/resource`,
@@ -838,27 +845,27 @@ describe("HTTP bodies, request headers, the response cap and the scheme floor", 
   });
 
   it("delivers the action's request headers as sent, beside the credential", async () => {
-    const res = await engine.useSecret("secret://p218", {
+    const res = await engine.useSecret("secret://http-body", {
       type: "http",
       method: "GET",
       url: `${baseUrl}/echo`,
-      headers: { "X-Request-Id": "p218-trace-7", Accept: "application/vnd.harpoc+json" },
+      headers: { "X-Request-Id": "request-trace-7", Accept: "application/vnd.harpoc+json" },
       injection: { type: "bearer" },
     });
 
     if (res.type !== "http") throw new Error("expected http result");
     expect(res.status).toBe(200);
     expect(echoArrivals[0]?.headers).toMatchObject({
-      "x-request-id": "p218-trace-7",
+      "x-request-id": "request-trace-7",
       accept: "application/vnd.harpoc+json",
-      authorization: "Bearer p218-credential",
+      authorization: `Bearer ${HTTP_BODY_CREDENTIAL}`,
     });
   });
 
   it("refuses a body one byte past the cap RESPONSE_TOO_LARGE, with a failed row", async () => {
     await expectVaultError(
       () =>
-        engine.useSecret("secret://p218", {
+        engine.useSecret("secret://http-body", {
           type: "http",
           method: "GET",
           url: `${baseUrl}/big`,
@@ -881,7 +888,7 @@ describe("HTTP bodies, request headers, the response cap and the scheme floor", 
     const before = requestCount;
     await expectVaultError(
       () =>
-        engine.useSecret("secret://p218", {
+        engine.useSecret("secret://http-body", {
           type: "http",
           method: "GET",
           url: "http://192.0.2.1/api",

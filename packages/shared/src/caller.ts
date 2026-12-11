@@ -83,9 +83,11 @@ export function agentSocketCaller(consumer: string): CallerContext {
   };
 }
 
+const PROXY_TRUSTED_BY = { socket: true, uid: true } satisfies Record<ProxyTrustedBy, true>;
+
 /** Whether a value is one of the two ways: a hand-built caller's or a hook's field is no proof of its type. */
 export function isProxyTrustedBy(value: unknown): value is ProxyTrustedBy {
-  return value === "socket" || value === "uid";
+  return typeof value === "string" && Object.hasOwn(PROXY_TRUSTED_BY, value);
 }
 
 /**

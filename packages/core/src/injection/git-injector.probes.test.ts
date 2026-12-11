@@ -11,6 +11,7 @@ import type { Listener } from "./__fixtures__/git-smart-http.js";
 import { oid as revParse } from "./__fixtures__/git-suite.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
+import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
 import { GitInjector } from "./git-injector.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
@@ -52,7 +53,7 @@ describeGit(
     let vaultTemp: string;
     let server: Listener;
     let gitEnv: NodeJS.ProcessEnv;
-    const saved: Record<string, string | undefined> = {};
+    let saved: { TMPDIR?: string; TMP?: string; TEMP?: string } | undefined;
 
     function git(cwd: string, ...args: string[]): string {
       try {
@@ -189,7 +190,6 @@ describeGit(
     });
 
     beforeEach(async () => {
-      for (const key of ["TMPDIR", "TMP", "TEMP"]) saved[key] = process.env[key];
       const run = mkdtempSync(join(root, "run-"));
       seed = join(run, "seed");
       git(run, "init", "-q", "-b", "main", seed);
@@ -212,16 +212,13 @@ describeGit(
       commit(wd, "unpushed");
       git(wd, "checkout", "-q", "main");
       vaultTemp = mkdtempSync(join(root, "vault-tmp-"));
-      process.env.TMPDIR = vaultTemp;
-      process.env.TMP = vaultTemp;
-      process.env.TEMP = vaultTemp;
+      saved = overrideTempEnv(vaultTemp);
     }, 120_000);
 
     afterEach(async () => {
-      for (const key of ["TMPDIR", "TMP", "TEMP"]) {
-        const value = saved[key];
-        if (value === undefined) Reflect.deleteProperty(process.env, key);
-        else process.env[key] = value;
+      if (saved !== undefined) {
+        restoreTempEnv(saved);
+        saved = undefined;
       }
       await server.close();
       expect(readdirSync(vaultTemp)).toEqual([]);

@@ -17,9 +17,15 @@ import { startTestServer } from "./helpers/rest-helpers.js";
 import type { TestServer } from "./helpers/rest-helpers.js";
 import { callTool } from "./helpers/mcp-helpers.js";
 import { KEY_PEM, CERT_PEM, OTHER_KEY_PEM, RENEWED_CERT_PEM } from "./helpers/cert-fixtures.js";
-import { expectAbsent, expectVaultError, silenceAuditLines } from "@harpoc/test-utils";
+import {
+  expectAbsent,
+  expectVaultError,
+  silenceAuditLines,
+  silenceTokenlessWarning,
+} from "@harpoc/test-utils";
 
 silenceAuditLines();
+silenceTokenlessWarning();
 
 /**
  * Certificate lifecycle across the wired surfaces: REST import →

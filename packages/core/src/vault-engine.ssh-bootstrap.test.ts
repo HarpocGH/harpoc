@@ -22,6 +22,7 @@ import {
   registryOf,
   retainDecryptedValues,
   seedLiveStdioEntry,
+  storeOf,
 } from "./__fixtures__/engine-seams.js";
 import {
   B0,
@@ -116,7 +117,6 @@ let secretId: string;
 
 interface EngineInternals {
   secretManager: SecretManager;
-  store: SqliteStore;
   bootstrapHolds: Map<string, string>;
   sshBootstrap: SshBootstrapSeam;
   sshInjector: { executeWithSecret: (...args: unknown[]) => Promise<unknown> };
@@ -124,10 +124,6 @@ interface EngineInternals {
 
 function internals(of: VaultEngine = engine): EngineInternals {
   return of as unknown as EngineInternals;
-}
-
-function store(of: VaultEngine = engine): SqliteStore {
-  return internals(of).store;
 }
 
 function unparsed(value: unknown): UseSecretAction {
@@ -202,7 +198,7 @@ function revokeDetails(at: VaultEngine = engine) {
 }
 
 function statusOf(at: VaultEngine = engine): string | undefined {
-  return store(at).getSecret(secretId)?.status;
+  return storeOf(at).getSecret(secretId)?.status;
 }
 
 function spyDecrypt(at: VaultEngine = engine) {
@@ -211,7 +207,7 @@ function spyDecrypt(at: VaultEngine = engine) {
 
 /** From now on, the `nth` audit insert throws; every other one is written. */
 function failAuditInsert(nth: number): void {
-  const live = store();
+  const live = storeOf(engine);
   const insert = live.insertAuditEvent.bind(live);
   let calls = 0;
   vi.spyOn(live, "insertAuditEvent").mockImplementation(
@@ -274,7 +270,7 @@ async function expectEndedAtNextUse(at: VaultEngine, markAt: number): Promise<vo
   });
   expect(revokeDetails(at)).toStrictEqual([{ handle: HANDLE, reason: "ssh_bootstrap" }]);
   expect(statusOf(at)).toBe(SecretStatus.REVOKED);
-  expect(store(at).readBootstrapMark(secretId)).toBeUndefined();
+  expect(storeOf(at).readBootstrapMark(secretId)).toBeUndefined();
 }
 
 beforeEach(async () => {
@@ -357,7 +353,7 @@ describe("useSecret — the bootstrap's refusals before the decrypt", () => {
         success: false,
       },
     ]);
-    expect(store().readBootstrapMark(secretId)).toBeUndefined();
+    expect(storeOf(engine).readBootstrapMark(secretId)).toBeUndefined();
   });
 
   it.each([
@@ -544,7 +540,7 @@ describe("useSecret — the refusals before the decrypt keep their order", () =>
     async () => {
       const block = { ...BLOCK, sudoers: false };
       await storeSecret(undefined, { command_allowlist: ["git"], ssh_bootstrap: block });
-      store().claimBootstrapMark(secretId, "claim-held", MARK_AT);
+      storeOf(engine).claimBootstrapMark(secretId, "claim-held", MARK_AT);
       internals().bootstrapHolds.set(secretId, "claim-held");
       let windows = true;
       let oldClient = true;
@@ -582,7 +578,7 @@ describe("useSecret — the refusals before the decrypt keep their order", () =>
           message: TEXT.inFlight,
           then: () => {
             internals().bootstrapHolds.delete(secretId);
-            store().clearBootstrapMark(secretId);
+            storeOf(engine).clearBootstrapMark(secretId);
           },
         },
         {
@@ -640,7 +636,7 @@ describe("useSecret — the refusals before the decrypt keep their order", () =>
 
   it("a mark planted beside a wrong host leaves the mark and the secret alone", async () => {
     await storeSecret();
-    store().claimBootstrapMark(secretId, "claim-other", MARK_AT);
+    storeOf(engine).claimBootstrapMark(secretId, "claim-other", MARK_AT);
     const calls = installSeam(engine);
 
     await expectVaultError(
@@ -656,7 +652,10 @@ describe("useSecret — the refusals before the decrypt keep their order", () =>
         reason: "target",
       },
     ]);
-    expect(store().readBootstrapMark(secretId)).toEqual({ claim: "claim-other", at: MARK_AT });
+    expect(storeOf(engine).readBootstrapMark(secretId)).toEqual({
+      claim: "claim-other",
+      at: MARK_AT,
+    });
     expect(statusOf()).toBe(SecretStatus.ACTIVE);
     expect(revokeDetails()).toStrictEqual([]);
     expect(calls).toHaveLength(0);
@@ -737,8 +736,8 @@ describe.skipIf(SSH_ON_PATH === null)("useSecret — the decrypt and the value's
     ]);
     const newId = await engine.resolveSecretId(HANDLE);
     expect(newId).not.toBe(secretId);
-    expect(store().readBootstrapMark(secretId)).toBeUndefined();
-    expect(store().readBootstrapMark(newId)).toBeUndefined();
+    expect(storeOf(engine).readBootstrapMark(secretId)).toBeUndefined();
+    expect(storeOf(engine).readBootstrapMark(newId)).toBeUndefined();
   });
 
   it("a handle that came to name a pending secret is refused as revoked, not with that secret's code", async () => {
@@ -759,9 +758,9 @@ describe.skipIf(SSH_ON_PATH === null)("useSecret — the decrypt and the value's
       { detail: { ...B0, error: ErrorCode.SECRET_REVOKED }, success: false },
     ]);
     const newId = await engine.resolveSecretId(HANDLE);
-    expect(store().getSecret(newId)?.status).toBe(SecretStatus.PENDING);
-    expect(store().readBootstrapMark(secretId)).toBeUndefined();
-    expect(store().readBootstrapMark(newId)).toBeUndefined();
+    expect(storeOf(engine).getSecret(newId)?.status).toBe(SecretStatus.PENDING);
+    expect(storeOf(engine).readBootstrapMark(secretId)).toBeUndefined();
+    expect(storeOf(engine).readBootstrapMark(newId)).toBeUndefined();
   });
 
   it.each([
@@ -795,7 +794,7 @@ describe.skipIf(SSH_ON_PATH === null)("useSecret — the decrypt and the value's
       expect(useRows()).toStrictEqual([
         { detail: { ...B0, error: ErrorCode.INVALID_SSH_CONFIG }, success: false },
       ]);
-      expect(store().readBootstrapMark(secretId)).toBeUndefined();
+      expect(storeOf(engine).readBootstrapMark(secretId)).toBeUndefined();
       expect(statusOf()).toBe(SecretStatus.ACTIVE);
     },
   );
@@ -845,7 +844,7 @@ describe.skipIf(SSH_ON_PATH === null)("useSecret — a lock before the claim", (
       expect(nonReadAuditCount(engine)).toBe(before);
       expect(getSecretValue).not.toHaveBeenCalled();
       expect(calls).toHaveLength(0);
-      expect(store().readBootstrapMark(secretId)).toBeUndefined();
+      expect(storeOf(engine).readBootstrapMark(secretId)).toBeUndefined();
 
       await engine.unlock("password");
       expect(engine.verifyAuditChain().valid).toBe(true);
@@ -879,7 +878,7 @@ describe.skipIf(SSH_ON_PATH === null)("useSecret — a lock before the claim", (
       await expectVaultError(() => engine.useSecret(HANDLE, BOOT), ErrorCode.VAULT_LOCKED);
       expect(nonReadAuditCount(engine)).toBe(afterLock);
       expect(calls).toHaveLength(0);
-      expect(store().readBootstrapMark(secretId)).toBeUndefined();
+      expect(storeOf(engine).readBootstrapMark(secretId)).toBeUndefined();
       expect(retained.every(allZero)).toBe(true);
 
       await engine.unlock("password");
@@ -947,7 +946,7 @@ describe.skipIf(SSH_ON_PATH === null)("useSecret — a bootstrap that reaches th
       { detail: { handle: HANDLE, reason: "ssh_bootstrap" }, success: true },
     ]);
     expect(statusOf()).toBe(SecretStatus.REVOKED);
-    expect(store().readBootstrapMark(secretId)).toBeUndefined();
+    expect(storeOf(engine).readBootstrapMark(secretId)).toBeUndefined();
 
     await expectVaultError(() => engine.useSecret(HANDLE, BOOT), ErrorCode.SECRET_REVOKED);
     expect(calls).toHaveLength(1);
@@ -986,7 +985,7 @@ describe.skipIf(SSH_ON_PATH === null)("useSecret — a bootstrap that reaches th
     await storeSecret();
     const inside: { mark: unknown; uses: unknown }[] = [];
     installSeam(engine, () => {
-      inside.push({ mark: store().readBootstrapMark(secretId), uses: useDetails() });
+      inside.push({ mark: storeOf(engine).readBootstrapMark(secretId), uses: useDetails() });
       return DONE;
     });
     const before = Date.now();
@@ -1094,7 +1093,7 @@ describe.skipIf(SSH_ON_PATH === null)("useSecret — a bootstrap that reaches th
       { detail: { ...B0, began: true }, success: true },
       { detail: { ...B0, ...row }, success: false },
     ]);
-    expect(store().readBootstrapMark(secretId)).toBeUndefined();
+    expect(storeOf(engine).readBootstrapMark(secretId)).toBeUndefined();
     if (ends) {
       expect(statusOf()).toBe(SecretStatus.REVOKED);
       expect(revokeDetails()).toStrictEqual([{ handle: HANDLE, reason: "ssh_bootstrap" }]);
@@ -1224,7 +1223,7 @@ describe.skipIf(SSH_ON_PATH === null)("useSecret — a bootstrap that reaches th
     });
     expect(statusOf()).toBe(SecretStatus.REVOKED);
     expect(revokeDetails()).toStrictEqual([{ handle: HANDLE, reason: "ssh_bootstrap" }]);
-    expect(store().readBootstrapMark(secretId)).toBeUndefined();
+    expect(storeOf(engine).readBootstrapMark(secretId)).toBeUndefined();
   });
 
   it("the end asks no revoke grant and ends the child", async () => {
@@ -1288,7 +1287,7 @@ describe.skipIf(SSH_ON_PATH === null)(
       });
       const pending = quiet(engine.useSecret(HANDLE, BOOT));
       await entered.promise;
-      const mark = store().readBootstrapMark(secretId);
+      const mark = storeOf(engine).readBootstrapMark(secretId);
       expect(mark).toBeDefined();
       return {
         pending,
@@ -1319,7 +1318,7 @@ describe.skipIf(SSH_ON_PATH === null)(
       await engine.unlock("password");
       expect(engine.verifyAuditChain().valid).toBe(true);
       expectBeganAlone();
-      expect(store().readBootstrapMark(secretId)?.at).toBe(markAt);
+      expect(storeOf(engine).readBootstrapMark(secretId)?.at).toBe(markAt);
 
       await expectEndedAtNextUse(engine, markAt);
       expect(engine.verifyAuditChain().valid).toBe(true);
@@ -1335,7 +1334,7 @@ describe.skipIf(SSH_ON_PATH === null)(
       await expectVaultError(() => pending, ErrorCode.VAULT_LOCKED);
       expect(nonReadAuditCount(engine)).toBe(before);
       expectBeganAlone();
-      expect(store().readBootstrapMark(secretId)?.at).toBe(markAt);
+      expect(storeOf(engine).readBootstrapMark(secretId)?.at).toBe(markAt);
 
       await expectEndedAtNextUse(engine, markAt);
     });
@@ -1349,7 +1348,7 @@ describe.skipIf(SSH_ON_PATH === null)(
       await expectVaultError(() => pending, ErrorCode.VAULT_LOCKED);
       expect(nonReadAuditCount(engine)).toBe(before);
       expectBeganAlone();
-      expect(store().readBootstrapMark(secretId)?.at).toBe(markAt);
+      expect(storeOf(engine).readBootstrapMark(secretId)?.at).toBe(markAt);
 
       await expectEndedAtNextUse(engine, markAt);
     });
@@ -1374,7 +1373,7 @@ describe.skipIf(SSH_ON_PATH === null)(
       await engine.unlock("password");
       expect(engine.verifyAuditChain().valid).toBe(true);
       expectBeganAlone();
-      expect(store().readBootstrapMark(secretId)?.at).toBe(markAt);
+      expect(storeOf(engine).readBootstrapMark(secretId)?.at).toBe(markAt);
 
       await expectEndedAtNextUse(engine, markAt);
     });
@@ -1393,7 +1392,7 @@ describe.skipIf(SSH_ON_PATH === null)(
       });
       expectBeganAlone([{ ...B0, error: ErrorCode.SSH_CONNECT_FAILED }]);
       expect(internals().bootstrapHolds.has(secretId)).toBe(false);
-      const mark = store().readBootstrapMark(secretId);
+      const mark = storeOf(engine).readBootstrapMark(secretId);
       expect(mark).toBeDefined();
 
       await expectEndedAtNextUse(engine, (mark as { at: number }).at);
@@ -1445,7 +1444,7 @@ describe.skipIf(SSH_ON_PATH === null)(
       vi.restoreAllMocks();
       expect(calls).toHaveLength(1);
       expectBeganAlone([{ handle: HANDLE, context: "ssh", error: ErrorCode.INTERNAL_ERROR }]);
-      const mark = store().readBootstrapMark(secretId);
+      const mark = storeOf(engine).readBootstrapMark(secretId);
       expect(mark).toBeDefined();
 
       await expectEndedAtNextUse(engine, (mark as { at: number }).at);
@@ -1466,7 +1465,7 @@ describe.skipIf(SSH_ON_PATH === null)(
       expect(allZero((calls[0] as BootstrapCall).password)).toBe(true);
       expectBeganAlone([{ handle: HANDLE, context: "ssh", error: ErrorCode.INTERNAL_ERROR }]);
       expect(internals().bootstrapHolds.has(secretId)).toBe(false);
-      const mark = store().readBootstrapMark(secretId);
+      const mark = storeOf(engine).readBootstrapMark(secretId);
       expect(mark).toBeDefined();
 
       await expectEndedAtNextUse(engine, (mark as { at: number }).at);
@@ -1486,7 +1485,7 @@ describe.skipIf(SSH_ON_PATH === null)(
       expect(useDetails()).toStrictEqual([
         { handle: HANDLE, context: "ssh", error: ErrorCode.INTERNAL_ERROR },
       ]);
-      expect(store().readBootstrapMark(secretId)).toBeUndefined();
+      expect(storeOf(engine).readBootstrapMark(secretId)).toBeUndefined();
       expect(statusOf()).toBe(SecretStatus.ACTIVE);
       expect(internals().bootstrapHolds.has(secretId)).toBe(false);
 
@@ -1571,7 +1570,7 @@ describe.skipIf(SSH_ON_PATH === null)("useSecret — two bootstraps of one secre
   });
 
   it("two uses of a marked secret in one tick: one ends it, the other finds it revoked", async () => {
-    store().claimBootstrapMark(secretId, "claim-other", MARK_AT);
+    storeOf(engine).claimBootstrapMark(secretId, "claim-other", MARK_AT);
     const calls = installSeam(engine);
     const retained = retainDecryptedValues(engine);
 
@@ -1590,7 +1589,7 @@ describe.skipIf(SSH_ON_PATH === null)("useSecret — two bootstraps of one secre
     expect(retained).toHaveLength(0);
     expect(revokeDetails()).toStrictEqual([{ handle: HANDLE, reason: "ssh_bootstrap" }]);
     expect(statusOf()).toBe(SecretStatus.REVOKED);
-    expect(store().readBootstrapMark(secretId)).toBeUndefined();
+    expect(storeOf(engine).readBootstrapMark(secretId)).toBeUndefined();
   });
 });
 
@@ -1624,7 +1623,7 @@ describe.skipIf(SSH_ON_PATH === null)("useSecret — two engines on one vault", 
 
     const pendingA = quiet(engine.useSecret(HANDLE, BOOT));
     await entered.promise;
-    const markAt = (store().readBootstrapMark(secretId) as { at: number }).at;
+    const markAt = (storeOf(engine).readBootstrapMark(secretId) as { at: number }).at;
     const err = await expectVaultError(
       () => other.useSecret(HANDLE, BOOT),
       ErrorCode.SSH_BOOTSTRAP_UNCONFIRMED,
@@ -1650,7 +1649,7 @@ describe.skipIf(SSH_ON_PATH === null)("useSecret — two engines on one vault", 
       { detail: DONE_ROW_GONE, success: true },
     ]);
     expect(revokeDetails()).toStrictEqual([{ handle: HANDLE, reason: "ssh_bootstrap" }]);
-    expect(store().readBootstrapMark(secretId)).toBeUndefined();
+    expect(storeOf(engine).readBootstrapMark(secretId)).toBeUndefined();
   });
 
   it("a second engine that passed its checks first fails at its claim", async () => {
@@ -1753,7 +1752,7 @@ describe.skipIf(SSH_ON_PATH === null)("useSecret — two engines on one vault", 
       },
       { detail: { ...B0, error: ErrorCode.SECRET_REVOKED }, success: false },
     ]);
-    expect(store().readBootstrapMark(secretId)).toBeUndefined();
+    expect(storeOf(engine).readBootstrapMark(secretId)).toBeUndefined();
   });
 });
 
@@ -1786,8 +1785,8 @@ describe.skipIf(SSH_ON_PATH === null)(
       ]);
       expect(revokeDetails()).toStrictEqual([{ handle: HANDLE }]);
       expect(statusOf()).toBe(SecretStatus.REVOKED);
-      expect(store().readBootstrapMark(secretId)).toBeUndefined();
-      expect(store().getMeta(`ssh_bootstrap_mark:${secretId}`)).toBeUndefined();
+      expect(storeOf(engine).readBootstrapMark(secretId)).toBeUndefined();
+      expect(storeOf(engine).getMeta(`ssh_bootstrap_mark:${secretId}`)).toBeUndefined();
     });
 
     it("a policy without the block: the call that began under it is recorded as it began", async () => {
@@ -1812,7 +1811,7 @@ describe.skipIf(SSH_ON_PATH === null)(
       ]);
       expect(revokeDetails()).toStrictEqual([{ handle: HANDLE, reason: "ssh_bootstrap" }]);
       expect(statusOf()).toBe(SecretStatus.REVOKED);
-      expect(store().readBootstrapMark(secretId)).toBeUndefined();
+      expect(storeOf(engine).readBootstrapMark(secretId)).toBeUndefined();
     });
   },
 );

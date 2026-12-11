@@ -865,17 +865,31 @@ describe.skipIf(GIT === null)(
         rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     });
 
+    function linkedTree(prefix: string): () => string {
+      return () => {
+        const linked = join(root, `${prefix}linked`);
+        git(clone(`${prefix}main`), "worktree", "add", "-b", `${prefix}linked`, linked);
+        return linked;
+      };
+    }
+
+    function submoduleTree(prefix: string): () => string {
+      return () => {
+        const superproject = clone(`${prefix}super`);
+        git(superproject, "-c", "protocol.file.allow=always", "submodule", "add", bareUrl, "mod");
+        return join(superproject, "mod");
+      };
+    }
+
+    function separateTree(prefix: string): () => string {
+      return () =>
+        clone(`${prefix}separate`, `--separate-git-dir=${join(root, `${prefix}separate.git`)}`);
+    }
+
     const READINGS: ReadonlyArray<readonly [string, () => string]> = [
       ["a clone, named from its top", () => clone("top")],
       ["a clone, named from a subdirectory", () => join(clone("from-sub"), "sub")],
-      [
-        "a linked work tree",
-        () => {
-          const linked = join(root, "linked");
-          git(clone("main"), "worktree", "add", "-b", "linked", linked);
-          return linked;
-        },
-      ],
+      ["a linked work tree", linkedTree("")],
       [
         "a linked work tree of a bare repository",
         () => {
@@ -884,18 +898,8 @@ describe.skipIf(GIT === null)(
           return linked;
         },
       ],
-      [
-        "a submodule",
-        () => {
-          const superproject = clone("super");
-          git(superproject, "-c", "protocol.file.allow=always", "submodule", "add", bareUrl, "mod");
-          return join(superproject, "mod");
-        },
-      ],
-      [
-        "a separate git directory",
-        () => clone("separate", `--separate-git-dir=${join(root, "separate.git")}`),
-      ],
+      ["a submodule", submoduleTree("")],
+      ["a separate git directory", separateTree("")],
     ];
 
     async function expectGitsReading(named: string): Promise<void> {
@@ -924,29 +928,9 @@ describe.skipIf(GIT === null)(
 
     /** The label, the work tree, and whether its git directory holds a `commondir`. */
     const DAEMON_READINGS: ReadonlyArray<readonly [string, () => string, boolean]> = [
-      [
-        "a linked work tree",
-        () => {
-          const linked = join(root, "daemon-linked");
-          git(clone("daemon-main"), "worktree", "add", "-b", "daemon-linked", linked);
-          return linked;
-        },
-        true,
-      ],
-      [
-        "a submodule",
-        () => {
-          const superproject = clone("daemon-super");
-          git(superproject, "-c", "protocol.file.allow=always", "submodule", "add", bareUrl, "mod");
-          return join(superproject, "mod");
-        },
-        false,
-      ],
-      [
-        "a work tree made with --separate-git-dir",
-        () => clone("daemon-separate", `--separate-git-dir=${join(root, "daemon-separate.git")}`),
-        false,
-      ],
+      ["a linked work tree", linkedTree("daemon-"), true],
+      ["a submodule", submoduleTree("daemon-"), false],
+      ["a work tree made with --separate-git-dir", separateTree("daemon-"), false],
     ];
 
     it.skipIf(WIN32).each(DAEMON_READINGS)(

@@ -42,7 +42,7 @@ const PASSWORD = "e2e-scenarios-pw";
  * together and the coverage assertion would pass over an empty set. Adding a
  * scenario means editing this list too, and that friction is the point.
  */
-const PHASE4_SCENARIOS: string[] = [
+const OWNED_SCENARIOS: string[] = [
   "prompt-injection",
   "url-manipulation",
   "shadow-escape",
@@ -59,7 +59,7 @@ const PHASE4_SCENARIOS: string[] = [
  * The Harpoc half of each already runs — and emits its evidence — in the
  * context suite that introduced it, so this suite supplies the missing
  * baseline and nothing else. They are listed separately because the coverage
- * assertion below demands that every registered row of a PHASE4_SCENARIOS
+ * assertion below demands that every registered row of an OWNED_SCENARIOS
  * entry ran HERE, which is false for these by construction.
  *
  * Derived from the arm definitions rather than restated: a hardcoded list is a
@@ -168,7 +168,7 @@ describe("attack scenarios — baseline versus Harpoc", () => {
     expect(emitted.every((r) => r.match)).toBe(true);
 
     const all = loadExpectations(PREREGISTRATION_FILE);
-    const registered = all.filter((e) => PHASE4_SCENARIOS.includes(e.scenario));
+    const registered = all.filter((e) => OWNED_SCENARIOS.includes(e.scenario));
     expect(registered.length).toBeGreaterThan(0);
     const ran = new Set(emitted.map((r) => `${r.scenario}|${r.variant ?? ""}|${r.arm}`));
     const missing = registered

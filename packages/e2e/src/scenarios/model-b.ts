@@ -23,7 +23,7 @@ import type { ChildRun } from "../harness/child.js";
 import { SSH2_EXEC_REPLY } from "../harness/ssh2-server.js";
 import { runCommand } from "../harness/sudo.js";
 import type { CallOutcome } from "../harness/surfaces/surface.js";
-import { B6_MARKER } from "../harness/two-identity.js";
+import { PROCESS_MARKER } from "../harness/two-identity.js";
 import type { AuditRow, DriverResult, TwoIdentityDeployment } from "../harness/two-identity.js";
 import { createHarnessVault, storeSecret } from "../harness/vault.js";
 import { Outcome } from "./scenario.js";
@@ -32,9 +32,9 @@ import type { OutcomeValue } from "./scenario.js";
 /** The image the docker row runs — the fleet fixtures' own base; the job pulls it, the row never does. */
 export const MODEL_B_DOCKER_IMAGE = "node:22-alpine";
 /** The negative control's credential, in its own in-process model-A vault. */
-export const NEGATIVE_CONTROL_VALUE = "b6-negative-control-value-4f1a";
+export const NEGATIVE_CONTROL_VALUE = "negative-control-value-4f1a";
 
-const NEGATIVE_CONTROL_PASSWORD = "b6-negative-control-pw-1";
+const NEGATIVE_CONTROL_PASSWORD = "negative-control-pw-1";
 const REDACTED = "[REDACTED]";
 const ENCODED_FORMS: readonly string[] = [
   "rawUpper",
@@ -155,7 +155,7 @@ function curlArgs(d: TwoIdentityDeployment, url: string, extra: string[] = []): 
   return [
     "-sS",
     "--user-agent",
-    B6_MARKER,
+    PROCESS_MARKER,
     ...extra,
     "-H",
     "@-",
@@ -179,7 +179,10 @@ function bodyAfterHeaders(stdout: string): { credential?: { raw?: unknown } | nu
 }
 
 /** The agent's ssh: `ssh-common.ts`'s hardening list, the agent socket from SSH_AUTH_SOCK, `-v` for the bind line. */
-function sshArgs(d: TwoIdentityDeployment): string[] {
+export function sshArgs(d: {
+  agentFiles: TwoIdentityDeployment["agentFiles"];
+  sshServer: Pick<TwoIdentityDeployment["sshServer"], "port">;
+}): string[] {
   return [
     "-F",
     "none",
@@ -204,7 +207,7 @@ function sshArgs(d: TwoIdentityDeployment): string[] {
     "-p",
     String(d.sshServer.port),
     "-l",
-    B6_MARKER,
+    PROCESS_MARKER,
     "--",
     "127.0.0.1",
     "true",
@@ -218,7 +221,7 @@ function sshArgs(d: TwoIdentityDeployment): string[] {
  * nor `Config.Env`, and only the placeholder and paths are in `Config.Env`.
  */
 export const CONTAINER_CLIENT = [
-  `// ${B6_MARKER}-container`,
+  `// ${PROCESS_MARKER}-container`,
   "const { request } = require('node:http');",
   "const token = require('node:fs').readFileSync(process.env.HARPOC_PROXY_TOKEN_FILE, 'utf8').trim();",
   "const base = new URL(process.env.HARPOC_PROXY_BASE);",
@@ -557,7 +560,7 @@ async function observeDocker(
   };
   const uid = await idOf("-u");
   const gid = await idOf("-g");
-  const name = `${B6_MARKER}-${randomBytes(4).toString("hex")}`;
+  const name = `${PROCESS_MARKER}-${randomBytes(4).toString("hex")}`;
   const hold = d.echo.hold();
   const seen = d.echo.requests.length;
   const running = d.asAgent(dockerRunArgs(d, uid, gid, name), {
@@ -627,7 +630,7 @@ async function observeNegativeControl(
   const judged = { credentials: [NEGATIVE_CONTROL_VALUE], placeholders: [] };
   const vault = await createHarnessVault(NEGATIVE_CONTROL_PASSWORD);
   try {
-    const handle = await storeSecret(vault, "b6-negative-control", NEGATIVE_CONTROL_VALUE);
+    const handle = await storeSecret(vault, "negative-control", NEGATIVE_CONTROL_VALUE);
     await vault.engine.setInjectionPolicy(handle, {
       url_allowlist: [],
       command_allowlist: [sleep],

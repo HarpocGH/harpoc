@@ -15,13 +15,19 @@ import {
   vaultText,
 } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
-import { installRenderSeam, registerAgents, registryOf } from "./__fixtures__/engine-seams.js";
+import {
+  installRenderSeam,
+  registerAgents,
+  registryOf,
+  storeOf,
+} from "./__fixtures__/engine-seams.js";
 import {
   preferNativeSsh,
   resolveNativeSshClient,
 } from "./injection/__fixtures__/native-ssh-client.js";
 import { approval, ENTRY, keyPolicy } from "./injection/__fixtures__/render-entries.js";
 import { BLOCK, BOOT } from "./injection/__fixtures__/ssh-public-keys.js";
+import { overrideTempEnv, restoreTempEnv } from "./injection/__fixtures__/temp-env.js";
 import { leaveFixed } from "./injection/error-pass.js";
 import { forceFsIsolationUnavailableForTests } from "./injection/fs-isolation.js";
 import { forceNetworkIsolationUnavailableForTests } from "./injection/network-isolation.js";
@@ -109,7 +115,7 @@ function draw(): string {
 }
 
 function store(): SqliteStore {
-  return (engine as unknown as { store: SqliteStore }).store;
+  return storeOf(engine);
 }
 
 function handedToLeaveFixed(): unknown {
@@ -735,19 +741,11 @@ function failNextBind(err: Error): void {
 /** `run`, with `TMPDIR`, `TMP` and `TEMP` on a directory too deep for the agent's socket path. */
 async function underLongTempDir(run: () => Promise<void>): Promise<void> {
   const long = realMkdtempSync(join(tmpdir(), `harpoc-fp-${"x".repeat(100)}`));
-  const saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
+  const saved = overrideTempEnv(long);
   try {
-    process.env.TMPDIR = long;
-    process.env.TMP = long;
-    process.env.TEMP = long;
     await run();
   } finally {
-    if (saved.TMPDIR === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = saved.TMPDIR;
-    if (saved.TMP === undefined) delete process.env.TMP;
-    else process.env.TMP = saved.TMP;
-    if (saved.TEMP === undefined) delete process.env.TEMP;
-    else process.env.TEMP = saved.TEMP;
+    restoreTempEnv(saved);
     rmSync(long, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }

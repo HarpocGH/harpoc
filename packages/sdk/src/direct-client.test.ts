@@ -46,7 +46,7 @@ const V13_ACTIONS: UseSecretAction[] = [
     from: "ops@example.com",
     to: ["dev@example.com"],
     cc: ["audit@example.com"],
-    subject: "I13 sdk",
+    subject: "deploy report",
     text: "deploy finished",
   },
   {
@@ -58,7 +58,7 @@ const V13_ACTIONS: UseSecretAction[] = [
   },
   {
     type: "websocket",
-    url: "ws://127.0.0.1:8080/i13",
+    url: "ws://127.0.0.1:8080/feed",
     injection: { type: "header", header_name: "X-Api-Key" },
     message: "ping",
   },
@@ -68,26 +68,26 @@ const V13_ACTIONS: UseSecretAction[] = [
     user: "deploy",
     port: 2222,
     operation: "download",
-    remote_path: "/srv/i13/report.txt",
-    local_path: "/var/tmp/i13-report.txt",
+    remote_path: "/srv/app/report.txt",
+    local_path: "/var/tmp/report.txt",
   },
   {
     type: "docker_registry",
     operation: "pull",
-    image: "127.0.0.1:5000/i13/app:1.0",
+    image: "127.0.0.1:5000/team/app:1.0",
     timeout_ms: 300_000,
   },
 ];
 
 // M6: the git operations fetch (with its refspecs) and ls-remote.
-const GIT_B9_ACTIONS: UseSecretAction[] = [
+const GIT_FETCH_LS_REMOTE_ACTIONS: UseSecretAction[] = [
   {
     type: "git",
     operation: "fetch",
     repository: "https://127.0.0.1/team/repo.git",
     refspecs: ["+refs/heads/*", "refs/tags/v1"],
     args: ["--prune", "--depth=1", "--tags"],
-    working_directory: "/var/tmp/b9-work",
+    working_directory: "/var/tmp/git-work",
   },
   {
     type: "git",
@@ -155,6 +155,16 @@ describe("DirectClient", () => {
     const value = await client.getSecretValue("secret://key");
     expect(Buffer.from(value).toString()).toBe("Hello");
     expect(engine.getSecretValue).toHaveBeenCalledWith("secret://key");
+  });
+
+  it("getSecretValue hands back the engine's own buffer, no copy", async () => {
+    const engine = createMockEngine();
+    const held = new Uint8Array([1, 2, 3]);
+    engine.getSecretValue.mockResolvedValueOnce(held);
+    const client = new DirectClient(engine as never);
+
+    const value = await client.getSecretValue("secret://key");
+    expect(Object.is(value, held)).toBe(true);
   });
 
   it("createSecret maps the wire shape to the engine input", async () => {
@@ -261,7 +271,7 @@ describe("DirectClient", () => {
     },
   );
 
-  it.each(GIT_B9_ACTIONS)(
+  it.each(GIT_FETCH_LS_REMOTE_ACTIONS)(
     "useSecret forwards a git $operation action to the engine verbatim",
     async (action) => {
       const engine = createMockEngine();

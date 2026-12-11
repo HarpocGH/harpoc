@@ -16,7 +16,7 @@ import { startTlsEcho } from "./tls-echo.js";
 import type { TlsEcho } from "./tls-echo.js";
 
 /** In the argv of every command the suite starts as the agent user, so the teardown's sweep can name them. */
-export const B6_MARKER = "harpoc-b6";
+export const PROCESS_MARKER = "harpoc-b6";
 export const UNLOCK_CREDENTIAL_NAME = "harpoc-unlock";
 /** The recipe's runtime directory (`deploy/linux/install-two-identity.sh`). */
 export const DEFAULT_RUNTIME_DIR = "/run/harpoc";
@@ -77,7 +77,7 @@ export const TOKEN_FILE_REQUEST = [
  * recipe (`egress-proxy.md`) — then prints every result as one JSON line.
  */
 export const AGENT_DRIVER = [
-  `// ${B6_MARKER}-driver`,
+  `// ${PROCESS_MARKER}-driver`,
   "const { spawn } = require('node:child_process');",
   "const { readFileSync } = require('node:fs');",
   "let input = '';",
@@ -302,7 +302,14 @@ export async function startTwoIdentityDeployment(
         if (code !== 0) throw new Error(`the model-B daemon exited ${String(code)} on SIGTERM`);
       });
       steps.push(async () => {
-        const swept = await runAs(agentUser, ["pkill", "-KILL", "-u", agentUser, "-f", B6_MARKER]);
+        const swept = await runAs(agentUser, [
+          "pkill",
+          "-KILL",
+          "-u",
+          agentUser,
+          "-f",
+          PROCESS_MARKER,
+        ]);
         expectExit(swept, 1, "a process the suite started as the agent user outlived its row");
       });
     }
@@ -338,7 +345,7 @@ export async function startTwoIdentityDeployment(
     const sshServer = await startSsh2Server();
     held.sshServer = sshServer;
 
-    const agentDir = mkdtempSync(join(tmpdir(), `${B6_MARKER}-agent-`));
+    const agentDir = mkdtempSync(join(tmpdir(), `${PROCESS_MARKER}-agent-`));
     held.agentDir = agentDir;
     chmodSync(agentDir, 0o755);
     const agentFiles = {
@@ -354,7 +361,7 @@ export async function startTwoIdentityDeployment(
     chmodSync(agentFiles.identity, 0o644);
 
     const made = expectExit(
-      await runAs(vaultUser, ["mktemp", "-d", posix.join(tmpdir(), `${B6_MARKER}-XXXXXX`)]),
+      await runAs(vaultUser, ["mktemp", "-d", posix.join(tmpdir(), `${PROCESS_MARKER}-XXXXXX`)]),
       0,
       "mktemp as the vault user",
     );
@@ -431,7 +438,7 @@ export async function startTwoIdentityDeployment(
       "--principal-type",
       "user",
       "--label",
-      `${B6_MARKER} observer`,
+      `${PROCESS_MARKER} observer`,
       "--ttl",
       "120",
       "--out",

@@ -15,7 +15,6 @@ import {
   MAX_DB_RESULT_BYTES,
   MAX_DB_ROWS,
   MIN_REDACTABLE_FRAGMENT,
-  num,
   VaultError,
   vaultText,
 } from "@harpoc/shared";
@@ -33,6 +32,7 @@ import type {
 } from "./db-adapters.js";
 import { defaultDbAdapters, defaultDbCommandAdapters, defaultDbPort } from "./db-adapters.js";
 import { passError } from "./error-pass.js";
+import { splitHostPort, targetText } from "./host-port.js";
 import { mapStringLeavesTracked, outside, redactValues } from "./output-sanitizer.js";
 import { validateHostPort } from "./url-validator.js";
 
@@ -117,7 +117,12 @@ export class DatabaseInjector {
         if (typeof hostField !== "string") {
           throw VaultError.invalidDatabaseConfig(vaultText`host must be a string`);
         }
-        target = parseHostPort(hostField, action.port, defaultDbPort(action.engine));
+        target = splitHostPort(
+          hostField,
+          action.port,
+          defaultDbPort(action.engine),
+          VaultError.invalidDatabaseConfig,
+        );
       } catch (err) {
         if (err instanceof VaultError) {
           this.audit(action, secretId, { error: err.code }, false, attribution);
@@ -416,31 +421,6 @@ function isStringArray(value: unknown): value is string[] {
     value.length > 0 &&
     value.findIndex((entry) => typeof entry !== "string") === -1
   );
-}
-
-/** Split `host` (which may embed `:port`) and an optional explicit port. */
-function parseHostPort(
-  hostField: string,
-  portField: number | undefined,
-  fallback: number,
-): { host: string; port: number; embedsPort: boolean } {
-  const m = /^(.*):(\d+)$/.exec(hostField);
-  if (m && m[1] !== undefined && m[2] !== undefined) {
-    const embedded = parseInt(m[2], 10);
-    if (embedded < 1 || embedded > 65_535) {
-      throw VaultError.invalidDatabaseConfig(vaultText`embedded port out of range (1-65535)`);
-    }
-    return { host: m[1], port: portField ?? embedded, embedsPort: true };
-  }
-  return { host: hostField, port: portField ?? fallback, embedsPort: false };
-}
-
-/** The target as the action named it: the host field as sent, and the port unless the field embeds one and the action sent none. */
-function targetText(action: DatabaseAction, embedsPort: boolean, port: number): VaultText {
-  const sent: unknown = action.port;
-  const host = echoField(action, "host");
-  if (embedsPort && (sent === undefined || sent === null)) return vaultText`${host}`;
-  return vaultText`${host}:${typeof sent === "string" ? echoField(action, "port") : num(port)}`;
 }
 
 /** Split the secret value into username and password on the first colon. */

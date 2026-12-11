@@ -21,6 +21,7 @@ import {
 } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { serialized } from "./__fixtures__/serialized.js";
+import { ioError } from "../__fixtures__/files.js";
 import { HOST_KEY, KEY_A, KEY_B } from "./__fixtures__/ssh-public-keys.js";
 import { redactCaptured, spawnCaptured } from "./spawn-captured.js";
 import type { SpawnCapturedOptions, SpawnCapturedResult } from "./spawn-captured.js";
@@ -75,7 +76,7 @@ const MARKS_UNDRAWN = "ssh bootstrap could not draw its marks";
 const TEMP_FILE_UNPREPARED = "a temporary file of the ssh bootstrap could not be prepared";
 const MARK = /^[A-Za-z0-9_-]{24}$/;
 const MARK_LINE = /\n([A-Za-z0-9_-]{24})\n/;
-const MARKER = "HARPOC-T10-STREAM-MARKER";
+const MARKER = "HARPOC-STREAM-MARKER";
 
 const PASSWORD_A = "a";
 const PASSWORD_METHOD = "password";
@@ -526,12 +527,6 @@ describe("runBootstrap", () => {
   });
 
   describe("a temporary file that cannot be written", () => {
-    function ioError(code: string): NodeJS.ErrnoException {
-      const err = new Error(`${code}: injected`) as NodeJS.ErrnoException;
-      err.code = code;
-      return err;
-    }
-
     function failMkdtemp(prefix: string): void {
       vi.mocked(mkdtempSync).mockImplementation((path, options) => {
         if (basename(String(path)) === prefix) throw ioError("EACCES");

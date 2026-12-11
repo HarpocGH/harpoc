@@ -9,10 +9,8 @@ export interface ConnectSlots {
   reserve(principal: string, cap: number): ConnectSlot | undefined;
 }
 
-/** One count of open tunnels per principal, judged against the cap each reservation names; a principal whose last place is given back is forgotten. */
-export function createConnectSlots(): ConnectSlots {
-  const held = new Map<string, number>();
-
+/** One count of open tunnels per principal, in `held`, judged against the cap each reservation names; a principal whose last place is given back is forgotten. */
+export function createConnectSlots(held: Map<string, number> = new Map()): ConnectSlots {
   return {
     reserve(principal, cap) {
       const count = held.get(principal) ?? 0;

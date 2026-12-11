@@ -349,8 +349,8 @@ describeSsh("SshInjector spawn hardening (ssh resolvable)", () => {
   // §4.5.3 layer 3 for the SSH context — the child gets a built
   // environment, never the vault process's own.
   it("spawns ssh with a built environment, not the vault's own", async () => {
-    process.env.HARPOC_T14_SSH_AMBIENT = "ambient-value";
-    process.env.HARPOC_T14_SSH_ALLOWED = "allowed-value";
+    process.env.HARPOC_TEST_SSH_AMBIENT = "ambient-value";
+    process.env.HARPOC_TEST_SSH_ALLOWED = "allowed-value";
     try {
       await injector.executeWithSecret(
         ACTION,
@@ -358,7 +358,7 @@ describeSsh("SshInjector spawn hardening (ssh resolvable)", () => {
         policy({
           host_allowlist: ["deploy.example.com"],
           command_allowlist: [SSH as string],
-          env_allowlist: ["HARPOC_T14_SSH_ALLOWED"],
+          env_allowlist: ["HARPOC_TEST_SSH_ALLOWED"],
         }),
         SSH_CONFIG,
       );
@@ -368,20 +368,20 @@ describeSsh("SshInjector spawn hardening (ssh resolvable)", () => {
         string[],
         { env: Record<string, string> },
       ];
-      expect(opts.env.HARPOC_T14_SSH_AMBIENT).toBeUndefined();
-      expect(opts.env.HARPOC_T14_SSH_ALLOWED).toBe("allowed-value");
+      expect(opts.env.HARPOC_TEST_SSH_AMBIENT).toBeUndefined();
+      expect(opts.env.HARPOC_TEST_SSH_ALLOWED).toBe("allowed-value");
 
       const expected = new Set([
         "PATH",
         "SystemRoot",
         "ProgramData",
         "SSH_AUTH_SOCK",
-        "HARPOC_T14_SSH_ALLOWED",
+        "HARPOC_TEST_SSH_ALLOWED",
       ]);
       expect(Object.keys(opts.env).filter((k) => !expected.has(k))).toEqual([]);
     } finally {
-      delete process.env.HARPOC_T14_SSH_AMBIENT;
-      delete process.env.HARPOC_T14_SSH_ALLOWED;
+      delete process.env.HARPOC_TEST_SSH_AMBIENT;
+      delete process.env.HARPOC_TEST_SSH_ALLOWED;
     }
   });
 

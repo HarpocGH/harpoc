@@ -20,7 +20,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuditEventType, ErrorCode, VaultError } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
-import { registerAgents } from "./__fixtures__/engine-seams.js";
+import { registerAgents, storeOf } from "./__fixtures__/engine-seams.js";
 import { ADMINISTRATORS_SID, SYSTEM_SID, listWindowsAclSync } from "./session/owner-only.js";
 import type { WindowsAclListing } from "./session/owner-only.js";
 import { assertHeldDir, assertOwnerOnlyDir, isHeldPath } from "./session/path-trust.js";
@@ -151,10 +151,6 @@ function readMeta(key: string): string | undefined {
   } finally {
     store.close();
   }
-}
-
-function liveStore(of: VaultEngine): SqliteStore {
-  return (of as unknown as { store: SqliteStore }).store;
 }
 
 async function restored(copy: string): Promise<VaultEngine> {
@@ -636,7 +632,7 @@ describe("VaultEngine backups", () => {
 
   it("a failed row that cannot be written changes nothing else", async () => {
     vi.mocked(takeVaultCopy).mockImplementationOnce(() => {
-      vi.spyOn(liveStore(engine), "insertAuditEvent").mockImplementationOnce(() => {
+      vi.spyOn(storeOf(engine), "insertAuditEvent").mockImplementationOnce(() => {
         throw new Error("injected write failure");
       });
       return Promise.reject(COPY_FAILURE);

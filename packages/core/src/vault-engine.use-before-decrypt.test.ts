@@ -6,7 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallerContext, UseSecretAction } from "@harpoc/shared";
 import { AuditEventType, ErrorCode, injectionPolicyInputSchema, VaultError } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
-import { nonReadAuditCount, storeInjectionPolicyBlob } from "./__fixtures__/engine-seams.js";
+import {
+  nonReadAuditCount,
+  storeInjectionPolicyBlob,
+  storeOf,
+} from "./__fixtures__/engine-seams.js";
 import { ENTRY, keyPolicy } from "./injection/__fixtures__/render-entries.js";
 import { BLOCK, BOOT, KEY_A } from "./injection/__fixtures__/ssh-public-keys.js";
 import { VaultEngine } from "./vault-engine.js";
@@ -51,7 +55,6 @@ interface EngineInternals {
     findByHandle: (handle: string) => Promise<unknown[]>;
     assertUsable: (...args: unknown[]) => void;
   };
-  store: { insertAuditEvent: (...args: unknown[]) => unknown };
   loadInjectionPolicy: (...args: unknown[]) => unknown;
   assertDockerIsolationAllowed: (...args: unknown[]) => void;
   httpInjector: { executeWithSecret: (...args: unknown[]) => Promise<unknown> };
@@ -843,7 +846,7 @@ describe("useSecret — a raw throw before the decrypt", () => {
     const policy = vi.spyOn(internals(), "loadInjectionPolicy").mockImplementation(() => {
       throw new TypeError("raw-marker");
     });
-    const insert = vi.spyOn(internals().store, "insertAuditEvent").mockImplementation(() => {
+    const insert = vi.spyOn(storeOf(engine), "insertAuditEvent").mockImplementation(() => {
       throw new Error("audit unavailable");
     });
     try {

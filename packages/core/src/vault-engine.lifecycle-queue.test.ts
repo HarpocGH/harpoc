@@ -21,6 +21,7 @@ import {
   registryOf,
   sealAtNextCall,
   seedLiveStdioEntry,
+  storeOf,
   useSessionManager,
 } from "./__fixtures__/engine-seams.js";
 import { allZero } from "./__fixtures__/buffers.js";
@@ -40,7 +41,6 @@ interface Internals {
   jwtKey: Uint8Array | null;
   auditKey: Uint8Array | null;
   auditLogger: AuditLogger | null;
-  store: SqliteStore | null;
   sessionId: string | null;
   sessionManager: SessionManager;
   sessionSlide: Promise<void> | null;
@@ -223,7 +223,7 @@ describe("a lifecycle method inside lock()'s wait", () => {
   it("destroy() inside lock()'s wait: sealed, every buffer zero, the store closed once", async () => {
     const secretId = await open();
     const keys = liveKeys(engine);
-    const close = vi.spyOn(at().store as SqliteStore, "close");
+    const close = vi.spyOn(storeOf(engine), "close");
     const held = await holdClose(secretId);
     const locking = engine.lock();
     await held.closing;
@@ -257,7 +257,7 @@ describe("a closeAll that rejects still wipes", () => {
       text: "the shutdown failed unexpectedly",
       after: (close) => {
         expect(close).toHaveBeenCalledTimes(1);
-        expect(at().store).toBeNull();
+        expect(storeOf(engine)).toBeNull();
       },
     },
   ];
@@ -267,7 +267,7 @@ describe("a closeAll that rejects still wipes", () => {
     async ({ run, text, after }) => {
       await open();
       const keys = liveKeys(engine);
-      const close = vi.spyOn(at().store as SqliteStore, "close");
+      const close = vi.spyOn(storeOf(engine), "close");
       vi.spyOn(registryOf(engine), "closeAll").mockRejectedValue(new Error("closeAll failed"));
 
       const err = await expectVaultError(run, ErrorCode.INTERNAL_ERROR);
@@ -293,7 +293,7 @@ describe("a closeAll that rejects still wipes", () => {
 
       expect(keys.map(allZero)).toEqual([true, true, true]);
       expect(engine.getState()).toBe(VaultState.SEALED);
-      expect(at().store).toBeNull();
+      expect(storeOf(engine)).toBeNull();
       vi.useRealTimers();
       await flushed();
       expect(unhandled).not.toHaveBeenCalled();
@@ -323,7 +323,7 @@ describe("the vault.lock row", () => {
   it("a vault.lock row that cannot be written still seals", async () => {
     await open();
     const keys = liveKeys(engine);
-    vi.spyOn(at().store as SqliteStore, "insertAuditEvent").mockImplementationOnce(() => {
+    vi.spyOn(storeOf(engine), "insertAuditEvent").mockImplementationOnce(() => {
       throw new Error("disk I/O error");
     });
 
@@ -364,7 +364,7 @@ describe("the session monitor in the queue", () => {
 
   it("a tick behind a lock leaves the store open", async () => {
     await open();
-    const store = at().store;
+    const store = storeOf(engine);
     const manager = at().sessionManager;
     const erase = manager.eraseSession.bind(manager);
     const erased = deferred<undefined>();
@@ -383,7 +383,7 @@ describe("the session monitor in the queue", () => {
     await Promise.all([locking, ticking]);
     await engine.unlock(PASSWORD);
 
-    expect(Object.is(at().store, store)).toBe(true);
+    expect(Object.is(storeOf(engine), store)).toBe(true);
   });
 });
 
@@ -433,7 +433,7 @@ describe("the queue's order", () => {
 
   it("a lock that rejects does not stop the destroy behind it", async () => {
     await open();
-    const close = vi.spyOn(at().store as SqliteStore, "close");
+    const close = vi.spyOn(storeOf(engine), "close");
     vi.spyOn(registryOf(engine), "closeAll").mockRejectedValue(new Error("closeAll failed"));
 
     const locking = engine.lock();
@@ -447,7 +447,7 @@ describe("the queue's order", () => {
 
   it("two locks at once, a lock on a sealed engine, destroy twice: one vault.lock row, no rejection, the store closed once", async () => {
     await open();
-    const close = vi.spyOn(at().store as SqliteStore, "close");
+    const close = vi.spyOn(storeOf(engine), "close");
 
     await Promise.all([engine.lock(), engine.lock()]);
     await engine.lock();

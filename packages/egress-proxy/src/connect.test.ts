@@ -21,6 +21,7 @@ import { SECRET_VALUE, TOKENS, engineDouble } from "./__fixtures__/engine-double
 import type { EngineDouble } from "./__fixtures__/engine-double.js";
 import { MISSING_ANSWER, PROXY_CLIENT_TIMEOUT_MS } from "./__fixtures__/proxy-client.js";
 import {
+  ESTABLISHED,
   closeOf,
   exchangeInTunnel,
   fields,
@@ -171,6 +172,15 @@ async function tunnelToUpstream(): Promise<TLSSocket> {
     ca: CA.rootPem,
   });
   return tunnel.socket as TLSSocket;
+}
+
+/** The double's `verifyToken` answers as before for its first `answered` calls, then throws `refusal()`. */
+function refuseVerifyAfter(answered: number, refusal: () => VaultError): void {
+  const verify = double.verifyToken.getMockImplementation() as (token: string) => VaultApiToken;
+  double.verifyToken.mockImplementation((token) => {
+    if (double.verifyToken.mock.calls.length > answered) throw refusal();
+    return verify(token);
+  });
 }
 
 /** One brokered HTTP/1.0 request line inside the tunnel that asks to keep the connection alive. */
@@ -324,11 +334,7 @@ describe("CONNECT — the tunnel", () => {
   });
 
   it("a token revoked mid-tunnel: the next request is 401 TOKEN_REVOKED with connection: close, the tunnel ends, nothing more upstream; it is reported once, naming nothing", async () => {
-    const verify = double.verifyToken.getMockImplementation() as (token: string) => VaultApiToken;
-    double.verifyToken.mockImplementation((token) => {
-      if (double.verifyToken.mock.calls.length > 2) throw VaultError.tokenRevoked();
-      return verify(token);
-    });
+    refuseVerifyAfter(2, () => VaultError.tokenRevoked());
     const answer = await exchangeInTunnel(
       await tunnelToUpstream(),
       line("/one") + line("/two") + line("/three", true),
@@ -346,11 +352,7 @@ describe("CONNECT — the tunnel", () => {
   });
 
   it("a token that expires while its tunnel is open: the next request is 401 TOKEN_EXPIRED with its one WWW-Authenticate and connection: close, the tunnel ends", async () => {
-    const verify = double.verifyToken.getMockImplementation() as (token: string) => VaultApiToken;
-    double.verifyToken.mockImplementation((token) => {
-      if (double.verifyToken.mock.calls.length > 2) throw VaultError.tokenExpired();
-      return verify(token);
-    });
+    refuseVerifyAfter(2, () => VaultError.tokenExpired());
     const answer = await exchangeInTunnel(
       await tunnelToUpstream(),
       line("/one") + line("/two") + line("/three", true),
@@ -470,7 +472,7 @@ describe("CONNECT — the tunnel", () => {
       ca: CA.rootPem,
     });
 
-    expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+    expect(tunnel.established).toBe(ESTABLISHED);
     expect(tunnel.socket?.authorized).toBe(true);
     expect(tunnel.socket?.getPeerCertificate().subjectaltname).toBe("DNS:localhost");
     expect(double.auditProxyPass).not.toHaveBeenCalled();
@@ -756,7 +758,7 @@ describe("CONNECT — refusals before the 200, each closing the connection, none
       fields: fields(),
       ca: fallback.rootPem,
     });
-    expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+    expect(tunnel.established).toBe(ESTABLISHED);
     expect(tunnel.socket?.authorized).toBe(true);
     tunnel.socket?.destroy();
 
@@ -882,7 +884,7 @@ describe("CONNECT — refusals before the 200, each closing the connection, none
     ]);
   });
 
-  it("an onError hook that throws on a denied CONNECT's object changes no answer: the 403 is answered whole, its row written, and the next CONNECT served (review focus 1)", async () => {
+  it("an onError hook that throws on a denied CONNECT's object changes no answer: the 403 is answered whole, its row written, and the next CONNECT served", async () => {
     const handed: ProxyReported[] = [];
     await proxy.close();
     await startProxy({
@@ -912,7 +914,7 @@ describe("CONNECT — refusals before the 200, each closing the connection, none
       error: ErrorCode.PROXY_CONNECT_DENIED,
     });
     expect(double.auditProxyRefusal).toHaveBeenCalledTimes(1);
-    expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+    expect(tunnel.established).toBe(ESTABLISHED);
     tunnel.socket?.destroy();
   });
 });
@@ -939,7 +941,7 @@ describe("CONNECT — the TLS side and the lifecycle", () => {
       fields: fields(),
       ca: CA.rootPem,
     });
-    expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+    expect(tunnel.established).toBe(ESTABLISHED);
 
     const answer = await exchangeInTunnel(tunnel.socket as TLSSocket, line("/eager", true));
 
@@ -992,7 +994,7 @@ describe("CONNECT — the TLS side and the lifecycle", () => {
       fields: fields(),
       ca: CA.rootPem,
     });
-    expect(served.established).toBe("HTTP/1.1 200 Connection Established");
+    expect(served.established).toBe(ESTABLISHED);
     served.socket?.destroy();
   });
 
@@ -1249,11 +1251,7 @@ describe("CONNECT — the TLS side and the lifecycle", () => {
   it("a response that ends its tunnel — the tunnel's token revoked — says Connection: close and no Keep-Alive; the response before it said Keep-Alive: timeout=1", async () => {
     await proxy.close();
     await startProxy({ tunnelTimeoutMs: 1_000 });
-    const verify = double.verifyToken.getMockImplementation() as (token: string) => VaultApiToken;
-    double.verifyToken.mockImplementation((token) => {
-      if (double.verifyToken.mock.calls.length > 2) throw VaultError.tokenRevoked();
-      return verify(token);
-    });
+    refuseVerifyAfter(2, () => VaultError.tokenRevoked());
 
     const answer = await exchangeInTunnel(
       await tunnelToUpstream(),
@@ -1307,7 +1305,7 @@ describe("CONNECT — the TLS side and the lifecycle", () => {
     expect(upstream.seen.map((seen) => seen.url)).toEqual(["/second"]);
   });
 
-  it("a request in flight longer than tunnelTimeoutMs and the margin together, on a tunnel that served one before, is not cut under it: an upstream that answers after 7 000 ms is relayed 200, and a request 3 500 ms after that response is served on the same tunnel (review focus 2)", async () => {
+  it("a request in flight longer than tunnelTimeoutMs and the margin together, on a tunnel that served one before, is not cut under it: an upstream that answers after 7 000 ms is relayed 200, and a request 3 500 ms after that response is served on the same tunnel", async () => {
     await proxy.close();
     await startProxy({ tunnelTimeoutMs: 1_000 });
     upstream.script((req, res) => {

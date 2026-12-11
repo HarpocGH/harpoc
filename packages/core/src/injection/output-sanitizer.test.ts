@@ -15,8 +15,8 @@ const QUOTE_CREDENTIAL_TAIL = "en-x";
 const BACKSLASH_CREDENTIAL = "dom\\user-pw";
 const BACKSLASH_CREDENTIAL_TAIL = "user-pw";
 const NON_ASCII_CREDENTIAL_PREFIX = "passw";
-const D2_BOUNDARY_CREDENTIAL = 'tok"en-y';
-const D2_BOUNDARY_CREDENTIAL_TAIL = "en-y";
+const PARSE_DEPTH_CREDENTIAL = 'tok"en-y';
+const PARSE_DEPTH_CREDENTIAL_TAIL = "en-y";
 const KEY_POSITION_CREDENTIAL = 'tok"en-k';
 const KEY_POSITION_CREDENTIAL_TAIL = "en-k";
 const PROTO_SIBLING_CREDENTIAL_TAIL = "en-p";
@@ -396,9 +396,9 @@ describe("redactSecretEncodings — nested JSON documents", () => {
   });
 
   it("redacts through four parses and is blind at five", () => {
-    const secret = D2_BOUNDARY_CREDENTIAL;
+    const secret = PARSE_DEPTH_CREDENTIAL;
     const t5 = wrap(wrap(wrap(wrap(t1(secret)))));
-    expectAbsent(redactSecretEncodings(t5, secret), D2_BOUNDARY_CREDENTIAL_TAIL);
+    expectAbsent(redactSecretEncodings(t5, secret), PARSE_DEPTH_CREDENTIAL_TAIL);
     const t6 = wrap(t5);
     expect(redactSecretEncodings(t6, secret)).toBe(t6);
   });

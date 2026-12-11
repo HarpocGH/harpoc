@@ -94,7 +94,7 @@ const TEMPLATE_PATH = fileURLToPath(new URL("../__fixtures__/render/env.tmpl", i
 // The public key line of core's injection/__fixtures__/ssh-public-keys.ts (ssh-keygen 10.0p2).
 const HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICn+7qKS67vacwftKjgcrwUlmC2TZ6j0dyFpyO5UDiVx";
 /** The render entry `env.tmpl` describes with the flags of the `secret render set` row. */
-const E1 = {
+const ENV_ENTRY = {
   name: "env",
   host: "h1.example",
   port: 22,
@@ -103,7 +103,7 @@ const E1 = {
   host_keys: [HOST_KEY],
   template: "TOKEN={{secret://bot-token}}\n",
 };
-const D1 = "7c6a834469ef5a6c2a4b422775e89bf38a601de3f618e3615c684734ca914b66";
+const ENV_DIGEST = "7c6a834469ef5a6c2a4b422775e89bf38a601de3f618e3615c684734ca914b66";
 
 const INFO = {
   handle: "secret://k",
@@ -501,7 +501,10 @@ describe("token permission map", () => {
       response_header_allowlist: [],
       network_isolation: false,
       fs_isolation: false,
-      render: { entries: [E1], approvals: [{ key: "sid-1", entry: "env", digest: D1 }] },
+      render: {
+        entries: [ENV_ENTRY],
+        approvals: [{ key: "sid-1", entry: "env", digest: ENV_DIGEST }],
+      },
     });
     mockEngine.setInjectionPolicy.mockResolvedValue(undefined);
     mockEngine.getMcpServerConfig.mockResolvedValue({

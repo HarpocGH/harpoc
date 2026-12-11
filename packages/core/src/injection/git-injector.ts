@@ -1470,8 +1470,7 @@ async function directoryOutsideFloor(
   const processDirectory = await spelledOutsideFloor(spelledDirectory(action), local);
   if (await liesInGitDirectory(processDirectory)) throw VaultError.localPathProtected();
   const name = derivedCloneDirectory(action.repository, process.platform) as string;
-  const separator = processDirectory.endsWith(sep) ? "" : sep;
-  return judgedDirectory(`${processDirectory}${separator}${name}`, clone, local);
+  return judgedDirectory(`${processDirectory}${sep}${name}`, clone, local);
 }
 
 /**

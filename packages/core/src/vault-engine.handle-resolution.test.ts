@@ -12,10 +12,9 @@ import {
   VaultError,
 } from "@harpoc/shared";
 import type { SecretManager } from "./secrets/secret-manager.js";
-import type { SqliteStore } from "./storage/sqlite-store.js";
 import type { ProxyTarget } from "./vault-engine.js";
 import { VaultEngine } from "./vault-engine.js";
-import { registerAgents } from "./__fixtures__/engine-seams.js";
+import { registerAgents, storeOf } from "./__fixtures__/engine-seams.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
@@ -76,11 +75,6 @@ function grant(secretId: string, principalId: string, permissions: Permission[])
     },
     "test",
   );
-}
-
-/** The engine's live store (test seam — private field), for counting handle resolutions. */
-function storeOf(e: VaultEngine): SqliteStore {
-  return (e as unknown as { store: SqliteStore }).store;
 }
 
 // The routes that resolve a handle before an id-addressed

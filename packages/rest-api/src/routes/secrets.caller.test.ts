@@ -19,7 +19,7 @@ beforeEach(() => {
   app = buildSecretsApp(engine);
 });
 
-describe("engine-level policy enforcement wiring (thesis §4.6)", () => {
+describe("engine-level policy enforcement wiring (thesis §4.7)", () => {
   const JSON_HEADERS = { ...AUTH, "content-type": "application/json" };
 
   it("GET /:handle passes the token-derived caller to getSecretInfo", async () => {

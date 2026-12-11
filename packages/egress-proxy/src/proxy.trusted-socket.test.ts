@@ -36,7 +36,12 @@ import {
   socketAccepts,
 } from "./__fixtures__/proxy-client.js";
 import type { ProxyReply } from "./__fixtures__/proxy-client.js";
-import { exchangeInTunnel, openEagerTunnel, openTunnel } from "./__fixtures__/tunnel-client.js";
+import {
+  ESTABLISHED,
+  exchangeInTunnel,
+  openEagerTunnel,
+  openTunnel,
+} from "./__fixtures__/tunnel-client.js";
 import {
   CAN_SET_DEFAULT_CA,
   startUpstream,
@@ -335,7 +340,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
         fields: [`Proxy-Authorization: Bearer ${TOKENS.use}`],
         ca: ca.rootPem,
       });
-      expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+      expect(tunnel.established).toBe(ESTABLISHED);
 
       const answer = await exchangeInTunnel(
         tunnel.socket as TLSSocket,
@@ -403,6 +408,26 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
         error: ErrorCode.VAULT_LOCKED,
         message: "Vault is locked",
       });
+      expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+      expect(charge).not.toHaveBeenCalled();
+      expect(double.resolveForProxy).not.toHaveBeenCalled();
+      expect(upstream.seen).toHaveLength(0);
+    });
+
+    it("a raw fault of the gate on a request is the generic 500, reported with nothing beside its code: no access.denied row, no charge, nothing resolved or sent upstream", async () => {
+      await listenTrusted();
+      double.assertProxyConsumer.mockImplementation(() => {
+        throw new Error("not a refusal");
+      });
+
+      const reply = await send({ "x-api-key": "harpoc:api-key" });
+
+      expect(reply.status).toBe(500);
+      expect(JSON.parse(reply.body)).toEqual({
+        error: ErrorCode.INTERNAL_ERROR,
+        message: "Internal proxy error",
+      });
+      expect(reports).toEqual([[ErrorCode.INTERNAL_ERROR, 500, undefined]]);
       expect(double.auditProxyRefusal).not.toHaveBeenCalled();
       expect(charge).not.toHaveBeenCalled();
       expect(double.resolveForProxy).not.toHaveBeenCalled();
@@ -551,6 +576,27 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
           expect(charge).not.toHaveBeenCalled();
           expect(double.resolveForProxy).not.toHaveBeenCalled();
         });
+
+        it("a pass-through it admits is served as tokenless, its principal the consumer, the way it came in its socket, no handle", async () => {
+          await listenTrusted();
+
+          const reply = await send(
+            {},
+            { method: "GET", target: `/127.0.0.1:${upstream.port}/plain` },
+          );
+
+          expect(reply.status).toBe(200);
+          expect(served).toStrictEqual([
+            {
+              method: "GET",
+              target: upstream.origin,
+              status: 200,
+              principal: CONSUMER,
+              tokenless: true,
+              trustedBy: "socket",
+            },
+          ]);
+        });
       },
     );
   });
@@ -617,7 +663,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
 
     it("without Proxy-Authorization is the consumer's: 200 after one gate call; the request inside it is gated again and resolved under the consumer's proxySocketCaller, its lease completed; a Proxy-Authorization sent inside it is ignored and never goes upstream; nothing verified", async () => {
       const tunnel = await headerless();
-      expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+      expect(tunnel.established).toBe(ESTABLISHED);
       expect(double.assertProxyConsumer.mock.calls).toEqual([[TRUSTED]]);
 
       const answer = await exchangeInTunnel(
@@ -639,7 +685,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
 
     it("without Proxy-Authorization: the request inside its tunnel is served as tokenless, its principal the consumer, the way it came in its socket", async () => {
       const tunnel = await headerless();
-      expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+      expect(tunnel.established).toBe(ESTABLISHED);
 
       const answer = await exchangeInTunnel(tunnel.socket as TLSSocket, inTunnel());
 
@@ -677,7 +723,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
 
     it("an agent deactivated after its tunnel opened: the request inside it is 403 AGENT_INACTIVE after one row naming the request and one charge; nothing resolved or sent upstream", async () => {
       const tunnel = await headerless();
-      expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+      expect(tunnel.established).toBe(ESTABLISHED);
       double.assertProxyConsumer.mockImplementation(() => {
         throw VaultError.agentInactive(CONSUMER);
       });
@@ -696,7 +742,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
 
     it("a handle outside the socket's patterns inside its tunnel is 403 ACCESS_DENIED in the socket's words, reported with its handle; nothing resolved", async () => {
       const tunnel = await headerless();
-      expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+      expect(tunnel.established).toBe(ESTABLISHED);
 
       const answer = await exchangeInTunnel(
         tunnel.socket as TLSSocket,
@@ -749,7 +795,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
           ca: ca.rootPem,
           ...(after === undefined ? {} : { helloAfter: after }),
         });
-        expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+        expect(tunnel.established).toBe(ESTABLISHED);
 
         const answer = await exchangeInTunnel(tunnel.socket as TLSSocket, inTunnel());
 
@@ -761,17 +807,35 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
     it.each(["end", "destroy"] as const)(
       "a client that ends its connection (%s) right after its header-less CONNECT and hello bytes ends only its own: no unhandled error, the next CONNECT is served",
       async (ending) => {
-        await rawProxyExchangeEnding(
-          path,
-          `CONNECT ${authority()} HTTP/1.1\r\nHost: ${authority()}\r\n\r\n\x16\x03\x01\x00\x05hello`,
-          Promise.resolve(),
-          ending,
-        );
+        const unhandled: unknown[] = [];
+        const uncaught: unknown[] = [];
+        const onUnhandled = (reason: unknown): void => {
+          unhandled.push(reason);
+        };
+        const onUncaught = (err: unknown): void => {
+          uncaught.push(err);
+        };
+        process.on("unhandledRejection", onUnhandled);
+        process.on("uncaughtException", onUncaught);
+        try {
+          await rawProxyExchangeEnding(
+            path,
+            `CONNECT ${authority()} HTTP/1.1\r\nHost: ${authority()}\r\n\r\n\x16\x03\x01\x00\x05hello`,
+            Promise.resolve(),
+            ending,
+          );
 
-        const next = await headerless();
+          const next = await headerless();
 
-        expect(next.established).toBe("HTTP/1.1 200 Connection Established");
-        next.socket?.destroy();
+          expect(next.established).toBe(ESTABLISHED);
+          next.socket?.destroy();
+          await new Promise((resolve) => setImmediate(resolve));
+          expect(unhandled).toEqual([]);
+          expect(uncaught).toEqual([]);
+        } finally {
+          process.off("unhandledRejection", onUnhandled);
+          process.off("uncaughtException", onUncaught);
+        }
       },
     );
   });

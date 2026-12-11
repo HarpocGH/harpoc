@@ -1569,6 +1569,13 @@ describe("refreshOAuthToken — a stored or answered value that does not parse h
     },
   );
 
+  function answerWith(answer: string): void {
+    tokenEndpointHandler = (_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(answer);
+    };
+  }
+
   it.each([
     { what: "an access token that is no string", answer: '{"access_token": 7}' },
     {
@@ -1578,10 +1585,7 @@ describe("refreshOAuthToken — a stored or answered value that does not parse h
   ])(
     "$what answers OAUTH_REFRESH_FAILED, its failed oauth.refresh row the same",
     async ({ answer }) => {
-      tokenEndpointHandler = (_req, res) => {
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(answer);
-      };
+      answerWith(answer);
       const { secretId } = await engine.createOAuthSecret("bad-answer", defaultProviderConfig());
       await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", Date.now() - 1000);
 
@@ -1596,13 +1600,6 @@ describe("refreshOAuthToken — a stored or answered value that does not parse h
       expect(failedRefreshErrors()).toEqual([ErrorCode.OAUTH_REFRESH_FAILED]);
     },
   );
-
-  function answerWith(answer: string): void {
-    tokenEndpointHandler = (_req, res) => {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(answer);
-    };
-  }
 
   it.each(["null", "7", '"x"', "[]", "true"])(
     "a token answer of %s, which is no JSON object, answers OAUTH_REFRESH_FAILED Invalid JSON response from token endpoint, its failed oauth.refresh row the same",

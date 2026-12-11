@@ -43,8 +43,8 @@ const VAULT_USER = process.env["HARPOC_TWO_USER_VAULT_USER"];
 const AGENT_USER = process.env["HARPOC_TWO_USER_AGENT_USER"];
 const VAULT_PASSWORD = process.env["HARPOC_TWO_USER_VAULT_PASSWORD"];
 const AGENT_PASSWORD = process.env["HARPOC_TWO_USER_AGENT_PASSWORD"];
-const MASTER_PASSWORD = "b7-model-b-master-pw-1";
-const API_KEY_VALUE = "b7-model-b-api-key-value-2f6a";
+const MASTER_PASSWORD = "model-b-windows-master-pw-1";
+const API_KEY_VALUE = "model-b-windows-api-key-value-2f6a";
 
 const MODEL_B_WINDOWS_SCENARIO_IDS = [
   "b-win-headless-dpapi",

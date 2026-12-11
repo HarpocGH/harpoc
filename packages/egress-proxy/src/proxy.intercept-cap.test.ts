@@ -10,7 +10,6 @@ import {
   PROXY_REFUSED_CONNECT_LINGER_MS,
   VaultError,
 } from "@harpoc/shared";
-import type { VaultApiToken } from "@harpoc/shared";
 import { createLeafCache } from "./ca.js";
 import type { LeafCache, ProxyCaOptions } from "./ca.js";
 import { createTunnelHost } from "./connect.js";
@@ -18,11 +17,12 @@ import type { PeerUidLookup } from "./peer-uid.js";
 import { createEgressProxy } from "./proxy.js";
 import type { EgressProxy, EgressProxyOptions, ProxyReported } from "./proxy.js";
 import { RefusalBudget } from "./refusal-budget.js";
-import { TOKENS, engineDouble } from "./__fixtures__/engine-double.js";
+import { engineDouble, verifyAs } from "./__fixtures__/engine-double.js";
 import type { EngineDouble } from "./__fixtures__/engine-double.js";
-import { stubPlatform } from "./__fixtures__/platform.js";
+import { onPlatform } from "./__fixtures__/platform.js";
 import { PROXY_CLIENT_TIMEOUT_MS } from "./__fixtures__/proxy-client.js";
 import {
+  ESTABLISHED,
   closeOf,
   connectClients,
   connectText,
@@ -55,7 +55,6 @@ const real = await vi.importActual<typeof import("node:net")>("node:net");
 const realCa = await vi.importActual<typeof import("./ca.js")>("./ca.js");
 const realConnect = await vi.importActual<typeof import("./connect.js")>("./connect.js");
 
-const REAL_PLATFORM = process.platform;
 const AGENT = "agent-a";
 const OTHER_AGENT = "agent-b";
 const OTHER_TOKEN = "tok-other";
@@ -71,7 +70,6 @@ const PUBLIC = "203.0.113.7";
 const MAX = MAX_PROXY_INTERCEPT_TUNNELS;
 /** How many connections a row opens at once: on win32 a burst of 256 overflows the listener's accept backlog, and the connections past it are refused before the proxy sees them. */
 const BURST = 64;
-const ESTABLISHED = "HTTP/1.1 200 Connection Established";
 const TOO_MANY = "HTTP/1.1 429 Too Many Requests";
 const CAP_TEXT = `Intercepted tunnel limit exceeded: ${MAX} open tunnels per principal`;
 /** What a report names of agent-a's token at an intercepted CONNECT. */
@@ -167,10 +165,7 @@ afterEach(async () => {
 
 async function startProxy(extra: Partial<EgressProxyOptions> = {}): Promise<void> {
   double = engineDouble();
-  const verify = double.verifyToken.getMockImplementation() as (token: string) => VaultApiToken;
-  double.verifyToken.mockImplementation((token) =>
-    token === OTHER_TOKEN ? { ...verify(TOKENS.use), sub: OTHER_AGENT } : verify(token),
-  );
+  verifyAs(double, OTHER_TOKEN, { sub: OTHER_AGENT });
   budget = new RefusalBudget();
   charge = vi.spyOn(budget, "charge");
   proxy = createEgressProxy({
@@ -193,12 +188,7 @@ async function startTrustingUid(): Promise<void> {
     return UID;
   };
   await startProxy({ peerUid });
-  stubPlatform("linux");
-  try {
-    proxy.trustPeerUid(UID, AGENT, PATTERNS);
-  } finally {
-    stubPlatform(REAL_PLATFORM);
-  }
+  onPlatform("linux", () => proxy.trustPeerUid(UID, AGENT, PATTERNS));
 }
 
 const { connectBlind, refusedConnect } = connectClients({ port: () => port, clients });
@@ -378,22 +368,42 @@ describe("intercepted tunnels — at most MAX_PROXY_INTERCEPT_TUNNELS open per p
     ]);
   });
 
-  it("review focus 3: at the cap one tunnel's client closes and a CONNECT is written in the same turn — whichever the proxy saw first, filling to the cap again takes exactly the places left free", async () => {
+  it("at the cap a CONNECT the proxy answers while a closing tunnel's close is still pending is 429, and that close then frees exactly one place", async () => {
     await startProxy();
     const open = await openTunnels(MAX);
     const client = (open[0] as Blind).socket;
+    const side = sideOf(client);
+    const emit = side.emit.bind(side);
+    let release = (): void => undefined;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const held = vi.spyOn(side, "emit").mockImplementation(((
+      event: string | symbol,
+      ...args: unknown[]
+    ): boolean => {
+      if (event !== "close") return emit(event, ...args);
+      void released.then(() => emit(event, ...args));
+      return true;
+    }) as Socket["emit"]);
 
-    const gone = closeOf(sideOf(client));
     client.destroy();
-    const raced = connectBlind(INTERCEPTED);
-    await gone;
-    const answer = await raced;
+    let gone: Promise<void> | undefined;
+    try {
+      const answer = await connectBlind(INTERCEPTED);
 
-    expect([ESTABLISHED, TOO_MANY]).toContain(answer.head.split("\r\n")[0]);
-    await expectFreePlaces(answer.head === ESTABLISHED ? 0 : 1);
+      expect(answer.head.split("\r\n")[0]).toBe(TOO_MANY);
+      expect(held.mock.calls.some(([event]) => event === "close")).toBe(true);
+      gone = closeOf(side);
+    } finally {
+      release();
+      held.mockRestore();
+    }
+    await gone;
+    await expectFreePlaces(1);
   });
 
-  it("review focus 3: a tunnel whose client sends bytes that are no TLS hello after its 200 fails its handshake and gives its place back: filling to the cap again takes exactly that place", async () => {
+  it("a tunnel whose client sends bytes that are no TLS hello after its 200 fails its handshake and gives its place back: filling to the cap again takes exactly that place", async () => {
     await startProxy();
     const open = await openTunnels(MAX);
     const failing = open[0] as Blind;

@@ -35,8 +35,8 @@ import { expectAbsent } from "@harpoc/test-utils";
 const VAULT_USER = process.env["HARPOC_TWO_UID_VAULT_USER"];
 const AGENT_USER = process.env["HARPOC_TWO_UID_AGENT_USER"];
 const RUNTIME_DIR = process.env["HARPOC_TWO_UID_RUNTIME_DIR"] ?? DEFAULT_RUNTIME_DIR;
-const PASSWORD = "b6-model-b-master-pw-1";
-const API_KEY_VALUE = "b6-model-b-api-key-value-8c2e";
+const PASSWORD = "model-b-master-pw-1";
+const API_KEY_VALUE = "model-b-api-key-value-8c2e";
 
 /** The contract's ids as a literal — derived from the table, a deleted row would shrink both. */
 const MODEL_B_SCENARIO_IDS = [

@@ -38,7 +38,7 @@ function policy(overrides: Partial<InjectionPolicy> = {}): InjectionPolicy {
 describe("resolveRenderClient", () => {
   it.each([
     ["an empty command_allowlist", [] as string[]],
-    ["a command_allowlist without ssh", ["harpoc-t9-not-ssh"]],
+    ["a command_allowlist without ssh", ["harpoc-not-ssh"]],
   ])("ssh not on command_allowlist is COMMAND_NOT_ALLOWED: %s", async (_name, allowlist) => {
     await expectVaultError(
       () => resolveRenderClient(policy({ command_allowlist: allowlist })),

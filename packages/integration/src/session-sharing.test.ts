@@ -25,6 +25,7 @@ import {
   protectorTimer,
   recordSeriesLine,
   silenceAuditLines,
+  silenceTokenlessWarning,
 } from "@harpoc/test-utils";
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
@@ -38,6 +39,7 @@ import { callTool, parseToolResult } from "./helpers/mcp-helpers.js";
 import { assertTierAvailable } from "./helpers/platform-tiers.js";
 
 silenceAuditLines();
+silenceTokenlessWarning();
 
 const PASSWORD = "session-sharing-pw";
 const SECRET_NAME = "shared-key";

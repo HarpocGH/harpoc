@@ -9,14 +9,18 @@ import { AAD_CONNECTION_CONFIG, AAD_MCP_SERVER_CONFIG } from "@harpoc/shared";
 import type { CallerContext, Permission, TokenPrincipalType } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
-import { nonReadAuditCount, registerAgents } from "./__fixtures__/engine-seams.js";
+import {
+  liveKeys,
+  nonReadAuditCount,
+  registerAgents,
+  storeOf,
+} from "./__fixtures__/engine-seams.js";
 import { decrypt, encrypt } from "./crypto/aes-gcm.js";
 import {
   FIXTURE_CERT_PEM,
   FIXTURE_NAME,
   startDbTlsServer,
 } from "./injection/__fixtures__/db-tls-servers.js";
-import { SqliteStore } from "./storage/sqlite-store.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -125,7 +129,8 @@ describe("MCP server config", () => {
 
   const writeStoredMcpConfig = async (handle: string, plaintext: string): Promise<void> => {
     const secretId = await engine.resolveSecretId(handle);
-    const { kek, store } = engine as unknown as { kek: Uint8Array; store: SqliteStore };
+    const kek = liveKeys(engine)[0] as Uint8Array;
+    const store = storeOf(engine);
     const enc = encrypt(
       kek,
       new Uint8Array(Buffer.from(plaintext, "utf8")),
@@ -147,7 +152,8 @@ describe("MCP server config", () => {
     transform: (config: Record<string, unknown>) => Record<string, unknown>,
   ): Promise<void> => {
     const secretId = await engine.resolveSecretId(handle);
-    const { kek, store } = engine as unknown as { kek: Uint8Array; store: SqliteStore };
+    const kek = liveKeys(engine)[0] as Uint8Array;
+    const store = storeOf(engine);
     const row = store.getMcpServer(secretId);
     if (!row) throw new Error("no stored MCP server config");
     const plaintext = decrypt(
@@ -382,7 +388,8 @@ describe("connection config", () => {
     transform: (plaintext: string) => string,
   ): Promise<void> => {
     const secretId = await engine.resolveSecretId(handle);
-    const { kek, store } = engine as unknown as { kek: Uint8Array; store: SqliteStore };
+    const kek = liveKeys(engine)[0] as Uint8Array;
+    const store = storeOf(engine);
     const row = store.getConnectionConfig(secretId);
     if (!row) throw new Error("no stored connection config");
     const plaintext = Buffer.from(

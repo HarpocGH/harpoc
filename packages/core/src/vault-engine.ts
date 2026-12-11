@@ -2316,7 +2316,7 @@ export class VaultEngine {
 
   /**
    * List secrets (metadata only). A token-derived caller sees only what its
-   * principals may enumerate (thesis §4.6 `list`): a secret is listed only
+   * principals may enumerate (thesis §4.7 `list`): a secret is listed only
    * when a grant to one of the caller's principals carries `list` or `admin`
    * (a secret with no rows is listed to no token caller), so a
    * read-gated secret's metadata row cannot be recovered from the listing.
@@ -2603,7 +2603,7 @@ export class VaultEngine {
       }
       this.assertCallKeys(s);
 
-      // Per-secret policy enforcement (thesis §4.6) — before the injection
+      // Per-secret policy enforcement (thesis §4.7) — before the injection
       // policy is read, any OAuth refresh runs, or the value is decrypted. A
       // refusal also ends this secret's live downstream child: the grant
       // it was spawned under no longer covers the caller, so the credential in
@@ -2629,7 +2629,7 @@ export class VaultEngine {
       }
 
       // Attribution for the injector-written audit rows ("by whom" / "through
-      // which interface", thesis §4.3.4) — per invocation, never injector state.
+      // which interface", thesis §4.2.4) — per invocation, never injector state.
       attribution = attributionFromCaller(caller, this.sessionId);
 
       policy = this.loadInjectionPolicy(s, secret.id);
@@ -3557,21 +3557,18 @@ export class VaultEngine {
         this.openUses.delete(use);
       }
     } catch (err) {
-      let answer: VaultError;
-      if (isRecordedRefusal(err)) {
-        answer = err;
-      } else {
-        try {
-          this.auditDenied(s, AuditEventType.SECRET_USE, err, request, secret?.id, caller);
-          answer = VaultError.internalError(vaultText`the proxy resolution failed unexpectedly`);
-        } catch (auditErr) {
-          answer =
-            auditErr instanceof VaultError
-              ? auditErr
-              : VaultError.internalError(vaultText`the audit write failed unexpectedly`);
-        }
-      }
-      throw leaveDecrypted(answer, value, handle);
+      throw leaveDecrypted(
+        this.netAnswer(
+          s,
+          err,
+          request,
+          secret?.id,
+          caller,
+          vaultText`the proxy resolution failed unexpectedly`,
+        ),
+        value,
+        handle,
+      );
     } finally {
       if (value !== undefined) wipeBuffer(value);
     }
@@ -3896,28 +3893,18 @@ export class VaultEngine {
       this.touchSession();
       return signature;
     } catch (err) {
-      let answer: VaultError;
-      if (isRecordedRefusal(err)) {
-        answer = err;
-      } else {
-        try {
-          this.auditDenied(
-            s,
-            AuditEventType.SECRET_USE,
-            err,
-            failed.detail,
-            failed.secretId,
-            caller,
-          );
-          answer = VaultError.internalError(vaultText`the signature failed unexpectedly`);
-        } catch (auditErr) {
-          answer =
-            auditErr instanceof VaultError
-              ? auditErr
-              : VaultError.internalError(vaultText`the audit write failed unexpectedly`);
-        }
-      }
-      throw leaveDecrypted(answer, value, handle);
+      throw leaveDecrypted(
+        this.netAnswer(
+          s,
+          err,
+          failed.detail,
+          failed.secretId,
+          caller,
+          vaultText`the signature failed unexpectedly`,
+        ),
+        value,
+        handle,
+      );
     } finally {
       if (value !== undefined) wipeBuffer(value);
     }
@@ -8010,7 +7997,7 @@ export class VaultEngine {
    * pattern grammar — name characters plus `*`, no other meta-characters.
    *
    * `options.principalType` sets the token's principal identity for
-   * per-secret policy matching (thesis §4.6): agent, tool or user — the claim
+   * per-secret policy matching (thesis §4.7): agent, tool or user — the claim
    * is always minted (default agent). `project` is not issuable; project
    * principals derive from the token's project claim.
    *
@@ -8408,15 +8395,19 @@ export class VaultEngine {
       // stay unlocked on keys no session file describes.
       const sessionId = generateUUIDv7();
       const ended = this.sessionId;
+      const unwritten = (): VaultError =>
+        VaultError.internalError(
+          vaultText`the password is changed; the session could not be written`,
+        );
       try {
-        await this.writeNewSession(sessionId);
+        await this.writeNewSession(sessionId, () => {
+          if (this.auditLogger !== s.auditLogger) throw unwritten();
+        });
       } catch (err) {
         this.sealAfterFailedSessionWrite();
         await this.eraseSessionsById([sessionId, ended]);
         if (err instanceof VaultError) throw err;
-        throw VaultError.internalError(
-          vaultText`the password is changed; the session could not be written`,
-        );
+        throw unwritten();
       }
       if (this.auditLogger !== s.auditLogger) await this.eraseSessionsById([sessionId]);
     });
@@ -9069,6 +9060,25 @@ export class VaultEngine {
     throw err;
   }
 
+  private netAnswer(
+    s: UnlockedState,
+    err: unknown,
+    detail: Record<string, unknown>,
+    secretId: string | undefined,
+    caller: CallerContext,
+    words: VaultText,
+  ): VaultError {
+    if (isRecordedRefusal(err)) return err;
+    try {
+      this.auditDenied(s, AuditEventType.SECRET_USE, err, detail, secretId, caller);
+      return VaultError.internalError(words);
+    } catch (auditErr) {
+      return auditErr instanceof VaultError
+        ? auditErr
+        : VaultError.internalError(vaultText`the audit write failed unexpectedly`);
+    }
+  }
+
   /**
    * Every secret the caller may enumerate, keyed by internal id — the join
    * table the row-shaped expiry accessors project through. Same filter as
@@ -9122,7 +9132,7 @@ export class VaultEngine {
 
   /**
    * Per-secret access-policy enforcement on an already-resolved secret
-   * (thesis §4.6). Explicit-grant: a token-derived caller
+   * (thesis §4.7). Explicit-grant: a token-derived caller
    * needs a matching, unexpired grant — checked against the caller's
    * principal set (the token subject under its issued principal type, plus a
    * derived project principal when the token is project-scoped; `admin`

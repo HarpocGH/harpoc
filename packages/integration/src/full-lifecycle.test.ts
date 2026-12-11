@@ -26,9 +26,15 @@ import type { TestVault } from "./helpers/engine-factory.js";
 import { callTool, parseToolResult } from "./helpers/mcp-helpers.js";
 import { startTestServer } from "./helpers/rest-helpers.js";
 import type { TestServer } from "./helpers/rest-helpers.js";
-import { expectAbsent, expectVaultError, silenceAuditLines } from "@harpoc/test-utils";
+import {
+  expectAbsent,
+  expectVaultError,
+  silenceAuditLines,
+  silenceTokenlessWarning,
+} from "@harpoc/test-utils";
 
 silenceAuditLines();
+silenceTokenlessWarning();
 
 const PASSWORD = "integration-test-pw";
 const SECRET_NAME = "my-api-key";

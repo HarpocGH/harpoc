@@ -7,9 +7,9 @@ import { runCommand } from "./sudo.js";
 import {
   AGENT_DRIVER_WINDOWS,
   AGENT_ENV_NAMES_WINDOWS,
-  B7_MARKER,
   EXISTS_PROBE,
   LIST_DIRECTORY,
+  PROCESS_MARKER_WINDOWS,
   READ_FILE,
   REMOVE_FILE,
   REMOVE_TREE,
@@ -30,7 +30,7 @@ import {
 import {
   AGENT_DRIVER,
   AGENT_ENV_NAMES,
-  B6_MARKER,
+  PROCESS_MARKER,
   TOKEN_FILE_REQUEST,
   WRITE_STDIN_TO_FILE,
   agentEnvironment,
@@ -124,9 +124,9 @@ describe("daemonArgsWindows", () => {
 describe("the agent's tools", () => {
   const d = {
     agentFiles: {
-      knownHosts: "C:/ProgramData/b7/known_hosts",
-      globalKnownHosts: "C:/ProgramData/b7/global_known_hosts",
-      identity: "C:/ProgramData/b7/id.pub",
+      knownHosts: "C:/ProgramData/model-b/known_hosts",
+      globalKnownHosts: "C:/ProgramData/model-b/global_known_hosts",
+      identity: "C:/ProgramData/model-b/id.pub",
     },
     sshServer: { port: 2222 },
     placeholders: { apiKey: "harpoc:api-key" },
@@ -134,13 +134,13 @@ describe("the agent's tools", () => {
 
   it("hardens ssh as the Linux row does, with forward-slash paths and no quoting", () => {
     const args = sshArgsWindows(d);
-    expect(args).toContain("UserKnownHostsFile=C:/ProgramData/b7/known_hosts");
-    expect(args).toContain("GlobalKnownHostsFile=C:/ProgramData/b7/global_known_hosts");
+    expect(args).toContain("UserKnownHostsFile=C:/ProgramData/model-b/known_hosts");
+    expect(args).toContain("GlobalKnownHostsFile=C:/ProgramData/model-b/global_known_hosts");
     expect(args.includes("GlobalKnownHostsFile=none")).toBe(false);
     expect(args).toContain("IdentitiesOnly=yes");
     expect(args).toContain("StrictHostKeyChecking=yes");
     expect(args.slice(-3)).toEqual(["--", "127.0.0.1", "true"]);
-    expect(args[args.indexOf("-l") + 1]).toBe(B7_MARKER);
+    expect(args[args.indexOf("-l") + 1]).toBe(PROCESS_MARKER_WINDOWS);
     expect(args.some((a) => a.includes('"'))).toBe(false);
   });
 
@@ -149,7 +149,7 @@ describe("the agent's tools", () => {
     expect(args).toEqual([
       "-sS",
       "--user-agent",
-      B7_MARKER,
+      PROCESS_MARKER_WINDOWS,
       "-D",
       "-",
       "-H",
@@ -168,9 +168,11 @@ describe("the agent's tools", () => {
   });
 
   it("is the Linux driver with the Windows marker and nothing else changed", () => {
-    expect(AGENT_DRIVER_WINDOWS.includes(B6_MARKER)).toBe(false);
-    expect(AGENT_DRIVER_WINDOWS.includes(`// ${B7_MARKER}-driver`)).toBe(true);
-    expect(AGENT_DRIVER_WINDOWS.replaceAll(B7_MARKER, B6_MARKER)).toBe(AGENT_DRIVER);
+    expect(AGENT_DRIVER_WINDOWS.includes(PROCESS_MARKER)).toBe(false);
+    expect(AGENT_DRIVER_WINDOWS.includes(`// ${PROCESS_MARKER_WINDOWS}-driver`)).toBe(true);
+    expect(AGENT_DRIVER_WINDOWS.replaceAll(PROCESS_MARKER_WINDOWS, PROCESS_MARKER)).toBe(
+      AGENT_DRIVER,
+    );
   });
 
   it("writes a path with forward slashes", () => {
@@ -194,14 +196,18 @@ describe("what either account runs carries the marker, so the teardown's sweep r
         "-e",
         script,
         "C:\\x",
-        B7_MARKER,
+        PROCESS_MARKER_WINDOWS,
       ]);
     }
   });
 
   it("runs the agent's driver from its file in the agent's own directory, the marker last (its text is over the 1024 characters CreateProcessWithLogonW takes)", () => {
     const driverFile = "C:\\ProgramData\\harpoc-b7-public\\harpoc-b7-agent-ab12\\driver.cjs";
-    expect(agentDriverArgv(driverFile)).toEqual([process.execPath, driverFile, B7_MARKER]);
+    expect(agentDriverArgv(driverFile)).toEqual([
+      process.execPath,
+      driverFile,
+      PROCESS_MARKER_WINDOWS,
+    ]);
   });
 
   it("removes the run's root as the vault account with one node one-liner — a retrying rmSync on its argument, the marker last", () => {
@@ -211,14 +217,14 @@ describe("what either account runs carries the marker, so the teardown's sweep r
       "-e",
       "require('node:fs').rmSync(process.argv[1], { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })",
       root,
-      B7_MARKER,
+      PROCESS_MARKER_WINDOWS,
     ]);
   });
 
   it("runs the built CLI with the marker as node's own --title, which the CLI's parser never sees", () => {
     expect(cliArgv("C:\\cli\\dist\\index.js", ["proxy", "env"])).toEqual([
       process.execPath,
-      `--title=${B7_MARKER}`,
+      `--title=${PROCESS_MARKER_WINDOWS}`,
       "C:\\cli\\dist\\index.js",
       "proxy",
       "env",

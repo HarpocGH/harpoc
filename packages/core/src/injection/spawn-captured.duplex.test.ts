@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { ErrorCode, vaultText } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { allZero } from "../__fixtures__/buffers.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import {
   binaryBothWays,
@@ -38,7 +39,6 @@ const DIGEST = [
   'const h = require("node:crypto").createHash("sha256"); process.stdin.on("data", (c) => h.update(c)); process.stdin.on("end", () => process.stdout.write(h.digest("hex")));',
 ];
 
-const isZero = (b: Buffer): boolean => b.every((x) => x === 0);
 /** `spawn-captured.lifecycle.test.ts`'s waiting child: a grandchild on its stdio, its pid renamed into place whole. */
 function grandchildScript(pidPath: string): string {
   const inner = "setTimeout(() => {}, 120000)";
@@ -98,7 +98,7 @@ describe("spawnDuplex — the two-way pipe beside spawnCaptured", () => {
     const chunk = randomBytes(FOUR_MIB);
     const digest = createHash("sha256").update(chunk).digest("hex");
     await d.write(chunk);
-    expect(isZero(chunk)).toBe(true);
+    expect(allZero(chunk)).toBe(true);
     d.end();
     const r = await d.settled;
 
@@ -145,7 +145,7 @@ describe("spawnDuplex — the two-way pipe beside spawnCaptured", () => {
     );
     const chunk = randomBytes(FOUR_MIB);
     await d.write(chunk);
-    expect(isZero(chunk)).toBe(true);
+    expect(allZero(chunk)).toBe(true);
     const r = await d.settled;
 
     expect(r.exit_code).toBe(0);
@@ -159,7 +159,7 @@ describe("spawnDuplex — the two-way pipe beside spawnCaptured", () => {
 
     const chunk = Buffer.from("x");
     await d.write(chunk);
-    expect(isZero(chunk)).toBe(true);
+    expect(allZero(chunk)).toBe(true);
   });
 
   it("a child that stops reading, then the abort", async () => {
@@ -184,7 +184,7 @@ describe("spawnDuplex — the two-way pipe beside spawnCaptured", () => {
 
     d.abort();
     await pending;
-    expect(isZero(chunk)).toBe(true);
+    expect(allZero(chunk)).toBe(true);
     const r = await d.settled;
     expect(r).toMatchObject({ timed_out: true, exit_code: null, signal: "SIGKILL" });
   }, 60_000);
@@ -301,7 +301,7 @@ describe("spawnDuplex — the two-way pipe beside spawnCaptured", () => {
       expect(() => d.onData(() => undefined)).not.toThrow();
       const chunk = randomBytes(64);
       await d.write(chunk);
-      expect(isZero(chunk)).toBe(true);
+      expect(allZero(chunk)).toBe(true);
       expect(() => d.end()).not.toThrow();
       const r = await d.settled;
       expect(r.spawn_failed).toBe(true);

@@ -10,6 +10,7 @@ import {
   nonReadAuditCount,
   registerAgents,
   seedLiveStdioEntry,
+  storeOf,
 } from "./__fixtures__/engine-seams.js";
 import {
   preferNativeSsh,
@@ -387,7 +388,7 @@ describeSsh("a seal under a render", () => {
   it("a seal whose rows cannot be written goes on", async () => {
     const { pending, entered, release } = startWaiting();
     await entered;
-    const live = internals(engine).store;
+    const live = storeOf(engine);
     const insert = live.insertAuditEvent.bind(live);
     let inserts = 0;
     vi.spyOn(live, "insertAuditEvent").mockImplementation(

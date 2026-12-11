@@ -126,7 +126,7 @@ describe.skipIf(!posixWithIsolation)("filesystem isolation — real kernel (Linu
     // The vault's marker under /tmp is refused too, but a directory that
     // exists on the host and inside the bind proves the bind itself (EROFS),
     // not a missing path — the package root is that directory under vitest.
-    const dir = mkdtempSync(join(process.cwd(), ".r7-bwrap-marker-"));
+    const dir = mkdtempSync(join(process.cwd(), ".bwrap-marker-"));
     const marker = join(dir, "ran.marker");
     const { vault, handle } = await setupVault(true);
     try {

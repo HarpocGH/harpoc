@@ -11,7 +11,7 @@ import type { VaultEngineOptions } from "./vault-engine.js";
 import type { SessionKeyProtector } from "./session/session-key-protector.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
 import { allZero } from "./__fixtures__/buffers.js";
-import { nonReadAuditCount } from "./__fixtures__/engine-seams.js";
+import { nonReadAuditCount, storeOf } from "./__fixtures__/engine-seams.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
@@ -93,12 +93,8 @@ function statusReads(reader: VaultEngine): DecryptedAuditEvent[] {
   );
 }
 
-function liveStore(of: VaultEngine): SqliteStore {
-  return (of as unknown as { store: SqliteStore }).store;
-}
-
 function failNextAuditInsert(of: VaultEngine): void {
-  vi.spyOn(liveStore(of), "insertAuditEvent").mockImplementationOnce(() => {
+  vi.spyOn(storeOf(of), "insertAuditEvent").mockImplementationOnce(() => {
     throw INJECTED;
   });
 }
@@ -320,7 +316,7 @@ describe("unlockWithKey", () => {
     await expectVaultError(() => engine.unlockWithKey(key), ErrorCode.VAULT_NOT_FOUND);
 
     expect(engine.getState()).toBe(VaultState.SEALED);
-    expect(liveStore(engine)).toBeNull();
+    expect(storeOf(engine)).toBeNull();
     expect(allZero(key)).toBe(true);
   });
 
@@ -411,10 +407,10 @@ describe("unlockWithKey", () => {
       expect.objectContaining({ success: true, detail: { replaced: false } }),
     ]);
 
-    const live = liveStore(engine);
+    const live = storeOf(engine);
     await expectVaultError(() => engine.unlockWithKey(wrongKey()), ErrorCode.INVALID_UNLOCK_KEY);
     expect(engine.getState()).toBe(VaultState.UNLOCKED);
-    expect(liveStore(engine) === live).toBe(true);
+    expect(storeOf(engine) === live).toBe(true);
     expect(live.db.open).toBe(true);
     expect(readMeta("failed_attempts")).toBe("1");
   });
@@ -490,7 +486,7 @@ describe("the lockout the password path shares", () => {
       expect(allZero(malformed)).toBe(true);
     }
 
-    expect(liveStore(attempt)).toBeNull();
+    expect(storeOf(attempt)).toBeNull();
     expect(readMeta("failed_attempts")).toBeUndefined();
   });
 

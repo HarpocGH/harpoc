@@ -31,8 +31,7 @@ const NOT_A_DIST_LIBRARY: Record<string, string> = {
 const LIBRARY_ENTRY: Record<string, { entry: string; reason: string }> = {
   "mcp-server": {
     entry: "lib",
-    reason:
-      "dist/index.js is the harpoc-mcp binary, whose static graph must not load the engine (B1)",
+    reason: "dist/index.js is the harpoc-mcp binary, whose static graph must not load the engine",
   },
 };
 const PACKAGES = WORKSPACE.filter((p) => !Object.hasOwn(NOT_A_DIST_LIBRARY, p));
@@ -185,8 +184,6 @@ const CREDENTIAL_NEEDLE_NAMES = [
   "CLIENT_SECRET",
   "CREDENTIAL",
   "CREDENTIAL_PATTERN_TOKEN",
-  "D2_BOUNDARY_CREDENTIAL",
-  "D2_BOUNDARY_CREDENTIAL_TAIL",
   "DB_COUNTERPART_PASSWORD",
   "DB_PASSWORD",
   "DB_SECRET_FRAGMENT",
@@ -236,6 +233,8 @@ const CREDENTIAL_NEEDLE_NAMES = [
   "NO_USE_TOKEN",
   "OAUTH_CLIENT_SECRET",
   "OAUTH_TOKEN",
+  "PARSE_DEPTH_CREDENTIAL",
+  "PARSE_DEPTH_CREDENTIAL_TAIL",
   "PASSWORD_HALF",
   "PASSWORD_NEEDLE",
   "PASSWORD_WITH_AT",
@@ -828,19 +827,34 @@ const OUTSIDE_PART_SITES = [
   "packages/core/src/injection/output-sanitizer.ts",
   "packages/shared/src/error-text.ts",
 ];
+const OUTSIDE_PART_NAME = /(?<![\w$])outsidePart(?![\w$])/;
+
+/** The source a line is planted in: it names no outsidePart, reads no caught error's text and puts no code into a text. */
+const PLANT_HOST = "packages/cli/src/commands/lock.ts";
+
+/** The host's text with `line` appended on its own line. */
+function plantedSource(line: string): string {
+  return `${readFileSync(resolve(monorepoRoot, PLANT_HOST), "utf8")}\n${line}\n`;
+}
 
 describe("an error text's outside part", () => {
-  it("outsidePart is called by core's sanitizer alone", () => {
+  it("only core's sanitizer and shared's error-text name outsidePart in code, a member access included", () => {
     const sources = productSources(WORKSPACE);
     const callers = sources
       .filter((path) =>
-        /(?<![\w$.])outsidePart(?![\w$])/.test(
-          stripSource(readFileSync(resolve(monorepoRoot, path), "utf8")).code,
-        ),
+        OUTSIDE_PART_NAME.test(stripSource(readFileSync(resolve(monorepoRoot, path), "utf8")).code),
       )
       .sort();
     expect(callers).toContain("packages/core/src/injection/output-sanitizer.ts");
     expect(callers.filter((path) => !OUTSIDE_PART_SITES.includes(path))).toEqual([]);
+  });
+
+  it("a member access of outsidePart planted in a copy of a source is seen", () => {
+    expect(
+      OUTSIDE_PART_NAME.test(
+        stripSource(plantedSource("const text = parts.outsidePart(raw);")).code,
+      ),
+    ).toBe(true);
   });
 });
 
@@ -855,37 +869,130 @@ const ERROR_TEXT_PACKAGES = [
   "oauth-proxy",
   "cert-manager",
 ];
-const ERROR_BINDING = "(?:err|error|e|cause|failure|reason)";
-const ERROR_TEXT_READ = new RegExp(
-  `\\.(?:message|stack)(?![\\w$])|(?<![\\w$.])String\\(\\s*${ERROR_BINDING}\\s*\\)`,
+const ERROR_BINDINGS = ["err", "error", "e", "cause", "failure", "reason"];
+const CATCH_BINDING =
+  /(?<![\w$.])catch\s*\(\s*([\w$]+)|\.catch\(\s*(?:async\s*)?(?:function\s*[\w$]*\s*)?(?:\(\s*([\w$]+)|([\w$]+)\s*=>)/g;
+const INDEXED_TEXT_READ = /\[\s*(["'`])(message|stack)\1\s*\]/g;
+const CODE_READ = /\.code(?![\w$])/g;
+const OPERAND_END = "(?<=(?:[\\w$)\\]\"'`]|\\+\\+|--)\\s*)";
+const CODE_JOINED_AFTER_OPERAND = new RegExp(
+  `${OPERAND_END}\\+=?\\s*\\(?\\s*[\\w$.?]+(?:\\s+as\\s+[^()]+\\))?\\??\\.code(?![\\w$])|\\.code(?![\\w$])\\s*\\)?\\s*\\+(?![+=])`,
   "g",
 );
-const STRINGIFIED_BINDING = new RegExp(
-  `(?<![\\w$.]|[\\w$)\\]]\\s*[([]\\s*|,\\s*|[!=]==?\\s*|\\btypeof\\s+)${ERROR_BINDING}(?![\\w$]|\\s*(?:\\??\\.|[[(]|[!=]==?|instanceof\\b))`,
-  "g",
-);
+const BINARY_PLUS = new RegExp(`${OPERAND_END}\\+(?!\\+)=?`, "g");
 
-/**
- * The lines of a stripped source that read a caught error's text, trimmed, in order: a `.message`
- * or `.stack`, `String(<binding>)`, or a binding a template's `${…}` may stringify — a binding as
- * a member's object, a call's argument, an index or a comparison's operand puts no text there.
- */
-function errorTextReads(code: string): string[] {
-  const offsets = [...code.matchAll(ERROR_TEXT_READ)].map((match) => match.index);
-  for (const open of code.matchAll(/\$\{/g)) {
-    const from = open.index + 2;
+function enclosed(code: string, opener: RegExp): Array<[number, number]> {
+  return [...code.matchAll(opener)].map((match): [number, number] => {
+    const from = match.index + match[0].length;
+    const [open, close] = match[0].endsWith("{") ? ["{", "}"] : ["(", ")"];
     let depth = 1;
     let to = from;
     for (; to < code.length && depth > 0; to++) {
-      if (code.charAt(to) === "{") depth++;
-      else if (code.charAt(to) === "}") depth--;
+      if (code.charAt(to) === open) depth++;
+      else if (code.charAt(to) === close) depth--;
     }
-    for (const match of code.slice(from, to - 1).matchAll(STRINGIFIED_BINDING)) {
-      offsets.push(from + match.index);
+    return [from, to - 1];
+  });
+}
+
+function rightOperandCodes(code: string): number[] {
+  return [...code.matchAll(BINARY_PLUS)].flatMap((match) => {
+    let from = match.index + match[0].length;
+    while (/\s/.test(code.charAt(from))) from++;
+    const keyword = /(?:await|new)\s+/y;
+    keyword.lastIndex = from;
+    from += keyword.exec(code)?.[0].length ?? 0;
+    let to = from;
+    for (;;) {
+      const c = code.charAt(to);
+      const chained = /\s+\??\./y;
+      chained.lastIndex = to;
+      if (chained.test(code)) {
+        to = chained.lastIndex;
+      } else if (/[\w$.!]/.test(c) || (c === "?" && code.charAt(to + 1) === ".")) {
+        to++;
+      } else if (c === "(" || c === "[") {
+        const close = c === "(" ? ")" : "]";
+        let depth = 1;
+        for (to++; to < code.length && depth > 0; to++) {
+          if (code.charAt(to) === c) depth++;
+          else if (code.charAt(to) === close) depth--;
+        }
+      } else {
+        break;
+      }
     }
-  }
+    return code.slice(from, to).endsWith(".code") ? [to - ".code".length] : [];
+  });
+}
+
+function linesAt(code: string, offsets: number[]): string[] {
   const lines = new Set(offsets.map((offset) => code.slice(0, offset).split("\n").length - 1));
   return code.split("\n").flatMap((line, index) => (lines.has(index) ? [line.trim()] : []));
+}
+
+function errorTextPatterns(code: string): {
+  read: RegExp;
+  stringified: RegExp;
+  joined: RegExp;
+} {
+  const caught = [...code.matchAll(CATCH_BINDING)].flatMap((match) =>
+    match.slice(1).filter((name) => name !== undefined),
+  );
+  const names = [...new Set([...ERROR_BINDINGS, ...caught])].map((name) =>
+    name.replaceAll("$", "\\$"),
+  );
+  const binding = `(?:${names.join("|")})(?:\\??\\.cause)?`;
+  const parenthesised = `\\(\\s*${binding}(?:\\s+as\\s+[^()]+?)?\\s*\\)`;
+  return {
+    read: new RegExp(
+      `\\.(?:message|stack)(?![\\w$])|(?<![\\w$.])String\\(\\s*${binding}(?:\\s+as\\s+[^()]+?)?\\s*\\)`,
+      "g",
+    ),
+    stringified: new RegExp(
+      `(?<![\\w$.]|[\\w$)\\]]\\s*[([]\\s*|,\\s*|[!=]==?\\s*|\\btypeof\\s+)${binding}(?![\\w$]|\\s*(?:\\??\\.|[[(]|[!=]==?|instanceof\\b))`,
+      "g",
+    ),
+    joined: new RegExp(
+      `${OPERAND_END}\\+=?\\s*${binding}(?![\\w$]|\\s*(?:\\??\\.|[[(]))|(?<![\\w$.])${binding}\\s*\\+(?![+=])` +
+        `|${OPERAND_END}\\+=?\\s*${parenthesised}(?!\\s*(?:\\??\\.|[[(]))` +
+        `|(?<=(?:^|[\\n,;([{=+\\-*/%&|^!?:<>~]|(?<![\\w$.])(?:return|throw|yield|case|typeof|void|await|else|do|in|of))\\s*)${parenthesised}\\s*\\+(?![+=])`,
+      "g",
+    ),
+  };
+}
+
+/**
+ * The lines of a stripped source that read a caught error's text, trimmed, in order: a `.message`
+ * or `.stack`, or a binding — `ERROR_BINDINGS` and every `catch`'s — or its `.cause` in
+ * `String(…)`, cast too, joined by a `+` (after a postfix `++` or `--` too), in parentheses and
+ * cast there too (after a keyword too), or where a template's `${…}` may stringify it — a binding
+ * as a member's object, a call's argument, an index or a comparison's operand puts no text there.
+ */
+function errorTextReads(code: string): string[] {
+  const { read, stringified, joined } = errorTextPatterns(code);
+  const offsets = [...code.matchAll(read), ...code.matchAll(joined)].map((match) => match.index);
+  for (const [from, to] of enclosed(code, /\$\{/g)) {
+    for (const match of code.slice(from, to).matchAll(stringified))
+      offsets.push(from + match.index);
+  }
+  return linesAt(code, offsets);
+}
+
+function errorTextReadsOf(source: string): string[] {
+  return errorTextReads(stripSource(source.replace(INDEXED_TEXT_READ, ".$2")).code);
+}
+
+/** The lines of a stripped source that put a `.code` into a text: inside a template's `${…}` or `String(…)`, or beside a `+` (after a postfix `++` or `--` too), on its right also ending a chain of calls, indexes and parentheses, line breaks included. */
+function codesInText(code: string): string[] {
+  const inside = [...enclosed(code, /\$\{/g), ...enclosed(code, /(?<![\w$.])String\(/g)];
+  const offsets = [...code.matchAll(CODE_READ)]
+    .map((match) => match.index)
+    .filter((at) => inside.some(([from, to]) => at >= from && at < to));
+  for (const match of code.matchAll(CODE_JOINED_AFTER_OPERAND))
+    offsets.push(match.index + match[0].lastIndexOf(".code"));
+  offsets.push(...rightOperandCodes(code));
+  return linesAt(code, offsets);
 }
 
 const ERROR_TEXT_READS: Record<string, readonly string[]> = {
@@ -1114,6 +1221,18 @@ const ERROR_TEXT_NOT_JUDGED_SAFE: Record<
   },
 };
 
+/** Every line puts a word of a closed list into a text: an `ErrorCode`, or an errno code through `errnoToken` or a closed switch (`shared.md`). */
+const CODES_IN_TEXT: Record<string, readonly string[]> = {
+  "packages/cli/src/commands/server.ts": ["console.error(`${consumer}${err.code}`);"],
+  "packages/cli/src/commands/ssh-agent/status.ts": [
+    "`${listingFailure((err as NodeJS.ErrnoException).code)}${runtimeDir}`,",
+  ],
+  "packages/cli/src/utils/output.ts": ["return `${err.code}${err.message}`;"],
+  "packages/core/src/injection/ssh-agent/index.ts": [
+    "vaultText`${errnoToken((err as NodeJS.ErrnoException | null | undefined)?.code)}`,",
+  ],
+};
+
 describe("the reads of a caught error's text", () => {
   it("a caught error's text is read only at the judged sites", () => {
     expect(ERROR_TEXT_PACKAGES.filter((pkg) => !WORKSPACE.includes(pkg))).toEqual([]);
@@ -1129,10 +1248,93 @@ describe("the reads of a caught error's text", () => {
       productSources(ERROR_TEXT_PACKAGES)
         .map((path): [string, string[]] => [
           path,
-          errorTextReads(stripSource(readFileSync(resolve(monorepoRoot, path), "utf8")).code),
+          errorTextReadsOf(readFileSync(resolve(monorepoRoot, path), "utf8")),
         ])
         .filter(([, reads]) => reads.length > 0),
     );
     expect(found).toEqual(ERROR_TEXT_READS);
+  });
+
+  it("a code is put into a text only at the judged sites, each a word of a closed list", () => {
+    const found = Object.fromEntries(
+      productSources(ERROR_TEXT_PACKAGES)
+        .map((path): [string, string[]] => [
+          path,
+          codesInText(stripSource(readFileSync(resolve(monorepoRoot, path), "utf8")).code),
+        ])
+        .filter(([, lines]) => lines.length > 0),
+    );
+    expect(found).toEqual(CODES_IN_TEXT);
+  });
+});
+
+describe("each check of the error-text pin sees a line planted in a copy of a source", () => {
+  const host = readFileSync(resolve(monorepoRoot, PLANT_HOST), "utf8");
+
+  it.each([
+    ["console.error(String(err as Error));", "console.error(String(err as Error));"],
+    ["console.error(String(err.cause));", "console.error(String(err.cause));"],
+    ["console.error(`failed: ${err.cause}`);", "console.error(`${err.cause}`);"],
+    ['console.error(err["message"]);', "console.error(err.message);"],
+    ['console.error("failed: " + err);', 'console.error("" + err);'],
+    [
+      "try { run(); } catch (ex) { console.error(`failed: ${ex}`); }",
+      "try { run(); } catch (ex) { console.error(`${ex}`); }",
+    ],
+    [
+      "void run().catch((ex) => console.error(String(ex)));",
+      "void run().catch((ex) => console.error(String(ex)));",
+    ],
+    ['console.error("failed: " + (err as Error));', 'console.error("" + (err as Error));'],
+    ['console.error((err as Error) + " failed");', 'console.error((err as Error) + "");'],
+    ['console.error("failed: " + (err));', 'console.error("" + (err));'],
+    [
+      'function planted(err: unknown) { return (err) + " failed"; }',
+      'function planted(err: unknown) { return (err) + ""; }',
+    ],
+    [
+      'function planted(err: unknown) { throw (err as Error) + " failed"; }',
+      'function planted(err: unknown) { throw (err as Error) + ""; }',
+    ],
+    ["console.error(count++ + err);", "console.error(count++ + err);"],
+  ])("errorTextReads lists %s", (line, expected) => {
+    expect(errorTextReadsOf(plantedSource(line))).toEqual([...errorTextReadsOf(host), expected]);
+  });
+
+  it.each([
+    'console.error("failed: " + (err as VaultError).name);',
+    'console.error(describe(err) + " failed");',
+  ])("errorTextReads does not list %s", (line) => {
+    expect(errorTextReadsOf(plantedSource(line))).toEqual(errorTextReadsOf(host));
+  });
+
+  it.each([
+    ["console.error(`failed: ${err.code}`);", "console.error(`${err.code}`);"],
+    ["console.error(String(err.code));", "console.error(String(err.code));"],
+    ['console.error("failed: " + err.code);', 'console.error("" + err.code);'],
+    ['console.error("failed: " + errs[0].code);', 'console.error("" + errs[0].code);'],
+    ['console.error("failed: " + codeOf(err).code);', 'console.error("" + codeOf(err).code);'],
+    [
+      'console.error("failed: " + (await pending).code);',
+      'console.error("" + (await pending).code);',
+    ],
+    [
+      'console.error("failed: " + (err as VaultError).cause.code);',
+      'console.error("" + (err as VaultError).cause.code);',
+    ],
+    [
+      'console.error("failed: " + codeOf(first(err)).code);',
+      'console.error("" + codeOf(first(err)).code);',
+    ],
+    ['console.error("failed: " +\n  codeOf(err)\n    .cause\n    .code);', ".code);"],
+    ["console.error(count++ + err.code);", "console.error(count++ + err.code);"],
+    ["console.error(count++ + (err.code));", "console.error(count++ + (err.code));"],
+    ['console.error(err.code + " failed");', 'console.error(err.code + "");'],
+    ['console.error((err.code) + " failed");', 'console.error((err.code) + "");'],
+  ])("codesInText lists %s", (line, expected) => {
+    expect(codesInText(stripSource(plantedSource(line)).code)).toEqual([
+      ...codesInText(stripSource(host).code),
+      expected,
+    ]);
   });
 });

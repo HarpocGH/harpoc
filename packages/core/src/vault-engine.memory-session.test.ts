@@ -17,7 +17,7 @@ import { VaultEngine } from "./vault-engine.js";
 import type { VaultEngineOptions } from "./vault-engine.js";
 import { expectVaultError } from "@harpoc/test-utils";
 import { allZero } from "./__fixtures__/buffers.js";
-import { liveKeys } from "./__fixtures__/engine-seams.js";
+import { liveKeys, storeOf } from "./__fixtures__/engine-seams.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -357,7 +357,7 @@ describe("lock() and destroy() in memory mode", () => {
     await daemon.destroy();
 
     expect(keys.map(allZero)).toEqual([true, true, true]);
-    expect((daemon as unknown as { store: unknown }).store).toBeNull();
+    expect(storeOf(daemon)).toBeNull();
     expect(daemon.getState()).toBe(VaultState.SEALED);
     await expectVaultError(() => daemon.listSecrets(), ErrorCode.VAULT_LOCKED);
   });

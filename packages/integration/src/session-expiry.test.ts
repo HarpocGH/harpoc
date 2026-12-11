@@ -11,9 +11,10 @@ import { createTestVault, destroyTestVault, registerAgents } from "./helpers/eng
 import type { TestVault } from "./helpers/engine-factory.js";
 import { callTool } from "./helpers/mcp-helpers.js";
 import { runCli } from "./helpers/spawn-cli.js";
-import { silenceAuditLines } from "@harpoc/test-utils";
+import { silenceAuditLines, silenceTokenlessWarning } from "@harpoc/test-utils";
 
 silenceAuditLines();
+silenceTokenlessWarning();
 
 const PASSWORD = "session-expiry-pw";
 

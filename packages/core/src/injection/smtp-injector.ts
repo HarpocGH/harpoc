@@ -22,6 +22,7 @@ import {
 } from "@harpoc/shared";
 import { matchesHostPortAllowlist } from "./allowlist.js";
 import { passError } from "./error-pass.js";
+import { splitHostPort, targetText } from "./host-port.js";
 import type { DaemonPaths, LocalPathRefusal } from "./local-path.js";
 import { judgeLocalPath } from "./local-path.js";
 import type { MimeAttachment } from "./mail/mime.js";
@@ -388,7 +389,7 @@ function auditRecipients(action: SmtpAction): string[] {
 /**
  * Resolve host and port. Port defaults by `security` (465 implicit-TLS, 587
  * STARTTLS); a `host:port` embedded in the host field is honored unless an
- * explicit `port` overrides it (mirrors the database injector).
+ * explicit `port` overrides it.
  */
 function resolveHostPort(action: SmtpAction): { host: string; port: number; target: VaultText } {
   const hostField: unknown = action.host;
@@ -396,25 +397,13 @@ function resolveHostPort(action: SmtpAction): { host: string; port: number; targ
     throw VaultError.invalidInput(vaultText`host must be a string`);
   }
   const fallback = action.security === "tls" ? DEFAULT_SMTP_TLS_PORT : DEFAULT_SMTP_STARTTLS_PORT;
-  const match = /^(.*):(\d+)$/.exec(action.host);
-  if (match && match[1] !== undefined && match[2] !== undefined) {
-    const embedded = Number.parseInt(match[2], 10);
-    if (embedded < 1 || embedded > 65_535) {
-      throw VaultError.invalidInput(vaultText`embedded port out of range (1-65535)`);
-    }
-    const port = action.port ?? embedded;
-    return { host: match[1], port, target: targetText(action, true, port) };
-  }
-  const port = action.port ?? fallback;
-  return { host: action.host, port, target: targetText(action, false, port) };
-}
-
-/** The target as the action named it: the host field as sent, and the port unless the field embeds one and the action sent none. */
-function targetText(action: SmtpAction, embedsPort: boolean, port: number): VaultText {
-  const sent: unknown = action.port;
-  const host = echoField(action, "host");
-  if (embedsPort && (sent === undefined || sent === null)) return vaultText`${host}`;
-  return vaultText`${host}:${typeof sent === "string" ? echoField(action, "port") : num(port)}`;
+  const { host, port, embedsPort } = splitHostPort(
+    action.host,
+    action.port,
+    fallback,
+    VaultError.invalidInput,
+  );
+  return { host, port, target: targetText(action, embedsPort, port) };
 }
 
 /** XOAUTH2 when an OAuth token is present, else the `username:password` arm. */

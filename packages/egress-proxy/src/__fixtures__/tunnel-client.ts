@@ -7,7 +7,8 @@ import type { MockInstance } from "vitest";
 import { TOKENS } from "./engine-double.js";
 import { PROXY_CLIENT_TIMEOUT_MS } from "./proxy-client.js";
 
-const ESTABLISHED = "HTTP/1.1 200 Connection Established";
+/** The status line of the proxy's `200` to a CONNECT. */
+export const ESTABLISHED = "HTTP/1.1 200 Connection Established";
 
 export interface TunnelOpen {
   /** The proxy's answer to the CONNECT: its status line and fields, up to the blank line. */

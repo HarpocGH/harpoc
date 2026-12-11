@@ -149,9 +149,9 @@ export function bootstrapStdin(frame: string, keyLine: string, password?: Buffer
 
 /**
  * The line as the call's redaction leaves it alone and as it leaves it inside a text that holds a
- * backslash: a backslash anywhere in the stream turns on the redaction's escape-tolerant passes,
- * which change a line that holds `[REDACTED]` once more for a password such as `e`. No form of the
- * password holds a line feed, so the line's own first line feed marks where it begins.
+ * backslash: a backslash anywhere in the stream turns on the redaction's escape-tolerant passes, so
+ * the reader compares both forms. No form of the password holds a line feed, so the line's own
+ * first line feed marks where it begins.
  */
 export function redactedLines(line: string, redact: (text: string) => string): string[] {
   const inText = redact(`\\${line}`);

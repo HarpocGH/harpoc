@@ -8,6 +8,25 @@ import { expectAbsent } from "@harpoc/test-utils";
 
 afterEach(cleanup);
 
+/**
+ * Each text node's data and each attribute's value as they stand: `innerHTML` writes `<`, `>`,
+ * `&` and `"` escaped, so a value that holds one would hide from a search of it.
+ */
+function domText(): string {
+  const parts: string[] = [];
+  const walker = document.createTreeWalker(
+    document.body,
+    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+  );
+  for (let node: Node | null = walker.currentNode; node !== null; node = walker.nextNode()) {
+    if (node instanceof Text) parts.push(node.data);
+    else if (node instanceof Element) {
+      for (const attribute of Array.from(node.attributes)) parts.push(attribute.value);
+    }
+  }
+  return parts.join("\n");
+}
+
 /** The text is in neither the DOM (attributes included) nor web storage. */
 function expectNotExposed(...texts: string[]): void {
   const stored = [window.sessionStorage, window.localStorage]
@@ -19,7 +38,7 @@ function expectNotExposed(...texts: string[]): void {
     )
     .join("\n");
   for (const text of texts) {
-    expectAbsent(document.body.innerHTML, text, "the DOM");
+    expectAbsent(domText(), text, "the DOM");
     expectAbsent(stored, text, "storage");
   }
 }
@@ -60,6 +79,18 @@ const NOT_EDITED_CODES = [
 ];
 const NOT_EDITED_TEXT =
   "env_allowlist, response_header_allowlist, smtp_recipient_allowlist, imap_read_only, ssh_bootstrap and render are not editable here and are sent back unchanged.";
+const TYPED_VALUE = "s3cret-bytes";
+const TYPED_VALUE_B64 = "czNjcmV0LWJ5dGVz";
+const NON_LATIN1_VALUE = "pässwörd✓";
+const NON_LATIN1_VALUE_B64 = "cMOkc3N3w7ZyZOKckw==";
+const PEM_LABEL = "BEGIN KEY";
+const LOADED_PEM = `-----${PEM_LABEL}-----\nline2\n-----END KEY-----`;
+const LOADED_PEM_B64 = "LS0tLS1CRUdJTiBLRVktLS0tLQpsaW5lMgotLS0tLUVORCBLRVktLS0tLQ==";
+const FILE_VALUE = "from-file";
+const RETYPED_VALUE = "typed";
+const RETYPED_VALUE_B64 = "dHlwZWQ=";
+const ROTATED_VALUE = "v2-bytes";
+const ROTATED_VALUE_B64 = "djItYnl0ZXM=";
 
 /** What the create route answers (201) — not a SecretInfo. */
 const created = { handle: "secret://n1", status: "created", message: "Secret created" };
@@ -74,16 +105,16 @@ describe("CreateSecretForm", () => {
       <CreateSecretForm api={{ createSecret: create } as unknown as ApiClient} onDone={onDone} />,
     );
     fireEvent.input(screen.getByLabelText(/Name/), { target: { value: "n1" } });
-    fireEvent.input(valueInput(), { target: { value: "s3cret-bytes" } });
+    fireEvent.input(valueInput(), { target: { value: TYPED_VALUE } });
     fireEvent.submit(screen.getByRole("button", { name: "Create secret" }));
     await waitFor(() => expect(create).toHaveBeenCalled());
     const body = create.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(body["name"]).toBe("n1");
     expect(body["type"]).toBe("api_key");
     // The wire takes base64, and the plaintext must not reach the request at all.
-    expect(body["value"]).toBe("czNjcmV0LWJ5dGVz");
+    expect(body["value"]).toBe(TYPED_VALUE_B64);
     await waitFor(() => expect(valueInput().value).toBe(""));
-    expectNotExposed("s3cret-bytes", "czNjcmV0LWJ5dGVz");
+    expectNotExposed(TYPED_VALUE, TYPED_VALUE_B64);
     expect(onDone).toHaveBeenCalled();
   });
 
@@ -101,11 +132,11 @@ describe("CreateSecretForm", () => {
       <CreateSecretForm api={{ createSecret: create } as unknown as ApiClient} onDone={vi.fn()} />,
     );
     fireEvent.input(screen.getByLabelText(/Name/), { target: { value: "n1" } });
-    fireEvent.input(valueInput(), { target: { value: "pässwörd✓" } });
+    fireEvent.input(valueInput(), { target: { value: NON_LATIN1_VALUE } });
     fireEvent.submit(screen.getByRole("button", { name: "Create secret" }));
     await waitFor(() => expect(create).toHaveBeenCalled());
     expect((create.mock.calls[0]?.[0] as Record<string, unknown>)["value"]).toBe(
-      "cMOkc3N3w7ZyZOKckw==",
+      NON_LATIN1_VALUE_B64,
     );
   });
 
@@ -139,12 +170,11 @@ describe("CreateSecretForm", () => {
     render(
       <CreateSecretForm api={{ createSecret: create } as unknown as ApiClient} onDone={vi.fn()} />,
     );
-    const pem = "-----BEGIN KEY-----\nline2\n-----END KEY-----";
     fireEvent.change(screen.getByLabelText(/Load from file/), {
-      target: { files: [new File([pem], "key.pem", { type: "text/plain" })] },
+      target: { files: [new File([LOADED_PEM], "key.pem", { type: "text/plain" })] },
     });
     await waitFor(() => expect(screen.getByText(/key\.pem/)).toBeTruthy());
-    expectNotExposed("BEGIN KEY");
+    expectNotExposed(PEM_LABEL);
     // A single-line input applies the HTML value-sanitization algorithm and
     // strips newlines, which would silently flatten a PEM into one unusable
     // line — so the file's text is held in state and the typed field steps
@@ -155,9 +185,7 @@ describe("CreateSecretForm", () => {
     fireEvent.input(screen.getByLabelText(/Name/), { target: { value: "n1" } });
     fireEvent.submit(screen.getByRole("button", { name: "Create secret" }));
     await waitFor(() => expect(create).toHaveBeenCalled());
-    expect((create.mock.calls[0]?.[0] as Record<string, unknown>)["value"]).toBe(
-      "LS0tLS1CRUdJTiBLRVktLS0tLQpsaW5lMgotLS0tLUVORCBLRVktLS0tLQ==",
-    );
+    expect((create.mock.calls[0]?.[0] as Record<string, unknown>)["value"]).toBe(LOADED_PEM_B64);
     // Nothing of the file survives the submit — not the text, not the name.
     await waitFor(() => expect(screen.queryByText(/key\.pem/)).toBeNull());
     expect(valueInput().disabled).toBe(false);
@@ -169,17 +197,17 @@ describe("CreateSecretForm", () => {
       <CreateSecretForm api={{ createSecret: create } as unknown as ApiClient} onDone={vi.fn()} />,
     );
     fireEvent.change(screen.getByLabelText(/Load from file/), {
-      target: { files: [new File(["from-file"], "key.pem", { type: "text/plain" })] },
+      target: { files: [new File([FILE_VALUE], "key.pem", { type: "text/plain" })] },
     });
     await waitFor(() => expect(valueInput().disabled).toBe(true));
     fireEvent.click(screen.getByRole("button", { name: "Clear file" }));
     expect(valueInput().disabled).toBe(false);
 
     fireEvent.input(screen.getByLabelText(/Name/), { target: { value: "n1" } });
-    fireEvent.input(valueInput(), { target: { value: "typed" } });
+    fireEvent.input(valueInput(), { target: { value: RETYPED_VALUE } });
     fireEvent.submit(screen.getByRole("button", { name: "Create secret" }));
     await waitFor(() => expect(create).toHaveBeenCalled());
-    expect((create.mock.calls[0]?.[0] as Record<string, unknown>)["value"]).toBe("dHlwZWQ=");
+    expect((create.mock.calls[0]?.[0] as Record<string, unknown>)["value"]).toBe(RETYPED_VALUE_B64);
   });
 
   it("renders the refusal and does not report done", async () => {
@@ -189,10 +217,10 @@ describe("CreateSecretForm", () => {
       <CreateSecretForm api={{ createSecret: create } as unknown as ApiClient} onDone={onDone} />,
     );
     fireEvent.input(screen.getByLabelText(/Name/), { target: { value: "bad name" } });
-    fireEvent.input(valueInput(), { target: { value: "s3cret-bytes" } });
+    fireEvent.input(valueInput(), { target: { value: TYPED_VALUE } });
     fireEvent.submit(screen.getByRole("button", { name: "Create secret" }));
     await waitFor(() => expect(screen.getByText("Invalid name")).toBeTruthy());
-    expectNotExposed("s3cret-bytes");
+    expectNotExposed(TYPED_VALUE);
     expect(document.querySelector(".error-text")?.textContent).toBe("Invalid name");
     expect(onDone).not.toHaveBeenCalled();
   });
@@ -210,13 +238,13 @@ describe("RotateForm", () => {
         onDone={vi.fn()}
       />,
     );
-    fireEvent.input(newValue(), { target: { value: "v2-bytes" } });
+    fireEvent.input(newValue(), { target: { value: ROTATED_VALUE } });
     fireEvent.submit(screen.getByRole("button", { name: "Rotate" }));
     // base64 on the wire — the rotate route parses `value` with the same
     // base64-validated schema the create route uses.
-    await waitFor(() => expect(rotate).toHaveBeenCalledWith("k1", "djItYnl0ZXM="));
+    await waitFor(() => expect(rotate).toHaveBeenCalledWith("k1", ROTATED_VALUE_B64));
     await waitFor(() => expect(newValue().value).toBe(""));
-    expectNotExposed("v2-bytes");
+    expectNotExposed(ROTATED_VALUE);
     expect(newValue().type).toBe("password");
     expect(newValue().getAttribute("autocomplete")).toBe("off");
   });
@@ -230,9 +258,9 @@ describe("RotateForm", () => {
         onDone={vi.fn()}
       />,
     );
-    fireEvent.input(newValue(), { target: { value: "pässwörd✓" } });
+    fireEvent.input(newValue(), { target: { value: NON_LATIN1_VALUE } });
     fireEvent.submit(screen.getByRole("button", { name: "Rotate" }));
-    await waitFor(() => expect(rotate).toHaveBeenCalledWith("k1", "cMOkc3N3w7ZyZOKckw=="));
+    await waitFor(() => expect(rotate).toHaveBeenCalledWith("k1", NON_LATIN1_VALUE_B64));
   });
 
   it("refuses to rotate to an empty value", () => {
@@ -248,7 +276,7 @@ describe("RotateForm", () => {
     expect((screen.getByRole("button", { name: "Rotate" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
-    fireEvent.input(newValue(), { target: { value: "v2-bytes" } });
+    fireEvent.input(newValue(), { target: { value: ROTATED_VALUE } });
     expect((screen.getByRole("button", { name: "Rotate" }) as HTMLButtonElement).disabled).toBe(
       false,
     );
@@ -264,10 +292,10 @@ describe("RotateForm", () => {
         onDone={onDone}
       />,
     );
-    fireEvent.input(newValue(), { target: { value: "v2-bytes" } });
+    fireEvent.input(newValue(), { target: { value: ROTATED_VALUE } });
     fireEvent.submit(screen.getByRole("button", { name: "Rotate" }));
     await waitFor(() => expect(screen.getByText("nope")).toBeTruthy());
-    expect(newValue().value).toBe("v2-bytes");
+    expect(newValue().value).toBe(ROTATED_VALUE);
     expect(onDone).not.toHaveBeenCalled();
   });
 });

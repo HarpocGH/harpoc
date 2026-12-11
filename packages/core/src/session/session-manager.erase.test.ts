@@ -16,7 +16,6 @@ import {
   writeSync,
 } from "node:fs";
 import { chmod, readFile } from "node:fs/promises";
-import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,6 +26,7 @@ import { restrictWindowsAclToOwner } from "./owner-only.js";
 import { NoneSessionKeyProtector } from "./session-key-protector.js";
 import { SessionManager, eraseFailureCode } from "./session-manager.js";
 import type { SessionEraseTest } from "./session-manager.js";
+import { ioError, storedForm } from "../__fixtures__/files.js";
 
 vi.mock("./owner-only.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./owner-only.js")>();
@@ -81,12 +81,6 @@ function session(overrides: Partial<SessionFile> = {}): SessionFile {
   };
 }
 
-function ioError(code: string): NodeJS.ErrnoException {
-  const err = new Error(`${code}: injected`) as NodeJS.ErrnoException;
-  err.code = code;
-  return err;
-}
-
 let tempDir: string;
 let sessionPath: string;
 let told: string[];
@@ -102,13 +96,6 @@ function managerAt(path: string): SessionManager {
 
 function unlinkAttemptsAt(path: string): number {
   return vi.mocked(unlinkSync).mock.calls.filter(([p]) => p === path).length;
-}
-
-function storedForm(): string | null {
-  if (!existsSync(sessionPath)) return null;
-  return statSync(sessionPath).isDirectory()
-    ? "<directory>"
-    : createHash("sha256").update(readFileSync(sessionPath)).digest("hex");
 }
 
 const expiredAt = (): number => Date.now() - 1_000;
@@ -269,6 +256,29 @@ describe("eraseSession tells what it did", () => {
     expect(outcome).toBe("erased");
   });
 
+  it("(s) the overwrite opens the file without truncating it: an alias's size at the first write is the file's length", async () => {
+    await manager.writeSession(session());
+    const length = statSync(sessionPath).size;
+    const alias = join(tempDir, "inode-alias");
+    linkSync(sessionPath, alias);
+    let atFirstWrite: number | undefined;
+    vi.mocked(writeSync).mockImplementationOnce(((
+      fd: number,
+      buffer: Buffer,
+      offset: number,
+      size: number,
+      position: number,
+    ) => {
+      atFirstWrite = statSync(alias).size;
+      return actualFs.writeSync(fd, buffer, offset, size, position);
+    }) as typeof writeSync);
+
+    const outcome = await manager.eraseSession();
+
+    expect(outcome).toBe("erased");
+    expect(atFirstWrite).toBe(length);
+  });
+
   it("a directory at the session path is no file: its unlink fails and is thrown, the directory left", async () => {
     mkdirSync(sessionPath);
 
@@ -299,12 +309,12 @@ describe("eraseSessionIf erases only where every condition holds", () => {
     "$stored under $test: $expected",
     async ({ stored, test, expected }) => {
       PLANT[stored]();
-      const before = storedForm();
+      const before = storedForm(sessionPath);
 
       const outcome = await manager.eraseSessionIf(TESTS[test]);
 
       expect(outcome).toBe(expected);
-      expect(storedForm()).toBe(expected === "kept" ? before : null);
+      expect(storedForm(sessionPath)).toBe(expected === "kept" ? before : null);
     },
   );
 
@@ -344,7 +354,7 @@ describe("eraseSessionIf erases only where every condition holds", () => {
 
   it("(j) a lock held past the bound keeps an expired file, the seam told once", async () => {
     PLANT.expired();
-    const before = storedForm();
+    const before = storedForm(sessionPath);
     const lockPath = `${sessionPath}.lock`;
     mkdirSync(lockPath);
     const renew = setInterval(() => {
@@ -359,21 +369,37 @@ describe("eraseSessionIf erases only where every condition holds", () => {
       clearInterval(renew);
     }
 
-    expect(storedForm()).toBe(before);
+    expect(storedForm(sessionPath)).toBe(before);
     expect(told).toEqual([`keeping the session file: the session lock at ${lockPath} is held`]);
     expect(outcome).toBe("kept");
   });
 
+  it.skipIf(process.platform === "win32")(
+    "(t) a symbolic link at the path to an expired session elsewhere is judged through the link and unlinked unopened, its target's bytes unchanged (POSIX: a link needs no privilege there)",
+    async () => {
+      const target = join(tempDir, "target");
+      writeFileSync(target, JSON.stringify(session({ expires_at: expiredAt() })));
+      const before = readFileSync(target);
+      symlinkSync(target, sessionPath);
+
+      const outcome = await manager.eraseSessionIf({ expired: true });
+
+      expect(outcome).toBe("erased");
+      expect(existsSync(sessionPath)).toBe(false);
+      expect(readFileSync(target).equals(before)).toBe(true);
+    },
+  );
+
   it("a lock that cannot be taken keeps an expired file, the seam told its code once", async () => {
     PLANT.expired();
-    const before = storedForm();
+    const before = storedForm(sessionPath);
     vi.mocked(mkdirSync).mockImplementation(() => {
       throw ioError("EACCES");
     });
 
     const outcome = await manager.eraseSessionIf({ expired: true });
 
-    expect(storedForm()).toBe(before);
+    expect(storedForm(sessionPath)).toBe(before);
     expect(told).toEqual([
       `keeping the session file: the session lock at ${sessionPath}.lock could not be taken (EACCES)`,
     ]);
@@ -661,7 +687,7 @@ describe("(l) a warning callback that throws fails nothing", () => {
 
   it("the kept file's warning: the file is kept", async () => {
     PLANT.expired();
-    const before = storedForm();
+    const before = storedForm(sessionPath);
     vi.mocked(mkdirSync).mockImplementation(() => {
       throw ioError("EACCES");
     });
@@ -671,7 +697,7 @@ describe("(l) a warning callback that throws fails nothing", () => {
     expect(told).toEqual([
       `keeping the session file: the session lock at ${lockPath()} could not be taken (EACCES)`,
     ]);
-    expect(storedForm()).toBe(before);
+    expect(storedForm(sessionPath)).toBe(before);
     expect(outcome).toBe("kept");
   });
 });

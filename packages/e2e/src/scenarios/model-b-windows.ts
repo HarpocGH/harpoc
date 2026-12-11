@@ -8,7 +8,7 @@ import {
   VAULT_DB_NAME,
 } from "@harpoc/shared";
 import {
-  B7_MARKER,
+  PROCESS_MARKER_WINDOWS,
   inventoryRecordText,
   judgeInventory,
   listAccountProcesses,
@@ -43,7 +43,7 @@ import type { CallCapture } from "./model-b.js";
 export { captureCalls };
 
 /** The negative control's marker credential, placed in a child's argument by the harness itself. */
-export const NEGATIVE_CONTROL_VALUE_WINDOWS = "b7-negative-control-value-9c3d";
+export const NEGATIVE_CONTROL_VALUE_WINDOWS = "negative-control-value-windows-9c3d";
 
 const REDACTED = "[REDACTED]";
 /** How much of ssh's stderr the pipe row's diagnostic carries, taken from the call its capture recorded (redacted with the capture's needles). */
@@ -317,7 +317,12 @@ async function observeNegativeControl(
 ): Promise<OutcomeValue> {
   const child = spawn(
     process.execPath,
-    ["-e", "setTimeout(() => {}, 60000)", `${B7_MARKER}-control`, NEGATIVE_CONTROL_VALUE_WINDOWS],
+    [
+      "-e",
+      "setTimeout(() => {}, 60000)",
+      `${PROCESS_MARKER_WINDOWS}-control`,
+      NEGATIVE_CONTROL_VALUE_WINDOWS,
+    ],
     { shell: false, stdio: "ignore", windowsHide: true },
   );
   const judged = {

@@ -23,7 +23,7 @@ const OAUTH_CONFIG: OAuthProviderConfig = {
   grant_type: "authorization_code",
   token_endpoint: "http://127.0.0.1:9/token",
   auth_endpoint: "http://127.0.0.1:9/authorize",
-  client_id: "f2-client-id",
+  client_id: "pending-client-id",
 };
 
 type TrailRow = Pick<

@@ -7,6 +7,7 @@ import { ErrorCode, VaultState } from "@harpoc/shared";
 import { VaultEngine } from "../vault-engine.js";
 import { SessionManager } from "./session-manager.js";
 import type { SessionKeyProtector } from "./session-key-protector.js";
+import { ioError } from "../__fixtures__/files.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
 /**
@@ -39,12 +40,6 @@ function deferred(): Deferred {
     resolve = res;
   });
   return { promise, resolve };
-}
-
-function ioError(code: string): NodeJS.ErrnoException {
-  const err = new Error(`${code}: injected`) as NodeJS.ErrnoException;
-  err.code = code;
-  return err;
 }
 
 let dir: string;

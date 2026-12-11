@@ -43,6 +43,7 @@ import {
   liveKeys,
   refuseSessionKeyProtector,
   sealAtNextCall,
+  storeOf,
 } from "./__fixtures__/engine-seams.js";
 import { allZero } from "./__fixtures__/buffers.js";
 import { deferred, quiet } from "./__fixtures__/render-suite.js";
@@ -89,7 +90,6 @@ interface Internals {
   jwtKey: Uint8Array | null;
   auditKey: Uint8Array | null;
   auditLogger: AuditLogger | null;
-  store: SqliteStore | null;
   sessionId: string | null;
   sessionExpiresAt: number | null;
   lastSessionSlideAt: number;
@@ -186,7 +186,7 @@ function captureInstalls(): { keys: Uint8Array[]; store: SqliteStore }[] {
   const installs: { keys: Uint8Array[]; store: SqliteStore }[] = [];
   const build = at().initManagers.bind(engine);
   vi.spyOn(at(), "initManagers").mockImplementation(() => {
-    installs.push({ keys: liveKeys(engine), store: at().store as SqliteStore });
+    installs.push({ keys: liveKeys(engine), store: storeOf(engine) });
     build();
   });
   return installs;
@@ -259,7 +259,7 @@ describe("a failed session write seals and leaves no file", () => {
         writes.push({
           state: engine.getState(),
           keys: liveKeys(engine),
-          store: at().store as SqliteStore,
+          store: storeOf(engine),
         });
         throw error();
       });
@@ -273,7 +273,7 @@ describe("a failed session write seals and leaves no file", () => {
       expect(engine.getState()).toBe(VaultState.SEALED);
       expect(write.keys.map(allZero)).toEqual([true, true, true]);
       expect(existsSync(sessionPath)).toBe(false);
-      expect(at().store).toBeNull();
+      expect(storeOf(engine)).toBeNull();
       expect(write.store.db.open).toBe(false);
     },
   );
@@ -300,7 +300,7 @@ describe("a vault.unlock row that cannot be written", () => {
     expect(engine.getState()).toBe(VaultState.SEALED);
     expect(installs.flatMap((install) => install.keys).map(allZero)).toEqual([true, true, true]);
     expect(existsSync(sessionPath)).toBe(false);
-    expect(at().store).toBeNull();
+    expect(storeOf(engine)).toBeNull();
   });
 });
 
@@ -416,7 +416,7 @@ describe("a loadSession that fails after its wipe", () => {
     await engine.destroy();
     const installs: { keys: Uint8Array[]; store: SqliteStore }[] = [];
     vi.spyOn(at(), "initManagers").mockImplementationOnce(() => {
-      installs.push({ keys: liveKeys(engine), store: at().store as SqliteStore });
+      installs.push({ keys: liveKeys(engine), store: storeOf(engine) });
       throw new Error("manager construction failed");
     });
 
@@ -428,7 +428,7 @@ describe("a loadSession that fails after its wipe", () => {
     const [install] = installs as [(typeof installs)[number]];
     expect(install.keys.map(allZero)).toEqual([true, true, true]);
     expect(install.store.db.open).toBe(false);
-    expect(at().store).toBeNull();
+    expect(storeOf(engine)).toBeNull();
   });
 });
 
@@ -445,7 +445,7 @@ describe("a loadSession whose session decrypts in part", () => {
     await expect(engine.loadSession()).resolves.toBe(false);
 
     expect(engine.getState()).toBe(VaultState.SEALED);
-    expect(at().store).toBeNull();
+    expect(storeOf(engine)).toBeNull();
     const decrypted = [...decryptedFor(AAD_SESSION_KEK), ...decryptedFor(AAD_SESSION_JWT)];
     expect(decrypted.length).toBe(2);
     expect(decrypted.map(allZero)).toEqual([true, true]);
@@ -744,7 +744,7 @@ async function sealInWait(
 }> {
   const start = await held.open();
   const before = {
-    store: at().store,
+    store: storeOf(engine),
     keys: held.live ? liveKeys(engine) : [],
     logger: at().auditLogger,
     sessionId: at().sessionId,
@@ -784,7 +784,7 @@ describe("a lock requested in a wait of an install makes it give way", () => {
       expect(sessionsOf(AuditEventType.VAULT_UNLOCK)).toEqual(before.unlocks);
       expect(existsSync(sessionPath)).toBe(false);
       const kept = held.wipes ? null : before.store;
-      expect(Object.is(at().store, kept)).toBe(true);
+      expect(Object.is(storeOf(engine), kept)).toBe(true);
       expect(kept?.db.open ?? true).toBe(true);
       expect([...stores].filter((store) => store !== kept).map((store) => store.db.open)).toEqual(
         [...stores].filter((store) => store !== kept).map(() => false),
@@ -810,7 +810,7 @@ describe("a destroy() requested in a wait of an install makes it give way", () =
       expect(writes).toHaveBeenCalledTimes(held.writes);
       expect(sessionsOf(AuditEventType.VAULT_UNLOCK)).toEqual(before.unlocks);
       expect(sessionsOf(AuditEventType.VAULT_LOCK)).toEqual(before.locks);
-      expect(at().store).toBeNull();
+      expect(storeOf(engine)).toBeNull();
       const opened = [...stores, ...(before.store === null ? [] : [before.store])];
       expect(opened.map((store) => store.db.open)).toEqual(opened.map(() => false));
       expect(before.keys.map(allZero)).toEqual(held.live ? [true, true, true] : []);
@@ -1068,7 +1068,7 @@ describe("an old session's slide", () => {
 describe("a synchronous seal inside an unlock's key derivation", () => {
   it("a right password met by a closed store unlocks on a store of its own", async () => {
     await initialised();
-    const closed = at().store as SqliteStore;
+    const closed = storeOf(engine);
     const held = derivation.hold();
     const opening = quiet(engine.unlock(PASSWORD));
     try {
@@ -1098,6 +1098,40 @@ describe("a synchronous seal inside an unlock's key derivation", () => {
 
     await expectVaultError(() => failing, ErrorCode.INVALID_PASSWORD);
     expect(readMeta("failed_attempts")).toBe("1");
+  });
+
+  it("a wrong key met by a closed store whose database is gone: VAULT_NOT_FOUND, nothing created", async () => {
+    await initialised();
+    const held = derivation.hold();
+    const failing = quiet(engine.unlock(WRONG));
+    try {
+      await held.entered;
+      await sealAtNextCall(engine);
+      rmSync(dbPath);
+    } finally {
+      held.release();
+    }
+
+    await expectVaultError(() => failing, ErrorCode.VAULT_NOT_FOUND);
+    expect(existsSync(dbPath)).toBe(false);
+    expect(engine.getState()).toBe(VaultState.SEALED);
+  });
+
+  it("a right password met by a closed store whose database is gone: VAULT_NOT_FOUND, sealed, nothing created", async () => {
+    await initialised();
+    const held = derivation.hold();
+    const opening = quiet(engine.unlock(PASSWORD));
+    try {
+      await held.entered;
+      await sealAtNextCall(engine);
+      rmSync(dbPath);
+    } finally {
+      held.release();
+    }
+
+    await expectVaultError(() => opening, ErrorCode.VAULT_NOT_FOUND);
+    expect(existsSync(dbPath)).toBe(false);
+    expect(engine.getState()).toBe(VaultState.SEALED);
   });
 });
 
@@ -1268,6 +1302,7 @@ describe("the failed-attempt count of the right password after two wrong ones", 
   }
 
   const GIVE_WAYS = [
+    ["its key derivation", () => derivation.hold()],
     ["its settle of a slide set on the field", () => holdSlide(engine)],
     ["its session write, at the test after it", () => holdWrite(engine)],
   ] as const;

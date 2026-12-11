@@ -12,11 +12,13 @@ import type { InjectionPolicyInput, RenderEntry } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import {
+  liveKeys,
   nonReadAuditCount,
   registerAgents,
   registryOf,
   seedLiveStdioEntry,
   storeInjectionPolicyBlob,
+  storeOf,
 } from "./__fixtures__/engine-seams.js";
 import { decrypt } from "./crypto/aes-gcm.js";
 import { approval, ENTRY, ENTRY_ONE, keyPolicy } from "./injection/__fixtures__/render-entries.js";
@@ -30,7 +32,6 @@ import {
   KEY_B,
 } from "./injection/__fixtures__/ssh-public-keys.js";
 import { renderEntryDigest } from "./injection/render-entry-digest.js";
-import { SqliteStore } from "./storage/sqlite-store.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -365,7 +366,7 @@ describe("injection policy", () => {
     async (type) => {
       await engine.createSecret({ name: "typed", type });
       const secretId = await engine.resolveSecretId("secret://typed");
-      const { store } = engine as unknown as { store: SqliteStore };
+      const store = storeOf(engine);
 
       const err = await expectVaultError(
         () => engine.setInjectionPolicy("secret://typed", { ssh_bootstrap: BLOCK }),
@@ -561,7 +562,7 @@ describe("injection policy", () => {
     "refuses an entry whose host host_allowlist does not admit: %s",
     async (_case, hostAllowlist, entries) => {
       const secretId = await engine.resolveSecretId("secret://pol");
-      const { store } = engine as unknown as { store: SqliteStore };
+      const store = storeOf(engine);
 
       const err = await expectVaultError(
         () =>
@@ -738,7 +739,7 @@ describe("injection policy", () => {
 
   it("loads a twelve-field blob written before ssh_agent_socket existed as false — the third post-baseline read default", async () => {
     const secretId = await engine.resolveSecretId("secret://pol");
-    const { store } = engine as unknown as { store: SqliteStore };
+    const store = storeOf(engine);
     const twelveFields = {
       url_allowlist: [],
       command_allowlist: [],
@@ -764,7 +765,7 @@ describe("injection policy", () => {
 
   it("a policy stored before either key reads an empty list", async () => {
     const secretId = await engine.resolveSecretId("secret://pol");
-    const { store } = engine as unknown as { store: SqliteStore };
+    const store = storeOf(engine);
     const thirteenFields = {
       url_allowlist: [],
       command_allowlist: [],
@@ -790,7 +791,7 @@ describe("injection policy", () => {
 
   it("loads a fourteen-field blob written before the block existed with the block absent — the fifth post-baseline read default", async () => {
     const secretId = await engine.resolveSecretId("secret://pol");
-    const { store } = engine as unknown as { store: SqliteStore };
+    const store = storeOf(engine);
     const fourteenFields = {
       url_allowlist: [],
       command_allowlist: [],
@@ -817,7 +818,7 @@ describe("injection policy", () => {
 
   it("loads a fifteen-field blob written before render existed with no entries and no approvals — the sixth post-baseline read default", async () => {
     const secretId = await engine.resolveSecretId("secret://pol");
-    const { store } = engine as unknown as { store: SqliteStore };
+    const store = storeOf(engine);
     const fifteenFields = {
       url_allowlist: [],
       command_allowlist: [],
@@ -846,7 +847,8 @@ describe("injection policy", () => {
 
   it("the old key reads", async () => {
     const secretId = await engine.resolveSecretId("secret://pol");
-    const { kek, store } = engine as unknown as { kek: Uint8Array; store: SqliteStore };
+    const kek = liveKeys(engine)[0] as Uint8Array;
+    const store = storeOf(engine);
     const oldKey = {
       url_allowlist: [],
       command_allowlist: [],
@@ -891,7 +893,7 @@ describe("injection policy", () => {
 
   it("both keys are corruption", async () => {
     const secretId = await engine.resolveSecretId("secret://pol");
-    const { store } = engine as unknown as { store: SqliteStore };
+    const store = storeOf(engine);
     const bothKeys = {
       url_allowlist: [],
       command_allowlist: [],
@@ -936,7 +938,7 @@ describe("injection policy", () => {
 
   it("loads an eleven-field blob written before proxy existed as proxy: false — the second post-baseline read default", async () => {
     const secretId = await engine.resolveSecretId("secret://pol");
-    const { store } = engine as unknown as { store: SqliteStore };
+    const store = storeOf(engine);
     const elevenFields = {
       url_allowlist: ["https://api.example.com/*"],
       command_allowlist: [],
@@ -961,7 +963,7 @@ describe("injection policy", () => {
 
   it("loads a ten-field blob written before strict_tree_exit existed as false — a post-baseline read default", async () => {
     const secretId = await engine.resolveSecretId("secret://pol");
-    const { store } = engine as unknown as { store: SqliteStore };
+    const store = storeOf(engine);
     const tenFields = {
       url_allowlist: [],
       command_allowlist: ["gh"],

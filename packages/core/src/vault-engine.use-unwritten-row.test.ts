@@ -12,6 +12,7 @@ import {
   registerAgents,
   registryOf,
   seedLiveStdioEntry,
+  storeOf,
 } from "./__fixtures__/engine-seams.js";
 import {
   agent,
@@ -86,7 +87,7 @@ afterEach(async () => {
 });
 
 function store(): SqliteStore {
-  return internals(engine).store;
+  return storeOf(engine);
 }
 
 function failFirstRowOf(eventType: AuditEventType): void {

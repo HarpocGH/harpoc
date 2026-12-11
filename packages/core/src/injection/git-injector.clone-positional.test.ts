@@ -58,7 +58,7 @@ describePosixGit("Git clone — a positional in args never becomes the remote", 
   }
 
   beforeAll(async () => {
-    root = mkdtempSync(join(tmpdir(), "harpoc-git-s5-"));
+    root = mkdtempSync(join(tmpdir(), "harpoc-git-positional-"));
     const env = {
       ...process.env,
       GIT_CONFIG_NOSYSTEM: "1",

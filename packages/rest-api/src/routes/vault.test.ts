@@ -147,4 +147,21 @@ describe("POST /api/v1/vault/lock", () => {
     expect(await res.json()).toEqual({ error: ErrorCode.VAULT_LOCKED, message: "Vault is locked" });
     expect(engine.lock).not.toHaveBeenCalled();
   });
+
+  it("answers the engine's SESSION_FILE_ERROR 500 with its code and message when the erase of the session file fails", async () => {
+    const engine = createMockEngine();
+    engine.lock.mockRejectedValueOnce(
+      VaultError.sessionFileError("Failed to erase session: EACCES"),
+    );
+
+    const res = await requestLock(engine);
+
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({
+      error: ErrorCode.SESSION_FILE_ERROR,
+      message: "Session file error: Failed to erase session: EACCES",
+    });
+    expect(engine.lock).toHaveBeenCalledTimes(1);
+    expect(engine.lock).toHaveBeenCalledWith(ADMIN_CALLER);
+  });
 });

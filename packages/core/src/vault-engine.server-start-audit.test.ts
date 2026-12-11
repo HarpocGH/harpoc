@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import { VaultEngine } from "./vault-engine.js";
+import { storeOf } from "./__fixtures__/engine-seams.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -113,7 +114,7 @@ describe("auditServerStart", () => {
   });
 
   it("propagates a failed audit write instead of swallowing it (fail-closed)", async () => {
-    const store = (engine as unknown as { store: { insertAuditEvent: () => number } }).store;
+    const store = storeOf(engine);
     const original = store.insertAuditEvent;
     store.insertAuditEvent = () => {
       throw new Error("audit log unwritable");

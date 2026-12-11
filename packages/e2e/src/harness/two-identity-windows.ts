@@ -1,7 +1,10 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { win32 } from "node:path";
 import { SESSION_FILE_NAME, VaultState } from "@harpoc/shared";
-import { B7_MARKER, listAccountProcesses } from "../assert/process-inventory-windows.js";
+import {
+  PROCESS_MARKER_WINDOWS,
+  listAccountProcesses,
+} from "../assert/process-inventory-windows.js";
 import type { ChildRun } from "./child.js";
 import { resolveCliEntry } from "./fixtures.js";
 import { PKI_DIR } from "./pki.js";
@@ -16,7 +19,7 @@ import { startTlsEcho } from "./tls-echo.js";
 import type { TlsEcho } from "./tls-echo.js";
 import {
   AGENT_DRIVER,
-  B6_MARKER,
+  PROCESS_MARKER,
   TOKEN_FILE_REQUEST,
   TOKEN_TTL_MINUTES,
   WRITE_STDIN_TO_FILE,
@@ -34,7 +37,7 @@ import type {
   FetchResult,
 } from "./two-identity.js";
 
-export { B7_MARKER };
+export { PROCESS_MARKER_WINDOWS };
 export const ARGON2_TIMEOUT_MS = 110_000;
 
 const SSH_AGENT_READY = /\[harpoc\] ssh-agent listening on /;
@@ -55,7 +58,7 @@ export const AGENT_ENV_NAMES_WINDOWS: readonly string[] = [
 ];
 
 /** The Linux driver with the Windows marker: the agent's launcher is found by it like its tools. */
-export const AGENT_DRIVER_WINDOWS = AGENT_DRIVER.replaceAll(B6_MARKER, B7_MARKER);
+export const AGENT_DRIVER_WINDOWS = AGENT_DRIVER.replaceAll(PROCESS_MARKER, PROCESS_MARKER_WINDOWS);
 
 /** Node one-liners the vault and agent accounts run — the Windows mirror of `ls -A`, `cat`, `test -e` and `rm -f`. */
 export const LIST_DIRECTORY =
@@ -72,12 +75,12 @@ export const REPORT_SELF =
 
 /** A one-liner as either account runs it: its own arguments first (each script reads `process.argv[1]` at most), the marker last, so the teardown's sweep reaches it. */
 export function nodeOneLiner(script: string, ...args: string[]): string[] {
-  return [process.execPath, "-e", script, ...args, B7_MARKER];
+  return [process.execPath, "-e", script, ...args, PROCESS_MARKER_WINDOWS];
 }
 
 /** The agent's driver run from its file (`AGENT_DRIVER_WINDOWS` on a command line is over the 1024 characters `CreateProcessWithLogonW` takes), the marker last. */
 export function agentDriverArgv(driverFile: string): string[] {
-  return [process.execPath, driverFile, B7_MARKER];
+  return [process.execPath, driverFile, PROCESS_MARKER_WINDOWS];
 }
 
 /** The teardown's removal of the run's root: as the vault account first (`removeAsVault`, the sealed key is its alone) — a failure that leaves the root refuses there, naming its exit code — then as the runner for anything left. */
@@ -102,7 +105,7 @@ export async function removeVaultRoot(
 
 /** The built CLI as either account runs it: the marker as node's own `--title`, which the CLI's parser never sees. */
 export function cliArgv(cliEntry: string, args: string[]): string[] {
-  return [process.execPath, `--title=${B7_MARKER}`, cliEntry, ...args];
+  return [process.execPath, `--title=${PROCESS_MARKER_WINDOWS}`, cliEntry, ...args];
 }
 
 export interface WindowsConsumerPaths {
@@ -229,7 +232,7 @@ export function sshArgsWindows(d: {
     "-p",
     String(d.sshServer.port),
     "-l",
-    B7_MARKER,
+    PROCESS_MARKER_WINDOWS,
     "--",
     "127.0.0.1",
     "true",
@@ -245,7 +248,7 @@ export function curlArgsWindows(
   return [
     "-sS",
     "--user-agent",
-    B7_MARKER,
+    PROCESS_MARKER_WINDOWS,
     ...extra,
     "-H",
     "@-",
@@ -320,7 +323,7 @@ export async function startTwoAccountDeployment(
         await daemon.stop();
       });
       steps.push(async () => {
-        const left = await markedPids((argv) => asAgent(argv), [B7_MARKER]);
+        const left = await markedPids((argv) => asAgent(argv), [PROCESS_MARKER_WINDOWS]);
         for (const pid of left) await stopAs(agent, pid);
         if (left.length > 0) {
           throw new Error("a process the suite started as the agent account outlived its row");
@@ -332,7 +335,7 @@ export async function startTwoAccountDeployment(
         rmSync(consumer.tokenFile, { force: true, maxRetries: 5, retryDelay: 100 });
       });
       steps.push(async () => {
-        const left = await markedPids((argv) => asVault(argv), [root, B7_MARKER]);
+        const left = await markedPids((argv) => asVault(argv), [root, PROCESS_MARKER_WINDOWS]);
         for (const pid of left) await stopAs(vault, pid);
         if (left.length > 0) throw new Error("a process of the vault account outlived the suite");
       });
@@ -369,7 +372,9 @@ export async function startTwoAccountDeployment(
       mkdirSync(options.publicRoot);
       held.publicRoot = options.publicRoot;
     }
-    const publicDir = mkdtempSync(win32.join(options.publicRoot, `${B7_MARKER}-agent-`));
+    const publicDir = mkdtempSync(
+      win32.join(options.publicRoot, `${PROCESS_MARKER_WINDOWS}-agent-`),
+    );
     held.publicDir = publicDir;
     const grant = await runCommand(
       systemPaths().icacls,
@@ -391,7 +396,7 @@ export async function startTwoAccountDeployment(
     const driverFile = win32.join(publicDir, "driver.cjs");
     writeFileSync(driverFile, AGENT_DRIVER_WINDOWS);
 
-    const root = mkdtempSync(win32.join(options.vaultRoot, `${B7_MARKER}-`));
+    const root = mkdtempSync(win32.join(options.vaultRoot, `${PROCESS_MARKER_WINDOWS}-`));
     held.root = root;
     const vaultDir = win32.join(root, "vault");
     const adminTokenFile = win32.join(root, "admin.jwt");
@@ -457,7 +462,7 @@ export async function startTwoAccountDeployment(
       "--principal-type",
       "user",
       "--label",
-      `${B7_MARKER} observer`,
+      `${PROCESS_MARKER_WINDOWS} observer`,
       "--ttl",
       "120",
       "--out",

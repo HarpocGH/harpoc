@@ -36,7 +36,7 @@ import {
   vaultText,
 } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
-import { retainDecryptedValues } from "./__fixtures__/engine-seams.js";
+import { liveKeys, retainDecryptedValues, storeOf } from "./__fixtures__/engine-seams.js";
 import type { AuditLogger } from "./audit/audit-logger.js";
 import { encrypt } from "./crypto/aes-gcm.js";
 import {
@@ -59,7 +59,6 @@ import { EphemeralSshAgent } from "./injection/ssh-agent/index.js";
 import { validateHostPort, validateUrl } from "./injection/url-validator.js";
 import type { ValidatedUrl } from "./injection/url-validator.js";
 import { forceJobWrapperUnavailableForTests } from "./injection/win32-job-wrapper.js";
-import type { SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -295,7 +294,8 @@ describe("the choke point writes a recorded error from the action as copied at t
 
 /** A stored configuration of `kind` holding `plaintext`, written past the engine's admin path (test seam — private fields). */
 function storeConfigBlob(kind: "mcp" | "connection", secretId: string, plaintext: string): void {
-  const { kek, store } = engine as unknown as { kek: Uint8Array; store: SqliteStore };
+  const kek = liveKeys(engine)[0] as Uint8Array;
+  const store = storeOf(engine);
   const aad = kind === "mcp" ? AAD_MCP_SERVER_CONFIG(secretId) : AAD_CONNECTION_CONFIG(secretId);
   const enc = encrypt(kek, new Uint8Array(Buffer.from(plaintext, "utf8")), aad);
   const now = Date.now();

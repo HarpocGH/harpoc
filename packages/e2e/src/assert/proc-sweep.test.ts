@@ -3,7 +3,7 @@ import type { ChildRun } from "../harness/child.js";
 import { judgeSweep, parseNulList, sweepRecordText, sweepUserProcesses } from "./proc-sweep.js";
 import type { ProcEntry } from "./proc-sweep.js";
 
-const CREDENTIAL = "b6-sweep-credential-9a1f";
+const CREDENTIAL = "sweep-credential-9a1f";
 const PLACEHOLDER = "harpoc:api-key";
 const SOCKET = "/run/harpoc/agent/ssh-agent.sock";
 const JUDGED = { credentials: [CREDENTIAL], placeholders: [PLACEHOLDER, SOCKET] };

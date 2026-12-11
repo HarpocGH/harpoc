@@ -6,7 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallerContext, UseSecretAction } from "@harpoc/shared";
 import { AuditEventType, ErrorCode, SecretStatus } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
-import { registerAgents, registryOf, seedLiveStdioEntry } from "./__fixtures__/engine-seams.js";
+import {
+  registerAgents,
+  registryOf,
+  seedLiveStdioEntry,
+  storeOf,
+} from "./__fixtures__/engine-seams.js";
 import { B0, BLOCK, BOOT } from "./injection/__fixtures__/ssh-public-keys.js";
 import { controlledPathDirs, resolveExecutable } from "./injection/allowlist.js";
 import type { BootstrapOutcome } from "./injection/ssh-injector-bootstrap.js";
@@ -49,7 +54,6 @@ let secretId: string;
 
 interface EngineInternals {
   secretManager: { getSecretValue: (handle: string) => Promise<Uint8Array> };
-  store: SqliteStore;
   bootstrapHolds: Map<string, string>;
   sshBootstrap: SshBootstrapSeam;
 }
@@ -59,7 +63,7 @@ function internals(of: VaultEngine = engine): EngineInternals {
 }
 
 function store(): SqliteStore {
-  return internals().store;
+  return storeOf(engine);
 }
 
 function rowsOf(eventType: AuditEventType) {
@@ -319,7 +323,7 @@ describe("useSecret — a bootstrap mark this engine holds", () => {
     expect(rowsOf(AuditEventType.SECRET_REVOKE).map((row) => row.detail)).toStrictEqual([
       { handle: HANDLE, reason: "ssh_bootstrap" },
     ]);
-    expect(internals(second).store.readBootstrapMark(secretId)).toBeUndefined();
+    expect(storeOf(second).readBootstrapMark(secretId)).toBeUndefined();
 
     await expectVaultError(() => engine.useSecret(HANDLE, HTTP), ErrorCode.SECRET_REVOKED);
   });

@@ -17,7 +17,7 @@ import type {
 import type { DecryptedAuditEvent } from "./audit/audit-query.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
-import { nonReadAuditCount, registerAgents } from "./__fixtures__/engine-seams.js";
+import { nonReadAuditCount, registerAgents, storeOf } from "./__fixtures__/engine-seams.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import { expectAbsent } from "@harpoc/test-utils";
 
@@ -548,7 +548,7 @@ describe("the expiring reads' vault.read rows", () => {
   const NAMES = ["ledger-oauth", "payroll-oauth", "ledger-cert", "payroll-cert"];
 
   function liveStore(): SqliteStore {
-    return (engine as unknown as { store: SqliteStore }).store;
+    return storeOf(engine);
   }
 
   async function expiringPair(): Promise<void> {

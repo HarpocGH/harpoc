@@ -370,13 +370,13 @@ describe.skipIf(process.platform !== "win32")("the launcher on Windows", () => {
   const spec = (args: string[], over: Record<string, unknown> = {}) => ({
     file: NODE,
     arguments: windowsCommandLine(args),
-    env: childEnvironment(userInfo().username, { HARPOC_B7_ONLY: "given" }),
+    env: childEnvironment(userInfo().username, { HARPOC_TEST_GIVEN_ONLY: "given" }),
     stdin: "",
     ...over,
   });
 
   it("starts the command with exactly the arguments and environment it was given", async () => {
-    process.env["HARPOC_B7_RUNNER_ONLY"] = "runner-fixture-1";
+    process.env["HARPOC_TEST_RUNNER_ONLY"] = "runner-fixture-1";
     try {
       const awkward = ["two words", 'say "hi"', "C:\\dir with space\\", "", "line1\nline2"];
       const run = await runLauncher(spec(["-e", PRINT_ARGV_AND_ENV, ...awkward]), {
@@ -385,10 +385,10 @@ describe.skipIf(process.platform !== "win32")("the launcher on Windows", () => {
       expect(run.code).toBe(0);
       const seen = JSON.parse(run.stdout) as { argv: string[]; env: string[] };
       expect(seen.argv).toEqual(awkward);
-      expect(seen.env).toContain("HARPOC_B7_ONLY");
-      expect(seen.env).not.toContain("HARPOC_B7_RUNNER_ONLY");
+      expect(seen.env).toContain("HARPOC_TEST_GIVEN_ONLY");
+      expect(seen.env).not.toContain("HARPOC_TEST_RUNNER_ONLY");
     } finally {
-      delete process.env["HARPOC_B7_RUNNER_ONLY"];
+      delete process.env["HARPOC_TEST_RUNNER_ONLY"];
     }
   });
 

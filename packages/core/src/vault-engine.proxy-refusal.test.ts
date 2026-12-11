@@ -2,7 +2,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CallerContext } from "@harpoc/shared";
+import type { CallerContext, ProxyTrustedBy } from "@harpoc/shared";
 import {
   AuditEventType,
   auditScopeFromToken,
@@ -103,6 +103,28 @@ describe("VaultEngine.auditProxyRefusal — the egress proxy's access.denied row
       "tokenless",
       "trusted_by",
     ]);
+  });
+
+  it("a tokenless caller whose way is a third word marks the row tokenless and carries no way", () => {
+    engine.auditProxyRefusal(
+      {
+        ...proxySocketCaller("agent-a", ["*"], "uid"),
+        trusted_by: "tcp" as unknown as ProxyTrustedBy,
+      },
+      CONNECT,
+      ErrorCode.AGENT_INACTIVE,
+    );
+
+    const rows = deniedRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.detail).toEqual({
+      operation: CONNECT,
+      error: "AGENT_INACTIVE",
+      reason: "proxy",
+      interface: "proxy",
+      tokenless: true,
+    });
+    expect("trusted_by" in (rows[0]?.detail as object)).toBe(false);
   });
 
   it("cuts an operation at 300 characters", () => {

@@ -99,17 +99,18 @@ describe("the agent's environment from harpoc proxy env --json", () => {
   });
 });
 
+const FIXTURE_TOKEN = "fixture-token-1";
+
 /**
  * The scripts the deployment runs as another user, run here as this one: the
  * token is read from its file by the script, never handed to it.
  */
 describe("the two-identity deployment's user-side scripts", () => {
   let dir = "";
-  const token = "fixture-token-b6-1";
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "harpoc-b6-scripts-"));
-    writeFileSync(join(dir, "token.jwt"), `${token}\n`);
+    writeFileSync(join(dir, "token.jwt"), `${FIXTURE_TOKEN}\n`);
   });
 
   afterEach(() => {
@@ -134,13 +135,14 @@ describe("the two-identity deployment's user-side scripts", () => {
         }),
         label: "token-file request",
       });
-      expectAbsent(run.stdout, token, "stdout");
-      expectAbsent(run.stderr, token, "stderr");
+      expectAbsent(run.stdout, FIXTURE_TOKEN, "stdout");
+      expectAbsent(run.stderr, FIXTURE_TOKEN, "stderr");
       expect(run.code, run.stderr).toBe(0);
       expect(JSON.parse(run.stdout)).toEqual({ status: 403, body: '{"error":"ACCESS_DENIED"}' });
       // Boolean-shaped: a failing comparison never echoes the token.
       expect(
-        seen.length === 1 && seen[0] === `GET /api/v1/secrets/api-key/value Bearer ${token}`,
+        seen.length === 1 &&
+          seen[0] === `GET /api/v1/secrets/api-key/value Bearer ${FIXTURE_TOKEN}`,
       ).toBe(true);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -166,7 +168,7 @@ describe("the two-identity deployment's user-side scripts", () => {
     };
     expect(results.map((r) => r.code)).toEqual([0, 0, 3]);
     // Boolean-shaped: a failing comparison never echoes the token.
-    expect(results[0]?.stdout === `Proxy-Authorization: Bearer ${token}\n`).toBe(true);
+    expect(results[0]?.stdout === `Proxy-Authorization: Bearer ${FIXTURE_TOKEN}\n`).toBe(true);
     expect(results.slice(1).every((r) => r.stdout === "" && r.stderr === "")).toBe(true);
   });
 

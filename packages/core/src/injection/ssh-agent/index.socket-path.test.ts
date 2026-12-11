@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ErrorCode, maxUnixSocketPathBytes } from "@harpoc/shared";
 import { EphemeralSshAgent } from "./index.js";
+import { overrideTempEnv, restoreTempEnv } from "../__fixtures__/temp-env.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -37,10 +38,7 @@ function tempDirForSocketOf(bytes: number): string {
   const dir = mkdtempSync(`${prefix}${"x".repeat(fill)}`);
   temp = dir;
   expect(Buffer.byteLength(dir) + AGENT_SOCKET_SUFFIX_BYTES).toBe(bytes);
-  saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
-  process.env.TMPDIR = dir;
-  process.env.TMP = dir;
-  process.env.TEMP = dir;
+  saved = overrideTempEnv(dir);
   return dir;
 }
 
@@ -60,12 +58,7 @@ afterEach(() => {
   stubPlatform(REAL_PLATFORM);
   vi.mocked(mkdtempSync).mockClear();
   if (saved !== undefined) {
-    if (saved.TMPDIR === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = saved.TMPDIR;
-    if (saved.TMP === undefined) delete process.env.TMP;
-    else process.env.TMP = saved.TMP;
-    if (saved.TEMP === undefined) delete process.env.TEMP;
-    else process.env.TEMP = saved.TEMP;
+    restoreTempEnv(saved);
     saved = undefined;
   }
   if (temp !== undefined) {

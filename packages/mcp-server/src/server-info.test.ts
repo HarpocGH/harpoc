@@ -3,7 +3,10 @@ import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import type { VaultEngine } from "@harpoc/core";
 import { HARPOC_VERSION } from "@harpoc/shared";
+import { silenceTokenlessWarning } from "@harpoc/test-utils";
 import { createMcpServer } from "./server.js";
+
+silenceTokenlessWarning();
 
 function mockEngine(): VaultEngine {
   return {

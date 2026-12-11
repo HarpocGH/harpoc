@@ -9,7 +9,12 @@ import { AuditEventType, ErrorCode, SecretStatus, SecretType } from "@harpoc/sha
 import { PROXY_CA_HANDLE, VaultEngine } from "./vault-engine.js";
 import type { CreateProxyCaInput } from "./vault-engine.js";
 import type { DecryptedAuditEvent } from "./audit/audit-query.js";
-import { nonReadAuditCount, registerAgents, sealAtNextCall } from "./__fixtures__/engine-seams.js";
+import {
+  nonReadAuditCount,
+  registerAgents,
+  sealAtNextCall,
+  storeOf,
+} from "./__fixtures__/engine-seams.js";
 import { nameIndex } from "./__fixtures__/name-index-stub.js";
 import { quiet } from "./__fixtures__/render-suite.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
@@ -72,7 +77,7 @@ function rows(eventType: AuditEventType, secretId?: string): DecryptedAuditEvent
 }
 
 function liveStore(): SqliteStore {
-  return (engine as unknown as { store: SqliteStore }).store;
+  return storeOf(engine);
 }
 
 /** The id of every stored secret, of any status, and of every certificate row, and the host row. */

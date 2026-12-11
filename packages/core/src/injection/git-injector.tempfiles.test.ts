@@ -15,6 +15,7 @@ import { GitInjector } from "./git-injector.js";
 import { spawnCaptured } from "./spawn-captured.js";
 import { expectVaultError } from "@harpoc/test-utils";
 import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
+import { ioError } from "../__fixtures__/files.js";
 
 vi.mock("./spawn-captured.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./spawn-captured.js")>();
@@ -47,15 +48,6 @@ const describeGitSsh = describe.skipIf(GIT === null || SSH === null);
 const describeGitSshPosix = describe.skipIf(
   GIT === null || SSH === null || process.platform === "win32",
 );
-
-function ioError(code: string, path?: string): NodeJS.ErrnoException {
-  const err = new Error(
-    path === undefined ? `${code}: injected` : `${code}: injected, '${path}'`,
-  ) as NodeJS.ErrnoException;
-  err.code = code;
-  if (path !== undefined) err.path = path;
-  return err;
-}
 
 function failMkdtemp(failing: (prefix: string) => boolean, code: string): void {
   vi.mocked(mkdtempSync).mockImplementation((prefix, options) => {

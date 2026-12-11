@@ -317,7 +317,7 @@ describe("DatabaseInjector", () => {
 
   // The adapter is resolved ahead of every pre-connect step: a target that
   // would fail all three of them (an out-of-range embedded port that
-  // `parseHostPort` would refuse, a host:port `parseHostPort` would produce
+  // `splitHostPort` would refuse, a host:port `splitHostPort` would produce
   // that the allowlist wouldn't match, and a private address the SSRF floor
   // would block) still refuses as UNSUPPORTED_DB_ENGINE, with exactly one
   // audit row whose detail names no host or port — so a reorder past any one

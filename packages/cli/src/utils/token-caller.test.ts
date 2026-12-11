@@ -271,14 +271,17 @@ describe("a scope refusal on a real engine", () => {
   let engine: VaultEngine;
 
   beforeEach(async () => {
-    dir = join(tmpdir(), `harpoc-a8-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    dir = join(
+      tmpdir(),
+      `harpoc-token-caller-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    );
     mkdirSync(dir, { recursive: true });
     engine = new VaultEngine({
       dbPath: join(dir, "vault.db"),
       sessionPath: join(dir, "session.json"),
     });
     await engine.initVault("test-password-123");
-    engine.registerAgent({ name: "a8-agent" });
+    engine.registerAgent({ name: "scoped-agent" });
   });
 
   afterEach(async () => {
@@ -291,10 +294,16 @@ describe("a scope refusal on a real engine", () => {
   }
 
   it("a permission refusal leaves one access.denied row, interface cli", async () => {
-    const jwt = engine.createToken("a8-agent", ["use"], 60_000, { project: "a8-proj" });
+    const jwt = engine.createToken("scoped-agent", ["use"], 60_000, { project: "scoped-proj" });
     await expectVaultError(
       () =>
-        resolveTokenCallerForHandle(engine, "read", "secret://a8-proj/a8-name", jwt, "secret get"),
+        resolveTokenCallerForHandle(
+          engine,
+          "read",
+          "secret://scoped-proj/scoped-name",
+          jwt,
+          "secret get",
+        ),
       ErrorCode.ACCESS_DENIED,
     );
     const rows = deniedRows();
@@ -311,7 +320,7 @@ describe("a scope refusal on a real engine", () => {
       success: false,
       secret_id: null,
       principal_type: "agent",
-      principal_id: "a8-agent",
+      principal_id: "scoped-agent",
       detail: {
         operation: "secret get",
         error: "ACCESS_DENIED",
@@ -319,28 +328,28 @@ describe("a scope refusal on a real engine", () => {
         interface: "cli",
       },
     });
-    expect(JSON.stringify(row).includes("a8-name")).toBe(false);
-    expect(JSON.stringify(row).includes("a8-proj")).toBe(false);
+    expect(JSON.stringify(row).includes("scoped-name")).toBe(false);
+    expect(JSON.stringify(row).includes("scoped-proj")).toBe(false);
   });
 
   it("secret list's cross-project refusal leaves one access.denied row, interface cli", async () => {
-    const jwt = engine.createToken("a8-agent", ["list"], 60_000, { project: "a8-proj" });
+    const jwt = engine.createToken("scoped-agent", ["list"], 60_000, { project: "scoped-proj" });
     const err = await expectVaultError(
       () =>
         resolveTokenCaller(
           engine,
-          { permission: "list", project: "a8-elsewhere" },
+          { permission: "list", project: "scoped-elsewhere" },
           jwt,
           "secret list",
         ),
       ErrorCode.ACCESS_DENIED,
     );
-    expect(err.message).toBe("Access denied: Token is scoped to project: a8-proj");
+    expect(err.message).toBe("Access denied: Token is scoped to project: scoped-proj");
     const rows = deniedRows();
     expectAbsent(JSON.stringify(rows[0]), jwt);
     expect(rows.map((row) => ({ principal_id: row.principal_id, detail: row.detail }))).toEqual([
       {
-        principal_id: "a8-agent",
+        principal_id: "scoped-agent",
         detail: {
           operation: "secret list",
           error: "ACCESS_DENIED",
@@ -349,20 +358,20 @@ describe("a scope refusal on a real engine", () => {
         },
       },
     ]);
-    expect(JSON.stringify(rows[0]).includes("a8-elsewhere")).toBe(false);
+    expect(JSON.stringify(rows[0]).includes("scoped-elsewhere")).toBe(false);
   });
 
   it("a name-pattern refusal leaves one access.denied row, interface cli, no pattern in it", async () => {
-    const jwt = engine.createToken("a8-agent", ["read"], 60_000, { secrets: ["a8-db-*"] });
+    const jwt = engine.createToken("scoped-agent", ["read"], 60_000, { secrets: ["scoped-db-*"] });
     await expectVaultError(
-      () => resolveTokenCallerForHandle(engine, "read", "secret://a8-name", jwt, "secret get"),
+      () => resolveTokenCallerForHandle(engine, "read", "secret://scoped-name", jwt, "secret get"),
       ErrorCode.ACCESS_DENIED,
     );
     const rows = deniedRows();
     expectAbsent(JSON.stringify(rows[0]), jwt);
     expect(rows.map((row) => ({ principal_id: row.principal_id, detail: row.detail }))).toEqual([
       {
-        principal_id: "a8-agent",
+        principal_id: "scoped-agent",
         detail: {
           operation: "secret get",
           error: "ACCESS_DENIED",
@@ -371,7 +380,7 @@ describe("a scope refusal on a real engine", () => {
         },
       },
     ]);
-    expect(JSON.stringify(rows[0]).includes("a8-db-")).toBe(false);
-    expect(JSON.stringify(rows[0]).includes("a8-name")).toBe(false);
+    expect(JSON.stringify(rows[0]).includes("scoped-db-")).toBe(false);
+    expect(JSON.stringify(rows[0]).includes("scoped-name")).toBe(false);
   });
 });

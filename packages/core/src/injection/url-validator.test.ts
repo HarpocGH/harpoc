@@ -180,7 +180,7 @@ describe("isPrivateIp", () => {
   );
 
   it.each(["fdroid.org", "fcc.gov"])(
-    "control: hostname %s is not private — true at HEAD under the fc / fd text prefixes, false since the block masks, false still",
+    "control: hostname %s, which begins with fc / fd as text, is not private",
     (host) => {
       expect(isPrivateIp(host)).toBe(false);
     },

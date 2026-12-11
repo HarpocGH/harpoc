@@ -15,18 +15,18 @@ import {
   VaultError,
   proxySocketCaller,
 } from "@harpoc/shared";
-import type { VaultApiToken } from "@harpoc/shared";
 import type { ProxyCaOptions } from "./ca.js";
 import type { PassConnectSpec } from "./pass-connect.js";
 import type { PeerUidLookup } from "./peer-uid.js";
 import { createEgressProxy } from "./proxy.js";
 import type { EgressProxy, EgressProxyOptions, ProxyReported } from "./proxy.js";
 import { RefusalBudget } from "./refusal-budget.js";
-import { TOKENS, engineDouble } from "./__fixtures__/engine-double.js";
+import { engineDouble, verifyAs } from "./__fixtures__/engine-double.js";
 import type { EngineDouble } from "./__fixtures__/engine-double.js";
-import { stubPlatform } from "./__fixtures__/platform.js";
+import { onPlatform } from "./__fixtures__/platform.js";
 import { rawProxyExchange } from "./__fixtures__/proxy-client.js";
 import {
+  ESTABLISHED,
   answerInTunnel,
   exchangeInTunnel,
   fields,
@@ -49,7 +49,6 @@ vi.mock("node:net", async (importOriginal) => {
 
 const real = await vi.importActual<typeof import("node:net")>("node:net");
 
-const REAL_PLATFORM = process.platform;
 const AGENT = "agent-a";
 const OTHER_AGENT = "agent-b";
 const CONSUMER = "agent1";
@@ -66,7 +65,6 @@ const LOOPBACK = "localhost";
 const IDN = "xn--bcher-kva.example";
 const CA = createCa({ permittedHosts: [LOOPBACK], validityDays: 30 });
 const CA_OPTIONS: ProxyCaOptions = { certPem: CA.certPem, keyPem: CA.keyPem, hosts: [LOOPBACK] };
-const ESTABLISHED = "HTTP/1.1 200 Connection Established";
 const FORBIDDEN = "HTTP/1.1 403 Forbidden";
 const TOKEN_CALLER = {
   principal_type: "agent",
@@ -175,14 +173,8 @@ afterEach(async () => {
 
 async function startProxy(extra: Partial<EgressProxyOptions> = {}): Promise<void> {
   double = engineDouble();
-  const verify = double.verifyToken.getMockImplementation() as (token: string) => VaultApiToken;
-  double.verifyToken.mockImplementation((token) => {
-    if (token === TOOL_TOKEN) {
-      return { ...verify(TOKENS.use), principal_type: TokenPrincipalType.TOOL };
-    }
-    if (token === OTHER_TOKEN) return { ...verify(TOKENS.use), sub: OTHER_AGENT };
-    return verify(token);
-  });
+  verifyAs(double, TOOL_TOKEN, { principal_type: TokenPrincipalType.TOOL });
+  verifyAs(double, OTHER_TOKEN, { sub: OTHER_AGENT });
   budget = new RefusalBudget(undefined, undefined, () => clock);
   charge = vi.spyOn(budget, "charge");
   const limiter = new RateLimiter();
@@ -214,12 +206,7 @@ async function startTokenless(denied: PassConnectSpec["deny"] = [{ host: DENIED 
     peerUid,
     passConnect: [denying([{ host: DENIED }]), denying(denied, {}, CONSUMER)],
   });
-  stubPlatform("linux");
-  try {
-    proxy.trustPeerUid(UID, CONSUMER, PATTERNS);
-  } finally {
-    stubPlatform(REAL_PLATFORM);
-  }
+  onPlatform("linux", () => proxy.trustPeerUid(UID, CONSUMER, PATTERNS));
 }
 
 /** A CONNECT to `authority` on the TCP listener, TLS over it verified against `ca` where it opens. */
@@ -668,7 +655,7 @@ describe("the deny — a request without a placeholder to a denied name (§ 5.3)
   });
 });
 
-describe("the deny — a request's port in each spelling (review focus 2)", () => {
+describe("the deny — a request's port in each spelling", () => {
   it.each([
     ["the path form's :443 written", `/${DENIED}:443/x`],
     ["the path form's :0443", `/${DENIED}:0443/x`],
@@ -718,7 +705,7 @@ describe("the deny — a request's port in each spelling (review focus 2)", () =
   );
 });
 
-describe("the deny — names at the grammar's edges (review focus 1)", () => {
+describe("the deny — names at the grammar's edges", () => {
   it.each([
     ["a single-label name", "intranet", "intranet", true],
     ["a name with _", "under_score.example", "under_score.example", true],
@@ -745,7 +732,7 @@ describe("the deny — names at the grammar's edges (review focus 1)", () => {
   });
 });
 
-describe("the deny — sixty denied names in one minute (review focus 3)", () => {
+describe("the deny — sixty denied names in one minute", () => {
   it("leave sixty refusal rows and the trip row; the sixty-first is 429 with no row, and none after it until the minute ends", async () => {
     await startProxy({ passConnect: [denying([{ host: "*.denied.example" }])] });
     const names = Array.from({ length: 60 }, (_, n) => `n${String(n + 1)}.denied.example`);
@@ -802,7 +789,7 @@ describe("the deny — inside an intercepted tunnel to the denied name", () => {
     expect(double.resolveForProxy).toHaveBeenCalledTimes(1);
   });
 
-  it("two requests written at once, the first without a placeholder and the second brokered, are answered 403 and then with the upstream's answer, in that order on the one tunnel (review focus 5)", async () => {
+  it("two requests written at once, the first without a placeholder and the second brokered, are answered 403 and then with the upstream's answer, in that order on the one tunnel", async () => {
     await startProxy();
     const tunnel = await connectTo(`${LOOPBACK}:${upstream.port}`);
 

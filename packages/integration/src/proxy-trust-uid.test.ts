@@ -60,25 +60,27 @@ function linesSince(server: CliServer, from: number, prefix: string): string[] {
 }
 
 /**
- * One request head on a raw socket to the proxy, the answer's status line printed, under its own
- * deadline: argv is the port, the method, the request target, the Host and the deadline in ms.
+ * One request head on a raw socket to the proxy, under its own deadline: argv is the port, the
+ * method, the request target, the Host, the deadline in ms and `line` or `end` — under `line` the
+ * answer's status line is printed, under `end` the whole answer once the proxy ends the connection.
  */
-const STATUS_LINE_CLIENT = [
-  "const [port, method, target, host, deadline] = process.argv.slice(1);",
+const ANSWER_CLIENT = [
+  "const [port, method, target, host, deadline, until] = process.argv.slice(1);",
   "const socket = require('node:net').connect(Number(port), '127.0.0.1');",
-  "let head = Buffer.alloc(0);",
+  "let answer = Buffer.alloc(0);",
   "const timer = setTimeout(() => socket.destroy(new Error('no answer in ' + deadline + ' ms')), Number(deadline));",
   "socket.on('connect', () => socket.write([method + ' ' + target + ' HTTP/1.1', 'Host: ' + host, '', ''].join('\\r\\n')));",
   "socket.on('data', (chunk) => {",
-  "  head = Buffer.concat([head, chunk]);",
-  "  const end = head.indexOf('\\r\\n');",
-  "  if (end < 0) return;",
+  "  answer = Buffer.concat([answer, chunk]);",
+  "  const end = answer.indexOf('\\r\\n');",
+  "  if (end < 0 || until === 'end') return;",
   "  clearTimeout(timer);",
-  "  process.stdout.write(head.subarray(0, end).toString('latin1'));",
+  "  process.stdout.write(answer.subarray(0, end).toString('latin1'));",
   "  socket.destroy();",
   "});",
+  "socket.on('end', () => { if (until !== 'end') return; clearTimeout(timer); process.stdout.write(answer.toString('latin1')); });",
   "socket.on('error', (err) => { clearTimeout(timer); process.stderr.write(String(err)); process.exitCode = 1; });",
-  "socket.on('close', () => { clearTimeout(timer); if (head.indexOf('\\r\\n') < 0) process.exitCode = 1; });",
+  "socket.on('close', () => { clearTimeout(timer); if (answer.indexOf('\\r\\n') < 0) process.exitCode = 1; });",
 ].join("\n");
 
 interface AuditRow {
@@ -103,26 +105,54 @@ describe.skipIf(process.platform !== "linux")(
     const asVault = (args: string[], opts: { stdin?: string; timeoutMs?: number } = {}) =>
       runCliAs(vault, args, { vaultDir: vaultDir as string, ...opts });
 
-    /** The status a request head without `Proxy-Authorization` is answered with, sent as `user` (the suite's own account where none). */
+    /** What a request head without `Proxy-Authorization` is answered with, sent as `user` (the suite's own account where none): its status line, or the whole answer up to the proxy's end. */
+    async function answerOf(
+      user: string | undefined,
+      method: string,
+      target: string,
+      host: string,
+      until: "line" | "end",
+    ): Promise<string> {
+      const argv = [
+        "-e",
+        ANSWER_CLIENT,
+        String(proxyPort),
+        method,
+        target,
+        host,
+        String(RAW_GET_TIMEOUT_MS),
+        until,
+      ];
+      const run =
+        user === undefined ? await runNode(argv) : await runAs(user, [process.execPath, ...argv]);
+      expect(run.code, run.stderr).toBe(0);
+      return run.stdout;
+    }
+
+    /** The status a request head without `Proxy-Authorization` is answered with. */
     async function statusAs(
       user: string | undefined,
       method: string,
       target: string,
       host: string,
     ): Promise<number> {
-      const argv = [
-        "-e",
-        STATUS_LINE_CLIENT,
-        String(proxyPort),
-        method,
-        target,
-        host,
-        String(RAW_GET_TIMEOUT_MS),
-      ];
-      const run =
-        user === undefined ? await runNode(argv) : await runAs(user, [process.execPath, ...argv]);
-      expect(run.code, run.stderr).toBe(0);
-      return Number(run.stdout.split(" ")[1]);
+      return Number((await answerOf(user, method, target, host, "line")).split(" ")[1]);
+    }
+
+    /** The status of a refusal and the code its JSON body names. */
+    async function refusalAs(
+      user: string | undefined,
+      method: string,
+      target: string,
+      host: string,
+    ): Promise<{ status: number; error: unknown }> {
+      const answer = await answerOf(user, method, target, host, "end");
+      expect(answer).toContain("\r\n\r\n");
+      return {
+        status: Number(answer.split(" ")[1]),
+        error: (JSON.parse(answer.slice(answer.indexOf("\r\n\r\n") + 4)) as { error?: unknown })
+          .error,
+      };
     }
 
     beforeAll(async () => {
@@ -235,9 +265,9 @@ describe.skipIf(process.platform !== "linux")(
       const server = daemon as CliServer;
       const from = server.stderrSoFar().length;
       const operation = `CONNECT ${OUTSIDE_NAME}:443`;
-      expect(await statusAs(agent, "CONNECT", `${OUTSIDE_NAME}:443`, `${OUTSIDE_NAME}:443`)).toBe(
-        403,
-      );
+      expect(
+        await refusalAs(agent, "CONNECT", `${OUTSIDE_NAME}:443`, `${OUTSIDE_NAME}:443`),
+      ).toEqual({ status: 403, error: ErrorCode.PROXY_CONNECT_DENIED });
       await server.waitForStderr(deniedLine(OUTSIDE_NAME));
       const lines = linesSince(server, from, "[harpoc] egress proxy: PROXY_CONNECT_DENIED ");
       const audit = await asVault([

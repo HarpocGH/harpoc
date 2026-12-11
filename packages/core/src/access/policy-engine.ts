@@ -26,7 +26,7 @@ export interface PolicyPrincipal {
 /**
  * Manages access policies for secrets.
  *
- * Policies are enforced at the engine level (thesis §4.6): every credential
+ * Policies are enforced at the engine level (thesis §4.7): every credential
  * operation arriving with a token-derived caller checks the secret's stored
  * policy entries before proceeding, and so does every secret-scoped
  * configuration operation — reading a secret's injection policy, MCP-server
@@ -92,7 +92,7 @@ export class PolicyEngine {
   }
 
   /**
-   * Batch form of {@link grantedPermissions} for enumeration (thesis §4.6
+   * Batch form of {@link grantedPermissions} for enumeration (thesis §4.7
    * `list`): given the secret ids a caller would see under token scope alone,
    * return those its principals hold a matching, unexpired grant on (or
    * `admin`). Explicit-grant: an id with no row for the

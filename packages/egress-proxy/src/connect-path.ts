@@ -1,28 +1,29 @@
 import type { IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 import {
+  ErrorCode,
   MAX_PROXY_INTERCEPT_TUNNELS,
   MAX_PROXY_PASS_TUNNELS,
   VaultError,
   normalizeSocketPeer,
 } from "@harpoc/shared";
-import type { CallerContext, ErrorCode, ProxyConnectDenial } from "@harpoc/shared";
+import type { CallerContext, ProxyConnectDenial } from "@harpoc/shared";
 import type { Admission } from "./admission.js";
 import { hostPermitted } from "./ca.js";
 import type { LeafCache } from "./ca.js";
-import { connectOperation, interceptTunnelLimit, parseConnectTarget } from "./connect.js";
+import { connectOperation, parseConnectTarget } from "./connect.js";
 import type { HeldConnect, TrustedConsumer, Tunnel, TunnelHost } from "./connect.js";
 import type { ConnectSlots } from "./connect-slots.js";
 import { passConnectAdmits, passConnectDenies, passConnectSpec } from "./pass-connect.js";
 import type { PassConnectSpec } from "./pass-connect.js";
-import { dialPass, passFloor, passTunnelLimit } from "./pass-tunnel.js";
+import { dialPass, passFloor } from "./pass-tunnel.js";
 import type { PassTunnels } from "./pass-tunnel.js";
 import {
   budgetExceeded,
   internalProxyError,
+  limiterRefusal,
   reportedCaller,
   reportedText,
-  retryAfter,
   statusOf,
 } from "./proxy-refusal.js";
 import type { Refusal } from "./proxy-refusal.js";
@@ -81,6 +82,14 @@ function authorityUrl(authority: string): URL | undefined {
   } catch {
     return undefined;
   }
+}
+
+function tunnelLimit(kind: "Intercepted" | "Blind", cap: number): VaultError {
+  return new VaultError(
+    ErrorCode.RATE_LIMIT_EXCEEDED,
+    `${kind} tunnel limit exceeded: ${cap} open tunnels per principal`,
+    { retry_after_ms: 1_000 },
+  );
 }
 
 export function createConnectPath(state: ConnectPathState): ConnectPath {
@@ -174,13 +183,9 @@ export function createConnectPath(state: ConnectPathState): ConnectPath {
   ): void {
     const slot = interceptSlots.reserve(key, MAX_PROXY_INTERCEPT_TUNNELS);
     if (slot === undefined) {
-      const error = interceptTunnelLimit(MAX_PROXY_INTERCEPT_TUNNELS);
-      return refused({
-        status: error.statusCode,
-        error,
-        ...retryAfter(error),
-        fields: { limit: "intercepted" },
-      });
+      return refused(
+        limiterRefusal(tunnelLimit("Intercepted", MAX_PROXY_INTERCEPT_TUNNELS), "intercepted"),
+      );
     }
     let opened = false;
     try {
@@ -240,13 +245,7 @@ export function createConnectPath(state: ConnectPathState): ConnectPath {
     const cap = spec.tunnels ?? MAX_PROXY_PASS_TUNNELS;
     const slot = passTunnels.reserve(refusalBudgetKey(caller), cap);
     if (slot === undefined) {
-      const error = passTunnelLimit(cap);
-      return refused({
-        status: error.statusCode,
-        error,
-        ...retryAfter(error),
-        fields: { limit: "tunnels" },
-      });
+      return refused(limiterRefusal(tunnelLimit("Blind", cap), "tunnels"));
     }
     let opened = false;
     try {

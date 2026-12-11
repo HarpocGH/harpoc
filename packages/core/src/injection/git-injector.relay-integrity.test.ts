@@ -29,6 +29,7 @@ import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
 import { gitSubcommand } from "./__fixtures__/git-suite.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
+import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
 import { GitInjector } from "./git-injector.js";
 import { spawnCaptured } from "./spawn-captured.js";
 import type { SpawnCapturedResult } from "./spawn-captured.js";
@@ -117,10 +118,7 @@ describeGit(
       execFileSync(GIT as string, ["init", "-q", wd], {
         env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: NULL_GIT_CONFIG },
       });
-      saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
-      process.env.TMPDIR = scratch;
-      process.env.TMP = scratch;
-      process.env.TEMP = scratch;
+      saved = overrideTempEnv(scratch);
       spawnMock.mockReset();
       spawnMock.mockImplementation((cmd, args, opts) =>
         MOCKED.includes(gitSubcommand(args) ?? "")
@@ -131,12 +129,7 @@ describeGit(
 
     afterEach(() => {
       hooks.afterWrite = null;
-      if (saved.TMPDIR === undefined) delete process.env.TMPDIR;
-      else process.env.TMPDIR = saved.TMPDIR;
-      if (saved.TMP === undefined) delete process.env.TMP;
-      else process.env.TMP = saved.TMP;
-      if (saved.TEMP === undefined) delete process.env.TEMP;
-      else process.env.TEMP = saved.TEMP;
+      restoreTempEnv(saved);
       rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     });
 

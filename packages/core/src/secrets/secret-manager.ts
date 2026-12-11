@@ -326,7 +326,7 @@ export class SecretManager {
 
   /**
    * List all secrets with their internal ids, for callers that must evaluate
-   * per-secret access policies over the result (thesis §4.6 `list`).
+   * per-secret access policies over the result (thesis §4.7 `list`).
    */
   listSecretsWithIds(project?: string): SecretListEntry[] {
     // Fail closed on an explicit empty project: a truthiness test here turned

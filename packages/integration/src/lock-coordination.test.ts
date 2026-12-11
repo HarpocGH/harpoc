@@ -15,9 +15,10 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { createTestVault, destroyTestVault, registerAgents } from "./helpers/engine-factory.js";
 import type { TestVault } from "./helpers/engine-factory.js";
 import { callTool } from "./helpers/mcp-helpers.js";
-import { silenceAuditLines } from "@harpoc/test-utils";
+import { silenceAuditLines, silenceTokenlessWarning } from "@harpoc/test-utils";
 
 silenceAuditLines();
+silenceTokenlessWarning();
 
 const PASSWORD = "lock-coord-test-pw";
 

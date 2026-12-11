@@ -10,7 +10,6 @@ import {
   TokenPrincipalType,
   VaultError,
 } from "@harpoc/shared";
-import type { VaultApiToken } from "@harpoc/shared";
 import type { EgressProxy, EgressProxyOptions, ProxyReported, ProxyServed } from "./proxy.js";
 import { createEgressProxy } from "./proxy.js";
 import { RefusalBudget } from "./refusal-budget.js";
@@ -19,6 +18,7 @@ import {
   TOKENS,
   engineDouble,
   recordingLease,
+  verifyAs,
 } from "./__fixtures__/engine-double.js";
 import type { EngineDouble, RecordingLease } from "./__fixtures__/engine-double.js";
 import {
@@ -311,10 +311,7 @@ describe.skipIf(!CAN_SET_DEFAULT_CA)("pass-through — no placeholder", () => {
     const charge = vi.spyOn(budget, "charge");
     await proxy.close();
     await startProxy({ refusalBudget: budget });
-    const verify = double.verifyToken.getMockImplementation() as (token: string) => VaultApiToken;
-    double.verifyToken.mockImplementation((token) =>
-      token === OTHER_TOKEN ? { ...verify(TOKENS.use), sub: "agent-b" } : verify(token),
-    );
+    verifyAs(double, OTHER_TOKEN, { sub: "agent-b" });
     const passesOf = (principal: string): number =>
       double.auditProxyPass.mock.calls.filter(([caller]) => caller?.principal_id === principal)
         .length;
@@ -1365,7 +1362,7 @@ describe("the upstream leg", () => {
     await expect(proxy.close()).resolves.toBeUndefined();
   });
 
-  it("an onError hook that throws on the report's object changes no answer: the refusal is answered whole, the next request served, and close() still settles (review focus 1)", async () => {
+  it("an onError hook that throws on the report's object changes no answer: the refusal is answered whole, the next request served, and close() still settles", async () => {
     const handed: ProxyReported[] = [];
     await proxy.close();
     await startProxy({
@@ -1520,12 +1517,7 @@ describe("onError's report — what a refusal names beside its code", () => {
   });
 
   it("a caller whose id is no agent name is reported principal: null", async () => {
-    const verify = double.verifyToken.getMockImplementation() as (token: string) => VaultApiToken;
-    double.verifyToken.mockImplementation((token) =>
-      token === OTHER_TOKEN
-        ? { ...verify(TOKENS.use), sub: "svc.bot", principal_type: TokenPrincipalType.TOOL }
-        : verify(token),
-    );
+    verifyAs(double, OTHER_TOKEN, { sub: "svc.bot", principal_type: TokenPrincipalType.TOOL });
 
     const reply = await send(
       "/q?token=harpoc:other",
@@ -1629,12 +1621,8 @@ describe("onServed — what the proxy served, for the daemon's journal", () => {
       "tok-escape": ["ops\u001b[2Jx", TokenPrincipalType.USER],
       "tok-tool": ["ci_bot-2", TokenPrincipalType.TOOL],
     };
-    const verify = double.verifyToken.getMockImplementation() as (token: string) => VaultApiToken;
-    double.verifyToken.mockImplementation((token) => {
-      const subject = subjects[token];
-      if (subject === undefined) return verify(token);
-      return { ...verify(TOKENS.use), sub: subject[0], principal_type: subject[1] };
-    });
+    for (const [token, [sub, principal_type]] of Object.entries(subjects))
+      verifyAs(double, token, { sub, principal_type });
 
     for (const token of Object.keys(subjects)) {
       const reply = await send("/user", { authorization: "Bearer harpoc:gh-pat" }, { token });

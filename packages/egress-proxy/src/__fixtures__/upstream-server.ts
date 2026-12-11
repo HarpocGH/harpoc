@@ -97,6 +97,8 @@ export interface HeldResponse {
   write(chunk: string): void;
   /** Ends the response; nothing once it has ended or closed. */
   end(): void;
+  /** Destroys the response's socket, the body unfinished. */
+  cut(): void;
 }
 
 /**
@@ -123,6 +125,9 @@ export function holdResponse(
     },
     end() {
       open()?.end();
+    },
+    cut() {
+      held?.socket?.destroy();
     },
   };
 }

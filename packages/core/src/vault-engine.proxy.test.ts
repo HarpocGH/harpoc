@@ -23,6 +23,7 @@ import {
   registryOf,
   retainDecryptedValues,
   storeInjectionPolicyBlob,
+  storeOf,
 } from "./__fixtures__/engine-seams.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import { ENTRY } from "./injection/__fixtures__/render-entries.js";
@@ -34,7 +35,7 @@ vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
 );
 
-const PLAINTEXT = "ghp-proxy-credential-b2";
+const PLAINTEXT = "ghp-proxy-credential-1";
 const HANDLE = "secret://gh";
 const TARGET: ProxyTarget = { method: "GET", origin: "https://api.github.com", path: "/user" };
 const CA_PEM = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
@@ -87,7 +88,7 @@ function useRows(id?: string) {
   return engine.queryAudit({ eventType: AuditEventType.SECRET_USE, secretId: id });
 }
 
-const liveStore = (): SqliteStore => (engine as unknown as { store: SqliteStore }).store;
+const liveStore = (): SqliteStore => storeOf(engine);
 
 /** A copy of `base` whose `field` is a getter that throws. */
 function throwingField<T extends object>(base: T, field: string): T {
@@ -235,6 +236,27 @@ describe("resolveForProxy — the lease", () => {
       path: "/user",
       status: 200,
       error: "PROXY_UPSTREAM_FAILED",
+      sanitized: true,
+      interface: "proxy",
+    });
+  });
+
+  it("complete({ status, error, sanitized: true }) on a handle with an --http-ca pin carries ca_pinned on the failed row", async () => {
+    await engine.setConnectionConfig(HANDLE, { http: { ca_pem: CA_PEM } });
+    const lease = await engine.resolveForProxy(HANDLE, proxyCaller("alice"), TARGET);
+    lease.complete({ status: 200, error: ErrorCode.PROXY_UPSTREAM_FAILED, sanitized: true });
+
+    const rows = useRows(secretId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.success).toBe(false);
+    expect(rows[0]?.detail).toEqual({
+      context: "proxy",
+      method: "GET",
+      origin: "https://api.github.com",
+      path: "/user",
+      status: 200,
+      error: "PROXY_UPSTREAM_FAILED",
+      ca_pinned: true,
       sanitized: true,
       interface: "proxy",
     });
@@ -723,7 +745,7 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
 
   it("refuses an expired secret SECRET_EXPIRED ahead of the opt-in and the allowlist (assertUsable first)", async () => {
     await engine.setInjectionPolicy(HANDLE, {});
-    (engine as unknown as { store: SqliteStore }).store.updateSecret(secretId, {
+    storeOf(engine).updateSecret(secretId, {
       expires_at: Date.now() - 1000,
     });
     const terminate = vi.spyOn(registryOf(engine), "terminate");
@@ -817,7 +839,7 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
       () =>
         engine.resolveForProxy(
           HANDLE,
-          throwingField({ ...proxyCaller("alice"), tokenless: true }, "secrets"),
+          throwingField(proxySocketCaller("alice", ["gh"], "uid"), "secrets"),
           TARGET,
         ),
       ErrorCode.INVALID_INPUT,

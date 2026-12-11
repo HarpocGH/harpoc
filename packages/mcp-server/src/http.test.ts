@@ -132,6 +132,7 @@ const MODERN_HEADERS = {
 };
 const JWT_PREFIX = "eyJhbG";
 const FORM_POSTED_VALUE = "posted-into-the-loopback-form";
+const SHARED_GUARD_BEARER = "Bearer eyJhbGciOiJIUzI1NiJ9.shared-guard.signature";
 
 interface RawResponse {
   status: number;
@@ -1319,7 +1320,7 @@ describe("startMcpHttpServer — one rate limiter and one injection guard per li
         Promise.resolve({
           type: "http",
           status: 200,
-          body: "Bearer eyJhbGciOiJIUzI1NiJ9.i10-guard.signature",
+          body: SHARED_GUARD_BEARER,
         }),
       ),
     });
@@ -1327,7 +1328,7 @@ describe("startMcpHttpServer — one rate limiter and one injection guard per li
     const action = {
       type: "http",
       method: "GET",
-      url: "https://127.0.0.1:8443/i10",
+      url: "https://127.0.0.1:8443/guard",
       injection: { type: "bearer" },
     };
 
@@ -1338,7 +1339,7 @@ describe("startMcpHttpServer — one rate limiter and one injection guard per li
     ]) {
       const result = (await client.callTool({
         name: "use_secret",
-        arguments: { handle: "secret://i10-key", action },
+        arguments: { handle: "secret://guard-key", action },
       })) as ToolResult;
       expect(result.isError ?? false).toBe(false);
       expectAbsent(result.content[0]?.text, JWT_PREFIX);

@@ -30,6 +30,8 @@ const ENROLL = resolve(deployRoot, "linux", "enroll-unlock-key.sh");
 
 const RUN_SH = resolve(deployRoot, "dev-container", "run.sh");
 
+const DOCKERFILE = resolve(deployRoot, "dev-container", "Dockerfile");
+
 describe("deploy scripts (deployment model B)", () => {
   it("finds exactly the scripts the deployment ships", () => {
     expect(SCRIPTS).toEqual([
@@ -178,6 +180,19 @@ describe("deploy scripts (deployment model B)", () => {
     expect(end).toBeGreaterThan(start);
     expect(text.slice(start, end)).toContain(
       "\nThe container runs under the name harpoc-dev-run; one left stopped under that name\n(a crash before --rm removed it) makes the next run.sh fail until you remove it with\ndocker rm harpoc-dev-run.\n",
+    );
+  });
+
+  it("dev-container/Dockerfile pins the git it builds from kernel.org's tarball at 2.54 or later and checks the tarball against a pinned SHA-256 (the ssh-live tier's git-injector.ref-storage.test.ts needs 2.54; Debian 12 packages 2.39.5)", () => {
+    const lines = readFileSync(DOCKERFILE, "utf8").split("\n");
+    const versions = lines.filter((l) => l.startsWith("ARG GIT_VERSION="));
+    expect(versions).toHaveLength(1);
+    const version = /^ARG GIT_VERSION=(\d+)\.(\d+)\.\d+$/.exec(versions[0] ?? "");
+    expect(version).not.toBeNull();
+    expect(Number(version?.[1]) * 1000 + Number(version?.[2])).toBeGreaterThanOrEqual(2054);
+    expect(lines.filter((l) => /^ARG GIT_SHA256=[0-9a-f]{64}$/.test(l))).toHaveLength(1);
+    expect(lines).toContain(
+      `  printf '%s  %s\\n' "$GIT_SHA256" "git-$GIT_VERSION.tar.xz" | sha256sum -c -; \\`,
     );
   });
 });
@@ -974,6 +989,7 @@ const winArg = (value: string): string => (/\s/.test(value) ? `"${value}"` : val
 
 /** A recipe row's spawn budget: a module-loading cmdlet answers in tens of seconds under the full gate on windows-latest. The budget is 300 s because on a loaded Windows CI leg `register-service.ps1 -DryRun` ran 175 s of the former 180 s, the cost being the first module autoload of a fresh `powershell.exe`. */
 const PS1_TIMEOUT_MS = 300_000;
+const RECIPE_DUMMY_PASSWORD = "recipe-dummy-password";
 
 /** The recipe rows' environment: the inherited one with `PSModulePath` narrowed to the in-box modules directory the three scripts import from (Management, Utility, Security, LocalAccounts, ScheduledTasks); Windows PowerShell 5.1 puts `C:\Program Files\WindowsPowerShell\Modules` back ahead of the narrowed path (measured), so the child sees that directory, then the in-box one; a recipe child loads no module through either: each recipe turns auto-loading off and imports a module by its manifest's path under `$PSHOME`. */
 function recipeEnvironment(): NodeJS.ProcessEnv {
@@ -1519,8 +1535,8 @@ describe.skipIf(process.platform !== "win32")(
       },
       {
         script: "install-two-identity.ps1",
-        args: () => ["-AgentUser", "no-such-agent-b7"],
-        says: "no such local account: no-such-agent-b7",
+        args: () => ["-AgentUser", "no-such-agent"],
+        says: "no such local account: no-such-agent",
       },
       {
         script: "install-two-identity.ps1",
@@ -1742,8 +1758,7 @@ describe.skipIf(process.platform !== "win32")(
       },
       {
         shadow: "a function returning another user name",
-        getCredential:
-          "function Get-Credential { $p = [System.Security.SecureString]::new(); foreach ($c in 'w1-dummy-password'.ToCharArray()) { $p.AppendChar($c) }; [System.Management.Automation.PSCredential]::new($env:COMPUTERNAME + '\\harpoc-other', $p) }",
+        getCredential: `function Get-Credential { $p = [System.Security.SecureString]::new(); foreach ($c in '${RECIPE_DUMMY_PASSWORD}'.ToCharArray()) { $p.AppendChar($c) }; [System.Management.Automation.PSCredential]::new($env:COMPUTERNAME + '\\harpoc-other', $p) }`,
         says: (vaultUser: string) =>
           `the credential names another account than ${vaultUser}; nothing sealed`,
       },

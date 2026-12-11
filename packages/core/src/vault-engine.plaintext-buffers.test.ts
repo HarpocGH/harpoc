@@ -45,6 +45,7 @@ import {
   registerAgents,
   retainDecryptedValues,
   storeInjectionPolicyBlob,
+  storeOf,
   useSessionManager,
 } from "./__fixtures__/engine-seams.js";
 import { useOAuthEngine } from "./__fixtures__/oauth-engine.js";
@@ -70,6 +71,27 @@ vi.mock("./crypto/aes-gcm.js", async (importOriginal) => {
         wrappingKeys.push({ key: args[0], bytes: Uint8Array.from(args[0]) });
       }
       return recorder.encrypt(...args);
+    },
+  };
+});
+
+// node's own `createPrivateKey` decodes the caller's PEM through `Buffer.from`, so the calls
+// inside a parse are node's and not the engine's.
+const keyParses = vi.hoisted(() => [] as { entered: number; returned: number }[]);
+
+vi.mock("node:crypto", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:crypto")>();
+  const fromCalls = (): number =>
+    vi.isMockFunction(Buffer.from) ? vi.mocked(Buffer.from).mock.calls.length : 0;
+  return {
+    ...actual,
+    createPrivateKey: (...args: Parameters<typeof actual.createPrivateKey>) => {
+      const entered = fromCalls();
+      try {
+        return actual.createPrivateKey(...args);
+      } finally {
+        keyParses.push({ entered, returned: fromCalls() });
+      }
     },
   };
 });
@@ -142,7 +164,8 @@ async function createValueSecret(): Promise<string> {
 
 /** Store `text` as a secret's MCP server or connection config past its setter. */
 function storeConfigText(kind: "mcp" | "connection", secretId: string, text: string): void {
-  const { kek, store } = internals(ctx.engine);
+  const { kek } = internals(ctx.engine);
+  const store = storeOf(ctx.engine);
   const aad = kind === "mcp" ? AAD_MCP_SERVER_CONFIG(secretId) : AAD_CONNECTION_CONFIG(secretId);
   const enc = encrypt(kek as Uint8Array, new TextEncoder().encode(text), aad);
   const now = Date.now();
@@ -319,8 +342,6 @@ interface EncryptSite {
     tag: Uint8Array | null;
   };
   text: () => string;
-  /** The calls of `Buffer.from` on the text that are node's own parse of it, not the encrypt's (none where absent). */
-  parsedByNode?: number;
 }
 
 const nothing = (): Promise<undefined> => Promise.resolve(undefined);
@@ -531,8 +552,6 @@ const ENCRYPT_SITES: EncryptSite[] = [
       };
     },
     text: () => EC_KEY_PEM,
-    // The key's validation: `createPrivateKey` decodes the caller's PEM string inside node:crypto.
-    parsedByNode: 1,
   },
   {
     site: "importCertificate's ACME account",
@@ -563,15 +582,20 @@ describe("a plaintext the engine encrypts goes through encryptText: zero once th
     const arranged = await site.arrange();
     resetDecrypted();
     from.mockClear();
+    keyParses.length = 0;
 
     const secretId = await site.act(arranged);
 
-    const textCalls = from.mock.calls.filter((args) => args[0] === site.text());
-    expect(textCalls.length).toBe(site.parsedByNode ?? 0);
+    const textCalls = from.mock.calls.filter(
+      (args, at) =>
+        args[0] === site.text() &&
+        keyParses.every(({ entered, returned }) => at < entered || at >= returned),
+    );
+    expect(textCalls.length).toBe(0);
     const handed = encryptedFor(site.aad(secretId));
     expect(handed.length).toBe(1);
     expect(handed.map(allZero)).toEqual([true]);
-    const text = storedText(site.stored(internals(ctx.engine).store, secretId), site.aad(secretId));
+    const text = storedText(site.stored(storeOf(ctx.engine), secretId), site.aad(secretId));
     expect(text === site.text()).toBe(true);
   });
 });
@@ -745,7 +769,7 @@ describe("the use path decodes the value through a view: no copy in the engine's
     const window = standIn("httpInjector", () => {
       throw new Error("the injector failed");
     });
-    const { store } = internals(ctx.engine);
+    const store = storeOf(ctx.engine);
     const insert = store.insertAuditEvent.bind(store);
     vi.spyOn(store, "insertAuditEvent").mockImplementation((...args) => {
       if (args[0].event_type === AuditEventType.SECRET_USE) throw new Error("audit unavailable");
@@ -798,7 +822,7 @@ describe("getSecretValue hands its value to the caller, and zeroes the value it 
   it("a read whose success row cannot be written", async () => {
     await createValueSecret();
     const retained = retainDecryptedValues(ctx.engine);
-    const { store } = internals(ctx.engine);
+    const store = storeOf(ctx.engine);
     const insert = store.insertAuditEvent.bind(store);
     vi.spyOn(store, "insertAuditEvent").mockImplementation((...args) => {
       if (args[0].event_type === AuditEventType.SECRET_READ) throw new Error("audit unavailable");

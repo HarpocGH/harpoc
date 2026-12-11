@@ -1,5 +1,5 @@
 import { readdirSync, statSync, type Dirent, type Stats } from "node:fs";
-import { basename, join, win32 } from "node:path";
+import { basename, dirname, join, win32 } from "node:path";
 import { isLinkPath, listWindowsAclSync } from "@harpoc/core";
 import type { WindowsAclListing } from "@harpoc/core";
 import { agentNameSchema, maxUnixSocketPathBytes, VaultError } from "@harpoc/shared";
@@ -212,44 +212,46 @@ export function consumerSocketPaths(
   return consumerNames(runtimeDir).map((consumer) => {
     const dir = consumerDir(runtimeDir.path, consumer);
     const path = join(dir, socketName);
-    const bytes = Buffer.byteLength(path);
-    if (bytes > max) {
-      throw VaultError.invalidInput(
-        `consumer ${JSON.stringify(consumer)}: the socket path is ${String(bytes)} bytes, over the ${String(max)} a Unix socket path holds: ${path}`,
-      );
-    }
+    assertSocketPathFits(consumer, path, max);
     assertConsumerDir(dir);
     return path;
   });
 }
 
+function assertSocketPathFits(consumer: string, path: string, max: number, lead = ""): void {
+  const bytes = Buffer.byteLength(path);
+  if (bytes > max) {
+    throw VaultError.invalidInput(
+      `${lead}consumer ${JSON.stringify(consumer)}: the socket path is ${String(bytes)} bytes, over the ${String(max)} a Unix socket path holds: ${path}`,
+    );
+  }
+}
+
 /**
  * `<runtime-dir>/<agent>/proxy-trusted.sock` for each `--proxy-trust-socket` spec, in the specs'
- * order, with the spec's patterns. The agent must equal, byte for byte, the name of a consumer
- * directory the runtime directory lists — never found by a `stat`, which a case-insensitive
+ * order, with the spec's patterns. The agent must equal, byte for byte, the consumer of one of
+ * `proxySockets`, the paths `consumerSocketPaths(runtimeDir, "proxy.sock")` returned from the one
+ * listing whose directories it judged — never found by a `stat`, which a case-insensitive
  * filesystem would answer for `Agent1` beside `agent1` — and only an opted-in consumer's socket
- * path is held to the Unix socket bound (`maxUnixSocketPathBytes`). The directories themselves
- * are judged by `consumerSocketPaths`. Every refusal is `INVALID_INPUT`.
+ * path is held to the Unix socket bound (`maxUnixSocketPathBytes`). Every refusal is
+ * `INVALID_INPUT`.
  */
 export function trustedProxySockets(
   runtimeDir: RuntimeDir,
+  proxySockets: readonly string[],
   specs: readonly ProxyTrustSpec[],
 ): { consumer: string; socketPath: string; secrets: string[] }[] {
-  const listed = new Set(consumerNames(runtimeDir));
+  const listed = new Map(proxySockets.map((path) => [basename(dirname(path)), dirname(path)]));
   const max = maxUnixSocketPathBytes(process.platform);
   return specs.map(({ agent, secrets }) => {
-    if (!listed.has(agent)) {
+    const dir = listed.get(agent);
+    if (dir === undefined) {
       throw VaultError.invalidInput(
         `--proxy-trust-socket: agent ${JSON.stringify(agent)} has no consumer directory under ${runtimeDir.path}`,
       );
     }
-    const socketPath = join(consumerDir(runtimeDir.path, agent), PROXY_TRUSTED_SOCKET);
-    const bytes = Buffer.byteLength(socketPath);
-    if (bytes > max) {
-      throw VaultError.invalidInput(
-        `--proxy-trust-socket: consumer ${JSON.stringify(agent)}: the socket path is ${String(bytes)} bytes, over the ${String(max)} a Unix socket path holds: ${socketPath}`,
-      );
-    }
+    const socketPath = join(dir, PROXY_TRUSTED_SOCKET);
+    assertSocketPathFits(agent, socketPath, max, "--proxy-trust-socket: ");
     return { consumer: agent, socketPath, secrets: [...secrets] };
   });
 }

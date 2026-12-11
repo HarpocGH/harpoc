@@ -11,6 +11,8 @@ import { CLI_ENTRY } from "./helpers/spawn-cli.js";
 const PROGRAM_URL = pathToFileURL(join(dirname(CLI_ENTRY), "program.js")).href;
 
 const HINT_LEAD = "Secret created. Set the value with: harpoc ";
+const PENDING_PASSWORD = "pending-hint-argv-pw";
+const OAUTH_PASSWORD = "oauth-hint-argv-pw";
 
 interface CliCommand {
   readonly commands: readonly CliCommand[];
@@ -124,8 +126,8 @@ describe("create_secret's pending hint parses as the create it answers", () => {
 
   beforeAll(async () => {
     vault = createTestVault();
-    await vault.engine.initVault("m2-hint-argv-pw");
-    const launchToken = vault.engine.createToken("m2-user", ["create"], 3_600_000, {
+    await vault.engine.initVault(PENDING_PASSWORD);
+    const launchToken = vault.engine.createToken("pending-user", ["create"], 3_600_000, {
       principalType: "user",
     });
     session = await connectInMemoryClient(createMcpServer({ engine: vault.engine, launchToken }));
@@ -217,8 +219,8 @@ describe("start_oauth_flow's hints parse as the flow they answer", () => {
 
   beforeAll(async () => {
     vault = createTestVault();
-    await vault.engine.initVault("m1-hint-argv-pw");
-    const launchToken = vault.engine.createToken("m1-user", ["create"], 3_600_000, {
+    await vault.engine.initVault(OAUTH_PASSWORD);
+    const launchToken = vault.engine.createToken("oauth-user", ["create"], 3_600_000, {
       principalType: "user",
     });
     session = await connectInMemoryClient(createMcpServer({ engine: vault.engine, launchToken }));

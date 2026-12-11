@@ -128,7 +128,7 @@ export class ScopeGuard {
 
   /**
    * Caller identity for engine-level policy enforcement and audit attribution
-   * (thesis §4.6, §4.3.4): the token's, stamped with this transport and — on
+   * (thesis §4.7, §4.2.4): the token's, stamped with this transport and — on
    * Streamable HTTP — the socket peer; without a token, the synthetic
    * `tokenless-stdio` caller: attribution-only and exempt like an
    * admin-scoped user token, so an unrestricted server's rows name it instead

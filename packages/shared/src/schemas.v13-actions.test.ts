@@ -253,10 +253,13 @@ describe("v1.3 action schemas", () => {
       }),
     ).toThrow();
   });
-  it("imap: a parse leaves a missing port out and an undefined one undefined", () => {
+  it("imap: a parse leaves a missing port out", () => {
     const operation = { kind: "search", unseen: true };
     const missing = imapActionSchema.parse({ type: "imap", host: "h", operation });
     expect("port" in missing).toBe(false);
+  });
+  it("imap: a port sent as undefined parses as undefined", () => {
+    const operation = { kind: "search", unseen: true };
     const sentUndefined = imapActionSchema.parse({
       type: "imap",
       host: "h",

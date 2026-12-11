@@ -243,7 +243,7 @@ describe("parseIssueTokenSpecs", () => {
 
 describe("assertIssueTokenFile", () => {
   const LINK_REFUSAL = "is a symbolic link or junction";
-  const AGENT = "nosuchuser-c1";
+  const AGENT = "nosuchuser-harpoc";
   let dir: string;
   const links: string[] = [];
 
@@ -392,7 +392,7 @@ describe("assertIssueTokenFile", () => {
     "refuses a token file whose directory another uid owns (the filesystem root, root's own; POSIX only, skipped where the suite runs as root)",
     async () => {
       const root = parse(dir).root;
-      const file = join(root, "harpoc-c1-token.jwt");
+      const file = join(root, "harpoc-issued-token.jwt");
       const err = await expectVaultError(
         () => assertIssueTokenFile(file, AGENT),
         ErrorCode.INVALID_INPUT,

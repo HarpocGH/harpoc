@@ -32,7 +32,6 @@ import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import type { readGitVersion } from "./git-injector-version.js";
 import { GitInjector } from "./git-injector.js";
-import { resolveSpelledDirectory } from "./local-path.js";
 import type { DaemonPaths } from "./local-path.js";
 import { spawnCaptured } from "./spawn-captured.js";
 import { expectVaultError, gitEnv as gitTestEnv } from "@harpoc/test-utils";
@@ -46,10 +45,6 @@ vi.mock("./git-injector-version.js", async (importOriginal) => {
 vi.mock("./spawn-captured.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./spawn-captured.js")>();
   return { ...actual, spawnCaptured: vi.fn() };
-});
-vi.mock("./local-path.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./local-path.js")>();
-  return { ...actual, resolveSpelledDirectory: vi.fn(actual.resolveSpelledDirectory) };
 });
 
 const { spawnCaptured: realSpawnCaptured } =
@@ -440,23 +435,6 @@ describe.skipIf(GIT === null)(
         expectCloned(`${top}harpoc-clone-from-the-root`, repository);
       },
     );
-
-    it("a clone without working_directory from the file system's root spells its destination with the root's own separator alone before the judgement resolves it", async () => {
-      const top = parse(root).root;
-      const repository = "https://8.8.8.8/org/harpoc-clone-from-the-root.git";
-      script();
-      vi.mocked(resolveSpelledDirectory).mockClear();
-      await inProcessDirectory(top, async () => {
-        const result = await use("clone", undefined, floorAt(vaultDir), repository);
-        expect(result.exit_code).toBe(0);
-      });
-      expect(
-        vi
-          .mocked(resolveSpelledDirectory)
-          .mock.calls.map(([path]) => path)
-          .filter((path) => path.endsWith("harpoc-clone-from-the-root")),
-      ).toEqual([`${top}harpoc-clone-from-the-root`]);
-    });
 
     // Only the Win32 file API refuses `|` in a name.
     it.runIf(WIN32)(

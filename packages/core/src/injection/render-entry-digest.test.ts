@@ -15,7 +15,7 @@ const M: RenderEntry = {
   host_keys: [HOST_KEY],
   template: "",
 };
-const E1: RenderEntry = {
+const ENV_ENTRY: RenderEntry = {
   name: "env",
   host: "h1.example",
   port: 22,
@@ -25,13 +25,13 @@ const E1: RenderEntry = {
   template: "TOKEN={{secret://bot-token}}\n",
 };
 const M_DIGEST = "96717df99b88991ff8131c11f46017b08e324765301ff8426199251f0d759ded";
-const E1_DIGEST = "7c6a834469ef5a6c2a4b422775e89bf38a601de3f618e3615c684734ca914b66";
+const ENV_DIGEST = "7c6a834469ef5a6c2a4b422775e89bf38a601de3f618e3615c684734ca914b66";
 const TWO_KEYS_DIGEST = "4b1c13ad5122003ab7d60cd5fefc55f2364174c81fb334885d8bcb776ec8d981";
 
 describe("renderEntryDigest", () => {
   it("renderEntryDigest is the SHA-256 of the canonical bytes", () => {
     expect(renderEntryDigest(M)).toBe(M_DIGEST);
-    expect(renderEntryDigest(E1)).toBe(E1_DIGEST);
+    expect(renderEntryDigest(ENV_ENTRY)).toBe(ENV_DIGEST);
   });
 
   it.each<[string, Partial<RenderEntry>, string]>([
@@ -66,20 +66,20 @@ describe("renderEntryDigest", () => {
       { template: "TOKEN={{secret://bot-token}}\r\n" },
       "b00da41734a54e27574c5df91ec2941e40dc577c49800d5205e2dc93341820f7",
     ],
-    ["name (not digested)", { name: "other" }, E1_DIGEST],
+    ["name (not digested)", { name: "other" }, ENV_DIGEST],
     ["host key order, one", { host_keys: [HOST_KEY, KEY_A] }, TWO_KEYS_DIGEST],
     ["host key order, the other", { host_keys: [KEY_A, HOST_KEY] }, TWO_KEYS_DIGEST],
   ])(
     "each digested part moves it, the name and the keys' order do not: %s",
     (_part, change, digest) => {
-      expect(renderEntryDigest({ ...E1, ...change })).toBe(digest);
+      expect(renderEntryDigest({ ...ENV_ENTRY, ...change })).toBe(digest);
     },
   );
 });
 
 describe("renderEntryDetail", () => {
   it("renderEntryDetail is the row's view of the entry", () => {
-    expect(renderEntryDetail(E1)).toEqual({
+    expect(renderEntryDetail(ENV_ENTRY)).toEqual({
       name: "env",
       host: "h1.example",
       port: 22,
@@ -87,25 +87,27 @@ describe("renderEntryDetail", () => {
       path: "/srv/app/.env",
       host_key_fingerprints: [FP_HOST],
       slots: ["secret://bot-token"],
-      digest: E1_DIGEST,
+      digest: ENV_DIGEST,
     });
   });
 
   it("names each slot once, in its first occurrence's order", () => {
     expect(
-      renderEntryDetail({ ...E1, template: "{{secret://b}}{{secret://ops/a}}{{secret://b}}" })
-        .slots,
+      renderEntryDetail({
+        ...ENV_ENTRY,
+        template: "{{secret://b}}{{secret://ops/a}}{{secret://b}}",
+      }).slots,
     ).toEqual(["secret://b", "secret://ops/a"]);
   });
 
   it("a stored template keeps the grammar it was written under: a slot name of 256 characters", () => {
     const handle = `secret://${"n".repeat(256)}`;
-    expect(renderEntryDetail({ ...E1, template: `{{${handle}}}` }).slots).toEqual([handle]);
+    expect(renderEntryDetail({ ...ENV_ENTRY, template: `{{${handle}}}` }).slots).toEqual([handle]);
   });
 
   it("a stored host key line that does not parse is corruption", async () => {
     const err = await expectVaultError(
-      () => renderEntryDetail({ ...E1, host_keys: ["ssh-ed25519 x"] }),
+      () => renderEntryDetail({ ...ENV_ENTRY, host_keys: ["ssh-ed25519 x"] }),
       ErrorCode.VAULT_CORRUPTED,
     );
     expect(err.message).toBe("Vault corrupted: a render host key line does not parse");
@@ -113,7 +115,7 @@ describe("renderEntryDetail", () => {
 
   it("a stored template that does not parse is corruption", async () => {
     const err = await expectVaultError(
-      () => renderEntryDetail({ ...E1, template: "TOKEN={{secret://bot-token" }),
+      () => renderEntryDetail({ ...ENV_ENTRY, template: "TOKEN={{secret://bot-token" }),
       ErrorCode.VAULT_CORRUPTED,
     );
     expect(err.message).toBe("Vault corrupted: a render template does not parse");

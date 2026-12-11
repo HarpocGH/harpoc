@@ -18,9 +18,10 @@ import type { TestServer } from "./helpers/rest-helpers.js";
 import { callTool, parseToolResult } from "./helpers/mcp-helpers.js";
 import { startMockOAuthProvider } from "./helpers/mock-oauth-provider.js";
 import type { MockOAuthProvider } from "./helpers/mock-oauth-provider.js";
-import { expectAbsent, silenceAuditLines } from "@harpoc/test-utils";
+import { expectAbsent, silenceAuditLines, silenceTokenlessWarning } from "@harpoc/test-utils";
 
 silenceAuditLines();
+silenceTokenlessWarning();
 
 /**
  * OAuth lifecycle across the wired surfaces: REST authorize →

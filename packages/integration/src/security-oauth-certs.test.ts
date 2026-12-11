@@ -27,9 +27,11 @@ import {
   expectVaultError,
   keyNeedles,
   silenceAuditLines,
+  silenceTokenlessWarning,
 } from "@harpoc/test-utils";
 
 silenceAuditLines();
+silenceTokenlessWarning();
 
 /**
  * Security posture of the OAuth and certificate surfaces: the two
@@ -667,7 +669,7 @@ describe("OAuth and certificate security posture across the wired surfaces", () 
     const providerCalls = mock.requests.length;
     const session = await connectInMemoryClient(
       createMcpServer({ engine: vault.engine, launchToken: token }),
-      { name: "i33-client", version: "1.0.0" },
+      { name: "elicitation-client", version: "1.0.0" },
       { capabilities: { elicitation: { url: {} } } },
     );
     let elicitedMode: string | undefined;
@@ -751,7 +753,7 @@ describe("OAuth and certificate security posture across the wired surfaces", () 
     const providerCalls = mock.requests.length;
     const session = await connectInMemoryClient(
       createMcpServer({ engine: vault.engine, launchToken: token }),
-      { name: "s2-declined-client", version: "1.0.0" },
+      { name: "declined-client", version: "1.0.0" },
       { capabilities: { elicitation: { url: {} } } },
     );
     let elicitations = 0;

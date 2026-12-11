@@ -1,5 +1,5 @@
 import { Server, request } from "node:http";
-import type { ClientRequest, IncomingMessage, ServerResponse } from "node:http";
+import type { ClientRequest } from "node:http";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
 import type { VaultError } from "@harpoc/shared";
@@ -13,18 +13,18 @@ import {
   recordingLease,
 } from "./__fixtures__/engine-double.js";
 import type { EngineDouble } from "./__fixtures__/engine-double.js";
-import { PROXY_CLIENT_TIMEOUT_MS } from "./__fixtures__/proxy-client.js";
+import { PROXY_CLIENT_TIMEOUT_MS, UNDICI_TICK_MS, inTime } from "./__fixtures__/proxy-client.js";
 import {
   CAN_SET_DEFAULT_CA,
+  holdResponse,
   startUpstream,
   trustFixtureCaByDefault,
 } from "./__fixtures__/upstream-server.js";
 import type { UpstreamFixture } from "./__fixtures__/upstream-server.js";
 
 const IDLE_LIMIT_MS = 1_500;
-/** undici's fast timer ticks every 499 ms and dates a timer's start back to the tick before: its idle limit can fire up to a tick early, counted from the request's start. */
-const UNDICI_TICK_MS = 499;
 const FIRST_CHUNK = "data: one\n\n";
+const TEXT_PLAIN = { "content-type": "text/plain" };
 const MARKER = "[REDACTED]";
 const ORIGIN_HOST_VALUE = "127.0.0.1";
 
@@ -73,22 +73,6 @@ const BROKERED = {
   authorization: "Bearer harpoc:gh-pat",
 };
 const PASS_THROUGH = { "proxy-authorization": `Bearer ${TOKENS.use}` };
-
-/**
- * The upstream sends its head and a first chunk, then holds the response open
- * and silent; `cut()` destroys its socket.
- */
-function holdAfterFirstChunk(first: (req: IncomingMessage) => string = () => FIRST_CHUNK): {
-  cut: () => void;
-} {
-  let held: ServerResponse | undefined;
-  upstream.script((req, res) => {
-    res.writeHead(200, { "content-type": "text/plain" });
-    res.write(first(req));
-    held = res;
-  });
-  return { cut: () => held?.socket?.destroy() };
-}
 
 interface StreamReply {
   status: number;
@@ -154,7 +138,7 @@ describe("a brokered body the upstream cuts after its head", () => {
   it("silent past bodyIdleTimeoutMs: the client's response ends without its terminating chunk, the lease completes failed with the status it began with, onError hears of it once", async () => {
     await proxy.close();
     await startProxy({ bodyIdleTimeoutMs: IDLE_LIMIT_MS });
-    holdAfterFirstChunk();
+    holdResponse(upstream, TEXT_PLAIN, () => FIRST_CHUNK);
 
     const reply = await streamThroughProxy(BROKERED);
     await proxy.close();
@@ -178,7 +162,7 @@ describe("a brokered body the upstream cuts after its head", () => {
   });
 
   it("its socket destroyed mid-body: the same outcome, onError once, naming the request and its handle", async () => {
-    const upstreamSide = holdAfterFirstChunk();
+    const upstreamSide = holdResponse(upstream, TEXT_PLAIN, () => FIRST_CHUNK);
 
     const reply = await streamThroughProxy(BROKERED, () => upstreamSide.cut());
     await proxy.close();
@@ -208,7 +192,11 @@ describe("a brokered body the upstream cuts after its head", () => {
     async (_title, value) => {
       const lease = recordingLease(value);
       double.resolveForProxy.mockResolvedValueOnce(lease);
-      const upstreamSide = holdAfterFirstChunk((req) => `${req.headers.authorization ?? ""}\n`);
+      const upstreamSide = holdResponse(
+        upstream,
+        TEXT_PLAIN,
+        (req) => `${req.headers.authorization ?? ""}\n`,
+      );
 
       const reply = await streamThroughProxy(BROKERED, () => upstreamSide.cut());
       await proxy.close();
@@ -239,7 +227,7 @@ describe.skipIf(!CAN_SET_DEFAULT_CA)(
     });
 
     it("onError hears of it once, naming the request and no handle; no lease, and the cut adds no row to the succeeded proxy.pass row written before it", async () => {
-      const upstreamSide = holdAfterFirstChunk();
+      const upstreamSide = holdResponse(upstream, TEXT_PLAIN, () => FIRST_CHUNK);
 
       const reply = await streamThroughProxy(PASS_THROUGH, () => upstreamSide.cut());
       await proxy.close();
@@ -262,7 +250,7 @@ describe.skipIf(!CAN_SET_DEFAULT_CA)(
 
 describe("a body the upstream does not cut keeps today's outcome", () => {
   it("the client hangs up mid-body: the lease completes { status: 200, sanitized: false }, onError is not called", async () => {
-    holdAfterFirstChunk();
+    holdResponse(upstream, TEXT_PLAIN, () => FIRST_CHUNK);
     const lease = recordingLease();
     double.resolveForProxy.mockResolvedValueOnce(lease);
     const completed = new Promise<void>((resolve) => {
@@ -270,7 +258,7 @@ describe("a body the upstream does not cut keeps today's outcome", () => {
     });
 
     const reply = await streamThroughProxy(BROKERED, (req) => req.destroy());
-    await completed;
+    await inTime(completed, "the lease was not completed after the client's hang-up");
     await proxy.close();
 
     expect(reply.body).toBe(FIRST_CHUNK);
@@ -279,7 +267,7 @@ describe("a body the upstream does not cut keeps today's outcome", () => {
   });
 
   it("close() mid-body: the lease completes { status: 200, sanitized: false }, onError is not called", async () => {
-    holdAfterFirstChunk();
+    holdResponse(upstream, TEXT_PLAIN, () => FIRST_CHUNK);
     let firstChunk: () => void = () => undefined;
     const arrived = new Promise<void>((resolve) => {
       firstChunk = resolve;
@@ -297,7 +285,7 @@ describe("a body the upstream does not cut keeps today's outcome", () => {
   });
 
   it("close() whose end of the upstream reaches the body before the client's connection closes: the same outcome, onError is not called", async () => {
-    holdAfterFirstChunk();
+    holdResponse(upstream, TEXT_PLAIN, () => FIRST_CHUNK);
     const lease = recordingLease();
     double.resolveForProxy.mockResolvedValueOnce(lease);
     const closeAll = Server.prototype.closeAllConnections;

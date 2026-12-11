@@ -151,6 +151,7 @@ function recordEngineArgs(engine: VaultEngine): string[] {
 
 const servers: McpServer[] = [];
 const JWT_PREFIX = "eyJhbG";
+const LEAK = "Bearer eyJhbGciOiJIUzI1NiJ9.tool-leak.signature";
 
 /** A per-test server, closed (with its in-memory client) after the test. */
 function track(server: McpServer): McpServer {
@@ -386,7 +387,7 @@ describe("MCP Tools", () => {
       const action: UseSecretAction = {
         type: "http",
         method: "GET",
-        url: "https://127.0.0.1:8443/i14",
+        url: "https://127.0.0.1:8443/modes",
         injection: { type: "query", query_param: "api_key" },
       };
       const result = await callTool(server, "use_secret", { handle: "secret://my-key", action });
@@ -400,7 +401,7 @@ describe("MCP Tools", () => {
       const action: UseSecretAction = {
         type: "http",
         method: "GET",
-        url: "https://127.0.0.1:8443/i14",
+        url: "https://127.0.0.1:8443/modes",
         injection: { type: "basic_auth" },
       };
       const result = await callTool(server, "use_secret", { handle: "secret://my-key", action });
@@ -833,8 +834,6 @@ describe("MCP Tools", () => {
     // context's shape: no value field, the endpoint-authored strings redacted.
     // Every host is a loopback literal; the mock engine never connects.
     describe("v1.3 contexts dispatched verbatim", () => {
-      const LEAK = "Bearer eyJhbGciOiJIUzI1NiJ9.i13-leak.signature";
-
       async function dispatch(
         action: UseSecretAction,
         response: UseSecretResponse,
@@ -865,12 +864,16 @@ describe("MCP Tools", () => {
             from: "ops@example.com",
             to: ["dev@example.com"],
             cc: ["audit@example.com"],
-            subject: "I13 smtp",
+            subject: "deploy report",
             text: "deploy finished",
           },
-          { type: "smtp", accepted: 2, message_id: "<i13-smtp@harpoc.local>" },
+          { type: "smtp", accepted: 2, message_id: "<deploy-smtp@harpoc.local>" },
         );
-        expect(data).toEqual({ type: "smtp", accepted: 2, message_id: "<i13-smtp@harpoc.local>" });
+        expect(data).toEqual({
+          type: "smtp",
+          accepted: 2,
+          message_id: "<deploy-smtp@harpoc.local>",
+        });
       });
 
       it("imap: a fetch reaches the engine verbatim; the fetched messages come back sanitized", async () => {
@@ -903,8 +906,8 @@ describe("MCP Tools", () => {
             user: "deploy",
             port: 2222,
             operation: "download",
-            remote_path: "/srv/i13/report.txt",
-            local_path: "/var/tmp/i13-report.txt",
+            remote_path: "/srv/app/report.txt",
+            local_path: "/var/tmp/report.txt",
           },
           { type: "sftp", exit_code: 0, stdout: `fetched ${LEAK}`, stderr: "" },
         );
@@ -921,7 +924,7 @@ describe("MCP Tools", () => {
           {
             type: "docker_registry",
             operation: "pull",
-            image: "127.0.0.1:5000/i13/app:1.0",
+            image: "127.0.0.1:5000/team/app:1.0",
             timeout_ms: 300_000,
           },
           {
@@ -945,7 +948,7 @@ describe("MCP Tools", () => {
         const data = await dispatch(
           {
             type: "websocket",
-            url: "ws://127.0.0.1:8080/i13",
+            url: "ws://127.0.0.1:8080/feed",
             injection: { type: "header", header_name: "X-Api-Key" },
             message: "ping",
           },
@@ -1011,7 +1014,7 @@ describe("MCP Tools", () => {
             repository: "https://127.0.0.1:8443/team/repo.git",
             refspecs: ["+refs/heads/*", "refs/tags/v1"],
             args: ["--prune", "--depth=1", "--tags"],
-            working_directory: "/var/tmp/b9-work",
+            working_directory: "/var/tmp/git-work",
             timeout_ms: 300_000,
           },
           { type: "git", operation: "fetch", exit_code: 0, stdout: "", stderr: "" },

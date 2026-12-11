@@ -4,11 +4,9 @@ import {
   openSync,
   readFileSync,
   rmSync,
-  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -35,6 +33,7 @@ import {
 } from "./__fixtures__/engine-seams.js";
 import { allZero } from "./__fixtures__/buffers.js";
 import { deferred } from "./__fixtures__/render-suite.js";
+import { ioError, storedForm } from "./__fixtures__/files.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -93,12 +92,6 @@ function engineWith(options: Partial<VaultEngineOptions> = {}): VaultEngine {
   return opened;
 }
 
-function ioError(code: string): NodeJS.ErrnoException {
-  const err = new Error(`${code}: injected`) as NodeJS.ErrnoException;
-  err.code = code;
-  return err;
-}
-
 /** The unlink of the session file fails `code`; the erase's overwrite before it runs. */
 function failSessionUnlink(code: string): void {
   vi.mocked(unlinkSync).mockImplementation((path) => {
@@ -139,14 +132,6 @@ function refuseSessionLock(code: string): void {
 
 const OVERWRITE_WARNING = (code: string): string =>
   `failed to overwrite the session file before its erase (${code})`;
-
-/** What stands at the session path: a digest of a file's bytes, `<directory>`, or null. */
-function storedForm(): string | null {
-  if (!existsSync(sessionPath)) return null;
-  return statSync(sessionPath).isDirectory()
-    ? "<directory>"
-    : createHash("sha256").update(readFileSync(sessionPath)).digest("hex");
-}
 
 function sessionFile(overrides: Partial<SessionFile> = {}): string {
   const b64 = (text: string): string => Buffer.from(text).toString("base64");
@@ -235,11 +220,11 @@ describe("eraseExpiredSession() on an engine that holds nothing", () => {
       "over %s: kept, the path as it was",
       async (stored) => {
         KEPT[stored]();
-        const before = storedForm();
+        const before = storedForm(sessionPath);
 
         expect(await engineWith(options).eraseExpiredSession()).toBe("kept");
 
-        expect(storedForm()).toBe(before);
+        expect(storedForm(sessionPath)).toBe(before);
         expect(told).toEqual([]);
       },
     );

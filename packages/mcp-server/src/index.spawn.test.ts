@@ -160,10 +160,11 @@ function expectRefusedBeforeAnyVault(result: McpResult, message: string): void {
 
 const CONFLICTS_WITH_A_TOKEN =
   "Error: --allow-tokenless conflicts with a launch token (--token-file / HARPOC_TOKEN). Provide one or the other.";
-const TOKENLESS_AMBIENT_TOKEN = "i35.ambient.launch-token";
+const TOKENLESS_AMBIENT_TOKEN = "tokenless.ambient.launch-token";
 const URL_PASSWORD = "s3cret";
-const BRIDGE_AMBIENT_TOKEN = "b1.ambient.launch-token";
-const BRIDGE_FILE_TOKEN = "b1.bridge.token";
+const BRIDGE_AMBIENT_TOKEN = "bridge.ambient.launch-token";
+const BRIDGE_FILE_TOKEN = "bridge.file.token";
+const BRIDGE_CONTROL_TOKEN = "bridge.control.token";
 
 describe("harpoc-mcp --allow-tokenless conflicts (spawned binary)", () => {
   it("refuses --allow-tokenless with --http before any vault is opened", async () => {
@@ -262,7 +263,7 @@ describe("harpoc-mcp --url refusals (spawned binary)", () => {
       const result = await spawnMcp(
         args.map((arg) => (arg === "TOKEN" ? tokenFile : arg === "VAULT" ? vaultDir : arg)),
         childEnv({
-          HARPOC_TOKEN: "b1.ambient.launch-token",
+          HARPOC_TOKEN: BRIDGE_AMBIENT_TOKEN,
           HOME: vaultDir,
           USERPROFILE: vaultDir,
         }),
@@ -289,16 +290,16 @@ describe("harpoc-mcp --url holds no engine (spawned binary under the resolve-hoo
 
   it("serves stdio as the bridge without resolving @harpoc/core and stops at stdin EOF", async () => {
     const tokenFile = join(vaultDir, "token.jwt");
-    writeFileSync(tokenFile, "b1.bridge.token\n", "utf8");
+    writeFileSync(tokenFile, `${BRIDGE_FILE_TOKEN}\n`, "utf8");
     const result = await spawnMcp(
-      ["--url", "http://127.0.0.1:1", "--token-file", tokenFile],
+      ["--url", "http://127.0.0.1:2", "--token-file", tokenFile],
       childEnv({ HOME: vaultDir, USERPROFILE: vaultDir }),
       vaultDir,
       ["--import", tripwire],
     );
     expectAbsent(result.stderr, BRIDGE_FILE_TOKEN);
     expect(result.stderr).not.toContain(FORBIDDEN_MODULE_MARKER);
-    expect(result.stderr).toContain("Harpoc MCP bridge → http://127.0.0.1:1 (stdio)");
+    expect(result.stderr).toContain("Harpoc MCP bridge → http://127.0.0.1:2 (stdio)");
     expect(result.stdout).toBe("");
     expect(result.code).toBe(0);
     expect(readdirSync(vaultDir)).toEqual(["token.jwt"]);
@@ -307,7 +308,7 @@ describe("harpoc-mcp --url holds no engine (spawned binary under the resolve-hoo
   it("control: the engine path resolves @harpoc/core under the same hook", async () => {
     const result = await spawnMcp(
       [],
-      childEnv({ HARPOC_TOKEN: "b1.control.token", HOME: vaultDir, USERPROFILE: vaultDir }),
+      childEnv({ HARPOC_TOKEN: BRIDGE_CONTROL_TOKEN, HOME: vaultDir, USERPROFILE: vaultDir }),
       vaultDir,
       ["--import", tripwire],
     );
@@ -433,6 +434,7 @@ describe("harpoc-mcp's start over a session file it cannot load (spawned binary)
 describe("harpoc-mcp's failed start and last resort (spawned binary)", () => {
   const STACK_FRAME = /\n\s+at /;
   const STOP_DURING_LOAD = "preload: a stop arrived during the session load";
+  const STOP_DURING_ERASE = "preload: a stop arrived during the session erase";
 
   function runWithPreload(patch: string): Promise<McpResult> {
     return spawnMcp(
@@ -503,6 +505,23 @@ describe("harpoc-mcp's failed start and last resort (spawned binary)", () => {
         "};\n",
     );
     expect(result.stderr).toContain(STOP_DURING_LOAD);
+    expect({ code: result.code, failures: failureLines(result.stderr) }).toEqual({
+      code: 0,
+      failures: [],
+    });
+    expect(result.stdout).toBe("");
+  }, 30_000);
+
+  it("a stop during the erase of a locked vault's expired session exits 0 in silence", async () => {
+    const result = await runWithPreload(
+      "const erase = VaultEngine.prototype.eraseExpiredSession;\n" +
+        "VaultEngine.prototype.eraseExpiredSession = function (...args) {\n" +
+        `  writeSync(2, ${JSON.stringify(`${STOP_DURING_ERASE}\n`)});\n` +
+        '  process.emit("SIGTERM");\n' +
+        "  return erase.apply(this, args);\n" +
+        "};\n",
+    );
+    expect(result.stderr).toContain(STOP_DURING_ERASE);
     expect({ code: result.code, failures: failureLines(result.stderr) }).toEqual({
       code: 0,
       failures: [],

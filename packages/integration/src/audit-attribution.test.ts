@@ -19,7 +19,7 @@ const PASSWORD = "audit-attribution-pw";
 const NODE = process.execPath;
 
 /**
- * Credential-access audit attribution end-to-end (thesis §4.3.4 "by whom" /
+ * Credential-access audit attribution end-to-end (thesis §4.2.4 "by whom" /
  * "through which interface"): a token-authenticated use_secret
  * over the real REST stack and the real MCP Streamable HTTP wire must leave a
  * SUCCESS row carrying the requesting principal in the plaintext columns, the

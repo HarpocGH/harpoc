@@ -6,12 +6,12 @@ import {
   MIN_REDACTABLE_FRAGMENT,
   VaultError,
   echoField,
-  num,
   token,
   vaultText,
 } from "@harpoc/shared";
 import { matchesHostPortAllowlist } from "./allowlist.js";
 import { passError } from "./error-pass.js";
+import { splitHostPort, targetText } from "./host-port.js";
 import type {
   ImapAuth,
   ImapConnectOptions,
@@ -367,24 +367,13 @@ function resolveHostPort(action: ImapAction): { host: string; port: number; targ
   if (typeof hostField !== "string") {
     throw VaultError.invalidInput(vaultText`host must be a string`);
   }
-  const match = /^(.*):(\d+)$/.exec(action.host);
-  if (match && match[1] !== undefined && match[2] !== undefined) {
-    const embedded = Number.parseInt(match[2], 10);
-    if (embedded < 1 || embedded > 65_535) {
-      throw VaultError.invalidInput(vaultText`embedded port out of range (1-65535)`);
-    }
-    const port = action.port ?? embedded;
-    return { host: match[1], port, target: targetText(action, true, port) };
-  }
-  const port = action.port ?? DEFAULT_IMAP_PORT;
-  return { host: action.host, port, target: targetText(action, false, port) };
-}
-
-function targetText(action: ImapAction, embedsPort: boolean, port: number): VaultText {
-  const sent: unknown = action.port;
-  const host = echoField(action, "host");
-  if (embedsPort && (sent === undefined || sent === null)) return vaultText`${host}`;
-  return vaultText`${host}:${typeof sent === "string" ? echoField(action, "port") : num(port)}`;
+  const { host, port, embedsPort } = splitHostPort(
+    action.host,
+    action.port,
+    DEFAULT_IMAP_PORT,
+    VaultError.invalidInput,
+  );
+  return { host, port, target: targetText(action, embedsPort, port) };
 }
 
 function flagParts(

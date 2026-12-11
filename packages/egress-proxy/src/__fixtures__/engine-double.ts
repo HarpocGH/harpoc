@@ -114,3 +114,15 @@ export function engineDouble(): EngineDouble {
   };
   return double;
 }
+
+/** `double`'s `verifyToken` from here on answers `token` with `TOKENS.use`'s claims overlaid by `claims`, and every other token as it answered before. */
+export function verifyAs(
+  double: EngineDouble,
+  token: string,
+  claims: Partial<VaultApiToken>,
+): void {
+  const current = double.verifyToken.getMockImplementation() as (token: string) => VaultApiToken;
+  double.verifyToken.mockImplementation((given) =>
+    given === token ? { ...current(TOKENS.use), ...claims } : current(given),
+  );
+}

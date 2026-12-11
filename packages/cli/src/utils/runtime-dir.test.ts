@@ -989,14 +989,19 @@ describe("trustedProxySockets", () => {
     return { name, path };
   }
 
+  /** The `proxy.sock` paths `consumerSocketPaths` would list for these consumer directories. */
+  function proxySockets(...names: string[]): string[] {
+    return names.map((name) => join(dir, name, "proxy.sock"));
+  }
+
   it("names the trusted socket proxy-trusted.sock", () => {
     expect(PROXY_TRUSTED_SOCKET).toBe("proxy-trusted.sock");
   });
 
   it("a spec for a listed consumer directory returns its consumer, its socket path and its patterns; a directory no spec names gets none", () => {
-    mkdirSync(join(dir, "agent1"));
-    mkdirSync(join(dir, "agent2"));
-    expect(trustedProxySockets({ path: dir, source }, [SPEC])).toEqual([
+    expect(
+      trustedProxySockets({ path: dir, source }, proxySockets("agent1", "agent2"), [SPEC]),
+    ).toEqual([
       {
         consumer: "agent1",
         socketPath: join(dir, "agent1", "proxy-trusted.sock"),
@@ -1006,21 +1011,24 @@ describe("trustedProxySockets", () => {
   });
 
   it("keeps the specs' order; no spec, no socket", () => {
-    mkdirSync(join(dir, "agent1"));
-    mkdirSync(join(dir, "agent2"));
     expect(
-      trustedProxySockets({ path: dir, source }, [
+      trustedProxySockets({ path: dir, source }, proxySockets("agent1", "agent2"), [
         { agent: "agent2", secrets: ["db-*"] },
         { agent: "agent1", secrets: ["api-key"] },
       ]).map(({ consumer }) => consumer),
     ).toEqual(["agent2", "agent1"]);
-    expect(trustedProxySockets({ path: dir, source }, [])).toEqual([]);
+    expect(
+      trustedProxySockets({ path: dir, source }, proxySockets("agent1", "agent2"), []),
+    ).toEqual([]);
   });
 
   it("refuses Agent1 beside a directory agent1: the agent is matched byte for byte against the listing, never by a stat a case-insensitive filesystem would answer", async () => {
     mkdirSync(join(dir, "agent1"));
     const err = await expectVaultError(
-      () => trustedProxySockets({ path: dir, source }, [{ ...SPEC, agent: "Agent1" }]),
+      () =>
+        trustedProxySockets({ path: dir, source }, proxySockets("agent1"), [
+          { ...SPEC, agent: "Agent1" },
+        ]),
       ErrorCode.INVALID_INPUT,
     );
     expect(err.message).toBe(
@@ -1029,9 +1037,12 @@ describe("trustedProxySockets", () => {
   });
 
   it("refuses an agent without a consumer directory, naming it and the runtime directory", async () => {
-    mkdirSync(join(dir, "agent1"));
     const err = await expectVaultError(
-      () => trustedProxySockets({ path: dir, source }, [SPEC, { ...SPEC, agent: "agent2" }]),
+      () =>
+        trustedProxySockets({ path: dir, source }, proxySockets("agent1"), [
+          SPEC,
+          { ...SPEC, agent: "agent2" },
+        ]),
       ErrorCode.INVALID_INPUT,
     );
     expect(err.message).toBe(
@@ -1042,7 +1053,12 @@ describe("trustedProxySockets", () => {
   it("refuses an agent whose name is a plain file under the runtime directory: a file is no consumer directory", async () => {
     writeFileSync(join(dir, "agent1"), "");
     const err = await expectVaultError(
-      () => trustedProxySockets({ path: dir, source }, [SPEC]),
+      () =>
+        trustedProxySockets(
+          { path: dir, source },
+          consumerSocketPaths({ path: dir, source }, "proxy.sock"),
+          [SPEC],
+        ),
       ErrorCode.INVALID_INPUT,
     );
     expect(err.message).toBe(
@@ -1050,25 +1066,14 @@ describe("trustedProxySockets", () => {
     );
   });
 
-  it("names the runtime directory's source when it cannot be listed", async () => {
-    const missing = join(dir, "missing");
-    const err = await expectVaultError(
-      () => trustedProxySockets({ path: missing, source: "$RUNTIME_DIRECTORY" }, [SPEC]),
-      ErrorCode.INVALID_INPUT,
-    );
-    expect(err.message).toBe(
-      `$RUNTIME_DIRECTORY: the consumer directories cannot be listed: ${missing}`,
-    );
-  });
-
   it("checks the bound for the opted-in consumers alone: a consumer whose proxy-trusted.sock passes this platform's bound (107; darwin 103) while its proxy.sock fits is refused once opted in, and ignored while not", async () => {
     const bound = maxUnixSocketPathBytes(process.platform);
     const { name, path } = consumerOfTrustedPathBytes(bound + 1);
-    mkdirSync(join(dir, name));
-    mkdirSync(join(dir, "agent1"));
     expect(Buffer.byteLength(join(dir, name, "proxy.sock")) <= bound).toBe(true);
 
-    expect(trustedProxySockets({ path: dir, source }, [SPEC])).toEqual([
+    expect(
+      trustedProxySockets({ path: dir, source }, proxySockets(name, "agent1"), [SPEC]),
+    ).toEqual([
       {
         consumer: "agent1",
         socketPath: join(dir, "agent1", "proxy-trusted.sock"),
@@ -1076,7 +1081,11 @@ describe("trustedProxySockets", () => {
       },
     ]);
     const err = await expectVaultError(
-      () => trustedProxySockets({ path: dir, source }, [SPEC, { ...SPEC, agent: name }]),
+      () =>
+        trustedProxySockets({ path: dir, source }, proxySockets(name, "agent1"), [
+          SPEC,
+          { ...SPEC, agent: name },
+        ]),
       ErrorCode.INVALID_INPUT,
     );
     expect(err.message).toBe(
@@ -1086,42 +1095,23 @@ describe("trustedProxySockets", () => {
 
   it("accepts a consumer whose proxy-trusted.sock path is exactly this platform's bound", () => {
     const { name, path } = consumerOfTrustedPathBytes(maxUnixSocketPathBytes(process.platform));
-    mkdirSync(join(dir, name));
-    expect(trustedProxySockets({ path: dir, source }, [{ ...SPEC, agent: name }])).toEqual([
-      { consumer: name, socketPath: path, secrets: ["api-key", "db-*"] },
-    ]);
+    expect(
+      trustedProxySockets({ path: dir, source }, proxySockets(name), [{ ...SPEC, agent: name }]),
+    ).toEqual([{ consumer: name, socketPath: path, secrets: ["api-key", "db-*"] }]);
   });
 
   it("the bound follows process.platform: stubbed to darwin, a 104-byte trusted socket path is refused naming the 103", async () => {
     const { name, path } = consumerOfTrustedPathBytes(104);
-    mkdirSync(join(dir, name));
     stubPlatform("darwin");
     const err = await expectVaultError(
-      () => trustedProxySockets({ path: dir, source }, [{ ...SPEC, agent: name }]),
+      () =>
+        trustedProxySockets({ path: dir, source }, proxySockets(name), [{ ...SPEC, agent: name }]),
       ErrorCode.INVALID_INPUT,
     );
     expect(err.message).toBe(
       `--proxy-trust-socket: consumer "${name}": the socket path is 104 bytes, over the 103 a Unix socket path holds: ${path}`,
     );
   });
-
-  it.skipIf(process.platform === "win32")(
-    "refuses a symbolic link named for the agent as consumerSocketPaths does (POSIX; a symbolic link needs a privilege on Windows)",
-    async () => {
-      const runtime = join(dir, "run");
-      mkdirSync(runtime);
-      const target = join(dir, "target");
-      mkdirSync(target);
-      const entry = link(target, join(runtime, "agent1"));
-      const err = await expectVaultError(
-        () => trustedProxySockets({ path: runtime, source }, [SPEC]),
-        ErrorCode.INVALID_INPUT,
-      );
-      expect(err.message).toBe(
-        `--runtime-dir: the entry is a symbolic link or junction, not a consumer directory: ${entry}`,
-      );
-    },
-  );
 });
 
 describe("consumerDirs", () => {
@@ -1192,13 +1182,13 @@ describe("consumerDirs", () => {
   it.runIf(process.platform === "win32")(
     "on Windows refuses a consumer directory whose name names no local account",
     async () => {
-      mkdirSync(join(dir, "nosuchuser-b7"));
+      mkdirSync(join(dir, "nosuchuser-harpoc"));
       const err = await expectVaultError(
         () => consumerDirs({ path: dir, source }),
         ErrorCode.INVALID_INPUT,
       );
       expect(err.message).toBe(
-        `consumer directory: no local account is named "nosuchuser-b7" (a consumer directory is named for its agent user): ${join(dir, "nosuchuser-b7")}`,
+        `consumer directory: no local account is named "nosuchuser-harpoc" (a consumer directory is named for its agent user): ${join(dir, "nosuchuser-harpoc")}`,
       );
     },
   );

@@ -5,7 +5,7 @@ import {
   agentNameSchema,
   retryAfterSeconds,
 } from "@harpoc/shared";
-import type { CallerContext } from "@harpoc/shared";
+import type { CallerContext, ProxyTrustedBy } from "@harpoc/shared";
 import type { ProxyLimit, ProxyReported } from "./proxy-types.js";
 
 export interface Refusal {
@@ -25,19 +25,19 @@ export function agentPrincipal(caller: CallerContext): string | undefined {
   return agentNameSchema.safeParse(caller.principal_id).success ? caller.principal_id : undefined;
 }
 
-/** The way a caller served without a token came in, as a report's or a served request's field; none for a caller with a token. */
-export function reportedWay(caller: CallerContext): Pick<ProxyReported, "trustedBy"> {
-  const by = caller.tokenless === true ? caller.trusted_by : undefined;
-  return by === undefined ? {} : { trustedBy: by };
+/** Whether a caller came without a token and, for one that did, the way it came in, as a report's or a served request's fields. */
+export function reportedWay(caller: CallerContext): {
+  tokenless: boolean;
+  trustedBy?: ProxyTrustedBy;
+} {
+  const tokenless = caller.tokenless === true;
+  const by = tokenless ? caller.trusted_by : undefined;
+  return by === undefined ? { tokenless } : { tokenless, trustedBy: by };
 }
 
 /** A report's caller: its agent name, `null` for an id that is none, whether it came without a token and, for one that did, the way it came in. */
 export function reportedCaller(caller: CallerContext): ProxyReported {
-  return {
-    principal: agentPrincipal(caller) ?? null,
-    tokenless: caller.tokenless === true,
-    ...reportedWay(caller),
-  };
+  return { principal: agentPrincipal(caller) ?? null, ...reportedWay(caller) };
 }
 
 /** A report's operation or handle, cut at `MAX_PROXY_REFUSAL_OPERATION_CHARS`. */
@@ -73,7 +73,7 @@ export function budgetExceeded(remainingMs: number): Refusal {
   return { status: error.statusCode, error, silent: true, ...retryAfter(error) };
 }
 
-/** A limiter's error as its refusal, with `retry-after`: its report names `limit` on a `RATE_LIMIT_EXCEEDED` alone, any other error answered with its own status and no field. */
+/** A limiter's or a tunnel cap's error as its refusal, with `retry-after`: its report names `limit` on a `RATE_LIMIT_EXCEEDED` alone, any other error answered with its own status and no field. */
 export function limiterRefusal(error: VaultError, limit: ProxyLimit): Refusal {
   return {
     status: statusOf(error),

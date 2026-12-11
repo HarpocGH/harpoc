@@ -804,7 +804,7 @@ describe("server lifecycle rows through the spawned harpoc-mcp binary", () => {
 
   it("a bridge whose close rejects exits 0", async () => {
     const bridge = startNode(
-      [MCP_ENTRY, "--url", "http://127.0.0.1:1", "--token-file", tokenFile],
+      [MCP_ENTRY, "--url", "http://127.0.0.1:2", "--token-file", tokenFile],
       {
         stdin: "pipe",
         env: preloadEnv("bridge-close-error-preload.cjs", BRIDGE_CLOSE_ERROR_PRELOAD),
@@ -812,7 +812,7 @@ describe("server lifecycle rows through the spawned harpoc-mcp binary", () => {
     );
     let code: number | null;
     try {
-      await bridge.waitForStderr(/Harpoc MCP bridge → http:\/\/127\.0\.0\.1:1 \(stdio\)/, 30_000);
+      await bridge.waitForStderr(/Harpoc MCP bridge → http:\/\/127\.0\.0\.1:2 \(stdio\)/, 30_000);
       bridge.child.stdin?.end();
       ({ code } = await bridge.closed());
     } finally {

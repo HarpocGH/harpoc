@@ -18,11 +18,10 @@ import type { Permission } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { encrypt } from "./crypto/aes-gcm.js";
 import { VaultEngine } from "./vault-engine.js";
-import { registerAgents, sealAtNextCall } from "./__fixtures__/engine-seams.js";
+import { registerAgents, sealAtNextCall, storeOf } from "./__fixtures__/engine-seams.js";
 import { nameIndex } from "./__fixtures__/name-index-stub.js";
 import { quiet } from "./__fixtures__/render-suite.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
-import type { SqliteStore } from "./storage/sqlite-store.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -156,7 +155,7 @@ function storedIds(): { secrets: unknown[]; certificates: unknown[] } {
  * reads the private key first, which audits).
  */
 function failAuditInsertAfter(passes: number): void {
-  const store = (engine as unknown as { store: SqliteStore }).store;
+  const store = storeOf(engine);
   const original = store.insertAuditEvent.bind(store);
   let seen = 0;
   vi.spyOn(store, "insertAuditEvent").mockImplementation((event, rowHmac) => {

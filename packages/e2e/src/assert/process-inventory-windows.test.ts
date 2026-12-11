@@ -4,8 +4,8 @@ import { CHILD_TIMEOUT_MS } from "../harness/child.js";
 import { systemPaths, windowsCommandLine } from "../harness/runas-windows.js";
 import { runCommand } from "../harness/sudo.js";
 import {
-  B7_MARKER,
   INVENTORY_COMMAND,
+  PROCESS_MARKER_WINDOWS,
   inventoryArgv,
   inventoryRecordText,
   judgeInventory,
@@ -15,7 +15,7 @@ import {
 import type { InventoryEntry } from "./process-inventory-windows.js";
 import { expectAbsent } from "@harpoc/test-utils";
 
-const CREDENTIAL = "b7-inventory-credential-value-5d1e";
+const CREDENTIAL = "inventory-credential-value-5d1e";
 const PLACEHOLDER = "harpoc:api-key";
 
 /** `Get-CimInstance Win32_Process` as measured on the dev host (Windows 11 26200, standard token), trimmed to three processes. */
@@ -75,9 +75,9 @@ describe("judgeInventory", () => {
         entry(
           10,
           "curl.exe",
-          `curl.exe --user-agent ${B7_MARKER} -H "Authorization: Bearer ${PLACEHOLDER}"`,
+          `curl.exe --user-agent ${PROCESS_MARKER_WINDOWS} -H "Authorization: Bearer ${PLACEHOLDER}"`,
         ),
-        entry(11, "ssh.exe", `ssh.exe -v -l ${B7_MARKER}`),
+        entry(11, "ssh.exe", `ssh.exe -v -l ${PROCESS_MARKER_WINDOWS}`),
         entry(4242, "node.exe", null),
         entry(1, "System", null),
       ],
@@ -118,9 +118,9 @@ describe("inventoryRecordText", () => {
     expect(inventoryRecordText(entry(4242, "node.exe", null), opts)).toBe(
       "pid 4242: node.exe [command line not carried]",
     );
-    expect(inventoryRecordText(entry(10, "curl.exe", `curl.exe ${B7_MARKER}`), opts)).toBe(
-      `pid 10: curl.exe curl.exe ${B7_MARKER}`,
-    );
+    expect(
+      inventoryRecordText(entry(10, "curl.exe", `curl.exe ${PROCESS_MARKER_WINDOWS}`), opts),
+    ).toBe(`pid 10: curl.exe curl.exe ${PROCESS_MARKER_WINDOWS}`);
     expect(inventoryRecordText(entry(11, "x.exe", `x.exe ${PLACEHOLDER}`), opts)).toContain(
       PLACEHOLDER,
     );
@@ -186,11 +186,15 @@ async function whileMarkedChildRuns(
   argument: string,
   body: (pid: number) => Promise<void>,
 ): Promise<void> {
-  const child = spawn(process.execPath, ["-e", READY_SCRIPT, `${B7_MARKER}-unit`, argument], {
-    shell: false,
-    stdio: ["ignore", "pipe", "ignore"],
-    windowsHide: true,
-  });
+  const child = spawn(
+    process.execPath,
+    ["-e", READY_SCRIPT, `${PROCESS_MARKER_WINDOWS}-unit`, argument],
+    {
+      shell: false,
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+    },
+  );
   const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
   try {
     await new Promise<void>((resolve, reject) => {
@@ -256,7 +260,7 @@ describe.skipIf(process.platform !== "win32")("the inventory on this host", () =
             process.execPath,
             "-e",
             READY_SCRIPT,
-            `${B7_MARKER}-unit`,
+            `${PROCESS_MARKER_WINDOWS}-unit`,
             NON_ASCII_ARGUMENT,
           ]),
         );

@@ -3,7 +3,11 @@ import { describe, it, expect, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/client";
 import { CLIENT_CAPABILITIES_META_KEY, InMemoryTransport } from "@modelcontextprotocol/server";
 import type { McpServer, ServerContext } from "@modelcontextprotocol/server";
-import { connectModernInMemoryClient, expectAbsent } from "@harpoc/test-utils";
+import {
+  connectModernInMemoryClient,
+  expectAbsent,
+  silenceTokenlessWarning,
+} from "@harpoc/test-utils";
 import type { InMemoryMcpClient } from "@harpoc/test-utils";
 import type { VaultEngine } from "@harpoc/core";
 import type { OAuthManager } from "@harpoc/oauth-proxy";
@@ -21,6 +25,8 @@ import {
   startValueCollector,
 } from "./value-collector.js";
 import type { ValueCollector } from "./value-collector.js";
+
+silenceTokenlessWarning();
 
 // The collector's token compare, observed —
 // node:crypto's timingSafeEqual wrapped as a pass-through spy for the file.

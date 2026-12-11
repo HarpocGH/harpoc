@@ -31,6 +31,20 @@ const HEAD_REQUEST_TOKEN = "head-token";
 const ABORT_TOKEN = "abort-probe-token";
 const WARNING_TOKEN = "warning-origin-token";
 const WARNING_TOKEN_HEX = Buffer.from(WARNING_TOKEN).toString("hex");
+const VAL_TOKEN = "val";
+const REDIRECT_TOKEN = "token";
+const SHAPE_TOKEN = "shape-tok";
+const BASIC_CREDENTIAL = "user:pass";
+const REFUSAL_CREDENTIAL = "sk-live-refusal-9f3a2b7c1d4e5f60";
+const STRIP_CREDENTIAL = "sk-live-strip-4c8e1a90fb27d635";
+const CAP_TOKEN = "cap-tok";
+const QUERY_TOKEN = "query-val";
+const HEADER_NAME_TOKEN = "S3CRET-TOKEN-xyz";
+const PUT_TOKEN = "put-key";
+const POST_TOKEN = "post-token";
+const BEARER_TOKEN = "my-token";
+const CUSTOM_HEADER_TOKEN = "key-123";
+const DELETE_TOKEN = "delete-token";
 const ONE_LETTER = "e";
 const HOP_HOST = "localhost";
 const LATE_BODY_END_MS = 10_000;
@@ -215,7 +229,7 @@ beforeAll(async () => {
       return;
     }
 
-    // The body ends past the rows' 5 s bound, so a read that waits for it reds them.
+    // The body ends at LATE_BODY_END_MS, past the rows' bound on their elapsed time, so a read that waits for it reds them.
     if (url.pathname === "/redirect-late-body" || url.pathname === "/redirect-late-body-bare") {
       res.writeHead(
         302,
@@ -282,13 +296,13 @@ describe("HttpInjector", () => {
     it("injects Bearer token in Authorization header", async () => {
       const response = await injector.executeWithSecret(
         { method: "GET", url: `${baseUrl}/echo`, responseMode: "full" },
-        new Uint8Array(Buffer.from("my-token")),
+        new Uint8Array(Buffer.from(BEARER_TOKEN)),
         { type: "bearer" },
       );
 
       expect(response.status).toBe(200);
       const body = JSON.parse(response.body ?? "{}") as Record<string, string>;
-      expect(body.authorization).toBe("Bearer my-token");
+      expect(body.authorization).toBe(`Bearer ${BEARER_TOKEN}`);
     });
   });
 
@@ -296,13 +310,13 @@ describe("HttpInjector", () => {
     it("injects value in custom header", async () => {
       const response = await injector.executeWithSecret(
         { method: "GET", url: `${baseUrl}/echo`, responseMode: "full" },
-        new Uint8Array(Buffer.from("key-123")),
+        new Uint8Array(Buffer.from(CUSTOM_HEADER_TOKEN)),
         { type: "header", header_name: "X-Api-Key" },
       );
 
       expect(response.status).toBe(200);
       const body = JSON.parse(response.body ?? "{}") as Record<string, string>;
-      expect(body.custom_header).toBe("key-123");
+      expect(body.custom_header).toBe(CUSTOM_HEADER_TOKEN);
     });
 
     it("refuses header_name __proto__ INVALID_INJECTION_CONFIG before any request, with a failed row", async () => {
@@ -312,7 +326,7 @@ describe("HttpInjector", () => {
         () =>
           audited.executeWithSecret(
             { method: "GET", url: `${baseUrl}/echo` },
-            new Uint8Array(Buffer.from("S3CRET-TOKEN-xyz")),
+            new Uint8Array(Buffer.from(HEADER_NAME_TOKEN)),
             { type: "header", header_name: "__proto__" },
           ),
         ErrorCode.INVALID_INJECTION_CONFIG,
@@ -338,10 +352,10 @@ describe("HttpInjector", () => {
           new URL(`${baseUrl}/echo`),
           {},
           { type: "header", header_name: name },
-          new Uint8Array(Buffer.from("S3CRET-TOKEN-xyz")),
+          new Uint8Array(Buffer.from(HEADER_NAME_TOKEN)),
         );
         expect(Object.keys(headers)).toEqual([name]);
-        expect(headers[name]).toBe("S3CRET-TOKEN-xyz");
+        expect(headers[name]).toBe(HEADER_NAME_TOKEN);
       },
     );
   });
@@ -350,13 +364,13 @@ describe("HttpInjector", () => {
     it("injects value as query parameter", async () => {
       const response = await injector.executeWithSecret(
         { method: "GET", url: `${baseUrl}/echo`, responseMode: "full" },
-        new Uint8Array(Buffer.from("query-val")),
+        new Uint8Array(Buffer.from(QUERY_TOKEN)),
         { type: "query", query_param: "api_key" },
       );
 
       expect(response.status).toBe(200);
       const body = JSON.parse(response.body ?? "{}") as Record<string, string>;
-      expect(body.query_key).toBe("query-val");
+      expect(body.query_key).toBe(QUERY_TOKEN);
     });
   });
 
@@ -364,13 +378,13 @@ describe("HttpInjector", () => {
     it("injects Basic auth header", async () => {
       const response = await injector.executeWithSecret(
         { method: "GET", url: `${baseUrl}/echo`, responseMode: "full" },
-        new Uint8Array(Buffer.from("user:pass")),
+        new Uint8Array(Buffer.from(BASIC_CREDENTIAL)),
         { type: "basic_auth" },
       );
 
       expect(response.status).toBe(200);
       const body = JSON.parse(response.body ?? "{}") as Record<string, string>;
-      expect(body.authorization).toBe(`Basic ${Buffer.from("user:pass").toString("base64")}`);
+      expect(body.authorization).toBe(`Basic ${Buffer.from(BASIC_CREDENTIAL).toString("base64")}`);
     });
   });
 
@@ -378,7 +392,7 @@ describe("HttpInjector", () => {
     it("returns TIMEOUT error for slow server", async () => {
       const response = await injector.executeWithSecret(
         { method: "GET", url: `${baseUrl}/slow`, timeoutMs: 500 },
-        new Uint8Array(Buffer.from("val")),
+        new Uint8Array(Buffer.from(VAL_TOKEN)),
         { type: "bearer" },
       );
 
@@ -411,7 +425,7 @@ describe("HttpInjector", () => {
         const started = performance.now();
         const response = await injector.executeWithSecret(
           { method: "GET", url: `https://127.0.0.1:${port}/x`, timeoutMs: 1_000 },
-          new Uint8Array(Buffer.from("val")),
+          new Uint8Array(Buffer.from(VAL_TOKEN)),
           { type: "bearer" },
         );
         const elapsed = performance.now() - started;
@@ -440,7 +454,7 @@ describe("HttpInjector", () => {
       const started = performance.now();
       const response = await injector.executeWithSecret(
         { method: "GET", url: `${baseUrl}/redirect-late-body-bare`, timeoutMs: 1_000 },
-        new Uint8Array(Buffer.from("val")),
+        new Uint8Array(Buffer.from(VAL_TOKEN)),
         { type: "bearer" },
       );
       const elapsed = performance.now() - started;
@@ -453,7 +467,7 @@ describe("HttpInjector", () => {
       const started = performance.now();
       const response = await injector.executeWithSecret(
         { method: "GET", url: `${baseUrl}/redirect-late-body`, timeoutMs: 1_000 },
-        new Uint8Array(Buffer.from("val")),
+        new Uint8Array(Buffer.from(VAL_TOKEN)),
         { type: "bearer" },
         "none",
       );
@@ -472,7 +486,7 @@ describe("HttpInjector", () => {
           url: `${baseUrl}/redirect`,
           urlAllowlist: [`${baseUrl}/*`, `http://localhost:${port()}/*`],
         },
-        new Uint8Array(Buffer.from("token")),
+        new Uint8Array(Buffer.from(REDIRECT_TOKEN)),
         { type: "bearer" },
         "same-origin",
       );
@@ -483,7 +497,7 @@ describe("HttpInjector", () => {
     it("returns redirect response with none policy", async () => {
       const response = await injector.executeWithSecret(
         { method: "GET", url: `${baseUrl}/redirect` },
-        new Uint8Array(Buffer.from("token")),
+        new Uint8Array(Buffer.from(REDIRECT_TOKEN)),
         { type: "bearer" },
         "none",
       );
@@ -496,7 +510,7 @@ describe("HttpInjector", () => {
       await expect(
         injector.executeWithSecret(
           { method: "GET", url: `${baseUrl}/redirect-private` },
-          new Uint8Array(Buffer.from("token")),
+          new Uint8Array(Buffer.from(REDIRECT_TOKEN)),
           { type: "bearer" },
           "any",
         ),
@@ -509,19 +523,17 @@ describe("HttpInjector", () => {
     // credential, so its URL must never reach the thrown message — that message
     // becomes the MCP tool result text and the REST error body.
     describe("refusal messages never carry the credential", () => {
-      const CREDENTIAL = "sk-live-h2-9f3a2b7c1d4e5f60";
-
       it("bearer: SSRF-refused hop reflecting the token", async () => {
         const err = await rejectionOf(
           injector.executeWithSecret(
             { method: "GET", url: `${baseUrl}/redirect-echo-credential` },
-            new Uint8Array(Buffer.from(CREDENTIAL)),
+            new Uint8Array(Buffer.from(REFUSAL_CREDENTIAL)),
             { type: "bearer" },
             "any",
           ),
         );
-        expectAbsent(err.message, CREDENTIAL);
-        expectAbsent(err.message, encodeURIComponent(CREDENTIAL));
+        expectAbsent(err.message, REFUSAL_CREDENTIAL);
+        expectAbsent(err.message, encodeURIComponent(REFUSAL_CREDENTIAL));
         expect(err).toMatchObject({ code: ErrorCode.REDIRECT_POLICY_VIOLATION });
       });
 
@@ -529,12 +541,12 @@ describe("HttpInjector", () => {
         const err = await rejectionOf(
           injector.executeWithSecret(
             { method: "GET", url: `${baseUrl}/redirect-echo-credential` },
-            new Uint8Array(Buffer.from(CREDENTIAL)),
+            new Uint8Array(Buffer.from(REFUSAL_CREDENTIAL)),
             { type: "header", header_name: "X-Api-Key" },
             "any",
           ),
         );
-        expectAbsent(err.message, CREDENTIAL);
+        expectAbsent(err.message, REFUSAL_CREDENTIAL);
       });
 
       it("allowlist-refused hop reflecting the token", async () => {
@@ -545,12 +557,12 @@ describe("HttpInjector", () => {
               url: `${baseUrl}/redirect-echo-credential-allowlist`,
               urlAllowlist: [`${baseUrl}/*`],
             },
-            new Uint8Array(Buffer.from(CREDENTIAL)),
+            new Uint8Array(Buffer.from(REFUSAL_CREDENTIAL)),
             { type: "bearer" },
             "any",
           ),
         );
-        expectAbsent(err.message, CREDENTIAL);
+        expectAbsent(err.message, REFUSAL_CREDENTIAL);
         expect(err).toMatchObject({ code: ErrorCode.URL_NOT_ALLOWED });
       });
 
@@ -562,12 +574,12 @@ describe("HttpInjector", () => {
               url: `${baseUrl}/redirect-echo-credential`,
               responseMode: "status_only",
             },
-            new Uint8Array(Buffer.from(CREDENTIAL)),
+            new Uint8Array(Buffer.from(REFUSAL_CREDENTIAL)),
             { type: "bearer" },
             "any",
           ),
         );
-        expectAbsent(err.message, CREDENTIAL);
+        expectAbsent(err.message, REFUSAL_CREDENTIAL);
       });
 
       // Pins guard 1 (origin only, never the full URL) independently of the
@@ -577,7 +589,7 @@ describe("HttpInjector", () => {
         const err = await rejectionOf(
           injector.executeWithSecret(
             { method: "GET", url: `${baseUrl}/redirect-echo-credential` },
-            new Uint8Array(Buffer.from(CREDENTIAL)),
+            new Uint8Array(Buffer.from(REFUSAL_CREDENTIAL)),
             { type: "bearer" },
             "any",
           ),
@@ -588,7 +600,7 @@ describe("HttpInjector", () => {
       // Pins guard 2 (the redaction backstop) independently of guard 1: a
       // credential reflected into the hostname is part of the origin itself.
       it("redacts a credential reflected into the refused hop's hostname", async () => {
-        const lower = CREDENTIAL.toLowerCase();
+        const lower = REFUSAL_CREDENTIAL.toLowerCase();
         const err = await rejectionOf(
           injector.executeWithSecret(
             { method: "GET", url: `${baseUrl}/redirect-echo-credential-host` },
@@ -604,7 +616,7 @@ describe("HttpInjector", () => {
         const err = await rejectionOf(
           injector.executeWithSecret(
             { method: "GET", url: `${baseUrl}/redirect-private` },
-            new Uint8Array(Buffer.from(CREDENTIAL)),
+            new Uint8Array(Buffer.from(REFUSAL_CREDENTIAL)),
             { type: "bearer" },
             "any",
           ),
@@ -620,7 +632,7 @@ describe("HttpInjector", () => {
       await expect(
         injector.executeWithSecret(
           { method: "GET", url: `${baseUrl}/redirect`, urlAllowlist: [`${baseUrl}/*`] },
-          new Uint8Array(Buffer.from("token")),
+          new Uint8Array(Buffer.from(REDIRECT_TOKEN)),
           { type: "bearer" },
           "any",
         ),
@@ -633,7 +645,7 @@ describe("HttpInjector", () => {
       await expect(
         injector.executeWithSecret(
           { method: "GET", url: `${baseUrl}/redirect`, urlAllowlist: [`${baseUrl}/*`] },
-          new Uint8Array(Buffer.from("token")),
+          new Uint8Array(Buffer.from(REDIRECT_TOKEN)),
           { type: "bearer" },
           "same-origin",
         ),
@@ -648,14 +660,14 @@ describe("HttpInjector", () => {
           urlAllowlist: [`${baseUrl}/*`, `http://localhost:${port()}/*`],
           responseMode: "full",
         },
-        new Uint8Array(Buffer.from("token")),
+        new Uint8Array(Buffer.from(REDIRECT_TOKEN)),
         { type: "bearer" },
         "any",
       );
 
       expect(response.status).toBe(200);
       const body = JSON.parse(response.body ?? "{}") as Record<string, string>;
-      expect(body.authorization).toBe("Bearer token");
+      expect(body.authorization).toBe(`Bearer ${REDIRECT_TOKEN}`);
     });
 
     it("enforces path patterns per hop even on same-origin redirects", async () => {
@@ -666,7 +678,7 @@ describe("HttpInjector", () => {
             url: `${baseUrl}/redirect-same`,
             urlAllowlist: [`${baseUrl}/redirect-same*`],
           },
-          new Uint8Array(Buffer.from("token")),
+          new Uint8Array(Buffer.from(REDIRECT_TOKEN)),
           { type: "bearer" },
           "any",
         ),
@@ -677,7 +689,7 @@ describe("HttpInjector", () => {
       await expect(
         injector.executeWithSecret(
           { method: "GET", url: `${baseUrl}/redirect` },
-          new Uint8Array(Buffer.from("token")),
+          new Uint8Array(Buffer.from(REDIRECT_TOKEN)),
           { type: "bearer" },
           "any",
         ),
@@ -695,7 +707,6 @@ describe("HttpInjector", () => {
    * `[REDACTED]` rather than as itself.
    */
   describe("cross-origin redirects strip the injected credential (same-origin mode)", () => {
-    const CREDENTIAL = "sk-live-t1-4c8e1a90fb27d635";
     const echoed = (response: { body?: string }) =>
       JSON.parse(response.body ?? "{}") as Record<string, string>;
 
@@ -707,13 +718,13 @@ describe("HttpInjector", () => {
           responseMode: "full",
           urlAllowlist: [`${baseUrl}/*`, `http://localhost:${port()}/*`],
         },
-        new Uint8Array(Buffer.from(CREDENTIAL)),
+        new Uint8Array(Buffer.from(STRIP_CREDENTIAL)),
         { type: "bearer" },
         "same-origin",
       );
 
       expect(response.status).toBe(200);
-      expectAbsent(response.body, CREDENTIAL);
+      expectAbsent(response.body, STRIP_CREDENTIAL);
       expect(echoed(response).authorization).toBe("");
       expect(response.redirect_warning).toContain("credentials stripped");
     });
@@ -726,13 +737,13 @@ describe("HttpInjector", () => {
           responseMode: "full",
           urlAllowlist: [`${baseUrl}/*`, `http://localhost:${port()}/*`],
         },
-        new Uint8Array(Buffer.from(CREDENTIAL)),
+        new Uint8Array(Buffer.from(STRIP_CREDENTIAL)),
         { type: "header", header_name: "X-Api-Key" },
         "same-origin",
       );
 
       expect(response.status).toBe(200);
-      expectAbsent(response.body, CREDENTIAL);
+      expectAbsent(response.body, STRIP_CREDENTIAL);
       expect(echoed(response).custom_header).toBe("");
     });
 
@@ -746,12 +757,12 @@ describe("HttpInjector", () => {
           responseMode: "full",
           urlAllowlist: [`${baseUrl}/*`, `http://localhost:${port()}/*`],
         },
-        new Uint8Array(Buffer.from(`user:${CREDENTIAL}`)),
+        new Uint8Array(Buffer.from(`user:${STRIP_CREDENTIAL}`)),
         { type: "basic_auth" },
         "same-origin",
       );
 
-      expectAbsent(response.body, Buffer.from(`user:${CREDENTIAL}`).toString("base64"));
+      expectAbsent(response.body, Buffer.from(`user:${STRIP_CREDENTIAL}`).toString("base64"));
       expect(echoed(response).authorization).toBe("");
     });
 
@@ -763,13 +774,13 @@ describe("HttpInjector", () => {
           responseMode: "full",
           urlAllowlist: [`${baseUrl}/*`, `http://localhost:${port()}/*`],
         },
-        new Uint8Array(Buffer.from(CREDENTIAL)),
+        new Uint8Array(Buffer.from(STRIP_CREDENTIAL)),
         { type: "query", query_param: "api_key" },
         "same-origin",
       );
 
       expect(response.status).toBe(200);
-      expectAbsent(response.body, CREDENTIAL);
+      expectAbsent(response.body, STRIP_CREDENTIAL);
       expect(echoed(response).query_key).toBe("");
     });
 
@@ -784,12 +795,12 @@ describe("HttpInjector", () => {
           responseMode: "full",
           urlAllowlist: [`${baseUrl}/*`, `http://localhost:${port()}/*`],
         },
-        new Uint8Array(Buffer.from(CREDENTIAL)),
+        new Uint8Array(Buffer.from(STRIP_CREDENTIAL)),
         { type: "bearer" },
         "same-origin",
       );
 
-      expect(echoed(response).authorization).toBe(`Bearer ${CREDENTIAL}`);
+      expect(echoed(response).authorization).toBe(`Bearer ${STRIP_CREDENTIAL}`);
       expect(response.redirect_warning).toBeUndefined();
     });
 
@@ -801,12 +812,12 @@ describe("HttpInjector", () => {
           responseMode: "full",
           urlAllowlist: [`${baseUrl}/*`, `http://localhost:${port()}/*`],
         },
-        new Uint8Array(Buffer.from(CREDENTIAL)),
+        new Uint8Array(Buffer.from(STRIP_CREDENTIAL)),
         { type: "bearer" },
         "any",
       );
 
-      expect(echoed(response).authorization).toBe(`Bearer ${CREDENTIAL}`);
+      expect(echoed(response).authorization).toBe(`Bearer ${STRIP_CREDENTIAL}`);
     });
   });
 
@@ -814,7 +825,7 @@ describe("HttpInjector", () => {
     it("status_only returns the status without body or headers", async () => {
       const response = await injector.executeWithSecret(
         { method: "GET", url: `${baseUrl}/echo`, responseMode: "status_only" },
-        new Uint8Array(Buffer.from("shape-tok")),
+        new Uint8Array(Buffer.from(SHAPE_TOKEN)),
         { type: "bearer" },
       );
 
@@ -832,7 +843,7 @@ describe("HttpInjector", () => {
           responseMode: "status_only",
           responseHeaderAllowlist: ["CONTENT-TYPE"],
         },
-        new Uint8Array(Buffer.from("shape-tok")),
+        new Uint8Array(Buffer.from(SHAPE_TOKEN)),
         { type: "bearer" },
       );
 
@@ -843,7 +854,7 @@ describe("HttpInjector", () => {
     it("status_only shapes a 3xx returned under the none redirect policy", async () => {
       const response = await injector.executeWithSecret(
         { method: "GET", url: `${baseUrl}/redirect`, responseMode: "status_only" },
-        new Uint8Array(Buffer.from("shape-tok")),
+        new Uint8Array(Buffer.from(SHAPE_TOKEN)),
         { type: "bearer" },
         "none",
       );
@@ -861,7 +872,7 @@ describe("HttpInjector", () => {
           responseMode: "status_only",
           urlAllowlist: [`${baseUrl}/*`, `http://localhost:${port()}/*`],
         },
-        new Uint8Array(Buffer.from("shape-tok")),
+        new Uint8Array(Buffer.from(SHAPE_TOKEN)),
         { type: "bearer" },
         "same-origin",
       );
@@ -874,7 +885,7 @@ describe("HttpInjector", () => {
     it("status_only handles a 204 response without a body stream", async () => {
       const response = await injector.executeWithSecret(
         { method: "GET", url: `${baseUrl}/status?code=204`, responseMode: "status_only" },
-        new Uint8Array(Buffer.from("shape-tok")),
+        new Uint8Array(Buffer.from(SHAPE_TOKEN)),
         { type: "bearer" },
       );
 
@@ -885,7 +896,7 @@ describe("HttpInjector", () => {
     it("status_only preserves the error field on failure", async () => {
       const response = await injector.executeWithSecret(
         { method: "GET", url: `${baseUrl}/slow`, timeoutMs: 500, responseMode: "status_only" },
-        new Uint8Array(Buffer.from("shape-tok")),
+        new Uint8Array(Buffer.from(SHAPE_TOKEN)),
         { type: "bearer" },
       );
 
@@ -898,7 +909,7 @@ describe("HttpInjector", () => {
       async (mode) => {
         const response = await injector.executeWithSecret(
           { method: "GET", url: `${baseUrl}/echo`, responseMode: mode },
-          new Uint8Array(Buffer.from("shape-tok")),
+          new Uint8Array(Buffer.from(SHAPE_TOKEN)),
           { type: "bearer" },
         );
 
@@ -916,7 +927,7 @@ describe("HttpInjector", () => {
         () =>
           injector.executeWithSecret(
             { method: "GET", url: "http://example.com/api" },
-            new Uint8Array(Buffer.from("val")),
+            new Uint8Array(Buffer.from(VAL_TOKEN)),
             { type: "bearer" },
           ),
         ErrorCode.URL_HTTPS_REQUIRED,
@@ -929,7 +940,7 @@ describe("HttpInjector", () => {
         () =>
           injector.executeWithSecret(
             { method: "GET", url: "https://10.0.0.1/api" },
-            new Uint8Array(Buffer.from("val")),
+            new Uint8Array(Buffer.from(VAL_TOKEN)),
             { type: "bearer" },
           ),
         ErrorCode.SSRF_BLOCKED,
@@ -943,7 +954,7 @@ describe("HttpInjector", () => {
       // Port 2 is almost certainly not listening
       const response = await injector.executeWithSecret(
         { method: "GET", url: "http://127.0.0.1:2/api", timeoutMs: 5000 },
-        new Uint8Array(Buffer.from("val")),
+        new Uint8Array(Buffer.from(VAL_TOKEN)),
         { type: "bearer" },
       );
 
@@ -962,13 +973,13 @@ describe("HttpInjector", () => {
           headers: { "Content-Type": "application/json" },
           responseMode: "full",
         },
-        new Uint8Array(Buffer.from("post-token")),
+        new Uint8Array(Buffer.from(POST_TOKEN)),
         { type: "bearer" },
       );
 
       expect(response.status).toBe(200);
       const body = JSON.parse(response.body ?? "{}") as Record<string, string>;
-      expect(body.authorization).toBe("Bearer post-token");
+      expect(body.authorization).toBe(`Bearer ${POST_TOKEN}`);
       expect(body.body).toBe(JSON.stringify({ key: "value" }));
       expect(body.method).toBe("POST");
     });
@@ -981,13 +992,13 @@ describe("HttpInjector", () => {
           body: "put-body-data",
           responseMode: "full",
         },
-        new Uint8Array(Buffer.from("put-key")),
+        new Uint8Array(Buffer.from(PUT_TOKEN)),
         { type: "header", header_name: "X-Api-Key" },
       );
 
       expect(response.status).toBe(200);
       const body = JSON.parse(response.body ?? "{}") as Record<string, string>;
-      expect(body.custom_header).toBe("put-key");
+      expect(body.custom_header).toBe(PUT_TOKEN);
       expect(body.body).toBe("put-body-data");
       expect(body.method).toBe("PUT");
     });
@@ -1000,13 +1011,13 @@ describe("HttpInjector", () => {
           body: "query-body",
           responseMode: "full",
         },
-        new Uint8Array(Buffer.from("query-val")),
+        new Uint8Array(Buffer.from(QUERY_TOKEN)),
         { type: "query", query_param: "api_key" },
       );
 
       expect(response.status).toBe(200);
       const body = JSON.parse(response.body ?? "{}") as Record<string, string>;
-      expect(body.query_key).toBe("query-val");
+      expect(body.query_key).toBe(QUERY_TOKEN);
       expect(body.body).toBe("query-body");
       expect(body.method).toBe("POST");
     });
@@ -1019,13 +1030,13 @@ describe("HttpInjector", () => {
           body: "patch-data",
           responseMode: "full",
         },
-        new Uint8Array(Buffer.from("user:pass")),
+        new Uint8Array(Buffer.from(BASIC_CREDENTIAL)),
         { type: "basic_auth" },
       );
 
       expect(response.status).toBe(200);
       const body = JSON.parse(response.body ?? "{}") as Record<string, string>;
-      expect(body.authorization).toBe(`Basic ${Buffer.from("user:pass").toString("base64")}`);
+      expect(body.authorization).toBe(`Basic ${Buffer.from(BASIC_CREDENTIAL).toString("base64")}`);
       expect(body.body).toBe("patch-data");
       expect(body.method).toBe("PATCH");
     });
@@ -1035,14 +1046,14 @@ describe("HttpInjector", () => {
     it("DELETE with bearer injection arrives as DELETE", async () => {
       const response = await injector.executeWithSecret(
         { method: "DELETE", url: `${baseUrl}/echo`, responseMode: "full" },
-        new Uint8Array(Buffer.from("delete-token")),
+        new Uint8Array(Buffer.from(DELETE_TOKEN)),
         { type: "bearer" },
       );
 
       expect(response.status).toBe(200);
       const body = JSON.parse(response.body ?? "{}") as Record<string, string>;
       expect(body.method).toBe("DELETE");
-      expect(body.authorization).toBe("Bearer delete-token");
+      expect(body.authorization).toBe(`Bearer ${DELETE_TOKEN}`);
     });
 
     it("HEAD arrives as HEAD; its body-less response comes back with an empty body and redacted headers", async () => {
@@ -1063,7 +1074,7 @@ describe("HttpInjector", () => {
     it("captures 400 Bad Request response", async () => {
       const response = await injector.executeWithSecret(
         { method: "GET", url: `${baseUrl}/status?code=400` },
-        new Uint8Array(Buffer.from("val")),
+        new Uint8Array(Buffer.from(VAL_TOKEN)),
         { type: "bearer" },
       );
 
@@ -1075,7 +1086,7 @@ describe("HttpInjector", () => {
     it("captures 500 Internal Server Error response", async () => {
       const response = await injector.executeWithSecret(
         { method: "GET", url: `${baseUrl}/status?code=500` },
-        new Uint8Array(Buffer.from("val")),
+        new Uint8Array(Buffer.from(VAL_TOKEN)),
         { type: "bearer" },
       );
 
@@ -1087,7 +1098,7 @@ describe("HttpInjector", () => {
     it("captures 204 No Content with empty body", async () => {
       const response = await injector.executeWithSecret(
         { method: "GET", url: `${baseUrl}/status?code=204` },
-        new Uint8Array(Buffer.from("val")),
+        new Uint8Array(Buffer.from(VAL_TOKEN)),
         { type: "bearer" },
       );
 
@@ -1108,7 +1119,7 @@ describe("HttpInjector", () => {
       await expect(
         injector.executeWithSecret(
           { method: "GET", url: `${baseUrl}/chain/6`, urlAllowlist: [`${baseUrl}/*`] },
-          new Uint8Array(Buffer.from("token")),
+          new Uint8Array(Buffer.from(REDIRECT_TOKEN)),
           { type: "bearer" },
           "same-origin",
         ),
@@ -1133,7 +1144,7 @@ describe("HttpInjector", () => {
 
       const response = await injector.executeWithSecret(
         { method: "GET", url: `${baseUrl}/chain/5`, urlAllowlist: [`${baseUrl}/*`] },
-        new Uint8Array(Buffer.from("token")),
+        new Uint8Array(Buffer.from(REDIRECT_TOKEN)),
         { type: "bearer" },
         "same-origin",
       );
@@ -1156,7 +1167,7 @@ describe("HttpInjector", () => {
       const err = await rejectionOf(
         capped.executeWithSecret(
           { method: "GET", url: `${baseUrl}/big?bytes=${MAX_HTTP_RESPONSE_BYTES + 1}` },
-          new Uint8Array(Buffer.from("cap-tok")),
+          new Uint8Array(Buffer.from(CAP_TOKEN)),
           { type: "bearer" },
           "any",
           "secret-1",
@@ -1180,7 +1191,7 @@ describe("HttpInjector", () => {
             method: "GET",
             url: `${baseUrl}/big?bytes=100&declared=${MAX_HTTP_RESPONSE_BYTES + 1}`,
           },
-          new Uint8Array(Buffer.from("cap-tok")),
+          new Uint8Array(Buffer.from(CAP_TOKEN)),
           { type: "bearer" },
         ),
       );
@@ -1190,7 +1201,7 @@ describe("HttpInjector", () => {
     it("returns a body sitting exactly on the cap", async () => {
       const response = await injector.executeWithSecret(
         { method: "GET", url: `${baseUrl}/big?bytes=${MAX_HTTP_RESPONSE_BYTES}` },
-        new Uint8Array(Buffer.from("cap-tok")),
+        new Uint8Array(Buffer.from(CAP_TOKEN)),
         { type: "bearer" },
       );
       expect(response.body?.length).toBe(MAX_HTTP_RESPONSE_BYTES);
@@ -1203,7 +1214,7 @@ describe("HttpInjector", () => {
           url: `${baseUrl}/big?bytes=${MAX_HTTP_RESPONSE_BYTES * 2}`,
           responseMode: "status_only",
         },
-        new Uint8Array(Buffer.from("cap-tok")),
+        new Uint8Array(Buffer.from(CAP_TOKEN)),
         { type: "bearer" },
       );
       expect(response.status).toBe(200);
@@ -1393,6 +1404,8 @@ describe("HttpInjector", () => {
       expect(response.redirect_warning).toBe(
         `Cross-origin redirect to http://${HOP_HOST}:${hopPort} — credentials stripped`,
       );
+      const last = rows.at(-1) as { detail: Record<string, unknown> };
+      expect("sanitized" in last.detail).toBe(false);
     });
 
     it("a 3xx without a Location after a hop whose origin holds the value marks the origin and sets sanitized", async () => {

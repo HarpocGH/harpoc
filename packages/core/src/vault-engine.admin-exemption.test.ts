@@ -63,7 +63,10 @@ function oauthConfig(): OAuthProviderConfig {
 }
 
 beforeEach(async () => {
-  tempDir = join(tmpdir(), `harpoc-r7-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  tempDir = join(
+    tmpdir(),
+    `harpoc-admin-exemption-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  );
   mkdirSync(tempDir, { recursive: true });
   engine = new VaultEngine({
     dbPath: join(tempDir, "test.vault.db"),

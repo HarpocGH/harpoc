@@ -2,12 +2,13 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AuditEventType, ErrorCode, VaultState } from "@harpoc/shared";
+import { AAD_SESSION_KEK, AuditEventType, ErrorCode, VaultState } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import type { SessionManager } from "./session/session-manager.js";
 import { VaultEngine } from "./vault-engine.js";
 import type { VaultEngineOptions } from "./vault-engine.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
+import { encryptedFor, resetDecrypted } from "./__fixtures__/aes-gcm-recorder.js";
 import { derivation } from "./__fixtures__/argon2-stub.js";
 import {
   holdSlide,
@@ -22,6 +23,31 @@ import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2HeldStub(importOriginal),
 );
+
+vi.mock("./crypto/aes-gcm.js", async (importOriginal) =>
+  (await import("./__fixtures__/aes-gcm-recorder.js")).aesGcmRecorder(importOriginal),
+);
+
+const changeHop = vi.hoisted(() => ({
+  atSettle: undefined as (() => Promise<unknown>) | undefined,
+}));
+
+vi.mock("./crypto/key-hierarchy.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./crypto/key-hierarchy.js")>();
+  return {
+    ...original,
+    changePassword: async (...args: Parameters<typeof original.changePassword>) => {
+      const atSettle = changeHop.atSettle;
+      changeHop.atSettle = undefined;
+      if (atSettle === undefined) return original.changePassword(...args);
+      try {
+        return await original.changePassword(...args);
+      } finally {
+        await atSettle();
+      }
+    },
+  };
+});
 
 let tempDir: string;
 let dbPath: string;
@@ -48,6 +74,7 @@ function secondEngine(options: VaultEngineOptions): VaultEngine {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  changeHop.atSettle = undefined;
   for (const opened of secondEngines.splice(0)) await opened.destroy();
   await engine.destroy();
   rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -279,6 +306,35 @@ describe("password change at a seal", () => {
     );
   });
 
+  describe("a synchronous seal as key-hierarchy's change settles: the engine's own test ends it VAULT_LOCKED with nothing written", () => {
+    it.each([
+      { old: "the right old password", oldPassword: PASSWORD, test: "the test after the result" },
+      {
+        old: "a wrong old password",
+        oldPassword: WRONG,
+        test: "the catch test, before the count",
+      },
+    ])(
+      "$old, $test: no failed_attempts change, no row, the wrapped KEK unchanged, the old password still unlocks",
+      async ({ oldPassword }) => {
+        await engine.initVault(PASSWORD);
+        const before = stored();
+        changeHop.atSettle = () => sealAtNextCall(engine);
+
+        await expectVaultError(
+          () => engine.changePassword(oldPassword, NEW_PASSWORD),
+          ErrorCode.VAULT_LOCKED,
+        );
+
+        expect(changeHop.atSettle).toBeUndefined();
+        expect(engine.getState()).toBe(VaultState.SEALED);
+        expect(stored()).toEqual(before);
+        await engine.unlock(PASSWORD);
+        expect(engine.getState()).toBe(VaultState.UNLOCKED);
+      },
+    );
+  });
+
   describe("a wrong old password counts and writes its row with the count first", () => {
     it("the failed_attempts write precedes the row's insert", async () => {
       await engine.initVault(PASSWORD);
@@ -415,6 +471,64 @@ describe("a password change's session write", () => {
     expect(stored.session_id).not.toBe(old);
     expect(engine.getState()).toBe(VaultState.UNLOCKED);
     expect(engine.listSecrets()).toEqual([]);
+  });
+
+  it("(j) a synchronous seal while it settles an old session's slide: INTERNAL_ERROR with its fixed text, sealed, no session file, the new password unlocks, and no key reaches encrypt", async () => {
+    await engine.initVault(PASSWORD);
+    const held = holdSlide(engine);
+    resetDecrypted();
+    const changing = quiet(engine.changePassword(PASSWORD, NEW_PASSWORD));
+    try {
+      await held.entered;
+      await sealAtNextCall(engine);
+    } finally {
+      held.release();
+    }
+
+    const err = await expectVaultError(() => changing, ErrorCode.INTERNAL_ERROR);
+
+    expect(err.message).toBe(CHANGED_UNWRITTEN);
+    expect(encryptedFor(AAD_SESSION_KEK)).toHaveLength(0);
+    expect(engine.getState()).toBe(VaultState.SEALED);
+    expect(existsSync(sessionPath)).toBe(false);
+    await engine.unlock(NEW_PASSWORD);
+    expect(engine.getState()).toBe(VaultState.UNLOCKED);
+  });
+
+  it("(k) a lock() called while it settles an old session's slide: resolves, the lock waits for the write and erases the new file, sealed, no session file, the password change's row and after it the lock's, and the new password unlocks", async () => {
+    await engine.initVault(PASSWORD);
+    const held = holdSlide(engine);
+    const changing = quiet(engine.changePassword(PASSWORD, NEW_PASSWORD));
+    let locking: Promise<void>;
+    try {
+      await held.entered;
+      locking = engine.lock();
+    } finally {
+      held.release();
+    }
+
+    await expect(changing).resolves.toBeUndefined();
+    await locking;
+
+    expect(engine.getState()).toBe(VaultState.SEALED);
+    expect(existsSync(sessionPath)).toBe(false);
+    const store = new SqliteStore(dbPath);
+    try {
+      expect(
+        store
+          .queryAuditLog()
+          .map((row) => row.event_type)
+          .filter(
+            (type) =>
+              type === AuditEventType.VAULT_PASSWORD_CHANGE || type === AuditEventType.VAULT_LOCK,
+          )
+          .reverse(),
+      ).toEqual([AuditEventType.VAULT_PASSWORD_CHANGE, AuditEventType.VAULT_LOCK]);
+    } finally {
+      store.close();
+    }
+    await engine.unlock(NEW_PASSWORD);
+    expect(engine.getState()).toBe(VaultState.UNLOCKED);
   });
 });
 

@@ -1490,7 +1490,7 @@ describe("server start", () => {
     // several directories.
     it("under --proxy the ambient RUNTIME_DIRECTORY is read and asserted before the vault opens", async () => {
       const { loadUnlockedEngine } = await import("../utils/vault-loader.js");
-      const missing = "/harpoc-b2-no-such-runtime-dir";
+      const missing = "/harpoc-no-such-runtime-dir";
       vi.stubEnv("RUNTIME_DIRECTORY", missing);
 
       await expect(run(["--session", "memory", "--proxy"])).rejects.toThrow("process.exit");
@@ -1999,11 +1999,9 @@ describe("server start", () => {
       /**
        * The ladder of the runtime and consumer directories stubbed for one start, so a row runs on
        * every platform (the real ladder's rows are the POSIX rows above and runtime-dir.test.ts's):
-       * the runtime directory passes and `proxy.sock` is listed for each consumer, by name. Each
-       * consumer's directory is made, since the trusted sockets are matched against the listing.
+       * the runtime directory passes and `proxy.sock` is listed for each consumer, by name.
        */
       function stubConsumers(...names: string[]): void {
-        for (const name of names) mkdirSync(join(dir, name));
         vi.mocked(assertRuntimeDir).mockImplementation(() => undefined);
         vi.mocked(consumerSocketPaths).mockImplementation((_runtimeDir, socketName) =>
           names.map((name) => join(dir, name, socketName)),
@@ -2028,7 +2026,11 @@ describe("server start", () => {
         await start(SPEC);
 
         expect(vi.mocked(trustedProxySockets).mock.calls).toEqual([
-          [{ path: dir, source: "--runtime-dir" }, [{ agent: "agent1", secrets: ["api-key"] }]],
+          [
+            { path: dir, source: "--runtime-dir" },
+            [join(dir, "agent1", "proxy.sock"), join(dir, "agent2", "proxy.sock")],
+            [{ agent: "agent1", secrets: ["api-key"] }],
+          ],
         ]);
         const [matched] = vi.mocked(trustedProxySockets).mock.invocationCallOrder;
         const [loaded] = vi.mocked(loadUnlockedEngine).mock.invocationCallOrder;
@@ -2377,7 +2379,6 @@ describe("server start", () => {
 
       it("two specs: trustPeerUid per spec in the specs' order; the plural clause names both consumers, after the trusted sockets' clause", async () => {
         stubHost();
-        mkdirSync(join(dir, "agent1"));
         vi.mocked(assertRuntimeDir).mockImplementation(() => undefined);
         vi.mocked(consumerSocketPaths).mockImplementation((_runtimeDir, socketName) => [
           join(dir, "agent1", socketName),
@@ -3209,6 +3210,34 @@ describe("server start", () => {
       expect(spies.exitSpy).not.toHaveBeenCalled();
     });
 
+    it("with a limit beside the CA the proxy gets both: the ca option and --proxy-head-timeout 600 / --proxy-idle-timeout 300 in milliseconds", async () => {
+      const { createEgressProxy } = await import("@harpoc/egress-proxy");
+
+      await run([
+        "--session",
+        "memory",
+        "--proxy",
+        "--proxy-head-timeout",
+        "600",
+        "--proxy-idle-timeout",
+        "300",
+      ]);
+
+      expect(createEgressProxy).toHaveBeenCalledWith({
+        engine: mockEngine,
+        ca: {
+          certPem: CERT_PEM,
+          keyPem: expect.any(Buffer),
+          hosts: ["api.github.com", "127.0.0.1"],
+        },
+        onListenerError: expect.any(Function),
+        onError: expect.any(Function),
+        timeoutMs: 600_000,
+        bodyIdleTimeoutMs: 300_000,
+      });
+      expect(spies.exitSpy).not.toHaveBeenCalled();
+    });
+
     it("loads the CA after the vault opens and before the first listener (--rest beside it)", async () => {
       const { loadUnlockedEngine } = await import("../utils/vault-loader.js");
       const { startServer } = await import("@harpoc/rest-api");
@@ -3570,7 +3599,7 @@ describe("server start", () => {
     // several directories.
     it("under --ssh-agent the ambient RUNTIME_DIRECTORY is read and asserted before the vault opens", async () => {
       const { loadUnlockedEngine } = await import("../utils/vault-loader.js");
-      const missing = "/harpoc-b3-no-such-runtime-dir";
+      const missing = "/harpoc-no-such-runtime-dir";
       vi.stubEnv("RUNTIME_DIRECTORY", missing);
 
       await expect(run(["--session", "memory", "--ssh-agent"])).rejects.toThrow("process.exit");
@@ -4836,11 +4865,11 @@ describe("server start", () => {
         argv: [
           "--rest",
           "--runtime-dir",
-          "/harpoc-b4-no-such-runtime-dir",
+          "/harpoc-no-such-runtime-dir",
           "--unlock-key-file",
           KEY_FILE,
         ],
-        line: "Error: [INVALID_INPUT] --runtime-dir: no such directory: /harpoc-b4-no-such-runtime-dir",
+        line: "Error: [INVALID_INPUT] --runtime-dir: no such directory: /harpoc-no-such-runtime-dir",
       },
     ])(
       "the key is read after every other refusal: $label is reported first",

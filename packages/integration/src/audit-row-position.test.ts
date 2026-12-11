@@ -29,6 +29,12 @@ const PASSWORD = "audit-row-position-pw";
 const NODE = process.execPath;
 const HOST = "127.0.0.1";
 const UNUSED_HOST = "192.0.2.1";
+const HTTP_CREDENTIAL = "sweep-http-Q7v2k9w4x1z8n3";
+const PROCESS_CREDENTIAL = "sweep-process-H4j8s2d6f0g5";
+const MCP_CREDENTIAL = "sweep-mcp-T3y7u1i5o9p2";
+const DATABASE_CREDENTIAL = "app_user:sweep-database-B6n0m4q8w2e7";
+const GIT_CREDENTIAL = "x-access-token:sweep-git-R5t9y3u7i1o6";
+const SSH_CREDENTIAL = "sweep-ssh-K2l6z0x4c8v3";
 
 const ECHO_SCRIPT = [
   "const t = process.env.TOKEN ?? '';",
@@ -49,7 +55,7 @@ rl.on("line", (line) => {
     send({ jsonrpc: "2.0", id: m.id, result: {
       protocolVersion: m.params.protocolVersion,
       capabilities: { tools: {} },
-      serverInfo: { name: "m9-downstream", version: "1.0.0" },
+      serverInfo: { name: "sweep-downstream", version: "1.0.0" },
     }});
   } else if (m.method === "tools/call") {
     send({ jsonrpc: "2.0", id: m.id, result: {
@@ -120,7 +126,7 @@ const echoedAuthorization: string[] = [];
 const USES: ContextUse[] = [
   {
     context: "http",
-    credential: "m9-http-Q7v2k9w4x1z8n3",
+    credential: HTTP_CREDENTIAL,
     policy: () => ({ url_allowlist: [`${echoBase}/*`] }),
     action: () => ({
       type: "http",
@@ -132,38 +138,38 @@ const USES: ContextUse[] = [
       reached: (result) => {
         if (result.type !== "http") throw new Error("expected an http result");
         expect(result.status).toBe(200);
-        expect(echoedAuthorization).toContain("Bearer m9-http-Q7v2k9w4x1z8n3");
+        expect(echoedAuthorization).toContain(`Bearer ${HTTP_CREDENTIAL}`);
       },
     },
   },
   {
     context: "process",
-    credential: "m9-process-H4j8s2d6f0g5",
+    credential: PROCESS_CREDENTIAL,
     policy: () => ({ command_allowlist: [NODE] }),
     action: () => ({ type: "process", command: NODE, args: ["-e", ECHO_SCRIPT], env_var: "TOKEN" }),
     outcome: {
       reached: (result) => {
         if (result.type !== "process") throw new Error("expected a process result");
         expect(result.exit_code).toBe(0);
-        expect(result.stdout).toContain(sha256("m9-process-H4j8s2d6f0g5"));
+        expect(result.stdout).toContain(sha256(PROCESS_CREDENTIAL));
       },
     },
   },
   {
     context: "mcp",
-    credential: "m9-mcp-T3y7u1i5o9p2",
+    credential: MCP_CREDENTIAL,
     policy: () => ({ command_allowlist: [NODE] }),
-    action: () => ({ type: "mcp", server: "m9-downstream", tool: "digest", arguments: {} }),
+    action: () => ({ type: "mcp", server: "sweep-downstream", tool: "digest", arguments: {} }),
     outcome: {
       reached: (result) => {
         if (result.type !== "mcp") throw new Error("expected an mcp result");
-        expect(JSON.stringify(result.content)).toContain(sha256("m9-mcp-T3y7u1i5o9p2"));
+        expect(JSON.stringify(result.content)).toContain(sha256(MCP_CREDENTIAL));
       },
     },
   },
   {
     context: "database",
-    credential: "app_user:m9-database-B6n0m4q8w2e7",
+    credential: DATABASE_CREDENTIAL,
     policy: () => ({ host_allowlist: [`${UNUSED_HOST}:5432`] }),
     action: () => ({
       type: "database",
@@ -177,21 +183,21 @@ const USES: ContextUse[] = [
   },
   {
     context: "git",
-    credential: "x-access-token:m9-git-R5t9y3u7i1o6",
+    credential: GIT_CREDENTIAL,
     policy: () => ({ url_allowlist: [`https://${HOST}/*`] }),
     action: () => ({ type: "git", operation: "clone", repository: `https://${HOST}/team/app.git` }),
     outcome: { refused: ErrorCode.COMMAND_NOT_ALLOWED },
   },
   {
     context: "ssh",
-    credential: "m9-ssh-K2l6z0x4c8v3",
+    credential: SSH_CREDENTIAL,
     policy: () => ({ host_allowlist: [UNUSED_HOST] }),
     action: () => ({ type: "ssh", host: HOST, user: "deploy", command: "uptime" }),
     outcome: { refused: ErrorCode.HOST_NOT_ALLOWED },
   },
 ];
 
-const handleOf = (use: ContextUse): string => `secret://m9-${use.context}`;
+const handleOf = (use: ContextUse): string => `secret://sweep-${use.context}`;
 
 /** The credential and its secret half: a `user:secret` value leaks either way. */
 const needlesOf = (use: ContextUse): string[] =>
@@ -217,7 +223,7 @@ beforeAll(async () => {
   await vault.engine.initVault(PASSWORD);
   for (const use of USES) {
     await vault.engine.createSecret({
-      name: `m9-${use.context}`,
+      name: `sweep-${use.context}`,
       type: SecretType.API_KEY,
       value: new Uint8Array(Buffer.from(use.credential, "utf8")),
     });
@@ -226,7 +232,7 @@ beforeAll(async () => {
     });
   }
   await vault.engine.setMcpServerConfig(handleOf(USES[2] as ContextUse), {
-    server_name: "m9-downstream",
+    server_name: "sweep-downstream",
     transport: "stdio",
     protocol: "2025-11-25",
     command: NODE,

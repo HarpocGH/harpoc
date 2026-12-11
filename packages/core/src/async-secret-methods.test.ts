@@ -180,6 +180,7 @@ const PRIVATE_NAMES = {
     "concealHandleError",
     "auditDenied",
     "refuseAudited",
+    "netAnswer",
     "secretInfoById",
     "listableEntries",
     "callerPrincipals",

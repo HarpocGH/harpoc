@@ -342,7 +342,6 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
       onServed({
         ...served,
         principal: agentPrincipal(caller),
-        tokenless: caller.tokenless === true,
         ...reportedWay(caller),
       });
     } catch {
@@ -772,7 +771,8 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
     if (!parsed.ok) {
       return refuse(res, { status: 400, error: VaultError.invalidInput(parsed.message) });
     }
-    const operation = `${req.method ?? "GET"} ${parsed.target.url.origin}`;
+    const method = req.method ?? "GET";
+    const operation = `${method} ${parsed.target.url.origin}`;
     if (isConnectHost(parsed.target.url.hostname)) {
       note(res, { operation: reportedText(operation) });
     }
@@ -794,7 +794,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
       // No placeholder: pass-through — no lease, the client's own
       // Accept-Encoding, the deny of the caller's spec, the principal's pass
       // bucket, the SSRF floor still underneath, then its one row.
-      const denied = passDenied(auth.caller, req.method ?? "GET", parsed.target.url);
+      const denied = passDenied(auth.caller, method, parsed.target.url);
       if (denied !== undefined) return refuse(res, denied);
       const limited = passLimited(auth.caller);
       if (limited !== undefined) return refuse(res, limited);

@@ -169,7 +169,7 @@ describe("dialPass — the addresses the floor validated, tried in turn within t
     expect(addresses()).toEqual(ADDRESSES.slice(0, MAX_PROXY_PASS_DIAL_ADDRESSES));
   });
 
-  it("a client that closes while two attempts are pending ends the dial gone: both destroyed, no attempt started after it, and a late error on either ends nothing (review focus 2)", async () => {
+  it("a client that closes while two attempts are pending ends the dial gone: both destroyed, no attempt started after it, and a late error on either ends nothing", async () => {
     const { result } = dial(ADDRESSES.slice(0, 3));
     vi.advanceTimersByTime(PROXY_PASS_DIAL_STAGGER_MS);
     expect(addresses()).toEqual(ADDRESSES.slice(0, 2));
@@ -183,6 +183,15 @@ describe("dialPass — the addresses the floor validated, tried in turn within t
     for (const each of attempts) {
       expect(() => each.socket.emit("error", failure("ECONNRESET"))).not.toThrow();
     }
+  });
+
+  it("no address handed: the dial fails at once with no class and dials nothing", async () => {
+    const { result, settled } = dial([]);
+    await flushed();
+
+    expect(settled()).toBe(true);
+    expect(await result).toStrictEqual({ failed: undefined });
+    expect(addresses()).toEqual([]);
   });
 });
 

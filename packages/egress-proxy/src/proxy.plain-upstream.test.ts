@@ -17,7 +17,7 @@ import { startPlainUpstream } from "./__fixtures__/plain-upstream.js";
 import type { PlainUpstreamFixture } from "./__fixtures__/plain-upstream.js";
 import { proxyRequest } from "./__fixtures__/proxy-client.js";
 import type { ProxyReply } from "./__fixtures__/proxy-client.js";
-import { exchangeInTunnel, openTunnel } from "./__fixtures__/tunnel-client.js";
+import { ESTABLISHED, exchangeInTunnel, openTunnel } from "./__fixtures__/tunnel-client.js";
 import { deadPort } from "./__fixtures__/upstream-server.js";
 import { expectAbsent, isIpv6BindUnavailable } from "@harpoc/test-utils";
 
@@ -238,7 +238,7 @@ describe("requests that have no plain reading to hand", () => {
       fields: [`Proxy-Authorization: Bearer ${TOKENS.use}`],
       ca: CA.rootPem,
     });
-    expect(tunnel.established.split("\r\n")[0]).toBe("HTTP/1.1 200 Connection Established");
+    expect(tunnel.established.split("\r\n")[0]).toBe(ESTABLISHED);
     const answer = await exchangeInTunnel(
       tunnel.socket as TLSSocket,
       `GET /user HTTP/1.1\r\nHost: 127.0.0.1:${upstream.port}\r\n` +

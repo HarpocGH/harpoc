@@ -180,15 +180,15 @@ describe("useSecret (process injection)", () => {
   }
 
   it("passes an allowlisted variable through to the child and no other", async () => {
-    vi.stubEnv("HARPOC_P222_ALLOWED", "p222-allowed");
-    vi.stubEnv("HARPOC_P222_OTHER", "p222-other");
+    vi.stubEnv("HARPOC_TEST_PROCESS_ALLOWED", "allowed-value");
+    vi.stubEnv("HARPOC_TEST_PROCESS_OTHER", "other-value");
     try {
-      await allowNode(["HARPOC_P222_ALLOWED"]);
+      await allowNode(["HARPOC_TEST_PROCESS_ALLOWED"]);
       const res = await runNode(
-        "process.stdout.write(JSON.stringify([process.env.HARPOC_P222_ALLOWED ?? null, process.env.HARPOC_P222_OTHER ?? null]))",
+        "process.stdout.write(JSON.stringify([process.env.HARPOC_TEST_PROCESS_ALLOWED ?? null, process.env.HARPOC_TEST_PROCESS_OTHER ?? null]))",
       );
 
-      expect(JSON.parse(res.stdout)).toEqual(["p222-allowed", null]);
+      expect(JSON.parse(res.stdout)).toEqual(["allowed-value", null]);
     } finally {
       vi.unstubAllEnvs();
     }

@@ -1,4 +1,5 @@
 import dns from "node:dns";
+import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import type {
@@ -32,19 +33,22 @@ import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { RestClient } from "./rest-client.js";
 import type { VaultClient } from "./client.js";
 
-const useLookup = vi.hoisted(() => ({ current: undefined as LookupFunction | undefined }));
+type Transport = (options: RequestOptions, answer: (res: IncomingMessage) => void) => ClientRequest;
 
-// The connect bound's rows hand the use a lookup through its request options; no public option can.
+const useLookup = vi.hoisted(() => ({ current: undefined as LookupFunction | undefined }));
+const useTransport = vi.hoisted(() => ({ current: undefined as Transport | undefined }));
+
+// The connect bound's rows hand the use a lookup through its request options, and one row a
+// transport of its own; no public option can.
 vi.mock("node:http", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:http")>();
-  const request = (
-    options: RequestOptions,
-    answer: (res: IncomingMessage) => void,
-  ): ClientRequest =>
-    actual.request(
-      useLookup.current === undefined ? options : { ...options, lookup: useLookup.current },
-      answer,
-    );
+  const request: Transport = (options, answer) =>
+    useTransport.current === undefined
+      ? actual.request(
+          useLookup.current === undefined ? options : { ...options, lookup: useLookup.current },
+          answer,
+        )
+      : useTransport.current(options, answer);
   return { ...actual, request };
 });
 
@@ -138,7 +142,7 @@ const V13_ACTIONS: UseSecretAction[] = [
     from: "ops@example.com",
     to: ["dev@example.com"],
     cc: ["audit@example.com"],
-    subject: "I13 sdk",
+    subject: "deploy report",
     text: "deploy finished",
   },
   {
@@ -150,7 +154,7 @@ const V13_ACTIONS: UseSecretAction[] = [
   },
   {
     type: "websocket",
-    url: "ws://127.0.0.1:8080/i13",
+    url: "ws://127.0.0.1:8080/feed",
     injection: { type: "header", header_name: "X-Api-Key" },
     message: "ping",
   },
@@ -160,25 +164,25 @@ const V13_ACTIONS: UseSecretAction[] = [
     user: "deploy",
     port: 2222,
     operation: "download",
-    remote_path: "/srv/i13/report.txt",
-    local_path: "/var/tmp/i13-report.txt",
+    remote_path: "/srv/app/report.txt",
+    local_path: "/var/tmp/report.txt",
   },
   {
     type: "docker_registry",
     operation: "pull",
-    image: "127.0.0.1:5000/i13/app:1.0",
+    image: "127.0.0.1:5000/team/app:1.0",
     timeout_ms: 300_000,
   },
 ];
 // M6: the git operations fetch (with its refspecs) and ls-remote.
-const GIT_B9_ACTIONS: UseSecretAction[] = [
+const GIT_FETCH_LS_REMOTE_ACTIONS: UseSecretAction[] = [
   {
     type: "git",
     operation: "fetch",
     repository: "https://127.0.0.1/team/repo.git",
     refspecs: ["+refs/heads/*", "refs/tags/v1"],
     args: ["--prune", "--depth=1", "--tags"],
-    working_directory: "/var/tmp/b9-work",
+    working_directory: "/var/tmp/git-work",
   },
   {
     type: "git",
@@ -697,6 +701,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  useTransport.current = undefined;
 });
 
 describe("RestClient", () => {
@@ -828,7 +833,7 @@ describe("RestClient", () => {
       expect(JSON.parse(body)).toStrictEqual({ action });
     });
 
-    it.each(GIT_B9_ACTIONS)(
+    it.each(GIT_FETCH_LS_REMOTE_ACTIONS)(
       "posts a git $operation action verbatim as the body's action",
       async (action) => {
         await useClient.useSecret(HANDLE, action);
@@ -2030,6 +2035,37 @@ describe("useSecret over node:http, and what leaves either transport", () => {
       expect(err.message).toBe(auditTrailText(server.base));
     } finally {
       await server.close();
+    }
+  });
+
+  it("a request whose close comes after its answer began and before the answer's end is no failure: the use resolves with the answer (a fake transport)", async () => {
+    useTransport.current = (_options, answer) => {
+      const req = new EventEmitter();
+      const fake = Object.assign(req, {
+        setSocketKeepAlive: vi.fn(),
+        destroy: vi.fn(),
+        end: () => {
+          setImmediate(() => {
+            const socket = new EventEmitter();
+            req.emit("socket", socket);
+            socket.emit("connect");
+            req.emit("finish");
+            const res = Object.assign(new EventEmitter(), { statusCode: 200, complete: false });
+            answer(res as unknown as IncomingMessage);
+            req.emit("close");
+            res.emit("data", Buffer.from(JSON.stringify({ data: USE_RESULT })));
+            res.complete = true;
+            res.emit("end");
+            res.emit("close");
+          });
+        },
+      });
+      return fake as unknown as ClientRequest;
+    };
+    try {
+      expect(await client.useSecret(HANDLE, HTTP_ACTION)).toEqual(USE_RESULT);
+    } finally {
+      useTransport.current = undefined;
     }
   });
 

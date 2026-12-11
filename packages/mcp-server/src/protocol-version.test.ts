@@ -1,8 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/core/internal";
 import type { VaultEngine } from "@harpoc/core";
-import { connectInMemoryClient, connectModernInMemoryClient } from "@harpoc/test-utils";
+import {
+  connectInMemoryClient,
+  connectModernInMemoryClient,
+  silenceTokenlessWarning,
+} from "@harpoc/test-utils";
 import { createMcpServer } from "./server.js";
+
+silenceTokenlessWarning();
 
 function mockEngine(): VaultEngine {
   return {

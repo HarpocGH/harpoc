@@ -26,7 +26,7 @@ import {
 silenceAuditLines();
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const BASE_URL = "http://127.0.0.1:1";
+const BASE_URL = "http://127.0.0.1:2";
 const NET_MARKER = "bridge-net-marker-5c1e";
 const MARKER = "zq-foreign-text-marker";
 
@@ -771,7 +771,7 @@ describe("the bridge's client failures", () => {
         .mockRejectedValue(
           new VaultError(
             ErrorCode.CONNECTION_REFUSED,
-            "Cannot reach the harpoc server at http://127.0.0.1:1",
+            `Cannot reach the harpoc server at ${BASE_URL}`,
           ),
         ),
     } as unknown as VaultClient;
@@ -781,7 +781,7 @@ describe("the bridge's client failures", () => {
     try {
       const result = await bridge.callTool("list_secrets", {});
       expect(result.isError).toBe(true);
-      expect(text(result)).toBe("Cannot reach the harpoc server at http://127.0.0.1:1");
+      expect(text(result)).toBe(`Cannot reach the harpoc server at ${BASE_URL}`);
     } finally {
       await bridge.close();
     }

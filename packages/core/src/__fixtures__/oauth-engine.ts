@@ -71,7 +71,7 @@ export function useOAuthEngine(): OAuthEngineContext {
   beforeEach(async () => {
     tempDir = join(
       tmpdir(),
-      `harpoc-oauth-c2-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      `harpoc-oauth-engine-${Date.now()}-${Math.random().toString(36).slice(2)}`,
     );
     mkdirSync(tempDir, { recursive: true });
     ctx.dbPath = join(tempDir, "test.vault.db");

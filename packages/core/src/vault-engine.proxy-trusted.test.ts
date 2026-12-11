@@ -113,13 +113,11 @@ const ONE_CONDITION_FAILS: { label: string; caller: () => CallerContext }[] = [
   },
   {
     label: "without the way it came in",
-    caller: () => ({
-      principal_type: "agent",
-      principal_id: AGENT,
-      secrets: [NAME],
-      interface: "proxy",
-      tokenless: true,
-    }),
+    caller: () => {
+      const caller = proxySocketCaller(AGENT, [NAME], "socket");
+      delete caller.trusted_by;
+      return caller;
+    },
   },
   {
     label: "whose way is a third word",
@@ -189,6 +187,16 @@ describe("resolveForProxy — a trusted socket's caller", () => {
       tokenless: true,
       trusted_by: "socket",
     });
+    expect(Object.keys(rows[0]?.detail ?? {})).toEqual([
+      "context",
+      "method",
+      "origin",
+      "path",
+      "status",
+      "interface",
+      "tokenless",
+      "trusted_by",
+    ]);
   });
 
   it("a lease whose body its upstream cut, completed with a status and a code, writes one failed row carrying both and the tokenless mark", async () => {
@@ -267,6 +275,17 @@ describe("resolveForProxy — a trusted socket's caller", () => {
       tokenless: true,
       trusted_by: "socket",
     });
+    expect(Object.keys(rows[0]?.detail ?? {})).toEqual([
+      "handle",
+      "context",
+      "method",
+      "origin",
+      "path",
+      "error",
+      "interface",
+      "tokenless",
+      "trusted_by",
+    ]);
   });
 
   it("an unregistered name is refused AGENT_NOT_FOUND with one failed secret.use row and no secret id", async () => {

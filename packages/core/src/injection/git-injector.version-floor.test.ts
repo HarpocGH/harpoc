@@ -10,6 +10,7 @@ import type { AuditLogger, AuditLogOptions } from "../audit/audit-logger.js";
 import { controlledPathDirs, resolveExecutable } from "./allowlist.js";
 import { gitSubcommand, repository } from "./__fixtures__/git-suite.js";
 import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
+import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
 import type { GitVersion, readGitVersion } from "./git-injector-version.js";
 import { GitInjector } from "./git-injector.js";
 import { spawnCaptured } from "./spawn-captured.js";
@@ -189,10 +190,7 @@ beforeAll(() => {
 beforeEach(() => {
   scratch = repository(mkdtempSync(join(SYSTEM_TMP, "harpoc-git-vf-wd-")));
   tempRoot = mkdtempSync(join(SYSTEM_TMP, "harpoc-git-vf-"));
-  savedTemp = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
-  process.env.TMPDIR = tempRoot;
-  process.env.TMP = tempRoot;
-  process.env.TEMP = tempRoot;
+  savedTemp = overrideTempEnv(tempRoot);
   process.env.HARPOC_TEST_GIT_VERSION_ALLOWLISTED = "allowlisted";
   log = vi.fn();
   readVersion.mockReset();
@@ -217,12 +215,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (savedTemp.TMPDIR === undefined) delete process.env.TMPDIR;
-  else process.env.TMPDIR = savedTemp.TMPDIR;
-  if (savedTemp.TMP === undefined) delete process.env.TMP;
-  else process.env.TMP = savedTemp.TMP;
-  if (savedTemp.TEMP === undefined) delete process.env.TEMP;
-  else process.env.TEMP = savedTemp.TEMP;
+  restoreTempEnv(savedTemp);
   delete process.env.HARPOC_TEST_GIT_VERSION_ALLOWLISTED;
   spawnMock.mockReset();
   readVersion.mockReset();

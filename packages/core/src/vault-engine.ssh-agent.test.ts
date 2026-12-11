@@ -27,6 +27,7 @@ import {
   registryOf,
   retainDecryptedValues,
   storeInjectionPolicyBlob,
+  storeOf,
 } from "./__fixtures__/engine-seams.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import { ENTRY } from "./injection/__fixtures__/render-entries.js";
@@ -74,7 +75,7 @@ const HOST_A = fixturePublicBlob("ecdsa384_openssh");
 const HOST_B = fixturePublicBlob("ecdsa521_openssh");
 const HOST_C = fixturePublicBlob("rsa_pem");
 const SESSION = Buffer.alloc(32, 0x5a);
-const NOT_A_KEY = "api-token-value-not-a-key-b3";
+const NOT_A_KEY = "api-token-value-not-a-key";
 const ED_PEM = readFixture("ed25519_openssh");
 const ONE_LETTER = "e";
 const MARK_AT = 1_700_000_000_000;
@@ -175,7 +176,7 @@ async function copiesOf(values: Uint8Array[], run: () => Promise<unknown>): Prom
     from.mockRestore();
   }
 }
-const store = (): SqliteStore => (engine as unknown as { store: SqliteStore }).store;
+const store = (): SqliteStore => storeOf(engine);
 const agentRegistry = (): AgentRegistry =>
   (engine as unknown as { agentRegistry: AgentRegistry }).agentRegistry;
 

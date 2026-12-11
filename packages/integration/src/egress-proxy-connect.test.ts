@@ -71,9 +71,10 @@ const BROKERED_LINE = new RegExp(
 // A name of the reserved .invalid TLD (RFC 6761) that no hosts entry admits: refused as deny, or
 // as spec without the deny, before anything resolves it.
 const DENIED_HOST = "denied.invalid";
+const DENIED_HOST_PATTERN = DENIED_HOST.replaceAll(".", "\\.");
 const DENIED_OPERATION = `CONNECT ${DENIED_HOST}:443`;
 const DENIED_LINE = new RegExp(
-  `^\\[harpoc\\] egress proxy: PROXY_CONNECT_DENIED CONNECT denied\\.invalid:443 principal=${AGENT} reason=deny\\r?$`,
+  `^\\[harpoc\\] egress proxy: PROXY_CONNECT_DENIED CONNECT ${DENIED_HOST_PATTERN}:443 principal=${AGENT} reason=deny\\r?$`,
   "m",
 );
 const SEED_README = `the fixture password is ${VALUE}\n`.repeat(16);
@@ -666,6 +667,8 @@ describe.skipIf(GIT === null)(
       let caFile = "";
       let caPem = "";
       let initOutput = { stdout: "", stderr: "" };
+      let lastStartBefore = 0;
+      let lastStopBefore = 0;
 
       beforeAll(async () => {
         const init = await runCli(["proxy", "ca", "init", "--name-constraints", CA_HOST], {
@@ -677,6 +680,14 @@ describe.skipIf(GIT === null)(
         caFile = join(root, "harpoc-root.pem");
         await cli(["proxy", "ca", "export", "--out", caFile]);
         caPem = readFileSync(caFile, "utf8");
+        lastStartBefore = Math.max(
+          0,
+          ...(await auditRows(AuditEventType.SERVER_START)).map((r) => r.id),
+        );
+        lastStopBefore = Math.max(
+          0,
+          ...(await auditRows(AuditEventType.SERVER_STOP)).map((r) => r.id),
+        );
         // The CA is loaded once at the start: the daemon is started after init (no hot reload).
         const started = await startDaemon(process.platform !== "win32", CONNECT_READY);
         daemon = started.server;
@@ -1053,7 +1064,10 @@ describe.skipIf(GIT === null)(
 
       it("the listener writes its server.start row with the bound port, and the CA is read once at the start", async () => {
         const rows = (await auditRows(AuditEventType.SERVER_START)).filter(
-          (r) => r.detail?.["transport"] === "proxy" && r.detail?.["port"] === proxyPort,
+          (r) =>
+            r.id > lastStartBefore &&
+            r.detail?.["transport"] === "proxy" &&
+            r.detail?.["port"] === proxyPort,
         );
         expect(rows).toHaveLength(1);
         expect(rows[0]?.success).toBe(true);
@@ -1079,7 +1093,10 @@ describe.skipIf(GIT === null)(
           await server.stop();
           expect(server.child.exitCode).toBe(0);
           const rows = (await auditRows(AuditEventType.SERVER_STOP)).filter(
-            (r) => r.detail?.["transport"] === "proxy" && r.detail?.["port"] === proxyPort,
+            (r) =>
+              r.id > lastStopBefore &&
+              r.detail?.["transport"] === "proxy" &&
+              r.detail?.["port"] === proxyPort,
           );
           expect(rows).toHaveLength(1);
           expect(rows[0]?.detail).toMatchObject({ port: proxyPort, trigger: "SIGTERM" });

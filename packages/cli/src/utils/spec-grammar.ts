@@ -18,7 +18,7 @@ export function parseSpecParts(
   flag: string,
   spec: string,
   keys: readonly string[],
-  required: readonly string[],
+  required: readonly [string, string, ...string[]],
 ): Map<string, string> {
   const known: ReadonlySet<string> = new Set(keys);
   const values = new Map<string, string>();

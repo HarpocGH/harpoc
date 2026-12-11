@@ -7,9 +7,8 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { createServer, request } from "node:http";
+import { request } from "node:http";
 import type { IncomingHttpHeaders } from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -21,6 +20,8 @@ import {
   startCliServerOnFreePort,
 } from "./helpers/spawn-cli.js";
 import type { CliServer } from "./helpers/spawn-cli.js";
+import { startPlainServer } from "./helpers/plain-server.js";
+import type { PlainServer } from "./helpers/plain-server.js";
 import { expectAbsent } from "@harpoc/test-utils";
 
 /**
@@ -53,17 +54,6 @@ interface AuditRow {
   detail: Record<string, unknown> | null;
 }
 
-interface SeenRequest {
-  url: string;
-  headers: IncomingHttpHeaders;
-}
-
-interface PlainServer {
-  port: number;
-  requests: SeenRequest[];
-  close(): Promise<void>;
-}
-
 function socketGet(
   socketPath: string,
   path: string,
@@ -87,28 +77,6 @@ function socketGet(
     });
     req.end();
   });
-}
-
-async function startPlainServer(): Promise<PlainServer> {
-  const requests: SeenRequest[] = [];
-  const server = createServer((req, res) => {
-    requests.push({ url: req.url ?? "/", headers: req.headers });
-    res.writeHead(200, { "content-type": "text/plain" });
-    res.end("ok");
-  });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => resolve());
-  });
-  return {
-    port: (server.address() as AddressInfo).port,
-    requests,
-    close: () =>
-      new Promise<void>((resolve) => {
-        server.close(() => resolve());
-        server.closeAllConnections();
-      }),
-  };
 }
 
 // The trusted socket is a Unix socket: the proxy refuses it on Windows, and so does the option.
@@ -197,7 +165,10 @@ describe.skipIf(process.platform === "win32")(
         mkdirSync(join(runtimeDir, consumer), { mode: 0o750 });
         chmodSync(join(runtimeDir, consumer), 0o750);
       }
-      upstream = await startPlainServer();
+      upstream = await startPlainServer((_url, res) => {
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.end("ok");
+      });
 
       // init leaves the vault unlocked with a session file, which the memory-session daemons load.
       await cli(["init"], `${PASSWORD}\n${PASSWORD}\n`, ARGON2_TIMEOUT_MS);

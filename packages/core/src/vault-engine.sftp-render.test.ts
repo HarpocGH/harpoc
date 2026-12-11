@@ -1,7 +1,7 @@
 import { randomBytes, randomInt } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InjectionPolicyInput, RenderEntry, UseSecretAction } from "@harpoc/shared";
@@ -20,6 +20,7 @@ import {
   registryOf,
   retainDecryptedValues,
   storeInjectionPolicyBlob,
+  storeOf,
 } from "./__fixtures__/engine-seams.js";
 import {
   preferNativeSsh,
@@ -61,6 +62,12 @@ vi.mock("./injection/spawn-captured.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./injection/spawn-captured.js")>();
   return { ...actual, spawnDuplex: vi.fn() };
 });
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, mkdtempSync: vi.fn(actual.mkdtempSync) };
+});
+
+const actualFs = await vi.importActual<typeof import("node:fs")>("node:fs");
 
 // From step 2.3 on a render resolves `ssh` as the product does; on Windows only the native
 // Win32-OpenSSH client is accepted, so its directory leads the PATH. A host without one skips.
@@ -246,7 +253,7 @@ function craft(handle: string, crafted: () => Uint8Array) {
 
 /** From now on, the `nth` audit insert throws; every other one is written. */
 function failAuditInsert(nth: number): void {
-  const live = internals(engine).store;
+  const live = storeOf(engine);
   const insert = live.insertAuditEvent.bind(live);
   let calls = 0;
   vi.spyOn(live, "insertAuditEvent").mockImplementation(
@@ -1018,7 +1025,7 @@ describe("useSecret — a render's decrypts (step 5)", () => {
     const calls = installRenderSeam(engine);
     const terminate = vi.spyOn(registryOf(engine), "terminate");
     onDecrypt(async (handle, decrypt) => {
-      if (handle === DB) internals(engine).store.updateSecret(ids[DB] as string, { expires_at: 1 });
+      if (handle === DB) storeOf(engine).updateSecret(ids[DB] as string, { expires_at: 1 });
       return decrypt();
     });
 
@@ -1039,7 +1046,7 @@ describe("useSecret — a render's decrypts (step 5)", () => {
     installRenderSeam(engine);
     const terminate = vi.spyOn(registryOf(engine), "terminate");
     onDecrypt(async (handle, decrypt) => {
-      if (handle === KEY) internals(engine).store.updateSecret(keyId, { expires_at: 1 });
+      if (handle === KEY) storeOf(engine).updateSecret(keyId, { expires_at: 1 });
       return decrypt();
     });
 
@@ -1671,6 +1678,42 @@ describe("useSecret — a render's rows and answer (step 7)", () => {
         expect(readdirSync(percent)).toEqual([]);
       } finally {
         restoreTempEnv(saved);
+        rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      }
+    },
+  );
+
+  itSsh(
+    "the injector's own run with the identity's temporary directory under a % in its name: refused before any spawn, FILE_IO_ERROR with the writers' fixed text, one failed row on the key, the path in neither",
+    async () => {
+      await engine.rotateSecret(KEY, bytes(KEY_PEM));
+      values[KEY] = KEY_PEM;
+      installRenderSeam(engine, undefined, { run: runRender });
+      vi.mocked(spawnDuplex).mockClear();
+      const root = mkdtempSync(join(tmpdir(), "harpoc-rp-"));
+      const percent = join(root, "a%b");
+      mkdirSync(percent);
+      vi.mocked(mkdtempSync).mockImplementation((prefix, options) =>
+        actualFs.mkdtempSync(
+          basename(String(prefix)) === "harpoc-ssh-id-" ? join(percent, "harpoc-ssh-id-") : prefix,
+          options,
+        ),
+      );
+      try {
+        const err = await expectVaultError(
+          () => engine.useSecret(KEY, render(), ALICE),
+          ErrorCode.FILE_IO_ERROR,
+        );
+
+        expectNoValue([err.message]);
+        expect(err.message).toBe(TEXT.pathUnreadable);
+        expect(err.details).toBeUndefined();
+        expect(vi.mocked(spawnDuplex)).not.toHaveBeenCalled();
+        expectFailedRows({ error: ErrorCode.FILE_IO_ERROR });
+        expect(JSON.stringify(details()).includes("a%b")).toBe(false);
+        expect(readdirSync(percent)).toEqual([]);
+      } finally {
+        vi.mocked(mkdtempSync).mockReset();
         rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       }
     },

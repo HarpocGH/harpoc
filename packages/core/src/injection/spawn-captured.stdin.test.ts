@@ -144,12 +144,16 @@ describe("spawnCaptured — the standard input seam", () => {
   describe("a spawn that fails", () => {
     it("a command that does not exist", async () => {
       const input = randomBytes(FOUR_MIB);
-      const r = await spawnCaptured(join(dir, "does-not-exist"), [], {
-        env: ENV,
-        timeoutMs: 10_000,
-        stdin: input,
+      let r: SpawnCapturedResult | undefined;
+      const unhandled = await unhandledDuring(async () => {
+        r = await spawnCaptured(join(dir, "does-not-exist"), [], {
+          env: ENV,
+          timeoutMs: 10_000,
+          stdin: input,
+        });
       });
-      expect(r.spawn_failed).toBe(true);
+      expect(unhandled).toEqual([]);
+      expect(r?.spawn_failed).toBe(true);
       expect(input.every((b) => b === 0)).toBe(true);
     });
 

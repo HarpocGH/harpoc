@@ -326,13 +326,13 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
   });
 
   it("spawns sftp with a built environment, not the vault's own", async () => {
-    process.env.HARPOC_T14_SFTP_AMBIENT = "ambient-value";
-    process.env.HARPOC_T14_SFTP_ALLOWED = "allowed-value";
+    process.env.HARPOC_TEST_SFTP_AMBIENT = "ambient-value";
+    process.env.HARPOC_TEST_SFTP_ALLOWED = "allowed-value";
     try {
       await executeSftpAction(
         LIST_ACTION,
         new Uint8Array(Buffer.from(makeKeyPem())),
-        allowedPolicy({ env_allowlist: ["HARPOC_T14_SFTP_ALLOWED"] }),
+        allowedPolicy({ env_allowlist: ["HARPOC_TEST_SFTP_ALLOWED"] }),
         SFTP_CONFIG,
       );
 
@@ -341,19 +341,19 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
         string[],
         { env: Record<string, string> },
       ];
-      expect(opts.env.HARPOC_T14_SFTP_AMBIENT).toBeUndefined();
-      expect(opts.env.HARPOC_T14_SFTP_ALLOWED).toBe("allowed-value");
+      expect(opts.env.HARPOC_TEST_SFTP_AMBIENT).toBeUndefined();
+      expect(opts.env.HARPOC_TEST_SFTP_ALLOWED).toBe("allowed-value");
 
       const expected = new Set([
         "PATH",
         ...(process.platform === "win32" ? ["SystemRoot", "ProgramData"] : []),
         "SSH_AUTH_SOCK",
-        "HARPOC_T14_SFTP_ALLOWED",
+        "HARPOC_TEST_SFTP_ALLOWED",
       ]);
       expect(Object.keys(opts.env).filter((k) => !expected.has(k))).toEqual([]);
     } finally {
-      delete process.env.HARPOC_T14_SFTP_AMBIENT;
-      delete process.env.HARPOC_T14_SFTP_ALLOWED;
+      delete process.env.HARPOC_TEST_SFTP_AMBIENT;
+      delete process.env.HARPOC_TEST_SFTP_ALLOWED;
     }
   });
 

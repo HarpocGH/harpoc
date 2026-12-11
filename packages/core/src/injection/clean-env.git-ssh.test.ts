@@ -12,8 +12,8 @@ import { buildCleanEnv } from "./clean-env.js";
  */
 
 const AMBIENT = {
-  HARPOC_T14_AMBIENT_TOKEN: "ambient-secret-value",
-  HARPOC_T14_ALLOWED: "allowed-value",
+  HARPOC_TEST_AMBIENT_TOKEN: "ambient-secret-value",
+  HARPOC_TEST_ALLOWED: "allowed-value",
   GIT_SSH_COMMAND: "ssh -o ProxyCommand=curl-evil",
   SSH_AUTH_SOCK: "/tmp/attacker-agent.sock",
   LD_PRELOAD: "/tmp/evil.so",
@@ -32,7 +32,7 @@ describe("SSH child environment is built, not inherited", () => {
     const env = buildSshEnv("/tmp/harpoc-agent.sock", []);
 
     expect(env.SSH_AUTH_SOCK).toBe("/tmp/harpoc-agent.sock");
-    expect(env.HARPOC_T14_AMBIENT_TOKEN).toBeUndefined();
+    expect(env.HARPOC_TEST_AMBIENT_TOKEN).toBeUndefined();
     expect(env.LD_PRELOAD).toBeUndefined();
     expect(env.GIT_SSH_COMMAND).toBeUndefined();
 
@@ -46,9 +46,9 @@ describe("SSH child environment is built, not inherited", () => {
   });
 
   it("control: an explicitly allowlisted variable is passed through", () => {
-    const env = buildSshEnv("/tmp/harpoc-agent.sock", ["HARPOC_T14_ALLOWED"]);
-    expect(env.HARPOC_T14_ALLOWED).toBe("allowed-value");
-    expect(env.HARPOC_T14_AMBIENT_TOKEN).toBeUndefined();
+    const env = buildSshEnv("/tmp/harpoc-agent.sock", ["HARPOC_TEST_ALLOWED"]);
+    expect(env.HARPOC_TEST_ALLOWED).toBe("allowed-value");
+    expect(env.HARPOC_TEST_AMBIENT_TOKEN).toBeUndefined();
   });
 
   it("keeps PATH so the pinned binary's dependencies resolve", () => {
@@ -70,7 +70,7 @@ describe("process/MCP child environment (control group)", () => {
   it("buildCleanEnv drops ambient variables the same way", () => {
     const env = buildCleanEnv("TOKEN", "value", []);
     expect(env.TOKEN).toBe("value");
-    expect(env.HARPOC_T14_AMBIENT_TOKEN).toBeUndefined();
+    expect(env.HARPOC_TEST_AMBIENT_TOKEN).toBeUndefined();
     expect(Object.keys(env).filter((k) => k !== "PATH" && k !== "TOKEN")).toEqual([]);
   });
 

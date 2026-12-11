@@ -148,6 +148,7 @@ describe("runKeystoreHelper — generic guards", () => {
     const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
     vi.mocked(spawn).mockImplementationOnce((command, args, options) => {
       const child = actual.spawn(command, args, options);
+      Object.defineProperty(child, "pid", { value: undefined });
       queueMicrotask(() => child.emit("error", Object.assign(new Error(MARKER), { code: MARKER })));
       return child;
     });
@@ -160,5 +161,26 @@ describe("runKeystoreHelper — generic guards", () => {
     expectAbsent(err.message, MARKER);
     expect(err.message).toBe("Session file error: Ghost helper failed to start: unknown error");
     expect([err.details, err.cause]).toEqual([undefined, undefined]);
+  });
+
+  it("an error from a child that started is no failed start: its close settles the call", async () => {
+    const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    vi.mocked(spawn).mockImplementationOnce((command, args, options) => {
+      const child = actual.spawn(command, args, options);
+      queueMicrotask(() =>
+        child.emit("error", Object.assign(new Error(MARKER), { code: "EPERM" })),
+      );
+      return child;
+    });
+
+    const result = await runKeystoreHelper(
+      NODE,
+      ["-e", "process.stdin.pipe(process.stdout)"],
+      "payload-bytes",
+      { label: "Started" },
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toBe("payload-bytes");
   });
 });

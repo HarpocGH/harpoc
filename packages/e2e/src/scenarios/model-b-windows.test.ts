@@ -21,7 +21,7 @@ import { expectAbsent } from "@harpoc/test-utils";
 
 /**
  * The Windows ids as a literal: a list derived from the
- * table would shrink with it (the `PHASE4_SCENARIOS` lesson).
+ * table would shrink with it (the `OWNED_SCENARIOS` lesson).
  */
 const WINDOWS_IDS = [
   "b-win-headless-dpapi",
@@ -125,9 +125,9 @@ describe("the pipe row's verdict and its diagnostic (a stubbed deployment)", () 
       agentUser: AGENT,
       consumer: { agentPipe: `\\\\.\\pipe\\harpoc-${AGENT}-ssh-agent` },
       agentFiles: {
-        knownHosts: "C:/b7/known_hosts",
-        globalKnownHosts: "C:/b7/global_known_hosts",
-        identity: "C:/b7/id.pub",
+        knownHosts: "C:/model-b/known_hosts",
+        globalKnownHosts: "C:/model-b/global_known_hosts",
+        identity: "C:/model-b/id.pub",
       },
       sshServer: { events, port: 2222 },
       credentials: { all: [API_KEY] },
@@ -276,9 +276,9 @@ describe("the command-line row's verdict (a stubbed deployment)", () => {
       consumer: { agentPipe: AGENT_PIPE, tokenFile: TOKEN_FILE },
       agentEnv: { HARPOC_PROXY_BASE: "http://127.0.0.1:3128/" },
       agentFiles: {
-        knownHosts: "C:/b7/known_hosts",
-        globalKnownHosts: "C:/b7/global_known_hosts",
-        identity: "C:/b7/id.pub",
+        knownHosts: "C:/model-b/known_hosts",
+        globalKnownHosts: "C:/model-b/global_known_hosts",
+        identity: "C:/model-b/id.pub",
       },
       echo: { port: 8443, hold: hold("echo") },
       sshServer: { port: 2222, hold: hold("ssh") },

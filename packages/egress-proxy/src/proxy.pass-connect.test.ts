@@ -1,7 +1,9 @@
 import { promises as dnsPromises } from "node:dns";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createConnection, isIP } from "node:net";
 import type { Server, Socket, TcpNetConnectOpts } from "node:net";
-import { networkInterfaces } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MockInstance } from "vitest";
 import { createCa } from "@harpoc/cert-manager";
@@ -18,7 +20,6 @@ import {
   VaultError,
   proxySocketCaller,
 } from "@harpoc/shared";
-import type { VaultApiToken } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import type { ProxyCaOptions } from "./ca.js";
 import type { PassConnectSpec } from "./pass-connect.js";
@@ -27,7 +28,7 @@ import type { PeerUidLookup } from "./peer-uid.js";
 import { createEgressProxy } from "./proxy.js";
 import type { EgressProxy, EgressProxyOptions, ProxyReported, ProxyServed } from "./proxy.js";
 import { RefusalBudget } from "./refusal-budget.js";
-import { TOKENS, engineDouble } from "./__fixtures__/engine-double.js";
+import { TOKENS, engineDouble, verifyAs } from "./__fixtures__/engine-double.js";
 import type { EngineDouble } from "./__fixtures__/engine-double.js";
 import {
   PROXY_CLIENT_TIMEOUT_MS,
@@ -37,8 +38,14 @@ import {
   rawProxyExchangeEnding,
 } from "./__fixtures__/proxy-client.js";
 import { interfaceTable } from "./__fixtures__/interface-table.js";
-import { stubPlatform } from "./__fixtures__/platform.js";
-import { connectClients, connectText, emitted, fields } from "./__fixtures__/tunnel-client.js";
+import { onPlatform } from "./__fixtures__/platform.js";
+import {
+  ESTABLISHED,
+  connectClients,
+  connectText,
+  emitted,
+  fields,
+} from "./__fixtures__/tunnel-client.js";
 import type { Blind } from "./__fixtures__/tunnel-client.js";
 import { deadPort } from "./__fixtures__/upstream-server.js";
 
@@ -63,7 +70,6 @@ const realOs = await vi.importActual<typeof import("node:os")>("node:os");
 const realPassTunnels =
   await vi.importActual<typeof import("./pass-tunnel.js")>("./pass-tunnel.js");
 
-const REAL_PLATFORM = process.platform;
 const AGENT = "agent-a";
 const OTHER_AGENT = "agent-b";
 const CONSUMER = "agent1";
@@ -103,7 +109,6 @@ const ANSWERS: Readonly<Record<string, string | readonly string[]>> = {
 const CA_HOSTS = ["ca.example"];
 const CA = createCa({ permittedHosts: CA_HOSTS, validityDays: 30 });
 const CA_OPTIONS: ProxyCaOptions = { certPem: CA.certPem, keyPem: CA.keyPem, hosts: CA_HOSTS };
-const ESTABLISHED = "HTTP/1.1 200 Connection Established";
 const TOKEN_CALLER = {
   principal_type: "agent",
   principal_id: AGENT,
@@ -276,15 +281,9 @@ const spec = (hosts: [string, number][], agent = AGENT): PassConnectSpec => ({
 
 async function startProxy(extra: Partial<EgressProxyOptions> = {}, withCa = true): Promise<void> {
   double = engineDouble();
-  const verify = double.verifyToken.getMockImplementation() as (token: string) => VaultApiToken;
-  double.verifyToken.mockImplementation((token) => {
-    if (token === TOOL_TOKEN)
-      return { ...verify(TOKENS.use), principal_type: TokenPrincipalType.TOOL };
-    if (token === USER_TOKEN)
-      return { ...verify(TOKENS.use), principal_type: TokenPrincipalType.USER };
-    if (token === OTHER_TOKEN) return { ...verify(TOKENS.use), sub: OTHER_AGENT };
-    return verify(token);
-  });
+  verifyAs(double, TOOL_TOKEN, { principal_type: TokenPrincipalType.TOOL });
+  verifyAs(double, USER_TOKEN, { principal_type: TokenPrincipalType.USER });
+  verifyAs(double, OTHER_TOKEN, { sub: OTHER_AGENT });
   budget = new RefusalBudget();
   charge = vi.spyOn(budget, "charge");
   proxy = createEgressProxy({
@@ -314,12 +313,7 @@ async function startTokenless(extra: Partial<EgressProxyOptions> = {}): Promise<
     passConnect: [spec([[NAME, 443]]), spec([[NAME, 443]], CONSUMER)],
     ...extra,
   });
-  stubPlatform("linux");
-  try {
-    proxy.trustPeerUid(UID, CONSUMER, PATTERNS);
-  } finally {
-    stubPlatform(REAL_PLATFORM);
-  }
+  onPlatform("linux", () => proxy.trustPeerUid(UID, CONSUMER, PATTERNS));
 }
 
 const { connectBlind, refusedConnect } = connectClients({ port: () => port, clients });
@@ -534,6 +528,45 @@ describe("blind tunnels — a CONNECT outside the CA's names that the caller's s
       },
     ]);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "a trusted socket's blind tunnel is served as tokenless, its principal the consumer, the way it came in its socket (POSIX: no trusted socket on win32)",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "harpoc-pass-trust-"));
+      try {
+        await startProxy({ passConnect: [spec([[NAME, 443]]), spec([[NAME, 443]], CONSUMER)] });
+        const path = join(dir, "proxy-trusted.sock");
+        await proxy.listenTrustedSocket(path, CONSUMER, PATTERNS);
+
+        const answer = await rawProxyExchangeEnding(
+          path,
+          connectText(`${NAME}:443`, []),
+          // The served report comes in the turn that writes the 200: one more turn
+          // lets the client read the 200 before it ends.
+          until(() => served.length === 1).then(flushed),
+          "destroy",
+        );
+
+        expect(answer).toBe(`${ESTABLISHED}\r\n\r\n`);
+        expect(served).toStrictEqual([
+          {
+            method: "CONNECT",
+            target: `${NAME}:443`,
+            status: 200,
+            principal: CONSUMER,
+            tokenless: true,
+            trustedBy: "socket",
+          },
+        ]);
+        expect(double.auditProxyPass.mock.calls).toEqual([
+          [proxySocketCaller(CONSUMER, PATTERNS, "socket"), `CONNECT ${NAME}:443`, undefined],
+        ]);
+      } finally {
+        await proxy.close();
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      }
+    },
+  );
 
   it("an onServed hook that throws changes no answer: the tunnel carries bytes both ways, nothing reported", async () => {
     await startProxy({
@@ -1561,7 +1594,7 @@ describe("blind tunnels — their life", () => {
   });
 });
 
-describe("blind tunnels — a client that leaves while its floor or its upstream connection is pending (review focus 2)", () => {
+describe("blind tunnels — a client that leaves while its floor or its upstream connection is pending", () => {
   it.each([
     // On Linux, libuv before 1.52 (node 22's) reads a reset that arrives right behind the client's bytes as an end.
     ["resets", "reset", ["close", "end"]],
@@ -1569,27 +1602,47 @@ describe("blind tunnels — a client that leaves while its floor or its upstream
   ] as const)(
     "a client that %s while the floor's lookup is pending gets no 200 and leaves no proxy.pass row: nothing dialled, nothing reported, no unhandled error; its slot is free",
     async (_title, ending, seen) => {
-      await startTokenless();
-      const lookingUp = holdLookups(() =>
-        Promise.race(seen.map((event) => emitted(proxySide as Socket, event))),
-      );
+      const unhandled: unknown[] = [];
+      const uncaught: unknown[] = [];
+      const onUnhandled = (reason: unknown): void => {
+        unhandled.push(reason);
+      };
+      const onUncaught = (err: unknown): void => {
+        uncaught.push(err);
+      };
+      process.on("unhandledRejection", onUnhandled);
+      process.on("uncaughtException", onUncaught);
+      try {
+        await startTokenless();
+        const lookingUp = holdLookups(() =>
+          Promise.race(seen.map((event) => emitted(proxySide as Socket, event))),
+        );
 
-      const answer = await rawProxyExchangeEnding(
-        port,
-        connectText(`${NAME}:443`, []),
-        lookingUp,
-        ending,
-        HELLO,
-      );
-      await vi.waitFor(() => expect(proxySide?.destroyed).toBe(true));
-      await flushed();
+        const answer = await rawProxyExchangeEnding(
+          port,
+          connectText(`${NAME}:443`, []),
+          lookingUp,
+          ending,
+          HELLO,
+        );
+        await vi.waitFor(() => expect(proxySide?.destroyed).toBe(true));
+        await flushed();
 
-      expect(answer).toBe("");
-      expect(dials).toEqual([]);
-      expect(double.auditProxyPass).not.toHaveBeenCalled();
-      expect(errors).toEqual([]);
-      lookupHold = async () => undefined;
-      await expectCapFree([]);
+        expect(unhandled).toEqual([]);
+        expect(uncaught).toEqual([]);
+        expect(answer).toBe("");
+        expect(dials).toEqual([]);
+        expect(double.auditProxyPass).not.toHaveBeenCalled();
+        expect(errors).toEqual([]);
+        lookupHold = async () => undefined;
+        await expectCapFree([]);
+        await flushed();
+        expect(unhandled).toEqual([]);
+        expect(uncaught).toEqual([]);
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+        process.off("uncaughtException", onUncaught);
+      }
     },
   );
 
@@ -1599,33 +1652,54 @@ describe("blind tunnels — a client that leaves while its floor or its upstream
   ] as const)(
     "a client that %s while the upstream connection is pending gets no 200: the pending upstream socket is destroyed, the row written before it left is the only one, nothing reported, no unhandled error; its slot is free",
     async (_title, ending) => {
-      await startProxy();
-      holdConnects = true;
-      let connecting = (): void => undefined;
-      const dialledOnce = new Promise<void>((resolve) => {
-        connecting = resolve;
-      });
-      vi.mocked(createConnection).mockImplementationOnce(((options: TcpNetConnectOpts) => {
-        const socket = dial(options);
-        connecting();
-        return socket;
-      }) as unknown as typeof createConnection);
+      const unhandled: unknown[] = [];
+      const uncaught: unknown[] = [];
+      const onUnhandled = (reason: unknown): void => {
+        unhandled.push(reason);
+      };
+      const onUncaught = (err: unknown): void => {
+        uncaught.push(err);
+      };
+      process.on("unhandledRejection", onUnhandled);
+      process.on("uncaughtException", onUncaught);
+      try {
+        await startProxy();
+        holdConnects = true;
+        let connecting = (): void => undefined;
+        const dialledOnce = new Promise<void>((resolve) => {
+          connecting = resolve;
+        });
+        vi.mocked(createConnection).mockImplementationOnce(((options: TcpNetConnectOpts) => {
+          const socket = dial(options);
+          connecting();
+          return socket;
+        }) as unknown as typeof createConnection);
 
-      const answer = await rawProxyExchangeEnding(
-        port,
-        connectText(`${NAME}:443`),
-        dialledOnce,
-        ending,
-        HELLO,
-      );
-      await vi.waitFor(() => expect(dialled[0]?.destroyed).toBe(true));
+        const answer = await rawProxyExchangeEnding(
+          port,
+          connectText(`${NAME}:443`),
+          dialledOnce,
+          ending,
+          HELLO,
+        );
+        await vi.waitFor(() => expect(dialled[0]?.destroyed).toBe(true));
+        await flushed();
 
-      expect(answer).toBe("");
-      expect(double.auditProxyPass).toHaveBeenCalledTimes(1);
-      expect(errors).toEqual([]);
-      holdConnects = false;
-      await expectCapFree(fields());
-      expect(double.auditProxyPass).toHaveBeenCalledTimes(MAX_PROXY_PASS_TUNNELS + 1);
+        expect(unhandled).toEqual([]);
+        expect(uncaught).toEqual([]);
+        expect(answer).toBe("");
+        expect(double.auditProxyPass).toHaveBeenCalledTimes(1);
+        expect(errors).toEqual([]);
+        holdConnects = false;
+        await expectCapFree(fields());
+        expect(double.auditProxyPass).toHaveBeenCalledTimes(MAX_PROXY_PASS_TUNNELS + 1);
+        await flushed();
+        expect(unhandled).toEqual([]);
+        expect(uncaught).toEqual([]);
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+        process.off("uncaughtException", onUncaught);
+      }
     },
   );
 
@@ -1743,6 +1817,8 @@ describe("blind tunnels — a client that leaves while its floor or its upstream
         vi.useRealTimers();
         holdConnects = false;
         await expectCapFree(fields());
+        await flushed();
+        expect(unhandled).toEqual([]);
       } finally {
         process.off("unhandledRejection", onUnhandled);
       }

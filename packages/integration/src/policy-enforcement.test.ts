@@ -16,9 +16,16 @@ import { silenceAuditLines } from "@harpoc/test-utils";
 silenceAuditLines();
 
 const PASSWORD = "policy-enforcement-pw";
+const LISTING_VALUE = "listing-value";
+const LISTING_OPEN_VALUE = "listing-open-value";
+const DB_PROD_VALUE = "s3cret-value";
+const OPEN_VALUE = "open-value";
+const SVC_VALUE = "svc-value";
+const TEMP_VALUE = "temp-value";
+const CFG_VALUE = "cfg-value";
 
 /**
- * Engine-level per-secret policy enforcement end-to-end (thesis §4.6): real
+ * Engine-level per-secret policy enforcement end-to-end (thesis §4.7): real
  * VaultEngine, real signed tokens, stored access_policies rows — through the
  * full REST stack and the real MCP Streamable HTTP wire. Interface-layer
  * token scope passes in every case here; what grants or denies is the
@@ -40,23 +47,23 @@ describe("per-secret access policy enforcement end-to-end", () => {
       "cfg-admin",
       "charlie",
       "other-agent",
-      "w2-lister",
+      "listing-lister",
     );
     await vault.engine.createSecret({
       name: "db-prod",
       type: SecretType.API_KEY,
-      value: new Uint8Array(Buffer.from("s3cret-value")),
+      value: new Uint8Array(Buffer.from(DB_PROD_VALUE)),
     });
     await vault.engine.createSecret({
       name: "open-key",
       type: SecretType.API_KEY,
-      value: new Uint8Array(Buffer.from("open-value")),
+      value: new Uint8Array(Buffer.from(OPEN_VALUE)),
     });
     await vault.engine.createSecret({
       name: "svc-key",
       type: SecretType.API_KEY,
       project: "api",
-      value: new Uint8Array(Buffer.from("svc-value")),
+      value: new Uint8Array(Buffer.from(SVC_VALUE)),
     });
     dbProdId = await vault.engine.resolveSecretId("secret://db-prod");
     vault.engine.grantPolicy(
@@ -118,7 +125,7 @@ describe("per-secret access policy enforcement end-to-end", () => {
     });
     expect(ok.status).toBe(200);
     const okBody = (await ok.json()) as { data: { value: string } };
-    expect(Buffer.from(okBody.data.value, "base64").toString("utf8")).toBe("s3cret-value");
+    expect(Buffer.from(okBody.data.value, "base64").toString("utf8")).toBe(DB_PROD_VALUE);
 
     const res = await app.request("/api/v1/secrets/db-prod/value", {
       headers: { authorization: `Bearer ${denied}`, host: "localhost" },
@@ -203,7 +210,7 @@ describe("per-secret access policy enforcement end-to-end", () => {
       await vault.engine.createSecret({
         name: "temp-gated",
         type: SecretType.API_KEY,
-        value: new Uint8Array(Buffer.from("temp-value")),
+        value: new Uint8Array(Buffer.from(TEMP_VALUE)),
       })
     ).handle;
     expect(gatedId).toBeTruthy();
@@ -310,7 +317,7 @@ describe("per-secret access policy enforcement end-to-end", () => {
       await vault.engine.createSecret({
         name: "cfg-gated",
         type: SecretType.API_KEY,
-        value: new Uint8Array(Buffer.from("cfg-value")),
+        value: new Uint8Array(Buffer.from(CFG_VALUE)),
       });
       const secretId = await vault.engine.resolveSecretId("secret://cfg-gated");
       vault.engine.grantPolicy(
@@ -384,26 +391,26 @@ describe("per-secret access policy enforcement end-to-end", () => {
    * refuses. Enumeration now follows the `list` permission.
    */
   describe("enumeration under the gate", () => {
-    let w2GatedId: string;
+    let listingGatedId: string;
 
     beforeAll(async () => {
       await vault.engine.createSecret({
-        name: "w2-gated",
+        name: "listing-gated",
         type: SecretType.API_KEY,
-        value: new Uint8Array(Buffer.from("w2-value")),
+        value: new Uint8Array(Buffer.from(LISTING_VALUE)),
         expiresAt: Date.now() + 2 * 24 * 60 * 60 * 1000,
       });
       await vault.engine.createSecret({
-        name: "w2-open",
+        name: "listing-open",
         type: SecretType.API_KEY,
-        value: new Uint8Array(Buffer.from("w2-open-value")),
+        value: new Uint8Array(Buffer.from(LISTING_OPEN_VALUE)),
       });
-      w2GatedId = await vault.engine.resolveSecretId("secret://w2-gated");
+      listingGatedId = await vault.engine.resolveSecretId("secret://listing-gated");
       vault.engine.grantPolicy(
         {
-          secretId: w2GatedId,
+          secretId: listingGatedId,
           principalType: "agent",
-          principalId: "w2-lister",
+          principalId: "listing-lister",
           permissions: ["list"],
         },
         "it-admin",
@@ -430,14 +437,14 @@ describe("per-secret access policy enforcement end-to-end", () => {
 
       const names = await restList(other);
       expect(names).not.toContain("db-prod");
-      expect(names).not.toContain("w2-gated");
-      expect(names).not.toContain("w2-open");
+      expect(names).not.toContain("listing-gated");
+      expect(names).not.toContain("listing-open");
       expect(names).toEqual([]);
     });
 
     it("REST: the `list` grant — and only it — restores the row", async () => {
-      const lister = vault.engine.createToken("w2-lister", ["read", "list"]);
-      expect(await restList(lister)).toContain("w2-gated");
+      const lister = vault.engine.createToken("listing-lister", ["read", "list"]);
+      expect(await restList(lister)).toContain("listing-gated");
 
       // allowed-agent holds read+use on db-prod but never `list`.
       const readUse = vault.engine.createToken("allowed-agent", ["read", "list"]);
@@ -451,31 +458,31 @@ describe("per-secret access policy enforcement end-to-end", () => {
       });
       expect(res.status).toBe(200);
       const body = (await res.json()) as { data: { expiring: Array<{ name: string }> } };
-      expect(body.data.expiring.map((s) => s.name)).not.toContain("w2-gated");
+      expect(body.data.expiring.map((s) => s.name)).not.toContain("listing-gated");
 
-      const lister = vault.engine.createToken("w2-lister", ["list"]);
+      const lister = vault.engine.createToken("listing-lister", ["list"]);
       const ok = await app.request("/api/v1/health/expiring?days=7", {
         headers: { authorization: `Bearer ${lister}`, host: "localhost" },
       });
       const okBody = (await ok.json()) as { data: { expiring: Array<{ name: string }> } };
-      expect(okBody.data.expiring.map((s) => s.name)).toContain("w2-gated");
+      expect(okBody.data.expiring.map((s) => s.name)).toContain("listing-gated");
     });
 
     it("MCP wire: list_secrets and check_secret_health follow the same gate", async () => {
       const deniedClient = await connectMcp(vault.engine.createToken("other-agent", ["list"]));
       const listed = textOf(await deniedClient.callTool({ name: "list_secrets", arguments: {} }));
-      expect(listed).not.toContain("w2-gated");
+      expect(listed).not.toContain("listing-gated");
       expect(listed).not.toContain("db-prod");
-      expect(listed).not.toContain("w2-open");
+      expect(listed).not.toContain("listing-open");
 
       const health = textOf(
         await deniedClient.callTool({ name: "check_secret_health", arguments: {} }),
       );
-      expect(health).not.toContain("w2-gated");
+      expect(health).not.toContain("listing-gated");
 
-      const listerClient = await connectMcp(vault.engine.createToken("w2-lister", ["list"]));
+      const listerClient = await connectMcp(vault.engine.createToken("listing-lister", ["list"]));
       const granted = textOf(await listerClient.callTool({ name: "list_secrets", arguments: {} }));
-      expect(granted).toContain("w2-gated");
+      expect(granted).toContain("listing-gated");
     });
 
     it("the trusted local path still enumerates everything; each listing writes one vault.read row naming no secret, and the chain stays valid", async () => {
@@ -484,7 +491,7 @@ describe("per-secret access policy enforcement end-to-end", () => {
       const before = nonReadAuditCount(vault.engine);
 
       const local = vault.engine.listSecrets().map((s) => s.name);
-      expect(local).toContain("w2-gated");
+      expect(local).toContain("listing-gated");
       expect(local).toContain("db-prod");
 
       await restList(other);

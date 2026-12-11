@@ -3,7 +3,7 @@
 // (fail-loud provisioning, never a silent skip).
 //
 // The sshd services publish on the loopback aliases 127.0.0.2:22 / 127.0.0.3:22
-// (the ssh context is port-22-only, so two servers need two addresses). Linux
+// (aliases older than the ssh action's `port`, kept rather than forced). Linux
 // and Windows treat all of 127/8 as loopback; stock macOS configures ONLY
 // 127.0.0.1 on lo0, so without a manual alias the compose bring-up dies at port
 // publishing with an EADDRNOTAVAIL that names neither the cause nor the fix —

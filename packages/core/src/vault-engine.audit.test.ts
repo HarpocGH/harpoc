@@ -10,7 +10,7 @@ import type { AuditCounts, DecryptedAuditEvent } from "./audit/audit-query.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
 import type { VaultEngineOptions } from "./vault-engine.js";
-import { registerAgents } from "./__fixtures__/engine-seams.js";
+import { registerAgents, storeOf } from "./__fixtures__/engine-seams.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -456,7 +456,7 @@ describe("the trail's own reads write their vault.read row", () => {
   };
 
   function liveStore(): SqliteStore {
-    return (engine as unknown as { store: SqliteStore }).store;
+    return storeOf(engine);
   }
 
   function rowCount(): number {

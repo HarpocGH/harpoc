@@ -1,9 +1,26 @@
+ARG GIT_VERSION=2.56.1
+ARG GIT_SHA256=f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f
+
+FROM node:24-bookworm AS git-build
+ARG GIT_VERSION
+ARG GIT_SHA256
+RUN set -eu; mkdir /build; cd /build; \
+  curl -fsSLO "https://mirrors.edge.kernel.org/pub/software/scm/git/git-$GIT_VERSION.tar.xz"; \
+  printf '%s  %s\n' "$GIT_SHA256" "git-$GIT_VERSION.tar.xz" | sha256sum -c -; \
+  tar xf "git-$GIT_VERSION.tar.xz"; \
+  make -C "git-$GIT_VERSION" -j"$(nproc)" prefix=/usr/local DESTDIR=/out \
+    NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_PYTHON=1 NO_EXPAT=1 NO_RUST=1 install >make.log 2>&1 \
+    || { tail -40 make.log; exit 1; }
+
 FROM node:24-bookworm
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
-    bubblewrap dbus-x11 git gnome-keyring keyutils libsecret-tools openssh-client procps rsync sudo systemd \
+    bubblewrap dbus-x11 gnome-keyring keyutils libsecret-tools openssh-client procps rsync sudo systemd \
+  && apt-get purge -y git git-man \
   && rm -rf /var/lib/apt/lists/*
+
+COPY --from=git-build /out/usr/local/ /usr/local/
 
 RUN npm install --global pnpm@10.11.0
 
@@ -19,6 +36,13 @@ RUN bash /usr/local/sbin/install-two-identity.sh agent \
   && test "$(stat -c '%a %U:%G' /var/lib/harpoc /run/harpoc /run/harpoc/agent | tr '\n' ' ')" \
     = "700 harpoc:harpoc 750 harpoc:harpoc-clients 2750 harpoc:agent " \
   && id -nG agent | grep -qw harpoc-clients
+
+ARG GIT_VERSION
+RUN set -eu; test "$(command -v git)" = /usr/local/bin/git; \
+  test "$(git --version)" = "git version $GIT_VERSION"; \
+  test ! -e /usr/bin/git; \
+  for user in dev agent harpoc; do test "$(sudo -n -u "$user" -- git --version)" = "git version $GIT_VERSION"; done; \
+  test -x /usr/local/libexec/git-core/git-remote-http
 
 USER dev
 WORKDIR /work

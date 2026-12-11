@@ -3,7 +3,7 @@ import type { ChildRun } from "../harness/child.js";
 import { systemPaths } from "../harness/runas-windows.js";
 
 /** In the argument of every command the suite starts as the agent account, so the teardown can name them. */
-export const B7_MARKER = "harpoc-b7";
+export const PROCESS_MARKER_WINDOWS = "harpoc-b7";
 
 /** One process as `Get-CimInstance Win32_Process` lists it; `commandLine` is `null` where the caller may not read it. */
 export interface InventoryEntry {
@@ -20,7 +20,7 @@ export interface InventoryJudgement {
   placeholderSeen: boolean;
   leakingPids: number[];
   placeholderPids: number[];
-  /** The marked processes (`B7_MARKER` in the command line): the account's own, command lines readable. */
+  /** The marked processes (`PROCESS_MARKER_WINDOWS` in the command line): the account's own, command lines readable. */
   markedPids: number[];
   /** The `foreignPids` the listing holds, and of those the ones whose command line it carries. */
   foreignListed: number[];
@@ -121,7 +121,9 @@ export function judgeInventory(
       lines(entry).some((text) => text.includes(placeholder)),
     ),
   );
-  const marked = entries.filter((entry) => lines(entry).some((text) => text.includes(B7_MARKER)));
+  const marked = entries.filter((entry) =>
+    lines(entry).some((text) => text.includes(PROCESS_MARKER_WINDOWS)),
+  );
   const foreign = entries.filter((entry) => opts.foreignPids.includes(entry.pid));
   return {
     credentialSeen: leaking.length > 0,
@@ -151,7 +153,7 @@ export function inventoryRecordText(
   const relevant =
     opts.foreignPids.includes(entry.pid) ||
     (text !== null &&
-      (text.includes(B7_MARKER) ||
+      (text.includes(PROCESS_MARKER_WINDOWS) ||
         opts.placeholders.some((placeholder) => text.includes(placeholder)) ||
         opts.credentials.some((credential) => scan(credential, text).length > 0)));
   if (!relevant) return undefined;

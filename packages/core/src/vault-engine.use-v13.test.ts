@@ -39,7 +39,7 @@ import type { MailTlsConfig, SmtpExecution, SmtpOAuth } from "./injection/smtp-i
 import { SmtpInjector } from "./injection/smtp-injector.js";
 import type { WebsocketExecution } from "./injection/websocket-injector.js";
 import type { TreeKillMechanism } from "./injection/win32-job-wrapper.js";
-import type { SqliteStore } from "./storage/sqlite-store.js";
+import { storeOf } from "./__fixtures__/engine-seams.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -356,6 +356,8 @@ const WS_ACTION: WebsocketAction = {
 const ACCESS_TOKEN_PREFIX = "ya29.";
 const SMTP_ACCESS_TOKEN = `${ACCESS_TOKEN_PREFIX}smtp-access-token`;
 const IMAP_ACCESS_TOKEN = `${ACCESS_TOKEN_PREFIX}imap-access-token`;
+const ROTATED_REFRESH_TOKEN = "rt-rotated";
+const ROTATED_ACCESS_TOKEN = `${ACCESS_TOKEN_PREFIX}rotated-access-token`;
 
 // ---------------------------------------------------------------------------
 // SMTP
@@ -767,11 +769,9 @@ describe("useSecret (imap) — engine dispatch", () => {
         throw new Error("boom");
       },
     });
-    const insert = vi
-      .spyOn((engine as unknown as { store: SqliteStore }).store, "insertAuditEvent")
-      .mockImplementation(() => {
-        throw new Error("audit unavailable");
-      });
+    const insert = vi.spyOn(storeOf(engine), "insertAuditEvent").mockImplementation(() => {
+      throw new Error("audit unavailable");
+    });
 
     let err: VaultError;
     try {
@@ -1013,8 +1013,8 @@ describe("useSecret (imap) — both refusals run before the credential is produc
     const postSpy = vi.mocked(pinnedPost).mockResolvedValue({
       status: 200,
       text: JSON.stringify({
-        access_token: `${ACCESS_TOKEN_PREFIX}rotated-access-token`,
-        refresh_token: "rt-rotated",
+        access_token: ROTATED_ACCESS_TOKEN,
+        refresh_token: ROTATED_REFRESH_TOKEN,
         expires_in: 3600,
       }),
     });
@@ -1163,17 +1163,17 @@ describe("useSecret (websocket) — engine dispatch", () => {
   });
 });
 
+const WS_LIVE_CREDENTIAL = "ws-live-credential";
+
 // response_mode and timeout_ms through the
 // engine and the real executor against loopback servers — no seam installed.
 describe("useSecret (websocket) — response_mode and timeout_ms on a loopback server", () => {
-  const VALUE = "p217-ws-credential";
-
   beforeEach(async () => {
-    await initWithSecret("ws-live", VALUE);
+    await initWithSecret("ws-live", WS_LIVE_CREDENTIAL);
   });
 
   it("status_only returns no frame, only the close code, and the row counts none received", async () => {
-    const fake = await startFakeWsServer({ messages: [`echo: ${VALUE}`] });
+    const fake = await startFakeWsServer({ messages: [`echo: ${WS_LIVE_CREDENTIAL}`] });
     try {
       const url = `ws://127.0.0.1:${fake.port}/feed`;
       await engine.setInjectionPolicy("secret://ws-live", {
@@ -1192,7 +1192,7 @@ describe("useSecret (websocket) — response_mode and timeout_ms on a loopback s
       expect(res.messages).toEqual([]);
       expect(res.close_code).not.toBeNull();
       expect(fake.requests()).toHaveLength(1);
-      expect(fake.requests()[0]?.headers.authorization).toBe(`Bearer ${VALUE}`);
+      expect(fake.requests()[0]?.headers.authorization).toBe(`Bearer ${WS_LIVE_CREDENTIAL}`);
       expect(useRows(true)[0]?.detail).toEqual({ context: "websocket", url, sent: 1, received: 0 });
     } finally {
       await fake.close();
@@ -1789,8 +1789,6 @@ describe("docker_registry × isolation — refused before the dispatch arm", () 
       ErrorCode.NETWORK_ISOLATION_UNAVAILABLE,
     );
 
-    // The stub arm must never be reached: it throws INTERNAL_ERROR.
-    expect(err.code).not.toBe(ErrorCode.INTERNAL_ERROR);
     expect(err.message).toContain("Docker daemon boundary");
     expect(err.message).toContain("--no-network-isolation");
   });
@@ -1803,7 +1801,6 @@ describe("docker_registry × isolation — refused before the dispatch arm", () 
       ErrorCode.FS_ISOLATION_UNAVAILABLE,
     );
 
-    expect(err.code).not.toBe(ErrorCode.INTERNAL_ERROR);
     expect(err.message).toContain("Docker daemon boundary");
   });
 

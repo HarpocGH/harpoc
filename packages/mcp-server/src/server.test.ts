@@ -6,11 +6,14 @@ import {
   expectVaultError,
   inMemoryClientFor,
   invokeHandler,
+  silenceTokenlessWarning,
 } from "@harpoc/test-utils";
 import type { VaultEngine } from "@harpoc/core";
 import { ErrorCode, VaultError } from "@harpoc/shared";
 import { HANDLER_FAILED_TEXT } from "./handler-net.js";
 import { createDefaultOAuthManager, createMcpServer, createStdioServerFactory } from "./server.js";
+
+silenceTokenlessWarning();
 
 const REFUSED_LAUNCH_TOKEN_PART = "refused-launch-token";
 const MARKER = "zq-foreign-text-marker";

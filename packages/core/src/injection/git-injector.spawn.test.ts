@@ -280,8 +280,8 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
   // initializer would have handed the vault process's whole environment —
   // proxy settings, operator-exported tokens, GIT_* overrides — to git.
   it("hands git a built environment, not the vault's own", async () => {
-    process.env.HARPOC_T14_GIT_AMBIENT = "ambient-value";
-    process.env.HARPOC_T14_GIT_ALLOWED = "allowed-value";
+    process.env.HARPOC_TEST_GIT_AMBIENT = "ambient-value";
+    process.env.HARPOC_TEST_GIT_ALLOWED = "allowed-value";
     try {
       await injector.executeWithSecret(
         { type: "git", operation: "clone", repository: "https://8.8.8.8/org/repo.git" },
@@ -289,14 +289,14 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
         policy({
           command_allowlist: [GIT as string],
           url_allowlist: ["https://8.8.8.8/*"],
-          env_allowlist: ["HARPOC_T14_GIT_ALLOWED"],
+          env_allowlist: ["HARPOC_TEST_GIT_ALLOWED"],
         }),
         undefined,
       );
 
       const [, , opts] = spawnMock.mock.calls[0] as SpawnCall;
-      expect(opts.env.HARPOC_T14_GIT_AMBIENT).toBeUndefined();
-      expect(opts.env.HARPOC_T14_GIT_ALLOWED).toBe("allowed-value");
+      expect(opts.env.HARPOC_TEST_GIT_AMBIENT).toBeUndefined();
+      expect(opts.env.HARPOC_TEST_GIT_ALLOWED).toBe("allowed-value");
 
       const expected = new Set([
         "PATH",
@@ -308,12 +308,12 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
         "HARPOC_GIT_USERNAME",
         "HARPOC_GIT_PASSWORD",
         "HARPOC_GIT_ORIGIN",
-        "HARPOC_T14_GIT_ALLOWED",
+        "HARPOC_TEST_GIT_ALLOWED",
       ]);
       expect(Object.keys(opts.env).filter((k) => !expected.has(k))).toEqual([]);
     } finally {
-      delete process.env.HARPOC_T14_GIT_AMBIENT;
-      delete process.env.HARPOC_T14_GIT_ALLOWED;
+      delete process.env.HARPOC_TEST_GIT_AMBIENT;
+      delete process.env.HARPOC_TEST_GIT_ALLOWED;
     }
   });
 
@@ -358,8 +358,8 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
   });
 
   it("every spawn of a pull, the local steps included, gets a built environment", async () => {
-    process.env.HARPOC_T14_GIT_AMBIENT = "ambient-value";
-    process.env.HARPOC_T14_GIT_ALLOWED = "allowed-value";
+    process.env.HARPOC_TEST_GIT_AMBIENT = "ambient-value";
+    process.env.HARPOC_TEST_GIT_ALLOWED = "allowed-value";
     const wd = initRepo();
     relayWithRealProbes();
     try {
@@ -374,7 +374,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
         policy({
           command_allowlist: [GIT as string],
           url_allowlist: ["https://8.8.8.8/*"],
-          env_allowlist: ["HARPOC_T14_GIT_ALLOWED"],
+          env_allowlist: ["HARPOC_TEST_GIT_ALLOWED"],
         }),
         undefined,
       );
@@ -397,22 +397,22 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
         "HARPOC_GIT_PASSWORD",
         "HARPOC_GIT_ORIGIN",
         "LC_ALL",
-        "HARPOC_T14_GIT_ALLOWED",
+        "HARPOC_TEST_GIT_ALLOWED",
       ]);
       for (const [, , opts] of calls) {
-        expect(opts.env.HARPOC_T14_GIT_AMBIENT).toBeUndefined();
-        expect(opts.env.HARPOC_T14_GIT_ALLOWED).toBe("allowed-value");
+        expect(opts.env.HARPOC_TEST_GIT_AMBIENT).toBeUndefined();
+        expect(opts.env.HARPOC_TEST_GIT_ALLOWED).toBe("allowed-value");
         expect(Object.keys(opts.env).filter((k) => !own.has(k))).toEqual([]);
       }
     } finally {
-      delete process.env.HARPOC_T14_GIT_AMBIENT;
-      delete process.env.HARPOC_T14_GIT_ALLOWED;
+      delete process.env.HARPOC_TEST_GIT_AMBIENT;
+      delete process.env.HARPOC_TEST_GIT_ALLOWED;
       rmSync(wd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 
   it("the clone repository rides behind `--`, after every caller argument", async () => {
-    const dest = join(tmpdir(), "harpoc-s5-dest");
+    const dest = join(tmpdir(), "harpoc-positional-dest");
     await injector.executeWithSecret(
       {
         type: "git",
@@ -435,7 +435,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
       "https://8.8.8.8/org/other.git",
       "--",
       "https://8.8.8.8/org/repo.git",
-      join(realpathSync.native(tmpdir()), "harpoc-s5-dest"),
+      join(realpathSync.native(tmpdir()), "harpoc-positional-dest"),
     ]);
     // The credential-bearing steps name the repository behind `--` and no caller positional.
     for (const [, network] of calls.slice(0, 2)) {
@@ -445,7 +445,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
   });
 
   it("a clone's credential-bearing steps — ls-remote, then fetch — run in the relay, never the destination; the clone itself runs from the relay without the credential", async () => {
-    const dest = join(tmpdir(), "harpoc-f1-dest");
+    const dest = join(tmpdir(), "harpoc-clone-dest");
     const result = await injector.executeWithSecret(
       {
         type: "git",
@@ -493,7 +493,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
     ]);
     for (const [, args, opts] of [calls[0], calls[1]] as SpawnCall[]) {
       expect(opts.cwd).toBe(gitDirArg(args).slice("--git-dir=".length));
-      expect(args.some((a) => a.includes("harpoc-f1-dest"))).toBe(false);
+      expect(args.some((a) => a.includes("harpoc-clone-dest"))).toBe(false);
       expect(opts.env.GIT_ASKPASS).toBeTruthy();
       expect(opts.env.HARPOC_GIT_PASSWORD).toBe(GIT_TOKEN);
     }
@@ -513,7 +513,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
       "main",
       "--",
       "https://8.8.8.8/org/repo.git",
-      join(realpathSync.native(tmpdir()), "harpoc-f1-dest"),
+      join(realpathSync.native(tmpdir()), "harpoc-clone-dest"),
     ]);
     expect(cloneOpts.cwd).toBeUndefined();
     expect(cloneOpts.env.GIT_ASKPASS).toBe("");
@@ -547,7 +547,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
         operation: "clone",
         repository: "https://8.8.8.8/org/repo.git",
         args,
-        working_directory: join(tmpdir(), "harpoc-f1-dest"),
+        working_directory: join(tmpdir(), "harpoc-clone-dest"),
       },
       new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
       policy({ command_allowlist: [GIT as string], url_allowlist: ["https://8.8.8.8/*"] }),
@@ -652,7 +652,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
           type: "git",
           operation: "clone",
           repository: "https://8.8.8.8/org/repo.git",
-          working_directory: join(tmpdir(), "harpoc-f1-dest"),
+          working_directory: join(tmpdir(), "harpoc-clone-dest"),
         },
         new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
         policy({ command_allowlist: [GIT as string], url_allowlist: ["https://8.8.8.8/*"] }),
@@ -1735,8 +1735,8 @@ describeGitSsh("GitInjector SSH transport hardening (git + ssh resolvable)", () 
   });
 
   it("hands git a built environment over SSH, not the vault's own", async () => {
-    process.env.HARPOC_T14_GIT_SSH_AMBIENT = "ambient-value";
-    process.env.HARPOC_T14_GIT_SSH_ALLOWED = "allowed-value";
+    process.env.HARPOC_TEST_GIT_SSH_AMBIENT = "ambient-value";
+    process.env.HARPOC_TEST_GIT_SSH_ALLOWED = "allowed-value";
     try {
       const { privateKey: keyPem } = generateKeyPairSync("rsa", {
         modulusLength: 2048,
@@ -1749,14 +1749,14 @@ describeGitSsh("GitInjector SSH transport hardening (git + ssh resolvable)", () 
         policy({
           command_allowlist: [GIT as string],
           host_allowlist: ["github.com"],
-          env_allowlist: ["HARPOC_T14_GIT_SSH_ALLOWED"],
+          env_allowlist: ["HARPOC_TEST_GIT_SSH_ALLOWED"],
         }),
         { ssh: { known_hosts: ["github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA"] } },
       );
 
       const [, , opts] = spawnMock.mock.calls[0] as SpawnCall;
-      expect(opts.env.HARPOC_T14_GIT_SSH_AMBIENT).toBeUndefined();
-      expect(opts.env.HARPOC_T14_GIT_SSH_ALLOWED).toBe("allowed-value");
+      expect(opts.env.HARPOC_TEST_GIT_SSH_AMBIENT).toBeUndefined();
+      expect(opts.env.HARPOC_TEST_GIT_SSH_ALLOWED).toBe("allowed-value");
 
       const expected = new Set([
         "PATH",
@@ -1766,12 +1766,12 @@ describeGitSsh("GitInjector SSH transport hardening (git + ssh resolvable)", () 
         "GIT_TERMINAL_PROMPT",
         "GIT_CONFIG_NOSYSTEM",
         "GIT_CONFIG_GLOBAL",
-        "HARPOC_T14_GIT_SSH_ALLOWED",
+        "HARPOC_TEST_GIT_SSH_ALLOWED",
       ]);
       expect(Object.keys(opts.env).filter((k) => !expected.has(k))).toEqual([]);
     } finally {
-      delete process.env.HARPOC_T14_GIT_SSH_AMBIENT;
-      delete process.env.HARPOC_T14_GIT_SSH_ALLOWED;
+      delete process.env.HARPOC_TEST_GIT_SSH_AMBIENT;
+      delete process.env.HARPOC_TEST_GIT_SSH_ALLOWED;
     }
   });
 

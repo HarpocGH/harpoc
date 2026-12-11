@@ -19,10 +19,12 @@ import {
 import { expectVaultError } from "@harpoc/test-utils";
 import {
   nonReadAuditCount,
+  readAuditCount,
   registerAgents,
   registryOf,
   retainDecryptedValues,
   seedLiveStdioEntry,
+  storeOf,
 } from "./__fixtures__/engine-seams.js";
 import { nameIndex } from "./__fixtures__/name-index-stub.js";
 import { readRow, useOAuthEngine } from "./__fixtures__/oauth-engine.js";
@@ -40,7 +42,6 @@ import { controlledPathDirs, resolveExecutable } from "./injection/allowlist.js"
 import { StdioChildTransport } from "./injection/mcp-stdio-transport.js";
 import { validateHostPort, validateUrl } from "./injection/url-validator.js";
 import type { SecretManager } from "./secrets/secret-manager.js";
-import type { SqliteStore } from "./storage/sqlite-store.js";
 import type { ProxyTarget, SshBootstrapSeam } from "./vault-engine.js";
 import { VaultEngine } from "./vault-engine.js";
 import { isAlive } from "./injection/__fixtures__/spawn-children.js";
@@ -96,7 +97,6 @@ const MCP_TEST_SERVER = mcpTestServer("engine-test-downstream");
 
 interface EngineInternals {
   secretManager: SecretManager;
-  store: SqliteStore;
   auditLogger: AuditLogger;
   kek: Uint8Array | null;
   auditKey: Uint8Array | null;
@@ -157,14 +157,6 @@ describe("a call acts under the state it began with", () => {
   const listKeys = async (): Promise<void> => {
     await engine.listAgentSocketIdentities(agentSocketCaller(CONSUMER), null);
   };
-
-  /** The `vault.read` rows `nonReadAuditCount` leaves out, counted in the engine's store. */
-  function readRowCount(): number {
-    const row = at()
-      .store.db.prepare("SELECT COUNT(*) AS count FROM audit_log WHERE event_type = ?")
-      .get(AuditEventType.VAULT_READ) as { count: number };
-    return row.count;
-  }
 
   async function addSecret(name: string, value: string): Promise<string> {
     await engine.createSecret({
@@ -306,13 +298,13 @@ describe("a call acts under the state it began with", () => {
     it("a lazy expiry after a wipe writes no status without its row", async () => {
       const plainId = await addSecret("plain", randomBytes(18).toString("base64url"));
       grantUse(plainId, "alice");
-      at().store.updateSecret(plainId, { expires_at: Date.now() - 1000 });
+      storeOf(engine).updateSecret(plainId, { expires_at: Date.now() - 1000 });
       wipeDuring(at().secretManager, "resolveHandle", run);
 
       await expectVaultError(() => use(PLAIN), ErrorCode.VAULT_LOCKED);
 
       await engine.unlock("password");
-      expect(at().store.getSecret(plainId)?.status).toBe(SecretStatus.ACTIVE);
+      expect(storeOf(engine).getSecret(plainId)?.status).toBe(SecretStatus.ACTIVE);
       expect(engine.queryAudit({ eventType: AuditEventType.SECRET_EXPIRE })).toStrictEqual([]);
     });
 
@@ -465,13 +457,13 @@ describe("a call acts under the state it began with", () => {
       await arrange(async () => {
         await reunlock();
         count = nonReadAuditCount(engine);
-        reads = readRowCount();
+        reads = readAuditCount(engine);
       });
 
       await expectVaultError(call, ErrorCode.VAULT_LOCKED);
 
       expect(nonReadAuditCount(engine)).toBe(count);
-      expect(readRowCount()).toBe(reads);
+      expect(readAuditCount(engine)).toBe(reads);
       expect(engine.verifyAuditChain().valid).toBe(true);
     });
   });
@@ -491,7 +483,7 @@ describe("a call acts under the state it began with", () => {
 
   it("a lazy expiry through a manager taken before the lock rolls its status back", async () => {
     const plainId = await addSecret("plain", randomBytes(18).toString("base64url"));
-    at().store.updateSecret(plainId, { expires_at: Date.now() - 1000 });
+    storeOf(engine).updateSecret(plainId, { expires_at: Date.now() - 1000 });
     const manager = at().secretManager;
     const secret = await manager.resolveHandle(PLAIN);
     await engine.lock();
@@ -499,7 +491,7 @@ describe("a call acts under the state it began with", () => {
     await expectVaultError(() => manager.assertUsable(secret, PLAIN), ErrorCode.VAULT_LOCKED);
 
     await engine.unlock("password");
-    expect(at().store.getSecret(plainId)?.status).toBe(SecretStatus.ACTIVE);
+    expect(storeOf(engine).getSecret(plainId)?.status).toBe(SecretStatus.ACTIVE);
     expect(engine.queryAudit({ eventType: AuditEventType.SECRET_EXPIRE })).toStrictEqual([]);
   });
 
@@ -830,7 +822,7 @@ describe("a call acts under the state it began with", () => {
       const pending = quiet(use());
       await Promise.race([held.entered(), pending]);
       const kek = at().kek as Uint8Array;
-      vi.spyOn(at().store, "insertAuditEvent").mockImplementation(() => {
+      vi.spyOn(storeOf(engine), "insertAuditEvent").mockImplementation(() => {
         throw new Error("audit unavailable");
       });
 

@@ -7,7 +7,10 @@ import {
 } from "@modelcontextprotocol/server";
 import { serveStdio, StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import type { VaultEngine } from "@harpoc/core";
+import { silenceTokenlessWarning } from "@harpoc/test-utils";
 import { createStdioServerFactory } from "./server.js";
+
+silenceTokenlessWarning();
 
 function makeEngine(): VaultEngine {
   return {

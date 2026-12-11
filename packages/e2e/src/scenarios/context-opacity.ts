@@ -39,7 +39,7 @@ const NONCE = "p4v13";
  * the error too, so certifying OPAQUE over a failed call would be vacuous. The
  * Redis arm, whose `ECHO` returns a caller-chosen string, also fails unless
  * that benign marker survived: blanket redaction would read as OPAQUE too. The
- * §6.4 success-path opacity these arms measure is proven in-process by the
+ * §6.2.9 success-path opacity these arms measure is proven in-process by the
  * integration suite (`v13-posture.test.ts`); these arms drive it end to end,
  * through a real MCP client over Streamable HTTP against the live fleet.
  */

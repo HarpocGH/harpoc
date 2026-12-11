@@ -21,8 +21,8 @@ const KNOWN_HOSTS = {
 const BS = String.fromCharCode(92);
 const SHARE = `${BS}${BS}srv${BS}share${BS}d`;
 
-const AMBIENT = "HARPOC_T3_AMBIENT";
-const NOT_LISTED = "HARPOC_T3_NOT_LISTED";
+const AMBIENT = "HARPOC_TEST_PASSWORD_LOGIN_AMBIENT";
+const NOT_LISTED = "HARPOC_TEST_PASSWORD_LOGIN_NOT_LISTED";
 
 function onPlatform<T>(platform: NodeJS.Platform, run: () => T): T {
   const real = process.platform;

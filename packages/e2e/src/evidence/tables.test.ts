@@ -28,13 +28,7 @@ import type { EvidenceRecord, Expectation, PairedRow } from "../../scripts/table
  * build step, so the generator must be runnable by bare `node` (the
  * generate-fixtures.mjs / run-e2e.mjs precedent). Its TEST has no such
  * constraint — vitest transpiles TypeScript natively — so it is `.ts`, typed
- * against `../../scripts/tables.d.mts`, so it rejoins typecheck.
- * Linting the package is a named follow-up, not done
- * here: `@harpoc/e2e` has no `lint` script at all, so turbo's `lint` task
- * never reaches it regardless of this file's extension; adding one first
- * needs 3 pre-existing `@typescript-eslint/no-dynamic-delete` errors fixed
- * (`demonstration.e2e.test.ts`, `git.e2e.test.ts`, `machinery.test.ts`), or
- * `pnpm lint` goes red repo-wide the moment the script is added.
+ * against `../../scripts/tables.d.mts`, so it rejoins typecheck and the package's `lint`.
  */
 function record(overrides: Partial<EvidenceRecord> = {}): EvidenceRecord {
   return {

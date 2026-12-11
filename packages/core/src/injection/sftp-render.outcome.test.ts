@@ -30,7 +30,7 @@ const CHANGED_KEY = [
   .map((line) => `${line}\r\n`)
   .join("");
 const CONNECTION_REFUSED = "ssh: connect to host 10.0.0.5 port 22: Connection refused\r\n";
-const MARKER = "HARPOC-T9-STREAM-MARKER";
+const MARKER = "HARPOC-STREAM-MARKER";
 
 function listRedaction(list: string[]): (text: string) => string {
   return (text) => redactCaptured(text, list);

@@ -451,7 +451,7 @@ describe("POST /api/v1/secrets/:handle/use — git fetch and ls-remote", () => {
     "89e6c64ea37d3a40c03b05d08ea2c8c39c68944d\tHEAD\n" +
     "89e6c64ea37d3a40c03b05d08ea2c8c39c68944d\trefs/heads/main\n";
 
-  const GIT_B9_ROWS: [string, Record<string, unknown>, Record<string, unknown>][] = [
+  const GIT_FETCH_LS_REMOTE_ROWS: [string, Record<string, unknown>, Record<string, unknown>][] = [
     [
       "fetch: the action with its refspecs reaches useSecret whole and the result returns as data",
       {
@@ -483,7 +483,7 @@ describe("POST /api/v1/secrets/:handle/use — git fetch and ls-remote", () => {
     ],
   ];
 
-  it.each(GIT_B9_ROWS)("%s", async (_title, action, result) => {
+  it.each(GIT_FETCH_LS_REMOTE_ROWS)("%s", async (_title, action, result) => {
     engine.useSecret.mockResolvedValueOnce(result);
     const res = await postUse(action);
     expect(res.status).toBe(200);

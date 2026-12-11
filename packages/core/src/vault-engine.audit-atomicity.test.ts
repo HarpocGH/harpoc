@@ -14,7 +14,12 @@ import {
 } from "@harpoc/shared";
 import type { CallerContext, OAuthProviderConfig } from "@harpoc/shared";
 import { VaultEngine } from "./vault-engine.js";
-import { nonReadAuditCount, registerAgents, registryOf } from "./__fixtures__/engine-seams.js";
+import {
+  nonReadAuditCount,
+  registerAgents,
+  registryOf,
+  storeOf,
+} from "./__fixtures__/engine-seams.js";
 import { expectUnwritten, UNWRITTEN_TEXT } from "./__fixtures__/unwritten-row.js";
 import { STDIO_CONFIG } from "./injection/__fixtures__/mcp-downstream.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
@@ -73,7 +78,7 @@ function providerConfig(overrides?: Partial<OAuthProviderConfig>): OAuthProvider
 }
 
 function liveStore(): SqliteStore {
-  return (engine as unknown as { store: SqliteStore }).store;
+  return storeOf(engine);
 }
 
 function failNextAuditInsert(): void {

@@ -5,7 +5,6 @@ import type { Socket } from "node:net";
 import { TLSSocket } from "node:tls";
 import type { SecureContext } from "node:tls";
 import {
-  ErrorCode,
   PROXY_CONNECT_HOLD_BYTES,
   PROXY_TUNNEL_KEEP_ALIVE_MARGIN_MS,
   VaultError,
@@ -131,15 +130,6 @@ export function connectReply(
     `HTTP/1.1 ${status} ${STATUS_CODES[status] ?? ""}\r\n${lines}` +
     `content-type: application/json\r\ncontent-length: ${Buffer.byteLength(body)}\r\n` +
     `connection: close\r\n\r\n${body}`
-  );
-}
-
-/** The refusal at a cap of `cap` open intercepted tunnels: `retry-after: 1`. */
-export function interceptTunnelLimit(cap: number): VaultError {
-  return new VaultError(
-    ErrorCode.RATE_LIMIT_EXCEEDED,
-    `Intercepted tunnel limit exceeded: ${cap} open tunnels per principal`,
-    { retry_after_ms: 1_000 },
   );
 }
 

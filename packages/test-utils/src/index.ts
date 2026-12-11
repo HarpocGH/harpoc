@@ -25,6 +25,7 @@ export {
 export type { SqlExecHandle } from "./constraint-drops.js";
 export { sqliteErrorCode } from "./sqlite-error-code.js";
 export { silenceAuditLines } from "./silence-audit-lines.js";
+export { silenceTokenlessWarning } from "./silence-tokenless-warning.js";
 export {
   connectInMemoryClient,
   connectModernInMemoryClient,

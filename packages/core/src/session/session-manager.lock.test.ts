@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionFile } from "@harpoc/shared";
 import { expectAbsent } from "@harpoc/test-utils";
 import { SessionManager } from "./session-manager.js";
+import { ioError } from "../__fixtures__/files.js";
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -43,12 +44,6 @@ async function waitOnRealClock(done: () => boolean, budgetMs = 5_000): Promise<v
   while (!done() && realDateNow() < deadline) {
     await new Promise<void>((resolve) => realSetTimeout(resolve, 10));
   }
-}
-
-function ioError(code: string): NodeJS.ErrnoException {
-  const err = new Error(`${code}: injected`) as NodeJS.ErrnoException;
-  err.code = code;
-  return err;
 }
 
 const HELPER_TEXT = "helper-text-marker-3f9c";

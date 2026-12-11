@@ -9,7 +9,7 @@ import { expectVaultError } from "@harpoc/test-utils";
 import type { DecryptedAuditEvent } from "./audit/audit-query.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
-import { nonReadAuditCount, registerAgents } from "./__fixtures__/engine-seams.js";
+import { nonReadAuditCount, registerAgents, storeOf } from "./__fixtures__/engine-seams.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
 /**
@@ -291,7 +291,7 @@ describe("the listing's vault.read row", () => {
   };
 
   function liveStore(): SqliteStore {
-    return (engine as unknown as { store: SqliteStore }).store;
+    return storeOf(engine);
   }
 
   it("a token with two of five grants: one row after the read — count 2, withheld 3, the caller's principal — naming no secret", async () => {

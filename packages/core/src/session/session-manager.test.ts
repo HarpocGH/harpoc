@@ -18,6 +18,7 @@ import type { SessionKeyProtector } from "./session-key-protector.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 const MARKER = "zq-foreign-text-marker";
+const KEY_MATERIAL = Buffer.from("harpoc-session-key-material").toString("base64");
 
 let sessionDir: string;
 let sessionPath: string;
@@ -245,12 +246,11 @@ describe("secure erase", () => {
    * erase actually wrote to disk can be read back without mocking `node:fs`.
    */
   it("overwrites the key material before unlinking", async () => {
-    const marker = Buffer.from("harpoc-t11-session-key-material").toString("base64");
-    const session = makeValidSession({ session_key: marker });
+    const session = makeValidSession({ session_key: KEY_MATERIAL });
     await manager.writeSession(session);
 
     const before = readFileSync(sessionPath);
-    expect(before.toString("utf8")).toContain(marker);
+    expect(before.toString("utf8")).toContain(KEY_MATERIAL);
 
     const inodeAlias = join(sessionDir, "inode-alias");
     linkSync(sessionPath, inodeAlias);
@@ -260,7 +260,7 @@ describe("secure erase", () => {
     expect(existsSync(sessionPath)).toBe(false);
     const after = readFileSync(inodeAlias);
     expect(after.length).toBe(before.length);
-    expectAbsent(after.toString("utf8"), marker);
+    expectAbsent(after.toString("utf8"), KEY_MATERIAL);
     expect(after.toString("binary")).not.toContain("session_key");
     expect(after.equals(before)).toBe(false);
   });

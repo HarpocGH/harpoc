@@ -23,7 +23,7 @@ import { createEgressProxy } from "./proxy.js";
 import type { EgressProxy, ProxyEngine } from "./proxy.js";
 import { SECRET_VALUE, TOKENS, engineDouble } from "./__fixtures__/engine-double.js";
 import type { EngineDouble } from "./__fixtures__/engine-double.js";
-import { stubPlatform } from "./__fixtures__/platform.js";
+import { onPlatform, stubPlatform } from "./__fixtures__/platform.js";
 import {
   PROXY_CLIENT_TIMEOUT_MS,
   proxyRequest,
@@ -542,12 +542,7 @@ describe("the TCP listener's start row and the blind-tunnel specs", () => {
     const created = withSpecs([SPEC]);
     const { port } = await created.listenTcp(0, "127.0.0.1");
 
-    stubPlatform("linux");
-    try {
-      created.trustPeerUid(1001, "a", ["api-key"]);
-    } finally {
-      stubPlatform(REAL_PLATFORM);
-    }
+    onPlatform("linux", () => created.trustPeerUid(1001, "a", ["api-key"]));
 
     expect(double.auditServerStart.mock.calls).toStrictEqual([
       [{ transport: "proxy", tokenless: false, port, host: "127.0.0.1", passConnect: [RECORDED] }],

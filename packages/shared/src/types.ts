@@ -104,7 +104,7 @@ export const PrincipalType = {
 export type PrincipalType = (typeof PrincipalType)[keyof typeof PrincipalType];
 
 /**
- * Principal types a token can be issued to (thesis §4.6 access control).
+ * Principal types a token can be issued to (thesis §4.7 access control).
  * `project` is deliberately absent: a project principal is derived from the
  * token's `project` claim, never issued as an identity of its own.
  */
@@ -375,7 +375,7 @@ export interface VaultApiToken {
 
 /**
  * Access interface a caller's request arrived through — the
- * "through which interface" dimension of the audit trail (thesis §4.3.4).
+ * "through which interface" dimension of the audit trail (thesis §4.2.4).
  * Forensic attribution only; never consulted by policy matching. `cli` marks
  * the token-scoped CLI path (`secret use --token`); a tokenless CLI call
  * remains the trusted local path and carries no interface at all. `proxy`
@@ -394,7 +394,7 @@ export type ProxyTrustedBy = "socket" | "uid";
 
 /**
  * Token-derived caller identity threaded from an interface layer into the
- * engine for per-secret access-policy enforcement (thesis §4.6). An absent
+ * engine for per-secret access-policy enforcement (thesis §4.7). An absent
  * caller marks the trusted local path (tokenless CLI, in-process SDK) —
  * administrative access that is not subject to per-secret policies (thesis
  * §4.7 split).

@@ -59,7 +59,7 @@ export interface CreateMcpServerOptions {
   enableTtyPrompt?: boolean;
   /**
    * Which MCP transport this server serves — stamped on the token-derived
-   * caller for audit attribution ("through which interface", thesis §4.3.4).
+   * caller for audit attribution ("through which interface", thesis §4.2.4).
    * Stdio entry points keep the default; the Streamable HTTP listener passes
    * "mcp-http" per session.
    */

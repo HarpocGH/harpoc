@@ -12,9 +12,10 @@ import type { InMemoryMcpClient, InMemoryToolResult } from "@harpoc/test-utils";
 import { createTestVault, destroyTestVault, registerAgents } from "./helpers/engine-factory.js";
 import type { TestVault } from "./helpers/engine-factory.js";
 
-const VALUE = "m1-typed-into-the-one-time-form";
+const VALUE = "collect-typed-into-the-one-time-form";
+const PASSWORD = "collect-create-secret-value-pw";
 const FORM_HEADERS = { "content-type": "application/x-www-form-urlencoded" };
-const CLIENT_INFO = { name: "m1-client", version: "1.0.0" };
+const CLIENT_INFO = { name: "collect-client", version: "1.0.0" };
 const URL_CHANNEL = { capabilities: { elicitation: { url: {} } } };
 
 type Leg = "legacy" | "modern";
@@ -33,15 +34,25 @@ interface LaunchToken {
 const LAUNCH_TOKENS: LaunchToken[] = [
   {
     label: "an agent token [create]",
-    subject: "m1-agent",
+    subject: "collect-agent",
     principalType: "agent",
     scope: ["create"],
   },
-  { label: "a tool token [create]", subject: "m1-tool", principalType: "tool", scope: ["create"] },
-  { label: "a user token [create]", subject: "m1-user", principalType: "user", scope: ["create"] },
+  {
+    label: "a tool token [create]",
+    subject: "collect-tool",
+    principalType: "tool",
+    scope: ["create"],
+  },
+  {
+    label: "a user token [create]",
+    subject: "collect-user",
+    principalType: "user",
+    scope: ["create"],
+  },
   {
     label: "an agent token [admin]",
-    subject: "m1-admin-agent",
+    subject: "collect-admin-agent",
     principalType: "agent",
     scope: ["admin"],
   },
@@ -94,8 +105,8 @@ describe("create_secret collects the value, then creates the secret", () => {
 
   beforeAll(async () => {
     vault = createTestVault();
-    await vault.engine.initVault("m1-create-secret-value-pw");
-    registerAgents(vault.engine, "m1-agent", "m1-admin-agent");
+    await vault.engine.initVault(PASSWORD);
+    registerAgents(vault.engine, "collect-agent", "collect-admin-agent");
   });
 
   afterAll(async () => {
@@ -156,7 +167,7 @@ describe("create_secret collects the value, then creates the secret", () => {
     async (leg) => {
       const secretName = `${leg}-declined`;
       const handle = `secret://${secretName}`;
-      const token = vault.engine.createToken("m1-agent", ["create"]);
+      const token = vault.engine.createToken("collect-agent", ["create"]);
       const mark = lastAuditId(vault.engine);
       const session = await connect(vault.engine, leg, token);
       let forms: FormLog;
@@ -184,7 +195,7 @@ describe("create_secret collects the value, then creates the secret", () => {
       expect(creates[0]).toMatchObject({
         success: true,
         principal_type: "agent",
-        principal_id: "m1-agent",
+        principal_id: "collect-agent",
       });
       expect(creates[0]?.detail).toEqual({ handle, status: "pending", interface: "mcp" });
     },
@@ -195,7 +206,7 @@ describe("create_secret collects the value, then creates the secret", () => {
     async (leg) => {
       const secretName = `${leg}-taken`;
       await vault.engine.createSecret({ name: secretName, type: SecretType.API_KEY });
-      const token = vault.engine.createToken("m1-agent", ["create"]);
+      const token = vault.engine.createToken("collect-agent", ["create"]);
       const session = await connect(vault.engine, leg, token);
       let forms: FormLog;
       let result: InMemoryToolResult;
@@ -218,7 +229,7 @@ describe("create_secret collects the value, then creates the secret", () => {
     "%s leg: a name taken while the form is open ends DUPLICATE_SECRET after it, the typed bytes zeroed",
     async (leg) => {
       const secretName = `${leg}-taken-while-open`;
-      const token = vault.engine.createToken("m1-agent", ["create"]);
+      const token = vault.engine.createToken("collect-agent", ["create"]);
       const create = vi.spyOn(vault.engine, "createSecret");
       let session: InMemoryMcpClient | undefined;
       let forms: FormLog;
@@ -254,7 +265,7 @@ describe("create_secret collects the value, then creates the secret", () => {
     async (leg, field) => {
       const tooLong = "a".repeat(256);
       const secretName = field === "name" ? tooLong : `${leg}-long-project`;
-      const token = vault.engine.createToken("m1-agent", ["create"]);
+      const token = vault.engine.createToken("collect-agent", ["create"]);
       const mark = lastAuditId(vault.engine);
       const session = await connect(vault.engine, leg, token);
       let forms: FormLog;

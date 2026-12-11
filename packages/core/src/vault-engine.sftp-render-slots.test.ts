@@ -26,6 +26,7 @@ import {
   registryOf,
   seedLiveStdioEntry,
   storeInjectionPolicyBlob,
+  storeOf,
 } from "./__fixtures__/engine-seams.js";
 import {
   preferNativeSsh,
@@ -358,7 +359,7 @@ describeSsh("a slot's secret and policy (4.4)", () => {
       arrange: async () => {
         const id = await plainX();
         stored(id, approved);
-        internals(engine).store.claimBootstrapMark(id, "held", 1_700_000_000_000);
+        storeOf(engine).claimBootstrapMark(id, "held", 1_700_000_000_000);
         internals(engine).bootstrapHolds.set(id, "held");
         return id;
       },
@@ -403,7 +404,7 @@ describeSsh("a slot's secret and policy (4.4)", () => {
 
   it("expired, with its secret.expire row", async () => {
     const id = await plainX();
-    internals(engine).store.updateSecret(id, { expires_at: 1 });
+    storeOf(engine).updateSecret(id, { expires_at: 1 });
 
     await expectSlotRefused(ALICE, X, render("x"));
 
@@ -418,7 +419,7 @@ describeSsh("a slot's secret and policy (4.4)", () => {
   it("a mark nobody holds ends the slot", async () => {
     const id = await plainX();
     stored(id, approved);
-    internals(engine).store.claimBootstrapMark(id, "lost", 1_700_000_000_000);
+    storeOf(engine).claimBootstrapMark(id, "lost", 1_700_000_000_000);
 
     await expectSlotRefused(ALICE, X, render("x"));
 
@@ -435,7 +436,7 @@ describeSsh("a slot's secret and policy (4.4)", () => {
         },
       },
     ]);
-    expect(internals(engine).store.getSecret(id)?.status).toBe(SecretStatus.REVOKED);
+    expect(storeOf(engine).getSecret(id)?.status).toBe(SecretStatus.REVOKED);
     const revokes = engine.queryAudit({ eventType: AuditEventType.SECRET_REVOKE, secretId: id });
     expect(revokes.map((row) => [row.principal_id, row.detail])).toStrictEqual([
       ["alice", { handle: X, reason: "ssh_bootstrap", ...REST }],
@@ -445,7 +446,7 @@ describeSsh("a slot's secret and policy (4.4)", () => {
   it("a slot whose mark transaction fails before its row gets the slot's row", async () => {
     const id = await plainX();
     stored(id, approved);
-    const live = internals(engine).store;
+    const live = storeOf(engine);
     live.claimBootstrapMark(id, "lost", 1_700_000_000_000);
     const read = live.getSecret.bind(live);
     vi.spyOn(live, "getSecret").mockImplementation((secretId) => {
@@ -536,7 +537,7 @@ describeSsh("a slot's secret and policy (4.4)", () => {
           certificatePem: fx("rsa-cert.pem"),
         });
         grant(engine, secretId, "alice", ["use"]);
-        internals(engine).store.updateSecret(secretId, { expires_at: 1 });
+        storeOf(engine).updateSecret(secretId, { expires_at: 1 });
         return secretId;
       },
     },
@@ -556,7 +557,7 @@ describeSsh("a slot's secret and policy (4.4)", () => {
       arrange: async () => {
         const id = await plainX();
         stored(id, { ...approved, command_allowlist: ["ssh"], ssh_bootstrap: BLOCK });
-        internals(engine).store.claimBootstrapMark(id, "held", 1_700_000_000_000);
+        storeOf(engine).claimBootstrapMark(id, "held", 1_700_000_000_000);
         internals(engine).bootstrapHolds.set(id, "held");
         return id;
       },
@@ -570,7 +571,7 @@ describeSsh("a slot's secret and policy (4.4)", () => {
           ...keyPolicy([ENTRY]),
           render: { entries: [ENTRY], approvals: approved.render.approvals },
         });
-        internals(engine).store.claimBootstrapMark(id, "held", 1_700_000_000_000);
+        storeOf(engine).claimBootstrapMark(id, "held", 1_700_000_000_000);
         internals(engine).bootstrapHolds.set(id, "held");
         return id;
       },
@@ -614,7 +615,7 @@ describeSsh("a raw throw inside a slot's judgement", () => {
     {
       at: "the mark's reading",
       inject: () => {
-        const live = internals(engine).store;
+        const live = storeOf(engine);
         const read = live.readBootstrapMark.bind(live);
         vi.spyOn(live, "readBootstrapMark").mockImplementation((secretId) => {
           if (secretId === ids[BOT]) throw new Error("the store failed");
@@ -644,7 +645,7 @@ describeSsh("a raw throw inside a slot's judgement", () => {
 
   it("a raw throw of the mark's terminate after its row leaves the slot that one row", async () => {
     await seedLiveStdioEntry(engine, ids[BOT] as string);
-    internals(engine).store.claimBootstrapMark(ids[BOT] as string, "lost", 1_700_000_000_000);
+    storeOf(engine).claimBootstrapMark(ids[BOT] as string, "lost", 1_700_000_000_000);
     const terminate = vi
       .spyOn(registryOf(engine), "terminate")
       .mockRejectedValue(new Error("the registry failed"));

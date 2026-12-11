@@ -8,7 +8,7 @@ import { expectVaultError } from "@harpoc/test-utils";
 import type { DecryptedAuditEvent } from "./audit/audit-query.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
-import { nonReadAuditCount } from "./__fixtures__/engine-seams.js";
+import { nonReadAuditCount, storeOf } from "./__fixtures__/engine-seams.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -23,7 +23,7 @@ function agent(name: string): CallerContext {
 }
 
 function liveStore(): SqliteStore {
-  return (engine as unknown as { store: SqliteStore }).store;
+  return storeOf(engine);
 }
 
 function failNextAuditInsert(): void {

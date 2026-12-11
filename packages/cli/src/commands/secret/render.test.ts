@@ -38,20 +38,20 @@ const run = buildCli(
 const HOST_KEY_BASE64 = "AAAAC3NzaC1lZDI1NTE5AAAAICn+7qKS67vacwftKjgcrwUlmC2TZ6j0dyFpyO5UDiVx";
 const HOST_KEY = `ssh-ed25519 ${HOST_KEY_BASE64}`;
 const FP_HOST = "SHA256:dngXInM6F9ixKWjZmnsLT+7TH7k+7qKeHsHP6BtaKS8";
-const E1_TEMPLATE = "TOKEN={{secret://bot-token}}\n";
-const E1: RenderEntry = {
+const ENV_TEMPLATE = "TOKEN={{secret://bot-token}}\n";
+const ENV_ENTRY: RenderEntry = {
   name: "env",
   host: "h1.example",
   port: 22,
   user: "deploy",
   path: "/srv/app/.env",
   host_keys: [HOST_KEY],
-  template: E1_TEMPLATE,
+  template: ENV_TEMPLATE,
 };
-/** E1's digest, as core's `render-entry-digest.test.ts` pins it. */
-const D1 = "7c6a834469ef5a6c2a4b422775e89bf38a601de3f618e3615c684734ca914b66";
-/** The digest of E1 with `port: 2222`, as that suite pins it. */
-const D1_PORT_2222 = "82ccb88c2fd441c47e21863af0a40ad41f51795126561d5af3dad3d3ea3f2aaf";
+/** ENV_ENTRY's digest, as core's `render-entry-digest.test.ts` pins it. */
+const ENV_DIGEST = "7c6a834469ef5a6c2a4b422775e89bf38a601de3f618e3615c684734ca914b66";
+/** The digest of ENV_ENTRY with `port: 2222`, as that suite pins it. */
+const ENV_PORT_2222_DIGEST = "82ccb88c2fd441c47e21863af0a40ad41f51795126561d5af3dad3d3ea3f2aaf";
 const B: RenderEntry = {
   name: "other",
   host: "h1.example",
@@ -64,8 +64,8 @@ const B: RenderEntry = {
 const KEY_ID = "0193b1c2-0000-7000-8000-000000000001";
 const OTHER_KEY_ID = "0193b1c2-0000-7000-8000-000000000002";
 const SLOT_ID = "0193b1c2-0000-7000-8000-000000000003";
-const APPROVAL: RenderApproval = { key: KEY_ID, entry: "env", digest: D1 };
-const OTHER_APPROVAL: RenderApproval = { key: OTHER_KEY_ID, entry: "env", digest: D1 };
+const APPROVAL: RenderApproval = { key: KEY_ID, entry: "env", digest: ENV_DIGEST };
+const OTHER_APPROVAL: RenderApproval = { key: OTHER_KEY_ID, entry: "env", digest: ENV_DIGEST };
 
 const STORED: InjectionPolicy = {
   url_allowlist: [],
@@ -190,26 +190,26 @@ const writtenPolicies = (): InjectionPolicy[] =>
 describe("secret render set", () => {
   it("set adds an entry to a key without one and prints its digest", async () => {
     storePolicies({ "secret://k": STORED });
-    await run(setArgs(templateFile(E1_TEMPLATE)));
+    await run(setArgs(templateFile(ENV_TEMPLATE)));
     expect(mockEngine.setInjectionPolicy.mock.calls).toEqual([
       [
         "secret://k",
-        { ...STORED, render: { entries: [E1], approvals: [] } },
+        { ...STORED, render: { entries: [ENV_ENTRY], approvals: [] } },
         { acknowledge_interpreters: false },
         undefined,
       ],
     ]);
-    expect(spies.stdout()).toBe(D1);
+    expect(spies.stdout()).toBe(ENV_DIGEST);
     expect(spies.errorSpy).toHaveBeenLastCalledWith("OK: Render entry set (secret://k)");
   });
 
   it("set writes the key's id to standard error and the digest alone to standard output", async () => {
     storePolicies({ "secret://k": STORED });
-    await run(setArgs(templateFile(E1_TEMPLATE)));
+    await run(setArgs(templateFile(ENV_TEMPLATE)));
     expect(vi.mocked(resolveSecretId).mock.calls).toEqual([
       [mockEngine, "secret://k", undefined, "policy.grant"],
     ]);
-    expect(spies.logSpy.mock.calls).toEqual([[D1]]);
+    expect(spies.logSpy.mock.calls).toEqual([[ENV_DIGEST]]);
     expect(spies.errorSpy.mock.calls).toEqual([
       [`key: ${KEY_ID}`],
       ["OK: Render entry set (secret://k)"],
@@ -217,17 +217,17 @@ describe("secret render set", () => {
   });
 
   it("set replaces the entry of its name in place and leaves the others", async () => {
-    storePolicies({ "secret://k": withEntries(E1, B) });
-    await run(setArgs(templateFile(E1_TEMPLATE), { ...ENTRY_FLAGS, port: "2222" }));
+    storePolicies({ "secret://k": withEntries(ENV_ENTRY, B) });
+    await run(setArgs(templateFile(ENV_TEMPLATE), { ...ENTRY_FLAGS, port: "2222" }));
     expect(writtenPolicies()).toEqual([
-      { ...STORED, render: { entries: [{ ...E1, port: 2222 }, B], approvals: [] } },
+      { ...STORED, render: { entries: [{ ...ENV_ENTRY, port: 2222 }, B], approvals: [] } },
     ]);
   });
 
   it("a replaced entry says that its approvals are void", async () => {
-    storePolicies({ "secret://k": withEntries(E1) });
-    await run(setArgs(templateFile(E1_TEMPLATE), { ...ENTRY_FLAGS, port: "2222" }));
-    expect(spies.logSpy.mock.calls).toEqual([[D1_PORT_2222]]);
+    storePolicies({ "secret://k": withEntries(ENV_ENTRY) });
+    await run(setArgs(templateFile(ENV_TEMPLATE), { ...ENTRY_FLAGS, port: "2222" }));
+    expect(spies.logSpy.mock.calls).toEqual([[ENV_PORT_2222_DIGEST]]);
     expect(spies.errorSpy.mock.calls).toEqual([
       [`key: ${KEY_ID}`],
       [CHANGED_LINE],
@@ -236,10 +236,10 @@ describe("secret render set", () => {
   });
 
   it("a set that changes nothing does not say that approvals are void", async () => {
-    storePolicies({ "secret://k": withEntries(E1) });
-    await run(setArgs(templateFile(E1_TEMPLATE)));
-    expect(writtenPolicies()).toEqual([withEntries(E1)]);
-    expect(spies.logSpy.mock.calls).toEqual([[D1]]);
+    storePolicies({ "secret://k": withEntries(ENV_ENTRY) });
+    await run(setArgs(templateFile(ENV_TEMPLATE)));
+    expect(writtenPolicies()).toEqual([withEntries(ENV_ENTRY)]);
+    expect(spies.logSpy.mock.calls).toEqual([[ENV_DIGEST]]);
     expect(spies.errorSpy.mock.calls).toEqual([
       [`key: ${KEY_ID}`],
       ["OK: Render entry set (secret://k)"],
@@ -290,7 +290,7 @@ describe("secret render set", () => {
       `Error: [SCHEMA_VALIDATION_ERROR] template: ${TEMPLATE_TEXT}`,
     ],
   ])("refused before the vault opens, naming the field: %s", async (_case, flags, text, line) => {
-    await expect(run(setArgs(templateFile(text ?? E1_TEMPLATE), flags))).rejects.toThrow(
+    await expect(run(setArgs(templateFile(text ?? ENV_TEMPLATE), flags))).rejects.toThrow(
       "process.exit",
     );
     expect(spies.errorSpy.mock.calls).toEqual([[line]]);
@@ -353,7 +353,7 @@ describe("secret render set", () => {
   it("a refusal does not echo a pasted key line", async () => {
     await expect(
       run(
-        setArgs(templateFile(E1_TEMPLATE), {
+        setArgs(templateFile(ENV_TEMPLATE), {
           ...ENTRY_FLAGS,
           hostKeys: [`h1.example ${HOST_KEY}`],
         }),
@@ -367,7 +367,7 @@ describe("secret render set", () => {
 
 describe("secret render remove", () => {
   it("remove drops the named entry and nothing else", async () => {
-    storePolicies({ "secret://k": withEntries(E1, B) });
+    storePolicies({ "secret://k": withEntries(ENV_ENTRY, B) });
     await run(["remove", "secret://k", "--entry", "env"]);
     expect(mockEngine.setInjectionPolicy.mock.calls).toEqual([
       ["secret://k", withEntries(B), { acknowledge_interpreters: false }, undefined],
@@ -397,7 +397,7 @@ describe("secret render approve", () => {
   const APPROVE = ["approve", "secret://slot", "--key", "secret://key", "--entry", "env"];
 
   it("approve shows the key's entry, asks, and stores the approval", async () => {
-    storePolicies({ "secret://key": withEntries(E1), "secret://slot": SLOT });
+    storePolicies({ "secret://key": withEntries(ENV_ENTRY), "secret://slot": SLOT });
     mockPromptConfirm.mockResolvedValue(true);
     await run(APPROVE);
     expect(vi.mocked(resolveSecretId).mock.calls).toEqual([
@@ -427,9 +427,9 @@ describe("secret render approve", () => {
       ["path: /srv/app/.env"],
       [`host_key_fingerprints: ${FP_HOST}`],
       ["slots: secret://bot-token"],
-      [`digest: ${D1}`],
+      [`digest: ${ENV_DIGEST}`],
       ["template:"],
-      [E1_TEMPLATE],
+      [ENV_TEMPLATE],
       ["OK: Render approval stored (secret://slot)"],
     ]);
   });
@@ -442,7 +442,7 @@ describe("secret render approve", () => {
 
     it("shows the template's control and format characters escaped, none raw", async () => {
       const bent: RenderEntry = {
-        ...E1,
+        ...ENV_ENTRY,
         path: "/srv/app/\u202Eenv",
         template: "\uFEFFTOKEN={{secret://bot-token}}\r\n\u001b[2KX=\u202Eabc\n",
       };
@@ -464,7 +464,7 @@ describe("secret render approve", () => {
 
     it("shows a backslash doubled", async () => {
       storePolicies({
-        "secret://key": withEntries({ ...E1, template: "DIR=C:\\data\\x1b\n" }),
+        "secret://key": withEntries({ ...ENV_ENTRY, template: "DIR=C:\\data\\x1b\n" }),
         "secret://slot": SLOT,
       });
       await run(APPROVE);
@@ -473,7 +473,7 @@ describe("secret render approve", () => {
 
     it("approve shows a path's space separator as an escape", async () => {
       storePolicies({
-        "secret://key": withEntries({ ...E1, path: "/srv/app/my\u00a0env" }),
+        "secret://key": withEntries({ ...ENV_ENTRY, path: "/srv/app/my\u00a0env" }),
         "secret://slot": SLOT,
       });
       await run(APPROVE);
@@ -484,7 +484,7 @@ describe("secret render approve", () => {
     it("shows a plain template byte for byte", async () => {
       const plain = "# é ü 😀 {} \"quoted\" 'single'\nTOKEN={{secret://bot-token}}\n";
       storePolicies({
-        "secret://key": withEntries({ ...E1, template: plain }),
+        "secret://key": withEntries({ ...ENV_ENTRY, template: plain }),
         "secret://slot": SLOT,
       });
       await run(APPROVE);
@@ -493,7 +493,7 @@ describe("secret render approve", () => {
   });
 
   it("a declined prompt writes nothing", async () => {
-    storePolicies({ "secret://key": withEntries(E1), "secret://slot": SLOT });
+    storePolicies({ "secret://key": withEntries(ENV_ENTRY), "secret://slot": SLOT });
     mockPromptConfirm.mockResolvedValue(false);
     await run(APPROVE);
     expect(spies.errorSpy).toHaveBeenLastCalledWith("Aborted.");
@@ -503,7 +503,7 @@ describe("secret render approve", () => {
 
   it("--digest approves without showing the key's entry, the key read under the caller's grant first", async () => {
     storePolicies({ "secret://key": withEntries(B), "secret://slot": SLOT });
-    await run([...APPROVE, "--digest", D1, "--confirm"]);
+    await run([...APPROVE, "--digest", ENV_DIGEST, "--confirm"]);
     expect(mockEngine.getInjectionPolicy.mock.calls).toEqual([
       ["secret://key", undefined],
       ["secret://slot", undefined],
@@ -513,7 +513,7 @@ describe("secret render approve", () => {
     expect(spies.errorSpy.mock.calls).toEqual([
       [`key: ${KEY_ID}`],
       ["entry: env"],
-      [`digest: ${D1}`],
+      [`digest: ${ENV_DIGEST}`],
       ["OK: Render approval stored (secret://slot)"],
     ]);
   });
@@ -528,7 +528,7 @@ describe("secret render approve", () => {
       "--entry",
       "env",
       "--digest",
-      D1,
+      ENV_DIGEST,
       "--confirm",
     ]);
     expect(resolveSecretId).not.toHaveBeenCalled();
@@ -538,10 +538,10 @@ describe("secret render approve", () => {
 
   it("an approval of the same key and entry is replaced", async () => {
     storePolicies({
-      "secret://key": withEntries(E1),
+      "secret://key": withEntries(ENV_ENTRY),
       "secret://slot": withApprovals(OTHER_APPROVAL, { ...APPROVAL, digest: "0".repeat(64) }),
     });
-    await run([...APPROVE, "--digest", D1, "--confirm"]);
+    await run([...APPROVE, "--digest", ENV_DIGEST, "--confirm"]);
     expect(writtenPolicies()).toEqual([withApprovals(OTHER_APPROVAL, APPROVAL)]);
   });
 
@@ -558,7 +558,7 @@ describe("secret render approve", () => {
     ],
     [
       "both",
-      [...APPROVE, "--key-id", KEY_ID, "--digest", D1],
+      [...APPROVE, "--key-id", KEY_ID, "--digest", ENV_DIGEST],
       "Error: [INVALID_INPUT] --key and --key-id exclude each other",
     ],
     [
@@ -599,11 +599,11 @@ describe("secret render approve", () => {
 
   describe.each<[string, string[]]>([
     ["its entry shown", APPROVE],
-    ["its entry named by --digest", [...APPROVE, "--digest", D1]],
+    ["its entry named by --digest", [...APPROVE, "--digest", ENV_DIGEST]],
   ])("--key, %s", (_case, args) => {
     it("resolves the key's id only after the key's read under the caller's grant", async () => {
       mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["admin", "read"] }));
-      storePolicies({ "secret://key": withEntries(E1), "secret://slot": SLOT });
+      storePolicies({ "secret://key": withEntries(ENV_ENTRY), "secret://slot": SLOT });
       await run([...args, "--confirm", "--token", "jwt-value"]);
       expect(mockEngine.getInjectionPolicy.mock.calls[0]).toEqual(["secret://key", TOKEN_CALLER]);
       expect(vi.mocked(resolveSecretId).mock.calls).toEqual([
@@ -630,7 +630,7 @@ describe("secret render approve", () => {
 
   it("with a token, the key's handle is judged by the token's scope", async () => {
     mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["admin"], project: "a" }));
-    storePolicies({ "secret://b/key": withEntries(E1), "secret://a/slot": SLOT });
+    storePolicies({ "secret://b/key": withEntries(ENV_ENTRY), "secret://a/slot": SLOT });
     await expect(
       run([
         "approve",
@@ -663,7 +663,7 @@ describe("secret render revoke", () => {
 
   it("revoke removes that approval and nothing else", async () => {
     storePolicies({
-      "secret://key": withEntries(E1),
+      "secret://key": withEntries(ENV_ENTRY),
       "secret://slot": withApprovals(OTHER_APPROVAL, APPROVAL),
     });
     await run(REVOKE);
@@ -683,7 +683,7 @@ describe("secret render revoke", () => {
 
   it("revoke of an approval not held writes nothing", async () => {
     storePolicies({
-      "secret://key": withEntries(E1),
+      "secret://key": withEntries(ENV_ENTRY),
       "secret://slot": withApprovals(OTHER_APPROVAL),
     });
     await expect(run(REVOKE)).rejects.toThrow("process.exit");
@@ -695,7 +695,10 @@ describe("secret render revoke", () => {
 
   it("--key resolves the key's id only after the key's read under the caller's grant", async () => {
     mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["admin", "read"] }));
-    storePolicies({ "secret://key": withEntries(E1), "secret://slot": withApprovals(APPROVAL) });
+    storePolicies({
+      "secret://key": withEntries(ENV_ENTRY),
+      "secret://slot": withApprovals(APPROVAL),
+    });
     await run([...REVOKE, "--token", "jwt-value"]);
     expect(mockEngine.getInjectionPolicy.mock.calls[0]).toEqual(["secret://key", TOKEN_CALLER]);
     expect(vi.mocked(resolveSecretId).mock.calls).toEqual([
@@ -756,7 +759,7 @@ describe("secret render revoke", () => {
 });
 
 describe("secret render list", () => {
-  const E1_VIEW = {
+  const ENV_VIEW = {
     name: "env",
     host: "h1.example",
     port: 22,
@@ -764,7 +767,7 @@ describe("secret render list", () => {
     path: "/srv/app/.env",
     host_key_fingerprints: [FP_HOST],
     slots: ["secret://bot-token"],
-    digest: D1,
+    digest: ENV_DIGEST,
   };
   let stdoutWrite: MockInstance;
 
@@ -777,15 +780,15 @@ describe("secret render list", () => {
   });
 
   it("list prints the entries' view and the approvals", async () => {
-    storePolicies({ "secret://k": withEntries(E1) });
+    storePolicies({ "secret://k": withEntries(ENV_ENTRY) });
     await run(["list", "secret://k"]);
     expect(spies.stdout()).toBe(
-      JSON.stringify({ key_id: KEY_ID, entries: [E1_VIEW], approvals: [] }, null, 2),
+      JSON.stringify({ key_id: KEY_ID, entries: [ENV_VIEW], approvals: [] }, null, 2),
     );
   });
 
   it("list names the listed secret's id as key_id, resolved after the read", async () => {
-    storePolicies({ "secret://k": withEntries(E1) });
+    storePolicies({ "secret://k": withEntries(ENV_ENTRY) });
     await run(["list", "secret://k"]);
     expect(vi.mocked(resolveSecretId).mock.calls).toEqual([[mockEngine, "secret://k", undefined]]);
     expect(vi.mocked(resolveSecretId).mock.invocationCallOrder[0] as number).toBeGreaterThan(
@@ -802,7 +805,7 @@ describe("secret render list", () => {
   });
 
   it("list writes a path's space separator as a JSON escape", async () => {
-    storePolicies({ "secret://k": withEntries({ ...E1, path: "/srv/app/my\u00a0env" }) });
+    storePolicies({ "secret://k": withEntries({ ...ENV_ENTRY, path: "/srv/app/my\u00a0env" }) });
     await run(["list", "secret://k"]);
     const printed = spies.stdout();
     expect(spies.logSpy.mock.calls).toHaveLength(1);
@@ -814,9 +817,9 @@ describe("secret render list", () => {
   });
 
   it("list --template prints the template's bytes alone", async () => {
-    storePolicies({ "secret://k": withEntries(B, E1) });
+    storePolicies({ "secret://k": withEntries(B, ENV_ENTRY) });
     await run(["list", "secret://k", "--template", "env"]);
-    expect(stdoutWrite.mock.calls).toEqual([[E1_TEMPLATE]]);
+    expect(stdoutWrite.mock.calls).toEqual([[ENV_TEMPLATE]]);
     expect(spies.logSpy).not.toHaveBeenCalled();
     expect(resolveSecretId).not.toHaveBeenCalled();
 
@@ -835,16 +838,16 @@ describe("secret render list", () => {
   });
 
   describe("the stale mark", () => {
-    const API: RenderEntry = { ...E1, name: "api", port: 2222 };
+    const API: RenderEntry = { ...ENV_ENTRY, name: "api", port: 2222 };
     const CURRENT: RenderApproval = APPROVAL;
-    const CHANGED: RenderApproval = { key: KEY_ID, entry: "api", digest: D1 };
-    const GONE: RenderApproval = { key: KEY_ID, entry: "gone", digest: D1 };
+    const CHANGED: RenderApproval = { key: KEY_ID, entry: "api", digest: ENV_DIGEST };
+    const GONE: RenderApproval = { key: KEY_ID, entry: "gone", digest: ENV_DIGEST };
     const OTHER_KEY: RenderApproval = { key: OTHER_KEY_ID, entry: "api", digest: "0".repeat(64) };
 
     beforeEach(() => {
       storePolicies({
         "secret://slot": withApprovals(CURRENT, CHANGED, GONE, OTHER_KEY),
-        "secret://key": withEntries(E1, API),
+        "secret://key": withEntries(ENV_ENTRY, API),
       });
       vi.mocked(resolveSecretId).mockImplementation(async (_engine, handle) =>
         handle === "secret://key" ? KEY_ID : SLOT_ID,
@@ -869,7 +872,7 @@ describe("secret render list", () => {
         ),
       );
       expect(stdout.includes("h1.example")).toBe(false);
-      expect(stdout.includes(D1_PORT_2222)).toBe(false);
+      expect(stdout.includes(ENV_PORT_2222_DIGEST)).toBe(false);
     });
 
     it("without --key nothing is marked and no read of the key happens", async () => {
@@ -920,7 +923,7 @@ describe("secret render list", () => {
 
 describe("a stored template with an over-long slot", () => {
   const LONG_HANDLE = `secret://${"n".repeat(256)}`;
-  const LONG: RenderEntry = { ...E1, name: "long", template: `{{${LONG_HANDLE}}}` };
+  const LONG: RenderEntry = { ...ENV_ENTRY, name: "long", template: `{{${LONG_HANDLE}}}` };
 
   it("list shows it", async () => {
     storePolicies({ "secret://k": withEntries(LONG) });
@@ -948,7 +951,7 @@ describe("a stored template with an over-long slot", () => {
 
   it("set of another entry is refused before any write", async () => {
     storePolicies({ "secret://k": withEntries(LONG) });
-    await expect(run(setArgs(templateFile(E1_TEMPLATE)))).rejects.toThrow("process.exit");
+    await expect(run(setArgs(templateFile(ENV_TEMPLATE)))).rejects.toThrow("process.exit");
     expect(spies.errorSpy.mock.calls).toEqual([
       [`Error: [SCHEMA_VALIDATION_ERROR] render.entries.0.template: ${TEMPLATE_TEXT}`],
     ]);
@@ -964,7 +967,7 @@ describe("a stored template with an over-long slot", () => {
 
   it("set of its name replaces it", async () => {
     storePolicies({ "secret://k": withEntries(LONG, B) });
-    await run(setArgs(templateFile(E1_TEMPLATE), ENTRY_FLAGS, "long"));
-    expect(writtenPolicies()).toEqual([withEntries({ ...E1, name: "long" }, B)]);
+    await run(setArgs(templateFile(ENV_TEMPLATE), ENTRY_FLAGS, "long"));
+    expect(writtenPolicies()).toEqual([withEntries({ ...ENV_ENTRY, name: "long" }, B)]);
   });
 });

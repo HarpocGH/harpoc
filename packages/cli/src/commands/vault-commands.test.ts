@@ -11,6 +11,8 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,10 +31,18 @@ import {
   createSessionKeyProtector,
   databaseHoldsVault,
 } from "@harpoc/core";
+import { expectAbsent } from "@harpoc/test-utils";
 
 const { mockPromptPassword } = vi.hoisted(() => ({ mockPromptPassword: vi.fn() }));
 
 vi.mock("../utils/prompt.js", () => ({ promptPassword: mockPromptPassword }));
+
+// Core's session manager unlinks through this mock too: @harpoc/core links outside every
+// node_modules, so vitest runs its built files itself.
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, unlinkSync: vi.fn(actual.unlinkSync) };
+});
 
 import { registerInitCommand } from "./init.js";
 import { registerUnlockCommand } from "./unlock.js";
@@ -42,6 +52,8 @@ import { buildCli, spyCli, type CliSpies } from "../__fixtures__/cli-harness.js"
 const PASSWORD = "vault-commands-pw-1";
 const UUID_V7 = /[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/;
 const ERASED = "OK: Vault locked. No session could be loaded; the session file was erased.";
+const LOAD_FAILURE_TEXT = "zq-foreign-load-failure";
+const UNLINK_FAILURE_TEXT = "zq-foreign-unlink-failure";
 const KEYSTORE_BY_DEFAULT =
   createSessionKeyProtector(process.platform, {
     ...process.env,
@@ -87,6 +99,22 @@ async function sealedVault(): Promise<void> {
   await engine.destroy();
 }
 
+/** A vault in `tempDir/other`, left unlocked: the path of its session file. */
+async function otherVaultSession(): Promise<string> {
+  const otherDir = join(tempDir, "other");
+  mkdirSync(otherDir);
+  const other = new VaultEngine({
+    dbPath: join(otherDir, VAULT_DB_NAME),
+    sessionPath: join(otherDir, SESSION_FILE_NAME),
+  });
+  try {
+    await other.initVault(PASSWORD);
+  } finally {
+    await other.destroy();
+  }
+  return join(otherDir, SESSION_FILE_NAME);
+}
+
 /**
  * A rollback-mode database of another application at the vault's path, one table of its own,
  * made through a scratch store's handle: better-sqlite3 stays out of this package.
@@ -119,6 +147,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.mocked(unlinkSync).mockReset();
   spies.restore();
   rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
@@ -433,25 +462,89 @@ describe("harpoc lock", () => {
     expect(existsSync(sessionPath())).toBe(false);
   }, 120_000);
 
+  it.each([
+    ["EIO", "EIO"],
+    [LOAD_FAILURE_TEXT, "unknown error"],
+  ])(
+    "where loadSession throws an error with the code %s, lock warns naming %s and still locks",
+    async (code, named) => {
+      await sealedVault();
+      const load = vi
+        .spyOn(VaultEngine.prototype, "loadSession")
+        .mockRejectedValueOnce(Object.assign(new Error(LOAD_FAILURE_TEXT), { code }));
+      try {
+        await run(["lock"]);
+      } finally {
+        load.mockRestore();
+      }
+      expectAbsent(spies.stderr(), LOAD_FAILURE_TEXT, "stderr");
+      expect(spies.errorSpy.mock.calls).toEqual([
+        [`Warning: the session could not be loaded (${named})`],
+        ["OK: Vault locked. There was no session file."],
+      ]);
+      expect(spies.exitSpy).not.toHaveBeenCalled();
+    },
+    120_000,
+  );
+
   it("over a session file beside no database erases it and creates nothing", async () => {
-    const otherDir = join(tempDir, "other");
-    mkdirSync(otherDir);
-    const other = new VaultEngine({
-      dbPath: join(otherDir, VAULT_DB_NAME),
-      sessionPath: join(otherDir, SESSION_FILE_NAME),
-    });
-    try {
-      await other.initVault(PASSWORD);
-    } finally {
-      await other.destroy();
-    }
+    const session = await otherVaultSession();
     mkdirSync(vaultDir);
-    copyFileSync(join(otherDir, SESSION_FILE_NAME), sessionPath());
+    copyFileSync(session, sessionPath());
     await run(["lock"]);
     expect(spies.exitSpy).not.toHaveBeenCalled();
     expect(spies.errorSpy.mock.calls).toEqual([[ERASED]]);
     expect(existsSync(sessionPath())).toBe(false);
     expect(readdirSync(vaultDir)).toEqual([]);
+  }, 120_000);
+
+  it("over a session file beside no database whose unlink fails, the erase is SESSION_FILE_ERROR naming EACCES, exit 1, the file left", async () => {
+    const session = await otherVaultSession();
+    mkdirSync(vaultDir);
+    copyFileSync(session, sessionPath());
+    const actualUnlink = (await vi.importActual<typeof import("node:fs")>("node:fs")).unlinkSync;
+    vi.mocked(unlinkSync).mockImplementation((path) => {
+      if (path === sessionPath()) {
+        throw Object.assign(new Error(UNLINK_FAILURE_TEXT), { code: "EACCES" });
+      }
+      actualUnlink(path);
+    });
+    try {
+      await expect(run(["lock"])).rejects.toThrow("process.exit");
+    } finally {
+      vi.mocked(unlinkSync).mockImplementation(actualUnlink);
+    }
+    expectAbsent(spies.stderr(), UNLINK_FAILURE_TEXT, "stderr");
+    expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+    expect(spies.errorSpy.mock.calls).toEqual([
+      ["Error: [SESSION_FILE_ERROR] Session file error: Failed to erase session: EACCES"],
+    ]);
+    expect(existsSync(sessionPath())).toBe(true);
+  }, 120_000);
+
+  it("over a session file beside no database whose session lock another holder keeps fresh, lock keeps the file, warns that the lock is held and answers VAULT_NOT_FOUND, exit 1", async () => {
+    const session = await otherVaultSession();
+    mkdirSync(vaultDir);
+    copyFileSync(session, sessionPath());
+    const before = readFileSync(sessionPath());
+    const lockPath = `${sessionPath()}.lock`;
+    mkdirSync(lockPath);
+    const renew = setInterval(() => {
+      const now = new Date();
+      utimesSync(lockPath, now, now);
+    }, 50);
+    try {
+      await expect(run(["lock"])).rejects.toThrow("process.exit");
+    } finally {
+      clearInterval(renew);
+    }
+    expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+    expect(spies.errorSpy.mock.calls).toEqual([
+      [`Warning: keeping the session file: the session lock at ${lockPath} is held`],
+      ["Error: No vault found. Run 'harpoc init' to create one."],
+    ]);
+    expect(readFileSync(sessionPath()).equals(before)).toBe(true);
+    expect(readdirSync(vaultDir).sort()).toEqual([SESSION_FILE_NAME, `${SESSION_FILE_NAME}.lock`]);
   }, 120_000);
 
   /** What stands at the session path: a link's target, a directory's entries, a file's bytes. */
@@ -522,18 +615,7 @@ describe("harpoc lock", () => {
   it.skipIf(process.platform === "win32")(
     "over a symbolic link to a session file in another directory beside no database answers VAULT_NOT_FOUND, exit 1, the link and its target untouched (POSIX: a link to a file needs a privilege on win32)",
     async () => {
-      const otherDir = join(tempDir, "other");
-      mkdirSync(otherDir);
-      const other = new VaultEngine({
-        dbPath: join(otherDir, VAULT_DB_NAME),
-        sessionPath: join(otherDir, SESSION_FILE_NAME),
-      });
-      try {
-        await other.initVault(PASSWORD);
-      } finally {
-        await other.destroy();
-      }
-      const target = join(otherDir, SESSION_FILE_NAME);
+      const target = await otherVaultSession();
       const targetBytes = readFileSync(target);
       mkdirSync(vaultDir);
       symlinkSync(target, sessionPath());

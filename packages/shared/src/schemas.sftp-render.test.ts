@@ -15,7 +15,7 @@ import { renderSchemaIssues } from "./schema-issues.js";
 const HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICn+7qKS67vacwftKjgcrwUlmC2TZ6j0dyFpyO5UDiVx";
 
 /** An entry and its digest, the one core's `render-entry-digest.test.ts` pins. */
-const E1: RenderEntry = {
+const ENV_ENTRY: RenderEntry = {
   name: "env",
   host: "h1.example",
   port: 22,
@@ -24,7 +24,7 @@ const E1: RenderEntry = {
   host_keys: [HOST_KEY],
   template: "TOKEN={{secret://bot-token}}\n",
 };
-const E1_DIGEST = "7c6a834469ef5a6c2a4b422775e89bf38a601de3f618e3615c684734ca914b66";
+const ENV_DIGEST = "7c6a834469ef5a6c2a4b422775e89bf38a601de3f618e3615c684734ca914b66";
 
 const PATH_TEXT =
   "Invalid path: an absolute remote path of at most 4096 bytes without a control or format character, a line or paragraph separator, an empty, '.' or '..' segment or a trailing '/', its last segment at most 200 bytes and not of the render's temporary name form";
@@ -129,13 +129,13 @@ describe("the policy's render field", () => {
   it("the field defaults to no entries and no approvals, a fresh object per parse", () => {
     const first = injectionPolicyInputSchema.parse({});
     expect(first.render).toEqual({ entries: [], approvals: [] });
-    first.render.entries.push(E1);
+    first.render.entries.push(ENV_ENTRY);
     expect(injectionPolicyInputSchema.parse({}).render.entries).toEqual([]);
   });
 
   it("an entry: the port defaults to 22, the keys in their order", () => {
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    const { port: _dropped, ...withoutPort } = E1;
+    const { port: _dropped, ...withoutPort } = ENV_ENTRY;
     const parsed = renderEntryInputSchema.parse(withoutPort);
     expect(parsed.port).toBe(22);
     expect(Object.keys(parsed)).toEqual([
@@ -155,18 +155,18 @@ describe("the policy's render field", () => {
   it.each(["localhost", "127.0.0.1", "db.localhost", "0.0.0.0"])(
     "an entry's host is a plain name or address, no loopback: %j",
     (host) => {
-      expect(refusal(renderEntrySchema, { ...E1, host })).toBe(
+      expect(refusal(renderEntrySchema, { ...ENV_ENTRY, host })).toBe(
         "host: Invalid host: the vault host's own loopback (localhost, 127.0.0.0/8, 0.0.0.0) is no render target",
       );
     },
   );
 
   it("an entry's host is a plain name or address: an IPv4 address in its dotted form alone", () => {
-    expect(refusal(renderEntrySchema, { ...E1, host: "127.1" })).toBe(
+    expect(refusal(renderEntrySchema, { ...ENV_ENTRY, host: "127.1" })).toBe(
       "host: Invalid host: an IPv4 address only as four decimal numbers 0-255 without leading zeros",
     );
-    expect(refusal(renderEntrySchema, { ...E1, host: "h1.example" })).toBe("");
-    expect(refusal(renderEntrySchema, { ...E1, host: "10.0.0.5" })).toBe("");
+    expect(refusal(renderEntrySchema, { ...ENV_ENTRY, host: "h1.example" })).toBe("");
+    expect(refusal(renderEntrySchema, { ...ENV_ENTRY, host: "10.0.0.5" })).toBe("");
   });
 
   it.each([
@@ -181,38 +181,42 @@ describe("the policy's render field", () => {
     "an entry's path holds no format character and no line or paragraph separator: %s",
     (_label, char) => {
       for (const schema of [renderEntrySchema, renderEntryInputSchema]) {
-        expect(refusal(schema, { ...E1, path: `/srv/app/${char}env` })).toBe(`path: ${PATH_TEXT}`);
+        expect(refusal(schema, { ...ENV_ENTRY, path: `/srv/app/${char}env` })).toBe(
+          `path: ${PATH_TEXT}`,
+        );
       }
     },
   );
 
   it("an entry's template keeps its format characters: the refusal is the path's alone", () => {
     const template = "\u{feff}A=\u{202e}{{secret://a}}\u{2028}\u{00ad}\n";
-    expect(renderEntrySchema.parse({ ...E1, template }).template).toBe(template);
+    expect(renderEntrySchema.parse({ ...ENV_ENTRY, template }).template).toBe(template);
   });
 
   it("an entry's path, host keys and template are bounded", () => {
-    expect(refusal(renderEntrySchema, { ...E1, path: "srv" })).toBe(`path: ${PATH_TEXT}`);
-    expect(refusal(renderEntrySchema, { ...E1, host_keys: [] })).toBe(
+    expect(refusal(renderEntrySchema, { ...ENV_ENTRY, path: "srv" })).toBe(`path: ${PATH_TEXT}`);
+    expect(refusal(renderEntrySchema, { ...ENV_ENTRY, host_keys: [] })).toBe(
       "host_keys: Too small: expected array to have >=1 items",
     );
-    expect(refusal(renderEntrySchema, { ...E1, host_keys: Array<string>(9).fill(HOST_KEY) })).toBe(
-      "host_keys: Too big: expected array to have <=8 items",
-    );
-    expect(refusal(renderEntrySchema, { ...E1, host_keys: [`h1.example ${HOST_KEY}`] })).toBe(
+    expect(
+      refusal(renderEntrySchema, { ...ENV_ENTRY, host_keys: Array<string>(9).fill(HOST_KEY) }),
+    ).toBe("host_keys: Too big: expected array to have <=8 items");
+    expect(
+      refusal(renderEntrySchema, { ...ENV_ENTRY, host_keys: [`h1.example ${HOST_KEY}`] }),
+    ).toBe(
       "host_keys.0: Invalid host key: one of ssh-ed25519, ecdsa-sha2-nistp256, ecdsa-sha2-nistp384, ecdsa-sha2-nistp521, ssh-rsa, one space and its base64 key, nothing else",
     );
-    expect(refusal(renderEntrySchema, { ...E1, template: "é".repeat(8192) })).toBe("");
-    expect(refusal(renderEntrySchema, { ...E1, template: "é".repeat(8193) })).toBe(
+    expect(refusal(renderEntrySchema, { ...ENV_ENTRY, template: "é".repeat(8192) })).toBe("");
+    expect(refusal(renderEntrySchema, { ...ENV_ENTRY, template: "é".repeat(8193) })).toBe(
       "template: Invalid template: longer than 16384 bytes",
     );
-    expect(refusal(renderEntrySchema, { ...E1, template: "a\u0000" })).toBe(
+    expect(refusal(renderEntrySchema, { ...ENV_ENTRY, template: "a\u0000" })).toBe(
       "template: Invalid template: a NUL character",
     );
-    expect(refusal(renderEntrySchema, { ...E1, template: "\ud800" })).toBe(
+    expect(refusal(renderEntrySchema, { ...ENV_ENTRY, template: "\ud800" })).toBe(
       "template: Invalid template: not UTF-8 text",
     );
-    expect(refusal(renderEntrySchema, { ...E1, template: "{{secret://a" })).toBe(
+    expect(refusal(renderEntrySchema, { ...ENV_ENTRY, template: "{{secret://a" })).toBe(
       "template: Invalid template: every {{ must open a slot {{secret://name}} or {{secret://project/name}}, at most 16 slots",
     );
   });
@@ -225,7 +229,7 @@ describe("the policy's render field", () => {
       `{{secret://${N256}}}{{secret://${N256}}}`,
     ];
     expect(
-      templates.map((template) => refusal(renderEntryInputSchema, { ...E1, template })),
+      templates.map((template) => refusal(renderEntryInputSchema, { ...ENV_ENTRY, template })),
     ).toEqual(
       templates.map(
         () =>
@@ -233,17 +237,20 @@ describe("the policy's render field", () => {
       ),
     );
     expect(
-      templates.map((template) => renderEntrySchema.safeParse({ ...E1, template }).success),
+      templates.map((template) => renderEntrySchema.safeParse({ ...ENV_ENTRY, template }).success),
     ).toEqual(templates.map(() => true));
     expect(
-      refusal(renderEntryInputSchema, { ...E1, template: `{{secret://${N255}/${N255}}}` }),
+      refusal(renderEntryInputSchema, { ...ENV_ENTRY, template: `{{secret://${N255}/${N255}}}` }),
     ).toBe("");
   });
 
   it("the policy: caps, unique names and pairs, the digest's form, strict", () => {
-    const approval = { key: "sid-1", entry: "env", digest: E1_DIGEST };
+    const approval = { key: "sid-1", entry: "env", digest: ENV_DIGEST };
     const policy = (render: unknown): string => refusal(injectionPolicyInputSchema, { render });
-    const entries = Array.from({ length: 17 }, (_, i) => ({ ...E1, name: `env${String(i)}` }));
+    const entries = Array.from({ length: 17 }, (_, i) => ({
+      ...ENV_ENTRY,
+      name: `env${String(i)}`,
+    }));
     const approvals = Array.from({ length: 33 }, (_, i) => ({
       ...approval,
       key: `sid-${String(i)}`,
@@ -256,7 +263,7 @@ describe("the policy's render field", () => {
     expect(policy({ entries: [], approvals })).toBe(
       "render.approvals: Too big: expected array to have <=32 items",
     );
-    expect(policy({ entries: [E1, E1], approvals: [] })).toBe(
+    expect(policy({ entries: [ENV_ENTRY, ENV_ENTRY], approvals: [] })).toBe(
       "render.entries.1.name: Duplicate entry name",
     );
     expect(policy({ entries: [], approvals: [approval, approval] })).toBe(
@@ -266,7 +273,7 @@ describe("the policy's render field", () => {
     expect(policy({ entries: [], approvals: [{ ...approval, digest: "ABC" }] })).toBe(
       "render.approvals.0.digest: Invalid digest: 64 lowercase hex characters",
     );
-    expect(policy({ entries: [{ ...E1, extra: 1 }], approvals: [] })).toBe(
+    expect(policy({ entries: [{ ...ENV_ENTRY, extra: 1 }], approvals: [] })).toBe(
       'render.entries.0: Unrecognized key: "extra"',
     );
   });

@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCode, VaultError } from "@harpoc/shared";
 import { EphemeralSshAgent } from "./index.js";
+import { ioError } from "../../__fixtures__/files.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -18,13 +19,6 @@ const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "..", "__fixtures
 const KEY_PEM = readFileSync(join(FIXTURES, "ed25519_openssh"), "utf8");
 const AGENT_DIR_UNCREATED =
   "Ephemeral ssh-agent failed: the agent's socket directory could not be created";
-
-function ioError(code: string, path: string): NodeJS.ErrnoException {
-  const err = new Error(`${code}: injected, '${path}'`) as NodeJS.ErrnoException;
-  err.code = code;
-  err.path = path;
-  return err;
-}
 
 beforeEach(() => {
   vi.mocked(mkdtempSync).mockImplementation((prefix, options) => {

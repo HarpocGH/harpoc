@@ -22,6 +22,7 @@ import {
 import { expectAbsent } from "@harpoc/test-utils";
 import { agentSocketAccepts } from "./__fixtures__/agent-socket.js";
 import { serialized } from "./__fixtures__/serialized.js";
+import { ioError } from "../__fixtures__/files.js";
 import { HOST_KEY, KEY_B } from "./__fixtures__/ssh-public-keys.js";
 import { createSftpPeer, sftpFrame } from "./sftp/__fixtures__/sftp-peer.js";
 import type { SftpPeer, SftpPeerSession } from "./sftp/__fixtures__/sftp-peer.js";
@@ -66,9 +67,9 @@ const HOST_KEY_UNREAD = "Vault corrupted: a render host key line does not parse"
 const HOST_KEY_LINE = "Host key verification failed.";
 const HOST_KEY_FAILED = `${HOST_KEY_LINE}\r\n`;
 const CONNECTION_REFUSED = "ssh: connect to host host.example port 2222: Connection refused\r\n";
-const MARKER = "HARPOC-T9-STREAM-MARKER";
-const ALLOWED = "HARPOC_T9_ALLOWED";
-const AMBIENT = "HARPOC_T9_AMBIENT";
+const MARKER = "HARPOC-STREAM-MARKER";
+const ALLOWED = "HARPOC_TEST_RENDER_ALLOWED";
+const AMBIENT = "HARPOC_TEST_RENDER_AMBIENT";
 
 const BASE_RESULT: SpawnCapturedResult = {
   exit_code: 0,
@@ -306,12 +307,6 @@ function notSpawned(run: RenderRun): VaultError {
 
 async function flushTicks(count: number): Promise<void> {
   for (let i = 0; i < count; i++) await new Promise<void>((resolve) => setImmediate(resolve));
-}
-
-function ioError(code: string): NodeJS.ErrnoException {
-  const err = new Error(`${code}: injected`) as NodeJS.ErrnoException;
-  err.code = code;
-  return err;
 }
 
 function failMkdtemp(prefix: string): void {

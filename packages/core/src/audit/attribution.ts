@@ -8,7 +8,7 @@ export interface UseMark {
 
 /**
  * Per-invocation audit attribution threaded from the engine into the
- * injectors' audit writes (thesis §4.3.4 "by whom" / "through which
+ * injectors' audit writes (thesis §4.2.4 "by whom" / "through which
  * interface"). The injectors are engine-constructed singletons sharing one
  * AuditLogger, so attribution travels per call, never as constructor state.
  * Absent attribution marks the trusted local path (CLI, in-process SDK) —
@@ -58,7 +58,7 @@ export function attributionFromCaller(
 /**
  * Interface tag for the encrypted detail of a caller-attributed engine row —
  * the engine's own audit sites stamp the principal columns directly and add
- * only this to their detail ("through which interface", ch4 §4.3.4), with
+ * only this to their detail ("through which interface", ch4 §4.2.4), with
  * `tokenless: true` where the caller carries it and, after it, the way it came
  * in where that is one of the two.
  */
@@ -93,7 +93,7 @@ export function callerColumns(
 /**
  * Merge an attribution into an audit entry: principal, session and peer land
  * in the plaintext columns (covered by the row-chain HMAC), the interface, the
- * tokenless mark and the caller's way in the encrypted detail — ch4 §4.3.4
+ * tokenless mark and the caller's way in the encrypted detail — ch4 §4.2.4
  * keeps the plaintext envelope minimal.
  */
 export function withAttribution(

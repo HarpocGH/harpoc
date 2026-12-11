@@ -1,13 +1,14 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { createServer, request } from "node:http";
-import type { IncomingHttpHeaders, ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import { request } from "node:http";
+import type { IncomingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import { RAW_GET_TIMEOUT_MS, runCli, startCliServerOnFreePort } from "./helpers/spawn-cli.js";
 import type { CliServer } from "./helpers/spawn-cli.js";
+import { startPlainServer } from "./helpers/plain-server.js";
+import type { PlainServer } from "./helpers/plain-server.js";
 import { expectAbsent } from "@harpoc/test-utils";
 
 /**
@@ -27,18 +28,6 @@ interface AuditRow {
   event_type: string;
   success: boolean;
   detail: Record<string, unknown> | null;
-}
-
-interface SeenRequest {
-  method: string;
-  url: string;
-  headers: IncomingHttpHeaders;
-}
-
-interface PlainServer {
-  port: number;
-  requests: SeenRequest[];
-  close(): Promise<void>;
 }
 
 function rawGet(
@@ -63,29 +52,6 @@ function rawGet(
     });
     req.end();
   });
-}
-
-async function startPlainServer(
-  answer: (url: string, res: ServerResponse) => void,
-): Promise<PlainServer> {
-  const requests: SeenRequest[] = [];
-  const server = createServer((req, res) => {
-    requests.push({ method: req.method ?? "GET", url: req.url ?? "/", headers: req.headers });
-    answer(req.url ?? "/", res);
-  });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => resolve());
-  });
-  return {
-    port: (server.address() as AddressInfo).port,
-    requests,
-    close: () =>
-      new Promise<void>((resolve) => {
-        server.close(() => resolve());
-        server.closeAllConnections();
-      }),
-  };
 }
 
 describe("egress proxy, the plain reading end to end (built CLI)", () => {

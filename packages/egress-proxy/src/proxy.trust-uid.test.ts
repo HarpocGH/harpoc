@@ -24,7 +24,7 @@ import type { EgressProxy, EgressProxyOptions, ProxyReported, ProxyServed } from
 import { RefusalBudget } from "./refusal-budget.js";
 import { SECRET_VALUE, TOKENS, engineDouble } from "./__fixtures__/engine-double.js";
 import type { EngineDouble } from "./__fixtures__/engine-double.js";
-import { stubPlatform } from "./__fixtures__/platform.js";
+import { onPlatform } from "./__fixtures__/platform.js";
 import {
   MISSING_ANSWER,
   OVERFLOW_BYTES,
@@ -35,7 +35,12 @@ import {
   rawProxyExchange,
   rawProxyExchangeEnding,
 } from "./__fixtures__/proxy-client.js";
-import { exchangeInTunnel, openEagerTunnel, openTunnel } from "./__fixtures__/tunnel-client.js";
+import {
+  ESTABLISHED,
+  exchangeInTunnel,
+  openEagerTunnel,
+  openTunnel,
+} from "./__fixtures__/tunnel-client.js";
 import {
   CAN_SET_DEFAULT_CA,
   startUpstream,
@@ -43,7 +48,6 @@ import {
 } from "./__fixtures__/upstream-server.js";
 import type { UpstreamFixture } from "./__fixtures__/upstream-server.js";
 
-const REAL_PLATFORM = process.platform;
 const CONSUMER = "agent1";
 const PATTERNS = ["api-key"];
 const UID = 1001;
@@ -144,12 +148,7 @@ function trustOn(
   consumer = CONSUMER,
   uid = UID,
 ): void {
-  stubPlatform(platform);
-  try {
-    proxy.trustPeerUid(uid, consumer, patterns);
-  } finally {
-    stubPlatform(REAL_PLATFORM);
-  }
+  onPlatform(platform, () => proxy.trustPeerUid(uid, consumer, patterns));
 }
 
 function trust(patterns: readonly string[] = PATTERNS, consumer = CONSUMER, uid = UID): void {
@@ -321,7 +320,7 @@ describe("trustPeerUid", () => {
     expect(err.message).toBe("Egress proxy: uid 1001 is already trusted");
     expect(double.auditServerStart).toHaveBeenCalledTimes(2);
     const tunnel = await headerless();
-    expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+    expect(tunnel.established).toBe(ESTABLISHED);
     expect(double.assertProxyConsumer.mock.calls).toEqual([[TRUSTED]]);
     tunnel.socket?.destroy();
   });
@@ -333,7 +332,7 @@ describe("a CONNECT on the TCP listener where a uid is declared", () => {
     trust();
 
     const tunnel = await headerless();
-    expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+    expect(tunnel.established).toBe(ESTABLISHED);
     expect(lookup).toHaveBeenCalledTimes(1);
     expect(double.assertProxyConsumer.mock.calls).toEqual([[TRUSTED]]);
 
@@ -358,7 +357,7 @@ describe("a CONNECT on the TCP listener where a uid is declared", () => {
     await startProxy();
     trust();
     const tunnel = await headerless();
-    expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+    expect(tunnel.established).toBe(ESTABLISHED);
 
     const answer = await exchangeInTunnel(tunnel.socket as TLSSocket, inTunnel());
 
@@ -517,7 +516,7 @@ describe("a CONNECT on the TCP listener where a uid is declared", () => {
     trust();
 
     const tunnel = await headerless([`Proxy-Authorization: Bearer ${TOKENS.use}`]);
-    expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+    expect(tunnel.established).toBe(ESTABLISHED);
     const answer = await exchangeInTunnel(tunnel.socket as TLSSocket, inTunnel());
 
     expect(answer.startsWith("HTTP/1.1 200 ")).toBe(true);
@@ -564,7 +563,7 @@ describe("a CONNECT on proxy.sock where a uid is declared", () => {
         const onTcp = await headerless();
         onTcp.socket?.destroy();
 
-        expect(onTcp.established.split("\r\n")[0]).toBe("HTTP/1.1 200 Connection Established");
+        expect(onTcp.established.split("\r\n")[0]).toBe(ESTABLISHED);
         expect(lookup).toHaveBeenCalledTimes(1);
       } finally {
         await proxy.close();
@@ -660,7 +659,7 @@ describe("a header-less CONNECT from a uid no spec names: the missing credential
     ["uid 1001", UID, UID],
     ["no uid (the key null)", undefined, null],
   ])(
-    "whose lookup names %s is reported with it and its target at 0 ms, with nothing beside its code 30 s later, with both again at exactly PROXY_UNTRUSTED_UID_REPORT_MS under a faked clock; each the missing credential's 407 byte for byte, no row, no charge (review focus 4)",
+    "whose lookup names %s is reported with it and its target at 0 ms, with nothing beside its code 30 s later, with both again at exactly PROXY_UNTRUSTED_UID_REPORT_MS under a faked clock; each the missing credential's 407 byte for byte, no row, no charge",
     async (_title, answered, uid) => {
       vi.useFakeTimers({ toFake: ["performance"] });
       lookup.mockResolvedValue(answered);
@@ -685,7 +684,7 @@ describe("a header-less CONNECT from a uid no spec names: the missing credential
     },
   );
 
-  it("64 keys in one minute, null among them, are each reported once and a sixty-fifth uid with nothing beside its code; in the next minute the sixty-fifth and a key of the last minute are reported again, under a faked clock; each the missing credential's 407 byte for byte, no row, no charge (review focus 4)", async () => {
+  it("64 keys in one minute, null among them, are each reported once and a sixty-fifth uid with nothing beside its code; in the next minute the sixty-fifth and a key of the last minute are reported again, under a faked clock; each the missing credential's 407 byte for byte, no row, no charge", async () => {
     vi.useFakeTimers({ toFake: ["performance"] });
     const numbered = Array.from(
       { length: MAX_PROXY_UNTRUSTED_UID_REPORTS - 1 },
@@ -849,7 +848,7 @@ describe("the engine's gate on the uid's tunnel", () => {
     await startProxy();
     trust();
     const tunnel = await headerless();
-    expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+    expect(tunnel.established).toBe(ESTABLISHED);
     double.assertProxyConsumer.mockImplementation(() => {
       throw VaultError.agentInactive(CONSUMER);
     });
@@ -871,7 +870,7 @@ describe("the engine's gate on the uid's tunnel", () => {
     await startProxy();
     trust();
     const tunnel = await headerless();
-    expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+    expect(tunnel.established).toBe(ESTABLISHED);
 
     const answer = await exchangeInTunnel(
       tunnel.socket as TLSSocket,
@@ -934,7 +933,7 @@ describe("the engine's gate on the uid's tunnel", () => {
   );
 });
 
-describe("the client's bytes and its end while the lookup is held (review focus 1 and 2)", () => {
+describe("the client's bytes and its end while the lookup is held", () => {
   it("a client that writes its TLS hello in the CONNECT's own write, the lookup held for 50 ms: the handshake completes and the tunnel serves", async () => {
     lookup.mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve(UID), 50)));
     await startProxy();
@@ -946,7 +945,7 @@ describe("the client's bytes and its end while the lookup is held (review focus 
       fields: [],
       ca: CA.rootPem,
     });
-    expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+    expect(tunnel.established).toBe(ESTABLISHED);
     const answer = await exchangeInTunnel(tunnel.socket as TLSSocket, inTunnel());
 
     expect(answer.startsWith("HTTP/1.1 200 ")).toBe(true);
@@ -980,7 +979,7 @@ describe("the client's bytes and its end while the lookup is held (review focus 
       ca: CA.rootPem,
       helloAfter: lookedUp,
     });
-    expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+    expect(tunnel.established).toBe(ESTABLISHED);
     expect(atRelease).toBeGreaterThan(atCall);
     const answer = await exchangeInTunnel(tunnel.socket as TLSSocket, inTunnel());
 
@@ -1005,7 +1004,7 @@ describe("the client's bytes and its end while the lookup is held (review focus 
       ca: CA.rootPem,
       helloAfter: held.reading,
     });
-    expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+    expect(tunnel.established).toBe(ESTABLISHED);
     expect(grew).toBe(true);
     const answer = await exchangeInTunnel(tunnel.socket as TLSSocket, inTunnel());
 
@@ -1037,7 +1036,7 @@ describe("the client's bytes and its end while the lookup is held (review focus 
       expect(answer.includes("200 Connection Established")).toBe(false);
       expect(double.assertProxyConsumer).not.toHaveBeenCalled();
       const next = await headerless([`Proxy-Authorization: Bearer ${TOKENS.use}`]);
-      expect(next.established).toBe("HTTP/1.1 200 Connection Established");
+      expect(next.established).toBe(ESTABLISHED);
       next.socket?.destroy();
     },
   );
@@ -1060,7 +1059,7 @@ describe("the client's bytes and its end while the lookup is held (review focus 
     expect(double.auditProxyRefusal).not.toHaveBeenCalled();
     expect(errors).toEqual([]);
     const next = await headerless([`Proxy-Authorization: Bearer ${TOKENS.use}`]);
-    expect(next.established).toBe("HTTP/1.1 200 Connection Established");
+    expect(next.established).toBe(ESTABLISHED);
     next.socket?.destroy();
   });
 
@@ -1112,7 +1111,7 @@ describe("the client's bytes and its end while the lookup is held (review focus 
       expect(double.assertProxyConsumer).not.toHaveBeenCalled();
       expect(errors).toEqual([]);
       const next = await headerless([`Proxy-Authorization: Bearer ${TOKENS.use}`]);
-      expect(next.established).toBe("HTTP/1.1 200 Connection Established");
+      expect(next.established).toBe(ESTABLISHED);
       next.socket?.destroy();
     },
   );

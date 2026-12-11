@@ -74,8 +74,8 @@ function destroyOnError(this: Socket): void {
  * `PROXY_PASS_DIAL_STAGGER_MS` without a connection. The first to connect is
  * kept, its one `error` listener destroying it, and every other attempt
  * destroyed; where all fail, the dial fails with the class of the last
- * address's failure. A client that closes or half-closes meanwhile ends every
- * attempt.
+ * address's failure; handed none, it fails at once, with no class. A client
+ * that closes or half-closes meanwhile ends every attempt.
  */
 export function dialPass(
   addresses: readonly string[],
@@ -85,6 +85,7 @@ export function dialPass(
   connect: (address: string, port: number) => Socket = connectPass,
 ): Promise<PassDial> {
   const candidates = addresses.slice(0, MAX_PROXY_PASS_DIAL_ADDRESSES);
+  if (candidates.length === 0) return Promise.resolve({ failed: undefined });
   return new Promise((resolve) => {
     const attempts: Socket[] = [];
     let failures = 0;
@@ -140,15 +141,6 @@ export function dialPass(
     client.once("end", left);
     start();
   });
-}
-
-/** The refusal at a cap of `cap` open tunnels: `retry-after: 1`. */
-export function passTunnelLimit(cap: number): VaultError {
-  return new VaultError(
-    ErrorCode.RATE_LIMIT_EXCEEDED,
-    `Blind tunnel limit exceeded: ${cap} open tunnels per principal`,
-    { retry_after_ms: 1_000 },
-  );
 }
 
 export interface PassTunnels {

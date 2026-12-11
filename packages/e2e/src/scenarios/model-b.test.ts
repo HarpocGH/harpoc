@@ -6,18 +6,19 @@ import {
   loadExpectations,
   validateExpectationSet,
 } from "../evidence/preregistration.js";
-import { consumerPaths } from "../harness/two-identity.js";
+import { PROCESS_MARKER, consumerPaths } from "../harness/two-identity.js";
 import {
   CONTAINER_CLIENT,
   MODEL_B_DOCKER_IMAGE,
   MODEL_B_SCENARIOS,
   dockerRunArgs,
+  sshArgs,
 } from "./model-b.js";
 import { expectAbsent } from "@harpoc/test-utils";
 
 /**
  * The contract's scenario ids, as a literal: a list derived from the
- * table would shrink with it (the `PHASE4_SCENARIOS` lesson).
+ * table would shrink with it (the `OWNED_SCENARIOS` lesson).
  */
 const CONTRACT_IDS = [
   "b-two-uid-environ",
@@ -102,18 +103,19 @@ describe("the model-B scenario table and its pre-registration", () => {
   });
 });
 
+const DOCKER_TOKEN = "fixture-token-docker";
+
 /**
  * The docker row's container sees the consumer directory
  * read-only at its own path and the token file's path, never the token.
  */
 describe("the docker row's container", () => {
   it("mounts the consumer directory read-only at its own path and passes the token's path, never the token", () => {
-    const token = "fixture-token-b6-docker";
     const argv = dockerRunArgs(
       {
         consumer: consumerPaths("/run/harpoc", "agent"),
         placeholders: { apiKey: "harpoc:api-key" },
-        agentEnv: { HARPOC_PROXY_BASE: "http://127.0.0.1:3128/", HARPOC_PROXY_TOKEN: token },
+        agentEnv: { HARPOC_PROXY_BASE: "http://127.0.0.1:3128/", HARPOC_PROXY_TOKEN: DOCKER_TOKEN },
         echo: { port: 41003 },
       },
       "1002",
@@ -140,6 +142,34 @@ describe("the docker row's container", () => {
       from = at + run.length;
     }
     expect(CONTAINER_CLIENT.includes("process.env.HARPOC_PROXY_TOKEN_FILE")).toBe(true);
-    for (const part of argv) expectAbsent(part, token, "an argument");
+    for (const part of argv) expectAbsent(part, DOCKER_TOKEN, "an argument");
+  });
+});
+
+describe("the agent's ssh", () => {
+  const d = {
+    agentFiles: {
+      knownHosts: "/tmp/model-b-agent/known_hosts",
+      globalKnownHosts: "/tmp/model-b-agent/global_known_hosts",
+      identity: "/tmp/model-b-agent/id_ed25519",
+    },
+    sshServer: { port: 2222 },
+  };
+
+  it("hardens ssh with core's list, the known-hosts paths quoted and the deployment's empty global file, never GlobalKnownHostsFile=none", () => {
+    const args = sshArgs(d);
+    expect(args.slice(0, 2)).toEqual(["-F", "none"]);
+    expect(args).toContain("StrictHostKeyChecking=yes");
+    expect(args).toContain('UserKnownHostsFile="/tmp/model-b-agent/known_hosts"');
+    expect(args).toContain('GlobalKnownHostsFile="/tmp/model-b-agent/global_known_hosts"');
+    expect(args.includes("GlobalKnownHostsFile=none")).toBe(false);
+    expect(args).toContain("IdentitiesOnly=yes");
+    expect(args[args.indexOf("-i") + 1]).toBe("/tmp/model-b-agent/id_ed25519");
+    expect(args).toContain("BatchMode=yes");
+    expect(args).toContain("PasswordAuthentication=no");
+    expect(args).toContain("ConnectTimeout=15");
+    expect(args[args.indexOf("-p") + 1]).toBe("2222");
+    expect(args[args.indexOf("-l") + 1]).toBe(PROCESS_MARKER);
+    expect(args.slice(-3)).toEqual(["--", "127.0.0.1", "true"]);
   });
 });

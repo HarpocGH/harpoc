@@ -2,16 +2,15 @@ import type { TLSSocket } from "node:tls";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCa } from "@harpoc/cert-manager";
 import { ErrorCode, TokenPrincipalType, VaultError } from "@harpoc/shared";
-import type { VaultApiToken } from "@harpoc/shared";
 import type { ProxyCaOptions } from "./ca.js";
 import type { EgressProxy, ProxyReported } from "./proxy.js";
 import { createEgressProxy } from "./proxy.js";
 import { RefusalBudget, refusalBudgetKey } from "./refusal-budget.js";
-import { TOKENS, engineDouble } from "./__fixtures__/engine-double.js";
+import { TOKENS, engineDouble, verifyAs } from "./__fixtures__/engine-double.js";
 import type { EngineDouble } from "./__fixtures__/engine-double.js";
 import { proxyRequest } from "./__fixtures__/proxy-client.js";
 import type { ProxyReply } from "./__fixtures__/proxy-client.js";
-import { exchangeInTunnel, openTunnel } from "./__fixtures__/tunnel-client.js";
+import { ESTABLISHED, exchangeInTunnel, openTunnel } from "./__fixtures__/tunnel-client.js";
 import type { TunnelOpen } from "./__fixtures__/tunnel-client.js";
 import { deadPort, startUpstream } from "./__fixtures__/upstream-server.js";
 import type { UpstreamFixture } from "./__fixtures__/upstream-server.js";
@@ -189,7 +188,7 @@ describe("the refusal budget — checked after authentication, charged by every 
 
   it("a spent principal gets 429 on a request inside a tunnel opened before the trip", async () => {
     const tunnel = await connectTo(`127.0.0.1:${upstream.port}`);
-    expect(tunnel.established).toBe("HTTP/1.1 200 Connection Established");
+    expect(tunnel.established).toBe(ESTABLISHED);
     await spend();
 
     const answer = await exchangeInTunnel(
@@ -311,10 +310,7 @@ describe("the refusal budget — checked after authentication, charged by every 
   });
 
   it("another principal is served while one is spent", async () => {
-    const verify = double.verifyToken.getMockImplementation() as (token: string) => VaultApiToken;
-    double.verifyToken.mockImplementation((token) =>
-      token === OTHER_TOKEN ? { ...verify(TOKENS.use), sub: "agent-b" } : verify(token),
-    );
+    verifyAs(double, OTHER_TOKEN, { sub: "agent-b" });
     await spend();
 
     const other = await brokered("gh-pat", OTHER_TOKEN);
@@ -384,10 +380,7 @@ describe("the refusal budget — a spent principal's 429 names the seconds to it
   it("inside a tunnel: retry-after 59 one second in, 1 in its last 200 ms", async () => {
     const authority = `127.0.0.1:${upstream.port}`;
     const tunnels = [await connectTo(authority), await connectTo(authority)];
-    expect(tunnels.map(statusLine)).toEqual([
-      "HTTP/1.1 200 Connection Established",
-      "HTTP/1.1 200 Connection Established",
-    ]);
+    expect(tunnels.map(statusLine)).toEqual([ESTABLISHED, ESTABLISHED]);
     await spend();
     const request = `GET /user HTTP/1.1\r\nHost: ${authority}\r\nAuthorization: Bearer harpoc:gh-pat\r\nConnection: close\r\n\r\n`;
 

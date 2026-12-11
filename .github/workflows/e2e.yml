@@ -315,7 +315,7 @@ jobs:
           $vaultDir = Join-Path $base 'vault'
           $sealedKey = Join-Path $vaultDir 'unlock.key.dpapi'
           $temp = Join-Path $env:SystemRoot 'Temp'
-          $smokePassword = 'b7-smoke-master-password'
+          $smokePassword = 'smoke-master-password'
           $system32 = Join-Path $env:SystemRoot 'System32'
           $taskLog = 'Microsoft-Windows-TaskScheduler/Operational'
           $logonAudit = '/subcategory:{0CCE9215-69AE-11D9-BED3-505054503030}'

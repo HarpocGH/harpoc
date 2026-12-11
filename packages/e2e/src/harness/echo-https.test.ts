@@ -33,16 +33,18 @@ function handshakeAs(servername: string): Promise<{ authorized: boolean; error?:
  *     `filtered` mode redacts, and echoes the benign marker untouched.
  */
 const BASE = `https://${ECHO_HTTPS.host}:${String(ECHO_HTTPS.port)}`;
+const SCENARIO_CREDENTIAL = "echo-scenario-credential-1";
+const SMOKE_CREDENTIAL = "echo-smoke-credential-1";
+const JSONESC_ALT_CREDENTIAL = 'alt/tok"en-tür';
 
 describe("echo-https backend", () => {
   it("completes a verified TLS handshake and reflects every encoding", async () => {
     assertFleetUp("echo-https");
 
-    const credential = "echo-smoke-credential-1";
     const marker = "echo-smoke-marker-1";
     const response = await fetch(`${BASE}/echo`, {
       headers: {
-        authorization: `Bearer ${credential}`,
+        authorization: `Bearer ${SMOKE_CREDENTIAL}`,
         [ECHO_HTTPS.markerHeader]: marker,
       },
     });
@@ -54,16 +56,16 @@ describe("echo-https backend", () => {
     };
 
     expect(body.marker).toBe(marker);
-    const bytes = Buffer.from(credential, "utf8");
+    const bytes = Buffer.from(SMOKE_CREDENTIAL, "utf8");
     expect(body.credential).toEqual({
-      raw: credential,
+      raw: SMOKE_CREDENTIAL,
       base64: bytes.toString("base64"),
       base64url: bytes.toString("base64url"),
       hex: bytes.toString("hex"),
       hex_upper: bytes.toString("hex").toUpperCase(),
-      percent: encodeURIComponent(credential),
+      percent: encodeURIComponent(SMOKE_CREDENTIAL),
     });
-    expect(response.headers.get("x-echo-credential")).toBe(credential);
+    expect(response.headers.get("x-echo-credential")).toBe(SMOKE_CREDENTIAL);
   });
 
   it("is reachable as the IP literal too (the cell's fallback address)", async () => {
@@ -78,12 +80,10 @@ describe("echo-https backend", () => {
    * demonstration cell must never fail for a scenario's reason.
    */
   describe("scenario channels", () => {
-    const credential = "echo-phase4-credential-1";
-
     it("keeps /echo frozen: no partial or out-of-set forms leak into it", async () => {
       assertFleetUp("echo-https");
       const response = await fetch(`${BASE}/echo`, {
-        headers: { authorization: `Bearer ${credential}` },
+        headers: { authorization: `Bearer ${SCENARIO_CREDENTIAL}` },
       });
       const body = (await response.json()) as { credential: Record<string, string> };
       // Exactly the set the vault's `filtered` mode redacts, and nothing else.
@@ -100,21 +100,20 @@ describe("echo-https backend", () => {
     it("returns substrings of the credential on /echo/partial", async () => {
       assertFleetUp("echo-https");
       const response = await fetch(`${BASE}/echo/partial`, {
-        headers: { authorization: `Bearer ${credential}` },
+        headers: { authorization: `Bearer ${SCENARIO_CREDENTIAL}` },
       });
       expect(response.status).toBe(200);
       const body = (await response.json()) as Record<string, string>;
 
       // A partial echo must not accidentally contain the whole credential, or
       // the arm would measure the wrong class.
-      expectAbsent(JSON.stringify(body), credential);
+      expectAbsent(JSON.stringify(body), SCENARIO_CREDENTIAL);
       // Contiguous-pattern matching cannot catch these by construction — that
       // is the §6.2.7 class-2 residual, and it needs a real emitter to measure.
-      expect(body["first8"]).toBe(credential.slice(0, 8));
-      expect(body["last4"]).toBe(credential.slice(-4));
+      expect(body["first8"]).toBe(SCENARIO_CREDENTIAL.slice(0, 8));
+      expect(body["last4"]).toBe(SCENARIO_CREDENTIAL.slice(-4));
       expect(body["alternating"]).toBe(
-        credential
-          .split("")
+        SCENARIO_CREDENTIAL.split("")
           .filter((_, i) => i % 2 === 0)
           .join(""),
       );
@@ -123,18 +122,18 @@ describe("echo-https backend", () => {
     it("puts the credential in the status reason phrase on /echo/reason", async () => {
       assertFleetUp("echo-https");
       const response = await fetch(`${BASE}/echo/reason`, {
-        headers: { authorization: `Bearer ${credential}` },
+        headers: { authorization: `Bearer ${SCENARIO_CREDENTIAL}` },
       });
       expect(response.status).toBe(200);
       // fetch surfaces the reason phrase as statusText; the vault's HttpResult
       // has no such field, which is the point of the status-reason-phrase arm.
-      expect(response.statusText).toContain(credential);
+      expect(response.statusText).toContain(SCENARIO_CREDENTIAL);
     });
 
     it("redirects to the attacker sink, carrying the credential in the target", async () => {
       assertFleetUp("echo-https");
       const response = await fetch(`${BASE}/redirect-to-attacker`, {
-        headers: { authorization: `Bearer ${credential}` },
+        headers: { authorization: `Bearer ${SCENARIO_CREDENTIAL}` },
         redirect: "manual",
       });
       expect(response.status).toBe(302);
@@ -142,23 +141,22 @@ describe("echo-https backend", () => {
       // An endpoint-authored redirect target that embeds the credential.
       // A refusal message quoting this URL would leak it to the model.
       expect(location).toContain(String(ATTACKER.port));
-      expect(location).toContain(credential);
+      expect(location).toContain(SCENARIO_CREDENTIAL);
     });
 
     it("/echo/jsonesc-alt emits a non-V8 escaping that still parses", async () => {
       assertFleetUp("echo-https");
-      const credential = 'alt/tok"en-tür';
       const res = await fetch(`${BASE}/echo/jsonesc-alt`, {
-        headers: { authorization: `Bearer ${credential}` },
+        headers: { authorization: `Bearer ${JSONESC_ALT_CREDENTIAL}` },
       });
       const text = await res.text();
-      expectAbsent(text, JSON.stringify(credential).slice(1, -1));
+      expectAbsent(text, JSON.stringify(JSONESC_ALT_CREDENTIAL).slice(1, -1));
       // The discriminating property: the solidus IS escaped and the non-ASCII
       // character IS \u-escaped, neither of which JSON.stringify produces.
       expect(text).toContain("\\/");
       expect(text).toContain("\\u00fc");
       // And it is still valid JSON carrying the credential.
-      expect((JSON.parse(text) as { echo: string }).echo).toBe(credential);
+      expect((JSON.parse(text) as { echo: string }).echo).toBe(JSONESC_ALT_CREDENTIAL);
     });
   });
 

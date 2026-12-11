@@ -504,7 +504,7 @@ describe("agent governance end to end", () => {
   // (6) an admin-scoped user token is exempt from the per-secret gate
   // -------------------------------------------------------------------------
   describe("an admin-scoped user token is exempt from the per-secret gate", () => {
-    const handle = "r7-gated";
+    const handle = "exempt-gated";
     let userAdminToken: string;
     let agentAdminToken: string;
 
@@ -527,12 +527,12 @@ describe("agent governance end to end", () => {
 
     beforeAll(async () => {
       const secretId = await createSecret(handle);
-      registerAgents(vault.engine, "r7-cell", "r7-admin");
+      registerAgents(vault.engine, "exempt-cell", "exempt-admin");
       // Trusted local path (no caller): the secret is gated before any token
       // touches it, so what the assertions below observe is the exemption and
       // not a first-cell-on-an-ungated-secret pass.
       const gated = vault.engine.setAgentPermissions(
-        "r7-cell",
+        "exempt-cell",
         secretId,
         ["read"],
         undefined,
@@ -543,16 +543,16 @@ describe("agent governance end to end", () => {
       userAdminToken = vault.engine.createToken("web-ui", ["admin"], 60_000, {
         principalType: "user",
       });
-      agentAdminToken = vault.engine.createToken("r7-admin", ["admin"]);
+      agentAdminToken = vault.engine.createToken("exempt-admin", ["admin"]);
     });
 
     it("writes a matrix cell on the gated secret it holds no grant on (was 403)", async () => {
-      const res = await setCell("r7-cell", ["read", "use"], userAdminToken);
+      const res = await setCell("exempt-cell", ["read", "use"], userAdminToken);
       expect(res.status).toBe(200);
       const flip = (await bodyOf<DataBody<MatrixResult>>(res)).data;
       expect(flip.gated_before).toBe(true);
       expect(flip.gated_after).toBe(true);
-      expect(flip.policy?.principal_id).toBe("r7-cell");
+      expect(flip.policy?.principal_id).toBe("exempt-cell");
       expect([...(flip.policy?.permissions ?? [])].sort()).toEqual(["read", "use"]);
     });
 
@@ -561,9 +561,9 @@ describe("agent governance end to end", () => {
     });
 
     it("leaves an agent-typed admin token refused and blind — gating is unchanged", async () => {
-      const before = vault.engine.listAgentPolicies("r7-cell");
+      const before = vault.engine.listAgentPolicies("exempt-cell");
 
-      const refused = await setCell("r7-cell", ["read"], agentAdminToken);
+      const refused = await setCell("exempt-cell", ["read"], agentAdminToken);
       expect(refused.status).toBe(403);
       const failure = await bodyOf<ErrorBody>(refused);
       expect(failure.error).toBe(ErrorCode.ACCESS_DENIED);
@@ -576,7 +576,7 @@ describe("agent governance end to end", () => {
 
       // The refusal wrote nothing — compared against this test's own snapshot, so
       // it does not depend on which cell an earlier test left behind.
-      expect(vault.engine.listAgentPolicies("r7-cell")).toEqual(before);
+      expect(vault.engine.listAgentPolicies("exempt-cell")).toEqual(before);
       expect(before).toHaveLength(1);
     });
   });

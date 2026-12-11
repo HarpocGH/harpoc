@@ -758,7 +758,7 @@ describe("setSecretValue refuses a pending secret an OAuth flow owns", () => {
     grant_type: "authorization_code",
     token_endpoint: "http://127.0.0.1:9/token",
     auth_endpoint: "http://127.0.0.1:9/authorize",
-    client_id: "f2-client-id",
+    client_id: "pending-client-id",
   };
   const VALUE = "S3CRET-TOKEN-xyz";
 

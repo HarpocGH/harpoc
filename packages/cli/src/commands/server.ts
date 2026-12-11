@@ -718,7 +718,7 @@ export function registerServerCommand(program: Command): void {
               : [];
           const trustedSockets =
             trustSpecs.length > 0 && runtimeDir !== undefined
-              ? trustedProxySockets(runtimeDir, trustSpecs)
+              ? trustedProxySockets(runtimeDir, proxySockets, trustSpecs)
               : [];
           // One ssh-agent.sock per consumer directory (win32: one pipe, granting the consumer's
           // account); a --ssh-agent that serves no consumer refuses the start (a consumer

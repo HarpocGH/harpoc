@@ -19,7 +19,7 @@ describe("createBridgeServer without @harpoc/core", () => {
       getHealth: vi.fn().mockResolvedValue({ state: VaultState.UNLOCKED, version: "1.5.0" }),
     } as unknown as VaultClient;
     const bridge = await connectInMemoryClient(
-      createBridgeServer({ client: () => client, baseUrl: "http://127.0.0.1:1" }),
+      createBridgeServer({ client: () => client, baseUrl: "http://127.0.0.1:2" }),
     );
     try {
       expect(await bridge.listTools()).toHaveLength(9);

@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { isAlive, sleep, untilWritten } from "./__fixtures__/spawn-children.js";
+import { isAlive, untilGone, untilWritten } from "./__fixtures__/spawn-children.js";
 import { spawnCaptured } from "./spawn-captured.js";
 
 /**
@@ -70,18 +70,6 @@ function grandchildScript(opts: {
  * kill, one that is gone was killed — it cannot have exited on its own.
  */
 const GRANDCHILD_HOLD_MS = 120_000;
-const GONE_POLL_MS = 250;
-const GONE_DEADLINE_MS = 10_000;
-
-/** Polls liveness after settlement; true once the pid is gone, false at the deadline. */
-async function untilGone(pid: number): Promise<boolean> {
-  const deadline = Date.now() + GONE_DEADLINE_MS;
-  while (isAlive(pid)) {
-    if (Date.now() >= deadline) return false;
-    await sleep(GONE_POLL_MS);
-  }
-  return true;
-}
 
 describe("spawnCaptured lifecycle", () => {
   afterEach(() => {

@@ -287,11 +287,11 @@ describe("REST background authorization-code flow", () => {
       await expect(fetch(`http://127.0.0.1:${port}/not-the-callback`)).rejects.toThrow();
     });
 
-    expect((await vault.engine.getSecretInfo(handle)).status).toBe(SecretStatus.REVOKED);
-    expect(vault.engine.getOAuthTokenStatus(secretId).has_access_token).toBe(false);
     await vi.waitFor(() => {
       expect(backgroundErrors.filter((e) => e.secretId === secretId)).toHaveLength(1);
     });
+    expect((await vault.engine.getSecretInfo(handle)).status).toBe(SecretStatus.REVOKED);
+    expect(vault.engine.getOAuthTokenStatus(secretId).has_access_token).toBe(false);
     expect(mock.requests.length).toBe(exchangesBefore + 1);
     expect(backgroundErrors.find((e) => e.secretId === secretId)?.err).toMatchObject({
       code: ErrorCode.SECRET_REVOKED,
@@ -376,6 +376,9 @@ describe("REST background authorization-code flow", () => {
     });
 
     expect(manager.cancelFlow(gatedId)).toBe(true);
+    await vi.waitFor(async () => {
+      await expect(fetch(`http://127.0.0.1:${firstPort}/not-the-callback`)).rejects.toThrow();
+    });
     expect(backgroundErrors).toHaveLength(backgroundErrorsBefore);
   });
 });

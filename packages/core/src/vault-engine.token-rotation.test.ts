@@ -6,7 +6,7 @@ import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import type { DecryptedAuditEvent } from "./audit/audit-query.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
-import { registerAgents } from "./__fixtures__/engine-seams.js";
+import { registerAgents, storeOf } from "./__fixtures__/engine-seams.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -17,7 +17,7 @@ let tempDir: string;
 let engine: VaultEngine;
 
 function liveStore(): SqliteStore {
-  return (engine as unknown as { store: SqliteStore }).store;
+  return storeOf(engine);
 }
 
 function tokenRows(success: boolean): DecryptedAuditEvent[] {

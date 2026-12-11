@@ -7,14 +7,12 @@ import type { EgressProxy, EgressProxyOptions } from "./proxy.js";
 import { createEgressProxy } from "./proxy.js";
 import { SECRET_VALUE, TOKENS, engineDouble } from "./__fixtures__/engine-double.js";
 import type { EngineDouble } from "./__fixtures__/engine-double.js";
-import { proxyStream } from "./__fixtures__/proxy-client.js";
+import { UNDICI_TICK_MS, proxyStream } from "./__fixtures__/proxy-client.js";
 import type { ProxyStreamReply } from "./__fixtures__/proxy-client.js";
 import { holdResponse, startUpstream } from "./__fixtures__/upstream-server.js";
 import type { HeldResponse, UpstreamFixture } from "./__fixtures__/upstream-server.js";
 
 const IDLE_LIMIT_MS = 1_500;
-/** undici's fast timer ticks every 499 ms and dates a timer's start back to the tick before: its idle limit can fire up to a tick early, counted from the request's start. */
-const UNDICI_TICK_MS = 499;
 const SHORT_SILENCE_MS = 700;
 const STEPPED_ROW_BUDGET_MS = 5_000;
 const MARKER = "[REDACTED]";
@@ -191,6 +189,22 @@ describe("the idle limit on a brokered event stream (bodyIdleTimeoutMs: 1_500)",
     expect(reply.events).toEqual([EVENTS[0], EVENTS[1]]);
     expect(reply.complete).toBe(true);
     expect(reply.elapsedMs).toBeGreaterThanOrEqual(SHORT_SILENCE_MS);
+    expect(double.leases[0]?.complete.mock.calls).toEqual([[{ status: 200, sanitized: false }]]);
+    expect(reported).toEqual([]);
+  });
+
+  it("a stream of short silences that outlasts the limit is not cut: the limit is an idle limit, no whole-body deadline; every event arrives and the body ends", async () => {
+    const stream = holdResponse(upstream, EVENT_STREAM, () => EVENTS[0]);
+
+    const reply = await readEvents((arrived) => {
+      if (arrived < 5) setTimeout(() => stream.write(EVENTS[arrived] as string), SHORT_SILENCE_MS);
+      else stream.end();
+    });
+    await proxy.close();
+
+    expect(reply.events).toEqual(EVENTS.slice(0, 5));
+    expect(reply.complete).toBe(true);
+    expect(reply.elapsedMs).toBeGreaterThanOrEqual(IDLE_LIMIT_MS + UNDICI_TICK_MS);
     expect(double.leases[0]?.complete.mock.calls).toEqual([[{ status: 200, sanitized: false }]]);
     expect(reported).toEqual([]);
   });

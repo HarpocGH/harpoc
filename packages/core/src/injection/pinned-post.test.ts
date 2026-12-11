@@ -2,9 +2,10 @@ import { createServer } from "node:http";
 import type { IncomingHttpHeaders, Server, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { MAX_HTTP_RESPONSE_BYTES } from "@harpoc/shared";
-import { Agent } from "undici";
+import { Agent, EnvHttpProxyAgent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import type { MockInstance } from "vitest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { withProcessEnv } from "./__fixtures__/git-suite.js";
 import { answerObject, pinnedPost } from "./pinned-post.js";
 import type { ValidatedUrl } from "./url-validator.js";
 
@@ -151,6 +152,55 @@ describe("pinnedPost: the pin", () => {
     expect(answered).toStrictEqual({ status: 200, text: OBJECT_TEXT });
     expect(seen.map((request) => request.headers.host)).toEqual([`127.0.0.1:${port}`]);
   });
+
+  it("the request's user-agent is undici's own: undici", async () => {
+    await pinnedPost(loopbackLiteral("/"), FORM, DEADLINE_MS);
+
+    expect(seen[0]?.headers["user-agent"]).toBe("undici");
+  });
+
+  it("an environment proxy is not taken: HTTP_PROXY and HTTPS_PROXY set and an EnvHttpProxyAgent as undici's global dispatcher, the request reaches its pinned address and the proxy sees nothing", async () => {
+    const proxied: (string | undefined)[] = [];
+    const proxy = createServer((req, res) => {
+      proxied.push(req.url);
+      res.writeHead(502);
+      res.end();
+    });
+    await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+    try {
+      const proxyUrl = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+      const answered = await withProcessEnv(
+        {
+          HTTP_PROXY: proxyUrl,
+          http_proxy: proxyUrl,
+          HTTPS_PROXY: proxyUrl,
+          https_proxy: proxyUrl,
+          NO_PROXY: "",
+          no_proxy: "",
+        },
+        async () => {
+          const previous = getGlobalDispatcher();
+          const envAgent = new EnvHttpProxyAgent();
+          setGlobalDispatcher(envAgent);
+          try {
+            return await pinnedPost(pinnedTo("token.pinned.test"), FORM, DEADLINE_MS);
+          } finally {
+            setGlobalDispatcher(previous);
+            await envAgent.close();
+          }
+        },
+      );
+
+      expect(answered).toStrictEqual({ status: 200, text: OBJECT_TEXT });
+      expect(seen.map((request) => request.headers.host)).toEqual([`token.pinned.test:${port}`]);
+      expect(proxied).toEqual([]);
+    } finally {
+      proxy.closeAllConnections();
+      await new Promise<void>((resolve, reject) =>
+        proxy.close((err) => (err ? reject(err) : resolve())),
+      );
+    }
+  });
 });
 
 describe("pinnedPost: the answer", () => {
@@ -249,6 +299,7 @@ describe("pinnedPost: the failures", () => {
 
     expect((thrown as { name?: unknown } | undefined)?.name).toBe("TimeoutError");
     expect(elapsed).toBeGreaterThanOrEqual(SILENT_DEADLINE_MS - 50);
+    expect(elapsed).toBeLessThan(2_000);
     expect(seen.map((request) => request.url)).toEqual(["/silent"]);
   }, 5_000);
 });

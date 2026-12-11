@@ -20,6 +20,7 @@ import type { Listener } from "./__fixtures__/git-smart-http.js";
 import { inDirectory, url as listenerUrl } from "./__fixtures__/git-suite.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
+import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
 import { GitInjector } from "./git-injector.js";
 import { expectAbsent, expectVaultError, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
@@ -56,7 +57,7 @@ describeGit("Git clone through the relay — today's clone semantics on real git
   let out: string;
   let server: Listener;
   let gitEnv: NodeJS.ProcessEnv;
-  const saved: Record<string, string | undefined> = {};
+  let saved: { TMPDIR?: string; TMP?: string; TEMP?: string } | undefined;
 
   function git(cwd: string, ...args: string[]): string {
     return execFileSync(GIT as string, args, { cwd, env: gitEnv, encoding: "utf8" });
@@ -131,19 +132,15 @@ describeGit("Git clone through the relay — today's clone semantics on real git
   });
 
   beforeEach(() => {
-    for (const key of ["TMPDIR", "TMP", "TEMP"]) saved[key] = process.env[key];
     vaultTemp = mkdtempSync(join(root, "vault-tmp-"));
-    process.env.TMPDIR = vaultTemp;
-    process.env.TMP = vaultTemp;
-    process.env.TEMP = vaultTemp;
+    saved = overrideTempEnv(vaultTemp);
     out = mkdtempSync(join(root, "out-"));
   });
 
   afterEach(() => {
-    for (const key of ["TMPDIR", "TMP", "TEMP"]) {
-      const value = saved[key];
-      if (value === undefined) Reflect.deleteProperty(process.env, key);
-      else process.env[key] = value;
+    if (saved !== undefined) {
+      restoreTempEnv(saved);
+      saved = undefined;
     }
     expect(readdirSync(vaultTemp)).toEqual([]);
   });

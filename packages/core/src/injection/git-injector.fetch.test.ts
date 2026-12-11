@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
@@ -17,9 +18,10 @@ import type { GitAction, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode, VaultError } from "@harpoc/shared";
 import { startGitSmartHttp } from "./__fixtures__/git-smart-http.js";
 import type { Listener } from "./__fixtures__/git-smart-http.js";
-import { quiet, oid as revParse } from "./__fixtures__/git-suite.js";
+import { quiet, oid as revParse, withProcessEnv } from "./__fixtures__/git-suite.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
+import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
 import { GitInjector } from "./git-injector.js";
 import { expectAbsent, expectVaultError, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
@@ -56,7 +58,7 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
   let wd: string;
   let server: Listener;
   let gitEnv: NodeJS.ProcessEnv;
-  const saved: Record<string, string | undefined> = {};
+  let saved: { TMPDIR?: string; TMP?: string; TEMP?: string } | undefined;
 
   function git(cwd: string, ...args: string[]): string {
     return execFileSync(GIT as string, args, {
@@ -142,7 +144,6 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
   });
 
   beforeEach(async () => {
-    for (const key of ["TMPDIR", "TMP", "TEMP"]) saved[key] = process.env[key];
     const run = mkdtempSync(join(root, "run-"));
     seed = join(run, "seed");
     git(run, "init", "-q", "-b", "main", seed);
@@ -173,16 +174,13 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
     git(wd, "branch", "localonly", "main~1");
     git(wd, "tag", "localtag", "main~1");
     vaultTemp = mkdtempSync(join(root, "vault-tmp-"));
-    process.env.TMPDIR = vaultTemp;
-    process.env.TMP = vaultTemp;
-    process.env.TEMP = vaultTemp;
+    saved = overrideTempEnv(vaultTemp);
   });
 
   afterEach(async () => {
-    for (const key of ["TMPDIR", "TMP", "TEMP"]) {
-      const value = saved[key];
-      if (value === undefined) Reflect.deleteProperty(process.env, key);
-      else process.env[key] = value;
+    if (saved !== undefined) {
+      restoreTempEnv(saved);
+      saved = undefined;
     }
     await server.close();
     expect(readdirSync(vaultTemp)).toEqual([]);
@@ -319,6 +317,41 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
     expect(two.message).toBe(`2 remotes of the working tree have the URL ${url("repo.git")}`);
     expect(refsOf()).toEqual(before);
   });
+
+  it.runIf(process.platform === "linux")(
+    "a remote on the repository's URL whose name holds the byte 0xFF is not found by the lookup in the caller's UTF-8 locale: LC_ALL allowlisted and C.UTF-8 in the process, the fetch refused and the tree as it was (Linux only: glibc's regex leaves that key out under a UTF-8 locale; Git for Windows lists it under every locale, macOS's git is unmeasured)",
+    async () => {
+      git(wd, "remote", "set-url", "origin", `${url("repo.git")}/`);
+      appendFileSync(
+        join(wd, ".git", "config"),
+        Buffer.concat([
+          Buffer.from('[remote "o'),
+          Buffer.from([0xff]),
+          Buffer.from(`"]\n\turl = ${url("repo.git")}\n`),
+        ]),
+      );
+      const before = refsOf();
+      const err = await withProcessEnv({ LC_ALL: "C.UTF-8" }, () =>
+        expectVaultError(
+          () =>
+            injector.executeWithSecret(
+              {
+                type: "git",
+                operation: "fetch",
+                repository: url("repo.git"),
+                working_directory: wd,
+              },
+              SECRET,
+              { ...policy(), env_allowlist: ["LC_ALL"] },
+              undefined,
+            ),
+          ErrorCode.INVALID_GIT_CONFIG,
+        ),
+      );
+      expect(err.message).toBe(`no remote of the working tree has the URL ${url("repo.git")}`);
+      expect(refsOf()).toEqual(before);
+    },
+  );
 
   it("no hook of the caller's tree runs during the fetch, while git's own fetch runs its reference-transaction hook", async () => {
     const marker = join(root, `hook-${String(Date.now())}`);

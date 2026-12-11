@@ -9,18 +9,12 @@ const PINNED_ACCESS_TOKEN = "pinned-exchange-access-token";
 
 // The .test name never resolves in real DNS: the exchange reaches the server
 // only through the addresses the validator answered for it.
-vi.mock("@harpoc/core", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@harpoc/core")>();
-  return {
-    ...actual,
-    validateUrl: vi.fn(async (...args: Parameters<typeof actual.validateUrl>) => {
-      const url = new URL(args[0]);
-      return url.hostname === PIN.host
-        ? { url, resolvedAddresses: ["127.0.0.1"] }
-        : actual.validateUrl(...args);
-    }),
-  };
-});
+vi.mock("@harpoc/core", async (importOriginal) =>
+  (await import("../__fixtures__/pinned-validate-url.js")).pinnedValidateUrl(
+    importOriginal,
+    PIN.host,
+  ),
+);
 
 const hosts: (string | undefined)[] = [];
 let server: Server;

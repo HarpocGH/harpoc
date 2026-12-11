@@ -13,7 +13,7 @@ import {
   VaultError,
 } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
-import { registerAgents, registryOf } from "./__fixtures__/engine-seams.js";
+import { registerAgents, registryOf, storeOf } from "./__fixtures__/engine-seams.js";
 import type { AgentRegistry } from "./access/agent-registry.js";
 import type { PolicyEngine } from "./access/policy-engine.js";
 import {
@@ -68,7 +68,6 @@ let keyId: string;
 
 interface EngineInternals {
   secretManager: SecretManager;
-  store: SqliteStore;
   agentRegistry: AgentRegistry;
   policyEngine: PolicyEngine;
   sshBootstrap: SshBootstrapSeam;
@@ -137,7 +136,7 @@ const listKeys = async (): Promise<void> => {
 
 /** From now on, the `nth` audit insert throws; every other one is written. */
 function failAuditInsert(nth: number): void {
-  const live = internals().store;
+  const live = storeOf(engine);
   const insert = live.insertAuditEvent.bind(live);
   let calls = 0;
   vi.spyOn(live, "insertAuditEvent").mockImplementation(
@@ -237,7 +236,7 @@ describe("the nets of resolveForProxy and signForAgentSocket", () => {
     {
       at: "resolveForProxy: the mark's read",
       inject: () => {
-        vi.spyOn(internals().store, "readBootstrapMark").mockImplementation(throwBoom);
+        vi.spyOn(storeOf(engine), "readBootstrapMark").mockImplementation(throwBoom);
       },
       call: () => proxy(),
       message: PROXY_FAILED,
@@ -311,7 +310,7 @@ describe("the nets of resolveForProxy and signForAgentSocket", () => {
     {
       at: "signForAgentSocket: the mark's read",
       inject: () => {
-        const live = internals().store;
+        const live = storeOf(engine);
         const read = live.readBootstrapMark.bind(live);
         vi.spyOn(live, "readBootstrapMark")
           .mockImplementationOnce(read)
@@ -367,7 +366,7 @@ describe("the nets of resolveForProxy and signForAgentSocket", () => {
     "$name: a row the net cannot write leaves as the audit failure, never raw",
     async ({ inject, call }) => {
       inject();
-      vi.spyOn(internals().store, "insertAuditEvent").mockImplementation(() => {
+      vi.spyOn(storeOf(engine), "insertAuditEvent").mockImplementation(() => {
         throw new Error("audit unavailable");
       });
 
@@ -521,7 +520,7 @@ describe("one refusal, one row: a terminate that fails after the refusal's row",
     },
     {
       site: "the use path's mark",
-      arrange: () => internals().store.claimBootstrapMark(secretId, "claim-other", MARK_AT),
+      arrange: () => storeOf(engine).claimBootstrapMark(secretId, "claim-other", MARK_AT),
       call: () => engine.useSecret(HANDLE, HTTP, ALICE),
       on: "secret",
       reason: "secret_revoked",
@@ -710,7 +709,7 @@ describe.skipIf(SSH_ON_PATH === null)(
         arrange: () => {
           installSeam(DONE);
           afterDecrypt(() => {
-            internals().store.claimBootstrapMark(secretId, "claim-other", MARK_AT);
+            storeOf(engine).claimBootstrapMark(secretId, "claim-other", MARK_AT);
           });
         },
         reason: "secret_revoked",
@@ -729,7 +728,7 @@ describe.skipIf(SSH_ON_PATH === null)(
         arrange: () => {
           installSeam(DONE);
           afterDecrypt(() => {
-            internals().store.updateSecret(secretId, { status: SecretStatus.REVOKED });
+            storeOf(engine).updateSecret(secretId, { status: SecretStatus.REVOKED });
           });
         },
         reason: "secret_unusable",

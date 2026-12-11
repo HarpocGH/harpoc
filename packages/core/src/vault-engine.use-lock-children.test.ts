@@ -17,9 +17,9 @@ import { resolveSupportedGit } from "./injection/__fixtures__/supported-git.js";
 import { controlledPathDirs, resolveExecutable } from "./injection/allowlist.js";
 import { spawnCaptured } from "./injection/spawn-captured.js";
 import type { SpawnCapturedResult } from "./injection/spawn-captured.js";
-import type { SqliteStore } from "./storage/sqlite-store.js";
 import type { SshBootstrapSeam } from "./vault-engine.js";
 import { VaultEngine } from "./vault-engine.js";
+import { storeOf } from "./__fixtures__/engine-seams.js";
 import { deferred, quiet } from "./__fixtures__/render-suite.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -78,7 +78,6 @@ const KILLED: SpawnCapturedResult = {
 const EXITED: SpawnCapturedResult = { ...KILLED, exit_code: 0, timed_out: false, signal: null };
 
 interface EngineInternals {
-  store: SqliteStore;
   sshBootstrap: SshBootstrapSeam;
   sealExpired(): void;
 }
@@ -224,7 +223,7 @@ async function childOf(pidPath: string, use: Promise<unknown>): Promise<number> 
   return survivor as number;
 }
 
-async function untilGone(pid: number): Promise<void> {
+async function untilSurvivorGone(pid: number): Promise<void> {
   await vi.waitFor(() => expect(isAlive(pid)).toBe(false), {
     timeout: GONE_TIMEOUT_MS,
     interval: 50,
@@ -277,7 +276,7 @@ describe("a wipe under a use with a child", () => {
         at().sealExpired();
         at().sealExpired();
 
-        await untilGone(pid);
+        await untilSurvivorGone(pid);
         await expectVaultError(() => pending as Promise<unknown>, ErrorCode.VAULT_LOCKED);
         await engine.unlock("password");
         expect(useRows()).toStrictEqual([
@@ -335,20 +334,20 @@ describe("a wipe under a use with a child", () => {
         };
         pending = quiet(engine.useSecret(HANDLE, BOOT));
         const pid = await childOf(pidFile, pending);
-        const markAt = at().store.readBootstrapMark(secretId)?.at;
+        const markAt = storeOf(engine).readBootstrapMark(secretId)?.at;
         expect(markAt).toBeDefined();
 
         await engine.lock();
 
-        await untilGone(pid);
+        await untilSurvivorGone(pid);
         await expectVaultError(() => pending as Promise<unknown>, ErrorCode.VAULT_LOCKED);
         await engine.unlock("password");
         expect(useRows()).toStrictEqual([{ success: true, detail: { ...B0, began: true } }]);
         expect(
           engine.queryAudit({ eventType: AuditEventType.SECRET_REVOKE, secretId }),
         ).toStrictEqual([]);
-        expect(at().store.getSecret(secretId)?.status).toBe(SecretStatus.ACTIVE);
-        expect(at().store.readBootstrapMark(secretId)?.at).toBe(markAt);
+        expect(storeOf(engine).getSecret(secretId)?.status).toBe(SecretStatus.ACTIVE);
+        expect(storeOf(engine).readBootstrapMark(secretId)?.at).toBe(markAt);
       },
       ROW_TIMEOUT_MS,
     );

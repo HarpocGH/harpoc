@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createConnectSlots } from "./connect-slots.js";
 import type { ConnectSlot } from "./connect-slots.js";
 
@@ -48,17 +48,8 @@ describe("createConnectSlots — places under a cap of open tunnels per principa
   });
 
   it("holds no principal once its last place goes: the count's map is empty again", () => {
-    const set = vi.spyOn(Map.prototype, "set");
-    let held: Map<unknown, unknown>;
-    let places: (ConnectSlot | undefined)[];
-    try {
-      const slots = createConnectSlots();
-      places = reserveMany(slots, 2);
-      const first = set.mock.calls.findIndex(([key]) => key === PRINCIPAL);
-      held = set.mock.contexts[first] as Map<unknown, unknown>;
-    } finally {
-      set.mockRestore();
-    }
+    const held = new Map<string, number>();
+    const places = reserveMany(createConnectSlots(held), 2);
 
     places[0]?.free();
     expect([...held.entries()]).toEqual([[PRINCIPAL, 1]]);
