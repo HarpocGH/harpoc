@@ -87,6 +87,22 @@ describe("the constructor over a file it cannot open as a store", () => {
       expect(existsSync(path)).toBe(false);
     },
   );
+
+  it("a path of spaces: DATABASE_ERROR, what it throws for the empty path, and no entry made in the working directory", async () => {
+    const refused = await expectVaultError(() => new SqliteStore(""), ErrorCode.DATABASE_ERROR);
+    const saved = process.cwd();
+    process.chdir(dir);
+    try {
+      const err = await expectVaultError(() => {
+        store = new SqliteStore("  ");
+      }, ErrorCode.DATABASE_ERROR);
+      expect(err.message).toBe(refused.message);
+    } finally {
+      process.chdir(saved);
+    }
+
+    expect(readdirSync(dir)).toEqual([]);
+  });
 });
 
 describe("SqliteStore.openExisting", () => {
@@ -163,6 +179,75 @@ describe("a database that is no vault's", () => {
         db.exec(
           "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT); INSERT INTO notes (body) VALUES ('kept');",
         ),
+      );
+      const bytes = readFileSync(path);
+      expect([bytes[18], bytes[19]]).toEqual([1, 1]);
+      close.mockClear();
+
+      const err = await expectVaultError(() => {
+        store = open(path);
+      }, ErrorCode.DATABASE_ERROR);
+
+      expect(err.message).toBe(NOT_A_VAULT);
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(readFileSync(path).equals(bytes)).toBe(true);
+      expect(readdirSync(dir)).toEqual(["other.db"]);
+    },
+  );
+
+  const OTHER_META = [
+    [
+      "columns of its own",
+      "CREATE TABLE vault_meta (id INTEGER PRIMARY KEY, note TEXT); INSERT INTO vault_meta (note) VALUES ('theirs');",
+    ],
+    [
+      "the vault's columns, not STRICT, a schema_version of 13 in it",
+      "CREATE TABLE vault_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL); INSERT INTO vault_meta VALUES ('schema_version', '13');",
+    ],
+    [
+      "STRICT with a third column",
+      "CREATE TABLE vault_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, note TEXT) STRICT;",
+    ],
+    [
+      "STRICT with a generated column",
+      "CREATE TABLE vault_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, g TEXT GENERATED ALWAYS AS (key) VIRTUAL) STRICT;",
+    ],
+    [
+      "STRICT with a nullable value",
+      "CREATE TABLE vault_meta (key TEXT PRIMARY KEY, value TEXT) STRICT;",
+    ],
+    [
+      "STRICT with a default on value",
+      "CREATE TABLE vault_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT 'x') STRICT;",
+    ],
+    [
+      "STRICT with a generated value",
+      "CREATE TABLE vault_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL GENERATED ALWAYS AS (key) VIRTUAL) STRICT;",
+    ],
+    [
+      "STRICT with one column whose quoted name spells the vault's two",
+      'CREATE TABLE vault_meta ("key TEXT 1 1 1,value" TEXT NOT NULL) STRICT;',
+    ],
+    [
+      "STRICT with a value of type ANY",
+      "CREATE TABLE vault_meta (key TEXT PRIMARY KEY, value ANY NOT NULL) STRICT;",
+    ],
+    [
+      "STRICT with a unique key that is no primary key",
+      "CREATE TABLE vault_meta (key TEXT NOT NULL UNIQUE, value TEXT NOT NULL) STRICT;",
+    ],
+  ] as const;
+
+  it.each(
+    WAYS.flatMap(([way, open]) =>
+      OTHER_META.map(([label, sql]) => [label, way, sql, open] as const),
+    ),
+  )(
+    "a rollback-mode database whose vault_meta is not the vault's (%s): %s throws DATABASE_ERROR (not a vault), the driver's handle closed, its bytes unchanged and nothing beside it",
+    async (_, __, sql, open) => {
+      const path = join(dir, "other.db");
+      onRawDb(path, (db) =>
+        db.exec(sql + " CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);"),
       );
       const bytes = readFileSync(path);
       expect([bytes[18], bytes[19]]).toEqual([1, 1]);

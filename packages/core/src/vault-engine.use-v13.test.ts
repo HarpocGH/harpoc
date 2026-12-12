@@ -28,7 +28,7 @@ import { DatabaseInjector } from "./injection/database-injector.js";
 import type { DockerExecution } from "./injection/docker/docker-injector.js";
 import { startFakeWsServer } from "./injection/__fixtures__/fake-ws-server.js";
 import type { FsIsolationMechanism } from "./injection/fs-isolation.js";
-import type { ImapExecution, ImapOAuth } from "./injection/imap-injector.js";
+import type { ImapClientLike, ImapExecution, ImapOAuth } from "./injection/imap-injector.js";
 import { ImapInjector } from "./injection/imap-injector.js";
 import type { ImapConnectOptions } from "./injection/mail/imap-client.js";
 import type { SmtpSendOptions } from "./injection/mail/smtp-client.js";
@@ -527,6 +527,74 @@ describe("useSecret (smtp) — engine dispatch", () => {
       },
     ]);
   });
+
+  it("refuses an allowlisted IPv6 literal host INVALID_INPUT in the real injector, unsent, with one failed row", async () => {
+    await engine.setInjectionPolicy("secret://mail", { host_allowlist: ["[::1]"] });
+    const sends: SmtpSendOptions[] = [];
+    (engine as unknown as { smtpInjector: SmtpRunner }).smtpInjector = new SmtpInjector({
+      sendSmtp: (opts) => {
+        sends.push(opts);
+        return Promise.resolve({ accepted: 1, messageId: null });
+      },
+    });
+
+    await expectVaultError(
+      () => engine.useSecret("secret://mail", { ...SMTP_ACTION, host: "[::1]" }),
+      ErrorCode.INVALID_INPUT,
+    );
+
+    expect(sends).toEqual([]);
+    expect(useRows()).toEqual([
+      {
+        success: false,
+        detail: {
+          context: "smtp",
+          host: "[::1]",
+          from: "ops@example.com",
+          recipients: ["dev@example.com"],
+          attachment_paths: [],
+          attachment_total_bytes: 0,
+          error: ErrorCode.INVALID_INPUT,
+        },
+      },
+    ]);
+  });
+
+  it("an unparsed action without security on a secret whose mail config says tls: false goes over the plaintext leg, its row stamped tls_opt_out", async () => {
+    await engine.setInjectionPolicy("secret://mail", { host_allowlist: ["127.0.0.1"] });
+    await engine.setConnectionConfig("secret://mail", { mail: { tls: false } });
+    const sends: SmtpSendOptions[] = [];
+    (engine as unknown as { smtpInjector: SmtpRunner }).smtpInjector = new SmtpInjector({
+      sendSmtp: (opts) => {
+        sends.push(opts);
+        return Promise.resolve({ accepted: 1, messageId: null });
+      },
+    });
+
+    await engine.useSecret("secret://mail", {
+      ...SMTP_ACTION,
+      host: "127.0.0.1",
+      security: undefined,
+    } as unknown as SmtpAction);
+
+    expect(sends.map(({ port, security, tls }) => ({ port, security, tls }))).toEqual([
+      { port: 465, security: "tls", tls: false },
+    ]);
+    expect(useRows(true)).toEqual([
+      {
+        success: true,
+        detail: {
+          context: "smtp",
+          host: "127.0.0.1",
+          from: "ops@example.com",
+          recipients: ["dev@example.com"],
+          attachment_paths: [],
+          attachment_total_bytes: 0,
+          tls_opt_out: true,
+        },
+      },
+    ]);
+  });
 });
 
 describe("useSecret (smtp) — OAuth arm", () => {
@@ -823,6 +891,78 @@ describe("useSecret (imap) — engine dispatch", () => {
           operation: "search",
           uid_count: 0,
           error: ErrorCode.SSRF_BLOCKED,
+        },
+      },
+    ]);
+  });
+
+  it("refuses an allowlisted IPv6 literal host INVALID_INPUT in the real injector, unconnected, with one failed row", async () => {
+    await engine.setInjectionPolicy("secret://inbox", { host_allowlist: ["[::1]"] });
+    const connects: ImapConnectOptions[] = [];
+    (engine as unknown as { imapInjector: ImapRunner }).imapInjector = new ImapInjector({
+      connectImap: (opts) => {
+        connects.push(opts);
+        return Promise.reject(new Error("connectImap must not be called"));
+      },
+    });
+
+    await expectVaultError(
+      () => engine.useSecret("secret://inbox", { ...IMAP_ACTION, host: "[::1]" }),
+      ErrorCode.INVALID_INPUT,
+    );
+
+    expect(connects).toEqual([]);
+    expect(useRows()).toEqual([
+      {
+        success: false,
+        detail: {
+          context: "imap",
+          host: "[::1]",
+          mailbox: "INBOX",
+          operation: "search",
+          uid_count: 0,
+          error: ErrorCode.INVALID_INPUT,
+        },
+      },
+    ]);
+  });
+
+  it("an unparsed action without mailbox examines INBOX, and its row names it", async () => {
+    await engine.setInjectionPolicy("secret://inbox", { host_allowlist: ["127.0.0.1"] });
+    const selects: { mailbox: string; readOnly: boolean }[] = [];
+    const client: ImapClientLike = {
+      select: (mailbox, readOnly) => {
+        selects.push({ mailbox, readOnly });
+        return Promise.resolve({ exists: 0 });
+      },
+      searchUids: () => Promise.resolve([]),
+      fetch: () => Promise.resolve([]),
+      store: () => Promise.resolve(0),
+      move: () => Promise.resolve(0),
+      copy: () => Promise.resolve(0),
+      expunge: () => Promise.resolve(0),
+      logout: () => Promise.resolve(),
+    };
+    (engine as unknown as { imapInjector: ImapRunner }).imapInjector = new ImapInjector({
+      connectImap: () => Promise.resolve(client),
+    });
+
+    await engine.useSecret("secret://inbox", {
+      ...IMAP_ACTION,
+      host: "127.0.0.1",
+      mailbox: undefined,
+    } as unknown as ImapAction);
+
+    expect(selects).toEqual([{ mailbox: "INBOX", readOnly: true }]);
+    expect(useRows(true)).toEqual([
+      {
+        success: true,
+        detail: {
+          context: "imap",
+          host: "127.0.0.1",
+          mailbox: "INBOX",
+          operation: "search",
+          uid_count: 0,
         },
       },
     ]);

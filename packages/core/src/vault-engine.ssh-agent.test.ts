@@ -16,11 +16,10 @@ import {
   tokenlessStdioCaller,
   VaultError,
 } from "@harpoc/shared";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import { loadPrivateKey } from "./injection/ssh-agent/key-loader.js";
 import type { AgentBinding, AgentSignRequest } from "./injection/ssh-agent/agent-connection.js";
-import { allZero } from "./__fixtures__/buffers.js";
 import {
   nonReadAuditCount,
   registerAgents,

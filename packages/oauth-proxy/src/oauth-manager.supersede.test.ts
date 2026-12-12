@@ -11,8 +11,10 @@ import {
   deviceCodeConfig,
   fakeEngineManager,
   gateCallbackServerStart,
+  IMMEDIATE_POLL_INTERVAL,
   makeFakeEngine,
   makePerNameFakeEngine,
+  useImmediatePolls,
   useLoopbackEndpoints,
 } from "./__fixtures__/oauth-manager-fixtures.js";
 import type { Handler } from "./__fixtures__/oauth-manager-fixtures.js";
@@ -27,6 +29,8 @@ const makeClientCredentialsConfig = () => clientCredentialsConfig(endpoints.toke
 const makeAuthCodeConfig = () => authCodeConfig(endpoints.tokenUrl());
 const makeDeviceCodeConfig = () => deviceCodeConfig(endpoints.tokenUrl(), endpoints.deviceUrl());
 const SUPERSEDED_TOKEN = "old-flow-token";
+
+useImmediatePolls();
 
 beforeEach(() => {
   tokenHandler = defaultTokenHandler;
@@ -436,7 +440,7 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
           user_code: "USER-1",
           verification_uri: "https://example.com/device",
           // The first flow polls at once and parks; the second sleeps.
-          interval: deviceStarts === 1 ? 0 : 60,
+          interval: deviceStarts === 1 ? IMMEDIATE_POLL_INTERVAL : 60,
           expires_in: 600,
         }),
       );
@@ -493,7 +497,7 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
         );
       };
       if (deviceStarts === 1) {
-        answer(0);
+        answer(IMMEDIATE_POLL_INTERVAL);
         return;
       }
       releaseDeviceStart = () => {
@@ -608,7 +612,7 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
       if (deviceStarts === 2) {
         releaseSecondStart = () => {
           releaseSecondStart = () => undefined;
-          answer(0);
+          answer(IMMEDIATE_POLL_INTERVAL);
         };
         return;
       }

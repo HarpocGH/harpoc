@@ -1,5 +1,11 @@
 import { randomBytes } from "node:crypto";
-import { answerObject, pinnedPost, unreachedEndpoint, validateUrl } from "@harpoc/core";
+import {
+  answerObject,
+  answerSeconds,
+  pinnedPost,
+  unreachedEndpoint,
+  validateUrl,
+} from "@harpoc/core";
 import type { PinnedAnswer } from "@harpoc/core";
 import { VaultError, applyTokenEndpointAuth, renderVaultText } from "@harpoc/shared";
 import type { OAuthProviderConfig } from "@harpoc/shared";
@@ -129,7 +135,7 @@ export class AuthorizationCodeFlow {
     return {
       access_token: accessToken,
       refresh_token: refreshToken,
-      expires_in: typeof body.expires_in === "number" ? body.expires_in : undefined,
+      expires_in: answerSeconds(body.expires_in),
     };
   }
 }

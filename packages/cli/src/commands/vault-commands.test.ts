@@ -1,10 +1,14 @@
+import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
+  constants,
   copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -48,10 +52,12 @@ import { registerInitCommand } from "./init.js";
 import { registerUnlockCommand } from "./unlock.js";
 import { registerLockCommand } from "./lock.js";
 import { buildCli, spyCli, type CliSpies } from "../__fixtures__/cli-harness.js";
+import { sealedVault } from "../__fixtures__/sealed-vault.js";
 
 const PASSWORD = "vault-commands-pw-1";
 const UUID_V7 = /[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/;
 const ERASED = "OK: Vault locked. No session could be loaded; the session file was erased.";
+const FOREIGN_VAULT_META = "CREATE TABLE other.vault_meta (key TEXT, data TEXT);";
 const LOAD_FAILURE_TEXT = "zq-foreign-load-failure";
 const UNLINK_FAILURE_TEXT = "zq-foreign-unlink-failure";
 const KEYSTORE_BY_DEFAULT =
@@ -90,15 +96,6 @@ async function unlockedVault(): Promise<void> {
   await engine.destroy();
 }
 
-/** A vault created through the engine and sealed (lock erases the session file). */
-async function sealedVault(): Promise<void> {
-  mkdirSync(vaultDir, { recursive: true });
-  const engine = new VaultEngine({ dbPath: dbPath(), sessionPath: sessionPath() });
-  await engine.initVault(PASSWORD);
-  await engine.lock();
-  await engine.destroy();
-}
-
 /** A vault in `tempDir/other`, left unlocked: the path of its session file. */
 async function otherVaultSession(): Promise<string> {
   const otherDir = join(tempDir, "other");
@@ -116,16 +113,17 @@ async function otherVaultSession(): Promise<string> {
 }
 
 /**
- * A rollback-mode database of another application at the vault's path, one table of its own,
- * made through a scratch store's handle: better-sqlite3 stays out of this package.
+ * A rollback-mode database of another application at the vault's path, one table of its own and
+ * what `extra` makes in it, made through a scratch store's handle: better-sqlite3 stays out of
+ * this package.
  */
-function foreignDatabase(): void {
+function foreignDatabase(extra = ""): void {
   mkdirSync(vaultDir, { recursive: true });
   const scratch = new SqliteStore(join(tempDir, "scratch.db"));
   try {
     scratch.db.prepare("ATTACH DATABASE ? AS other").run(dbPath());
     scratch.db.exec(
-      "CREATE TABLE other.notes (id INTEGER PRIMARY KEY, body TEXT); INSERT INTO other.notes (body) VALUES ('kept'); DETACH DATABASE other;",
+      `CREATE TABLE other.notes (id INTEGER PRIMARY KEY, body TEXT); INSERT INTO other.notes (body) VALUES ('kept'); ${extra} DETACH DATABASE other;`,
     );
   } finally {
     scratch.close();
@@ -171,7 +169,7 @@ describe("harpoc init", () => {
   }, 120_000);
 
   it("refuses an existing vault before prompting and leaves its database untouched", async () => {
-    await sealedVault();
+    await sealedVault(vaultDir, PASSWORD);
     const before = readFileSync(dbPath());
     const entries = readdirSync(vaultDir);
     await expect(run(["init"])).rejects.toThrow("process.exit");
@@ -242,6 +240,22 @@ describe("harpoc init", () => {
     expect(readdirSync(vaultDir)).toEqual([VAULT_DB_NAME]);
   });
 
+  it("refuses a database whose vault_meta is another application's before prompting: DATABASE_ERROR (not a vault), exit 1, the file untouched", async () => {
+    foreignDatabase(FOREIGN_VAULT_META);
+    const before = readFileSync(dbPath());
+    expect([before[18], before[19]]).toEqual([1, 1]);
+
+    await expect(run(["init"])).rejects.toThrow("process.exit");
+
+    expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+    expect(spies.errorSpy.mock.calls).toEqual([
+      ["Error: [DATABASE_ERROR] Database error: Failed to open database (not a vault)"],
+    ]);
+    expect(mockPromptPassword).not.toHaveBeenCalled();
+    expect(readFileSync(dbPath()).equals(before)).toBe(true);
+    expect(readdirSync(vaultDir)).toEqual([VAULT_DB_NAME]);
+  });
+
   it("refuses a mismatched confirmation and creates no database", async () => {
     answer(PASSWORD, "another-password");
     await expect(run(["init"])).rejects.toThrow("process.exit");
@@ -262,7 +276,7 @@ describe("harpoc init", () => {
 
 describe("harpoc unlock", () => {
   it("writes the session file", async () => {
-    await sealedVault();
+    await sealedVault(vaultDir, PASSWORD);
     expect(existsSync(sessionPath())).toBe(false);
     answer(PASSWORD);
     await run(["unlock"]);
@@ -273,7 +287,7 @@ describe("harpoc unlock", () => {
   }, 120_000);
 
   it("refuses a wrong password and writes no session", async () => {
-    await sealedVault();
+    await sealedVault(vaultDir, PASSWORD);
     answer("wrong-password");
     await expect(run(["unlock"])).rejects.toThrow("process.exit");
     expect(spies.exitSpy.mock.calls).toEqual([[1]]);
@@ -282,7 +296,7 @@ describe("harpoc unlock", () => {
   }, 120_000);
 
   it("locks the account out after five wrong passwords, the right one included", async () => {
-    await sealedVault();
+    await sealedVault(vaultDir, PASSWORD);
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       for (let attempt = 0; attempt < 5; attempt++) {
@@ -329,6 +343,21 @@ describe("harpoc unlock", () => {
     expect(readFileSync(dbPath()).equals(before)).toBe(true);
     expect(readdirSync(vaultDir)).toEqual([VAULT_DB_NAME]);
   });
+
+  it("over a database whose vault_meta is another application's: DATABASE_ERROR (not a vault), exit 1, the file untouched", async () => {
+    foreignDatabase(FOREIGN_VAULT_META);
+    const before = readFileSync(dbPath());
+    answer(PASSWORD);
+
+    await expect(run(["unlock"])).rejects.toThrow("process.exit");
+
+    expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+    expect(spies.errorSpy.mock.calls).toEqual([
+      ["Error: [DATABASE_ERROR] Database error: Failed to open database (not a vault)"],
+    ]);
+    expect(readFileSync(dbPath()).equals(before)).toBe(true);
+    expect(readdirSync(vaultDir)).toEqual([VAULT_DB_NAME]);
+  });
 });
 
 describe("harpoc lock", () => {
@@ -342,7 +371,7 @@ describe("harpoc lock", () => {
   }, 120_000);
 
   it("on a sealed vault it answers that there was no session file", async () => {
-    await sealedVault();
+    await sealedVault(vaultDir, PASSWORD);
     await run(["lock"]);
     expect(spies.exitSpy).not.toHaveBeenCalled();
     expect(spies.errorSpy.mock.calls).toEqual([["OK: Vault locked. There was no session file."]]);
@@ -369,7 +398,7 @@ describe("harpoc lock", () => {
   }, 120_000);
 
   it("over a session file that is not JSON erases it", async () => {
-    await sealedVault();
+    await sealedVault(vaultDir, PASSWORD);
     writeFileSync(sessionPath(), "not a session file");
     await run(["lock"]);
     expect(spies.exitSpy).not.toHaveBeenCalled();
@@ -432,7 +461,7 @@ describe("harpoc lock", () => {
   );
 
   it("over a directory at the session path the failed erase is SESSION_FILE_ERROR naming its code, exit 1", async () => {
-    await sealedVault();
+    await sealedVault(vaultDir, PASSWORD);
     mkdirSync(sessionPath());
     await expect(run(["lock"])).rejects.toThrow("process.exit");
     expect(spies.exitSpy.mock.calls).toEqual([[1]]);
@@ -445,6 +474,33 @@ describe("harpoc lock", () => {
     ]);
     expect(statSync(sessionPath()).isDirectory()).toBe(true);
   }, 120_000);
+
+  it.skipIf(process.platform === "win32")(
+    "with a FIFO at the session path beside the database it answers at once that the session file was erased, the FIFO gone (POSIX: win32 has no mkfifo)",
+    async () => {
+      await sealedVault(vaultDir, PASSWORD);
+      execFileSync("mkfifo", [sessionPath()], { timeout: 5_000 });
+      const pending = run(["lock"]);
+      try {
+        const answered = await Promise.race([
+          pending.then(() => "answered"),
+          new Promise<string>((resolve) => setTimeout(() => resolve("waiting"), 3_000)),
+        ]);
+        expect(answered).toBe("answered");
+        expect(spies.exitSpy).not.toHaveBeenCalled();
+        expect(spies.errorSpy.mock.calls).toEqual([[ERASED]]);
+        expect(existsSync(sessionPath())).toBe(false);
+      } finally {
+        try {
+          closeSync(openSync(sessionPath(), constants.O_WRONLY | constants.O_NONBLOCK));
+        } catch {
+          /* no reader waits */
+        }
+        await pending.catch(() => undefined);
+      }
+    },
+    120_000,
+  );
 
   it("over a vault that refuses to open says why and still erases the session file", async () => {
     await unlockedVault();
@@ -468,7 +524,7 @@ describe("harpoc lock", () => {
   ])(
     "where loadSession throws an error with the code %s, lock warns naming %s and still locks",
     async (code, named) => {
-      await sealedVault();
+      await sealedVault(vaultDir, PASSWORD);
       const load = vi
         .spyOn(VaultEngine.prototype, "loadSession")
         .mockRejectedValueOnce(Object.assign(new Error(LOAD_FAILURE_TEXT), { code }));

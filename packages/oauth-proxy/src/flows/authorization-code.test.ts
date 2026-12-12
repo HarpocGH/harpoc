@@ -15,6 +15,7 @@ import {
   nonObjectAnswers,
   nonStringValues,
   redirectingHandler,
+  secondsAnswers,
 } from "../__fixtures__/oauth-manager-fixtures.js";
 
 vi.mock("@harpoc/core", async (importOriginal) => {
@@ -23,6 +24,7 @@ vi.mock("@harpoc/core", async (importOriginal) => {
 });
 
 const MARKER = "zq-foreign-text-marker";
+const ANSWER_ACCESS_TOKEN = "answer-access-token";
 
 let tokenServer: Server;
 let tokenServerUrl: string;
@@ -327,6 +329,19 @@ describe("AuthorizationCodeFlow.handleCallback — a token the answer holds is t
       expect(result.refresh_token).toBeUndefined();
     },
   );
+});
+
+describe("AuthorizationCodeFlow.handleCallback — an answer's expires_in", () => {
+  const flow = new AuthorizationCodeFlow();
+  const redirectUri = "http://localhost:19876/oauth/callback";
+
+  it.each(secondsAnswers())("an expires_in of $what reads $seconds", async ({ raw, seconds }) => {
+    tokenHandler = jsonTextHandler(`{"access_token":"${ANSWER_ACCESS_TOKEN}","expires_in":${raw}}`);
+
+    const result = await flow.handleCallback("code", makeConfig(), redirectUri, "v");
+
+    expect(result.expires_in).toBe(seconds);
+  });
 });
 
 describe("PKCE code_verifier at token exchange", () => {

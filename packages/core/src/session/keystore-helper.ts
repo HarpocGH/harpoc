@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { VaultError, errnoOf } from "@harpoc/shared";
 import { wipeBuffer } from "../crypto/random.js";
 
@@ -42,10 +43,20 @@ export function runKeystoreHelper(
   const label = options.label;
 
   return new Promise<KeystoreHelperResult>((resolve, reject) => {
-    const child = spawn(executablePath, args as string[], {
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-    });
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawn(executablePath, args as string[], {
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      });
+    } catch (err) {
+      reject(
+        VaultError.sessionFileError(
+          `${label} helper failed to start: ${errnoOf(err) ?? "unknown error"}`,
+        ),
+      );
+      return;
+    }
 
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
@@ -57,6 +68,7 @@ export function runKeystoreHelper(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      for (const chunk of stdoutChunks.splice(0)) wipeBuffer(chunk);
       if (error) {
         child.kill();
         reject(error);
@@ -79,8 +91,13 @@ export function runKeystoreHelper(
     });
 
     child.stdout.on("data", (chunk: Buffer) => {
+      if (settled) {
+        wipeBuffer(chunk);
+        return;
+      }
       stdoutBytes += chunk.length;
       if (stdoutBytes > MAX_STDOUT_BYTES) {
+        wipeBuffer(chunk);
         finish(VaultError.sessionFileError(`${label} produced oversized output`));
         return;
       }

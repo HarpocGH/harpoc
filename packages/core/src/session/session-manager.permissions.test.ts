@@ -332,6 +332,7 @@ describe("session file errors name the errno code alone", () => {
   });
 
   it("a failed read is SESSION_FILE_ERROR naming EIO, not node's text", async () => {
+    writeFileSync(sessionPath, JSON.stringify(makeValidSession()));
     vi.mocked(readFile).mockRejectedValueOnce(
       codedError("EIO", `EIO: i/o error, read '${HELPER_TEXT}'`),
     );
@@ -345,6 +346,7 @@ describe("session file errors name the errno code alone", () => {
 
   it("a failed read without a listed code reads unknown error, never the error's text; EACCES reads the code", async () => {
     const messages: string[] = [];
+    writeFileSync(sessionPath, JSON.stringify(makeValidSession()));
     for (const failure of markerErrors()) {
       vi.mocked(readFile).mockRejectedValueOnce(failure);
       const error = await expectVaultError(

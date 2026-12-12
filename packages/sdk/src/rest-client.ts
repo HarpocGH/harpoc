@@ -34,6 +34,7 @@ import {
   REST_USE_CLIENT_TIMEOUT_MS,
   VaultError,
   isErrorCode,
+  remoteCodeOf,
 } from "@harpoc/shared";
 import type { AuditQueryOptions, DecryptedAuditEvent, SecretInfo } from "@harpoc/core";
 import type {
@@ -115,11 +116,18 @@ function useTarget(url: string, origin: string): { url: URL; send: Send } | unde
   return { url: parsed, send };
 }
 
-function unreachable(origin: string): VaultError {
+function unreachable(origin: string, code?: string): VaultError {
   return new VaultError(
     ErrorCode.CONNECTION_REFUSED,
-    `Cannot reach the harpoc server at ${origin}`,
+    code === undefined
+      ? `Cannot reach the harpoc server at ${origin}`
+      : `Cannot reach the harpoc server at ${origin} (${code})`,
   );
+}
+
+function unreachedCode(failure: unknown): string | undefined {
+  const code = remoteCodeOf(failure);
+  return code === "UND_ERR_CONNECT_TIMEOUT" ? "timeout" : code;
 }
 
 function endedBeforeAnswer(origin: string): VaultError {
@@ -155,6 +163,19 @@ function serialized(body: unknown): string {
     return JSON.stringify(body);
   } catch {
     throw VaultError.invalidInput("the request body cannot be serialized");
+  }
+}
+
+/**
+ * A value's base64, read from a copy that is zeroed after. `Buffer.from` views an `ArrayBuffer`
+ * handed against the type: that memory is the caller's and stays.
+ */
+function base64Of(value: Uint8Array): string {
+  const copy = Buffer.from(value);
+  try {
+    return copy.toString("base64");
+  } finally {
+    if (copy.buffer !== (value as unknown)) copy.fill(0);
   }
 }
 
@@ -217,13 +238,18 @@ export class RestClient implements VaultClient {
       "GET",
       `/api/v1/secrets/${this.encodeHandle(handle)}/value`,
     );
-    return new Uint8Array(Buffer.from(result.value, "base64"));
+    const decoded = Buffer.from(result.value, "base64");
+    try {
+      return new Uint8Array(decoded);
+    } finally {
+      decoded.fill(0);
+    }
   }
 
   async createSecret(input: CreateSecretInput): Promise<CreateSecretResponse> {
     return this.request<CreateSecretResponse>("POST", "/api/v1/secrets", {
       ...input,
-      value: input.value ? Buffer.from(input.value).toString("base64") : undefined,
+      value: input.value ? base64Of(input.value) : undefined,
     });
   }
 
@@ -231,7 +257,7 @@ export class RestClient implements VaultClient {
     await this.request<{ rotated: boolean }>(
       "POST",
       `/api/v1/secrets/${this.encodeHandle(handle)}/rotate`,
-      { value: Buffer.from(newValue).toString("base64") },
+      { value: base64Of(newValue) },
     );
   }
 
@@ -557,7 +583,7 @@ export class RestClient implements VaultClient {
       if (err instanceof Error && err.name === "TimeoutError") {
         throw deadlinePassed(timeoutMs, method, path);
       }
-      throw unreachable(this.origin);
+      throw unreachable(this.origin, unreachedCode(err));
     }
 
     return readAnswer<T>(response.status, response.ok, () => response.json());
@@ -576,13 +602,13 @@ export class RestClient implements VaultClient {
       let written = false;
       let answered = false;
       let settled = false;
-      const fail = (): void => {
+      const fail = (code?: string): void => {
         if (settled) return;
         settled = true;
         clearTimeout(connectTimer);
         req?.destroy();
         if (signal.aborted) reject(deadlinePassed(timeoutMs, "POST", path));
-        else reject(written ? endedBeforeAnswer(this.origin) : unreachable(this.origin));
+        else reject(written ? endedBeforeAnswer(this.origin) : unreachable(this.origin, code));
       };
       const answer = (res: IncomingMessage): void => {
         answered = true;
@@ -590,7 +616,7 @@ export class RestClient implements VaultClient {
         res.on("data", (chunk: Buffer) => {
           chunks.push(chunk);
         });
-        res.on("error", fail);
+        res.on("error", () => fail());
         res.on("close", () => {
           if (!res.complete) fail();
         });
@@ -621,7 +647,7 @@ export class RestClient implements VaultClient {
           signal,
         };
         req = target.send(options, answer);
-        connectTimer = setTimeout(fail, REST_CONNECT_TIMEOUT_MS);
+        connectTimer = setTimeout(() => fail("timeout"), REST_CONNECT_TIMEOUT_MS);
         const connected = target.url.protocol === "https:" ? "secureConnect" : "connect";
         req.on("socket", (socket) => {
           socket.once(connected, () => {
@@ -629,7 +655,7 @@ export class RestClient implements VaultClient {
           });
         });
         req.setSocketKeepAlive(true, 60_000);
-        req.on("error", fail);
+        req.on("error", (err) => fail(unreachedCode(err)));
         req.on("finish", () => {
           written = true;
         });

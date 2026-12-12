@@ -166,11 +166,13 @@ export function createBridgeServer(options: CreateBridgeServerOptions): McpServe
     const result = await forward((client) =>
       client.createSecret({ name: args.name, type: args.type, project: args.project }),
     );
+    const handle = formatHandle(args.name, args.project);
+    const status = result.status === "created" ? "created" : "pending";
     const message =
-      result.status === "pending"
-        ? pendingHint(args.name, args.type, args.project)
-        : result.message;
-    return text({ handle: result.handle, status: result.status, message });
+      status === "created"
+        ? `Secret ${handle} created`
+        : pendingHint(args.name, args.type, args.project);
+    return text({ handle, status, message });
   });
 
   server.registerTool(ROTATE_SECRET_TOOL.name, ROTATE_SECRET_TOOL.config, async (args) => {

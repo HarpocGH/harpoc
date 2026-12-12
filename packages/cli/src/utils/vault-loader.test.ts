@@ -7,6 +7,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import type { MakeDirectoryOptions, PathLike } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -45,6 +46,15 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: vi.fn(actual.homedir) };
 });
 
+// Core's session manager makes its lock directory through this mock too: @harpoc/core links
+// outside every node_modules, so vitest runs its built files itself.
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, mkdirSync: vi.fn(actual.mkdirSync) };
+});
+
+const actualFs = await vi.importActual<typeof import("node:fs")>("node:fs");
+
 let tempDir: string;
 
 beforeEach(() => {
@@ -54,11 +64,17 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.mocked(homedir).mockReset();
+  vi.mocked(mkdirSync).mockReset();
   rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 const FLAG_AS_PATH =
   "--vault-dir: a flag, not a path (give a path that starts with a dash as ./-name)";
+const LOCK_DIR_FAILURE = "zq-foreign-lock-dir-failure";
+
+function lockDirAttempts(sessionPath: string): number {
+  return vi.mocked(mkdirSync).mock.calls.filter(([p]) => p === `${sessionPath}.lock`).length;
+}
 
 /** Run `fn` with `dir` as the working directory, restored afterwards. */
 function inCwd<T>(dir: string, fn: () => T): T {
@@ -301,23 +317,52 @@ describe("loadUnlockedEngine", () => {
     expect(readFileSync(sessionPath).equals(before)).toBe(true);
   });
 
+  it("beside an expired session file whose lock directory cannot be made (EACCES) the load rejects VAULT_LOCKED after one attempt at the lock, one warning, the file kept", async () => {
+    const sessionPath = await vaultWithSession({ expires_at: Date.now() - 1_000 });
+    vi.mocked(mkdirSync).mockClear();
+    vi.mocked(mkdirSync).mockImplementation(((path: PathLike, options?: MakeDirectoryOptions) => {
+      if (path === `${sessionPath}.lock`) {
+        throw Object.assign(new Error(LOCK_DIR_FAILURE), { code: "EACCES" });
+      }
+      return actualFs.mkdirSync(path, options);
+    }) as typeof mkdirSync);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expectVaultError(() => loadUnlockedEngine(tempDir), ErrorCode.VAULT_LOCKED);
+
+      expect(lockDirAttempts(sessionPath)).toBe(1);
+      expect(errorSpy.mock.calls).toEqual([
+        [
+          `Warning: keeping the session file: the session lock at ${sessionPath}.lock could not be taken (EACCES)`,
+        ],
+      ]);
+      expect(existsSync(sessionPath)).toBe(true);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  }, 30_000);
+
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-    "in a vault directory it may not write (0500) an expired file's erase warns once and the load still rejects VAULT_LOCKED (POSIX, not as root)",
+    "in a vault directory it may not write (0500) an expired file's erase warns once at once and the load still rejects VAULT_LOCKED (POSIX, not as root)",
     async () => {
-      await vaultWithSession({ expires_at: Date.now() - 1_000 });
+      const sessionPath = await vaultWithSession({ expires_at: Date.now() - 1_000 });
+      vi.mocked(mkdirSync).mockClear();
       const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
       chmodSync(tempDir, 0o500);
       try {
         await expectVaultError(() => loadUnlockedEngine(tempDir), ErrorCode.VAULT_LOCKED);
 
-        expect(errorSpy).toHaveBeenCalledTimes(1);
-        expect(String(errorSpy.mock.calls[0]?.[0])).toMatch(/^Warning: /);
+        expect(lockDirAttempts(sessionPath)).toBe(1);
+        expect(errorSpy.mock.calls).toEqual([
+          [
+            `Warning: keeping the session file: the session lock at ${sessionPath}.lock could not be taken (EACCES)`,
+          ],
+        ]);
       } finally {
         chmodSync(tempDir, 0o700);
         errorSpy.mockRestore();
       }
     },
-    60_000,
   );
 
   it("in memory mode installs the administrator's session and leaves its file on lock", async () => {

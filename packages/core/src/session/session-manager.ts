@@ -1,6 +1,8 @@
 import {
   closeSync,
+  constants,
   existsSync,
+  fstatSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
@@ -15,7 +17,8 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { readFile, chmod } from "node:fs/promises";
+import type { BigIntStats } from "node:fs";
+import { readFile, chmod, open } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { randomFillSync, randomUUID } from "node:crypto";
 import type { SessionFile, SessionKeyProtectionScheme } from "@harpoc/shared";
@@ -31,12 +34,25 @@ import {
 } from "@harpoc/shared";
 import { wipeBuffer } from "../crypto/random.js";
 import { aclFailureText, restrictWindowsAclToOwner } from "./owner-only.js";
-import { createSessionKeyProtector } from "./session-key-protector.js";
+import { chosenWithoutKeystore, createSessionKeyProtector } from "./session-key-protector.js";
 import type { SessionKeyProtector } from "./session-key-protector.js";
 
 const LOCK_OWNER_FILE = "owner";
 const ERASE_UNLINK_TRIES = 5;
 const ERASE_UNLINK_RETRY_MS = 100;
+const NO_KEYSTORE_WARNING =
+  'the session file was written with key_protection "none": no key store was found on this host';
+const SESSION_FILE_CHANGED = "the session file changed before its overwrite";
+const OVERWRITE_FLAGS =
+  constants.O_RDWR | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+const READ_FLAGS = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
+const LASTING_LOCK_DIR_CODES: ReadonlySet<string> = new Set([
+  "EACCES",
+  "EPERM",
+  "EROFS",
+  "ENOENT",
+  "ENOTDIR",
+]);
 
 export type SessionEraseOutcome = "erased" | "absent";
 
@@ -44,6 +60,11 @@ export type SessionEraseOutcome = "erased" | "absent";
 export interface SessionEraseTest {
   expired?: true;
   sessionIds?: readonly string[];
+}
+
+/** How `eraseSessionIf` tells what it keeps: `tellUnreadable` tells a file it cannot read. */
+export interface SessionEraseOptions {
+  tellUnreadable?: boolean;
 }
 
 export interface SessionManagerOptions {
@@ -60,10 +81,12 @@ export interface SessionManagerOptions {
    * be taken for a reason other than contention (an EACCES on the lock
    * directory, say), so the bounded wait proceeded without it, or the expiry
    * slide was skipped, rather than failing silently; also when an erase's
-   * overwrite failed, and when a conditional erase kept the file, or left a
-   * write's temporary copy, because the lock was not acquired. The error
-   * message is self-descriptive; what the
-   * callback throws is dropped.
+   * overwrite failed, or wrote nothing because the file it opened was not the
+   * one it checked, when a conditional erase kept the file, or left a write's
+   * temporary copy, because the lock was not acquired, or kept a file it could
+   * not read under `tellUnreadable`, and when a session file was written with
+   * `key_protection: "none"` because the factory found no key store. The error
+   * message is self-descriptive; what the callback throws is dropped.
    * Default: silent — core never logs; interactive entry points (the CLI)
    * supply a callback that surfaces the warning. A keystore failure is not a
    * warning: `writeSession` throws `SESSION_KEYSTORE_UNAVAILABLE`.
@@ -89,6 +112,11 @@ function isMissingFileError(err: unknown): boolean {
 
 function failureReason(err: unknown): string {
   return aclFailureText(err) ?? errnoOf(err) ?? "unknown error";
+}
+
+/** A reader's refusal of an entry that is neither a regular file nor a directory: a FIFO, a device. */
+function notRegularFile(): NodeJS.ErrnoException {
+  return Object.assign(new Error("the session path holds no regular file"), { code: "EFTYPE" });
 }
 
 /** The stored session, or null where the text is no JSON or fails the schema. */
@@ -120,13 +148,22 @@ export function eraseFailureCode(err: unknown): string | undefined {
   return err instanceof VaultError ? ERASE_FAILURE_CODES.get(err) : undefined;
 }
 
-function overwriteInPlace(path: string, size: number): void {
-  const fd = openSync(path, "r+");
+/**
+ * Overwrite the regular file at `path` over its length with random bytes and sync it, where the
+ * entry it opens is the one `seen` describes (its `dev` and `ino`, as bigints: a win32 file id
+ * read as a number can equal another's); else nothing is written and the answer is false.
+ */
+function overwriteInPlace(path: string, seen: BigIntStats): boolean {
+  const fd = openSync(path, OVERWRITE_FLAGS);
   try {
+    const opened = fstatSync(fd, { bigint: true });
+    if (!opened.isFile() || opened.dev !== seen.dev || opened.ino !== seen.ino) return false;
+    const size = Number(opened.size);
     const noise = randomFillSync(Buffer.alloc(size));
     let at = 0;
     while (at < size) at += writeSync(fd, noise, at, size - at, at);
     fsyncSync(fd);
+    return true;
   } finally {
     closeSync(fd);
   }
@@ -190,7 +227,7 @@ function withinDeadline(call: Promise<Uint8Array>, ms: number): Promise<Uint8Arr
 }
 
 type SessionLockMode<T> =
-  | { mode: "wait"; onTimeout?: (lockError: Error | null) => T }
+  | { mode: "wait"; onTimeout?: (lockError: Error | null) => T; lastingEndsWait?: boolean }
   | { mode: "try"; onContention: () => Promise<T> };
 
 /**
@@ -215,6 +252,7 @@ export class SessionManager {
   private readonly lockStaleMs: number;
   private readonly protectorTimeoutMs: number;
   private lastLockError: Error | null = null;
+  private lastLockDirCode: string | undefined;
 
   constructor(
     private readonly sessionPath: string,
@@ -288,6 +326,7 @@ export class SessionManager {
     }
 
     await this.withSessionLock({ mode: "wait" }, () => this.writeStoredSession(stored));
+    if (chosenWithoutKeystore(this.protector)) this.report(new Error(NO_KEYSTORE_WARNING));
   }
 
   /**
@@ -349,7 +388,7 @@ export class SessionManager {
   async readStoredSession(): Promise<SessionFile | null> {
     let raw: string;
     try {
-      raw = await readFile(this.sessionPath, "utf8");
+      raw = await this.readSessionText();
     } catch (err) {
       if (isMissingFileError(err)) return null;
       throw VaultError.sessionFileError(`Failed to read session: ${failureReason(err)}`);
@@ -364,6 +403,22 @@ export class SessionManager {
     }
 
     return session;
+  }
+
+  /**
+   * The session file's text, read through a handle opened without waiting (`O_NONBLOCK` off
+   * win32): an entry that is neither a regular file nor a directory, judged by `fstat`, is
+   * refused `EFTYPE` unread; a directory fails in the read.
+   */
+  private async readSessionText(): Promise<string> {
+    const handle = await open(this.sessionPath, READ_FLAGS);
+    try {
+      const stats = await handle.stat();
+      if (!stats.isFile() && !stats.isDirectory()) throw notRegularFile();
+      return await readFile(handle, "utf8");
+    } finally {
+      await handle.close();
+    }
   }
 
   /**
@@ -428,14 +483,14 @@ export class SessionManager {
 
   /**
    * Erase whatever is at the session path. Nothing there and no write's
-   * temporary copy beside it is `"absent"` before the session lock; under it
-   * (its acquisition sweeps the copies) a link is unlinked, a regular file
-   * overwritten in place over its length, synced and unlinked. Throws
+   * temporary copy, a regular file, beside it is `"absent"` before the session
+   * lock; under it (its acquisition sweeps the copies) a link is unlinked, a
+   * regular file overwritten in place over its length, synced and unlinked. Throws
    * `SESSION_FILE_ERROR` (`eraseFailureCode` reads its errno code) where the
    * unlink failed.
    */
   async eraseSession(): Promise<SessionEraseOutcome> {
-    if (this.sessionPathMissing() && this.temporaryCopies().length === 0) return "absent";
+    if (this.sessionPathMissing() && !this.hasTemporaryCopyFile()) return "absent";
     return this.withSessionLock({ mode: "wait" }, () => this.eraseUnderLock());
   }
 
@@ -443,21 +498,27 @@ export class SessionManager {
    * Erase the session file only where every condition of `test` holds, judged
    * on the stored form: `expired` (past its `expires_at`) and `sessionIds`
    * (its `session_id` among them). A file that cannot be read or parsed is
-   * `"kept"`. Judged once without the session lock and again under it; where
+   * `"kept"`. Under `tellUnreadable`, a file it cannot read is told to the
+   * warning seam. Judged once without the session lock and again under it; where
    * the lock is not acquired within its bound the file is `"kept"` and the
-   * warning seam told. No file at the path but a write's temporary copy beside
-   * it: the lock is taken for its sweep alone, and the answer is `"absent"`, or
-   * `"kept"` for a file found there under it; where the lock is not acquired
-   * the copy stays, the seam is told and the answer is `"absent"`. Throws as
-   * `eraseSession` does, from its unlink alone.
+   * warning seam told. No file at the path but a write's temporary copy, a
+   * regular file, beside it: the lock is taken for its sweep alone, and the
+   * answer is `"absent"`, or `"kept"` for a file found there under it; where
+   * the lock is not acquired the copy stays, the seam is told and the answer
+   * is `"absent"`. Throws as `eraseSession` does, from its unlink alone.
    */
-  async eraseSessionIf(test: SessionEraseTest): Promise<SessionEraseOutcome | "kept"> {
-    const verdict = await this.judgeStoredFile(test);
+  async eraseSessionIf(
+    test: SessionEraseTest,
+    options: SessionEraseOptions = {},
+  ): Promise<SessionEraseOutcome | "kept"> {
+    const tell = options.tellUnreadable === true;
+    const verdict = await this.judgeStoredFile(test, tell);
     if (verdict === "kept") return verdict;
-    if (verdict === "absent" && this.temporaryCopies().length === 0) return verdict;
+    if (verdict === "absent" && !this.hasTemporaryCopyFile()) return verdict;
     return this.withSessionLock<SessionEraseOutcome | "kept">(
       {
         mode: "wait",
+        lastingEndsWait: test.expired === true,
         onTimeout: (lockError) => {
           this.report(
             new Error(
@@ -470,19 +531,28 @@ export class SessionManager {
         },
       },
       async () => {
-        const again = await this.judgeStoredFile(test);
+        const again = await this.judgeStoredFile(test, tell);
         if (verdict === "absent") return again === "absent" ? "absent" : "kept";
         return again === "candidate" ? this.eraseUnderLock() : again;
       },
     );
   }
 
-  private async judgeStoredFile(test: SessionEraseTest): Promise<"absent" | "kept" | "candidate"> {
+  private async judgeStoredFile(
+    test: SessionEraseTest,
+    tellUnreadable: boolean,
+  ): Promise<"absent" | "kept" | "candidate"> {
     let raw: string;
     try {
-      raw = await readFile(this.sessionPath, "utf8");
+      raw = await this.readSessionText();
     } catch (err) {
-      return isMissingFileError(err) ? "absent" : "kept";
+      if (isMissingFileError(err)) return "absent";
+      if (tellUnreadable) {
+        this.report(
+          new Error(`keeping the session file: it could not be read (${failureReason(err)})`),
+        );
+      }
+      return "kept";
     }
     const session = parseStoredSession(raw);
     if (!session) return "kept";
@@ -502,8 +572,10 @@ export class SessionManager {
 
   private async eraseUnderLock(): Promise<SessionEraseOutcome> {
     try {
-      const stats = lstatSync(this.sessionPath);
-      if (stats.isFile()) overwriteInPlace(this.sessionPath, stats.size);
+      const stats = lstatSync(this.sessionPath, { bigint: true });
+      if (stats.isFile() && !overwriteInPlace(this.sessionPath, stats)) {
+        this.report(new Error(SESSION_FILE_CHANGED));
+      }
     } catch (err) {
       if (isMissingFileError(err)) return "absent";
       this.report(
@@ -637,7 +709,9 @@ export class SessionManager {
    * other `mkdir` failure counts as "not acquired": the write that follows
    * reports the real error, and both the proceed-unlocked step and the skipped
    * slide report the lock failure itself through the permission seam, so an
-   * EACCES on the lock directory is silent on neither path. The poll
+   * EACCES on the lock directory is silent on neither path. Under
+   * `lastingEndsWait`, a `mkdir` of the lock directory that fails `EACCES`,
+   * `EPERM`, `EROFS`, `ENOENT` or `ENOTDIR` answers `onTimeout` at once. The poll
    * runs on the module-captured real clock.
    */
   private async withSessionLock<T>(lock: SessionLockMode<T>, body: () => Promise<T>): Promise<T> {
@@ -656,14 +730,16 @@ export class SessionManager {
         }
         return lock.onContention();
       }
+      const lasting = (): boolean =>
+        lock.lastingEndsWait === true && LASTING_LOCK_DIR_CODES.has(this.lastLockDirCode ?? "");
       const deadline = realDateNow() + this.lockStaleMs + SESSION_LOCK_POLL_MS;
-      while (nonce === null && realDateNow() < deadline) {
+      while (nonce === null && !lasting() && realDateNow() < deadline) {
         await sleep(SESSION_LOCK_POLL_MS);
         nonce = this.tryAcquireLock();
       }
       // One attempt at or past the bound: a dead holder is reclaimed however
       // long the attempts themselves took.
-      if (nonce === null) nonce = this.tryAcquireLock();
+      if (nonce === null && !lasting()) nonce = this.tryAcquireLock();
       // Read synchronously after the last attempt, before any await: the field
       // cannot have been rewritten by an interleaved caller.
       if (nonce === null && lock.onTimeout) return lock.onTimeout(this.lastLockError);
@@ -684,12 +760,14 @@ export class SessionManager {
 
   private tryAcquireLock(): string | null {
     this.lastLockError = null;
+    this.lastLockDirCode = undefined;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         mkdirSync(this.lockPath);
       } catch (err) {
         if ((err as NodeJS.ErrnoException | null)?.code !== "EEXIST") {
           this.lastLockError = err instanceof Error ? err : new Error(String(err));
+          this.lastLockDirCode = errnoOf(err);
           return null;
         }
         // The holder released between our own mkdir and this check: the lock
@@ -787,6 +865,18 @@ export class SessionManager {
     }
   }
 
+  /** Is some write's temporary copy beside the session file a regular file? A failed `lstat` reads no. */
+  private hasTemporaryCopyFile(): boolean {
+    const dir = dirname(this.sessionPath);
+    return this.temporaryCopies().some((entry) => {
+      try {
+        return lstatSync(join(dir, entry)).isFile();
+      } catch {
+        return false;
+      }
+    });
+  }
+
   /**
    * Best effort, as `sweepStaleLocks`: overwrite and unlink every write's
    * temporary copy beside the session file. No holder of the lock is between
@@ -798,8 +888,8 @@ export class SessionManager {
     for (const entry of this.temporaryCopies()) {
       const path = join(dir, entry);
       try {
-        const stats = lstatSync(path);
-        if (stats.isFile()) overwriteInPlace(path, stats.size);
+        const stats = lstatSync(path, { bigint: true });
+        if (stats.isFile()) overwriteInPlace(path, stats);
       } catch {
         /* best effort: the unlink still runs */
       }

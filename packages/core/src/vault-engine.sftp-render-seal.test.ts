@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallerContext, UseSecretAction } from "@harpoc/shared";
 import { AuditEventType, ErrorCode, PrincipalType } from "@harpoc/shared";
-import { expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectVaultError } from "@harpoc/test-utils";
 import {
   installRenderSeam,
   nonReadAuditCount,
@@ -21,7 +21,6 @@ import type { RenderControl } from "./injection/sftp-render.js";
 import type { SecretManager } from "./secrets/secret-manager.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
-import { allZero } from "./__fixtures__/buffers.js";
 import {
   API,
   BOT,

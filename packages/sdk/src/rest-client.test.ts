@@ -29,7 +29,7 @@ import type {
   SetAgentPermissionsInput,
   UseSecretAction,
 } from "@harpoc/shared";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { allZero, copiesOf, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { RestClient } from "./rest-client.js";
 import type { VaultClient } from "./client.js";
 
@@ -59,6 +59,7 @@ const EDGE_LF_TOKEN = "abc\n";
 const INNER_LF_TOKEN = "a\nb";
 const URL_PASSWORD = "base-url-password";
 const MARKER = "zq-foreign-text-marker";
+const VALUE_BYTES = new TextEncoder().encode("rest-client-value-copies");
 
 const FULL_POLICY = {
   url_allowlist: [] as string[],
@@ -748,6 +749,26 @@ describe("RestClient", () => {
 
       expect(Buffer.from(result).toString()).toBe("secret-val");
     });
+
+    it("zeroes the buffer its base64 decode made once it has copied it; the value it returns is its own", async () => {
+      const b64 = Buffer.from(VALUE_BYTES).toString("base64");
+      mockFetchResponse({ value: b64 });
+      const from = vi.spyOn(Buffer, "from");
+      try {
+        const result = await client.getSecretValue("secret://key");
+
+        const decoded = (from.mock.calls as unknown[][]).flatMap((args, at) =>
+          args[0] === b64 && args[1] === "base64"
+            ? [from.mock.results[at]?.value as Uint8Array]
+            : [],
+        );
+        expect(decoded.length).toBe(1);
+        expect(decoded.map((bytes) => allZero(bytes))).toEqual([true]);
+        expect(Buffer.from(result).equals(Buffer.from(VALUE_BYTES))).toBe(true);
+      } finally {
+        from.mockRestore();
+      }
+    });
   });
 
   describe("createSecret", () => {
@@ -777,6 +798,68 @@ describe("RestClient", () => {
       const call = fetchSpy.mock.calls[0] as [string, RequestInit];
       const body = JSON.parse(call[1].body as string);
       expect(body.value).toBe(Buffer.from([1, 2, 3]).toString("base64"));
+    });
+
+    it("encodes the value from a copy it zeroes; the caller's bytes stay", async () => {
+      mockFetchResponse({});
+      const value = new Uint8Array(VALUE_BYTES);
+      const from = vi.spyOn(Buffer, "from");
+      try {
+        await client.createSecret({ name: "k", type: "api_key", value });
+
+        const calls = from.mock.calls as unknown[][];
+        const copies = copiesOf(from, value).map(
+          (call) => from.mock.results[calls.indexOf(call)]?.value as Uint8Array,
+        );
+        expect(copies.length).toBe(1);
+        expect(copies.map((bytes) => allZero(bytes))).toEqual([true]);
+        const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+        const body = JSON.parse(call[1].body as string);
+        expect(body.value).toBe(Buffer.from(VALUE_BYTES).toString("base64"));
+        expect(Buffer.from(value).equals(Buffer.from(VALUE_BYTES))).toBe(true);
+      } finally {
+        from.mockRestore();
+      }
+    });
+
+    it("a value handed as an ArrayBuffer, against the type, is sent and left as it was", async () => {
+      mockFetchResponse({});
+      const value = new Uint8Array(VALUE_BYTES);
+
+      await client.createSecret({
+        name: "k",
+        type: "api_key",
+        value: value.buffer as unknown as Uint8Array,
+      });
+
+      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const body = JSON.parse(call[1].body as string);
+      expect(body.value).toBe(Buffer.from(VALUE_BYTES).toString("base64"));
+      expect(Buffer.from(value).equals(Buffer.from(VALUE_BYTES))).toBe(true);
+    });
+  });
+
+  describe("rotateSecret", () => {
+    it("encodes the value from a copy it zeroes; the caller's bytes stay", async () => {
+      mockFetchResponse({ rotated: true });
+      const value = new Uint8Array(VALUE_BYTES);
+      const from = vi.spyOn(Buffer, "from");
+      try {
+        await client.rotateSecret(HANDLE, value);
+
+        const calls = from.mock.calls as unknown[][];
+        const copies = copiesOf(from, value).map(
+          (call) => from.mock.results[calls.indexOf(call)]?.value as Uint8Array,
+        );
+        expect(copies.length).toBe(1);
+        expect(copies.map((bytes) => allZero(bytes))).toEqual([true]);
+        const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+        const body = JSON.parse(call[1].body as string);
+        expect(body.value).toBe(Buffer.from(VALUE_BYTES).toString("base64"));
+        expect(Buffer.from(value).equals(Buffer.from(VALUE_BYTES))).toBe(true);
+      } finally {
+        from.mockRestore();
+      }
     });
   });
 
@@ -1968,7 +2051,7 @@ describe("useSecret over node:http, and what leaves either transport", () => {
     }
   });
 
-  it("a refused connection is CONNECTION_REFUSED from both transports", async () => {
+  it("a refused connection names ECONNREFUSED from both transports", async () => {
     vi.unstubAllGlobals();
     const port = await closedPort();
     const refused = new RestClient({ baseUrl: `http://127.0.0.1:${String(port)}`, token: TOKEN });
@@ -1978,10 +2061,110 @@ describe("useSecret over node:http, and what leaves either transport", () => {
     ]) {
       const err = await expectVaultError(call, ErrorCode.CONNECTION_REFUSED);
       expect(err.message).toBe(
-        `Cannot reach the harpoc server at http://127.0.0.1:${String(port)}`,
+        `Cannot reach the harpoc server at http://127.0.0.1:${String(port)} (ECONNREFUSED)`,
       );
       expect(recordOf(err)).toBeUndefined();
     }
+  });
+
+  it("a failed name lookup names ENOTFOUND from both transports", async () => {
+    fetchSpy.mockRejectedValueOnce(
+      new TypeError("fetch failed", {
+        cause: Object.assign(new Error(MARKER), { code: "ENOTFOUND" }),
+      }),
+    );
+    useLookup.current = ((_hostname, _options, callback) => {
+      callback(Object.assign(new Error(MARKER), { code: "ENOTFOUND" }), []);
+    }) as LookupFunction;
+    try {
+      for (const call of [
+        () => client.getSecretInfo(HANDLE),
+        () => client.useSecret(HANDLE, HTTP_ACTION),
+      ]) {
+        const err = await expectVaultError(call, ErrorCode.CONNECTION_REFUSED);
+        expectAbsent(err.message, MARKER);
+        expect(err.message).toBe(
+          "Cannot reach the harpoc server at http://localhost:3000 (ENOTFOUND)",
+        );
+      }
+    } finally {
+      useLookup.current = undefined;
+    }
+  });
+
+  it("a failed TLS handshake names its certificate code from both transports", async () => {
+    vi.unstubAllGlobals();
+    const server = await loopback(answerJson(200, { data: USE_RESULT }), "https");
+    try {
+      const untrusted = new RestClient({ baseUrl: server.base, token: TOKEN });
+      for (const call of [
+        () => untrusted.getSecretInfo(HANDLE),
+        () => untrusted.useSecret(HANDLE, HTTP_ACTION),
+      ]) {
+        const err = await expectVaultError(call, ErrorCode.CONNECTION_REFUSED);
+        expect(err.message).toBe(
+          `Cannot reach the harpoc server at ${server.base} (DEPTH_ZERO_SELF_SIGNED_CERT)`,
+        );
+      }
+      expect(server.seen).toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("a code off the closed lists is named by nothing, from both transports", async () => {
+    fetchSpy
+      .mockRejectedValueOnce(
+        new TypeError("fetch failed", {
+          cause: Object.assign(new Error(MARKER), { code: MARKER }),
+        }),
+      )
+      .mockRejectedValueOnce(
+        new TypeError("fetch failed", {
+          cause: Object.assign(new Error(MARKER), { code: "ERR_SSL_PACKET_LENGTH_TOO_LONG" }),
+        }),
+      );
+    useTransport.current = () => {
+      const req = new EventEmitter();
+      const fake = Object.assign(req, {
+        setSocketKeepAlive: vi.fn(),
+        destroy: vi.fn(),
+        end: () => {
+          setImmediate(() => {
+            req.emit("error", Object.assign(new Error(MARKER), { code: MARKER }));
+          });
+        },
+      });
+      return fake as unknown as ClientRequest;
+    };
+    try {
+      for (const call of [
+        () => client.getSecretInfo(HANDLE),
+        () => client.getSecretInfo(HANDLE),
+        () => client.useSecret(HANDLE, HTTP_ACTION),
+      ]) {
+        const err = await expectVaultError(call, ErrorCode.CONNECTION_REFUSED);
+        expectAbsent(err.message, MARKER);
+        expect(err.message).toBe("Cannot reach the harpoc server at http://localhost:3000");
+      }
+    } finally {
+      useTransport.current = undefined;
+    }
+  });
+
+  it("undici's connect timeout reads timeout, as the use's own bound does", async () => {
+    fetchSpy.mockRejectedValueOnce(
+      new TypeError("fetch failed", {
+        cause: Object.assign(new Error("Connect Timeout Error"), {
+          code: "UND_ERR_CONNECT_TIMEOUT",
+        }),
+      }),
+    );
+    const err = await expectVaultError(
+      () => client.getSecretInfo(HANDLE),
+      ErrorCode.CONNECTION_REFUSED,
+    );
+    expect(err.message).toBe("Cannot reach the harpoc server at http://localhost:3000 (timeout)");
   });
 
   it("a connection ended after the request reads the audit-trail text", async () => {
@@ -2474,7 +2657,7 @@ describe("useSecret over node:http, and what leaves either transport", () => {
       expect(err).toBeInstanceOf(VaultError);
       expect(err).toMatchObject({
         code: ErrorCode.CONNECTION_REFUSED,
-        message: `Cannot reach the harpoc server at ${base}`,
+        message: `Cannot reach the harpoc server at ${base} (timeout)`,
       });
     } finally {
       vi.useRealTimers();
@@ -2503,7 +2686,7 @@ describe("useSecret over node:http, and what leaves either transport", () => {
       expect(err).toBeInstanceOf(VaultError);
       expect(err).toMatchObject({
         code: ErrorCode.CONNECTION_REFUSED,
-        message: `Cannot reach the harpoc server at ${base}`,
+        message: `Cannot reach the harpoc server at ${base} (timeout)`,
       });
     } finally {
       vi.useRealTimers();

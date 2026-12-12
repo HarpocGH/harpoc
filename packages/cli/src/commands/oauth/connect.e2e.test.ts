@@ -4,7 +4,9 @@ import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MockInstance } from "vitest";
 import { AuditEventType } from "@harpoc/shared";
+import { DeviceCodeFlow } from "@harpoc/oauth-proxy";
 import { createEngine, loadUnlockedEngine } from "../../utils/vault-loader.js";
 import { registerOAuthConnectCommand } from "./connect.js";
 import { buildCli, spyCli, type CliSpies } from "../../__fixtures__/cli-harness.js";
@@ -61,6 +63,13 @@ function run(args: string[]): Promise<void> {
     (program) => registerOAuthConnectCommand(program.command("oauth").description("OAuth")),
     ["--vault-dir", tempDir, "oauth", "connect"],
   )(args);
+}
+
+/** Every device poll's pause ended at once: a spy on `DeviceCodeFlow.prototype`'s private `sleep`. */
+function immediateSleeps(): MockInstance<() => Promise<void>> {
+  return vi
+    .spyOn(DeviceCodeFlow.prototype as unknown as { sleep: () => Promise<void> }, "sleep")
+    .mockResolvedValue(undefined);
 }
 
 describe("oauth connect e2e (real engine, real OAuthManager, loopback fake provider)", () => {
@@ -148,44 +157,49 @@ describe("oauth connect e2e (real engine, real OAuthManager, loopback fake provi
   }, 120_000);
 
   it("device flow with an immediate grant: prints the user code, waits, secret ACTIVE", async () => {
-    deviceHandler = (_req, res) => {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(
-        JSON.stringify({
-          device_code: "e2e-device-code",
-          user_code: "E2E-1234",
-          verification_uri: "https://example.com/device",
-          expires_in: 60,
-          interval: 0,
-        }),
-      );
-    };
-
-    await run([
-      "e2e-device",
-      "--provider",
-      "custom",
-      "--client-id",
-      "e2e-client",
-      "--token-endpoint",
-      tokenServerUrl,
-      "--device-endpoint",
-      deviceServerUrl,
-      "--device",
-    ]);
-
-    const stderrText = spies.errorSpy.mock.calls
-      .map((call) => call.map(String).join(" "))
-      .join("\n");
-    expect(stderrText).toContain("E2E-1234");
-    expect(stderrText).toContain("OK: OAuth secret connected");
-
-    const verify = await loadUnlockedEngine(tempDir);
+    const sleep = immediateSleeps();
     try {
-      const info = await verify.getSecretInfo("secret://e2e-device");
-      expect(info.status).toBe("active");
+      deviceHandler = (_req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            device_code: "e2e-device-code",
+            user_code: "E2E-1234",
+            verification_uri: "https://example.com/device",
+            expires_in: 60,
+            interval: 5,
+          }),
+        );
+      };
+
+      await run([
+        "e2e-device",
+        "--provider",
+        "custom",
+        "--client-id",
+        "e2e-client",
+        "--token-endpoint",
+        tokenServerUrl,
+        "--device-endpoint",
+        deviceServerUrl,
+        "--device",
+      ]);
+
+      const stderrText = spies.errorSpy.mock.calls
+        .map((call) => call.map(String).join(" "))
+        .join("\n");
+      expect(stderrText).toContain("E2E-1234");
+      expect(stderrText).toContain("OK: OAuth secret connected");
+
+      const verify = await loadUnlockedEngine(tempDir);
+      try {
+        const info = await verify.getSecretInfo("secret://e2e-device");
+        expect(info.status).toBe("active");
+      } finally {
+        await verify.destroy();
+      }
     } finally {
-      await verify.destroy();
+      sleep.mockRestore();
     }
   });
 
@@ -329,68 +343,73 @@ describe("oauth connect e2e (real engine, real OAuthManager, loopback fake provi
   });
 
   it("--timeout bounds the device wait: exit 1, poll cancelled, secret PENDING", async () => {
-    deviceHandler = (_req, res) => {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(
-        JSON.stringify({
-          device_code: "e2e-hang-code",
-          user_code: "E2E-HANG",
-          verification_uri: "https://example.com/device",
-          expires_in: 900,
-          interval: 0,
-        }),
-      );
-    };
-    let polls = 0;
-    tokenHandler = (_req, res) => {
-      polls++;
-      res.writeHead(400, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: "authorization_pending" }));
-    };
-
-    // Pre-fix this hung until the provider's expires_in (900 s here) — the
-    // user's --timeout only fed the auth-code callback server.
-    await expect(
-      run([
-        "e2e-device-timeout",
-        "--provider",
-        "custom",
-        "--client-id",
-        "e2e-client",
-        "--token-endpoint",
-        tokenServerUrl,
-        "--device-endpoint",
-        deviceServerUrl,
-        "--device",
-        "--timeout",
-        "1",
-      ]),
-    ).rejects.toThrow("process.exit");
-
-    expect(spies.exitSpy).toHaveBeenCalledWith(1);
-    const stderrText = spies.errorSpy.mock.calls
-      .map((call) => call.map(String).join(" "))
-      .join("\n");
-    expect(stderrText).toContain("OAUTH_CALLBACK_TIMEOUT");
-
-    // The background poll was cancelled: the endpoint hit count settles.
-    // A request dispatched before the abort may still land, so wait for
-    // quiescence — a full zero-hit window (the cancelFlow suite's pattern).
-    await vi.waitFor(
-      async () => {
-        const before = polls;
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        expect(polls).toBe(before);
-      },
-      { timeout: 5_000, interval: 10 },
-    );
-
-    const verify = await loadUnlockedEngine(tempDir);
+    const sleep = immediateSleeps();
     try {
-      const info = await verify.getSecretInfo("secret://e2e-device-timeout");
-      expect(info.status).toBe("pending");
+      deviceHandler = (_req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            device_code: "e2e-hang-code",
+            user_code: "E2E-HANG",
+            verification_uri: "https://example.com/device",
+            expires_in: 900,
+            interval: 5,
+          }),
+        );
+      };
+      let polls = 0;
+      tokenHandler = (_req, res) => {
+        polls++;
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "authorization_pending" }));
+      };
+
+      // Pre-fix this hung until the provider's expires_in (900 s here) — the
+      // user's --timeout only fed the auth-code callback server.
+      await expect(
+        run([
+          "e2e-device-timeout",
+          "--provider",
+          "custom",
+          "--client-id",
+          "e2e-client",
+          "--token-endpoint",
+          tokenServerUrl,
+          "--device-endpoint",
+          deviceServerUrl,
+          "--device",
+          "--timeout",
+          "1",
+        ]),
+      ).rejects.toThrow("process.exit");
+
+      expect(spies.exitSpy).toHaveBeenCalledWith(1);
+      const stderrText = spies.errorSpy.mock.calls
+        .map((call) => call.map(String).join(" "))
+        .join("\n");
+      expect(stderrText).toContain("OAUTH_CALLBACK_TIMEOUT");
+
+      // The background poll was cancelled: the endpoint hit count settles.
+      // A request dispatched before the abort may still land, so wait for
+      // quiescence — a full zero-hit window (the cancelFlow suite's pattern).
+      await vi.waitFor(
+        async () => {
+          const before = polls;
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          expect(polls).toBe(before);
+        },
+        { timeout: 5_000, interval: 10 },
+      );
+
+      const verify = await loadUnlockedEngine(tempDir);
+      try {
+        const info = await verify.getSecretInfo("secret://e2e-device-timeout");
+        expect(info.status).toBe("pending");
+      } finally {
+        await verify.destroy();
+      }
     } finally {
-      await verify.destroy();
+      sleep.mockRestore();
     }
   }, 15_000);
 

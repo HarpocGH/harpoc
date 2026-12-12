@@ -13,10 +13,9 @@ import {
   VaultError,
   vaultText,
 } from "@harpoc/shared";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import type { ProxyTarget } from "./vault-engine.js";
-import { allZero } from "./__fixtures__/buffers.js";
 import {
   nonReadAuditCount,
   registerAgents,

@@ -62,6 +62,12 @@ describe("shownVerificationUri and shownUserCode", () => {
 
   it("a verification URI is written out again from its parts", () => {
     expect(shownVerificationUri("HTTPS://Example.COM/device")).toBe("https://example.com/device");
+    expect(shownVerificationUri("https://accounts.google.com@evil.example/device")).toBe(
+      "https://evil.example/device",
+    );
+    expect(
+      shownVerificationUri("https://u:p@example.com:8443/device?user_code=WDJB-MJHT#frag"),
+    ).toBe("https://example.com:8443/device?user_code=WDJB-MJHT");
   });
 
   it("a user code of 32 characters is shown, a line feed after one is not", () => {

@@ -1,5 +1,12 @@
+import { randomBytes } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
+import { allZero } from "@harpoc/test-utils";
 import { generateRandomBytes, generateUUIDv7, wipeBuffer } from "./random.js";
+
+vi.mock("node:crypto", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:crypto")>();
+  return { ...actual, randomBytes: vi.fn(actual.randomBytes) };
+});
 
 describe("generateRandomBytes", () => {
   it("returns the requested number of bytes", () => {
@@ -17,6 +24,17 @@ describe("generateRandomBytes", () => {
   it("handles zero length", () => {
     const bytes = generateRandomBytes(0);
     expect(bytes.length).toBe(0);
+  });
+
+  it("leaves no buffer of node's randomBytes holding the bytes it returns", () => {
+    vi.mocked(randomBytes).mockClear();
+
+    const bytes = generateRandomBytes(32);
+    const answered = vi.mocked(randomBytes).mock.results.map((result) => result.value as Buffer);
+
+    expect(allZero(bytes)).toBe(false);
+    expect(answered.length).toBe(1);
+    expect(answered.map(allZero)).toEqual([true]);
   });
 });
 

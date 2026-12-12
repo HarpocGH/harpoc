@@ -8,6 +8,8 @@ import { expectVaultError } from "@harpoc/test-utils";
 import { SqliteStore } from "./sqlite-store.js";
 import { LATEST_SCHEMA_VERSION } from "./schema.js";
 
+const STORED_STAMP = "stored-stamp-7f3a";
+
 let dir: string;
 let dbPath: string;
 
@@ -32,6 +34,12 @@ describe("schema_version guard (fail closed)", () => {
     stampSchemaVersion("abc");
     const err = await expectVaultError(() => new SqliteStore(dbPath), ErrorCode.VAULT_CORRUPTED);
     expect(err.message).toContain("schema_version");
+  });
+
+  it("a malformed schema_version: VAULT_CORRUPTED, its fixed words quoting no stored value", async () => {
+    stampSchemaVersion(STORED_STAMP);
+    const err = await expectVaultError(() => new SqliteStore(dbPath), ErrorCode.VAULT_CORRUPTED);
+    expect(err.message).toBe("Vault corrupted: Malformed schema_version");
   });
 
   it("refuses a schema_version newer than the binary supports", async () => {

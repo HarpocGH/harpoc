@@ -27,7 +27,7 @@ import {
   VaultState,
 } from "@harpoc/shared";
 import type { SessionFile } from "@harpoc/shared";
-import { expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectVaultError } from "@harpoc/test-utils";
 import type { AuditLogger } from "./audit/audit-logger.js";
 import { NoneSessionKeyProtector } from "./session/session-key-protector.js";
 import { SessionManager } from "./session/session-manager.js";
@@ -45,7 +45,6 @@ import {
   sealAtNextCall,
   storeOf,
 } from "./__fixtures__/engine-seams.js";
-import { allZero } from "./__fixtures__/buffers.js";
 import { deferred, quiet } from "./__fixtures__/render-suite.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 

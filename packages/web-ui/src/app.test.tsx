@@ -1,9 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/preact";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { expectAbsent } from "@harpoc/test-utils";
 import type { ApiClient } from "./api/client";
 import { ApiError } from "./api/client";
 import { clearToken, getToken, setToken } from "./auth/token-store";
 import { App } from "./app";
+
+const MARKER = "zq-browser-text-marker";
 
 function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
   return {
@@ -183,6 +186,18 @@ describe("App shell", () => {
     );
     await waitFor(() => expect(screen.getByRole("heading", { name: "Dashboard" })).toBeTruthy());
     expect(getToken()).toBe("t");
+  });
+
+  it("a request that does not reach the server shows fixed words on the page, never the browser's text", async () => {
+    setToken("t");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(new TypeError(MARKER))),
+    );
+    render(<App />);
+    await waitFor(() => expect(document.querySelectorAll(".error-text")).toHaveLength(3));
+    expectAbsent(document.body.innerHTML, MARKER, "the page");
+    expect(screen.getAllByText("The request did not reach the harpoc server")).toHaveLength(3);
   });
 
   it("stores a pasted token and re-renders the shell", async () => {

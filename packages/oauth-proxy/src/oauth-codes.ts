@@ -27,7 +27,7 @@ export function shownVerificationUri(value: unknown): string | undefined {
   } catch {
     return undefined;
   }
-  return url.protocol === "https:" ? url.href : undefined;
+  return url.protocol === "https:" ? `https://${url.host}${url.pathname}${url.search}` : undefined;
 }
 
 const USER_CODE = /^[A-Za-z0-9-]{1,32}$/;

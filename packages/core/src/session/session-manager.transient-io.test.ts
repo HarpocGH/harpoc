@@ -45,6 +45,31 @@ function deferred(): Deferred {
 let dir: string;
 let sessionPath: string;
 
+const PLACEHOLDER = Buffer.from("transient-io").toString("base64");
+
+/** A live session file at the session path, so the reader's open succeeds and reaches `readFile`. */
+function plantLiveSession(): void {
+  writeFileSync(
+    sessionPath,
+    JSON.stringify(
+      SessionManager.createSessionData(
+        "transient-io-session",
+        "transient-io-vault",
+        PLACEHOLDER,
+        PLACEHOLDER,
+        PLACEHOLDER,
+        PLACEHOLDER,
+        PLACEHOLDER,
+        PLACEHOLDER,
+        PLACEHOLDER,
+        PLACEHOLDER,
+        PLACEHOLDER,
+        PLACEHOLDER,
+      ),
+    ),
+  );
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   dir = join(tmpdir(), `harpoc-io-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -58,6 +83,7 @@ afterEach(() => {
 
 describe("SessionManager transient read failures", () => {
   it("throws SESSION_FILE_ERROR instead of reporting the session as absent", async () => {
+    plantLiveSession();
     vi.mocked(readFile).mockRejectedValueOnce(ioError("EMFILE"));
     await expect(new SessionManager(sessionPath).readStoredSession()).rejects.toMatchObject({
       code: ErrorCode.SESSION_FILE_ERROR,
@@ -74,6 +100,7 @@ describe("SessionManager transient read failures", () => {
   });
 
   it("readSession degrades to null — a load attempt tears nothing down", async () => {
+    plantLiveSession();
     vi.mocked(readFile).mockRejectedValueOnce(ioError("EIO"));
     expect(await new SessionManager(sessionPath).readSession()).toBeNull();
   });

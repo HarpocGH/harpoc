@@ -208,11 +208,42 @@ describe("listenTcp", () => {
         },
       },
     });
-    await expectVaultError(() => probe.listenTcp(0, "127.0.0.1"), ErrorCode.VAULT_LOCKED);
-    await probe.close();
+    try {
+      await expectVaultError(() => probe.listenTcp(0, "127.0.0.1"), ErrorCode.VAULT_LOCKED);
 
-    expect(bound).toBeGreaterThan(0);
-    expect(await tcpAccepts(bound)).toBe(false);
+      expect(bound).toBeGreaterThan(0);
+      expect(await tcpAccepts(bound)).toBe(false);
+    } finally {
+      await probe.close();
+    }
+  });
+
+  it("a start row that throws no VaultError is INTERNAL_ERROR naming the bound address in fixed words, never its text, and undoes the bind", async () => {
+    let bound = 0;
+    const probe = createEgressProxy({
+      engine: {
+        ...double.engine,
+        auditServerStart: (options) => {
+          bound = options.port ?? 0;
+          throw new Error(MARKER);
+        },
+      },
+    });
+    try {
+      const err = await expectVaultError(
+        () => probe.listenTcp(0, "127.0.0.1"),
+        ErrorCode.INTERNAL_ERROR,
+      );
+      expectAbsent(err.message, MARKER, "the message");
+      expect(err.message).toBe(
+        `Egress proxy: the start on 127.0.0.1:${String(bound)} could not be recorded (unknown error)`,
+      );
+      expect(err.details).toBeUndefined();
+      expect(bound).toBeGreaterThan(0);
+      expect(await tcpAccepts(bound)).toBe(false);
+    } finally {
+      await probe.close();
+    }
   });
 
   it("close() closes the listener and is idempotent", async () => {
@@ -928,4 +959,88 @@ describe("listenSocket: a thrown value with no code", () => {
     expect(err.details).toBeUndefined();
     expect(err.cause).toBeUndefined();
   });
+});
+
+describe("a trusted socket's start row that throws (the platform stubbed to linux, the ladder, the bind and the mode change stood in)", () => {
+  const path = "/run/harpoc/agent1/proxy-trusted.sock";
+  let listen: MockInstance<Server["listen"]>;
+
+  beforeEach(() => {
+    listen = vi.spyOn(Server.prototype, "listen");
+  });
+
+  afterEach(() => {
+    stubPlatform(REAL_PLATFORM);
+    vi.mocked(prepareUnixSocketPath).mockReset();
+    vi.mocked(chmodSync).mockReset();
+    vi.mocked(rmSync).mockReset();
+    listen.mockRestore();
+  });
+
+  function standInTheStart(): void {
+    stubPlatform("linux");
+    vi.mocked(prepareUnixSocketPath).mockResolvedValueOnce(undefined);
+    // A bind that binds nothing, so the row runs on every platform.
+    listen.mockImplementationOnce(function (this: Server, ...args: unknown[]) {
+      const listening = args.pop() as () => void;
+      process.nextTick(listening);
+      return this;
+    });
+    // Nothing is bound at the path: the mode change and the removal are stood in.
+    vi.mocked(chmodSync).mockImplementationOnce(() => undefined);
+    vi.mocked(rmSync).mockImplementationOnce(() => undefined);
+  }
+
+  it("a VaultError the start row throws is the rejection itself, never wrapped: the file's removal asked for", async () => {
+    standInTheStart();
+    const locked = VaultError.vaultLocked();
+    double.auditServerStart.mockImplementationOnce(() => {
+      throw locked;
+    });
+
+    const err = await expectVaultError(
+      () => proxy.listenTrustedSocket(path, "agent1", ["api-key"]),
+      ErrorCode.VAULT_LOCKED,
+    );
+    expect(err).toBe(locked);
+    expect(chmodSync).toHaveBeenCalledWith(path, 0o660);
+    expect(rmSync).toHaveBeenCalledWith(path, { force: true });
+    expect(double.auditServerStart).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<[string, () => Error, { errno: string } | undefined, string]>([
+    ["without a code", () => new Error(MARKER), undefined, "unknown error"],
+    [
+      "with node's code EIO",
+      () => Object.assign(new Error(MARKER), { code: "EIO" }),
+      { errno: "EIO" },
+      "EIO",
+    ],
+  ])(
+    "an error %s is INTERNAL_ERROR naming the path, never cannot listen nor its text: the file's removal asked for",
+    async (_label, thrown, details, word) => {
+      standInTheStart();
+      double.auditServerStart.mockImplementationOnce(() => {
+        throw thrown();
+      });
+
+      const err = await expectVaultError(
+        () => proxy.listenTrustedSocket(path, "agent1", ["api-key"]),
+        ErrorCode.INTERNAL_ERROR,
+      );
+      expectAbsent(err.message, MARKER, "the message");
+      expect(err.message).toBe(
+        `Egress proxy socket: the start on ${path} could not be recorded (${word})`,
+      );
+      expect(err.details).toEqual(details);
+      expect(chmodSync).toHaveBeenCalledWith(path, 0o660);
+      expect(rmSync).toHaveBeenCalledWith(path, { force: true });
+      expect(double.auditServerStart).toHaveBeenCalledTimes(1);
+      expect(double.auditServerStart).toHaveBeenCalledWith({
+        transport: "proxy",
+        tokenless: true,
+        consumer: "agent1",
+      });
+    },
+  );
 });

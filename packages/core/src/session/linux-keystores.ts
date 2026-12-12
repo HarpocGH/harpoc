@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { VaultError } from "@harpoc/shared";
+import { wipeBuffer } from "../crypto/random.js";
 import { runKeystoreHelper } from "./keystore-helper.js";
 import type { KeystoreHelperResult } from "./keystore-helper.js";
 import type { WrappingKeyStore } from "./wrapping-key-store.js";
@@ -88,7 +89,10 @@ export class SecretServiceWrappingKeyStore implements WrappingKeyStore {
     );
     const match = WRAPPING_KEY_HEX_PATTERN.exec(result.stdout);
     if (match) {
-      return new Uint8Array(Buffer.from(match[0], "hex"));
+      const decoded = Buffer.from(match[0], "hex");
+      const key = new Uint8Array(decoded);
+      wipeBuffer(decoded);
+      return key;
     }
     // secret-tool lookup signals a clean miss with a non-zero exit and no
     // diagnostics; anything on stderr is an operational failure (no D-Bus,
@@ -103,7 +107,7 @@ export class SecretServiceWrappingKeyStore implements WrappingKeyStore {
     await this.run(
       "Secret Service write",
       ["store", `--label=${this.label}`, "service", this.service, "account", this.account],
-      Buffer.from(key).toString("hex"),
+      Buffer.from(key.buffer, key.byteOffset, key.byteLength).toString("hex"),
       true,
     );
   }
@@ -179,14 +183,17 @@ export class KeyringWrappingKeyStore implements WrappingKeyStore {
     if (!match) {
       throw VaultError.sessionFileError("Kernel keyring read returned malformed output");
     }
-    return new Uint8Array(Buffer.from(match[0], "hex"));
+    const decoded = Buffer.from(match[0], "hex");
+    const key = new Uint8Array(decoded);
+    wipeBuffer(decoded);
+    return key;
   }
 
   async storeWrappingKey(key: Uint8Array): Promise<void> {
     await this.run(
       "Kernel keyring write",
       ["padd", "user", this.description, this.keyring],
-      Buffer.from(key).toString("hex"),
+      Buffer.from(key.buffer, key.byteOffset, key.byteLength).toString("hex"),
       true,
     );
   }

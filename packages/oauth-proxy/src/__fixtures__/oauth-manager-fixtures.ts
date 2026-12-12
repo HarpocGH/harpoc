@@ -1,10 +1,11 @@
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
-import { afterAll, beforeAll, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, vi } from "vitest";
 import type { Mock, MockInstance } from "vitest";
 import type { OAuthProviderConfig } from "@harpoc/shared";
 import type { VaultEngine } from "@harpoc/core";
 import { CallbackServer } from "../callback-server.js";
+import { DeviceCodeFlow } from "../flows/device-code.js";
 import { OAuthManager } from "../oauth-manager.js";
 import type { OAuthManagerOptions } from "../oauth-manager.js";
 
@@ -249,4 +250,56 @@ export function gateCallbackServerStart(): {
     return realStart.call(this, state, timeoutMs);
   });
   return { startSpy, releaseBind };
+}
+
+/** The `interval`, in seconds, whose pause `immediatePolls()` ends at once. */
+export const IMMEDIATE_POLL_INTERVAL = 1;
+
+/**
+ * End every device poll's pause of `IMMEDIATE_POLL_INTERVAL` seconds at once: a
+ * spy on `DeviceCodeFlow.prototype`'s private `sleep`, which hands any other
+ * pause to the flow's own `sleep`.
+ */
+export function immediatePolls(): MockInstance<
+  (ms: number, signal?: AbortSignal) => Promise<void>
+> {
+  const prototype = DeviceCodeFlow.prototype as unknown as {
+    sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
+  };
+  const realSleep = prototype.sleep;
+  return vi.spyOn(prototype, "sleep").mockImplementation(function (
+    this: DeviceCodeFlow,
+    ms: number,
+    signal?: AbortSignal,
+  ) {
+    return ms === IMMEDIATE_POLL_INTERVAL * 1000
+      ? Promise.resolve()
+      : realSleep.call(this, ms, signal);
+  });
+}
+
+/** `immediatePolls()` around each test of the file or the block that calls it. */
+export function useImmediatePolls(): void {
+  let polls: MockInstance<(ms: number, signal?: AbortSignal) => Promise<void>>;
+
+  beforeEach(() => {
+    polls = immediatePolls();
+  });
+
+  afterEach(() => {
+    polls.mockRestore();
+  });
+}
+
+/** JSON texts of an answer's `expires_in` or `interval`, each with the whole seconds `answerSeconds` reads. */
+export function secondsAnswers(): { what: string; raw: string; seconds: number | undefined }[] {
+  return [
+    { what: "zero", raw: "0", seconds: undefined },
+    { what: "a negative number", raw: "-1", seconds: undefined },
+    { what: "half a second", raw: "0.5", seconds: undefined },
+    { what: "a number past 2147483647", raw: "2147483648", seconds: undefined },
+    { what: "1e400, which JSON reads as Infinity", raw: "1e400", seconds: undefined },
+    { what: "a fraction over an hour", raw: "3600.5", seconds: 3600 },
+    { what: "a text of digits", raw: '"3600"', seconds: 3600 },
+  ];
 }

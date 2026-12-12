@@ -14,8 +14,7 @@ import {
   token,
   vaultText,
 } from "@harpoc/shared";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
-import { allZero } from "./__fixtures__/buffers.js";
+import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import {
   nonReadAuditCount,
   registerAgents,

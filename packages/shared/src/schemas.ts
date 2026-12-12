@@ -4,6 +4,8 @@ import {
   AGENT_DESCRIPTION_MAX_LENGTH,
   AGENT_OWNER_MAX_LENGTH,
   DEFAULT_DOCKER_TIMEOUT_MS,
+  DEFAULT_IMAP_MAILBOX,
+  DEFAULT_SMTP_SECURITY,
   DEFAULT_WS_COLLECT_WINDOW_MS,
   MAX_DOCKER_TIMEOUT_MS,
   MAX_IMAP_FETCH_UIDS,
@@ -641,7 +643,7 @@ const bareSmtpActionSchema = z.strictObject({
   type: z.literal(ActionType.SMTP),
   host: hostPattern,
   port: z.number().int().positive().max(65_535).optional(),
-  security: z.enum(["tls", "starttls"]).optional().default("tls"),
+  security: z.enum(["tls", "starttls"]).optional().default(DEFAULT_SMTP_SECURITY),
   from: emailAddressSchema,
   to: z.array(emailAddressSchema).min(1).max(MAX_SMTP_RECIPIENTS),
   cc: z.array(emailAddressSchema).max(MAX_SMTP_RECIPIENTS).optional(),
@@ -736,7 +738,7 @@ export const imapActionSchema = z.strictObject({
   type: z.literal(ActionType.IMAP),
   host: hostPattern,
   port: z.number().int().positive().max(65_535).optional(),
-  mailbox: imapMailboxSchema.optional().default("INBOX"),
+  mailbox: imapMailboxSchema.optional().default(DEFAULT_IMAP_MAILBOX),
   // XOAUTH2 identity: the mailbox account the access token is bound to.
   // Required by the engine for an OAuth-type secret (SMTP reads the same
   // identity off `from`; IMAP has no envelope, so it is its own field) and

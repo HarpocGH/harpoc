@@ -16,7 +16,7 @@ import {
   SecretType,
   VaultError,
 } from "@harpoc/shared";
-import { expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectVaultError } from "@harpoc/test-utils";
 import {
   nonReadAuditCount,
   readAuditCount,
@@ -45,7 +45,6 @@ import type { SecretManager } from "./secrets/secret-manager.js";
 import type { ProxyTarget, SshBootstrapSeam } from "./vault-engine.js";
 import { VaultEngine } from "./vault-engine.js";
 import { isAlive } from "./injection/__fixtures__/spawn-children.js";
-import { allZero } from "./__fixtures__/buffers.js";
 import { deferred, quiet } from "./__fixtures__/render-suite.js";
 import { mcpTestServer } from "./injection/__fixtures__/mcp-downstream.js";
 

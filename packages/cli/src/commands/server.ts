@@ -45,7 +45,7 @@ import {
 import { assertIssueTokenFile, parseIssueTokenSpecs } from "../utils/issue-token-spec.js";
 import { parseProxyTrustSpecs } from "../utils/proxy-trust-spec.js";
 import { parseProxyTrustUidSpecs, type ProxyTrustUidSpec } from "../utils/proxy-trust-uid-spec.js";
-import { specRefusal } from "../utils/spec-grammar.js";
+import { SPEC_DECIMAL, specRefusal } from "../utils/spec-grammar.js";
 import {
   connectSummary,
   loadProxyCaWiring,
@@ -98,14 +98,23 @@ async function readOverflowUid(): Promise<number> {
 }
 
 /**
+ * A start or a count of `/etc/subuid` that shadow and the vault read alike: `0`, or decimal
+ * digits without a leading zero.
+ */
+function isSubordinateId(field: string): boolean {
+  return field === "0" || SPEC_DECIMAL.test(field);
+}
+
+/**
  * The ranges `/etc/subuid` assigns, one `<owner>:<start>:<count>` per line, a blank line skipped;
  * none where it is missing. A line whose first non-blank character is `#` is skipped where it holds
  * fewer than three colon-separated fields or an empty one among its first three, the fields as
  * split and not trimmed: no shadow version takes such a line as an entry. Any other `#` line is
  * judged as every line is, since shadow, which knows no comment, may take it as a range of an
  * owner named `#…`. A file that cannot be read, and a line that does not read as
- * `<owner>:<start>:<count>`, refuse the option — its ranges are not known —, the line by its
- * number, never its text.
+ * `<owner>:<start>:<count>` with each number `0`, or decimal digits without a leading zero (shadow
+ * reads a subordinate id in base 0, `0100000` as 32768), refuse the option — its ranges are not
+ * known —, the line by its number, never its text.
  */
 async function readSubuidRanges(): Promise<{ start: number; count: number }[]> {
   let text: string;
@@ -133,8 +142,8 @@ async function readSubuidRanges(): Promise<{ start: number; count: number }[]> {
       start === undefined ||
       count === undefined ||
       rest.length > 0 ||
-      !isDecimalInteger(start) ||
-      !isDecimalInteger(count)
+      !isSubordinateId(start) ||
+      !isSubordinateId(count)
     ) {
       throw specRefusal(
         "--proxy-trust-uid",

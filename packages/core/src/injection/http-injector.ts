@@ -51,7 +51,7 @@ type PinnedLookup = (
 export function createPinnedLookup(pins: ReadonlyMap<string, readonly string[]>): PinnedLookup {
   return (hostname, options, callback) => {
     const pinned = pins.get(hostname.toLowerCase());
-    if (!pinned || pinned.length === 0) {
+    if (pinned === undefined) {
       // Only loopback targets reach the socket layer unpinned — validateUrl
       // pins every public hostname. Delegate to the system resolver.
       (dnsLookup as unknown as PinnedLookup)(hostname, options, callback);
@@ -420,7 +420,15 @@ export class HttpInjector {
         remainingRedirects--;
 
         // Resolve redirect URL
-        const redirectUrl = new URL(location, currentUrl);
+        let redirectUrl: URL;
+        try {
+          redirectUrl = new URL(location, currentUrl);
+        } catch {
+          throw new VaultError(
+            ErrorCode.REDIRECT_POLICY_VIOLATION,
+            vaultText`Redirect target does not parse`,
+          );
+        }
 
         // Validate redirect target against SSRF (includes DNS rebinding check)
         try {

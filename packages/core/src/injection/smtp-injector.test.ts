@@ -435,6 +435,21 @@ describe("SmtpInjector — TLS and port derivation", () => {
     await injector.run(baseAction({ port: 2525 }), SECRET, basePolicy({}), undefined, undefined);
     expect(firstCall(calls).port).toBe(2525);
   });
+
+  it("an action without security is sent over implicit TLS at 465, the schema's default", async () => {
+    const { fn, calls } = makeFakeSend();
+    await new SmtpInjector({ sendSmtp: fn }).run(
+      baseAction({ security: undefined }),
+      SECRET,
+      basePolicy({}),
+      undefined,
+      undefined,
+    );
+    expect({ port: calls[0]?.port, security: calls[0]?.security }).toEqual({
+      port: 465,
+      security: "tls",
+    });
+  });
 });
 
 describe("SmtpInjector — error redaction and translation", () => {
@@ -687,4 +702,33 @@ describe("SmtpInjector — a non-string host is refused before the allowlist", (
     expect(err.message).toBe("Host not in secret allowlist: unlisted.example.net:465");
     expect(calls).toEqual([]);
   });
+});
+
+describe("SmtpInjector — an IPv6 literal host is refused before the allowlist", () => {
+  it.each(["::1", "[::1]", "[::1]:465", "2001:db8::1:465"])(
+    "%s, listed as written: INVALID_INPUT in its fixed words, nothing sent, no lookup",
+    async (host) => {
+      vi.mocked(validateHostPort).mockClear();
+      const { fn, calls } = makeFakeSend();
+      const injector = new SmtpInjector({ sendSmtp: fn });
+
+      const err = await expectVaultError(
+        () =>
+          injector.run(
+            baseAction({ host }),
+            SECRET,
+            basePolicy({ host_allowlist: [host] }),
+            undefined,
+            undefined,
+          ),
+        ErrorCode.INVALID_INPUT,
+      );
+
+      expect(err.message).toBe(
+        "host must be a hostname or an IPv4 address, with an optional :<port>",
+      );
+      expect(calls).toEqual([]);
+      expect(vi.mocked(validateHostPort)).not.toHaveBeenCalled();
+    },
+  );
 });

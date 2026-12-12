@@ -9,7 +9,12 @@ import { RestClient } from "@harpoc/sdk";
 import type { VaultClient } from "@harpoc/sdk";
 import type { DecryptedAuditEvent, SecretInfo, VaultEngine } from "@harpoc/core";
 import { AuditEventType, ErrorCode, HARPOC_VERSION, VaultError, VaultState } from "@harpoc/shared";
-import type { ExpiringOAuthTokenInfo, UseSecretAction, VaultApiToken } from "@harpoc/shared";
+import type {
+  CreateSecretResponse,
+  ExpiringOAuthTokenInfo,
+  UseSecretAction,
+  VaultApiToken,
+} from "@harpoc/shared";
 import { createBridgeServer, restClientFromTokenFile } from "./bridge.js";
 import { HANDLER_FAILED_TEXT } from "./handler-net.js";
 import { createMcpServer, createStdioServerFactory } from "./server.js";
@@ -254,7 +259,7 @@ describe("the bridge collects no value and drives no browser leg", () => {
     });
     expect(result.isError).toBeUndefined();
     expect(JSON.parse(text(result))).toEqual({
-      handle: "secret://new-key",
+      handle: "secret://prod/new-key",
       status: "pending",
       message: "Secret created. Set the value with: harpoc secret set new-key --project prod",
     });
@@ -269,62 +274,73 @@ describe("the bridge collects no value and drives no browser leg", () => {
     {
       label: "an unscoped api_key create",
       args: { name: "new-key", type: "api_key" },
+      handle: "secret://new-key",
       command: "harpoc secret set new-key",
     },
     {
       label: "a certificate-typed create",
       args: { name: "new-key", type: "certificate" },
+      handle: "secret://new-key",
       command: "harpoc secret set new-key --type certificate",
     },
     {
       label: "a project-scoped certificate-typed create",
       args: { name: "new-key", type: "certificate", project: "prod" },
+      handle: "secret://prod/new-key",
       command: "harpoc secret set new-key --type certificate --project prod",
     },
-  ])("$label: the pending hint is the command that sets the value", async ({ args, command }) => {
-    const result = await bridge.callTool("create_secret", args);
-    expect(result.isError).toBeUndefined();
-    expect(JSON.parse(text(result))).toEqual({
-      handle: "secret://new-key",
-      status: "pending",
-      message: `Secret created. Set the value with: ${command}`,
-    });
-    expect(client.createSecret).toHaveBeenCalledWith(args);
-  });
+  ])(
+    "$label: the pending hint is the command that sets the value",
+    async ({ args, handle, command }) => {
+      const result = await bridge.callTool("create_secret", args);
+      expect(result.isError).toBeUndefined();
+      expect(JSON.parse(text(result))).toEqual({
+        handle,
+        status: "pending",
+        message: `Secret created. Set the value with: ${command}`,
+      });
+      expect(client.createSecret).toHaveBeenCalledWith(args);
+    },
+  );
 
   it.each([
     {
       label: "-x, an unscoped api_key create",
       args: { name: "-x", type: "api_key" },
+      handle: "secret://-x",
       command: 'harpoc secret set "--" -x',
     },
     {
       label: "--help, an unscoped api_key create",
       args: { name: "--help", type: "api_key" },
+      handle: "secret://--help",
       command: 'harpoc secret set "--" --help',
     },
     {
       label: "-p, a project-scoped create",
       args: { name: "-p", type: "api_key", project: "proj" },
+      handle: "secret://proj/-p",
       command: 'harpoc secret set --project proj "--" -p',
     },
     {
       label: "--from-file, a certificate-typed create",
       args: { name: "--from-file", type: "certificate" },
+      handle: "secret://--from-file",
       command: 'harpoc secret set --type certificate "--" --from-file',
     },
     {
       label: "-p, a project-scoped certificate-typed create",
       args: { name: "-p", type: "certificate", project: "proj" },
+      handle: "secret://proj/-p",
       command: 'harpoc secret set --type certificate --project proj "--" -p',
     },
   ])(
     '$label: a name that begins with - is printed after a quoted "--", the options first',
-    async ({ args, command }) => {
+    async ({ args, handle, command }) => {
       const result = await bridge.callTool("create_secret", args);
       expect(result.isError).toBeUndefined();
       expect(JSON.parse(text(result))).toEqual({
-        handle: "secret://new-key",
+        handle,
         status: "pending",
         message: `Secret created. Set the value with: ${command}`,
       });
@@ -359,6 +375,46 @@ describe("the bridge collects no value and drives no browser leg", () => {
       expect(client.createSecret).toHaveBeenCalledWith(args);
     },
   );
+
+  it("create_secret answers from what it sent, never from the server's words", async () => {
+    vi.mocked(client.createSecret).mockResolvedValueOnce({
+      handle: `secret://${MARKER}`,
+      status: "created",
+      message: MARKER,
+    });
+    const result = await bridge.callTool("create_secret", {
+      name: "new-key",
+      type: "api_key",
+      project: "prod",
+    });
+    expectAbsent(text(result), MARKER, "the tool's text");
+    expect(result.isError).toBeUndefined();
+    expect(JSON.parse(text(result))).toEqual({
+      handle: "secret://prod/new-key",
+      status: "created",
+      message: "Secret secret://prod/new-key created",
+    });
+  });
+
+  it("a status the vault does not answer reads as pending, with the hint", async () => {
+    vi.mocked(client.createSecret).mockResolvedValueOnce({
+      handle: `secret://${MARKER}`,
+      status: MARKER,
+      message: MARKER,
+    } as unknown as CreateSecretResponse);
+    const result = await bridge.callTool("create_secret", {
+      name: "new-key",
+      type: "api_key",
+      project: "prod",
+    });
+    expectAbsent(text(result), MARKER, "the tool's text");
+    expect(result.isError).toBeUndefined();
+    expect(JSON.parse(text(result))).toEqual({
+      handle: "secret://prod/new-key",
+      status: "pending",
+      message: "Secret created. Set the value with: harpoc secret set new-key --project prod",
+    });
+  });
 
   it("rotate_secret refuses, naming the vault user's command, and sends nothing", async () => {
     const result = await bridge.callTool("rotate_secret", { handle: "secret://prod/db-pass" });

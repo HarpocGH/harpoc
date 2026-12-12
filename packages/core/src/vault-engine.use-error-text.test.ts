@@ -1927,6 +1927,16 @@ describe("the http context's sites", () => {
     expect(text).toBe("Redirect target blocked: http://[REDACTED].invalid");
   });
 
+  it("a redirect whose Location does not parse: the fixed words as they stand", async () => {
+    const text = await httpText(
+      WORD_TARGET,
+      redirectTo("http://["),
+      ErrorCode.REDIRECT_POLICY_VIOLATION,
+    );
+
+    expect(text).toBe("Redirect target does not parse");
+  });
+
   it("a redirect off the URL allowlist: its origin is outside text, redacted, the words around it as they stand", async () => {
     dnsLookupMock.mockResolvedValueOnce([{ address: "93.184.216.34", family: 4 }]);
 

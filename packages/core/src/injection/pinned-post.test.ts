@@ -6,8 +6,8 @@ import { Agent, EnvHttpProxyAgent, getGlobalDispatcher, setGlobalDispatcher } fr
 import type { MockInstance } from "vitest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { withProcessEnv } from "./__fixtures__/git-suite.js";
-import { answerObject, pinnedPost } from "./pinned-post.js";
-import type { ValidatedUrl } from "./url-validator.js";
+import { answerObject, answerSeconds, pinnedPost } from "./pinned-post.js";
+import type { ValidatedUrl } from "../index.js";
 
 interface SeenRequest {
   method: string | undefined;
@@ -151,6 +151,22 @@ describe("pinnedPost: the pin", () => {
 
     expect(answered).toStrictEqual({ status: 200, text: OBJECT_TEXT });
     expect(seen.map((request) => request.headers.host)).toEqual([`127.0.0.1:${port}`]);
+  });
+
+  it("an empty address list for a name is a failed lookup: it rejects, its cause ENOTFOUND, and nothing reaches the server", async () => {
+    let thrown: unknown;
+    try {
+      await pinnedPost(
+        { url: new URL(`http://localhost:${port}/`), resolvedAddresses: [] },
+        FORM,
+        DEADLINE_MS,
+      );
+    } catch (err) {
+      thrown = err;
+    }
+
+    expect((thrown as { cause?: { code?: unknown } } | undefined)?.cause?.code).toBe("ENOTFOUND");
+    expect(seen).toEqual([]);
   });
 
   it("the request's user-agent is undici's own: undici", async () => {
@@ -372,5 +388,54 @@ describe("answerObject", () => {
     [`'{"a":1}'`, '{"a":1}', { a: 1 }],
   ])("reads %s as its object", (_label, text, object) => {
     expect(answerObject(text)).toStrictEqual(object);
+  });
+});
+
+describe("answerSeconds", () => {
+  it.each([
+    [3600, 3600],
+    [3600.5, 3600],
+    [3599.9999, 3599],
+    [1, 1],
+    [1.9, 1],
+    [2147483647, 2147483647],
+    [2147483647.5, 2147483647],
+    ["3600", 3600],
+    ["0003600", 3600],
+    ["1", 1],
+    ["2147483647", 2147483647],
+  ])("%o reads %o", (input, answer) => {
+    expect(answerSeconds(input)).toBe(answer);
+  });
+
+  it.each([
+    [0],
+    [0.9],
+    [-1],
+    [-0],
+    [Number.NaN],
+    [JSON.parse("1e400") as unknown],
+    [-Infinity],
+    [2147483648],
+    [1e300],
+    ["0"],
+    ["2147483648"],
+    ["12345678901"],
+    ["00000000001"],
+    [" 60"],
+    ["60 "],
+    ["1e3"],
+    ["0x10"],
+    ["3600.5"],
+    ["-1"],
+    [""],
+    [true],
+    [null],
+    [undefined],
+    [{}],
+    [[]],
+    [[5]],
+  ])("%o reads as none", (input) => {
+    expect(answerSeconds(input)).toBeUndefined();
   });
 });

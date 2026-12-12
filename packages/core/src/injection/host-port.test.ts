@@ -31,6 +31,25 @@ describe("splitHostPort — a host field that may embed :<port>", () => {
       expect(err.message).toBe("embedded port out of range (1-65535)");
     },
   );
+
+  const refusers: ReadonlyArray<readonly [ErrorCode, (message: VaultText) => VaultError]> = [
+    [ErrorCode.INVALID_INPUT, VaultError.invalidInput],
+    [ErrorCode.INVALID_DATABASE_CONFIG, VaultError.invalidDatabaseConfig],
+  ];
+
+  it.each(
+    ["::1", "[::1]", "[::1]:993", "2001:db8::1:993", "2001:db8::1", "1:2:3"].flatMap((host) =>
+      refusers.map(([code, refuse]) => [host, code, refuse] as const),
+    ),
+  )(
+    "%s is refused %s through the constructor handed in, in its fixed words, before any split",
+    async (host, code, refuse) => {
+      const err = await expectVaultError(() => splitHostPort(host, undefined, 993, refuse), code);
+      expect(err.message).toBe(
+        "host must be a hostname or an IPv4 address, with an optional :<port>",
+      );
+    },
+  );
 });
 
 describe("targetText", () => {

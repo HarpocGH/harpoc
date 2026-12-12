@@ -20,6 +20,7 @@ beforeAll(() => {
   writeFileSync(join(uiDir, "index.html"), '<!doctype html><div id="root"></div>');
   mkdirSync(join(uiDir, "assets"));
   writeFileSync(join(uiDir, "assets", "app-abc123.js"), "export const x = 1;");
+  writeFileSync(join(uiDir, "assets", "font-abc123.woff"), "wOFF");
   writeFileSync(join(uiDir, "secret.vault.db"), "not-servable");
   outsideName = `${basename(uiDir)}-outside.json`;
   writeFileSync(join(uiDir, "..", outsideName), '{"leaked":true}');
@@ -48,6 +49,15 @@ describe("createUiRoutes", () => {
     expect(res.headers.get("content-type")).toContain("text/javascript");
     expect(res.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
     expect(res.headers.get("content-security-policy")).toBe(UI_CSP);
+  });
+
+  it("serves a .woff font as font/woff, immutable-cached, under the CSP", async () => {
+    const res = await app.request("/ui/assets/font-abc123.woff");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("font/woff");
+    expect(res.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(res.headers.get("content-security-policy")).toBe(UI_CSP);
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
   });
 
   it.each(["/ui", "/ui/", "/ui/secrets", "/ui/index.html"])(

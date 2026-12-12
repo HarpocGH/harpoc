@@ -72,3 +72,23 @@ export function answerObject(text: string | undefined): Record<string, unknown> 
     ? (value as Record<string, unknown>)
     : undefined;
 }
+
+const MAX_ANSWER_SECONDS = 2_147_483_647;
+const ANSWER_DIGITS = /^[0-9]{1,10}$/;
+
+/**
+ * The whole seconds an answer's `expires_in` or `interval` holds: a number
+ * above zero, floored, or a text of one to ten ASCII digits, from 1 to
+ * 2 147 483 647; `undefined` for any other value.
+ */
+export function answerSeconds(value: unknown): number | undefined {
+  const seconds =
+    typeof value === "number"
+      ? Math.floor(value)
+      : typeof value === "string" && ANSWER_DIGITS.test(value)
+        ? Number(value)
+        : undefined;
+  return seconds !== undefined && seconds >= 1 && seconds <= MAX_ANSWER_SECONDS
+    ? seconds
+    : undefined;
+}

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { ErrorCode } from "@harpoc/shared";
+import { ErrorCode, echoField } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
+import type { UrlSchemePolicy, ValidationSubject } from "../index.js";
 import {
   WS_SCHEMES,
   isLoopback,
@@ -616,5 +617,16 @@ describe("validateUrl with a custom scheme policy (WS_SCHEMES)", () => {
   it("defaults to the HTTP(S) scheme policy when none is passed", async () => {
     const result = await validateUrl("https://8.8.8.8/v1/test");
     expect(result.url.protocol).toBe("https:");
+  });
+
+  it("a scheme pair and a subject typed from the package's index validate a loopback ws URL", async () => {
+    const action = { url: "ws://127.0.0.1:1/x" };
+    const schemes: UrlSchemePolicy = { secure: "wss:", insecure: "ws:" };
+    const subject: ValidationSubject = { parts: echoField(action, "url"), values: [] };
+
+    const validated = await validateUrl(action.url, schemes, subject);
+
+    expect(validated.url.protocol).toBe("ws:");
+    expect(validated.resolvedAddresses).toBeUndefined();
   });
 });

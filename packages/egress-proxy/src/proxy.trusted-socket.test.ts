@@ -22,7 +22,7 @@ import {
   VaultError,
   proxySocketCaller,
 } from "@harpoc/shared";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { createEgressProxy } from "./proxy.js";
 import type { EgressProxy, ProxyReported, ProxyServed } from "./proxy.js";
 import { RefusalBudget } from "./refusal-budget.js";
@@ -57,6 +57,7 @@ vi.mock("node:fs", async (importOriginal) => {
 
 const CONSUMER = "agent1";
 const PATTERNS = ["api-key"];
+const MARKER = "zq-foreign-text-marker";
 const TRUSTED = proxySocketCaller(CONSUMER, PATTERNS, "socket");
 const BUDGET_KEY = "agent:agent1";
 const CHALLENGES = 'Basic realm="harpoc", Bearer realm="harpoc"';
@@ -860,6 +861,21 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
       });
 
       await expectVaultError(() => listenTrusted(), ErrorCode.VAULT_LOCKED);
+
+      expect(await socketAccepts(path)).toBe(false);
+      expect(existsSync(path)).toBe(false);
+    });
+
+    it("a start row that throws no VaultError is INTERNAL_ERROR, never cannot listen, and undoes the bind: nothing accepts, no file is left", async () => {
+      double.auditServerStart.mockImplementationOnce(() => {
+        throw new Error(MARKER);
+      });
+
+      const err = await expectVaultError(() => listenTrusted(), ErrorCode.INTERNAL_ERROR);
+      expectAbsent(err.message, MARKER, "the message");
+      expect(err.message).toBe(
+        `Egress proxy socket: the start on ${path} could not be recorded (unknown error)`,
+      );
 
       expect(await socketAccepts(path)).toBe(false);
       expect(existsSync(path)).toBe(false);

@@ -13,6 +13,8 @@ const STAMP_SCRIPT = join(
   "scripts",
   "stamp-build.mjs",
 );
+const USAGE = "[harpoc-stamp] usage: stamp-build.mjs [--clear] [--tree <dir>] [--out <file>]\n";
+const EARLIER = JSON.stringify({ commit: "0".repeat(40), modified: false });
 
 // The script as the root build runs it, a child without a shell, against trees of the test's own:
 // each a temporary directory, the stamp written outside it so it never counts as untracked.
@@ -91,6 +93,47 @@ describe("stamp-build.mjs", () => {
     });
     expect(existsSync(out)).toBe(false);
   });
+
+  it("a --tree that does not exist: refused, exit 1, one line of its own, an earlier stamp removed", async () => {
+    const missing = join(dir, "missing");
+    writeFileSync(out, EARLIER);
+    const run = await stamp("--tree", missing);
+    expect(run).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: `[harpoc-stamp] the tree is no directory: ${missing}\n`,
+    });
+    expect(existsSync(out)).toBe(false);
+  });
+
+  it("a --tree that is a file: refused as one that does not exist", async () => {
+    const file = join(dir, "a-file");
+    writeFileSync(file, "x\n");
+    writeFileSync(out, EARLIER);
+    const run = await stamp("--tree", file);
+    expect(run).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: `[harpoc-stamp] the tree is no directory: ${file}\n`,
+    });
+    expect(existsSync(out)).toBe(false);
+  });
+
+  it.each<[string, (tree: string, out: string) => string[]]>([
+    ["--tree", (_tree, out) => ["--tree", "", "--out", out]],
+    ["--out", (tree) => ["--tree", tree, "--out", ""]],
+  ])(
+    "an empty %s is refused with the usage line, and nothing is written or removed",
+    async (_flag, argsOf) => {
+      writeFileSync(out, EARLIER);
+      const run = await runCommand(process.execPath, [STAMP_SCRIPT, ...argsOf(tree, out)], {
+        cwd: dir,
+        env,
+      });
+      expect(run).toEqual({ code: 1, stdout: "", stderr: USAGE });
+      expect(readFileSync(out, "utf8")).toBe(EARLIER);
+    },
+  );
 
   it("--clear removes a stamp, and succeeds where there is none", async () => {
     writeFileSync(out, JSON.stringify({ commit: null }));

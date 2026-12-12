@@ -1084,7 +1084,6 @@ const ERROR_TEXT_READS: Record<string, readonly string[]> = {
     "return refuse(res, { status: 400, error: VaultError.invalidInput(parsed.message) });",
   ],
   "packages/mcp-server/src/bridge.ts": [
-    ": result.message;",
     'throw new VaultError(ErrorCode.FILE_IO_ERROR, read.message.replace("", "").trim());',
   ],
   "packages/mcp-server/src/http.ts": [
@@ -1173,7 +1172,6 @@ const ERROR_TEXT_NOT_JUDGED_SAFE: Record<
       "return refuse(res, { status: 400, error: VaultError.invalidInput(parsed.message) });",
     ],
     "packages/mcp-server/src/bridge.ts": [
-      ": result.message;",
       'throw new VaultError(ErrorCode.FILE_IO_ERROR, read.message.replace("", "").trim());',
     ],
     "packages/mcp-server/src/index.ts": [

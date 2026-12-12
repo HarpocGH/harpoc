@@ -206,7 +206,12 @@ export function createApiClient(
     const token = getAuthToken();
     if (token !== null) headers["Authorization"] = `Bearer ${token}`;
     if (init?.body !== undefined) headers["Content-Type"] = "application/json";
-    const res = await fetchFn(path, { ...init, headers });
+    let res: Response;
+    try {
+      res = await fetchFn(path, { ...init, headers });
+    } catch {
+      throw new ApiError(0, "UNKNOWN", "The request did not reach the harpoc server");
+    }
     const body = (await res.json().catch(() => null)) as
       ({ data?: T; error?: string; message?: string } & Record<string, unknown>) | null;
     if (!res.ok) {
@@ -214,7 +219,14 @@ export function createApiClient(
       // refusals, the code is not.
       if (res.status === 401) onUnauthorized?.();
       if (body?.error === "VAULT_LOCKED") onSealed?.();
-      throw new ApiError(res.status, body?.error ?? "UNKNOWN", body?.message ?? res.statusText);
+      if (typeof body?.error === "string" && typeof body.message === "string") {
+        throw new ApiError(res.status, body.error, body.message);
+      }
+      throw new ApiError(
+        res.status,
+        "UNKNOWN",
+        `Server returned non-JSON response (HTTP ${String(res.status)})`,
+      );
     }
     if (body === null) throw new ApiError(res.status, "UNKNOWN", "Empty response body");
     return body as { data: T } & Record<string, unknown>;

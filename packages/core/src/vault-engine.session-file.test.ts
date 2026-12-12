@@ -7,6 +7,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,7 +20,7 @@ import {
   SESSION_CLEANUP_INTERVAL_MS,
   VaultState,
 } from "@harpoc/shared";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { NoneSessionKeyProtector } from "./session/session-key-protector.js";
 import { SessionManager } from "./session/session-manager.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
@@ -31,7 +32,6 @@ import {
   sealAtNextCall,
   useSessionManager,
 } from "./__fixtures__/engine-seams.js";
-import { allZero } from "./__fixtures__/buffers.js";
 import { deferred } from "./__fixtures__/render-suite.js";
 import { ioError, storedForm } from "./__fixtures__/files.js";
 
@@ -49,7 +49,14 @@ vi.mock("node:fs", async (importOriginal) => {
   };
 });
 
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, open: vi.fn(actual.open) };
+});
+
 const actualFs = await vi.importActual<typeof import("node:fs")>("node:fs");
+const actualFsPromises =
+  await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
 
 const PASSWORD = "session-file-pass";
 const OWN_ID = "01890000-0000-7000-8000-000000000001";
@@ -76,6 +83,7 @@ afterEach(async () => {
   vi.mocked(unlinkSync).mockReset();
   vi.mocked(openSync).mockReset();
   vi.mocked(mkdirSync).mockReset();
+  vi.mocked(open).mockReset();
   for (const opened of engines.splice(0)) await opened.destroy();
   rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
@@ -105,12 +113,12 @@ function restoreSessionUnlink(): void {
 }
 
 /**
- * The overwrite's open of the session file (`r+`) and its unlink both refused `code`, the shape of
- * a sharing violation: the file stands as it was.
+ * The overwrite's open of the session file and its unlink both refused `code`, the shape of a
+ * sharing violation: the file stands as it was.
  */
 function refuseSessionFile(code: string): void {
   vi.mocked(openSync).mockImplementation((path, flags, mode) => {
-    if (path === sessionPath && flags === "r+") throw ioError(code);
+    if (path === sessionPath) throw ioError(code);
     return actualFs.openSync(path, flags, mode);
   });
   failSessionUnlink(code);
@@ -119,6 +127,17 @@ function refuseSessionFile(code: string): void {
 function restoreSessionFile(): void {
   vi.mocked(openSync).mockImplementation(actualFs.openSync);
   restoreSessionUnlink();
+}
+
+/** The reader's open of the session file refused `code`: the file stands as it was. */
+function refuseSessionRead(code: string): void {
+  vi.mocked(open).mockImplementation(async (...args: Parameters<typeof open>) =>
+    args[0] === sessionPath ? Promise.reject(ioError(code)) : actualFsPromises.open(...args),
+  );
+}
+
+function restoreSessionRead(): void {
+  vi.mocked(open).mockImplementation(actualFsPromises.open);
 }
 
 /** The session lock's directory refused `code` (the POSIX shape of a directory the process may not write). */
@@ -156,6 +175,9 @@ function sessionFile(overrides: Partial<SessionFile> = {}): string {
 
 const EXPIRED_WARNING = (code: string): string =>
   `the expired session file could not be erased (${code})`;
+
+const UNREADABLE = (code: string): string =>
+  `keeping the session file: it could not be read (${code})`;
 
 /** A vault a setup engine created and locked, and a file-mode engine unlocked on it from the password. */
 async function unlockedFromPassword(): Promise<VaultEngine> {
@@ -615,6 +637,29 @@ describe("a memory-mode engine's tick (fake timers)", () => {
     refuseSessionLock("EACCES");
     await memoryTicks(daemon, 1);
     expect(told).toEqual([kept, kept]);
+  });
+
+  it("(g) a session file it cannot read: thirty ticks tell its line once, the file as it was, the engine serving; once it reads and has expired the file goes at the next tick, and a later failure tells again", async () => {
+    const daemon = await memoryEngineBesideFile();
+    const stored = readFileSync(sessionPath);
+    vi.setSystemTime(Date.now() + MAX_SESSION_TTL_MS + 1);
+    refuseSessionRead("EACCES");
+
+    expect(await memoryTicks(daemon, 30)).toBe(30);
+
+    expect(told).toEqual([UNREADABLE("EACCES")]);
+    expect(readFileSync(sessionPath).equals(stored)).toBe(true);
+    expect(daemon.getState()).toBe(VaultState.UNLOCKED);
+    expect(daemon.listSecrets()).toEqual([]);
+
+    restoreSessionRead();
+    await memoryTicks(daemon, 1);
+    expect(existsSync(sessionPath)).toBe(false);
+
+    writeFileSync(sessionPath, stored);
+    refuseSessionRead("EACCES");
+    await memoryTicks(daemon, 1);
+    expect(told).toEqual([UNREADABLE("EACCES"), UNREADABLE("EACCES")]);
   });
 
   it.each(["lock", "destroy"] as const)(

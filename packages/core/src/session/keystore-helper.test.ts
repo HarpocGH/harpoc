@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { runKeystoreHelper } from "./keystore-helper.js";
 
 vi.mock("node:child_process", async (importOriginal) => {
@@ -12,6 +13,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 const NODE = process.execPath;
 const HELPER_TEXT = "helper-text-marker-3f9c";
 const MARKER = "zq-foreign-text-marker";
+const KEY_HEX = "5c".repeat(32);
 
 /**
  * Direct pins for the generic bridge-runner guards: output caps,
@@ -163,6 +165,30 @@ describe("runKeystoreHelper — generic guards", () => {
     expect([err.details, err.cause]).toEqual([undefined, undefined]);
   });
 
+  it("a helper node refuses at its call (an empty path) names no code and nothing of node's text", async () => {
+    const err = await expectVaultError(
+      () => runKeystoreHelper("", [], "", { label: "Empty" }),
+      ErrorCode.SESSION_FILE_ERROR,
+    );
+
+    expect(err.message).toBe("Session file error: Empty helper failed to start: unknown error");
+  });
+
+  it("a spawn that throws at its call names node's code, not its text", async () => {
+    vi.mocked(spawn).mockImplementationOnce(() => {
+      throw Object.assign(new Error(MARKER), { code: "ETXTBSY" });
+    });
+
+    const err = await expectVaultError(
+      () => runKeystoreHelper(NODE, [], "", { label: "Ghost" }),
+      ErrorCode.SESSION_FILE_ERROR,
+    );
+
+    expectAbsent(err.message, MARKER);
+    expect(err.message).toBe("Session file error: Ghost helper failed to start: ETXTBSY");
+    expect([err.details, err.cause]).toEqual([undefined, undefined]);
+  });
+
   it("an error from a child that started is no failed start: its close settles the call", async () => {
     const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
     vi.mocked(spawn).mockImplementationOnce((command, args, options) => {
@@ -182,5 +208,102 @@ describe("runKeystoreHelper — generic guards", () => {
 
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toBe("payload-bytes");
+  });
+});
+
+interface StdoutRecord {
+  chunks: Buffer[];
+  closed: Promise<void>;
+  child: ChildProcess | undefined;
+}
+
+async function recordStdout(): Promise<StdoutRecord> {
+  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  let markClosed = (): void => undefined;
+  const record: StdoutRecord = {
+    chunks: [],
+    closed: new Promise<void>((resolve) => {
+      markClosed = resolve;
+    }),
+    child: undefined,
+  };
+  vi.mocked(spawn).mockImplementationOnce((command, args, options) => {
+    const child = actual.spawn(command, args, options);
+    child.stdout?.on("data", (chunk: Buffer) => {
+      record.chunks.push(chunk);
+    });
+    child.on("close", () => {
+      markClosed();
+    });
+    record.child = child;
+    return child;
+  });
+  return record;
+}
+
+describe("runKeystoreHelper — the standard output's chunks are zeroed", () => {
+  it("a clean exit: every chunk of standard output is zero once the call resolves", async () => {
+    const record = await recordStdout();
+
+    const result = await runKeystoreHelper(
+      NODE,
+      ["-e", "process.stdin.pipe(process.stdout)"],
+      KEY_HEX,
+      { label: "Echo" },
+    );
+
+    expect(result.stdout === KEY_HEX).toBe(true);
+    expect(record.chunks.length).toBeGreaterThan(0);
+    expect(record.chunks.every(allZero)).toBe(true);
+  });
+
+  it("a non-zero exit: every chunk is zero once the call rejects", async () => {
+    const record = await recordStdout();
+
+    await expectVaultError(
+      () =>
+        runKeystoreHelper(
+          NODE,
+          ["-e", `process.stdout.write(${JSON.stringify(KEY_HEX)}, () => process.exit(2))`],
+          "",
+          { label: "Partial" },
+        ),
+      ErrorCode.SESSION_FILE_ERROR,
+    );
+    await record.closed;
+
+    expect(record.chunks.length).toBeGreaterThan(0);
+    expect(record.chunks.every(allZero)).toBe(true);
+  });
+
+  it("oversized output: every chunk, the one past the cap among them, is zero", async () => {
+    const record = await recordStdout();
+
+    await expectVaultError(
+      () =>
+        runKeystoreHelper(
+          NODE,
+          ["-e", "process.stdout.write(Buffer.alloc(200 * 1024, 65), () => process.exit(0))"],
+          "",
+          { label: "Oversize" },
+        ),
+      ErrorCode.SESSION_FILE_ERROR,
+    );
+    await record.closed;
+
+    expect(record.chunks.length).toBeGreaterThan(1);
+    expect(record.chunks.every(allZero)).toBe(true);
+  });
+
+  it("a chunk that reaches the call after it settled is zeroed on arrival", async () => {
+    const record = await recordStdout();
+    await runKeystoreHelper(NODE, ["-e", "process.stdin.pipe(process.stdout)"], KEY_HEX, {
+      label: "Echo",
+    });
+    const late = Buffer.from(KEY_HEX);
+
+    record.child?.stdout?.emit("data", late);
+
+    expect(allZero(late)).toBe(true);
   });
 });

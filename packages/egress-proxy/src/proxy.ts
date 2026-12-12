@@ -219,6 +219,16 @@ function tcpRefusal(err: unknown, host: string, port: number): VaultError {
   );
 }
 
+function unrecordedStart(err: unknown, subject: string): VaultError {
+  if (err instanceof VaultError) return err;
+  const errno = errnoOf(err);
+  return new VaultError(
+    ErrorCode.INTERNAL_ERROR,
+    `${subject} could not be recorded (${errno ?? "unknown error"})`,
+    errno === undefined ? undefined : { errno },
+  );
+}
+
 function hasBody(req: IncomingMessage): boolean {
   return (
     req.headers["content-length"] !== undefined || req.headers["transfer-encoding"] !== undefined
@@ -904,6 +914,14 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
     return server;
   }
 
+  function recordStart(row: Parameters<ProxyEngine["auditServerStart"]>[0], subject: string): void {
+    try {
+      engine.auditServerStart(row);
+    } catch (err) {
+      throw unrecordedStart(err, subject);
+    }
+  }
+
   async function startListener(
     server: Server,
     target: ListenTarget,
@@ -941,20 +959,26 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
         // A proxy.sock rides the TCP listener's row pair, with no row of its own;
         // a trusted socket has a pair of its own, naming its consumer.
         if (consumer !== undefined) {
-          engine.auditServerStart({ transport: "proxy", tokenless: true, consumer });
+          recordStart(
+            { transport: "proxy", tokenless: true, consumer },
+            `${SOCKET_LABEL}: the start on ${target.path}`,
+          );
         }
         return;
       }
       boundPort = (server.address() as AddressInfo).port;
       // The proxy's one server.start row, after the bind (rest-api server.ts);
       // an unwritable row undoes the bind — no record, no listener.
-      engine.auditServerStart({
-        transport: "proxy",
-        tokenless: false,
-        port: boundPort,
-        host: target.host,
-        ...(recordedSpecs.length === 0 ? {} : { passConnect: recordedSpecs }),
-      });
+      recordStart(
+        {
+          transport: "proxy",
+          tokenless: false,
+          port: boundPort,
+          host: target.host,
+          ...(recordedSpecs.length === 0 ? {} : { passConnect: recordedSpecs }),
+        },
+        `${TCP_LABEL}: the start on ${tcpAddress(target.host, boundPort)}`,
+      );
     } catch (err) {
       servers.delete(server);
       await closeServer(server);
@@ -1038,14 +1062,10 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
       if (trustedUids.has(uid)) {
         throw VaultError.invalidInput(`${TCP_LABEL}: ${named} is already trusted`);
       }
-      engine.auditServerStart({
-        transport: "proxy",
-        tokenless: true,
-        consumer,
-        uid,
-        port: tcp.port,
-        host: tcp.host,
-      });
+      recordStart(
+        { transport: "proxy", tokenless: true, consumer, uid, port: tcp.port, host: tcp.host },
+        `${TCP_LABEL}: the start for ${named}`,
+      );
       trustedUids.set(uid, { consumer, secrets: [...secrets], by: "uid" });
     },
 

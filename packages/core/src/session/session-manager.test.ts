@@ -14,11 +14,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SessionFile } from "@harpoc/shared";
 import { DEFAULT_SESSION_TTL_MS, ErrorCode, MAX_SESSION_TTL_MS, VaultError } from "@harpoc/shared";
 import { SessionManager } from "./session-manager.js";
+import { NoneSessionKeyProtector, createSessionKeyProtector } from "./session-key-protector.js";
 import type { SessionKeyProtector } from "./session-key-protector.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 const MARKER = "zq-foreign-text-marker";
 const KEY_MATERIAL = Buffer.from("harpoc-session-key-material").toString("base64");
+const NO_KEYSTORE =
+  'the session file was written with key_protection "none": no key store was found on this host';
 
 let sessionDir: string;
 let sessionPath: string;
@@ -467,4 +470,50 @@ describe("session-key protection", () => {
       session.session_key,
     );
   });
+
+  const PROTECTORS: [string, () => SessionKeyProtector, boolean][] = [
+    [
+      "the factory's pick on Linux with no key store",
+      () => createSessionKeyProtector("linux", {}, () => false),
+      true,
+    ],
+    [
+      "the factory's pick on a platform with none (freebsd)",
+      () => createSessionKeyProtector("freebsd", {}, () => false),
+      true,
+    ],
+    [
+      "the factory's pick under HARPOC_SESSION_KEYSTORE=off",
+      () => createSessionKeyProtector("linux", { HARPOC_SESSION_KEYSTORE: "off" }, () => false),
+      false,
+    ],
+    ["a none protector a caller built", () => new NoneSessionKeyProtector(), false],
+  ];
+
+  it.each(PROTECTORS)(
+    "a write under %s tells the seam the no-key-store line once, after the file stands: $2",
+    async (_, make, tells) => {
+      const told: string[] = [];
+      const stood: boolean[] = [];
+      const mgr = new SessionManager(sessionPath, {
+        protector: make(),
+        onPermissionRepairFailure: (e) => {
+          told.push(e.message);
+          stood.push(existsSync(sessionPath));
+        },
+      });
+
+      await mgr.writeSession(makeValidSession({ expires_at: Date.now() + 5_000 }));
+
+      const written = readRawFile();
+      expect(written.key_protection).toBe("none");
+      expect(told).toEqual(tells ? [NO_KEYSTORE] : []);
+      expect(stood).toEqual(tells ? [true] : []);
+
+      await mgr.extendSession(60_000, true);
+
+      expect(readRawFile().expires_at).toBeGreaterThan(written.expires_at);
+      expect(told).toEqual(tells ? [NO_KEYSTORE] : []);
+    },
+  );
 });

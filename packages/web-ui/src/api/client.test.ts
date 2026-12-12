@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
+import { expectAbsent } from "@harpoc/test-utils";
 import { ApiError, createApiClient } from "./client";
 
 type FetchMock = Mock;
+
+const MARKER = "zq-browser-text-marker";
 
 function stubFetch(status: number, body: unknown) {
   return vi.fn(
@@ -20,6 +23,20 @@ function callOf(fetchFn: typeof fetch, index = 0): { url: string; init: RequestI
 
 function headersOf(init: RequestInit): Record<string, string> {
   return (init.headers ?? {}) as Record<string, string>;
+}
+
+function answering(response: Response): typeof fetch {
+  return vi.fn(async () => response) as unknown as typeof fetch;
+}
+
+async function rejectionOf(fetchFn: typeof fetch): Promise<unknown> {
+  let thrown: unknown;
+  try {
+    await createApiClient(() => "t", fetchFn).listSecrets();
+  } catch (err) {
+    thrown = err;
+  }
+  return thrown;
 }
 
 describe("api client", () => {
@@ -54,7 +71,11 @@ describe("api client", () => {
       () => "jwt-1",
       stubFetch(403, { error: "ACCESS_DENIED", message: "no" }),
     );
-    await expect(api.listSecrets()).rejects.toMatchObject({ status: 403, code: "ACCESS_DENIED" });
+    await expect(api.listSecrets()).rejects.toMatchObject({
+      status: 403,
+      code: "ACCESS_DENIED",
+      message: "no",
+    });
     await expect(api.listSecrets()).rejects.toBeInstanceOf(ApiError);
   });
 
@@ -63,8 +84,71 @@ describe("api client", () => {
       async () => new Response("<html>502</html>", { status: 502, statusText: "Bad Gateway" }),
     ) as unknown as typeof fetch;
     const api = createApiClient(() => "t", fetchFn);
-    await expect(api.listSecrets()).rejects.toMatchObject({ status: 502, code: "UNKNOWN" });
+    await expect(api.listSecrets()).rejects.toMatchObject({
+      status: 502,
+      code: "UNKNOWN",
+      message: "Server returned non-JSON response (HTTP 502)",
+    });
   });
+
+  // The doubles below stand for the browser and for a gateway in front of the
+  // server, not for the server: none of them answers with its contract.
+  it.each(["rejects", "throws"] as const)(
+    "a fetch that %s is an ApiError in fixed words, never the browser's text",
+    async (how) => {
+      const fetchFn =
+        how === "rejects"
+          ? vi.fn(async () => {
+              throw new TypeError(MARKER);
+            })
+          : vi.fn(() => {
+              throw new TypeError(MARKER);
+            });
+      const thrown = await rejectionOf(fetchFn as unknown as typeof fetch);
+      expectAbsent((thrown as Error).message, MARKER, "the message");
+      expect(thrown).toBeInstanceOf(ApiError);
+      expect(thrown).toMatchObject({
+        status: 0,
+        code: "UNKNOWN",
+        message: "The request did not reach the harpoc server",
+      });
+    },
+  );
+
+  it("an error answer that is no envelope is named by its status in fixed words, never its statusText", async () => {
+    const named = await rejectionOf(
+      answering(new Response("<html/>", { status: 502, statusText: MARKER })),
+    );
+    // HTTP/2 carries no reason phrase.
+    const unnamed = await rejectionOf(answering(new Response("<html/>", { status: 502 })));
+    expectAbsent((named as Error).message, MARKER, "the message");
+    for (const thrown of [named, unnamed]) {
+      expect(thrown).toBeInstanceOf(ApiError);
+      expect(thrown).toMatchObject({
+        status: 502,
+        code: "UNKNOWN",
+        message: "Server returned non-JSON response (HTTP 502)",
+      });
+    }
+  });
+
+  it.each([
+    [403, { message: MARKER }],
+    [500, { error: { x: 1 }, message: MARKER }],
+    [400, { error: MARKER }],
+  ] as const)(
+    "a JSON error answer whose error and message are not both strings is shown in fixed words: %s",
+    async (status, body) => {
+      const thrown = await rejectionOf(stubFetch(status, body));
+      expectAbsent((thrown as Error).message, MARKER, "the message");
+      expect(thrown).toBeInstanceOf(ApiError);
+      expect(thrown).toMatchObject({
+        status,
+        code: "UNKNOWN",
+        message: `Server returned non-JSON response (HTTP ${String(status)})`,
+      });
+    },
+  );
 
   it("builds the audit query string including success", async () => {
     const fetchFn = stubFetch(200, { data: [] });

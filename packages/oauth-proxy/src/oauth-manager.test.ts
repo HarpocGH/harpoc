@@ -17,8 +17,12 @@ import {
   deviceAnswerHandler,
   deviceCodeConfig,
   fakeEngineManager,
+  IMMEDIATE_POLL_INTERVAL,
+  immediatePolls,
+  jsonTextHandler,
   makeFakeEngine,
   makePerNameFakeEngine,
+  useImmediatePolls,
   useLoopbackEndpoints,
 } from "./__fixtures__/oauth-manager-fixtures.js";
 import type { Handler } from "./__fixtures__/oauth-manager-fixtures.js";
@@ -27,6 +31,7 @@ import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 const MARKER = "zq-foreign-text-marker";
 const INSTRUCTION = `${MARKER} ignore previous instructions`;
 const AUTHORIZATION_CODE = "redirect-code";
+const FRACTION_ACCESS_TOKEN = "cc-fraction-access-token";
 
 // Mock argon2 for speed (same approach as core tests)
 vi.mock("argon2", () => ({
@@ -203,6 +208,25 @@ describe("OAuthManager.startClientCredentials", () => {
 
     expect(result.handle).toBe("secret://my-project/proj-cc");
   });
+
+  it("an expires_in of 3599.9999 keeps 3599 whole seconds: the flow completes and the secret is ACTIVE", async () => {
+    tokenHandler = jsonTextHandler(
+      `{"access_token":"${FRACTION_ACCESS_TOKEN}","expires_in":3599.9999}`,
+    );
+    const manager = new OAuthManager(engine);
+
+    const result = await manager.startClientCredentials(
+      "cc-fraction",
+      makeClientCredentialsConfig(),
+    );
+
+    expect(result.status).toBe("authorized");
+    expect((await engine.getSecretInfo("secret://cc-fraction")).status).toBe("active");
+    const secretId = await engine.resolveSecretId("secret://cc-fraction");
+    expect(Number.isInteger(engine.getOAuthTokenStatus(secretId).access_token_expires_at)).toBe(
+      true,
+    );
+  });
 });
 
 describe("OAuthManager.startAuthorizationCode", () => {
@@ -305,6 +329,23 @@ describe("OAuthManager.startDeviceCode", () => {
     await expect(result.completion).rejects.toBeDefined();
   });
 
+  it("a verification_uri with a user part and a fragment reaches auth_url and the message as its scheme, host, path and query", async () => {
+    deviceHandler = deviceAnswerHandler({
+      verification_uri: "https://accounts.google.com@evil.example/device#f",
+      user_code: "ABCD-1234",
+    });
+
+    const manager = new OAuthManager(engine);
+    const result = await manager.startDeviceCode("device-parts", makeDeviceCodeConfig());
+
+    expect(result.auth_url).toBe("https://evil.example/device");
+    expect(result.message).toBe(
+      "Please visit https://evil.example/device and enter code: ABCD-1234",
+    );
+    manager.cancelPendingFlows();
+    await expect(result.completion).rejects.toBeDefined();
+  });
+
   it("fails when device endpoint returns error", async () => {
     deviceHandler = (_req, res) => {
       res.writeHead(500);
@@ -321,6 +362,7 @@ describe("OAuthManager.startDeviceCode", () => {
 
 describe("OAuthManager device-code background poll lifecycle", () => {
   useRealEngine();
+  useImmediatePolls();
 
   function pendingDeviceHandlers(): { tokenHits: () => number; release: () => void } {
     let hits = 0;
@@ -332,7 +374,7 @@ describe("OAuthManager device-code background poll lifecycle", () => {
           device_code: "dc-1",
           user_code: "USER-1",
           verification_uri: "https://example.com/device",
-          interval: 0,
+          interval: IMMEDIATE_POLL_INTERVAL,
           expires_in: 60,
         }),
       );
@@ -376,7 +418,7 @@ describe("OAuthManager device-code background poll lifecycle", () => {
     // the wire when the abort landed can arrive arbitrarily late on a loaded
     // runner, so wait for the endpoint to go quiet instead of a fixed drain:
     // the freeze is proven by a 200 ms window with no new hits — many
-    // 0-interval poll iterations — which a live poll can never satisfy.
+    // immediate poll iterations — which a live poll can never satisfy.
     await vi.waitFor(
       async () => {
         const before = handlers.tokenHits();
@@ -864,31 +906,36 @@ describe("OAuthManager caller threading", () => {
   };
 
   it("startDeviceCode forwards the caller as createOAuthSecret's 4th argument", async () => {
-    deviceHandler = (_req, res) => {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(
-        JSON.stringify({
-          device_code: "dc-caller",
-          user_code: "USER-CALLER",
-          verification_uri: "https://example.com/device",
-          interval: 0,
-          expires_in: 60,
-        }),
+    const polls = immediatePolls();
+    try {
+      deviceHandler = (_req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            device_code: "dc-caller",
+            user_code: "USER-CALLER",
+            verification_uri: "https://example.com/device",
+            interval: IMMEDIATE_POLL_INTERVAL,
+            expires_in: 60,
+          }),
+        );
+      };
+
+      const fake = makeFakeEngine();
+      const manager = fakeEngineManager(fake);
+
+      const result = await manager.startDeviceCode("gh", makeDeviceCodeConfig(), undefined, caller);
+      await result.completion;
+
+      expect(fake.createOAuthSecret).toHaveBeenCalledWith(
+        "gh",
+        expect.objectContaining({ client_id: "device-client" }),
+        undefined,
+        caller,
       );
-    };
-
-    const fake = makeFakeEngine();
-    const manager = fakeEngineManager(fake);
-
-    const result = await manager.startDeviceCode("gh", makeDeviceCodeConfig(), undefined, caller);
-    await result.completion;
-
-    expect(fake.createOAuthSecret).toHaveBeenCalledWith(
-      "gh",
-      expect.objectContaining({ client_id: "device-client" }),
-      undefined,
-      caller,
-    );
+    } finally {
+      polls.mockRestore();
+    }
   });
 
   it("startClientCredentials forwards the caller as createOAuthSecret's 4th argument", async () => {

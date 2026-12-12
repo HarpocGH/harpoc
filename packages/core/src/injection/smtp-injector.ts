@@ -8,6 +8,7 @@ import type { InjectionPolicy, SmtpAction, SmtpResult, VaultText } from "@harpoc
 import {
   ActionType,
   DEFAULT_HTTP_TIMEOUT_MS,
+  DEFAULT_SMTP_SECURITY,
   DEFAULT_SMTP_STARTTLS_PORT,
   DEFAULT_SMTP_TLS_PORT,
   MAX_ATTACHMENT_BYTES,
@@ -123,6 +124,12 @@ export function buildSmtpAuditDetails(
     attachment_paths: attachments.map((a) => a.path),
     attachment_total_bytes: attachments.reduce((sum, a) => sum + a.bytes, 0),
   };
+}
+
+/** The action's `security`, the schema's default where an unparsed caller left it out. */
+export function smtpSecurityOf(action: SmtpAction): SmtpAction["security"] {
+  const sent: unknown = action.security;
+  return sent === undefined ? DEFAULT_SMTP_SECURITY : (sent as SmtpAction["security"]);
 }
 
 /**
@@ -324,7 +331,7 @@ export class SmtpInjector {
       origin: target,
       sentHost,
       address: pinnedAddress,
-      security: action.security,
+      security: smtpSecurityOf(action),
       auth,
       envelope: { from: action.from, recipients: envelope },
       message: assembled.message,
@@ -396,7 +403,8 @@ function resolveHostPort(action: SmtpAction): { host: string; port: number; targ
   if (typeof hostField !== "string") {
     throw VaultError.invalidInput(vaultText`host must be a string`);
   }
-  const fallback = action.security === "tls" ? DEFAULT_SMTP_TLS_PORT : DEFAULT_SMTP_STARTTLS_PORT;
+  const fallback =
+    smtpSecurityOf(action) === "tls" ? DEFAULT_SMTP_TLS_PORT : DEFAULT_SMTP_STARTTLS_PORT;
   const { host, port, embedsPort } = splitHostPort(
     action.host,
     action.port,

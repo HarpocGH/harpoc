@@ -45,11 +45,15 @@ function emptyFile(): void {
   writeFileSync(dbPath, "");
 }
 
-function databaseWithoutVaultMeta(): void {
+function databaseWith(sql: string): void {
   const db = new Database(dbPath);
   db.pragma("journal_mode = WAL");
-  db.exec("CREATE TABLE other (key TEXT PRIMARY KEY, value TEXT)");
+  db.exec(sql);
   db.close();
+}
+
+function databaseWithoutVaultMeta(): void {
+  databaseWith("CREATE TABLE other (key TEXT PRIMARY KEY, value TEXT)");
 }
 
 function schemaOnly(): void {
@@ -103,6 +107,50 @@ describe("databaseHoldsVault", () => {
     expect(err.message).toBe(NOT_A_VAULT);
     expect([err.details, err.cause]).toEqual([undefined, undefined]);
   });
+
+  const OTHER_META = [
+    ["columns of its own", "CREATE TABLE vault_meta (id INTEGER PRIMARY KEY, note TEXT);"],
+    ["a key and a column of its own", "CREATE TABLE vault_meta (key TEXT, data TEXT);"],
+    [
+      "the vault's columns, not STRICT, a schema_version of 13 in it",
+      "CREATE TABLE vault_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL); INSERT INTO vault_meta VALUES ('schema_version', '13');",
+    ],
+    [
+      "STRICT with a default on value",
+      "CREATE TABLE vault_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT 'x') STRICT;",
+    ],
+    [
+      "STRICT with a generated value",
+      "CREATE TABLE vault_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL GENERATED ALWAYS AS (key) VIRTUAL) STRICT;",
+    ],
+    [
+      "STRICT with one column whose quoted name spells the vault's two",
+      'CREATE TABLE vault_meta ("key TEXT 1 1 1,value" TEXT NOT NULL) STRICT;',
+    ],
+    [
+      "STRICT with a value of type ANY",
+      "CREATE TABLE vault_meta (key TEXT PRIMARY KEY, value ANY NOT NULL) STRICT;",
+    ],
+    [
+      "STRICT with a unique key that is no primary key",
+      "CREATE TABLE vault_meta (key TEXT NOT NULL UNIQUE, value TEXT NOT NULL) STRICT;",
+    ],
+  ] as const;
+
+  it.each(OTHER_META)(
+    "a database whose vault_meta is not the vault's (%s): DATABASE_ERROR (not a vault), the store's text",
+    async (_, sql) => {
+      databaseWith(`${sql} CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);`);
+
+      const err = await expectVaultError(
+        () => databaseHoldsVault(dbPath),
+        ErrorCode.DATABASE_ERROR,
+      );
+
+      expect(err.message).toBe(NOT_A_VAULT);
+      expect([err.details, err.cause]).toEqual([undefined, undefined]);
+    },
+  );
 
   it("a store opened and closed, schema only, no vault_id row: false", () => {
     schemaOnly();

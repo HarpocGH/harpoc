@@ -204,6 +204,14 @@ beforeAll(async () => {
       return;
     }
 
+    // Same, but the unclosed bracket makes a Location the URL parser refuses.
+    if (url.pathname === "/redirect-echo-credential-unparsable") {
+      const auth = String(req.headers["authorization"] ?? "").replace(/^Bearer\s+/i, "");
+      res.writeHead(302, { Location: `http://[${auth}` });
+      res.end();
+      return;
+    }
+
     // Same-origin redirect chain: /chain/N hops down to /chain/1, which points
     // at /chain-end. MAX_REDIRECTS is 5, so /chain/6 exhausts the budget and the
     // hop out of /chain/1 is refused before it executes.
@@ -623,6 +631,41 @@ describe("HttpInjector", () => {
         );
         expect(err.message).toContain("https://10.0.0.1");
       });
+
+      it.each(["same-origin", "any"] as const)(
+        "a Location that does not parse, reflecting the token, under %s: REDIRECT_POLICY_VIOLATION in fixed words, the hop never sent, one failed row carrying the code",
+        async (mode) => {
+          const before = requestPaths.length;
+          const err = await rejectionOf(
+            new HttpInjector(logger).executeWithSecret(
+              { method: "GET", url: `${baseUrl}/redirect-echo-credential-unparsable` },
+              new Uint8Array(Buffer.from(REFUSAL_CREDENTIAL)),
+              { type: "bearer" },
+              mode,
+              "sid-unparsable",
+            ),
+          );
+          expectAbsent(err.message, REFUSAL_CREDENTIAL);
+          expect(err).toMatchObject({
+            code: ErrorCode.REDIRECT_POLICY_VIOLATION,
+            message: "Redirect target does not parse",
+          });
+          expect(requestPaths.slice(before)).toEqual(["/redirect-echo-credential-unparsable"]);
+          expect(rows).toHaveLength(1);
+          expect(rows[0]).toMatchObject({
+            eventType: "secret.use",
+            secretId: "sid-unparsable",
+            success: false,
+            detail: {
+              context: "http",
+              method: "GET",
+              error: ErrorCode.REDIRECT_POLICY_VIOLATION,
+              injection_type: "bearer",
+              response_mode: "filtered",
+            },
+          });
+        },
+      );
     });
   });
 

@@ -196,6 +196,23 @@ describe("createPinnedLookup", () => {
     });
   });
 
+  it("an empty pin list is a failed lookup, ENOTFOUND, never the system resolver's", async () => {
+    const { err, address } = await new Promise<{
+      err: NodeJS.ErrnoException | null;
+      address: unknown;
+    }>((resolve) => {
+      createPinnedLookup(new Map<string, readonly string[]>([["localhost", []]]))(
+        "localhost",
+        { all: true },
+        (lookupErr, lookupAddress) => {
+          resolve({ err: lookupErr, address: lookupAddress });
+        },
+      );
+    });
+    expect(err?.code).toBe("ENOTFOUND");
+    expect(address).toEqual([]);
+  });
+
   it("delegates unpinned hostnames to the system resolver (loopback only)", async () => {
     const { err, address } = await callLookup("localhost", {});
     expect(err).toBeNull();

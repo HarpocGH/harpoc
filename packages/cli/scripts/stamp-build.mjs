@@ -3,10 +3,10 @@
 // The build's stamp that src/utils/build-stamp.ts reads. The root build clears
 // it before Turborepo and writes it after Turborepo ended with success; it sits
 // outside dist/ and is ignored by git, so Turborepo's cache never replays one.
-// Exit 1 for an argument it does not take (with a usage line) and for a file it
-// cannot write or remove, 0 in every other case.
+// Exit 1 for an argument it does not take (with a usage line), for a tree that
+// is no directory and for a file it cannot write or remove, 0 in every other case.
 import { execFileSync } from "node:child_process";
-import { lstatSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -14,6 +14,7 @@ import { parseArgs } from "node:util";
 const GIT_TIMEOUT_MS = 30_000;
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 const COMMIT = /^([0-9a-f]{40})\r?\n?$/;
+const USAGE = "[harpoc-stamp] usage: stamp-build.mjs [--clear] [--tree <dir>] [--out <file>]";
 
 let values;
 try {
@@ -21,7 +22,12 @@ try {
     options: { clear: { type: "boolean" }, tree: { type: "string" }, out: { type: "string" } },
   }));
 } catch {
-  console.error("[harpoc-stamp] usage: stamp-build.mjs [--clear] [--tree <dir>] [--out <file>]");
+  console.error(USAGE);
+  process.exit(1);
+}
+// An empty --tree or --out would resolve to the working directory, a path the caller never named.
+if (values.tree === "" || values.out === "") {
+  console.error(USAGE);
   process.exit(1);
 }
 
@@ -104,8 +110,22 @@ function hasGitEntry() {
   }
 }
 
+/** Whether the tree is a directory; where that cannot be told, it is not. */
+function isDirectory() {
+  try {
+    return statSync(tree).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 if (values.clear) {
   remove();
+} else if (!isDirectory()) {
+  if (remove()) {
+    console.error(`[harpoc-stamp] the tree is no directory: ${tree}`);
+  }
+  process.exitCode = 1;
 } else {
   const asked = head();
   if (asked !== undefined) {

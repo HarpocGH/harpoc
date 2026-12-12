@@ -1,14 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ErrorCode, VaultError } from "@harpoc/shared";
-import { allZero } from "../__fixtures__/buffers.js";
 import { runKeystoreHelper } from "./keystore-helper.js";
 import {
   DpapiSessionKeyProtector,
   NoneSessionKeyProtector,
   createSessionKeyProtector,
 } from "./session-key-protector.js";
-import { expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("./keystore-helper.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./keystore-helper.js")>();

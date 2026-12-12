@@ -141,13 +141,28 @@ export class DpapiSessionKeyProtector implements SessionKeyProtector {
   }
 }
 
+const CHOSEN_WITHOUT_KEYSTORE = new WeakSet<SessionKeyProtector>();
+
+function noKeystoreFound(): NoneSessionKeyProtector {
+  const protector = new NoneSessionKeyProtector();
+  CHOSEN_WITHOUT_KEYSTORE.add(protector);
+  return protector;
+}
+
+/** Did `createSessionKeyProtector` pick this none protector because it found no key store? */
+export function chosenWithoutKeystore(protector: SessionKeyProtector): boolean {
+  return CHOSEN_WITHOUT_KEYSTORE.has(protector);
+}
+
 /**
  * Select the platform protector (thesis §4.6): DPAPI on Windows, Keychain on
  * macOS, Secret Service or the kernel keyring on Linux (two tiers, picked once
  * at construction — see below), none elsewhere (file-permission fallback).
  * `HARPOC_SESSION_KEYSTORE=off` disables keystore wrapping for new session
  * writes (operational opt-out; an already-wrapped file then fails closed and
- * requires a fresh unlock).
+ * requires a fresh unlock). A none protector picked for want of a key store
+ * (not under the variable) is marked (`chosenWithoutKeystore`), and the
+ * session manager warns at each session write under it.
  *
  * Linux tier selection is factory-time and synchronous: Secret Service iff a
  * D-Bus session address is present AND `secret-tool` exists at a fixed
@@ -183,7 +198,7 @@ export function createSessionKeyProtector(
         new KeyringWrappingKeyStore({ executablePath: keyctl }),
       );
     }
-    return new NoneSessionKeyProtector();
+    return noKeystoreFound();
   }
-  return new NoneSessionKeyProtector();
+  return noKeystoreFound();
 }

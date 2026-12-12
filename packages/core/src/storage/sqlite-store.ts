@@ -36,6 +36,16 @@ function nothingAt(path: string): boolean {
   }
 }
 
+/**
+ * Refuses a path empty once trimmed: the driver trims a path and would open SQLite's temporary
+ * database for it.
+ */
+function refuseBlankPath(path: string): void {
+  if (path.trim() === "") {
+    throw VaultError.databaseError("Failed to open database (ENOENT)");
+  }
+}
+
 /** A failure as SQLite's result code, else a listed errno code (the open's file error), else `unknown`. */
 export function storeCode(err: unknown): string {
   let code: unknown;
@@ -48,19 +58,24 @@ export function storeCode(err: unknown): string {
   return errnoOf(err) ?? "unknown";
 }
 
+const VAULT_META_COLUMNS = '[["key","TEXT",1,1,1,0],["value","TEXT",1,0,1,0]]';
+
 /**
- * Whether the database holds an object of its own and no `vault_meta`: another application's.
- * SQLite's own objects (`sqlite_…`, such as the statistics tables `ANALYZE` leaves) do not count.
+ * Whether the database holds an object of its own and no `vault_meta` that is the vault's: a
+ * STRICT table of exactly `key TEXT PRIMARY KEY` and `value TEXT NOT NULL`, as
+ * `pragma_table_xinfo` reads them. SQLite's own objects (`sqlite_…`) do not count.
  */
 export function isForeignDatabase(db: Database.Database): boolean {
   const row = db
     .prepare(
       `SELECT
          EXISTS (SELECT 1 FROM sqlite_master WHERE substr(name, 1, 7) <> 'sqlite_') AS own,
-         EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vault_meta') AS vault`,
+         (SELECT strict FROM pragma_table_list('vault_meta') WHERE schema = 'main' AND type = 'table') AS strict,
+         (SELECT json_group_array(json_array(name, type, "notnull", pk, dflt_value IS NULL, hidden) ORDER BY cid)
+            FROM pragma_table_xinfo('vault_meta', 'main')) AS columns`,
     )
-    .get() as { own: number; vault: number };
-  return row.own === 1 && row.vault === 0;
+    .get() as { own: number; strict: number | null; columns: string | null };
+  return row.own === 1 && !(row.strict === 1 && row.columns === VAULT_META_COLUMNS);
 }
 
 /** True for a better-sqlite3 UNIQUE/PRIMARY-KEY constraint violation. */
@@ -444,7 +459,8 @@ export class SqliteStore {
    * after it run in one `try`: a failure closes the handle where one is open, which would
    * otherwise hold the file on Windows, and leaves as its `VaultError` or as `DATABASE_ERROR`.
    * Another application's database is refused before the mode, the pragmas and the migrations
-   * write to it.
+   * write to it. A path empty once trimmed, which the driver would read as SQLite's temporary
+   * database, is refused before any file is made.
    */
   constructor(path: string) {
     const existing = existingHandle;
@@ -454,6 +470,7 @@ export class SqliteStore {
       if (existing !== undefined) {
         db = existing;
       } else {
+        refuseBlankPath(path);
         if (!path.startsWith(":") && !existsSync(path)) {
           closeSync(openSync(path, "a", 0o600));
         }
@@ -476,13 +493,10 @@ export class SqliteStore {
   /**
    * The store at `path` without creating a file: `null` where the driver's open fails and
    * nothing stands at the path, else what the constructor answers or throws. A path empty
-   * once trimmed is refused as the constructor refuses the empty path, since the driver
-   * would open SQLite's anonymous temporary database for it.
+   * once trimmed is refused as the constructor refuses it.
    */
   static openExisting(path: string): SqliteStore | null {
-    if (path.trim() === "") {
-      throw VaultError.databaseError("Failed to open database (ENOENT)");
-    }
+    refuseBlankPath(path);
     let db: Database.Database;
     try {
       db = new Database(path, { fileMustExist: true });
@@ -553,7 +567,7 @@ export class SqliteStore {
       throw VaultError.vaultCorrupted("Missing schema_version");
     }
     if (!/^\d+$/.test(version)) {
-      throw VaultError.vaultCorrupted(`Malformed schema_version "${version}"`);
+      throw VaultError.vaultCorrupted("Malformed schema_version");
     }
     const parsed = Number(version);
     if (parsed > LATEST_SCHEMA_VERSION) {

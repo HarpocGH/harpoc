@@ -1,4 +1,5 @@
 import { VaultError } from "@harpoc/shared";
+import { wipeBuffer } from "../crypto/random.js";
 import { runKeystoreHelper } from "./keystore-helper.js";
 import type { WrappingKeyStore } from "./wrapping-key-store.js";
 
@@ -73,7 +74,10 @@ export class KeychainWrappingKeyStore implements WrappingKeyStore {
 
     const match = WRAPPING_KEY_HEX_PATTERN.exec(result.stdout);
     if (match) {
-      return new Uint8Array(Buffer.from(match[0], "hex"));
+      const decoded = Buffer.from(match[0], "hex");
+      const key = new Uint8Array(decoded);
+      wipeBuffer(decoded);
+      return key;
     }
     if (ITEM_NOT_FOUND_PATTERN.test(result.stderr)) {
       return null;
@@ -82,7 +86,7 @@ export class KeychainWrappingKeyStore implements WrappingKeyStore {
   }
 
   async storeWrappingKey(key: Uint8Array): Promise<void> {
-    const hex = Buffer.from(key).toString("hex");
+    const hex = Buffer.from(key.buffer, key.byteOffset, key.byteLength).toString("hex");
     const command =
       `add-generic-password -U -s ${this.service} -a ${this.account} -w ${hex}` +
       (this.keychain ? ` ${this.keychain}` : "");

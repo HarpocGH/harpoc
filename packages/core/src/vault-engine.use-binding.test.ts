@@ -5,8 +5,7 @@ import type { Mock } from "vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallerContext, UseSecretAction } from "@harpoc/shared";
 import { agentSocketCaller, AuditEventType, ErrorCode, SecretType } from "@harpoc/shared";
-import { expectVaultError } from "@harpoc/test-utils";
-import { allZero } from "./__fixtures__/buffers.js";
+import { allZero, expectVaultError } from "@harpoc/test-utils";
 import { registerAgents, retainDecryptedValues } from "./__fixtures__/engine-seams.js";
 import {
   buildUserauthRequest,

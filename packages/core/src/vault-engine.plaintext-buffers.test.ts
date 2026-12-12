@@ -32,7 +32,7 @@ import type {
   SessionFile,
   SmtpAction,
 } from "@harpoc/shared";
-import { expectVaultError } from "@harpoc/test-utils";
+import { allZero, copiesOf, expectVaultError } from "@harpoc/test-utils";
 import { decrypt, encrypt } from "./crypto/aes-gcm.js";
 import type { SessionKeyProtector } from "./session/session-key-protector.js";
 import { SessionManager } from "./session/session-manager.js";
@@ -40,7 +40,6 @@ import type { CertificateRow, OAuthTokenRow, SqliteStore } from "./storage/sqlit
 import { VaultEngine } from "./vault-engine.js";
 import type { ProxyTarget } from "./vault-engine.js";
 import { decryptedFor, encryptedFor, resetDecrypted } from "./__fixtures__/aes-gcm-recorder.js";
-import { allZero, copiesOf } from "./__fixtures__/buffers.js";
 import {
   registerAgents,
   retainDecryptedValues,

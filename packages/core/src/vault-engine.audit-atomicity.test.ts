@@ -1312,4 +1312,33 @@ describe("fail-closed audit: every row a method writes outside the use path", ()
       expect(nonReadAuditCount(engine) - before).toBe(rows);
     },
   );
+
+  it("updateCertificate's own read of the stored key: a foreign error (its second getCertificate) answers INTERNAL_ERROR with the update's text, its rows as before", async () => {
+    const secretId = await csrCertificate();
+    const real = liveStore().getCertificate.bind(liveStore());
+    vi.spyOn(liveStore(), "getCertificate")
+      .mockImplementationOnce(real)
+      .mockImplementationOnce(() => {
+        throw new Error(MARKER);
+      });
+    const before = nonReadAuditCount(engine);
+
+    const err = await expectVaultError(
+      () => engine.updateCertificate(secretId, cert("rsa-cert.pem")),
+      ErrorCode.INTERNAL_ERROR,
+    );
+
+    expectAbsent(err.message, MARKER);
+    expect(err.message).toBe("the certificate update failed unexpectedly");
+    expect([err.details, err.cause]).toEqual([undefined, undefined]);
+    expect(nonReadAuditCount(engine) - before).toBe(1);
+    const failed = engine.queryAudit({ eventType: AuditEventType.CERT_ISSUE, success: false });
+    expect(failed.map((row) => [row.event_type, row.success, row.detail])).toStrictEqual([
+      [
+        AuditEventType.CERT_ISSUE,
+        false,
+        { action: "update_certificate", error: ErrorCode.INTERNAL_ERROR },
+      ],
+    ]);
+  });
 });

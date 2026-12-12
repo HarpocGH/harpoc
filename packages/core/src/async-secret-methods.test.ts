@@ -165,6 +165,7 @@ const PRIVATE_NAMES = {
     "getOAuthAccessToken",
     "doImportCertificate",
     "doUpdateCertificate",
+    "readCertificatePrivateKey",
     "assertUnscopedGovernanceCaller",
     "auditProxyRow",
     "revokeLiveTokensForAgent",

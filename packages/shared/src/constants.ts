@@ -289,6 +289,8 @@ export const DEFAULT_DOCKER_TIMEOUT_MS = 300_000;
 export const DEFAULT_SMTP_TLS_PORT = 465;
 export const DEFAULT_SMTP_STARTTLS_PORT = 587;
 export const DEFAULT_IMAP_PORT = 993;
+export const DEFAULT_SMTP_SECURITY = "tls";
+export const DEFAULT_IMAP_MAILBOX = "INBOX";
 export const MAX_IMAP_FETCH_UIDS = 100;
 
 // -- SFTP render ---------------------------------------------------------------

@@ -15,7 +15,7 @@ import {
   VaultError,
   proxySocketCaller,
 } from "@harpoc/shared";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import type { ProxyCaOptions } from "./ca.js";
 import { createPeerUidLookup } from "./peer-uid.js";
 import type { PeerUidLookup } from "./peer-uid.js";
@@ -51,6 +51,7 @@ import type { UpstreamFixture } from "./__fixtures__/upstream-server.js";
 const CONSUMER = "agent1";
 const PATTERNS = ["api-key"];
 const UID = 1001;
+const MARKER = "zq-foreign-text-marker";
 const TRUSTED = proxySocketCaller(CONSUMER, PATTERNS, "uid");
 const BUDGET_KEY = "agent:agent1";
 const HOSTS = ["127.0.0.1"];
@@ -261,6 +262,21 @@ describe("trustPeerUid", () => {
     });
 
     await expectVaultError(() => trust(), ErrorCode.VAULT_LOCKED);
+
+    await expectNothingTrusted();
+  });
+
+  it("a start row that throws no VaultError is INTERNAL_ERROR in fixed words, never its text: no uid is trusted", async () => {
+    await startProxy();
+    double.auditServerStart.mockImplementationOnce(() => {
+      throw new Error(MARKER);
+    });
+
+    const err = await expectVaultError(() => trust(), ErrorCode.INTERNAL_ERROR);
+    expectAbsent(err.message, MARKER, "the message");
+    expect(err.message).toBe(
+      "Egress proxy: the start for uid 1001 could not be recorded (unknown error)",
+    );
 
     await expectNothingTrusted();
   });

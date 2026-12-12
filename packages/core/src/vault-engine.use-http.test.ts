@@ -6,10 +6,9 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InjectionConfig } from "@harpoc/shared";
 import { AuditEventType, ErrorCode, MAX_HTTP_RESPONSE_BYTES } from "@harpoc/shared";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import { validateUrl } from "./injection/url-validator.js";
-import { allZero } from "./__fixtures__/buffers.js";
 import { retainDecryptedValues } from "./__fixtures__/engine-seams.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>

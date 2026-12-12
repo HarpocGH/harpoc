@@ -149,11 +149,16 @@ export {
   isPrivateIp,
   isLoopback,
 } from "./injection/url-validator.js";
-export type { ValidatedHostPort } from "./injection/url-validator.js";
+export type {
+  UrlSchemePolicy,
+  ValidatedHostPort,
+  ValidatedUrl,
+  ValidationSubject,
+} from "./injection/url-validator.js";
 export { HttpInjector } from "./injection/http-injector.js";
 export { createPinnedLookup } from "./injection/http-injector.js";
 export type { HttpInjectorRequest } from "./injection/http-injector.js";
-export { answerObject, pinnedPost } from "./injection/pinned-post.js";
+export { answerObject, answerSeconds, pinnedPost } from "./injection/pinned-post.js";
 export type { PinnedAnswer } from "./injection/pinned-post.js";
 export { InjectionGuard } from "./injection/injection-guard.js";
 export { ProcessInjector } from "./injection/process-injector.js";

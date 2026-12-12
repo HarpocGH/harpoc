@@ -51,6 +51,7 @@ describe("the error words", () => {
     expect(named(both)).toBe("ECONNREFUSED");
     expect(named(Object.assign(new Error("x"), { code: "UND_ERR_SOCKET" }))).toBe("UND_ERR_SOCKET");
     expect(named({ cause: { code: "ERR_SSL_WRONG_VERSION_NUMBER" } })).toBe("unknown error");
+    expect(named({ code: "ECONNREFUSED", cause: { code: "ERR_SSL_X" } })).toBe("unknown error");
     expect(named({ code: "econnrefused" })).toBe("unknown error");
     expect(named(undefined)).toBe("unknown error");
     expect(named(new TypeError("fetch failed"), "no code")).toBe("no code");
@@ -58,6 +59,15 @@ describe("the error words", () => {
     expect(named(throwingGetter("code"))).toBe("unknown error");
     expect(named({ cause: throwingGetter("code") })).toBe("unknown error");
     expect(named(throwingGetter("cause"), "no code")).toBe("no code");
+  });
+
+  it("a certificate chain that reaches no trusted root is named by its code", () => {
+    expect(
+      renderVaultText(
+        vaultText`${remoteErrorToken({ cause: { code: "UNABLE_TO_GET_ISSUER_CERT_LOCALLY" } })}`,
+      ),
+    ).toBe("UNABLE_TO_GET_ISSUER_CERT_LOCALLY");
+    expect(REMOTE_ERROR_CODES.has("UNABLE_TO_GET_ISSUER_CERT_LOCALLY")).toBe(true);
   });
 
   it("an endpoint fetch did not reach is named by the timeout, else by the failure's remote code", () => {

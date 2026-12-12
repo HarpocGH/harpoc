@@ -2687,6 +2687,54 @@ describe("server start", () => {
         },
       );
 
+      it.each([
+        "alice:0100000:65536",
+        "alice:00:65536",
+        "alice:100000:0200000",
+        "alice:100000:00",
+        "#alice:0100000:65536",
+      ])(
+        "an /etc/subuid line %s, a start or a count that begins with 0 and has more digits, which shadow reads in octal, refuses INVALID_INPUT naming line 2, before the vault opens",
+        async (line) => {
+          stubHost({ subuid: `dev:165536:65536\n${line}\nharpoc:231072:65536\n` });
+
+          await refusedBeforeTheVault(
+            [
+              "--session",
+              "memory",
+              "--proxy",
+              "--proxy-trust-uid",
+              "agent=agent1,uid=40000,secrets=a",
+            ],
+            "Error: [INVALID_INPUT] --proxy-trust-uid: /etc/subuid holds a line that cannot be read (line 2)",
+          );
+        },
+      );
+
+      it("an /etc/subuid start of 0 alone is read as 0: uid 40000 inside alice:0:65536 is refused as one in a subordinate range, before the vault opens", async () => {
+        stubHost({ subuid: "dev:165536:65536\nalice:0:65536\nharpoc:231072:65536\n" });
+
+        await refusedBeforeTheVault(
+          [
+            "--session",
+            "memory",
+            "--proxy",
+            "--proxy-trust-uid",
+            "agent=agent1,uid=40000,secrets=a",
+          ],
+          "Error: [INVALID_INPUT] --proxy-trust-uid: uid 40000 lies in a subordinate range of /etc/subuid",
+        );
+      });
+
+      it("an /etc/subuid count of 0 alone is read as 0: alice:100000:0 holds no uid, and uid 100000 is served", async () => {
+        stubHost({ subuid: "dev:165536:65536\nalice:100000:0\nharpoc:231072:65536\n" });
+
+        await start("agent=agent1,uid=100000,secrets=a");
+
+        expect(mockEgressProxy.trustPeerUid.mock.calls).toEqual([[100000, "agent1", ["a"]]]);
+        expect(spies.exitSpy).not.toHaveBeenCalled();
+      });
+
       it("the range after a blank line of /etc/subuid is read: a uid in it refused", async () => {
         stubHost({ subuid: "dev:100000:65536\n\nharpoc:165536:65536\n" });
 

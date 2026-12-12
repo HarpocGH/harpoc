@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { renderVaultText, vaultText } from "./error-text.js";
 import type { TextPart } from "./error-text.js";
-import { ERRNO_CODES, errnoOf, errnoToken, failureText } from "./errno-words.js";
+import { ERRNO_CODES, errnoOf, errnoToken, failureText, remoteCodeOf } from "./errno-words.js";
 import { VaultError } from "./errors.js";
 
 const MARKER = "zq-foreign-text-marker";
@@ -39,6 +39,39 @@ describe("errno-words", () => {
     expect(errnoOf(MARKER)).toBeUndefined();
     expect(errnoOf(undefined)).toBeUndefined();
     expect(errnoOf(null)).toBeUndefined();
+  });
+
+  it("remoteCodeOf names a failure by its cause's code before its own, against the errno, undici and certificate lists", () => {
+    const both = Object.assign(new TypeError("fetch failed"), {
+      code: "EACCES",
+      cause: { code: "ECONNREFUSED" },
+    });
+    expect(
+      [
+        both,
+        { cause: { code: "DEPTH_ZERO_SELF_SIGNED_CERT" } },
+        { cause: { code: "UNABLE_TO_GET_ISSUER_CERT_LOCALLY" } },
+        { code: "UND_ERR_SOCKET" },
+        { cause: null, code: "ENOTFOUND" },
+      ].map((failure) => remoteCodeOf(failure)),
+    ).toEqual([
+      "ECONNREFUSED",
+      "DEPTH_ZERO_SELF_SIGNED_CERT",
+      "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+      "UND_ERR_SOCKET",
+      "ENOTFOUND",
+    ]);
+    expect(
+      [
+        { cause: { code: "ERR_SSL_PACKET_LENGTH_TOO_LONG" } },
+        { code: "ECONNREFUSED", cause: { code: "ERR_SSL_X" } },
+        { code: "econnrefused" },
+        { code: 5 },
+        undefined,
+        throwingGetter("cause"),
+        { cause: throwingGetter("code") },
+      ].map((failure) => remoteCodeOf(failure)),
+    ).toEqual(Array(7).fill(undefined));
   });
 
   it("failureText gives a VaultError's message", () => {

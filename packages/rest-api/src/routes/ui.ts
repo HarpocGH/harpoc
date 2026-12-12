@@ -13,6 +13,7 @@ const CONTENT_TYPES: Record<string, string> = {
   ".map": "application/json",
   ".png": "image/png",
   ".ico": "image/x-icon",
+  ".woff": "font/woff",
   ".woff2": "font/woff2",
   ".txt": "text/plain; charset=utf-8",
 };

@@ -1,4 +1,10 @@
-import { answerObject, pinnedPost, unreachedEndpoint, validateUrl } from "@harpoc/core";
+import {
+  answerObject,
+  answerSeconds,
+  pinnedPost,
+  unreachedEndpoint,
+  validateUrl,
+} from "@harpoc/core";
 import type { PinnedAnswer } from "@harpoc/core";
 import { VaultError, applyTokenEndpointAuth, renderVaultText } from "@harpoc/shared";
 import type { OAuthProviderConfig } from "@harpoc/shared";
@@ -68,7 +74,7 @@ export class ClientCredentialsFlow {
 
     return {
       access_token: accessToken,
-      expires_in: typeof body.expires_in === "number" ? body.expires_in : undefined,
+      expires_in: answerSeconds(body.expires_in),
     };
   }
 }

@@ -6,7 +6,7 @@ import {
   AAD_WRAPPED_JWT_KEY,
   HKDF_INFO_NAME_INDEX,
 } from "@harpoc/shared";
-import { allZero } from "../__fixtures__/buffers.js";
+import { allZero } from "@harpoc/test-utils";
 
 // Capture every buffer the real decrypt returns, and allow forcing a failure
 // on a specific AAD so we can drive the unwrap-failure path.

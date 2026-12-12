@@ -39,15 +39,13 @@ export function databaseHoldsVault(dbPath: string): boolean {
   try {
     db = openReadOnly(dbPath);
     if (db === null) return false;
+    if (isForeignDatabase(db)) {
+      throw VaultError.databaseError("Failed to open database (not a vault)");
+    }
     const table = db
       .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vault_meta'")
       .get();
-    if (table === undefined) {
-      if (isForeignDatabase(db)) {
-        throw VaultError.databaseError("Failed to open database (not a vault)");
-      }
-      return false;
-    }
+    if (table === undefined) return false;
     return db.prepare("SELECT 1 FROM vault_meta WHERE key = 'vault_id'").get() !== undefined;
   } catch (err) {
     if (err instanceof VaultError) throw err;

@@ -11,11 +11,10 @@ import {
   VAULT_VERSION,
   VAULT_VERSION_FLOOR,
 } from "@harpoc/shared";
-import { expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import type { VaultEngineOptions } from "./vault-engine.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
-import { allZero } from "./__fixtures__/buffers.js";
 import { liveKeys } from "./__fixtures__/engine-seams.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -121,7 +120,7 @@ describe("vault version guard", () => {
     try {
       await expect(engine2.unlock("password")).rejects.toMatchObject({
         code: ErrorCode.VAULT_CORRUPTED,
-        message: expect.stringContaining("Vault version banana is not a valid version stamp"),
+        message: "Vault corrupted: vault_version row is not a valid version stamp",
       });
     } finally {
       await engine2.destroy();

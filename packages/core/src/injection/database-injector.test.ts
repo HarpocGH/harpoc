@@ -737,6 +737,39 @@ describe("DatabaseInjector — a refusal of the host field writes one failed row
     });
   });
 
+  it.each(["::1", "[::1]", "[::1]:5432", "2001:db8::1:5432"])(
+    "an IPv6 literal host %s, listed as written: INVALID_DATABASE_CONFIG in its fixed words, one failed row without host, no connect",
+    async (host) => {
+      const { inj, mock, log } = auditedInjector();
+      const err = await expectVaultError(
+        () =>
+          inj.executeWithSecret(
+            action({ host }),
+            SECRET,
+            policy({ host_allowlist: [host] }),
+            undefined,
+            "secret-1",
+          ),
+        ErrorCode.INVALID_DATABASE_CONFIG,
+      );
+      expect(err.message).toBe(
+        "host must be a hostname or an IPv4 address, with an optional :<port>",
+      );
+      expect(vi.mocked(validateHostPort)).not.toHaveBeenCalled();
+      expect(mock.lastConnect).toBeUndefined();
+      expect(log).toHaveBeenCalledTimes(1);
+      const row = log.mock.calls[0]?.[0] as AuditLogOptions;
+      expect(row.success).toBe(false);
+      expect(row.secretId).toBe("secret-1");
+      expect(row.detail).toStrictEqual({
+        context: "database",
+        engine: "postgresql",
+        database: "app",
+        error: "INVALID_DATABASE_CONFIG",
+      });
+    },
+  );
+
   it("control: a string host outside the allowlist keeps today's outcome, message and row", async () => {
     const { inj, mock, log } = auditedInjector();
     const err = await expectVaultError(

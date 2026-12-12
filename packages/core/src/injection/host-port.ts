@@ -8,6 +8,13 @@ export function splitHostPort(
   fallback: number,
   refuse: (message: VaultText) => VaultError,
 ): { host: string; port: number; embedsPort: boolean } {
+  if (
+    hostField.includes("[") ||
+    hostField.includes("]") ||
+    hostField.indexOf(":") !== hostField.lastIndexOf(":")
+  ) {
+    throw refuse(vaultText`host must be a hostname or an IPv4 address, with an optional :<port>`);
+  }
   const m = /^(.*):(\d+)$/.exec(hostField);
   if (m && m[1] !== undefined && m[2] !== undefined) {
     const embedded = parseInt(m[2], 10);

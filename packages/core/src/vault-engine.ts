@@ -207,7 +207,7 @@ import { McpInjector } from "./injection/mcp-injector.js";
 import { McpConnectionRegistry } from "./injection/mcp-registry.js";
 import { outside } from "./injection/output-sanitizer.js";
 import type { PinnedAnswer } from "./injection/pinned-post.js";
-import { answerObject, pinnedPost } from "./injection/pinned-post.js";
+import { answerObject, answerSeconds, pinnedPost } from "./injection/pinned-post.js";
 import { ProcessInjector } from "./injection/process-injector.js";
 import type { RenderEntryDetail } from "./injection/render-entry-digest.js";
 import { renderEntryDetail, renderEntryDigest } from "./injection/render-entry-digest.js";
@@ -222,7 +222,7 @@ import type {
   SmtpOAuth,
   SmtpResolvedAttachment,
 } from "./injection/smtp-injector.js";
-import { buildSmtpAuditDetails, SmtpInjector } from "./injection/smtp-injector.js";
+import { buildSmtpAuditDetails, SmtpInjector, smtpSecurityOf } from "./injection/smtp-injector.js";
 import { loadPrivateKey } from "./injection/ssh-agent/key-loader.js";
 import type {
   AgentBinding,
@@ -288,9 +288,10 @@ export interface VaultEngineOptions {
   /**
    * Surface a failed owner-only permission repair on the session file — the
    * POSIX chmod or the Windows icacls step — and the session manager's other
-   * warnings, and an expired session file whose erase failed (default: silent —
-   * core never logs). A keystore failure is not reported here: it fails the
-   * unlock with `SESSION_KEYSTORE_UNAVAILABLE`.
+   * warnings, an expired session file whose erase failed, and a session file
+   * written with `key_protection: "none"` because the factory found no key
+   * store (default: silent — core never logs). A keystore failure is not
+   * reported here: it fails the unlock with `SESSION_KEYSTORE_UNAVAILABLE`.
    */
   onSessionFilePermissionRepairFailure?: (error: Error) => void;
   /**
@@ -1761,7 +1762,7 @@ export class VaultEngine {
     if (!vaultVersion) {
       message = "vault_version row is missing";
     } else if (!isWellFormedVaultVersion(vaultVersion)) {
-      message = `Vault version ${vaultVersion} is not a valid version stamp`;
+      message = "vault_version row is not a valid version stamp";
     } else if (!isVaultVersionSupported(vaultVersion, VAULT_VERSION)) {
       message = `Vault version ${vaultVersion} is newer than supported ${VAULT_VERSION}`;
     } else if (!meetsVaultVersionFloor(vaultVersion, VAULT_VERSION_FLOOR)) {
@@ -3002,7 +3003,7 @@ export class VaultEngine {
           // when that leg was actually skipped: the STARTTLS leg cannot honor
           // the opt-out, and `assertSmtpUsageAllowed` has already refused that
           // combination above.
-          const tlsOptOut = action.security === "tls" && mail?.tls === false;
+          const tlsOptOut = smtpSecurityOf(action) === "tls" && mail?.tls === false;
           const secretValue = textOf(value);
           const oauth: SmtpOAuth | undefined =
             secret.type === SecretType.OAUTH_TOKEN
@@ -4089,7 +4090,7 @@ export class VaultEngine {
     secret: Secret,
     attribution: AuditAttribution | undefined,
   ): void {
-    if (action.type !== "smtp" || action.security !== "starttls") return;
+    if (action.type !== "smtp" || smtpSecurityOf(action) !== "starttls") return;
     const mail = this.loadConnectionConfig(s, secret.id)?.mail;
     if (mail?.tls !== false) return;
 
@@ -5959,7 +5960,8 @@ export class VaultEngine {
    * A `client_credentials` secret re-runs the client-credentials exchange with
    * its stored client instead. A secret revoked during the token-endpoint round
    * trip is refused at the write, which stores nothing.
-   * Returns the new access_token expiry timestamp (or null if no expires_in in response).
+   * Returns the new access_token expiry timestamp
+   * (or null where the answer holds no `expires_in` that `answerSeconds` reads).
    *
    * Concurrent callers for the same secret coalesce onto one in-flight refresh:
    * the refresh_token must be POSTed exactly once — providers with refresh-token
@@ -6193,8 +6195,8 @@ export class VaultEngine {
       AAD_OAUTH_ACCESS_TOKEN(secretId),
     );
 
-    const expiresIn = tokenResponse.expires_in as number | undefined;
-    const newExpiresAt = expiresIn ? Date.now() + expiresIn * 1000 : null;
+    const expiresIn = answerSeconds(tokenResponse.expires_in);
+    const newExpiresAt = expiresIn === undefined ? null : Date.now() + expiresIn * 1000;
 
     const accessUpdate = {
       access_token_encrypted: newAccessTokenEnc.ciphertext,
@@ -6729,7 +6731,7 @@ export class VaultEngine {
       throw VaultError.certInvalid("certificate PEM is not parseable");
     }
 
-    const keyPem = await this.getCertificatePrivateKey(secretId);
+    const keyPem = await this.readCertificatePrivateKey(s, secretId);
     let key: ReturnType<typeof createPrivateKey>;
     try {
       key = createPrivateKey(keyPem);
@@ -6899,51 +6901,59 @@ export class VaultEngine {
     handle?: string,
   ): Promise<string> {
     try {
-      const s = this.assertUnlocked();
-      this.checkResolvedCallerPolicy(
-        s,
-        secretId,
-        caller,
-        "read",
-        AuditEventType.SECRET_READ,
-        { config: "certificate_private_key" },
-        handle,
-      );
-
-      const row = s.store.getCertificate(secretId);
-      if (!row) {
-        this.refuseAudited(
-          s,
-          AuditEventType.SECRET_READ,
-          VaultError.certNotConfigured(),
-          { config: "certificate_private_key" },
-          caller,
-          { secretId },
-        );
-      }
-
-      const pem = decryptText(
-        s.kek,
-        row.private_key_encrypted,
-        row.private_key_iv,
-        row.private_key_tag,
-        AAD_CERT_PRIVATE_KEY(secretId),
-      );
-
-      s.auditLogger.log({
-        eventType: AuditEventType.SECRET_READ,
-        secretId,
-        ...callerColumns(caller),
-        detail: { config: "certificate_private_key", ...callerInterfaceDetail(caller) },
-        sessionId: this.sessionId ?? undefined,
-        success: true,
-      });
-
-      return pem;
+      return await this.readCertificatePrivateKey(this.assertUnlocked(), secretId, caller, handle);
     } catch (err) {
       if (err instanceof VaultError) throw err;
       throw VaultError.internalError(vaultText`the certificate read failed unexpectedly`);
     }
+  }
+
+  private async readCertificatePrivateKey(
+    s: UnlockedState,
+    secretId: string,
+    caller?: CallerContext,
+    handle?: string,
+  ): Promise<string> {
+    this.checkResolvedCallerPolicy(
+      s,
+      secretId,
+      caller,
+      "read",
+      AuditEventType.SECRET_READ,
+      { config: "certificate_private_key" },
+      handle,
+    );
+
+    const row = s.store.getCertificate(secretId);
+    if (!row) {
+      this.refuseAudited(
+        s,
+        AuditEventType.SECRET_READ,
+        VaultError.certNotConfigured(),
+        { config: "certificate_private_key" },
+        caller,
+        { secretId },
+      );
+    }
+
+    const pem = decryptText(
+      s.kek,
+      row.private_key_encrypted,
+      row.private_key_iv,
+      row.private_key_tag,
+      AAD_CERT_PRIVATE_KEY(secretId),
+    );
+
+    s.auditLogger.log({
+      eventType: AuditEventType.SECRET_READ,
+      secretId,
+      ...callerColumns(caller),
+      detail: { config: "certificate_private_key", ...callerInterfaceDetail(caller) },
+      sessionId: this.sessionId ?? undefined,
+      success: true,
+    });
+
+    return pem;
   }
 
   /**
@@ -9533,8 +9543,9 @@ export class VaultEngine {
   /**
    * A memory-mode engine's monitor tick, outside the lifecycle queue: the erase of an expired
    * session file beside it, one at a time — a tick while one runs does nothing. An attempt fails
-   * where it throws or the session manager warns during it; a failure is told once, the manager's
-   * warnings then the erase's own, until an attempt no longer fails.
+   * where it throws or the session manager warns during it, and a file it cannot read is a failing
+   * attempt; a failure is told once, the manager's warnings then the erase's own, until an attempt
+   * no longer fails.
    */
   private async eraseExpiredSessionOnTick(): Promise<void> {
     if (this.expiredEraseRunning) return;
@@ -9543,7 +9554,7 @@ export class VaultEngine {
     this.heldSessionWarnings = held;
     let failure: Error | null = null;
     try {
-      await this.sessionManager.eraseSessionIf({ expired: true });
+      await this.sessionManager.eraseSessionIf({ expired: true }, { tellUnreadable: true });
     } catch (err) {
       failure = expiredEraseWarning(err);
     } finally {

@@ -15,8 +15,7 @@ import {
 import type { SessionManager } from "./session/session-manager.js";
 import { VaultEngine } from "./vault-engine.js";
 import type { VaultEngineOptions } from "./vault-engine.js";
-import { expectVaultError } from "@harpoc/test-utils";
-import { allZero } from "./__fixtures__/buffers.js";
+import { allZero, expectVaultError } from "@harpoc/test-utils";
 import { liveKeys, storeOf } from "./__fixtures__/engine-seams.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>

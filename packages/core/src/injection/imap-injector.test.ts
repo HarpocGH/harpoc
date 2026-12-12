@@ -197,6 +197,35 @@ describe("ImapInjector — a non-string host is refused before the allowlist", (
   });
 });
 
+describe("ImapInjector — an IPv6 literal host is refused before the allowlist", () => {
+  it.each(["::1", "[::1]", "[::1]:993", "2001:db8::1:993"])(
+    "%s, listed as written: INVALID_INPUT in its fixed words, nothing connected, no lookup",
+    async (host) => {
+      vi.mocked(validateHostPort).mockClear();
+      const { fn, calls } = connectMustNotBeCalled();
+      const injector = new ImapInjector({ connectImap: fn });
+
+      const err = await expectVaultError(
+        () =>
+          injector.run(
+            baseAction({ host }),
+            SECRET,
+            basePolicy({ host_allowlist: [host] }),
+            undefined,
+            undefined,
+          ),
+        ErrorCode.INVALID_INPUT,
+      );
+
+      expect(err.message).toBe(
+        "host must be a hostname or an IPv4 address, with an optional :<port>",
+      );
+      expect(calls).toEqual([]);
+      expect(vi.mocked(validateHostPort)).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe("ImapInjector — read-only SELECT (EXAMINE) semantics", () => {
   it("search/fetch always select with readOnly:true, even when imap_read_only is false", async () => {
     const client = makeFakeClient();
@@ -241,6 +270,21 @@ describe("ImapInjector — read-only SELECT (EXAMINE) semantics", () => {
       undefined,
     );
     expect(client.selectCalls).toEqual([{ mailbox: "INBOX", readOnly: false }]);
+  });
+
+  it("an action without mailbox examines INBOX, the schema's default", async () => {
+    const client = makeFakeClient();
+    const { fn } = connectReturning(client);
+    const injector = new ImapInjector({ connectImap: fn });
+
+    await injector.run(
+      baseAction({ mailbox: undefined }),
+      SECRET,
+      basePolicy({}),
+      undefined,
+      undefined,
+    );
+    expect(client.selectCalls).toEqual([{ mailbox: "INBOX", readOnly: true }]);
   });
 });
 
@@ -646,6 +690,17 @@ describe("ImapInjector — audit details shape", () => {
   it("reports uid_count 0 for a zero-affected mutating result", () => {
     const action = baseAction({ operation: { kind: "expunge" } });
     expect(buildImapAuditDetails(action, { affected: 0 })).toMatchObject({ uid_count: 0 });
+  });
+
+  it("buildImapAuditDetails names INBOX for an action without mailbox", () => {
+    const details = buildImapAuditDetails(baseAction({ mailbox: undefined }), { uids: [1] });
+    expect(details).toStrictEqual({
+      host: "127.0.0.1",
+      mailbox: "INBOX",
+      operation: "search",
+      uid_count: 1,
+    });
+    expect(Object.keys(details)).toEqual(["host", "mailbox", "operation", "uid_count"]);
   });
 
   it("run() returns audit details reflecting the operation kind and mailbox", async () => {

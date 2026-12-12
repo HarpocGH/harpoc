@@ -1,10 +1,14 @@
 import { randomBytes } from "node:crypto";
 
 /**
- * Generate cryptographically secure random bytes.
+ * Generate cryptographically secure random bytes in a buffer of their own;
+ * node's buffer is zeroed once copied.
  */
 export function generateRandomBytes(length: number): Uint8Array {
-  return new Uint8Array(randomBytes(length));
+  const drawn = randomBytes(length);
+  const bytes = new Uint8Array(drawn);
+  wipeBuffer(drawn);
+  return bytes;
 }
 
 /**

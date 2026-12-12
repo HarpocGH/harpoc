@@ -1,4 +1,10 @@
-import { answerObject, pinnedPost, unreachedEndpoint, validateUrl } from "@harpoc/core";
+import {
+  answerObject,
+  answerSeconds,
+  pinnedPost,
+  unreachedEndpoint,
+  validateUrl,
+} from "@harpoc/core";
 import type { PinnedAnswer } from "@harpoc/core";
 import { VaultError, applyTokenEndpointAuth, renderVaultText } from "@harpoc/shared";
 import type { OAuthProviderConfig } from "@harpoc/shared";
@@ -18,6 +24,22 @@ export interface DeviceCodeTokenResult {
   access_token: string;
   refresh_token?: string;
   expires_in?: number;
+}
+
+/**
+ * The largest whole number of seconds whose milliseconds node's timer holds
+ * (2^31 − 1 ms): a longer pause fires after 1 ms with a `TimeoutOverflowWarning`.
+ */
+const MAX_POLL_INTERVAL_SECONDS = 2_147_483;
+
+/** The shortest `interval` `answerSeconds` takes from an answer (RFC 8628 § 3.2). */
+const MIN_POLL_INTERVAL_SECONDS = 1;
+
+/** A comparison, not `Math.max`: `NaN >= 1` is false, so `NaN` pauses one second. */
+function pollPauseSeconds(interval: number): number {
+  return interval >= MIN_POLL_INTERVAL_SECONDS
+    ? Math.min(interval, MAX_POLL_INTERVAL_SECONDS)
+    : MIN_POLL_INTERVAL_SECONDS;
 }
 
 export class DeviceCodeFlow {
@@ -99,8 +121,8 @@ export class DeviceCodeFlow {
       ...(verificationUriComplete === undefined
         ? {}
         : { verification_uri_complete: verificationUriComplete }),
-      expires_in: typeof body.expires_in === "number" ? body.expires_in : 900,
-      interval: typeof body.interval === "number" ? body.interval : 5,
+      expires_in: answerSeconds(body.expires_in) ?? 900,
+      interval: answerSeconds(body.interval) ?? 5,
     };
   }
 
@@ -125,7 +147,7 @@ export class DeviceCodeFlow {
         throw VaultError.oauthFlowFailed("Polling aborted");
       }
 
-      await this.sleep(currentInterval * 1000, signal);
+      await this.sleep(pollPauseSeconds(currentInterval) * 1000, signal);
 
       if (signal?.aborted) {
         throw VaultError.oauthFlowFailed("Polling aborted");
@@ -169,7 +191,7 @@ export class DeviceCodeFlow {
         return {
           access_token: accessToken,
           refresh_token: refreshToken,
-          expires_in: typeof body.expires_in === "number" ? body.expires_in : undefined,
+          expires_in: answerSeconds(body.expires_in),
         };
       }
 

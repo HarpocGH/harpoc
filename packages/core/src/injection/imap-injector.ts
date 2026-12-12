@@ -2,6 +2,7 @@ import type { ImapAction, ImapResult, InjectionPolicy, TextPart, VaultText } fro
 import {
   ActionType,
   DEFAULT_HTTP_TIMEOUT_MS,
+  DEFAULT_IMAP_MAILBOX,
   DEFAULT_IMAP_PORT,
   MIN_REDACTABLE_FRAGMENT,
   VaultError,
@@ -137,6 +138,12 @@ function resultUidCount(result: ImapOperationFields): number {
   return result.affected;
 }
 
+/** The action's `mailbox`, the schema's default where an unparsed caller left it out. */
+function imapMailboxOf(action: ImapAction): string {
+  const sent: unknown = action.mailbox;
+  return sent === undefined ? DEFAULT_IMAP_MAILBOX : (sent as string);
+}
+
 /**
  * Builds the metadata-only audit projection for an IMAP operation. Pure — the
  * engine or the injector itself calls it once the result is known.
@@ -155,7 +162,7 @@ export function buildImapAuditDetails(
       : undefined;
   return {
     ...(typeof action.host === "string" ? { host: action.host } : {}),
-    mailbox: action.mailbox,
+    mailbox: imapMailboxOf(action),
     ...(typeof kind === "string" ? { operation: kind } : {}),
     uid_count: resultUidCount(result),
     ...(action.account !== undefined ? { auth_account: action.account } : {}),
@@ -264,7 +271,7 @@ export class ImapInjector {
       //    false, so its SELECT is always read-write.
       const isReadOp = !isMutation;
       const readOnly = policy.imap_read_only || isReadOp;
-      await client.select(action.mailbox, readOnly);
+      await client.select(imapMailboxOf(action), readOnly);
 
       // 7. Dispatch the single operation (sequential — one command in flight
       //    per connection), then wrap its operation-shaped fields in the wire

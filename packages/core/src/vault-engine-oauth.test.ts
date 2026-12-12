@@ -17,6 +17,8 @@ import {
 } from "@harpoc/shared";
 import type { CallerContext, OAuthProviderConfig, Permission } from "@harpoc/shared";
 import {
+  allZero,
+  copiesOf,
   dropOAuthAuthMethodConstraint,
   expectAbsent,
   expectVaultError,
@@ -27,12 +29,14 @@ import type { ProxyTarget } from "./vault-engine.js";
 import { pinnedPost } from "./injection/pinned-post.js";
 import { decryptedFor, resetDecrypted } from "./__fixtures__/aes-gcm-recorder.js";
 import { registerAgents, registryOf } from "./__fixtures__/engine-seams.js";
-import { allZero, copiesOf } from "./__fixtures__/buffers.js";
 import { quiet } from "./__fixtures__/render-suite.js";
 
 const BEARER_ACCESS_TOKEN = "bearer-token-value";
 const REFRESHED_ACCESS_TOKEN = "refreshed-access-token";
 const REFRESHED_REFRESH_TOKEN = "refreshed-refresh-token";
+const EXPIRED_ACCESS_TOKEN = "old-access";
+const EXPIRED_REFRESH_TOKEN = "old-refresh";
+const VAULT_PASSWORD = "password";
 const MARKER = "zq-foreign-text-marker";
 const LABEL_CLIENT_SECRET = "zq-client-secret-label";
 const LABEL_REFRESH_TOKEN = "zq-refresh-token-label";
@@ -101,6 +105,13 @@ function defaultProviderConfig(overrides?: Partial<OAuthProviderConfig>): OAuthP
     client_secret: "my-client-secret",
     scopes: ["repo", "user"],
     ...overrides,
+  };
+}
+
+function answerWith(answer: string): void {
+  tokenEndpointHandler = (_req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(answer);
   };
 }
 
@@ -1569,13 +1580,6 @@ describe("refreshOAuthToken — a stored or answered value that does not parse h
     },
   );
 
-  function answerWith(answer: string): void {
-    tokenEndpointHandler = (_req, res) => {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(answer);
-    };
-  }
-
   it.each([
     { what: "an access token that is no string", answer: '{"access_token": 7}' },
     {
@@ -1640,6 +1644,57 @@ describe("refreshOAuthToken — a stored or answered value that does not parse h
     );
 
     expect(failedRefreshErrors()).toEqual([ErrorCode.OAUTH_REFRESH_FAILED]);
+  });
+});
+
+describe("refreshOAuthToken — the answer's expires_in", () => {
+  beforeEach(async () => {
+    await engine.initVault(VAULT_PASSWORD);
+  });
+
+  async function expiredSecretAnswering(raw: string): Promise<string> {
+    answerWith(`{"access_token":"${REFRESHED_ACCESS_TOKEN}","expires_in":${raw}}`);
+    const { secretId } = await engine.createOAuthSecret("expiry", defaultProviderConfig());
+    await engine.completeOAuthFlow(
+      secretId,
+      EXPIRED_ACCESS_TOKEN,
+      EXPIRED_REFRESH_TOKEN,
+      Date.now() - 1000,
+    );
+    return secretId;
+  }
+
+  it.each(["-1", "0.5", "2147483648", "1e400", '"abc"', "{}", "true"])(
+    "an expires_in of %s keeps no expiry: the refresh answers null, stores the new token and its row reads null",
+    async (raw) => {
+      const secretId = await expiredSecretAnswering(raw);
+
+      await expect(engine.refreshOAuthToken(secretId)).resolves.toBeNull();
+
+      expect(engine.getOAuthTokenStatus(secretId).access_token_expires_at).toBeNull();
+      expect(
+        engine.queryAudit({ eventType: AuditEventType.OAUTH_REFRESH, success: true })[0]?.detail,
+      ).toMatchObject({ new_expires_at: null });
+      const token = await engine["getOAuthAccessToken"](secretId);
+      expect(token).toBe(REFRESHED_ACCESS_TOKEN);
+    },
+  );
+
+  it.each([
+    ["3600.5", 3600],
+    ["3599.9999", 3599],
+    ['"3600"', 3600],
+  ] as const)("an expires_in of %s is kept as %i whole seconds", async (raw, seconds) => {
+    const secretId = await expiredSecretAnswering(raw);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      await expect(engine.refreshOAuthToken(secretId)).resolves.toBe(now + seconds * 1000);
+    } finally {
+      clock.mockRestore();
+    }
+
+    expect(engine.getOAuthTokenStatus(secretId).access_token_expires_at).toBe(now + seconds * 1000);
   });
 });
 

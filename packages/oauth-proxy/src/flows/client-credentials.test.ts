@@ -13,6 +13,7 @@ import {
   nonObjectAnswers,
   nonStringValues,
   redirectingHandler,
+  secondsAnswers,
 } from "../__fixtures__/oauth-manager-fixtures.js";
 
 vi.mock("@harpoc/core", async (importOriginal) => {
@@ -22,6 +23,7 @@ vi.mock("@harpoc/core", async (importOriginal) => {
 
 const OAUTH_CLIENT_SECRET = "service-secret";
 const MARKER = "zq-foreign-text-marker";
+const ANSWER_ACCESS_TOKEN = "answer-access-token";
 
 let tokenServer: Server;
 let tokenServerUrl: string;
@@ -227,6 +229,18 @@ describe("ClientCredentialsFlow — a token the answer holds is taken only as a 
       expect([err.details, err.cause]).toEqual([undefined, undefined]);
     },
   );
+});
+
+describe("ClientCredentialsFlow — an answer's expires_in", () => {
+  const flow = new ClientCredentialsFlow();
+
+  it.each(secondsAnswers())("an expires_in of $what reads $seconds", async ({ raw, seconds }) => {
+    tokenHandler = jsonTextHandler(`{"access_token":"${ANSWER_ACCESS_TOKEN}","expires_in":${raw}}`);
+
+    const result = await flow.authenticate(makeConfig());
+
+    expect(result.expires_in).toBe(seconds);
+  });
 });
 
 describe("ClientCredentialsFlow token endpoint auth methods", () => {

@@ -10,7 +10,7 @@ import {
   SecretType,
   VaultState,
 } from "@harpoc/shared";
-import { expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectVaultError } from "@harpoc/test-utils";
 import type { AuditLogger } from "./audit/audit-logger.js";
 import { SessionManager } from "./session/session-manager.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
@@ -24,7 +24,6 @@ import {
   storeOf,
   useSessionManager,
 } from "./__fixtures__/engine-seams.js";
-import { allZero } from "./__fixtures__/buffers.js";
 import { deferred } from "./__fixtures__/render-suite.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
