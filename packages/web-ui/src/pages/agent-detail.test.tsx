@@ -157,7 +157,7 @@ describe("AgentDetailPage", () => {
     await waitFor(() => expect(screen.getByText("Delete agent")).toBeTruthy());
     fireEvent.click(screen.getByText("Delete agent"));
     expect(confirmSpy).toHaveBeenCalled();
-    expect(deleteAgent).not.toHaveBeenCalled();
+    expect(deleteAgent).toHaveBeenCalledTimes(0);
   });
 
   it("names the cascade counts in the confirmation, then deletes and leaves the page", async () => {
@@ -252,6 +252,6 @@ describe("AgentDetailPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete agent" }));
     await waitFor(() => expect(screen.queryByText(/3 token/)).toBeNull());
     expect(confirmSpy).toHaveBeenCalled();
-    expect(deleteAgent).not.toHaveBeenCalled();
+    expect(deleteAgent).toHaveBeenCalledTimes(0);
   });
 });

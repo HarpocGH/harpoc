@@ -17,7 +17,7 @@ import {
   refuseSessionKeyProtector,
   sealAtNextCall,
 } from "./__fixtures__/engine-seams.js";
-import { quiet } from "./__fixtures__/render-suite.js";
+import { internals as internalsOf, quiet } from "./__fixtures__/render-suite.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -383,16 +383,12 @@ describe("a password change's session write", () => {
   const NEW_PASSWORD = "change-new1";
   const CHANGED_UNWRITTEN = "the password is changed; the session could not be written";
 
-  const internals = (): {
-    sessionManager: SessionManager;
-    sessionId: string | null;
-    sessionSlide: Promise<void> | null;
-  } =>
-    engine as unknown as {
+  const internals = () =>
+    internalsOf<{
       sessionManager: SessionManager;
       sessionId: string | null;
       sessionSlide: Promise<void> | null;
-    };
+    }>(engine);
 
   it("(f) refused by its session-key protector before its rename: SESSION_KEYSTORE_UNAVAILABLE, sealed, no session file, and a fresh engine loads none", async () => {
     await engine.initVault(PASSWORD);

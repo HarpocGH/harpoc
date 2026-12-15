@@ -399,7 +399,7 @@ describe("checkTokenScope — onRefusal", () => {
   it("an admitted call never invokes it", () => {
     const seen = vi.fn();
     checkTokenScope(base, "read", undefined, "db", seen);
-    expect(seen).not.toHaveBeenCalled();
+    expect(seen).toHaveBeenCalledTimes(0);
   });
 
   it("keeps its three texts", () => {

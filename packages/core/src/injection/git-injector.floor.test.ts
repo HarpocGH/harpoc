@@ -18,14 +18,20 @@ import type { Mock } from "vitest";
 import type { ConnectionConfig, GitAction, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
-import { gitSubcommand, inDirectory, repository } from "./__fixtures__/git-suite.js";
+import {
+  FAILED_STEP,
+  gitSubcommand,
+  inDirectory,
+  NO_PATHS,
+  OK_STEP,
+  repository,
+} from "./__fixtures__/git-suite.js";
 import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import type { readGitVersion } from "./git-injector-version.js";
 import { GitInjector } from "./git-injector.js";
 import type { DaemonPaths } from "./local-path.js";
 import { spawnCaptured } from "./spawn-captured.js";
-import type { SpawnCapturedResult } from "./spawn-captured.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
 const readVersion = vi.hoisted(() => vi.fn<typeof readGitVersion>());
@@ -65,20 +71,6 @@ const PROTECTED = "git working directory is inside a directory the vault protect
 const DAEMON_CLONE = "working_directory is required for clone in a daemon";
 const NAMES_A_SHARE = "working_directory names a network share";
 const DOT_SEGMENT = "working_directory must not hold a .. segment";
-const NO_PATHS: DaemonPaths = { protectedDirs: [], protectedFiles: [] };
-
-const FAILED_STEP: SpawnCapturedResult = {
-  exit_code: 1,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
-
-const OK_STEP: SpawnCapturedResult = { ...FAILED_STEP, exit_code: 0 };
 
 const TREE_OPERATIONS = ["pull", "push", "fetch"] as const;
 const NAMED_OPERATIONS = ["clone", ...TREE_OPERATIONS] as const;
@@ -246,7 +238,7 @@ async function expectProtected(
     ],
   ]);
   expect(readVersion).toHaveBeenCalledTimes(1);
-  expect(spawnMock).not.toHaveBeenCalled();
+  expect(spawnMock).toHaveBeenCalledTimes(0);
 }
 
 async function expectInvalid(
@@ -273,7 +265,7 @@ async function expectInvalid(
     ],
   ]);
   expect(readVersion).toHaveBeenCalledTimes(1);
-  expect(spawnMock).not.toHaveBeenCalled();
+  expect(spawnMock).toHaveBeenCalledTimes(0);
 }
 
 async function expectRefusedInDaemon(
@@ -297,7 +289,7 @@ async function expectRefusedInDaemon(
     ],
   ]);
   expect(readVersion).toHaveBeenCalledTimes(1);
-  expect(spawnMock).not.toHaveBeenCalled();
+  expect(spawnMock).toHaveBeenCalledTimes(0);
 }
 
 async function cloneDestination(
@@ -984,8 +976,8 @@ describe.skipIf(GIT === null)(
           ),
         ErrorCode.URL_NOT_ALLOWED,
       );
-      expect(readVersion).not.toHaveBeenCalled();
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(readVersion).toHaveBeenCalledTimes(0);
+      expect(spawnMock).toHaveBeenCalledTimes(0);
     });
 
     it("in a daemon a clone with a working directory outside the floor goes on to the step the suite scripts", async () => {

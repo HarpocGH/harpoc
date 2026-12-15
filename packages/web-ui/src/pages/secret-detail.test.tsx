@@ -69,15 +69,15 @@ describe("SecretDetailPage", () => {
     await waitFor(() => expect(screen.getByText("Certificate status")).toBeTruthy());
     expect(fake.getCertificateStatus).toHaveBeenCalledWith("c1");
     expect(screen.getByText("LE")).toBeTruthy();
-    expect(fake.getOAuthStatus).not.toHaveBeenCalled();
+    expect(fake.getOAuthStatus).toHaveBeenCalledTimes(0);
   });
 
   it("fetches no OAuth/cert status for api_key secrets", async () => {
     const fake = api();
     render(<SecretDetailPage api={fake} handle="k1" />);
     await waitFor(() => expect(screen.getByText("k1")).toBeTruthy());
-    expect(fake.getOAuthStatus).not.toHaveBeenCalled();
-    expect(fake.getCertificateStatus).not.toHaveBeenCalled();
+    expect(fake.getOAuthStatus).toHaveBeenCalledTimes(0);
+    expect(fake.getCertificateStatus).toHaveBeenCalledTimes(0);
   });
 
   it("drops the OAuth panel when the page moves on to a non-OAuth secret", async () => {
@@ -226,7 +226,7 @@ describe("SecretDetailPage", () => {
     render(<SecretDetailPage api={stub} handle="secret://k1" />);
     fireEvent.click(await screen.findByRole("button", { name: /renew certificate/i }));
     expect(confirmSpy).toHaveBeenCalledTimes(1);
-    expect(stub.renewCertificate).not.toHaveBeenCalled();
+    expect(stub.renewCertificate).toHaveBeenCalledTimes(0);
   });
 
   it("renew (confirmed) calls the route and reloads the certificate status", async () => {

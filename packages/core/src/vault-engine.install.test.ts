@@ -45,7 +45,7 @@ import {
   sealAtNextCall,
   storeOf,
 } from "./__fixtures__/engine-seams.js";
-import { deferred, quiet } from "./__fixtures__/render-suite.js";
+import { deferred, internals as internalsOf, quiet } from "./__fixtures__/render-suite.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -104,7 +104,7 @@ let dbPath: string;
 let sessionPath: string;
 let engine: VaultEngine;
 
-const at = (of: VaultEngine = engine): Internals => of as unknown as Internals;
+const at = (of: VaultEngine = engine): Internals => internalsOf<Internals>(of);
 
 beforeEach(() => {
   derivation.reset();
@@ -382,7 +382,7 @@ describe("a failed install leaves no session file of the session it began or end
         await destroying;
         await new Promise<void>((resolve) => setImmediate(resolve));
 
-        expect(unhandled).not.toHaveBeenCalled();
+        expect(unhandled).toHaveBeenCalledTimes(0);
         expect(engine.getState()).toBe(VaultState.SEALED);
         expect(existsSync(sessionPath)).toBe(false);
         await expect(secondEngine({}).loadSession()).resolves.toBe(false);
@@ -1155,10 +1155,10 @@ describe("memory mode in the queue", () => {
     expect(daemon.getState()).toBe(VaultState.UNLOCKED);
     expect(readFileSync(sessionPath).equals(bytes)).toBe(true);
     expect(statSync(sessionPath).mtimeMs).toBe(mtimeMs);
-    expect(read).not.toHaveBeenCalled();
-    expect(readStored).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledTimes(0);
+    expect(readStored).toHaveBeenCalledTimes(0);
     expect(write).toHaveBeenCalledTimes(0);
-    expect(erase).not.toHaveBeenCalled();
+    expect(erase).toHaveBeenCalledTimes(0);
   });
 
   const DAEMON_SEALS = [
@@ -1193,7 +1193,7 @@ describe("memory mode in the queue", () => {
       expect(readFileSync(sessionPath).equals(bytes)).toBe(true);
       expect(statSync(sessionPath).mtimeMs).toBe(mtimeMs);
       expect(write).toHaveBeenCalledTimes(0);
-      expect(erase).not.toHaveBeenCalled();
+      expect(erase).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -1228,8 +1228,8 @@ describe("memory mode in the queue", () => {
       await expectUnwritten(() => install(daemon));
 
       expect(daemon.getState()).toBe(VaultState.SEALED);
-      expect(erase).not.toHaveBeenCalled();
-      expect(eraseIf).not.toHaveBeenCalled();
+      expect(erase).toHaveBeenCalledTimes(0);
+      expect(eraseIf).toHaveBeenCalledTimes(0);
       expect(existsSync(sessionPath)).toBe(true);
       expect(readFileSync(sessionPath).equals(bytes)).toBe(true);
       expect(statSync(sessionPath).mtimeMs).toBe(mtimeMs);
@@ -1252,8 +1252,8 @@ describe("memory mode in the queue", () => {
     await expectUnwritten(() => daemon.unlock(PASSWORD));
 
     expect(daemon.getState()).toBe(VaultState.SEALED);
-    expect(erase).not.toHaveBeenCalled();
-    expect(eraseIf).not.toHaveBeenCalled();
+    expect(erase).toHaveBeenCalledTimes(0);
+    expect(eraseIf).toHaveBeenCalledTimes(0);
     expect(readFileSync(sessionPath).equals(bytes)).toBe(true);
     expect(statSync(sessionPath).mtimeMs).toBe(mtimeMs);
     await expect(secondEngine({}).loadSession()).resolves.toBe(true);
@@ -1327,7 +1327,7 @@ describe("the failed-attempt count of the right password after two wrong ones", 
         await locking;
         expect(readMeta("failed_attempts")).toBe("2");
         await new Promise<void>((resolve) => setImmediate(resolve));
-        expect(unhandled).not.toHaveBeenCalled();
+        expect(unhandled).toHaveBeenCalledTimes(0);
       } finally {
         process.off("unhandledRejection", unhandled);
       }

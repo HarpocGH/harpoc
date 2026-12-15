@@ -90,8 +90,8 @@ describe("secret allow — token path", () => {
       run(["secret://k", "--url", "https://api.example.com/*", "--token", "jwt-value"]),
     ).rejects.toThrow("process.exit");
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("[ACCESS_DENIED]"));
-    expect(mockEngine.getInjectionPolicy).not.toHaveBeenCalled();
-    expect(mockEngine.setInjectionPolicy).not.toHaveBeenCalled();
+    expect(mockEngine.getInjectionPolicy).toHaveBeenCalledTimes(0);
+    expect(mockEngine.setInjectionPolicy).toHaveBeenCalledTimes(0);
   });
 
   it("a rotate-scoped token cannot set either — the injection policy is the widening half", async () => {
@@ -100,8 +100,8 @@ describe("secret allow — token path", () => {
       run(["secret://k", "--url", "https://api.example.com/*", "--token", "jwt-value"]),
     ).rejects.toThrow("process.exit");
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("[ACCESS_DENIED]"));
-    expect(mockEngine.getInjectionPolicy).not.toHaveBeenCalled();
-    expect(mockEngine.setInjectionPolicy).not.toHaveBeenCalled();
+    expect(mockEngine.getInjectionPolicy).toHaveBeenCalledTimes(0);
+    expect(mockEngine.setInjectionPolicy).toHaveBeenCalledTimes(0);
   });
 
   it("tokenless set path is unchanged (three-argument call)", async () => {

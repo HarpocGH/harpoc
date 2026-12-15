@@ -459,7 +459,7 @@ describe("restrictToOwner", () => {
         spawnSync: spawn as unknown as typeof spawnSync,
       }),
     ).toThrow(/could not determine the current account name/);
-    expect(spawn).not.toHaveBeenCalled();
+    expect(spawn).toHaveBeenCalledTimes(0);
   });
 
   it("a spawn error and a non-zero exit become the step's own text, nothing of icacls'", () => {

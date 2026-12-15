@@ -134,7 +134,7 @@ describe("oauth connect", () => {
 
     await run(["gh-token", "--provider", "github", "--client-id", "client-1"]);
 
-    expect(promptHidden).not.toHaveBeenCalled();
+    expect(promptHidden).toHaveBeenCalledTimes(0);
     const config = mockManager.startAuthorizationCode.mock.calls[0]?.[1] as {
       client_secret?: string;
     };
@@ -174,7 +174,7 @@ describe("oauth connect", () => {
     ]);
 
     expect(mockManager.startClientCredentials).toHaveBeenCalledTimes(1);
-    expect(mockManager.startAuthorizationCode).not.toHaveBeenCalled();
+    expect(mockManager.startAuthorizationCode).toHaveBeenCalledTimes(0);
   });
 
   it("client_credentials without a client secret exits with guidance after the vault loads, the engine released (negative control)", async () => {
@@ -188,7 +188,7 @@ describe("oauth connect", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("client_credentials requires a client secret"),
     );
-    expect(mockManager.startClientCredentials).not.toHaveBeenCalled();
+    expect(mockManager.startClientCredentials).toHaveBeenCalledTimes(0);
     expect(vi.mocked(loadUnlockedEngine)).toHaveBeenCalledTimes(1);
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
   });
@@ -224,8 +224,8 @@ describe("oauth connect", () => {
         error: "INVALID_INPUT",
         message,
       });
-      expect(promptHidden).not.toHaveBeenCalled();
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(promptHidden).toHaveBeenCalledTimes(0);
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -274,8 +274,8 @@ describe("oauth connect", () => {
         error: "SCHEMA_VALIDATION_ERROR",
         message,
       });
-      expect(promptHidden).not.toHaveBeenCalled();
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(promptHidden).toHaveBeenCalledTimes(0);
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -334,7 +334,7 @@ describe("oauth connect", () => {
       error: "INVALID_INPUT",
       message: "--device and --client-credentials are mutually exclusive.",
     });
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("client_credentials without a client secret under --json is refused as an INVALID_INPUT envelope", async () => {
@@ -408,7 +408,7 @@ describe("oauth connect", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("https://github.com/login/oauth/authorize?x=1"),
     );
-    expect(defaultOpenBrowser).not.toHaveBeenCalled();
+    expect(defaultOpenBrowser).toHaveBeenCalledTimes(0);
   });
 
   it("--open additionally launches the browser", async () => {

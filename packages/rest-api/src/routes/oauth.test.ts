@@ -178,7 +178,7 @@ describe("POST /api/v1/oauth/authorize — client_credentials", () => {
     const body = (await res.json()) as { error: string; message: string };
     expect(body.error).toBe(ErrorCode.SCHEMA_VALIDATION_ERROR);
     expect(body.message).toContain("client_secret");
-    expect(oauthManager.startClientCredentials).not.toHaveBeenCalled();
+    expect(oauthManager.startClientCredentials).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -259,7 +259,7 @@ describe("POST /api/v1/oauth/authorize — validation and scope", () => {
     expect(res.status).toBe(400);
     const body = (await res.json()) as { error: string };
     expect(body.error).toBe(ErrorCode.SCHEMA_VALIDATION_ERROR);
-    expect(oauthManager.startClientCredentials).not.toHaveBeenCalled();
+    expect(oauthManager.startClientCredentials).toHaveBeenCalledTimes(0);
   });
 
   // `authorize()` always stringifies, so the bodyless request is built by hand.
@@ -273,9 +273,9 @@ describe("POST /api/v1/oauth/authorize — validation and scope", () => {
     expect(body.error).toBe(ErrorCode.SCHEMA_VALIDATION_ERROR);
     expect(body.message).toBe("Request body must be valid JSON");
     // No body named a grant type, so no dispatch arm may have run.
-    expect(oauthManager.startClientCredentials).not.toHaveBeenCalled();
-    expect(oauthManager.startDeviceCode).not.toHaveBeenCalled();
-    expect(oauthManager.startAuthorizationCodeDeferred).not.toHaveBeenCalled();
+    expect(oauthManager.startClientCredentials).toHaveBeenCalledTimes(0);
+    expect(oauthManager.startDeviceCode).toHaveBeenCalledTimes(0);
+    expect(oauthManager.startAuthorizationCodeDeferred).toHaveBeenCalledTimes(0);
   });
 
   it("rejects an unknown provider", async () => {
@@ -289,7 +289,7 @@ describe("POST /api/v1/oauth/authorize — validation and scope", () => {
     expect(res.status).toBe(403);
     const body = (await res.json()) as { error: string };
     expect(body.error).toBe(ErrorCode.ACCESS_DENIED);
-    expect(oauthManager.startClientCredentials).not.toHaveBeenCalled();
+    expect(oauthManager.startClientCredentials).toHaveBeenCalledTimes(0);
   });
 
   it("rejects a cross-project request from a project-scoped token", async () => {
@@ -297,7 +297,7 @@ describe("POST /api/v1/oauth/authorize — validation and scope", () => {
     const res = await authorize({ ...CLIENT_CREDENTIALS_BODY, project: "myproj" });
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.ACCESS_DENIED);
-    expect(oauthManager.startClientCredentials).not.toHaveBeenCalled();
+    expect(oauthManager.startClientCredentials).toHaveBeenCalledTimes(0);
   });
 
   it("rejects a secret name outside the token's name patterns", async () => {
@@ -305,7 +305,7 @@ describe("POST /api/v1/oauth/authorize — validation and scope", () => {
     const res = await authorize(CLIENT_CREDENTIALS_BODY);
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.ACCESS_DENIED);
-    expect(oauthManager.startClientCredentials).not.toHaveBeenCalled();
+    expect(oauthManager.startClientCredentials).toHaveBeenCalledTimes(0);
   });
 
   // The manager caps concurrently pending authorization-code flows: each
@@ -364,7 +364,7 @@ describe("GET /api/v1/oauth/:handle/status", () => {
     const res = await app.request("/api/v1/oauth/gh-app/status", { headers: AUTH });
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.ACCESS_DENIED);
-    expect(engine.getOAuthTokenStatus).not.toHaveBeenCalled();
+    expect(engine.getOAuthTokenStatus).toHaveBeenCalledTimes(0);
   });
 
   it("resolves a project-qualified handle", async () => {
@@ -424,7 +424,7 @@ describe("POST /api/v1/oauth/:handle/refresh", () => {
     });
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.ACCESS_DENIED);
-    expect(engine.refreshOAuthToken).not.toHaveBeenCalled();
+    expect(engine.refreshOAuthToken).toHaveBeenCalledTimes(0);
   });
 
   it("enforces the token's name patterns (403, engine untouched)", async () => {
@@ -435,7 +435,7 @@ describe("POST /api/v1/oauth/:handle/refresh", () => {
     });
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.ACCESS_DENIED);
-    expect(engine.refreshOAuthToken).not.toHaveBeenCalled();
+    expect(engine.refreshOAuthToken).toHaveBeenCalledTimes(0);
   });
 
   it("returns a null expiry when the provider sends no expires_in", async () => {
@@ -495,7 +495,7 @@ describe("createApp OAuth wiring", () => {
     });
     expect(authorized.status).toBe(401);
     expect(((await authorized.json()) as { error: string }).error).toBe(ErrorCode.INVALID_TOKEN);
-    expect(injected.startClientCredentials).not.toHaveBeenCalled();
+    expect(injected.startClientCredentials).toHaveBeenCalledTimes(0);
   });
 
   it("constructs its own OAuth manager when none is injected", async () => {

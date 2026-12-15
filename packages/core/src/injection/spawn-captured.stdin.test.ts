@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ErrorCode, vaultText } from "@harpoc/shared";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import {
@@ -72,7 +72,7 @@ describe("spawnCaptured — the standard input seam", () => {
     const r = await spawnCaptured(NODE, ECHO, { env: ENV, timeoutMs: 10_000, stdin: input });
     expect(r.stdout).toBe(LINES);
     expect(r.exit_code).toBe(0);
-    expect(input.every((b) => b === 0)).toBe(true);
+    expect(allZero(input)).toBe(true);
   });
 
   it("4 MiB arrive whole", async () => {
@@ -81,7 +81,7 @@ describe("spawnCaptured — the standard input seam", () => {
     const r = await spawnCaptured(NODE, DIGEST, { env: ENV, timeoutMs: 20_000, stdin: input });
     expect(r.stdout).toBe(digest);
     expect(r.exit_code).toBe(0);
-    expect(input.every((b) => b === 0)).toBe(true);
+    expect(allZero(input)).toBe(true);
   });
 
   it("a child that closes its input at once", async () => {
@@ -97,7 +97,7 @@ describe("spawnCaptured — the standard input seam", () => {
     expect(unhandled).toEqual([]);
     expect(r?.exit_code).toBe(0);
     expect(r?.spawn_failed).toBe(false);
-    expect(input.every((b) => b === 0)).toBe(true);
+    expect(allZero(input)).toBe(true);
   });
 
   it("a child that exits without reading", async () => {
@@ -112,7 +112,7 @@ describe("spawnCaptured — the standard input seam", () => {
     });
     expect(unhandled).toEqual([]);
     expect(r?.exit_code).toBe(3);
-    expect(input.every((b) => b === 0)).toBe(true);
+    expect(allZero(input)).toBe(true);
   });
 
   it("a child that never reads is killed at its budget", async () => {
@@ -133,7 +133,7 @@ describe("spawnCaptured — the standard input seam", () => {
 
       expect(r.timed_out).toBe(true);
       expect(r.exit_code).toBeNull();
-      expect(input.every((b) => b === 0)).toBe(true);
+      expect(allZero(input)).toBe(true);
     } finally {
       await vi.runAllTimersAsync();
       await pending;
@@ -154,7 +154,7 @@ describe("spawnCaptured — the standard input seam", () => {
       });
       expect(unhandled).toEqual([]);
       expect(r?.spawn_failed).toBe(true);
-      expect(input.every((b) => b === 0)).toBe(true);
+      expect(allZero(input)).toBe(true);
     });
 
     it("the synchronous spawn throw", async () => {
@@ -165,7 +165,7 @@ describe("spawnCaptured — the standard input seam", () => {
         stdin: input,
       });
       expect(r.spawn_failed).toBe(true);
-      expect(input.every((b) => b === 0)).toBe(true);
+      expect(allZero(input)).toBe(true);
     });
   });
 
@@ -182,7 +182,7 @@ describe("spawnCaptured — the standard input seam", () => {
         }),
       ErrorCode.FS_ISOLATION_UNAVAILABLE,
     );
-    expect(input.every((b) => b === 0)).toBe(true);
+    expect(allZero(input)).toBe(true);
   });
 
   describe("the redaction is the caller's list", () => {
@@ -264,7 +264,7 @@ describe.skipIf(process.platform === "win32")(
       expect(r.stdout).toBe(LINES);
       expect(r.exit_code).toBe(0);
       expect(r.fs_isolation_mechanism).toBeDefined();
-      expect(input.every((b) => b === 0)).toBe(true);
+      expect(allZero(input)).toBe(true);
     });
 
     it("the echo child under network isolation", async (ctx) => {
@@ -281,7 +281,7 @@ describe.skipIf(process.platform === "win32")(
       expect(r.stdout).toBe(LINES);
       expect(r.exit_code).toBe(0);
       expect(r.isolation_mechanism).toBeDefined();
-      expect(input.every((b) => b === 0)).toBe(true);
+      expect(allZero(input)).toBe(true);
     });
 
     it("the echo child under both isolations", async (ctx) => {
@@ -300,7 +300,7 @@ describe.skipIf(process.platform === "win32")(
       expect(r.exit_code).toBe(0);
       expect(r.fs_isolation_mechanism).toBeDefined();
       expect(r.isolation_mechanism).toBeDefined();
-      expect(input.every((b) => b === 0)).toBe(true);
+      expect(allZero(input)).toBe(true);
     });
   },
 );

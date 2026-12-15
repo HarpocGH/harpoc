@@ -47,9 +47,9 @@ const ISOLATED: InjectionPolicy = {
 };
 
 function expectNoSpawnSeamTouched(): void {
-  expect(vi.mocked(requireIsolation)).not.toHaveBeenCalled();
-  expect(vi.mocked(spawnCaptured)).not.toHaveBeenCalled();
-  expect(vi.mocked(spawn)).not.toHaveBeenCalled();
+  expect(vi.mocked(requireIsolation)).toHaveBeenCalledTimes(0);
+  expect(vi.mocked(spawnCaptured)).toHaveBeenCalledTimes(0);
+  expect(vi.mocked(spawn)).toHaveBeenCalledTimes(0);
 }
 
 // http, database and MCP over HTTP "spawn no child and ignore" the isolation flags

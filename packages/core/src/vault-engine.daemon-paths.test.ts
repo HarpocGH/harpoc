@@ -4,13 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SftpAction } from "@harpoc/shared";
-import { AuditEventType, ErrorCode, VaultError } from "@harpoc/shared";
+import { ErrorCode, VaultError } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import {
   preferNativeSsh,
   resolveNativeSshClient,
 } from "./injection/__fixtures__/native-ssh-client.js";
 import { tierRequired } from "./injection/__fixtures__/platform-tier.js";
+import { handleUseRows } from "./__fixtures__/engine-seams.js";
 import { VaultEngine } from "./vault-engine.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -95,11 +96,6 @@ function upload(localPath: string): SftpAction {
   };
 }
 
-async function useRows(handle: string): Promise<ReturnType<VaultEngine["queryAudit"]>> {
-  const secretId = await engine.resolveSecretId(handle);
-  return engine.queryAudit({ secretId, eventType: AuditEventType.SECRET_USE });
-}
-
 async function codePastTheJudgement(handle: string, localPath: string): Promise<string> {
   let thrown: unknown;
   try {
@@ -123,7 +119,7 @@ describe.skipIf(SFTP === null)("VaultEngine.declareDaemon: the sftp context's da
       writeFileSync(join(dir, "report.pdf"), "report");
       const handle = await sftpSecret([dir]);
       const code = await codePastTheJudgement(handle, join(dir, "report.pdf"));
-      const rows = await useRows(handle);
+      const rows = await handleUseRows(engine, handle);
       expect(rows).toHaveLength(1);
       expect(rows[0]?.detail).toMatchObject({ context: "sftp", operation: "upload", error: code });
     },
@@ -136,7 +132,7 @@ describe.skipIf(SFTP === null)("VaultEngine.declareDaemon: the sftp context's da
       () => engine.useSecret(handle, upload(listedFile)),
       ErrorCode.LOCAL_PATH_NOT_ALLOWED,
     );
-    const rows = await useRows(handle);
+    const rows = await handleUseRows(engine, handle);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.success).toBe(false);
     expect(rows[0]?.detail).toMatchObject({
@@ -157,7 +153,7 @@ describe.skipIf(SFTP === null)("VaultEngine.declareDaemon: the sftp context's da
       () => engine.useSecret(handle, upload(listedFile)),
       ErrorCode.LOCAL_PATH_NOT_ALLOWED,
     );
-    const rows = await useRows(handle);
+    const rows = await handleUseRows(engine, handle);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.success).toBe(false);
     expect(rows[0]?.detail).toMatchObject({

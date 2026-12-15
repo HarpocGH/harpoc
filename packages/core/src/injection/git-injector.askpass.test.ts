@@ -2,9 +2,9 @@ import { spawnSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InjectionPolicy } from "@harpoc/shared";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
+import { OK_STEP } from "./__fixtures__/git-suite.js";
 import { GitInjector } from "./git-injector.js";
 import { spawnCaptured } from "./spawn-captured.js";
-import type { SpawnCapturedResult } from "./spawn-captured.js";
 import { system32Path } from "../win32-paths.js";
 
 vi.mock("./git-injector-version.js", async (importOriginal) => {
@@ -39,17 +39,6 @@ vi.mock("./url-validator.js", async (importOriginal) => {
 });
 
 const GIT = resolveSupportedGit();
-
-const OK_RESULT: SpawnCapturedResult = {
-  exit_code: 0,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
 
 const REFUSAL = "harpoc: refusing to supply the credential for an unexpected host\n";
 const GIT_USERNAME = "git-user";
@@ -125,7 +114,7 @@ describe.skipIf(GIT === null)("GitInjector askpass binds the validated origin", 
         origin = env.HARPOC_GIT_ORIGIN;
         runs = prompts.map((p) => runLauncher(env, p));
       }
-      return Promise.resolve(OK_RESULT);
+      return Promise.resolve(OK_STEP);
     });
     await injector.executeWithSecret(
       { type: "git", operation: "clone", repository },

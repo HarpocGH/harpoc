@@ -306,7 +306,7 @@ describe("MCP Tools", () => {
       });
       expect(result.isError).toBe(true);
       expect(result.content[0]?.text).toContain('Unrecognized key: "injecton"');
-      expect(engine.useSecret).not.toHaveBeenCalled();
+      expect(engine.useSecret).toHaveBeenCalledTimes(0);
     });
 
     it("sanitizes credential patterns in an HTTP response", async () => {
@@ -423,7 +423,7 @@ describe("MCP Tools", () => {
         },
       });
       expect(result.isError).toBe(true);
-      expect(engine.useSecret).not.toHaveBeenCalled();
+      expect(engine.useSecret).toHaveBeenCalledTimes(0);
     });
 
     it("returns a status_only-shaped result without body or headers keys", async () => {
@@ -703,7 +703,7 @@ describe("MCP Tools", () => {
       expect(result.isError).toBe(true);
       expect(getToolText(result)).toContain("Input validation error");
       expect(getToolText(result)).toMatch(/action\.from: Invalid email address/);
-      expect(engine.useSecret).not.toHaveBeenCalled();
+      expect(engine.useSecret).toHaveBeenCalledTimes(0);
     });
 
     it("a command action without command, and a bootstrap with timeout_ms, are refused at the schema boundary naming the field", async () => {
@@ -728,7 +728,7 @@ describe("MCP Tools", () => {
       });
       expect(timed.isError).toBe(true);
       expect(getToolText(timed)).toContain('Unrecognized key: "timeout_ms"');
-      expect(engine.useSecret).not.toHaveBeenCalled();
+      expect(engine.useSecret).toHaveBeenCalledTimes(0);
     });
 
     it("refuses a bootstrap with a command at the schema boundary", async () => {
@@ -746,7 +746,7 @@ describe("MCP Tools", () => {
       expect(result.isError).toBe(true);
       expect(getToolText(result)).toContain("Input validation error");
       expect(getToolText(result)).toMatch(/action: Unrecognized key: "command"/);
-      expect(engine.useSecret).not.toHaveBeenCalled();
+      expect(engine.useSecret).toHaveBeenCalledTimes(0);
     });
 
     it("refuses a render beside host at the schema boundary", async () => {
@@ -757,7 +757,7 @@ describe("MCP Tools", () => {
       expect(result.isError).toBe(true);
       expect(getToolText(result)).toContain("Input validation error");
       expect(getToolText(result)).toMatch(/action: Unrecognized key: "host"/);
-      expect(engine.useSecret).not.toHaveBeenCalled();
+      expect(engine.useSecret).toHaveBeenCalledTimes(0);
     });
 
     it("refuses a process env_var of __proto__ at the schema boundary (validation refusal)", async () => {
@@ -768,7 +768,7 @@ describe("MCP Tools", () => {
       expect(result.isError).toBe(true);
       expect(getToolText(result)).toContain("Input validation error");
       expect(getToolText(result)).toMatch(/action\.env_var: Invalid environment variable name/);
-      expect(engine.useSecret).not.toHaveBeenCalled();
+      expect(engine.useSecret).toHaveBeenCalledTimes(0);
     });
 
     it("refuses an undeclared key on the mcp action by name at the schema boundary (validation refusal)", async () => {
@@ -784,7 +784,7 @@ describe("MCP Tools", () => {
       expect(result.isError).toBe(true);
       expect(getToolText(result)).toContain("Input validation error");
       expect(getToolText(result)).toMatch(/action: Unrecognized key: "url"/);
-      expect(engine.useSecret).not.toHaveBeenCalled();
+      expect(engine.useSecret).toHaveBeenCalledTimes(0);
     });
 
     it("refuses that undeclared key on a 2026-07-28 client too (era-independent boundary)", async () => {
@@ -802,7 +802,7 @@ describe("MCP Tools", () => {
         expect(result.isError).toBe(true);
         expect(getToolText(result)).toContain("Input validation error");
         expect(getToolText(result)).toMatch(/action: Unrecognized key: "url"/);
-        expect(engine.useSecret).not.toHaveBeenCalled();
+        expect(engine.useSecret).toHaveBeenCalledTimes(0);
       } finally {
         await modern.close();
       }
@@ -1441,7 +1441,7 @@ describe("MCP Tools", () => {
 
     it("does not call engine.rotateSecret (deferred)", async () => {
       await callTool(server, "rotate_secret", { handle: "secret://my-key" });
-      expect(engine.rotateSecret).not.toHaveBeenCalled();
+      expect(engine.rotateSecret).toHaveBeenCalledTimes(0);
     });
 
     it("runs the rotate pre-flight before collecting on the legacy leg", async () => {
@@ -1455,7 +1455,7 @@ describe("MCP Tools", () => {
       );
       const result = await callTool(server, "rotate_secret", { handle: "secret://my-key" });
       expect(result.isError).toBe(true);
-      expect(engine.rotateSecret).not.toHaveBeenCalled();
+      expect(engine.rotateSecret).toHaveBeenCalledTimes(0);
     });
 
     it("advertises exactly one input property: handle — no value input", async () => {
@@ -1849,7 +1849,7 @@ describe("MCP Tools", () => {
       });
       expect(denied.isError).toBe(true);
       expect(getToolText(denied)).toContain("Access denied");
-      expect(engine.createSecret).not.toHaveBeenCalled();
+      expect(engine.createSecret).toHaveBeenCalledTimes(0);
 
       const allowed = await callTool(srv, "create_secret", { name: "api-new", type: "api_key" });
       expect(allowed.isError).not.toBe(true);
@@ -1878,7 +1878,7 @@ describe("MCP Tools", () => {
       const denied = await callTool(srv, "create_secret", { name: "x", type: "api_key" });
       expect(denied.isError).toBe(true);
       expect(getToolText(denied)).toContain("Access denied");
-      expect(engine.createSecret).not.toHaveBeenCalled();
+      expect(engine.createSecret).toHaveBeenCalledTimes(0);
 
       const allowed = await callTool(srv, "create_secret", {
         name: "x",

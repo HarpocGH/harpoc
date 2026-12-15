@@ -1906,7 +1906,7 @@ describe("useSecret over node:http, and what leaves either transport", () => {
       const served = new RestClient({ baseUrl: server.base, token: TOKEN });
       expect(await served.useSecret(HANDLE, HTTP_ACTION)).toEqual(USE_RESULT);
 
-      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(fetchSpy).toHaveBeenCalledTimes(0);
       expect(server.seen).toHaveLength(1);
       const seen = server.seen[0] as SeenRequest;
       const sent = JSON.stringify({ action: HTTP_ACTION });

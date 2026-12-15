@@ -7,7 +7,7 @@ import {
   MAX_PROXY_PASS_DIAL_ADDRESSES,
   PROXY_PASS_DIAL_STAGGER_MS,
 } from "@harpoc/shared";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectVaultError, watchUnhandled } from "@harpoc/test-utils";
 import { dialPass, passFloor } from "./pass-tunnel.js";
 import type { PassDial } from "./pass-tunnel.js";
 
@@ -85,18 +85,15 @@ describe("dialPass — the addresses the floor validated, tried in turn within t
     expect(attempt(1).destroyed).toBe(false);
     expect(attempt(1).listenerCount("error")).toBe(1);
 
-    const uncaught: unknown[] = [];
-    const onUncaught = (err: unknown): void => {
-      uncaught.push(err);
-    };
-    process.on("uncaughtException", onUncaught);
+    const watched = watchUnhandled();
     try {
       process.nextTick(() => attempt(1).emit("error", failure("ECONNRESET")));
       await flushed();
     } finally {
-      process.off("uncaughtException", onUncaught);
+      watched.stop();
     }
-    expect(uncaught).toEqual([]);
+    expect(watched.exceptions).toEqual([]);
+    expect(watched.rejections).toEqual([]);
     expect(attempt(1).destroyed).toBe(true);
     expect(client.destroyed).toBe(false);
   });
@@ -241,6 +238,6 @@ describe("passFloor — every address judged, the first MAX_PROXY_PASS_DIAL_ADDR
 
   it("[2001:db8::1], a documentation address, is still admitted: the dial is handed it", async () => {
     expect(await passFloor(new URL("https://[2001:db8::1]"))).toEqual(["2001:db8::1"]);
-    expect(lookup).not.toHaveBeenCalled();
+    expect(lookup).toHaveBeenCalledTimes(0);
   });
 });

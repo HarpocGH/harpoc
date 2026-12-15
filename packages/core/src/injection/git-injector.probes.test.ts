@@ -8,7 +8,7 @@ import { ErrorCode, VaultError } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
 import { startGitSmartHttp } from "./__fixtures__/git-smart-http.js";
 import type { Listener } from "./__fixtures__/git-smart-http.js";
-import { oid as revParse } from "./__fixtures__/git-suite.js";
+import { url as listenerUrl, oid as revParse } from "./__fixtures__/git-suite.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
@@ -369,7 +369,6 @@ describeGit(
       const traces = ["GIT_TRACE", "GIT_TRACE_PACKET"];
       const savedTraces: Record<string, string | undefined> = {};
       const dest = () => join(home, "..", "dest");
-      const at = (port: number, repoPath: string) => `http://127.0.0.1:${String(port)}/${repoPath}`;
 
       beforeEach(() => {
         log.mockReset();
@@ -444,7 +443,7 @@ describeGit(
         const named = bareRepo("user-head.git");
         git(named, "branch", `${USER}-main`, "main");
         git(named, "symbolic-ref", "HEAD", `refs/heads/${USER}-main`);
-        const result = await clone(at(server.port, "user-head.git"), SECRET, server.port);
+        const result = await clone(listenerUrl(server.port, "user-head.git"), SECRET, server.port);
         expect(exitOf(result)).toBe(0);
         expect(onBranch(dest(), `${USER}-main`)).toBe(true);
         expectAbsent(JSON.stringify(result), USER, "the result");
@@ -466,7 +465,7 @@ describeGit(
           env: gitEnv,
         });
         const result = await clone(
-          at(own.port, "detached-head.git"),
+          listenerUrl(own.port, "detached-head.git"),
           new Uint8Array(Buffer.from(`${user}:${TOKEN}`)),
           own.port,
         );
@@ -482,7 +481,7 @@ describeGit(
         git(tokened, "branch", "master", "main");
         git(tokened, "branch", `${TOKEN}-main`, "main");
         git(tokened, "symbolic-ref", "HEAD", `refs/heads/${TOKEN}-main`);
-        const result = await clone(at(server.port, "token-head.git"), SECRET, server.port);
+        const result = await clone(listenerUrl(server.port, "token-head.git"), SECRET, server.port);
         expect(exitOf(result)).toBe(0);
         expect(onBranch(dest(), "master")).toBe(true);
         expectAbsent(JSON.stringify(result), USER, "the result");
@@ -504,7 +503,7 @@ describeGit(
           env: gitEnv,
         });
         const result = await clone(
-          at(own.port, "user-token-head.git"),
+          listenerUrl(own.port, "user-token-head.git"),
           new Uint8Array(Buffer.from(`${TOKEN}:x-oauth-basic`)),
           own.port,
         );
@@ -515,7 +514,11 @@ describeGit(
       });
 
       it("a clone whose remote-HEAD read fails returns it through the full redaction: neither the result nor the audit row carries the user name or the token", async () => {
-        const result = await clone(at(server.port, `${USER}-missing.git`), SECRET, server.port);
+        const result = await clone(
+          listenerUrl(server.port, `${USER}-missing.git`),
+          SECRET,
+          server.port,
+        );
         expect(typeof result === "object").toBe(true);
         const failed = result as GitResult;
         expect(failed.exit_code === 0).toBe(false);
@@ -544,7 +547,7 @@ describeGit(
           env: { ...gitEnv, NODE_OPTIONS: `--require="${stall.replaceAll("\\", "/")}"` },
         });
         process.env.GIT_TRACE = "1";
-        const result = await clone(at(own.port, `${USER}-stalled.git`), SECRET, own.port, {
+        const result = await clone(listenerUrl(own.port, `${USER}-stalled.git`), SECRET, own.port, {
           timeout_ms: 5_000,
           env_allowlist: ["GIT_TRACE"],
         });
@@ -583,9 +586,14 @@ describeGit(
           .filter((line) => line === "x").length;
         expect(fillerCount === 5_000).toBe(true);
         process.env.GIT_TRACE_PACKET = "1";
-        const result = await clone(at(server.port, "filled-head.git"), SECRET, server.port, {
-          env_allowlist: ["GIT_TRACE_PACKET"],
-        });
+        const result = await clone(
+          listenerUrl(server.port, "filled-head.git"),
+          SECRET,
+          server.port,
+          {
+            env_allowlist: ["GIT_TRACE_PACKET"],
+          },
+        );
         expect(exitOf(result)).toBe(0);
         expect(onBranch(dest(), `${USER}-main`)).toBe(true);
         expectAbsent(JSON.stringify(result), USER, "the result");

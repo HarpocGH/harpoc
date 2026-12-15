@@ -386,7 +386,7 @@ describe("TokenRotationScheduler on a recording engine double", () => {
     expect(existsSync(ci.file)).toBe(false);
     expect(temporariesIn(join(dir, "ci"))).toEqual([]);
     expect(vi.getTimerCount()).toBe(0);
-    expect(onError).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(0);
   });
 
   it("start() skips a spec whose first mint is refused AGENT_INACTIVE: the others written and armed, onError hears it once, nothing mints it later", async () => {
@@ -454,7 +454,7 @@ describe("TokenRotationScheduler on a recording engine double", () => {
       expect(double.callsFor("ops")).toBe(0);
       expect(existsSync(ops.file)).toBe(false);
       expect(vi.getTimerCount()).toBe(0);
-      expect(onError).not.toHaveBeenCalled();
+      expect(onError).toHaveBeenCalledTimes(0);
       expect(onRotate.mock.calls).toEqual([[bot, "jti-bot-1"]]);
     },
   );
@@ -469,7 +469,7 @@ describe("TokenRotationScheduler on a recording engine double", () => {
     );
 
     expect(err.message).toBe(`could not write the token file ${file} (ENOENT)`);
-    expect(double.createToken).not.toHaveBeenCalled();
+    expect(double.createToken).toHaveBeenCalledTimes(0);
   });
 
   it("refuses a ttl outside 1–1440 whole minutes and two specs naming one file, before any mint", async () => {
@@ -486,7 +486,7 @@ describe("TokenRotationScheduler on a recording engine double", () => {
       ErrorCode.INVALID_INPUT,
     );
     expect(err.message).toContain("one token file per spec");
-    expect(double.createToken).not.toHaveBeenCalled();
+    expect(double.createToken).toHaveBeenCalledTimes(0);
   });
 
   it("a callback that throws does not stop the rotation", async () => {

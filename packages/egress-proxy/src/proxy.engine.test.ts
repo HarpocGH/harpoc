@@ -13,6 +13,7 @@ import {
   callerFromToken,
 } from "@harpoc/shared";
 import type { VaultError } from "@harpoc/shared";
+import { nonReadAuditCount } from "@harpoc/test-utils";
 import type { ProxyCaOptions } from "./ca.js";
 import { createEgressProxy } from "./proxy.js";
 import type { EgressProxy, ProxyEngine, ProxyReported } from "./proxy.js";
@@ -113,19 +114,6 @@ function send(token: string, headers: Record<string, string> = {}): Promise<Prox
   });
 }
 
-interface SqliteHandle {
-  prepare(sql: string): { get(...params: unknown[]): unknown };
-}
-
-/** The number of audit rows whose type is not `vault.read`, counted in the engine's store. */
-function nonReadAuditCount(of: VaultEngine): number {
-  const { db } = (of as unknown as { store: { db: SqliteHandle } }).store;
-  const row = db
-    .prepare("SELECT COUNT(*) AS count FROM audit_log WHERE event_type != ?")
-    .get(AuditEventType.VAULT_READ) as { count: number };
-  return row.count;
-}
-
 // A pass-through has no CA pin: the fixture CA joins the default store, which
 // tls.setDefaultCACertificates needs (Node >= 22.19 / 24.5).
 describe.skipIf(!CAN_SET_DEFAULT_CA)("a pass-through against a real engine", () => {
@@ -188,7 +176,7 @@ describe("the proxy against a real engine", () => {
     expect(reply.headers["www-authenticate"]).toBeUndefined();
     expect(JSON.parse(reply.body)).toMatchObject({ error: ErrorCode.TOKEN_EXPIRED });
     expect(nonReadAuditCount(engine)).toBe(rowsBefore);
-    expect(resolveForProxy).not.toHaveBeenCalled();
+    expect(resolveForProxy).toHaveBeenCalledTimes(0);
     expect(upstream.seen).toHaveLength(0);
   });
 
@@ -208,7 +196,7 @@ describe("the proxy against a real engine", () => {
     expect(reply.status).toBe(status);
     expect(JSON.parse(reply.body)).toMatchObject({ error: code });
     expect(nonReadAuditCount(engine)).toBe(rowsBefore);
-    expect(resolveForProxy).not.toHaveBeenCalled();
+    expect(resolveForProxy).toHaveBeenCalledTimes(0);
     expect(upstream.seen).toHaveLength(0);
   });
 
@@ -247,7 +235,7 @@ describe("the proxy against a real engine", () => {
         interface: "proxy",
       },
     });
-    expect(resolveForProxy).not.toHaveBeenCalled();
+    expect(resolveForProxy).toHaveBeenCalledTimes(0);
     expect(upstream.seen).toHaveLength(0);
   });
 
@@ -320,7 +308,7 @@ describe("the proxy against a real engine", () => {
         },
       ],
     ]);
-    expect(resolveForProxy).not.toHaveBeenCalled();
+    expect(resolveForProxy).toHaveBeenCalledTimes(0);
   });
 
   it("listenTcp wrote one server.start row: transport proxy, the bound port, the host", () => {

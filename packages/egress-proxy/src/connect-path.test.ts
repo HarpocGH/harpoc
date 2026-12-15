@@ -78,9 +78,9 @@ describe("createConnectPath — a refused credential's admission settling after 
     await admitted;
 
     expect(admit).toHaveBeenCalledTimes(1);
-    expect(bounded).not.toHaveBeenCalled();
-    expect(refuseConnect).not.toHaveBeenCalled();
-    expect(held.drop).not.toHaveBeenCalled();
+    expect(bounded).toHaveBeenCalledTimes(0);
+    expect(refuseConnect).toHaveBeenCalledTimes(0);
+    expect(held.drop).toHaveBeenCalledTimes(0);
   });
 
   it("the socket live when admit settles with a refused credential: bounded once with it, and refuseConnect with the refusal bounded answered, nothing given yet", async () => {

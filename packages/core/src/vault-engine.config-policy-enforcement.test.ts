@@ -3,10 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallerContext, McpServerConfig, Permission, PrincipalType } from "@harpoc/shared";
-import { AuditEventType, ErrorCode, SecretType } from "@harpoc/shared";
+import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
-import { registerAgents } from "./__fixtures__/engine-seams.js";
+import { makeApiKey, registerAgents } from "./__fixtures__/engine-seams.js";
 
 /**
  * Secret-scoped *configuration* under the per-secret policy layer.
@@ -54,14 +54,7 @@ function agent(id: string, project?: string): CallerContext {
   return caller;
 }
 
-async function makeSecret(name: string): Promise<string> {
-  await engine.createSecret({
-    name,
-    type: SecretType.API_KEY,
-    value: new Uint8Array(Buffer.from("value", "utf8")),
-  });
-  return engine.resolveSecretId(`secret://${name}`);
-}
+const makeSecret = (name: string): Promise<string> => makeApiKey(engine, name, "value");
 
 function grant(
   secretId: string,
@@ -427,7 +420,7 @@ describe("denial ordering (nothing happens before the check)", () => {
     await expectNotFound(engine.setMcpServerConfig("secret://registry", MCP_CONFIG, agent("bob")));
     await expectNotFound(engine.deleteMcpServerConfig("secret://registry", agent("bob")));
 
-    expect(terminate).not.toHaveBeenCalled();
+    expect(terminate).toHaveBeenCalledTimes(0);
     await expect(engine.getMcpServerConfig("secret://registry")).resolves.toMatchObject({
       server_name: "docs",
     });

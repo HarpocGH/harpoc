@@ -273,7 +273,7 @@ describe("ScopeGuard", () => {
         undefined,
         "audit",
       );
-      expect(seen).not.toHaveBeenCalled();
+      expect(seen).toHaveBeenCalledTimes(0);
     });
 
     it("a caller naming no operation reports 'unnamed'", async () => {

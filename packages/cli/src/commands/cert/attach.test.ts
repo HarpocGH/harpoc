@@ -93,7 +93,7 @@ describe("cert attach", () => {
     expect(printed).toContain(new Date(STATUS.not_after as number).toISOString().slice(0, 10));
     expect(printed).toMatch(/Renewal status\s+ok/);
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
   });
 
   it("forwards an absent --chain as undefined", async () => {
@@ -138,8 +138,8 @@ describe("cert attach", () => {
       expect.stringContaining("Cannot read certificate file"),
     );
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(mockEngine.updateCertificate).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockEngine.updateCertificate).toHaveBeenCalledTimes(0);
   });
 
   it("an unreadable --chain file fails before the vault opens", async () => {
@@ -149,8 +149,8 @@ describe("cert attach", () => {
 
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("Cannot read chain file"));
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(mockEngine.updateCertificate).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockEngine.updateCertificate).toHaveBeenCalledTimes(0);
   });
 
   it("an empty --cert is refused before the vault opens", async () => {
@@ -158,7 +158,7 @@ describe("cert attach", () => {
 
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("--cert requires a path"));
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("an empty --chain is refused rather than silently ignored", async () => {
@@ -168,7 +168,7 @@ describe("cert attach", () => {
 
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("--chain requires a path"));
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it.each([
@@ -191,8 +191,8 @@ describe("cert attach", () => {
         [JSON.stringify({ error: "INVALID_INPUT", message })],
       ]);
       expect(spies.exitSpy.mock.calls).toEqual([[1]]);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
-      expect(mockEngine.updateCertificate).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+      expect(mockEngine.updateCertificate).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -244,8 +244,8 @@ describe("cert attach", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("Token lacks permission: rotate"),
     );
-    expect(resolveSecretId).not.toHaveBeenCalled();
-    expect(mockEngine.updateCertificate).not.toHaveBeenCalled();
+    expect(resolveSecretId).toHaveBeenCalledTimes(0);
+    expect(mockEngine.updateCertificate).toHaveBeenCalledTimes(0);
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
   });
 
@@ -261,7 +261,7 @@ describe("cert attach", () => {
       unknown
     >;
     expect(envelope.error).toBe("CERT_PRIVATE_KEY_MISMATCH");
-    expect(mockEngine.getCertificateStatus).not.toHaveBeenCalled();
+    expect(mockEngine.getCertificateStatus).toHaveBeenCalledTimes(0);
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
   });
 });

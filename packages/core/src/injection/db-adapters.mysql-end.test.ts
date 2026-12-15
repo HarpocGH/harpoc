@@ -136,7 +136,7 @@ describe("MysqlAdapter end() after an interrupted query: the dialled socket cut,
       ended = true;
     });
     await flushed();
-    expect(driverEnd).not.toHaveBeenCalled();
+    expect(driverEnd).toHaveBeenCalledTimes(0);
     expect(ended).toBe(true);
     expect(driverDestroy).toHaveBeenCalledTimes(1);
     expect(socketDestroy).toHaveBeenCalledTimes(1);
@@ -158,8 +158,8 @@ describe("MysqlAdapter end() after an interrupted query: the dialled socket cut,
     await vi.advanceTimersByTimeAsync(DB_CLOSE_GRACE_MS - 1);
     await flushed();
     expect(ended).toBe(false);
-    expect(driverDestroy).not.toHaveBeenCalled();
-    expect(socketDestroy).not.toHaveBeenCalled();
+    expect(driverDestroy).toHaveBeenCalledTimes(0);
+    expect(socketDestroy).toHaveBeenCalledTimes(0);
     await vi.advanceTimersByTimeAsync(1);
     await flushed();
     expect(ended).toBe(true);
@@ -182,8 +182,8 @@ describe("MysqlAdapter end() after an interrupted query: the dialled socket cut,
     await flushed();
     expect(ended).toBe(true);
     expect(driverEnd).toHaveBeenCalledTimes(1);
-    expect(driverDestroy).not.toHaveBeenCalled();
-    expect(socketDestroy).not.toHaveBeenCalled();
+    expect(driverDestroy).toHaveBeenCalledTimes(0);
+    expect(socketDestroy).toHaveBeenCalledTimes(0);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -198,8 +198,8 @@ describe("MysqlAdapter end() after an interrupted query: the dialled socket cut,
     expect(queried).toBe(error);
     await conn.end();
     expect(driverEnd).toHaveBeenCalledTimes(1);
-    expect(driverDestroy).not.toHaveBeenCalled();
-    expect(socketDestroy).not.toHaveBeenCalled();
+    expect(driverDestroy).toHaveBeenCalledTimes(0);
+    expect(socketDestroy).toHaveBeenCalledTimes(0);
   });
 
   it("a successful query returns its rows and ends with the driver's end() alone: nothing destroyed, one connection", async () => {
@@ -211,8 +211,8 @@ describe("MysqlAdapter end() after an interrupted query: the dialled socket cut,
     });
     await conn.end();
     expect(driverEnd).toHaveBeenCalledTimes(1);
-    expect(driverDestroy).not.toHaveBeenCalled();
-    expect(socketDestroy).not.toHaveBeenCalled();
+    expect(driverDestroy).toHaveBeenCalledTimes(0);
+    expect(socketDestroy).toHaveBeenCalledTimes(0);
     expect(connections).toBe(1);
   });
 
@@ -227,8 +227,8 @@ describe("MysqlAdapter end() after an interrupted query: the dialled socket cut,
     );
     expect(ended).toBe("resolved");
     expect(driverEnd).toHaveBeenCalledTimes(1);
-    expect(driverDestroy).not.toHaveBeenCalled();
-    expect(socketDestroy).not.toHaveBeenCalled();
+    expect(driverDestroy).toHaveBeenCalledTimes(0);
+    expect(socketDestroy).toHaveBeenCalledTimes(0);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -243,8 +243,8 @@ describe("MysqlAdapter end() after an interrupted query: the dialled socket cut,
     );
     expect(ended).toBe("resolved");
     expect(driverEnd).toHaveBeenCalledTimes(1);
-    expect(driverDestroy).not.toHaveBeenCalled();
-    expect(socketDestroy).not.toHaveBeenCalled();
+    expect(driverDestroy).toHaveBeenCalledTimes(0);
+    expect(socketDestroy).toHaveBeenCalledTimes(0);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -278,7 +278,7 @@ describe("MysqlAdapter end() after an interrupted query: the dialled socket cut,
     expect(err.message).toBe("Database query failed: Query inactivity timeout");
     expect(socketDestroy).toHaveBeenCalledTimes(1);
     expect(driverDestroy).toHaveBeenCalledTimes(1);
-    expect(driverEnd).not.toHaveBeenCalled();
+    expect(driverEnd).toHaveBeenCalledTimes(0);
     expect(log).toHaveBeenCalledTimes(1);
     const row = log.mock.calls[0]?.[0] as AuditLogOptions;
     expect(row.success).toBe(false);

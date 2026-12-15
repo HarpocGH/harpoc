@@ -215,7 +215,7 @@ describe("REST rate limiting is enforced on the wired app", () => {
     expect(((await anonymous.json()) as { error?: string }).error).toBe("RATE_LIMIT_EXCEEDED");
     const admin = await instance.request("/api/v1/vault/lock", { method: "POST", headers: AUTH });
     expect(admin.status).toBe(429);
-    expect(engine.lock).not.toHaveBeenCalled();
+    expect(engine.lock).toHaveBeenCalledTimes(0);
   }, 30_000);
 
   it("use carries its own, higher tier", async () => {
@@ -304,7 +304,7 @@ describe("/use draws its own bucket apart from the read routes", () => {
     expect(overflow.status).toBe(429);
     expect(((await overflow.json()) as { error?: string }).error).toBe("RATE_LIMIT_EXCEEDED");
     expect(engine.useSecret).toHaveBeenCalledTimes(RATE_LIMIT_USE_SECRET);
-    expect(engine.auditScopeRefusal).not.toHaveBeenCalled();
+    expect(engine.auditScopeRefusal).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -470,7 +470,7 @@ describe("the REST request-audit line", () => {
   it("GET /api/v1/health/expiring writes no line (rate-limit and auth only)", async () => {
     const res = await app().request("/api/v1/health/expiring", { headers: AUTH });
     expect(res.status).toBe(200);
-    expect(auditLineSpy).not.toHaveBeenCalled();
+    expect(auditLineSpy).toHaveBeenCalledTimes(0);
   });
 });
 

@@ -70,8 +70,8 @@ describe("secret set/rotate/delete — token path", () => {
     mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["use"] }));
     await expect(run(["set", "db-key", "--token", "jwt-value"])).rejects.toThrow("process.exit");
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("[ACCESS_DENIED]"));
-    expect(mockResolveSecretValue).not.toHaveBeenCalled();
-    expect(mockEngine.createSecret).not.toHaveBeenCalled();
+    expect(mockResolveSecretValue).toHaveBeenCalledTimes(0);
+    expect(mockEngine.createSecret).toHaveBeenCalledTimes(0);
   });
 
   it("set: a create-scoped token whose listing holds no pending secret of the name ends as today, DUPLICATE_SECRET from createSecret", async () => {
@@ -84,7 +84,7 @@ describe("secret set/rotate/delete — token path", () => {
     );
     expect(spies.errorSpy).toHaveBeenCalledWith("Error: Secret already exists: db-key");
     expect(mockEngine.createSecret).toHaveBeenCalledTimes(1);
-    expect(mockEngine.setSecretValue).not.toHaveBeenCalled();
+    expect(mockEngine.setSecretValue).toHaveBeenCalledTimes(0);
   });
 
   it("set: a pending secret in a create-scoped token's listing is set through setSecretValue with the token's caller", async () => {
@@ -110,7 +110,7 @@ describe("secret set/rotate/delete — token path", () => {
       expect.any(Uint8Array),
       expect.objectContaining({ principal_id: "agent-1", interface: "cli" }),
     );
-    expect(mockEngine.createSecret).not.toHaveBeenCalled();
+    expect(mockEngine.createSecret).toHaveBeenCalledTimes(0);
     expect(spies.errorSpy).toHaveBeenCalledWith("OK: Secret 'db-key' value set (secret://db-key)");
   });
 
@@ -129,7 +129,7 @@ describe("secret set/rotate/delete — token path", () => {
       "process.exit",
     );
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("[ACCESS_DENIED]"));
-    expect(mockResolveSecretValue).not.toHaveBeenCalled();
+    expect(mockResolveSecretValue).toHaveBeenCalledTimes(0);
   });
 
   it("delete: revoke-scoped token passes the caller; refusal precedes the prompt", async () => {
@@ -145,13 +145,13 @@ describe("secret set/rotate/delete — token path", () => {
       "process.exit",
     );
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("[ACCESS_DENIED]"));
-    expect(mockPromptConfirm).not.toHaveBeenCalled();
+    expect(mockPromptConfirm).toHaveBeenCalledTimes(0);
   });
 
   it("delete: a declined prompt aborts cleanly and destroys the engine", async () => {
     mockPromptConfirm.mockResolvedValue(false);
     await run(["delete", "secret://db-key"]);
-    expect(mockEngine.revokeSecret).not.toHaveBeenCalled();
+    expect(mockEngine.revokeSecret).toHaveBeenCalledTimes(0);
     expect(mockEngine.destroy).toHaveBeenCalled();
   });
 

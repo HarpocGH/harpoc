@@ -22,6 +22,7 @@ import { startGitSmartHttp } from "./__fixtures__/git-smart-http.js";
 import type { Listener } from "./__fixtures__/git-smart-http.js";
 import {
   advance,
+  gitDirectoryAt,
   gitSubcommand,
   HEAD_REF,
   isNetwork,
@@ -29,6 +30,7 @@ import {
   oid as revParse,
   printed,
   runGit,
+  servedRemotes,
 } from "./__fixtures__/git-suite.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
@@ -94,7 +96,6 @@ describe.skipIf(GIT === null)(
     let srv: string;
     let server: Listener;
     let gitEnv: NodeJS.ProcessEnv;
-    let remotes = 0;
     let root: string;
     let vaultDir: string;
     let markers: string;
@@ -103,6 +104,11 @@ describe.skipIf(GIT === null)(
     const git = (cwd: string, ...args: string[]) => runGit(GIT as string, gitEnv, cwd, ...args);
     const url = (name: string) => listenerUrl(server.port, name);
     const oid = (dir: string, rev: string) => revParse(git, dir, rev);
+    const { commit, remote } = servedRemotes(
+      git,
+      () => root,
+      () => srv,
+    );
 
     function policy(): InjectionPolicy {
       return {
@@ -143,28 +149,6 @@ describe.skipIf(GIT === null)(
           ...(daemon !== undefined ? { daemon } : {}),
         },
       );
-    }
-
-    /** A commit in `dir` that writes `n` to `top.txt` and `sub/s.txt`; its id. */
-    function commit(dir: string, n: string): string {
-      mkdirSync(join(dir, "sub"), { recursive: true });
-      writeFileSync(join(dir, "top.txt"), `${n}\n`);
-      writeFileSync(join(dir, "sub", "s.txt"), `${n}\n`);
-      git(dir, "add", "top.txt", "sub/s.txt");
-      git(dir, "commit", "-q", "-m", `c${n}`);
-      return oid(dir, "HEAD");
-    }
-
-    /** A bare repository the listener serves, its `main` the first commit of `seed`. */
-    function remote(): { name: string; bare: string; seed: string } {
-      remotes += 1;
-      const name = `repo-${String(remotes)}.git`;
-      const seed = join(root, "seed");
-      git(root, "init", "-q", "-b", "main", seed);
-      commit(seed, "1");
-      const bare = join(srv, name);
-      git(root, "clone", "-q", "--bare", seed, bare);
-      return { name, bare, seed };
     }
 
     /** A `config` whose programs, were git to run one, write a marker file. */
@@ -467,7 +451,67 @@ describe.skipIf(GIT === null)(
         expect(log.mock.calls).toEqual([[failedRow(operation, "INVALID_GIT_CONFIG")]]);
         expect(server.requests.length).toBe(requests);
         expect(readVersion).toHaveBeenCalledTimes(1);
-        expect(spawnMock).not.toHaveBeenCalled();
+        expect(spawnMock).toHaveBeenCalledTimes(0);
+      },
+    );
+
+    /** `gitDir`'s `commondir` naming the regular file `<root>/common-file`. */
+    function commondirNamingAFile(gitDir: string): void {
+      const file = join(root, "common-file");
+      writeFileSync(file, "");
+      writeFileSync(join(gitDir, "commondir"), `${file}\n`);
+    }
+
+    it.each(TREE_OPERATIONS)(
+      "a commondir that names a regular file ends at git's first probe: a %s in a linked work tree whose git directory's commondir names one, git exiting 128",
+      async (operation) => {
+        const { name, bare } = remote();
+        const wt = join(root, "wt");
+        git(root, "clone", "-q", bare, wt);
+        git(wt, "checkout", "-q", "--detach");
+        const linked = join(root, "linked");
+        git(wt, "worktree", "add", "-q", linked, "main");
+        commondirNamingAFile(join(wt, ".git", "worktrees", "linked"));
+        const requests = server.requests.length;
+        const err = await expectVaultError(
+          () => serve(operation, name, linked),
+          ErrorCode.GIT_OPERATION_FAILED,
+        );
+        expect(err.message).toBe(UNRESOLVED);
+        expect(log.mock.calls).toEqual([[failedRow(operation, "GIT_OPERATION_FAILED")]]);
+        expect(spawnMock.mock.settledResults).toEqual([
+          { type: "fulfilled", value: expect.objectContaining({ exit_code: 128 }) },
+        ]);
+        expect(server.requests.length).toBe(requests);
+      },
+    );
+
+    it.each(TREE_OPERATIONS)(
+      "a commondir that names a regular file is refused by the vault's equality: a %s in a .git directory inside another repository whose commondir names one, git answering the enclosing repository",
+      async (operation) => {
+        const { name, bare } = remote();
+        const wt = join(root, "wt");
+        git(root, "clone", "-q", bare, wt);
+        const inner = join(wt, "inner");
+        commondirNamingAFile(gitDirectoryAt(join(inner, ".git")));
+        const enclosing = printed(join(wt, ".git"));
+        const requests = server.requests.length;
+        const err = await expectVaultError(
+          () => serve(operation, name, inner),
+          ErrorCode.GIT_OPERATION_FAILED,
+        );
+        expect(err.message).toBe(UNRESOLVED);
+        expect(log.mock.calls).toEqual([[failedRow(operation, "GIT_OPERATION_FAILED")]]);
+        expect(spawnMock.mock.settledResults).toEqual([
+          {
+            type: "fulfilled",
+            value: expect.objectContaining({
+              exit_code: 0,
+              stdout: expect.stringContaining(`\n${enclosing}\n${enclosing}\nfalse\n`),
+            }),
+          },
+        ]);
+        expect(server.requests.length).toBe(requests);
       },
     );
 
@@ -539,7 +583,7 @@ describe.skipIf(GIT === null)(
         );
         expect(err.message).toBe(CHANGEABLE);
         expect(log.mock.calls).toEqual([[failedRow("fetch", "INVALID_GIT_CONFIG")]]);
-        expect(spawnMock).not.toHaveBeenCalled();
+        expect(spawnMock).toHaveBeenCalledTimes(0);
 
         const result = await serve("fetch", name, wt);
         expect(result.exit_code, result.stderr).toBe(0);

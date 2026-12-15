@@ -172,7 +172,7 @@ describe("TokenRefreshScheduler", () => {
 
       await vi.advanceTimersByTimeAsync(500);
 
-      expect(engine.getExpiringOAuthTokens).not.toHaveBeenCalled();
+      expect(engine.getExpiringOAuthTokens).toHaveBeenCalledTimes(0);
     } finally {
       vi.useRealTimers();
     }
@@ -359,7 +359,7 @@ describe("TokenRefreshScheduler onRefreshError", () => {
     await scheduler.tick();
 
     expect(engine.refreshOAuthToken).toHaveBeenCalledOnce();
-    expect(onRefreshError).not.toHaveBeenCalled();
+    expect(onRefreshError).toHaveBeenCalledTimes(0);
   });
 
   it("does not re-invoke onRefreshError for a token skipped by quarantine", async () => {
@@ -393,7 +393,7 @@ describe("TokenRefreshScheduler onRefreshError", () => {
     });
 
     await expect(scheduler.refreshNow("manual")).rejects.toThrow("still dead");
-    expect(onRefreshError).not.toHaveBeenCalled();
+    expect(onRefreshError).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -545,7 +545,7 @@ describe("TokenRefreshScheduler rows no refresh can renew", () => {
 
     expect(engine.getExpiringOAuthTokens).toHaveBeenCalledTimes(2);
     expect(refreshCalls).toEqual([]);
-    expect(onRefreshError).not.toHaveBeenCalled();
+    expect(onRefreshError).toHaveBeenCalledTimes(0);
   });
 
   it("tick passes a client_credentials row without a refresh token and every row holding one, and skips the other grants without one", async () => {

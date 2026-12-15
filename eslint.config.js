@@ -181,7 +181,12 @@ export default tseslint.config(
     },
   },
   {
-    files: ["packages/*/src/**/*.test.ts", "packages/*/src/**/*.test.tsx"],
+    files: [
+      "packages/*/src/**/*.test.ts",
+      "packages/*/src/**/*.test.tsx",
+      "packages/*/src/**/__fixtures__/**/*.ts",
+      "packages/test-utils/src/**/*.ts",
+    ],
     rules: {
       "no-restricted-syntax": [
         "error",
@@ -189,6 +194,11 @@ export default tseslint.config(
           selector: `CallExpression[callee.property.name="toContain"][callee.object.type="MemberExpression"][callee.object.property.name="not"][arguments.0.type="Identifier"][arguments.0.name=/^(?:${CREDENTIAL_NEEDLE_NAMES.join("|")})$/]`,
           message:
             "use expectAbsent from @harpoc/test-utils: a failing not.toContain prints both operands",
+        },
+        {
+          selector: `MemberExpression[property.name=/^(?:toHaveBeenCalled|toBeCalled)$/][object.type="MemberExpression"][object.property.name="not"]`,
+          message:
+            "use toHaveBeenCalledTimes(0): a failing not.toHaveBeenCalled prints every call's arguments",
         },
       ],
     },

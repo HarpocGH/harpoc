@@ -19,7 +19,7 @@ import { proxyRequest } from "./__fixtures__/proxy-client.js";
 import type { ProxyReply } from "./__fixtures__/proxy-client.js";
 import { ESTABLISHED, exchangeInTunnel, openTunnel } from "./__fixtures__/tunnel-client.js";
 import { deadPort } from "./__fixtures__/upstream-server.js";
-import { expectAbsent, isIpv6BindUnavailable } from "@harpoc/test-utils";
+import { allZero, expectAbsent, isIpv6BindUnavailable } from "@harpoc/test-utils";
 
 const MARKER = "[REDACTED]";
 const PLACEHOLDER = { authorization: "Bearer harpoc:gh-pat" };
@@ -165,7 +165,7 @@ describe("a lease that names the plain reading", () => {
     expect(errors.map((err) => [err.code, err.message])).toEqual([
       [ErrorCode.INTERNAL_ERROR, "the lease names a plain reading the request does not have"],
     ]);
-    expect([...lease.value].every((byte) => byte === 0)).toBe(true);
+    expect(allZero(lease.value)).toBe(true);
     expect(upstream.seen).toHaveLength(0);
   });
 
@@ -184,7 +184,7 @@ describe("a lease that names the plain reading", () => {
     expect(errors.map((err) => [err.code, err.message])).toEqual([
       [ErrorCode.INTERNAL_ERROR, "the lease names a plain reading beside a pinned CA"],
     ]);
-    expect([...lease.value].every((byte) => byte === 0)).toBe(true);
+    expect(allZero(lease.value)).toBe(true);
     expect(upstream.seen).toHaveLength(0);
   });
 });
@@ -214,7 +214,7 @@ describe("requests that have no plain reading to hand", () => {
     expect(reply.status).toBe(502);
     expect(JSON.parse(reply.body)).toMatchObject({ error: ErrorCode.PROXY_UPSTREAM_FAILED });
     expect(originNamed(reply)).toBe(`https://127.0.0.1:${upstream.port}`);
-    expect(double.resolveForProxy).not.toHaveBeenCalled();
+    expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
     expect(upstream.seen).toHaveLength(0);
   });
 

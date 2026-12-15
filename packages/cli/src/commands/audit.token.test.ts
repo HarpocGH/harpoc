@@ -84,7 +84,7 @@ describe("audit — token path", () => {
     expect(spies.errorSpy).toHaveBeenLastCalledWith(
       expect.stringContaining("[ACCESS_DENIED] Access denied: Token lacks permission: admin"),
     );
-    expect(mockEngine.queryAudit).not.toHaveBeenCalled();
+    expect(mockEngine.queryAudit).toHaveBeenCalledTimes(0);
   });
 
   it("verify and anchor are admin-gated under a token", async () => {
@@ -93,12 +93,12 @@ describe("audit — token path", () => {
     expect(spies.errorSpy).toHaveBeenLastCalledWith(
       expect.stringContaining("[ACCESS_DENIED] Access denied: Token lacks permission: admin"),
     );
-    expect(mockEngine.verifyAuditChain).not.toHaveBeenCalled();
+    expect(mockEngine.verifyAuditChain).toHaveBeenCalledTimes(0);
     await expect(run(["audit", "anchor", "--token", "jwt-value"])).rejects.toThrow("process.exit");
     expect(spies.errorSpy).toHaveBeenLastCalledWith(
       expect.stringContaining("[ACCESS_DENIED] Access denied: Token lacks permission: admin"),
     );
-    expect(mockEngine.getAuditChainTail).not.toHaveBeenCalled();
+    expect(mockEngine.getAuditChainTail).toHaveBeenCalledTimes(0);
 
     mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["admin"] }));
     await run(["audit", "verify", "--token", "jwt-value"]);
@@ -115,7 +115,7 @@ describe("audit — token path", () => {
 
   it("tokenless audit is unchanged", async () => {
     await run(["audit"]);
-    expect(mockEngine.verifyToken).not.toHaveBeenCalled();
+    expect(mockEngine.verifyToken).toHaveBeenCalledTimes(0);
     expect(mockEngine.queryAudit).toHaveBeenCalledWith(expect.anything(), undefined, undefined);
   });
 });

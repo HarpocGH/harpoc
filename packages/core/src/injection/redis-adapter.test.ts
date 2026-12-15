@@ -324,7 +324,7 @@ describe("RedisAdapter command execution", () => {
   it("propagates a connect failure without ever calling sendCommand", async () => {
     behavior.connectError = new Error("ECONNREFUSED");
     await expect(new RedisAdapter().execute(opts(), ["PING"])).rejects.toThrow("ECONNREFUSED");
-    expect(lastClient?.sendCommand).not.toHaveBeenCalled();
+    expect(lastClient?.sendCommand).toHaveBeenCalledTimes(0);
   });
 
   // A sendCommand rejection — here node-redis's SocketTimeoutError, raised
@@ -380,7 +380,7 @@ describe("RedisAdapter one deadline over the whole use, the client destroyed", (
     expect(unhandled).toBe(0);
     expect(outcome).toBeInstanceOf(Error);
     expect((outcome as Error).message).toBe("command did not complete within 1500 ms");
-    expect(lastClient?.sendCommand).not.toHaveBeenCalled();
+    expect(lastClient?.sendCommand).toHaveBeenCalledTimes(0);
     expect(lastClient?.destroy).toHaveBeenCalledTimes(1);
   });
 
@@ -432,7 +432,7 @@ describe("RedisAdapter one deadline over the whole use, the client destroyed", (
       await vi.advanceTimersByTimeAsync(1500);
       await flushed();
       expect(lastClient?.destroy).toHaveBeenCalledTimes(1);
-      expect(lastClient?.close).not.toHaveBeenCalled();
+      expect(lastClient?.close).toHaveBeenCalledTimes(0);
     }
   });
 

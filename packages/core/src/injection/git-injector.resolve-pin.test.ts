@@ -7,12 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GitAction, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
-import { gitSubcommand } from "./__fixtures__/git-suite.js";
+import { gitSubcommand, OK_STEP } from "./__fixtures__/git-suite.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { GIT_PIN_MIN_VERSION } from "./git-injector-version.js";
 import { GitInjector } from "./git-injector.js";
 import { spawnCaptured } from "./spawn-captured.js";
-import type { SpawnCapturedResult } from "./spawn-captured.js";
 import { validateUrl } from "./url-validator.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
@@ -59,17 +58,6 @@ const PIN_8443 = "-c http.curloptResolve=git.example:8443:93.184.216.34,[2606:28
 const PIN_V4 = "-c http.curloptResolve=git.example:443:93.184.216.34";
 const BOTH_VERSIONS = ["93.184.216.34", "2606:2800:220:1::1"];
 const MOCKED = ["ls-remote", "fetch", "push", "pull", "clone"];
-
-const OK_RESULT: SpawnCapturedResult = {
-  exit_code: 0,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
 
 const { spawnCaptured: realSpawnCaptured } =
   await vi.importActual<typeof import("./spawn-captured.js")>("./spawn-captured.js");
@@ -118,7 +106,7 @@ describe.skipIf(GIT === null)(
       spawnMock.mockReset();
       spawnMock.mockImplementation((cmd, args, opts) =>
         MOCKED.includes(gitSubcommand(args) ?? "")
-          ? Promise.resolve(OK_RESULT)
+          ? Promise.resolve(OK_STEP)
           : realSpawnCaptured(cmd, args, opts),
       );
     });
@@ -246,8 +234,8 @@ describe.skipIf(GIT === null)(
             },
           ],
         ]);
-        expect(validateMock).not.toHaveBeenCalled();
-        expect(spawnMock).not.toHaveBeenCalled();
+        expect(validateMock).toHaveBeenCalledTimes(0);
+        expect(spawnMock).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -281,7 +269,7 @@ describe.skipIf(GIT === null)(
             },
           ],
         ]);
-        expect(spawnMock).not.toHaveBeenCalled();
+        expect(spawnMock).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -320,7 +308,7 @@ describe.skipIf(GIT === null)(
             },
           ],
         ]);
-        expect(spawnMock).not.toHaveBeenCalled();
+        expect(spawnMock).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -374,8 +362,8 @@ describe.skipIf(GIT === null)(
             },
           ],
         ]);
-        expect(validateMock).not.toHaveBeenCalled();
-        expect(spawnMock).not.toHaveBeenCalled();
+        expect(validateMock).toHaveBeenCalledTimes(0);
+        expect(spawnMock).toHaveBeenCalledTimes(0);
       },
     );
   },

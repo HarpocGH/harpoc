@@ -25,6 +25,7 @@ import {
   registerAgents,
   registryOf,
   retainDecryptedValues,
+  secretUseRows,
   storeInjectionPolicyBlob,
   storeOf,
 } from "./__fixtures__/engine-seams.js";
@@ -154,9 +155,6 @@ function ed25519PublicKey(blob: Buffer): KeyObject {
   const x = reader.readString().toString("base64url");
   return createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x }, format: "jwk" });
 }
-
-const useRows = (secretId?: string) =>
-  engine.queryAudit({ eventType: AuditEventType.SECRET_USE, secretId });
 const LISTING = "agent_socket_identities";
 const listingRows = () =>
   engine
@@ -164,7 +162,10 @@ const listingRows = () =>
     .filter((row) => row.detail?.["operation"] === LISTING);
 
 /** Every buffer `Buffer.from` copied out of one of `values` while `run` ran, by reference. */
-async function copiesOf(values: Uint8Array[], run: () => Promise<unknown>): Promise<Buffer[]> {
+async function copiesMadeDuring(
+  values: Uint8Array[],
+  run: () => Promise<unknown>,
+): Promise<Buffer[]> {
   const from = vi.spyOn(Buffer, "from");
   try {
     await run();
@@ -251,7 +252,7 @@ describe("listAgentSocketIdentities — the keys a consumer's socket lists", () 
       () => engine.signForAgentSocket(caller(), signRequest(ED_KEY, boundTo(HOST_A))),
       ErrorCode.HOST_NOT_ALLOWED,
     );
-    expect(useRows(ids["deploy-ed"]).map((row) => row.detail?.["error"])).toEqual([
+    expect(secretUseRows(engine, ids["deploy-ed"]).map((row) => row.detail?.["error"])).toEqual([
       ErrorCode.HOST_NOT_ALLOWED,
     ]);
   });
@@ -290,7 +291,7 @@ describe("listAgentSocketIdentities — the keys a consumer's socket lists", () 
     const listed = await engine.listAgentSocketIdentities(caller(), null);
     expect(retained).toHaveLength(1);
     expect(listed).toEqual([{ publicKeyBlob: EC_KEY, comment: "secret://deploy-ec" }]);
-    expect(useRows()).toHaveLength(0);
+    expect(secretUseRows(engine)).toHaveLength(0);
     expect(listingRows().map((row) => row.detail?.["count"])).toEqual([1]);
   });
 
@@ -303,7 +304,7 @@ describe("listAgentSocketIdentities — the keys a consumer's socket lists", () 
     const listed = await engine.listAgentSocketIdentities(caller(), null);
     expect(retained).toHaveLength(1);
     expect(listed).toEqual([{ publicKeyBlob: EC_KEY, comment: "secret://deploy-ec" }]);
-    expect(useRows()).toHaveLength(0);
+    expect(secretUseRows(engine)).toHaveLength(0);
     expect(listingRows().map((row) => row.detail?.["count"])).toEqual([1]);
   });
 
@@ -322,7 +323,7 @@ describe("listAgentSocketIdentities — the keys a consumer's socket lists", () 
     expect(retained).toHaveLength(0);
     expect(store().getSecret(id)?.status).toBe(SecretStatus.ACTIVE);
     expect(store().readBootstrapMark(id)).toEqual({ claim: "claim-other", at: MARK_AT });
-    expect(useRows()).toHaveLength(0);
+    expect(secretUseRows(engine)).toHaveLength(0);
     expect(engine.queryAudit({ eventType: AuditEventType.SECRET_REVOKE })).toHaveLength(0);
   });
 
@@ -334,7 +335,7 @@ describe("listAgentSocketIdentities — the keys a consumer's socket lists", () 
       { publicKeyBlob: EC_KEY, comment: "secret://deploy-ec" },
     ]);
     expect(engine.queryAudit({ eventType: AuditEventType.SECRET_EXPIRE })).toHaveLength(0);
-    expect(useRows()).toHaveLength(0);
+    expect(secretUseRows(engine)).toHaveLength(0);
     expect(nonReadAuditCount(engine)).toBe(before);
     expect(listingRows().map((row) => row.detail?.["count"])).toEqual([1]);
   });
@@ -342,7 +343,9 @@ describe("listAgentSocketIdentities — the keys a consumer's socket lists", () 
   it("leaves no copy of a decrypted key behind the listing", async () => {
     const retained = retainDecryptedValues(engine);
 
-    const copies = await copiesOf(retained, () => engine.listAgentSocketIdentities(caller(), null));
+    const copies = await copiesMadeDuring(retained, () =>
+      engine.listAgentSocketIdentities(caller(), null),
+    );
 
     expect(retained.length).toBe(3);
     expect(retained.every(allZero)).toBe(true);
@@ -531,7 +534,7 @@ describe("listAgentSocketIdentities — the listing's vault.read row and its buc
       );
       expect(listingRows()).toHaveLength(RATE_LIMIT_USE_SECRET);
       await engine.signForAgentSocket(caller(), signRequest(ED_KEY, boundTo(HOST_A)));
-      expect(useRows(ids["deploy-ed"]).map((row) => row.success)).toEqual([true]);
+      expect(secretUseRows(engine, ids["deploy-ed"]).map((row) => row.success)).toEqual([true]);
       expect(
         await engine.listAgentSocketIdentities(agentSocketCaller("other-bot"), null),
       ).toHaveLength(1);
@@ -630,7 +633,7 @@ describe("signForAgentSocket — a bound, allowlisted signature", () => {
     expect(
       verify(null, Buffer.from(request.data), ed25519PublicKey(ED_KEY), reader.readString()),
     ).toBe(true);
-    const rows = useRows(ids["deploy-ed"]);
+    const rows = secretUseRows(engine, ids["deploy-ed"]);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       success: true,
@@ -653,7 +656,7 @@ describe("signForAgentSocket — a bound, allowlisted signature", () => {
     );
 
     expect(new SshReader(signature).readCString()).toBe("ecdsa-sha2-nistp256");
-    expect(useRows(ids["deploy-ec"])[0]?.detail).toEqual({
+    expect(secretUseRows(engine, ids["deploy-ec"])[0]?.detail).toEqual({
       context: "ssh_agent",
       key_type: "ecdsa-sha2-nistp256",
       host: "gitlab.test",
@@ -671,7 +674,7 @@ describe("signForAgentSocket — a bound, allowlisted signature", () => {
       hostKeyBlob: HOST_A,
     });
     await engine.signForAgentSocket(caller(), signRequest(ED_KEY, boundTo(HOST_A), { data }));
-    expect(useRows(ids["deploy-ed"]).map((row) => row.success)).toEqual([true]);
+    expect(secretUseRows(engine, ids["deploy-ed"]).map((row) => row.success)).toEqual([true]);
   });
 
   it("signs the userauth request a real Win32-OpenSSH 9.5p2 client sent in its captured, bound session", async () => {
@@ -703,7 +706,7 @@ describe("signForAgentSocket — a bound, allowlisted signature", () => {
     expect(verify(null, CAPTURED_SIGN_DATA, ed25519PublicKey(keyBlob), reader.readString())).toBe(
       true,
     );
-    expect(useRows(ids["deploy-ed"])[0]?.detail).toEqual({
+    expect(secretUseRows(engine, ids["deploy-ed"])[0]?.detail).toEqual({
       context: "ssh_agent",
       key_type: "ssh-ed25519",
       host: "captured.test",
@@ -730,7 +733,7 @@ describe("signForAgentSocket — a bound, allowlisted signature", () => {
       ssh_agent_socket: true,
     });
     await engine.signForAgentSocket(caller(), signRequest(ED_KEY, boundTo(HOST_A)));
-    expect(useRows(ids["deploy-ed"])[0]?.detail).toEqual({
+    expect(secretUseRows(engine, ids["deploy-ed"])[0]?.detail).toEqual({
       context: "ssh_agent",
       key_type: "ssh-ed25519",
       host: "2001:db8::1",
@@ -750,7 +753,7 @@ describe("signForAgentSocket — a bound, allowlisted signature", () => {
     await engine.listAgentSocketIdentities(caller(), null);
     const retained = retainDecryptedValues(engine);
 
-    const copies = await copiesOf(retained, () =>
+    const copies = await copiesMadeDuring(retained, () =>
       engine.signForAgentSocket(caller(), signRequest(ED_KEY, boundTo(HOST_A))),
     );
 
@@ -798,7 +801,7 @@ describe("signForAgentSocket — a bound, allowlisted signature", () => {
     await engine.signForAgentSocket(caller(), signRequest(ED_KEY, binding, { data }));
 
     expect(reads).toBe(1);
-    expect(useRows(ids["deploy-ed"]).map((row) => row.success)).toEqual([true]);
+    expect(secretUseRows(engine, ids["deploy-ed"]).map((row) => row.success)).toEqual([true]);
   });
 
   it("a seal between the decrypt and the sign refuses VAULT_LOCKED: no signature, the key wiped, the seal's one row, no slide", async () => {
@@ -819,9 +822,11 @@ describe("signForAgentSocket — a bound, allowlisted signature", () => {
     );
     expect(retained).toHaveLength(1);
     expect(retained.every(allZero)).toBe(true);
-    expect(slide).not.toHaveBeenCalled();
+    expect(slide).toHaveBeenCalledTimes(0);
     await engine.unlock("password");
-    expect(useRows(ids["deploy-ed"]).map((row) => [row.success, row.detail])).toStrictEqual([
+    expect(
+      secretUseRows(engine, ids["deploy-ed"]).map((row) => [row.success, row.detail]),
+    ).toStrictEqual([
       [
         false,
         {
@@ -851,7 +856,7 @@ describe("signForAgentSocket — the binding refusals, after the grant, the stat
       );
       expect(err.details).toEqual({ reason });
       expect(retained.every(allZero)).toBe(true);
-      const rows = useRows(ids["deploy-ed"]);
+      const rows = secretUseRows(engine, ids["deploy-ed"]);
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({ success: false, principal_id: CONSUMER });
       expect(rows[0]?.detail).toEqual({
@@ -911,7 +916,7 @@ describe("signForAgentSocket — the binding refusals, after the grant, the stat
       ErrorCode.HOST_NOT_ALLOWED,
     );
     expect(err.message).toBe("Host not in secret allowlist: github.test");
-    expect(useRows(ids["deploy-ed"])[0]?.detail).toEqual({
+    expect(secretUseRows(engine, ids["deploy-ed"])[0]?.detail).toEqual({
       context: "ssh_agent",
       key_type: "ssh-ed25519",
       host: "github.test",
@@ -925,7 +930,7 @@ describe("signForAgentSocket — the binding refusals, after the grant, the stat
       ssh: { known_hosts: [knownHost("mirror.test,github.test", "ecdsa384_openssh")] },
     });
     await engine.signForAgentSocket(caller(), signRequest(ED_KEY, boundTo(HOST_A)));
-    expect(useRows(ids["deploy-ed"])[0]).toMatchObject({
+    expect(secretUseRows(engine, ids["deploy-ed"])[0]).toMatchObject({
       success: true,
       detail: { host: "github.test" },
     });
@@ -939,7 +944,7 @@ describe("signForAgentSocket — the secret refusals, in use_secret's order", ()
       ErrorCode.SECRET_NOT_FOUND,
     );
     expect(err.message).toBe("Secret not found");
-    const rows = useRows();
+    const rows = secretUseRows(engine);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ success: false, secret_id: null, principal_id: CONSUMER });
     expect(rows[0]?.detail).toEqual({
@@ -957,7 +962,7 @@ describe("signForAgentSocket — the secret refusals, in use_secret's order", ()
       ErrorCode.SECRET_NOT_FOUND,
     );
     expect(retained).toHaveLength(3);
-    expect(useRows(ids["ec-optout"])).toHaveLength(0);
+    expect(secretUseRows(engine, ids["ec-optout"])).toHaveLength(0);
   });
 
   it("another consumer's key: unknown until its own socket derived it, then the concealed refusal with the real id", async () => {
@@ -965,8 +970,8 @@ describe("signForAgentSocket — the secret refusals, in use_secret's order", ()
       () => engine.signForAgentSocket(caller(), signRequest(OTHER_KEY, boundTo(HOST_A))),
       ErrorCode.SECRET_NOT_FOUND,
     );
-    expect(useRows(ids["rsa-other"])).toHaveLength(0);
-    expect(useRows()[0]?.detail).toMatchObject({
+    expect(secretUseRows(engine, ids["rsa-other"])).toHaveLength(0);
+    expect(secretUseRows(engine)[0]?.detail).toMatchObject({
       key_fingerprint: "SHA256:poiwVN6oYcPs3mDK0YP6qDeI3B6dQBdlEbg4G87OE5Y",
     });
 
@@ -976,7 +981,7 @@ describe("signForAgentSocket — the secret refusals, in use_secret's order", ()
       () => engine.signForAgentSocket(caller(), signRequest(OTHER_KEY, boundTo(HOST_A))),
       ErrorCode.SECRET_NOT_FOUND,
     );
-    expect(useRows(ids["rsa-other"])[0]?.detail).toEqual({
+    expect(secretUseRows(engine, ids["rsa-other"])[0]?.detail).toEqual({
       handle: "secret://rsa-other",
       context: "ssh_agent",
       key_type: "ssh-rsa",
@@ -1016,7 +1021,7 @@ describe("signForAgentSocket — the secret refusals, in use_secret's order", ()
     expect(err.message).toBe(
       "Access denied: the secret is not enabled for the agent socket (harpoc secret allow --ssh-agent-socket)",
     );
-    expect(useRows(ids["deploy-ed"])[0]?.detail).toEqual({
+    expect(secretUseRows(engine, ids["deploy-ed"])[0]?.detail).toEqual({
       context: "ssh_agent",
       key_type: "ssh-ed25519",
       required_policy: "ssh_agent_socket",
@@ -1046,7 +1051,10 @@ describe("signForAgentSocket — the secret refusals, in use_secret's order", ()
       error: ErrorCode.SSH_BOOTSTRAP_NOT_ALLOWED,
       interface: "ssh_agent",
     };
-    expect(useRows(ids["deploy-ed"]).map((row) => row.detail)).toEqual([expected, expected]);
+    expect(secretUseRows(engine, ids["deploy-ed"]).map((row) => row.detail)).toEqual([
+      expected,
+      expected,
+    ]);
   });
 
   it("a derived key whose stored policy holds the block beside ssh_agent_socket: false is SSH_BOOTSTRAP_NOT_ALLOWED, not the opt-in's ACCESS_DENIED", async () => {
@@ -1066,7 +1074,7 @@ describe("signForAgentSocket — the secret refusals, in use_secret's order", ()
       "Use refused: the secret holds an ssh bootstrap block and serves the ssh bootstrap alone",
     );
     expect(retained).toHaveLength(0);
-    expect(useRows(ids["deploy-ed"]).map((row) => row.detail)).toEqual([
+    expect(secretUseRows(engine, ids["deploy-ed"]).map((row) => row.detail)).toEqual([
       {
         context: "ssh_agent",
         key_type: "ssh-ed25519",
@@ -1087,7 +1095,7 @@ describe("signForAgentSocket — the secret refusals, in use_secret's order", ()
       ErrorCode.SECRET_REVOKED,
     );
     expect(retained).toHaveLength(0);
-    expect(useRows(ids["deploy-ed"]).map((row) => row.detail)).toEqual([
+    expect(secretUseRows(engine, ids["deploy-ed"]).map((row) => row.detail)).toEqual([
       {
         handle: "secret://deploy-ed",
         context: "ssh_agent",
@@ -1112,7 +1120,9 @@ describe("signForAgentSocket — the secret refusals, in use_secret's order", ()
     );
     expect(err.message).toBe(RENDER_ONLY);
     expect(retained).toHaveLength(0);
-    expect(useRows(ids["deploy-ed"]).map((row) => row.detail)).toEqual([RENDER_ONLY_ROW]);
+    expect(secretUseRows(engine, ids["deploy-ed"]).map((row) => row.detail)).toEqual([
+      RENDER_ONLY_ROW,
+    ]);
   });
 
   it("a served key whose stored policy holds an entry beside ssh_agent_socket: true is refused ahead of the opt-in and the binding", async () => {
@@ -1128,7 +1138,7 @@ describe("signForAgentSocket — the secret refusals, in use_secret's order", ()
       expect(err.message).toBe(RENDER_ONLY);
     }
     expect(retained).toHaveLength(0);
-    expect(useRows(ids["deploy-ed"]).map((row) => row.detail)).toEqual([
+    expect(secretUseRows(engine, ids["deploy-ed"]).map((row) => row.detail)).toEqual([
       RENDER_ONLY_ROW,
       RENDER_ONLY_ROW,
     ]);
@@ -1154,7 +1164,9 @@ describe("signForAgentSocket — the secret refusals, in use_secret's order", ()
     );
     expect(err.message).toBe(RENDER_ONLY);
     expect(retained).toHaveLength(0);
-    expect(useRows(ids["deploy-ed"]).map((row) => row.detail)).toEqual([RENDER_ONLY_ROW]);
+    expect(secretUseRows(engine, ids["deploy-ed"]).map((row) => row.detail)).toEqual([
+      RENDER_ONLY_ROW,
+    ]);
   });
 
   it("a revoked derived key whose stored policy holds an entry is SECRET_REVOKED: the status ahead of the entry", async () => {
@@ -1168,7 +1180,7 @@ describe("signForAgentSocket — the secret refusals, in use_secret's order", ()
       ErrorCode.SECRET_REVOKED,
     );
     expect(retained).toHaveLength(0);
-    expect(useRows(ids["deploy-ed"]).map((row) => row.detail)).toEqual([
+    expect(secretUseRows(engine, ids["deploy-ed"]).map((row) => row.detail)).toEqual([
       {
         handle: "secret://deploy-ed",
         context: "ssh_agent",
@@ -1193,7 +1205,7 @@ describe("signForAgentSocket — the secret refusals, in use_secret's order", ()
       "SSH bootstrap unconfirmed: a bootstrap of this secret has no confirmed outcome, so the secret was ended; a key and a sudoers drop-in may be installed on the host",
     );
     expect(retained).toHaveLength(0);
-    const rows = useRows(id);
+    const rows = secretUseRows(engine, id);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ success: false, principal_id: CONSUMER });
     expect(rows[0]?.detail).toEqual({
@@ -1226,7 +1238,7 @@ describe("signForAgentSocket — the secret refusals, in use_secret's order", ()
       () => engine.signForAgentSocket(caller(), signRequest(ED_KEY, null)),
       ErrorCode.SECRET_EXPIRED,
     );
-    expect(useRows(ids["deploy-ed"])[0]?.detail).toEqual({
+    expect(secretUseRows(engine, ids["deploy-ed"])[0]?.detail).toEqual({
       handle: "secret://deploy-ed",
       context: "ssh_agent",
       key_type: "ssh-ed25519",
@@ -1250,7 +1262,7 @@ describe("signForAgentSocket — the secret refusals, in use_secret's order", ()
         engine.signForAgentSocket(agentSocketCaller("ghost"), signRequest(ED_KEY, boundTo(HOST_A))),
       ErrorCode.AGENT_NOT_FOUND,
     );
-    const rows = useRows();
+    const rows = secretUseRows(engine);
     expect(rows.map((row) => [row.secret_id, row.principal_id, row.detail?.["error"]])).toEqual([
       [null, "ghost", ErrorCode.AGENT_NOT_FOUND],
       [null, CONSUMER, ErrorCode.AGENT_INACTIVE],
@@ -1272,7 +1284,7 @@ describe("signForAgentSocket — the secret refusals, in use_secret's order", ()
         ),
       ErrorCode.INVALID_INPUT,
     );
-    expect(useRows()).toHaveLength(0);
+    expect(secretUseRows(engine)).toHaveLength(0);
     await engine.lock();
     await expectVaultError(
       () => engine.signForAgentSocket(caller(), signRequest(ED_KEY, boundTo(HOST_A))),
@@ -1295,7 +1307,7 @@ describe("the agent socket's session slide and signature budget", () => {
       () => engine.signForAgentSocket(caller(), signRequest(UNKNOWN_KEY, boundTo(HOST_A))),
       ErrorCode.SECRET_NOT_FOUND,
     );
-    expect(slide).not.toHaveBeenCalled();
+    expect(slide).toHaveBeenCalledTimes(0);
 
     await engine.signForAgentSocket(caller(), signRequest(ED_KEY, boundTo(HOST_A)));
     expect(slide).toHaveBeenCalledTimes(1);
@@ -1337,13 +1349,13 @@ describe("the agent socket's session slide and signature budget", () => {
           );
         }
       }
-      const rows = useRows(ids["deploy-ed"]).length;
+      const rows = secretUseRows(engine, ids["deploy-ed"]).length;
 
       await expectVaultError(
         () => engine.signForAgentSocket(caller(), signRequest(ED_KEY, boundTo(HOST_A))),
         ErrorCode.RATE_LIMIT_EXCEEDED,
       );
-      expect(useRows(ids["deploy-ed"])).toHaveLength(rows);
+      expect(secretUseRows(engine, ids["deploy-ed"])).toHaveLength(rows);
       await engine.signForAgentSocket(caller(), signRequest(EC_KEY, boundTo(HOST_B)));
 
       vi.setSystemTime(Date.now() + 60_000);
@@ -1356,7 +1368,7 @@ describe("the agent socket's session slide and signature budget", () => {
 
 describe("signForAgentSocket — the consumer's signature bucket, ahead of the first row", () => {
   const failedUseRows = (consumer: string) =>
-    useRows().filter((row) => !row.success && row.principal_id === consumer);
+    secretUseRows(engine).filter((row) => !row.success && row.principal_id === consumer);
 
   it("an unknown key blob: each request inside the consumer's budget writes one failed row, the first past it is RATE_LIMIT_EXCEEDED with none; another consumer has its own budget", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -1377,7 +1389,7 @@ describe("signForAgentSocket — the consumer's signature bucket, ahead of the f
         () => engine.signForAgentSocket(caller(), signRequest(ED_KEY, boundTo(HOST_A))),
         ErrorCode.RATE_LIMIT_EXCEEDED,
       );
-      expect(useRows()).toHaveLength(RATE_LIMIT_USE_SECRET);
+      expect(secretUseRows(engine)).toHaveLength(RATE_LIMIT_USE_SECRET);
 
       await expectVaultError(
         () =>
@@ -1391,7 +1403,7 @@ describe("signForAgentSocket — the consumer's signature bucket, ahead of the f
 
       vi.setSystemTime(Date.now() + 60_000);
       await engine.signForAgentSocket(caller(), signRequest(ED_KEY, boundTo(HOST_A)));
-      expect(useRows(ids["deploy-ed"]).map((row) => row.success)).toEqual([true]);
+      expect(secretUseRows(engine, ids["deploy-ed"]).map((row) => row.success)).toEqual([true]);
     } finally {
       vi.useRealTimers();
     }
@@ -1429,8 +1441,8 @@ describe("signForAgentSocket — the consumer's signature bucket, ahead of the f
             ),
           ErrorCode.RATE_LIMIT_EXCEEDED,
         );
-        expect(findByName).not.toHaveBeenCalled();
-        expect(useRows()).toHaveLength(RATE_LIMIT_USE_SECRET);
+        expect(findByName).toHaveBeenCalledTimes(0);
+        expect(secretUseRows(engine)).toHaveLength(RATE_LIMIT_USE_SECRET);
       } finally {
         vi.useRealTimers();
       }
@@ -1471,7 +1483,9 @@ describe("signForAgentSocket — the consumer's signature bucket, ahead of the f
       for (let i = withEd; i < RATE_LIMIT_USE_SECRET; i++) {
         await engine.signForAgentSocket(caller(), signRequest(EC_KEY, boundTo(HOST_B)));
       }
-      expect(useRows().filter((row) => row.success)).toHaveLength(RATE_LIMIT_USE_SECRET);
+      expect(secretUseRows(engine).filter((row) => row.success)).toHaveLength(
+        RATE_LIMIT_USE_SECRET,
+      );
 
       await expectVaultError(
         () => engine.signForAgentSocket(caller(), signRequest(EC_KEY, boundTo(HOST_B))),
@@ -1481,7 +1495,7 @@ describe("signForAgentSocket — the consumer's signature bucket, ahead of the f
         () => engine.signForAgentSocket(caller(), signRequest(ED_KEY, boundTo(HOST_A))),
         ErrorCode.RATE_LIMIT_EXCEEDED,
       );
-      expect(useRows()).toHaveLength(RATE_LIMIT_USE_SECRET);
+      expect(secretUseRows(engine)).toHaveLength(RATE_LIMIT_USE_SECRET);
     } finally {
       vi.useRealTimers();
     }
@@ -1522,7 +1536,7 @@ describe("signForAgentSocket — nothing secret leaves in a message or a row", (
       signature.toString("hex"),
       '"git"',
     ];
-    const haystack = [...messages, JSON.stringify(useRows())].join("\n");
+    const haystack = [...messages, JSON.stringify(secretUseRows(engine))].join("\n");
     for (const needle of needles) expectAbsent(haystack, needle);
     expect(messages).toHaveLength(5);
     expect(keyForms.length).toBeGreaterThan(15);
@@ -1600,6 +1614,6 @@ describe("signForAgentSocket — after the decrypt, an error leaves through the 
     // The refusal's row, then the net's denied row.
     expect(insert).toHaveBeenCalledTimes(2);
     vi.restoreAllMocks();
-    expect(useRows(ids["deploy-ed"])).toHaveLength(0);
+    expect(secretUseRows(engine, ids["deploy-ed"])).toHaveLength(0);
   });
 });

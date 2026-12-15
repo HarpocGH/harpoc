@@ -42,6 +42,18 @@ describe("auditServerStart", () => {
     expect(row?.detail?.tty_prompt).toBe(true);
   });
 
+  it("is synchronous, returning undefined with its row already written: the egress proxy's start order and the listeners' fail-closed undo of their bind rest on it", () => {
+    expect(
+      engine.auditServerStart({
+        transport: "proxy",
+        tokenless: false,
+        port: 8080,
+        host: "127.0.0.1",
+      }),
+    ).toBeUndefined();
+    expect(engine.queryAudit({ eventType: AuditEventType.SERVER_START })).toHaveLength(1);
+  });
+
   it("defaults tty_prompt to false when the caller omits it", () => {
     engine.auditServerStart({ transport: "stdio", tokenless: true });
 

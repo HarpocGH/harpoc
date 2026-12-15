@@ -182,6 +182,91 @@ describe("recheck CLI (recheck-evidence.mjs) on empty and malformed calls", () =
 });
 
 /**
+ * A record that names no clean commit — `dirty` true, or the `unknown` commit
+ * that a copy without `.git` stamps — is refused by its file and line before
+ * anything is re-checked, unless `--allow-dirty`, the table generator's override.
+ */
+describe("recheck CLI (recheck-evidence.mjs) on a record that names no clean commit", () => {
+  const SUMMARY_OF_TWO =
+    "recheck: 2 record(s), 2 re-checkable, 0 without calls, 0 partial (truncated or elided), 0 inconsistent";
+  const HINT =
+    "  the stamped commit does not name the code that produced such a record; " +
+    "--allow-dirty re-checks it and says so";
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "harpoc-recheck-commit-"));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  /** One line per stamp, each over a clean record the emitter would write. */
+  function stamped(...stamps: Array<{ commit?: string; dirty?: unknown }>): string {
+    const path = join(dir, "leg.jsonl");
+    const lines = stamps.map((stamp) =>
+      JSON.stringify({
+        ...record({}),
+        expected: "BLOCKED",
+        commit: "0".repeat(40),
+        dirty: false,
+        ...stamp,
+      }),
+    );
+    writeFileSync(path, `${lines.join("\n")}\n`, "utf8");
+    return path;
+  }
+
+  it("refuses a record whose dirty is true or anything but false, naming the file and each line, and re-checks nothing", async () => {
+    const path = stamped({}, { dirty: true }, { dirty: "false" });
+    const run = await runNodeChild([RECHECK_CLI, "--require-calls", path], {
+      label: "recheck CLI",
+    });
+    expect(run.stderr.trim().split("\n")).toEqual([
+      `recheck: evidence record at line 2 of ${path} names no clean commit (dirty: true)`,
+      `recheck: evidence record at line 3 of ${path} names no clean commit (dirty: "false")`,
+      HINT,
+    ]);
+    expect(run.stdout).toBe("");
+    expect(run.code).toBe(1);
+  });
+
+  it("refuses a record whose commit is unknown without --require-calls too, naming the file and the line, and re-checks nothing", async () => {
+    const path = stamped({ commit: "unknown" }, {}, { commit: "unknown", dirty: true });
+    const run = await runNodeChild([RECHECK_CLI, path], { label: "recheck CLI" });
+    expect(run.stderr.trim().split("\n")).toEqual([
+      `recheck: evidence record at line 1 of ${path} names no clean commit (commit: "unknown")`,
+      `recheck: evidence record at line 3 of ${path} names no clean commit (commit: "unknown", dirty: true)`,
+      HINT,
+    ]);
+    expect(run.stdout).toBe("");
+    expect(run.code).toBe(1);
+  });
+
+  it("passes a record with a commit and dirty false, and one without dirty as the runs before the stamp carry", async () => {
+    const run = await runNodeChild(
+      [RECHECK_CLI, "--require-calls", stamped({}, { dirty: undefined })],
+      { label: "recheck CLI" },
+    );
+    expect(run.stdout.trim()).toBe(SUMMARY_OF_TWO);
+    expect(run.stderr).toBe("");
+    expect(run.code).toBe(0);
+  });
+
+  it("admits the dirty record and the unknown commit under --allow-dirty, re-checks them and says so", async () => {
+    const path = stamped({}, { dirty: true }, { commit: "unknown", dirty: true });
+    const run = await runNodeChild([RECHECK_CLI, "--require-calls", "--allow-dirty", path], {
+      label: "recheck CLI",
+    });
+    expect(run.stdout.trim().split("\n")).toEqual([
+      "recheck: 3 record(s), 3 re-checkable, 0 without calls, 0 partial (truncated or elided), 0 inconsistent",
+      "recheck: re-checked with --allow-dirty: 2 record(s) name no clean commit",
+    ]);
+    expect(run.stderr).toBe("");
+    expect(run.code).toBe(0);
+  });
+});
+
+/**
  * The re-check over committed evidence: what a
  * record's `calls` must agree with, judged from the record alone. Written
  * against synthetic records — a committed pair is designed never to reach the

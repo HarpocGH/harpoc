@@ -97,7 +97,7 @@ describe("executeDockerRegistryAction enforcement", () => {
     await expect(
       executeDockerRegistryAction(PULL_ACTION, SECRET, policy({ command_allowlist: [dockerPath] })),
     ).rejects.toMatchObject({ code: ErrorCode.HOST_NOT_ALLOWED });
-    expect(spawnCaptured).not.toHaveBeenCalled();
+    expect(spawnCaptured).toHaveBeenCalledTimes(0);
   });
 
   it("denies a registry outside the allowlist", async () => {
@@ -108,7 +108,7 @@ describe("executeDockerRegistryAction enforcement", () => {
         allowed({ host_allowlist: ["other-registry.example.com"] }),
       ),
     ).rejects.toMatchObject({ code: ErrorCode.HOST_NOT_ALLOWED });
-    expect(spawnCaptured).not.toHaveBeenCalled();
+    expect(spawnCaptured).toHaveBeenCalledTimes(0);
   });
 
   it("requires the docker binary to be command-allowlisted (fail-safe deny)", async () => {
@@ -119,7 +119,7 @@ describe("executeDockerRegistryAction enforcement", () => {
         policy({ host_allowlist: ["registry.example.com"] }),
       ),
     ).rejects.toMatchObject({ code: ErrorCode.COMMAND_NOT_ALLOWED });
-    expect(spawnCaptured).not.toHaveBeenCalled();
+    expect(spawnCaptured).toHaveBeenCalledTimes(0);
   });
 
   it("requires the default Docker Hub registry in the allowlist for a bare image (fail-safe)", async () => {
@@ -133,7 +133,7 @@ describe("executeDockerRegistryAction enforcement", () => {
         allowed(),
       ),
     ).rejects.toMatchObject({ code: ErrorCode.HOST_NOT_ALLOWED });
-    expect(spawnCaptured).not.toHaveBeenCalled();
+    expect(spawnCaptured).toHaveBeenCalledTimes(0);
   });
 
   it("admits a bare image once its default registry is allowlisted", async () => {
@@ -149,7 +149,7 @@ describe("executeDockerRegistryAction enforcement", () => {
     await expect(
       executeDockerRegistryAction({ ...PULL_ACTION, image: "-oEvil" }, SECRET, allowed()),
     ).rejects.toMatchObject({ code: ErrorCode.INVALID_INPUT });
-    expect(spawnCaptured).not.toHaveBeenCalled();
+    expect(spawnCaptured).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -172,7 +172,7 @@ describe("a non-string image of an unparsed caller is refused like a dash-led re
       );
       expect(err.message === "docker image reference must not start with '-'").toBe(true);
       expect(buildDockerAuditDetails(action)).toStrictEqual({ operation: "pull" });
-      expect(spawnCaptured).not.toHaveBeenCalled();
+      expect(spawnCaptured).toHaveBeenCalledTimes(0);
     },
   );
 });

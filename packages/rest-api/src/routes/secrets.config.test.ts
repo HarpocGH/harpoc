@@ -111,7 +111,7 @@ describe("secret routes", () => {
           expect(body.message).toContain(`${field}: Invalid input: expected `);
           expect(body.message).toContain("received undefined");
         }
-        expect(engine.setInjectionPolicy).not.toHaveBeenCalled();
+        expect(engine.setInjectionPolicy).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -125,7 +125,7 @@ describe("secret routes", () => {
       const body = (await res.json()) as { error: string; message: string };
       expect(body.error).toBe(ErrorCode.SCHEMA_VALIDATION_ERROR);
       expect(body.message).toContain('Unrecognized key: "fs_isolaton"');
-      expect(engine.setInjectionPolicy).not.toHaveBeenCalled();
+      expect(engine.setInjectionPolicy).toHaveBeenCalledTimes(0);
     });
 
     it("PUT forwards network_isolation: true to the engine", async () => {

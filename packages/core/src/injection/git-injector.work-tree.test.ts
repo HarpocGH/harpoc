@@ -25,12 +25,14 @@ import {
   calls,
   floorAt,
   FORCED,
+  gitDirectoryAt,
   gitSubcommand,
   isNetwork,
   url as listenerUrl,
   OK_STEP,
   printed,
   runGit,
+  servedRemotes,
 } from "./__fixtures__/git-suite.js";
 import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
@@ -273,13 +275,6 @@ describe.skipIf(GIT === null)(
         paths.commonDir ?? gitDir(),
         paths.bare ?? "false",
       );
-    }
-
-    function gitDirectoryAt(dir: string): string {
-      mkdirSync(join(dir, "objects"), { recursive: true });
-      mkdirSync(join(dir, "refs"));
-      writeFileSync(join(dir, "HEAD"), "ref: refs/heads/main\n");
-      return dir;
     }
 
     /** spawnCaptured answers by argv: the read of the ref storage as absent, the probe, a pull's top level, the push's HEAD, the fetch's remote; every other step succeeds. */
@@ -1097,9 +1092,13 @@ describe.skipIf(GIT === null)(
     let srv: string;
     let server: Listener;
     let gitEnv: NodeJS.ProcessEnv;
-    let remotes = 0;
 
     const git = (cwd: string, ...args: string[]) => runGit(GIT as string, gitEnv, cwd, ...args);
+    const { commit, remote } = servedRemotes(
+      git,
+      () => root,
+      () => srv,
+    );
     const url = (name: string) => listenerUrl(server.port, name);
 
     function servedPolicy(): InjectionPolicy {
@@ -1121,28 +1120,6 @@ describe.skipIf(GIT === null)(
         undefined,
         floor,
       );
-    }
-
-    /** A commit in `dir` that writes `n` to `top.txt` and `sub/s.txt`; its id. */
-    function commit(dir: string, n: string): string {
-      mkdirSync(join(dir, "sub"), { recursive: true });
-      writeFileSync(join(dir, "top.txt"), `${n}\n`);
-      writeFileSync(join(dir, "sub", "s.txt"), `${n}\n`);
-      git(dir, "add", "top.txt", "sub/s.txt");
-      git(dir, "commit", "-q", "-m", `c${n}`);
-      return git(dir, "rev-parse", "HEAD").trim();
-    }
-
-    /** A bare repository the listener serves, its `main` the first commit of `seed`. */
-    function remote(): { name: string; bare: string; seed: string } {
-      remotes += 1;
-      const name = `repo-${String(remotes)}.git`;
-      const seed = join(root, "seed");
-      git(root, "init", "-q", "-b", "main", seed);
-      commit(seed, "1");
-      const bare = join(srv, name);
-      git(root, "clone", "-q", "--bare", seed, bare);
-      return { name, bare, seed };
     }
 
     beforeAll(async () => {

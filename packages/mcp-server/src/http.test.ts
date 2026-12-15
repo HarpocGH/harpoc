@@ -302,11 +302,15 @@ describe("startMcpHttpServer", () => {
         throw new Error("audit log unwritable");
       }),
     });
-    await expect(startMcpHttpServer({ engine, port: 0 })).rejects.toThrow("audit log unwritable");
-    expect(boundPort).toBeGreaterThan(0);
-    await expect(rawRequest(boundPort, rpcHeaders(), "{}")).rejects.toMatchObject({
-      code: "ECONNREFUSED",
-    });
+    const listen = vi.spyOn(Server.prototype, "listen");
+    try {
+      await expect(startMcpHttpServer({ engine, port: 0 })).rejects.toThrow("audit log unwritable");
+      expect(boundPort).toBeGreaterThan(0);
+      expect(listen).toHaveBeenCalledTimes(1);
+      expect((listen.mock.contexts[0] as Server).listening).toBe(false);
+    } finally {
+      listen.mockRestore();
+    }
   });
 
   it("stamps the socket peer on the session's caller", async () => {
@@ -565,7 +569,7 @@ describe("startMcpHttpServer", () => {
       body: oversized,
     });
     expect(res.status).toBe(413);
-    expect(engine.listSecrets).not.toHaveBeenCalled();
+    expect(engine.listSecrets).toHaveBeenCalledTimes(0);
 
     const { tools } = await client.listTools();
     expect(tools).toHaveLength(9);
@@ -598,7 +602,7 @@ describe("startMcpHttpServer", () => {
     await expect(startMcpHttpServer({ engine, port: 0, host: "0.0.0.0" })).rejects.toMatchObject({
       code: ErrorCode.INVALID_INPUT,
     });
-    expect(engine.auditServerStart).not.toHaveBeenCalled();
+    expect(engine.auditServerStart).toHaveBeenCalledTimes(0);
   });
 
   it("an allowed host admits its name with any port and refuses the rest — ahead of the token gate", async () => {
@@ -702,20 +706,21 @@ describe("startMcpHttpServer", () => {
     expect(a.transport.sessionId).not.toBe(b.transport.sessionId);
   });
 
-  it("refuses connections after close()", async () => {
-    const { port } = await start(mockEngine());
-    await server?.close();
-    server = undefined;
+  it("no longer listens after close()", async () => {
+    const listen = vi.spyOn(Server.prototype, "listen");
+    try {
+      await start(mockEngine());
+      expect(listen).toHaveBeenCalledTimes(1);
+      const bound = listen.mock.contexts[0] as Server;
+      expect(bound.listening).toBe(true);
 
-    const refused = await fetch(`http://127.0.0.1:${port}/mcp`, {
-      method: "POST",
-      headers: rpcHeaders({ authorization: `Bearer ${TOKEN}` }),
-      body: JSON.stringify(INIT_BODY),
-    }).then(
-      () => null,
-      (err: unknown) => err,
-    );
-    expect(isConnectionRefused(refused)).toBe(true);
+      await server?.close();
+      server = undefined;
+
+      expect(bound.listening).toBe(false);
+    } finally {
+      listen.mockRestore();
+    }
   });
 
   it("caps concurrent sessions at 128 and frees the slot when a session closes", async () => {
@@ -844,7 +849,7 @@ describe("startMcpHttpServer — a refused bind and a failed listener", () => {
         `MCP Streamable HTTP: another process is listening on 127.0.0.1:${String(taken)} (EADDRINUSE)`,
       );
       expect(err.details).toEqual({ errno: "EADDRINUSE" });
-      expect(engine.auditServerStart).not.toHaveBeenCalled();
+      expect(engine.auditServerStart).toHaveBeenCalledTimes(0);
     });
   });
 
@@ -864,7 +869,7 @@ describe("startMcpHttpServer — a refused bind and a failed listener", () => {
     expectAbsent(err.message, "permission denied");
     expect(err.message).toBe("MCP Streamable HTTP: cannot listen on 127.0.0.1:4100 (EACCES)");
     expect(err.details).toEqual({ errno: "EACCES" });
-    expect(engine.auditServerStart).not.toHaveBeenCalled();
+    expect(engine.auditServerStart).toHaveBeenCalledTimes(0);
   });
 
   it("a bind refused with no errno is INVALID_INPUT naming the address (unknown error), never node's text, no details, and writes no start row", async () => {
@@ -880,7 +885,7 @@ describe("startMcpHttpServer — a refused bind and a failed listener", () => {
       "MCP Streamable HTTP: cannot listen on 127.0.0.1:4100 (unknown error)",
     );
     expect(err.details).toBeUndefined();
-    expect(engine.auditServerStart).not.toHaveBeenCalled();
+    expect(engine.auditServerStart).toHaveBeenCalledTimes(0);
   });
 
   it("a bind refused with a code off the list is INVALID_INPUT naming the address (unknown error), the code nowhere, no details", async () => {
@@ -1006,9 +1011,9 @@ describe("startMcpHttpServer — a refused bind and a failed listener", () => {
           ErrorCode.INVALID_INPUT,
         );
         expect(err.message).toBe(`MCP Streamable HTTP: port ${printed} is not 0-65535`);
-        expect(listen).not.toHaveBeenCalled();
+        expect(listen).toHaveBeenCalledTimes(0);
         expect(vi.getTimerCount()).toBe(0);
-        expect(engine.auditServerStart).not.toHaveBeenCalled();
+        expect(engine.auditServerStart).toHaveBeenCalledTimes(0);
       } finally {
         vi.useRealTimers();
       }
@@ -1564,9 +1569,9 @@ describe("the 2026-07-28 leg (dual-era)", () => {
           "No out-of-band channel was available to collect the client secret, so nothing was created. Create it with: " +
           "harpoc oauth connect m2m --client-credentials --provider custom --client-id client-123 --token-endpoint https://idp.example.com/oauth/token",
       });
-      expect(createOAuthSecret).not.toHaveBeenCalled();
-      expect(exchange).not.toHaveBeenCalled();
-      expect(elicited).not.toHaveBeenCalled();
+      expect(createOAuthSecret).toHaveBeenCalledTimes(0);
+      expect(exchange).toHaveBeenCalledTimes(0);
+      expect(elicited).toHaveBeenCalledTimes(0);
 
       const slots: ValueCollector[] = [];
       try {

@@ -5,7 +5,7 @@
 #   deploy/linux/install-two-identity.sh <agent-user>...
 #   then as harpoc, each command run as
 #   "sudo -u harpoc env HARPOC_SESSION_KEYSTORE=off harpoc --vault-dir /var/lib/harpoc":
-#   init, then unlock-key enroll --out /var/lib/harpoc/unlock.key
+#   init, then unlock-key enroll --out /var/lib/harpoc/unlock.key, then lock
 #   deploy/linux/enroll-unlock-key.sh /var/lib/harpoc/unlock.key
 # Install and start:
 #   install -m 0644 deploy/systemd/harpoc.service /etc/systemd/system/harpoc.service

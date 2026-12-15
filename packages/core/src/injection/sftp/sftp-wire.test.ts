@@ -80,7 +80,7 @@ describe("the request frames", () => {
     let frame: Buffer;
     try {
       frame = encodeWrite(5, H, 0, chunk);
-      expect(concat).not.toHaveBeenCalled();
+      expect(concat).toHaveBeenCalledTimes(0);
     } finally {
       concat.mockRestore();
     }

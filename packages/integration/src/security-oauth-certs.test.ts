@@ -28,6 +28,7 @@ import {
   keyNeedles,
   silenceAuditLines,
   silenceTokenlessWarning,
+  storeDbOf,
 } from "@harpoc/test-utils";
 
 silenceAuditLines();
@@ -68,32 +69,32 @@ silenceTokenlessWarning();
 const PASSWORD = "security-posture-pw";
 const PRINCIPAL = "posture-agent";
 
-const CC_NAME = "cc-app-17";
-const CC_CLIENT_ID = "cc-client-17";
-const CC_CLIENT_SECRET = "cc-secret-17";
-const CC_ACCESS_TOKEN = "at17-cc-do-not-leak";
+const CC_NAME = "cc-app";
+const CC_CLIENT_ID = "cc-client";
+const CC_CLIENT_SECRET = "cc-secret";
+const CC_ACCESS_TOKEN = "at-cc-do-not-leak";
 
-const AC_NAME = "ac-app-17";
-const AC_CLIENT_ID = "ac-client-17";
-const AC_CLIENT_SECRET = "ac-secret-17";
-const AC_ACCESS_TOKEN = "at17-ac-do-not-leak";
-const AC_REFRESH_TOKEN = "rt17-ac-do-not-leak";
-const ROTATED_ACCESS_TOKEN = "at17-rotated-do-not-leak";
-const ROTATED_REFRESH_TOKEN = "rt17-rotated-do-not-leak";
+const AC_NAME = "ac-app";
+const AC_CLIENT_ID = "ac-client";
+const AC_CLIENT_SECRET = "ac-secret";
+const AC_ACCESS_TOKEN = "at-ac-do-not-leak";
+const AC_REFRESH_TOKEN = "rt-ac-do-not-leak";
+const ROTATED_ACCESS_TOKEN = "at-rotated-do-not-leak";
+const ROTATED_REFRESH_TOKEN = "rt-rotated-do-not-leak";
 
-const SMUGGLE_NAME = "smuggle-app-17";
-const SMUGGLE_CLIENT_ID = "smuggle-client-17";
-const SMUGGLED_CLIENT_SECRET = "smuggled-secret-17";
+const SMUGGLE_NAME = "smuggle-app";
+const SMUGGLE_CLIENT_ID = "smuggle-client";
+const SMUGGLED_CLIENT_SECRET = "smuggled-secret";
 
-const MCP_CC_NAME = "mcp-cc-app-17";
-const MCP_CC_CLIENT_ID = "mcp-cc-client-17";
-const MCP_CC_CLIENT_SECRET = "mcp-cc-secret-17";
-const MCP_CC_ACCESS_TOKEN = "at17-mcp-cc-do-not-leak";
-const MCP_CC_DECLINED_NAME = "mcp-cc-declined-17";
+const MCP_CC_NAME = "mcp-cc-app";
+const MCP_CC_CLIENT_ID = "mcp-cc-client";
+const MCP_CC_CLIENT_SECRET = "mcp-cc-secret";
+const MCP_CC_ACCESS_TOKEN = "at-mcp-cc-do-not-leak";
+const MCP_CC_DECLINED_NAME = "mcp-cc-declined";
 
-const IMPORTED_NAME = "posture-cert-17";
-const EXPIRING_NAME = "posture-expiring-17";
-const REFUSED_NAME = "posture-refused-17";
+const IMPORTED_NAME = "posture-cert";
+const EXPIRING_NAME = "posture-expiring";
+const REFUSED_NAME = "posture-refused";
 
 const PEM_ARMOR = "-----BEGIN";
 const HOUR_MS = 60 * 60 * 1000;
@@ -219,7 +220,7 @@ interface SqliteHandle {
  * asserting against an untouched fixture.
  */
 function setNotAfter(secretId: string, notAfter: number): void {
-  const db = (vault.engine as unknown as { store: { db: SqliteHandle } }).store.db;
+  const db = storeDbOf<SqliteHandle>(vault.engine);
   const { changes } = db
     .prepare("UPDATE certificates SET not_after = ? WHERE secret_id = ?")
     .run(notAfter, secretId);
@@ -553,7 +554,7 @@ describe("OAuth and certificate security posture across the wired surfaces", () 
 
     // A needle that collides with the vault's own public vocabulary — a secret
     // name, a handle, a client id — would fail the sweep for the wrong reason
-    // (`rt-17` is a substring of `posture-cert-17`).
+    // (`rt` is a substring of `posture-cert`).
     const publicVocabulary = [
       CC_NAME,
       AC_NAME,

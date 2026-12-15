@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import {
   appendFileSync,
   mkdirSync,
@@ -28,6 +27,7 @@ import {
   isRefStorageRead,
   OK_STEP,
   printed,
+  runGit,
 } from "./__fixtures__/git-suite.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
@@ -429,14 +429,8 @@ describe.skipIf(REF_STORAGE_GIT === null)(
     let server: Listener;
     let gitEnv: NodeJS.ProcessEnv;
 
-    function git(cwd: string, ...args: string[]): string {
-      return execFileSync(REF_STORAGE_GIT as string, args, {
-        cwd,
-        env: gitEnv,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-    }
+    const git = (cwd: string, ...args: string[]) =>
+      runGit(REF_STORAGE_GIT as string, gitEnv, cwd, ...args);
 
     const address = () => `http://127.0.0.1:${String(server.port)}/repo.git`;
 

@@ -283,7 +283,7 @@ describe("DatabaseInjector — an unparsed caller's redis action is judged befor
       ErrorCode.INVALID_DATABASE_CONFIG,
     );
     expect(err.message === message).toBe(true);
-    expect(vi.mocked(validateHostPort)).not.toHaveBeenCalled();
+    expect(vi.mocked(validateHostPort)).toHaveBeenCalledTimes(0);
     expect(cmd.lastExecute).toBeUndefined();
     expect(log).toHaveBeenCalledTimes(1);
     const row = log.mock.calls[0]?.[0] as AuditLogOptions;
@@ -528,7 +528,7 @@ describe("DatabaseInjector mongodb dispatch wiring", () => {
       ErrorCode.INVALID_DATABASE_CONFIG,
     );
     expect(err.message === "command must be a document for mongodb").toBe(true);
-    expect(vi.mocked(validateHostPort)).not.toHaveBeenCalled();
+    expect(vi.mocked(validateHostPort)).toHaveBeenCalledTimes(0);
     expect(mongoClientCalls).toHaveLength(0);
     expect(log).toHaveBeenCalledTimes(1);
     const row = log.mock.calls[0]?.[0] as AuditLogOptions;

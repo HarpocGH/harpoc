@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SESSION_FILE_NAME, VAULT_DB_NAME } from "@harpoc/shared";
+import { allZero } from "@harpoc/test-utils";
 
 // ── Hoisted mocks: the engine's constructor records the options it receives ──
 
@@ -81,6 +82,6 @@ describe("the engine options a command chooses (server start --session)", () => 
     expect(engine).toBe(fakeEngine);
     expect(ctorCalls).toEqual([{ ...PATHS, sessionMode: "memory", ...CALLBACKS }]);
     expect(fakeEngine.unlockWithKey.mock.calls[0]?.[0] === key).toBe(true);
-    expect(key.every((byte) => byte === 0)).toBe(true);
+    expect(allZero(key)).toBe(true);
   });
 });

@@ -112,7 +112,7 @@ describeGit("no ssh on the controlled PATH writes one failed row", () => {
         },
       ],
     ]);
-    expect(vi.mocked(spawnCaptured)).not.toHaveBeenCalled();
+    expect(vi.mocked(spawnCaptured)).toHaveBeenCalledTimes(0);
   });
 
   it("the row carries the caller's attribution", async () => {
@@ -153,6 +153,6 @@ describeGit("no ssh on the controlled PATH writes one failed row", () => {
       ErrorCode.INVALID_GIT_CONFIG,
     );
     expectAttributed(expectOneFailedUse(log, "INVALID_GIT_CONFIG"));
-    expect(vi.mocked(spawnCaptured)).not.toHaveBeenCalled();
+    expect(vi.mocked(spawnCaptured)).toHaveBeenCalledTimes(0);
   });
 });

@@ -35,8 +35,8 @@ describe("resolveTokenCaller", () => {
     expect(
       resolveTokenCaller(engine, { permission: "use" }, undefined, "secret list"),
     ).toBeUndefined();
-    expect(engine.verifyToken).not.toHaveBeenCalled();
-    expect(engine.auditScopeRefusal).not.toHaveBeenCalled();
+    expect(engine.verifyToken).toHaveBeenCalledTimes(0);
+    expect(engine.auditScopeRefusal).toHaveBeenCalledTimes(0);
   });
 
   it("refuses a present-but-empty token before verification", () => {
@@ -44,8 +44,8 @@ describe("resolveTokenCaller", () => {
     expect(() => resolveTokenCaller(engine, { permission: "use" }, "  ", "secret list")).toThrow(
       "supplied but empty",
     );
-    expect(engine.verifyToken).not.toHaveBeenCalled();
-    expect(engine.auditScopeRefusal).not.toHaveBeenCalled();
+    expect(engine.verifyToken).toHaveBeenCalledTimes(0);
+    expect(engine.auditScopeRefusal).toHaveBeenCalledTimes(0);
   });
 
   it("verifies, checks scope and builds the cli-attributed caller", () => {
@@ -148,8 +148,8 @@ describe("resolveTokenCallerForHandle", () => {
     expect(
       resolveTokenCallerForHandle(engine, "use", "not-a-handle", undefined, "secret use"),
     ).toBeUndefined();
-    expect(engine.verifyToken).not.toHaveBeenCalled();
-    expect(engine.auditScopeRefusal).not.toHaveBeenCalled();
+    expect(engine.verifyToken).toHaveBeenCalledTimes(0);
+    expect(engine.auditScopeRefusal).toHaveBeenCalledTimes(0);
   });
 
   it("refuses an empty token before checking handle validity", () => {
@@ -157,8 +157,8 @@ describe("resolveTokenCallerForHandle", () => {
     expect(() =>
       resolveTokenCallerForHandle(engine, "use", "not-a-handle", "  ", "secret use"),
     ).toThrow("supplied but empty");
-    expect(engine.verifyToken).not.toHaveBeenCalled();
-    expect(engine.auditScopeRefusal).not.toHaveBeenCalled();
+    expect(engine.verifyToken).toHaveBeenCalledTimes(0);
+    expect(engine.auditScopeRefusal).toHaveBeenCalledTimes(0);
   });
 
   it("parses a valid handle and matches resolveTokenCaller's result for the equivalent target", () => {
@@ -188,8 +188,8 @@ describe("resolveTokenCallerForHandle", () => {
       () => resolveTokenCallerForHandle(engine, "use", "not-a-handle", "jwt-value", "secret use"),
       ErrorCode.INVALID_HANDLE,
     );
-    expect(engine.verifyToken).not.toHaveBeenCalled();
-    expect(engine.auditScopeRefusal).not.toHaveBeenCalled();
+    expect(engine.verifyToken).toHaveBeenCalledTimes(0);
+    expect(engine.auditScopeRefusal).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -250,7 +250,7 @@ describe("a scope refusal writes the engine's access.denied row", () => {
   it("a token within its scope writes no row", () => {
     const engine = engineWith(payload({ scope: ["read"] }));
     resolveTokenCaller(engine, { permission: "read", name: "db-key" }, "jwt-value", "secret get");
-    expect(engine.auditScopeRefusal).not.toHaveBeenCalled();
+    expect(engine.auditScopeRefusal).toHaveBeenCalledTimes(0);
   });
 
   it("a token that fails verification writes no row", async () => {
@@ -262,7 +262,7 @@ describe("a scope refusal writes the engine's access.denied row", () => {
       () => resolveTokenCaller(engine, { permission: "read" }, "jwt-value", "secret get"),
       ErrorCode.TOKEN_EXPIRED,
     );
-    expect(engine.auditScopeRefusal).not.toHaveBeenCalled();
+    expect(engine.auditScopeRefusal).toHaveBeenCalledTimes(0);
   });
 });
 

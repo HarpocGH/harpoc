@@ -19,7 +19,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { auditChainAnchorSchema, SESSION_FILE_NAME, VAULT_DB_NAME } from "@harpoc/shared";
 import { SqliteStore } from "@harpoc/core";
 import type { AuditChainAnchor } from "@harpoc/shared";
-import { expectAbsent } from "@harpoc/test-utils";
+import { expectAbsent, TOKENLESS_WARNING } from "@harpoc/test-utils";
 
 const CLI_PATH = resolve(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
 const MASTER_PASSWORD = "smoke-master-pw-1";
@@ -424,8 +424,7 @@ describe("compiled binary smoke: stdio MCP token gate", () => {
           rejectPromise(new Error(`exited early (${String(code)}): ${stderr}`));
         });
       });
-      expect(stderr).toContain("WARNING");
-      expect(stderr).toContain("unrestricted");
+      expect(stderr).toContain(TOKENLESS_WARNING);
     } finally {
       await stopChild(child);
     }

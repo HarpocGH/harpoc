@@ -184,7 +184,7 @@ describe("secret routes", () => {
         const body = (await res.json()) as { error: string; message: string };
         expect(body.error).toBe(ErrorCode.SCHEMA_VALIDATION_ERROR);
         expect(body.message).toBe(message);
-        expect(engine.useSecret).not.toHaveBeenCalled();
+        expect(engine.useSecret).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -297,7 +297,7 @@ describe("secret routes", () => {
       const body = (await res.json()) as { error: string; message: string };
       expect(body.error).toBe(ErrorCode.SCHEMA_VALIDATION_ERROR);
       expect(body.message).toContain('Unrecognized key: "handle"');
-      expect(engine.useSecret).not.toHaveBeenCalled();
+      expect(engine.useSecret).toHaveBeenCalledTimes(0);
     });
 
     it.each(NON_OBJECT_BODIES)(
@@ -312,7 +312,7 @@ describe("secret routes", () => {
         const body = (await res.json()) as { error: string; message: string };
         expect(body.error).toBe(ErrorCode.SCHEMA_VALIDATION_ERROR);
         expect(body.message).toBe("Request body must be valid JSON");
-        expect(engine.useSecret).not.toHaveBeenCalled();
+        expect(engine.useSecret).toHaveBeenCalledTimes(0);
       },
     );
   });
@@ -507,7 +507,7 @@ describe("POST /api/v1/secrets/:handle/use — git fetch and ls-remote", () => {
       error: ErrorCode.SCHEMA_VALIDATION_ERROR,
       message: "action.refspecs: Invalid input: expected array, received string",
     });
-    expect(engine.useSecret).not.toHaveBeenCalled();
+    expect(engine.useSecret).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -542,7 +542,7 @@ describe("POST /api/v1/secrets/:handle/use — the ssh bootstrap", () => {
       error: ErrorCode.SCHEMA_VALIDATION_ERROR,
       message: 'action: Unrecognized key: "command"',
     });
-    expect(engine.useSecret).not.toHaveBeenCalled();
+    expect(engine.useSecret).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -569,7 +569,7 @@ describe("POST /api/v1/secrets/:handle/use — the sftp render", () => {
       error: ErrorCode.SCHEMA_VALIDATION_ERROR,
       message: 'action: Unrecognized key: "host"',
     });
-    expect(engine.useSecret).not.toHaveBeenCalled();
+    expect(engine.useSecret).toHaveBeenCalledTimes(0);
   });
 
   it("a render without entry is 400 naming entry", async () => {
@@ -579,7 +579,7 @@ describe("POST /api/v1/secrets/:handle/use — the sftp render", () => {
       error: ErrorCode.SCHEMA_VALIDATION_ERROR,
       message: "action.entry: Invalid input: expected string, received undefined",
     });
-    expect(engine.useSecret).not.toHaveBeenCalled();
+    expect(engine.useSecret).toHaveBeenCalledTimes(0);
   });
 
   it("a slot's refusal and a failed write reach the client as their codes and texts", async () => {
@@ -628,7 +628,7 @@ describe("POST /api/v1/secrets/:handle/use — a loosened response_mode", () => 
     expect((engine.useSecret.mock.calls[0] as unknown[])[1]).toStrictEqual(action);
     for (const [name, fn] of Object.entries(engine)) {
       if (name === "useSecret" || name === "verifyToken") continue;
-      expect(fn, name).not.toHaveBeenCalled();
+      expect(fn, name).toHaveBeenCalledTimes(0);
     }
   });
 });

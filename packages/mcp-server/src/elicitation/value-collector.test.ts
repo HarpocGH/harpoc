@@ -4,6 +4,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { CLIENT_CAPABILITIES_META_KEY, InMemoryTransport } from "@modelcontextprotocol/server";
 import type { McpServer, ServerContext } from "@modelcontextprotocol/server";
 import {
+  allZero,
   connectModernInMemoryClient,
   expectAbsent,
   silenceTokenlessWarning,
@@ -415,7 +416,7 @@ describe("collectValueViaUrlElicitation", () => {
     expect(await collectValueViaUrlElicitation(mcp, { subject: "k", operation: "create" })).toBe(
       null,
     );
-    expect(elicitInput).not.toHaveBeenCalled();
+    expect(elicitInput).toHaveBeenCalledTimes(0);
   });
 
   it("returns null for form-only elicitation capability", async () => {
@@ -424,7 +425,7 @@ describe("collectValueViaUrlElicitation", () => {
     expect(await collectValueViaUrlElicitation(mcp, { subject: "k", operation: "create" })).toBe(
       null,
     );
-    expect(elicitInput).not.toHaveBeenCalled();
+    expect(elicitInput).toHaveBeenCalledTimes(0);
   });
 
   it("collects the value when the client accepts and the browser posts", async () => {
@@ -621,7 +622,7 @@ describe("URL-mode elicitation end-to-end (InMemory transport)", () => {
       })) as { content: Array<{ text: string }> };
       const rotatedPayload = JSON.parse(rotated.content[0]?.text ?? "{}") as { status: string };
       expect(rotatedPayload.status).toBe("pending_rotation");
-      expect(engine.rotateSecret).not.toHaveBeenCalled();
+      expect(engine.rotateSecret).toHaveBeenCalledTimes(0);
     } finally {
       await close();
     }
@@ -669,7 +670,7 @@ describe("URL-mode elicitation end-to-end (InMemory transport)", () => {
       expect(payload.status).toBe("created");
       expect(payload.message).toContain("URL-mode elicitation");
       expect(captured).toBe("browser-entered-value");
-      expect(tty).not.toHaveBeenCalled();
+      expect(tty).toHaveBeenCalledTimes(0);
     } finally {
       tty.mockRestore();
       await close();
@@ -734,7 +735,7 @@ describe("URL-mode elicitation end-to-end (InMemory transport)", () => {
       expect(tty).toHaveBeenCalledTimes(1);
       expect(vi.mocked(engine.createSecret).mock.calls[0]?.[0].value === typed).toBe(true);
       expect(typed.length).toBe("typed-at-the-terminal".length);
-      expect(typed.every((byte) => byte === 0)).toBe(true);
+      expect(allZero(typed)).toBe(true);
     } finally {
       tty.mockRestore();
       await wire.close();
@@ -950,7 +951,7 @@ describe("URL-mode elicitation end-to-end (InMemory transport)", () => {
         expect(String((thrown as { message?: string }).message)).toContain(
           "Invalid or expired requestState",
         );
-        expect(engine.createSecret).not.toHaveBeenCalled();
+        expect(engine.createSecret).toHaveBeenCalledTimes(0);
 
         const genuine = verify.mock.calls[0]?.[0];
         verify.mockRestore();
@@ -1009,7 +1010,7 @@ describe("URL-mode elicitation end-to-end (InMemory transport)", () => {
         expect(String((thrown as { message?: string }).message)).toContain(
           "Invalid or expired requestState",
         );
-        expect(engine.createSecret).not.toHaveBeenCalled();
+        expect(engine.createSecret).toHaveBeenCalledTimes(0);
 
         const genuineRetry = await retryRaw(modern, genuine, "accept");
         expect(genuineRetry.isError).toBeUndefined();
@@ -1042,7 +1043,7 @@ describe("URL-mode elicitation end-to-end (InMemory transport)", () => {
         expect(result.content[0]?.text).toContain(
           "requestState names no live value collection for this caller",
         );
-        expect(engine.createSecret).not.toHaveBeenCalled();
+        expect(engine.createSecret).toHaveBeenCalledTimes(0);
       } finally {
         await modern.close();
       }
@@ -1090,7 +1091,7 @@ describe("URL-mode elicitation end-to-end (InMemory transport)", () => {
           expect(result.content[0]?.text).toContain(
             "requestState names no live value collection for this caller",
           );
-          expect(engine.createSecret).not.toHaveBeenCalled();
+          expect(engine.createSecret).toHaveBeenCalledTimes(0);
         } finally {
           await modern.close();
         }
@@ -1141,7 +1142,7 @@ describe("URL-mode elicitation end-to-end (InMemory transport)", () => {
         const result = await modern.callTool("rotate_secret", { handle: "secret://api-key" });
         const payload = JSON.parse(result.content[0]?.text ?? "{}") as { status: string };
         expect(payload.status).toBe("pending_rotation");
-        expect(engine.rotateSecret).not.toHaveBeenCalled();
+        expect(engine.rotateSecret).toHaveBeenCalledTimes(0);
       } finally {
         await modern.close();
       }
@@ -1171,7 +1172,7 @@ describe("URL-mode elicitation end-to-end (InMemory transport)", () => {
         expect(replayed.content[0]?.text).toContain(
           "requestState names no live value collection for this caller",
         );
-        expect(engine.createSecret).not.toHaveBeenCalled();
+        expect(engine.createSecret).toHaveBeenCalledTimes(0);
 
         await expect(fetch(url as string)).rejects.toThrow();
         const again = await retryRaw(modern, requestState, "accept");
@@ -1206,7 +1207,7 @@ describe("URL-mode elicitation end-to-end (InMemory transport)", () => {
         expect(replayed.content[0]?.text).toContain(
           "requestState names no live value collection for this caller",
         );
-        expect(engine.createSecret).not.toHaveBeenCalled();
+        expect(engine.createSecret).toHaveBeenCalledTimes(0);
       } finally {
         await modern.close();
       }
@@ -1247,7 +1248,7 @@ describe("URL-mode elicitation end-to-end (InMemory transport)", () => {
 
         const collected = seen[0] as Uint8Array;
         expect(collected.length).toBe("value-the-engine-refuses".length);
-        expect(collected.every((byte) => byte === 0)).toBe(true);
+        expect(allZero(collected)).toBe(true);
       } finally {
         rounds.mockRestore();
         await modern.close();
@@ -1379,7 +1380,7 @@ describe("URL-mode elicitation end-to-end (InMemory transport)", () => {
           finish,
         ),
       ).resolves.toEqual({ kind: "fallthrough" });
-      expect(finish).not.toHaveBeenCalled();
+      expect(finish).toHaveBeenCalledTimes(0);
     });
 
     it("runModernValueRound runs the preflight before round 1 and lets its refusal through", async () => {
@@ -1431,8 +1432,8 @@ describe("URL-mode elicitation end-to-end (InMemory transport)", () => {
         code: ErrorCode.SCHEMA_VALIDATION_ERROR,
         message: "requestState names no live value collection for this caller",
       });
-      expect(preflight).not.toHaveBeenCalled();
-      expect(finish).not.toHaveBeenCalled();
+      expect(preflight).toHaveBeenCalledTimes(0);
+      expect(finish).toHaveBeenCalledTimes(0);
     });
 
     it("create_secret refuses a taken name at round 1, before any form opens", async () => {
@@ -1469,7 +1470,7 @@ describe("URL-mode elicitation end-to-end (InMemory transport)", () => {
             principal: "tokenless-stdio",
           }),
         );
-        expect(engine.createSecret).not.toHaveBeenCalled();
+        expect(engine.createSecret).toHaveBeenCalledTimes(0);
       } finally {
         for (const collector of open) await collector.close();
         await modern.close();

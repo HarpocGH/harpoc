@@ -17,7 +17,8 @@
         "HARPOC_TEST_KEYCHAIN",
         "HARPOC_SERIES_FILE",
         "HARPOC_TWO_UID_VAULT_USER",
-        "HARPOC_TWO_UID_AGENT_USER"
+        "HARPOC_TWO_UID_AGENT_USER",
+        "HARPOC_RUN_README_UNLOCK_KEY_BLOCK"
       ]
     },
     "lint": {},

@@ -271,7 +271,7 @@ describe("the injection-policy PUT requires local_dirs", () => {
     const json = (await res.json()) as { error: string; message: string };
     expect(json.error).toBe(ErrorCode.SCHEMA_VALIDATION_ERROR);
     expect(json.message).toMatch(/^local_dirs: /);
-    expect(engine.setInjectionPolicy).not.toHaveBeenCalled();
+    expect(engine.setInjectionPolicy).toHaveBeenCalledTimes(0);
   });
 
   it("a PUT that sends sftp_local_dirs is 400 for the unknown key", async () => {
@@ -284,7 +284,7 @@ describe("the injection-policy PUT requires local_dirs", () => {
     const json = (await res.json()) as { error: string; message: string };
     expect(json.error).toBe(ErrorCode.SCHEMA_VALIDATION_ERROR);
     expect(json.message).toBe('<root>: Unrecognized key: "sftp_local_dirs"');
-    expect(engine.setInjectionPolicy).not.toHaveBeenCalled();
+    expect(engine.setInjectionPolicy).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -299,7 +299,7 @@ describe("the injection-policy PUT requires ssh_bootstrap", () => {
     const json = (await res.json()) as { error: string; message: string };
     expect(json.error).toBe(ErrorCode.SCHEMA_VALIDATION_ERROR);
     expect(json.message).toBe("ssh_bootstrap: Invalid input: expected object, received undefined");
-    expect(engine.setInjectionPolicy).not.toHaveBeenCalled();
+    expect(engine.setInjectionPolicy).toHaveBeenCalledTimes(0);
   });
 
   it("a block without port is 400 SCHEMA_VALIDATION_ERROR naming the port", async () => {
@@ -320,7 +320,7 @@ describe("the injection-policy PUT requires ssh_bootstrap", () => {
     expect(json.message).toBe(
       "ssh_bootstrap.port: Invalid input: expected number, received undefined",
     );
-    expect(engine.setInjectionPolicy).not.toHaveBeenCalled();
+    expect(engine.setInjectionPolicy).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -335,7 +335,7 @@ describe("the injection-policy PUT requires render", () => {
     const json = (await res.json()) as { error: string; message: string };
     expect(json.error).toBe(ErrorCode.SCHEMA_VALIDATION_ERROR);
     expect(json.message).toBe("render: Invalid input: expected object, received undefined");
-    expect(engine.setInjectionPolicy).not.toHaveBeenCalled();
+    expect(engine.setInjectionPolicy).toHaveBeenCalledTimes(0);
   });
 
   it("an entry without port is 400 SCHEMA_VALIDATION_ERROR naming the port", async () => {
@@ -362,7 +362,7 @@ describe("the injection-policy PUT requires render", () => {
     expect(json.message).toBe(
       "render.entries.0.port: Invalid input: expected number, received undefined",
     );
-    expect(engine.setInjectionPolicy).not.toHaveBeenCalled();
+    expect(engine.setInjectionPolicy).toHaveBeenCalledTimes(0);
   });
 });
 

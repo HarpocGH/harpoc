@@ -191,8 +191,8 @@ describe("spawnCaptured — an abort signal", () => {
     try {
       expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
       controller.abort();
-      expect(groupKill).not.toHaveBeenCalled();
-      expect(childKill).not.toHaveBeenCalled();
+      expect(groupKill).toHaveBeenCalledTimes(0);
+      expect(childKill).toHaveBeenCalledTimes(0);
     } finally {
       groupKill.mockRestore();
       childKill.mockRestore();

@@ -424,7 +424,7 @@ describe("eraseSessionIf erases only where every condition holds", () => {
     const kept = await manager.eraseSessionIf({ expired: true });
 
     expect([absent, kept]).toEqual(["absent", "kept"]);
-    expect(vi.mocked(mkdirSync)).not.toHaveBeenCalled();
+    expect(vi.mocked(mkdirSync)).toHaveBeenCalledTimes(0);
   });
 
   it("(i) a live session written between the two reads is kept, byte-identical", async () => {
@@ -743,7 +743,7 @@ describe("a write's leftover temporary copy", () => {
 
       const outcome = await erase(manager);
 
-      expect(vi.mocked(mkdirSync)).not.toHaveBeenCalled();
+      expect(vi.mocked(mkdirSync)).toHaveBeenCalledTimes(0);
       expect(readFileSync(foreign).equals(before)).toBe(true);
       expect(told).toEqual([]);
       expect(outcome).toBe("absent");
@@ -760,7 +760,7 @@ describe("a write's leftover temporary copy", () => {
       const outcome = await erase(manager);
 
       expect(outcome).toBe("absent");
-      expect(vi.mocked(mkdirSync)).not.toHaveBeenCalled();
+      expect(vi.mocked(mkdirSync)).toHaveBeenCalledTimes(0);
       expect(told).toEqual([]);
       expect(statSync(copyDir).isDirectory()).toBe(true);
     },

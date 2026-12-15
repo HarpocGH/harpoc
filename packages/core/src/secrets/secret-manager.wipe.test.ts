@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { allZero } from "@harpoc/test-utils";
 
 // Capture every DEK-sized buffer generateRandomBytes hands out so we can prove
 // it is zeroed even when a later step throws.
@@ -85,7 +86,7 @@ describe("createSecret DEK wiping on failure", () => {
     const deks = generatedBuffers.filter((b) => b.length === 32);
     expect(deks.length).toBeGreaterThanOrEqual(1);
     for (const dek of deks) {
-      expect(dek.every((b) => b === 0)).toBe(true);
+      expect(allZero(dek)).toBe(true);
     }
 
     // No row was inserted.
@@ -102,7 +103,7 @@ describe("createSecret DEK wiping on failure", () => {
     const deks = generatedBuffers.filter((b) => b.length === 32);
     expect(deks.length).toBeGreaterThanOrEqual(1);
     for (const dek of deks) {
-      expect(dek.every((b) => b === 0)).toBe(true);
+      expect(allZero(dek)).toBe(true);
     }
   });
 });
@@ -123,7 +124,7 @@ describe("DEK wiping after rotate, read and pending-value write", () => {
 
     const deks = generatedBuffers.filter((b) => b.length === 32);
     expect(deks).toHaveLength(1);
-    expect((deks[0] as Uint8Array).every((b) => b === 0)).toBe(true);
+    expect(allZero(deks[0] as Uint8Array)).toBe(true);
   });
 
   it("getSecretValue wipes the unwrapped DEK after the decrypt", async () => {
@@ -136,7 +137,7 @@ describe("DEK wiping after rotate, read and pending-value write", () => {
     await manager.getSecretValue("secret://read-me");
 
     expect(unwrappedDeks).toHaveLength(1);
-    expect((unwrappedDeks[0] as Uint8Array).every((b) => b === 0)).toBe(true);
+    expect(allZero(unwrappedDeks[0] as Uint8Array)).toBe(true);
   });
 
   it("setSecretValue wipes the unwrapped DEK after the encrypt", async () => {
@@ -145,6 +146,6 @@ describe("DEK wiping after rotate, read and pending-value write", () => {
     await manager.setSecretValue("secret://pending-one", new Uint8Array(Buffer.from("v")));
 
     expect(unwrappedDeks).toHaveLength(1);
-    expect((unwrappedDeks[0] as Uint8Array).every((b) => b === 0)).toBe(true);
+    expect(allZero(unwrappedDeks[0] as Uint8Array)).toBe(true);
   });
 });

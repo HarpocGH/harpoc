@@ -889,8 +889,8 @@ describe("the REST mode of every REST-capable command (--url / --token-file)", (
 
         expect(MockRestClient.mock.calls).toEqual([[constructed ?? CONSTRUCTED]]);
         expect(clientCalls()).toEqual(calls);
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
-        expect(spies.exitSpy).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
         expect(remote).toEqual(restOutput ?? local);
       });
     },
@@ -907,7 +907,7 @@ describe("the REST mode of every REST-capable command (--url / --token-file)", (
         written: "",
       });
       expect(clientCalls()).toEqual({ verifyAuditChain: [[]] });
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       expect(process.exitCode).toBeUndefined();
     } finally {
       process.exitCode = exitCode;
@@ -930,7 +930,7 @@ describe("the REST mode of every REST-capable command (--url / --token-file)", (
         written: "",
       });
       expect(process.exitCode).toBe(1);
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     } finally {
       process.exitCode = exitCode;
     }
@@ -946,7 +946,7 @@ describe("the REST mode of every REST-capable command (--url / --token-file)", (
     const remote = await capture([...rest, ...argv]);
 
     expect(clientCalls()).toEqual({ deleteMcpServerConfig: [["secret://k"]] });
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     expect(remote).toEqual(local);
     expect(remote).toEqual({
       stdout: "",
@@ -992,7 +992,7 @@ describe("the REST mode of every REST-capable command (--url / --token-file)", (
       "/srv/app/my\u00a0env",
     );
     expect(clientCalls()).toEqual({ getInjectionPolicy: [["secret://k"]] });
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("secret render remove over REST removes a stored entry whose slot is over the cap: the guard reads the stored grammar", async () => {
@@ -1027,15 +1027,15 @@ describe("the REST mode of every REST-capable command (--url / --token-file)", (
         [{ name: "k", type: "api_key", project: undefined, value: expect.any(Uint8Array) }],
       ],
     });
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
   });
 
   it("takes the two options in either order before the command (--token-file first)", async () => {
     await run(["--token-file", tokenFile, "--url", BASE, "secret", "list"]);
     expect(MockRestClient.mock.calls).toEqual([[CONSTRUCTED]]);
     expect(clientCalls()).toEqual({ listSecrets: [[undefined]] });
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("keeps a path prefix of --url and the = forms", async () => {
@@ -1095,7 +1095,7 @@ describe("the REST mode of every REST-capable command (--url / --token-file)", (
       ],
     ]);
     expect(clientCalls()).toEqual({});
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   describe("secret render against an answer that holds no render policy this client reads", () => {
@@ -1178,8 +1178,8 @@ describe("the REST mode of every REST-capable command (--url / --token-file)", (
         );
         expect(lines).toHaveLength(command === "approve" ? 4 : 1);
         expect(mockClient.getInjectionPolicy.mock.calls).toEqual([["secret://k"]]);
-        expect(mockClient.setInjectionPolicy).not.toHaveBeenCalled();
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(mockClient.setInjectionPolicy).toHaveBeenCalledTimes(0);
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -1190,7 +1190,7 @@ describe("the REST mode of every REST-capable command (--url / --token-file)", (
       );
       expect(spies.exitSpy.mock.calls).toEqual([[1]]);
       expect(spies.errorSpy.mock.calls).toEqual([[`Error: [INTERNAL_ERROR] ${RENDER_UNREADABLE}`]]);
-      expect(mockClient.setInjectionPolicy).not.toHaveBeenCalled();
+      expect(mockClient.setInjectionPolicy).toHaveBeenCalledTimes(0);
     });
   });
 });
@@ -1507,7 +1507,7 @@ describe("the input refusals of the REST-capable commands under --url", () => {
         [JSON.stringify({ error: "INVALID_INPUT", message })],
       ]);
       expect(clientCalls()).toEqual({});
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     },
   );
 });
@@ -1576,7 +1576,7 @@ describe("audit's filters under --url are judged before any request", () => {
         [JSON.stringify({ error: "INVALID_INPUT", message })],
       ]);
       expect(clientCalls()).toEqual({});
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -1590,7 +1590,7 @@ describe("audit's filters under --url are judged before any request", () => {
       for (const member of members) {
         await run([...rest, "audit", option, member, "--json"]);
       }
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
       expect(
         mockClient.queryAudit.mock.calls.map((call) => (call[0] as Record<string, unknown>)[key]),
       ).toEqual(members);
@@ -1600,7 +1600,7 @@ describe("audit's filters under --url are judged before any request", () => {
   it("a secret id passes --secret and reaches the client as secretId", async () => {
     const secretId = "0190c9d2-7b4a-7c3e-8f12-3456789abcde";
     await run([...rest, "audit", "--secret", secretId, "--json"]);
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     expect(clientCalls()).toEqual({
       queryAudit: [[{ secretId, eventType: undefined, since: undefined, limit: 50 }]],
     });
@@ -1611,7 +1611,7 @@ describe("audit's filters under --url are judged before any request", () => {
     await expect(
       run([...rest, "audit", "--since", epoch, "--until", epoch, "--json"]),
     ).resolves.toBeUndefined();
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     expect(clientCalls()).toEqual({ queryAudit: [[{ since: 0, until: 0, limit: 50 }]] });
   });
 });
@@ -1660,7 +1660,7 @@ describe("secret allow under --url: each of the 16 flag groups alone is a set", 
       ["secret://k", { ...STORED_POLICY, ...set }, { acknowledge_interpreters: false }],
     ]);
     expect(spies.stdout()).toBe("");
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("--acknowledge-interpreter alone is a show, not a set", async () => {
@@ -1702,7 +1702,7 @@ describe("secret allow under --url: each bootstrap flag alone is a set on a stor
       ],
     ]);
     expect(spies.stdout()).toBe("");
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -1729,7 +1729,7 @@ describe("secret allow under --url: the bootstrap flags are judged as in-process
     expect(spies.errorSpy.mock.calls).toEqual([[line]]);
     expect(spies.exitSpy.mock.calls).toEqual([[1]]);
     expect(clientCalls()).toEqual({});
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("a lone --no-bootstrap-sudoers on a secret without a block is refused after the read and before the write", async () => {
@@ -1744,7 +1744,7 @@ describe("secret allow under --url: the bootstrap flags are judged as in-process
     expect(stderr).toContain("ssh_bootstrap.install_keys: ");
     expect(spies.exitSpy.mock.calls).toEqual([[1]]);
     expect(clientCalls()).toEqual({ getInjectionPolicy: [["secret://k"]] });
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -1769,8 +1769,8 @@ describe("secret allow under --url against an answer that holds no policy this c
         [JSON.stringify({ error: "INTERNAL_ERROR", message: RENDER_UNREADABLE })],
       ]);
       expect(clientCalls()).toEqual({ getInjectionPolicy: [["secret://k"]] });
-      expect(mockClient.setInjectionPolicy).not.toHaveBeenCalled();
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(mockClient.setInjectionPolicy).toHaveBeenCalledTimes(0);
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     },
   );
 });
@@ -1841,7 +1841,7 @@ describe("secret connection under --url: each of the 10 input flags alone is a s
       setConnectionConfig: [["secret://k", written]],
     });
     expect(spies.stdout()).toBe("");
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("--clear alone is a set, not a show: the emptied config is refused, nothing written", async () => {
@@ -1919,7 +1919,7 @@ describe("the flag refusals of agent permissions and policy grant under --url, a
         [JSON.stringify({ error: "INVALID_INPUT", message })],
       ]);
       expect(clientCalls()).toEqual({});
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     },
   );
 });
@@ -1967,8 +1967,8 @@ describe("the REST-mode refusals (the root preAction hook), before any prompt, v
     await expect(run(args())).rejects.toThrow("process.exit");
     expect(spies.exitSpy.mock.calls).toEqual([[1]]);
     expect(spies.errorSpy.mock.calls).toEqual([[line]]);
-    expect(MockRestClient).not.toHaveBeenCalled();
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(MockRestClient).toHaveBeenCalledTimes(0);
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("refuses an ambient HARPOC_TOKEN under --url (the bearer comes from --token-file only)", async () => {
@@ -1979,7 +1979,7 @@ describe("the REST-mode refusals (the root preAction hook), before any prompt, v
         "Error: [INVALID_INPUT] HARPOC_TOKEN is set: under --url the bearer is read from --token-file only (unset HARPOC_TOKEN)",
       ],
     ]);
-    expect(MockRestClient).not.toHaveBeenCalled();
+    expect(MockRestClient).toHaveBeenCalledTimes(0);
   });
 
   it("refuses a plain-HTTP --url off loopback through the --json envelope, the value unnamed", async () => {
@@ -2002,7 +2002,7 @@ describe("the REST-mode refusals (the root preAction hook), before any prompt, v
         }),
       ],
     ]);
-    expect(spies.logSpy).not.toHaveBeenCalled();
+    expect(spies.logSpy).toHaveBeenCalledTimes(0);
   });
 
   it("refuses an unreadable --token-file with the reader's message, before the vault", async () => {
@@ -2018,7 +2018,7 @@ describe("the REST-mode refusals (the root preAction hook), before any prompt, v
         ),
       ],
     ]);
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("a --url without its value is Commander's missing-argument error", async () => {
@@ -2175,8 +2175,8 @@ describe("REST_MODE_UNSUPPORTED: the commands without a REST mode", () => {
       ],
     ]);
     expect(clientCalls()).toEqual({});
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(mockPromptPassword).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockPromptPassword).toHaveBeenCalledTimes(0);
   });
 
   it("policy revoke under --url requires --secret (the route addresses the policy through it)", async () => {
@@ -2201,8 +2201,8 @@ describe("the commands' own --url and --token-file after the command stay theirs
     expect(spies.errorSpy.mock.calls[0]).toEqual([
       expect.stringMatching(/^Error: Cannot read --token-file .*no-launch-token \(ENOENT\)$/),
     ]);
-    expect(MockRestClient).not.toHaveBeenCalled();
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(MockRestClient).toHaveBeenCalledTimes(0);
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("secret use … --url <target> is the action's URL, run in-process", async () => {
@@ -2216,7 +2216,7 @@ describe("the commands' own --url and --token-file after the command stay theirs
       "https://api.example.com/v1",
     ]);
     expect(mockEngine.useSecret.mock.calls).toEqual([["secret://k", HTTP_ACTION, undefined]]);
-    expect(MockRestClient).not.toHaveBeenCalled();
+    expect(MockRestClient).toHaveBeenCalledTimes(0);
   });
 
   it("secret allow … --url <pattern> is the allowlist entry, run in-process", async () => {
@@ -2229,7 +2229,7 @@ describe("the commands' own --url and --token-file after the command stay theirs
         undefined,
       ],
     ]);
-    expect(MockRestClient).not.toHaveBeenCalled();
+    expect(MockRestClient).toHaveBeenCalledTimes(0);
   });
 
   it("secret mcp-server … --url <endpoint> is the downstream endpoint, run in-process", async () => {
@@ -2247,7 +2247,7 @@ describe("the commands' own --url and --token-file after the command stay theirs
     expect(mockEngine.setMcpServerConfig.mock.calls).toEqual([
       ["secret://k", MCP_PARSED, undefined],
     ]);
-    expect(MockRestClient).not.toHaveBeenCalled();
+    expect(MockRestClient).toHaveBeenCalledTimes(0);
   });
 
   it("a --url after a command that has none is Commander's unknown option", async () => {
@@ -2262,7 +2262,7 @@ describe("the commands' own --url and --token-file after the command stay theirs
       errWrite.mockRestore();
     }
     expect(written).toEqual(["error: unknown option '--url'\n"]);
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 });
 

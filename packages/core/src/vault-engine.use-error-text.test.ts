@@ -36,7 +36,12 @@ import {
   vaultText,
 } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
-import { liveKeys, retainDecryptedValues, storeOf } from "./__fixtures__/engine-seams.js";
+import {
+  liveKeys,
+  registryOf,
+  retainDecryptedValues,
+  storeOf,
+} from "./__fixtures__/engine-seams.js";
 import type { AuditLogger } from "./audit/audit-logger.js";
 import { encrypt } from "./crypto/aes-gcm.js";
 import {
@@ -3251,16 +3256,12 @@ describe("the MCP context's sites", () => {
 
   afterEach(async () => {
     for (const spy of spies.splice(0)) spy.mockRestore();
-    await mcpRegistry().closeAll("test_cleanup");
+    await registryOf(engine).closeAll("test_cleanup");
     for (const server of downstreams.splice(0)) {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
-
-  function mcpRegistry(): McpConnectionRegistry {
-    return (engine as unknown as { mcpRegistry: McpConnectionRegistry }).mcpRegistry;
-  }
 
   async function mcpSecret(
     value: string,
@@ -3321,7 +3322,7 @@ describe("the MCP context's sites", () => {
       acquire: McpConnectionRegistry["acquire"],
     ) => Promise<void>,
   ): void {
-    const registry = mcpRegistry();
+    const registry = registryOf(engine);
     const acquire = registry.acquire.bind(registry);
     spies.push(
       vi.spyOn(registry, "acquire").mockImplementationOnce((secretId, factory) =>
@@ -3549,7 +3550,7 @@ describe("the MCP context's sites", () => {
     use.catch(() => undefined);
     await sent;
 
-    await mcpRegistry().terminate(secretId, "test_terminate");
+    await registryOf(engine).terminate(secretId, "test_terminate");
 
     const err = await expectVaultError(() => use, ErrorCode.MCP_CONNECT_FAILED);
     expect(err.message).toBe("Failed to connect to MCP server '[REDACTED]-srv': connection closed");
@@ -3638,7 +3639,7 @@ describe("the MCP context's sites", () => {
   it("a session ended under the connect: the server outside text", async () => {
     const handle = await mcpSecret(WORD_SESSION, stdioServer(WORD_SESSION));
     beforePublish(async () => {
-      await mcpRegistry().closeAll("test_session_end");
+      await registryOf(engine).closeAll("test_session_end");
     });
 
     const err = await expectVaultError(
@@ -3655,7 +3656,7 @@ describe("the MCP context's sites", () => {
   it("a connect superseded by another: the server outside text", async () => {
     const handle = await mcpSecret(WORD_SUPERSEDED, stdioServer(WORD_SUPERSEDED));
     beforePublish(async (entry, secretId, acquire) => {
-      void mcpRegistry().terminate(secretId, "test_superseded");
+      void registryOf(engine).terminate(secretId, "test_superseded");
       await acquire(secretId, () =>
         Promise.resolve({
           ...entry,

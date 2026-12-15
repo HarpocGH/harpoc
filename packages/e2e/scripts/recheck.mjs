@@ -34,6 +34,14 @@
 // whose other calls are judged. A record whose calls carry `truncated` or
 // `elided` is judged on what it carries and counted `partial`: its text is a
 // prefix or a placeholder, so a held verdict there is checked in part only.
+//
+// A record that names no clean commit — a `dirty` that is present and not
+// false, or the UNKNOWN_COMMIT that src/evidence/record.ts stamps where git
+// names none (a copy without `.git`) — is no evidence of a commit:
+// `uncleanRecords` names each by its line, and the CLI refuses its file unless
+// --allow-dirty, the table generator's override. A record without `dirty`
+// predates the stamp and is judged by its commit alone; tables.mjs's gate
+// refuses `dirty: true` alone.
 import { keyOf } from "./tables.mjs";
 
 export { keyOf, readJsonl } from "./tables.mjs";
@@ -67,6 +75,24 @@ export const LEAK_NOT_MARKABLE = Object.freeze([
 
 export function leakKeyOf(r) {
   return `${r.scenario}|${r.context}|${r.variant ?? ""}`;
+}
+
+/** What `commitSha()` in src/evidence/record.ts stamps where git names no commit. */
+export const UNKNOWN_COMMIT = "unknown";
+
+export function uncleanRecords(records, path) {
+  const refusals = [];
+  records.forEach((r, i) => {
+    const why = [];
+    if (r.commit === UNKNOWN_COMMIT) why.push(`commit: ${JSON.stringify(r.commit)}`);
+    if (r.dirty !== undefined && r.dirty !== false) why.push(`dirty: ${JSON.stringify(r.dirty)}`);
+    if (why.length > 0) {
+      refusals.push(
+        `evidence record at line ${String(i + 1)} of ${path} names no clean commit (${why.join(", ")})`,
+      );
+    }
+  });
+  return refusals;
 }
 
 function textsOf(call) {

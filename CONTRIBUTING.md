@@ -11,7 +11,7 @@ Thank you for your interest in contributing to Harpoc! This document provides gu
 
 Approval for the two native build scripts (`argon2`, `better-sqlite3`) lives in `pnpm-workspace.yaml`, which carries the pnpm 10 (`onlyBuiltDependencies`) and pnpm 11 (`allowBuilds`) forms side by side. A package added later that ships an install script needs a verdict in `allowBuilds`, or pnpm 11 fails the install with `ERR_PNPM_IGNORED_BUILDS`.
 
-The same file carries one patched dependency: `patchedDependencies` applies `patches/mongodb@7.9.0.patch` (a ceiling on the SCRAM iteration count). Moving `mongodb` to another version fails `pnpm install` with `ERR_PNPM_UNUSED_PATCH` until the patch file and its key are renamed to the new version and the hunk is checked against that version's `lib/cmap/auth/scram.js`; write the block by hand, because `pnpm patch-commit` rewrites `pnpm-workspace.yaml` without its comments.
+The same file carries one patched dependency: `patchedDependencies` applies `patches/mongodb@^7.9.0.patch` (a ceiling on the SCRAM iteration count) to the `mongodb` version `packages/core/package.json` pins, under the range key `mongodb@^7.9.0`. Moving `mongodb` to a version inside the range fails `pnpm install` with `ERR_PNPM_PATCH_FAILED` where the hunk no longer applies, and to one outside it with `ERR_PNPM_UNUSED_PATCH` until the patch file and its key are renamed to a range that holds it; check the hunk against that version's `lib/cmap/auth/scram.js` either way, and write the block by hand, because `pnpm patch-commit` rewrites `pnpm-workspace.yaml` without its comments.
 
 ## Setup
 

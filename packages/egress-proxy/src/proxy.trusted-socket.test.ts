@@ -22,7 +22,7 @@ import {
   VaultError,
   proxySocketCaller,
 } from "@harpoc/shared";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { expectAbsent, expectVaultError, watchUnhandled } from "@harpoc/test-utils";
 import { createEgressProxy } from "./proxy.js";
 import type { EgressProxy, ProxyReported, ProxyServed } from "./proxy.js";
 import { RefusalBudget } from "./refusal-budget.js";
@@ -199,7 +199,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
       expect(double.assertProxyConsumer.mock.invocationCallOrder[0] as number).toBeLessThan(
         double.resolveForProxy.mock.invocationCallOrder[0] as number,
       );
-      expect(double.verifyToken).not.toHaveBeenCalled();
+      expect(double.verifyToken).toHaveBeenCalledTimes(0);
       expect(double.leases[0]?.complete).toHaveBeenCalledTimes(1);
     });
 
@@ -233,8 +233,8 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
       expect(reply.status).toBe(407);
       expect(reply.headers["proxy-authenticate"]).toBe(CHALLENGES);
       expect(JSON.parse(reply.body)).toEqual(MISSING);
-      expect(double.assertProxyConsumer).not.toHaveBeenCalled();
-      expect(double.resolveForProxy).not.toHaveBeenCalled();
+      expect(double.assertProxyConsumer).toHaveBeenCalledTimes(0);
+      expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
       expect(upstream.seen).toHaveLength(0);
     });
 
@@ -247,8 +247,8 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
       expect(reply.status).toBe(407);
       expect(reply.headers["proxy-authenticate"]).toBe(CHALLENGES);
       expect(JSON.parse(reply.body)).toEqual(MISSING);
-      expect(double.assertProxyConsumer).not.toHaveBeenCalled();
-      expect(double.resolveForProxy).not.toHaveBeenCalled();
+      expect(double.assertProxyConsumer).toHaveBeenCalledTimes(0);
+      expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
       expect(upstream.seen).toHaveLength(0);
     });
   });
@@ -271,7 +271,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
         interface: "proxy",
       });
       expect("tokenless" in (caller as object)).toBe(false);
-      expect(double.assertProxyConsumer).not.toHaveBeenCalled();
+      expect(double.assertProxyConsumer).toHaveBeenCalledTimes(0);
     });
 
     it.each([
@@ -288,9 +288,9 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
         expect(reply.status).toBe(401);
         expect(reply.headers["www-authenticate"]).toBe('Bearer realm="harpoc"');
         expect(JSON.parse(reply.body)).toEqual(MALFORMED);
-        expect(double.assertProxyConsumer).not.toHaveBeenCalled();
-        expect(double.verifyToken).not.toHaveBeenCalled();
-        expect(double.resolveForProxy).not.toHaveBeenCalled();
+        expect(double.assertProxyConsumer).toHaveBeenCalledTimes(0);
+        expect(double.verifyToken).toHaveBeenCalledTimes(0);
+        expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
         expect(upstream.seen).toHaveLength(0);
       },
     );
@@ -305,8 +305,8 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
       );
 
       expect(answer.split("\r\n")[0]).toBe("HTTP/1.1 401 Unauthorized");
-      expect(double.assertProxyConsumer).not.toHaveBeenCalled();
-      expect(double.resolveForProxy).not.toHaveBeenCalled();
+      expect(double.assertProxyConsumer).toHaveBeenCalledTimes(0);
+      expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
       expect(upstream.seen).toHaveLength(0);
     });
 
@@ -320,8 +320,8 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
 
       expect(reply.status).toBe(401);
       expect(JSON.parse(reply.body)).toMatchObject({ error: ErrorCode.TOKEN_REVOKED });
-      expect(double.assertProxyConsumer).not.toHaveBeenCalled();
-      expect(double.resolveForProxy).not.toHaveBeenCalled();
+      expect(double.assertProxyConsumer).toHaveBeenCalledTimes(0);
+      expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
       expect(upstream.seen).toHaveLength(0);
     });
 
@@ -353,7 +353,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
       expect(upstream.seen[0]?.headers["x-api-key"]).toBe(SECRET_VALUE);
       expect(double.verifyToken).toHaveBeenCalledTimes(2);
       expect(double.verifyToken.mock.calls.every(([token]) => token === TOKENS.use)).toBe(true);
-      expect(double.assertProxyConsumer).not.toHaveBeenCalled();
+      expect(double.assertProxyConsumer).toHaveBeenCalledTimes(0);
       const caller = double.resolveForProxy.mock.calls[0]?.[1];
       expect(caller).toEqual({
         principal_type: "agent",
@@ -391,7 +391,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
         ]);
         expect(charge).toHaveBeenCalledTimes(1);
         expect(charge).toHaveBeenCalledWith(BUDGET_KEY);
-        expect(double.resolveForProxy).not.toHaveBeenCalled();
+        expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
         expect(upstream.seen).toHaveLength(0);
       },
     );
@@ -409,9 +409,9 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
         error: ErrorCode.VAULT_LOCKED,
         message: "Vault is locked",
       });
-      expect(double.auditProxyRefusal).not.toHaveBeenCalled();
-      expect(charge).not.toHaveBeenCalled();
-      expect(double.resolveForProxy).not.toHaveBeenCalled();
+      expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+      expect(charge).toHaveBeenCalledTimes(0);
+      expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
       expect(upstream.seen).toHaveLength(0);
     });
 
@@ -429,9 +429,9 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
         message: "Internal proxy error",
       });
       expect(reports).toEqual([[ErrorCode.INTERNAL_ERROR, 500, undefined]]);
-      expect(double.auditProxyRefusal).not.toHaveBeenCalled();
-      expect(charge).not.toHaveBeenCalled();
-      expect(double.resolveForProxy).not.toHaveBeenCalled();
+      expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+      expect(charge).toHaveBeenCalledTimes(0);
+      expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
       expect(upstream.seen).toHaveLength(0);
     });
 
@@ -463,9 +463,9 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
 
       expect(reply.status).toBe(400);
       expect(JSON.parse(reply.body)).toMatchObject({ error: ErrorCode.INVALID_INPUT });
-      expect(double.assertProxyConsumer).not.toHaveBeenCalled();
-      expect(double.auditProxyRefusal).not.toHaveBeenCalled();
-      expect(charge).not.toHaveBeenCalled();
+      expect(double.assertProxyConsumer).toHaveBeenCalledTimes(0);
+      expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+      expect(charge).toHaveBeenCalledTimes(0);
     });
 
     it("two requests on one keep-alive connection: the agent deactivated while the first streams ends it as it would have, the second is 403 after one row", async () => {
@@ -530,7 +530,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
         "proxy refusal budget",
         ErrorCode.RATE_LIMIT_EXCEEDED,
       );
-      expect(double.resolveForProxy).not.toHaveBeenCalled();
+      expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
       expect(upstream.seen).toHaveLength(0);
     });
 
@@ -572,10 +572,10 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
             double.auditProxyPass.mock.invocationCallOrder[0] as number,
           );
           expect(seenAtRow).toEqual([0]);
-          expect(double.auditProxyRefusal).not.toHaveBeenCalled();
-          expect(double.auditScopeRefusal).not.toHaveBeenCalled();
-          expect(charge).not.toHaveBeenCalled();
-          expect(double.resolveForProxy).not.toHaveBeenCalled();
+          expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+          expect(double.auditScopeRefusal).toHaveBeenCalledTimes(0);
+          expect(charge).toHaveBeenCalledTimes(0);
+          expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
         });
 
         it("a pass-through it admits is served as tokenless, its principal the consumer, the way it came in its socket, no handle", async () => {
@@ -630,8 +630,8 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
       ]);
       expect(charge).toHaveBeenCalledTimes(1);
       expect(charge).toHaveBeenCalledWith(BUDGET_KEY);
-      expect(double.auditProxyRefusal).not.toHaveBeenCalled();
-      expect(double.resolveForProxy).not.toHaveBeenCalled();
+      expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+      expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
       expect(upstream.seen).toHaveLength(0);
     });
   });
@@ -678,10 +678,10 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
       expect(upstream.seen[0]?.headers["proxy-authorization"]).toBeUndefined();
       expect(double.assertProxyConsumer.mock.calls).toEqual([[TRUSTED], [TRUSTED]]);
       expect(double.resolveForProxy.mock.calls[0]?.[1]).toEqual(TRUSTED);
-      expect(double.verifyToken).not.toHaveBeenCalled();
+      expect(double.verifyToken).toHaveBeenCalledTimes(0);
       await vi.waitFor(() => expect(double.leases[0]?.complete).toHaveBeenCalled());
       expect(double.leases[0]?.complete).toHaveBeenCalledTimes(1);
-      expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+      expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
     });
 
     it("without Proxy-Authorization: the request inside its tunnel is served as tokenless, its principal the consumer, the way it came in its socket", async () => {
@@ -719,7 +719,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
         [TRUSTED, `CONNECT ${authority()}`, ErrorCode.AGENT_INACTIVE],
       ]);
       expect(charge.mock.calls).toEqual([[BUDGET_KEY]]);
-      expect(double.resolveForProxy).not.toHaveBeenCalled();
+      expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
     });
 
     it("an agent deactivated after its tunnel opened: the request inside it is 403 AGENT_INACTIVE after one row naming the request and one charge; nothing resolved or sent upstream", async () => {
@@ -737,7 +737,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
         [TRUSTED, `GET ${upstream.origin}`, ErrorCode.AGENT_INACTIVE],
       ]);
       expect(charge.mock.calls).toEqual([[BUDGET_KEY]]);
-      expect(double.resolveForProxy).not.toHaveBeenCalled();
+      expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
       expect(upstream.seen).toHaveLength(0);
     });
 
@@ -763,7 +763,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
           },
         ],
       ]);
-      expect(double.resolveForProxy).not.toHaveBeenCalled();
+      expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
     });
 
     it.each([
@@ -777,8 +777,8 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
 
         expect(answer.established.startsWith("HTTP/1.1 401 Unauthorized\r\n")).toBe(true);
         expect(JSON.parse(answer.body ?? "")).toEqual(MALFORMED);
-        expect(double.assertProxyConsumer).not.toHaveBeenCalled();
-        expect(double.verifyToken).not.toHaveBeenCalled();
+        expect(double.assertProxyConsumer).toHaveBeenCalledTimes(0);
+        expect(double.verifyToken).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -808,16 +808,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
     it.each(["end", "destroy"] as const)(
       "a client that ends its connection (%s) right after its header-less CONNECT and hello bytes ends only its own: no unhandled error, the next CONNECT is served",
       async (ending) => {
-        const unhandled: unknown[] = [];
-        const uncaught: unknown[] = [];
-        const onUnhandled = (reason: unknown): void => {
-          unhandled.push(reason);
-        };
-        const onUncaught = (err: unknown): void => {
-          uncaught.push(err);
-        };
-        process.on("unhandledRejection", onUnhandled);
-        process.on("uncaughtException", onUncaught);
+        const watched = watchUnhandled();
         try {
           await rawProxyExchangeEnding(
             path,
@@ -831,11 +822,10 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
           expect(next.established).toBe(ESTABLISHED);
           next.socket?.destroy();
           await new Promise((resolve) => setImmediate(resolve));
-          expect(unhandled).toEqual([]);
-          expect(uncaught).toEqual([]);
+          expect(watched.rejections).toEqual([]);
+          expect(watched.exceptions).toEqual([]);
         } finally {
-          process.off("unhandledRejection", onUnhandled);
-          process.off("uncaughtException", onUncaught);
+          watched.stop();
         }
       },
     );
@@ -910,7 +900,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
 
       expect(err.message).toBe(`Egress proxy socket: ${path} exists and is not a socket`);
       expect(readFileSync(path, "utf8")).toBe("not a socket");
-      expect(double.auditServerStart).not.toHaveBeenCalled();
+      expect(double.auditServerStart).toHaveBeenCalledTimes(0);
     });
 
     it("close() removes the trusted socket's file", async () => {
@@ -933,7 +923,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
         `Egress proxy socket: a trusted socket needs at least one secret-name pattern: ${path}`,
       );
       expect(existsSync(path)).toBe(false);
-      expect(double.auditServerStart).not.toHaveBeenCalled();
+      expect(double.auditServerStart).toHaveBeenCalledTimes(0);
     });
 
     it("refuses on a proxy that is closed INVALID_INPUT: no file, no row", async () => {
@@ -944,7 +934,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
       expect(err.message).toBe(`Egress proxy socket: the proxy is closed: ${path}`);
       expect(await socketAccepts(path)).toBe(false);
       expect(existsSync(path)).toBe(false);
-      expect(double.auditServerStart).not.toHaveBeenCalled();
+      expect(double.auditServerStart).toHaveBeenCalledTimes(0);
     });
 
     it("on a proxy that is closed the ladder is not entered: a regular file at the path is refused as closed and left untouched", async () => {
@@ -955,7 +945,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
 
       expect(err.message).toBe(`Egress proxy socket: the proxy is closed: ${path}`);
       expect(readFileSync(path, "utf8")).toBe("not a socket");
-      expect(double.auditServerStart).not.toHaveBeenCalled();
+      expect(double.auditServerStart).toHaveBeenCalledTimes(0);
     });
 
     it("a close() during its ladder is refused before the bind: INVALID_INPUT, nothing accepts, no file, no row", async () => {
@@ -967,7 +957,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
       expect(err.message).toBe(`Egress proxy socket: the proxy is closed: ${path}`);
       expect(await socketAccepts(path)).toBe(false);
       expect(existsSync(path)).toBe(false);
-      expect(double.auditServerStart).not.toHaveBeenCalled();
+      expect(double.auditServerStart).toHaveBeenCalledTimes(0);
     });
 
     it("listenSocket after close() is refused INVALID_INPUT as closed: no file, nothing accepts, no row", async () => {
@@ -979,7 +969,7 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
       expect(err.message).toBe(`Egress proxy socket: the proxy is closed: ${plain}`);
       expect(await socketAccepts(plain)).toBe(false);
       expect(existsSync(plain)).toBe(false);
-      expect(double.auditServerStart).not.toHaveBeenCalled();
+      expect(double.auditServerStart).toHaveBeenCalledTimes(0);
     });
   });
 });

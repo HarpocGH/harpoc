@@ -328,7 +328,7 @@ describe("useSecret — a render's door and the handle's own ladder", () => {
     );
 
     expect(err.message).toBe(TEXT.forbidden);
-    expect(resolve).not.toHaveBeenCalled();
+    expect(resolve).toHaveBeenCalledTimes(0);
     expect(nonReadAuditCount(engine)).toBe(before);
   });
 
@@ -398,7 +398,7 @@ describe("useSecret — a render's door and the handle's own ladder", () => {
       const err = await expectVaultError(() => engine.useSecret(KEY, action, as), code);
 
       if (code === ErrorCode.INVALID_INPUT) expect(err.message).toBe(TEXT.timeout);
-      expect(decrypt).not.toHaveBeenCalled();
+      expect(decrypt).toHaveBeenCalledTimes(0);
       expect(calls).toHaveLength(0);
       expect(details(keyId)).toStrictEqual([row]);
     },
@@ -471,7 +471,7 @@ describe("useSecret — a render's entry, before the hold (step 2)", () => {
     expect(details(bare)).toStrictEqual([
       { ...R0, entry: "env", error: ErrorCode.RENDER_ENTRY_NOT_FOUND },
     ]);
-    expect(decrypt).not.toHaveBeenCalled();
+    expect(decrypt).toHaveBeenCalledTimes(0);
     expect(calls).toHaveLength(0);
   });
 
@@ -511,7 +511,7 @@ describe("useSecret — a render's entry, before the hold (step 2)", () => {
       ErrorCode.HOST_NOT_ALLOWED,
     );
     expect(err.message).toBe(TEXT.hostNotAllowed);
-    expect(decrypt).not.toHaveBeenCalled();
+    expect(decrypt).toHaveBeenCalledTimes(0);
     expect(calls).toHaveLength(0);
     expectRefusedAlone({ ...R, error: ErrorCode.HOST_NOT_ALLOWED, ...REST });
   });
@@ -526,7 +526,7 @@ describe("useSecret — a render's entry, before the hold (step 2)", () => {
       ErrorCode.COMMAND_NOT_ALLOWED,
     );
     expect(err.message).toBe(TEXT.commandNotAllowed);
-    expect(decrypt).not.toHaveBeenCalled();
+    expect(decrypt).toHaveBeenCalledTimes(0);
     expect(calls).toHaveLength(0);
     expectRefusedAlone({ ...R, error: ErrorCode.COMMAND_NOT_ALLOWED, ...REST });
   });
@@ -548,7 +548,7 @@ describe("useSecret — a render's entry, before the hold (step 2)", () => {
     );
     expect(err.message).toBe(TEXT.belowFloor);
     expect(seen).toStrictEqual([[SSH, ["LANG"]]]);
-    expect(decrypt).not.toHaveBeenCalled();
+    expect(decrypt).toHaveBeenCalledTimes(0);
     expect(calls).toHaveLength(0);
     expectRefusedAlone({ ...R, error: ErrorCode.SSH_CLIENT_UNSUPPORTED, ...REST });
   });
@@ -630,7 +630,7 @@ describe("useSecret — a render's entry, before the hold (step 2)", () => {
 
       expect(err.message).toBe(text);
       expect(nonReadAuditCount(engine)).toBe(before);
-      expect(decrypt).not.toHaveBeenCalled();
+      expect(decrypt).toHaveBeenCalledTimes(0);
       expect(calls).toHaveLength(0);
     },
   );
@@ -676,7 +676,7 @@ describe("useSecret — one render per host, port and path (step 3)", () => {
       );
       expect(err.message).toBe(TEXT.inFlight);
       expect(resolve.mock.calls).toStrictEqual([[KEY_TWO]]);
-      expect(decrypt).not.toHaveBeenCalled();
+      expect(decrypt).toHaveBeenCalledTimes(0);
       expect(details(keyTwo)).toStrictEqual([
         { ...R, entry: "env-two", error: ErrorCode.RENDER_IN_FLIGHT, ...REST },
       ]);
@@ -899,7 +899,7 @@ describe("useSecret — a render's decrypts (step 5)", () => {
         () => engine.useSecret(KEY, render(), ALICE),
         ErrorCode.RENDER_SLOT_REFUSED,
       );
-      expect(decrypt).not.toHaveBeenCalled();
+      expect(decrypt).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -1671,7 +1671,7 @@ describe("useSecret — a render's rows and answer (step 7)", () => {
         expectNoValue([err.message]);
         expect(err.message).toBe(TEXT.pathUnreadable);
         expect(err.details).toBeUndefined();
-        expect(vi.mocked(spawnDuplex)).not.toHaveBeenCalled();
+        expect(vi.mocked(spawnDuplex)).toHaveBeenCalledTimes(0);
         expectFailedRows({ error: ErrorCode.FILE_IO_ERROR });
         expect(JSON.stringify(details()).includes("a%b")).toBe(false);
         expect(readdirSync(percent)).toEqual([]);
@@ -1707,7 +1707,7 @@ describe("useSecret — a render's rows and answer (step 7)", () => {
         expectNoValue([err.message]);
         expect(err.message).toBe(TEXT.pathUnreadable);
         expect(err.details).toBeUndefined();
-        expect(vi.mocked(spawnDuplex)).not.toHaveBeenCalled();
+        expect(vi.mocked(spawnDuplex)).toHaveBeenCalledTimes(0);
         expectFailedRows({ error: ErrorCode.FILE_IO_ERROR });
         expect(JSON.stringify(details()).includes("a%b")).toBe(false);
         expect(readdirSync(percent)).toEqual([]);
@@ -1779,7 +1779,7 @@ describe("useSecret — a stored template with an over-long slot", () => {
     );
 
     expect(err.message).toBe(TEXT.slotRefused);
-    expect(decrypt).not.toHaveBeenCalled();
+    expect(decrypt).toHaveBeenCalledTimes(0);
     expect(calls).toHaveLength(0);
     expect(
       useRows().map((row) => ({ secret: row.secret_id, success: row.success, detail: row.detail })),

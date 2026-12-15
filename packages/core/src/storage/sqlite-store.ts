@@ -182,8 +182,8 @@ export interface AuditEventCount {
  * Whether a `since` or `until` is a filter: 0 and every truthy value are, so `undefined`, `NaN`,
  * `null` and `""` are none (`NaN` bound to SQLite would list nothing). It is truthiness with 0
  * added and no type test, so that no answer above 0 changes: an infinity, and a digit string or
- * a bigint an untyped caller hands, is bound and filters, where a type test would drop it and
- * list every row without a sign.
+ * a non-zero bigint an untyped caller hands, is bound and filters, where a type test would drop
+ * it and list every row without a sign.
  */
 export function isTimeFilter(value: number | undefined): value is number {
   return value === 0 || Boolean(value);

@@ -66,8 +66,8 @@ describe("requireIsolation — network only", () => {
 
     expect(netMock).toHaveBeenCalledTimes(1);
     expect(netMock).toHaveBeenCalledWith(PAYLOAD, PAYLOAD_ARGS);
-    expect(fsMock).not.toHaveBeenCalled();
-    expect(combinedMock).not.toHaveBeenCalled();
+    expect(fsMock).toHaveBeenCalledTimes(0);
+    expect(combinedMock).toHaveBeenCalledTimes(0);
     expect(wrap.command).toBe("/usr/bin/unshare");
     expect(wrap.args).toEqual(["-rn", "--", PAYLOAD, ...PAYLOAD_ARGS]);
     expect(wrap.networkMechanism).toBe("unshare");
@@ -95,8 +95,8 @@ describe("requireIsolation — filesystem only", () => {
 
     expect(fsMock).toHaveBeenCalledTimes(1);
     expect(fsMock).toHaveBeenCalledWith(PAYLOAD, PAYLOAD_ARGS);
-    expect(netMock).not.toHaveBeenCalled();
-    expect(combinedMock).not.toHaveBeenCalled();
+    expect(netMock).toHaveBeenCalledTimes(0);
+    expect(combinedMock).toHaveBeenCalledTimes(0);
     expect(wrap.command).toBe("/usr/bin/setpriv");
     expect(wrap.args).toEqual(LANDLOCK_ARGS);
     expect(wrap.fsMechanism).toBe("landlock");
@@ -132,7 +132,7 @@ describe("requireIsolation — both dimensions", () => {
 
       expect(fsMock).toHaveBeenCalledWith(PAYLOAD, PAYLOAD_ARGS);
       expect(netMock).toHaveBeenCalledWith("/usr/bin/setpriv", LANDLOCK_ARGS);
-      expect(combinedMock).not.toHaveBeenCalled();
+      expect(combinedMock).toHaveBeenCalledTimes(0);
       expect(fsMock.mock.invocationCallOrder[0] as number).toBeLessThan(
         netMock.mock.invocationCallOrder[0] as number,
       );
@@ -256,8 +256,8 @@ describe("requireIsolation — both dimensions", () => {
 
       expect(combinedMock).toHaveBeenCalledTimes(1);
       expect(combinedMock).toHaveBeenCalledWith(PAYLOAD, PAYLOAD_ARGS);
-      expect(fsMock).not.toHaveBeenCalled();
-      expect(netMock).not.toHaveBeenCalled();
+      expect(fsMock).toHaveBeenCalledTimes(0);
+      expect(netMock).toHaveBeenCalledTimes(0);
       expect(wrap.command).toBe("/usr/bin/sandbox-exec");
       expect(wrap.args).toEqual([
         "-p",
@@ -278,8 +278,8 @@ describe("requireIsolation — both dimensions", () => {
       await expect(
         requireIsolation(PAYLOAD, PAYLOAD_ARGS, { network: true, fs: true }),
       ).rejects.toMatchObject({ code: ErrorCode.FS_ISOLATION_UNAVAILABLE });
-      expect(netMock).not.toHaveBeenCalled();
-      expect(combinedMock).not.toHaveBeenCalled();
+      expect(netMock).toHaveBeenCalledTimes(0);
+      expect(combinedMock).toHaveBeenCalledTimes(0);
     }));
 });
 
@@ -293,8 +293,8 @@ describe("requireIsolation — no dimension demanded", () => {
     expect(err).toBeInstanceOf(Error);
     expect(err).not.toBeInstanceOf(VaultError);
     expect((err as Error).message).toBe("requireIsolation called with no dimension demanded");
-    expect(netMock).not.toHaveBeenCalled();
-    expect(fsMock).not.toHaveBeenCalled();
-    expect(combinedMock).not.toHaveBeenCalled();
+    expect(netMock).toHaveBeenCalledTimes(0);
+    expect(fsMock).toHaveBeenCalledTimes(0);
+    expect(combinedMock).toHaveBeenCalledTimes(0);
   });
 });

@@ -8,9 +8,9 @@ overrides:
   minimatch: ^11.0.8
 
 patchedDependencies:
-  mongodb@7.9.0:
+  mongodb@^7.9.0:
     hash: a9b66d7ed2951fede497ce0167b063ee616775e014e2487242d4e5efe984ee4b
-    path: patches/mongodb@7.9.0.patch
+    path: patches/mongodb@^7.9.0.patch
 
 importers:
 
@@ -124,7 +124,7 @@ importers:
         specifier: ^13.0.3
         version: 13.1.1
       mongodb:
-        specifier: ^7.9.0
+        specifier: 7.9.0
         version: 7.9.0(patch_hash=a9b66d7ed2951fede497ce0167b063ee616775e014e2487242d4e5efe984ee4b)
       mysql2:
         specifier: ^3.23.1

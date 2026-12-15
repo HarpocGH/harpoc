@@ -59,7 +59,7 @@ describe("McpConnectionRegistry — while it closes", () => {
 
     await expectVaultError(() => registry.acquire("s", factory), ErrorCode.VAULT_LOCKED);
 
-    expect(factory).not.toHaveBeenCalled();
+    expect(factory).toHaveBeenCalledTimes(0);
     held.open();
     await closing;
   });
@@ -93,7 +93,7 @@ describe("McpConnectionRegistry — while it closes", () => {
 
     await expectVaultError(() => registry.acquire("s", factory), ErrorCode.VAULT_LOCKED);
 
-    expect(factory).not.toHaveBeenCalled();
+    expect(factory).toHaveBeenCalledTimes(0);
   });
 
   it("a second closeAll that is still waiting keeps acquire refused when the first ends", async () => {
@@ -115,7 +115,7 @@ describe("McpConnectionRegistry — while it closes", () => {
 
     await expectVaultError(() => registry.acquire("s", factory), ErrorCode.VAULT_LOCKED);
 
-    expect(factory).not.toHaveBeenCalled();
+    expect(factory).toHaveBeenCalledTimes(0);
     second.open();
     await secondClosing;
     await registry.acquire("s", factory);
@@ -135,7 +135,7 @@ describe("McpConnectionRegistry — while it closes", () => {
 
     await expectVaultError(() => registry.acquire("s", factory), ErrorCode.VAULT_LOCKED);
 
-    expect(factory).not.toHaveBeenCalled();
+    expect(factory).toHaveBeenCalledTimes(0);
     held.open();
     await closing;
     const entry = await registry.acquire("s", factory);
@@ -152,7 +152,7 @@ describe("McpConnectionRegistry — while it closes", () => {
 
     await expectVaultError(() => registry.acquire("s", factory), ErrorCode.VAULT_LOCKED);
 
-    expect(factory).not.toHaveBeenCalled();
+    expect(factory).toHaveBeenCalledTimes(0);
   });
 
   it("acquire is refused after killAllSync", async () => {
@@ -162,6 +162,6 @@ describe("McpConnectionRegistry — while it closes", () => {
 
     await expectVaultError(() => registry.acquire("s1", factory), ErrorCode.VAULT_LOCKED);
 
-    expect(factory).not.toHaveBeenCalled();
+    expect(factory).toHaveBeenCalledTimes(0);
   });
 });

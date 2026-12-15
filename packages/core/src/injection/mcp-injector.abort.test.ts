@@ -198,7 +198,7 @@ describe("McpInjector — the use's abort signal", () => {
       );
 
       expect(vi.mocked(validateUrl)).toHaveBeenCalledTimes(2);
-      expect(vi.mocked(undiciFetch)).not.toHaveBeenCalled();
+      expect(vi.mocked(undiciFetch)).toHaveBeenCalledTimes(0);
       expect(requests).toBe(0);
     } finally {
       server.closeAllConnections();

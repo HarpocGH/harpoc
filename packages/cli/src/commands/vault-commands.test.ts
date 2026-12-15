@@ -156,7 +156,7 @@ describe("harpoc init", () => {
   it("creates the vault and its session, prompting twice", async () => {
     answer(PASSWORD, PASSWORD);
     await run(["init"]);
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     expect(spies.errorSpy.mock.calls).toEqual([
       [expect.stringMatching(new RegExp(`^OK: Vault created \\(${UUID_V7.source}\\)$`))],
     ]);
@@ -179,7 +179,7 @@ describe("harpoc init", () => {
       `Error: a vault already exists at ${dbPath()}.\n` +
         `Use 'harpoc unlock' to open it. To start over, delete the vault directory manually.`,
     );
-    expect(mockPromptPassword).not.toHaveBeenCalled();
+    expect(mockPromptPassword).toHaveBeenCalledTimes(0);
     expect(readFileSync(dbPath()).equals(before)).toBe(true);
     expect(readdirSync(vaultDir)).toEqual(entries);
   }, 120_000);
@@ -198,7 +198,7 @@ describe("harpoc init", () => {
 
       await run(["init"]);
 
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
       expect(spies.errorSpy.mock.calls).toEqual([
         [expect.stringMatching(new RegExp(`^OK: Vault created \\(${UUID_V7.source}\\)$`))],
       ]);
@@ -219,7 +219,7 @@ describe("harpoc init", () => {
     expect(spies.errorSpy.mock.calls).toEqual([
       ["Error: [DATABASE_ERROR] Database error: Failed to open database (SQLITE_NOTADB)"],
     ]);
-    expect(mockPromptPassword).not.toHaveBeenCalled();
+    expect(mockPromptPassword).toHaveBeenCalledTimes(0);
     expect(readFileSync(dbPath()).equals(before)).toBe(true);
     expect(readdirSync(vaultDir)).toEqual([VAULT_DB_NAME]);
   });
@@ -235,7 +235,7 @@ describe("harpoc init", () => {
     expect(spies.errorSpy.mock.calls).toEqual([
       ["Error: [DATABASE_ERROR] Database error: Failed to open database (not a vault)"],
     ]);
-    expect(mockPromptPassword).not.toHaveBeenCalled();
+    expect(mockPromptPassword).toHaveBeenCalledTimes(0);
     expect(readFileSync(dbPath()).equals(before)).toBe(true);
     expect(readdirSync(vaultDir)).toEqual([VAULT_DB_NAME]);
   });
@@ -251,7 +251,7 @@ describe("harpoc init", () => {
     expect(spies.errorSpy.mock.calls).toEqual([
       ["Error: [DATABASE_ERROR] Database error: Failed to open database (not a vault)"],
     ]);
-    expect(mockPromptPassword).not.toHaveBeenCalled();
+    expect(mockPromptPassword).toHaveBeenCalledTimes(0);
     expect(readFileSync(dbPath()).equals(before)).toBe(true);
     expect(readdirSync(vaultDir)).toEqual([VAULT_DB_NAME]);
   });
@@ -280,7 +280,7 @@ describe("harpoc unlock", () => {
     expect(existsSync(sessionPath())).toBe(false);
     answer(PASSWORD);
     await run(["unlock"]);
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     expect(spies.errorSpy.mock.calls).toEqual([["OK: Vault unlocked."]]);
     expect(mockPromptPassword.mock.calls).toEqual([[]]);
     expect(existsSync(sessionPath())).toBe(true);
@@ -365,7 +365,7 @@ describe("harpoc lock", () => {
     await unlockedVault();
     expect(existsSync(sessionPath())).toBe(true);
     await run(["lock"]);
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     expect(spies.errorSpy.mock.calls).toEqual([["OK: Vault locked."]]);
     expect(existsSync(sessionPath())).toBe(false);
   }, 120_000);
@@ -373,7 +373,7 @@ describe("harpoc lock", () => {
   it("on a sealed vault it answers that there was no session file", async () => {
     await sealedVault(vaultDir, PASSWORD);
     await run(["lock"]);
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     expect(spies.errorSpy.mock.calls).toEqual([["OK: Vault locked. There was no session file."]]);
     expect(existsSync(dbPath())).toBe(true);
     expect(existsSync(sessionPath())).toBe(false);
@@ -383,7 +383,7 @@ describe("harpoc lock", () => {
     await unlockedVault();
     rewriteSession({ expires_at: Date.now() - 1_000 });
     await run(["lock"]);
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     expect(spies.errorSpy.mock.calls).toEqual([[ERASED]]);
     expect(existsSync(sessionPath())).toBe(false);
 
@@ -401,7 +401,7 @@ describe("harpoc lock", () => {
     await sealedVault(vaultDir, PASSWORD);
     writeFileSync(sessionPath(), "not a session file");
     await run(["lock"]);
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     expect(spies.errorSpy.mock.calls).toEqual([[ERASED]]);
     expect(existsSync(sessionPath())).toBe(false);
   }, 120_000);
@@ -421,7 +421,7 @@ describe("harpoc lock", () => {
         if (keystoreSwitch === undefined) delete process.env.HARPOC_SESSION_KEYSTORE;
         else process.env.HARPOC_SESSION_KEYSTORE = keystoreSwitch;
       }
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
       expect(spies.errorSpy.mock.calls).toEqual([[ERASED]]);
       expect(existsSync(sessionPath())).toBe(false);
     },
@@ -487,7 +487,7 @@ describe("harpoc lock", () => {
           new Promise<string>((resolve) => setTimeout(() => resolve("waiting"), 3_000)),
         ]);
         expect(answered).toBe("answered");
-        expect(spies.exitSpy).not.toHaveBeenCalled();
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
         expect(spies.errorSpy.mock.calls).toEqual([[ERASED]]);
         expect(existsSync(sessionPath())).toBe(false);
       } finally {
@@ -508,7 +508,7 @@ describe("harpoc lock", () => {
     store.setMeta("vault_version", "99.0.0");
     store.close();
     await run(["lock"]);
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     expect(spies.errorSpy.mock.calls).toEqual([
       [
         `Warning: [VAULT_CORRUPTED] Vault corrupted: Vault version 99.0.0 is newer than supported ${VAULT_VERSION}`,
@@ -538,7 +538,7 @@ describe("harpoc lock", () => {
         [`Warning: the session could not be loaded (${named})`],
         ["OK: Vault locked. There was no session file."],
       ]);
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     },
     120_000,
   );
@@ -548,7 +548,7 @@ describe("harpoc lock", () => {
     mkdirSync(vaultDir);
     copyFileSync(session, sessionPath());
     await run(["lock"]);
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     expect(spies.errorSpy.mock.calls).toEqual([[ERASED]]);
     expect(existsSync(sessionPath())).toBe(false);
     expect(readdirSync(vaultDir)).toEqual([]);

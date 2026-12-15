@@ -595,7 +595,7 @@ describe("token permission map", () => {
         expect(spies.errorSpy).toHaveBeenCalledWith(
           expect.stringContaining(`Token lacks permission: ${permission}`),
         );
-        expect(PROBES[call]).not.toHaveBeenCalled();
+        expect(PROBES[call]).toHaveBeenCalledTimes(0);
       });
 
       it("writes the refusal's access.denied row once, under the command's path", async () => {
@@ -614,7 +614,7 @@ describe("token permission map", () => {
         mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: [permission] }));
         await run([...argv, "--token", "jwt-value"]);
         expect(PROBES[call]).toHaveBeenCalled();
-        expect(mockPromptConfirm).not.toHaveBeenCalled();
+        expect(mockPromptConfirm).toHaveBeenCalledTimes(0);
       });
 
       if (resolve !== undefined) {
@@ -666,7 +666,7 @@ describe("token permission map", () => {
         mockPromptConfirm.mockResolvedValueOnce(false);
         await run([...argv, "--token", "jwt-value"]);
         expect(mockPromptConfirm).toHaveBeenCalledTimes(1);
-        expect(PROBES[call]).not.toHaveBeenCalled();
+        expect(PROBES[call]).toHaveBeenCalledTimes(0);
       });
     },
   );

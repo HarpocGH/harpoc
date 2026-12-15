@@ -650,7 +650,7 @@ describe("every checkScope site writes the audited scope denial", () => {
           expect.objectContaining({ principal_id: row.token.sub, interface: "rest" }),
           `${row.method} ${row.path}`,
         );
-        expect(mocks.engine.auditScopeRefusal).not.toHaveBeenCalled();
+        expect(mocks.engine.auditScopeRefusal).toHaveBeenCalledTimes(0);
       } else {
         expect(mocks.engine.auditScopeRefusal).toHaveBeenCalledTimes(1);
         expect(mocks.engine.auditScopeRefusal).toHaveBeenCalledWith(
@@ -658,10 +658,10 @@ describe("every checkScope site writes the audited scope denial", () => {
           `${row.method} ${row.path}`,
           row.reason,
         );
-        expect(mocks.engine.auditGovernanceRefusal).not.toHaveBeenCalled();
+        expect(mocks.engine.auditGovernanceRefusal).toHaveBeenCalledTimes(0);
       }
       for (const fn of row.untouched(mocks)) {
-        expect(fn).not.toHaveBeenCalled();
+        expect(fn).toHaveBeenCalledTimes(0);
       }
     },
   );

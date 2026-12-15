@@ -71,7 +71,7 @@ describe("requireNetworkIsolation", () => {
       expectIsolationUnavailable(err, "unshare not found");
       return true;
     });
-    expect(runProbe).not.toHaveBeenCalled();
+    expect(runProbe).toHaveBeenCalledTimes(0);
   });
 
   it("refuses on linux when the userns capability probe fails and no bwrap is pinned", async () => {
@@ -246,8 +246,8 @@ describe("requireNetworkIsolation", () => {
       expectIsolationUnavailable(err, "unsupported platform: win32");
       return true;
     });
-    expect(probeBinary).not.toHaveBeenCalled();
-    expect(runProbe).not.toHaveBeenCalled();
+    expect(probeBinary).toHaveBeenCalledTimes(0);
+    expect(runProbe).toHaveBeenCalledTimes(0);
   });
 
   it("probes exactly once across concurrent and sequential calls (cached)", async () => {

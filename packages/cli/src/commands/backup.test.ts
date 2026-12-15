@@ -89,8 +89,8 @@ describe("harpoc backup <file>", () => {
     );
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(spies.errorSpy.mock.calls).toEqual([[`OK: Backup written to ${target}`]]);
-    expect(spies.logSpy).not.toHaveBeenCalled();
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.logSpy).toHaveBeenCalledTimes(0);
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
   });
 
   it("--json prints the copy's path as backup_file", async () => {
@@ -100,8 +100,8 @@ describe("harpoc backup <file>", () => {
       [target, { signal: expect.any(AbortSignal) }],
     ]);
     expect(spies.logSpy.mock.calls).toEqual([[JSON.stringify({ backup_file: target }, null, 2)]]);
-    expect(spies.errorSpy).not.toHaveBeenCalled();
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.errorSpy).toHaveBeenCalledTimes(0);
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
   });
 
   const refusals = [
@@ -126,9 +126,9 @@ describe("harpoc backup <file>", () => {
     await expect(run(args())).rejects.toThrow("process.exit");
     expect(spies.exitSpy.mock.calls).toEqual([[1]]);
     expect(spies.errorSpy.mock.calls).toEqual([[`Error: [INVALID_INPUT] ${message()}`]]);
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(mockAssertOwnerOnlyDir).not.toHaveBeenCalled();
-    expect(mockEngine.backupToFile).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockAssertOwnerOnlyDir).toHaveBeenCalledTimes(0);
+    expect(mockEngine.backupToFile).toHaveBeenCalledTimes(0);
   });
 
   it.each(refusals)(
@@ -139,9 +139,9 @@ describe("harpoc backup <file>", () => {
       expect(spies.errorSpy.mock.calls).toEqual([
         [JSON.stringify({ error: "INVALID_INPUT", message: message() })],
       ]);
-      expect(spies.logSpy).not.toHaveBeenCalled();
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
-      expect(mockEngine.backupToFile).not.toHaveBeenCalled();
+      expect(spies.logSpy).toHaveBeenCalledTimes(0);
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+      expect(mockEngine.backupToFile).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -155,14 +155,14 @@ describe("harpoc backup <file>", () => {
         "Error: [INVALID_INPUT] <file>: vault-copy.db exists; a backup is written to a new file only",
       ],
     ]);
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("backup -- -name is the dash refusal", async () => {
     await expect(run(["--", "-name"])).rejects.toThrow("process.exit");
     expect(spies.exitSpy.mock.calls).toEqual([[1]]);
     expect(spies.errorSpy.mock.calls).toEqual([[`Error: [INVALID_INPUT] ${FLAG_AS_PATH}`]]);
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("a locked vault is VAULT_LOCKED and no file", async () => {
@@ -173,7 +173,7 @@ describe("harpoc backup <file>", () => {
     expect(spies.errorSpy.mock.calls).toEqual([
       ["Error: Vault is locked. Run 'harpoc unlock' first."],
     ]);
-    expect(mockEngine.backupToFile).not.toHaveBeenCalled();
+    expect(mockEngine.backupToFile).toHaveBeenCalledTimes(0);
     expect(existsSync(target)).toBe(false);
   });
 
@@ -207,8 +207,8 @@ describe("harpoc backup <file>", () => {
       expect(handed?.aborted).toBe(true);
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(ended).toBe(false);
-      expect(mockEngine.destroy).not.toHaveBeenCalled();
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(mockEngine.destroy).toHaveBeenCalledTimes(0);
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
 
       answer(VaultError.databaseError("backup did not finish"));
       await expect(running).rejects.toThrow("process.exit");
@@ -250,7 +250,7 @@ describe("harpoc backup <file>", () => {
           `Error: [INVALID_INPUT] <file>: the access list grants ${USERS} 0x00120089; only this process's account, SYSTEM and Administrators may hold a grant: ${dir}`,
         ],
       ]);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       expect(existsSync(target)).toBe(false);
     },
   );
@@ -271,7 +271,7 @@ describe("harpoc backup <file>", () => {
       expect(mockAssertOwnerOnlyDir.mock.calls).toEqual([[closed, "<file>"]]);
       expect(spies.exitSpy.mock.calls).toEqual([[1]]);
       expect(spies.errorSpy.mock.calls).toEqual([[`Error: [INVALID_INPUT] ${CHANGEABLE}`]]);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       expect(existsSync(join(closed, "vault-copy.db"))).toBe(false);
     },
   );
@@ -299,7 +299,7 @@ describe("harpoc backup <file>", () => {
           `Error: [INVALID_INPUT] <file>: the access list grants ${USERS} 0x00120089; only this process's account, SYSTEM and Administrators may hold a grant: ${shared}`,
         ],
       ]);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       expect(existsSync(join(shared, "vault-copy.db"))).toBe(false);
     },
   );
@@ -320,9 +320,9 @@ describe("harpoc backup <file>", () => {
           `Error: [INVALID_INPUT] <file>: the path is a symbolic link or junction, not a directory: ${link}`,
         ],
       ]);
-      expect(mockIsHeldPath).not.toHaveBeenCalled();
-      expect(mockAssertOwnerOnlyDir).not.toHaveBeenCalled();
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(mockIsHeldPath).toHaveBeenCalledTimes(0);
+      expect(mockAssertOwnerOnlyDir).toHaveBeenCalledTimes(0);
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -350,7 +350,7 @@ describe("harpoc backup <file>", () => {
           `Error: [INVALID_INPUT] <file>: the access list grants ${USERS} 0x00120089; only this process's account, SYSTEM and Administrators may hold a grant: ${dir}`,
         ],
       ]);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       expect(existsSync(target)).toBe(false);
     },
   );
@@ -364,8 +364,8 @@ describe("harpoc backup <file>", () => {
       await expect(run([target])).rejects.toThrow("process.exit");
       expect(spies.exitSpy.mock.calls).toEqual([[1]]);
       expect(spies.errorSpy.mock.calls).toEqual([[`Error: [INVALID_INPUT] ${CHANGEABLE}`]]);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
-      expect(mockEngine.backupToFile).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+      expect(mockEngine.backupToFile).toHaveBeenCalledTimes(0);
       expect(existsSync(target)).toBe(false);
     },
   );
@@ -381,7 +381,7 @@ describe("harpoc backup <file>", () => {
       expect(spies.errorSpy.mock.calls).toEqual([
         [JSON.stringify({ error: "INVALID_INPUT", message: CHANGEABLE })],
       ]);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -395,12 +395,12 @@ describe("harpoc backup <file>", () => {
 
       await run([target]);
 
-      expect(mockAssertOwnerOnlyDir).not.toHaveBeenCalled();
+      expect(mockAssertOwnerOnlyDir).toHaveBeenCalledTimes(0);
       expect(mockEngine.backupToFile.mock.calls).toEqual([
         [target, { signal: expect.any(AbortSignal) }],
       ]);
       expect(spies.errorSpy.mock.calls).toEqual([[`OK: Backup written to ${target}`]]);
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -422,7 +422,7 @@ describe("harpoc backup <file>", () => {
       expect(spies.errorSpy.mock.calls).toEqual([
         [`OK: Backup written to ${join(real, "vault-copy.db")}`],
       ]);
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -439,7 +439,7 @@ describe("harpoc backup <file>", () => {
       await expect(run([join(link, "vault-copy.db")])).rejects.toThrow("process.exit");
       expect(spies.exitSpy.mock.calls).toEqual([[1]]);
       expect(spies.errorSpy.mock.calls).toEqual([[`Error: [INVALID_INPUT] ${CHANGEABLE}`]]);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -457,7 +457,7 @@ describe("harpoc backup <file>", () => {
         expect(spies.errorSpy.mock.calls).toEqual([
           [`Error: [INVALID_INPUT] <file>: cannot check ${file} (is its directory searchable?)`],
         ]);
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       } finally {
         chmodSync(locked, 0o700);
       }

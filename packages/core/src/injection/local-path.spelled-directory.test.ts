@@ -55,7 +55,7 @@ describe("resolveSpelledDirectory: which answers of the system count as a step t
       const fs = scripted({ realpath: code, lstat: "ENOENT" });
       expect(await resolveSpelledDirectory(SPELLED, fs)).toBeNull();
       expect(fs.realpath.mock.calls).toEqual([[SPELLED]]);
-      expect(fs.lstat).not.toHaveBeenCalled();
+      expect(fs.lstat).toHaveBeenCalledTimes(0);
     },
   );
 

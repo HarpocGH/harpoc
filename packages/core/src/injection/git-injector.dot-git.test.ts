@@ -22,6 +22,7 @@ import {
   inProcessDirectory,
   isNetwork,
   OK_STEP,
+  repository as repositoryTree,
 } from "./__fixtures__/git-suite.js";
 import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
@@ -164,15 +165,6 @@ describe.skipIf(GIT === null)(
       );
     }
 
-    /** A work tree whose `.git` has a git directory's shape: `HEAD`, `objects`, `refs`. */
-    function repository(): string {
-      const tree = join(root, "tree");
-      mkdirSync(join(tree, ".git", "objects"), { recursive: true });
-      mkdirSync(join(tree, ".git", "refs"));
-      writeFileSync(join(tree, ".git", "HEAD"), "ref: refs/heads/main\n");
-      return tree;
-    }
-
     /** spawnCaptured answers by argv: the read of the ref storage as absent, the probe, a pull's top level, the push's HEAD, the fetch's remote; every other step succeeds. */
     function script(tree: string = join(root, "tree")): void {
       const gitDir = join(tree, ".git");
@@ -200,7 +192,7 @@ describe.skipIf(GIT === null)(
 
     /** `<root>/alias`, a link into the repository's `.git`: a junction on win32, which needs no privilege. */
     function alias(): string {
-      const modules = join(repository(), ".git", "modules");
+      const modules = join(repositoryTree(join(root, "tree")), ".git", "modules");
       mkdirSync(modules);
       const link = join(root, "alias");
       symlinkSync(modules, link, WIN32 ? "junction" : "dir");
@@ -236,7 +228,7 @@ describe.skipIf(GIT === null)(
         );
         expect(err.message).toBe(DOT_GIT_SEGMENT);
         expect(log.mock.calls).toEqual([[failedRow(operation, "INVALID_GIT_CONFIG")]]);
-        expect(spawnMock).not.toHaveBeenCalled();
+        expect(spawnMock).toHaveBeenCalledTimes(0);
         expect(entries(root)).toEqual(before);
       },
     );
@@ -254,7 +246,7 @@ describe.skipIf(GIT === null)(
         expect(log.mock.calls).toEqual([
           [failedRow("pull", "INVALID_GIT_CONFIG", { host: SSH_HOST })],
         ]);
-        expect(spawnMock).not.toHaveBeenCalled();
+        expect(spawnMock).toHaveBeenCalledTimes(0);
         expect(entries(root)).toEqual(before);
       },
     );
@@ -269,7 +261,7 @@ describe.skipIf(GIT === null)(
         );
         expect(err.message).toBe("working_directory names a network share");
         expect(log.mock.calls).toEqual([[failedRow(operation, "INVALID_GIT_CONFIG")]]);
-        expect(spawnMock).not.toHaveBeenCalled();
+        expect(spawnMock).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -287,7 +279,7 @@ describe.skipIf(GIT === null)(
         );
         expect(err.message).toBe("working_directory must not hold a .. segment");
         expect(log.mock.calls).toEqual([[failedRow(operation, "INVALID_GIT_CONFIG")]]);
-        expect(spawnMock).not.toHaveBeenCalled();
+        expect(spawnMock).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -306,7 +298,7 @@ describe.skipIf(GIT === null)(
         );
         expect(err.message).toBe(PROTECTED);
         expect(log.mock.calls).toEqual([[failedRow(operation, "LOCAL_PATH_NOT_ALLOWED")]]);
-        expect(spawnMock).not.toHaveBeenCalled();
+        expect(spawnMock).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -321,7 +313,7 @@ describe.skipIf(GIT === null)(
         );
         expect(err.message).toBe(PROTECTED);
         expect(log.mock.calls).toEqual([[failedRow("clone", "LOCAL_PATH_NOT_ALLOWED")]]);
-        expect(spawnMock).not.toHaveBeenCalled();
+        expect(spawnMock).toHaveBeenCalledTimes(0);
         expect(existsSync(destination)).toBe(false);
       },
     );
@@ -363,7 +355,7 @@ describe.skipIf(GIT === null)(
       );
       expect(err.message).toBe(message);
       expect(log.mock.calls).toEqual([[failedRow("clone", "INVALID_GIT_CONFIG", over)]]);
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(spawnMock).toHaveBeenCalledTimes(0);
     }
 
     async function expectCloneReachesTheNetwork(repository: string): Promise<void> {
@@ -421,7 +413,7 @@ describe.skipIf(GIT === null)(
         );
         expect(err.message).toBe(PROTECTED);
         expect(log.mock.calls).toEqual([[failedRow("clone", "LOCAL_PATH_NOT_ALLOWED")]]);
-        expect(spawnMock).not.toHaveBeenCalled();
+        expect(spawnMock).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -442,7 +434,7 @@ describe.skipIf(GIT === null)(
           );
           expect(err.message).toBe(PROTECTED);
           expect(log.mock.calls).toEqual([[failedRow("clone", "LOCAL_PATH_NOT_ALLOWED")]]);
-          expect(spawnMock).not.toHaveBeenCalled();
+          expect(spawnMock).toHaveBeenCalledTimes(0);
         });
       },
     );
@@ -455,7 +447,7 @@ describe.skipIf(GIT === null)(
       );
       expect(err.message).toBe(PROTECTED);
       expect(log.mock.calls).toEqual([[failedRow("clone", "LOCAL_PATH_NOT_ALLOWED")]]);
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(spawnMock).toHaveBeenCalledTimes(0);
     }
 
     it("a clone without working_directory whose process directory cannot be read is refused with the floor's refusal, without a floor", async () => {
@@ -484,7 +476,7 @@ describe.skipIf(GIT === null)(
     )(
       "a process directory with a .git name leaves a %s that names its directory untouched, %s",
       async (operation, _label, floor) => {
-        const tree = repository();
+        const tree = repositoryTree(join(root, "tree"));
         script(tree);
         await inProcessDirectory(processDirectoryWithADotGitName(), async () => {
           const result = await use(operation, tree, floor());
@@ -506,7 +498,7 @@ describe.skipIf(GIT === null)(
       expect(log.mock.calls).toEqual([
         [failedRow("pull", "GIT_OPERATION_FAILED", { git_version: "2.31.9" })],
       ]);
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(spawnMock).toHaveBeenCalledTimes(0);
     });
   },
 );

@@ -235,7 +235,7 @@ describe.skipIf(!CAN_SET_DEFAULT_CA)(
       expect(reply.status).toBe(200);
       expect(reply.body).toBe(FIRST_CHUNK);
       expect(reply.complete).toBe(false);
-      expect(double.resolveForProxy).not.toHaveBeenCalled();
+      expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
       expect(reportedAs()).toEqual([[ErrorCode.PROXY_UPSTREAM_FAILED, 502]]);
       expect(named).toEqual([
         { operation: `GET ${upstream.origin}`, principal: "agent-a", tokenless: false },
@@ -243,7 +243,7 @@ describe.skipIf(!CAN_SET_DEFAULT_CA)(
       expect(double.auditProxyPass.mock.calls).toEqual([
         [expect.objectContaining({ principal_id: "agent-a" }), `GET ${upstream.origin}`, undefined],
       ]);
-      expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+      expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
     });
   },
 );

@@ -17,6 +17,8 @@ import { startGitSmartHttp, startRecorder } from "./__fixtures__/git-smart-http.
 import type { Listener } from "./__fixtures__/git-smart-http.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
+import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
+import { printed } from "./__fixtures__/git-suite.js";
 import { GitInjector } from "./git-injector.js";
 import { expectAbsent, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
@@ -58,6 +60,7 @@ describeGit(
     let seed: string;
     let wt: string;
     let vaultTemp: string;
+    let saved: { TMPDIR?: string; TMP?: string; TEMP?: string } | undefined;
     let server: Listener;
     let recorder: Listener;
     let repoUrl: string;
@@ -69,12 +72,7 @@ describeGit(
       "GIT_CONFIG_GLOBAL",
       "HOME",
       "USERPROFILE",
-      "TMPDIR",
-      "TMP",
-      "TEMP",
     ];
-
-    const fwd = (p: string) => p.replace(/\\/g, "/");
 
     function git(cwd: string, ...args: string[]): string {
       return execFileSync(GIT as string, args, { cwd, env: gitEnv, encoding: "utf8" });
@@ -84,13 +82,13 @@ describeGit(
       const script = join(bin, `${name}.sh`);
       const tail =
         mode === "stdin"
-          ? `cat > "${fwd(marks)}/${name}.$$.stdin"\n`
+          ? `cat > "${printed(marks)}/${name}.$$.stdin"\n`
           : mode === "passthrough"
             ? "cat\n"
             : "";
-      writeFileSync(script, `#!/bin/sh\nenv > "${fwd(marks)}/${name}.$$.env"\n${tail}exit 0\n`);
+      writeFileSync(script, `#!/bin/sh\nenv > "${printed(marks)}/${name}.$$.env"\n${tail}exit 0\n`);
       chmodSync(script, 0o755);
-      return fwd(script);
+      return printed(script);
     }
 
     function ran(): string[] {
@@ -191,9 +189,7 @@ describeGit(
     beforeEach(() => {
       for (const f of readdirSync(marks)) rmSync(join(marks, f));
       vaultTemp = mkdtempSync(join(root, "vault-tmp-"));
-      process.env.TMPDIR = vaultTemp;
-      process.env.TMP = vaultTemp;
-      process.env.TEMP = vaultTemp;
+      saved = overrideTempEnv(vaultTemp);
       wt = join(root, `wt-${String(Date.now())}-${String(Math.random()).slice(2, 8)}`);
       git(root, "clone", "-q", bare, wt);
       git(wt, "checkout", "-q", "main");
@@ -208,10 +204,9 @@ describeGit(
     });
 
     afterEach(() => {
-      for (const key of ["TMPDIR", "TMP", "TEMP"]) {
-        const value = savedEnv[key];
-        if (value === undefined) Reflect.deleteProperty(process.env, key);
-        else process.env[key] = value;
+      if (saved !== undefined) {
+        restoreTempEnv(saved);
+        saved = undefined;
       }
       expect(readdirSync(vaultTemp)).toEqual([]);
     });
@@ -243,7 +238,7 @@ describeGit(
             "[credential]",
             `\thelper = !${marker("treehelper", "stdin")}`,
             "[include]",
-            `\tpath = ${fwd(included)}`,
+            `\tpath = ${printed(included)}`,
             '[filter "evil"]',
             `\tsmudge = ${marker("smudge", "passthrough")}`,
             "\tclean = cat",

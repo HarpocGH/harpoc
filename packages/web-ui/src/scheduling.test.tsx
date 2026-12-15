@@ -30,7 +30,7 @@ describe("the suite's scheduling environment (vitest-setup.ts)", () => {
     release(7);
     await screen.findByText("7");
     expect(seen).toEqual([7]);
-    expect(raf).not.toHaveBeenCalled();
+    expect(raf).toHaveBeenCalledTimes(0);
   });
 
   it("gives every async query and waitFor a 4 s budget", () => {

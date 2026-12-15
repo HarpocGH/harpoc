@@ -295,7 +295,7 @@ describe("secret render set", () => {
     );
     expect(spies.errorSpy.mock.calls).toEqual([[line]]);
     expect(spies.exitSpy.mock.calls).toEqual([[1]]);
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it.each<[string, () => string, (path: string) => string]>([
@@ -333,7 +333,7 @@ describe("secret render set", () => {
     const path = make();
     await expect(run(setArgs(path))).rejects.toThrow("process.exit");
     expect(spies.errorSpy.mock.calls).toEqual([[`Error: [INVALID_INPUT] ${message(path)}`]]);
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("the template's bytes reach the entry unchanged", async () => {
@@ -381,7 +381,7 @@ describe("secret render remove", () => {
     expect(spies.errorSpy.mock.calls).toEqual([
       ["Error: [INVALID_INPUT] --entry: the secret's policy holds no render entry of that name"],
     ]);
-    expect(mockEngine.setInjectionPolicy).not.toHaveBeenCalled();
+    expect(mockEngine.setInjectionPolicy).toHaveBeenCalledTimes(0);
   });
 
   it("--entry is judged before the vault opens, as approve and revoke judge it", async () => {
@@ -389,7 +389,7 @@ describe("secret render remove", () => {
     expect(spies.errorSpy.mock.calls).toEqual([
       ["Error: [SCHEMA_VALIDATION_ERROR] entry: Invalid name format"],
     ]);
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -498,7 +498,7 @@ describe("secret render approve", () => {
     await run(APPROVE);
     expect(spies.errorSpy).toHaveBeenLastCalledWith("Aborted.");
     expect(mockEngine.getInjectionPolicy.mock.calls).toEqual([["secret://key", undefined]]);
-    expect(mockEngine.setInjectionPolicy).not.toHaveBeenCalled();
+    expect(mockEngine.setInjectionPolicy).toHaveBeenCalledTimes(0);
   });
 
   it("--digest approves without showing the key's entry, the key read under the caller's grant first", async () => {
@@ -508,7 +508,7 @@ describe("secret render approve", () => {
       ["secret://key", undefined],
       ["secret://slot", undefined],
     ]);
-    expect(mockPromptConfirm).not.toHaveBeenCalled();
+    expect(mockPromptConfirm).toHaveBeenCalledTimes(0);
     expect(writtenPolicies()).toEqual([withApprovals(APPROVAL)]);
     expect(spies.errorSpy.mock.calls).toEqual([
       [`key: ${KEY_ID}`],
@@ -531,7 +531,7 @@ describe("secret render approve", () => {
       ENV_DIGEST,
       "--confirm",
     ]);
-    expect(resolveSecretId).not.toHaveBeenCalled();
+    expect(resolveSecretId).toHaveBeenCalledTimes(0);
     expect(mockEngine.getInjectionPolicy.mock.calls).toEqual([["secret://slot", undefined]]);
     expect(writtenPolicies()).toEqual([withApprovals(APPROVAL)]);
   });
@@ -584,7 +584,7 @@ describe("secret render approve", () => {
   ])("the approval's options are judged before the vault opens: %s", async (_case, args, line) => {
     await expect(run(args)).rejects.toThrow("process.exit");
     expect(spies.errorSpy.mock.calls).toEqual([[line]]);
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("an entry the key's policy does not hold is refused, nothing written", async () => {
@@ -593,8 +593,8 @@ describe("secret render approve", () => {
     expect(spies.errorSpy.mock.calls).toEqual([
       ["Error: [INVALID_INPUT] --entry: the key's policy holds no render entry of that name"],
     ]);
-    expect(mockPromptConfirm).not.toHaveBeenCalled();
-    expect(mockEngine.setInjectionPolicy).not.toHaveBeenCalled();
+    expect(mockPromptConfirm).toHaveBeenCalledTimes(0);
+    expect(mockEngine.setInjectionPolicy).toHaveBeenCalledTimes(0);
   });
 
   describe.each<[string, string[]]>([
@@ -623,8 +623,8 @@ describe("secret render approve", () => {
       );
       expect(spies.errorSpy.mock.calls).toEqual([[KEY_UNREAD_LINE]]);
       expect(mockEngine.getInjectionPolicy.mock.calls).toEqual([["secret://key", TOKEN_CALLER]]);
-      expect(resolveSecretId).not.toHaveBeenCalled();
-      expect(mockEngine.setInjectionPolicy).not.toHaveBeenCalled();
+      expect(resolveSecretId).toHaveBeenCalledTimes(0);
+      expect(mockEngine.setInjectionPolicy).toHaveBeenCalledTimes(0);
     });
   });
 
@@ -653,8 +653,8 @@ describe("secret render approve", () => {
         "project",
       ],
     ]);
-    expect(mockEngine.getInjectionPolicy).not.toHaveBeenCalled();
-    expect(mockEngine.setInjectionPolicy).not.toHaveBeenCalled();
+    expect(mockEngine.getInjectionPolicy).toHaveBeenCalledTimes(0);
+    expect(mockEngine.setInjectionPolicy).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -690,7 +690,7 @@ describe("secret render revoke", () => {
     expect(spies.errorSpy.mock.calls).toEqual([
       ["Error: [INVALID_INPUT] the secret's policy holds no approval of that key's entry"],
     ]);
-    expect(mockEngine.setInjectionPolicy).not.toHaveBeenCalled();
+    expect(mockEngine.setInjectionPolicy).toHaveBeenCalledTimes(0);
   });
 
   it("--key resolves the key's id only after the key's read under the caller's grant", async () => {
@@ -716,14 +716,14 @@ describe("secret render revoke", () => {
     await expect(run([...REVOKE, "--token", "jwt-value"])).rejects.toThrow("process.exit");
     expect(spies.errorSpy.mock.calls).toEqual([[KEY_UNREAD_LINE]]);
     expect(mockEngine.getInjectionPolicy.mock.calls).toEqual([["secret://key", TOKEN_CALLER]]);
-    expect(resolveSecretId).not.toHaveBeenCalled();
-    expect(mockEngine.setInjectionPolicy).not.toHaveBeenCalled();
+    expect(resolveSecretId).toHaveBeenCalledTimes(0);
+    expect(mockEngine.setInjectionPolicy).toHaveBeenCalledTimes(0);
   });
 
   it("--key-id removes the approval without a read of the key", async () => {
     storePolicies({ "secret://slot": withApprovals(OTHER_APPROVAL, APPROVAL) });
     await run(["revoke", "secret://slot", "--key-id", KEY_ID, "--entry", "env"]);
-    expect(resolveSecretId).not.toHaveBeenCalled();
+    expect(resolveSecretId).toHaveBeenCalledTimes(0);
     expect(mockEngine.getInjectionPolicy.mock.calls).toEqual([["secret://slot", undefined]]);
     expect(writtenPolicies()).toEqual([withApprovals(OTHER_APPROVAL)]);
   });
@@ -753,8 +753,8 @@ describe("secret render revoke", () => {
         "project",
       ],
     ]);
-    expect(resolveSecretId).not.toHaveBeenCalled();
-    expect(mockEngine.setInjectionPolicy).not.toHaveBeenCalled();
+    expect(resolveSecretId).toHaveBeenCalledTimes(0);
+    expect(mockEngine.setInjectionPolicy).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -801,7 +801,7 @@ describe("secret render list", () => {
     storePolicies({ "secret://k": STORED });
     await run(["list", "secret://k"]);
     expect(spies.stdout()).toBe(JSON.stringify({ entries: [], approvals: [] }, null, 2));
-    expect(resolveSecretId).not.toHaveBeenCalled();
+    expect(resolveSecretId).toHaveBeenCalledTimes(0);
   });
 
   it("list writes a path's space separator as a JSON escape", async () => {
@@ -820,8 +820,8 @@ describe("secret render list", () => {
     storePolicies({ "secret://k": withEntries(B, ENV_ENTRY) });
     await run(["list", "secret://k", "--template", "env"]);
     expect(stdoutWrite.mock.calls).toEqual([[ENV_TEMPLATE]]);
-    expect(spies.logSpy).not.toHaveBeenCalled();
-    expect(resolveSecretId).not.toHaveBeenCalled();
+    expect(spies.logSpy).toHaveBeenCalledTimes(0);
+    expect(resolveSecretId).toHaveBeenCalledTimes(0);
 
     await expect(run(["list", "secret://k", "--template", "api"])).rejects.toThrow("process.exit");
     expect(spies.errorSpy.mock.calls).toEqual([
@@ -834,7 +834,7 @@ describe("secret render list", () => {
     expect(spies.errorSpy.mock.calls).toEqual([
       ["Error: [INVALID_INPUT] --template: Invalid name format"],
     ]);
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   describe("the stale mark", () => {
@@ -878,7 +878,7 @@ describe("secret render list", () => {
     it("without --key nothing is marked and no read of the key happens", async () => {
       await run(["list", "secret://slot"]);
       expect(mockEngine.getInjectionPolicy.mock.calls).toEqual([["secret://slot", undefined]]);
-      expect(resolveSecretId).not.toHaveBeenCalled();
+      expect(resolveSecretId).toHaveBeenCalledTimes(0);
       expect(spies.stdout()).toBe(
         JSON.stringify({ entries: [], approvals: [CURRENT, CHANGED, GONE, OTHER_KEY] }, null, 2),
       );
@@ -899,7 +899,7 @@ describe("secret render list", () => {
           "project",
         ],
       ]);
-      expect(mockEngine.getInjectionPolicy).not.toHaveBeenCalled();
+      expect(mockEngine.getInjectionPolicy).toHaveBeenCalledTimes(0);
     });
 
     it.each<[string, string[], string]>([
@@ -916,7 +916,7 @@ describe("secret render list", () => {
     ])("--key is judged before the vault opens: %s", async (_case, args, line) => {
       await expect(run(args)).rejects.toThrow("process.exit");
       expect(spies.errorSpy.mock.calls).toEqual([[line]]);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     });
   });
 });
@@ -956,7 +956,7 @@ describe("a stored template with an over-long slot", () => {
       [`Error: [SCHEMA_VALIDATION_ERROR] render.entries.0.template: ${TEMPLATE_TEXT}`],
     ]);
     expect(spies.exitSpy.mock.calls).toEqual([[1]]);
-    expect(mockEngine.setInjectionPolicy).not.toHaveBeenCalled();
+    expect(mockEngine.setInjectionPolicy).toHaveBeenCalledTimes(0);
   });
 
   it("remove removes it", async () => {

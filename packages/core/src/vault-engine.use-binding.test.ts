@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallerContext, UseSecretAction } from "@harpoc/shared";
 import { agentSocketCaller, AuditEventType, ErrorCode, SecretType } from "@harpoc/shared";
 import { allZero, expectVaultError } from "@harpoc/test-utils";
-import { registerAgents, retainDecryptedValues } from "./__fixtures__/engine-seams.js";
+import { makeApiKey, registerAgents, retainDecryptedValues } from "./__fixtures__/engine-seams.js";
 import {
   buildUserauthRequest,
   fixtureKnownHostsLine,
@@ -74,18 +74,9 @@ afterEach(async () => {
   rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-async function storeSecret(name: string, value: string): Promise<string> {
-  await engine.createSecret({
-    name,
-    type: SecretType.API_KEY,
-    value: new Uint8Array(Buffer.from(value)),
-  });
-  return engine.resolveSecretId(`secret://${name}`);
-}
-
 /** `secret://k`, allowlisted for api.example.com, opted in to the proxy, `use` granted to alice. */
 async function storeAllowlisted(): Promise<string> {
-  const id = await storeSecret("k", VALUE);
+  const id = await makeApiKey(engine, "k", VALUE);
   await engine.setInjectionPolicy(HANDLE, {
     url_allowlist: ["https://api.example.com/*"],
     proxy: true,
@@ -100,7 +91,7 @@ async function storeAllowlisted(): Promise<string> {
 
 /** The fixture key served on the consumer's socket for github.test, its public half derived by a listing. */
 async function storeServedKey(fixture = "ed25519_openssh"): Promise<string> {
-  const id = await storeSecret(KEY_NAME, readSshFixture(fixture));
+  const id = await makeApiKey(engine, KEY_NAME, readSshFixture(fixture));
   await engine.setInjectionPolicy(KEY_HANDLE, {
     host_allowlist: ["github.test"],
     ssh_agent_socket: true,
@@ -186,7 +177,7 @@ describe("useSecret — the decrypt bound to the secret the call judged", () => 
 
     await expectVaultError(() => engine.useSecret(HANDLE, HTTP_GET), ErrorCode.SECRET_REVOKED);
 
-    expect(injector).not.toHaveBeenCalled();
+    expect(injector).toHaveBeenCalledTimes(0);
     expect(useRows()).toStrictEqual([{ secret_id: judged, success: false, detail: refused }]);
     expect(retained).toHaveLength(1);
     expect(retained.every(allZero)).toBe(true);
@@ -198,7 +189,7 @@ describe("useSecret — the decrypt bound to the secret the call judged", () => 
 
     await expectVaultError(() => engine.useSecret(HANDLE, HTTP_GET), ErrorCode.SECRET_REVOKED);
 
-    expect(injector).not.toHaveBeenCalled();
+    expect(injector).toHaveBeenCalledTimes(0);
     expect(useRows()).toStrictEqual([{ secret_id: judged, success: false, detail: refused }]);
   });
 });

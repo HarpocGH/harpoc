@@ -4,12 +4,17 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { vi } from "vitest";
 import type { CallerContext, Permission, PrincipalType } from "@harpoc/shared";
-import { AuditEventType, ErrorCode, SecretType } from "@harpoc/shared";
+import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import type { DecryptedAuditEvent } from "./audit/audit-query.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
-import { nonReadAuditCount, registerAgents, storeOf } from "./__fixtures__/engine-seams.js";
+import {
+  makeProjectSecret,
+  nonReadAuditCount,
+  registerAgents,
+  storeOf,
+} from "./__fixtures__/engine-seams.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
 /**
@@ -49,15 +54,8 @@ function agent(id: string, project?: string): CallerContext {
   return caller;
 }
 
-async function makeSecret(name: string, project?: string): Promise<string> {
-  await engine.createSecret({
-    name,
-    type: SecretType.API_KEY,
-    project,
-    value: new Uint8Array(VALUE),
-  });
-  return engine.resolveSecretId(project ? `secret://${project}/${name}` : `secret://${name}`);
-}
+const makeSecret = (name: string, project?: string): Promise<string> =>
+  makeProjectSecret(engine, VALUE, name, project);
 
 function grant(
   secretId: string,

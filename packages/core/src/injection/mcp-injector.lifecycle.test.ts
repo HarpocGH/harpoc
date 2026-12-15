@@ -296,7 +296,7 @@ describe("McpConnectionRegistry — connect racing a seal", () => {
 
     expect(entry.state).toBe("ready");
     expect(reg.get("secret-1")).toBe(entry);
-    expect(killSync).not.toHaveBeenCalled();
+    expect(killSync).toHaveBeenCalledTimes(0);
   });
 });
 

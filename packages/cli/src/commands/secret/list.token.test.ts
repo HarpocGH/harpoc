@@ -74,7 +74,7 @@ describe("secret list — token path", () => {
       "process.exit",
     );
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("[ACCESS_DENIED]"));
-    expect(mockEngine.listSecrets).not.toHaveBeenCalled();
+    expect(mockEngine.listSecrets).toHaveBeenCalledTimes(0);
   });
 
   it("the cross-project refusal writes its access.denied row through the engine, its message unchanged", async () => {
@@ -103,7 +103,7 @@ describe("secret list — token path", () => {
   it('tokenless --project "" keeps its fail-closed empty filter (no normalization)', async () => {
     mockEngine.listSecrets.mockReturnValue([]);
     await run(["--project", ""]);
-    expect(mockEngine.verifyToken).not.toHaveBeenCalled();
+    expect(mockEngine.verifyToken).toHaveBeenCalledTimes(0);
     expect(mockEngine.listSecrets).toHaveBeenCalledWith("", undefined);
   });
 

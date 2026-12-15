@@ -66,6 +66,7 @@ const MODES_CREDENTIAL = "modes-user:modes-wire-credential";
 const HTTP_BODY_CREDENTIAL = "http-body-credential";
 const PRE_ROTATION_VALUE = "pre-rotation-value";
 const POST_ROTATION_VALUE = "post-rotation-value";
+const SECRET_VALUE = "rm-secret-value-2026";
 
 /** The `validateUrl` call for `url`, read field by field so a red prints no value: the URL, the default schemes and a subject that names the action's `url`. */
 function expectValidatedWithSubject(url: string): void {
@@ -309,14 +310,12 @@ describe("use_secret action dispatch", () => {
 });
 
 describe("response mode enforcement (HTTP)", () => {
-  const secretValue = "rm-secret-value-2026";
-
   beforeEach(async () => {
     await engine.initVault("password");
     await engine.createSecret({
       name: "rm",
       type: "api_key",
-      value: new Uint8Array(Buffer.from(secretValue)),
+      value: new Uint8Array(Buffer.from(SECRET_VALUE)),
     });
     await engine.setInjectionPolicy("secret://rm", { url_allowlist: [`${baseUrl}/*`] });
   });
@@ -332,7 +331,7 @@ describe("response mode enforcement (HTTP)", () => {
     expect(res.status).toBe(200);
     expect(res.headers).toBeDefined();
     const body = JSON.parse(res.body ?? "{}") as Record<string, string>;
-    expectAbsent(body.authorization, secretValue);
+    expectAbsent(body.authorization, SECRET_VALUE);
     expect(body.authorization).toBe("Bearer [REDACTED]");
   });
 
@@ -345,8 +344,8 @@ describe("response mode enforcement (HTTP)", () => {
     });
     if (res.type !== "http") throw new Error("expected http result");
     expect(res.body).toBeDefined();
-    expectAbsent(res.body, Buffer.from(secretValue).toString("base64"));
-    expectAbsent(res.body, Buffer.from(secretValue).toString("hex"));
+    expectAbsent(res.body, Buffer.from(SECRET_VALUE).toString("base64"));
+    expectAbsent(res.body, Buffer.from(SECRET_VALUE).toString("hex"));
     expect(res.body).toContain("[REDACTED]");
   });
 
@@ -465,7 +464,7 @@ describe("response mode enforcement (HTTP)", () => {
     });
     if (res.type !== "http") throw new Error("expected http result");
     const body = JSON.parse(res.body ?? "{}") as Record<string, string>;
-    expect(body.authorization).toBe(`Bearer ${secretValue}`);
+    expect(body.authorization).toBe(`Bearer ${SECRET_VALUE}`);
   });
 
   it("full policy may be tightened to filtered per invocation", async () => {
@@ -482,7 +481,7 @@ describe("response mode enforcement (HTTP)", () => {
     });
     if (res.type !== "http") throw new Error("expected http result");
     const body = JSON.parse(res.body ?? "{}") as Record<string, string>;
-    expectAbsent(body.authorization, secretValue);
+    expectAbsent(body.authorization, SECRET_VALUE);
     expect(body.authorization).toBe("Bearer [REDACTED]");
   });
 

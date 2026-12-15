@@ -23,6 +23,7 @@ import {
   nonReadAuditCount,
   registerAgents,
   registryOf,
+  secretUseRows,
   seedLiveStdioEntry,
   storeOf,
 } from "./__fixtures__/engine-seams.js";
@@ -54,10 +55,6 @@ function grant(principalId: string, permissions: Permission[]): AccessPolicy {
     { secretId, principalType: "agent", principalId, permissions },
     "test-admin",
   );
-}
-
-function useRows(id?: string) {
-  return engine.queryAudit({ eventType: AuditEventType.SECRET_USE, secretId: id });
 }
 
 function trailPrincipals(): (string | null)[] {
@@ -172,7 +169,7 @@ describe("resolveForProxy — a trusted socket's caller", () => {
     expect(Buffer.from(lease.value).equals(Buffer.from(PLAINTEXT))).toBe(true);
     lease.complete({ status: 200, sanitized: false });
 
-    const rows = useRows();
+    const rows = secretUseRows(engine);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       success: true,
@@ -207,7 +204,7 @@ describe("resolveForProxy — a trusted socket's caller", () => {
     );
     lease.complete({ status: 200, error: ErrorCode.PROXY_UPSTREAM_FAILED, sanitized: false });
 
-    const rows = useRows();
+    const rows = secretUseRows(engine);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       success: false,
@@ -230,7 +227,7 @@ describe("resolveForProxy — a trusted socket's caller", () => {
     await engine.lock();
 
     await engine.unlock("password");
-    const rows = useRows();
+    const rows = secretUseRows(engine);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       success: false,
@@ -258,8 +255,8 @@ describe("resolveForProxy — a trusted socket's caller", () => {
     expect(err.message).toBe(
       `Agent "${AGENT}" is deactivated. Reactivate it with: harpoc agent activate ${AGENT}`,
     );
-    expect(decrypt).not.toHaveBeenCalled();
-    const rows = useRows();
+    expect(decrypt).toHaveBeenCalledTimes(0);
+    const rows = secretUseRows(engine);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       success: false,
@@ -296,8 +293,8 @@ describe("resolveForProxy — a trusted socket's caller", () => {
         engine.resolveForProxy(HANDLE, proxySocketCaller(UNREGISTERED, [NAME], "socket"), TARGET),
       ErrorCode.AGENT_NOT_FOUND,
     );
-    expect(decrypt).not.toHaveBeenCalled();
-    const rows = useRows();
+    expect(decrypt).toHaveBeenCalledTimes(0);
+    const rows = secretUseRows(engine);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       success: false,
@@ -326,7 +323,7 @@ describe("resolveForProxy — a trusted socket's caller", () => {
         ErrorCode.INVALID_INPUT,
       );
     }
-    expect(decrypt).not.toHaveBeenCalled();
+    expect(decrypt).toHaveBeenCalledTimes(0);
     expectAbsent(trailPrincipals(), AGENT, "the trail's principals");
   });
 
@@ -337,7 +334,7 @@ describe("resolveForProxy — a trusted socket's caller", () => {
       () => engine.resolveForProxy(HANDLE, proxySocketCaller(AGENT, [], "socket"), TARGET),
       ErrorCode.INVALID_INPUT,
     );
-    expect(decrypt).not.toHaveBeenCalled();
+    expect(decrypt).toHaveBeenCalledTimes(0);
     expectAbsent(trailPrincipals(), AGENT, "the trail's principals");
   });
 
@@ -351,7 +348,7 @@ describe("resolveForProxy — a trusted socket's caller", () => {
         ErrorCode.INVALID_INPUT,
       );
       expect(err.message).toBe("resolveForProxy needs a trusted socket's caller");
-      expect(decrypt).not.toHaveBeenCalled();
+      expect(decrypt).toHaveBeenCalledTimes(0);
       expectAbsent(trailPrincipals(), AGENT, "the trail's principals");
     },
   );
@@ -367,7 +364,7 @@ describe("resolveForProxy — a trusted socket's caller", () => {
         ErrorCode.INVALID_INPUT,
       );
       expect(err.message).toBe(NO_TOKEN_CALLER);
-      expect(decrypt).not.toHaveBeenCalled();
+      expect(decrypt).toHaveBeenCalledTimes(0);
       expect(nonReadAuditCount(engine)).toBe(before);
     },
   );
@@ -378,7 +375,7 @@ describe("resolveForProxy — a trusted socket's caller", () => {
     const lease = await engine.resolveForProxy(HANDLE, tokenCaller(AGENT, ["use"]), TARGET);
     lease.complete({ status: 200, sanitized: false });
 
-    const rows = useRows();
+    const rows = secretUseRows(engine);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       success: true,
@@ -398,7 +395,7 @@ describe("resolveForProxy — a trusted socket's caller", () => {
       () => engine.resolveForProxy(HANDLE, caller, TARGET),
       ErrorCode.SECRET_NOT_FOUND,
     );
-    const rows = useRows();
+    const rows = secretUseRows(engine);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       success: false,

@@ -109,8 +109,8 @@ describe("ssh-agent status — each consumer's socket, as ssh-add -l reads it", 
       [join(dir, "bob", "ssh-agent.sock"), 2_000],
     ]);
     expect(spies.stderr()).toBe("");
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
   });
 
   it("--consumer probes that consumer alone and lists no directory", async () => {
@@ -253,8 +253,8 @@ describe("ssh-agent status — each consumer's socket, as ssh-add -l reads it", 
     await run(["--runtime-dir", dir]);
 
     expect(spies.stdout()).toBe(`No consumer directory under ${dir}.`);
-    expect(probeAgentSocket).not.toHaveBeenCalled();
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(probeAgentSocket).toHaveBeenCalledTimes(0);
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
   });
 
   // The command runs in the consumer's context, where a unit's $RUNTIME_DIRECTORY is that unit's
@@ -268,7 +268,7 @@ describe("ssh-agent status — each consumer's socket, as ssh-add -l reads it", 
         "Error: [INVALID_INPUT] --runtime-dir <path> is required: the daemon's runtime directory (no $RUNTIME_DIRECTORY is read)",
       ],
     ]);
-    expect(probeAgentSocket).not.toHaveBeenCalled();
+    expect(probeAgentSocket).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -330,8 +330,8 @@ describe("ssh-agent status — refusals, before anything is probed", () => {
 
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
     expect(spies.errorSpy.mock.calls).toEqual([[resolve(line)]]);
-    expect(spies.logSpy).not.toHaveBeenCalled();
-    expect(probeAgentSocket).not.toHaveBeenCalled();
+    expect(spies.logSpy).toHaveBeenCalledTimes(0);
+    expect(probeAgentSocket).toHaveBeenCalledTimes(0);
   });
 
   it("a directory under the runtime directory that is not a consumer name refuses the report", async () => {
@@ -344,7 +344,7 @@ describe("ssh-agent status — refusals, before anything is probed", () => {
         'Error: [INVALID_INPUT] consumer "-x": not a directory name (lowercase letters, digits, _ and -, not starting with -; at most 255)',
       ],
     ]);
-    expect(probeAgentSocket).not.toHaveBeenCalled();
+    expect(probeAgentSocket).toHaveBeenCalledTimes(0);
   });
 
   it("renders a refusal through the --json envelope", async () => {
@@ -357,7 +357,7 @@ describe("ssh-agent status — refusals, before anything is probed", () => {
       message:
         'consumer "Alice": not a directory name (lowercase letters, digits, _ and -, not starting with -; at most 255)',
     });
-    expect(spies.logSpy).not.toHaveBeenCalled();
+    expect(spies.logSpy).toHaveBeenCalledTimes(0);
   });
 });
 

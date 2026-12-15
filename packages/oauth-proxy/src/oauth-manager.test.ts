@@ -533,8 +533,8 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
 
     expect(start.handle).toBe("secret://gh");
     expect(start.secretId).toBe("sid-1");
-    expect(openBrowser).not.toHaveBeenCalled();
-    expect(fake.completeOAuthFlow).not.toHaveBeenCalled();
+    expect(openBrowser).toHaveBeenCalledTimes(0);
+    expect(fake.completeOAuthFlow).toHaveBeenCalledTimes(0);
 
     const authUrl = new URL(start.authUrl);
     expect(authUrl.origin + authUrl.pathname).toBe("https://example.com/auth");
@@ -789,7 +789,7 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
       message: "OAuth flow failed: Authorization flow aborted",
     });
     expect(errors).toHaveLength(0);
-    expect(fake.completeOAuthFlow).not.toHaveBeenCalled();
+    expect(fake.completeOAuthFlow).toHaveBeenCalledTimes(0);
 
     // The abort stopped the callback server: nothing answers on the port
     // (a still-live server would answer the non-callback path with 404).
@@ -822,7 +822,7 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
       message: "OAuth flow failed: Authorization flow aborted",
     });
     expect(errors).toHaveLength(0);
-    expect(fake.completeOAuthFlow).not.toHaveBeenCalled();
+    expect(fake.completeOAuthFlow).toHaveBeenCalledTimes(0);
 
     // The abort stopped the callback server: nothing answers on the port
     // (a still-live server would answer the non-callback path with 404).
@@ -861,7 +861,7 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
       expect(errors).toHaveLength(1);
     });
     expect(errors[0]?.secretId).toBe("sid-1");
-    expect(fake.completeOAuthFlow).not.toHaveBeenCalled();
+    expect(fake.completeOAuthFlow).toHaveBeenCalledTimes(0);
   });
 
   it("a throwing onBackgroundFlowError does not become an unhandled rejection", async () => {
@@ -890,7 +890,7 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
       // Node emits unhandledRejection a turn after the microtask queue drains.
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(onBackgroundFlowErrorCalls).toBe(1);
-      expect(unhandled).not.toHaveBeenCalled();
+      expect(unhandled).toHaveBeenCalledTimes(0);
     } finally {
       process.off("unhandledRejection", unhandled);
     }
@@ -993,7 +993,7 @@ describe("OAuthManager.startAuthorizationCode (blocking wrapper over the deferre
       code: ErrorCode.OAUTH_FLOW_FAILED,
     });
 
-    expect(fake.completeOAuthFlow).not.toHaveBeenCalled();
+    expect(fake.completeOAuthFlow).toHaveBeenCalledTimes(0);
     expect(errors).toHaveLength(0);
     await vi.waitFor(() => {
       expect(manager.cancelFlow("sid-1")).toBe(false);

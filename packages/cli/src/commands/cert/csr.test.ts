@@ -74,7 +74,7 @@ describe("cert csr", () => {
       undefined,
     );
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
   });
 
   it("never writes guidance to stdout — only the CSR PEM", async () => {
@@ -82,7 +82,7 @@ describe("cert csr", () => {
 
     const pem = stdoutText();
     expect(pem.trim().split("\n")[0]).toBe("-----BEGIN CERTIFICATE REQUEST-----");
-    expect(spies.logSpy).not.toHaveBeenCalled();
+    expect(spies.logSpy).toHaveBeenCalledTimes(0);
   });
 
   it("defaults to an EC key pair", async () => {
@@ -149,7 +149,7 @@ describe("cert csr", () => {
   it("--json prints the handle and the CSR PEM instead of writing to stdout", async () => {
     await run(["csr", "web", "--subject", "example.com", "--json"]);
 
-    expect(stdoutSpy).not.toHaveBeenCalled();
+    expect(stdoutSpy).toHaveBeenCalledTimes(0);
     const printed = JSON.parse(spies.logSpy.mock.calls[0]?.[0] as string) as Record<
       string,
       unknown
@@ -166,8 +166,8 @@ describe("cert csr", () => {
     ).rejects.toThrow("process.exit");
 
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("Invalid algorithm"));
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(stdoutSpy).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(stdoutSpy).toHaveBeenCalledTimes(0);
   });
 
   it("an invalid --bits is refused before the vault opens", async () => {
@@ -176,7 +176,7 @@ describe("cert csr", () => {
     );
 
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("Invalid bits"));
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("an invalid --curve is refused before the vault opens", async () => {
@@ -185,7 +185,7 @@ describe("cert csr", () => {
     ).rejects.toThrow("process.exit");
 
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("Invalid curve"));
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("a trailing comma in --sans is refused before the vault opens", async () => {
@@ -194,8 +194,8 @@ describe("cert csr", () => {
     ).rejects.toThrow("process.exit");
 
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("--sans requires"));
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(stdoutSpy).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(stdoutSpy).toHaveBeenCalledTimes(0);
   });
 
   it("an IPv6 zone id in --sans is refused before the vault opens", async () => {
@@ -204,8 +204,8 @@ describe("cert csr", () => {
     ).rejects.toThrow("process.exit");
 
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("zone id"));
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(stdoutSpy).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(stdoutSpy).toHaveBeenCalledTimes(0);
   });
 
   it("the --sans refusal renders the INVALID_INPUT envelope under --json", async () => {
@@ -214,7 +214,7 @@ describe("cert csr", () => {
     ).rejects.toThrow("process.exit");
 
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining('"error":"INVALID_INPUT"'));
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("--bits under the default (ec) algorithm is refused rather than silently dropped", async () => {
@@ -225,8 +225,8 @@ describe("cert csr", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("--bits only applies with --algorithm rsa."),
     );
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(stdoutSpy).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(stdoutSpy).toHaveBeenCalledTimes(0);
   });
 
   it("--algorithm ec --bits is refused rather than silently dropped", async () => {
@@ -237,7 +237,7 @@ describe("cert csr", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("--bits only applies with --algorithm rsa."),
     );
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("--algorithm rsa --curve is refused rather than silently dropped", async () => {
@@ -248,8 +248,8 @@ describe("cert csr", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("--curve only applies with --algorithm ec."),
     );
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(stdoutSpy).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(stdoutSpy).toHaveBeenCalledTimes(0);
   });
 
   it.each([
@@ -289,14 +289,14 @@ describe("cert csr", () => {
         [JSON.stringify({ error: "INVALID_INPUT", message })],
       ]);
       expect(spies.exitSpy.mock.calls).toEqual([[1]]);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
-      expect(stdoutSpy).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+      expect(stdoutSpy).toHaveBeenCalledTimes(0);
     },
   );
 
   it("a missing --subject is refused by commander", async () => {
     await expect(run(["csr", "web"])).rejects.toThrow(/required option '--subject/);
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("a sealed vault fails before any key material is generated", async () => {
@@ -305,8 +305,8 @@ describe("cert csr", () => {
     await expect(run(["csr", "web", "--subject", "example.com"])).rejects.toThrow("process.exit");
 
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("Vault is locked"));
-    expect(mockEngine.importCertificate).not.toHaveBeenCalled();
-    expect(stdoutSpy).not.toHaveBeenCalled();
+    expect(mockEngine.importCertificate).toHaveBeenCalledTimes(0);
+    expect(stdoutSpy).toHaveBeenCalledTimes(0);
   });
 
   it("a token without 'create' is refused before any key material is generated", async () => {
@@ -319,8 +319,8 @@ describe("cert csr", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("Token lacks permission: create"),
     );
-    expect(mockEngine.importCertificate).not.toHaveBeenCalled();
-    expect(stdoutSpy).not.toHaveBeenCalled();
+    expect(mockEngine.importCertificate).toHaveBeenCalledTimes(0);
+    expect(stdoutSpy).toHaveBeenCalledTimes(0);
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
   });
 

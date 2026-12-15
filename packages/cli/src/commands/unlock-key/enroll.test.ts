@@ -32,7 +32,7 @@ vi.mock("@harpoc/core", async (importOriginal) => ({
 import { createEngine } from "../../utils/vault-loader.js";
 import { registerUnlockKeyEnrollCommand } from "./enroll.js";
 import { buildCli, spyCli, type CliSpies } from "../../__fixtures__/cli-harness.js";
-import { expectAbsent } from "@harpoc/test-utils";
+import { allZero, expectAbsent } from "@harpoc/test-utils";
 
 const PASSWORD = "enroll-master-pw-1";
 /** The fixture key's bytes; the engine double hands out a fresh buffer of them per test. */
@@ -112,8 +112,6 @@ function expectWrittenTo(path: string): void {
   expect(calls[0]?.[1] === key).toBe(true);
 }
 
-const isWiped = (bytes: Uint8Array): boolean => bytes.every((byte) => byte === 0);
-
 describe("harpoc unlock-key enroll", () => {
   it("unlocks with the prompted password, enrols, writes the key to --out and wipes it", async () => {
     await run(["--out", out]);
@@ -126,7 +124,7 @@ describe("harpoc unlock-key enroll", () => {
     // The engine's buffer itself reaches the writer, whole, and is zeroed after the write.
     expectWrittenTo(out);
     expect(written !== undefined && Buffer.from(written).equals(Buffer.from(KEY_BYTES))).toBe(true);
-    expect(isWiped(key)).toBe(true);
+    expect(allZero(key)).toBe(true);
     const order = [
       mockEngine.unlock,
       mockEngine.unlockKeyStatus,
@@ -140,8 +138,8 @@ describe("harpoc unlock-key enroll", () => {
         `OK: Unlock key enrolled: written to ${out} (owner-only). Seal it before use (systemd: deploy/linux/enroll-unlock-key.sh ${out}).`,
       ],
     ]);
-    expect(spies.logSpy).not.toHaveBeenCalled();
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.logSpy).toHaveBeenCalledTimes(0);
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
   });
 
   it("an enrolled slot is replaced, and the line says the previous key no longer unlocks", async () => {
@@ -167,8 +165,8 @@ describe("harpoc unlock-key enroll", () => {
       code: "commander.missingMandatoryOptionValue",
       message: "error: required option '--out <path>' not specified",
     });
-    expect(mockPromptPassword).not.toHaveBeenCalled();
-    expect(createEngine).not.toHaveBeenCalled();
+    expect(mockPromptPassword).toHaveBeenCalledTimes(0);
+    expect(createEngine).toHaveBeenCalledTimes(0);
   });
 
   it.each([
@@ -201,9 +199,9 @@ describe("harpoc unlock-key enroll", () => {
     await expect(run(args())).rejects.toThrow("process.exit");
     expect(spies.exitSpy.mock.calls).toEqual([[1]]);
     expect(spies.errorSpy.mock.calls).toEqual([[line()]]);
-    expect(mockPromptPassword).not.toHaveBeenCalled();
-    expect(createEngine).not.toHaveBeenCalled();
-    expect(mockWriteUnlockKeyFile).not.toHaveBeenCalled();
+    expect(mockPromptPassword).toHaveBeenCalledTimes(0);
+    expect(createEngine).toHaveBeenCalledTimes(0);
+    expect(mockWriteUnlockKeyFile).toHaveBeenCalledTimes(0);
   });
 
   // Symbolic links: win32 refuses one without a privilege (EPERM); POSIX makes one freely.
@@ -219,9 +217,9 @@ describe("harpoc unlock-key enroll", () => {
           `Error: [INVALID_INPUT] --out: ${out} exists; the unlock key is written to a new file only`,
         ],
       ]);
-      expect(mockPromptPassword).not.toHaveBeenCalled();
-      expect(createEngine).not.toHaveBeenCalled();
-      expect(mockWriteUnlockKeyFile).not.toHaveBeenCalled();
+      expect(mockPromptPassword).toHaveBeenCalledTimes(0);
+      expect(createEngine).toHaveBeenCalledTimes(0);
+      expect(mockWriteUnlockKeyFile).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -241,7 +239,7 @@ describe("harpoc unlock-key enroll", () => {
             `Error: [INVALID_INPUT] --out: cannot check ${join(locked, "harpoc-unlock.key")} (is its directory searchable?)`,
           ],
         ]);
-        expect(mockPromptPassword).not.toHaveBeenCalled();
+        expect(mockPromptPassword).toHaveBeenCalledTimes(0);
       } finally {
         chmodSync(locked, 0o700);
       }
@@ -254,8 +252,8 @@ describe("harpoc unlock-key enroll", () => {
     await expect(run(["--out", out])).rejects.toThrow("process.exit");
     expect(spies.exitSpy.mock.calls).toEqual([[1]]);
     expect(spies.errorSpy.mock.calls).toEqual([["Error: Invalid password."]]);
-    expect(mockEngine.enrollUnlockKey).not.toHaveBeenCalled();
-    expect(mockWriteUnlockKeyFile).not.toHaveBeenCalled();
+    expect(mockEngine.enrollUnlockKey).toHaveBeenCalledTimes(0);
+    expect(mockWriteUnlockKeyFile).toHaveBeenCalledTimes(0);
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
   });
 
@@ -267,7 +265,7 @@ describe("harpoc unlock-key enroll", () => {
     expectNoKeyBytes();
     expect(spies.exitSpy.mock.calls).toEqual([[1]]);
     expect(spies.errorSpy.mock.calls).toEqual([[`Error: [FILE_IO_ERROR] ${failure.message}`]]);
-    expect(isWiped(key)).toBe(true);
+    expect(allZero(key)).toBe(true);
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
   });
 });
@@ -294,14 +292,14 @@ describe("harpoc unlock-key enroll --dpapi", () => {
     expect(calls[0]?.[0]).toBe(out);
     expect(calls[0]?.[1] === key).toBe(true);
     expect(written !== undefined && Buffer.from(written).equals(Buffer.from(KEY_BYTES))).toBe(true);
-    expect(mockWriteUnlockKeyFile).not.toHaveBeenCalled();
-    expect(isWiped(key)).toBe(true);
+    expect(mockWriteUnlockKeyFile).toHaveBeenCalledTimes(0);
+    expect(allZero(key)).toBe(true);
     expect(spies.errorSpy.mock.calls).toEqual([
       [
         `OK: Unlock key enrolled: sealed with DPAPI for ${userInfo().username} and written to ${out} (owner-only). The daemon reads it as the same account: server start --unlock-key-dpapi ${out}.`,
       ],
     ]);
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
   });
 
   it("over an enrolled slot the line says the previous key no longer unlocks and names the restart", async () => {
@@ -329,15 +327,15 @@ describe("harpoc unlock-key enroll --dpapi", () => {
         "Error: [INVALID_INPUT] --dpapi: DPAPI is Windows' own and this platform is linux (seal the raw key with this platform's sealer: deploy/linux/enroll-unlock-key.sh)",
       ],
     ]);
-    expect(mockPromptPassword).not.toHaveBeenCalled();
-    expect(createEngine).not.toHaveBeenCalled();
-    expect(mockWriteUnlockKeyDpapi).not.toHaveBeenCalled();
+    expect(mockPromptPassword).toHaveBeenCalledTimes(0);
+    expect(createEngine).toHaveBeenCalledTimes(0);
+    expect(mockWriteUnlockKeyDpapi).toHaveBeenCalledTimes(0);
   });
 
   it("without --dpapi the DPAPI writer is never called", async () => {
     await onPlatform("win32", () => run(["--out", out]));
     expectWrittenTo(out);
-    expect(mockWriteUnlockKeyDpapi).not.toHaveBeenCalled();
+    expect(mockWriteUnlockKeyDpapi).toHaveBeenCalledTimes(0);
   });
 
   it("a seal that fails after the enrolment still wipes the key and destroys the engine", async () => {
@@ -349,7 +347,7 @@ describe("harpoc unlock-key enroll --dpapi", () => {
     );
     expectNoKeyBytes();
     expect(spies.errorSpy.mock.calls).toEqual([[`Error: [SESSION_FILE_ERROR] ${failure.message}`]]);
-    expect(isWiped(key)).toBe(true);
+    expect(allZero(key)).toBe(true);
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
   });
 });

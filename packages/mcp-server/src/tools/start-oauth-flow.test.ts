@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import type { McpServer } from "@modelcontextprotocol/server";
-import { expectAbsent, inMemoryClientFor } from "@harpoc/test-utils";
+import { allZero, expectAbsent, inMemoryClientFor } from "@harpoc/test-utils";
 import type { InMemoryToolDescriptor } from "@harpoc/test-utils";
 import type { CertManager } from "@harpoc/cert-manager";
 import type { VaultEngine } from "@harpoc/core";
@@ -160,7 +160,7 @@ describe("start_oauth_flow", () => {
     expect(result.isError).toBe(true);
     expect(result.content[0]?.text).toContain("Input validation error");
     expect(result.content[0]?.text).toContain("HTTPS");
-    expect(engine.createOAuthSecret).not.toHaveBeenCalled();
+    expect(engine.createOAuthSecret).toHaveBeenCalledTimes(0);
   });
 
   it("the advertised schema itself caps the secret name length", async () => {
@@ -176,7 +176,7 @@ describe("start_oauth_flow", () => {
     expect(result.isError).toBe(true);
     expect(result.content[0]?.text).toContain("Input validation error");
     expect(result.content[0]?.text).toMatch(/name: Too big/);
-    expect(engine.createOAuthSecret).not.toHaveBeenCalled();
+    expect(engine.createOAuthSecret).toHaveBeenCalledTimes(0);
   });
 
   it("authorization_code creates the secret from the preset endpoints and defers the browser leg", async () => {
@@ -235,7 +235,7 @@ describe("start_oauth_flow", () => {
       EXPECTED_CALLER,
     );
     // The manager creates the secret itself — the tool must not create a second one.
-    expect(engine.createOAuthSecret).not.toHaveBeenCalled();
+    expect(engine.createOAuthSecret).toHaveBeenCalledTimes(0);
 
     const data = toolData(result);
     expect(data.handle).toBe("secret://gh-dev");
@@ -256,8 +256,8 @@ describe("start_oauth_flow", () => {
       token_endpoint: "https://idp.example.com/oauth/token",
     });
 
-    expect(engine.createOAuthSecret).not.toHaveBeenCalled();
-    expect(oauthManager.startClientCredentials).not.toHaveBeenCalled();
+    expect(engine.createOAuthSecret).toHaveBeenCalledTimes(0);
+    expect(oauthManager.startClientCredentials).toHaveBeenCalledTimes(0);
 
     expect(result.isError).toBeUndefined();
     expect(toolData(result)).toEqual({
@@ -281,9 +281,9 @@ describe("start_oauth_flow", () => {
 
     expect(result.isError).toBe(true);
     expect(result.content[0]?.text).toContain("token_endpoint is required for provider");
-    expect(collectValueViaUrlElicitation).not.toHaveBeenCalled();
-    expect(engine.createOAuthSecret).not.toHaveBeenCalled();
-    expect(oauthManager.startClientCredentials).not.toHaveBeenCalled();
+    expect(collectValueViaUrlElicitation).toHaveBeenCalledTimes(0);
+    expect(engine.createOAuthSecret).toHaveBeenCalledTimes(0);
+    expect(oauthManager.startClientCredentials).toHaveBeenCalledTimes(0);
   });
 
   it("client_credentials collects the secret first, then creates exactly once through the manager, zeroes the bytes and returns metadata only", async () => {
@@ -302,7 +302,7 @@ describe("start_oauth_flow", () => {
       client_id: "client-123",
     });
 
-    expect(engine.createOAuthSecret).not.toHaveBeenCalled();
+    expect(engine.createOAuthSecret).toHaveBeenCalledTimes(0);
 
     expect(collectValueViaUrlElicitation).toHaveBeenCalledWith(
       expect.anything(),
@@ -322,7 +322,7 @@ describe("start_oauth_flow", () => {
       undefined,
       EXPECTED_CALLER,
     );
-    expect(Array.from(bytes).every((b) => b === 0)).toBe(true);
+    expect(allZero(bytes)).toBe(true);
 
     expectAbsent((result.content[0] as { text: string }).text, secret);
     const data = toolData(result);
@@ -341,7 +341,7 @@ describe("start_oauth_flow", () => {
 
     expect(result.isError).toBe(true);
     expect((result.content[0] as { text: string }).text).toContain("Access denied");
-    expect(engine.createOAuthSecret).not.toHaveBeenCalled();
-    expect(oauthManager.startDeviceCode).not.toHaveBeenCalled();
+    expect(engine.createOAuthSecret).toHaveBeenCalledTimes(0);
+    expect(oauthManager.startDeviceCode).toHaveBeenCalledTimes(0);
   });
 });

@@ -27,12 +27,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GitAction, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
-import { gitSubcommand } from "./__fixtures__/git-suite.js";
+import { gitSubcommand, OK_STEP } from "./__fixtures__/git-suite.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
 import { GitInjector } from "./git-injector.js";
 import { spawnCaptured } from "./spawn-captured.js";
-import type { SpawnCapturedResult } from "./spawn-captured.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
 const hooks = vi.hoisted(() => ({ afterWrite: null as null | ((path: string) => void) }));
@@ -63,17 +62,6 @@ const CREDENTIAL = "git-user:s3cret-token-value";
 /** The network steps and the final local hop answer OK; the working-tree probes run real git. */
 const MOCKED = ["ls-remote", "fetch", "push", "pull", "clone"];
 const PLANTED = "[http]\n\tproxy = http://127.0.0.1:9/\n";
-
-const OK_RESULT: SpawnCapturedResult = {
-  exit_code: 0,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
 
 const { spawnCaptured: realSpawnCaptured } =
   await vi.importActual<typeof import("./spawn-captured.js")>("./spawn-captured.js");
@@ -122,7 +110,7 @@ describeGit(
       spawnMock.mockReset();
       spawnMock.mockImplementation((cmd, args, opts) =>
         MOCKED.includes(gitSubcommand(args) ?? "")
-          ? Promise.resolve(OK_RESULT)
+          ? Promise.resolve(OK_STEP)
           : realSpawnCaptured(cmd, args, opts),
       );
     });
@@ -165,9 +153,9 @@ describeGit(
         const sub = gitSubcommand(args);
         if (sub === operation) {
           tamper(relayOf(args));
-          return Promise.resolve(OK_RESULT);
+          return Promise.resolve(OK_STEP);
         }
-        if (MOCKED.includes(sub ?? "")) return Promise.resolve(OK_RESULT);
+        if (MOCKED.includes(sub ?? "")) return Promise.resolve(OK_STEP);
         return realSpawnCaptured(cmd, args, opts);
       });
     }
@@ -266,9 +254,9 @@ describeGit(
         const sub = gitSubcommand(args);
         if (sub === "fetch" && args.some((a) => a.startsWith("--git-dir="))) {
           tamper(relayOf(args));
-          return Promise.resolve(OK_RESULT);
+          return Promise.resolve(OK_STEP);
         }
-        if (MOCKED.includes(sub ?? "")) return Promise.resolve(OK_RESULT);
+        if (MOCKED.includes(sub ?? "")) return Promise.resolve(OK_STEP);
         return realSpawnCaptured(cmd, args, opts);
       });
     }

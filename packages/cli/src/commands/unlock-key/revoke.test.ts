@@ -60,7 +60,7 @@ describe("harpoc unlock-key revoke", () => {
         "OK: Unlock key revoked: --unlock-key-file and --unlock-credential no longer unlock this vault.",
       ],
     ]);
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
   });
 
   it("no enrolled key: UNLOCK_KEY_NOT_ENROLLED, exit 1, the engine destroyed", async () => {
@@ -80,7 +80,7 @@ describe("harpoc unlock-key revoke", () => {
 
     await expect(run([])).rejects.toThrow("process.exit");
     expect(spies.errorSpy.mock.calls).toEqual([["Error: Invalid password."]]);
-    expect(mockEngine.revokeUnlockKey).not.toHaveBeenCalled();
+    expect(mockEngine.revokeUnlockKey).toHaveBeenCalledTimes(0);
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
   });
 });

@@ -51,7 +51,7 @@ describe("McpInjector — validation", () => {
     await expect(run(mcpAction("echo", { server: "other-mcp" }))).rejects.toMatchObject({
       code: ErrorCode.MCP_SERVER_MISMATCH,
     });
-    expect(acquireSpy).not.toHaveBeenCalled();
+    expect(acquireSpy).toHaveBeenCalledTimes(0);
   });
 
   it("fail-safe denies stdio launch when the command allowlist is empty", async () => {
@@ -59,7 +59,7 @@ describe("McpInjector — validation", () => {
     await expect(
       run(mcpAction("echo"), { policy: { ...POLICY, command_allowlist: [] } }),
     ).rejects.toMatchObject({ code: ErrorCode.COMMAND_NOT_ALLOWED });
-    expect(acquireSpy).not.toHaveBeenCalled();
+    expect(acquireSpy).toHaveBeenCalledTimes(0);
   });
 
   it("denies an http endpoint not on the URL allowlist", async () => {
@@ -75,7 +75,7 @@ describe("McpInjector — validation", () => {
         policy: { ...POLICY, url_allowlist: ["https://good.example.com/*"] },
       }),
     ).rejects.toMatchObject({ code: ErrorCode.URL_NOT_ALLOWED });
-    expect(acquireSpy).not.toHaveBeenCalled();
+    expect(acquireSpy).toHaveBeenCalledTimes(0);
   });
 
   it("rejects a plaintext http endpoint on a non-loopback host", async () => {
@@ -91,7 +91,7 @@ describe("McpInjector — validation", () => {
         policy: { ...POLICY, url_allowlist: ["http://api.example.com/*"] },
       }),
     ).rejects.toMatchObject({ code: ErrorCode.URL_HTTPS_REQUIRED });
-    expect(acquireSpy).not.toHaveBeenCalled();
+    expect(acquireSpy).toHaveBeenCalledTimes(0);
   });
 
   /**

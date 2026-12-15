@@ -68,7 +68,7 @@ describe("DirectClient with the optional peers absent", () => {
     const client = new DirectClient(engine);
     client.close();
     await expectVaultError(() => client.startOAuthFlow(OAUTH_INPUT), ErrorCode.INVALID_INPUT);
-    expect(importPeerMock).not.toHaveBeenCalled();
+    expect(importPeerMock).toHaveBeenCalledTimes(0);
   });
 
   // Vite rewrites a dynamic specifier to a resolved path in the transformed

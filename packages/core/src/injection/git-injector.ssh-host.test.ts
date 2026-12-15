@@ -25,12 +25,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { ConnectionConfig, GitAction, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger, AuditLogOptions } from "../audit/audit-logger.js";
-import { gitSubcommand, repository } from "./__fixtures__/git-suite.js";
+import { failedGitRow, gitSubcommand, OK_STEP, repository } from "./__fixtures__/git-suite.js";
 import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { GitInjector } from "./git-injector.js";
 import { spawnCaptured } from "./spawn-captured.js";
-import type { SpawnCapturedResult } from "./spawn-captured.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("./spawn-captured.js", async (importOriginal) => {
@@ -60,17 +59,6 @@ const NULL_GIT_CONFIG = process.platform === "win32" ? "NUL" : "/dev/null";
 
 const { spawnCaptured: realSpawnCaptured } =
   await vi.importActual<typeof import("./spawn-captured.js")>("./spawn-captured.js");
-
-const OK_RESULT: SpawnCapturedResult = {
-  exit_code: 0,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
 
 type SpawnCall = [string, string[], { env: Record<string, string>; cwd?: string }];
 
@@ -105,13 +93,6 @@ function recorder() {
   return { log, injector: new GitInjector({ log } as unknown as AuditLogger) };
 }
 
-const failedRow = (detail: Record<string, unknown>) => ({
-  eventType: "secret.use",
-  secretId: "secret-1",
-  detail: { context: "git", ...detail },
-  success: false,
-});
-
 const PINNED: ConnectionConfig = {
   ssh: { known_hosts: ["allowed.invalid ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA"] },
 };
@@ -144,7 +125,7 @@ async function expectRefusedEarly(
     ErrorCode.INVALID_GIT_CONFIG,
   );
   expect(err.message === message).toBe(true);
-  expect(log.mock.calls).toEqual([[failedRow({ operation, error: "INVALID_GIT_CONFIG" })]]);
+  expect(log.mock.calls).toEqual([[failedGitRow({ operation, error: "INVALID_GIT_CONFIG" })]]);
   expect(vi.mocked(spawnCaptured).mock.calls.length).toBe(0);
   return err;
 }
@@ -194,7 +175,9 @@ describeGit("a judged host ssh would not read back as itself is refused", () => 
         expect(err.message).toBe(
           "SSH host of the repository must be a host name or an IPv6 literal",
         );
-        expect(log.mock.calls).toEqual([[failedRow({ operation, error: "INVALID_GIT_CONFIG" })]]);
+        expect(log.mock.calls).toEqual([
+          [failedGitRow({ operation, error: "INVALID_GIT_CONFIG" })],
+        ]);
         expect(spawnMock.mock.calls.length).toBe(0);
       },
     );
@@ -216,7 +199,7 @@ describeGit("a judged host ssh would not read back as itself is refused", () => 
       ErrorCode.SSH_NOT_CONFIGURED,
     );
     expect(log.mock.calls).toEqual([
-      [failedRow({ operation: "ls-remote", host, error: "SSH_NOT_CONFIGURED" })],
+      [failedGitRow({ operation: "ls-remote", host, error: "SSH_NOT_CONFIGURED" })],
     ]);
   });
 
@@ -235,7 +218,7 @@ describeGit("a judged host ssh would not read back as itself is refused", () => 
       ErrorCode.INVALID_GIT_CONFIG,
     );
     expect(log.mock.calls).toEqual([
-      [failedRow({ operation: "ls-remote", error: "INVALID_GIT_CONFIG" })],
+      [failedGitRow({ operation: "ls-remote", error: "INVALID_GIT_CONFIG" })],
     ]);
   });
 });
@@ -306,7 +289,13 @@ describeGit("an SSH user part that is no name is refused before the allowlist", 
       ErrorCode.SSH_NOT_CONFIGURED,
     );
     expect(log.mock.calls).toEqual([
-      [failedRow({ operation: "ls-remote", host: "allowed.invalid", error: "SSH_NOT_CONFIGURED" })],
+      [
+        failedGitRow({
+          operation: "ls-remote",
+          host: "allowed.invalid",
+          error: "SSH_NOT_CONFIGURED",
+        }),
+      ],
     ]);
   });
 
@@ -334,7 +323,7 @@ describeGit("an SSH user part that is no name is refused before the allowlist", 
     );
     expect(err.message === USER_NOT_A_NAME).toBe(true);
     expect(log.mock.calls).toEqual([
-      [failedRow({ operation: "ls-remote", error: "INVALID_GIT_CONFIG" })],
+      [failedGitRow({ operation: "ls-remote", error: "INVALID_GIT_CONFIG" })],
     ]);
     expect(spawnMock.mock.calls.length).toBe(0);
   });
@@ -435,7 +424,7 @@ describeGitSsh(
       spawnMock.mockReset();
       spawnMock.mockImplementation((_cmd, args) => {
         if (args.includes("extensions.refStorage")) {
-          return Promise.resolve({ ...OK_RESULT, exit_code: 1 });
+          return Promise.resolve({ ...OK_STEP, exit_code: 1 });
         }
         const sub = gitSubcommand(args);
         const stdout = args.includes("--show-toplevel")
@@ -447,7 +436,7 @@ describeGitSsh(
               : sub === "config"
                 ? "remote.origin.url\0"
                 : "";
-        return Promise.resolve({ ...OK_RESULT, stdout });
+        return Promise.resolve({ ...OK_STEP, stdout });
       });
     });
 

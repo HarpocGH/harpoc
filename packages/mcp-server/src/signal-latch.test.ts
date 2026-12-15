@@ -17,7 +17,7 @@ describe("installSignalLatch", () => {
     expect(latch.pending()).toBeNull();
 
     source.emit("SIGTERM");
-    expect(onRepeat).not.toHaveBeenCalled();
+    expect(onRepeat).toHaveBeenCalledTimes(0);
     source.emit("SIGINT");
     expect(latch.pending()).toBe("SIGTERM");
     expect(onRepeat).toHaveBeenCalledTimes(1);
@@ -47,7 +47,7 @@ describe("installSignalLatch", () => {
     source.emit("SIGTERM");
     expect(seen).toEqual(["SIGINT", "SIGTERM"]);
     expect(latch.pending()).toBeNull();
-    expect(onRepeat).not.toHaveBeenCalled();
+    expect(onRepeat).toHaveBeenCalledTimes(0);
   });
 
   it("listens on three signals and hands SIGBREAK to the armed handler", () => {
@@ -62,7 +62,7 @@ describe("installSignalLatch", () => {
     source.emit("SIGBREAK");
 
     expect(seen).toEqual(["SIGBREAK"]);
-    expect(onRepeat).not.toHaveBeenCalled();
+    expect(onRepeat).toHaveBeenCalledTimes(0);
   });
 
   it("a second SIGBREAK before arm goes to onRepeat", () => {
@@ -72,7 +72,7 @@ describe("installSignalLatch", () => {
 
     source.emit("SIGBREAK");
     expect(latch.pending()).toBe("SIGBREAK");
-    expect(onRepeat).not.toHaveBeenCalled();
+    expect(onRepeat).toHaveBeenCalledTimes(0);
     source.emit("SIGBREAK");
 
     expect(onRepeat).toHaveBeenCalledTimes(1);
@@ -93,7 +93,7 @@ describe("installSignalLatch", () => {
     source.emit("SIGTERM");
     source.emit("SIGBREAK");
     expect(latch.pending()).toBeNull();
-    expect(onRepeat).not.toHaveBeenCalled();
+    expect(onRepeat).toHaveBeenCalledTimes(0);
   });
 
   it("the default escalation's codes and line: 128 + signo, one line naming the signal and the code", () => {
@@ -121,8 +121,8 @@ describe("installSignalLatch", () => {
     try {
       const latch = installSignalLatch(source);
       source.emit("SIGTERM");
-      expect(exit).not.toHaveBeenCalled();
-      expect(write).not.toHaveBeenCalled();
+      expect(exit).toHaveBeenCalledTimes(0);
+      expect(write).toHaveBeenCalledTimes(0);
       expect(() => source.emit("SIGINT")).toThrow("process.exit");
       expect(write).toHaveBeenCalledTimes(1);
       expect(write).toHaveBeenCalledWith(repeatStopLine("SIGINT"));

@@ -89,6 +89,18 @@ function yamlBlock(yaml: string, key: string): string[] {
   return block;
 }
 
+const EXACT_VERSION = /^(\d+)\.(\d+)\.(\d+)$/;
+
+/** Whether an exact `x.y.z` lies inside the caret range `^a.b.c` of a major above 0. */
+function insideCaret(version: string, range: string): boolean {
+  const v = EXACT_VERSION.exec(version)?.slice(1).map(Number);
+  const floor = /^\^(\d+)\.(\d+)\.(\d+)$/.exec(range)?.slice(1).map(Number);
+  if (!v || !floor || floor[0] === 0) return false;
+  const [major, minor, patch] = v as [number, number, number];
+  const [fMajor, fMinor, fPatch] = floor as [number, number, number];
+  return major === fMajor && (minor > fMinor || (minor === fMinor && patch >= fPatch));
+}
+
 /** The index just past the literal that opens at `from` and closes with `quote` (in a template, just past a `${` too), skipping escaped characters and a `/` inside a regular expression's `[…]`; an unclosed string or regular expression ends at its line's end. */
 function literalEnd(source: string, from: number, quote: string): number {
   let inClass = false;
@@ -300,6 +312,8 @@ const CREDENTIAL_NEEDLE_NAMES = [
 ] as const;
 const EXPECT_ABSENT_MESSAGE =
   "use expectAbsent from @harpoc/test-utils: a failing not.toContain prints both operands";
+const CALLED_TIMES_MESSAGE =
+  "use toHaveBeenCalledTimes(0): a failing not.toHaveBeenCalled prints every call's arguments";
 
 describe("shared", () => {
   describeBuildOutput(sharedDistDir);
@@ -415,9 +429,10 @@ describe("manifest dependency blocks are sorted", () => {
 // provisioned macOS keychain, two at the RED, the series file the Windows legs
 // upload joining them later — never reached a vitest worker under `pnpm test`;
 // the gate was inert and the keychain suites ran against the runner's login
-// keychain. The two-UID suite's users ride the same list.
+// keychain. The two-UID suite's users and the opt-in of the README block's row
+// (systemd-credential.test.ts) ride the same list.
 describe("turbo env pass-through", () => {
-  it("the test task names the five variables ci.yml sets for it", () => {
+  it("the test task names the six variables ci.yml sets for it", () => {
     const raw = readFileSync(resolve(monorepoRoot, "turbo.json"), "utf-8");
     const turbo = JSON.parse(raw) as {
       tasks: Record<string, { env?: string[] }>;
@@ -428,6 +443,7 @@ describe("turbo env pass-through", () => {
       "HARPOC_SERIES_FILE",
       "HARPOC_TWO_UID_VAULT_USER",
       "HARPOC_TWO_UID_AGENT_USER",
+      "HARPOC_RUN_README_UNLOCK_KEY_BLOCK",
     ]);
   });
 
@@ -552,12 +568,17 @@ describe("the base lib is ES2022 without DOM", () => {
     expect(new Set(ERRNO_CODES)).toEqual(nodeCodes);
   });
 
-  it("eslint.config.js refuses .not.toContain(<name>) in test files for every constant name the redaction sweep checks for absence", async () => {
+  it("eslint.config.js refuses, in test files, the .ts files under __fixtures__ and test-utils' source, .not.toContain(<name>) for every constant name the redaction sweep checks for absence, and .not.toHaveBeenCalled and .not.toBeCalled", async () => {
     type FlatConfig = { files?: unknown; ignores?: unknown; rules?: Record<string, unknown> };
     const { default: configs } = (await import(
       pathToFileURL(resolve(monorepoRoot, "eslint.config.js")).href
     )) as { default: FlatConfig[] };
-    const files = ["packages/*/src/**/*.test.ts", "packages/*/src/**/*.test.tsx"];
+    const files = [
+      "packages/*/src/**/*.test.ts",
+      "packages/*/src/**/*.test.tsx",
+      "packages/*/src/**/__fixtures__/**/*.ts",
+      "packages/test-utils/src/**/*.ts",
+    ];
     const blocks = configs.filter(
       (config) => JSON.stringify(config.files) === JSON.stringify(files),
     );
@@ -570,6 +591,10 @@ describe("the base lib is ES2022 without DOM", () => {
           {
             selector: `CallExpression[callee.property.name="toContain"][callee.object.type="MemberExpression"][callee.object.property.name="not"][arguments.0.type="Identifier"][arguments.0.name=/^(?:${CREDENTIAL_NEEDLE_NAMES.join("|")})$/]`,
             message: EXPECT_ABSENT_MESSAGE,
+          },
+          {
+            selector: `MemberExpression[property.name=/^(?:toHaveBeenCalled|toBeCalled)$/][object.type="MemberExpression"][object.property.name="not"]`,
+            message: CALLED_TIMES_MESSAGE,
           },
         ],
       },
@@ -593,18 +618,87 @@ describe("the base lib is ES2022 without DOM", () => {
     expect(await lint('expect(text).not.toContain("x");\n')).toEqual([]);
     expect(await lint("expectAbsent(text, SECRET);\n")).toEqual([]);
   });
+
+  it("the root config reports .not.toHaveBeenCalled and .not.toBeCalled in a test file, a split chain and expect.soft included, and in a fixture and test-utils' source, and passes toHaveBeenCalledTimes(0) and .not.toHaveBeenCalledWith", async () => {
+    const { ESLint } = await import("eslint");
+    const linter = new ESLint({
+      cwd: monorepoRoot,
+      overrideConfigFile: resolve(monorepoRoot, "eslint.config.js"),
+    });
+    const lint = async (code: string, ...path: string[]) =>
+      (await linter.lintText(code, { filePath: resolve(monorepoRoot, "packages", ...path) }))
+        .flatMap((result) => result.messages)
+        .map(({ ruleId, severity, message }) => ({ ruleId, severity, message }));
+    const testFile = ["core", "src", "example.test.ts"];
+    const refused = [
+      { ruleId: "no-restricted-syntax", severity: 2, message: CALLED_TIMES_MESSAGE },
+    ];
+    expect(await lint("expect(spy).not.toHaveBeenCalled();\n", ...testFile)).toEqual(refused);
+    expect(await lint("expect(spy).not.toBeCalled();\n", ...testFile)).toEqual(refused);
+    expect(await lint("expect(spy)\n  .not\n  .toHaveBeenCalled();\n", ...testFile)).toEqual(
+      refused,
+    );
+    expect(await lint("expect.soft(spy).not.toHaveBeenCalled();\n", ...testFile)).toEqual(refused);
+    expect(
+      await lint("expect(spy).not.toHaveBeenCalled();\n", "core", "src", "__fixtures__", "x.ts"),
+    ).toEqual(refused);
+    expect(
+      await lint("expect(spy).not.toHaveBeenCalled();\n", "test-utils", "src", "x.ts"),
+    ).toEqual(refused);
+    expect(await lint("expect(spy).toHaveBeenCalledTimes(0);\n", ...testFile)).toEqual([]);
+    expect(await lint("expect(spy).not.toHaveBeenCalledWith(x);\n", ...testFile)).toEqual([]);
+  });
+});
+
+// vite 8 transforms a file under the tsconfig.json that includes it; these packages
+// keep their tests out of it, so without the key a test would lose
+// verbatimModuleSyntax and an import it uses only as a type would be dropped.
+const TYPECHECKED = WORKSPACE.filter((pkg) =>
+  existsSync(resolve(monorepoRoot, "packages", pkg, "tsconfig.typecheck.json")),
+);
+
+describe("vitest and vite transform each package's tests under its tsconfig.typecheck.json", () => {
+  it("finds the ten packages with a tsconfig.typecheck.json", () => {
+    expect(TYPECHECKED).toEqual([
+      "cert-manager",
+      "cli",
+      "core",
+      "egress-proxy",
+      "mcp-server",
+      "oauth-proxy",
+      "rest-api",
+      "sdk",
+      "shared",
+      "web-ui",
+    ]);
+  });
+
+  it.each(TYPECHECKED)("%s's configuration sets tsconfig to tsconfig.typecheck.json", (pkg) => {
+    const dir = resolve(monorepoRoot, "packages", pkg);
+    const file = existsSync(resolve(dir, "vitest.config.ts"))
+      ? "vitest.config.ts"
+      : "vite.config.ts";
+    const config = readFileSync(resolve(dir, file), "utf-8");
+    expect(config).toMatch(/^export default defineConfig\(\{$/m);
+    expect(config).toMatch(/^ {2}tsconfig: "tsconfig\.typecheck\.json",$/m);
+  });
 });
 
 const OUT_OF_PACKAGE_INPUTS = [
   "$TURBO_ROOT$/.github/workflows/*.yml",
   "$TURBO_ROOT$/deploy/**",
+  "$TURBO_ROOT$/README.md",
   "$TURBO_ROOT$/package.json",
   "$TURBO_ROOT$/pnpm-workspace.yaml",
+  "$TURBO_ROOT$/pnpm-lock.yaml",
   "$TURBO_ROOT$/.prettierignore",
   "$TURBO_ROOT$/.gitignore",
   "$TURBO_ROOT$/packages/*/package.json",
   "$TURBO_ROOT$/packages/*/src/**/*.ts",
   "$TURBO_ROOT$/packages/*/src/**/*.tsx",
+  "$TURBO_ROOT$/packages/*/vitest.config.ts",
+  "$TURBO_ROOT$/packages/*/vite.config.ts",
+  "$TURBO_ROOT$/packages/*/tsconfig.typecheck.json",
   "!$TURBO_ROOT$/**/NUL",
 ];
 
@@ -749,6 +843,65 @@ describe("install-time build scripts", () => {
   });
 });
 
+// The patched mongodb driver: core pins one version, which keeps Dependabot's
+// re-resolution of the workspace on it, and the patch's key is a range, so a
+// version inside it takes the patch and a hunk that no longer applies fails the
+// install. Each setting below would let an unpatched driver install; pnpm reads
+// them from pnpm-workspace.yaml and from the root manifest's pnpm field, and
+// allowNonAppliedPatches as allowUnusedPatches' old name.
+const PATCH_ESCAPES = ["allowUnusedPatches", "allowNonAppliedPatches", "ignorePatchFailures"];
+
+describe("the patched mongodb driver's hold", () => {
+  const workspaceYaml = readFileSync(resolve(monorepoRoot, "pnpm-workspace.yaml"), "utf-8");
+
+  it("core pins mongodb at one exact version inside the caret range of its patch's key", () => {
+    const core = JSON.parse(
+      readFileSync(resolve(monorepoRoot, "packages", "core", "package.json"), "utf-8"),
+    ) as { dependencies: Record<string, string> };
+    const pinned = core.dependencies["mongodb"] as string;
+    expect(pinned).toMatch(EXACT_VERSION);
+    const keys = yamlBlock(workspaceYaml, "patchedDependencies")
+      .map((l) => {
+        const entry = /^ {2}"?([^\s"#]+?)"?: \S+\s*$/.exec(l);
+        expect(entry, `patchedDependencies line ${JSON.stringify(l)}`).not.toBeNull();
+        return entry?.[1] as string;
+      })
+      .filter((key) => /^mongodb(@|$)/.test(key));
+    expect(keys).toHaveLength(1);
+    const range = /^mongodb@(\^\d+\.\d+\.\d+)$/.exec(keys[0] as string)?.[1];
+    expect(range, `the patch's key ${JSON.stringify(keys[0])}`).toBeDefined();
+    expect(insideCaret(pinned, range as string)).toBe(true);
+  });
+
+  it("pnpm-workspace.yaml sets none of allowUnusedPatches, allowNonAppliedPatches and ignorePatchFailures", () => {
+    const set = workspaceYaml
+      .split(/\r?\n/)
+      .filter((l) => new RegExp(`^\\s*"?(${PATCH_ESCAPES.join("|")})"?\\s*:`).test(l));
+    expect(set).toEqual([]);
+  });
+
+  it("the root package.json's pnpm field sets none of them", () => {
+    const root = JSON.parse(readFileSync(resolve(monorepoRoot, "package.json"), "utf-8")) as {
+      pnpm?: Record<string, unknown>;
+    };
+    expect(Object.keys(root.pnpm ?? {}).filter((key) => PATCH_ESCAPES.includes(key))).toEqual([]);
+  });
+});
+
+describe("insideCaret reads an exact version against a caret range", () => {
+  it.each([
+    ["the floor itself", "7.9.0", "^7.9.0", true],
+    ["a later minor", "7.10.0", "^7.9.0", true],
+    ["a later patch", "7.9.1", "^7.9.0", true],
+    ["control: below the floor", "7.8.9", "^7.9.0", false],
+    ["control: the next major", "8.0.0", "^7.9.0", false],
+    ["control: a range is no exact version", "^7.9.0", "^7.9.0", false],
+    ["control: an exact key is no range", "7.9.0", "7.9.0", false],
+  ])("%s", (_label, version, range, expected) => {
+    expect(insideCaret(version, range)).toBe(expected);
+  });
+});
+
 describe("yamlBlock reads one top-level key's lines", () => {
   it.each([
     ["stops at the next top-level key", ["a:", "  - x", "b:", "  - y"], "a", ["  - x"]],
@@ -873,6 +1026,7 @@ const ERROR_BINDINGS = ["err", "error", "e", "cause", "failure", "reason"];
 const CATCH_BINDING =
   /(?<![\w$.])catch\s*\(\s*([\w$]+)|\.catch\(\s*(?:async\s*)?(?:function\s*[\w$]*\s*)?(?:\(\s*([\w$]+)|([\w$]+)\s*=>)/g;
 const INDEXED_TEXT_READ = /\[\s*(["'`])(message|stack)\1\s*\]/g;
+const INDEXED_CODE_READ = /(?<=[\w$)\]]!?)(?:(\?)\.)?\[\s*(["'`])code\2\s*\]/g;
 const CODE_READ = /\.code(?![\w$])/g;
 const OPERAND_END = "(?<=(?:[\\w$)\\]\"'`]|\\+\\+|--)\\s*)";
 const CODE_JOINED_AFTER_OPERAND = new RegExp(
@@ -907,8 +1061,12 @@ function rightOperandCodes(code: string): number[] {
       const c = code.charAt(to);
       const chained = /\s+\??\./y;
       chained.lastIndex = to;
+      const typeArguments = /<[\w$\s.,|&[\]<>"]*>\s*(?=\()/y;
+      typeArguments.lastIndex = to;
       if (chained.test(code)) {
         to = chained.lastIndex;
+      } else if (typeArguments.test(code)) {
+        to = typeArguments.lastIndex;
       } else if (/[\w$.!]/.test(c) || (c === "?" && code.charAt(to + 1) === ".")) {
         to++;
       } else if (c === "(" || c === "[") {
@@ -922,7 +1080,8 @@ function rightOperandCodes(code: string): number[] {
         break;
       }
     }
-    return code.slice(from, to).endsWith(".code") ? [to - ".code".length] : [];
+    const read = /\.code!*$/.exec(code.slice(from, to));
+    return read === null ? [] : [from + read.index];
   });
 }
 
@@ -968,6 +1127,13 @@ function errorTextPatterns(code: string): {
  * `String(…)`, cast too, joined by a `+` (after a postfix `++` or `--` too), in parentheses and
  * cast there too (after a keyword too), or where a template's `${…}` may stringify it — a binding
  * as a member's object, a call's argument, an index or a comparison's operand puts no text there.
+ * It also lists lines that read no text, failing closed until they are judged; among the classes
+ * it over-lists: a unary `+` after a keyword or a `)` (`return +err`); a binding under a prefix
+ * operator on the left of a `+` (`!err + "x"`); a call's argument in parentheses beside a `+` where
+ * its callee carries type arguments, a `!` or a line break before the `(` (`describe<T>(err) + "x"`);
+ * a binding in parentheses, cast or not, as a member's object inside a `${…}` (`${(err as E).name}`);
+ * and, through `INDEXED_TEXT_READ`, a lone `["message"]` or `["stack"]` as an array literal
+ * (`pick(obj, ["message"])`).
  */
 function errorTextReads(code: string): string[] {
   const { read, stringified, joined } = errorTextPatterns(code);
@@ -983,7 +1149,14 @@ function errorTextReadsOf(source: string): string[] {
   return errorTextReads(stripSource(source.replace(INDEXED_TEXT_READ, ".$2")).code);
 }
 
-/** The lines of a stripped source that put a `.code` into a text: inside a template's `${…}` or `String(…)`, or beside a `+` (after a postfix `++` or `--` too), on its right also ending a chain of calls, indexes and parentheses, line breaks included. */
+/**
+ * The lines of a stripped source that put a `.code` into a text: inside a template's `${…}` or
+ * `String(…)`, or beside a `+` (after a postfix `++` or `--` too), on its right also ending a chain
+ * of calls, type arguments, indexes and parentheses, line breaks included, a `!` after it too. The
+ * type arguments it steps over are names and members, `keyof`, unions, intersections, arrays,
+ * tuples, indexed access, nested generics and string-literal types; an object, function,
+ * conditional or template-literal type, or a labelled tuple, ends the chain before the `.code`.
+ */
 function codesInText(code: string): string[] {
   const inside = [...enclosed(code, /\$\{/g), ...enclosed(code, /(?<![\w$.])String\(/g)];
   const offsets = [...code.matchAll(CODE_READ)]
@@ -993,6 +1166,10 @@ function codesInText(code: string): string[] {
     offsets.push(match.index + match[0].lastIndexOf(".code"));
   offsets.push(...rightOperandCodes(code));
   return linesAt(code, offsets);
+}
+
+function codesInTextOf(source: string): string[] {
+  return codesInText(stripSource(source.replace(INDEXED_CODE_READ, "$1.code")).code);
 }
 
 const ERROR_TEXT_READS: Record<string, readonly string[]> = {
@@ -1258,7 +1435,7 @@ describe("the reads of a caught error's text", () => {
       productSources(ERROR_TEXT_PACKAGES)
         .map((path): [string, string[]] => [
           path,
-          codesInText(stripSource(readFileSync(resolve(monorepoRoot, path), "utf8")).code),
+          codesInTextOf(readFileSync(resolve(monorepoRoot, path), "utf8")),
         ])
         .filter(([, lines]) => lines.length > 0),
     );
@@ -1329,10 +1506,14 @@ describe("each check of the error-text pin sees a line planted in a copy of a so
     ["console.error(count++ + (err.code));", "console.error(count++ + (err.code));"],
     ['console.error(err.code + " failed");', 'console.error(err.code + "");'],
     ['console.error((err.code) + " failed");', 'console.error((err.code) + "");'],
+    ['console.error("x" + codeOf<E>(err).code);', 'console.error("" + codeOf<E>(err).code);'],
+    ['console.error("x" + (err as E)["code"]);', 'console.error("" + (err as E).code);'],
+    ['console.error("x" + codeOf(err).code!);', 'console.error("" + codeOf(err).code!);'],
   ])("codesInText lists %s", (line, expected) => {
-    expect(codesInText(stripSource(plantedSource(line)).code)).toEqual([
-      ...codesInText(stripSource(host).code),
-      expected,
-    ]);
+    expect(codesInTextOf(plantedSource(line))).toEqual([...codesInTextOf(host), expected]);
+  });
+
+  it.each(['console.error(pick(obj, ["code"]) + "");'])("codesInText does not list %s", (line) => {
+    expect(codesInTextOf(plantedSource(line))).toEqual(codesInTextOf(host));
   });
 });

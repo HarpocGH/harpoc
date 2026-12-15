@@ -257,8 +257,8 @@ describe("intercepted tunnels — at most MAX_PROXY_INTERCEPT_TUNNELS open per p
     expect(reports).toEqual([
       [ErrorCode.RATE_LIMIT_EXCEEDED, 429, { ...TOKEN_REPORTED, limit: "intercepted" }],
     ]);
-    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
-    expect(charge).not.toHaveBeenCalled();
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+    expect(charge).toHaveBeenCalledTimes(0);
     expect(contextFor).toHaveBeenCalledTimes(MAX);
   });
 

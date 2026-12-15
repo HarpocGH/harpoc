@@ -70,7 +70,7 @@ describe("parseIntOption", () => {
 
   it("never exits the process itself — the command's error path renders the refusal", () => {
     expect(refusalOf(() => parseIntOption("abc", "timeout", 1, 86400))).toBeInstanceOf(VaultError);
-    expect(exitSpy).not.toHaveBeenCalled();
+    expect(exitSpy).toHaveBeenCalledTimes(0);
   });
 });
 

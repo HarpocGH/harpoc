@@ -51,7 +51,7 @@ import type { SecretManager } from "./secrets/secret-manager.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
 import type { SpawnAuditKeyRecord, SshBootstrapSeam } from "./vault-engine.js";
 import { VaultEngine } from "./vault-engine.js";
-import { quiet } from "./__fixtures__/render-suite.js";
+import { internals as internalsOf, quiet } from "./__fixtures__/render-suite.js";
 import { overrideTempEnv, restoreTempEnv } from "./injection/__fixtures__/temp-env.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -121,9 +121,7 @@ interface EngineInternals {
   sshInjector: { executeWithSecret: (...args: unknown[]) => Promise<unknown> };
 }
 
-function internals(of: VaultEngine = engine): EngineInternals {
-  return of as unknown as EngineInternals;
-}
+const internals = (of: VaultEngine = engine) => internalsOf<EngineInternals>(of);
 
 function unparsed(value: unknown): UseSecretAction {
   return value as UseSecretAction;
@@ -324,7 +322,7 @@ describe("the engine's bootstrap seam", () => {
         ErrorCode.SSH_CLIENT_UNSUPPORTED,
       );
       expect(err.message).toBe(TEXT.windows);
-      expect(getSecretValue).not.toHaveBeenCalled();
+      expect(getSecretValue).toHaveBeenCalledTimes(0);
       expect(useRows()).toStrictEqual([
         { detail: { ...B0, error: ErrorCode.SSH_CLIENT_UNSUPPORTED }, success: false },
       ]);
@@ -344,7 +342,7 @@ describe("useSecret — the bootstrap's refusals before the decrypt", () => {
     );
     expectAbsent(err.message, password);
     expect(err.message).toBe(TEXT.noBlock);
-    expect(getSecretValue).not.toHaveBeenCalled();
+    expect(getSecretValue).toHaveBeenCalledTimes(0);
     expect(calls).toHaveLength(0);
     expect(useRows()).toStrictEqual([
       {
@@ -369,7 +367,7 @@ describe("useSecret — the bootstrap's refusals before the decrypt", () => {
       ErrorCode.SSH_BOOTSTRAP_NOT_ALLOWED,
     );
     expect(err.message).toBe(TEXT.target);
-    expect(getSecretValue).not.toHaveBeenCalled();
+    expect(getSecretValue).toHaveBeenCalledTimes(0);
     expect(calls).toHaveLength(0);
     expect(useRows()).toStrictEqual([
       {
@@ -397,7 +395,7 @@ describe("useSecret — the bootstrap's refusals before the decrypt", () => {
       ErrorCode.SSH_BOOTSTRAP_NOT_ALLOWED,
     );
     expect(err.message).toBe(TEXT.key);
-    expect(getSecretValue).not.toHaveBeenCalled();
+    expect(getSecretValue).toHaveBeenCalledTimes(0);
     expect(calls).toHaveLength(0);
     const withoutKey = Object.fromEntries(
       Object.entries(B0).filter(([field]) => field !== "key_fingerprint"),
@@ -458,7 +456,7 @@ describe("useSecret — the bootstrap's refusals before the decrypt", () => {
       ErrorCode.SSH_BOOTSTRAP_NOT_ALLOWED,
     );
     expect(err.message).toBe(TEXT.sudoers);
-    expect(getSecretValue).not.toHaveBeenCalled();
+    expect(getSecretValue).toHaveBeenCalledTimes(0);
     expect(calls).toHaveLength(0);
     expect(useRows()).toStrictEqual([
       {
@@ -487,7 +485,7 @@ describe("useSecret — the bootstrap's refusals before the decrypt", () => {
       ErrorCode.SSH_CLIENT_UNSUPPORTED,
     );
     expect(err.message).toBe(TEXT.windows);
-    expect(getSecretValue).not.toHaveBeenCalled();
+    expect(getSecretValue).toHaveBeenCalledTimes(0);
     expect(calls).toHaveLength(0);
     expect(useRows()).toStrictEqual([
       { detail: { ...B0, error: ErrorCode.SSH_CLIENT_UNSUPPORTED }, success: false },
@@ -505,8 +503,8 @@ describe("useSecret — the bootstrap's refusals before the decrypt", () => {
       ErrorCode.COMMAND_NOT_ALLOWED,
     );
     expect(err.message).toBe(TEXT.allowlist);
-    expect(getSecretValue).not.toHaveBeenCalled();
-    expect(oldClient).not.toHaveBeenCalled();
+    expect(getSecretValue).toHaveBeenCalledTimes(0);
+    expect(oldClient).toHaveBeenCalledTimes(0);
     expect(calls).toHaveLength(0);
     expect(useRows()).toStrictEqual([
       { detail: { ...B0, error: ErrorCode.COMMAND_NOT_ALLOWED }, success: false },
@@ -525,7 +523,7 @@ describe("useSecret — the bootstrap's refusals before the decrypt", () => {
       ErrorCode.SSH_CLIENT_UNSUPPORTED,
     );
     expect(err.message).toBe(FLOOR_REFUSAL.message);
-    expect(getSecretValue).not.toHaveBeenCalled();
+    expect(getSecretValue).toHaveBeenCalledTimes(0);
     expect(calls).toHaveLength(0);
     expect(useRows()).toStrictEqual([
       { detail: { ...B0, error: ErrorCode.SSH_CLIENT_UNSUPPORTED }, success: false },
@@ -606,7 +604,7 @@ describe("useSecret — the refusals before the decrypt keep their order", () =>
       }
       oldClient = false;
 
-      expect(getSecretValue).not.toHaveBeenCalled();
+      expect(getSecretValue).toHaveBeenCalledTimes(0);
       expect(calls).toHaveLength(0);
       expect(useDetails()).toStrictEqual([
         {
@@ -690,7 +688,7 @@ describe("useSecret — the refusals before the decrypt keep their order", () =>
         ErrorCode.INTERNAL_ERROR,
       );
       expect(err.message).toBe("the use failed unexpectedly");
-      expect(getSecretValue).not.toHaveBeenCalled();
+      expect(getSecretValue).toHaveBeenCalledTimes(0);
       expect(calls).toHaveLength(0);
       expect(useRows()).toStrictEqual([
         {
@@ -841,7 +839,7 @@ describe.skipIf(SSH_ON_PATH === null)("useSecret — a lock before the claim", (
 
       await expectVaultError(() => pending, ErrorCode.VAULT_LOCKED);
       expect(nonReadAuditCount(engine)).toBe(before);
-      expect(getSecretValue).not.toHaveBeenCalled();
+      expect(getSecretValue).toHaveBeenCalledTimes(0);
       expect(calls).toHaveLength(0);
       expect(storeOf(engine).readBootstrapMark(secretId)).toBeUndefined();
 
@@ -1123,7 +1121,7 @@ describe.skipIf(SSH_ON_PATH === null)("useSecret — a bootstrap that reaches th
       expect(err.message).toBe(TEXT.pathUnreadable);
       expect(err.details).toBeUndefined();
       expect(calls).toHaveLength(1);
-      expect(vi.mocked(spawnCaptured)).not.toHaveBeenCalled();
+      expect(vi.mocked(spawnCaptured)).toHaveBeenCalledTimes(0);
       const uses = useRows();
       expect(uses).toStrictEqual([
         { detail: { ...B0, began: true }, success: true },
@@ -1629,7 +1627,7 @@ describe.skipIf(SSH_ON_PATH === null)("useSecret — two engines on one vault", 
     );
     expect(err.message).toBe(TEXT.unconfirmed);
     expect(callsB).toHaveLength(0);
-    expect(getB).not.toHaveBeenCalled();
+    expect(getB).toHaveBeenCalledTimes(0);
     gate.resolve(DONE);
 
     await expect(pendingA).resolves.toStrictEqual(RESULT);
@@ -2055,9 +2053,9 @@ describe("useSecret — the ssh action's two shapes", () => {
     );
     expect(operationReads).toBe(1);
     expect(commandReads).toStrictEqual(["command", "timeout_ms"]);
-    expect(getSecretValue).not.toHaveBeenCalled();
+    expect(getSecretValue).toHaveBeenCalledTimes(0);
     expect(calls).toHaveLength(0);
-    expect(commandInjector).not.toHaveBeenCalled();
+    expect(commandInjector).toHaveBeenCalledTimes(0);
     expect(useDetails()).toStrictEqual([
       { handle: HANDLE, context: "ssh", error: ErrorCode.SSH_BOOTSTRAP_NOT_ALLOWED },
     ]);
@@ -2093,8 +2091,8 @@ describe("useSecret — the ssh action's two shapes", () => {
     );
     expect(operationReads).toBe(1);
     expect(nonReadAuditCount(engine)).toBe(before);
-    expect(getSecretValue).not.toHaveBeenCalled();
-    expect(commandInjector).not.toHaveBeenCalled();
+    expect(getSecretValue).toHaveBeenCalledTimes(0);
+    expect(commandInjector).toHaveBeenCalledTimes(0);
     expect(calls).toHaveLength(0);
   });
 });

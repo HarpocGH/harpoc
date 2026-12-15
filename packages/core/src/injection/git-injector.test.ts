@@ -789,8 +789,8 @@ describe("GitInjector enforcement (no git binary required)", () => {
           },
         ],
       ]);
-      expect(readVersion).not.toHaveBeenCalled();
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(readVersion).toHaveBeenCalledTimes(0);
+      expect(spawnMock).toHaveBeenCalledTimes(0);
     }
 
     async function expectAdmitted(operation: GitAction["operation"], args: string[]) {

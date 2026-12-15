@@ -143,7 +143,7 @@ describe("proxy ca init — a name-constrained CA", () => {
       "OK: Harpoc CA created. Restart server start --proxy to serve CONNECT with it: it writes the root as <consumer>/ca.pem into every consumer directory, and harpoc proxy ca export prints it for any other consumer.",
     );
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
   });
 
   it("--json prints the record as one object", async () => {
@@ -276,8 +276,8 @@ describe("proxy ca init — refusals, before the vault opens", () => {
 
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
     expect(spies.errorSpy.mock.calls).toEqual([[line]]);
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(mockCreateCa).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockCreateCa).toHaveBeenCalledTimes(0);
   });
 
   it("renders a refusal through the --json envelope", async () => {
@@ -296,7 +296,7 @@ describe("proxy ca export — the root", () => {
     await run(["export"]);
 
     expect(writeSpy.mock.calls).toEqual([[ROOT_PEM]]);
-    expect(spies.logSpy).not.toHaveBeenCalled();
+    expect(spies.logSpy).toHaveBeenCalledTimes(0);
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
   });
 
@@ -317,7 +317,7 @@ describe("proxy ca export — the root", () => {
     await run(["export", "--out", out]);
 
     expect(readFileSync(out, "utf8")).toBe(ROOT_PEM);
-    expect(writeSpy).not.toHaveBeenCalled();
+    expect(writeSpy).toHaveBeenCalledTimes(0);
     expect(spies.stderr()).toBe(
       `OK: Harpoc CA root written to ${out} (SHA-256 ${ROOT_FP}, until ${ROOT_NOT_AFTER_ISO})`,
     );
@@ -377,7 +377,7 @@ describe("proxy ca export — the root", () => {
     await expect(run(["export", "--out", out()])).rejects.toThrow("process.exit");
 
     expect(spies.errorSpy.mock.calls).toEqual([[line()]]);
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("refuses a vault without a CA CERT_NOT_CONFIGURED naming proxy ca init", async () => {
@@ -390,7 +390,7 @@ describe("proxy ca export — the root", () => {
         "Error: [CERT_NOT_CONFIGURED] No Harpoc CA in this vault (secret://harpoc-ca); harpoc proxy ca init creates one",
       ],
     ]);
-    expect(writeSpy).not.toHaveBeenCalled();
+    expect(writeSpy).toHaveBeenCalledTimes(0);
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
   });
 });

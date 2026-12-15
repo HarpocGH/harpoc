@@ -18,12 +18,11 @@ import type { Mock } from "vitest";
 import type { ConnectionConfig, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
-import { calls, floorAt, gitSubcommand, OK_STEP } from "./__fixtures__/git-suite.js";
+import { calls, floorAt, gitSubcommand, NO_PATHS, OK_STEP } from "./__fixtures__/git-suite.js";
 import { resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import type { readGitVersion } from "./git-injector-version.js";
 import { GitInjector } from "./git-injector.js";
-import type { DaemonPaths } from "./local-path.js";
 import { spawnCaptured } from "./spawn-captured.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
@@ -58,7 +57,6 @@ const PINNED_CA: ConnectionConfig = { git: { ca_pem: "unused-ca-pem" } };
 const SCRIPTED_SECRET = new Uint8Array(Buffer.from("git-user:owner-token-value"));
 const OWNER = "working_directory's repository belongs to another account";
 const CHANGEABLE = "working_directory's repository can be changed by another account";
-const NO_PATHS: DaemonPaths = { protectedDirs: [], protectedFiles: [] };
 
 const TREE_OPERATIONS = ["pull", "push", "fetch"] as const;
 type TreeOperation = (typeof TREE_OPERATIONS)[number];
@@ -225,7 +223,7 @@ describe.skipIf(WIN32 || GIT === null)(
       const err = await expectVaultError(run, ErrorCode.INVALID_GIT_CONFIG);
       expect(err.message).toBe(message);
       expect(log.mock.calls).toEqual([[row]]);
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(spawnMock).toHaveBeenCalledTimes(0);
     }
 
     it.each(TREE_OPERATIONS)(

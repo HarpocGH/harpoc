@@ -349,7 +349,7 @@ describe("DirectClient", () => {
       ErrorCode.SCHEMA_VALIDATION_ERROR,
     );
     expect(error.message).toContain("transport: must be one of stdio, http");
-    expect(engine.setMcpServerConfig).not.toHaveBeenCalled();
+    expect(engine.setMcpServerConfig).toHaveBeenCalledTimes(0);
   });
 
   it("mcp-server config delete delegates to the engine with no caller, through the VaultClient interface", async () => {
@@ -359,7 +359,7 @@ describe("DirectClient", () => {
     await expect(client.deleteMcpServerConfig("secret://key")).resolves.toBe(true);
 
     expect(engine.deleteMcpServerConfig.mock.calls).toStrictEqual([["secret://key"]]);
-    expect(engine.deleteConnectionConfig).not.toHaveBeenCalled();
+    expect(engine.deleteConnectionConfig).toHaveBeenCalledTimes(0);
   });
 
   it("connection-config methods delegate to the engine", async () => {
@@ -391,7 +391,7 @@ describe("DirectClient", () => {
       ErrorCode.SCHEMA_VALIDATION_ERROR,
     );
     expect(error.message).toBe('<root>: Unrecognized key: "stray"');
-    expect(engine.setConnectionConfig).not.toHaveBeenCalled();
+    expect(engine.setConnectionConfig).toHaveBeenCalledTimes(0);
   });
 
   it.each(CONFIG_GROUPS)(
@@ -457,7 +457,7 @@ describe("DirectClient", () => {
 
     await client.revokePolicy("secret://key", "p1");
     expect(engine.resolveSecretId).toHaveBeenCalledWith("secret://key");
-    expect(engine.listPolicies).not.toHaveBeenCalled();
+    expect(engine.listPolicies).toHaveBeenCalledTimes(0);
     expect(engine.revokePolicy).toHaveBeenCalledWith("p1", undefined, "uuid-1");
   });
 
@@ -471,7 +471,7 @@ describe("DirectClient", () => {
     await expect(client.revokePolicy("secret://key", "p1")).rejects.toMatchObject({
       code: "POLICY_NOT_FOUND",
     });
-    expect(engine.listPolicies).not.toHaveBeenCalled();
+    expect(engine.listPolicies).toHaveBeenCalledTimes(0);
   });
 
   it("listPolicies resolves secret ID and delegates", async () => {
@@ -928,7 +928,7 @@ describe("DirectClient", () => {
         code: ErrorCode.SCHEMA_VALIDATION_ERROR,
         message: expect.stringContaining("client_secret is required"),
       });
-      expect(oauthManager.startClientCredentials).not.toHaveBeenCalled();
+      expect(oauthManager.startClientCredentials).toHaveBeenCalledTimes(0);
     });
 
     it("startOAuthFlow passes the project but no caller (trusted local path)", async () => {
@@ -1098,9 +1098,9 @@ describe("DirectClient", () => {
         code: ErrorCode.INVALID_INPUT,
         message: "DirectClient is closed",
       });
-      expect(oauthManager.startAuthorizationCodeDeferred).not.toHaveBeenCalled();
-      expect(oauthManager.startDeviceCode).not.toHaveBeenCalled();
-      expect(oauthManager.startClientCredentials).not.toHaveBeenCalled();
+      expect(oauthManager.startAuthorizationCodeDeferred).toHaveBeenCalledTimes(0);
+      expect(oauthManager.startDeviceCode).toHaveBeenCalledTimes(0);
+      expect(oauthManager.startClientCredentials).toHaveBeenCalledTimes(0);
     });
 
     // RED with the closed check below the injected-instance return: the rule
@@ -1195,7 +1195,7 @@ describe("DirectClient", () => {
         code: ErrorCode.ENCRYPTED_KEY_UNSUPPORTED,
         message: ENCRYPTED_KEY_IMPORT_REFUSAL,
       });
-      expect(certManager.importCertificate).not.toHaveBeenCalled();
+      expect(certManager.importCertificate).toHaveBeenCalledTimes(0);
     });
 
     it("importCertificate refuses a missing private_key_pem with SCHEMA_VALIDATION_ERROR, not a TypeError", async () => {
@@ -1206,7 +1206,7 @@ describe("DirectClient", () => {
       await expect(
         client.importCertificate("web", { certificate_pem: LEAF_PEM } as never),
       ).rejects.toMatchObject({ code: ErrorCode.SCHEMA_VALIDATION_ERROR });
-      expect(certManager.importCertificate).not.toHaveBeenCalled();
+      expect(certManager.importCertificate).toHaveBeenCalledTimes(0);
     });
 
     it("importCertificate refuses a missing certificate_pem with SCHEMA_VALIDATION_ERROR, not a TypeError", async () => {
@@ -1217,7 +1217,7 @@ describe("DirectClient", () => {
       await expect(
         client.importCertificate("web", { private_key_pem: PLAIN_KEY_PEM } as never),
       ).rejects.toMatchObject({ code: ErrorCode.SCHEMA_VALIDATION_ERROR });
-      expect(certManager.importCertificate).not.toHaveBeenCalled();
+      expect(certManager.importCertificate).toHaveBeenCalledTimes(0);
     });
 
     it("generateCsr maps subject/bits/curve onto the manager input and strips secretId", async () => {
@@ -1261,7 +1261,7 @@ describe("DirectClient", () => {
         code: ErrorCode.SCHEMA_VALIDATION_ERROR,
         message: expect.stringContaining('bits applies only to algorithm "rsa"'),
       });
-      expect(certManager.generateCsr).not.toHaveBeenCalled();
+      expect(certManager.generateCsr).toHaveBeenCalledTimes(0);
     });
 
     it("generateCsr refuses curve with algorithm rsa, without reaching the manager", async () => {
@@ -1279,7 +1279,7 @@ describe("DirectClient", () => {
         code: ErrorCode.SCHEMA_VALIDATION_ERROR,
         message: expect.stringContaining('curve applies only to algorithm "ec"'),
       });
-      expect(certManager.generateCsr).not.toHaveBeenCalled();
+      expect(certManager.generateCsr).toHaveBeenCalledTimes(0);
     });
 
     it("generateCsr accepts the satisfied rsa/bits pairing", async () => {
@@ -1381,8 +1381,8 @@ describe("DirectClient", () => {
         ErrorCode.SCHEMA_VALIDATION_ERROR,
       );
       expect(error.message).toBe("certificate_pem: Value must be PEM-encoded");
-      expect(engine.resolveSecretId).not.toHaveBeenCalled();
-      expect(engine.updateCertificate).not.toHaveBeenCalled();
+      expect(engine.resolveSecretId).toHaveBeenCalledTimes(0);
+      expect(engine.updateCertificate).toHaveBeenCalledTimes(0);
     });
 
     it("attachCertificate refuses a stray key — the body is strict — before any engine call", async () => {
@@ -1398,8 +1398,8 @@ describe("DirectClient", () => {
         ErrorCode.SCHEMA_VALIDATION_ERROR,
       );
       expect(error.message).toBe('<root>: Unrecognized key: "private_key_pem"');
-      expect(engine.resolveSecretId).not.toHaveBeenCalled();
-      expect(engine.updateCertificate).not.toHaveBeenCalled();
+      expect(engine.resolveSecretId).toHaveBeenCalledTimes(0);
+      expect(engine.updateCertificate).toHaveBeenCalledTimes(0);
     });
 
     it("importCertificate names the missing field the way the REST route does", async () => {

@@ -461,7 +461,7 @@ rl.on("line", (line) => {
         ATTRIBUTION,
       ),
     ).rejects.toMatchObject({ code: ErrorCode.URL_NOT_ALLOWED });
-    expect(acquire).not.toHaveBeenCalled();
+    expect(acquire).toHaveBeenCalledTimes(0);
     expectAttributed(expectOneFailedUse(log, "URL_NOT_ALLOWED"));
   });
 
@@ -480,7 +480,7 @@ rl.on("line", (line) => {
         ATTRIBUTION,
       ),
     ).rejects.toMatchObject({ code: ErrorCode.COMMAND_NOT_ALLOWED });
-    expect(acquire).not.toHaveBeenCalled();
+    expect(acquire).toHaveBeenCalledTimes(0);
     expectAttributed(expectOneFailedUse(log, "COMMAND_NOT_ALLOWED"));
   });
 

@@ -55,7 +55,7 @@ afterEach(() => {
 describe("cert import / cert status — end to end", () => {
   it("creates an ACTIVE certificate secret and renders its status", async () => {
     await run(["import", "web", "--key", KEY_PATH, "--cert", CERT_PATH]);
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
 
     const verify = await loadUnlockedEngine(vaultDir);
     try {

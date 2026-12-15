@@ -222,7 +222,7 @@ describe("every MCP tool consults the scope guard", () => {
         expect(result.content[0]?.text ?? "").toContain("Access denied");
         expect(seen).toHaveBeenCalledExactlyOnceWith(tool, reason);
         for (const [method, fn] of Object.entries(engine)) {
-          expect(fn, method).not.toHaveBeenCalled();
+          expect(fn, method).toHaveBeenCalledTimes(0);
         }
       } finally {
         await client.close();
@@ -244,7 +244,7 @@ describe("every MCP tool consults the scope guard", () => {
       try {
         const result = await client.callTool(tool, args);
         expect(result.isError ?? false).toBe(false);
-        expect(seen).not.toHaveBeenCalled();
+        expect(seen).toHaveBeenCalledTimes(0);
         expect(engine[reaches]).toHaveBeenCalled();
       } finally {
         await client.close();

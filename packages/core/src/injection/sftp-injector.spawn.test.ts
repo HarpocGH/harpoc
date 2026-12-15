@@ -317,7 +317,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
 
       expect(err.message).toBe(UNREADABLE);
       expect(err.details).toBeUndefined();
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(spawnMock).toHaveBeenCalledTimes(0);
       expect(readdirSync(percent)).toEqual([]);
     } finally {
       restoreTempEnv(saved);
@@ -580,7 +580,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
           SFTP_CONFIG,
         ),
       ).rejects.toMatchObject({ code: ErrorCode.INVALID_INPUT });
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(spawnMock).toHaveBeenCalledTimes(0);
     });
 
     // Quoting alone does not neutralize a
@@ -601,7 +601,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
           SFTP_CONFIG,
         ),
       ).rejects.toMatchObject({ code: ErrorCode.INVALID_INPUT });
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(spawnMock).toHaveBeenCalledTimes(0);
     });
 
     it("download: refuses a remote_path starting with '-' (option-flag smuggling)", async () => {
@@ -613,7 +613,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
           SFTP_CONFIG,
         ),
       ).rejects.toMatchObject({ code: ErrorCode.INVALID_INPUT });
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(spawnMock).toHaveBeenCalledTimes(0);
     });
 
     it("list: refuses a remote_path starting with '-' (option-flag smuggling)", async () => {
@@ -625,7 +625,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
           SFTP_CONFIG,
         ),
       ).rejects.toMatchObject({ code: ErrorCode.INVALID_INPUT });
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(spawnMock).toHaveBeenCalledTimes(0);
     });
 
     // The same tokenizer-desync family the quote
@@ -642,7 +642,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
           SFTP_CONFIG,
         ),
       ).rejects.toMatchObject({ code: ErrorCode.INVALID_INPUT });
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(spawnMock).toHaveBeenCalledTimes(0);
     });
 
     // Core never re-validates a caller-supplied
@@ -660,7 +660,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
           SFTP_CONFIG,
         ),
       ).rejects.toMatchObject({ code: ErrorCode.INVALID_INPUT });
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(spawnMock).toHaveBeenCalledTimes(0);
     });
   });
 
@@ -678,7 +678,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
             ),
           ErrorCode.LOCAL_PATH_NOT_ALLOWED,
         );
-        expect(spawnMock).not.toHaveBeenCalled();
+        expect(spawnMock).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -693,7 +693,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
           ),
         ErrorCode.HOST_NOT_ALLOWED,
       );
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(spawnMock).toHaveBeenCalledTimes(0);
     });
   });
 
@@ -711,8 +711,8 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
         ErrorCode.INVALID_INPUT,
       );
       expect(err.message).toBe(TOO_LONG);
-      expect(mkdtempSync).not.toHaveBeenCalled();
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(mkdtempSync).toHaveBeenCalledTimes(0);
+      expect(spawnMock).toHaveBeenCalledTimes(0);
     }
 
     it.each(["upload", "download", "list"] as const)(
@@ -769,8 +769,8 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
           ),
         ErrorCode.INVALID_INPUT,
       );
-      expect(mkdtempSync).not.toHaveBeenCalled();
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(mkdtempSync).toHaveBeenCalledTimes(0);
+      expect(spawnMock).toHaveBeenCalledTimes(0);
       return err.message;
     }
 
@@ -1128,7 +1128,7 @@ describe.runIf(process.platform === "win32")(
           SFTP_CONFIG,
         ),
       ).rejects.toMatchObject({ code: ErrorCode.SSH_CLIENT_UNSUPPORTED });
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(spawnMock).toHaveBeenCalledTimes(0);
     });
 
     it("guard-flip: without the DLL the same stub is spawned", async () => {

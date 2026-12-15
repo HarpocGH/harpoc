@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCode, VaultError } from "@harpoc/shared";
+import { allZero } from "@harpoc/test-utils";
 
 const { mockEngine, mockResolveSecretValue } = vi.hoisted(() => ({
   mockEngine: {
@@ -66,13 +67,13 @@ describe("secret set/rotate — sealed vault fails before the value is resolved"
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
     // Pre-fix, resolveSecretValue ran (and could prompt for a passphrase,
     // leaving decrypted key material unwiped) before the engine load threw.
-    expect(mockResolveSecretValue).not.toHaveBeenCalled();
+    expect(mockResolveSecretValue).toHaveBeenCalledTimes(0);
   });
 
   it("rotate: a sealed vault never consults the value/passphrase prompt", async () => {
     await run(["rotate", "secret://k", "--from-file", "/nonexistent/key.pem"]);
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
-    expect(mockResolveSecretValue).not.toHaveBeenCalled();
+    expect(mockResolveSecretValue).toHaveBeenCalledTimes(0);
   });
 
   it("control: an unlocked vault resolves the value and stores it", async () => {
@@ -83,7 +84,7 @@ describe("secret set/rotate — sealed vault fails before the value is resolved"
       expect.objectContaining({ name: "k", value: expect.any(Buffer) }),
       undefined,
     );
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -98,7 +99,7 @@ describe("secret set/rotate — value wiped even when the engine call throws", (
     await run(["set", "k"]);
 
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
-    expect([...value].every((b) => b === 0)).toBe(true);
+    expect(allZero(value)).toBe(true);
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
   });
 
@@ -112,7 +113,7 @@ describe("secret set/rotate — value wiped even when the engine call throws", (
     await run(["rotate", "secret://k"]);
 
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
-    expect([...value].every((b) => b === 0)).toBe(true);
+    expect(allZero(value)).toBe(true);
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
   });
 
@@ -123,8 +124,8 @@ describe("secret set/rotate — value wiped even when the engine call throws", (
     await run(["set", "k"]);
 
     expect(mockEngine.createSecret).toHaveBeenCalledTimes(1);
-    expect([...value].every((b) => b === 0)).toBe(true);
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(allZero(value)).toBe(true);
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -132,8 +133,8 @@ describe("secret set — type validation precedes any prompt", () => {
   it("an invalid --type fails before the value is resolved", async () => {
     await run(["set", "k", "--type", "not-a-type"]);
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
-    expect(mockResolveSecretValue).not.toHaveBeenCalled();
-    expect(loadEngineMock).not.toHaveBeenCalled();
+    expect(mockResolveSecretValue).toHaveBeenCalledTimes(0);
+    expect(loadEngineMock).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -157,8 +158,8 @@ describe("secret set — the --type refusal is an INVALID_INPUT envelope under -
       ],
     ]);
     expect(spies.exitSpy.mock.calls).toEqual([[1]]);
-    expect(mockResolveSecretValue).not.toHaveBeenCalled();
-    expect(loadEngineMock).not.toHaveBeenCalled();
+    expect(mockResolveSecretValue).toHaveBeenCalledTimes(0);
+    expect(loadEngineMock).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -172,7 +173,7 @@ describe("secret set — a valid --type and --json", () => {
       { name: "k", type: "certificate", project: undefined, value: expect.any(Buffer) },
       undefined,
     );
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
   });
 
   it("--json prints the engine's create result as one JSON document, not the OK line", async () => {
@@ -181,7 +182,7 @@ describe("secret set — a valid --type and --json", () => {
     await run(["set", "k", "--json"]);
     expect(JSON.parse(spies.stdout())).toEqual(created);
     expect(spies.stderr()).toBe("");
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
   });
 });
 

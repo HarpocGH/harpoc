@@ -47,7 +47,7 @@ describe("secret use — token-scoped path", () => {
 
   it("passes no caller when no token is supplied — the trusted local path is unchanged", async () => {
     await run(["secret://api-key", ...HTTP_ARGS]);
-    expect(mockEngine.verifyToken).not.toHaveBeenCalled();
+    expect(mockEngine.verifyToken).toHaveBeenCalledTimes(0);
     expect(mockEngine.useSecret).toHaveBeenCalledWith(
       "secret://api-key",
       expect.objectContaining({ type: "http" }),
@@ -98,8 +98,8 @@ describe("secret use — token-scoped path", () => {
     );
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("supplied but empty"));
-    expect(mockEngine.verifyToken).not.toHaveBeenCalled();
-    expect(mockEngine.useSecret).not.toHaveBeenCalled();
+    expect(mockEngine.verifyToken).toHaveBeenCalledTimes(0);
+    expect(mockEngine.useSecret).toHaveBeenCalledTimes(0);
   });
 
   it("refuses an empty ambient HARPOC_TOKEN the same way", async () => {
@@ -107,7 +107,7 @@ describe("secret use — token-scoped path", () => {
     await expect(run(["secret://api-key", ...HTTP_ARGS])).rejects.toThrow("process.exit");
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("HARPOC_TOKEN"));
-    expect(mockEngine.useSecret).not.toHaveBeenCalled();
+    expect(mockEngine.useSecret).toHaveBeenCalledTimes(0);
   });
 
   it("an absent HARPOC_TOKEN is still the trusted local path (the control)", async () => {
@@ -149,7 +149,7 @@ describe("secret use — token denials refuse before the injection runs", () => 
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining(code));
     // The load-bearing half: the credential was never injected.
-    expect(mockEngine.useSecret).not.toHaveBeenCalled();
+    expect(mockEngine.useSecret).toHaveBeenCalledTimes(0);
     expect(mockEngine.destroy).toHaveBeenCalled();
   }
 
@@ -325,7 +325,7 @@ describe("secret use — buildAction covers all six contexts", () => {
     expect(spies.stderr()).toBe(
       "Error: [SCHEMA_VALIDATION_ERROR] env_var: Invalid environment variable name",
     );
-    expect(mockEngine.useSecret).not.toHaveBeenCalled();
+    expect(mockEngine.useSecret).toHaveBeenCalledTimes(0);
   });
 
   it("mcp: server, tool and JSON-parsed arguments", async () => {
@@ -353,7 +353,7 @@ describe("secret use — buildAction covers all six contexts", () => {
       run(["secret://k", "--action", "mcp", "--server", "s", "--tool", "t", "--arguments", "{"]),
     ).rejects.toThrow("process.exit");
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("--arguments"));
-    expect(mockEngine.useSecret).not.toHaveBeenCalled();
+    expect(mockEngine.useSecret).toHaveBeenCalledTimes(0);
   });
 
   it("database: engine, host, numeric port, database, query and repeated params", async () => {
@@ -470,7 +470,7 @@ describe("secret use — buildAction covers all six contexts", () => {
       "process.exit",
     );
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("--timeout-ms"));
-    expect(mockEngine.useSecret).not.toHaveBeenCalled();
+    expect(mockEngine.useSecret).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -544,7 +544,7 @@ describe("secret use — buildAction covers the five v1.3 contexts", () => {
         "body text",
       ]),
     ).rejects.toThrow("process.exit");
-    expect(mockEngine.useSecret).not.toHaveBeenCalled();
+    expect(mockEngine.useSecret).toHaveBeenCalledTimes(0);
     // The refusal must come from the schema (recipient count), not from
     // --action itself being unrecognized — pins the real failure reason.
     expect(spies.errorSpy).not.toHaveBeenCalledWith(
@@ -596,7 +596,7 @@ describe("secret use — buildAction covers the five v1.3 contexts", () => {
         "headers",
       ]),
     ).rejects.toThrow("process.exit");
-    expect(mockEngine.useSecret).not.toHaveBeenCalled();
+    expect(mockEngine.useSecret).toHaveBeenCalledTimes(0);
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("--uid must be an integer"),
     );
@@ -637,7 +637,7 @@ describe("secret use — buildAction covers the five v1.3 contexts", () => {
         "\\Seen",
       ]),
     ).rejects.toThrow("process.exit");
-    expect(mockEngine.useSecret).not.toHaveBeenCalled();
+    expect(mockEngine.useSecret).toHaveBeenCalledTimes(0);
     expect(spies.errorSpy).not.toHaveBeenCalledWith(
       expect.stringContaining("--action must be one of"),
     );
@@ -677,7 +677,7 @@ describe("secret use — buildAction covers the five v1.3 contexts", () => {
     await expect(
       run(["secret://k", "--action", "websocket", "--url", "ws://ws.example.com/socket"]),
     ).rejects.toThrow("process.exit");
-    expect(mockEngine.useSecret).not.toHaveBeenCalled();
+    expect(mockEngine.useSecret).toHaveBeenCalledTimes(0);
     expect(spies.errorSpy).not.toHaveBeenCalledWith(
       expect.stringContaining("--action must be one of"),
     );
@@ -746,7 +746,7 @@ describe("secret use — buildAction covers the five v1.3 contexts", () => {
         "0x10",
       ]),
     ).rejects.toThrow("process.exit");
-    expect(mockEngine.useSecret).not.toHaveBeenCalled();
+    expect(mockEngine.useSecret).toHaveBeenCalledTimes(0);
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("--port must be an integer"),
     );
@@ -770,7 +770,7 @@ describe("secret use — buildAction covers the five v1.3 contexts", () => {
         "/tmp/x",
       ]),
     ).rejects.toThrow("process.exit");
-    expect(mockEngine.useSecret).not.toHaveBeenCalled();
+    expect(mockEngine.useSecret).toHaveBeenCalledTimes(0);
     expect(spies.errorSpy).not.toHaveBeenCalledWith(
       expect.stringContaining("--action must be one of"),
     );
@@ -805,7 +805,7 @@ describe("secret use — buildAction covers the five v1.3 contexts", () => {
         "not a valid ref",
       ]),
     ).rejects.toThrow("process.exit");
-    expect(mockEngine.useSecret).not.toHaveBeenCalled();
+    expect(mockEngine.useSecret).toHaveBeenCalledTimes(0);
     expect(spies.errorSpy).not.toHaveBeenCalledWith(
       expect.stringContaining("--action must be one of"),
     );
@@ -1148,8 +1148,8 @@ describe("secret use — buildAction maps each documented flag", () => {
     expect(spies.stderr()).toBe(
       'Error: [SCHEMA_VALIDATION_ERROR] <root>: Unrecognized key: "command"',
     );
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(mockEngine.useSecret).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockEngine.useSecret).toHaveBeenCalledTimes(0);
   });
 
   it("--operation clone with --action ssh is refused", async () => {
@@ -1172,7 +1172,7 @@ describe("secret use — buildAction maps each documented flag", () => {
     expect(spies.stderr()).toBe(
       "Error: [SCHEMA_VALIDATION_ERROR] operation: must be one of bootstrap",
     );
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("--operation render with --entry builds the render action", async () => {
@@ -1193,8 +1193,8 @@ describe("secret use — buildAction maps each documented flag", () => {
     expect(spies.stderr()).toBe(
       'Error: [SCHEMA_VALIDATION_ERROR] <root>: Unrecognized key: "host"',
     );
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(mockEngine.useSecret).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockEngine.useSecret).toHaveBeenCalledTimes(0);
   });
 
   it("--entry beside --operation upload is refused naming entry", async () => {
@@ -1221,8 +1221,8 @@ describe("secret use — buildAction maps each documented flag", () => {
     expect(spies.stderr()).toBe(
       'Error: [SCHEMA_VALIDATION_ERROR] <root>: Unrecognized key: "entry"',
     );
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(mockEngine.useSecret).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockEngine.useSecret).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -1389,7 +1389,7 @@ describe("secret use — git fetch and ls-remote", () => {
       "--cwd",
       "/tmp/work",
     ]);
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     expect(mockEngine.useSecret).toHaveBeenCalledTimes(1);
     expect(actionOf()).toEqual({
       type: "git",
@@ -1424,7 +1424,7 @@ describe("secret use — git fetch and ls-remote", () => {
     expect(spies.stderr()).toBe(
       "Error: [INVALID_INPUT] --action-file conflicts with --refspec — supply the action via the file or the flags, not both.",
     );
-    expect(mockEngine.useSecret).not.toHaveBeenCalled();
+    expect(mockEngine.useSecret).toHaveBeenCalledTimes(0);
   });
 
   it("ls-remote: --json prints the listing exactly, tabs, line feeds and the trailing newline kept", async () => {
@@ -1479,7 +1479,7 @@ describe("secret use — git fetch and ls-remote", () => {
       repository: REPOSITORY,
       args: ["--exit-code"],
     });
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     expect(spies.stdout()).toBe("type       git\noperation  ls-remote\nexit_code  2");
   });
 });
@@ -1568,7 +1568,7 @@ describe("secret use — --action-file", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("INVALID_INPUT"));
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("--action-file"));
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("--url"));
-    expect(mockEngine.useSecret).not.toHaveBeenCalled();
+    expect(mockEngine.useSecret).toHaveBeenCalledTimes(0);
   });
 
   it("a nonexistent --action-file path is refused as INVALID_INPUT, not a crash", async () => {
@@ -1576,7 +1576,7 @@ describe("secret use — --action-file", () => {
       run(["secret://k", "--action-file", join(tempDir, "missing.json")]),
     ).rejects.toThrow("process.exit");
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("INVALID_INPUT"));
-    expect(mockEngine.useSecret).not.toHaveBeenCalled();
+    expect(mockEngine.useSecret).toHaveBeenCalledTimes(0);
   });
 
   it("a missing --action-file names the path and the errno code, never node's sentence", async () => {
@@ -1593,7 +1593,7 @@ describe("secret use — --action-file", () => {
     writeFileSync(filePath, "{not json");
     await expect(run(["secret://k", "--action-file", filePath])).rejects.toThrow("process.exit");
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("INVALID_INPUT"));
-    expect(mockEngine.useSecret).not.toHaveBeenCalled();
+    expect(mockEngine.useSecret).toHaveBeenCalledTimes(0);
   });
 
   it("--action-file alone (no other flags) is not a false-positive conflict", async () => {
@@ -1632,7 +1632,7 @@ describe("secret use — --action-file", () => {
       () => "resolved",
       (err: unknown) => err,
     );
-    expect(spies.errorSpy).not.toHaveBeenCalled();
+    expect(spies.errorSpy).toHaveBeenCalledTimes(0);
     expect(outcome).toBe("resolved");
     expect(mockEngine.verifyToken).toHaveBeenCalledWith("jwt-value");
     expect(mockEngine.useSecret).toHaveBeenCalledTimes(1);
@@ -1661,7 +1661,7 @@ describe("secret use — --action-file", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining('<root>: Unrecognized key: "injecton"'),
     );
-    expect(mockEngine.useSecret).not.toHaveBeenCalled();
+    expect(mockEngine.useSecret).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -1689,7 +1689,7 @@ describe("secret use — --action is a closed set", () => {
       expect(spies.errorSpy).toHaveBeenCalledWith(
         expect.stringContaining("--action must be one of"),
       );
-      expect(mockEngine.useSecret).not.toHaveBeenCalled();
+      expect(mockEngine.useSecret).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -1753,8 +1753,8 @@ describe("secret use — the flag refusals are INVALID_INPUT envelopes under --j
       [JSON.stringify({ error: "INVALID_INPUT", message })],
     ]);
     expect(spies.exitSpy.mock.calls).toEqual([[1]]);
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(mockEngine.useSecret).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockEngine.useSecret).toHaveBeenCalledTimes(0);
   });
 });
 

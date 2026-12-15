@@ -279,7 +279,7 @@ describe("spawnCaptured → descendant sweep wiring", () => {
           spawnMock.mock.calls.some(([command]) => command.toLowerCase().endsWith("taskkill.exe")),
         ).toBe(true);
         await vi.advanceTimersByTimeAsync(9_999);
-        expect(helperKill).not.toHaveBeenCalled();
+        expect(helperKill).toHaveBeenCalledTimes(0);
 
         await vi.advanceTimersByTimeAsync(1);
         expect(helperKill).toHaveBeenCalledTimes(1);
@@ -303,7 +303,7 @@ describe("spawnCaptured → descendant sweep wiring", () => {
       timeoutMs: 5_000,
     });
     expect(result.exit_code).toBe(0);
-    expect(sweepMock).not.toHaveBeenCalled();
+    expect(sweepMock).toHaveBeenCalledTimes(0);
     expect("descendant_sweep" in result).toBe(false);
   }, 15_000);
 
@@ -315,7 +315,7 @@ describe("spawnCaptured → descendant sweep wiring", () => {
         timeoutMs: 300,
       });
       expect(result.timed_out).toBe(true);
-      expect(sweepMock).not.toHaveBeenCalled();
+      expect(sweepMock).toHaveBeenCalledTimes(0);
       expect("descendant_sweep" in result).toBe(false);
     },
     15_000,

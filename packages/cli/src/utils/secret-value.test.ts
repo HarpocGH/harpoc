@@ -161,7 +161,7 @@ describe("resolveSecretValue — acquisition", () => {
     const path = writeTemp("plain.txt", "sk-abc123-no-armor");
     const value = await resolveSecretValue({ fromFile: path, input: endedInput(), output: sink() });
     expect(value.toString("utf8")).toBe("sk-abc123-no-armor");
-    expect(analyzeKeyMaterial).not.toHaveBeenCalled();
+    expect(analyzeKeyMaterial).toHaveBeenCalledTimes(0);
   });
 
   it("still analyzes armored input", async () => {

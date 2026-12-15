@@ -21,6 +21,7 @@ import {
   registerAgents,
   registryOf,
   retainDecryptedValues,
+  secretUseRows,
   storeInjectionPolicyBlob,
   storeOf,
 } from "./__fixtures__/engine-seams.js";
@@ -83,10 +84,6 @@ function grant(principalId: string, permissions: Permission[]): void {
   engine.grantPolicy({ secretId, principalType: "agent", principalId, permissions }, "test-admin");
 }
 
-function useRows(id?: string) {
-  return engine.queryAudit({ eventType: AuditEventType.SECRET_USE, secretId: id });
-}
-
 const liveStore = (): SqliteStore => storeOf(engine);
 
 /** A copy of `base` whose `field` is a getter that throws. */
@@ -140,14 +137,14 @@ describe("resolveForProxy — the lease", () => {
 
     expect(Buffer.from(lease.value).equals(Buffer.from(PLAINTEXT))).toBe(true);
     expect("caPem" in lease).toBe(false);
-    expect(useRows(secretId)).toHaveLength(0);
+    expect(secretUseRows(engine, secretId)).toHaveLength(0);
   });
 
   it("complete({ status, sanitized: true }) writes the request's one secret.use row — method, origin, path, the caller's columns", async () => {
     const lease = await engine.resolveForProxy(HANDLE, proxyCaller("alice"), TARGET);
     lease.complete({ status: 200, sanitized: true });
 
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       success: true,
@@ -172,7 +169,7 @@ describe("resolveForProxy — the lease", () => {
     lease.complete({ status: 404, sanitized: false });
     lease.complete({ error: ErrorCode.PROXY_UPSTREAM_FAILED });
 
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.success).toBe(true);
     expect(rows[0]?.detail).toEqual({
@@ -189,7 +186,7 @@ describe("resolveForProxy — the lease", () => {
     const lease = await engine.resolveForProxy(HANDLE, proxyCaller("alice"), TARGET);
     lease.complete({ error: ErrorCode.PROXY_UPSTREAM_FAILED });
 
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.success).toBe(false);
     expect(rows[0]?.detail).toEqual({
@@ -207,7 +204,7 @@ describe("resolveForProxy — the lease", () => {
     lease.complete({ status: 200, error: ErrorCode.PROXY_UPSTREAM_FAILED, sanitized: false });
     lease.complete({ status: 200, sanitized: false });
 
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.success).toBe(false);
     expect(rows[0]?.detail).toEqual({
@@ -225,7 +222,7 @@ describe("resolveForProxy — the lease", () => {
     const lease = await engine.resolveForProxy(HANDLE, proxyCaller("alice"), TARGET);
     lease.complete({ status: 200, error: ErrorCode.PROXY_UPSTREAM_FAILED, sanitized: true });
 
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.success).toBe(false);
     expect(rows[0]?.detail).toEqual({
@@ -245,7 +242,7 @@ describe("resolveForProxy — the lease", () => {
     const lease = await engine.resolveForProxy(HANDLE, proxyCaller("alice"), TARGET);
     lease.complete({ status: 200, error: ErrorCode.PROXY_UPSTREAM_FAILED, sanitized: true });
 
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.success).toBe(false);
     expect(rows[0]?.detail).toEqual({
@@ -275,7 +272,7 @@ describe("resolveForProxy — the lease", () => {
     lease.complete({ status: 200, sanitized: false });
 
     expect(reads).toBe(1);
-    expect(useRows(secretId).map((row) => row.detail)).toEqual([
+    expect(secretUseRows(engine, secretId).map((row) => row.detail)).toEqual([
       {
         context: "proxy",
         method: "GET",
@@ -294,7 +291,10 @@ describe("resolveForProxy — the lease", () => {
     expect(lease.caPem).toBe(CA_PEM);
     lease.complete({ status: 200, sanitized: false });
 
-    expect(useRows(secretId)[0]?.detail).toMatchObject({ status: 200, ca_pinned: true });
+    expect(secretUseRows(engine, secretId)[0]?.detail).toMatchObject({
+      status: 200,
+      ca_pinned: true,
+    });
   });
 
   it("the engine wipes its own decrypted buffer on release; the lease holds a copy that complete() wipes", async () => {
@@ -318,7 +318,7 @@ describe("resolveForProxy — the lease", () => {
     lease.complete({ status: 200, sanitized: false });
 
     await engine.unlock("password");
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.success).toBe(false);
     expect(rows[0]?.detail).toEqual({
@@ -347,7 +347,7 @@ describe("resolveForProxy — the lease", () => {
     );
     expect(allZero(decrypted as Uint8Array)).toBe(true);
     await engine.unlock("password");
-    expect(useRows(secretId).map((row) => [row.success, row.detail])).toStrictEqual([
+    expect(secretUseRows(engine, secretId).map((row) => [row.success, row.detail])).toStrictEqual([
       [false, { ...TARGET, context: "proxy", error: ErrorCode.VAULT_LOCKED, interface: "proxy" }],
     ]);
   });
@@ -356,13 +356,13 @@ describe("resolveForProxy — the lease", () => {
     const lease = await engine.resolveForProxy(HANDLE, proxyCaller("alice"), TARGET);
     await engine.lock();
     await engine.unlock("password");
-    const rowsBefore = useRows(secretId).length;
+    const rowsBefore = secretUseRows(engine, secretId).length;
     const slide = vi.spyOn(engine as unknown as { touchSession: () => void }, "touchSession");
 
     lease.complete({ status: 200, sanitized: false });
 
-    expect(slide).not.toHaveBeenCalled();
-    expect(useRows(secretId)).toHaveLength(rowsBefore);
+    expect(slide).toHaveBeenCalledTimes(0);
+    expect(secretUseRows(engine, secretId)).toHaveLength(rowsBefore);
   });
 
   it("a live lease's complete slides the session once", async () => {
@@ -391,7 +391,7 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
       "Placeholder refused for https://api.github.com: the secret is not enabled for the egress proxy (harpoc secret allow --proxy)",
     );
     expect(retained).toHaveLength(0);
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ success: false, principal_id: "alice" });
     expect(rows[0]?.detail).toEqual({
@@ -418,7 +418,7 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
     expectAbsent(err.message, PLAINTEXT);
     expect(err.message).toBe(BOOTSTRAP_ONLY);
     expect(retained).toHaveLength(0);
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ success: false, principal_id: "alice" });
     expect(rows[0]?.detail).toEqual(BOOTSTRAP_ONLY_ROW);
@@ -443,7 +443,7 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
     expectAbsent(err.message, PLAINTEXT);
     expect(err.message).toBe(BOOTSTRAP_ONLY);
     expect(retained).toHaveLength(0);
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ success: false, principal_id: "alice" });
     expect(rows[0]?.detail).toEqual(BOOTSTRAP_ONLY_ROW);
@@ -462,7 +462,7 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
       ErrorCode.SECRET_REVOKED,
     );
     expect(retained).toHaveLength(0);
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.detail).toEqual({
       handle: HANDLE,
@@ -490,7 +490,7 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
     expectAbsent(err.message, PLAINTEXT);
     expect(err.message).toBe(RENDER_ONLY);
     expect(retained).toHaveLength(0);
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ success: false, principal_id: "alice" });
     expect(rows[0]?.detail).toEqual(RENDER_ONLY_ROW);
@@ -516,7 +516,7 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
     expectAbsent(err.message, PLAINTEXT);
     expect(err.message).toBe(RENDER_ONLY);
     expect(retained).toHaveLength(0);
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ success: false, principal_id: "alice" });
     expect(rows[0]?.detail).toEqual(RENDER_ONLY_ROW);
@@ -541,7 +541,7 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
     );
     expect(err.message).toBe(RENDER_ONLY);
     expect(retained).toHaveLength(0);
-    expect(useRows(secretId).map((row) => row.detail)).toEqual([RENDER_ONLY_ROW]);
+    expect(secretUseRows(engine, secretId).map((row) => row.detail)).toEqual([RENDER_ONLY_ROW]);
   });
 
   it("a revoked secret that holds an entry answers SECRET_REVOKED: the status ahead of it", async () => {
@@ -558,7 +558,7 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
       ErrorCode.SECRET_REVOKED,
     );
     expect(retained).toHaveLength(0);
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.detail).toEqual({
       handle: HANDLE,
@@ -588,7 +588,7 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
       expectAbsent(err.message, PLAINTEXT);
       expect(err.message).toBe(UNCONFIRMED);
       expect(retained).toHaveLength(0);
-      const rows = useRows(secretId);
+      const rows = secretUseRows(engine, secretId);
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({ success: false, principal_id: "alice" });
       expect(rows[0]?.detail).toEqual({
@@ -630,7 +630,7 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
       "SSH bootstrap in flight: another bootstrap of this secret is running",
     );
     expect(retained).toHaveLength(0);
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ success: false, principal_id: "alice" });
     expect(rows[0]?.detail).toEqual({
@@ -660,7 +660,7 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
     expectAbsent(err.message, PLAINTEXT);
     expect(err.message).toBe("URL not in secret allowlist: https://evil.example.com");
     expect(retained).toHaveLength(0);
-    expect(useRows(secretId)[0]?.detail).toEqual({
+    expect(secretUseRows(engine, secretId)[0]?.detail).toEqual({
       context: "proxy",
       method: "POST",
       origin: "https://evil.example.com",
@@ -686,7 +686,7 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
       path: "/repos/o/r",
     });
     lease.complete({ status: 200, sanitized: false });
-    expect(useRows(secretId).map((row) => row.success)).toEqual([true, false]);
+    expect(secretUseRows(engine, secretId).map((row) => row.success)).toEqual([true, false]);
   });
 
   it("tells a caller without the use grant SECRET_NOT_FOUND; its row keeps ACCESS_DENIED with the real id and the live child ends", async () => {
@@ -697,7 +697,7 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
       ErrorCode.SECRET_NOT_FOUND,
     );
     expectAbsent(err.message, PLAINTEXT);
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ success: false, secret_id: secretId, principal_id: "mallory" });
     expect(rows[0]?.detail).toEqual({
@@ -728,7 +728,7 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
       () => engine.resolveForProxy("secret://nope", proxyCaller("alice"), TARGET),
       ErrorCode.SECRET_NOT_FOUND,
     );
-    const rows = useRows().filter((row) => row.detail?.["handle"] === "secret://nope");
+    const rows = secretUseRows(engine).filter((row) => row.detail?.["handle"] === "secret://nope");
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ success: false, secret_id: null, principal_id: "alice" });
     expect(rows[0]?.detail).toEqual({
@@ -753,7 +753,7 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
       () => engine.resolveForProxy(HANDLE, proxyCaller("alice"), TARGET),
       ErrorCode.SECRET_EXPIRED,
     );
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.detail).toMatchObject({ context: "proxy", error: ErrorCode.SECRET_EXPIRED });
     expect(engine.queryAudit({ eventType: AuditEventType.SECRET_EXPIRE, secretId })).toHaveLength(
@@ -783,7 +783,7 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
         ErrorCode.INVALID_INPUT,
       );
     }
-    expect(useRows()).toHaveLength(0);
+    expect(secretUseRows(engine)).toHaveLength(0);
   });
 
   it("refuses a target that is null or whose method or path is no string INVALID_INPUT with the malformed target's text, unaudited", async () => {
@@ -800,7 +800,7 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
       );
       expect(err.message).toBe(MALFORMED_TARGET);
     }
-    expect(useRows()).toHaveLength(0);
+    expect(secretUseRows(engine)).toHaveLength(0);
   });
 
   it.each(["origin", "method"])(
@@ -871,7 +871,7 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
     const lease = await engine.resolveForProxy(HANDLE, caller, TARGET);
     lease.complete({ status: 200, sanitized: false });
 
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(1);
     const { trusted_by: way, ...detail } = rows[0]?.detail ?? ({} as Record<string, unknown>);
     expect(detail).toEqual({
@@ -992,6 +992,6 @@ describe("resolveForProxy — after the decrypt, an error leaves through the use
 
     expect(insert).toHaveBeenCalledTimes(1);
     vi.restoreAllMocks();
-    expect(useRows(secretId)).toHaveLength(0);
+    expect(secretUseRows(engine, secretId)).toHaveLength(0);
   });
 });

@@ -156,7 +156,7 @@ describe("spawnCaptured — the child's error event", () => {
       timed_out: false,
       signal: null,
     });
-    expect(child.kill).not.toHaveBeenCalled();
+    expect(child.kill).toHaveBeenCalledTimes(0);
   });
 
   // The taskkill tier and its sweep are win32's alone; POSIX signals the group and sweeps nothing.

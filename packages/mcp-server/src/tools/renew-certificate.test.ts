@@ -133,7 +133,7 @@ describe("renew_certificate", () => {
 
     expect(result.isError).toBe(true);
     expect((result.content[0] as { text: string }).text).toContain("Access denied");
-    expect(certManager.renewCertificate).not.toHaveBeenCalled();
+    expect(certManager.renewCertificate).toHaveBeenCalledTimes(0);
   });
 
   it("resolves the handle and calls certManager.renewCertificate with the resolved secretId and the scope guard's caller", async () => {

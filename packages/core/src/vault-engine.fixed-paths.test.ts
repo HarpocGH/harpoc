@@ -1136,7 +1136,7 @@ describe("every text of the render's path is the vault's own", () => {
     const err = await expectVaultError(useRender, ErrorCode.VAULT_CORRUPTED);
 
     expect(err.message).toBe(KEY_ROW_UNREAD);
-    expect(leaveFixed).not.toHaveBeenCalled();
+    expect(leaveFixed).toHaveBeenCalledTimes(0);
   });
 });
 

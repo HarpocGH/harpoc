@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { MAX_HTTP_RESPONSE_BYTES } from "@harpoc/shared";
-import { expectAbsent } from "@harpoc/test-utils";
+import { allZero, expectAbsent } from "@harpoc/test-utils";
 import { redactValues, redactValuesTracked } from "./output-sanitizer.js";
 import { referenceRedact } from "./__fixtures__/redact-reference.js";
 import { DOC, PW, TABLE, permutations, tableRow } from "./__fixtures__/redact-cases.js";
@@ -246,7 +246,7 @@ describe("redactValues — spans", () => {
         call[1] === "utf8" ? [results[i]?.value as Buffer] : [],
       );
       expect(buffers.length).toBeGreaterThan(0);
-      for (const buffer of buffers) expect(buffer.every((byte) => byte === 0)).toBe(true);
+      for (const buffer of buffers) expect(allZero(buffer)).toBe(true);
     } finally {
       spy.mockRestore();
     }

@@ -7,7 +7,7 @@ import type { GitAction, InjectionPolicy } from "@harpoc/shared";
 import { MAX_PROCESS_OUTPUT_BYTES } from "@harpoc/shared";
 import { startGitSmartHttp } from "./__fixtures__/git-smart-http.js";
 import type { Listener } from "./__fixtures__/git-smart-http.js";
-import { quiet } from "./__fixtures__/git-suite.js";
+import { url as listenerUrl, quiet } from "./__fixtures__/git-suite.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
@@ -56,7 +56,7 @@ describeGit("Git ls-remote through an empty relay — real git over smart HTTP (
     });
   }
 
-  const url = (repo: string) => `http://127.0.0.1:${String(server.port)}/${repo}`;
+  const url = (name: string) => listenerUrl(server.port, name);
 
   function policy(): InjectionPolicy {
     return {

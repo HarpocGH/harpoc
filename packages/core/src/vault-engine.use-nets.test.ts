@@ -14,6 +14,7 @@ import {
 } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { registerAgents, registryOf, storeOf } from "./__fixtures__/engine-seams.js";
+import { internals as internalsOf } from "./__fixtures__/render-suite.js";
 import type { AgentRegistry } from "./access/agent-registry.js";
 import type { PolicyEngine } from "./access/policy-engine.js";
 import {
@@ -78,9 +79,7 @@ interface EngineInternals {
   agentSocketHost: (...args: unknown[]) => unknown;
 }
 
-function internals(): EngineInternals {
-  return engine as unknown as EngineInternals;
-}
+const internals = (): EngineInternals => internalsOf<EngineInternals>(engine);
 
 function unparsed(value: unknown): UseSecretAction {
   return value as UseSecretAction;

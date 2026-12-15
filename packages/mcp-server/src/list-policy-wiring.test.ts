@@ -161,7 +161,7 @@ describe("resources", () => {
 
     const text = firstText(await readResource(server, "secret://vault/secrets/api%2Fvisible"));
     expect(engine.getSecretInfo).toHaveBeenCalledWith("secret://api/visible", EXPECTED_CALLER);
-    expect(engine.listSecrets).not.toHaveBeenCalled();
+    expect(engine.listSecrets).toHaveBeenCalledTimes(0);
     expect(JSON.parse(text).name).toBe("visible");
   });
 

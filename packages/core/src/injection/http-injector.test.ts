@@ -1126,6 +1126,36 @@ describe("HttpInjector", () => {
       expect(body.status).toBe(400);
     });
 
+    it.each([401, 403])(
+      "a %i answer writes one secret.use row of success, the logger's default (no success field, no error code), the status in its detail",
+      async (status) => {
+        const url = `${baseUrl}/status?code=${String(status)}`;
+        const response = await new HttpInjector(logger).executeWithSecret(
+          { method: "GET", url },
+          new Uint8Array(Buffer.from(VAL_TOKEN)),
+          { type: "bearer" },
+          "same-origin",
+          "secret-1",
+        );
+
+        expect(response.status).toBe(status);
+        expect(rows).toEqual([
+          {
+            eventType: "secret.use",
+            secretId: "secret-1",
+            detail: {
+              context: "http",
+              method: "GET",
+              url,
+              status,
+              injection_type: "bearer",
+              response_mode: "filtered",
+            },
+          },
+        ]);
+      },
+    );
+
     it("captures 500 Internal Server Error response", async () => {
       const response = await injector.executeWithSecret(
         { method: "GET", url: `${baseUrl}/status?code=500` },

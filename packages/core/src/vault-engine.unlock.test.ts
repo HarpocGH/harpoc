@@ -260,7 +260,7 @@ describe("unlock() store handle on failure paths", () => {
     await expect(engine.unlock("wrong123")).rejects.toMatchObject({
       code: ErrorCode.INVALID_PASSWORD,
     });
-    expect(closeSpy).not.toHaveBeenCalled();
+    expect(closeSpy).toHaveBeenCalledTimes(0);
     expect(engine.getState()).toBe(VaultState.UNLOCKED);
     closeSpy.mockRestore();
   });

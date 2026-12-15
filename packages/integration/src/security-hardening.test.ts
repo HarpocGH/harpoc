@@ -18,7 +18,13 @@ import {
   LOCKOUT_MAX_ATTEMPTS,
   LOCKOUT_DURATIONS_MS,
 } from "@harpoc/shared";
-import { expectAbsent, expectVaultError, silenceAuditLines } from "@harpoc/test-utils";
+import {
+  allZero,
+  expectAbsent,
+  expectVaultError,
+  silenceAuditLines,
+  storeDbOf,
+} from "@harpoc/test-utils";
 import { createTestVault, destroyTestVault, registerAgents } from "./helpers/engine-factory.js";
 import type { TestVault } from "./helpers/engine-factory.js";
 import { startTestServer, type TestServer } from "./helpers/rest-helpers.js";
@@ -62,7 +68,7 @@ describe("Memory Wiping", () => {
     const buf = new Uint8Array(32);
     buf.fill(0xaa);
     wipeBuffer(buf);
-    expect(buf.every((b) => b === 0)).toBe(true);
+    expect(allZero(buf)).toBe(true);
   });
 
   it("lock() makes vault inoperable (consequence of wipeKeys)", async () => {
@@ -481,7 +487,7 @@ describe("Timing Attack Protection", () => {
 
       // Deterministic replacement for the old flaky `< 1000 ms` assertion:
       // ask SQLite how it would execute the name_hmac lookup.
-      const db = (vault.engine as unknown as { store: { db: RawDb } }).store.db;
+      const db = storeDbOf<RawDb>(vault.engine);
       const plan = db
         .prepare("EXPLAIN QUERY PLAN SELECT id FROM secrets WHERE name_hmac = ?")
         .all("probe") as { detail: string }[];

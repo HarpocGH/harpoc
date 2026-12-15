@@ -112,7 +112,7 @@ describe("RenewalScheduler", () => {
     scheduler = new RenewalScheduler(engine as never, renewer);
     await scheduler.tick();
 
-    expect(renewer.renewCertificate).not.toHaveBeenCalled();
+    expect(renewer.renewCertificate).toHaveBeenCalledTimes(0);
   });
 
   it("tick continues after an individual certificate fails", async () => {
@@ -189,7 +189,7 @@ describe("RenewalScheduler", () => {
     scheduler.start();
 
     await vi.advanceTimersByTimeAsync(59 * 60 * 1000);
-    expect(engine.getExpiringCertificates).not.toHaveBeenCalled();
+    expect(engine.getExpiringCertificates).toHaveBeenCalledTimes(0);
 
     await vi.advanceTimersByTimeAsync(60 * 1000);
     expect(engine.getExpiringCertificates).toHaveBeenCalledTimes(1);
@@ -213,7 +213,7 @@ describe("RenewalScheduler", () => {
 
     await vi.advanceTimersByTimeAsync(500);
 
-    expect(engine.getExpiringCertificates).not.toHaveBeenCalled();
+    expect(engine.getExpiringCertificates).toHaveBeenCalledTimes(0);
   });
 
   it("skips interval firings while a previous tick is still running", async () => {
@@ -359,7 +359,7 @@ describe("RenewalScheduler onRenewError", () => {
     await scheduler.tick();
 
     expect(renewer.renewCertificate).toHaveBeenCalledOnce();
-    expect(onRenewError).not.toHaveBeenCalled();
+    expect(onRenewError).toHaveBeenCalledTimes(0);
   });
 
   it("does not re-invoke onRenewError for a certificate skipped by quarantine", async () => {
@@ -464,7 +464,7 @@ describe("RenewalScheduler onRenewError", () => {
     });
 
     await expect(drive(scheduler.renewNow("manual"))).rejects.toThrow("still dead");
-    expect(onRenewError).not.toHaveBeenCalled();
+    expect(onRenewError).toHaveBeenCalledTimes(0);
   });
 });
 

@@ -182,7 +182,7 @@ describe.skipIf(GIT === null)(
       );
       expect(err.message).toBe(NOT_SERVED);
       expect(log.mock.calls).toEqual([[refusedRow(operation)]]);
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(spawnMock).toHaveBeenCalledTimes(0);
       expect(server.requests.length).toBe(requests);
       expect(readdirSync(markers)).toEqual([]);
     }

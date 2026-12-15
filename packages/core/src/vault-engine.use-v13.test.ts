@@ -39,7 +39,7 @@ import type { MailTlsConfig, SmtpExecution, SmtpOAuth } from "./injection/smtp-i
 import { SmtpInjector } from "./injection/smtp-injector.js";
 import type { WebsocketExecution } from "./injection/websocket-injector.js";
 import type { TreeKillMechanism } from "./injection/win32-job-wrapper.js";
-import { storeOf } from "./__fixtures__/engine-seams.js";
+import { storeOf, useOutcomes } from "./__fixtures__/engine-seams.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -312,15 +312,6 @@ async function initWithSecret(name: string, value: string): Promise<void> {
   });
 }
 
-function useRows(
-  success?: boolean,
-): { detail: Record<string, unknown> | null; success: boolean }[] {
-  return engine
-    .queryAudit({ eventType: AuditEventType.SECRET_USE })
-    .filter((row) => success === undefined || row.success === success)
-    .map((row) => ({ detail: row.detail, success: row.success }));
-}
-
 const SMTP_ACTION: SmtpAction = {
   type: "smtp",
   host: "smtp.example.com",
@@ -407,7 +398,7 @@ describe("useSecret (smtp) — engine dispatch", () => {
 
     await engine.useSecret("secret://mail", SMTP_ACTION);
 
-    const rows = useRows(true);
+    const rows = useOutcomes(engine, true);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.detail).toEqual({
       context: "smtp",
@@ -435,13 +426,13 @@ describe("useSecret (smtp) — engine dispatch", () => {
     await engine.useSecret("secret://mail", SMTP_ACTION);
 
     expect(calls.smtp[0]?.connection).toEqual({ tls: false });
-    expect(useRows(true)[0]?.detail?.tls_opt_out).toBe(true);
+    expect(useOutcomes(engine, true)[0]?.detail?.tls_opt_out).toBe(true);
   });
 
   it("omits tls_opt_out when TLS is in force", async () => {
     installSeams(engine, {});
     await engine.useSecret("secret://mail", SMTP_ACTION);
-    expect(useRows(true)[0]?.detail).not.toHaveProperty("tls_opt_out");
+    expect(useOutcomes(engine, true)[0]?.detail).not.toHaveProperty("tls_opt_out");
   });
 
   it("writes a failed secret.use row naming the attempted attachments on a denial", async () => {
@@ -458,7 +449,7 @@ describe("useSecret (smtp) — engine dispatch", () => {
       }),
     ).rejects.toMatchObject({ code: ErrorCode.RECIPIENT_NOT_ALLOWED });
 
-    const rows = useRows(false);
+    const rows = useOutcomes(engine, false);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.detail).toEqual({
       context: "smtp",
@@ -493,7 +484,7 @@ describe("useSecret (smtp) — engine dispatch", () => {
     );
 
     expect(err.message).not.toContain("id_ed25519");
-    expect(useRows(false)[0]?.detail?.error).toBe(ErrorCode.FILE_IO_ERROR);
+    expect(useOutcomes(engine, false)[0]?.detail?.error).toBe(ErrorCode.FILE_IO_ERROR);
   });
 
   it("refuses an allowlisted private target SSRF_BLOCKED in the real injector, unsent, and audits it", async () => {
@@ -512,7 +503,7 @@ describe("useSecret (smtp) — engine dispatch", () => {
     );
 
     expect(sends).toEqual([]);
-    expect(useRows(false)).toEqual([
+    expect(useOutcomes(engine, false)).toEqual([
       {
         success: false,
         detail: {
@@ -544,7 +535,7 @@ describe("useSecret (smtp) — engine dispatch", () => {
     );
 
     expect(sends).toEqual([]);
-    expect(useRows()).toEqual([
+    expect(useOutcomes(engine)).toEqual([
       {
         success: false,
         detail: {
@@ -580,7 +571,7 @@ describe("useSecret (smtp) — engine dispatch", () => {
     expect(sends.map(({ port, security, tls }) => ({ port, security, tls }))).toEqual([
       { port: 465, security: "tls", tls: false },
     ]);
-    expect(useRows(true)).toEqual([
+    expect(useOutcomes(engine, true)).toEqual([
       {
         success: true,
         detail: {
@@ -640,7 +631,7 @@ describe("useSecret (smtp) — STARTTLS cannot honor the mail TLS opt-out", () =
       );
 
       expect(calls.smtp).toHaveLength(0);
-      expect(getSecretValue).not.toHaveBeenCalled();
+      expect(getSecretValue).toHaveBeenCalledTimes(0);
     } finally {
       getSecretValue.mockRestore();
     }
@@ -651,7 +642,7 @@ describe("useSecret (smtp) — STARTTLS cannot honor the mail TLS opt-out", () =
 
     await engine.useSecret("secret://mail", STARTTLS_ACTION).catch(() => undefined);
 
-    const [row] = useRows(false);
+    const [row] = useOutcomes(engine, false);
     expect(row?.detail).toMatchObject({
       context: "smtp",
       host: "smtp.example.com",
@@ -776,7 +767,7 @@ describe("useSecret (imap) — engine dispatch", () => {
 
     await engine.useSecret("secret://inbox", { ...IMAP_ACTION, mailbox: "Archive" });
 
-    expect(useRows(true)[0]?.detail).toEqual({
+    expect(useOutcomes(engine, true)[0]?.detail).toEqual({
       context: "imap",
       host: "imap.example.com",
       mailbox: "Archive",
@@ -796,7 +787,7 @@ describe("useSecret (imap) — engine dispatch", () => {
       engine.useSecret("secret://inbox", { ...IMAP_ACTION, operation: { kind: "expunge" } }),
     ).rejects.toMatchObject({ code: ErrorCode.IMAP_MUTATION_NOT_ALLOWED });
 
-    expect(useRows(false)[0]?.detail).toEqual({
+    expect(useOutcomes(engine, false)[0]?.detail).toEqual({
       context: "imap",
       host: "imap.example.com",
       mailbox: "INBOX",
@@ -821,7 +812,7 @@ describe("useSecret (imap) — engine dispatch", () => {
     // (b) no raw non-VaultError escapes to the caller.
     expect(err.message).not.toContain("boom");
     // (a) the denial is still audited, with the mapped code.
-    expect(useRows(false)[0]?.detail).toEqual({
+    expect(useOutcomes(engine, false)[0]?.detail).toEqual({
       context: "imap",
       host: "imap.example.com",
       mailbox: "INBOX",
@@ -881,7 +872,7 @@ describe("useSecret (imap) — engine dispatch", () => {
     );
 
     expect(connects).toEqual([]);
-    expect(useRows(false)).toEqual([
+    expect(useOutcomes(engine, false)).toEqual([
       {
         success: false,
         detail: {
@@ -912,7 +903,7 @@ describe("useSecret (imap) — engine dispatch", () => {
     );
 
     expect(connects).toEqual([]);
-    expect(useRows()).toEqual([
+    expect(useOutcomes(engine)).toEqual([
       {
         success: false,
         detail: {
@@ -954,7 +945,7 @@ describe("useSecret (imap) — engine dispatch", () => {
     } as unknown as ImapAction);
 
     expect(selects).toEqual([{ mailbox: "INBOX", readOnly: true }]);
-    expect(useRows(true)).toEqual([
+    expect(useOutcomes(engine, true)).toEqual([
       {
         success: true,
         detail: {
@@ -1002,7 +993,7 @@ describe("useSecret (imap) — mail TLS opt-out is refused (implicit-TLS only)",
 
     await engine.useSecret("secret://inbox", IMAP_ACTION).catch(() => undefined);
 
-    expect(useRows(false)[0]?.detail).toEqual({
+    expect(useOutcomes(engine, false)[0]?.detail).toEqual({
       context: "imap",
       host: "imap.example.com",
       mailbox: "INBOX",
@@ -1054,7 +1045,7 @@ describe("useSecret (imap) — an OAuth-type secret is refused (no XOAUTH2 accou
 
     await engine.useSecret(oauthHandle, IMAP_ACTION).catch(() => undefined);
 
-    expect(useRows(false)[0]?.detail).toEqual({
+    expect(useOutcomes(engine, false)[0]?.detail).toEqual({
       context: "imap",
       host: "imap.example.com",
       mailbox: "INBOX",
@@ -1133,7 +1124,7 @@ describe("useSecret (imap) — the account field is refused for the username:pas
       .useSecret("secret://inbox", { ...IMAP_ACTION, account: "agent@example.com" })
       .catch(() => undefined);
 
-    expect(useRows(false)[0]?.detail).toEqual({
+    expect(useOutcomes(engine, false)[0]?.detail).toEqual({
       context: "imap",
       host: "imap.example.com",
       mailbox: "INBOX",
@@ -1181,7 +1172,7 @@ describe("useSecret (imap) — both refusals run before the credential is produc
       });
 
       expect(calls.imap).toHaveLength(0);
-      expect(postSpy).not.toHaveBeenCalled();
+      expect(postSpy).toHaveBeenCalledTimes(0);
       expect(engine.queryAudit({ eventType: AuditEventType.OAUTH_REFRESH })).toHaveLength(0);
     } finally {
       vi.mocked(pinnedPost).mockReset();
@@ -1203,7 +1194,7 @@ describe("useSecret (imap) — both refusals run before the credential is produc
       });
 
       expect(calls.imap).toHaveLength(0);
-      expect(getSecretValue).not.toHaveBeenCalled();
+      expect(getSecretValue).toHaveBeenCalledTimes(0);
     } finally {
       getSecretValue.mockRestore();
     }
@@ -1252,7 +1243,7 @@ describe("useSecret (websocket) — engine dispatch", () => {
 
     await engine.useSecret("secret://ws", WS_ACTION);
 
-    expect(useRows(true)[0]?.detail).toEqual({
+    expect(useOutcomes(engine, true)[0]?.detail).toEqual({
       context: "websocket",
       url: "wss://stream.example.com/feed",
       sent: 1,
@@ -1271,7 +1262,7 @@ describe("useSecret (websocket) — engine dispatch", () => {
       code: ErrorCode.WEBSOCKET_CONNECT_FAILED,
     });
 
-    expect(useRows(false)[0]?.detail).toEqual({
+    expect(useOutcomes(engine, false)[0]?.detail).toEqual({
       context: "websocket",
       url: "wss://stream.example.com/feed",
       sent: 1,
@@ -1293,7 +1284,7 @@ describe("useSecret (websocket) — engine dispatch", () => {
     );
 
     expect(err.message).not.toContain("boom");
-    expect(useRows(false)[0]?.detail).toEqual({
+    expect(useOutcomes(engine, false)[0]?.detail).toEqual({
       context: "websocket",
       url: "wss://stream.example.com/feed",
       sent: 1,
@@ -1333,7 +1324,12 @@ describe("useSecret (websocket) — response_mode and timeout_ms on a loopback s
       expect(res.close_code).not.toBeNull();
       expect(fake.requests()).toHaveLength(1);
       expect(fake.requests()[0]?.headers.authorization).toBe(`Bearer ${WS_LIVE_CREDENTIAL}`);
-      expect(useRows(true)[0]?.detail).toEqual({ context: "websocket", url, sent: 1, received: 0 });
+      expect(useOutcomes(engine, true)[0]?.detail).toEqual({
+        context: "websocket",
+        url,
+        sent: 1,
+        received: 0,
+      });
     } finally {
       await fake.close();
     }
@@ -1376,7 +1372,7 @@ describe("useSecret (websocket) — response_mode and timeout_ms on a loopback s
       expect(arrived).toHaveLength(1);
       expect(request).toContain("GET /feed HTTP/1.1");
       await vi.waitFor(() => expect(closed).toBe(1));
-      expect(useRows(false)[0]?.detail).toEqual({
+      expect(useOutcomes(engine, false)[0]?.detail).toEqual({
         context: "websocket",
         url,
         sent: 1,
@@ -1421,8 +1417,8 @@ describe("useSecret (sftp) — engine dispatch", () => {
       local_path: "/tmp/report.pdf",
     });
 
-    expect(useRows(true)).toHaveLength(1);
-    expect(useRows(true)[0]?.detail).toEqual({
+    expect(useOutcomes(engine, true)).toHaveLength(1);
+    expect(useOutcomes(engine, true)[0]?.detail).toEqual({
       context: "sftp",
       host: "deploy.example.com",
       operation: "upload",
@@ -1445,7 +1441,7 @@ describe("useSecret (sftp) — engine dispatch", () => {
       code: ErrorCode.HOST_NOT_ALLOWED,
     });
 
-    const rows = useRows(false);
+    const rows = useOutcomes(engine, false);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.detail).toEqual({
       context: "sftp",
@@ -1475,7 +1471,7 @@ describe("useSecret (sftp) — engine dispatch", () => {
     const res = await engine.useSecret("secret://deploy", SFTP_ACTION);
 
     expect(res).toMatchObject({ error: ErrorCode.PROCESS_TIMEOUT });
-    expect(useRows(false)[0]?.detail).toEqual({
+    expect(useOutcomes(engine, false)[0]?.detail).toEqual({
       context: "sftp",
       host: "deploy.example.com",
       operation: "list",
@@ -1505,7 +1501,7 @@ describe("useSecret (sftp) — engine dispatch", () => {
 
     expect(res).toMatchObject({ error: ErrorCode.PROCESS_TIMEOUT });
     expect(res).not.toHaveProperty("descendant_sweep");
-    expect(useRows(false)[0]?.detail).toEqual({
+    expect(useOutcomes(engine, false)[0]?.detail).toEqual({
       context: "sftp",
       host: "deploy.example.com",
       operation: "list",
@@ -1522,7 +1518,7 @@ describe("useSecret (sftp) — engine dispatch", () => {
   it("carries the spawn tier and the strict flag onto the row", async () => {
     installSeams(engine, { sftpTreeKill: "job", sftpStrictTreeExit: true });
     await engine.useSecret("secret://deploy", SFTP_ACTION);
-    const rows = useRows(true);
+    const rows = useOutcomes(engine, true);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.detail).toMatchObject({ tree_kill: "job", strict_tree_exit: true });
   });
@@ -1530,7 +1526,7 @@ describe("useSecret (sftp) — engine dispatch", () => {
   it("writes neither key when the seam reports neither", async () => {
     installSeams(engine, {});
     await engine.useSecret("secret://deploy", SFTP_ACTION);
-    const rows = useRows(true);
+    const rows = useOutcomes(engine, true);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.detail).not.toHaveProperty("tree_kill");
     expect(rows[0]?.detail).not.toHaveProperty("strict_tree_exit");
@@ -1549,7 +1545,7 @@ describe("useSecret (sftp) — engine dispatch", () => {
     );
 
     expect(err.message).not.toContain("boom");
-    expect(useRows(false)[0]?.detail).toEqual({
+    expect(useOutcomes(engine, false)[0]?.detail).toEqual({
       context: "sftp",
       host: "deploy.example.com",
       operation: "list",
@@ -1602,7 +1598,7 @@ describe("useSecret (sftp) — engine dispatch", () => {
 
     await engine.useSecret("secret://deploy", SFTP_ACTION);
 
-    const rows = useRows(true);
+    const rows = useOutcomes(engine, true);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.detail).toMatchObject({
       context: "sftp",
@@ -1629,7 +1625,7 @@ describe("useSecret (sftp) — engine dispatch", () => {
       ErrorCode.SSH_HOST_KEY_MISMATCH,
     );
 
-    const rows = useRows(false);
+    const rows = useOutcomes(engine, false);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.detail).toMatchObject({
       context: "sftp",
@@ -1661,7 +1657,7 @@ describe("useSecret (sftp) — an unparsed user outside the schema's charset is 
       ErrorCode.INVALID_SSH_CONFIG,
     );
     expect(err.message.includes(CRAFTED_USER)).toBe(false);
-    const rows = useRows(false);
+    const rows = useOutcomes(engine, false);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.detail).toEqual({
       context: "sftp",
@@ -1758,7 +1754,7 @@ describe("useSecret (ssh) — a non-string host or user of an unparsed caller is
         ErrorCode.INVALID_SSH_CONFIG,
       );
       expect(err.message === CHARSET_MESSAGE).toBe(true);
-      const rows = useRows();
+      const rows = useOutcomes(engine);
       expect(rows).toHaveLength(1);
       expect(rows[0]?.success).toBe(false);
       const kept = field === "host" ? { user: "deploy" } : { host: "deploy.example.com" };
@@ -1788,7 +1784,7 @@ describe("useSecret (sftp) — a non-string host or user of an unparsed caller i
         ErrorCode.INVALID_SSH_CONFIG,
       );
       expect(err.message === CHARSET_MESSAGE).toBe(true);
-      const rows = useRows();
+      const rows = useOutcomes(engine);
       expect(rows).toHaveLength(1);
       expect(rows[0]?.success).toBe(false);
       const kept = field === "host" ? {} : { host: "deploy.example.com" };
@@ -1857,7 +1853,7 @@ describe("useSecret (sftp) — a non-string remote_path or local_path of an unpa
         ErrorCode.INVALID_INPUT,
       );
       expect(err.message === PATH_DASH_MESSAGE).toBe(true);
-      const rows = useRows();
+      const rows = useOutcomes(engine);
       expect(rows).toHaveLength(1);
       expect(rows[0]?.success).toBe(false);
       expect(rows[0]?.detail).toStrictEqual({
@@ -1887,7 +1883,7 @@ describe("useSecret (sftp) — a non-string remote_path or local_path of an unpa
         ErrorCode.INVALID_INPUT,
       );
       expect(err.message === message).toBe(true);
-      const rows = useRows();
+      const rows = useOutcomes(engine);
       expect(rows).toHaveLength(1);
       expect(rows[0]?.success).toBe(false);
       expect(rows[0]?.detail).toStrictEqual({
@@ -1961,7 +1957,7 @@ describe("docker_registry × isolation — refused before the dispatch arm", () 
 
     await engine.useSecret("secret://reg", DOCKER_ACTION).catch(() => undefined);
 
-    expect(useRows(false)[0]?.detail).toEqual({
+    expect(useOutcomes(engine, false)[0]?.detail).toEqual({
       context: "docker_registry",
       image: "registry.example.com/app:1.0",
       operation: "pull",
@@ -1986,7 +1982,7 @@ describe("docker_registry × isolation — refused before the dispatch arm", () 
     );
 
     expect(err.message === ISOLATION_MESSAGE).toBe(true);
-    const rows = useRows();
+    const rows = useOutcomes(engine);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.success).toBe(false);
     expect(JSON.stringify(rows[0]?.detail)).toBe(
@@ -2015,7 +2011,7 @@ describe("docker_registry × isolation — refused before the dispatch arm", () 
       );
 
       expect(err.message === ISOLATION_MESSAGE).toBe(true);
-      const rows = useRows();
+      const rows = useOutcomes(engine);
       expect(rows).toHaveLength(1);
       expect(rows[0]?.success).toBe(false);
       expect(rows[0]?.detail).toStrictEqual({
@@ -2093,8 +2089,8 @@ describe("useSecret (docker_registry) — engine dispatch", () => {
 
     await engine.useSecret("secret://reg", DOCKER_ACTION);
 
-    expect(useRows(true)).toHaveLength(1);
-    expect(useRows(true)[0]?.detail).toEqual({
+    expect(useOutcomes(engine, true)).toHaveLength(1);
+    expect(useOutcomes(engine, true)[0]?.detail).toEqual({
       context: "docker_registry",
       registry: "registry.example.com",
       image: "registry.example.com/app:1.0",
@@ -2113,7 +2109,7 @@ describe("useSecret (docker_registry) — engine dispatch", () => {
       code: ErrorCode.HOST_NOT_ALLOWED,
     });
 
-    const rows = useRows(false);
+    const rows = useOutcomes(engine, false);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.detail).toEqual({
       context: "docker_registry",
@@ -2140,7 +2136,7 @@ describe("useSecret (docker_registry) — engine dispatch", () => {
     const res = await engine.useSecret("secret://reg", DOCKER_ACTION);
 
     expect(res).toMatchObject({ error: ErrorCode.PROCESS_TIMEOUT });
-    expect(useRows(false)[0]?.detail).toEqual({
+    expect(useOutcomes(engine, false)[0]?.detail).toEqual({
       context: "docker_registry",
       registry: "registry.example.com",
       image: "registry.example.com/app:1.0",
@@ -2167,7 +2163,7 @@ describe("useSecret (docker_registry) — engine dispatch", () => {
 
     expect(res).toMatchObject({ error: ErrorCode.PROCESS_TIMEOUT });
     expect(res).not.toHaveProperty("descendant_sweep");
-    expect(useRows(false)[0]?.detail).toEqual({
+    expect(useOutcomes(engine, false)[0]?.detail).toEqual({
       context: "docker_registry",
       registry: "registry.example.com",
       image: "registry.example.com/app:1.0",
@@ -2180,7 +2176,7 @@ describe("useSecret (docker_registry) — engine dispatch", () => {
   it("carries the spawn tier and the strict flag onto the row", async () => {
     installSeams(engine, { dockerTreeKill: "job", dockerStrictTreeExit: true });
     await engine.useSecret("secret://reg", DOCKER_ACTION);
-    const rows = useRows(true);
+    const rows = useOutcomes(engine, true);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.detail).toMatchObject({ tree_kill: "job", strict_tree_exit: true });
   });
@@ -2188,7 +2184,7 @@ describe("useSecret (docker_registry) — engine dispatch", () => {
   it("writes neither key when the seam reports neither", async () => {
     installSeams(engine, {});
     await engine.useSecret("secret://reg", DOCKER_ACTION);
-    const rows = useRows(true);
+    const rows = useOutcomes(engine, true);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.detail).not.toHaveProperty("tree_kill");
     expect(rows[0]?.detail).not.toHaveProperty("strict_tree_exit");
@@ -2207,7 +2203,7 @@ describe("useSecret (docker_registry) — engine dispatch", () => {
     );
 
     expect(err.message).not.toContain("boom");
-    expect(useRows(false)[0]?.detail).toEqual({
+    expect(useOutcomes(engine, false)[0]?.detail).toEqual({
       context: "docker_registry",
       registry: "registry.example.com",
       image: "registry.example.com/app:1.0",
@@ -2248,7 +2244,7 @@ describe("useSecret (docker_registry) — a non-string image of an unparsed call
         ErrorCode.INVALID_INPUT,
       );
       expect(err.message === "docker image reference must not start with '-'").toBe(true);
-      const rows = useRows();
+      const rows = useOutcomes(engine);
       expect(rows).toHaveLength(1);
       expect(rows[0]?.success).toBe(false);
       expect(rows[0]?.detail).toStrictEqual({
@@ -2307,7 +2303,7 @@ describe("useSecret (database) — a non-string host of an unparsed caller is re
       );
       expect(err.message === HOST_TYPE_MESSAGE).toBe(true);
       expect(mock.lastConnect).toBeUndefined();
-      const rows = useRows();
+      const rows = useOutcomes(engine);
       expect(rows).toHaveLength(1);
       expect(rows[0]?.success).toBe(false);
       expect(rows[0]?.detail).toStrictEqual({
@@ -2331,7 +2327,7 @@ describe("useSecret (database) — a non-string host of an unparsed caller is re
     );
     expect(err.message).toBe("embedded port out of range (1-65535)");
     expect(mock.lastConnect).toBeUndefined();
-    const rows = useRows();
+    const rows = useOutcomes(engine);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.success).toBe(false);
     expect(rows[0]?.detail).toStrictEqual({
@@ -2354,7 +2350,7 @@ describe("useSecret (database) — a non-string host of an unparsed caller is re
     );
     expect(err.message).toBe("Host not in secret allowlist: unlisted.example.net:5432");
     expect(mock.lastConnect).toBeUndefined();
-    expect(useRows()).toEqual([
+    expect(useOutcomes(engine)).toEqual([
       {
         success: false,
         detail: {
@@ -2398,7 +2394,7 @@ describe("useSecret (smtp) — a non-string host of an unparsed caller is refuse
       );
       expect(err.message === HOST_TYPE_MESSAGE).toBe(true);
       expect(sends).toEqual([]);
-      const rows = useRows();
+      const rows = useOutcomes(engine);
       expect(rows).toHaveLength(1);
       expect(rows[0]?.success).toBe(false);
       expect(rows[0]?.detail).toStrictEqual({
@@ -2419,7 +2415,7 @@ describe("useSecret (smtp) — a non-string host of an unparsed caller is refuse
     );
     expect(err.message).toBe("Host not in secret allowlist: unlisted.example.net:465");
     expect(sends).toEqual([]);
-    expect(useRows()).toEqual([
+    expect(useOutcomes(engine)).toEqual([
       {
         success: false,
         detail: {
@@ -2454,7 +2450,7 @@ describe("useSecret (smtp) — the arm reads only a node:fs system error as an a
     );
 
     expect(err.message).toBe("the injection context failed unexpectedly");
-    expect(useRows()).toEqual([
+    expect(useOutcomes(engine)).toEqual([
       {
         success: false,
         detail: {
@@ -2483,7 +2479,7 @@ describe("useSecret (smtp) — the arm reads only a node:fs system error as an a
     );
 
     expect(err.message).toBe("an attachment could not be read");
-    expect(useRows()).toEqual([
+    expect(useOutcomes(engine)).toEqual([
       {
         success: false,
         detail: {
@@ -2528,7 +2524,7 @@ describe("useSecret (imap) — a non-string host of an unparsed caller is refuse
       );
       expect(err.message === HOST_TYPE_MESSAGE).toBe(true);
       expect(connects).toEqual([]);
-      const rows = useRows();
+      const rows = useOutcomes(engine);
       expect(rows).toHaveLength(1);
       expect(rows[0]?.success).toBe(false);
       expect(rows[0]?.detail).toStrictEqual({
@@ -2548,7 +2544,7 @@ describe("useSecret (imap) — a non-string host of an unparsed caller is refuse
     );
     expect(err.message).toBe("Host not in secret allowlist: unlisted.example.net:993");
     expect(connects).toEqual([]);
-    expect(useRows()).toEqual([
+    expect(useOutcomes(engine)).toEqual([
       {
         success: false,
         detail: {
@@ -2585,7 +2581,7 @@ describe("redis/mongodb route through the existing database arm", () => {
       }),
     ).rejects.toMatchObject({ code: ErrorCode.HOST_NOT_ALLOWED });
 
-    const row = useRows(false)[0];
+    const row = useOutcomes(engine, false)[0];
     expect(row?.detail?.context).toBe("database");
     expect(row?.detail?.engine).toBe("redis");
   });
@@ -2601,7 +2597,7 @@ describe("redis/mongodb route through the existing database arm", () => {
       }),
     ).rejects.toMatchObject({ code: ErrorCode.HOST_NOT_ALLOWED });
 
-    const row = useRows(false)[0];
+    const row = useOutcomes(engine, false)[0];
     expect(row?.detail?.context).toBe("database");
     expect(row?.detail?.engine).toBe("mongodb");
   });
@@ -2611,9 +2607,9 @@ describe("redis/mongodb route through the existing database arm", () => {
 // The thrown-error choke point
 // ---------------------------------------------------------------------------
 
-describe("useSecret — thrown-error choke point", () => {
-  const VALUE = "tok-4b1d-secret-value";
+const VALUE = "tok-4b1d-secret-value";
 
+describe("useSecret — thrown-error choke point", () => {
   const throwCarryingValue = (): never => {
     throw new VaultError(ErrorCode.GIT_OPERATION_FAILED, `fatal: ${VALUE}`, { where: VALUE });
   };
@@ -2668,7 +2664,7 @@ describe("useSecret — thrown-error choke point", () => {
       expectAbsent(err.message, VALUE, "the error message");
       expectAbsent(JSON.stringify(err.details ?? {}), VALUE, "the details");
       expect(err.message).toContain("[REDACTED]");
-      expect(useRows(false)).toHaveLength(failedRows);
+      expect(useOutcomes(engine, false)).toHaveLength(failedRows);
     },
   );
 
@@ -2718,7 +2714,7 @@ describe("useSecret — thrown-error choke point", () => {
 
     expectAbsent(err.message, VALUE);
 
-    const failed = useRows(false);
+    const failed = useOutcomes(engine, false);
     expect(failed).toHaveLength(1);
     expect(failed[0]?.detail).toMatchObject({ context: "git", error: ErrorCode.INTERNAL_ERROR });
   });
@@ -2743,7 +2739,7 @@ describe("useSecret — status precedes the pre-decrypt guards", () => {
 
     expect(calls.imap).toHaveLength(0);
     expect(engine.queryAudit({ eventType: AuditEventType.SECRET_EXPIRE })).toHaveLength(1);
-    const failed = useRows(false);
+    const failed = useOutcomes(engine, false);
     expect(failed).toHaveLength(1);
     expect(failed[0]?.detail).toMatchObject({
       context: "imap",
@@ -2785,8 +2781,8 @@ describe("useSecret — status precedes the pre-decrypt guards", () => {
 
     expect(err.message).toBe("Secret secret://deferred has no value set");
     expect(calls.smtp).toHaveLength(0);
-    expect(useRows()).toHaveLength(1);
-    expect(useRows(false)[0]?.detail).toMatchObject({
+    expect(useOutcomes(engine)).toHaveLength(1);
+    expect(useOutcomes(engine, false)[0]?.detail).toMatchObject({
       context: "smtp",
       error: ErrorCode.SECRET_VALUE_REQUIRED,
     });
@@ -2809,8 +2805,8 @@ describe("useSecret — status precedes the pre-decrypt guards", () => {
 
     expect(res.type).toBe("smtp");
     expect(calls.smtp.map((call) => call.secretValue)).toEqual(["ops@example.com:supplied-later"]);
-    expect(useRows(false)).toHaveLength(1);
-    expect(useRows(true)).toHaveLength(1);
+    expect(useOutcomes(engine, false)).toHaveLength(1);
+    expect(useOutcomes(engine, true)).toHaveLength(1);
   });
 
   it("a revoked secret × smtp starttls with tls:false reports SECRET_REVOKED", async () => {
@@ -2840,7 +2836,7 @@ describe("useSecret — status precedes the pre-decrypt guards", () => {
       () => engine.useSecret("secret://reg", DOCKER_ACTION),
       ErrorCode.SECRET_EXPIRED,
     );
-    const failed = useRows(false);
+    const failed = useOutcomes(engine, false);
     expect(failed).toHaveLength(1);
     expect(failed[0]?.detail).toMatchObject({
       context: "docker_registry",
@@ -2871,28 +2867,37 @@ describe("useSecret — sanitized rides the success row", () => {
       sftpSanitized: true,
     });
     await engine.useSecret("secret://deploy", SFTP_ACTION);
-    expect(useRows(true)[0]?.detail).toMatchObject({ context: "sftp", sanitized: true });
+    expect(useOutcomes(engine, true)[0]?.detail).toMatchObject({
+      context: "sftp",
+      sanitized: true,
+    });
   });
 
   it("imap: the row carries sanitized: true when the injector redacted", async () => {
     await initWithSecret("inbox", "ops@example.com:mailpass");
     installSeams(engine, { imapSanitized: true });
     await engine.useSecret("secret://inbox", IMAP_ACTION);
-    expect(useRows(true)[0]?.detail).toMatchObject({ context: "imap", sanitized: true });
+    expect(useOutcomes(engine, true)[0]?.detail).toMatchObject({
+      context: "imap",
+      sanitized: true,
+    });
   });
 
   it("websocket: the row carries sanitized: true when the executor redacted", async () => {
     await initWithSecret("stream", WS_TOKEN);
     installSeams(engine, { wsSanitized: true });
     await engine.useSecret("secret://stream", WS_ACTION);
-    expect(useRows(true)[0]?.detail).toMatchObject({ context: "websocket", sanitized: true });
+    expect(useOutcomes(engine, true)[0]?.detail).toMatchObject({
+      context: "websocket",
+      sanitized: true,
+    });
   });
 
   it("websocket: the key is absent when nothing was redacted", async () => {
     await initWithSecret("stream", WS_TOKEN);
     installSeams(engine, {});
     await engine.useSecret("secret://stream", WS_ACTION);
-    expect("sanitized" in (useRows(true)[0]?.detail ?? {})).toBe(false);
+    expect("sanitized" in (useOutcomes(engine, true)[0]?.detail ?? {})).toBe(false);
   });
 
   it("docker: the row carries sanitized: true when the executor redacted", async () => {
@@ -2908,7 +2913,7 @@ describe("useSecret — sanitized rides the success row", () => {
       dockerSanitized: true,
     });
     await engine.useSecret("secret://reg", DOCKER_ACTION);
-    expect(useRows(true)[0]?.detail).toMatchObject({
+    expect(useOutcomes(engine, true)[0]?.detail).toMatchObject({
       context: "docker_registry",
       sanitized: true,
     });
@@ -2926,7 +2931,7 @@ describe("useSecret — sanitized rides the success row", () => {
       },
     });
     await engine.useSecret("secret://reg", DOCKER_ACTION);
-    expect(useRows(true)).toHaveLength(1);
-    expect("sanitized" in (useRows(true)[0]?.detail ?? {})).toBe(false);
+    expect(useOutcomes(engine, true)).toHaveLength(1);
+    expect("sanitized" in (useOutcomes(engine, true)[0]?.detail ?? {})).toBe(false);
   });
 });

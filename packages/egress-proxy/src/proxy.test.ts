@@ -28,6 +28,7 @@ import {
   rawProxyExchangeThenReset,
 } from "./__fixtures__/proxy-client.js";
 import type { ProxyReply } from "./__fixtures__/proxy-client.js";
+import { connectText, fields } from "./__fixtures__/tunnel-client.js";
 import {
   CAN_SET_DEFAULT_CA,
   deadPort,
@@ -35,7 +36,7 @@ import {
   trustFixtureCaByDefault,
 } from "./__fixtures__/upstream-server.js";
 import type { UpstreamFixture } from "./__fixtures__/upstream-server.js";
-import { expectAbsent } from "@harpoc/test-utils";
+import { allZero, expectAbsent } from "@harpoc/test-utils";
 
 vi.mock("@harpoc/core", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@harpoc/core")>();
@@ -168,7 +169,7 @@ describe("brokered requests — the four placements", () => {
     const lease = double.leases[0];
     expect(lease?.complete).toHaveBeenCalledTimes(1);
     expect(lease?.complete).toHaveBeenCalledWith({ status: 200, sanitized: true });
-    expect([...(lease?.value ?? [1])].every((byte) => byte === 0)).toBe(true);
+    expect(lease !== undefined && allZero(lease.value)).toBe(true);
   });
 
   it("a basic-auth placeholder keeps the request's user; the base64 form is redacted too", async () => {
@@ -282,8 +283,8 @@ describe.skipIf(!CAN_SET_DEFAULT_CA)("pass-through — no placeholder", () => {
     ]);
     expect(seenAtRow).toEqual([0]);
     expect(upstream.seen).toHaveLength(1);
-    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
-    expect(double.resolveForProxy).not.toHaveBeenCalled();
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+    expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
   });
 
   it("a proxy.pass row that cannot be written answers 503 VAULT_LOCKED in its place, reported, and the upstream sees nothing", async () => {
@@ -340,8 +341,8 @@ describe.skipIf(!CAN_SET_DEFAULT_CA)("pass-through — no placeholder", () => {
     ]);
     expect(passesOf("agent-a")).toBe(RATE_LIMIT_USE_SECRET);
     expect(passesOf("agent-b")).toBe(1);
-    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
-    expect(charge).not.toHaveBeenCalled();
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+    expect(charge).toHaveBeenCalledTimes(0);
     expect(double.resolveForProxy).toHaveBeenCalledTimes(1);
     expect(upstream.seen).toHaveLength(RATE_LIMIT_USE_SECRET + 2);
   });
@@ -410,7 +411,7 @@ describe("caller authentication — Proxy-Authorization on every request", () =>
       error: ErrorCode.INVALID_TOKEN,
       message: "Missing Proxy-Authorization header",
     });
-    expect(double.verifyToken).not.toHaveBeenCalled();
+    expect(double.verifyToken).toHaveBeenCalledTimes(0);
     expect(upstream.seen).toHaveLength(0);
   });
 
@@ -474,7 +475,7 @@ describe("caller authentication — Proxy-Authorization on every request", () =>
       expectAbsent(reply.raw, needle);
       expect(JSON.parse(reply.body)).toMatchObject({ error: code });
       expect(double.verifyToken).toHaveBeenCalledWith(verified);
-      expect(double.resolveForProxy).not.toHaveBeenCalled();
+      expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
       expect(upstream.seen).toHaveLength(0);
     },
   );
@@ -498,9 +499,9 @@ describe("caller authentication — Proxy-Authorization on every request", () =>
       message: "Token expired",
     });
     expect(double.verifyToken).toHaveBeenCalledWith(TOKENS.expired);
-    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
-    expect(double.auditScopeRefusal).not.toHaveBeenCalled();
-    expect(double.resolveForProxy).not.toHaveBeenCalled();
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+    expect(double.auditScopeRefusal).toHaveBeenCalledTimes(0);
+    expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
     expect(upstream.seen).toHaveLength(0);
   });
 
@@ -539,7 +540,7 @@ describe("caller authentication — Proxy-Authorization on every request", () =>
     expectAbsent(reply.raw, credential);
     expect(JSON.parse(reply.body)).toMatchObject({ error: ErrorCode.TOKEN_REVOKED });
     expect(double.verifyToken).toHaveBeenCalledWith(TOKENS.revoked);
-    expect(double.resolveForProxy).not.toHaveBeenCalled();
+    expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
     expect(upstream.seen).toHaveLength(0);
   });
 
@@ -562,7 +563,7 @@ describe("caller authentication — Proxy-Authorization on every request", () =>
         error: ErrorCode.INVALID_TOKEN,
         message: "Malformed Proxy-Authorization header",
       });
-      expect(double.verifyToken).not.toHaveBeenCalled();
+      expect(double.verifyToken).toHaveBeenCalledTimes(0);
       expect(upstream.seen).toHaveLength(0);
     },
   );
@@ -604,7 +605,7 @@ describe("refusals before the lease", () => {
         { operation: `GET ${upstream.origin}`, ...AGENT_A },
       ],
     ]);
-    expect(double.resolveForProxy).not.toHaveBeenCalled();
+    expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
     expect(upstream.seen).toHaveLength(0);
   });
 
@@ -620,8 +621,8 @@ describe("refusals before the lease", () => {
     });
 
     expect(reply.status).toBe(400);
-    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
-    expect(double.auditScopeRefusal).not.toHaveBeenCalled();
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+    expect(double.auditScopeRefusal).toHaveBeenCalledTimes(0);
     expect(reports).toEqual([[ErrorCode.INVALID_INPUT, 400, { ...AGENT_A }]]);
   });
 
@@ -648,7 +649,7 @@ describe("refusals before the lease", () => {
           { operation: `GET ${upstream.origin}`, ...AGENT_A, handle: "secret://gh-pat" },
         ],
       ]);
-      expect(double.resolveForProxy).not.toHaveBeenCalled();
+      expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
       expect(upstream.seen).toHaveLength(0);
     },
   );
@@ -723,7 +724,7 @@ describe("refusals before the lease", () => {
       error: ErrorCode.RATE_LIMIT_EXCEEDED,
       message: "Per-secret rate limit exceeded",
     });
-    expect(double.resolveForProxy).not.toHaveBeenCalled();
+    expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
   });
 
   it("a limiter whose checkSecret throws VAULT_LOCKED for the pass key answers 503 with its own code, its report without limit; nothing upstream", async () => {
@@ -744,7 +745,7 @@ describe("refusals before the lease", () => {
     expect(reports).toEqual([
       [ErrorCode.VAULT_LOCKED, 503, { operation: `GET ${upstream.origin}`, ...AGENT_A }],
     ]);
-    expect(double.auditProxyPass).not.toHaveBeenCalled();
+    expect(double.auditProxyPass).toHaveBeenCalledTimes(0);
     expect(upstream.seen).toHaveLength(0);
   });
 
@@ -770,7 +771,7 @@ describe("refusals before the lease", () => {
         { operation: `GET ${upstream.origin}`, ...AGENT_A, handle: "secret://gh-pat" },
       ],
     ]);
-    expect(double.resolveForProxy).not.toHaveBeenCalled();
+    expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
     expect(upstream.seen).toHaveLength(0);
   });
 });
@@ -868,8 +869,8 @@ describe("the upstream leg", () => {
     expect(reports).toEqual([
       [ErrorCode.SSRF_BLOCKED, 403, { operation: "GET https://10.0.0.1", ...AGENT_A }],
     ]);
-    expect(double.auditProxyPass).not.toHaveBeenCalled();
-    expect(double.resolveForProxy).not.toHaveBeenCalled();
+    expect(double.auditProxyPass).toHaveBeenCalledTimes(0);
+    expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
   });
 
   it("a pass-through whose name does not resolve leaves one failed proxy.pass row with DNS_RESOLUTION_FAILED and is answered its 502", async () => {
@@ -901,7 +902,7 @@ describe("the upstream leg", () => {
         { operation: "GET https://unresolvable.invalid", ...AGENT_A },
       ],
     ]);
-    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
     expect(upstream.seen).toHaveLength(0);
   });
 
@@ -919,7 +920,7 @@ describe("the upstream leg", () => {
     expect(JSON.parse(reply.body)).toMatchObject({ error: ErrorCode.SSRF_BLOCKED });
     expect(double.leases[0]?.complete).toHaveBeenCalledTimes(1);
     expect(double.leases[0]?.complete).toHaveBeenCalledWith({ error: ErrorCode.SSRF_BLOCKED });
-    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
   });
 
   it("the SSRF floor refuses a private literal on a brokered request: 403, the lease completes SSRF_BLOCKED, reported with its handle", async () => {
@@ -1181,8 +1182,8 @@ describe("the upstream leg", () => {
       await closing;
       await pending;
 
-      expect(double.auditProxyPass).not.toHaveBeenCalled();
-      expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+      expect(double.auditProxyPass).toHaveBeenCalledTimes(0);
+      expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
       expect(upstream.seen).toHaveLength(0);
     },
   );
@@ -1200,25 +1201,23 @@ describe("the upstream leg", () => {
       message:
         "CONNECT is not enabled: no proxy CA is enrolled (harpoc proxy ca init, then restart server start --proxy); the plain-HTTP rewrite mode answers http://<proxy>/<host>/<path> and absolute http:// URIs",
     });
-    expect(double.verifyToken).not.toHaveBeenCalled();
+    expect(double.verifyToken).toHaveBeenCalledTimes(0);
     expect(reports).toEqual([[ErrorCode.INVALID_INPUT, 501, undefined]]);
     expect(upstream.seen).toHaveLength(0);
   });
 
   describe("with a blind-tunnel spec and no CA, CONNECT is served in its order, never 501", () => {
     const PASS_CONNECT = [{ agent: "agent-a", entries: [{ host: "upstream.example", port: 443 }] }];
-    const connect = (authority: string, auth: string): string =>
-      `CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n${auth}\r\n`;
     const headOf = (answer: string): string[] =>
       answer.slice(0, answer.indexOf("\r\n\r\n")).split("\r\n");
     const bodyOf = (answer: string): unknown =>
       JSON.parse(answer.slice(answer.indexOf("\r\n\r\n") + 4));
 
-    it.each<[string, string, string, string, ErrorCode, ProxyReported | undefined]>([
+    it.each<[string, string, string[], string, ErrorCode, ProxyReported | undefined]>([
       [
         "no Proxy-Authorization: the admission's 407",
         "upstream.example:443",
-        "",
+        [],
         "HTTP/1.1 407 Proxy Authentication Required",
         ErrorCode.INVALID_TOKEN,
         undefined,
@@ -1226,7 +1225,7 @@ describe("the upstream leg", () => {
       [
         "a malformed target: 400",
         "upstream.example",
-        `Proxy-Authorization: Bearer ${TOKENS.use}\r\n`,
+        fields(TOKENS.use),
         "HTTP/1.1 400 Bad Request",
         ErrorCode.INVALID_INPUT,
         { ...AGENT_A },
@@ -1234,7 +1233,7 @@ describe("the upstream leg", () => {
       [
         "a target outside the spec: 403 PROXY_CONNECT_DENIED",
         "other.example:443",
-        `Proxy-Authorization: Bearer ${TOKENS.use}\r\n`,
+        fields(TOKENS.use),
         "HTTP/1.1 403 Forbidden",
         ErrorCode.PROXY_CONNECT_DENIED,
         { operation: "CONNECT other.example:443", ...AGENT_A, reason: "spec" },
@@ -1243,12 +1242,12 @@ describe("the upstream leg", () => {
       await proxy.close();
       await startProxy({ passConnect: PASS_CONNECT });
 
-      const answer = await rawProxyExchange(port, connect(authority, auth));
+      const answer = await rawProxyExchange(port, connectText(authority, auth));
 
       expect(headOf(answer)[0]).toBe(status);
       expect(bodyOf(answer)).toMatchObject({ error: code });
       expect(reports).toEqual([[code, Number(status.split(" ")[1]), reported]]);
-      expect(double.auditProxyPass).not.toHaveBeenCalled();
+      expect(double.auditProxyPass).toHaveBeenCalledTimes(0);
     });
 
     it("the 403 of a target outside the spec leaves today's access.denied row and charge", async () => {
@@ -1257,10 +1256,7 @@ describe("the upstream leg", () => {
       await proxy.close();
       await startProxy({ passConnect: PASS_CONNECT, refusalBudget: budget });
 
-      await rawProxyExchange(
-        port,
-        connect("other.example:443", `Proxy-Authorization: Bearer ${TOKENS.use}\r\n`),
-      );
+      await rawProxyExchange(port, connectText("other.example:443", fields(TOKENS.use)));
 
       expect(double.auditProxyRefusal.mock.calls).toEqual([
         [
@@ -1280,7 +1276,7 @@ describe("the upstream leg", () => {
 
       const answer = await rawProxyExchange(
         port,
-        connect("upstream.example", `Proxy-Authorization: Bearer ${TOKENS.use}\r\n`),
+        connectText("upstream.example", fields(TOKENS.use)),
       );
 
       expect(headOf(answer)[0]).toBe("HTTP/1.1 429 Too Many Requests");
@@ -1346,7 +1342,7 @@ describe("the upstream leg", () => {
         { operation: `GET ${upstream.origin}`, ...AGENT_A, handle: "secret://gh-pat" },
       ],
     ]);
-    expect([...lease.value].every((byte) => byte === 0)).toBe(true);
+    expect(allZero(lease.value)).toBe(true);
   });
 
   it("an onError hook that throws changes no answer, and close() still settles", async () => {

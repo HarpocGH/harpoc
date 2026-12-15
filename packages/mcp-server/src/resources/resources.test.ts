@@ -259,7 +259,7 @@ describe("MCP Resources", () => {
         "secret://db-pass",
         expect.anything(),
       );
-      expect(engine.listSecrets).not.toHaveBeenCalled();
+      expect(engine.listSecrets).toHaveBeenCalledTimes(0);
     });
 
     it("reads two same-name secrets in two projects each at its own advertised URI", async () => {
@@ -313,9 +313,9 @@ describe("MCP Resources", () => {
           () => invokeHandler(srv, "resources/read", { uri }),
           ErrorCode.INVALID_HANDLE,
         );
-        expect(seen).not.toHaveBeenCalled();
-        expect(engine.getSecretInfo).not.toHaveBeenCalled();
-        expect(engine.listSecrets).not.toHaveBeenCalled();
+        expect(seen).toHaveBeenCalledTimes(0);
+        expect(engine.getSecretInfo).toHaveBeenCalledTimes(0);
+        expect(engine.listSecrets).toHaveBeenCalledTimes(0);
       },
     );
   });
@@ -497,7 +497,7 @@ describe("MCP Resources", () => {
         ErrorCode.ACCESS_DENIED,
       );
       expect(seen).toHaveBeenCalledExactlyOnceWith(`resources/read ${uri}`, "project");
-      expect(engine.getSecretInfo).not.toHaveBeenCalled();
+      expect(engine.getSecretInfo).toHaveBeenCalledTimes(0);
     });
 
     it("a read-scoped token without a grant meets one refusal for an ungranted and a nonexistent secret on both protocol legs", async () => {
@@ -700,8 +700,8 @@ describe("MCP Resources", () => {
 
           await expectVaultError(() => invokeHandler(srv, method, params), ErrorCode.ACCESS_DENIED);
           expect(seen).toHaveBeenCalledExactlyOnceWith(operation, "permission");
-          expect(engine.listSecrets).not.toHaveBeenCalled();
-          expect(engine.getSecretInfo).not.toHaveBeenCalled();
+          expect(engine.listSecrets).toHaveBeenCalledTimes(0);
+          expect(engine.getSecretInfo).toHaveBeenCalledTimes(0);
         },
       );
     });

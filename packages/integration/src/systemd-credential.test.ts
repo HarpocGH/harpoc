@@ -1,11 +1,27 @@
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createConnection } from "node:net";
+import { tmpdir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { AuditEventType, SESSION_FILE_NAME, VaultState } from "@harpoc/shared";
-import { getPkgRoot } from "@harpoc/test-utils";
+import { AuditEventType, ErrorCode, SESSION_FILE_NAME, VaultState } from "@harpoc/shared";
+import { expectAbsent, getPkgRoot } from "@harpoc/test-utils";
+import { copyBuiltTree } from "./helpers/built-tree.js";
 import { assertTierAvailable } from "./helpers/platform-tiers.js";
+import {
+  commandWords,
+  README_PATH,
+  runsUnlockKeyEnroll,
+  unlockKeyBlock,
+} from "./helpers/readme-block.js";
 import { CLI_ENTRY, freePort, runAs, runCliAs, runCommand } from "./helpers/spawn-cli.js";
 
 /**
@@ -365,5 +381,301 @@ describe.skipIf(process.platform !== "linux")(
         }
       }
     }, 60_000);
+  },
+);
+
+/**
+ * The README's own unlock-key block (repo/README.md, "The unlock key."), read from the file and
+ * run line by line on a real systemd: it enrols the unlock key, seals it into the host's
+ * credential store, installs and starts deploy/systemd/harpoc.service and ends the
+ * administrator's session with `lock`. It installs a system unit, writes
+ * /etc/credstore.encrypted/harpoc-unlock.cred and enrols the key of the vault at /var/lib/harpoc,
+ * so it runs only where HARPOC_RUN_README_UNLOCK_KEY_BLOCK=1 asks for it — ci.yml's Linux test
+ * step alone, on an ephemeral runner — and is skipped elsewhere, whatever
+ * HARPOC_REQUIRE_PLATFORM_TESTS requires. Asked for, it fails on a missing prerequisite, naming
+ * it — node under a directory the unit's ProtectHome= hides among them —, and refuses a host whose
+ * /var/lib/harpoc is not empty, that has a unit named harpoc, the credential file or an entry at
+ * either link it makes, or whose 127.0.0.1:3000 does not refuse a connection. Whatever happened,
+ * it undoes what it made.
+ */
+const README_BLOCK_OPT_IN = "HARPOC_RUN_README_UNLOCK_KEY_BLOCK";
+const RECIPE_USER = "harpoc";
+const RECIPE_VAULT = "/var/lib/harpoc";
+const RECIPE_RUNTIME = "/run/harpoc";
+const RECIPE_UNIT = "harpoc.service";
+const RECIPE_UNIT_FILE = "/etc/systemd/system/harpoc.service";
+const RECIPE_CREDSTORE = "/etc/credstore.encrypted";
+const RECIPE_CREDENTIAL = "/etc/credstore.encrypted/harpoc-unlock.cred";
+const RECIPE_CLI = "/usr/local/bin/harpoc";
+/**
+ * The host key systemd-creds makes at its first seal where none stands. The row removes it where
+ * it stood absent at the row's start, so a credential another process seals with it during the
+ * row's minutes decrypts no more: a bound the opt-in accepts.
+ */
+const SYSTEMD_HOST_KEY = "/var/lib/systemd/credential.secret";
+const RECIPE_SYSTEMD = 250;
+/** server start's default REST port: the unit's ExecStart= names none. */
+const RECIPE_PORT = 3000;
+/** Hidden from the unit by its ProtectHome=: no node it runs may lie under them. */
+const PROTECTED_HOMES = ["/home", "/root", "/run/user"];
+/**
+ * The build's node, whose ABI the build's native modules carry: /usr/local/sbin leads systemd's
+ * default PATH for a service, which the unit does not set (harpoc.service's comment), and Debian's
+ * sudoers secure_path, ahead of a node the host keeps in /usr/local/bin.
+ */
+const UNIT_NODE = "/usr/local/sbin/node";
+/** The administrator's PATH, which sudo keeps where sudoers sets no secure_path. */
+const ADMIN_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+const REPO_ROOT = resolve(getPkgRoot(import.meta.url), "..", "..");
+
+describe.skipIf(process.platform !== "linux" || process.env[README_BLOCK_OPT_IN] !== "1")(
+  `the README's unlock-key block run from the file on a real systemd (Linux only; opt-in through ${README_BLOCK_OPT_IN}=1, which ci.yml's Linux test step alone sets: the block installs a system unit and enrols the key of the vault at ${RECIPE_VAULT})`,
+  () => {
+    let owned = false;
+    let credstoreMade = false;
+    let hostKeyMade = false;
+    let parent: string | undefined;
+    let cliLinked = false;
+    let nodeLinked = false;
+    let vaultMade = false;
+
+    const asRoot = (argv: string[], timeoutMs?: number) => runAs("root", argv, { timeoutMs });
+    const present = async (path: string) =>
+      (await asRoot(["stat", "-c", "%F", "--", path])).code === 0;
+    const underHome = (path: string) =>
+      PROTECTED_HOMES.some((home) => path === home || path.startsWith(`${home}/`));
+
+    /** How 127.0.0.1:`port` answers a TCP connection, within 2 s. */
+    const loopbackAnswer = (port: number) =>
+      new Promise<"accepted" | "refused" | "no answer">((done) => {
+        const socket = createConnection({ host: "127.0.0.1", port });
+        const settle = (answer: "accepted" | "refused" | "no answer") => {
+          clearTimeout(timer);
+          socket.destroy();
+          done(answer);
+        };
+        const timer = setTimeout(() => settle("no answer"), 2_000);
+        socket.once("connect", () => settle("accepted"));
+        socket.once("error", () => settle("refused"));
+      });
+
+    /** What keeps the row off this host, or undefined; it changes nothing. */
+    async function hostRefusal(): Promise<string | undefined> {
+      if (!existsSync("/run/systemd/system")) {
+        return "systemd is not PID 1 (no /run/systemd/system)";
+      }
+      const version = await runCommand("systemd-creds", ["--version"]);
+      const major = Number(/^systemd (\d+)/.exec(version.stdout)?.[1]);
+      if (version.code !== 0 || !(major >= RECIPE_SYSTEMD)) {
+        return `systemd-creds --version: exit ${String(version.code)}, "${version.stdout.split("\n")[0] ?? ""}" (systemd ${String(RECIPE_SYSTEMD)} or later needed)`;
+      }
+      const sudo = await runCommand("sudo", ["-n", "true"]);
+      if (sudo.code !== 0) return `sudo -n true: ${sudo.stderr.trim()}`;
+      for (const node of [process.execPath, realpathSync(process.execPath)]) {
+        if (underHome(node)) {
+          return `node lies at ${node}, under ${PROTECTED_HOMES.join(", ")}, which the unit's ProtectHome= hides`;
+        }
+      }
+      const user = await runCommand("id", ["-u", RECIPE_USER]);
+      if (user.code !== 0) {
+        return `there is no user ${RECIPE_USER} (deploy/linux/install-two-identity.sh)`;
+      }
+      const layout = await asRoot(["stat", "-c", "%a %U", "--", RECIPE_VAULT]);
+      if (layout.stdout.trim() !== `700 ${RECIPE_USER}`) {
+        return `${RECIPE_VAULT} is not the 0700 directory of ${RECIPE_USER} (deploy/linux/install-two-identity.sh)`;
+      }
+      if (!(await present(RECIPE_RUNTIME))) {
+        return `${RECIPE_RUNTIME} does not exist (deploy/linux/install-two-identity.sh)`;
+      }
+      const held = await asRoot(["find", RECIPE_VAULT, "-mindepth", "1", "-maxdepth", "1"]);
+      if (held.code !== 0 || held.stdout !== "") {
+        return `${RECIPE_VAULT} is not empty, and the row enrols no vault it did not make`;
+      }
+      const unit = await asRoot(["systemctl", "cat", "--", RECIPE_UNIT]);
+      if (unit.code === 0 || (await present(RECIPE_UNIT_FILE))) {
+        return `a unit named ${RECIPE_UNIT} is installed`;
+      }
+      for (const path of [RECIPE_CREDENTIAL, RECIPE_CLI, UNIT_NODE]) {
+        if (await present(path)) return `${path} exists, and the row would replace it`;
+      }
+      const port = await loopbackAnswer(RECIPE_PORT);
+      if (port !== "refused") {
+        return `127.0.0.1:${String(RECIPE_PORT)}, the unit's REST port, ${port === "accepted" ? "accepts a connection" : "gives no answer within 2 s"}, and the unit would not bind it`;
+      }
+      return undefined;
+    }
+
+    beforeAll(async () => {
+      let refusal: string | undefined;
+      try {
+        refusal = await hostRefusal();
+      } catch (err) {
+        refusal = `its probe failed: ${String(err)}`;
+      }
+      if (refusal !== undefined) {
+        throw new Error(
+          `${README_BLOCK_OPT_IN}=1 asks for the README's unlock-key block, but ${refusal}`,
+        );
+      }
+      credstoreMade = !(await present(RECIPE_CREDSTORE));
+      hostKeyMade = !(await present(SYSTEMD_HOST_KEY));
+      owned = true;
+    }, 60_000);
+
+    afterAll(async () => {
+      if (!owned) return;
+      const failed: string[] = [];
+      const undo = async (argv: string[], exit = 0): Promise<void> => {
+        const ran = await asRoot(argv, 120_000);
+        if (ran.code !== exit) {
+          failed.push(`${argv.join(" ")}: exit ${String(ran.code)} ${ran.stderr.trim()}`);
+        }
+      };
+      if (await present(RECIPE_UNIT_FILE)) {
+        await undo(["systemctl", "disable", "--now", "--", RECIPE_UNIT]);
+        await undo(["rm", "-f", "--", RECIPE_UNIT_FILE]);
+        await undo(["systemctl", "daemon-reload"]);
+      }
+      if ((await asRoot(["systemctl", "is-failed", "--quiet", "--", RECIPE_UNIT])).code === 0) {
+        await undo(["systemctl", "reset-failed", "--", RECIPE_UNIT]);
+      }
+      await undo(["rm", "-f", "--", RECIPE_CREDENTIAL, `${RECIPE_CREDENTIAL}.new`]);
+      if (credstoreMade && (await present(RECIPE_CREDSTORE))) {
+        await undo(["rmdir", "--", RECIPE_CREDSTORE]);
+      }
+      if (hostKeyMade) await undo(["rm", "-f", "--", SYSTEMD_HOST_KEY]);
+      if (cliLinked) await undo(["rm", "-f", "--", RECIPE_CLI]);
+      if (nodeLinked) await undo(["rm", "-f", "--", UNIT_NODE]);
+      if (vaultMade) {
+        // Exit 1: no process of the vault user that names the vault outlived the block.
+        await undo(["pkill", "-KILL", "-u", RECIPE_USER, "-f", RECIPE_VAULT], 1);
+        await undo(["find", RECIPE_VAULT, "-mindepth", "1", "-delete"]);
+      }
+      if (parent !== undefined) await undo(["rm", "-rf", "--", parent]);
+      expect(failed).toEqual([]);
+    }, 300_000);
+
+    it("repo/README.md's block, each line run as written as its own command — the password on stdin for the enrol line, harpoc the built CLI linked as /usr/local/bin/harpoc — exits 0 line by line and leaves the administrator's session sealed (no session file, unlock-key status refused VAULT_LOCKED) and the unit serving the vault unlocked from its credential", async () => {
+      const block = unlockKeyBlock(readFileSync(README_PATH, "utf8"));
+
+      // What the block takes as given, set up here and undone in afterAll: the built tree
+      // outside /home (the unit's ProtectHome=), the CLI linked as /usr/local/bin/harpoc, the
+      // build's node on the unit's PATH, a vault initialised at /var/lib/harpoc.
+      const made = await asRoot(["mktemp", "-d", "/opt/harpoc-readme-XXXXXX"]);
+      expect(made.code, made.stderr).toBe(0);
+      parent = made.stdout.trim();
+      const { uid, gid } = userInfo();
+      for (const argv of [
+        ["chown", `${String(uid)}:${String(gid)}`, "--", parent],
+        ["chmod", "0755", "--", parent],
+      ]) {
+        const ran = await asRoot(argv);
+        expect(ran.code, ran.stderr).toBe(0);
+      }
+      const tree = join(parent, "harpoc");
+      await copyBuiltTree(REPO_ROOT, tree);
+      const cli = await asRoot([
+        "ln",
+        "-s",
+        "--",
+        join(tree, "packages", "cli", "dist", "index.js"),
+        RECIPE_CLI,
+      ]);
+      expect(cli.code, cli.stderr).toBe(0);
+      cliLinked = true;
+      const node = await asRoot(["ln", "-s", "--", process.execPath, UNIT_NODE]);
+      expect(node.code, node.stderr).toBe(0);
+      nodeLinked = true;
+
+      const env = { ...process.env, PATH: ADMIN_PATH };
+      const administer = (words: readonly [string, ...string[]], stdin?: string) => {
+        const [command, ...args] = words;
+        return runCommand(command, args, { cwd: tree, env, stdin, timeoutMs: ARGON2_TIMEOUT_MS });
+      };
+      vaultMade = true;
+      const init = await administer(
+        [
+          "sudo",
+          "-n",
+          "-u",
+          RECIPE_USER,
+          "--",
+          "env",
+          "HARPOC_SESSION_KEYSTORE=off",
+          "harpoc",
+          "--vault-dir",
+          RECIPE_VAULT,
+          "init",
+        ],
+        `${PASSWORD}\n${PASSWORD}\n`,
+      );
+      expectAbsent(init.stdout, PASSWORD, "init's standard output");
+      expectAbsent(init.stderr, PASSWORD, "init's standard error");
+      expect(init.code, init.stderr).toBe(0);
+
+      // "As written" admits two provisions: the master password on stdin for the enrol line,
+      // and the word harpoc resolved to the built CLI, the link above, on the administrator's
+      // PATH. Each line runs as its own command, no shell: commandWords splits it at its spaces
+      // and refuses a line a shell would read otherwise.
+      for (const line of block) {
+        const words = commandWords(line);
+        const enrol = runsUnlockKeyEnroll(words);
+        const ran = await administer(words, enrol ? `${PASSWORD}\n` : undefined);
+        if (enrol) {
+          expectAbsent(ran.stdout, PASSWORD, "the enrol line's standard output");
+          expectAbsent(ran.stderr, PASSWORD, "the enrol line's standard error");
+        }
+        expect(ran.code, `${line}\n${ran.stderr}`).toBe(0);
+        console.log(`[readme-block] exit 0: ${line}`);
+      }
+
+      // What lock does, seen after the block's last line, whatever that line was: the
+      // administrator's session file is gone, and a command that needs the session is refused.
+      const session = await runAs(RECIPE_USER, [
+        "/usr/bin/test",
+        "-e",
+        join(RECIPE_VAULT, SESSION_FILE_NAME),
+      ]);
+      expect(session.code, "the administrator's session file outlived the block").toBe(1);
+      const status = await runCliAs(RECIPE_USER, ["unlock-key", "status", "--json"], {
+        vaultDir: RECIPE_VAULT,
+      });
+      expect(status.code, status.stderr).toBe(1);
+      expect((JSON.parse(status.stderr) as { error?: unknown }).error).toBe(ErrorCode.VAULT_LOCKED);
+      console.log("[readme-block] sealed: no session file, unlock-key status VAULT_LOCKED");
+
+      // The administrator's lock leaves the unit the block enabled and started serving, unlocked
+      // from its credential with no person: on the port nothing held before the row, the unit
+      // active and enabled, so it comes back after a reboot.
+      const deadline = Date.now() + 30_000;
+      for (;;) {
+        const res = await fetch(`http://127.0.0.1:${String(RECIPE_PORT)}/api/v1/health`, {
+          signal: AbortSignal.timeout(2_000),
+        }).catch(() => undefined);
+        const state = res?.ok
+          ? ((await res.json()) as { data: { state: string } }).data.state
+          : undefined;
+        if (state === VaultState.UNLOCKED) break;
+        if (Date.now() > deadline) {
+          const journal = await asRoot([
+            "journalctl",
+            "--no-pager",
+            "-o",
+            "cat",
+            "-u",
+            RECIPE_UNIT,
+          ]);
+          throw new Error(
+            `${RECIPE_UNIT} did not serve an unlocked vault within 30 s:\n${journal.stdout}`,
+          );
+        }
+        await new Promise<void>((done) => setTimeout(done, 250));
+      }
+      for (const query of ["is-active", "is-enabled"]) {
+        const ran = await asRoot(["systemctl", query, "--", RECIPE_UNIT]);
+        expect(ran.code, `systemctl ${query} ${RECIPE_UNIT}: ${ran.stdout.trim()}`).toBe(0);
+      }
+      console.log(`[readme-block] ${RECIPE_UNIT} active, enabled and serving the vault unlocked`);
+    }, 420_000);
   },
 );

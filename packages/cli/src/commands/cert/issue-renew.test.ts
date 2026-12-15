@@ -123,7 +123,7 @@ describe("cert issue", () => {
     expect(printed).toContain("CN=example.com");
     expect(printed).toContain("ok");
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
   });
 
   it("forwards the domain list, email and the issuance defaults", async () => {
@@ -222,8 +222,8 @@ describe("cert issue", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("--bits only applies with --algorithm rsa."),
     );
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(mockIssueWithAcme).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockIssueWithAcme).toHaveBeenCalledTimes(0);
   });
 
   it("--curve under the default (ec) algorithm is accepted", async () => {
@@ -260,8 +260,8 @@ describe("cert issue", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining('Invalid algorithm "nonsense"'),
     );
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(mockIssueWithAcme).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockIssueWithAcme).toHaveBeenCalledTimes(0);
   });
 
   it("an invalid --bits is refused before the vault opens", async () => {
@@ -279,8 +279,8 @@ describe("cert issue", () => {
     ).rejects.toThrow("process.exit");
 
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining('Invalid bits "1024"'));
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(mockIssueWithAcme).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockIssueWithAcme).toHaveBeenCalledTimes(0);
   });
 
   it("an invalid --curve is refused before the vault opens", async () => {
@@ -300,8 +300,8 @@ describe("cert issue", () => {
     ).rejects.toThrow("process.exit");
 
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining('Invalid curve "P-521"'));
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(mockIssueWithAcme).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockIssueWithAcme).toHaveBeenCalledTimes(0);
   });
 
   it("forwards --staging, --http-port, --auto-renew, --renew-before-days and --project", async () => {
@@ -379,7 +379,7 @@ describe("cert issue", () => {
     spies.logSpy.mockClear();
     await issueOptions().dns01?.("example.com", "txt-value");
 
-    expect(spies.logSpy).not.toHaveBeenCalled();
+    expect(spies.logSpy).toHaveBeenCalledTimes(0);
   });
 
   it("--dns paired with --http-port is refused rather than silently dropping the port", async () => {
@@ -402,8 +402,8 @@ describe("cert issue", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("--http-port only applies to the http-01 challenge"),
     );
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(mockIssueWithAcme).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockIssueWithAcme).toHaveBeenCalledTimes(0);
   });
 
   it("--dns is refused on a non-TTY stdin before the vault opens", async () => {
@@ -416,8 +416,8 @@ describe("cert issue", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("--dns needs an interactive terminal"),
     );
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(mockIssueWithAcme).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockIssueWithAcme).toHaveBeenCalledTimes(0);
   });
 
   it("--dns on a non-TTY stdin reports INVALID_INPUT under --json, as does the --http-port pairing", async () => {
@@ -461,15 +461,15 @@ describe("cert issue", () => {
     await expect(run(["issue", "web", "--email", "ops@example.com"])).rejects.toThrow(
       /required option '--domains/,
     );
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(mockIssueWithAcme).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockIssueWithAcme).toHaveBeenCalledTimes(0);
   });
 
   it("a missing --email is refused by commander before the vault opens", async () => {
     await expect(run(["issue", "web", "--domains", "example.com"])).rejects.toThrow(
       /required option '--email/,
     );
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("an empty --domains is refused before the vault opens", async () => {
@@ -478,7 +478,7 @@ describe("cert issue", () => {
     ).rejects.toThrow("process.exit");
 
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("--domains requires"));
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("an empty entry in --domains is refused rather than silently dropped", async () => {
@@ -487,7 +487,7 @@ describe("cert issue", () => {
     ).rejects.toThrow("process.exit");
 
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("--domains requires"));
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("an empty --email is refused before the vault opens", async () => {
@@ -496,7 +496,7 @@ describe("cert issue", () => {
     ).rejects.toThrow("process.exit");
 
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("--email requires"));
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("a non-integer --http-port is refused before the vault opens", async () => {
@@ -516,7 +516,7 @@ describe("cert issue", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining('Invalid http-port "80.5"'),
     );
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("a non-integer --http-port under --json is refused as an INVALID_INPUT envelope before the vault opens", async () => {
@@ -537,7 +537,7 @@ describe("cert issue", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining('"error":"INVALID_INPUT"'));
     const envelope = JSON.parse(String(spies.errorSpy.mock.calls[0]?.[0])) as { message: string };
     expect(envelope.message).toBe('Invalid http-port "80.5". Must be 1-65535.');
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("forwards the email trimmed", async () => {
@@ -563,7 +563,7 @@ describe("cert issue", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining('Invalid renew-before-days "4000"'),
     );
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("--renew-before-days above the engine's 365 ceiling is refused before the vault opens", async () => {
@@ -583,7 +583,7 @@ describe("cert issue", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining('Invalid renew-before-days "366"'),
     );
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("a sealed vault fails before any ACME traffic", async () => {
@@ -594,7 +594,7 @@ describe("cert issue", () => {
     ).rejects.toThrow("process.exit");
 
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("Vault is locked"));
-    expect(mockIssueWithAcme).not.toHaveBeenCalled();
+    expect(mockIssueWithAcme).toHaveBeenCalledTimes(0);
   });
 
   it("a token without 'create' is refused before any ACME traffic", async () => {
@@ -616,7 +616,7 @@ describe("cert issue", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("Token lacks permission: create"),
     );
-    expect(mockIssueWithAcme).not.toHaveBeenCalled();
+    expect(mockIssueWithAcme).toHaveBeenCalledTimes(0);
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
   });
 
@@ -693,7 +693,7 @@ describe("cert renew", () => {
     expect(printed).toContain("CN=example.com");
     expect(printed).toContain("ok");
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
   });
 
   it("renders the validity window as a formatted timestamp, not epoch millis", async () => {
@@ -728,8 +728,8 @@ describe("cert renew", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining('Invalid http-port "eighty"'),
     );
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(mockRenewCertificate).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockRenewCertificate).toHaveBeenCalledTimes(0);
   });
 
   it("a token with 'rotate' renews and threads the caller into the manager", async () => {
@@ -759,8 +759,8 @@ describe("cert renew", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("Token lacks permission: rotate"),
     );
-    expect(mockRenewCertificate).not.toHaveBeenCalled();
-    expect(resolveSecretId).not.toHaveBeenCalled();
+    expect(mockRenewCertificate).toHaveBeenCalledTimes(0);
+    expect(resolveSecretId).toHaveBeenCalledTimes(0);
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
   });
 
@@ -786,7 +786,7 @@ describe("cert renew", () => {
     await expect(run(["renew", "secret://web"])).rejects.toThrow("process.exit");
 
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("Vault is locked"));
-    expect(mockRenewCertificate).not.toHaveBeenCalled();
+    expect(mockRenewCertificate).toHaveBeenCalledTimes(0);
   });
 
   it("--json renders a manager refusal as a JSON error envelope", async () => {

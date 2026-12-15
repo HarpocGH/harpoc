@@ -8,13 +8,12 @@ import type { ConnectionConfig, GitAction, GitOperation, InjectionPolicy } from 
 import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger, AuditLogOptions } from "../audit/audit-logger.js";
 import { controlledPathDirs, resolveExecutable } from "./allowlist.js";
-import { gitSubcommand, repository } from "./__fixtures__/git-suite.js";
+import { gitSubcommand, OK_STEP, repository } from "./__fixtures__/git-suite.js";
 import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
 import type { GitVersion, readGitVersion } from "./git-injector-version.js";
 import { GitInjector } from "./git-injector.js";
 import { spawnCaptured } from "./spawn-captured.js";
-import type { SpawnCapturedResult } from "./spawn-captured.js";
 import { validateUrl } from "./url-validator.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
@@ -94,17 +93,6 @@ const BASE_ENV_KEYS = [
 ].sort();
 
 const UNREADABLE = "Git operation failed: git's version could not be read";
-
-const OK_RESULT: SpawnCapturedResult = {
-  exit_code: 0,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
 
 const FLOOR_HTTPS: ReadonlyArray<readonly [string, string]> = [
   ["HTTPS to a host the vault resolved", RESOLVED_HOST],
@@ -198,7 +186,7 @@ beforeEach(() => {
   spawnMock.mockReset();
   spawnMock.mockImplementation((_cmd, args) => {
     if (args.includes("extensions.refStorage")) {
-      return Promise.resolve({ ...OK_RESULT, exit_code: 1 });
+      return Promise.resolve({ ...OK_STEP, exit_code: 1 });
     }
     const sub = gitSubcommand(args);
     const stdout = args.includes("--show-toplevel")
@@ -210,7 +198,7 @@ beforeEach(() => {
           : sub === "config"
             ? "remote.origin.url\0"
             : "";
-    return Promise.resolve({ ...OK_RESULT, stdout });
+    return Promise.resolve({ ...OK_STEP, stdout });
   });
 });
 
@@ -294,7 +282,7 @@ async function expectFloorRefusal(
     "context",
     ...Object.keys(detail),
   ]);
-  expect(spawnMock).not.toHaveBeenCalled();
+  expect(spawnMock).toHaveBeenCalledTimes(0);
   expect(readdirSync(tempRoot)).toEqual([]);
 }
 
@@ -622,8 +610,8 @@ describe.skipIf(GIT === null)(
         readVersion.mockResolvedValue(gitVersion(2, 31, 9));
         await expectVaultError(() => use(action, policy(overrides)), code);
         expect(log.mock.calls).toEqual([[auditRow(detail, false)]]);
-        expect(readVersion).not.toHaveBeenCalled();
-        expect(spawnMock).not.toHaveBeenCalled();
+        expect(readVersion).toHaveBeenCalledTimes(0);
+        expect(spawnMock).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -643,8 +631,8 @@ describe.skipIf(GIT === null)(
       expect(log.mock.calls).toEqual([
         [auditRow({ operation: "clone", host: SSH_HOST, error: "SSH_NOT_CONFIGURED" }, false)],
       ]);
-      expect(readVersion).not.toHaveBeenCalled();
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(readVersion).toHaveBeenCalledTimes(0);
+      expect(spawnMock).toHaveBeenCalledTimes(0);
     });
 
     it("a pull without a working tree, with git 2.31.9: the 2.32 floor's refusal, not the working tree's, one failed row of context, operation, error and git_version, nothing spawned, no temporary directory", async () => {

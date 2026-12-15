@@ -143,7 +143,7 @@ describe("PermissionsPage", () => {
     const prediction = screen.getByText(/first grant/);
     expect(prediction.textContent).toContain(UNGATED.handle);
     // The prediction is what the operator confirms — nothing is written yet.
-    expect(setAgentPermissions).not.toHaveBeenCalled();
+    expect(setAgentPermissions).toHaveBeenCalledTimes(0);
     fireEvent.click(screen.getByText("Confirm"));
     await waitFor(() =>
       expect(setAgentPermissions).toHaveBeenCalledWith("ci-bot", UNGATED.handle, {
@@ -163,7 +163,7 @@ describe("PermissionsPage", () => {
     fireEvent.click(screen.getByText("Clear"));
     const prediction = screen.getByText(/last grant/);
     expect(prediction.textContent).toContain(GATED.handle);
-    expect(setAgentPermissions).not.toHaveBeenCalled();
+    expect(setAgentPermissions).toHaveBeenCalledTimes(0);
     fireEvent.click(screen.getByText("Confirm"));
     await waitFor(() =>
       expect(setAgentPermissions).toHaveBeenCalledWith("ci-bot", GATED.handle, {
@@ -179,7 +179,7 @@ describe("PermissionsPage", () => {
     await waitFor(() => expect(cell("ci-bot", UNGATED.handle)).toBeTruthy());
     fireEvent.click(cell("ci-bot", UNGATED.handle));
     fireEvent.click(screen.getByText("Clear"));
-    expect(setAgentPermissions).not.toHaveBeenCalled();
+    expect(setAgentPermissions).toHaveBeenCalledTimes(0);
     expect(screen.queryByText("Clear")).toBeNull();
   });
 
@@ -555,7 +555,7 @@ describe("PermissionsPage", () => {
     // An expired row is no grant: the prediction says what the engine's
     // `gated_before` will say.
     expect(screen.getByText(/first grant/).textContent).toContain(UNGATED.handle);
-    expect(setAgentPermissions).not.toHaveBeenCalled();
+    expect(setAgentPermissions).toHaveBeenCalledTimes(0);
     fireEvent.click(screen.getByText("Confirm"));
     await waitFor(() =>
       expect(setAgentPermissions).toHaveBeenCalledWith("ci-bot", UNGATED.handle, {

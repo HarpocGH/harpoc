@@ -55,7 +55,7 @@ describe("auth revoke (registry-authoritative)", () => {
       code: "commander.unknownOption",
       exitCode: 1,
     });
-    expect(mockEngine.revokeToken).not.toHaveBeenCalled();
+    expect(mockEngine.revokeToken).toHaveBeenCalledTimes(0);
   });
 
   it("surfaces the engine's refusal of an unknown jti", async () => {

@@ -19,7 +19,7 @@ import { nameIndex } from "./__fixtures__/name-index-stub.js";
 import { quiet } from "./__fixtures__/render-suite.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -419,7 +419,7 @@ describe("loadProxyCa — the daemon's one read", () => {
 
     const second = await engine.loadProxyCa();
 
-    expect(first?.keyPem.every((byte) => byte === 0)).toBe(true);
+    expect(first !== null && allZero(first.keyPem)).toBe(true);
     expect(second?.keyPem.toString("utf8") === CA.keyPem).toBe(true);
   });
 

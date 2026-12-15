@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { allZero } from "@harpoc/test-utils";
 import type { RestMode } from "../../utils/rest-mode.js";
 
 const { mockEngine, mockClient, mockRestModeOf } = vi.hoisted(() => ({
@@ -68,7 +69,7 @@ describe("secret get --value zeroes the value the engine handed it", () => {
     await run([HANDLE, "--value"]);
 
     expect(stdoutWriteSpy.mock.calls[0]?.[0] === VALUE_TEXT).toBe(true);
-    expect(value.every((byte) => byte === 0)).toBe(true);
+    expect(allZero(value)).toBe(true);
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
   });
 
@@ -78,7 +79,7 @@ describe("secret get --value zeroes the value the engine handed it", () => {
     expect(spies.stdout() === JSON.stringify({ handle: HANDLE, value: VALUE_TEXT }, null, 2)).toBe(
       true,
     );
-    expect(value.every((byte) => byte === 0)).toBe(true);
+    expect(allZero(value)).toBe(true);
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
   });
 
@@ -92,8 +93,8 @@ describe("secret get --value zeroes the value the engine handed it", () => {
 
     expect(spies.stderr()).toBe("Error: the command failed unexpectedly");
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
-    expect(stdoutWriteSpy).not.toHaveBeenCalled();
-    expect(value.every((byte) => byte === 0)).toBe(true);
+    expect(stdoutWriteSpy).toHaveBeenCalledTimes(0);
+    expect(allZero(value)).toBe(true);
   });
 });
 
@@ -106,20 +107,20 @@ describe("secret get --value under --url zeroes the value the REST client handed
     await run([HANDLE, "--value"]);
 
     expect(mockClient.getSecretValue).toHaveBeenCalledWith(HANDLE);
-    expect(mockEngine.getSecretValue).not.toHaveBeenCalled();
+    expect(mockEngine.getSecretValue).toHaveBeenCalledTimes(0);
     expect(stdoutWriteSpy.mock.calls[0]?.[0] === VALUE_TEXT).toBe(true);
-    expect(value.every((byte) => byte === 0)).toBe(true);
+    expect(allZero(value)).toBe(true);
   });
 
   it("prints the value under --json, and the value is zero once the command returned", async () => {
     await run([HANDLE, "--value", "--json"]);
 
     expect(mockClient.getSecretValue).toHaveBeenCalledWith(HANDLE);
-    expect(mockEngine.getSecretValue).not.toHaveBeenCalled();
+    expect(mockEngine.getSecretValue).toHaveBeenCalledTimes(0);
     expect(spies.stdout() === JSON.stringify({ handle: HANDLE, value: VALUE_TEXT }, null, 2)).toBe(
       true,
     );
-    expect(value.every((byte) => byte === 0)).toBe(true);
+    expect(allZero(value)).toBe(true);
   });
 
   it("zeroes the value where the decode throws after the client answered", async () => {
@@ -133,7 +134,7 @@ describe("secret get --value under --url zeroes the value the REST client handed
     expect(mockClient.getSecretValue).toHaveBeenCalledWith(HANDLE);
     expect(spies.stderr()).toBe("Error: the command failed unexpectedly");
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
-    expect(stdoutWriteSpy).not.toHaveBeenCalled();
-    expect(value.every((byte) => byte === 0)).toBe(true);
+    expect(stdoutWriteSpy).toHaveBeenCalledTimes(0);
+    expect(allZero(value)).toBe(true);
   });
 });

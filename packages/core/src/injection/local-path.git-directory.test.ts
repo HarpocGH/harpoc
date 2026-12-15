@@ -263,7 +263,7 @@ describe("judgeLocalPath: a path inside a git directory is answered as one in no
       judgeLocalPath(judged(at("vault", "vault.db"), "read", [at("vault")])),
     ).resolves.toEqual({ refusal: "protected" });
     await expect(judgeLocalPath(judged(at("outside", "report.pdf")))).resolves.toEqual(NOT_ALLOWED);
-    expect(hasGitDirectoryShape).not.toHaveBeenCalled();
+    expect(hasGitDirectoryShape).toHaveBeenCalledTimes(0);
   });
 
   it("a directory on the way up that cannot be read refuses", async () => {

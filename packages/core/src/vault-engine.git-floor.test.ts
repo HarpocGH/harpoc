@@ -3,11 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GitAction } from "@harpoc/shared";
-import { AuditEventType, ErrorCode } from "@harpoc/shared";
+import { ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
+import { FAILED_STEP } from "./injection/__fixtures__/git-suite.js";
 import { resolveSupportedGit } from "./injection/__fixtures__/supported-git.js";
 import { spawnCaptured } from "./injection/spawn-captured.js";
-import type { SpawnCapturedResult } from "./injection/spawn-captured.js";
+import { handleUseRows } from "./__fixtures__/engine-seams.js";
 import { VaultEngine } from "./vault-engine.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -25,17 +26,6 @@ const CLONE_WITHOUT_DIRECTORY: GitAction = {
   type: "git",
   operation: "clone",
   repository: REPOSITORY,
-};
-
-const FAILED_STEP: SpawnCapturedResult = {
-  exit_code: 1,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
 };
 
 const spawnMock = vi.mocked(spawnCaptured);
@@ -84,11 +74,6 @@ function clone(destination: string): GitAction {
   };
 }
 
-async function useRows(handle: string): Promise<ReturnType<VaultEngine["queryAudit"]>> {
-  const secretId = await engine.resolveSecretId(handle);
-  return engine.queryAudit({ secretId, eventType: AuditEventType.SECRET_USE });
-}
-
 async function expectRefusedWithOneNewRow(
   handle: string,
   destination: string,
@@ -98,7 +83,7 @@ async function expectRefusedWithOneNewRow(
     () => engine.useSecret(handle, clone(destination)),
     ErrorCode.LOCAL_PATH_NOT_ALLOWED,
   );
-  const rows = await useRows(handle);
+  const rows = await handleUseRows(engine, handle);
   expect(rows).toHaveLength(rowsBefore + 1);
   const [row] = rows;
   expect(row?.success).toBe(false);
@@ -108,7 +93,7 @@ async function expectRefusedWithOneNewRow(
     error: ErrorCode.LOCAL_PATH_NOT_ALLOWED,
   });
   expect(JSON.stringify(row).includes(JSON.stringify(tempDir).slice(1, -1))).toBe(false);
-  expect(spawnMock).not.toHaveBeenCalled();
+  expect(spawnMock).toHaveBeenCalledTimes(0);
 }
 
 describe.skipIf(GIT === null)(
@@ -127,7 +112,7 @@ describe.skipIf(GIT === null)(
       const before = await engine.useSecret(handle, clone(destination));
       expect(before).toMatchObject({ type: "git", exit_code: 1 });
       expect(spawnMock).toHaveBeenCalledTimes(1);
-      const [rowBefore] = await useRows(handle);
+      const [rowBefore] = await handleUseRows(engine, handle);
       expect(rowBefore?.detail?.error).not.toBe(ErrorCode.LOCAL_PATH_NOT_ALLOWED);
 
       spawnMock.mockClear();
@@ -153,7 +138,7 @@ describe.skipIf(GIT === null)(
         );
 
         expect(err.message).toBe("working_directory must not hold a .. segment");
-        const rows = await useRows(handle);
+        const rows = await handleUseRows(engine, handle);
         expect(rows).toHaveLength(1);
         expect(rows[0]?.success).toBe(false);
         expect(rows[0]?.detail).toEqual({
@@ -162,7 +147,7 @@ describe.skipIf(GIT === null)(
           error: ErrorCode.INVALID_GIT_CONFIG,
         });
         expect(JSON.stringify(rows).includes(JSON.stringify(tempDir).slice(1, -1))).toBe(false);
-        expect(spawnMock).not.toHaveBeenCalled();
+        expect(spawnMock).toHaveBeenCalledTimes(0);
         expect(readdirSync(declared)).toEqual([]);
         expect(readdirSync(join(tempDir, "agent"))).toEqual(["link"]);
       },
@@ -186,7 +171,7 @@ describe.skipIf(GIT === null)(
         );
 
         expect(err.message).toBe("working_directory is required for clone in a daemon");
-        const rows = await useRows(handle);
+        const rows = await handleUseRows(engine, handle);
         expect(rows).toHaveLength(1);
         expect(rows[0]?.success).toBe(false);
         expect(rows[0]?.detail).toEqual({
@@ -194,7 +179,7 @@ describe.skipIf(GIT === null)(
           operation: "clone",
           error: ErrorCode.INVALID_GIT_CONFIG,
         });
-        expect(spawnMock).not.toHaveBeenCalled();
+        expect(spawnMock).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -205,7 +190,7 @@ describe.skipIf(GIT === null)(
 
       expect(result).toMatchObject({ type: "git", exit_code: 1 });
       expect(spawnMock).toHaveBeenCalledTimes(1);
-      const rows = await useRows(handle);
+      const rows = await handleUseRows(engine, handle);
       expect(rows).toHaveLength(1);
       expect(rows[0]?.detail?.error).not.toBe(ErrorCode.INVALID_GIT_CONFIG);
     });

@@ -173,7 +173,7 @@ describe("initVault commits after its last test", () => {
         await fresh.initVault(PASSWORD);
         expect(fresh.getState()).toBe(VaultState.UNLOCKED);
         await new Promise<void>((resolve) => setImmediate(resolve));
-        expect(unhandled).not.toHaveBeenCalled();
+        expect(unhandled).toHaveBeenCalledTimes(0);
       } finally {
         process.off("unhandledRejection", unhandled);
       }
@@ -209,7 +209,7 @@ describe("initVault commits after its last test", () => {
       await reader.unlock(firstWon ? PASSWORD : OTHER_PASSWORD);
       expect(reader.getState()).toBe(VaultState.UNLOCKED);
       await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(unhandled).not.toHaveBeenCalled();
+      expect(unhandled).toHaveBeenCalledTimes(0);
     } finally {
       process.off("unhandledRejection", unhandled);
     }

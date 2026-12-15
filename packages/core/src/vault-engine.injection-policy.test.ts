@@ -1174,7 +1174,7 @@ describe("injection policy", () => {
 
     await engine.setInjectionPolicy("secret://pol", write(keyId));
 
-    expect(terminate).not.toHaveBeenCalled();
+    expect(terminate).toHaveBeenCalledTimes(0);
     expect(engine.queryAudit({ eventType: AuditEventType.MCP_TERMINATE })).toHaveLength(0);
   });
 
@@ -1230,7 +1230,7 @@ describe("injection policy", () => {
 
     await engine.setInjectionPolicy("secret://pol", { url_allowlist: [] });
 
-    expect(terminate).not.toHaveBeenCalled();
+    expect(terminate).toHaveBeenCalledTimes(0);
     expect(engine.queryAudit({ eventType: AuditEventType.MCP_TERMINATE })).toHaveLength(0);
   });
 

@@ -194,7 +194,7 @@ describe("sanitizeUseSecretResult", () => {
       try {
         sanitizeUseSecretResult(result, guard);
         expect(result).toEqual({ type: "ssh_bootstrap", key: "installed", sudoers: "written" });
-        expect(spy).not.toHaveBeenCalled();
+        expect(spy).toHaveBeenCalledTimes(0);
       } finally {
         spy.mockRestore();
       }
@@ -206,7 +206,7 @@ describe("sanitizeUseSecretResult", () => {
       try {
         sanitizeUseSecretResult(result, guard);
         expect(result).toEqual({ type: "sftp_render", status: "written" });
-        expect(spy).not.toHaveBeenCalled();
+        expect(spy).toHaveBeenCalledTimes(0);
       } finally {
         spy.mockRestore();
       }

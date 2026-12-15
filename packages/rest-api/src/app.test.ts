@@ -324,8 +324,8 @@ describe("governance requires an unscoped token", () => {
       const body = (await res.json()) as { error: string; message: string };
       expect(body.error).toBe("ACCESS_DENIED");
       expect(body.message).toBe("Access denied: governance requires an unscoped admin token");
-      expect(engine.listAgents).not.toHaveBeenCalled();
-      expect(engine.listIssuedTokens).not.toHaveBeenCalled();
+      expect(engine.listAgents).toHaveBeenCalledTimes(0);
+      expect(engine.listIssuedTokens).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -393,8 +393,8 @@ describe("governance refuses a secrets-claimed admin token", () => {
       const body = (await res.json()) as { error: string; message: string };
       expect(body.error).toBe("ACCESS_DENIED");
       expect(body.message).toBe("Access denied: governance requires an unscoped admin token");
-      expect(engine.listAgents).not.toHaveBeenCalled();
-      expect(engine.listIssuedTokens).not.toHaveBeenCalled();
+      expect(engine.listAgents).toHaveBeenCalledTimes(0);
+      expect(engine.listIssuedTokens).toHaveBeenCalledTimes(0);
       expect(engine.auditGovernanceRefusal).toHaveBeenCalledTimes(1);
       expect(engine.auditGovernanceRefusal).toHaveBeenCalledWith(
         {
@@ -420,7 +420,7 @@ describe("governance refuses a secrets-claimed admin token", () => {
     });
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe("ACCESS_DENIED");
-    expect(engine.registerAgent).not.toHaveBeenCalled();
+    expect(engine.registerAgent).toHaveBeenCalledTimes(0);
     expect(engine.auditGovernanceRefusal).toHaveBeenCalledTimes(1);
     expect(engine.auditGovernanceRefusal.mock.calls[0]?.[1]).toBe("POST /api/v1/agents");
   });
@@ -440,8 +440,8 @@ describe("governance refuses a secrets-claimed admin token", () => {
     });
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe("ACCESS_DENIED");
-    expect(engine.resolveSecretId).not.toHaveBeenCalled();
-    expect(engine.setAgentPermissions).not.toHaveBeenCalled();
+    expect(engine.resolveSecretId).toHaveBeenCalledTimes(0);
+    expect(engine.setAgentPermissions).toHaveBeenCalledTimes(0);
     expect(engine.auditGovernanceRefusal).toHaveBeenCalledTimes(1);
     expect(engine.auditGovernanceRefusal.mock.calls[0]?.[1]).toBe(`PUT ${path}`);
   });
@@ -454,7 +454,7 @@ describe("governance refuses a secrets-claimed admin token", () => {
       headers: { ...HOST, authorization: "Bearer valid-jwt" },
     });
     expect(res.status).toBe(200);
-    expect(engine.auditGovernanceRefusal).not.toHaveBeenCalled();
+    expect(engine.auditGovernanceRefusal).toHaveBeenCalledTimes(0);
   });
 
   it.each(["/api/v1/agents", "/api/v1/tokens"])(
@@ -467,7 +467,7 @@ describe("governance refuses a secrets-claimed admin token", () => {
         headers: { ...HOST, authorization: "Bearer valid-jwt" },
       });
       expect(res.status).toBe(200);
-      expect(engine.auditGovernanceRefusal).not.toHaveBeenCalled();
+      expect(engine.auditGovernanceRefusal).toHaveBeenCalledTimes(0);
     },
   );
 });

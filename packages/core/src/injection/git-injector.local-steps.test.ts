@@ -31,6 +31,7 @@ import type { Listener } from "./__fixtures__/git-smart-http.js";
 import {
   advance,
   calls,
+  fileCommits,
   floorAt,
   floorOf,
   FORCED,
@@ -513,6 +514,7 @@ describe.skipIf(GIT === null)(
     let remotes = 0;
 
     const git = (cwd: string, ...args: string[]) => runGit(GIT as string, gitEnv, cwd, ...args);
+    const commit = fileCommits(git);
 
     function gitWithInput(cwd: string, input: string | Buffer, ...args: string[]): string {
       return execFileSync(GIT as string, args, {
@@ -562,14 +564,6 @@ describe.skipIf(GIT === null)(
         undefined,
         floorOf(vaultDir, model),
       );
-    }
-
-    /** A commit in `dir` that writes `n` to `file`; its id. */
-    function commit(dir: string, n: string, file = "top.txt"): string {
-      writeFileSync(join(dir, file), `${n}\n`);
-      git(dir, "add", file);
-      git(dir, "commit", "-q", "-m", `c${n}`);
-      return git(dir, "rev-parse", "HEAD").trim();
     }
 
     /** A bare repository the listener serves, its `main` the first commit of `seed`. */

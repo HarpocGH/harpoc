@@ -276,7 +276,7 @@ import {
   consumerSocketPaths,
   trustedProxySockets,
 } from "../utils/runtime-dir.js";
-import { expectAbsent } from "@harpoc/test-utils";
+import { allZero, expectAbsent } from "@harpoc/test-utils";
 
 const run = buildCli(registerServerCommand, ["server", "start"]);
 
@@ -405,7 +405,7 @@ describe("server start", () => {
     await expect(run(["--rest", "--host", "0.0.0.0"])).rejects.toThrow("process.exit");
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("requires --allowed-host"));
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("a bind check that throws a plain Error prints fixed words, never its text, before the vault opens", async () => {
@@ -420,7 +420,7 @@ describe("server start", () => {
     expect(spies.errorSpy.mock.calls[0]).toEqual([
       "Error: the bind check failed unexpectedly (EINVAL)",
     ]);
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("hands every --allowed-host to startServer with the bind address", async () => {
@@ -474,7 +474,7 @@ describe("server start", () => {
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("--token was removed"));
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("--token-file <path>"));
-    expect(createStdioServerFactory).not.toHaveBeenCalled();
+    expect(createStdioServerFactory).toHaveBeenCalledTimes(0);
   });
 
   it("exits with error when --allow-tokenless is used without --mcp", async () => {
@@ -495,8 +495,8 @@ describe("server start", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("--allow-tokenless conflicts with a launch token"),
     );
-    expect(readLaunchTokenFile).not.toHaveBeenCalled();
-    expect(createStdioServerFactory).not.toHaveBeenCalled();
+    expect(readLaunchTokenFile).toHaveBeenCalledTimes(0);
+    expect(createStdioServerFactory).toHaveBeenCalledTimes(0);
   });
 
   it("exits with error for an invalid --mcp-http-port", async () => {
@@ -629,8 +629,8 @@ describe("server start", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       "Error: Cannot read --token-file /tmp/launch-token (ENOENT)",
     );
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(createStdioServerFactory).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(createStdioServerFactory).toHaveBeenCalledTimes(0);
   });
 
   it.each(["--allow-tokenless", "-"])(
@@ -644,9 +644,9 @@ describe("server start", () => {
       expect(spies.errorSpy).toHaveBeenCalledWith(
         "Error: [INVALID_INPUT] --token-file: a flag, not a path (give a path that starts with a dash as ./-name)",
       );
-      expect(readLaunchTokenFile).not.toHaveBeenCalled();
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
-      expect(createStdioServerFactory).not.toHaveBeenCalled();
+      expect(readLaunchTokenFile).toHaveBeenCalledTimes(0);
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+      expect(createStdioServerFactory).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -660,9 +660,9 @@ describe("server start", () => {
       "Error: [INVALID_INPUT] --token-file: a flag, not a path (give a path that starts with a dash as ./-name)",
     ]);
     expect(spies.errorSpy).not.toHaveBeenCalledWith(expect.stringContaining("At least one of"));
-    expect(readLaunchTokenFile).not.toHaveBeenCalled();
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(createStdioServerFactory).not.toHaveBeenCalled();
+    expect(readLaunchTokenFile).toHaveBeenCalledTimes(0);
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(createStdioServerFactory).toHaveBeenCalledTimes(0);
   });
 
   it.each(["", "  "])(
@@ -676,9 +676,9 @@ describe("server start", () => {
       expect(spies.errorSpy.mock.calls).toEqual([
         ["Error: [INVALID_INPUT] --token-file: empty path"],
       ]);
-      expect(readLaunchTokenFile).not.toHaveBeenCalled();
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
-      expect(createStdioServerFactory).not.toHaveBeenCalled();
+      expect(readLaunchTokenFile).toHaveBeenCalledTimes(0);
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+      expect(createStdioServerFactory).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -730,7 +730,7 @@ describe("server start", () => {
 
       expect(spies.exitSpy.mock.calls).toEqual([[1]]);
       expect(spies.errorSpy.mock.calls).toEqual([[expect.stringContaining(refusal)]]);
-      expect(buildName).not.toHaveBeenCalled();
+      expect(buildName).toHaveBeenCalledTimes(0);
     });
   });
 
@@ -772,7 +772,7 @@ describe("server start", () => {
       expect(spies.errorSpy).toHaveBeenCalledWith(
         expect.stringContaining("--allow-tokenless conflicts with a launch token"),
       );
-      expect(createStdioServerFactory).not.toHaveBeenCalled();
+      expect(createStdioServerFactory).toHaveBeenCalledTimes(0);
     });
 
     it("an ambient HARPOC_TOKEN without --mcp is ignored, not an error", async () => {
@@ -783,8 +783,8 @@ describe("server start", () => {
       await run(["--rest"]);
 
       expect(startServer).toHaveBeenCalled();
-      expect(createStdioServerFactory).not.toHaveBeenCalled();
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(createStdioServerFactory).toHaveBeenCalledTimes(0);
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     });
   });
 
@@ -813,8 +813,8 @@ describe("server start", () => {
         expect(spies.exitSpy).toHaveBeenCalledWith(1);
         expect(spies.errorSpy.mock.calls[0]).toEqual([FLAG_AS_PATH]);
         expect(spies.errorSpy).not.toHaveBeenCalledWith(expect.stringContaining("At least one of"));
-        expect(assertRuntimeDir).not.toHaveBeenCalled();
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(assertRuntimeDir).toHaveBeenCalledTimes(0);
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -828,7 +828,7 @@ describe("server start", () => {
         expect(spies.errorSpy.mock.calls[0]).toEqual([
           "Error: [INVALID_INPUT] --runtime-dir: empty path",
         ]);
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -843,8 +843,8 @@ describe("server start", () => {
         `Error: [INVALID_INPUT] --runtime-dir: no such directory: ${missing}`,
       ]);
       expect(assertRuntimeDir).toHaveBeenCalledWith({ path: missing, source: "--runtime-dir" });
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
-      expect(startServer).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+      expect(startServer).toHaveBeenCalledTimes(0);
     });
 
     it("checks the directory after the option parses: a port typo reports the port", async () => {
@@ -854,7 +854,7 @@ describe("server start", () => {
       expect(spies.errorSpy.mock.calls[0]).toEqual([
         'Error: [INVALID_INPUT] Invalid port "abc". Must be 1-65535.',
       ]);
-      expect(assertRuntimeDir).not.toHaveBeenCalled();
+      expect(assertRuntimeDir).toHaveBeenCalledTimes(0);
     });
 
     // mkdtemp creates the directory 0700, owned by this user (mkdtemp(3)); a win32 host cannot
@@ -881,7 +881,7 @@ describe("server start", () => {
           oauthManager: mockRestOAuthManager,
           onListenerError: expect.any(Function),
         });
-        expect(spies.exitSpy).not.toHaveBeenCalled();
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -896,7 +896,7 @@ describe("server start", () => {
         expect(spies.errorSpy.mock.calls[0]).toEqual([
           `Error: [INVALID_INPUT] --runtime-dir: mode 0755 is not 0750 or stricter (group-writable or world-accessible): ${dir}`,
         ]);
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -911,7 +911,7 @@ describe("server start", () => {
       expect(spies.errorSpy.mock.calls[0]).toEqual([
         `Error: [INVALID_INPUT] --runtime-dir: the access list cannot be read: ${dir}`,
       ]);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     });
 
     // Model A untouched: a unit's RuntimeDirectory= (0755 by default) sets the
@@ -923,8 +923,8 @@ describe("server start", () => {
       await run(["--rest"]);
 
       expect(startServer).toHaveBeenCalled();
-      expect(assertRuntimeDir).not.toHaveBeenCalled();
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(assertRuntimeDir).toHaveBeenCalledTimes(0);
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     });
   });
 
@@ -962,11 +962,11 @@ describe("server start", () => {
       });
       expect("onServed" in (vi.mocked(createEgressProxy).mock.calls[0]?.[0] as object)).toBe(false);
       expect(mockEgressProxy.listenTcp.mock.calls).toEqual([[3128, "127.0.0.1"]]);
-      expect(mockEgressProxy.listenSocket).not.toHaveBeenCalled();
+      expect(mockEgressProxy.listenSocket).toHaveBeenCalledTimes(0);
       expect(spies.errorSpy).toHaveBeenCalledWith(
         "[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: no --runtime-dir)",
       );
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     });
 
     it("the proxy's onError prints the code alone, nothing for a 407 INVALID_TOKEN, nothing once shutdown began", async () => {
@@ -995,7 +995,7 @@ describe("server start", () => {
       await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalledWith(0));
       spies.errorSpy.mockClear();
       onError(new VaultError(ErrorCode.VAULT_LOCKED, "Vault is locked"), 503);
-      expect(spies.errorSpy).not.toHaveBeenCalled();
+      expect(spies.errorSpy).toHaveBeenCalledTimes(0);
 
       onSpy.mockRestore();
     });
@@ -1248,7 +1248,7 @@ describe("server start", () => {
         );
         onError(new VaultError(ErrorCode.INVALID_TOKEN, "Missing Proxy-Authorization header"), 407);
 
-        expect(spies.errorSpy).not.toHaveBeenCalled();
+        expect(spies.errorSpy).toHaveBeenCalledTimes(0);
       });
 
       it("prints nothing once the stop began, whatever the report carries", async () => {
@@ -1275,7 +1275,7 @@ describe("server start", () => {
           limit: "refusals",
         });
 
-        expect(spies.errorSpy).not.toHaveBeenCalled();
+        expect(spies.errorSpy).toHaveBeenCalledTimes(0);
         onSpy.mockRestore();
       });
     });
@@ -1405,7 +1405,7 @@ describe("server start", () => {
           tokenless: false,
         });
 
-        expect(spies.errorSpy).not.toHaveBeenCalled();
+        expect(spies.errorSpy).toHaveBeenCalledTimes(0);
         onSpy.mockRestore();
       });
 
@@ -1418,8 +1418,8 @@ describe("server start", () => {
         expect(spies.errorSpy.mock.calls).toEqual([
           ["Error: [INVALID_INPUT] --proxy-log requires --proxy"],
         ]);
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
-        expect(createEgressProxy).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+        expect(createEgressProxy).toHaveBeenCalledTimes(0);
       });
 
       it("the option's help names what a line holds, the way a caller served without a token came in among it", () => {
@@ -1444,7 +1444,7 @@ describe("server start", () => {
       expect(spies.errorSpy.mock.calls[0]).toEqual([
         'Error: [INVALID_INPUT] Invalid proxy port "0x10". Must be 1-65535.',
       ]);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     });
 
     it("--proxy-port requires --proxy", async () => {
@@ -1473,7 +1473,7 @@ describe("server start", () => {
         "process.exit",
       );
       expect(spies.errorSpy.mock.calls[0]).toEqual([line]);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     });
 
     // Model A untouched: without --proxy nothing creates the proxy.
@@ -1482,7 +1482,7 @@ describe("server start", () => {
 
       await run(["--rest"]);
 
-      expect(createEgressProxy).not.toHaveBeenCalled();
+      expect(createEgressProxy).toHaveBeenCalledTimes(0);
     });
 
     // --proxy is the first per-consumer feature, so systemd's variable is its default.
@@ -1501,7 +1501,7 @@ describe("server start", () => {
       expect(spies.errorSpy.mock.calls[0]).toEqual([
         `Error: [INVALID_INPUT] $RUNTIME_DIRECTORY: no such directory: ${missing}`,
       ]);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     });
 
     // The socket half is POSIX-only: on win32 the proxy serves no socket and a runtime directory
@@ -1534,7 +1534,7 @@ describe("server start", () => {
         await run(["--session", "memory", "--proxy", "--runtime-dir", dir]);
 
         expect(mockEgressProxy.listenTcp).toHaveBeenCalledTimes(1);
-        expect(mockEgressProxy.listenSocket).not.toHaveBeenCalled();
+        expect(mockEgressProxy.listenSocket).toHaveBeenCalledTimes(0);
         expect(spies.errorSpy).toHaveBeenCalledWith(
           `[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: no consumer directory under ${dir})`,
         );
@@ -1553,7 +1553,7 @@ describe("server start", () => {
         expect(spies.errorSpy.mock.calls[0]).toEqual([
           `Error: [INVALID_INPUT] consumer directory: mode 0770 is not 0750 or stricter (group-writable or world-accessible): ${join(dir, "alice")}`,
         ]);
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -1567,7 +1567,7 @@ describe("server start", () => {
         await run(["--rest", "--runtime-dir", dir]);
 
         expect(startServer).toHaveBeenCalled();
-        expect(spies.exitSpy).not.toHaveBeenCalled();
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -1650,8 +1650,8 @@ describe("server start", () => {
       releaseBind({ port: 3128 });
       await started;
 
-      expect(mockEngine.auditServerStop).not.toHaveBeenCalled();
-      expect(mockEgressProxy.close).not.toHaveBeenCalled();
+      expect(mockEngine.auditServerStop).toHaveBeenCalledTimes(0);
+      expect(mockEgressProxy.close).toHaveBeenCalledTimes(0);
 
       onSpy.mockRestore();
     });
@@ -1670,8 +1670,8 @@ describe("server start", () => {
       expect(mockEngine.auditServerStop.mock.calls).toEqual([
         [expect.objectContaining({ transport: "stdio", trigger: "transport_closed" })],
       ]);
-      expect(mockEgressProxy.close).not.toHaveBeenCalled();
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(mockEgressProxy.close).toHaveBeenCalledTimes(0);
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
 
       onceSpy.mockRestore();
     });
@@ -2047,7 +2047,7 @@ describe("server start", () => {
           [MEMORY_SESSION],
           [`${PROXY_LINE} and 1 trusted socket (<consumer>/proxy-trusted.sock)`],
         ]);
-        expect(spies.exitSpy).not.toHaveBeenCalled();
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
       });
 
       it("two specs serve two trusted sockets in the specs' order; the plural line", async () => {
@@ -2073,8 +2073,8 @@ describe("server start", () => {
         await start();
 
         expect(mockEgressProxy.listenSocket).toHaveBeenCalledTimes(2);
-        expect(mockEgressProxy.listenTrustedSocket).not.toHaveBeenCalled();
-        expect(trustedProxySockets).not.toHaveBeenCalled();
+        expect(mockEgressProxy.listenTrustedSocket).toHaveBeenCalledTimes(0);
+        expect(trustedProxySockets).toHaveBeenCalledTimes(0);
         expect(spies.errorSpy.mock.calls).toEqual([[BUILD_LINE], [MEMORY_SESSION], [PROXY_LINE]]);
       });
 
@@ -2116,9 +2116,9 @@ describe("server start", () => {
           await expect(run(argv())).rejects.toThrow("process.exit");
           expect(spies.exitSpy).toHaveBeenCalledWith(1);
           expect(spies.errorSpy.mock.calls).toEqual([[line]]);
-          expect(assertRuntimeDir).not.toHaveBeenCalled();
-          expect(loadUnlockedEngine).not.toHaveBeenCalled();
-          expect(createEgressProxy).not.toHaveBeenCalled();
+          expect(assertRuntimeDir).toHaveBeenCalledTimes(0);
+          expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+          expect(createEgressProxy).toHaveBeenCalledTimes(0);
         },
       );
 
@@ -2130,8 +2130,8 @@ describe("server start", () => {
         expect(spies.errorSpy.mock.calls).toEqual([
           ["Error: [INVALID_INPUT] --proxy-trust-socket: secrets is empty"],
         ]);
-        expect(assertRuntimeDir).not.toHaveBeenCalled();
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(assertRuntimeDir).toHaveBeenCalledTimes(0);
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       });
 
       it.each(["Agent1", "agent3"])(
@@ -2148,8 +2148,8 @@ describe("server start", () => {
               `Error: [INVALID_INPUT] --proxy-trust-socket: agent "${agent}" has no consumer directory under ${dir}`,
             ],
           ]);
-          expect(loadUnlockedEngine).not.toHaveBeenCalled();
-          expect(createEgressProxy).not.toHaveBeenCalled();
+          expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+          expect(createEgressProxy).toHaveBeenCalledTimes(0);
         },
       );
 
@@ -2345,8 +2345,8 @@ describe("server start", () => {
         await expect(run(argv)).rejects.toThrow("process.exit");
         expect(spies.exitSpy.mock.calls).toEqual([[1]]);
         expect(spies.errorSpy.mock.calls).toEqual([[line]]);
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
-        expect(createEgressProxy).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+        expect(createEgressProxy).toHaveBeenCalledTimes(0);
       }
 
       it("trusts the spec's uid after listenTcp: trustPeerUid once with the uid, the consumer and the patterns, the host read before the vault opens; the start line names the consumer", async () => {
@@ -2374,7 +2374,7 @@ describe("server start", () => {
           [MEMORY_SESSION],
           [`${PROXY_LINE} and 1 trusted uid (agent1)`],
         ]);
-        expect(spies.exitSpy).not.toHaveBeenCalled();
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
       });
 
       it("two specs: trustPeerUid per spec in the specs' order; the plural clause names both consumers, after the trusted sockets' clause", async () => {
@@ -2442,7 +2442,7 @@ describe("server start", () => {
         expect(spies.errorSpy.mock.calls.at(-1)).toEqual([
           `${PROXY_LINE} and 1 trusted uid (agent1) and blind tunnels for 1 agent (agent2) — CONNECT for 1 host(s) (Harpoc CA SHA-256 AB:CD:EF:01:23:45:67:89…)`,
         ]);
-        expect(spies.exitSpy).not.toHaveBeenCalled();
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
       });
 
       it("without --proxy is refused INVALID_INPUT before the host is read and the vault opens", async () => {
@@ -2452,8 +2452,8 @@ describe("server start", () => {
           ["--rest", "--proxy-trust-uid", SPEC],
           "Error: [INVALID_INPUT] --proxy-trust-uid requires --proxy",
         );
-        expect(readFile).not.toHaveBeenCalled();
-        expect(open).not.toHaveBeenCalled();
+        expect(readFile).toHaveBeenCalledTimes(0);
+        expect(open).toHaveBeenCalledTimes(0);
       });
 
       it.each(["darwin", "win32"] as const)(
@@ -2467,8 +2467,8 @@ describe("server start", () => {
             ["--session", "memory", "--proxy", "--proxy-trust-uid", SPEC],
             `Error: [INVALID_INPUT] --proxy-trust-uid: not supported on ${platform} (the peer's uid is read from Linux's /proc/net/tcp)`,
           );
-          expect(readFile).not.toHaveBeenCalled();
-          expect(open).not.toHaveBeenCalled();
+          expect(readFile).toHaveBeenCalledTimes(0);
+          expect(open).toHaveBeenCalledTimes(0);
         },
       );
 
@@ -2542,7 +2542,7 @@ describe("server start", () => {
         await start("agent=agent1,uid=100000,secrets=a");
 
         expect(mockEgressProxy.trustPeerUid.mock.calls).toEqual([[100000, "agent1", ["a"]]]);
-        expect(spies.exitSpy).not.toHaveBeenCalled();
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
       });
 
       it.each([100000, 231071])(
@@ -2592,7 +2592,7 @@ describe("server start", () => {
         await start("agent=agent1,uid=231072,secrets=a");
 
         expect(mockEgressProxy.trustPeerUid.mock.calls).toEqual([[231072, "agent1", ["a"]]]);
-        expect(spies.exitSpy).not.toHaveBeenCalled();
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
       });
 
       it.each([
@@ -2732,7 +2732,7 @@ describe("server start", () => {
         await start("agent=agent1,uid=100000,secrets=a");
 
         expect(mockEgressProxy.trustPeerUid.mock.calls).toEqual([[100000, "agent1", ["a"]]]);
-        expect(spies.exitSpy).not.toHaveBeenCalled();
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
       });
 
       it("the range after a blank line of /etc/subuid is read: a uid in it refused", async () => {
@@ -2923,7 +2923,7 @@ describe("server start", () => {
             "[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: no --runtime-dir) and blind tunnels for 2 agents (agent1, agent2)",
           ],
         ]);
-        expect(spies.exitSpy).not.toHaveBeenCalled();
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
       });
 
       it("the option's help gives the spec's grammar with its two limits", () => {
@@ -2965,7 +2965,7 @@ describe("server start", () => {
             },
           ],
         ]);
-        expect(spies.exitSpy).not.toHaveBeenCalled();
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
       });
 
       it("one spec: the start line names its agent's blind tunnels in the singular", async () => {
@@ -3044,8 +3044,8 @@ describe("server start", () => {
         await expect(run(argv)).rejects.toThrow("process.exit");
         expect(spies.exitSpy.mock.calls).toEqual([[1]]);
         expect(spies.errorSpy.mock.calls).toEqual([[`Error: [INVALID_INPUT] ${line}`]]);
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
-        expect(createEgressProxy).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+        expect(createEgressProxy).toHaveBeenCalledTimes(0);
       });
     });
 
@@ -3074,7 +3074,7 @@ describe("server start", () => {
           timeoutMs: 600_000,
           bodyIdleTimeoutMs: 300_000,
         });
-        expect(spies.exitSpy).not.toHaveBeenCalled();
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
       });
 
       it.each(["--proxy-head-timeout", "--proxy-idle-timeout"])(
@@ -3101,7 +3101,7 @@ describe("server start", () => {
           await run(["--session", "memory", "--proxy", flag, value]);
 
           expect(createEgressProxy).toHaveBeenCalledWith({ ...HANDED, [key]: ms });
-          expect(spies.exitSpy).not.toHaveBeenCalled();
+          expect(spies.exitSpy).toHaveBeenCalledTimes(0);
         },
       );
 
@@ -3169,8 +3169,8 @@ describe("server start", () => {
           );
           expect(spies.exitSpy.mock.calls).toEqual([[1]]);
           expect(spies.errorSpy.mock.calls).toEqual([[`Error: [INVALID_INPUT] ${line}`]]);
-          expect(loadUnlockedEngine).not.toHaveBeenCalled();
-          expect(createEgressProxy).not.toHaveBeenCalled();
+          expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+          expect(createEgressProxy).toHaveBeenCalledTimes(0);
         },
       );
 
@@ -3188,7 +3188,7 @@ describe("server start", () => {
           expect(spies.errorSpy.mock.calls).toEqual([
             [`Error: [INVALID_INPUT] ${flag} requires --proxy`],
           ]);
-          expect(loadUnlockedEngine).not.toHaveBeenCalled();
+          expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
         },
       );
     });
@@ -3255,7 +3255,7 @@ describe("server start", () => {
       expect(spies.errorSpy.mock.calls).toContainEqual([
         "[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: no --runtime-dir) — CONNECT for 2 host(s) (Harpoc CA SHA-256 AB:CD:EF:01:23:45:67:89…)",
       ]);
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     });
 
     it("with a limit beside the CA the proxy gets both: the ca option and --proxy-head-timeout 600 / --proxy-idle-timeout 300 in milliseconds", async () => {
@@ -3283,7 +3283,7 @@ describe("server start", () => {
         timeoutMs: 600_000,
         bodyIdleTimeoutMs: 300_000,
       });
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     });
 
     it("loads the CA after the vault opens and before the first listener (--rest beside it)", async () => {
@@ -3341,7 +3341,7 @@ describe("server start", () => {
       expect(spies.errorSpy.mock.calls).toContainEqual([
         "[harpoc] egress proxy listening on http://127.0.0.1:3128 and 1 consumer socket (<consumer>/proxy.sock) and 1 trusted socket (<consumer>/proxy-trusted.sock) — CONNECT for 2 host(s) (Harpoc CA SHA-256 AB:CD:EF:01:23:45:67:89…)",
       ]);
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     });
 
     it.skipIf(process.platform === "win32")(
@@ -3383,7 +3383,7 @@ describe("server start", () => {
         expect(spies.errorSpy.mock.calls.at(-1)?.[0]).toMatch(
           /^Error: \[FILE_IO_ERROR\] could not write the CA certificate .*ca\.pem \(EACCES\)$/,
         );
-        expect(mockEgressProxy.listenTcp).not.toHaveBeenCalled();
+        expect(mockEgressProxy.listenTcp).toHaveBeenCalledTimes(0);
         expect(mockEngine.destroy).toHaveBeenCalled();
       },
     );
@@ -3430,7 +3430,7 @@ describe("server start", () => {
       ]);
       expect(startServer).toHaveBeenCalled();
       expect(mockEgressProxy.listenTcp).toHaveBeenCalledTimes(1);
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     });
 
     it("an expired CA whose refusal names no instant takes the same path: the line with <unknown>, the daemon started intercepting no host", async () => {
@@ -3449,7 +3449,7 @@ describe("server start", () => {
         onListenerError: expect.any(Function),
         onError: expect.any(Function),
       });
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     });
 
     it("an expired CA beside a --proxy-pass-connect spec: the line says blind tunnels stay served and a brokered host is refused; the proxy gets the spec and no ca", async () => {
@@ -3476,7 +3476,7 @@ describe("server start", () => {
         onError: expect.any(Function),
         passConnect: [{ agent: "agent1", entries: [{ host: "*", port: 443 }] }],
       });
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     });
 
     it("zero-fills the key bytes when a listener fails between the CA's load and the proxy's creation", async () => {
@@ -3491,8 +3491,8 @@ describe("server start", () => {
         run(["--session", "memory", "--rest", "--proxy", "--proxy-port", "4000"]),
       ).rejects.toThrow("process.exit");
 
-      expect(material.keyPem.every((byte) => byte === 0)).toBe(true);
-      expect(mockEgressProxy.listenTcp).not.toHaveBeenCalled();
+      expect(allZero(material.keyPem)).toBe(true);
+      expect(mockEgressProxy.listenTcp).toHaveBeenCalledTimes(0);
       expect(mockEngine.destroy).toHaveBeenCalled();
     });
 
@@ -3505,7 +3505,7 @@ describe("server start", () => {
         ca: { keyPem: Buffer };
       };
       expect(handed.ca.keyPem.length).toBe(Buffer.byteLength(KEY_PEM));
-      expect(handed.ca.keyPem.every((byte) => byte === 0)).toBe(true);
+      expect(allZero(handed.ca.keyPem)).toBe(true);
       expectAbsent(`${spies.stdout()}\n${spies.stderr()}`, CA_KEY_BODY);
     });
 
@@ -3522,7 +3522,7 @@ describe("server start", () => {
 
       await expect(run(["--session", "memory", "--proxy"])).rejects.toThrow("process.exit");
 
-      expect(handedKey?.every((byte) => byte === 0)).toBe(true);
+      expect(handedKey !== undefined && allZero(handedKey)).toBe(true);
       expect(mockEngine.destroy).toHaveBeenCalled();
     });
 
@@ -3530,7 +3530,7 @@ describe("server start", () => {
     it("--rest alone never loads the CA (negative control)", async () => {
       await run(["--rest"]);
 
-      expect(mockEngine.loadProxyCa).not.toHaveBeenCalled();
+      expect(mockEngine.loadProxyCa).toHaveBeenCalledTimes(0);
     });
 
     describe("on Windows (the platform stubbed)", () => {
@@ -3637,9 +3637,9 @@ describe("server start", () => {
       // The combination-check form: the line, then exit 1 (the stub's throw is handleError's).
       expect(spies.errorSpy.mock.calls[0]).toEqual([REQUIRES]);
       expect(spies.errorSpy).not.toHaveBeenCalledWith(expect.stringContaining("At least one of"));
-      expect(assertRuntimeDir).not.toHaveBeenCalled();
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
-      expect(mockAgentSocketServer.start).not.toHaveBeenCalled();
+      expect(assertRuntimeDir).toHaveBeenCalledTimes(0);
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+      expect(mockAgentSocketServer.start).toHaveBeenCalledTimes(0);
     });
 
     // The socket is a per-consumer feature, so systemd's variable is its default.
@@ -3658,7 +3658,7 @@ describe("server start", () => {
       expect(spies.errorSpy.mock.calls[0]).toEqual([
         `Error: [INVALID_INPUT] $RUNTIME_DIRECTORY: no such directory: ${missing}`,
       ]);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     });
 
     it("--ssh-agent --runtime-dir on Windows meets the access-list check before the vault opens", async () => {
@@ -3671,8 +3671,8 @@ describe("server start", () => {
       expect(spies.errorSpy.mock.calls).toEqual([
         [`Error: [INVALID_INPUT] --runtime-dir: the access list cannot be read: ${dir}`],
       ]);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
-      expect(mockAgentSocketServer.start).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+      expect(mockAgentSocketServer.start).toHaveBeenCalledTimes(0);
     });
 
     describe("on Windows (the platform stubbed)", () => {
@@ -3691,7 +3691,7 @@ describe("server start", () => {
 
         await run(["--session", "memory", "--ssh-agent", "--runtime-dir", dir]);
 
-        expect(consumerSocketPaths).not.toHaveBeenCalled();
+        expect(consumerSocketPaths).toHaveBeenCalledTimes(0);
         expect(mockAgentSocketServer.start.mock.calls).toEqual([
           [
             {
@@ -3715,7 +3715,7 @@ describe("server start", () => {
         expect(spies.errorSpy).toHaveBeenCalledWith(
           `[harpoc] ssh-agent listening on 2 consumer pipes (\\\\.\\pipe\\harpoc-<consumer>-ssh-agent) for the consumer directories under ${dir}`,
         );
-        expect(spies.exitSpy).not.toHaveBeenCalled();
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
       });
 
       it("without --runtime-dir --ssh-agent defaults to %ProgramData%'s harpoc\\run, asserted before the vault opens", async () => {
@@ -3727,7 +3727,7 @@ describe("server start", () => {
           path: "C:\\ProgramData\\harpoc\\run",
           source: "%ProgramData%",
         });
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       });
 
       it("without --runtime-dir --ssh-agent refuses an unset %ProgramData%, naming --runtime-dir, before the vault opens", async () => {
@@ -3740,8 +3740,8 @@ describe("server start", () => {
             "Error: [INVALID_INPUT] %ProgramData% is not set to an absolute path; name the runtime directory with --runtime-dir",
           ],
         ]);
-        expect(assertRuntimeDir).not.toHaveBeenCalled();
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(assertRuntimeDir).toHaveBeenCalledTimes(0);
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       });
 
       it("refuses a consumer directory entry without an account SID before the vault opens: no pipe without its access list", async () => {
@@ -3759,8 +3759,8 @@ describe("server start", () => {
             'Error: [INVALID_INPUT] consumer "alice": no account SID resolved for the pipe\'s access list',
           ],
         ]);
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
-        expect(mockAgentSocketServer.start).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+        expect(mockAgentSocketServer.start).toHaveBeenCalledTimes(0);
       });
 
       it("a runtime directory listing no consumer names the Windows recipe", async () => {
@@ -3782,7 +3782,7 @@ describe("server start", () => {
 
         await run(["--session", "memory", "--proxy"]);
 
-        expect(assertRuntimeDir).not.toHaveBeenCalled();
+        expect(assertRuntimeDir).toHaveBeenCalledTimes(0);
         expect(spies.errorSpy).toHaveBeenCalledWith(
           "[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: no --runtime-dir)",
         );
@@ -3799,8 +3799,8 @@ describe("server start", () => {
         expect(vi.mocked(consumerDirs).mock.calls).toEqual([
           [{ path: dir, source: "--runtime-dir" }],
         ]);
-        expect(consumerSocketPaths).not.toHaveBeenCalled();
-        expect(mockEgressProxy.listenSocket).not.toHaveBeenCalled();
+        expect(consumerSocketPaths).toHaveBeenCalledTimes(0);
+        expect(mockEgressProxy.listenSocket).toHaveBeenCalledTimes(0);
         expect(spies.errorSpy).toHaveBeenCalledWith(
           "[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: Windows serves no proxy.sock)",
         );
@@ -3844,7 +3844,7 @@ describe("server start", () => {
       expect(spies.errorSpy).toHaveBeenCalledWith(
         `[harpoc] ssh-agent listening on 2 consumer sockets (<consumer>/ssh-agent.sock) under ${dir}`,
       );
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     });
 
     it("--ssh-agent alone is a start mode: one consumer, the singular line", async () => {
@@ -3874,7 +3874,7 @@ describe("server start", () => {
           `Error: [INVALID_INPUT] --runtime-dir: --ssh-agent found no consumer directory under ${dir} (one per agent user: deploy/linux/install-two-identity.sh)`,
         ],
       ]);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     });
 
     // Model A untouched: without --ssh-agent nothing lists a consumer directory for a socket.
@@ -3883,8 +3883,8 @@ describe("server start", () => {
 
       await run(["--rest", "--runtime-dir", dir]);
 
-      expect(consumerSocketPaths).not.toHaveBeenCalled();
-      expect(mockAgentSocketServer.start).not.toHaveBeenCalled();
+      expect(consumerSocketPaths).toHaveBeenCalledTimes(0);
+      expect(mockAgentSocketServer.start).toHaveBeenCalledTimes(0);
       expect(spies.errorSpy).not.toHaveBeenCalledWith(expect.stringContaining("ssh-agent"));
     });
 
@@ -3906,7 +3906,7 @@ describe("server start", () => {
       await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalledWith(0));
       spies.errorSpy.mockClear();
       options.onError(new VaultError(ErrorCode.VAULT_LOCKED, "Vault is locked"));
-      expect(spies.errorSpy).not.toHaveBeenCalled();
+      expect(spies.errorSpy).toHaveBeenCalledTimes(0);
 
       onSpy.mockRestore();
     });
@@ -4017,7 +4017,7 @@ describe("server start", () => {
         [expect.objectContaining({ transport: "ssh-agent", consumer: "alice" })],
       ]);
       expect(mockAgentSocketServer.started[0]?.stop).toHaveBeenCalledTimes(1);
-      expect(bobStop).not.toHaveBeenCalled();
+      expect(bobStop).toHaveBeenCalledTimes(0);
 
       onSpy.mockRestore();
     });
@@ -4544,8 +4544,8 @@ describe("server start", () => {
       expect(mockEngine.auditServerStop.mock.calls).toEqual([
         [expect.objectContaining({ transport: "stdio", trigger: "transport_closed" })],
       ]);
-      expect(mockAgentSocketServer.started[0]?.stop).not.toHaveBeenCalled();
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(mockAgentSocketServer.started[0]?.stop).toHaveBeenCalledTimes(0);
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
 
       onceSpy.mockRestore();
     });
@@ -4586,7 +4586,7 @@ describe("server start", () => {
         expect(spies.errorSpy.mock.calls[0]).toEqual([
           `Error: [INVALID_INPUT] --runtime-dir: --ssh-agent found no consumer directory under ${dir} (one per agent user: deploy/linux/install-two-identity.sh)`,
         ]);
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -4639,8 +4639,8 @@ describe("server start", () => {
         expect(vi.mocked(consumerDirs).mock.calls).toEqual([
           [{ path: runtime, source: "--runtime-dir" }],
         ]);
-        expect(listWindowsAclSync).not.toHaveBeenCalled();
-        expect(consumerSocketPaths).not.toHaveBeenCalled();
+        expect(listWindowsAclSync).toHaveBeenCalledTimes(0);
+        expect(consumerSocketPaths).toHaveBeenCalledTimes(0);
         const line = String(spies.errorSpy.mock.calls[0]?.[0]);
         expect(line.includes("is a symbolic link or junction")).toBe(true);
         expect(spies.errorSpy.mock.calls).toEqual([
@@ -4648,8 +4648,8 @@ describe("server start", () => {
             `Error: [INVALID_INPUT] --runtime-dir: the entry is a symbolic link or junction, not a consumer directory: ${join(runtime, "alice")}`,
           ],
         ]);
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
-        expect(mockAgentSocketServer.start).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+        expect(mockAgentSocketServer.start).toHaveBeenCalledTimes(0);
       });
 
       it("off Windows (the platform stubbed) refuses the start before the vault opens, the link named", async () => {
@@ -4664,7 +4664,7 @@ describe("server start", () => {
         expect(vi.mocked(consumerSocketPaths).mock.calls).toEqual([
           [{ path: runtime, source: "--runtime-dir" }, "ssh-agent.sock"],
         ]);
-        expect(consumerDirs).not.toHaveBeenCalled();
+        expect(consumerDirs).toHaveBeenCalledTimes(0);
         const line = String(spies.errorSpy.mock.calls[0]?.[0]);
         expect(line.includes("is a symbolic link or junction")).toBe(true);
         expect(spies.errorSpy.mock.calls).toEqual([
@@ -4672,8 +4672,8 @@ describe("server start", () => {
             `Error: [INVALID_INPUT] --runtime-dir: the entry is a symbolic link or junction, not a consumer directory: ${join(runtime, "alice")}`,
           ],
         ]);
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
-        expect(mockAgentSocketServer.start).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+        expect(mockAgentSocketServer.start).toHaveBeenCalledTimes(0);
       });
     });
   });
@@ -4747,7 +4747,7 @@ describe("server start", () => {
       ]);
       expect(mockUnlockKeySource.readUnlockCredential.mock.calls.length).toBe(0);
       await expectUnlockedWithKey();
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       const [read] = mockUnlockKeySource.readUnlockKeyFile.mock.invocationCallOrder;
       const [unlocked] = vi.mocked(unlockEngineWithKey).mock.invocationCallOrder;
       const [served] = vi.mocked(startServer).mock.invocationCallOrder;
@@ -4760,7 +4760,7 @@ describe("server start", () => {
         [standing(KEY_FILE)],
         [MEMORY_SESSION],
       ]);
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     });
 
     it("--unlock-credential reads systemd's credential through the process environment, with no standing warning", async () => {
@@ -4774,11 +4774,11 @@ describe("server start", () => {
       expect(reads[0]?.[0]).toBe("harpoc-unlock");
       // The process environment itself, by identity: a red prints no variable of the runner's.
       expect(reads[0]?.[1] === process.env).toBe(true);
-      expect(mockUnlockKeySource.readUnlockKeyFile).not.toHaveBeenCalled();
+      expect(mockUnlockKeySource.readUnlockKeyFile).toHaveBeenCalledTimes(0);
       await expectUnlockedWithKey();
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       expect(spies.errorSpy.mock.calls).toEqual([[BUILD_LINE], [MEMORY_SESSION]]);
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     });
 
     it("prints each warning the reader reports as a Warning: line after the standing one", async () => {
@@ -4842,9 +4842,9 @@ describe("server start", () => {
       expect(spies.errorSpy.mock.calls[0]).toEqual([
         "Error: --unlock-key-file and --unlock-credential exclude each other: one unlock key source per start.",
       ]);
-      expect(mockUnlockKeySource.readUnlockKeyFile).not.toHaveBeenCalled();
+      expect(mockUnlockKeySource.readUnlockKeyFile).toHaveBeenCalledTimes(0);
       expect(mockUnlockKeySource.readUnlockCredential.mock.calls.length).toBe(0);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       expect(vi.mocked(unlockEngineWithKey).mock.calls.length).toBe(0);
     });
 
@@ -4878,9 +4878,9 @@ describe("server start", () => {
         await expect(run(argv)).rejects.toThrow("process.exit");
         expect(spies.exitSpy.mock.calls).toEqual([[1]]);
         expect(spies.errorSpy.mock.calls).toEqual([[line]]);
-        expect(mockUnlockKeySource.readUnlockKeyFile).not.toHaveBeenCalled();
+        expect(mockUnlockKeySource.readUnlockKeyFile).toHaveBeenCalledTimes(0);
         expect(mockUnlockKeySource.readUnlockCredential.mock.calls.length).toBe(0);
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
         expect(vi.mocked(unlockEngineWithKey).mock.calls.length).toBe(0);
       },
     );
@@ -4896,7 +4896,7 @@ describe("server start", () => {
         expect(spies.errorSpy.mock.calls[0]).toEqual([
           "Error: At least one of --mcp, --mcp-http, --rest, --oauth-refresh or --cert-renew is required.",
         ]);
-        expect(mockUnlockKeySource.readUnlockKeyFile).not.toHaveBeenCalled();
+        expect(mockUnlockKeySource.readUnlockKeyFile).toHaveBeenCalledTimes(0);
         expect(mockUnlockKeySource.readUnlockCredential.mock.calls.length).toBe(0);
       },
     );
@@ -4924,7 +4924,7 @@ describe("server start", () => {
       async ({ argv, line }) => {
         await expect(run(["--session", "memory", ...argv])).rejects.toThrow("process.exit");
         expect(spies.errorSpy.mock.calls).toEqual([[line]]);
-        expect(mockUnlockKeySource.readUnlockKeyFile).not.toHaveBeenCalled();
+        expect(mockUnlockKeySource.readUnlockKeyFile).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -4956,7 +4956,7 @@ describe("server start", () => {
           [`Error: [${refusal.code}] ${refusal.message}`],
         ]);
         expect(vi.mocked(unlockEngineWithKey).mock.calls.length).toBe(0);
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -4980,7 +4980,7 @@ describe("server start", () => {
       expect(spies.exitSpy.mock.calls).toEqual([[1]]);
       expect(spies.errorSpy.mock.calls).toEqual([[`Error: [INVALID_UNLOCK_KEY] ${err.message}`]]);
       expect(vi.mocked(unlockEngineWithKey).mock.calls.length).toBe(0);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     });
 
     it.each([
@@ -5013,8 +5013,8 @@ describe("server start", () => {
         expectNoKeyBytes();
         expect(spies.exitSpy.mock.calls).toEqual([[1]]);
         expect(spies.errorSpy.mock.calls).toEqual([[BUILD_LINE], [line(err)]]);
-        expect(startServer).not.toHaveBeenCalled();
-        expect(mockEngine.destroy).not.toHaveBeenCalled();
+        expect(startServer).toHaveBeenCalledTimes(0);
+        expect(mockEngine.destroy).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -5028,7 +5028,7 @@ describe("server start", () => {
 
       expect(vi.mocked(loadUnlockedEngine).mock.calls).toEqual([["/mock/.harpoc"]]);
       expect(vi.mocked(unlockEngineWithKey).mock.calls.length).toBe(0);
-      expect(mockUnlockKeySource.readUnlockKeyFile).not.toHaveBeenCalled();
+      expect(mockUnlockKeySource.readUnlockKeyFile).toHaveBeenCalledTimes(0);
       expect(mockUnlockKeySource.readUnlockCredential.mock.calls.length).toBe(0);
       expect(spies.errorSpy.mock.calls).toEqual([[BUILD_LINE]]);
     });
@@ -5062,8 +5062,8 @@ describe("server start", () => {
           await expect(run(argv)).rejects.toThrow("process.exit");
           expect(spies.exitSpy.mock.calls).toEqual([[1]]);
           expect(spies.errorSpy.mock.calls).toEqual([[line]]);
-          expect(mockUnlockKeySource.readUnlockKeyDpapi).not.toHaveBeenCalled();
-          expect(loadUnlockedEngine).not.toHaveBeenCalled();
+          expect(mockUnlockKeySource.readUnlockKeyDpapi).toHaveBeenCalledTimes(0);
+          expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
           expect(vi.mocked(unlockEngineWithKey).mock.calls.length).toBe(0);
         },
       );
@@ -5085,10 +5085,10 @@ describe("server start", () => {
           expect(spies.errorSpy.mock.calls[0]).toEqual([
             `Error: --unlock-key-dpapi and ${other} exclude each other: one unlock key source per start.`,
           ]);
-          expect(mockUnlockKeySource.readUnlockKeyDpapi).not.toHaveBeenCalled();
-          expect(mockUnlockKeySource.readUnlockKeyFile).not.toHaveBeenCalled();
+          expect(mockUnlockKeySource.readUnlockKeyDpapi).toHaveBeenCalledTimes(0);
+          expect(mockUnlockKeySource.readUnlockKeyFile).toHaveBeenCalledTimes(0);
           expect(mockUnlockKeySource.readUnlockCredential.mock.calls.length).toBe(0);
-          expect(loadUnlockedEngine).not.toHaveBeenCalled();
+          expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
           expect(vi.mocked(unlockEngineWithKey).mock.calls.length).toBe(0);
         },
       );
@@ -5111,8 +5111,8 @@ describe("server start", () => {
             "--unlock-key-dpapi requires --session memory",
           ),
         ).toBe(true);
-        expect(mockUnlockKeySource.readUnlockKeyDpapi).not.toHaveBeenCalled();
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(mockUnlockKeySource.readUnlockKeyDpapi).toHaveBeenCalledTimes(0);
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
         expect(vi.mocked(unlockEngineWithKey).mock.calls.length).toBe(0);
       });
 
@@ -5130,8 +5130,8 @@ describe("server start", () => {
             "Error: [INVALID_INPUT] --unlock-key-dpapi: DPAPI is Windows' own and this platform is linux (systemd's sealer is --unlock-credential)",
           ],
         ]);
-        expect(mockUnlockKeySource.readUnlockKeyDpapi).not.toHaveBeenCalled();
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(mockUnlockKeySource.readUnlockKeyDpapi).toHaveBeenCalledTimes(0);
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
         expect(vi.mocked(unlockEngineWithKey).mock.calls.length).toBe(0);
       });
 
@@ -5145,17 +5145,17 @@ describe("server start", () => {
 
         expectNoKeyBytes();
         expect(mockUnlockKeySource.readUnlockKeyDpapi.mock.calls).toEqual([[DPAPI_FILE]]);
-        expect(mockUnlockKeySource.readUnlockKeyFile).not.toHaveBeenCalled();
+        expect(mockUnlockKeySource.readUnlockKeyFile).toHaveBeenCalledTimes(0);
         expect(mockUnlockKeySource.readUnlockCredential.mock.calls.length).toBe(0);
         await expectUnlockedWithKey();
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
         const [read] = mockUnlockKeySource.readUnlockKeyDpapi.mock.invocationCallOrder;
         const [unlocked] = vi.mocked(unlockEngineWithKey).mock.invocationCallOrder;
         const [served] = vi.mocked(startServer).mock.invocationCallOrder;
         expect(read as number).toBeLessThan(unlocked as number);
         expect(unlocked as number).toBeLessThan(served as number);
         expect(spies.errorSpy.mock.calls).toEqual([[BUILD_LINE], [MEMORY_SESSION]]);
-        expect(spies.exitSpy).not.toHaveBeenCalled();
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
       });
     });
   });
@@ -5195,8 +5195,8 @@ describe("server start", () => {
       const [served] = vi.mocked(startServer).mock.invocationCallOrder;
       expect(loaded as number).toBeLessThan(line as number);
       expect(line as number).toBeLessThan(served as number);
-      expect(TokenRotationScheduler).not.toHaveBeenCalled();
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(TokenRotationScheduler).toHaveBeenCalledTimes(0);
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     });
 
     // Model A untouched: file mode, the default, calls the loader exactly as before.
@@ -5209,7 +5209,7 @@ describe("server start", () => {
 
         expect(vi.mocked(loadUnlockedEngine).mock.calls).toEqual([["/mock/.harpoc"]]);
         expect(spies.errorSpy.mock.calls).toEqual([[BUILD_LINE]]);
-        expect(spies.exitSpy).not.toHaveBeenCalled();
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -5222,7 +5222,7 @@ describe("server start", () => {
       expect(calls.length).toBe(1);
       expect(calls[0]?.[0]).toBe("/mock/.harpoc");
       expect(calls[0]?.[2]).toEqual({ sessionMode: "memory" });
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       expect(spies.errorSpy.mock.calls).toEqual([[BUILD_LINE], [MEMORY_SESSION]]);
     });
 
@@ -5243,8 +5243,8 @@ describe("server start", () => {
             `Error: [INVALID_INPUT] --session: ${JSON.stringify(value)} is not a session mode (memory or file)`,
           ],
         ]);
-        expect(assertRuntimeDir).not.toHaveBeenCalled();
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(assertRuntimeDir).toHaveBeenCalledTimes(0);
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -5273,13 +5273,13 @@ describe("server start", () => {
             `${flag} requires --session memory`,
           ),
         ).toBe(true);
-        expect(mockUnlockKeySource.readUnlockKeyFile).not.toHaveBeenCalled();
+        expect(mockUnlockKeySource.readUnlockKeyFile).toHaveBeenCalledTimes(0);
         expect(mockUnlockKeySource.readUnlockCredential.mock.calls.length).toBe(0);
-        expect(assertRuntimeDir).not.toHaveBeenCalled();
-        expect(assertOwnerOnlyDir).not.toHaveBeenCalled();
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(assertRuntimeDir).toHaveBeenCalledTimes(0);
+        expect(assertOwnerOnlyDir).toHaveBeenCalledTimes(0);
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
         expect(vi.mocked(unlockEngineWithKey).mock.calls.length).toBe(0);
-        expect(TokenRotationScheduler).not.toHaveBeenCalled();
+        expect(TokenRotationScheduler).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -5318,7 +5318,7 @@ describe("server start", () => {
 
       await expect(run(["--session", "memory"])).rejects.toThrow("process.exit");
       expect(spies.errorSpy.mock.calls[0]).toEqual([AT_LEAST_ONE]);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     });
   });
 
@@ -5404,7 +5404,7 @@ describe("server start", () => {
         [MEMORY_SESSION],
         ["[harpoc] token rotation: 1 token file written (alice), re-minted at half its TTL"],
       ]);
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     });
 
     it("the listeners wait for the first mint: startServer is not called before start() resolves", async () => {
@@ -5420,7 +5420,7 @@ describe("server start", () => {
       const started = run(["--session", "memory", "--rest", "--issue-token", spec("alice")]);
       await vi.waitFor(() => expect(mockRotationScheduler.start).toHaveBeenCalledTimes(1));
       await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(startServer).not.toHaveBeenCalled();
+      expect(startServer).toHaveBeenCalledTimes(0);
       release();
       await started;
 
@@ -5455,7 +5455,7 @@ describe("server start", () => {
       const [started] = mockRotationScheduler.start.mock.invocationCallOrder;
       const [listening] = mockEgressProxy.listenTcp.mock.invocationCallOrder;
       expect(started as number).toBeLessThan(listening as number);
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     });
 
     it("a refused first mint is a start failure: the code's line, exit 1, the engine destroyed, no listener", async () => {
@@ -5473,7 +5473,7 @@ describe("server start", () => {
         [MEMORY_SESSION],
         [`Error: [AGENT_NOT_FOUND] ${refusal.message}`],
       ]);
-      expect(startServer).not.toHaveBeenCalled();
+      expect(startServer).toHaveBeenCalledTimes(0);
       expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
     });
 
@@ -5521,7 +5521,7 @@ describe("server start", () => {
         ],
       ]);
       expect(startServer).toHaveBeenCalledTimes(1);
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     });
 
     it("the one spec's agent inactive: its warning, a line that no token file was written, the listeners started", async () => {
@@ -5538,7 +5538,7 @@ describe("server start", () => {
         ["[harpoc] token rotation: no token file written"],
       ]);
       expect(startServer).toHaveBeenCalledTimes(1);
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     });
 
     it("SIGTERM stops the rotation first: before the refresh drain, every stop row and destroy", async () => {
@@ -5586,8 +5586,8 @@ describe("server start", () => {
       (sigtermCall?.[1] as () => void)();
       await vi.waitFor(() => expect(mockRotationScheduler.stop).toHaveBeenCalled());
       await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(mockEngine.auditServerStop).not.toHaveBeenCalled();
-      expect(mockEngine.destroy).not.toHaveBeenCalled();
+      expect(mockEngine.auditServerStop).toHaveBeenCalledTimes(0);
+      expect(mockEngine.destroy).toHaveBeenCalledTimes(0);
 
       releaseStop();
       await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalledWith(0));
@@ -5623,7 +5623,7 @@ describe("server start", () => {
       await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalledWith(0));
       spies.errorSpy.mockClear();
       options.onError(specs[0], VaultError.vaultLocked());
-      expect(spies.errorSpy).not.toHaveBeenCalled();
+      expect(spies.errorSpy).toHaveBeenCalledTimes(0);
 
       onSpy.mockRestore();
     });
@@ -5637,7 +5637,7 @@ describe("server start", () => {
       expect(spies.errorSpy.mock.calls).toEqual([
         ["Error: [INVALID_INPUT] --issue-token: ttl exceeds the 24 h token cap (1440)"],
       ]);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     });
 
     it("a missing token-file directory is refused INVALID_INPUT naming the file, before the vault opens", async () => {
@@ -5658,7 +5658,7 @@ describe("server start", () => {
           `Error: [INVALID_INPUT] --issue-token: file ${missing}: no such directory: ${join(dir, "missing")}`,
         ],
       ]);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     });
 
     it("the directory is checked after the option parses: a port typo reports the port", async () => {
@@ -5709,9 +5709,9 @@ describe("server start", () => {
             `Error: [INVALID_INPUT] --issue-token: file ${file}: mode 0755 is not 0750 or stricter (group-writable or world-accessible): ${tokenDir}`,
           ],
         ]);
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
-        expect(TokenRotationScheduler).not.toHaveBeenCalled();
-        expect(createEgressProxy).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+        expect(TokenRotationScheduler).toHaveBeenCalledTimes(0);
+        expect(createEgressProxy).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -5739,9 +5739,9 @@ describe("server start", () => {
           ],
         ]);
         expect(listWindowsAclSync).toHaveBeenCalledWith(tokenDir, { account: "alice" });
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
-        expect(TokenRotationScheduler).not.toHaveBeenCalled();
-        expect(createEgressProxy).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+        expect(TokenRotationScheduler).toHaveBeenCalledTimes(0);
+        expect(createEgressProxy).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -5756,7 +5756,7 @@ describe("server start", () => {
       expect(TokenRotationScheduler).toHaveBeenCalledTimes(1);
       expect(rotationSchedulerCtorCalls[0]?.specs).toEqual([parsed("alice")]);
       expect(mockRotationScheduler.start).toHaveBeenCalledTimes(1);
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     });
 
     it("on Windows a spec typo still names its field: the grammar precedes the platform", async () => {
@@ -5782,7 +5782,7 @@ describe("server start", () => {
       expect(spies.errorSpy.mock.calls[0]).toEqual([
         "Error: At least one of --mcp, --mcp-http, --rest, --oauth-refresh or --cert-renew is required.",
       ]);
-      expect(TokenRotationScheduler).not.toHaveBeenCalled();
+      expect(TokenRotationScheduler).toHaveBeenCalledTimes(0);
     });
   });
 
@@ -5822,9 +5822,9 @@ describe("server start", () => {
         await expect(run(argv)).rejects.toThrow("process.exit");
         expect(spies.exitSpy.mock.calls).toEqual([[1]]);
         expect(spies.errorSpy.mock.calls).toEqual([[line]]);
-        expect(assertOwnerOnlyDir).not.toHaveBeenCalled();
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
-        expect(BackupScheduler).not.toHaveBeenCalled();
+        expect(assertOwnerOnlyDir).toHaveBeenCalledTimes(0);
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+        expect(BackupScheduler).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -5862,8 +5862,8 @@ describe("server start", () => {
         ).rejects.toThrow("process.exit");
         expect(spies.exitSpy.mock.calls).toEqual([[1]]);
         expect(spies.errorSpy.mock.calls).toEqual([[`Error: [INVALID_INPUT] ${line}`]]);
-        expect(assertOwnerOnlyDir).not.toHaveBeenCalled();
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(assertOwnerOnlyDir).toHaveBeenCalledTimes(0);
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -5879,7 +5879,7 @@ describe("server start", () => {
         expect(spies.errorSpy.mock.calls).toEqual([
           [`Error: [INVALID_INPUT] ${flag} requires --backup-dir`],
         ]);
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -5900,9 +5900,9 @@ describe("server start", () => {
       ).rejects.toThrow("process.exit");
       expect(spies.exitSpy).toHaveBeenCalledWith(1);
       expect(spies.errorSpy.mock.calls[0]).toEqual([AT_LEAST_ONE]);
-      expect(assertOwnerOnlyDir).not.toHaveBeenCalled();
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
-      expect(BackupScheduler).not.toHaveBeenCalled();
+      expect(assertOwnerOnlyDir).toHaveBeenCalledTimes(0);
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+      expect(BackupScheduler).toHaveBeenCalledTimes(0);
     });
 
     it("the backup directory is judged before the vault opens: a refused directory leaves the loader uncalled", async () => {
@@ -5923,9 +5923,9 @@ describe("server start", () => {
       const [walked] = vi.mocked(assertHeldDir).mock.invocationCallOrder;
       const [judged] = vi.mocked(assertOwnerOnlyDir).mock.invocationCallOrder;
       expect(walked as number).toBeLessThan(judged as number);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       expect(vi.mocked(unlockEngineWithKey).mock.calls.length).toBe(0);
-      expect(BackupScheduler).not.toHaveBeenCalled();
+      expect(BackupScheduler).toHaveBeenCalledTimes(0);
     });
 
     it("the directories above the backup directory are judged before it and before the vault opens: a refused chain leaves the loader uncalled", async () => {
@@ -5945,8 +5945,8 @@ describe("server start", () => {
       const [walked] = vi.mocked(assertHeldDir).mock.invocationCallOrder;
       const [judged] = vi.mocked(assertOwnerOnlyDir).mock.invocationCallOrder;
       expect(walked as number).toBeLessThan(judged as number);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
-      expect(BackupScheduler).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+      expect(BackupScheduler).toHaveBeenCalledTimes(0);
     });
 
     it("a backup directory that is not closed, under directories that are not held, is refused with its own refusal", async () => {
@@ -5969,8 +5969,8 @@ describe("server start", () => {
       expect(spies.exitSpy.mock.calls).toEqual([[1]]);
       expect(spies.errorSpy.mock.calls).toEqual([[`Error: [INVALID_INPUT] ${own.message}`]]);
       expect(vi.mocked(assertOwnerOnlyDir).mock.calls).toEqual([[resolve(dir), "--backup-dir"]]);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
-      expect(BackupScheduler).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+      expect(BackupScheduler).toHaveBeenCalledTimes(0);
     });
 
     it("the backup directory is judged closed at the path its links lead to, once the directories above it are held", async () => {
@@ -6004,10 +6004,10 @@ describe("server start", () => {
       );
       expect(spies.exitSpy.mock.calls).toEqual([[1]]);
       expect(spies.errorSpy.mock.calls).toEqual([[`Error: [INVALID_INPUT] ${refusal.message}`]]);
-      expect(assertHeldDir).not.toHaveBeenCalled();
-      expect(assertOwnerOnlyDir).not.toHaveBeenCalled();
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
-      expect(BackupScheduler).not.toHaveBeenCalled();
+      expect(assertHeldDir).toHaveBeenCalledTimes(0);
+      expect(assertOwnerOnlyDir).toHaveBeenCalledTimes(0);
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+      expect(BackupScheduler).toHaveBeenCalledTimes(0);
     });
 
     /** A closed directory under `open`, which another account can change (0777, or on win32 a delete grant for Users). */
@@ -6042,8 +6042,8 @@ describe("server start", () => {
             `Error: [INVALID_INPUT] --backup-dir: a directory on its path can be changed by another account: ${closed}`,
           ],
         ]);
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
-        expect(BackupScheduler).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+        expect(BackupScheduler).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -6063,8 +6063,8 @@ describe("server start", () => {
             `Error: [INVALID_INPUT] --backup-dir: a directory on its path can be changed by another account: ${closed}`,
           ],
         ]);
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
-        expect(BackupScheduler).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+        expect(BackupScheduler).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -6104,7 +6104,7 @@ describe("server start", () => {
       expect(loaded as number).toBeLessThan(built as number);
       expect(built as number).toBeLessThan(started as number);
       expect(spies.errorSpy.mock.calls).toEqual([[BUILD_LINE], [MEMORY_SESSION]]);
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     });
 
     it("the scheduler's defaults: one copy a day, seven kept", async () => {
@@ -6134,9 +6134,9 @@ describe("server start", () => {
     it("without --backup-dir no directory is judged and no scheduler is built", async () => {
       await run(["--session", "memory", "--rest"]);
 
-      expect(assertOwnerOnlyDir).not.toHaveBeenCalled();
-      expect(BackupScheduler).not.toHaveBeenCalled();
-      expect(mockBackupScheduler.start).not.toHaveBeenCalled();
+      expect(assertOwnerOnlyDir).toHaveBeenCalledTimes(0);
+      expect(BackupScheduler).toHaveBeenCalledTimes(0);
+      expect(mockBackupScheduler.start).toHaveBeenCalledTimes(0);
     });
 
     it("the scheduler's error prints the code alone and nothing once the stop began", async () => {
@@ -6162,7 +6162,7 @@ describe("server start", () => {
       await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalledWith(0));
       spies.errorSpy.mockClear();
       options.onError(VaultError.vaultLocked());
-      expect(spies.errorSpy).not.toHaveBeenCalled();
+      expect(spies.errorSpy).toHaveBeenCalledTimes(0);
 
       onSpy.mockRestore();
     });
@@ -6182,9 +6182,9 @@ describe("server start", () => {
       (sigtermCall?.[1] as () => void)();
       await vi.waitFor(() => expect(mockBackupScheduler.stop).toHaveBeenCalledTimes(1));
       await new Promise<void>((resolveTick) => setImmediate(resolveTick));
-      expect(mockEngine.auditServerStop).not.toHaveBeenCalled();
-      expect(mockRestServer.close).not.toHaveBeenCalled();
-      expect(mockEngine.destroy).not.toHaveBeenCalled();
+      expect(mockEngine.auditServerStop).toHaveBeenCalledTimes(0);
+      expect(mockRestServer.close).toHaveBeenCalledTimes(0);
+      expect(mockEngine.destroy).toHaveBeenCalledTimes(0);
 
       releaseStop();
       await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalledWith(0));
@@ -6221,8 +6221,8 @@ describe("server start", () => {
       releaseListen(mockRestServer);
       await started;
 
-      expect(BackupScheduler).not.toHaveBeenCalled();
-      expect(mockBackupScheduler.start).not.toHaveBeenCalled();
+      expect(BackupScheduler).toHaveBeenCalledTimes(0);
+      expect(mockBackupScheduler.start).toHaveBeenCalledTimes(0);
 
       onSpy.mockRestore();
     });
@@ -6310,7 +6310,7 @@ describe("server start", () => {
         expect(loaded as number).toBeLessThan(declared as number);
         expect(declared as number).toBeLessThan((await served()) as number);
         expect(spies.errorSpy.mock.calls).toEqual(stderr);
-        expect(spies.exitSpy).not.toHaveBeenCalled();
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -6360,7 +6360,7 @@ describe("server start", () => {
       const [rotation] = mockRotationScheduler.start.mock.invocationCallOrder;
       expect(unlocked as number).toBeLessThan(declared as number);
       expect(declared as number).toBeLessThan(rotation as number);
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     });
 
     it("--unlock-credential without a CREDENTIALS_DIRECTORY in the environment declares no credentials directory", async () => {
@@ -6476,7 +6476,7 @@ describe("server start", () => {
 
     await run(["--mcp-http"]);
 
-    expect(createDefaultOAuthManager).not.toHaveBeenCalled();
+    expect(createDefaultOAuthManager).toHaveBeenCalledTimes(0);
   });
 
   it("SIGINT shutdown cancels pending OAuth flows before destroying the engine", async () => {
@@ -6512,7 +6512,7 @@ describe("server start", () => {
     (sigintCall?.[1] as () => void)();
 
     await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalledWith(0));
-    expect(mockRestOAuthManager.cancelPendingFlows).not.toHaveBeenCalled();
+    expect(mockRestOAuthManager.cancelPendingFlows).toHaveBeenCalledTimes(0);
 
     onSpy.mockRestore();
   });
@@ -6548,7 +6548,7 @@ describe("server start", () => {
       uiDir?: string;
     };
     expect(call.uiDir).toBeUndefined();
-    expect(mockEngine.createToken).not.toHaveBeenCalled();
+    expect(mockEngine.createToken).toHaveBeenCalledTimes(0);
   });
 
   it("--ui-token-ttl requires --ui", async () => {
@@ -6569,7 +6569,7 @@ describe("server start", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       "Error: --ui-token-ttl exceeds the 24 h token cap (1440).",
     );
-    expect(mockEngine.createToken).not.toHaveBeenCalled();
+    expect(mockEngine.createToken).toHaveBeenCalledTimes(0);
   });
 
   it("--ui-token-ttl mints the launch token with the shortened TTL", async () => {
@@ -6589,7 +6589,7 @@ describe("server start", () => {
       expect(spies.errorSpy).toHaveBeenCalledWith(
         "Error: --ui-token-ttl must be a whole number of minutes (>= 1).",
       );
-      expect(mockEngine.createToken).not.toHaveBeenCalled();
+      expect(mockEngine.createToken).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -6627,7 +6627,7 @@ describe("server start", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       "Error: --ui-token-ttl must be a whole number of minutes (>= 1).",
     );
-    expect(mockEngine.createToken).not.toHaveBeenCalled();
+    expect(mockEngine.createToken).toHaveBeenCalledTimes(0);
   });
 
   it("the launch warning names the 24 h cap when the flag is absent", async () => {
@@ -6676,7 +6676,7 @@ describe("server start", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("OAuth token refresh scheduler running"),
     );
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
   });
 
   it("--rest --oauth-refresh starts both", async () => {
@@ -6693,8 +6693,8 @@ describe("server start", () => {
 
     await run(["--rest"]);
 
-    expect(TokenRefreshScheduler).not.toHaveBeenCalled();
-    expect(mockScheduler.start).not.toHaveBeenCalled();
+    expect(TokenRefreshScheduler).toHaveBeenCalledTimes(0);
+    expect(mockScheduler.start).toHaveBeenCalledTimes(0);
   });
 
   // startServer binds first and writes its row after, so a bind that
@@ -6801,7 +6801,7 @@ describe("server start", () => {
     await new Promise((resolve) => setImmediate(resolve));
     // The store must stay open while a rotated token may still arrive —
     // pre-fix, shutdown fired stop() without awaiting the drain.
-    expect(mockEngine.destroy).not.toHaveBeenCalled();
+    expect(mockEngine.destroy).toHaveBeenCalledTimes(0);
 
     releaseDrain();
     await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalledWith(0));
@@ -6841,7 +6841,7 @@ describe("server start", () => {
 
     await run(["--cert-renew"]);
 
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     expect(CertManager).toHaveBeenCalledTimes(1);
     expect(certManagerCtorCalls[0]?.engine).toBe(mockEngine);
     expect(RenewalScheduler).toHaveBeenCalledTimes(1);
@@ -6894,7 +6894,7 @@ describe("server start", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       'Error: [INVALID_INPUT] Invalid cert renewal port "abc". Must be 1-65535.',
     );
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("--rest alone does not construct a renewal scheduler (negative control)", async () => {
@@ -6902,8 +6902,8 @@ describe("server start", () => {
 
     await run(["--rest"]);
 
-    expect(RenewalScheduler).not.toHaveBeenCalled();
-    expect(mockRenewalScheduler.start).not.toHaveBeenCalled();
+    expect(RenewalScheduler).toHaveBeenCalledTimes(0);
+    expect(mockRenewalScheduler.start).toHaveBeenCalledTimes(0);
   });
 
   it("onRenewError prints a Warning: line to stderr: fixed words for a plain Error, a VaultError's own message", async () => {
@@ -7014,7 +7014,7 @@ describe("server start", () => {
     await new Promise((resolve) => setImmediate(resolve));
     // An order abandoned between issuance and storage is lost for good —
     // the store must stay open while a renewal may still be settling.
-    expect(mockEngine.destroy).not.toHaveBeenCalled();
+    expect(mockEngine.destroy).toHaveBeenCalledTimes(0);
 
     releaseDrain();
     await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalledWith(0));
@@ -7219,8 +7219,8 @@ describe("server start", () => {
         trigger: "transport_closed",
       }),
     );
-    expect(mockRestServer.close).not.toHaveBeenCalled();
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(mockRestServer.close).toHaveBeenCalledTimes(0);
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
 
     const sigintCall = onSpy.mock.calls.find((call) => call[0] === "SIGINT");
     (sigintCall?.[1] as () => void)();

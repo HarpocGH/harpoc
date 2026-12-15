@@ -13,11 +13,11 @@ import {
   AuditEventType,
   ErrorCode,
   SecretStatus,
-  SecretType,
   VaultError,
 } from "@harpoc/shared";
 import { allZero, expectVaultError } from "@harpoc/test-utils";
 import {
+  makeApiKey,
   nonReadAuditCount,
   readAuditCount,
   registerAgents,
@@ -45,7 +45,7 @@ import type { SecretManager } from "./secrets/secret-manager.js";
 import type { ProxyTarget, SshBootstrapSeam } from "./vault-engine.js";
 import { VaultEngine } from "./vault-engine.js";
 import { isAlive } from "./injection/__fixtures__/spawn-children.js";
-import { deferred, quiet } from "./__fixtures__/render-suite.js";
+import { deferred, internals as internalsOf, quiet } from "./__fixtures__/render-suite.js";
 import { mcpTestServer } from "./injection/__fixtures__/mcp-downstream.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -123,7 +123,7 @@ describe("a call acts under the state it began with", () => {
   let engine: VaultEngine;
   let secretId: string;
 
-  const at = (): EngineInternals => engine as unknown as EngineInternals;
+  const at = (): EngineInternals => internalsOf<EngineInternals>(engine);
 
   const WIPES = [
     { wipe: "lock()", run: (): Promise<void> => engine.lock(), lockRows: 1 },
@@ -157,15 +157,6 @@ describe("a call acts under the state it began with", () => {
     await engine.listAgentSocketIdentities(agentSocketCaller(CONSUMER), null);
   };
 
-  async function addSecret(name: string, value: string): Promise<string> {
-    await engine.createSecret({
-      name,
-      type: SecretType.API_KEY,
-      value: new Uint8Array(Buffer.from(value)),
-    });
-    return engine.resolveSecretId(`secret://${name}`);
-  }
-
   function grantUse(id: string, principalId: string): void {
     engine.grantPolicy(
       { secretId: id, principalType: "agent", principalId, permissions: ["use"] },
@@ -184,12 +175,12 @@ describe("a call acts under the state it began with", () => {
       sessionPath: join(tempDir, "session.json"),
     });
     await engine.initVault("password");
-    secretId = await addSecret("k", randomBytes(18).toString("base64url"));
+    secretId = await makeApiKey(engine, "k", randomBytes(18).toString("base64url"));
     await engine.setInjectionPolicy(HANDLE, {
       url_allowlist: ["https://api.example.com/*"],
       proxy: true,
     });
-    const keyId = await addSecret("deploy-ed", readSshFixture("ed25519_openssh"));
+    const keyId = await makeApiKey(engine, "deploy-ed", readSshFixture("ed25519_openssh"));
     await engine.setInjectionPolicy("secret://deploy-ed", {
       host_allowlist: ["github.test"],
       ssh_agent_socket: true,
@@ -288,14 +279,14 @@ describe("a call acts under the state it began with", () => {
 
         await expectVaultError(call, ErrorCode.VAULT_LOCKED);
 
-        expect(decrypt).not.toHaveBeenCalled();
+        expect(decrypt).toHaveBeenCalledTimes(0);
         await engine.unlock("password");
         expect(nonReadAuditCount(engine)).toBe(count + rows + lockRows + 1);
       },
     );
 
     it("a lazy expiry after a wipe writes no status without its row", async () => {
-      const plainId = await addSecret("plain", randomBytes(18).toString("base64url"));
+      const plainId = await makeApiKey(engine, "plain", randomBytes(18).toString("base64url"));
       grantUse(plainId, "alice");
       storeOf(engine).updateSecret(plainId, { expires_at: Date.now() - 1000 });
       wipeDuring(at().secretManager, "resolveHandle", run);
@@ -385,7 +376,7 @@ describe("a call acts under the state it began with", () => {
             ErrorCode.VAULT_LOCKED,
           );
 
-          expect(decrypt).not.toHaveBeenCalled();
+          expect(decrypt).toHaveBeenCalledTimes(0);
           expect(oldClient).toHaveBeenCalledTimes(versionReads);
           await engine.unlock("password");
           expect(nonReadAuditCount(engine)).toBe(count + lockRows + 1);
@@ -481,7 +472,7 @@ describe("a call acts under the state it began with", () => {
   });
 
   it("a lazy expiry through a manager taken before the lock rolls its status back", async () => {
-    const plainId = await addSecret("plain", randomBytes(18).toString("base64url"));
+    const plainId = await makeApiKey(engine, "plain", randomBytes(18).toString("base64url"));
     storeOf(engine).updateSecret(plainId, { expires_at: Date.now() - 1000 });
     const manager = at().secretManager;
     const secret = await manager.resolveHandle(PLAIN);
@@ -866,7 +857,7 @@ describe("a call acts under the state it began with", () => {
 
       await expectVaultError(() => proxy(), ErrorCode.VAULT_LOCKED);
 
-      expect(lease).not.toHaveBeenCalled();
+      expect(lease).toHaveBeenCalledTimes(0);
       expect(values.length).toBe(1);
       expect(values.every(allZero)).toBe(true);
       await engine.unlock("password");
@@ -1060,7 +1051,11 @@ describe("a call acts under the state it began with", () => {
         await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
         try {
           const { policy, action } = target((server.address() as AddressInfo).port);
-          const id = await addSecret("pair", `svc:${randomBytes(12).toString("base64url")}`);
+          const id = await makeApiKey(
+            engine,
+            "pair",
+            `svc:${randomBytes(12).toString("base64url")}`,
+          );
           grantUse(id, "alice");
           await engine.setInjectionPolicy(PAIR, policy);
           await wipeAtLookup(lookup);
@@ -1123,7 +1118,7 @@ describe("a call acts under the state it began with", () => {
       }
 
       beforeEach(async () => {
-        mcpId = await addSecret("mcp", randomBytes(18).toString("base64url"));
+        mcpId = await makeApiKey(engine, "mcp", randomBytes(18).toString("base64url"));
         grantUse(mcpId, "alice");
         await engine.setInjectionPolicy(
           MCP,

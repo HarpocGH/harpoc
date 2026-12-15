@@ -105,7 +105,7 @@ describe("GET /api/v1/tokens", () => {
     expect(res.status).toBe(400);
     const body = (await res.json()) as ErrorBody;
     expect(body.error).toBe("SCHEMA_VALIDATION_ERROR");
-    expect(engine.listIssuedTokens).not.toHaveBeenCalled();
+    expect(engine.listIssuedTokens).toHaveBeenCalledTimes(0);
   });
 
   it("rejects a malformed ?agent= value before the engine call", async () => {
@@ -113,7 +113,7 @@ describe("GET /api/v1/tokens", () => {
     expect(res.status).toBe(400);
     const body = (await res.json()) as ErrorBody;
     expect(body.error).toBe("SCHEMA_VALIDATION_ERROR");
-    expect(engine.listIssuedTokens).not.toHaveBeenCalled();
+    expect(engine.listIssuedTokens).toHaveBeenCalledTimes(0);
   });
 
   it("maps AGENT_NOT_FOUND to 404", async () => {
@@ -132,7 +132,7 @@ describe("GET /api/v1/tokens", () => {
     const res = await app.request("/api/v1/tokens", { headers: AUTH });
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.ACCESS_DENIED);
-    expect(engine.listIssuedTokens).not.toHaveBeenCalled();
+    expect(engine.listIssuedTokens).toHaveBeenCalledTimes(0);
   });
 
   it("requires auth", async () => {
@@ -190,7 +190,7 @@ describe("DELETE /api/v1/tokens/:jti", () => {
     const res = await app.request("/api/v1/tokens/jti-1", { method: "DELETE", headers: AUTH });
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.ACCESS_DENIED);
-    expect(engine.revokeToken).not.toHaveBeenCalled();
+    expect(engine.revokeToken).toHaveBeenCalledTimes(0);
   });
 
   it("requires auth", async () => {

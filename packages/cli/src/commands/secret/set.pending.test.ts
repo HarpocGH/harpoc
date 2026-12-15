@@ -6,6 +6,7 @@ import { CertManager } from "@harpoc/cert-manager";
 import type { DecryptedAuditEvent, VaultEngine } from "@harpoc/core";
 import { AuditEventType } from "@harpoc/shared";
 import type { OAuthProviderConfig, Permission, SecretType } from "@harpoc/shared";
+import { allZero, nonReadAuditCount } from "@harpoc/test-utils";
 
 const { mockResolveSecretValue } = vi.hoisted(() => ({ mockResolveSecretValue: vi.fn() }));
 
@@ -70,7 +71,7 @@ function handOut(text: string): Buffer {
 
 /** Whether every value handed to the command was zeroed. */
 function allWiped(): boolean {
-  return handedOut.every((value) => value.every((byte) => byte === 0));
+  return handedOut.every(allZero);
 }
 
 /** Runs the real `harpoc --vault-dir <vault> secret set <args>` action. */
@@ -119,19 +120,9 @@ async function trail(id: string): Promise<TrailRow[]> {
   );
 }
 
-interface SqliteHandle {
-  prepare(sql: string): { get(...params: unknown[]): unknown };
-}
-
 /** The number of non-read rows in the vault's audit log. */
 async function auditRowCount(): Promise<number> {
-  return withVault(async (engine) => {
-    const { db } = (engine as unknown as { store: { db: SqliteHandle } }).store;
-    const row = db
-      .prepare("SELECT COUNT(*) AS count FROM audit_log WHERE event_type != ?")
-      .get(AuditEventType.VAULT_READ) as { count: number };
-    return row.count;
-  });
+  return withVault(async (engine) => nonReadAuditCount(engine));
 }
 
 /** The listed statuses of the secrets a handle names, sorted (a listing writes one vault.read row). */
@@ -194,7 +185,7 @@ describe("secret set gives a pending secret its value", () => {
 
     await set(["pend-a"]);
 
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     expect(spies.stderr()).toBe("OK: Secret 'pend-a' value set (secret://pend-a)");
     expect(spies.stdout()).toBe("");
     expect(mockResolveSecretValue).toHaveBeenCalledTimes(1);
@@ -216,7 +207,7 @@ describe("secret set gives a pending secret its value", () => {
     await set(["pend-b"]);
     await set(["pend-b", "--project", "proj-b"]);
 
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     expect(spies.stderr()).toBe(
       [
         "OK: Secret 'pend-b' created (secret://pend-b)",
@@ -239,7 +230,7 @@ describe("secret set gives a pending secret its value", () => {
 
     await set(["pend-c", "--json"]);
 
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     expect(spies.stdout()).toBe(
       JSON.stringify(
         {
@@ -314,7 +305,7 @@ describe("secret set gives a pending secret its value", () => {
   it("(f) no live secret of that name: created as before", async () => {
     await set(["new-f"]);
 
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     expect(spies.stderr()).toBe("OK: Secret 'new-f' created (secret://new-f)");
     expect(mockResolveSecretValue).toHaveBeenCalledTimes(1);
     expect(allWiped()).toBe(true);
@@ -329,7 +320,7 @@ describe("secret set gives a pending secret its value", () => {
 
     await set(["rev-g"]);
 
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     expect(spies.stderr()).toBe("OK: Secret 'rev-g' created (secret://rev-g)");
     expect(await statusesOf("secret://rev-g")).toEqual(["active", "revoked"]);
     expect((await trail(revokedId)).map((row) => row.event_type)).toEqual([
@@ -433,7 +424,7 @@ describe("secret set with a token on a pending secret", () => {
 
     await set(["tok-granted", "--token", jwt]);
 
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     expect(spies.stderr()).toBe("OK: Secret 'tok-granted' value set (secret://tok-granted)");
     expect(allWiped()).toBe(true);
     expect(await trail(id)).toEqual([

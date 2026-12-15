@@ -3,11 +3,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallerContext, Permission } from "@harpoc/shared";
-import { AuditEventType, ErrorCode, SecretType, VaultError } from "@harpoc/shared";
+import { ErrorCode, SecretType, VaultError } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import type { ProxyTarget } from "./vault-engine.js";
-import { registerAgents, retainDecryptedValues } from "./__fixtures__/engine-seams.js";
+import {
+  registerAgents,
+  retainDecryptedValues,
+  secretUseRows,
+} from "./__fixtures__/engine-seams.js";
 import type { SecretManager } from "./secrets/secret-manager.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -50,10 +54,6 @@ function grant(principalId: string, permissions: Permission[]): void {
   engine.grantPolicy({ secretId, principalType: "agent", principalId, permissions }, "test-admin");
 }
 
-function useRows(id?: string) {
-  return engine.queryAudit({ eventType: AuditEventType.SECRET_USE, secretId: id });
-}
-
 beforeEach(async () => {
   tempDir = join(
     tmpdir(),
@@ -90,14 +90,14 @@ describe("resolveForProxy — the plain reading of a loopback literal", () => {
     expect(Buffer.from(lease.value).equals(Buffer.from(PLAINTEXT))).toBe(true);
     expect(lease.plainHttp).toBe(true);
     expect("caPem" in lease).toBe(false);
-    expect(useRows(secretId)).toHaveLength(0);
+    expect(secretUseRows(engine, secretId)).toHaveLength(0);
   });
 
   it("the success row names the http origin with plain_http and no ca_pinned", async () => {
     const lease = await engine.resolveForProxy(HANDLE, proxyCaller("alice"), PLAIN);
     lease.complete({ status: 200, sanitized: false });
 
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.success).toBe(true);
     expect(rows[0]?.detail).toEqual({
@@ -118,7 +118,7 @@ describe("resolveForProxy — the plain reading of a loopback literal", () => {
     await engine.lock();
 
     await engine.unlock("password");
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows.map((row) => row.success)).toEqual([false, false]);
     expect(rows.map((row) => row.detail)).toEqual([
       { ...PLAIN_ROW, error: ErrorCode.VAULT_LOCKED },
@@ -138,7 +138,7 @@ describe("resolveForProxy — the plain reading of a loopback literal", () => {
       spy.mockRestore();
     }
 
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.success).toBe(false);
     expect(rows[0]?.detail).toEqual({
@@ -164,7 +164,7 @@ describe("resolveForProxy — the plain reading of a loopback literal", () => {
       expect(lease.plainHttp).toBe(true);
       lease.complete({ status: 200, sanitized: false });
 
-      expect(useRows(secretId)[0]?.detail).toEqual({
+      expect(secretUseRows(engine, secretId)[0]?.detail).toEqual({
         ...PLAIN_ROW,
         origin: plainOrigin,
         status: 200,
@@ -194,26 +194,30 @@ describe("resolveForProxy — the plain reading of a loopback literal", () => {
     const onTls = await engine.resolveForProxy(HANDLE, proxyCaller("alice"), tls);
     expect("plainHttp" in onTls).toBe(false);
     onTls.complete({ status: 200, sanitized: false });
-    expect(useRows(secretId)[0]?.detail).toEqual({ ...tlsRow, status: 200 });
+    expect(secretUseRows(engine, secretId)[0]?.detail).toEqual({ ...tlsRow, status: 200 });
 
     const plain = await engine.resolveForProxy(HANDLE, proxyCaller("alice"), PLAIN);
     expect(plain.plainHttp).toBe(true);
     plain.complete({ status: 200, sanitized: false });
-    expect(useRows(secretId)[0]?.detail).toEqual({ ...PLAIN_ROW, status: 200 });
+    expect(secretUseRows(engine, secretId)[0]?.detail).toEqual({ ...PLAIN_ROW, status: 200 });
 
     await engine.setConnectionConfig(HANDLE, { http: { ca_pem: CA_PEM } });
 
     const pinned = await engine.resolveForProxy(HANDLE, proxyCaller("alice"), tls);
     expect(pinned.caPem).toBe(CA_PEM);
     pinned.complete({ status: 200, sanitized: false });
-    expect(useRows(secretId)[0]?.detail).toEqual({ ...tlsRow, status: 200, ca_pinned: true });
+    expect(secretUseRows(engine, secretId)[0]?.detail).toEqual({
+      ...tlsRow,
+      status: 200,
+      ca_pinned: true,
+    });
 
     const err = await expectVaultError(
       () => engine.resolveForProxy(HANDLE, proxyCaller("alice"), PLAIN),
       ErrorCode.URL_NOT_ALLOWED,
     );
     expect(err.message).toBe("URL not in secret allowlist: https://127.0.0.1:9000");
-    expect(useRows(secretId)[0]?.detail).toEqual({
+    expect(secretUseRows(engine, secretId)[0]?.detail).toEqual({
       context: "proxy",
       method: "GET",
       origin: "https://127.0.0.1:9000",
@@ -222,7 +226,7 @@ describe("resolveForProxy — the plain reading of a loopback literal", () => {
       interface: "proxy",
     });
 
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(4);
     for (const row of rows) {
       const detail = row.detail ?? {};
@@ -240,7 +244,7 @@ describe("resolveForProxy — the plain reading of a loopback literal", () => {
     expect("plainHttp" in lease).toBe(false);
     lease.complete({ status: 200, sanitized: false });
 
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.success).toBe(true);
     expect(rows[0]?.detail).toEqual({
@@ -266,7 +270,7 @@ describe("resolveForProxy — the plain reading of a loopback literal", () => {
         "Invalid proxy target: an https origin and a path without query or fragment",
       );
     }
-    expect(useRows()).toHaveLength(0);
+    expect(secretUseRows(engine)).toHaveLength(0);
     expect(retained).toHaveLength(0);
   });
 });
@@ -333,7 +337,7 @@ describe("resolveForProxy — a plain reading that is not served is refused as t
     );
     expect(err.message).toBe(`URL not in secret allowlist: ${target.origin}`);
     expect(retained).toHaveLength(0);
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.detail).toEqual({
       context: "proxy",
@@ -382,7 +386,7 @@ describe("resolveForProxy — a connection config that cannot be read", () => {
     }
 
     expect(retained).toHaveLength(0);
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.success).toBe(false);
     expect(rows[0]?.detail).toEqual(TLS_REFUSAL);
@@ -400,12 +404,12 @@ describe("resolveForProxy — a connection config that cannot be read", () => {
         ErrorCode.URL_NOT_ALLOWED,
       );
       expect(err.message).toBe("URL not in secret allowlist: https://127.0.0.1:9000");
-      expect(loader).not.toHaveBeenCalled();
+      expect(loader).toHaveBeenCalledTimes(0);
     } finally {
       loader.mockRestore();
     }
 
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.success).toBe(false);
     expect(rows[0]?.detail).toEqual(TLS_REFUSAL);
@@ -426,7 +430,7 @@ describe("resolveForProxy — the opt-in refusal precedes the plain judgement", 
     expect(err.message).toBe(
       "Placeholder refused for https://127.0.0.1:9000: the secret is not enabled for the egress proxy (harpoc secret allow --proxy)",
     );
-    const rows = useRows(secretId);
+    const rows = secretUseRows(engine, secretId);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ success: false, principal_id: "alice" });
     expect(rows[0]?.detail).toEqual({

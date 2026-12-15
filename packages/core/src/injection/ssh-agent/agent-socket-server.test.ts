@@ -203,7 +203,7 @@ describe("AgentSocketServer: the listener", () => {
     expect(err.message).toBe(
       `ssh-agent socket: another process is listening on ${first.socketPath}`,
     );
-    expect(second.auditServerStart).not.toHaveBeenCalled();
+    expect(second.auditServerStart).toHaveBeenCalledTimes(0);
     expect((await requestIdentities(await connect(first.socketPath))).type).toBe(
       SSH_AGENT_IDENTITIES_ANSWER,
     );
@@ -379,7 +379,7 @@ describe("AgentSocketServer: one responder per connection over the engine", () =
       binding: { hostKeyBlob: bind.hostKeyBlob, sessionId: bind.sessionId },
       forwarding: false,
     });
-    expect(onError).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(0);
   });
 
   it("an engine refusal answers SSH_AGENT_FAILURE, reaches onError as thrown, and the connection serves on", async () => {
@@ -528,7 +528,7 @@ describe("AgentSocketServer: a thrown value with no code", () => {
     const err = await expectVaultError(() => start({ socketPath }), ErrorCode.INVALID_INPUT);
     expect(err.message).toBe(`ssh-agent socket: cannot listen on ${socketPath} (unknown error)`);
     expect(prepareUnixSocketPath).toHaveBeenLastCalledWith(socketPath, "ssh-agent socket");
-    expect(double.auditServerStart).not.toHaveBeenCalled();
+    expect(double.auditServerStart).toHaveBeenCalledTimes(0);
   });
 
   it("a ladder error with an unlisted code is INVALID_INPUT naming the path (unknown error), never the error's text (the platform stubbed to linux)", async () => {
@@ -543,7 +543,7 @@ describe("AgentSocketServer: a thrown value with no code", () => {
     expectAbsent(err.message, MARKER);
     expect(err.message).toBe(`ssh-agent socket: cannot listen on ${socketPath} (unknown error)`);
     expect([err.details, err.cause]).toEqual([undefined, undefined]);
-    expect(double.auditServerStart).not.toHaveBeenCalled();
+    expect(double.auditServerStart).toHaveBeenCalledTimes(0);
   });
 
   it("a ladder error whose code getter throws is INVALID_INPUT naming the path (unknown error), never the getter's error (the platform stubbed to linux)", async () => {
@@ -562,7 +562,7 @@ describe("AgentSocketServer: a thrown value with no code", () => {
     expectAbsent(err.message, MARKER);
     expect(err.message).toBe(`ssh-agent socket: cannot listen on ${socketPath} (unknown error)`);
     expect([err.details, err.cause]).toEqual([undefined, undefined]);
-    expect(double.auditServerStart).not.toHaveBeenCalled();
+    expect(double.auditServerStart).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -575,7 +575,7 @@ describe.runIf(process.platform === "win32")("AgentSocketServer on Windows", () 
     expect(err.message).toBe(
       "ssh-agent socket: not supported on Windows except on a named pipe \\\\.\\pipe\\<name> (no socket directory mode to rely on): C:\\harpoc\\run\\agent\\ssh-agent.sock",
     );
-    expect(double.auditServerStart).not.toHaveBeenCalled();
+    expect(double.auditServerStart).toHaveBeenCalledTimes(0);
   });
 
   /** The pipe's DACL in SDDL, read through a client handle opened for ReadPermissions only. */
@@ -602,7 +602,7 @@ describe.runIf(process.platform === "win32")("AgentSocketServer on Windows", () 
     const dacl = pipeDacl(server.socketPath);
     expect(dacl).toContain("(A;;FR;;;WD)");
     expect(dacl).toContain("(A;;FR;;;AN)");
-    expect(vi.mocked(restrictWindowsPipeToAccount)).not.toHaveBeenCalled();
+    expect(vi.mocked(restrictWindowsPipeToAccount)).toHaveBeenCalledTimes(0);
   });
 
   it("with win32ConsumerSid the DACL is protected: this account, SYSTEM and Administrators full, the consumer read-write, before the one start row", async () => {
@@ -636,7 +636,7 @@ describe.runIf(process.platform === "win32")("AgentSocketServer on Windows", () 
     expect(err.message).toBe(
       `ssh-agent socket: the access list of ${socketPath} could not be set to the consumer's account`,
     );
-    expect(double.auditServerStart).not.toHaveBeenCalled();
+    expect(double.auditServerStart).toHaveBeenCalledTimes(0);
     await expect(connectAgent(socketPath)).rejects.toThrow();
   });
 
@@ -651,7 +651,7 @@ describe.runIf(process.platform === "win32")("AgentSocketServer on Windows", () 
     const client = await connect(socketPath);
     const answer = requestIdentities(client);
     await new Promise((resolve) => setImmediate(resolve));
-    expect(double.listAgentSocketIdentities).not.toHaveBeenCalled();
+    expect(double.listAgentSocketIdentities).toHaveBeenCalledTimes(0);
     release();
     await starting;
     expect(parseIdentities(await answer)).toHaveLength(2);
@@ -713,7 +713,7 @@ describe.skipIf(process.platform === "win32")("AgentSocketServer on a Unix socke
     const server = await start({ win32ConsumerSid: "S-1-5-32-545" });
 
     expect(statSync(server.socketPath).mode & 0o777).toBe(0o660);
-    expect(vi.mocked(restrictWindowsPipeToAccount)).not.toHaveBeenCalled();
+    expect(vi.mocked(restrictWindowsPipeToAccount)).toHaveBeenCalledTimes(0);
   });
 
   it("refuses a path one byte over this platform's bound (107; darwin 103), naming its length, before anything is created or recorded", async () => {
@@ -728,7 +728,7 @@ describe.skipIf(process.platform === "win32")("AgentSocketServer on a Unix socke
       `ssh-agent socket: path is ${String(bound + 1)} bytes, over the ${String(bound)} a Unix socket address holds: ${socketPath}`,
     );
     expect(existsSync(socketPath)).toBe(false);
-    expect(double.auditServerStart).not.toHaveBeenCalled();
+    expect(double.auditServerStart).toHaveBeenCalledTimes(0);
   });
 
   it("a ladder errno (a path under a regular file) is INVALID_INPUT naming the path and the code, and nothing is recorded", async () => {
@@ -740,7 +740,7 @@ describe.skipIf(process.platform === "win32")("AgentSocketServer on a Unix socke
 
     const err = await expectVaultError(() => start({ socketPath }), ErrorCode.INVALID_INPUT);
     expect(err.message).toBe(`ssh-agent socket: cannot listen on ${socketPath} (ENOTDIR)`);
-    expect(double.auditServerStart).not.toHaveBeenCalled();
+    expect(double.auditServerStart).toHaveBeenCalledTimes(0);
   });
 
   it("a failed mode change (chmod refused EPERM) is INVALID_INPUT naming the path and the errno, writes no row, and stops listening", async () => {
@@ -750,7 +750,7 @@ describe.skipIf(process.platform === "win32")("AgentSocketServer on a Unix socke
     const err = await expectVaultError(() => start({ socketPath }), ErrorCode.INVALID_INPUT);
     expect(err.message).toBe(`ssh-agent socket: cannot listen on ${socketPath} (EPERM)`);
     expect(chmodSync).toHaveBeenCalledWith(socketPath, 0o660);
-    expect(double.auditServerStart).not.toHaveBeenCalled();
+    expect(double.auditServerStart).toHaveBeenCalledTimes(0);
     expect(await agentSocketAccepts(socketPath)).toBe(false);
   });
 
@@ -763,7 +763,7 @@ describe.skipIf(process.platform === "win32")("AgentSocketServer on a Unix socke
     expectAbsent(err.message, RM_ERROR_TEXT);
     expect(err.message).toBe(`ssh-agent socket: cannot listen on ${socketPath} (EPERM)`);
     expect(rmSync).toHaveBeenCalledWith(socketPath, { force: true });
-    expect(double.auditServerStart).not.toHaveBeenCalled();
+    expect(double.auditServerStart).toHaveBeenCalledTimes(0);
     expect(await agentSocketAccepts(socketPath)).toBe(false);
   });
 

@@ -27,8 +27,8 @@ export interface EngineInternals {
   bootstrapHolds: Map<string, string>;
 }
 
-export function internals(engine: VaultEngine): EngineInternals {
-  return engine as unknown as EngineInternals;
+export function internals<T = EngineInternals>(engine: VaultEngine): T {
+  return engine as unknown as T;
 }
 
 export function agent(id: string, extra: Partial<CallerContext> = {}): CallerContext {

@@ -108,7 +108,7 @@ async function refusedUse(
   const rows = engine.queryAudit({ secretId, eventType: AuditEventType.SECRET_USE });
   expect(rows).toHaveLength(1);
   expect(rows[0]?.success).toBe(false);
-  expect(spawnMock).not.toHaveBeenCalled();
+  expect(spawnMock).toHaveBeenCalledTimes(0);
   return { error, detail: rows[0]?.detail };
 }
 

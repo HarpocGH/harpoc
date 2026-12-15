@@ -188,7 +188,7 @@ describe("secret rotate --from-file — end to end", () => {
         ["--vault-dir", vaultDir, "secret", "rotate"],
       );
       await run([created.handle, "--from-file", keyFile]);
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
 
       const verify = await loadUnlockedEngine(vaultDir);
       try {

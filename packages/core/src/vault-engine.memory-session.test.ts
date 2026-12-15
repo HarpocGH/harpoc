@@ -17,6 +17,7 @@ import { VaultEngine } from "./vault-engine.js";
 import type { VaultEngineOptions } from "./vault-engine.js";
 import { allZero, expectVaultError } from "@harpoc/test-utils";
 import { liveKeys, storeOf } from "./__fixtures__/engine-seams.js";
+import { internals as internalsOf } from "./__fixtures__/render-suite.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -64,7 +65,7 @@ type SessionInternals = {
   sessionManager: SessionManager;
   sessionMonitorTick(): Promise<void>;
 };
-const internals = (e: VaultEngine): SessionInternals => e as unknown as SessionInternals;
+const internals = (e: VaultEngine) => internalsOf<SessionInternals>(e);
 
 // The two fields a case compares — never the whole file, which holds the session key.
 function storedSession(): { sessionId: string; expiresAt: number } {
@@ -240,7 +241,7 @@ describe("no slide, no idle seal", () => {
     await daemon.createSecret({ name: "worked", type: "api_key" });
     await internals(daemon).sessionSlide;
 
-    expect(extend).not.toHaveBeenCalled();
+    expect(extend).toHaveBeenCalledTimes(0);
     expect(storedSession()).toEqual(before);
   });
 });

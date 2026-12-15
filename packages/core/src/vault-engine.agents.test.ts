@@ -7,14 +7,13 @@ import {
   AGENT_DESCRIPTION_MAX_LENGTH,
   AuditEventType,
   ErrorCode,
-  SecretType,
   TOKEN_LABEL_MAX_LENGTH,
 } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import type { DecryptedAuditEvent } from "./audit/audit-query.js";
 import type { IssuedTokenRow, SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
-import { nonReadAuditCount, storeOf } from "./__fixtures__/engine-seams.js";
+import { makeApiKey, nonReadAuditCount, storeOf } from "./__fixtures__/engine-seams.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -76,15 +75,6 @@ function seedToken(agentName: string, jti: string, overrides: Partial<IssuedToke
     revoked_at: null,
     ...overrides,
   });
-}
-
-async function makeSecret(name: string): Promise<string> {
-  await engine.createSecret({
-    name,
-    type: SecretType.API_KEY,
-    value: new Uint8Array(Buffer.from("v", "utf8")),
-  });
-  return engine.resolveSecretId(`secret://${name}`);
 }
 
 beforeEach(async () => {
@@ -193,7 +183,7 @@ describe("getAgent / listAgents", () => {
   });
 
   it("reports the derived counts of an agent that holds tokens and grants", async () => {
-    const secretId = await makeSecret("db-password");
+    const secretId = await makeApiKey(engine, "db-password");
     engine.registerAgent({ name: "alpha" });
     engine.grantPolicy(
       { secretId, principalType: "agent", principalId: "alpha", permissions: ["read"] },
@@ -205,7 +195,7 @@ describe("getAgent / listAgents", () => {
   });
 
   it("an agent's listing does not move its last_active_at; a later non-read row of the same agent does", async () => {
-    const secretId = await makeSecret("db-password");
+    const secretId = await makeApiKey(engine, "db-password");
     engine.registerAgent({ name: "alpha" });
     engine.grantPolicy(
       { secretId, principalType: "agent", principalId: "alpha", permissions: ["read", "list"] },
@@ -309,7 +299,7 @@ describe("deactivateAgent", () => {
   });
 
   it("keeps the agent's policy grants", async () => {
-    const secretId = await makeSecret("db-password");
+    const secretId = await makeApiKey(engine, "db-password");
     engine.registerAgent({ name: "alpha" });
     engine.grantPolicy(
       { secretId, principalType: "agent", principalId: "alpha", permissions: ["read"] },
@@ -429,7 +419,7 @@ describe("activateAgent", () => {
 
 describe("deleteAgent", () => {
   it("revokes live tokens, removes grants and drops the agent in one transaction", async () => {
-    const secretId = await makeSecret("db-password");
+    const secretId = await makeApiKey(engine, "db-password");
     engine.registerAgent({ name: "alpha" });
     engine.grantPolicy(
       { secretId, principalType: "agent", principalId: "alpha", permissions: ["read"] },
@@ -475,7 +465,7 @@ describe("deleteAgent", () => {
   });
 
   it("leaves another principal's grants untouched", async () => {
-    const secretId = await makeSecret("db-password");
+    const secretId = await makeApiKey(engine, "db-password");
     engine.registerAgent({ name: "alpha" });
     engine.registerAgent({ name: "beta" });
     engine.grantPolicy(
@@ -500,7 +490,7 @@ describe("deleteAgent", () => {
   });
 
   it("rolls the whole cascade back when the audit write fails", async () => {
-    const secretId = await makeSecret("db-password");
+    const secretId = await makeApiKey(engine, "db-password");
     engine.registerAgent({ name: "alpha" });
     engine.grantPolicy(
       { secretId, principalType: "agent", principalId: "alpha", permissions: ["read"] },
@@ -659,7 +649,7 @@ describe("createToken registration gate", () => {
 
 describe("grantPolicy registration gate", () => {
   it("refuses an unregistered agent principal before writing a policy row, with one failed policy.grant row", async () => {
-    const secretId = await makeSecret("db-password");
+    const secretId = await makeApiKey(engine, "db-password");
 
     await expectVaultError(
       () =>
@@ -679,7 +669,7 @@ describe("grantPolicy registration gate", () => {
   });
 
   it("refuses a deactivated agent principal with AGENT_INACTIVE and one failed policy.grant row", async () => {
-    const secretId = await makeSecret("db-password");
+    const secretId = await makeApiKey(engine, "db-password");
     engine.registerAgent({ name: "ghost2" });
     engine.deactivateAgent("ghost2");
 
@@ -697,7 +687,7 @@ describe("grantPolicy registration gate", () => {
   });
 
   it("refuses a create grant before reaching the registration gate", async () => {
-    const secretId = await makeSecret("db-password");
+    const secretId = await makeApiKey(engine, "db-password");
 
     await expectVaultError(
       () =>
@@ -710,7 +700,7 @@ describe("grantPolicy registration gate", () => {
   });
 
   it("leaves tool principals ungated", async () => {
-    const secretId = await makeSecret("db-password");
+    const secretId = await makeApiKey(engine, "db-password");
 
     const policy = engine.grantPolicy(
       { secretId, principalType: "tool", principalId: "ghost2", permissions: ["read"] },
@@ -1074,7 +1064,7 @@ describe("the registry's refusals write one failed row of the operation's own ty
   ])(
     "setAgentPermissions for %s: one failed policy.grant row with the error alone, no secret id, no cell written",
     async (_label, code, registered) => {
-      const secretId = await makeSecret("db-password");
+      const secretId = await makeApiKey(engine, "db-password");
       if (registered) {
         engine.registerAgent({ name: UNKNOWN });
         engine.deactivateAgent(UNKNOWN);

@@ -1,6 +1,7 @@
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
+  tsconfig: "tsconfig.typecheck.json",
   test: {
     name: "sdk",
     // The first test to call startOAuthFlow/importCertificate pays the cold

@@ -66,8 +66,8 @@ describe("POST /api/v1/vault/lock", () => {
     expect(await res.json()).toEqual({ data: { locked: true } });
     expect(engine.lock).toHaveBeenCalledTimes(1);
     expect(engine.lock).toHaveBeenCalledWith(ADMIN_CALLER);
-    expect(engine.auditScopeRefusal).not.toHaveBeenCalled();
-    expect(engine.auditGovernanceRefusal).not.toHaveBeenCalled();
+    expect(engine.auditScopeRefusal).toHaveBeenCalledTimes(0);
+    expect(engine.auditGovernanceRefusal).toHaveBeenCalledTimes(0);
   });
 
   it("reads no body: a malformed JSON body is ignored, not refused", async () => {
@@ -98,7 +98,7 @@ describe("POST /api/v1/vault/lock", () => {
       "POST /api/v1/vault/lock",
       "permission",
     );
-    expect(engine.lock).not.toHaveBeenCalled();
+    expect(engine.lock).toHaveBeenCalledTimes(0);
   });
 
   it("refuses a request without Authorization 401 INVALID_TOKEN: nothing locked, nothing recorded", async () => {
@@ -108,9 +108,9 @@ describe("POST /api/v1/vault/lock", () => {
 
     expect(res.status).toBe(401);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.INVALID_TOKEN);
-    expect(engine.verifyToken).not.toHaveBeenCalled();
-    expect(engine.auditScopeRefusal).not.toHaveBeenCalled();
-    expect(engine.lock).not.toHaveBeenCalled();
+    expect(engine.verifyToken).toHaveBeenCalledTimes(0);
+    expect(engine.auditScopeRefusal).toHaveBeenCalledTimes(0);
+    expect(engine.lock).toHaveBeenCalledTimes(0);
   });
 
   it.each(SCOPED_CLAIMS)(
@@ -130,8 +130,8 @@ describe("POST /api/v1/vault/lock", () => {
         { ...ADMIN_CALLER, ...claims },
         "POST /api/v1/vault/lock",
       );
-      expect(engine.auditScopeRefusal).not.toHaveBeenCalled();
-      expect(engine.lock).not.toHaveBeenCalled();
+      expect(engine.auditScopeRefusal).toHaveBeenCalledTimes(0);
+      expect(engine.lock).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -145,7 +145,7 @@ describe("POST /api/v1/vault/lock", () => {
 
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ error: ErrorCode.VAULT_LOCKED, message: "Vault is locked" });
-    expect(engine.lock).not.toHaveBeenCalled();
+    expect(engine.lock).toHaveBeenCalledTimes(0);
   });
 
   it("answers the engine's SESSION_FILE_ERROR 500 with its code and message when the erase of the session file fails", async () => {

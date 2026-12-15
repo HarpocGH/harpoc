@@ -13,11 +13,15 @@ describe("silenceAuditLines", () => {
   });
 
   afterAll(() => {
-    outer.mockRestore();
+    try {
+      expect(console.error).toBe(outer);
+    } finally {
+      outer.mockRestore();
+    }
   });
 
   afterEach(() => {
-    expect(console.error).toBe(outer);
+    expect(console.error).not.toBe(outer);
   });
 
   silenceAuditLines();
@@ -63,5 +67,16 @@ describe("silenceAuditLines", () => {
     console.error("[audit] GET /api/v1/health → 200");
     console.error("second other line");
     expect(seen).toEqual([["first other line"], ["second other line"]]);
+  });
+
+  describe("a nested describe", () => {
+    beforeAll(() => {
+      seen.length = 0;
+      console.error("[audit] %s %s → %d", "GET", "/api/v1/health", 200);
+    });
+
+    it("drops an audit line its beforeAll writes", () => {
+      expect(seen).toEqual([]);
+    });
   });
 });

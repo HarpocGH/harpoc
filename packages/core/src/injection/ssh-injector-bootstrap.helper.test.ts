@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { expectAbsent } from "@harpoc/test-utils";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
+import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
 import { requireFsIsolation } from "./fs-isolation.js";
 import { writeHelperFiles } from "./spawn-captured-helpers.js";
 import type { HelperFiles, HelperFilesSpec } from "./spawn-captured-helpers.js";
@@ -68,17 +69,18 @@ function expectRefusedSilently(r: SpawnSyncReturns<string>, password: string): v
 }
 
 let tempRoot: string;
-let savedTmpdir: string | undefined;
+let saved: { TMPDIR?: string; TMP?: string; TEMP?: string } | undefined;
 
 beforeEach(() => {
   tempRoot = realpathSync(mkdtempSync(join(tmpdir(), "harpoc-askpass-t-")));
-  savedTmpdir = process.env.TMPDIR;
-  process.env.TMPDIR = tempRoot;
+  saved = overrideTempEnv(tempRoot);
 });
 
 afterEach(() => {
-  if (savedTmpdir === undefined) delete process.env.TMPDIR;
-  else process.env.TMPDIR = savedTmpdir;
+  if (saved !== undefined) {
+    restoreTempEnv(saved);
+    saved = undefined;
+  }
   rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 

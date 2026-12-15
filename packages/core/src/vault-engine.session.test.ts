@@ -12,7 +12,7 @@ import { DpapiSessionKeyProtector } from "./session/session-key-protector.js";
 import type { SessionKeyProtector } from "./session/session-key-protector.js";
 import type { SessionManager } from "./session/session-manager.js";
 import { derivation } from "./__fixtures__/argon2-stub.js";
-import { quiet } from "./__fixtures__/render-suite.js";
+import { internals as internalsOf, quiet } from "./__fixtures__/render-suite.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2HeldStub(importOriginal),
@@ -212,7 +212,7 @@ describe("session TTL sliding (use-driven, thesis §5.4.7)", () => {
     lastSessionSlideAt: number;
     sessionMonitorTick(): Promise<void>;
   };
-  const internals = (e: VaultEngine): SlideInternals => e as unknown as SlideInternals;
+  const internals = (e: VaultEngine) => internalsOf<SlideInternals>(e);
 
   function readExpiry(): number {
     return (JSON.parse(readFileSync(sessionPath, "utf-8")) as { expires_at: number }).expires_at;

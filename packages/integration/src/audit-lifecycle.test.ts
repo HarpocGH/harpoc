@@ -41,6 +41,7 @@ import {
   silenceAuditLines,
   expectVaultError,
   expectAbsent,
+  storeDbOf,
 } from "@harpoc/test-utils";
 
 silenceAuditLines();
@@ -970,7 +971,7 @@ describe("the trail's own reads write one vault.read row per call on every inter
   }
 
   function auditLog(): { count: number; newest: number } {
-    const { db } = (engine as unknown as { store: { db: SqliteHandle } }).store;
+    const db = storeDbOf<SqliteHandle>(engine as VaultEngine);
     return db.prepare("SELECT COUNT(*) AS count, MAX(id) AS newest FROM audit_log").get() as {
       count: number;
       newest: number;

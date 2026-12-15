@@ -6,6 +6,7 @@ export default defineConfig({
   base: "/ui/",
   plugins: [preact()],
   build: { outDir: "dist", emptyOutDir: true },
+  tsconfig: "tsconfig.typecheck.json",
   // The vitest metadata lives here, not in a sibling vitest.config.ts: a
   // separate config file would override this one and drop the preact plugin.
   test: {

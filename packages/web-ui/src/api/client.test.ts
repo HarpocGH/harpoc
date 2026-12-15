@@ -377,7 +377,7 @@ describe("api client session signals", () => {
       onUnauthorized,
     );
     await expect(api.listSecrets()).rejects.toBeInstanceOf(ApiError);
-    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect(onUnauthorized).toHaveBeenCalledTimes(0);
   });
 
   it("calls onSealed when the error envelope names VAULT_LOCKED", async () => {
@@ -401,7 +401,7 @@ describe("api client session signals", () => {
       onSealed,
     );
     await expect(api.listSecrets()).rejects.toBeInstanceOf(ApiError);
-    expect(onSealed).not.toHaveBeenCalled();
+    expect(onSealed).toHaveBeenCalledTimes(0);
   });
 
   it("fires neither signal on a successful call", async () => {
@@ -409,8 +409,8 @@ describe("api client session signals", () => {
     const onSealed = vi.fn();
     const api = createApiClient(() => "t", stubFetch(200, { data: [] }), onUnauthorized, onSealed);
     await api.listSecrets();
-    expect(onUnauthorized).not.toHaveBeenCalled();
-    expect(onSealed).not.toHaveBeenCalled();
+    expect(onUnauthorized).toHaveBeenCalledTimes(0);
+    expect(onSealed).toHaveBeenCalledTimes(0);
   });
 
   it("stays callable when neither signal is supplied", async () => {

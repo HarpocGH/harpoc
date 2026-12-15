@@ -125,7 +125,7 @@ async function expectSlotRefused(
   );
   expect(err.message).toBe(SLOT_REFUSED);
   expect(err.message).not.toContain(slot.slice("secret://".length));
-  expect(decrypt).not.toHaveBeenCalled();
+  expect(decrypt).toHaveBeenCalledTimes(0);
   expect(calls).toHaveLength(0);
   decrypt.mockRestore();
 }
@@ -398,7 +398,7 @@ describeSsh("a slot's secret and policy (4.4)", () => {
     expect(useRows().slice(before)).toStrictEqual([
       { secret: id, success: false, detail: { ...JX, error: code, ...REST } },
     ]);
-    if (ends === undefined) expect(terminate).not.toHaveBeenCalled();
+    if (ends === undefined) expect(terminate).toHaveBeenCalledTimes(0);
     else expect(terminate).toHaveBeenCalledWith(id, ends, expect.anything());
   });
 
@@ -515,7 +515,7 @@ describeSsh("a slot's secret and policy (4.4)", () => {
         },
       },
     ]);
-    expect(terminate).not.toHaveBeenCalled();
+    expect(terminate).toHaveBeenCalledTimes(0);
   });
 
   it.each([
@@ -639,7 +639,7 @@ describeSsh("a raw throw inside a slot's judgement", () => {
           detail: { ...J, error: ErrorCode.INTERNAL_ERROR, ...REST },
         },
       ]);
-      expect(terminate).not.toHaveBeenCalled();
+      expect(terminate).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -756,7 +756,7 @@ describeSsh("the slot limiter (4.6)", () => {
 
     for (let i = 0; i < 3; i++) await expectSlotRefused(ALICE, BOT);
 
-    expect(charge).not.toHaveBeenCalled();
+    expect(charge).toHaveBeenCalledTimes(0);
   });
 
   it("a slot judged before a refused one keeps its charge", async () => {
@@ -773,7 +773,7 @@ describeSsh("the slot limiter (4.6)", () => {
 
     await expect(engine.useSecret(KEY, render())).resolves.toStrictEqual(RESULT);
 
-    expect(charge).not.toHaveBeenCalled();
+    expect(charge).toHaveBeenCalledTimes(0);
   });
 });
 

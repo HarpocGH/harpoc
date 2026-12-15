@@ -67,7 +67,7 @@ import { DB_CLOSE_GRACE_MS, identityCheckerFor } from "./db-adapters.js";
  * `socketTimeoutMS` stays the connection-level idle-read bound.
  * The SCRAM key derivation is outside every bound above: it runs on a worker
  * thread and cannot be cancelled. The driver is therefore patched
- * (`patches/mongodb@7.9.0.patch`) to refuse an iteration count above 100 000
+ * (`patches/mongodb@^7.9.0.patch`) to refuse an iteration count above 100 000
  * before it derives.
  */
 export class MongoAdapter implements DbCommandAdapter {

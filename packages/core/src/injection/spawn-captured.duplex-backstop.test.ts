@@ -5,6 +5,7 @@ import { Writable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import { vaultText } from "@harpoc/shared";
+import { allZero } from "@harpoc/test-utils";
 import { spawnDuplex } from "./spawn-captured.js";
 import { forceJobWrapperUnavailableForTests } from "./win32-job-wrapper.js";
 
@@ -66,7 +67,7 @@ describe("spawnDuplex — the settle's backstop", () => {
 
     expect(r.timed_out).toBe(true);
     expect(resolved).toBe(true);
-    expect(chunk.every((b) => b === 0)).toBe(true);
+    expect(allZero(chunk)).toBe(true);
   });
 
   it("the abort kills once", async () => {
@@ -109,7 +110,7 @@ describe("spawnDuplex — the write's callback", () => {
 
     (kept as (error?: Error | null) => void)();
     await pending;
-    expect(chunk.every((b) => b === 0)).toBe(true);
+    expect(allZero(chunk)).toBe(true);
 
     d.abort();
     await vi.advanceTimersByTimeAsync(2_000);

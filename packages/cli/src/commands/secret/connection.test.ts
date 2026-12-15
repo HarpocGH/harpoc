@@ -397,7 +397,7 @@ describe("secret connection command — each of the 10 input flags alone is a se
   it("--clear alone is a set, not a show: the emptied config is refused, nothing written", async () => {
     await expect(run(["secret://k", "--clear"])).rejects.toThrow("process.exit");
     expect(mockEngine.getConnectionConfig.mock.calls).toEqual([MERGE_READ]);
-    expect(mockEngine.setConnectionConfig).not.toHaveBeenCalled();
+    expect(mockEngine.setConnectionConfig).toHaveBeenCalledTimes(0);
     expect(spies.stdout()).toBe("");
     expect(spies.stderr()).toBe(
       "Error: [SCHEMA_VALIDATION_ERROR] <root>: connection config must set at least one of database, ssh, mail, git or http",

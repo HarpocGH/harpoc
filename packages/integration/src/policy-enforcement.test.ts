@@ -4,14 +4,9 @@ import { createApp } from "@harpoc/rest-api";
 import { startMcpHttpServer } from "@harpoc/mcp-server";
 import type { McpHttpServer } from "@harpoc/mcp-server";
 import { AuditEventType, ErrorCode, SecretType } from "@harpoc/shared";
-import {
-  createTestVault,
-  destroyTestVault,
-  nonReadAuditCount,
-  registerAgents,
-} from "./helpers/engine-factory.js";
+import { createTestVault, destroyTestVault, registerAgents } from "./helpers/engine-factory.js";
 import type { TestVault } from "./helpers/engine-factory.js";
-import { silenceAuditLines } from "@harpoc/test-utils";
+import { nonReadAuditCount, silenceAuditLines } from "@harpoc/test-utils";
 
 silenceAuditLines();
 

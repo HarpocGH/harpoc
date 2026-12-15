@@ -63,7 +63,7 @@ describe("policy grant --principal-type validation", () => {
     ).rejects.toThrow("process.exit");
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("Invalid principal type"));
-    expect(mockEngine.grantPolicy).not.toHaveBeenCalled();
+    expect(mockEngine.grantPolicy).toHaveBeenCalledTimes(0);
   });
 
   it.each(["agent", "tool", "project", "user"])("accepts principal type %s", async (type) => {
@@ -103,7 +103,7 @@ describe("policy grant --principal-type validation", () => {
       error: "INVALID_INPUT",
       message: "--expires must be a positive number of minutes",
     });
-    expect(mockEngine.grantPolicy).not.toHaveBeenCalled();
+    expect(mockEngine.grantPolicy).toHaveBeenCalledTimes(0);
   });
 
   it("--expires is parsed before the vault opens: a typo on a locked vault reports INVALID_INPUT", async () => {
@@ -129,7 +129,7 @@ describe("policy grant --principal-type validation", () => {
         error: "INVALID_INPUT",
         message: "--expires must be a positive number of minutes",
       });
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     } finally {
       vi.mocked(loadUnlockedEngine).mockReset();
       vi.mocked(loadUnlockedEngine).mockResolvedValue(mockEngine as never);
@@ -153,7 +153,7 @@ describe("policy grant --principal-type validation", () => {
       error: "INVALID_INPUT",
       message: 'Invalid principal type: "bogus". Valid: agent, tool, project, user',
     });
-    expect(mockEngine.grantPolicy).not.toHaveBeenCalled();
+    expect(mockEngine.grantPolicy).toHaveBeenCalledTimes(0);
   });
 
   it("an unknown permission is refused as an INVALID_INPUT envelope under --json", async () => {
@@ -173,7 +173,7 @@ describe("policy grant --principal-type validation", () => {
       error: "INVALID_INPUT",
       message: 'Invalid permission: "bogus". Valid: list, read, use, create, rotate, revoke, admin',
     });
-    expect(mockEngine.grantPolicy).not.toHaveBeenCalled();
+    expect(mockEngine.grantPolicy).toHaveBeenCalledTimes(0);
   });
 
   it("an unknown permission beside an invalid --principal-type reports the permission", async () => {
@@ -198,7 +198,7 @@ describe("policy grant --principal-type validation", () => {
         }),
       ],
     ]);
-    expect(mockEngine.grantPolicy).not.toHaveBeenCalled();
+    expect(mockEngine.grantPolicy).toHaveBeenCalledTimes(0);
   });
 });
 

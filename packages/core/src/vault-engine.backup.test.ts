@@ -362,7 +362,7 @@ describe("VaultEngine backups", () => {
       done(SCHEDULED),
     ]);
     expect(readdirSync(backups)).toEqual([]);
-    expect(takeVaultCopy).not.toHaveBeenCalled();
+    expect(takeVaultCopy).toHaveBeenCalledTimes(0);
   });
 
   // POSIX modes; the win32 arm below grants a delete.
@@ -384,7 +384,7 @@ describe("VaultEngine backups", () => {
         done(SCHEDULED),
       ]);
       expect(readdirSync(closed)).toEqual([]);
-      expect(takeVaultCopy).not.toHaveBeenCalled();
+      expect(takeVaultCopy).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -409,7 +409,7 @@ describe("VaultEngine backups", () => {
         done(SCHEDULED),
       ]);
       expect(readdirSync(closed)).toEqual([STALE]);
-      expect(takeVaultCopy).not.toHaveBeenCalled();
+      expect(takeVaultCopy).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -452,7 +452,7 @@ describe("VaultEngine backups", () => {
       done(SCHEDULED),
     ]);
     expect(readdirSync(shared)).toEqual([]);
-    expect(takeVaultCopy).not.toHaveBeenCalled();
+    expect(takeVaultCopy).toHaveBeenCalledTimes(0);
   });
 
   // A junction needs no privilege on win32; off win32 the same call makes a symbolic link.
@@ -468,14 +468,14 @@ describe("VaultEngine backups", () => {
     expect(err.message).toBe(
       `${LABEL}: the path is a symbolic link or junction, not a directory: ${link}`,
     );
-    expect(assertHeldDir).not.toHaveBeenCalled();
-    expect(assertOwnerOnlyDir).not.toHaveBeenCalled();
+    expect(assertHeldDir).toHaveBeenCalledTimes(0);
+    expect(assertOwnerOnlyDir).toHaveBeenCalledTimes(0);
     expect(backupRows(engine)).toEqual([
       failed(SCHEDULED, ErrorCode.INVALID_INPUT),
       done(SCHEDULED),
     ]);
     expect(readdirSync(backups)).toEqual([]);
-    expect(takeVaultCopy).not.toHaveBeenCalled();
+    expect(takeVaultCopy).toHaveBeenCalledTimes(0);
   });
 
   it("a run whose links lead, once the directories above are held, to a directory that is not closed is refused after the row", async () => {
@@ -491,7 +491,7 @@ describe("VaultEngine backups", () => {
       done(SCHEDULED),
     ]);
     expect(readdirSync(other)).toEqual([]);
-    expect(takeVaultCopy).not.toHaveBeenCalled();
+    expect(takeVaultCopy).toHaveBeenCalledTimes(0);
   });
 
   it("a directory that stops being closed while the directories above it are judged is refused after the row", async () => {
@@ -514,7 +514,7 @@ describe("VaultEngine backups", () => {
       done(SCHEDULED),
     ]);
     expect(readdirSync(backups)).toEqual([]);
-    expect(takeVaultCopy).not.toHaveBeenCalled();
+    expect(takeVaultCopy).toHaveBeenCalledTimes(0);
   });
 
   it.runIf(win32)(
@@ -610,7 +610,7 @@ describe("VaultEngine backups", () => {
     expect(backupRows(engine)).toEqual([]);
     expect(readdirSync(backups)).toEqual([]);
     expect(existsSync(attended)).toBe(false);
-    expect(takeVaultCopy).not.toHaveBeenCalled();
+    expect(takeVaultCopy).toHaveBeenCalledTimes(0);
   });
 
   it("a copy that fails leaves a failed row and no file", async () => {
@@ -750,7 +750,7 @@ describe("VaultEngine backups", () => {
 
     expect(backupRows(engine)).toEqual([]);
     expect(readdirSync(backups).sort()).toEqual(OLDER);
-    expect(takeVaultCopy).not.toHaveBeenCalled();
+    expect(takeVaultCopy).toHaveBeenCalledTimes(0);
   });
 
   it("a time that is no valid date, or whose year a copy's name cannot hold, is refused with no row", async () => {
@@ -765,7 +765,7 @@ describe("VaultEngine backups", () => {
 
     expect(backupRows(engine)).toEqual([]);
     expect(readdirSync(backups)).toEqual([]);
-    expect(takeVaultCopy).not.toHaveBeenCalled();
+    expect(takeVaultCopy).toHaveBeenCalledTimes(0);
   });
 
   it("a stale temporary file is removed by the next run", async () => {
@@ -813,7 +813,7 @@ describe("VaultEngine attended backups", () => {
     async () => {
       await attendedBesideCopies();
 
-      expect(assertOwnerOnlyDir).not.toHaveBeenCalled();
+      expect(assertOwnerOnlyDir).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -867,7 +867,7 @@ describe("VaultEngine attended backups", () => {
       );
       expect(backupRows(engine)).toEqual([failed(COMMAND, ErrorCode.INVALID_INPUT), done(COMMAND)]);
       expect(readdirSync(target)).toEqual([STALE]);
-      expect(takeVaultCopy).not.toHaveBeenCalled();
+      expect(takeVaultCopy).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -887,7 +887,7 @@ describe("VaultEngine attended backups", () => {
       expect(vi.mocked(assertOwnerOnlyDir).mock.calls).toEqual([[target, "backup"]]);
       expect(backupRows(engine)).toEqual([failed(COMMAND, ErrorCode.INVALID_INPUT), done(COMMAND)]);
       expect(readdirSync(target)).toEqual([STALE]);
-      expect(takeVaultCopy).not.toHaveBeenCalled();
+      expect(takeVaultCopy).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -909,7 +909,7 @@ describe("VaultEngine attended backups", () => {
       );
       expect(backupRows(engine)).toEqual([failed(COMMAND, ErrorCode.INVALID_INPUT), done(COMMAND)]);
       expect(readdirSync(target)).toEqual([]);
-      expect(takeVaultCopy).not.toHaveBeenCalled();
+      expect(takeVaultCopy).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -930,11 +930,11 @@ describe("VaultEngine attended backups", () => {
       expect(err.message).toBe(
         `backup: the path is a symbolic link or junction, not a directory: ${link}`,
       );
-      expect(isHeldPath).not.toHaveBeenCalled();
-      expect(assertOwnerOnlyDir).not.toHaveBeenCalled();
+      expect(isHeldPath).toHaveBeenCalledTimes(0);
+      expect(assertOwnerOnlyDir).toHaveBeenCalledTimes(0);
       expect(backupRows(engine)).toEqual([failed(COMMAND, ErrorCode.INVALID_INPUT), done(COMMAND)]);
       expect(readdirSync(real)).toEqual([]);
-      expect(takeVaultCopy).not.toHaveBeenCalled();
+      expect(takeVaultCopy).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -958,7 +958,7 @@ describe("VaultEngine attended backups", () => {
       expect(vi.mocked(assertOwnerOnlyDir).mock.calls).toEqual([[other, "backup"]]);
       expect(backupRows(engine)).toEqual([failed(COMMAND, ErrorCode.INVALID_INPUT), done(COMMAND)]);
       expect(readdirSync(other)).toEqual([]);
-      expect(takeVaultCopy).not.toHaveBeenCalled();
+      expect(takeVaultCopy).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -987,7 +987,7 @@ describe("VaultEngine attended backups", () => {
       );
       expect(backupRows(engine)).toEqual([failed(COMMAND, ErrorCode.INVALID_INPUT), done(COMMAND)]);
       expect(readdirSync(target)).toEqual([]);
-      expect(takeVaultCopy).not.toHaveBeenCalled();
+      expect(takeVaultCopy).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -1009,7 +1009,7 @@ describe("VaultEngine attended backups", () => {
       expect(backupRows(engine)).toEqual([failed(COMMAND, ErrorCode.INVALID_INPUT), done(COMMAND)]);
       expect(readdirSync(target)).toEqual([STALE]);
       expect(existsSync(file)).toBe(false);
-      expect(takeVaultCopy).not.toHaveBeenCalled();
+      expect(takeVaultCopy).toHaveBeenCalledTimes(0);
 
       chmodSync(target, 0o755);
 
@@ -1061,7 +1061,7 @@ describe("VaultEngine attended backups", () => {
       );
       expect(backupRows(engine)).toEqual([failed(COMMAND, ErrorCode.INVALID_INPUT), done(COMMAND)]);
       expect(readdirSync(shared)).toEqual([]);
-      expect(takeVaultCopy).not.toHaveBeenCalled();
+      expect(takeVaultCopy).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -1087,7 +1087,7 @@ describe("VaultEngine attended backups", () => {
     }
 
     expect(backupRows(engine)).toEqual([]);
-    expect(takeVaultCopy).not.toHaveBeenCalled();
+    expect(takeVaultCopy).toHaveBeenCalledTimes(0);
   });
 
   it("refuses a file that exists, with no row", async () => {
@@ -1099,7 +1099,7 @@ describe("VaultEngine attended backups", () => {
     expect(err.message).toBe(`backup: ${file} exists; a backup is written to a new file only`);
     expect(backupRows(engine)).toEqual([]);
     expect(readFileSync(file, "utf8")).toBe("taken");
-    expect(takeVaultCopy).not.toHaveBeenCalled();
+    expect(takeVaultCopy).toHaveBeenCalledTimes(0);
   });
 
   // Off win32 a directory that does not exist keeps the file system's answer; the win32 arm is below.

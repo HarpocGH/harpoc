@@ -48,7 +48,7 @@ describe("harpoc unlock-key status", () => {
       ["Enrolled     yes"],
       [`Enrolled at  ${ENROLLED_AT}`],
     ]);
-    expect(spies.errorSpy).not.toHaveBeenCalled();
+    expect(spies.errorSpy).toHaveBeenCalledTimes(0);
   });
 
   it("reports no enrolled key", async () => {
@@ -68,7 +68,7 @@ describe("harpoc unlock-key status", () => {
     await run(["--json"]);
 
     expect(spies.logSpy.mock.calls).toEqual([[JSON.stringify(status, null, 2)]]);
-    expect(spies.errorSpy).not.toHaveBeenCalled();
+    expect(spies.errorSpy).toHaveBeenCalledTimes(0);
   });
 
   it("a locked vault is VAULT_LOCKED through the --json envelope", async () => {
@@ -79,6 +79,6 @@ describe("harpoc unlock-key status", () => {
     expect(spies.errorSpy.mock.calls).toEqual([
       [JSON.stringify({ error: "VAULT_LOCKED", message: "Vault is locked" })],
     ]);
-    expect(mockEngine.unlockKeyStatus).not.toHaveBeenCalled();
+    expect(mockEngine.unlockKeyStatus).toHaveBeenCalledTimes(0);
   });
 });

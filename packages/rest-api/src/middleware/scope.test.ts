@@ -141,8 +141,8 @@ describe("recordScopeRefusal records a token-shaped path segment as <token>", ()
     const res = await createApp(engine as never).request(path, { method, headers: HEADERS });
 
     expect(res.status).toBe(403);
-    expect(engine.revokeToken).not.toHaveBeenCalled();
-    expect(engine.getSecretInfo).not.toHaveBeenCalled();
+    expect(engine.revokeToken).toHaveBeenCalledTimes(0);
+    expect(engine.getSecretInfo).toHaveBeenCalledTimes(0);
     expect(engine.auditScopeRefusal).toHaveBeenCalledTimes(1);
     expect(engine.auditScopeRefusal).toHaveBeenCalledWith(
       expect.anything(),

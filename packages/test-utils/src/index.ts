@@ -1,6 +1,7 @@
 export { expectVaultError } from "./expect-vault-error.js";
 export { expectAbsent } from "./expect-absent.js";
 export { allZero, copiesOf } from "./buffers.js";
+export { nonReadAuditCount, storeDbOf } from "./engine-store.js";
 export { gitEnv } from "./git-env.js";
 export { canon, keyNeedles } from "./key-needles.js";
 export type { Needle } from "./key-needles.js";
@@ -26,7 +27,8 @@ export {
 export type { SqlExecHandle } from "./constraint-drops.js";
 export { sqliteErrorCode } from "./sqlite-error-code.js";
 export { silenceAuditLines } from "./silence-audit-lines.js";
-export { silenceTokenlessWarning } from "./silence-tokenless-warning.js";
+export { silenceTokenlessWarning, TOKENLESS_WARNING } from "./silence-tokenless-warning.js";
+export { watchUnhandled } from "./watch-unhandled.js";
 export {
   connectInMemoryClient,
   connectModernInMemoryClient,

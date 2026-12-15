@@ -53,7 +53,7 @@ describe("spawnCaptured — network isolation seam", () => {
     });
     expect(r.exit_code).toBe(0);
     expect(r.isolation_mechanism).toBeUndefined();
-    expect(isolationMock).not.toHaveBeenCalled();
+    expect(isolationMock).toHaveBeenCalledTimes(0);
   });
 
   it("spawns the wrapped argv and reports the mechanism when the flag is set", async () => {
@@ -87,7 +87,7 @@ describe("spawnCaptured — network isolation seam", () => {
         networkIsolation: true,
       }),
     ).rejects.toMatchObject({ code: ErrorCode.NETWORK_ISOLATION_UNAVAILABLE });
-    expect(spawnMock).not.toHaveBeenCalled();
+    expect(spawnMock).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -111,7 +111,7 @@ describe("spawnCaptured — filesystem isolation seam", () => {
     expect(r.exit_code).toBe(0);
     expect(r.isolation_mechanism).toBeUndefined();
     expect(r.fs_isolation_mechanism).toBeUndefined();
-    expect(composerMock).not.toHaveBeenCalled();
+    expect(composerMock).toHaveBeenCalledTimes(0);
   });
 
   it("spawns the wrapped argv and reports the fs mechanism when fsIsolation is set", async () => {
@@ -189,6 +189,6 @@ describe("spawnCaptured — filesystem isolation seam", () => {
         fsIsolation: true,
       }),
     ).rejects.toMatchObject({ code: ErrorCode.FS_ISOLATION_UNAVAILABLE });
-    expect(spawnMock).not.toHaveBeenCalled();
+    expect(spawnMock).toHaveBeenCalledTimes(0);
   });
 });

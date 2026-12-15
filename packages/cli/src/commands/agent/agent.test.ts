@@ -229,8 +229,8 @@ describe("harpoc agent group", () => {
     it("refuses with no flag at all, before reading the agent", async () => {
       await expect(run(["update", "bot"])).rejects.toThrow("process.exit");
       expect(spies.stderr()).toContain("Nothing to update");
-      expect(mockEngine.getAgent).not.toHaveBeenCalled();
-      expect(mockEngine.updateAgent).not.toHaveBeenCalled();
+      expect(mockEngine.getAgent).toHaveBeenCalledTimes(0);
+      expect(mockEngine.updateAgent).toHaveBeenCalledTimes(0);
     });
 
     it("refuses --description together with --clear-description", async () => {
@@ -240,8 +240,8 @@ describe("harpoc agent group", () => {
       expect(spies.stderr()).toContain(
         "--description and --clear-description are mutually exclusive",
       );
-      expect(mockEngine.getAgent).not.toHaveBeenCalled();
-      expect(mockEngine.updateAgent).not.toHaveBeenCalled();
+      expect(mockEngine.getAgent).toHaveBeenCalledTimes(0);
+      expect(mockEngine.updateAgent).toHaveBeenCalledTimes(0);
     });
 
     it("refuses --owner together with --clear-owner", async () => {
@@ -249,8 +249,8 @@ describe("harpoc agent group", () => {
         "process.exit",
       );
       expect(spies.stderr()).toContain("--owner and --clear-owner are mutually exclusive");
-      expect(mockEngine.getAgent).not.toHaveBeenCalled();
-      expect(mockEngine.updateAgent).not.toHaveBeenCalled();
+      expect(mockEngine.getAgent).toHaveBeenCalledTimes(0);
+      expect(mockEngine.updateAgent).toHaveBeenCalledTimes(0);
     });
 
     it("prints the engine return verbatim under --json", async () => {
@@ -283,8 +283,8 @@ describe("harpoc agent group", () => {
           [JSON.stringify({ error: "INVALID_INPUT", message })],
         ]);
         expect(spies.exitSpy.mock.calls).toEqual([[1]]);
-        expect(mockEngine.getAgent).not.toHaveBeenCalled();
-        expect(mockEngine.updateAgent).not.toHaveBeenCalled();
+        expect(mockEngine.getAgent).toHaveBeenCalledTimes(0);
+        expect(mockEngine.updateAgent).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -373,12 +373,12 @@ describe("harpoc agent group", () => {
       mockPromptConfirm.mockResolvedValue(false);
       await run(["delete", "bot"]);
       expect(spies.stderr()).toContain("Aborted.");
-      expect(mockEngine.deleteAgent).not.toHaveBeenCalled();
+      expect(mockEngine.deleteAgent).toHaveBeenCalledTimes(0);
     });
 
     it("skips the prompt under --confirm", async () => {
       await run(["delete", "bot", "--confirm"]);
-      expect(mockPromptConfirm).not.toHaveBeenCalled();
+      expect(mockPromptConfirm).toHaveBeenCalledTimes(0);
       expect(mockEngine.deleteAgent).toHaveBeenCalledWith("bot", undefined);
       expect(spies.stderr()).toContain(
         "OK: Agent deleted (bot); 2 token(s) revoked, 3 grant(s) removed",
@@ -391,8 +391,8 @@ describe("harpoc agent group", () => {
       });
       await expect(run(["delete", "bot"])).rejects.toThrow("process.exit");
       expect(spies.stderr()).toContain("[AGENT_NOT_FOUND]");
-      expect(mockPromptConfirm).not.toHaveBeenCalled();
-      expect(mockEngine.deleteAgent).not.toHaveBeenCalled();
+      expect(mockPromptConfirm).toHaveBeenCalledTimes(0);
+      expect(mockEngine.deleteAgent).toHaveBeenCalledTimes(0);
     });
 
     it("prints the engine return verbatim under --json", async () => {
@@ -433,13 +433,13 @@ describe("harpoc agent group", () => {
         run(["permissions", "bot", "secret://k", "--permissions", "use", "--clear"]),
       ).rejects.toThrow("process.exit");
       expect(spies.stderr()).toContain("--permissions and --clear are mutually exclusive");
-      expect(mockEngine.setAgentPermissions).not.toHaveBeenCalled();
+      expect(mockEngine.setAgentPermissions).toHaveBeenCalledTimes(0);
     });
 
     it("refuses neither flag", async () => {
       await expect(run(["permissions", "bot", "secret://k"])).rejects.toThrow("process.exit");
       expect(spies.stderr()).toContain("one of --permissions or --clear is required");
-      expect(mockEngine.setAgentPermissions).not.toHaveBeenCalled();
+      expect(mockEngine.setAgentPermissions).toHaveBeenCalledTimes(0);
     });
 
     it("refuses --expires together with --clear", async () => {
@@ -447,7 +447,7 @@ describe("harpoc agent group", () => {
         run(["permissions", "bot", "secret://k", "--clear", "--expires", "60"]),
       ).rejects.toThrow("process.exit");
       expect(spies.stderr()).toContain("--expires cannot be combined with --clear");
-      expect(mockEngine.setAgentPermissions).not.toHaveBeenCalled();
+      expect(mockEngine.setAgentPermissions).toHaveBeenCalledTimes(0);
     });
 
     it("refuses an unknown permission before the engine", async () => {
@@ -455,7 +455,7 @@ describe("harpoc agent group", () => {
         run(["permissions", "bot", "secret://k", "--permissions", "sudo"]),
       ).rejects.toThrow("process.exit");
       expect(spies.stderr()).toContain('Invalid permission: "sudo"');
-      expect(mockEngine.setAgentPermissions).not.toHaveBeenCalled();
+      expect(mockEngine.setAgentPermissions).toHaveBeenCalledTimes(0);
     });
 
     it("maps --expires minutes onto an absolute timestamp", async () => {
@@ -473,7 +473,7 @@ describe("harpoc agent group", () => {
         run(["permissions", "bot", "secret://k", "--permissions", "use", "--expires", "0"]),
       ).rejects.toThrow("process.exit");
       expect(spies.stderr()).toContain("--expires must be a positive number of minutes");
-      expect(mockEngine.setAgentPermissions).not.toHaveBeenCalled();
+      expect(mockEngine.setAgentPermissions).toHaveBeenCalledTimes(0);
     });
 
     it("refuses a non-integer --expires as an INVALID_INPUT envelope under --json", async () => {
@@ -493,7 +493,7 @@ describe("harpoc agent group", () => {
         error: "INVALID_INPUT",
         message: "--expires must be a positive number of minutes",
       });
-      expect(mockEngine.setAgentPermissions).not.toHaveBeenCalled();
+      expect(mockEngine.setAgentPermissions).toHaveBeenCalledTimes(0);
     });
 
     it("--expires is parsed before the vault opens: a typo on a locked vault reports INVALID_INPUT", async () => {
@@ -517,7 +517,7 @@ describe("harpoc agent group", () => {
           error: "INVALID_INPUT",
           message: "--expires must be a positive number of minutes",
         });
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       } finally {
         vi.mocked(loadUnlockedEngine).mockReset();
         vi.mocked(loadUnlockedEngine).mockResolvedValue(mockEngine as never);
@@ -529,7 +529,7 @@ describe("harpoc agent group", () => {
         run(["permissions", "bot", "secret://k", "--permissions", "use", "--expires", ""]),
       ).rejects.toThrow("process.exit");
       expect(spies.stderr()).toContain("--expires must be a positive number of minutes");
-      expect(mockEngine.setAgentPermissions).not.toHaveBeenCalled();
+      expect(mockEngine.setAgentPermissions).toHaveBeenCalledTimes(0);
     });
 
     it("--permissions with --clear is refused as an INVALID_INPUT envelope under --json", async () => {
@@ -540,7 +540,7 @@ describe("harpoc agent group", () => {
         error: "INVALID_INPUT",
         message: "--permissions and --clear are mutually exclusive",
       });
-      expect(mockEngine.setAgentPermissions).not.toHaveBeenCalled();
+      expect(mockEngine.setAgentPermissions).toHaveBeenCalledTimes(0);
     });
 
     it("neither --permissions nor --clear is refused as an INVALID_INPUT envelope under --json", async () => {
@@ -551,7 +551,7 @@ describe("harpoc agent group", () => {
         error: "INVALID_INPUT",
         message: "one of --permissions or --clear is required (an empty cell is never written)",
       });
-      expect(mockEngine.setAgentPermissions).not.toHaveBeenCalled();
+      expect(mockEngine.setAgentPermissions).toHaveBeenCalledTimes(0);
     });
 
     it("--expires with --clear is refused as an INVALID_INPUT envelope under --json", async () => {
@@ -562,7 +562,7 @@ describe("harpoc agent group", () => {
         error: "INVALID_INPUT",
         message: "--expires cannot be combined with --clear",
       });
-      expect(mockEngine.setAgentPermissions).not.toHaveBeenCalled();
+      expect(mockEngine.setAgentPermissions).toHaveBeenCalledTimes(0);
     });
 
     it("an unknown permission is refused as an INVALID_INPUT envelope under --json", async () => {
@@ -574,7 +574,7 @@ describe("harpoc agent group", () => {
         message:
           'Invalid permission: "bogus". Valid: list, read, use, create, rotate, revoke, admin',
       });
-      expect(mockEngine.setAgentPermissions).not.toHaveBeenCalled();
+      expect(mockEngine.setAgentPermissions).toHaveBeenCalledTimes(0);
     });
 
     it("--permissions with --clear is refused before --expires, the permission names and resolveSecretId", async () => {
@@ -599,8 +599,8 @@ describe("harpoc agent group", () => {
           }),
         ],
       ]);
-      expect(resolveSecretId).not.toHaveBeenCalled();
-      expect(mockEngine.setAgentPermissions).not.toHaveBeenCalled();
+      expect(resolveSecretId).toHaveBeenCalledTimes(0);
+      expect(mockEngine.setAgentPermissions).toHaveBeenCalledTimes(0);
     });
 
     it("prints the note when the secret receives its first grant", async () => {

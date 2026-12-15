@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuditEventType, ErrorCode } from "@harpoc/shared";
-import { expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectVaultError } from "@harpoc/test-utils";
 import { generateRandomBytes } from "../crypto/random.js";
 import { SqliteStore } from "../storage/sqlite-store.js";
 import { expectUnwritten } from "../__fixtures__/unwritten-row.js";
@@ -40,7 +40,7 @@ describe("AuditLogger.seal", () => {
     logger.seal();
 
     const { chainKey } = logger as unknown as { chainKey: Uint8Array };
-    expect(chainKey.every((b) => b === 0)).toBe(true);
+    expect(allZero(chainKey)).toBe(true);
   });
 
   it("a second seal changes nothing", () => {

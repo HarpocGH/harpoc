@@ -19,7 +19,7 @@ import {
   RENDER_CONNECT_TIMEOUT_SEC,
   VaultError,
 } from "@harpoc/shared";
-import { expectAbsent } from "@harpoc/test-utils";
+import { allZero, expectAbsent } from "@harpoc/test-utils";
 import { agentSocketAccepts } from "./__fixtures__/agent-socket.js";
 import { serialized } from "./__fixtures__/serialized.js";
 import { ioError } from "../__fixtures__/files.js";
@@ -492,7 +492,7 @@ describe("runRender", () => {
     expect(entry?.data.equals(copy)).toBe(true);
     expect(entry?.mode).toBe(0o600);
     expect(child?.end).toHaveBeenCalledTimes(1);
-    expect(child?.abort).not.toHaveBeenCalled();
+    expect(child?.abort).toHaveBeenCalledTimes(0);
   });
 
   it("a writer that fails aborts the child", async () => {
@@ -505,7 +505,7 @@ describe("runRender", () => {
       spawn: BARE_SPAWN,
     });
     expect(child?.abort).toHaveBeenCalledTimes(1);
-    expect(child?.end).not.toHaveBeenCalled();
+    expect(child?.end).toHaveBeenCalledTimes(0);
   });
 
   it.each([
@@ -552,9 +552,9 @@ describe("runRender", () => {
         const run = await runRender(renderPlan(), control);
         expect(notSpawned(run).code).toBe(ErrorCode.VAULT_LOCKED);
         expect("spawn" in run).toBe(false);
-        expect(vi.mocked(spawnDuplex)).not.toHaveBeenCalled();
-        expect(start).not.toHaveBeenCalled();
-        expect(vi.mocked(mkdtempSync)).not.toHaveBeenCalled();
+        expect(vi.mocked(spawnDuplex)).toHaveBeenCalledTimes(0);
+        expect(start).toHaveBeenCalledTimes(0);
+        expect(vi.mocked(mkdtempSync)).toHaveBeenCalledTimes(0);
         expect(readdirSync(tempRoot)).toEqual([]);
       } finally {
         start.mockRestore();
@@ -587,7 +587,7 @@ describe("runRender", () => {
         release();
         const run = await running;
         expect(notSpawned(run).code).toBe(ErrorCode.VAULT_LOCKED);
-        expect(vi.mocked(spawnDuplex)).not.toHaveBeenCalled();
+        expect(vi.mocked(spawnDuplex)).toHaveBeenCalledTimes(0);
         expect(await agentSocketAccepts((started as EphemeralSshAgent).authSock)).toBe(false);
         expect(readdirSync(tempRoot)).toEqual([]);
       } finally {
@@ -610,7 +610,7 @@ describe("runRender", () => {
         spawn: BARE_SPAWN,
       });
       expect(child?.abort).toHaveBeenCalledTimes(1);
-      expect(child?.end).not.toHaveBeenCalled();
+      expect(child?.end).toHaveBeenCalledTimes(0);
       expect(child?.session.requests).toEqual([]);
     });
 
@@ -718,7 +718,7 @@ describe("runRender", () => {
     expect(left).toBe(false);
     child?.settle(KILLED);
     expect(await ending).toBe(broke);
-    expect(child?.end).not.toHaveBeenCalled();
+    expect(child?.end).toHaveBeenCalledTimes(0);
   });
 
   it("a consumer that throws is a protocol fault, not a timeout", async () => {
@@ -732,7 +732,7 @@ describe("runRender", () => {
       spawn: BARE_SPAWN,
     });
     expect(child?.abort).toHaveBeenCalledTimes(1);
-    expect(child?.end).not.toHaveBeenCalled();
+    expect(child?.end).toHaveBeenCalledTimes(0);
   });
 
   it("the seam's refusal", async () => {
@@ -758,7 +758,7 @@ describe("runRender", () => {
     const run = await runRender(renderPlan({ keyPem: "not a key" }), newControl().control);
     expect(notSpawned(run).code).toBe(ErrorCode.SSH_AGENT_FAILED);
     expect("spawn" in run).toBe(false);
-    expect(vi.mocked(spawnDuplex)).not.toHaveBeenCalled();
+    expect(vi.mocked(spawnDuplex)).toHaveBeenCalledTimes(0);
     expect(readdirSync(tempRoot)).toEqual([]);
   });
 
@@ -782,8 +782,8 @@ describe("runRender", () => {
     expect(error.code).toBe(ErrorCode.INVALID_SSH_CONFIG);
     expect(error.message).toBe(NAMES_REFUSED);
     expect("spawn" in run).toBe(false);
-    expect(vi.mocked(spawnDuplex)).not.toHaveBeenCalled();
-    expect(vi.mocked(mkdtempSync)).not.toHaveBeenCalled();
+    expect(vi.mocked(spawnDuplex)).toHaveBeenCalledTimes(0);
+    expect(vi.mocked(mkdtempSync)).toHaveBeenCalledTimes(0);
     expect(readdirSync(tempRoot)).toEqual([]);
   });
 
@@ -797,8 +797,8 @@ describe("runRender", () => {
     expect(error.code).toBe(ErrorCode.VAULT_CORRUPTED);
     expect(error.message).toBe(HOST_KEY_UNREAD);
     expect("spawn" in run).toBe(false);
-    expect(vi.mocked(spawnDuplex)).not.toHaveBeenCalled();
-    expect(vi.mocked(mkdtempSync)).not.toHaveBeenCalled();
+    expect(vi.mocked(spawnDuplex)).toHaveBeenCalledTimes(0);
+    expect(vi.mocked(mkdtempSync)).toHaveBeenCalledTimes(0);
     expect(readdirSync(tempRoot)).toEqual([]);
   });
 
@@ -818,7 +818,7 @@ describe("runRender", () => {
       expect(error.code).toBe(ErrorCode.FILE_IO_ERROR);
       expect(error.message).toBe(TEMP_FILE_UNPREPARED);
       expect("spawn" in run).toBe(false);
-      expect(vi.mocked(spawnDuplex)).not.toHaveBeenCalled();
+      expect(vi.mocked(spawnDuplex)).toHaveBeenCalledTimes(0);
       expect(readdirSync(tempRoot)).toEqual([]);
     },
   );
@@ -838,7 +838,7 @@ describe("runRender", () => {
     expect(error.code).toBe(ErrorCode.FILE_IO_ERROR);
     expect(error.message).toBe(PATH_UNREADABLE);
     expect("spawn" in run).toBe(false);
-    expect(vi.mocked(spawnDuplex)).not.toHaveBeenCalled();
+    expect(vi.mocked(spawnDuplex)).toHaveBeenCalledTimes(0);
     expect(readdirSync(percent)).toEqual([]);
     expect(readdirSync(tempRoot)).toEqual(["a%b"]);
   });
@@ -951,7 +951,7 @@ describe("runRender", () => {
       arm(seal);
       const plan = renderPlan(overrides);
       await Promise.allSettled([runRender(plan, control)]);
-      expect(plan.content.every((b) => b === 0)).toBe(true);
+      expect(allZero(plan.content)).toBe(true);
       expect(plan.redact.length).toBe(0);
     },
   );
@@ -963,7 +963,7 @@ describe("runRender", () => {
     const plan = renderPlan();
     const run = await runRender(plan, control);
     expect(notSpawned(run).code).toBe(ErrorCode.VAULT_LOCKED);
-    expect(plan.content.every((b) => b === 0)).toBe(true);
+    expect(allZero(plan.content)).toBe(true);
     expect(plan.redact.length).toBe(0);
   });
 

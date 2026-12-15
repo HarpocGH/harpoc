@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, vi } from "vitest";
 import type { Mock } from "vitest";
@@ -12,7 +13,7 @@ type SpawnCall = Parameters<typeof spawnCaptured>;
 type Model = "outside a daemon" | "in a daemon";
 
 const WIN32 = process.platform === "win32";
-const NO_PATHS: DaemonPaths = { protectedDirs: [], protectedFiles: [] };
+export const NO_PATHS: DaemonPaths = { protectedDirs: [], protectedFiles: [] };
 
 export const HEAD_REF = "ref: refs/heads/main\n";
 
@@ -28,6 +29,8 @@ export const OK_STEP: SpawnCapturedResult = {
   spawn_failed: false,
   redacted: false,
 };
+
+export const FAILED_STEP: SpawnCapturedResult = { ...OK_STEP, exit_code: 1 };
 
 export const FORCED = [
   "-c",
@@ -90,6 +93,14 @@ export function calls(spawnMock: Mock): SpawnCall[] {
   return spawnMock.mock.calls as SpawnCall[];
 }
 
+/** The failed `secret.use` row of the git context on `secret-1`, `detail` after its `context`. */
+export const failedGitRow = (detail: Record<string, unknown>) => ({
+  eventType: "secret.use",
+  secretId: "secret-1",
+  detail: { context: "git", ...detail },
+  success: false,
+});
+
 /** `run` with `values` set in the process's environment, the earlier values put back after it. */
 export async function withProcessEnv<T>(
   values: Record<string, string>,
@@ -113,6 +124,27 @@ export function repository(dir: string): string {
   mkdirSync(join(dir, ".git", "refs"));
   writeFileSync(join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
   return dir;
+}
+
+/** `dir` with a git directory's shape: `HEAD`, `objects`, `refs`. */
+export function gitDirectoryAt(dir: string): string {
+  mkdirSync(join(dir, "objects"), { recursive: true });
+  mkdirSync(join(dir, "refs"));
+  writeFileSync(join(dir, "HEAD"), HEAD_REF);
+  return dir;
+}
+
+/** Whether the temporary directory's file system takes a name that is no UTF-8, probed in a directory whose name begins with `prefix`. */
+export function takesNonUtf8Name(prefix: string): boolean {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  try {
+    writeFileSync(Buffer.concat([Buffer.from(join(dir, "e")), Buffer.from([0xff])]), "");
+    return true;
+  } catch {
+    return false;
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
 }
 
 /** A link at `at` whose target is gone: a junction on win32, which needs no privilege. */
@@ -171,6 +203,53 @@ export function advance(
   const head = commit(seed, n);
   run(seed, "push", "-q", bare, "HEAD:refs/heads/main");
   return head;
+}
+
+/**
+ * A describe's remotes: `commit` writes `n` to `top.txt` and `sub/s.txt` in `dir` and answers the
+ * commit's id; `remote` makes the next bare repository the listener serves under `srv()`, its
+ * `main` the first commit of a seed under `root()`.
+ */
+export function servedRemotes(
+  run: (cwd: string, ...args: string[]) => string,
+  root: () => string,
+  srv: () => string,
+): {
+  commit: (dir: string, n: string) => string;
+  remote: () => { name: string; bare: string; seed: string };
+} {
+  let remotes = 0;
+  function commit(dir: string, n: string): string {
+    mkdirSync(join(dir, "sub"), { recursive: true });
+    writeFileSync(join(dir, "top.txt"), `${n}\n`);
+    writeFileSync(join(dir, "sub", "s.txt"), `${n}\n`);
+    run(dir, "add", "top.txt", "sub/s.txt");
+    run(dir, "commit", "-q", "-m", `c${n}`);
+    return oid(run, dir, "HEAD");
+  }
+  function remote(): { name: string; bare: string; seed: string } {
+    remotes += 1;
+    const name = `repo-${String(remotes)}.git`;
+    const seed = join(root(), "seed");
+    run(root(), "init", "-q", "-b", "main", seed);
+    commit(seed, "1");
+    const bare = join(srv(), name);
+    run(root(), "clone", "-q", "--bare", seed, bare);
+    return { name, bare, seed };
+  }
+  return { commit, remote };
+}
+
+/** A describe's `commit`: a commit in `dir` that writes `n` to `file`, `top.txt` unless given; its id. */
+export function fileCommits(
+  run: (cwd: string, ...args: string[]) => string,
+): (dir: string, n: string, file?: string) => string {
+  return (dir, n, file = "top.txt") => {
+    writeFileSync(join(dir, file), `${n}\n`);
+    run(dir, "add", file);
+    run(dir, "commit", "-q", "-m", `c${n}`);
+    return run(dir, "rev-parse", "HEAD").trim();
+  };
 }
 
 export const url = (port: number, name: string) => `http://127.0.0.1:${String(port)}/${name}`;

@@ -87,8 +87,8 @@ describe("oauth status / refresh — token path", () => {
     await expect(run(["refresh", "secret://gh", "--token", "jwt-value"])).rejects.toThrow(
       "process.exit",
     );
-    expect(mockEngine.refreshOAuthToken).not.toHaveBeenCalled();
-    expect(resolveSecretId).not.toHaveBeenCalled();
+    expect(mockEngine.refreshOAuthToken).toHaveBeenCalledTimes(0);
+    expect(resolveSecretId).toHaveBeenCalledTimes(0);
 
     await run(["status", "secret://gh"]);
     expect(mockEngine.getOAuthTokenStatus).toHaveBeenLastCalledWith(

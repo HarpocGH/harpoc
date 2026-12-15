@@ -166,7 +166,7 @@ describe("the refusal budget — checked after authentication, charged by every 
     expect(withPlaceholder.status).toBe(429);
     expect(JSON.parse(withPlaceholder.body)).toEqual(SPENT);
     expect(upstream.seen).toHaveLength(0);
-    expect(double.resolveForProxy).not.toHaveBeenCalled();
+    expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
     expect(double.auditProxyRefusal).toHaveBeenCalledTimes(1);
   });
 
@@ -199,7 +199,7 @@ describe("the refusal budget — checked after authentication, charged by every 
     expect(answer.startsWith("HTTP/1.1 429 ")).toBe(true);
     expect(answer).toContain(JSON.stringify(SPENT));
     expect(upstream.seen).toHaveLength(0);
-    expect(double.resolveForProxy).not.toHaveBeenCalled();
+    expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
   });
 
   it("unknown handles spend the budget", async () => {
@@ -233,7 +233,7 @@ describe("the refusal budget — checked after authentication, charged by every 
     expect(JSON.parse(reply.body)).toMatchObject({ error: ErrorCode.SSH_BOOTSTRAP_IN_FLIGHT });
     expect(charge).toHaveBeenCalledTimes(1);
     expect(charge).toHaveBeenCalledWith(KEY);
-    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
   });
 
   it("the three new refusals each charge", async () => {
@@ -306,7 +306,7 @@ describe("the refusal budget — checked after authentication, charged by every 
 
     expect(statuses).toEqual([status, status, status, status]);
     expect(further.status).toBe(200);
-    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
   });
 
   it("another principal is served while one is spent", async () => {

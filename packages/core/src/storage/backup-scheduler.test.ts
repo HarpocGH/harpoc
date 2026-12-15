@@ -148,7 +148,7 @@ describe("BackupScheduler", () => {
       at: new Date(T0),
     });
     expect(started.isRunning).toBe(true);
-    expect(onError).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(0);
   });
 
   it("a start beside a fresh copy waits", async () => {
@@ -156,7 +156,7 @@ describe("BackupScheduler", () => {
     startScheduler();
 
     await vi.advanceTimersByTimeAsync(50 * MINUTE_MS - 1);
-    expect(backup).not.toHaveBeenCalled();
+    expect(backup).toHaveBeenCalledTimes(0);
     await vi.advanceTimersByTimeAsync(1);
     expect(backup).toHaveBeenCalledTimes(1);
   });
@@ -186,7 +186,7 @@ describe("BackupScheduler", () => {
     startScheduler();
 
     await vi.advanceTimersByTimeAsync(50 * MINUTE_MS - 1);
-    expect(backup).not.toHaveBeenCalled();
+    expect(backup).toHaveBeenCalledTimes(0);
     await vi.advanceTimersByTimeAsync(1);
     expect(backup).toHaveBeenCalledTimes(1);
   });
@@ -224,13 +224,13 @@ describe("BackupScheduler", () => {
     startScheduler();
 
     await vi.advanceTimersByTimeAsync(30 * MINUTE_MS - 1);
-    expect(backup).not.toHaveBeenCalled();
+    expect(backup).toHaveBeenCalledTimes(0);
     await vi.advanceTimersByTimeAsync(1);
     expect(backup).toHaveBeenCalledTimes(1);
     expect(backup.mock.calls[0]?.[1].at).toEqual(new Date(T0 + HOUR_MS + 1_000));
     await vi.advanceTimersByTimeAsync(10_000);
     expect(readdirSync(dir)).toContain(copyAt(T0 + HOUR_MS + 1_000));
-    expect(onError).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(0);
 
     await vi.advanceTimersByTimeAsync(HOUR_MS - 10_000 - 1);
     expect(backup).toHaveBeenCalledTimes(1);
@@ -250,7 +250,7 @@ describe("BackupScheduler", () => {
       new Date(T0 + 2 * HOUR_MS + 1_000),
       new Date(T0 + 3 * HOUR_MS + 1_000),
     ]);
-    expect(onError).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(0);
   });
 
   it("the next run is one interval after the last one's start", async () => {
@@ -322,7 +322,7 @@ describe("BackupScheduler", () => {
     await vi.advanceTimersByTimeAsync(150 * MINUTE_MS);
     expect(backup).toHaveBeenCalledTimes(1);
     expect(run.signal.aborted).toBe(false);
-    expect(onError).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(0);
     expect(started.isRunning).toBe(true);
 
     run.finish();
@@ -358,7 +358,7 @@ describe("BackupScheduler", () => {
     run.fail(new VaultError(ErrorCode.DATABASE_ERROR, "backup did not finish"));
     await stopping;
     expect(vi.getTimerCount()).toBe(0);
-    expect(onError).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(0);
     expect(backup).toHaveBeenCalledTimes(1);
   });
 
@@ -387,7 +387,7 @@ describe("BackupScheduler", () => {
     expect(vi.getTimerCount()).toBe(0);
     expect(started.isRunning).toBe(false);
     await vi.advanceTimersByTimeAsync(DAY_MS);
-    expect(backup).not.toHaveBeenCalled();
+    expect(backup).toHaveBeenCalledTimes(0);
   });
 
   it("an onError that throws stops nothing", async () => {
@@ -414,10 +414,10 @@ describe("BackupScheduler", () => {
 
     expect(readdirSync(dir).sort()).toEqual([copy, "notes.txt"]);
     await vi.advanceTimersByTimeAsync(50 * MINUTE_MS - 1);
-    expect(backup).not.toHaveBeenCalled();
+    expect(backup).toHaveBeenCalledTimes(0);
     await vi.advanceTimersByTimeAsync(1);
     expect(backup).toHaveBeenCalledTimes(1);
-    expect(onError).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(0);
   });
 
   it("a sweep that fails is reported and the schedule goes on", async () => {
@@ -431,7 +431,7 @@ describe("BackupScheduler", () => {
     expectReadFailure(onError.mock.calls[0]?.[0], errno);
     expect(started.isRunning).toBe(true);
     await vi.advanceTimersByTimeAsync(50 * MINUTE_MS - 1);
-    expect(backup).not.toHaveBeenCalled();
+    expect(backup).toHaveBeenCalledTimes(0);
     await vi.advanceTimersByTimeAsync(1);
     expect(backup).toHaveBeenCalledTimes(1);
   });

@@ -6,7 +6,7 @@ import type { CallerContext } from "@harpoc/shared";
 import { AuditEventType, ErrorCode, SecretType } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
-import { registerAgents } from "./__fixtures__/engine-seams.js";
+import { makeProjectSecret, registerAgents } from "./__fixtures__/engine-seams.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -45,17 +45,6 @@ function agent(id: string, project?: string): CallerContext {
   return caller;
 }
 
-async function makeSecret(name: string, project?: string, expiresAt?: number): Promise<string> {
-  await engine.createSecret({
-    name,
-    type: SecretType.API_KEY,
-    project,
-    value: new Uint8Array(VALUE),
-    expiresAt,
-  });
-  return engine.resolveSecretId(project ? `secret://${project}/${name}` : `secret://${name}`);
-}
-
 // ---------------------------------------------------------------------------
 // The six credential-lifecycle success rows carry secret_id
 // ---------------------------------------------------------------------------
@@ -66,7 +55,7 @@ describe("lifecycle success rows are addressable by secret_id", () => {
     const pendingId = await engine.resolveSecretId("secret://pending-key");
     await engine.setSecretValue("secret://pending-key", new Uint8Array(VALUE));
 
-    const id = await makeSecret("lifecycle");
+    const id = await makeProjectSecret(engine, VALUE, "lifecycle");
     await engine.getSecretInfo("secret://lifecycle");
     await engine.getSecretValue("secret://lifecycle");
     await engine.rotateSecret("secret://lifecycle", new Uint8Array(Buffer.from("rotated")));
@@ -90,7 +79,7 @@ describe("lifecycle success rows are addressable by secret_id", () => {
   });
 
   it("stamps secret_id on a denial row once the handle resolved", async () => {
-    const id = await makeSecret("denied-read");
+    const id = await makeProjectSecret(engine, VALUE, "denied-read");
     await engine.revokeSecret("secret://denied-read");
 
     await expect(engine.getSecretValue("secret://denied-read")).rejects.toMatchObject({
@@ -132,7 +121,7 @@ describe("lifecycle success rows are addressable by secret_id", () => {
   });
 
   it("a failed re-revoke on the trusted path carries the secret's id, so a per-secret read returns it", async () => {
-    const id = await makeSecret("re-revoke");
+    const id = await makeProjectSecret(engine, VALUE, "re-revoke");
     await engine.revokeSecret("secret://re-revoke");
     await expectVaultError(
       () => engine.revokeSecret("secret://re-revoke"),
@@ -150,7 +139,7 @@ describe("lifecycle success rows are addressable by secret_id", () => {
   });
 
   it("a failed re-revoke by a revoke-granted caller carries the secret's id and the caller", async () => {
-    const id = await makeSecret("re-revoke-granted");
+    const id = await makeProjectSecret(engine, VALUE, "re-revoke-granted");
     registerAgents(engine, "revoker");
     engine.grantPolicy(
       { secretId: id, principalType: "agent", principalId: "revoker", permissions: ["revoke"] },
@@ -171,9 +160,9 @@ describe("lifecycle success rows are addressable by secret_id", () => {
   });
 
   it("control: a revoked-then-recreated name revokes the new secret, and a further revoke is ambiguous and audits without an id", async () => {
-    const oldId = await makeSecret("recreated");
+    const oldId = await makeProjectSecret(engine, VALUE, "recreated");
     await engine.revokeSecret("secret://recreated");
-    const newId = await makeSecret("recreated");
+    const newId = await makeProjectSecret(engine, VALUE, "recreated");
     await engine.revokeSecret("secret://recreated");
     await expectVaultError(
       () => engine.revokeSecret("secret://recreated"),
@@ -263,7 +252,7 @@ describe("audit visibility scope", () => {
       ["api-key", undefined],
       ["billing", "finance"],
     ] as [string, string | undefined][]) {
-      const id = await makeSecret(name, project);
+      const id = await makeProjectSecret(engine, VALUE, name, project);
       registerAgents(engine, `reader-${name}`);
       engine.grantPolicy(
         {
@@ -357,7 +346,7 @@ describe("audit visibility scope", () => {
 
 describe("audit chain sanity", () => {
   it("the audit chain stays valid across the attributed and scoped rows", async () => {
-    await makeSecret("chain-check");
+    await makeProjectSecret(engine, VALUE, "chain-check");
     await engine.getSecretInfo("secret://chain-check");
     await engine.revokeSecret("secret://chain-check");
     const report = engine.verifyAuditChain();

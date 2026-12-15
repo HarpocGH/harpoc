@@ -42,7 +42,7 @@ describe("sweepDescendants", () => {
       killed: 0,
       failed: false,
     });
-    expect(d.killPid).not.toHaveBeenCalled();
+    expect(d.killPid).toHaveBeenCalledTimes(0);
   });
 
   // pid reuse, the other side: an orphan of an EARLIER holder of the child's
@@ -54,7 +54,7 @@ describe("sweepDescendants", () => {
       killed: 0,
       failed: false,
     });
-    expect(d.killPid).not.toHaveBeenCalled();
+    expect(d.killPid).toHaveBeenCalledTimes(0);
   });
 
   it("asks for the child's own pid", async () => {
@@ -71,7 +71,7 @@ describe("sweepDescendants", () => {
       killed: 0,
       failed: true,
     });
-    expect(d.killPid).not.toHaveBeenCalled();
+    expect(d.killPid).toHaveBeenCalledTimes(0);
   });
 
   it("a kill that fails does not stop the remaining kills", async () => {
@@ -109,7 +109,7 @@ describe("sweepDescendants", () => {
 
     release([{ pid: 11, createdAtMs: EXITED_AT - 10 }]);
     await new Promise((r) => setTimeout(r, 50));
-    expect(d.killPid).not.toHaveBeenCalled();
+    expect(d.killPid).toHaveBeenCalledTimes(0);
   });
 
   it("stops the kill loop once the bound expires", async () => {
@@ -168,7 +168,7 @@ describe("sweepDescendants", () => {
         killed: 0,
         failed: true,
       });
-      expect(d.listDescendants).not.toHaveBeenCalled();
+      expect(d.listDescendants).toHaveBeenCalledTimes(0);
     },
   );
 });

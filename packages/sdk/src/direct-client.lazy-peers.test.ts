@@ -204,7 +204,7 @@ describe("DirectClient", () => {
         code: ErrorCode.INVALID_INPUT,
         message: "DirectClient is closed",
       });
-      expect(build).not.toHaveBeenCalled();
+      expect(build).toHaveBeenCalledTimes(0);
     });
 
     // RED without loadCertManager's post-await check: the build resolves after
@@ -251,7 +251,7 @@ describe("DirectClient", () => {
         code: ErrorCode.INVALID_INPUT,
         message: "DirectClient is closed",
       });
-      expect(build).not.toHaveBeenCalled();
+      expect(build).toHaveBeenCalledTimes(0);
     });
 
     // RED without the post-load re-check: the loader's own checks run before it
@@ -285,7 +285,7 @@ describe("DirectClient", () => {
           code: ErrorCode.INVALID_INPUT,
           message: "DirectClient is closed",
         });
-        expect(manager[name]).not.toHaveBeenCalled();
+        expect(manager[name]).toHaveBeenCalledTimes(0);
       });
     });
 
@@ -319,7 +319,7 @@ describe("DirectClient", () => {
           code: ErrorCode.INVALID_INPUT,
           message: "DirectClient is closed",
         });
-        expect(certManager[name]).not.toHaveBeenCalled();
+        expect(certManager[name]).toHaveBeenCalledTimes(0);
       });
     });
 

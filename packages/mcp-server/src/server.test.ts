@@ -7,6 +7,7 @@ import {
   inMemoryClientFor,
   invokeHandler,
   silenceTokenlessWarning,
+  TOKENLESS_WARNING,
 } from "@harpoc/test-utils";
 import type { VaultEngine } from "@harpoc/core";
 import { ErrorCode, VaultError } from "@harpoc/shared";
@@ -82,8 +83,7 @@ describe("createMcpServer", () => {
       const server = createMcpServer({ engine, allowTokenless: true });
       expect(server).toBeDefined();
       const written = stderrSpy.mock.calls.map((c) => String(c[0])).join("");
-      expect(written).toContain("WARNING");
-      expect(written).toContain("unrestricted");
+      expect(written).toBe(TOKENLESS_WARNING);
     } finally {
       stderrSpy.mockRestore();
     }
@@ -130,7 +130,7 @@ describe("createMcpServer", () => {
       launchToken: "valid.jwt.token",
       accessInterface: "mcp-http",
     });
-    expect(engine.auditServerStart).not.toHaveBeenCalled();
+    expect(engine.auditServerStart).toHaveBeenCalledTimes(0);
   });
 
   it("fails closed when the token-bearing row cannot be written — no server", () => {
@@ -270,8 +270,8 @@ describe("createMcpServer", () => {
       expect.objectContaining({ code: ErrorCode.VAULT_LOCKED }),
     );
 
-    expect(http.auditServerStart).not.toHaveBeenCalled();
-    expect(locked.auditServerStart).not.toHaveBeenCalled();
+    expect(http.auditServerStart).toHaveBeenCalledTimes(0);
+    expect(locked.auditServerStart).toHaveBeenCalledTimes(0);
   });
 
   it("registers all 9 tools", async () => {
@@ -348,7 +348,7 @@ describe("createMcpServer — launch-token revocation wiring", () => {
     const engine = mockEngine({ isTokenRevoked });
     createMcpServer({ engine, launchToken: "jwt" });
     expect(engine.verifyToken).toHaveBeenCalledExactlyOnceWith("jwt");
-    expect(isTokenRevoked).not.toHaveBeenCalled();
+    expect(isTokenRevoked).toHaveBeenCalledTimes(0);
   });
 
   it("a revoked launch token cannot call a tool on the running server", async () => {
@@ -380,7 +380,7 @@ describe("createMcpServer — launch-token revocation wiring", () => {
     } finally {
       stderrSpy.mockRestore();
     }
-    expect(isTokenRevoked).not.toHaveBeenCalled();
+    expect(isTokenRevoked).toHaveBeenCalledTimes(0);
   });
 });
 

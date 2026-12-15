@@ -116,7 +116,7 @@ describe("requireFsIsolation", () => {
       expectFsIsolationUnavailable(err, "setpriv not found");
       return true;
     });
-    expect(runProbe).not.toHaveBeenCalled();
+    expect(runProbe).toHaveBeenCalledTimes(0);
   });
 
   it("refuses on linux when the Landlock capability probe fails and no bwrap is pinned", async () => {
@@ -216,7 +216,7 @@ describe("requireFsIsolation", () => {
       expectFsIsolationUnavailable(err, "setpriv not found in /usr/bin or /bin; bwrap not found");
       return true;
     });
-    expect(runProbe).not.toHaveBeenCalled();
+    expect(runProbe).toHaveBeenCalledTimes(0);
   });
 
   it("wraps with sandbox-exec -p <deny-write profile> on darwin (profile byte-exact)", async () => {
@@ -274,8 +274,8 @@ describe("requireFsIsolation", () => {
       expectFsIsolationUnavailable(err, "unsupported platform: win32");
       return true;
     });
-    expect(probeBinary).not.toHaveBeenCalled();
-    expect(runProbe).not.toHaveBeenCalled();
+    expect(probeBinary).toHaveBeenCalledTimes(0);
+    expect(runProbe).toHaveBeenCalledTimes(0);
   });
 
   it("probes exactly once across concurrent and sequential calls (cached)", async () => {
@@ -369,8 +369,8 @@ describe("requireFsIsolation", () => {
       expectFsIsolationUnavailable(err, "forced everywhere");
       return true;
     });
-    expect(probeBinary).not.toHaveBeenCalled();
-    expect(runProbe).not.toHaveBeenCalled();
+    expect(probeBinary).toHaveBeenCalledTimes(0);
+    expect(runProbe).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -439,8 +439,8 @@ describe("requireCombinedIsolation", () => {
       expectFsIsolationUnavailable(err, "unsupported platform: win32");
       return true;
     });
-    expect(probeBinary).not.toHaveBeenCalled();
-    expect(runProbe).not.toHaveBeenCalled();
+    expect(probeBinary).toHaveBeenCalledTimes(0);
+    expect(runProbe).toHaveBeenCalledTimes(0);
   });
 
   it("resolves ONE bwrap wrapper on linux (exact argv, payload last) — the composer's form when the primaries do not both resolve", async () => {
@@ -484,7 +484,7 @@ describe("requireCombinedIsolation", () => {
       expectFsIsolationUnavailable(err, "bwrap not found in /usr/bin or /bin");
       return true;
     });
-    expect(runProbe).not.toHaveBeenCalled();
+    expect(runProbe).toHaveBeenCalledTimes(0);
     expect(probeBinary.mock.calls.map((c) => c[0])).not.toContain("/usr/bin/setpriv");
     expect(probeBinary.mock.calls.map((c) => c[0])).not.toContain("/usr/bin/unshare");
     resetFsIsolationProbeForTests();
@@ -589,8 +589,8 @@ describe("requireCombinedIsolation", () => {
         return true;
       },
     );
-    expect(probeBinary).not.toHaveBeenCalled();
-    expect(runProbe).not.toHaveBeenCalled();
+    expect(probeBinary).toHaveBeenCalledTimes(0);
+    expect(runProbe).toHaveBeenCalledTimes(0);
     forceFsIsolationUnavailableForTests(null);
     const wrap = await requireCombinedIsolation("/usr/bin/tool", [], seams);
     expect(wrap.mechanism).toBe("sandbox-exec");

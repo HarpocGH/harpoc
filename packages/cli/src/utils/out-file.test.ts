@@ -70,7 +70,7 @@ describe.each(["token", "unlock key", "anchor"] as const)("assertNewOutFile — 
     expect(await refusal(join(dir, "missing-too", "name"), noun)).toBe(
       `--out: no such directory: ${join(dir, "missing-too")}`,
     );
-    expect(vi.mocked(lstatSync)).not.toHaveBeenCalled();
+    expect(vi.mocked(lstatSync)).toHaveBeenCalledTimes(0);
   });
 
   it("refuses a path it cannot check, naming the path and never the errno's text", async () => {

@@ -8,8 +8,9 @@ import type {
   Permission,
   TokenPrincipalType,
 } from "@harpoc/shared";
-import { callerFromToken, ErrorCode, SecretType } from "@harpoc/shared";
+import { callerFromToken, ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
+import { makeApiKey } from "./__fixtures__/engine-seams.js";
 import { VaultEngine } from "./vault-engine.js";
 
 /**
@@ -39,15 +40,6 @@ function callerFor(
 ): CallerContext {
   const jwt = engine.createToken(subject, scope, 60_000, { principalType });
   return callerFromToken(engine.verifyToken(jwt), "rest");
-}
-
-async function makeSecret(name: string): Promise<string> {
-  await engine.createSecret({
-    name,
-    type: SecretType.API_KEY,
-    value: new Uint8Array(Buffer.from("v", "utf8")),
-  });
-  return engine.resolveSecretId(`secret://${name}`);
 }
 
 function oauthConfig(): OAuthProviderConfig {
@@ -85,7 +77,7 @@ describe("admin-user exemption", () => {
   let secretId: string;
 
   beforeEach(async () => {
-    secretId = await makeSecret("gated-key");
+    secretId = await makeApiKey(engine, "gated-key");
     engine.registerAgent({ name: "cell-agent" });
     // Gate the secret through the trusted path — the caller-less flip the
     // exemption's self-grant alternative could not cover.

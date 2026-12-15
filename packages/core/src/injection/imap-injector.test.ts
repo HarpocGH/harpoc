@@ -221,7 +221,7 @@ describe("ImapInjector — an IPv6 literal host is refused before the allowlist"
         "host must be a hostname or an IPv4 address, with an optional :<port>",
       );
       expect(calls).toEqual([]);
-      expect(vi.mocked(validateHostPort)).not.toHaveBeenCalled();
+      expect(vi.mocked(validateHostPort)).toHaveBeenCalledTimes(0);
     },
   );
 });

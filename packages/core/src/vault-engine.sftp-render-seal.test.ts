@@ -218,7 +218,7 @@ describeSsh("a seal under a render", () => {
       await expectVaultError(() => engine.useSecret(KEY, RENDER, ALICE), ErrorCode.VAULT_LOCKED);
 
       expect(nonReadAuditCount(engine)).toBe(count);
-      expect(decrypt).not.toHaveBeenCalled();
+      expect(decrypt).toHaveBeenCalledTimes(0);
       expect(internals(engine).renderHolds.size).toBe(0);
       await engine.unlock("password");
       installRenderSeam(engine);

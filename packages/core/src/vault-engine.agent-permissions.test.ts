@@ -3,12 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallerContext } from "@harpoc/shared";
-import { AuditEventType, ErrorCode, SecretType } from "@harpoc/shared";
+import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import type { DecryptedAuditEvent } from "./audit/audit-query.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
-import { nonReadAuditCount, storeOf } from "./__fixtures__/engine-seams.js";
+import { makeProjectSecret, nonReadAuditCount, storeOf } from "./__fixtures__/engine-seams.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -40,15 +40,8 @@ function vaultReads(operation: string): DecryptedAuditEvent[] {
   return rows(AuditEventType.VAULT_READ).filter((row) => row.detail?.operation === operation);
 }
 
-async function makeSecret(name: string, project?: string): Promise<string> {
-  await engine.createSecret({
-    name,
-    type: SecretType.API_KEY,
-    project,
-    value: new Uint8Array(Buffer.from("v", "utf8")),
-  });
-  return engine.resolveSecretId(`secret://${project ? `${project}/` : ""}${name}`);
-}
+const makeSecret = (name: string, project?: string): Promise<string> =>
+  makeProjectSecret(engine, Buffer.from("v", "utf8"), name, project);
 
 beforeEach(async () => {
   tempDir = join(tmpdir(), `harpoc-agov-${Date.now()}-${Math.random().toString(36).slice(2)}`);

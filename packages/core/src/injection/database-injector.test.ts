@@ -145,7 +145,7 @@ describe("DatabaseInjector", () => {
         ),
       ErrorCode.HOST_NOT_ALLOWED,
     );
-    expect(spy).not.toHaveBeenCalled();
+    expect(spy).toHaveBeenCalledTimes(0);
     expect(mock.lastConnect).toBeUndefined();
     expect(log).toHaveBeenCalledTimes(1);
     const row = log.mock.calls[0]?.[0] as AuditLogOptions;
@@ -375,7 +375,7 @@ describe("DatabaseInjector", () => {
       ErrorCode.UNSUPPORTED_DB_ENGINE,
     );
     expect(err.message === message).toBe(true);
-    expect(vi.mocked(validateHostPort)).not.toHaveBeenCalled();
+    expect(vi.mocked(validateHostPort)).toHaveBeenCalledTimes(0);
     expect(mock.lastConnect).toBeUndefined();
     expect(cmd.lastExecute).toBeUndefined();
     expect(log).toHaveBeenCalledTimes(1);
@@ -694,7 +694,7 @@ describe("DatabaseInjector — a refusal of the host field writes one failed row
         ErrorCode.INVALID_DATABASE_CONFIG,
       );
       expect(err.message === "host must be a string").toBe(true);
-      expect(vi.mocked(validateHostPort)).not.toHaveBeenCalled();
+      expect(vi.mocked(validateHostPort)).toHaveBeenCalledTimes(0);
       expect(mock.lastConnect).toBeUndefined();
       expect(log).toHaveBeenCalledTimes(1);
       const row = log.mock.calls[0]?.[0] as AuditLogOptions;
@@ -723,7 +723,7 @@ describe("DatabaseInjector — a refusal of the host field writes one failed row
       ErrorCode.INVALID_DATABASE_CONFIG,
     );
     expect(err.message).toBe("embedded port out of range (1-65535)");
-    expect(vi.mocked(validateHostPort)).not.toHaveBeenCalled();
+    expect(vi.mocked(validateHostPort)).toHaveBeenCalledTimes(0);
     expect(mock.lastConnect).toBeUndefined();
     expect(log).toHaveBeenCalledTimes(1);
     const row = log.mock.calls[0]?.[0] as AuditLogOptions;
@@ -755,7 +755,7 @@ describe("DatabaseInjector — a refusal of the host field writes one failed row
       expect(err.message).toBe(
         "host must be a hostname or an IPv4 address, with an optional :<port>",
       );
-      expect(vi.mocked(validateHostPort)).not.toHaveBeenCalled();
+      expect(vi.mocked(validateHostPort)).toHaveBeenCalledTimes(0);
       expect(mock.lastConnect).toBeUndefined();
       expect(log).toHaveBeenCalledTimes(1);
       const row = log.mock.calls[0]?.[0] as AuditLogOptions;
@@ -868,7 +868,7 @@ describe("DatabaseInjector — an unparsed caller's input is refused with one fa
       ErrorCode.INVALID_DATABASE_CONFIG,
     );
     expect(err.message === message).toBe(true);
-    expect(vi.mocked(validateHostPort)).not.toHaveBeenCalled();
+    expect(vi.mocked(validateHostPort)).toHaveBeenCalledTimes(0);
     expect(mock.lastConnect).toBeUndefined();
     expect(log).toHaveBeenCalledTimes(1);
     const row = log.mock.calls[0]?.[0] as AuditLogOptions;

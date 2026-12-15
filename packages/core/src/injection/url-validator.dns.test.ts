@@ -153,7 +153,7 @@ describe("validateHostPort DNS resolution", () => {
 
     const err = await expectVaultError(() => validateHostPort(host, port), ErrorCode.SSRF_BLOCKED);
     expect(err.message).toBe(`SSRF blocked: ${JSON.stringify(host)} is not a well-formed host`);
-    expect(lookupMock).not.toHaveBeenCalled();
+    expect(lookupMock).toHaveBeenCalledTimes(0);
   });
 
   it("returns the resolved public address for pinning and the hostname unchanged", async () => {

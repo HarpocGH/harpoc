@@ -86,7 +86,7 @@ describe("McpInjector — isolation: refused on a host that cannot deliver (§4.
     await expect(
       run(mcpAction("echo"), { policy: { ...POLICY, network_isolation: true } }),
     ).rejects.toMatchObject({ code: ErrorCode.NETWORK_ISOLATION_UNAVAILABLE });
-    expect(acquireSpy).not.toHaveBeenCalled();
+    expect(acquireSpy).toHaveBeenCalledTimes(0);
   });
 
   it("terminates a live un-isolated child before refusing (policy tightened elsewhere)", async () => {
@@ -207,8 +207,8 @@ describe("McpInjector — isolation: refused on a host that cannot deliver (§4.
     expect(err).toBeInstanceOf(VaultError);
     expect((err as VaultError).code).not.toBe(ErrorCode.NETWORK_ISOLATION_UNAVAILABLE);
     expect((err as VaultError).code).not.toBe(ErrorCode.FS_ISOLATION_UNAVAILABLE);
-    expect(terminateSpy).not.toHaveBeenCalled();
-    expect(composerMock).not.toHaveBeenCalled();
+    expect(terminateSpy).toHaveBeenCalledTimes(0);
+    expect(composerMock).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -280,7 +280,7 @@ describe("McpInjector — isolation: the stdio child spawns wrapped", () => {
 
   it("never consults the composer, and records the bare posture, when neither flag is set", async () => {
     await run(mcpAction("echo"));
-    expect(composerMock).not.toHaveBeenCalled();
+    expect(composerMock).toHaveBeenCalledTimes(0);
     expect(registry.get("secret-1")?.isolation).toEqual({ network: false, fs: false });
   });
 
@@ -330,7 +330,7 @@ describe("McpInjector — isolation: the stdio child spawns wrapped", () => {
     expect(registry.get("secret-1")).toBe(entry);
     await run(mcpAction("echo"), { policy: { ...POLICY, fs_isolation: true } });
     expect(registry.get("secret-1")).toBe(entry);
-    expect(terminateSpy).not.toHaveBeenCalled();
+    expect(terminateSpy).toHaveBeenCalledTimes(0);
   });
 
   it("recomputes the wrap on every call, warm connection included (complete mediation)", async () => {

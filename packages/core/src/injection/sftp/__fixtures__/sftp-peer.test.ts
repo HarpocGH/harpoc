@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { allZero } from "@harpoc/test-utils";
 import { createSftpPeer, sftpFrame, sftpString, type SftpPeerSession } from "./sftp-peer.js";
 
 const FILE = "/srv/app/f";
@@ -96,7 +97,7 @@ describe("the SFTP peer", () => {
     const chunk = sftpFrame(6, 2, sftpString(handle), 0n, sftpString("abc"));
     const wrote = await ask(chunk);
     expect(codeOf(wrote)).toBe(0);
-    expect(chunk.every((byte) => byte === 0)).toBe(true);
+    expect(allZero(chunk)).toBe(true);
     expect(peer.entry(FILE)?.data.toString()).toBe("abc");
   });
 

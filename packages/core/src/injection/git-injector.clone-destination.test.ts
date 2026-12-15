@@ -25,14 +25,15 @@ import {
   inDirectory,
   inProcessDirectory,
   isNetwork,
+  NO_PATHS,
   OK_STEP,
   runGit,
+  repository as repositoryTree,
 } from "./__fixtures__/git-suite.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import type { readGitVersion } from "./git-injector-version.js";
 import { GitInjector } from "./git-injector.js";
-import type { DaemonPaths } from "./local-path.js";
 import { spawnCaptured } from "./spawn-captured.js";
 import { expectVaultError, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
@@ -62,7 +63,6 @@ const SERVER_USER = "vaultuser";
 const SERVER_TOKEN = "S3CRET-TOKEN-clone-destination";
 const SERVED_SECRET = new Uint8Array(Buffer.from(`${SERVER_USER}:${SERVER_TOKEN}`));
 const PROTECTED = "git working directory is inside a directory the vault protects";
-const NO_PATHS: DaemonPaths = { protectedDirs: [], protectedFiles: [] };
 
 const TREE_OPERATIONS = ["pull", "push", "fetch"] as const;
 type Operation = "clone" | (typeof TREE_OPERATIONS)[number];
@@ -151,14 +151,6 @@ function shaped(name = "served"): string {
   return dir;
 }
 
-/** A work tree whose `.git` has a git directory's shape: `HEAD`, `objects`, `refs`. */
-function workTree(tree: string): string {
-  mkdirSync(join(tree, ".git", "objects"), { recursive: true });
-  mkdirSync(join(tree, ".git", "refs"));
-  writeFileSync(join(tree, ".git", "HEAD"), "ref: refs/heads/main\n");
-  return tree;
-}
-
 it("ssh-live tier: required legs fail instead of skipping when git is unresolvable", () => {
   if (GIT === null && tierRequired("ssh-live")) {
     throw new Error(
@@ -234,7 +226,7 @@ describe.skipIf(GIT === null)(
       expect(err.message).toBe(PROTECTED);
       expect(log.mock.calls).toEqual([[failedRow("clone", "LOCAL_PATH_NOT_ALLOWED")]]);
       expect(readVersion).toHaveBeenCalledTimes(1);
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(spawnMock).toHaveBeenCalledTimes(0);
       expect(entries(root)).toEqual(before);
     }
 
@@ -313,7 +305,7 @@ describe.skipIf(GIT === null)(
     it.each(FLOORS_AND_A_DAEMON)(
       "a clone into a subdirectory of an ordinary work tree, beside its .git, is served: <root>/tree/sub/new, %s",
       async (_how, floor) => {
-        const destination = join(workTree(join(root, "tree")), "sub", "new");
+        const destination = join(repositoryTree(join(root, "tree")), "sub", "new");
         script();
         const result = await use("clone", destination, floor());
         expect(result.exit_code).toBe(0);
@@ -349,7 +341,7 @@ describe.skipIf(GIT === null)(
     it.each(FLOORS)(
       "a clone without working_directory is served where the process's directory is a subdirectory of an ordinary work tree, and git is handed the directory it would derive there, resolved: <root>/tree/sub/repo, %s",
       async (_how, floor) => {
-        const sub = join(workTree(join(root, "tree")), "sub");
+        const sub = join(repositoryTree(join(root, "tree")), "sub");
         mkdirSync(sub);
         script();
         await inProcessDirectory(sub, async () => {
@@ -490,7 +482,7 @@ describe.skipIf(GIT === null)(
     )(
       "a repository that lies below a directory with the shape is still served: %s in <root>/served/wt, %s",
       async (operation, _how, floor) => {
-        const tree = workTree(join(shaped(), "wt"));
+        const tree = repositoryTree(join(shaped(), "wt"));
         script(tree);
         const result = await use(operation, tree, floor());
         expect(result.exit_code).toBe(0);
@@ -626,7 +618,7 @@ describe.skipIf(GIT === null)(
           refusal = err;
         }
         expect(readdirSync(info)).toEqual([]);
-        expect(spawnMock).not.toHaveBeenCalled();
+        expect(spawnMock).toHaveBeenCalledTimes(0);
         expect(refusal).toBeInstanceOf(VaultError);
         expect((refusal as VaultError).code).toBe(ErrorCode.LOCAL_PATH_NOT_ALLOWED);
         expect((refusal as VaultError).message).toBe(PROTECTED);
@@ -674,7 +666,7 @@ describe.skipIf(GIT === null)(
       expect(err.message).toBe(PROTECTED);
       expect(readdirSync(target)).toEqual([]);
       expect(readVersion).toHaveBeenCalledTimes(1);
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(spawnMock).toHaveBeenCalledTimes(0);
       expect(log.mock.calls).toEqual([[failedRow("clone", "LOCAL_PATH_NOT_ALLOWED")]]);
     }, 120_000);
 
@@ -693,7 +685,7 @@ describe.skipIf(GIT === null)(
         expect(err.message).toBe(PROTECTED);
         expect(readdirSync(info)).toEqual([]);
         expect(readVersion).toHaveBeenCalledTimes(1);
-        expect(spawnMock).not.toHaveBeenCalled();
+        expect(spawnMock).toHaveBeenCalledTimes(0);
         expect(log.mock.calls).toEqual([[failedRow("clone", "LOCAL_PATH_NOT_ALLOWED")]]);
       },
       120_000,

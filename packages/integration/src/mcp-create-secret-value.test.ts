@@ -4,6 +4,7 @@ import { createMcpServer } from "@harpoc/mcp-server";
 import { AuditEventType, SecretType } from "@harpoc/shared";
 import type { Permission, TokenPrincipalType } from "@harpoc/shared";
 import {
+  allZero,
   connectInMemoryClient,
   connectModernInMemoryClient,
   expectAbsent,
@@ -255,7 +256,7 @@ describe("create_secret collects the value, then creates the secret", () => {
       expect(text.includes(`Secret already exists: ${secretName}`)).toBe(true);
       expectAbsent(text, VALUE);
       expect(typed?.length).toBe(Buffer.byteLength(VALUE));
-      expect(typed?.every((byte) => byte === 0)).toBe(true);
+      expect(typed !== undefined && allZero(typed)).toBe(true);
       expect(statusesOf(secretName)).toEqual(["pending"]);
     },
   );

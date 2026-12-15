@@ -304,7 +304,7 @@ describe("secret allow command — interpreter acknowledgement pass-through", ()
       expect.stringContaining("response_mode: must be one of full, filtered, status_only"),
     );
     expect(spies.errorSpy).not.toHaveBeenCalledWith(expect.stringContaining("bogus"));
-    expect(mockEngine.setInjectionPolicy).not.toHaveBeenCalled();
+    expect(mockEngine.setInjectionPolicy).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -513,7 +513,7 @@ describe("secret allow command — strict tree exit flag", () => {
   it("a bare `secret allow <handle>` is a show: the stored policy printed, nothing set", async () => {
     await run(["secret://k"]);
     expect(mockEngine.getInjectionPolicy).toHaveBeenCalledTimes(1);
-    expect(mockEngine.setInjectionPolicy).not.toHaveBeenCalled();
+    expect(mockEngine.setInjectionPolicy).toHaveBeenCalledTimes(0);
     expect(spies.logSpy).toHaveBeenCalledWith(
       JSON.stringify({ ...STORED_POLICY, strict_tree_exit: true }, null, 2),
     );
@@ -635,7 +635,7 @@ describe("secret allow command — ssh-agent socket opt-in", () => {
       { acknowledge_interpreters: false },
       undefined,
     );
-    expect(mockEngine.getConnectionConfig).not.toHaveBeenCalled();
+    expect(mockEngine.getConnectionConfig).toHaveBeenCalledTimes(0);
   });
 
   it("keeps a stored opt-in when neither spelling is passed (commander tri-state pin)", async () => {
@@ -647,7 +647,7 @@ describe("secret allow command — ssh-agent socket opt-in", () => {
       { acknowledge_interpreters: false },
       undefined,
     );
-    expect(mockEngine.getConnectionConfig).not.toHaveBeenCalled();
+    expect(mockEngine.getConnectionConfig).toHaveBeenCalledTimes(0);
   });
 
   it("--ssh-agent-socket on a secret that allowlists no host notes that the socket signs for no host", async () => {
@@ -756,8 +756,8 @@ describe("secret allow command — local directories", () => {
     await expect(run(["secret://k", "--local-dir", value])).rejects.toThrow("process.exit");
     expect(spies.errorSpy.mock.calls).toEqual([[line]]);
     expect(spies.exitSpy.mock.calls).toEqual([[1]]);
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(mockEngine.setInjectionPolicy).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockEngine.setInjectionPolicy).toHaveBeenCalledTimes(0);
   });
 
   it("--sftp-local-dir is an unknown option", async () => {
@@ -766,8 +766,8 @@ describe("secret allow command — local directories", () => {
       exitCode: 1,
       message: "error: unknown option '--sftp-local-dir'",
     });
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(mockEngine.setInjectionPolicy).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockEngine.setInjectionPolicy).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -899,7 +899,7 @@ describe("secret allow command — the ssh bootstrap block", () => {
     expect(stderr).toContain("ssh_bootstrap.host: ");
     expect(stderr).toContain("ssh_bootstrap.user: ");
     expect(stderr).toContain("ssh_bootstrap.host_keys: ");
-    expect(mockEngine.setInjectionPolicy).not.toHaveBeenCalled();
+    expect(mockEngine.setInjectionPolicy).toHaveBeenCalledTimes(0);
   });
 
   it.each<[string, string[], string]>([
@@ -932,8 +932,8 @@ describe("secret allow command — the ssh bootstrap block", () => {
     await expect(run(["secret://k", ...args])).rejects.toThrow("process.exit");
     expect(spies.errorSpy.mock.calls).toEqual([[line]]);
     expect(spies.exitSpy.mock.calls).toEqual([[1]]);
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(mockEngine.setInjectionPolicy).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockEngine.setInjectionPolicy).toHaveBeenCalledTimes(0);
   });
 
   it.each<[string, string[], string, RegExp]>([
@@ -1016,7 +1016,7 @@ describe("secret allow command — each of the 16 flag groups alone is a set", (
 
   it("--acknowledge-interpreter alone is a show, not a set", async () => {
     await run(["secret://k", "--acknowledge-interpreter"]);
-    expect(mockEngine.setInjectionPolicy).not.toHaveBeenCalled();
+    expect(mockEngine.setInjectionPolicy).toHaveBeenCalledTimes(0);
     expect(spies.stdout()).toBe(JSON.stringify(STORED, null, 2));
   });
 });
@@ -1090,6 +1090,6 @@ describe("secret allow command — a render entry stored with an over-long slot"
       [`Error: [SCHEMA_VALIDATION_ERROR] render.entries.0.template: ${TEMPLATE_TEXT}`],
     ]);
     expect(spies.exitSpy.mock.calls).toEqual([[1]]);
-    expect(mockEngine.setInjectionPolicy).not.toHaveBeenCalled();
+    expect(mockEngine.setInjectionPolicy).toHaveBeenCalledTimes(0);
   });
 });

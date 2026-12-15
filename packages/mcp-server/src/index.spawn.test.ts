@@ -20,6 +20,7 @@ import {
   expectAbsent,
   FORBIDDEN_MODULE_MARKER,
   resolveTripwireImportUrl,
+  TOKENLESS_WARNING,
 } from "@harpoc/test-utils";
 
 /**
@@ -153,7 +154,7 @@ function expectRefusedBeforeAnyVault(result: McpResult, message: string): void {
   expect(result.code).toBe(1);
   expect(result.stderr).toContain(message);
   expect(result.stderr).not.toContain("Vault is locked");
-  expect(result.stderr).not.toContain("WARNING: --allow-tokenless");
+  expect(result.stderr).not.toContain(TOKENLESS_WARNING);
   expect(result.stdout).toBe("");
   expect(readdirSync(vaultDir)).toEqual([]);
 }

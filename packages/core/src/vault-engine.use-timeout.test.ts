@@ -3,8 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UseSecretAction } from "@harpoc/shared";
-import { AuditEventType, DatabaseEngine, ErrorCode } from "@harpoc/shared";
+import { DatabaseEngine, ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
+import { useOutcomes } from "./__fixtures__/engine-seams.js";
 import { VaultEngine } from "./vault-engine.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -42,15 +43,6 @@ async function initWithSecret(name: string, value: string): Promise<void> {
     type: "api_key",
     value: new Uint8Array(Buffer.from(value)),
   });
-}
-
-function useRows(
-  success?: boolean,
-): { detail: Record<string, unknown> | null; success: boolean }[] {
-  return engine
-    .queryAudit({ eventType: AuditEventType.SECRET_USE })
-    .filter((row) => success === undefined || row.success === success)
-    .map((row) => ({ detail: row.detail, success: row.success }));
 }
 
 const HANDLE = "secret://k";
@@ -97,8 +89,8 @@ describe("useSecret — an out-of-schema timeout_ms of an unparsed caller", () =
         ErrorCode.INVALID_INPUT,
       );
 
-      expect(getSecretValue).not.toHaveBeenCalled();
-      const rows = useRows();
+      expect(getSecretValue).toHaveBeenCalledTimes(0);
+      const rows = useOutcomes(engine);
       expect(rows).toHaveLength(1);
       expect(rows[0]?.success).toBe(false);
       expect(rows[0]?.detail).toStrictEqual({

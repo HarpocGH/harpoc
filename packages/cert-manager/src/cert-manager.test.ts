@@ -413,7 +413,7 @@ describe("CertManager", () => {
       await expect(
         manager.importCertificate("web", { privateKeyPem: KEY, certificatePem: "not a pem" }),
       ).rejects.toThrow(certInvalid);
-      expect(engine.importCertificate).not.toHaveBeenCalled();
+      expect(engine.importCertificate).toHaveBeenCalledTimes(0);
     });
 
     it("threads the caller through to the engine for audit attribution", async () => {
@@ -525,14 +525,14 @@ describe("CertManager", () => {
 
     it("refuses an empty common name", async () => {
       await expect(manager.generateCsr("api", { commonName: "   " })).rejects.toThrow(csrFailed);
-      expect(engine.importCertificate).not.toHaveBeenCalled();
+      expect(engine.importCertificate).toHaveBeenCalledTimes(0);
     });
 
     it("refuses a common name longer than 64 characters", async () => {
       await expect(
         manager.generateCsr("api", { commonName: `${"a".repeat(61)}.example.com` }),
       ).rejects.toThrow(csrFailed);
-      expect(engine.importCertificate).not.toHaveBeenCalled();
+      expect(engine.importCertificate).toHaveBeenCalledTimes(0);
     });
 
     it("refuses a blank SAN entry", async () => {
@@ -542,14 +542,14 @@ describe("CertManager", () => {
           sans: ["ok.example.com", " "],
         }),
       ).rejects.toThrow(csrFailed);
-      expect(engine.importCertificate).not.toHaveBeenCalled();
+      expect(engine.importCertificate).toHaveBeenCalledTimes(0);
     });
 
     it("refuses a SAN carrying an IPv6 zone id before any key is generated", async () => {
       await expect(
         manager.generateCsr("api", { commonName: "api.example.com", sans: ["fe80::1%eth0"] }),
       ).rejects.toThrow(csrFailed);
-      expect(engine.importCertificate).not.toHaveBeenCalled();
+      expect(engine.importCertificate).toHaveBeenCalledTimes(0);
     });
   });
 
@@ -712,7 +712,7 @@ describe("CertManager", () => {
       expect(scenario.solverStarts).toHaveLength(1);
       expect(scenario.solverStops).toBe(1);
       expect(scenario.sequence).toEqual(["start", "respond", "stop"]);
-      expect(engine.importCertificate).not.toHaveBeenCalled();
+      expect(engine.importCertificate).toHaveBeenCalledTimes(0);
     });
 
     it("solves every authorization of a multi-domain order", async () => {
@@ -764,7 +764,7 @@ describe("CertManager", () => {
       await expect(
         manager.issueWithAcme("web", { ...issueOptions, algorithm: "ec" }),
       ).rejects.toThrow(acmeFailed);
-      expect(engine.importCertificate).not.toHaveBeenCalled();
+      expect(engine.importCertificate).toHaveBeenCalledTimes(0);
     });
 
     it("treats an invalid order as a failure and stores nothing", async () => {
@@ -778,8 +778,8 @@ describe("CertManager", () => {
           message: expect.stringContaining("invalid"),
         }),
       );
-      expect(issued().downloadCertificate).not.toHaveBeenCalled();
-      expect(engine.importCertificate).not.toHaveBeenCalled();
+      expect(issued().downloadCertificate).toHaveBeenCalledTimes(0);
+      expect(engine.importCertificate).toHaveBeenCalledTimes(0);
     });
 
     it("refuses a valid order that carries no certificate URL", async () => {
@@ -788,7 +788,7 @@ describe("CertManager", () => {
       await expect(
         manager.issueWithAcme("web", { ...issueOptions, algorithm: "ec" }),
       ).rejects.toThrow(acmeFailed);
-      expect(engine.importCertificate).not.toHaveBeenCalled();
+      expect(engine.importCertificate).toHaveBeenCalledTimes(0);
     });
 
     it.each([
@@ -805,7 +805,7 @@ describe("CertManager", () => {
       expectAbsent(err.message, MARKER);
       expect(err.message).toBe(`ACME operation failed: order finished with status ${word}`);
       expect([err.details, err.cause]).toEqual([undefined, undefined]);
-      expect(engine.importCertificate).not.toHaveBeenCalled();
+      expect(engine.importCertificate).toHaveBeenCalledTimes(0);
     });
 
     it.each([
@@ -832,10 +832,10 @@ describe("CertManager", () => {
         expectAbsent(err.message, FOREIGN_DOMAIN);
         expect(err.message).toBe(NOT_ASKED_FOR);
         expect([err.details, err.cause]).toEqual([undefined, undefined]);
-        expect(dns01).not.toHaveBeenCalled();
+        expect(dns01).toHaveBeenCalledTimes(0);
         expect(scenario.solverStarts).toHaveLength(0);
-        expect(issued().finalize).not.toHaveBeenCalled();
-        expect(engine.importCertificate).not.toHaveBeenCalled();
+        expect(issued().finalize).toHaveBeenCalledTimes(0);
+        expect(engine.importCertificate).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -872,7 +872,7 @@ describe("CertManager", () => {
       expectAbsent(err.message, SERVER_SPELLING);
       expect(err.message).toBe(`ACME operation failed: ${ASKED_DOMAIN} offers no dns-01 challenge`);
       expect([err.details, err.cause]).toEqual([undefined, undefined]);
-      expect(dns01).not.toHaveBeenCalled();
+      expect(dns01).toHaveBeenCalledTimes(0);
     });
 
     it("solves a wildcard's authorization, which names the domain without its *., for that domain", async () => {
@@ -934,7 +934,7 @@ describe("CertManager", () => {
       expectAbsent(err.message, KELVIN_SPELLING);
       expect(err.message).toBe(NOT_ASKED_FOR);
       expect(scenario.solverStarts).toHaveLength(0);
-      expect(engine.importCertificate).not.toHaveBeenCalled();
+      expect(engine.importCertificate).toHaveBeenCalledTimes(0);
     });
 
     it("skips solving an authorization the CA already counts as valid", async () => {
@@ -946,7 +946,7 @@ describe("CertManager", () => {
 
       expect(scenario.solverStarts).toHaveLength(0);
       expect(scenario.solverStops).toBe(0);
-      expect(issued().respondChallenge).not.toHaveBeenCalled();
+      expect(issued().respondChallenge).toHaveBeenCalledTimes(0);
       expect(issued().finalize).toHaveBeenCalledTimes(1);
       expect(engine.importCertificate).toHaveBeenCalledTimes(1);
     });
@@ -959,7 +959,7 @@ describe("CertManager", () => {
 
       await manager.issueWithAcme("web", { ...issueOptions, dns01, algorithm: "ec" });
 
-      expect(dns01).not.toHaveBeenCalled();
+      expect(dns01).toHaveBeenCalledTimes(0);
       expect(engine.importCertificate).toHaveBeenCalledTimes(1);
     });
 
@@ -1074,10 +1074,10 @@ describe("CertManager", () => {
       await manager.renewCertificate(SECRET_ID);
 
       const client = issued();
-      expect(client.ensureAccount).not.toHaveBeenCalled();
+      expect(client.ensureAccount).toHaveBeenCalledTimes(0);
       expect(client.accountUrl).toBe(ACCOUNT_URL);
       expect(client.accountKeyPem).toContain("-----BEGIN PRIVATE KEY-----");
-      expect(engine.importCertificate).not.toHaveBeenCalled();
+      expect(engine.importCertificate).toHaveBeenCalledTimes(0);
     });
 
     it("orders the stored certificate's SANs and finalizes with the stored CSR DER", async () => {
@@ -1126,7 +1126,7 @@ describe("CertManager", () => {
       await expect(manager.renewCertificate(SECRET_ID)).rejects.toThrow(acmeFailed);
       expect(scenario.solverStops).toBe(1);
       expect(scenario.sequence).toEqual(["start", "respond", "stop"]);
-      expect(engine.updateCertificate).not.toHaveBeenCalled();
+      expect(engine.updateCertificate).toHaveBeenCalledTimes(0);
     });
 
     it("refuses a dns-01 only renewal", async () => {
@@ -1140,7 +1140,7 @@ describe("CertManager", () => {
         }),
       );
       expect(scenario.solverStarts).toHaveLength(0);
-      expect(engine.updateCertificate).not.toHaveBeenCalled();
+      expect(engine.updateCertificate).toHaveBeenCalledTimes(0);
     });
 
     it("refuses to renew a certificate that carries no SANs", async () => {
@@ -1191,7 +1191,7 @@ describe("CertManager", () => {
         }),
       );
       expect(scenario.instances).toHaveLength(0);
-      expect(engine.updateCertificate).not.toHaveBeenCalled();
+      expect(engine.updateCertificate).toHaveBeenCalledTimes(0);
     });
 
     it.each([
@@ -1243,7 +1243,7 @@ describe("CertManager", () => {
 
       expect(scenario.solverStarts).toHaveLength(0);
       expect(scenario.solverStops).toBe(0);
-      expect(issued().respondChallenge).not.toHaveBeenCalled();
+      expect(issued().respondChallenge).toHaveBeenCalledTimes(0);
       expect(engine.updateCertificate).toHaveBeenCalledTimes(1);
     });
 
@@ -1318,7 +1318,7 @@ describe("CertManager", () => {
       await expect(manager.renewCertificate(SECRET_ID, { httpPort: 70_000 })).rejects.toThrow(
         acmeFailed,
       );
-      expect(engine.getAcmeAccount).not.toHaveBeenCalled();
+      expect(engine.getAcmeAccount).toHaveBeenCalledTimes(0);
       expect(scenario.instances).toHaveLength(0);
     });
 
@@ -1372,7 +1372,7 @@ describe("CertManager", () => {
         expect(err.message).toBe(NOT_ASKED_FOR);
         expect([err.details, err.cause]).toEqual([undefined, undefined]);
         expect(scenario.solverStarts).toHaveLength(0);
-        expect(engine.updateCertificate).not.toHaveBeenCalled();
+        expect(engine.updateCertificate).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -1381,7 +1381,7 @@ describe("CertManager", () => {
       scenario.orderStatus = { status: "invalid" };
 
       await expect(manager.renewCertificate(SECRET_ID)).rejects.toThrow(acmeFailed);
-      expect(engine.updateCertificate).not.toHaveBeenCalled();
+      expect(engine.updateCertificate).toHaveBeenCalledTimes(0);
     });
   });
 

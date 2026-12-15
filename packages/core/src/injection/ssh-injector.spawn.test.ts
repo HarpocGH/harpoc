@@ -913,7 +913,7 @@ describeSsh("SshInjector: a temporary directory the ssh client would not read as
 
     expect(err.message).toBe(UNREADABLE);
     expect(err.details).toBeUndefined();
-    expect(spawnMock).not.toHaveBeenCalled();
+    expect(spawnMock).toHaveBeenCalledTimes(0);
     expectOneFailedRow(log);
     expect(readdirSync(percent)).toEqual([]);
   });
@@ -931,7 +931,7 @@ describeSsh("SshInjector: a temporary directory the ssh client would not read as
     const { err, log } = await refusedUse();
 
     expect(err.message).toBe(UNREADABLE);
-    expect(spawnMock).not.toHaveBeenCalled();
+    expect(spawnMock).toHaveBeenCalledTimes(0);
     expectOneFailedRow(log);
     expect(readdirSync(root)).toEqual(["a%b"]);
     expect(readdirSync(percent)).toEqual([]);
@@ -975,7 +975,7 @@ describe.runIf(process.platform === "win32")(
           SSH_CONFIG,
         ),
       ).rejects.toMatchObject({ code: ErrorCode.SSH_CLIENT_UNSUPPORTED });
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(spawnMock).toHaveBeenCalledTimes(0);
       expect(log).toHaveBeenCalledTimes(1);
       expect(log.mock.calls[0]?.[0]).toMatchObject({
         eventType: "secret.use",

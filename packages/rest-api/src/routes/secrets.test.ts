@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { MockInstance } from "vitest";
 import type { Hono } from "hono";
 import { ErrorCode, VaultError } from "@harpoc/shared";
+import { allZero, copiesOf } from "@harpoc/test-utils";
 import type { HarpocEnv } from "../types.js";
 import {
   AUTH,
@@ -154,7 +155,7 @@ describe("secret routes", () => {
       const body = (await res.json()) as { error: string; message: string };
       expect(body.error).toBe(ErrorCode.SCHEMA_VALIDATION_ERROR);
       expect(body.message).toBe("Request body must be valid JSON");
-      expect(engine.createSecret).not.toHaveBeenCalled();
+      expect(engine.createSecret).toHaveBeenCalledTimes(0);
     });
   });
 
@@ -201,10 +202,8 @@ describe("secret routes", () => {
 
       expect(res.status).toBe(200);
       expect(body.data.value === VALUE_BASE64).toBe(true);
-      expect(from.mock.calls.filter((args) => args.length === 1 && args[0] === value).length).toBe(
-        0,
-      );
-      expect(value.every((byte) => byte === 0)).toBe(true);
+      expect(copiesOf(from, value).length).toBe(0);
+      expect(allZero(value)).toBe(true);
     });
 
     it("encodes a value that is a view into a larger buffer: its own bytes alone, the bytes around it neither answered nor zeroed", async () => {
@@ -219,7 +218,7 @@ describe("secret routes", () => {
 
       expect(res.status).toBe(200);
       expect(body.data.value === VALUE_BASE64).toBe(true);
-      expect(value.every((byte) => byte === 0)).toBe(true);
+      expect(allZero(value)).toBe(true);
       const around = [...outer.subarray(0, 16), ...outer.subarray(16 + bytes.length)];
       expect(around.length === 32 && around.every((byte) => byte === 0x41)).toBe(true);
     });
@@ -239,7 +238,7 @@ describe("secret routes", () => {
         error: ErrorCode.INTERNAL_ERROR,
         message: "Internal server error",
       });
-      expect(value.every((byte) => byte === 0)).toBe(true);
+      expect(allZero(value)).toBe(true);
     });
   });
 
@@ -311,7 +310,7 @@ describe("secret routes", () => {
         });
         expect(res.status).toBe(400);
       }
-      expect(engine.rotateSecret).not.toHaveBeenCalled();
+      expect(engine.rotateSecret).toHaveBeenCalledTimes(0);
     });
 
     it("rejects a non-string value", async () => {
@@ -321,7 +320,7 @@ describe("secret routes", () => {
         body: JSON.stringify({ value: 42 }),
       });
       expect(res.status).toBe(400);
-      expect(engine.rotateSecret).not.toHaveBeenCalled();
+      expect(engine.rotateSecret).toHaveBeenCalledTimes(0);
     });
 
     it("refuses an empty value with a 400 naming value before the engine is touched", async () => {
@@ -335,7 +334,7 @@ describe("secret routes", () => {
         error: ErrorCode.SCHEMA_VALIDATION_ERROR,
         message: "value: Too small: expected string to have >=1 characters",
       });
-      expect(engine.rotateSecret).not.toHaveBeenCalled();
+      expect(engine.rotateSecret).toHaveBeenCalledTimes(0);
     });
   });
 
@@ -374,7 +373,7 @@ describe("secret routes", () => {
         const body = (await res.json()) as { error: string; message: string };
         expect(body.error).toBe(ErrorCode.SCHEMA_VALIDATION_ERROR);
         expect(body.message).toBe("Request body must be valid JSON");
-        expect(engine.createSecret).not.toHaveBeenCalled();
+        expect(engine.createSecret).toHaveBeenCalledTimes(0);
       },
     );
   });

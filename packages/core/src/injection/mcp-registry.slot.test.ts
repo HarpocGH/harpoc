@@ -40,7 +40,7 @@ describe("McpConnectionRegistry — a failed connect frees only its own slot", (
     );
     expect(third).toBe(second);
     expect(registry.get("s1")).toBe(second);
-    expect(closeSecond).not.toHaveBeenCalled();
+    expect(closeSecond).toHaveBeenCalledTimes(0);
 
     await registry.closeAll("test_cleanup");
     expect(closeSecond).toHaveBeenCalledTimes(1);
@@ -107,7 +107,7 @@ describe("McpConnectionRegistry — a connect publishes only while its slot is i
       Promise.reject(new Error("must reuse, not reconnect")),
     );
     expect(third).toBe(second);
-    expect(closeSecond).not.toHaveBeenCalled();
+    expect(closeSecond).toHaveBeenCalledTimes(0);
 
     await registry.closeAll("test_cleanup");
     expect(closeSecond).toHaveBeenCalledTimes(1);
@@ -184,7 +184,7 @@ describe("McpConnectionRegistry — a connect publishes only while its slot is i
       Promise.reject(new Error("must reuse, not reconnect")),
     );
     expect(third).toBe(second);
-    expect(closeSecond).not.toHaveBeenCalled();
+    expect(closeSecond).toHaveBeenCalledTimes(0);
 
     await registry.closeAll("test_cleanup");
     expect(closeSecond).toHaveBeenCalledTimes(1);

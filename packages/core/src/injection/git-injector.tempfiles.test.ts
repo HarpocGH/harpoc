@@ -217,7 +217,7 @@ describeGit("the relay's temporary directory cannot be created", () => {
   it("ends a clone GIT_OPERATION_FAILED with one post-plan row, nothing spawned and no directory left", async () => {
     failMkdtemp((prefix) => basename(prefix) === "harpoc-git-relay-", "ENOSPC");
     await expectCodedFailure(() => useHttps("clone"), RELAY_UNPREPARED, postPlanRow("clone"));
-    expect(spawnCaptured).not.toHaveBeenCalled();
+    expect(spawnCaptured).toHaveBeenCalledTimes(0);
   });
 
   it("ends an ls-remote GIT_OPERATION_FAILED with one post-plan row, nothing spawned and no directory left", async () => {
@@ -227,7 +227,7 @@ describeGit("the relay's temporary directory cannot be created", () => {
       RELAY_UNPREPARED,
       postPlanRow("ls-remote"),
     );
-    expect(spawnCaptured).not.toHaveBeenCalled();
+    expect(spawnCaptured).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -238,7 +238,7 @@ describeGit("the hooks directory cannot be created (HTTPS)", () => {
       operation: "clone",
       error: "GIT_OPERATION_FAILED",
     });
-    expect(spawnCaptured).not.toHaveBeenCalled();
+    expect(spawnCaptured).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -250,7 +250,7 @@ describeGitSsh("the hooks directory cannot be created (SSH)", () => {
       host: "github.com",
       error: "GIT_OPERATION_FAILED",
     });
-    expect(spawnCaptured).not.toHaveBeenCalled();
+    expect(spawnCaptured).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -261,7 +261,7 @@ describeGit("the askpass directory cannot be created (HTTPS)", () => {
       operation: "clone",
       error: "GIT_OPERATION_FAILED",
     });
-    expect(spawnCaptured).not.toHaveBeenCalled();
+    expect(spawnCaptured).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -273,7 +273,7 @@ describeGit("the CA pin's temporary file cannot be created (HTTPS)", () => {
       TEMP_FILE_UNPREPARED,
       { operation: "clone", error: "GIT_OPERATION_FAILED" },
     );
-    expect(spawnCaptured).not.toHaveBeenCalled();
+    expect(spawnCaptured).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -311,7 +311,7 @@ describeGitSsh("the identity file cannot be written (SSH)", () => {
       host: "github.com",
       error: "GIT_OPERATION_FAILED",
     });
-    expect(spawnCaptured).not.toHaveBeenCalled();
+    expect(spawnCaptured).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -325,7 +325,7 @@ describeGit("the askpass write fails (HTTPS)", () => {
       operation: "clone",
       error: "GIT_OPERATION_FAILED",
     });
-    expect(spawnCaptured).not.toHaveBeenCalled();
+    expect(spawnCaptured).toHaveBeenCalledTimes(0);
   });
 
   it("ends GIT_OPERATION_FAILED with one failed row when its cleanup's removal fails too, nothing spawned", async () => {
@@ -347,7 +347,7 @@ describeGit("the askpass write fails (HTTPS)", () => {
         operation: "clone",
         error: "GIT_OPERATION_FAILED",
       });
-      expect(spawnCaptured).not.toHaveBeenCalled();
+      expect(spawnCaptured).toHaveBeenCalledTimes(0);
       expect(readdirSync(tempRoot).map((entry) => join(tempRoot, entry))).toEqual([leftover]);
     } finally {
       if (leftover !== undefined) {
@@ -366,7 +366,7 @@ describeGitSshPosix("the agent's socket directory cannot be created (SSH)", () =
       error: "SSH_AGENT_FAILED",
     });
     expect(readdirSync(tempRoot)).toEqual([]);
-    expect(spawnCaptured).not.toHaveBeenCalled();
+    expect(spawnCaptured).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -381,7 +381,7 @@ describeGitSsh("the known_hosts write fails (SSH)", () => {
       host: "github.com",
       error: "GIT_OPERATION_FAILED",
     });
-    expect(spawnCaptured).not.toHaveBeenCalled();
+    expect(spawnCaptured).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -399,7 +399,7 @@ describeGit("the argument build refuses (HTTPS)", () => {
       ErrorCode.INVALID_GIT_CONFIG,
     );
     expect(readdirSync(tempRoot)).toEqual([]);
-    expect(spawnCaptured).not.toHaveBeenCalled();
+    expect(spawnCaptured).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -417,7 +417,7 @@ describeGitSsh("the argument build refuses (SSH)", () => {
       ErrorCode.INVALID_GIT_CONFIG,
     );
     expect(readdirSync(tempRoot)).toEqual([]);
-    expect(spawnCaptured).not.toHaveBeenCalled();
+    expect(spawnCaptured).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -475,6 +475,6 @@ describeGitSsh("the agent fails to start (SSH)", () => {
       ErrorCode.SSH_AGENT_FAILED,
     );
     expect(readdirSync(tempRoot)).toEqual([]);
-    expect(spawnCaptured).not.toHaveBeenCalled();
+    expect(spawnCaptured).toHaveBeenCalledTimes(0);
   });
 });

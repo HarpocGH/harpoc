@@ -109,7 +109,7 @@ describe("health routes", () => {
     const res = await app.request("/api/v1/health/expiring", { headers: AUTH });
     expect(res.status).toBe(503);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.VAULT_LOCKED);
-    expect(engine.listSecrets).not.toHaveBeenCalled();
+    expect(engine.listSecrets).toHaveBeenCalledTimes(0);
   });
 
   it("GET /api/v1/health/expiring returns secrets expiring within default 7 days", async () => {

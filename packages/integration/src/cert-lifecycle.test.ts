@@ -286,7 +286,7 @@ describe("certificate lifecycle across REST, SDK and MCP", () => {
       }),
     ).rejects.toMatchObject({ code: ErrorCode.ENCRYPTED_KEY_UNSUPPORTED });
 
-    expect(importSpy).not.toHaveBeenCalled();
+    expect(importSpy).toHaveBeenCalledTimes(0);
     await expect(
       vault.engine.resolveSecretId(`secret://${ENCRYPTED_DIRECT_NAME}`),
     ).rejects.toThrow();

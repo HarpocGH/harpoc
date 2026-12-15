@@ -13,12 +13,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionConfig, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
-import { gitSubcommand } from "./__fixtures__/git-suite.js";
+import { calls, gitSubcommand, OK_STEP } from "./__fixtures__/git-suite.js";
 import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { GitInjector, fetchRefspecPlan, parseFetchRefspec } from "./git-injector.js";
 import { spawnCaptured } from "./spawn-captured.js";
-import type { SpawnCapturedResult } from "./spawn-captured.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("./spawn-captured.js", async (importOriginal) => {
@@ -43,17 +42,6 @@ const REPO = "https://8.8.8.8/org/repo.git";
 const TOKEN = "s3cret-token-value";
 const PEM_ARMOR = "PRIVATE KEY";
 const MOCKED = ["ls-remote", "fetch"];
-
-const OK_RESULT: SpawnCapturedResult = {
-  exit_code: 0,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
 
 const { spawnCaptured: realSpawnCaptured } =
   await vi.importActual<typeof import("./spawn-captured.js")>("./spawn-captured.js");
@@ -177,7 +165,7 @@ describeGit("fetch and ls-remote step plans (M6)", () => {
     spawnMock.mockReset();
     spawnMock.mockImplementation((cmd, args, opts) =>
       MOCKED.includes(gitSubcommand(args) ?? "")
-        ? Promise.resolve(OK_RESULT)
+        ? Promise.resolve(OK_STEP)
         : realSpawnCaptured(cmd, args, opts),
     );
   });
@@ -187,7 +175,6 @@ describeGit("fetch and ls-remote step plans (M6)", () => {
     rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
-  const calls = () => spawnMock.mock.calls as SpawnCall[];
   const secret = () => new Uint8Array(Buffer.from(`git-user:${TOKEN}`));
 
   it("fetch: four credential-free probes in the tree, the one network fetch in the relay, the credential-free local fetch with the vault's refspecs", async () => {
@@ -205,7 +192,7 @@ describeGit("fetch and ls-remote step plans (M6)", () => {
       undefined,
     );
     expect(result).toMatchObject({ type: "git", operation: "fetch", exit_code: 0 });
-    expect(calls().map(([, a]) => gitSubcommand(a))).toEqual([
+    expect(calls(spawnMock).map(([, a]) => gitSubcommand(a))).toEqual([
       "rev-parse",
       "config",
       "config",
@@ -215,7 +202,7 @@ describeGit("fetch and ls-remote step plans (M6)", () => {
       "config",
       "fetch",
     ]);
-    const [probe, , remotes, listing, network, , , local] = calls();
+    const [probe, , remotes, listing, network, , , local] = calls(spawnMock);
     for (const step of [probe, remotes, listing, local]) {
       const [, args, opts] = step as SpawnCall;
       expect(opts.cwd).toBe(realpathSync.native(wd));
@@ -264,7 +251,7 @@ describeGit("fetch and ls-remote step plans (M6)", () => {
       "refs/heads/main:refs/remotes/origin/main",
       "^refs/heads/wip",
     ]);
-    for (const [, args] of calls()) {
+    for (const [, args] of calls(spawnMock)) {
       for (const arg of args) expectAbsent(arg, TOKEN, "an argument");
     }
   });
@@ -303,7 +290,7 @@ describeGit("fetch and ls-remote step plans (M6)", () => {
       policy(),
       undefined,
     );
-    const [, , , , network, , , local] = calls();
+    const [, , , , network, , , local] = calls(spawnMock);
     const [, netArgs] = network as SpawnCall;
     const relay = (netArgs.find((a) => a.startsWith("--git-dir=")) as string).slice(10);
     expect(netArgs).toEqual([
@@ -366,7 +353,7 @@ describeGit("fetch and ls-remote step plans (M6)", () => {
       policy(),
       undefined,
     );
-    const [, , , , network, , , local] = calls();
+    const [, , , , network, , , local] = calls(spawnMock);
     expect((network as SpawnCall)[1].slice(-1)).toEqual(["+refs/heads/*:refs/heads/*"]);
     expect((local as SpawnCall)[1].slice(-1)).toEqual(["+refs/heads/*:refs/remotes/origin/*"]);
   });
@@ -377,7 +364,7 @@ describeGit("fetch and ls-remote step plans (M6)", () => {
     spawnMock.mockImplementation((cmd, args, opts) => {
       if (gitSubcommand(args) === "fetch") {
         now += 4_000;
-        return Promise.resolve(OK_RESULT);
+        return Promise.resolve(OK_STEP);
       }
       return realSpawnCaptured(cmd, args, opts);
     });
@@ -393,7 +380,7 @@ describeGit("fetch and ls-remote step plans (M6)", () => {
       policy(),
       undefined,
     );
-    expect(calls().map(([, , o]) => o.timeoutMs)).toEqual([
+    expect(calls(spawnMock).map(([, , o]) => o.timeoutMs)).toEqual([
       10_000, 10_000, 10_000, 10_000, 10_000, 6_000, 6_000, 6_000,
     ]);
   });
@@ -401,11 +388,11 @@ describeGit("fetch and ls-remote step plans (M6)", () => {
   it("fetch: a remote listing past the output cap is GIT_OPERATION_FAILED before any credential-bearing step", async () => {
     spawnMock.mockImplementation((cmd, args, opts) => {
       if (args.includes("extensions.refStorage")) {
-        return Promise.resolve({ ...OK_RESULT, exit_code: 1 });
+        return Promise.resolve({ ...OK_STEP, exit_code: 1 });
       }
       const sub = gitSubcommand(args);
-      if (sub === "config") return Promise.resolve({ ...OK_RESULT, truncated: true });
-      if (MOCKED.includes(sub ?? "")) return Promise.resolve(OK_RESULT);
+      if (sub === "config") return Promise.resolve({ ...OK_STEP, truncated: true });
+      if (MOCKED.includes(sub ?? "")) return Promise.resolve(OK_STEP);
       return realSpawnCaptured(cmd, args, opts);
     });
     const err = await expectVaultError(
@@ -421,24 +408,28 @@ describeGit("fetch and ls-remote step plans (M6)", () => {
     expect(err.message).toBe(
       "Git operation failed: the working tree's remote listing exceeds the output cap",
     );
-    expect(calls().map(([, a]) => gitSubcommand(a))).toEqual(["rev-parse", "config", "config"]);
+    expect(calls(spawnMock).map(([, a]) => gitSubcommand(a))).toEqual([
+      "rev-parse",
+      "config",
+      "config",
+    ]);
   });
 
   it("fetch: a failed remote lookup is returned redacted and flagged, before any credential-bearing step", async () => {
     const user = Buffer.from(secret()).toString("utf8").split(":")[0] as string;
     spawnMock.mockImplementation((cmd, args, opts) => {
       if (args.includes("extensions.refStorage")) {
-        return Promise.resolve({ ...OK_RESULT, exit_code: 1 });
+        return Promise.resolve({ ...OK_STEP, exit_code: 1 });
       }
       const sub = gitSubcommand(args);
       if (sub === "config") {
         return Promise.resolve({
-          ...OK_RESULT,
+          ...OK_STEP,
           exit_code: 128,
           stderr: `fatal: unable to read config file '/home/${user}/wd/.git/config'\n`,
         });
       }
-      if (MOCKED.includes(sub ?? "")) return Promise.resolve(OK_RESULT);
+      if (MOCKED.includes(sub ?? "")) return Promise.resolve(OK_STEP);
       return realSpawnCaptured(cmd, args, opts);
     });
     const log = vi.fn();
@@ -455,7 +446,11 @@ describeGit("fetch and ls-remote step plans (M6)", () => {
     expect(result.stderr.includes("[REDACTED]")).toBe(true);
     const row = log.mock.calls.at(-1)?.[0] as { detail: Record<string, unknown> };
     expect(row.detail.sanitized).toBe(true);
-    expect(calls().map(([, a]) => gitSubcommand(a))).toEqual(["rev-parse", "config", "config"]);
+    expect(calls(spawnMock).map(([, a]) => gitSubcommand(a))).toEqual([
+      "rev-parse",
+      "config",
+      "config",
+    ]);
   });
 
   it("fetch: a remote whose name holds a `*` is no plain ref name, refused before any credential-bearing step", async () => {
@@ -477,7 +472,11 @@ describeGit("fetch and ls-remote step plans (M6)", () => {
       ErrorCode.INVALID_GIT_CONFIG,
     );
     expect(err.message).toBe(`the working tree's remote for ${REPO} is not a plain ref name`);
-    expect(calls().map(([, a]) => gitSubcommand(a))).toEqual(["rev-parse", "config", "config"]);
+    expect(calls(spawnMock).map(([, a]) => gitSubcommand(a))).toEqual([
+      "rev-parse",
+      "config",
+      "config",
+    ]);
   });
 
   it.each([
@@ -522,7 +521,7 @@ describeGit("fetch and ls-remote step plans (M6)", () => {
     async (operation, plan) => {
       spawnMock.mockImplementation((cmd, args, opts) =>
         ["fetch", "push", "pull"].includes(gitSubcommand(args) ?? "")
-          ? Promise.resolve(OK_RESULT)
+          ? Promise.resolve(OK_STEP)
           : realSpawnCaptured(cmd, args, opts),
       );
       await injector.executeWithSecret(
@@ -533,7 +532,7 @@ describeGit("fetch and ls-remote step plans (M6)", () => {
       );
       const list = JSON.stringify([`git-user:${TOKEN}`, TOKEN, "git-user"]);
       expect(
-        calls().map(([, args, opts]) => [
+        calls(spawnMock).map(([, args, opts]) => [
           gitSubcommand(args),
           (opts.redact ?? []).length === 0
             ? "none"
@@ -567,7 +566,7 @@ describeGit("fetch and ls-remote step plans (M6)", () => {
         ),
       ErrorCode.INVALID_GIT_CONFIG,
     );
-    expect(calls()).toEqual([]);
+    expect(calls(spawnMock)).toEqual([]);
   });
 
   it("ls-remote: one credential-bearing step in an empty relay — the caller's options, `--`, the repository — and no working-tree step", async () => {
@@ -578,8 +577,8 @@ describeGit("fetch and ls-remote step plans (M6)", () => {
       undefined,
     );
     expect(result).toMatchObject({ type: "git", operation: "ls-remote", exit_code: 0 });
-    expect(calls()).toHaveLength(1);
-    const [, args, opts] = calls()[0] as SpawnCall;
+    expect(calls(spawnMock)).toHaveLength(1);
+    const [, args, opts] = calls(spawnMock)[0] as SpawnCall;
     const relay = (args.find((a) => a.startsWith("--git-dir=")) as string).slice(10);
     expect(opts.cwd).toBe(relay);
     expect(opts.env.HARPOC_GIT_PASSWORD === TOKEN).toBe(true);
@@ -610,7 +609,6 @@ describeGitSsh("the fetch step plan over SSH", () => {
   const injector = new GitInjector(null);
   const spawnMock = vi.mocked(spawnCaptured);
   const SSH_REPO = "git@github.com:org/repo.git";
-  const calls = () => spawnMock.mock.calls as SpawnCall[];
   let scratch: string;
   let wd: string;
 
@@ -623,7 +621,7 @@ describeGitSsh("the fetch step plan over SSH", () => {
     spawnMock.mockReset();
     spawnMock.mockImplementation((cmd, args, opts) =>
       MOCKED.includes(gitSubcommand(args) ?? "")
-        ? Promise.resolve(OK_RESULT)
+        ? Promise.resolve(OK_STEP)
         : realSpawnCaptured(cmd, args, opts),
     );
   });
@@ -648,7 +646,7 @@ describeGitSsh("the fetch step plan over SSH", () => {
       config,
     );
     expect(result).toMatchObject({ operation: "fetch", exit_code: 0 });
-    expect(calls().map(([, a]) => gitSubcommand(a))).toEqual([
+    expect(calls(spawnMock).map(([, a]) => gitSubcommand(a))).toEqual([
       "rev-parse",
       "config",
       "config",
@@ -658,7 +656,7 @@ describeGitSsh("the fetch step plan over SSH", () => {
       "config",
       "fetch",
     ]);
-    const [probe, , remotes, listing, network, , , local] = calls();
+    const [probe, , remotes, listing, network, , , local] = calls(spawnMock);
     const [, netArgs, netOpts] = network as SpawnCall;
     expect(netArgs.some((a) => a.startsWith("--git-dir="))).toBe(true);
     expect(netOpts.env.GIT_SSH_COMMAND).toContain("IdentitiesOnly=yes");
@@ -675,6 +673,6 @@ describeGitSsh("the fetch step plan over SSH", () => {
       expect("SSH_AUTH_SOCK" in opts.env).toBe(false);
     }
     expect((local as SpawnCall)[1].slice(-1)).toEqual(["+refs/heads/*:refs/remotes/origin/*"]);
-    expect(calls().every(([, a]) => a.every((x) => !x.includes(PEM_ARMOR)))).toBe(true);
+    expect(calls(spawnMock).every(([, a]) => a.every((x) => !x.includes(PEM_ARMOR)))).toBe(true);
   });
 });

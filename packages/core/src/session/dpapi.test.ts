@@ -84,7 +84,7 @@ describe("the DPAPI bridge's input check and helper failures", () => {
       () => dpapiProtect(new Uint8Array(randomBytes(32)), "it's", LABEL),
       ErrorCode.INVALID_INPUT,
     );
-    expect(vi.mocked(runKeystoreHelper)).not.toHaveBeenCalled();
+    expect(vi.mocked(runKeystoreHelper)).toHaveBeenCalledTimes(0);
   });
 
   it("a helper exit other than 0 or 3 rejects SESSION_FILE_ERROR naming the exit", async () => {

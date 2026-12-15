@@ -304,7 +304,7 @@ describe("every MCP tool consults the rate limiter", () => {
     });
     expect(oauth.isError).toBe(true);
     expect(oauth.content[0]?.text ?? "").toContain("Per-secret rate limit exceeded");
-    expect(engine.createOAuthSecret).not.toHaveBeenCalled();
+    expect(engine.createOAuthSecret).toHaveBeenCalledTimes(0);
 
     const otherName = await callTool(server, "start_oauth_flow", {
       name: "gh-app-2",

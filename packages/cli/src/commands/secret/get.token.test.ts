@@ -56,7 +56,7 @@ describe("secret get — token path", () => {
 
   it("tokenless path is unchanged: no verify, no caller", async () => {
     await run(["secret://api-key"]);
-    expect(mockEngine.verifyToken).not.toHaveBeenCalled();
+    expect(mockEngine.verifyToken).toHaveBeenCalledTimes(0);
     expect(mockEngine.getSecretInfo).toHaveBeenCalledWith("secret://api-key", undefined);
   });
 
@@ -85,8 +85,8 @@ describe("secret get — token path", () => {
     );
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("[ACCESS_DENIED]"));
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
-    expect(mockEngine.getSecretValue).not.toHaveBeenCalled();
-    expect(mockEngine.getSecretInfo).not.toHaveBeenCalled();
+    expect(mockEngine.getSecretValue).toHaveBeenCalledTimes(0);
+    expect(mockEngine.getSecretInfo).toHaveBeenCalledTimes(0);
   });
 
   it("reads an ambient HARPOC_TOKEN and refuses an empty one", async () => {

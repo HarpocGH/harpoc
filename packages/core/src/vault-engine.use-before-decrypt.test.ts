@@ -10,7 +10,9 @@ import {
   nonReadAuditCount,
   storeInjectionPolicyBlob,
   storeOf,
+  useOutcomes,
 } from "./__fixtures__/engine-seams.js";
+import { internals as internalsOf } from "./__fixtures__/render-suite.js";
 import { ENTRY, keyPolicy } from "./injection/__fixtures__/render-entries.js";
 import { BLOCK, BOOT, KEY_A } from "./injection/__fixtures__/ssh-public-keys.js";
 import { VaultEngine } from "./vault-engine.js";
@@ -68,18 +70,7 @@ function unparsed(value: unknown): UseSecretAction {
   return value as UseSecretAction;
 }
 
-function internals(): EngineInternals {
-  return engine as unknown as EngineInternals;
-}
-
-function useRows(
-  success?: boolean,
-): { detail: Record<string, unknown> | null; success: boolean }[] {
-  return engine
-    .queryAudit({ eventType: AuditEventType.SECRET_USE })
-    .filter((row) => success === undefined || row.success === success)
-    .map((row) => ({ detail: row.detail, success: row.success }));
-}
+const internals = (): EngineInternals => internalsOf<EngineInternals>(engine);
 
 describe("useSecret — the door", () => {
   beforeEach(async () => {
@@ -98,7 +89,7 @@ describe("useSecret — the door", () => {
         expect(err.message).toBe("action must be an object");
         expect(nonReadAuditCount(engine)).toBe(before);
       }
-      expect(resolveHandle).not.toHaveBeenCalled();
+      expect(resolveHandle).toHaveBeenCalledTimes(0);
     } finally {
       resolveHandle.mockRestore();
     }
@@ -124,8 +115,8 @@ describe("useSecret — the door", () => {
         ErrorCode.INVALID_INPUT,
       );
       expect(err.message).toBe("Unsupported action type: ftp");
-      expect(resolveHandle).not.toHaveBeenCalled();
-      expect(getSecretValue).not.toHaveBeenCalled();
+      expect(resolveHandle).toHaveBeenCalledTimes(0);
+      expect(getSecretValue).toHaveBeenCalledTimes(0);
       expect(nonReadAuditCount(engine)).toBe(before);
     } finally {
       resolveHandle.mockRestore();
@@ -156,8 +147,8 @@ describe("useSecret — the door", () => {
       expect(err.message).toBe(
         "an ssh bootstrap takes type, operation, host, user, port, public_key and sudoers alone",
       );
-      expect(resolveHandle).not.toHaveBeenCalled();
-      expect(getSecretValue).not.toHaveBeenCalled();
+      expect(resolveHandle).toHaveBeenCalledTimes(0);
+      expect(getSecretValue).toHaveBeenCalledTimes(0);
       expect(nonReadAuditCount(engine)).toBe(before);
     } finally {
       resolveHandle.mockRestore();
@@ -243,8 +234,8 @@ describe("useSecret — the action copied at the door", () => {
         ErrorCode.INVALID_INPUT,
       );
       expect(err.message).toBe("action must be plain data");
-      expect(useRows()).toHaveLength(0);
-      expect(guard).not.toHaveBeenCalled();
+      expect(useOutcomes(engine)).toHaveLength(0);
+      expect(guard).toHaveBeenCalledTimes(0);
     } finally {
       guard.mockRestore();
     }
@@ -267,7 +258,7 @@ describe("useSecret — the action copied at the door", () => {
 
     await expectVaultError(() => engine.useSecret(HANDLE, action), ErrorCode.URL_NOT_ALLOWED);
 
-    expect(dockerExecutor).not.toHaveBeenCalled();
+    expect(dockerExecutor).toHaveBeenCalledTimes(0);
     expect(reads()).toBe(1);
   });
 
@@ -303,7 +294,7 @@ describe("useSecret — the action copied at the door", () => {
 
     expect(run).toHaveBeenCalledTimes(1);
     expect(run.mock.calls[0]?.[0]).toMatchObject({ security: "tls" });
-    expect(useRows()).toStrictEqual([
+    expect(useOutcomes(engine)).toStrictEqual([
       {
         detail: { context: "smtp", ...SMTP_EXECUTION.auditDetails, tls_opt_out: true },
         success: true,
@@ -342,8 +333,8 @@ describe("useSecret — the action copied at the door", () => {
     );
 
     expect(err.message).toBe("smtp to, cc and bcc must be arrays of strings");
-    expect(useRows()).toHaveLength(0);
-    expect(run).not.toHaveBeenCalled();
+    expect(useOutcomes(engine)).toHaveLength(0);
+    expect(run).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -368,8 +359,8 @@ describe("useSecret — an imap operation the vault cannot serve", () => {
         ErrorCode.INVALID_INPUT,
       );
       expect(err.message).toBe(IMAP_REFUSAL);
-      expect(getSecretValue).not.toHaveBeenCalled();
-      const rows = useRows();
+      expect(getSecretValue).toHaveBeenCalledTimes(0);
+      const rows = useOutcomes(engine);
       expect(rows).toHaveLength(1);
       expect(rows[0]?.success).toBe(false);
       expect(rows[0]?.detail).toStrictEqual({
@@ -393,9 +384,9 @@ describe("useSecret — an imap operation the vault cannot serve", () => {
         ErrorCode.INVALID_INPUT,
       );
       expect(err.message).toBe(IMAP_REFUSAL);
-      expect(getSecretValue).not.toHaveBeenCalled();
-      expect(useRows()).toHaveLength(1);
-      expect(useRows()[0]?.detail).toStrictEqual({
+      expect(getSecretValue).toHaveBeenCalledTimes(0);
+      expect(useOutcomes(engine)).toHaveLength(1);
+      expect(useOutcomes(engine)[0]?.detail).toStrictEqual({
         context: "imap",
         host: "imap.example.com",
         mailbox: "INBOX",
@@ -415,8 +406,8 @@ describe("useSecret — an imap operation the vault cannot serve", () => {
       ErrorCode.INVALID_INPUT,
     );
     expect(err.message).toContain("implicit-TLS-only");
-    expect(useRows()).toHaveLength(1);
-    expect(useRows()[0]?.detail).not.toHaveProperty("operation");
+    expect(useOutcomes(engine)).toHaveLength(1);
+    expect(useOutcomes(engine)[0]?.detail).not.toHaveProperty("operation");
   });
 });
 
@@ -450,8 +441,8 @@ describe("useSecret — the STARTTLS refusal of a malformed smtp action", () => 
         );
         expect(err.message).toContain("STARTTLS cannot honor");
       }
-      expect(getSecretValue).not.toHaveBeenCalled();
-      expect(useRows(false)).toHaveLength(shapes.length);
+      expect(getSecretValue).toHaveBeenCalledTimes(0);
+      expect(useOutcomes(engine, false)).toHaveLength(shapes.length);
     } finally {
       getSecretValue.mockRestore();
     }
@@ -475,8 +466,8 @@ describe("useSecret — the STARTTLS refusal of a malformed smtp action", () => 
         );
         expect(err.message).toBe("smtp to, cc and bcc must be arrays of strings");
       }
-      expect(getSecretValue).not.toHaveBeenCalled();
-      expect(useRows()).toHaveLength(0);
+      expect(getSecretValue).toHaveBeenCalledTimes(0);
+      expect(useOutcomes(engine)).toHaveLength(0);
     } finally {
       getSecretValue.mockRestore();
     }
@@ -495,7 +486,7 @@ describe("useSecret — the STARTTLS refusal of a malformed smtp action", () => 
         ),
       ErrorCode.INVALID_INPUT,
     );
-    expect(useRows()[0]?.detail).toStrictEqual({
+    expect(useOutcomes(engine)[0]?.detail).toStrictEqual({
       context: "smtp",
       host: "smtp.example.com",
       from: "ops@example.com",
@@ -561,7 +552,7 @@ describe("useSecret — a secret with the bootstrap block serves the bootstrap a
   });
 
   it.each(EVERY_OTHER_ACTION)(
-    "every other action is refused before the decrypt with one failed row — $type",
+    "every other action is refused before the decrypt with one failed row — $type (case %#)",
     async (action) => {
       const getSecretValue = vi.spyOn(internals().secretManager, "getSecretValue");
       try {
@@ -571,8 +562,8 @@ describe("useSecret — a secret with the bootstrap block serves the bootstrap a
         );
         expectAbsent(err.message, password);
         expect(err.message).toBe(BOOTSTRAP_ONLY);
-        expect(getSecretValue).not.toHaveBeenCalled();
-        const rows = useRows();
+        expect(getSecretValue).toHaveBeenCalledTimes(0);
+        const rows = useOutcomes(engine);
         expect(rows).toHaveLength(1);
         expect(rows[0]?.success).toBe(false);
         expect(rows[0]?.detail).toStrictEqual({
@@ -596,7 +587,7 @@ describe("useSecret — a secret with the bootstrap block serves the bootstrap a
         ),
       ErrorCode.SECRET_REVOKED,
     );
-    const rows = useRows();
+    const rows = useOutcomes(engine);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.success).toBe(false);
     expect(rows[0]?.detail).toStrictEqual({
@@ -637,7 +628,7 @@ describe("useSecret — a secret with a render entry serves the render alone", (
       local_path: "/tmp/a.txt",
     },
   ])(
-    "every other action is refused before the decrypt with one failed row — $type",
+    "every other action is refused before the decrypt with one failed row — $type (case %#)",
     async (action) => {
       const getSecretValue = vi.spyOn(internals().secretManager, "getSecretValue");
       try {
@@ -647,8 +638,8 @@ describe("useSecret — a secret with a render entry serves the render alone", (
         );
         expectAbsent(err.message, value);
         expect(err.message).toBe(RENDER_ONLY);
-        expect(getSecretValue).not.toHaveBeenCalled();
-        const rows = useRows();
+        expect(getSecretValue).toHaveBeenCalledTimes(0);
+        const rows = useOutcomes(engine);
         expect(rows).toHaveLength(1);
         expect(rows[0]?.success).toBe(false);
         expect(rows[0]?.detail).toStrictEqual({
@@ -668,7 +659,7 @@ describe("useSecret — a secret with a render entry serves the render alone", (
       () => engine.useSecret(HANDLE, unparsed(PROCESS)),
       ErrorCode.SECRET_REVOKED,
     );
-    const rows = useRows();
+    const rows = useOutcomes(engine);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.success).toBe(false);
     expect(rows[0]?.detail).toStrictEqual({
@@ -697,8 +688,8 @@ describe("useSecret — a secret with a render entry serves the render alone", (
         ErrorCode.SSH_BOOTSTRAP_NOT_ALLOWED,
       );
       expect(blocked.message).toBe(BOOTSTRAP_ONLY);
-      expect(getSecretValue).not.toHaveBeenCalled();
-      expect(useRows()).toStrictEqual([
+      expect(getSecretValue).toHaveBeenCalledTimes(0);
+      expect(useOutcomes(engine)).toStrictEqual([
         {
           detail: { handle: HANDLE, context: "sftp", error: ErrorCode.SSH_BOOTSTRAP_NOT_ALLOWED },
           success: false,
@@ -741,7 +732,7 @@ describe("useSecret — a raw throw before the decrypt", () => {
       ErrorCode.INTERNAL_ERROR,
     );
     expect(err.message).toBe("the use failed unexpectedly");
-    const rows = useRows();
+    const rows = useOutcomes(engine);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.success).toBe(false);
     expect(rows[0]?.detail).toStrictEqual(FAILED);
@@ -772,7 +763,7 @@ describe("useSecret — a raw throw before the decrypt", () => {
         ErrorCode.INTERNAL_ERROR,
       );
       expect(err.message).toBe("the use failed unexpectedly");
-      const rows = useRows();
+      const rows = useOutcomes(engine);
       expect(rows).toStrictEqual([
         {
           detail: {
@@ -801,7 +792,7 @@ describe("useSecret — a raw throw before the decrypt", () => {
       const { id } = (await internals().secretManager.resolveHandle(HANDLE)) as { id: string };
       const [row] = engine.queryAudit({ eventType: AuditEventType.SECRET_USE });
       expect(row?.secret_id).toBe(id);
-      expect(getSecretValue).not.toHaveBeenCalled();
+      expect(getSecretValue).toHaveBeenCalledTimes(0);
     } finally {
       spy.mockRestore();
       getSecretValue.mockRestore();
@@ -836,7 +827,7 @@ describe("useSecret — a raw throw before the decrypt", () => {
     });
     try {
       await expectVaultError(() => engine.useSecret(HANDLE, ACTION), ErrorCode.VAULT_CORRUPTED);
-      expect(useRows()).toHaveLength(0);
+      expect(useOutcomes(engine)).toHaveLength(0);
     } finally {
       spy.mockRestore();
     }

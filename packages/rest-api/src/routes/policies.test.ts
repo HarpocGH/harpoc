@@ -182,7 +182,7 @@ describe("policy routes", () => {
       expect(res.status).toBe(400);
       const body = (await res.json()) as ErrorBody;
       expect(body.error).toBe("SCHEMA_VALIDATION_ERROR");
-      expect(engine.grantPolicy).not.toHaveBeenCalled();
+      expect(engine.grantPolicy).toHaveBeenCalledTimes(0);
     });
   });
 
@@ -198,7 +198,7 @@ describe("policy routes", () => {
         expect.objectContaining({ principal_id: "admin-agent" }),
         "secret-uuid-1",
       );
-      expect(engine.listPolicies).not.toHaveBeenCalled();
+      expect(engine.listPolicies).toHaveBeenCalledTimes(0);
     });
 
     it("probes the handle as policy.revoke, not secret.read", async () => {
@@ -231,7 +231,7 @@ describe("policy routes", () => {
       expect(res.status).toBe(404);
       const body = (await res.json()) as ErrorBody;
       expect(body.error).toBe("POLICY_NOT_FOUND");
-      expect(engine.listPolicies).not.toHaveBeenCalled();
+      expect(engine.listPolicies).toHaveBeenCalledTimes(0);
       expect(engine.revokePolicy).toHaveBeenCalledWith(
         "other-policy-id",
         expect.objectContaining({ principal_id: "admin-agent" }),
@@ -256,7 +256,7 @@ describe("policy routes", () => {
       });
       expect(res.status).toBe(403);
       expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.ACCESS_DENIED);
-      expect(engine.revokePolicy).not.toHaveBeenCalled();
+      expect(engine.revokePolicy).toHaveBeenCalledTimes(0);
     });
   });
 

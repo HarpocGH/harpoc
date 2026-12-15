@@ -102,7 +102,7 @@ describe("VaultEngine sftp: a temporary directory the ssh client would not read 
 
     expect(err.message).toBe(UNREADABLE);
     expect(err.details).toBeUndefined();
-    expect(spawnMock).not.toHaveBeenCalled();
+    expect(spawnMock).toHaveBeenCalledTimes(0);
     const secretId = await engine.resolveSecretId(HANDLE);
     const rows = engine.queryAudit({ secretId, eventType: AuditEventType.SECRET_USE });
     expect(rows.map((row) => ({ success: row.success, detail: row.detail }))).toStrictEqual([

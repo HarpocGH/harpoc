@@ -70,7 +70,7 @@ describe("secret connection — token path", () => {
       run(["secret://k", "--db-tls", "require", "--token", "jwt-value"]),
     ).rejects.toThrow("process.exit");
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("[ACCESS_DENIED]"));
-    expect(mockEngine.setConnectionConfig).not.toHaveBeenCalled();
+    expect(mockEngine.setConnectionConfig).toHaveBeenCalledTimes(0);
   });
 
   it("set mode's merge read rides the write's permission and names the caller", async () => {
@@ -113,7 +113,7 @@ describe("secret connection — token path", () => {
       expect.stringContaining("database.tls_mode: must be one of require, disable"),
     );
     expect(spies.errorSpy).not.toHaveBeenCalledWith(expect.stringContaining("bogus"));
-    expect(mockEngine.setConnectionConfig).not.toHaveBeenCalled();
+    expect(mockEngine.setConnectionConfig).toHaveBeenCalledTimes(0);
   });
 
   it.each([["--db-ca-file"], ["--known-hosts-file"], ["--mail-ca"], ["--git-ca"], ["--http-ca"]])(
@@ -124,7 +124,7 @@ describe("secret connection — token path", () => {
         error: "INVALID_INPUT",
         message: `${flag} requires a file path.`,
       });
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -134,7 +134,7 @@ describe("secret connection — token path", () => {
       error: "INVALID_INPUT",
       message: "--git-ca requires a file path.",
     });
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it.each([["--db-ca-file"], ["--known-hosts-file"], ["--mail-ca"], ["--git-ca"], ["--http-ca"]])(
@@ -147,7 +147,7 @@ describe("secret connection — token path", () => {
         error: "INVALID_INPUT",
         message: `${flag}: no such file: C:/nonexistent/harpoc-1c.pem`,
       });
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -159,7 +159,7 @@ describe("secret connection — token path", () => {
         error: "INVALID_INPUT",
         message: `${flag}: not a readable file: ${tmpdir()}`,
       });
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -172,7 +172,7 @@ describe("secret connection — token path", () => {
       error: "INVALID_INPUT",
       message: `--git-ca: no such file: ${longPath}`,
     });
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   // chmod 0o000 does not deny reads on Windows (NTFS ignores the POSIX mode
@@ -192,7 +192,7 @@ describe("secret connection — token path", () => {
           error: "INVALID_INPUT",
           message: `--git-ca: not a readable file: ${caPath}`,
         });
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       } finally {
         chmodSync(caPath, 0o600);
         rmSync(caPath, { force: true });

@@ -137,7 +137,7 @@ describe("listenTcp", () => {
       expect(err.message).toBe(
         `Egress proxy: the TCP listener binds loopback only (127.0.0.1, ::1 or localhost), not ${JSON.stringify(host)}`,
       );
-      expect(double.auditServerStart).not.toHaveBeenCalled();
+      expect(double.auditServerStart).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -149,8 +149,8 @@ describe("listenTcp", () => {
         ErrorCode.INVALID_INPUT,
       );
       expect(err.message).toBe(`Egress proxy: port ${String(port)} is not 0-65535`);
-      expect(listen).not.toHaveBeenCalled();
-      expect(double.auditServerStart).not.toHaveBeenCalled();
+      expect(listen).toHaveBeenCalledTimes(0);
+      expect(double.auditServerStart).toHaveBeenCalledTimes(0);
     } finally {
       listen.mockRestore();
     }
@@ -191,7 +191,7 @@ describe("listenTcp", () => {
         `Egress proxy: another process is listening on 127.0.0.1:${String(taken)} (EADDRINUSE)`,
       );
       expect(err.details).toEqual({ errno: "EADDRINUSE" });
-      expect(double.auditServerStart).not.toHaveBeenCalled();
+      expect(double.auditServerStart).toHaveBeenCalledTimes(0);
     } finally {
       await new Promise<void>((resolve) => holder.close(() => resolve()));
     }
@@ -208,12 +208,15 @@ describe("listenTcp", () => {
         },
       },
     });
+    const listen = vi.spyOn(Server.prototype, "listen");
     try {
       await expectVaultError(() => probe.listenTcp(0, "127.0.0.1"), ErrorCode.VAULT_LOCKED);
 
       expect(bound).toBeGreaterThan(0);
-      expect(await tcpAccepts(bound)).toBe(false);
+      expect(listen).toHaveBeenCalledTimes(1);
+      expect((listen.mock.contexts[0] as Server).listening).toBe(false);
     } finally {
+      listen.mockRestore();
       await probe.close();
     }
   });
@@ -229,6 +232,7 @@ describe("listenTcp", () => {
         },
       },
     });
+    const listen = vi.spyOn(Server.prototype, "listen");
     try {
       const err = await expectVaultError(
         () => probe.listenTcp(0, "127.0.0.1"),
@@ -240,8 +244,10 @@ describe("listenTcp", () => {
       );
       expect(err.details).toBeUndefined();
       expect(bound).toBeGreaterThan(0);
-      expect(await tcpAccepts(bound)).toBe(false);
+      expect(listen).toHaveBeenCalledTimes(1);
+      expect((listen.mock.contexts[0] as Server).listening).toBe(false);
     } finally {
+      listen.mockRestore();
       await probe.close();
     }
   });
@@ -295,7 +301,7 @@ describe("listenTcp", () => {
       expectAbsent(err.message, "permission denied");
       expect(err.message).toBe("Egress proxy: cannot listen on 127.0.0.1:0 (EACCES)");
       expect(err.details).toEqual({ errno: "EACCES" });
-      expect(double.auditServerStart).not.toHaveBeenCalled();
+      expect(double.auditServerStart).toHaveBeenCalledTimes(0);
     });
 
     it.each([
@@ -309,8 +315,8 @@ describe("listenTcp", () => {
         const err = await expectVaultError(() => proxy.listenTcp(0, host), ErrorCode.INVALID_INPUT);
 
         expect(err.message).toBe(`Egress proxy: the proxy is closed: ${address}`);
-        expect(listen).not.toHaveBeenCalled();
-        expect(double.auditServerStart).not.toHaveBeenCalled();
+        expect(listen).toHaveBeenCalledTimes(0);
+        expect(double.auditServerStart).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -327,7 +333,7 @@ describe("listenTcp", () => {
       expect(err.message).toBe("Egress proxy: the proxy is closed: 127.0.0.1:0");
       expect((address as AddressInfo).port).toBeGreaterThan(0);
       expect(server.listening).toBe(false);
-      expect(double.auditServerStart).not.toHaveBeenCalled();
+      expect(double.auditServerStart).toHaveBeenCalledTimes(0);
     });
 
     it("a bind refused with no errno is INVALID_INPUT naming the address (unknown error), never node's text, no details, and writes no row", async () => {
@@ -340,7 +346,7 @@ describe("listenTcp", () => {
       expectAbsent(err.message, "listen failed");
       expect(err.message).toBe("Egress proxy: cannot listen on 127.0.0.1:0 (unknown error)");
       expect(err.details).toBeUndefined();
-      expect(double.auditServerStart).not.toHaveBeenCalled();
+      expect(double.auditServerStart).toHaveBeenCalledTimes(0);
     });
 
     it("a bind refused with a code off the list is INVALID_INPUT naming the address (unknown error), the code nowhere, no details", async () => {
@@ -552,21 +558,26 @@ describe("the TCP listener's start row and the blind-tunnel specs", () => {
         throw VaultError.vaultLocked();
       },
     });
+    const listen = vi.spyOn(Server.prototype, "listen");
+    try {
+      await expectVaultError(() => probe.listenTcp(0, "127.0.0.1"), ErrorCode.VAULT_LOCKED);
 
-    await expectVaultError(() => probe.listenTcp(0, "127.0.0.1"), ErrorCode.VAULT_LOCKED);
-
-    const bound = asked[0]?.port ?? 0;
-    expect(bound).toBeGreaterThan(0);
-    expect(asked).toStrictEqual([
-      {
-        transport: "proxy",
-        tokenless: false,
-        port: bound,
-        host: "127.0.0.1",
-        passConnect: [RECORDED],
-      },
-    ]);
-    expect(await tcpAccepts(bound)).toBe(false);
+      const bound = asked[0]?.port ?? 0;
+      expect(bound).toBeGreaterThan(0);
+      expect(asked).toStrictEqual([
+        {
+          transport: "proxy",
+          tokenless: false,
+          port: bound,
+          host: "127.0.0.1",
+          passConnect: [RECORDED],
+        },
+      ]);
+      expect(listen).toHaveBeenCalledTimes(1);
+      expect((listen.mock.contexts[0] as Server).listening).toBe(false);
+    } finally {
+      listen.mockRestore();
+    }
   });
 
   it("a trusted uid's start row beside a spec is today's, with no passConnect key (the platform stubbed to linux)", async () => {
@@ -591,7 +602,7 @@ describe.runIf(process.platform === "win32")("listenSocket on Windows", () => {
     expect(err.message).toBe(
       "Egress proxy socket: not supported on Windows (no socket directory mode to rely on): C:\\harpoc\\run\\agent\\proxy.sock",
     );
-    expect(double.auditServerStart).not.toHaveBeenCalled();
+    expect(double.auditServerStart).toHaveBeenCalledTimes(0);
   });
 
   it("listenTrustedSocket is refused INVALID_INPUT with listenSocket's text and writes no row", async () => {
@@ -605,7 +616,7 @@ describe.runIf(process.platform === "win32")("listenSocket on Windows", () => {
     expect(err.message).toBe(
       "Egress proxy socket: not supported on Windows (no socket directory mode to rely on): C:\\harpoc\\run\\agent1\\proxy-trusted.sock",
     );
-    expect(double.auditServerStart).not.toHaveBeenCalled();
+    expect(double.auditServerStart).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -639,7 +650,7 @@ describe.skipIf(process.platform === "win32")("listenSocket (POSIX)", () => {
     expect(lstatSync(path).isSocket()).toBe(true);
     expect(statSync(path).mode & 0o777).toBe(0o660);
     // A proxy.sock rides the TCP listener's server.start / server.stop pair.
-    expect(double.auditServerStart).not.toHaveBeenCalled();
+    expect(double.auditServerStart).toHaveBeenCalledTimes(0);
 
     upstream.script((req, res) => {
       res.end(`saw ${req.headers.authorization ?? ""}`);
@@ -725,7 +736,7 @@ describe.skipIf(process.platform === "win32")("listenSocket (POSIX)", () => {
       expect(err.message).toBe(`Egress proxy socket: cannot listen on ${path} (EACCES)`);
       expect(err.message).not.toContain("permission denied");
       expect(existsSync(path)).toBe(false);
-      expect(double.auditServerStart).not.toHaveBeenCalled();
+      expect(double.auditServerStart).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -839,7 +850,7 @@ describe.skipIf(process.platform === "win32")("listenSocket (POSIX)", () => {
       ).closed;
 
       expect(err.message).toBe(`Egress proxy socket: the proxy is closed: ${path}`);
-      expect(chmodSync).not.toHaveBeenCalled();
+      expect(chmodSync).toHaveBeenCalledTimes(0);
       expect(existsSync(path)).toBe(false);
       expect(await socketAccepts(path)).toBe(false);
     });
@@ -856,9 +867,9 @@ describe.skipIf(process.platform === "win32")("listenSocket (POSIX)", () => {
       await closed;
 
       expect(err.message).toBe(`Egress proxy socket: the proxy is closed: ${path}`);
-      expect(chmodSync).not.toHaveBeenCalled();
+      expect(chmodSync).toHaveBeenCalledTimes(0);
       expect(existsSync(path)).toBe(false);
-      expect(double.auditServerStart).not.toHaveBeenCalled();
+      expect(double.auditServerStart).toHaveBeenCalledTimes(0);
     });
   });
 });
@@ -886,9 +897,9 @@ describe("listenSocket on a closed proxy (the platform stubbed to linux)", () =>
     const err = await expectVaultError(() => proxy.listenSocket(path), ErrorCode.INVALID_INPUT);
 
     expect(err.message).toBe(`Egress proxy socket: the proxy is closed: ${path}`);
-    expect(prepareUnixSocketPath).not.toHaveBeenCalled();
-    expect(listen).not.toHaveBeenCalled();
-    expect(double.auditServerStart).not.toHaveBeenCalled();
+    expect(prepareUnixSocketPath).toHaveBeenCalledTimes(0);
+    expect(listen).toHaveBeenCalledTimes(0);
+    expect(double.auditServerStart).toHaveBeenCalledTimes(0);
   });
 
   it("a close() while its ladder runs is refused INVALID_INPUT as closed before the bind: nothing bound, no row", async () => {
@@ -906,8 +917,8 @@ describe("listenSocket on a closed proxy (the platform stubbed to linux)", () =>
     const err = await refused;
 
     expect(err.message).toBe(`Egress proxy socket: the proxy is closed: ${path}`);
-    expect(listen).not.toHaveBeenCalled();
-    expect(double.auditServerStart).not.toHaveBeenCalled();
+    expect(listen).toHaveBeenCalledTimes(0);
+    expect(double.auditServerStart).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -925,7 +936,7 @@ describe("listenSocket: a thrown value with no code", () => {
     const err = await expectVaultError(() => proxy.listenSocket(path), ErrorCode.INVALID_INPUT);
     expect(err.message).toBe(`Egress proxy socket: cannot listen on ${path} (unknown error)`);
     expect(prepareUnixSocketPath).toHaveBeenLastCalledWith(path, "Egress proxy socket");
-    expect(double.auditServerStart).not.toHaveBeenCalled();
+    expect(double.auditServerStart).toHaveBeenCalledTimes(0);
   });
 
   it("a ladder that rejects with a code off the list is INVALID_INPUT naming the path (unknown error), the code nowhere (the platform stubbed to linux)", async () => {

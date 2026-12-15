@@ -348,7 +348,7 @@ describe("rotateSecret", () => {
       ErrorCode.INVALID_INPUT,
     );
     expect(onResolved.mock.calls).toEqual([[id]]);
-    expect(onCommit).not.toHaveBeenCalled();
+    expect(onCommit).toHaveBeenCalledTimes(0);
   });
 
   it("an empty value for an unknown handle answers SECRET_NOT_FOUND: the handle resolves first", async () => {
@@ -380,7 +380,7 @@ describe("rotateSecret", () => {
       ErrorCode.INVALID_INPUT,
     );
     expect(onResolved.mock.calls).toEqual([[id]]);
-    expect(onCommit).not.toHaveBeenCalled();
+    expect(onCommit).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -687,7 +687,7 @@ describe("expiresAt handling", () => {
       ErrorCode.SECRET_REVOKED,
     );
     expect((await watched.resolveHandle("secret://revoked-read")).status).toBe("revoked");
-    expect(onLazyExpire).not.toHaveBeenCalled();
+    expect(onLazyExpire).toHaveBeenCalledTimes(0);
   });
 
   it("rotateSecret on a revoked secret past its expiry answers SECRET_REVOKED", async () => {

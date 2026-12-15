@@ -18,13 +18,18 @@ import type { ConnectionConfig, GitAction, InjectionPolicy } from "@harpoc/share
 import { ErrorCode, maxUnixSocketPathBytes, VaultError } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
 import { localStepWords } from "./__fixtures__/git-local-steps.js";
-import { FORCED, GIT_DIR_ARG_INDEX, gitDirArg, gitSubcommand } from "./__fixtures__/git-suite.js";
+import {
+  FORCED,
+  GIT_DIR_ARG_INDEX,
+  gitDirArg,
+  gitSubcommand,
+  OK_STEP,
+} from "./__fixtures__/git-suite.js";
 import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { GitInjector } from "./git-injector.js";
 import { redactCaptured, spawnCaptured } from "./spawn-captured.js";
-import type { SpawnCapturedResult } from "./spawn-captured.js";
 import { sshHardeningArgs, writeIdentityFile } from "./ssh-common.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
@@ -77,17 +82,6 @@ function findRoundtripSh(): string | null {
   return candidates.find((c) => existsSync(c)) ?? null;
 }
 
-const OK_RESULT: SpawnCapturedResult = {
-  exit_code: 0,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
-
 const { spawnCaptured: realSpawnCaptured } =
   await vi.importActual<typeof import("./spawn-captured.js")>("./spawn-captured.js");
 
@@ -102,11 +96,11 @@ function initRepo(): string {
   return wd;
 }
 
-/** The working-tree probes run for real; the network step and the final pull answer OK_RESULT. */
+/** The working-tree probes run for real; the network step and the final pull answer OK_STEP. */
 function relayWithRealProbes(): void {
   vi.mocked(spawnCaptured).mockImplementation((cmd, args, opts) =>
     ["fetch", "push", "pull"].includes(gitSubcommand(args) ?? "")
-      ? Promise.resolve(OK_RESULT)
+      ? Promise.resolve(OK_STEP)
       : realSpawnCaptured(cmd, args, opts),
   );
 }
@@ -156,7 +150,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
 
   beforeEach(() => {
     spawnMock.mockReset();
-    spawnMock.mockResolvedValue(OK_RESULT);
+    spawnMock.mockResolvedValue(OK_STEP);
   });
 
   it("passes the credential via GIT_ASKPASS env vars, never argv", async () => {
@@ -630,7 +624,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
         const sub = gitSubcommand(args);
         if (sub === "ls-remote") {
           seen.lsRelay = gitDirArg(args).slice("--git-dir=".length);
-          return Promise.resolve({ ...OK_RESULT, stdout: listing });
+          return Promise.resolve({ ...OK_STEP, stdout: listing });
         }
         if (sub === "fetch") {
           seen.fetchRelay = gitDirArg(args).slice("--git-dir=".length);
@@ -645,7 +639,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
         if (sub === "clone") {
           seen.cloneHead = readFileSync(join(seen.fetchRelay as string, "HEAD"), "utf8");
         }
-        return Promise.resolve(OK_RESULT);
+        return Promise.resolve(OK_STEP);
       });
       await injector.executeWithSecret(
         {
@@ -776,9 +770,9 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
           packedRefs: readFileSync(join(relay, "packed-refs"), "utf8"),
           head: readFileSync(join(relay, "HEAD"), "utf8"),
         };
-        return Promise.resolve(OK_RESULT);
+        return Promise.resolve(OK_STEP);
       }
-      if (gitSubcommand(args) === "pull") return Promise.resolve(OK_RESULT);
+      if (gitSubcommand(args) === "pull") return Promise.resolve(OK_STEP);
       return realSpawnCaptured(cmd, args, opts);
     });
     try {
@@ -1044,7 +1038,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
       const sub = gitSubcommand(args);
       if (sub === "ls-remote") {
         return Promise.resolve({
-          ...OK_RESULT,
+          ...OK_STEP,
           truncated: true,
           stdout: `ref: refs/heads/${GIT_USERNAME}-main\tHEAD\n${"e".repeat(40)}\tHEAD\n`,
         });
@@ -1055,7 +1049,7 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
         );
         headAtFetch = readFileSync(join(relay, "HEAD"), "utf8");
       }
-      return Promise.resolve(OK_RESULT);
+      return Promise.resolve(OK_STEP);
     });
     const result = await injector.executeWithSecret(
       { type: "git", operation: "clone", repository: "https://8.8.8.8/org/repo.git" },
@@ -1093,7 +1087,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string", () => {
 
   beforeEach(() => {
     spawnMock.mockReset();
-    spawnMock.mockResolvedValue(OK_RESULT);
+    spawnMock.mockResolvedValue(OK_STEP);
   });
 
   it("forces http.followRedirects=false ahead of the subcommand", async () => {
@@ -1124,7 +1118,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string", () => {
         caContent = readFileSync(caPathSeen, "utf8");
         caMode = statSync(caPathSeen).mode & 0o777;
       }
-      return OK_RESULT;
+      return OK_STEP;
     });
 
     await injector.executeWithSecret(
@@ -1200,7 +1194,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string", () => {
         seenDirs.add(hooksDir);
         entriesAtSpawn = readdirSync(hooksDir);
       }
-      return OK_RESULT;
+      return OK_STEP;
     });
 
     await injector.executeWithSecret(
@@ -1291,7 +1285,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string", () => {
   it("marks the audited result row sanitized when the spawn seam redacted output", async () => {
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue({ ...OK_RESULT, redacted: true });
+    spawnMock.mockResolvedValue({ ...OK_STEP, redacted: true });
     await audited.executeWithSecret(
       { type: "git", operation: "clone", repository: REPO },
       new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
@@ -1322,7 +1316,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string", () => {
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
     spawnMock.mockResolvedValue({
-      ...OK_RESULT,
+      ...OK_STEP,
       exit_code: null,
       timed_out: true,
       signal: "SIGKILL",
@@ -1346,7 +1340,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string", () => {
   it("carries the spawn tier onto the https row as tree_kill", async () => {
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue({ ...OK_RESULT, tree_kill: "job" });
+    spawnMock.mockResolvedValue({ ...OK_STEP, tree_kill: "job" });
     await audited.executeWithSecret(
       { type: "git", operation: "clone", repository: REPO },
       new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
@@ -1361,7 +1355,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string", () => {
   it("writes no tree_kill key on the https row when the result carries none (POSIX)", async () => {
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue(OK_RESULT);
+    spawnMock.mockResolvedValue(OK_STEP);
     await audited.executeWithSecret(
       { type: "git", operation: "clone", repository: REPO },
       new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
@@ -1376,7 +1370,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string", () => {
   it("threads the policy's strict_tree_exit into the https spawn seam and onto the row", async () => {
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue({ ...OK_RESULT, tree_kill: "job", strict_tree_exit: true });
+    spawnMock.mockResolvedValue({ ...OK_STEP, tree_kill: "job", strict_tree_exit: true });
     await audited.executeWithSecret(
       { type: "git", operation: "clone", repository: REPO },
       new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
@@ -1396,7 +1390,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string", () => {
   it("writes no strict_tree_exit key on the https row when the result carries none", async () => {
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue(OK_RESULT);
+    spawnMock.mockResolvedValue(OK_STEP);
     await audited.executeWithSecret(
       { type: "git", operation: "clone", repository: REPO },
       new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
@@ -1430,13 +1424,13 @@ describeGit("GitInjector HTTPS target control beyond the URL string", () => {
     // in the credential-bearing steps; the clone's local step carries no askpass.
     spawnMock.mockImplementation((_cmd, _args, opts) => {
       if (!(opts as { env: Record<string, string> }).env.GIT_ASKPASS) {
-        return Promise.resolve(OK_RESULT);
+        return Promise.resolve(OK_STEP);
       }
       captured = (opts as { env: Record<string, string> }).env;
       answered = askpass(captured, `Password for 'https://${GIT_USERNAME}@8.8.8.8': `);
       refused = askpass(captured, "Password for 'https://8.8.8.8.attacker.tld/leak': ");
       refusedNoUrl = askpass(captured, "Password: ");
-      return Promise.resolve(OK_RESULT);
+      return Promise.resolve(OK_STEP);
     });
 
     await injector.executeWithSecret(
@@ -1461,13 +1455,13 @@ describeGit("GitInjector HTTPS target control beyond the URL string", () => {
     let answered: { out: string; status: number } | undefined;
     spawnMock.mockImplementation((_cmd, _args, opts) => {
       if (!(opts as { env: Record<string, string> }).env.GIT_ASKPASS) {
-        return Promise.resolve(OK_RESULT);
+        return Promise.resolve(OK_STEP);
       }
       answered = askpass(
         (opts as { env: Record<string, string> }).env,
         "Username for 'https://8.8.8.8': ",
       );
-      return Promise.resolve(OK_RESULT);
+      return Promise.resolve(OK_STEP);
     });
     await injector.executeWithSecret(
       { type: "git", operation: "clone", repository: REPO },
@@ -1489,7 +1483,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string", () => {
           undefined,
         ),
       ).rejects.toMatchObject({ code: ErrorCode.INVALID_GIT_CONFIG });
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(spawnMock).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -1597,7 +1591,7 @@ describeGitSsh("GitInjector SSH transport hardening (git + ssh resolvable)", () 
 
   beforeEach(() => {
     spawnMock.mockReset();
-    spawnMock.mockResolvedValue(OK_RESULT);
+    spawnMock.mockResolvedValue(OK_STEP);
   });
 
   it("wires GIT_SSH_COMMAND with the hardening args and the agent socket", async () => {
@@ -1786,7 +1780,7 @@ describeGitSsh("GitInjector SSH transport hardening (git + ssh resolvable)", () 
     spawnMock.mockImplementationOnce(async (_cmd: string, args: string[]) => {
       hooksDir = args.find((a) => a.startsWith("core.hooksPath="))?.slice("core.hooksPath=".length);
       if (hooksDir) entriesAtSpawn = readdirSync(hooksDir);
-      return OK_RESULT;
+      return OK_STEP;
     });
 
     await injector.executeWithSecret(
@@ -1965,7 +1959,7 @@ describeGitSsh("GitInjector SSH transport hardening (git + ssh resolvable)", () 
     spawnMock.mockImplementation((_cmd, _args, opts) => {
       const sshCommand = (opts as { env?: Record<string, string> }).env?.GIT_SSH_COMMAND ?? "";
       // The clone's local step runs without ssh; the network steps carry it.
-      if (sshCommand === "") return Promise.resolve(OK_RESULT);
+      if (sshCommand === "") return Promise.resolve(OK_STEP);
       // The identity path may be single-quoted for sh, double-quoted, or bare —
       // `toGitSshCommand` quotes only the parts that are not shell-neutral. A
       // CI runner's temp path contains `~` (C:\Users\RUNNER~1\...), so it IS
@@ -1976,7 +1970,7 @@ describeGitSsh("GitInjector SSH transport hardening (git + ssh resolvable)", () 
       const raw = (m?.[1] ?? m?.[2] ?? m?.[3]) as string;
       identityPath = raw.replaceAll("'\\''", "'");
       identityContentAtSpawn = readFileSync(identityPath, "utf8");
-      return Promise.resolve(OK_RESULT);
+      return Promise.resolve(OK_STEP);
     });
 
     await injector.executeWithSecret(
@@ -2010,7 +2004,7 @@ describeGitSsh(
 
     beforeEach(() => {
       spawnMock.mockReset();
-      spawnMock.mockResolvedValue(OK_RESULT);
+      spawnMock.mockResolvedValue(OK_STEP);
       root = mkdtempSync(join(tmpdir(), "harpoc-"));
     });
 
@@ -2062,7 +2056,7 @@ describeGitSsh(
           "Git operation failed: a temporary file of the git context could not be prepared",
         );
         expect(err.details).toBeUndefined();
-        expect(spawnMock).not.toHaveBeenCalled();
+        expect(spawnMock).toHaveBeenCalledTimes(0);
         expect(log.mock.calls).toEqual([
           [
             {
@@ -2122,7 +2116,7 @@ describeGitSsh(
           "Git operation failed: a temporary file of the git context could not be prepared",
         );
         expect(err.details).toBeUndefined();
-        expect(spawnMock).not.toHaveBeenCalled();
+        expect(spawnMock).toHaveBeenCalledTimes(0);
         expect(log.mock.calls).toEqual([
           [
             {
@@ -2171,7 +2165,7 @@ describeGit("GitInjector network isolation (§4.5.3 layer 4)", () => {
   it("passes the policy flag into the spawn seam and audits mechanism + state", async () => {
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue({ ...OK_RESULT, isolation_mechanism: "unshare" });
+    spawnMock.mockResolvedValue({ ...OK_STEP, isolation_mechanism: "unshare" });
     await audited.executeWithSecret(
       cloneAction,
       new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
@@ -2224,7 +2218,7 @@ describeGit("GitInjector network isolation (§4.5.3 layer 4)", () => {
   it("defaults to an un-isolated spawn and audits network_isolation: false", async () => {
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue(OK_RESULT);
+    spawnMock.mockResolvedValue(OK_STEP);
     await audited.executeWithSecret(
       cloneAction,
       new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
@@ -2270,7 +2264,7 @@ describeGit("GitInjector filesystem isolation (§4.5.3 layer 4)", () => {
   it("passes the policy flag into the spawn seam and audits mechanism + state", async () => {
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue({ ...OK_RESULT, fs_isolation_mechanism: "landlock" });
+    spawnMock.mockResolvedValue({ ...OK_STEP, fs_isolation_mechanism: "landlock" });
     await audited.executeWithSecret(
       cloneAction,
       new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
@@ -2320,7 +2314,7 @@ describeGit("GitInjector filesystem isolation (§4.5.3 layer 4)", () => {
   it("defaults to an un-isolated spawn and audits fs_isolation: false", async () => {
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue(OK_RESULT);
+    spawnMock.mockResolvedValue(OK_STEP);
     await audited.executeWithSecret(
       cloneAction,
       new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
@@ -2374,7 +2368,7 @@ describeGitSsh("GitInjector SSH-transport network isolation", () => {
   it("passes the policy flag into the spawn seam and audits mechanism + state", async () => {
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue({ ...OK_RESULT, isolation_mechanism: "unshare" });
+    spawnMock.mockResolvedValue({ ...OK_STEP, isolation_mechanism: "unshare" });
     await audited.executeWithSecret(
       sshAction,
       new Uint8Array(Buffer.from(sshKeyPem)),
@@ -2406,7 +2400,7 @@ describeGitSsh("GitInjector SSH-transport network isolation", () => {
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
     spawnMock.mockResolvedValue({
-      ...OK_RESULT,
+      ...OK_STEP,
       exit_code: null,
       timed_out: true,
       signal: "SIGKILL",
@@ -2430,7 +2424,7 @@ describeGitSsh("GitInjector SSH-transport network isolation", () => {
   it("carries the spawn tier onto the ssh-transport row as tree_kill", async () => {
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue({ ...OK_RESULT, tree_kill: "job" });
+    spawnMock.mockResolvedValue({ ...OK_STEP, tree_kill: "job" });
     await audited.executeWithSecret(
       sshAction,
       new Uint8Array(Buffer.from(sshKeyPem)),
@@ -2445,7 +2439,7 @@ describeGitSsh("GitInjector SSH-transport network isolation", () => {
   it("writes no tree_kill key on the ssh-transport row when the result carries none (POSIX)", async () => {
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue(OK_RESULT);
+    spawnMock.mockResolvedValue(OK_STEP);
     await audited.executeWithSecret(
       sshAction,
       new Uint8Array(Buffer.from(sshKeyPem)),
@@ -2460,7 +2454,7 @@ describeGitSsh("GitInjector SSH-transport network isolation", () => {
   it("threads the policy's strict_tree_exit into the ssh-transport spawn seam and onto the row", async () => {
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue({ ...OK_RESULT, tree_kill: "job", strict_tree_exit: true });
+    spawnMock.mockResolvedValue({ ...OK_STEP, tree_kill: "job", strict_tree_exit: true });
     await audited.executeWithSecret(
       sshAction,
       new Uint8Array(Buffer.from(sshKeyPem)),
@@ -2480,7 +2474,7 @@ describeGitSsh("GitInjector SSH-transport network isolation", () => {
   it("writes no strict_tree_exit key on the ssh-transport row when the result carries none", async () => {
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue(OK_RESULT);
+    spawnMock.mockResolvedValue(OK_STEP);
     await audited.executeWithSecret(
       sshAction,
       new Uint8Array(Buffer.from(sshKeyPem)),
@@ -2521,7 +2515,7 @@ describeGitSsh("GitInjector SSH-transport network isolation", () => {
   it("defaults to an un-isolated spawn and audits network_isolation: false", async () => {
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue(OK_RESULT);
+    spawnMock.mockResolvedValue(OK_STEP);
     await audited.executeWithSecret(
       sshAction,
       new Uint8Array(Buffer.from(sshKeyPem)),
@@ -2547,7 +2541,7 @@ describeGitSsh("GitInjector SSH-transport network isolation", () => {
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
     spawnMock.mockResolvedValue({
-      ...OK_RESULT,
+      ...OK_STEP,
       exit_code: 128,
       stderr: "Host key verification failed.",
     });
@@ -2605,7 +2599,7 @@ describeGitSsh("GitInjector SSH-transport filesystem isolation (§4.5.3 layer 4)
   it("passes the policy flag into the spawn seam and audits mechanism + state", async () => {
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue({ ...OK_RESULT, fs_isolation_mechanism: "landlock" });
+    spawnMock.mockResolvedValue({ ...OK_STEP, fs_isolation_mechanism: "landlock" });
     await audited.executeWithSecret(
       fsSshAction,
       new Uint8Array(Buffer.from(fsSshKeyPem)),
@@ -2656,7 +2650,7 @@ describeGitSsh("GitInjector SSH-transport filesystem isolation (§4.5.3 layer 4)
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
     spawnMock.mockResolvedValue({
-      ...OK_RESULT,
+      ...OK_STEP,
       exit_code: 128,
       stderr: "Host key verification failed.",
     });
@@ -2684,7 +2678,7 @@ describeGitSsh("GitInjector SSH-transport filesystem isolation (§4.5.3 layer 4)
   it("defaults to an un-isolated spawn and audits fs_isolation: false", async () => {
     const log = vi.fn();
     const audited = new GitInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue(OK_RESULT);
+    spawnMock.mockResolvedValue(OK_STEP);
     await audited.executeWithSecret(
       fsSshAction,
       new Uint8Array(Buffer.from(fsSshKeyPem)),
@@ -2733,7 +2727,7 @@ describeGitSshWin32("GitInjector refuses an MSYS/Cygwin ssh client", () => {
 
   beforeEach(() => {
     spawnMock.mockReset();
-    spawnMock.mockResolvedValue(OK_RESULT);
+    spawnMock.mockResolvedValue(OK_STEP);
     fixtureDir = realpathSync(mkdtempSync(join(tmpdir(), "harpoc-msys-git-ssh-")));
     stub = join(fixtureDir, "ssh.exe");
     writeFileSync(stub, "");
@@ -2759,7 +2753,7 @@ describeGitSshWin32("GitInjector refuses an MSYS/Cygwin ssh client", () => {
         "secret-1",
       ),
     ).rejects.toMatchObject({ code: ErrorCode.SSH_CLIENT_UNSUPPORTED });
-    expect(spawnMock).not.toHaveBeenCalled();
+    expect(spawnMock).toHaveBeenCalledTimes(0);
     expect(log).toHaveBeenCalledWith(
       expect.objectContaining({
         eventType: "secret.use",

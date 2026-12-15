@@ -12,6 +12,7 @@ import {
   seedLiveStdioEntry,
   storeOf,
 } from "./__fixtures__/engine-seams.js";
+import { internals as internalsOf } from "./__fixtures__/render-suite.js";
 import { B0, BLOCK, BOOT } from "./injection/__fixtures__/ssh-public-keys.js";
 import { controlledPathDirs, resolveExecutable } from "./injection/allowlist.js";
 import type { BootstrapOutcome } from "./injection/ssh-injector-bootstrap.js";
@@ -58,9 +59,7 @@ interface EngineInternals {
   sshBootstrap: SshBootstrapSeam;
 }
 
-function internals(of: VaultEngine = engine): EngineInternals {
-  return of as unknown as EngineInternals;
-}
+const internals = (of: VaultEngine = engine) => internalsOf<EngineInternals>(of);
 
 function store(): SqliteStore {
   return storeOf(engine);
@@ -131,7 +130,7 @@ describe("useSecret — a bootstrap mark nobody holds ends the secret", () => {
     );
     expectAbsent(err.message, password);
     expect(err.message).toBe(UNCONFIRMED);
-    expect(getSecretValue).not.toHaveBeenCalled();
+    expect(getSecretValue).toHaveBeenCalledTimes(0);
 
     const uses = rowsOf(AuditEventType.SECRET_USE);
     expect(uses).toHaveLength(1);
@@ -151,7 +150,7 @@ describe("useSecret — a bootstrap mark nobody holds ends the secret", () => {
     expect(store().readBootstrapMark(secretId)).toBeUndefined();
 
     await expectVaultError(() => engine.useSecret(HANDLE, HTTP), ErrorCode.SECRET_REVOKED);
-    expect(getSecretValue).not.toHaveBeenCalled();
+    expect(getSecretValue).toHaveBeenCalledTimes(0);
     expect(rowsOf(AuditEventType.SECRET_REVOKE)).toHaveLength(1);
     expect(engine.verifyAuditChain().valid).toBe(true);
   });
@@ -262,7 +261,7 @@ describe("useSecret — a bootstrap mark this engine holds", () => {
     );
     expectAbsent(err.message, password);
     expect(err.message).toBe(IN_FLIGHT);
-    expect(getSecretValue).not.toHaveBeenCalled();
+    expect(getSecretValue).toHaveBeenCalledTimes(0);
 
     const uses = rowsOf(AuditEventType.SECRET_USE);
     expect(uses).toHaveLength(1);

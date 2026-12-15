@@ -311,7 +311,7 @@ describe("refreshOAuthToken — a revoke during the token-endpoint round trip st
       }),
     );
 
-    expect(lease).not.toHaveBeenCalled();
+    expect(lease).toHaveBeenCalledTimes(0);
     expect(failedUseRows()).toEqual([
       { secret_id: secretId, success: false, error: ErrorCode.SECRET_REVOKED },
     ]);

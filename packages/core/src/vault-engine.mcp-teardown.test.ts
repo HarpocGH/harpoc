@@ -3,13 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallerContext, Permission, PrincipalType, UseSecretAction } from "@harpoc/shared";
-import { AuditEventType, ErrorCode, injectionPolicyInputSchema, SecretType } from "@harpoc/shared";
+import { AuditEventType, ErrorCode, injectionPolicyInputSchema } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { ENTRY, keyPolicy } from "./injection/__fixtures__/render-entries.js";
 import { BLOCK } from "./injection/__fixtures__/ssh-public-keys.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
 import {
+  makeProjectSecret,
   registerAgents,
   registryOf,
   seedLiveStdioEntry,
@@ -60,17 +61,6 @@ function agent(id: string, project?: string): CallerContext {
   const caller: CallerContext = { principal_type: "agent", principal_id: id, interface: "rest" };
   if (project) caller.project = project;
   return caller;
-}
-
-async function makeSecret(name: string, project?: string, expiresAt?: number): Promise<string> {
-  await engine.createSecret({
-    name,
-    type: SecretType.API_KEY,
-    project,
-    value: new Uint8Array(VALUE),
-    expiresAt,
-  });
-  return engine.resolveSecretId(project ? `secret://${project}/${name}` : `secret://${name}`);
 }
 
 /** Configure `handle` as a downstream stdio MCP server and spawn it. */
@@ -136,7 +126,7 @@ function terminatesFor(secretId: string) {
 // session ended. The refusal now ends the child.
 describe("a denied use ends the secret's live downstream child", () => {
   it("ACCESS_DENIED for a list holder: the entry is terminated, reason use_denied, attributed", async () => {
-    const id = await makeSecret("mcp-denied");
+    const id = await makeProjectSecret(engine, VALUE, "mcp-denied");
     grant(id, "alice", ["list"]);
     await seedLiveStdioEntry(engine, id);
 
@@ -153,7 +143,7 @@ describe("a denied use ends the secret's live downstream child", () => {
   });
 
   it("the concealed refusal (no grant at all) terminates too; the wire still reads not-found", async () => {
-    const id = await makeSecret("mcp-concealed");
+    const id = await makeProjectSecret(engine, VALUE, "mcp-concealed");
     await seedLiveStdioEntry(engine, id);
 
     await expectVaultError(
@@ -166,7 +156,7 @@ describe("a denied use ends the secret's live downstream child", () => {
   });
 
   it("control: a use holder passes the gate and keeps the child", async () => {
-    const id = await makeSecret("mcp-kept");
+    const id = await makeProjectSecret(engine, VALUE, "mcp-kept");
     grant(id, "alice", ["use"]);
     await seedLiveStdioEntry(engine, id);
 
@@ -182,7 +172,7 @@ describe("a denied use ends the secret's live downstream child", () => {
   });
 
   it("a use refused for the block ends the secret's live child", async () => {
-    const id = await makeSecret("mcp-bootstrap");
+    const id = await makeProjectSecret(engine, VALUE, "mcp-bootstrap");
     grant(id, "alice", ["use"]);
     await seedLiveStdioEntry(engine, id);
     storeInjectionPolicyBlob(
@@ -203,7 +193,7 @@ describe("a denied use ends the secret's live downstream child", () => {
   });
 
   it("a use refused for a render entry ends the secret's live child", async () => {
-    const id = await makeSecret("mcp-render");
+    const id = await makeProjectSecret(engine, VALUE, "mcp-render");
     grant(id, "alice", ["use"]);
     await seedLiveStdioEntry(engine, id);
     storeInjectionPolicyBlob(engine, id, injectionPolicyInputSchema.parse(keyPolicy([ENTRY])));
@@ -220,7 +210,7 @@ describe("a denied use ends the secret's live downstream child", () => {
   });
 
   it("no live entry: the refusal writes no mcp.terminate row", async () => {
-    const id = await makeSecret("mcp-nothing-live");
+    const id = await makeProjectSecret(engine, VALUE, "mcp-nothing-live");
     await expectVaultError(
       () => engine.useSecret("secret://mcp-nothing-live", USE, agent("bob")),
       ErrorCode.SECRET_NOT_FOUND,
@@ -235,7 +225,7 @@ describe("a denied use ends the secret's live downstream child", () => {
 
 describe("downstream teardown on revoke and expiry", () => {
   it("revoking a secret terminates its live downstream child", async () => {
-    const id = await makeSecret("mcp-revoke");
+    const id = await makeProjectSecret(engine, VALUE, "mcp-revoke");
     await spawnDownstream("secret://mcp-revoke", "test-mcp");
     expect(terminateRows()).toHaveLength(0);
 
@@ -245,7 +235,7 @@ describe("downstream teardown on revoke and expiry", () => {
   });
 
   it("a use refused because the secret is unusable tears the child down (cross-process case)", async () => {
-    await makeSecret("mcp-crossproc");
+    await makeProjectSecret(engine, VALUE, "mcp-crossproc");
     await spawnDownstream("secret://mcp-crossproc", "test-mcp");
 
     // A second process (the CLI) revokes: this engine's registry is untouched,
@@ -267,7 +257,7 @@ describe("downstream teardown on revoke and expiry", () => {
   });
 
   it("a config removed by another process ends the child at the next use (config_removed)", async () => {
-    const id = await makeSecret("mcp-config-gone");
+    const id = await makeProjectSecret(engine, VALUE, "mcp-config-gone");
     await spawnDownstream("secret://mcp-config-gone", "test-mcp");
     const pid = registryOf(engine).get(id)?.stdioTransport?.pid;
     if (pid === undefined) throw new Error("expected a live stdio downstream child");
@@ -304,7 +294,7 @@ describe("downstream teardown on revoke and expiry", () => {
   });
 
   it("control: a secret that never had a config writes the failed row and no mcp.terminate row", async () => {
-    const id = await makeSecret("mcp-never-configured");
+    const id = await makeProjectSecret(engine, VALUE, "mcp-never-configured");
 
     await expectVaultError(
       () =>
@@ -327,7 +317,7 @@ describe("downstream teardown on revoke and expiry", () => {
   });
 
   it("lazy expiry terminates the child", async () => {
-    const id = await makeSecret("mcp-expiry", undefined, Date.now() + 3_000);
+    const id = await makeProjectSecret(engine, VALUE, "mcp-expiry", undefined, Date.now() + 3_000);
     await spawnDownstream("secret://mcp-expiry", "test-mcp");
 
     // Expire the secret out of band, then touch it: assertUsable performs the
@@ -348,8 +338,8 @@ describe("downstream teardown on revoke and expiry", () => {
   });
 
   it("control: an unrelated secret's child survives a revoke", async () => {
-    const keptId = await makeSecret("mcp-kept");
-    await makeSecret("mcp-other");
+    const keptId = await makeProjectSecret(engine, VALUE, "mcp-kept");
+    await makeProjectSecret(engine, VALUE, "mcp-other");
     await spawnDownstream("secret://mcp-kept", "kept-mcp");
 
     await engine.revokeSecret("secret://mcp-other");
@@ -363,7 +353,7 @@ describe("downstream teardown on revoke and expiry", () => {
   });
 
   it("control: a successful use never terminates the connection", async () => {
-    await makeSecret("mcp-happy");
+    await makeProjectSecret(engine, VALUE, "mcp-happy");
     await spawnDownstream("secret://mcp-happy", "happy-mcp");
     await engine.useSecret("secret://mcp-happy", {
       type: "mcp",

@@ -97,8 +97,8 @@ describe("policy commands — token path", () => {
   it("grant: a use-scoped token is refused before handle resolution", async () => {
     mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["use"] }));
     await expect(run([...GRANT_ARGS, "--token", "jwt-value"])).rejects.toThrow("process.exit");
-    expect(mockEngine.grantPolicy).not.toHaveBeenCalled();
-    expect(resolveSecretId).not.toHaveBeenCalled();
+    expect(mockEngine.grantPolicy).toHaveBeenCalledTimes(0);
+    expect(resolveSecretId).toHaveBeenCalledTimes(0);
   });
 
   it("revoke: a token without --secret is refused with guidance", async () => {
@@ -107,7 +107,7 @@ describe("policy commands — token path", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("--secret <handle> is required"),
     );
-    expect(mockEngine.revokePolicy).not.toHaveBeenCalled();
+    expect(mockEngine.revokePolicy).toHaveBeenCalledTimes(0);
   });
 
   it('revoke: --secret "" with a token is refused, never the trusted path', async () => {
@@ -118,14 +118,14 @@ describe("policy commands — token path", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("--secret <handle> is required"),
     );
-    expect(mockEngine.revokePolicy).not.toHaveBeenCalled();
-    expect(mockEngine.listPolicies).not.toHaveBeenCalled();
+    expect(mockEngine.revokePolicy).toHaveBeenCalledTimes(0);
+    expect(mockEngine.listPolicies).toHaveBeenCalledTimes(0);
   });
 
   it("revoke: with --secret it scope-checks and hands the engine the caller and the secret id", async () => {
     mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["admin"] }));
     await run(["revoke", "pol-1", "--secret", "secret://k", "--token", "jwt-value"]);
-    expect(mockEngine.listPolicies).not.toHaveBeenCalled();
+    expect(mockEngine.listPolicies).toHaveBeenCalledTimes(0);
     expect(mockEngine.revokePolicy).toHaveBeenCalledWith(
       "pol-1",
       expect.objectContaining({ interface: "cli" }),
@@ -138,7 +138,7 @@ describe("policy commands — token path", () => {
     await expect(
       run(["revoke", "pol-other", "--secret", "secret://k", "--token", "jwt-value"]),
     ).rejects.toThrow("process.exit");
-    expect(mockEngine.listPolicies).not.toHaveBeenCalled();
+    expect(mockEngine.listPolicies).toHaveBeenCalledTimes(0);
     expect(mockEngine.revokePolicy).toHaveBeenCalledWith(
       "pol-other",
       expect.objectContaining({ interface: "cli" }),
@@ -167,8 +167,8 @@ describe("policy commands — token path", () => {
     await expect(run(["revoke", "pol-1", "--token", token])).rejects.toThrow("process.exit");
     expect(spies.errorSpy.mock.calls).toEqual([[line]]);
     expect(spies.exitSpy.mock.calls).toEqual([[1]]);
-    expect(mockEngine.verifyToken).not.toHaveBeenCalled();
-    expect(mockEngine.revokePolicy).not.toHaveBeenCalled();
+    expect(mockEngine.verifyToken).toHaveBeenCalledTimes(0);
+    expect(mockEngine.revokePolicy).toHaveBeenCalledTimes(0);
   });
 
   it("revoke: a locked vault reports VAULT_LOCKED before the --secret refusal", async () => {
@@ -213,7 +213,7 @@ describe("policy commands — token path", () => {
     expect(spies.stderr()).toBe(
       "Error: [ACCESS_DENIED] Access denied: Token lacks permission: read",
     );
-    expect(mockEngine.listPolicies).not.toHaveBeenCalled();
+    expect(mockEngine.listPolicies).toHaveBeenCalledTimes(0);
     expect(mockEngine.auditScopeRefusal.mock.calls).toEqual([
       [
         { principal_type: "agent", principal_id: "agent-1", interface: "cli" },

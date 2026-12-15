@@ -5,7 +5,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { ErrorCode, SecretType } from "@harpoc/shared";
 import { createTestVault, destroyTestVault } from "./helpers/engine-factory.js";
 import type { TestVault } from "./helpers/engine-factory.js";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectVaultError, storeDbOf } from "@harpoc/test-utils";
 
 const PASSWORD = "pre-baseline-vault-pw";
 
@@ -15,7 +15,7 @@ interface SqliteHandle {
 
 /** The engine's own connection: one handle on the file, better-sqlite3 stays out of this package. */
 function borrowDb(vault: TestVault): SqliteHandle {
-  return (vault.engine as unknown as { store: { db: SqliteHandle } }).store.db;
+  return storeDbOf<SqliteHandle>(vault.engine);
 }
 
 /**

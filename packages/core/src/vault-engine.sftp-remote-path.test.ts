@@ -99,7 +99,7 @@ describe("VaultEngine sftp: a backslash in the remote path of a transfer", () =>
         ErrorCode.INVALID_INPUT,
       );
       expect(err.message).toBe("sftp remote path must not contain a backslash");
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(spawnMock).toHaveBeenCalledTimes(0);
       const secretId = await engine.resolveSecretId("secret://deploy-key");
       const rows = engine.queryAudit({ secretId, eventType: AuditEventType.SECRET_USE });
       expect(rows).toHaveLength(1);

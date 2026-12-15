@@ -23,7 +23,7 @@ import {
   VaultState,
 } from "@harpoc/shared";
 import type { AccessPolicy } from "@harpoc/shared";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { expectAbsent, expectVaultError, storeDbOf } from "@harpoc/test-utils";
 import { grantOn } from "./helpers/engine-factory.js";
 import { freePort, runCli, startCliServer, startCliServerOnFreePort } from "./helpers/spawn-cli.js";
 import type { CliServer } from "./helpers/spawn-cli.js";
@@ -53,7 +53,7 @@ interface MetaHandle {
 }
 
 function slotValues(engine: VaultEngine): string[] {
-  const { db } = (engine as unknown as { store: { db: MetaHandle } }).store;
+  const db = storeDbOf<MetaHandle>(engine);
   const read = db.prepare("SELECT value FROM vault_meta WHERE key = ?");
   return SLOT_KEYS.map((key) => (read.get(key) as { value: string } | undefined)?.value ?? "");
 }

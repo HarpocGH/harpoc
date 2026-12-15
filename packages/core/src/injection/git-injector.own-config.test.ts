@@ -25,6 +25,7 @@ import type { Listener } from "./__fixtures__/git-smart-http.js";
 import {
   advance,
   calls,
+  fileCommits,
   floorOf,
   FORCED,
   gitSubcommand,
@@ -35,6 +36,7 @@ import {
   OK_STEP,
   printed,
   runGit,
+  takesNonUtf8Name,
   withProcessEnv,
 } from "./__fixtures__/git-suite.js";
 import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
@@ -78,20 +80,7 @@ const SSH = resolveNativeSshClient("ssh");
 const WIN32 = process.platform === "win32";
 const NULL_DEVICE = WIN32 ? "NUL" : "/dev/null";
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__");
-const NON_UTF8_NAMES = !WIN32 && takesNonUtf8Name();
-
-/** Whether the temporary directory's file system, where every fixture of this suite lies, takes a name that is no UTF-8. */
-function takesNonUtf8Name(): boolean {
-  const dir = mkdtempSync(join(tmpdir(), "harpoc-git-own-config-probe-"));
-  try {
-    writeFileSync(Buffer.concat([Buffer.from(join(dir, "e")), Buffer.from([0xff])]), "");
-    return true;
-  } catch {
-    return false;
-  } finally {
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  }
-}
+const NON_UTF8_NAMES = !WIN32 && takesNonUtf8Name("harpoc-git-own-config-probe-");
 
 const HTTPS_REPOSITORY = "https://8.8.8.8/org/repo.git";
 const SSH_HOST = "h.invalid";
@@ -736,6 +725,7 @@ describe.skipIf(GIT === null)(
     let remotes = 0;
 
     const git = (cwd: string, ...args: string[]) => runGit(GIT as string, gitEnv, cwd, ...args);
+    const commit = fileCommits(git);
     const url = (name: string) => listenerUrl(server.port, name);
     const markers = () => join(root, "m");
 
@@ -764,14 +754,6 @@ describe.skipIf(GIT === null)(
         undefined,
         floorOf(vaultDir, model),
       );
-    }
-
-    /** A commit in `dir` that writes `n` to `top.txt`; its id. */
-    function commit(dir: string, n: string): string {
-      writeFileSync(join(dir, "top.txt"), `${n}\n`);
-      git(dir, "add", "top.txt");
-      git(dir, "commit", "-q", "-m", `c${n}`);
-      return git(dir, "rev-parse", "HEAD").trim();
     }
 
     /** A bare repository the listener serves, its `main` the first commit of `seed`. */

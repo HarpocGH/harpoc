@@ -266,7 +266,7 @@ describe("engine session identity", () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
 
       expect(settled).toBe(false);
-      expect(erase).not.toHaveBeenCalled();
+      expect(erase).toHaveBeenCalledTimes(0);
 
       releaseWrap.resolve();
       await change;

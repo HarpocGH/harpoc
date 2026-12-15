@@ -265,8 +265,8 @@ describe("the deny — a CONNECT to a denied name (§ 5.3)", () => {
       [TOKEN_CALLER, `CONNECT ${DENIED}:443`, ErrorCode.PROXY_CONNECT_DENIED],
     ]);
     expect(charge).toHaveBeenCalledTimes(1);
-    expect(lookup).not.toHaveBeenCalled();
-    expect(double.auditProxyPass).not.toHaveBeenCalled();
+    expect(lookup).toHaveBeenCalledTimes(0);
+    expect(double.auditProxyPass).toHaveBeenCalledTimes(0);
   });
 
   it("is judged before the cap, the bucket and the engine: the limiter not drawn and no place taken — under tunnels: 1 another target is carried right after, and while that one place is held the denied name still reads deny, not the cap's 429 —, proxyBrokersAuthority never asked for it", async () => {
@@ -337,8 +337,8 @@ describe("the deny — a CONNECT to a denied name (§ 5.3)", () => {
     expect(tunnel.established).toBe(ESTABLISHED);
     expect(tunnel.socket?.authorized).toBe(true);
     expect(tunnel.socket?.getPeerCertificate().subjectaltname).toBe(`DNS:${LOOPBACK}`);
-    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
-    expect(charge).not.toHaveBeenCalled();
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+    expect(charge).toHaveBeenCalledTimes(0);
     expect(errors).toEqual([]);
     tunnel.socket?.destroy();
   });
@@ -399,7 +399,7 @@ describe("the deny — a CONNECT to a denied name (§ 5.3)", () => {
       [TOKEN_CALLER, `CONNECT ${DENIED}:8443`, ErrorCode.PROXY_CONNECT_DENIED],
     ]);
     if (carried === undefined) {
-      expect(lookup).not.toHaveBeenCalled();
+      expect(lookup).toHaveBeenCalledTimes(0);
       return;
     }
     expect(refusalOf(carried)).toMatchObject({
@@ -486,7 +486,7 @@ describe("the deny — a CONNECT to a denied name (§ 5.3)", () => {
       });
     }
     expect(named.map((reported) => reported?.reason)).toEqual(["deny", "spec", "spec"]);
-    expect(lookup).not.toHaveBeenCalled();
+    expect(lookup).toHaveBeenCalledTimes(0);
   });
 
   it("a spec created with tunnels: 1 whose caller then sets its object's tunnels to 2 keeps the cap it was created with: with one blind tunnel open the second is 429 naming 1", async () => {
@@ -530,9 +530,9 @@ describe("the deny — a request without a placeholder to a denied name (§ 5.3)
         [TOKEN_CALLER, `GET https://${DENIED}`, ErrorCode.PROXY_PASS_DENIED],
       ]);
       expect(charge).toHaveBeenCalledTimes(1);
-      expect(double.auditProxyPass).not.toHaveBeenCalled();
+      expect(double.auditProxyPass).toHaveBeenCalledTimes(0);
       expect(drawn).toEqual([]);
-      expect(lookup).not.toHaveBeenCalled();
+      expect(lookup).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -549,7 +549,7 @@ describe("the deny — a request without a placeholder to a denied name (§ 5.3)
       expect(refused.status).toBe(FORBIDDEN);
       expect(JSON.parse(refused.body)).toEqual(passDenied(`${host}:443`));
       expect(named).toEqual([reportedDeny(`GET https://${host}`)]);
-      expect(lookup).not.toHaveBeenCalled();
+      expect(lookup).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -575,7 +575,7 @@ describe("the deny — a request without a placeholder to a denied name (§ 5.3)
         [TOKEN_CALLER, `GET https://${DENIED}`, ErrorCode.PROXY_PASS_DENIED],
       ]);
       expect(charge).toHaveBeenCalledTimes(1);
-      expect(lookup).not.toHaveBeenCalled();
+      expect(lookup).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -594,7 +594,7 @@ describe("the deny — a request without a placeholder to a denied name (§ 5.3)
       [TOKEN_CALLER, `GET https://${DENIED}:8443`, ErrorCode.PROXY_PASS_DENIED],
     ]);
     expect(charge).toHaveBeenCalledTimes(1);
-    expect(lookup).not.toHaveBeenCalled();
+    expect(lookup).toHaveBeenCalledTimes(0);
   });
 
   it("a host spelled with a trailing dot that the spec does not deny keeps the client's spelling in its proxy.pass row: only the deny's row is written under the host as judged", async () => {
@@ -607,7 +607,7 @@ describe("the deny — a request without a placeholder to a denied name (§ 5.3)
     expect(double.auditProxyPass.mock.calls).toEqual([
       [TOKEN_CALLER, "GET https://carried.example.", ErrorCode.DNS_RESOLUTION_FAILED],
     ]);
-    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
   });
 
   it("a CONNECT refused first makes the request's refusal silent in that window: no row, no charge, no report", async () => {
@@ -650,7 +650,7 @@ describe("the deny — a request without a placeholder to a denied name (§ 5.3)
     expect(double.resolveForProxy.mock.calls).toEqual([
       ["secret://gh-pat", TOKEN_CALLER, { method: "GET", origin: `https://${DENIED}`, path: "/x" }],
     ]);
-    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
     expect(named.map((reported) => reported?.reason)).toEqual([undefined]);
   });
 });
@@ -700,7 +700,7 @@ describe("the deny — a request's port in each spelling", () => {
       expect(double.auditProxyPass.mock.calls).toEqual([
         [TOKEN_CALLER, `GET https://${DENIED}:${targetPort}`, ErrorCode.DNS_RESOLUTION_FAILED],
       ]);
-      expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+      expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
     },
   );
 });
@@ -722,12 +722,12 @@ describe("the deny — names at the grammar's edges", () => {
     if (denied) {
       expect(answer.status).toBe(FORBIDDEN);
       expect(JSON.parse(answer.body)).toEqual(passDenied(`${host}:443`));
-      expect(lookup).not.toHaveBeenCalled();
+      expect(lookup).toHaveBeenCalledTimes(0);
     } else {
       expect(answer.status).toBe("HTTP/1.1 502 Bad Gateway");
       expect(JSON.parse(answer.body)).toMatchObject({ error: ErrorCode.DNS_RESOLUTION_FAILED });
       expect(lookup).toHaveBeenCalledTimes(1);
-      expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+      expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
     }
   });
 });
@@ -865,7 +865,7 @@ describe.skipIf(!CAN_SET_DEFAULT_CA)(
         expect(refused.status).toBe(FORBIDDEN);
         expect(JSON.parse(refused.body)).toEqual(passDenied(`${LOOPBACK}:${upstream.port}`));
         expect(upstream.seen).toEqual([]);
-        expect(double.auditProxyPass).not.toHaveBeenCalled();
+        expect(double.auditProxyPass).toHaveBeenCalledTimes(0);
       },
     );
 
@@ -883,7 +883,7 @@ describe.skipIf(!CAN_SET_DEFAULT_CA)(
           undefined,
         ],
       ]);
-      expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+      expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
     });
   },
 );
@@ -948,6 +948,6 @@ describe.skipIf(process.platform === "win32")("the deny — on a trusted socket 
       [TOKENLESS_SOCKET, `GET https://${DENIED}`, ErrorCode.PROXY_PASS_DENIED],
     ]);
     expect(charge).toHaveBeenCalledTimes(1);
-    expect(lookup).not.toHaveBeenCalled();
+    expect(lookup).toHaveBeenCalledTimes(0);
   });
 });

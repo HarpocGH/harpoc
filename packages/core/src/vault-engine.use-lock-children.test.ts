@@ -20,7 +20,7 @@ import type { SpawnCapturedResult } from "./injection/spawn-captured.js";
 import type { SshBootstrapSeam } from "./vault-engine.js";
 import { VaultEngine } from "./vault-engine.js";
 import { storeOf } from "./__fixtures__/engine-seams.js";
-import { deferred, quiet } from "./__fixtures__/render-suite.js";
+import { deferred, internals as internalsOf, quiet } from "./__fixtures__/render-suite.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -90,7 +90,7 @@ let secretId: string;
 let survivor: number | undefined;
 let pending: Promise<unknown> | undefined;
 
-const at = (): EngineInternals => engine as unknown as EngineInternals;
+const at = (): EngineInternals => internalsOf<EngineInternals>(engine);
 
 function untilAborted(signal: AbortSignal | undefined): Promise<void> {
   return new Promise((resolve) => {

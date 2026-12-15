@@ -247,4 +247,20 @@ describe("Session Expiry", () => {
     );
     expect(existsSync(vault.sessionPath)).toBe(false);
   });
+
+  // ---- Test 10: a load that answers false erases nothing -------------------
+  it("an engine whose loadSession() answered false over an expired session file leaves that file in place, byte for byte", async () => {
+    const engine1 = new VaultEngine({ dbPath: vault.dbPath, sessionPath: vault.sessionPath });
+    await engine1.unlock(PASSWORD);
+    await engine1.destroy();
+    tamperSessionExpiry(vault.sessionPath, -1);
+    const stored = readFileSync(vault.sessionPath);
+
+    const engine2 = new VaultEngine({ dbPath: vault.dbPath, sessionPath: vault.sessionPath });
+    expect(await engine2.loadSession()).toBe(false);
+
+    expect(existsSync(vault.sessionPath)).toBe(true);
+    expect(readFileSync(vault.sessionPath).equals(stored)).toBe(true);
+    await engine2.destroy();
+  });
 });

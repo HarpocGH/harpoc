@@ -101,7 +101,7 @@ describe("wipeBuffer", () => {
 
     wipeBuffer(buf);
 
-    expect(buf.every((b) => b === 0)).toBe(true);
+    expect(allZero(buf)).toBe(true);
   });
 
   it("does not change the buffer length", () => {

@@ -222,7 +222,7 @@ describe("CreateSecretForm", () => {
     await waitFor(() => expect(screen.getByText("Invalid name")).toBeTruthy());
     expectNotExposed(TYPED_VALUE);
     expect(document.querySelector(".error-text")?.textContent).toBe("Invalid name");
-    expect(onDone).not.toHaveBeenCalled();
+    expect(onDone).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -296,7 +296,7 @@ describe("RotateForm", () => {
     fireEvent.submit(screen.getByRole("button", { name: "Rotate" }));
     await waitFor(() => expect(screen.getByText("nope")).toBeTruthy());
     expect(newValue().value).toBe(ROTATED_VALUE);
-    expect(onDone).not.toHaveBeenCalled();
+    expect(onDone).toHaveBeenCalledTimes(0);
   });
 });
 

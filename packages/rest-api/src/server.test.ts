@@ -140,7 +140,7 @@ describe("startServer", () => {
       "REST API: another process is listening on 127.0.0.1:4100 (EADDRINUSE)",
     );
     expect(err.details).toEqual({ errno: "EADDRINUSE" });
-    expect(auditServerStart).not.toHaveBeenCalled();
+    expect(auditServerStart).toHaveBeenCalledTimes(0);
   });
 
   it("a bind refused EADDRNOTAVAIL on a non-loopback host with an allowed host is INVALID_INPUT naming the address and the errno, never node's text, details.errno, and writes no start row", async () => {
@@ -159,7 +159,7 @@ describe("startServer", () => {
     expectAbsent(err.message, "address not available");
     expect(err.message).toBe("REST API: cannot listen on 192.0.2.1:4100 (EADDRNOTAVAIL)");
     expect(err.details).toEqual({ errno: "EADDRNOTAVAIL" });
-    expect(auditServerStart).not.toHaveBeenCalled();
+    expect(auditServerStart).toHaveBeenCalledTimes(0);
   });
 
   it("a taken port on ::1 is INVALID_INPUT naming the address bracketed", async () => {
@@ -188,7 +188,7 @@ describe("startServer", () => {
     expectAbsent(err.message, "listen failed");
     expect(err.message).toBe("REST API: cannot listen on 127.0.0.1:4100 (unknown error)");
     expect(err.details).toBeUndefined();
-    expect(auditServerStart).not.toHaveBeenCalled();
+    expect(auditServerStart).toHaveBeenCalledTimes(0);
   });
 
   it("a bind refused with a code off the list is INVALID_INPUT naming the address (unknown error), the code nowhere, no details", async () => {
@@ -320,9 +320,9 @@ describe("startServer", () => {
 
     expect(thrown).toBeInstanceOf(VaultError);
     expect((thrown as VaultError).code).toBe(ErrorCode.INVALID_INPUT);
-    expect(createAppSpy).not.toHaveBeenCalled();
-    expect(serveSpy).not.toHaveBeenCalled();
-    expect(auditServerStart).not.toHaveBeenCalled();
+    expect(createAppSpy).toHaveBeenCalledTimes(0);
+    expect(serveSpy).toHaveBeenCalledTimes(0);
+    expect(auditServerStart).toHaveBeenCalledTimes(0);
   });
 
   it("hands the listener's allowed-host set to createApp and no longer warns", async () => {
@@ -338,7 +338,7 @@ describe("startServer", () => {
     expect(
       [...(nonLoopback as { allowedHostSet: ReadonlySet<string> }).allowedHostSet].sort(),
     ).toEqual(["vault.example"]);
-    expect(warn).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(0);
 
     createAppSpy.mockClear();
     await startServer({ engine, hostname: "127.0.0.1" });
@@ -355,9 +355,9 @@ describe("startServer", () => {
     await expect(startServer({ engine })).rejects.toThrow(
       expect.objectContaining({ code: ErrorCode.VAULT_LOCKED }),
     );
-    expect(createAppSpy).not.toHaveBeenCalled();
-    expect(auditServerStart).not.toHaveBeenCalled();
-    expect(serveSpy).not.toHaveBeenCalled();
+    expect(createAppSpy).toHaveBeenCalledTimes(0);
+    expect(auditServerStart).toHaveBeenCalledTimes(0);
+    expect(serveSpy).toHaveBeenCalledTimes(0);
   });
 
   it.each([
@@ -376,9 +376,9 @@ describe("startServer", () => {
         ErrorCode.INVALID_INPUT,
       );
       expect(err.message).toBe(`REST API: port ${printed} is not 0-65535`);
-      expect(createAppSpy).not.toHaveBeenCalled();
-      expect(serveSpy).not.toHaveBeenCalled();
-      expect(auditServerStart).not.toHaveBeenCalled();
+      expect(createAppSpy).toHaveBeenCalledTimes(0);
+      expect(serveSpy).toHaveBeenCalledTimes(0);
+      expect(auditServerStart).toHaveBeenCalledTimes(0);
     },
   );
 

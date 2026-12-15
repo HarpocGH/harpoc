@@ -102,7 +102,7 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
     await expect(second.completion).rejects.toBeDefined();
 
     expect(errors).toHaveLength(0);
-    expect(fake.completeOAuthFlow).not.toHaveBeenCalled();
+    expect(fake.completeOAuthFlow).toHaveBeenCalledTimes(0);
   });
 
   it("a predecessor whose token exchange is in flight when a restart re-inserts the row never stores its tokens", async () => {
@@ -154,7 +154,7 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
       releaseExchange();
 
       await expect(first.completion).rejects.toMatchObject({ code: ErrorCode.OAUTH_FLOW_FAILED });
-      expect(fake.completeOAuthFlow).not.toHaveBeenCalled();
+      expect(fake.completeOAuthFlow).toHaveBeenCalledTimes(0);
       expect(errors).toHaveLength(0);
       expect(manager.cancelFlow(second.secretId)).toBe(true);
       await expect(second.completion).rejects.toBeDefined();
@@ -295,7 +295,7 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
       expect(manager.cancelFlow("sid-1")).toBe(true);
       releaseExchange();
       await expect(first).rejects.toMatchObject({ code: ErrorCode.OAUTH_FLOW_FAILED });
-      expect(fake.completeOAuthFlow).not.toHaveBeenCalled();
+      expect(fake.completeOAuthFlow).toHaveBeenCalledTimes(0);
     } finally {
       releaseExchange();
       held.closeAllConnections();
@@ -351,7 +351,7 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
         code: ErrorCode.OAUTH_FLOW_FAILED,
         message: "OAuth flow failed: OAuth flow superseded",
       });
-      expect(fake.completeOAuthFlow).not.toHaveBeenCalled();
+      expect(fake.completeOAuthFlow).toHaveBeenCalledTimes(0);
 
       releaseDevice();
       await expect(second).rejects.toBeDefined();
@@ -413,7 +413,7 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
         code: ErrorCode.OAUTH_FLOW_FAILED,
         message: "OAuth flow failed: OAuth flow superseded",
       });
-      expect(fake.completeOAuthFlow).not.toHaveBeenCalled();
+      expect(fake.completeOAuthFlow).toHaveBeenCalledTimes(0);
       expect(errors).toHaveLength(0);
 
       releaseBind();
@@ -471,7 +471,7 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
       releasePoll();
 
       await expect(first.completion).rejects.toMatchObject({ code: ErrorCode.OAUTH_FLOW_FAILED });
-      expect(fake.completeOAuthFlow).not.toHaveBeenCalled();
+      expect(fake.completeOAuthFlow).toHaveBeenCalledTimes(0);
       expect(errors).toHaveLength(0);
       expect(manager.cancelFlow("sid-1")).toBe(true);
     } finally {
@@ -537,7 +537,7 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
         code: ErrorCode.OAUTH_FLOW_FAILED,
         message: "OAuth flow failed: OAuth flow superseded",
       });
-      expect(fake.completeOAuthFlow).not.toHaveBeenCalled();
+      expect(fake.completeOAuthFlow).toHaveBeenCalledTimes(0);
       expect(errors).toHaveLength(0);
 
       releaseDeviceStart();
@@ -589,7 +589,7 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
     await vi.waitFor(() => {
       expect(manager.cancelFlow("sid-1")).toBe(false);
     });
-    expect(fake.completeOAuthFlow).not.toHaveBeenCalled();
+    expect(fake.completeOAuthFlow).toHaveBeenCalledTimes(0);
   });
 
   it("a device-code start whose own device request is out when a later restart re-inserts the row never stores its tokens", async () => {
@@ -637,7 +637,7 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
       await expect(second.completion).rejects.toMatchObject({
         code: ErrorCode.OAUTH_FLOW_FAILED,
       });
-      expect(fake.completeOAuthFlow).not.toHaveBeenCalled();
+      expect(fake.completeOAuthFlow).toHaveBeenCalledTimes(0);
       expect(errors).toHaveLength(0);
       expect(manager.cancelFlow("sid-1")).toBe(true);
     } finally {

@@ -78,7 +78,7 @@ describe("secret mcp-server — token path", () => {
       ]),
     ).rejects.toThrow("process.exit");
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("[ACCESS_DENIED]"));
-    expect(mockEngine.setMcpServerConfig).not.toHaveBeenCalled();
+    expect(mockEngine.setMcpServerConfig).toHaveBeenCalledTimes(0);
   });
 
   it("set passes the caller; tokenless set passes none", async () => {
@@ -178,6 +178,6 @@ describe("secret mcp-server — token path", () => {
       expect.stringContaining("protocol: must be one of 2025-11-25, 2026-07-28"),
     );
     expect(spies.errorSpy).not.toHaveBeenCalledWith(expect.stringContaining("2025-03-26"));
-    expect(mockEngine.setMcpServerConfig).not.toHaveBeenCalled();
+    expect(mockEngine.setMcpServerConfig).toHaveBeenCalledTimes(0);
   });
 });

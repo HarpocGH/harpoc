@@ -24,7 +24,7 @@ import {
   storeOf,
   useSessionManager,
 } from "./__fixtures__/engine-seams.js";
-import { deferred } from "./__fixtures__/render-suite.js";
+import { deferred, internals as internalsOf } from "./__fixtures__/render-suite.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -53,7 +53,7 @@ let dbPath: string;
 let sessionPath: string;
 let engine: VaultEngine;
 
-const at = (of: VaultEngine = engine): Internals => of as unknown as Internals;
+const at = (of: VaultEngine = engine): Internals => internalsOf<Internals>(of);
 
 beforeEach(() => {
   tempDir = join(tmpdir(), `harpoc-lq-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -295,7 +295,7 @@ describe("a closeAll that rejects still wipes", () => {
       expect(storeOf(engine)).toBeNull();
       vi.useRealTimers();
       await flushed();
-      expect(unhandled).not.toHaveBeenCalled();
+      expect(unhandled).toHaveBeenCalledTimes(0);
     } finally {
       process.off("unhandledRejection", unhandled);
     }

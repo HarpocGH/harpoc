@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallerContext, Permission, PrincipalType } from "@harpoc/shared";
-import { AuditEventType, ErrorCode, SecretType } from "@harpoc/shared";
+import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import { VaultEngine } from "./vault-engine.js";
-import { registerAgents } from "./__fixtures__/engine-seams.js";
+import { makeSecretWith, registerAgents } from "./__fixtures__/engine-seams.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -34,11 +34,6 @@ afterEach(async () => {
 
 function agent(id: string): CallerContext {
   return { principal_type: "agent", principal_id: id, interface: "rest" };
-}
-
-async function makeSecret(name: string): Promise<string> {
-  await engine.createSecret({ name, type: SecretType.API_KEY, value: VALUE });
-  return engine.resolveSecretId(`secret://${name}`);
 }
 
 function grant(secretId: string, principalId: string, permissions: Permission[]): void {
@@ -94,7 +89,7 @@ describe("a granted configuration read is audited", () => {
   it.each(CASES)(
     "$name: one success row naming the config, attributed to the reader",
     async ({ config, read }) => {
-      const id = await makeSecret(`cfg-${config}`);
+      const id = await makeSecretWith(engine, VALUE, `cfg-${config}`);
       grant(id, "alice", ["read"]);
 
       await read(`secret://cfg-${config}`, id, agent("alice"));
@@ -111,7 +106,7 @@ describe("a granted configuration read is audited", () => {
   it.each(CASES)(
     "$name: the trusted path leaves the same row with a NULL principal",
     async ({ config, read }) => {
-      const id = await makeSecret(`cfg-local-${config}`);
+      const id = await makeSecretWith(engine, VALUE, `cfg-local-${config}`);
 
       await read(`secret://cfg-local-${config}`, id, undefined);
 
@@ -124,7 +119,7 @@ describe("a granted configuration read is audited", () => {
   );
 
   it.each(CASES)("$name: a refused read writes only the denial", async ({ config, read }) => {
-    const id = await makeSecret(`cfg-refused-${config}`);
+    const id = await makeSecretWith(engine, VALUE, `cfg-refused-${config}`);
     grant(id, "alice", ["list"]);
 
     await expectVaultError(
@@ -137,7 +132,7 @@ describe("a granted configuration read is audited", () => {
   });
 
   it("the success detail is the denial detail minus required_permission and error", async () => {
-    const id = await makeSecret("cfg-shape");
+    const id = await makeSecretWith(engine, VALUE, "cfg-shape");
     grant(id, "alice", ["read"]);
     await engine.getInjectionPolicy("secret://cfg-shape", agent("alice"));
     grant(id, "bob", ["list"]);
@@ -185,7 +180,7 @@ describe("a granted configuration read is audited", () => {
   });
 
   it("a read that throws after the gate writes no success row", async () => {
-    const id = await makeSecret("no-cert");
+    const id = await makeSecretWith(engine, VALUE, "no-cert");
     grant(id, "alice", ["read"]);
 
     await expectVaultError(
@@ -239,7 +234,7 @@ describe("a granted configuration read is audited", () => {
   ])(
     "$config: $code after the gate writes one failed secret.read row — the secret's id, the config kind, the error",
     async ({ config, code, read }) => {
-      const id = await makeSecret("not-set");
+      const id = await makeSecretWith(engine, VALUE, "not-set");
       grant(id, "alice", ["read"]);
 
       await expectVaultError(() => read(id, agent("alice")), code);
@@ -267,7 +262,7 @@ describe("a granted configuration read is audited", () => {
 // The check moved into the engine, where the expected secret id is a parameter.
 describe("revokePolicy's membership check is inside the engine", () => {
   async function policyOn(name: string): Promise<{ secretId: string; policyId: string }> {
-    const secretId = await makeSecret(name);
+    const secretId = await makeSecretWith(engine, VALUE, name);
     registerAgents(engine, "alice");
     const policy = engine.grantPolicy(
       {
@@ -283,7 +278,7 @@ describe("revokePolicy's membership check is inside the engine", () => {
 
   it("a cross-secret expected id refuses exactly like an unknown policy id", async () => {
     const { secretId: idA, policyId } = await policyOn("policy-scope-a");
-    const idB = await makeSecret("policy-scope-b");
+    const idB = await makeSecretWith(engine, VALUE, "policy-scope-b");
 
     await expectVaultError(
       () => Promise.resolve().then(() => engine.revokePolicy(policyId, undefined, idB)),
@@ -294,7 +289,7 @@ describe("revokePolicy's membership check is inside the engine", () => {
 
   it("a caller admin on its own secret probing another secret's policy id is refused before the caller check, with one failed policy.revoke row on the probed policy's own secret — a reader scoped to the caller's secret finds it no more than an unknown id's", async () => {
     const { secretId: idA, policyId } = await policyOn("policy-scope-probed");
-    const idB = await makeSecret("policy-scope-own");
+    const idB = await makeSecretWith(engine, VALUE, "policy-scope-own");
     grant(idB, "mallory", ["admin"]);
     const failedForOwnReader = () =>
       engine.queryAudit(
@@ -334,7 +329,7 @@ describe("revokePolicy's membership check is inside the engine", () => {
   ])(
     "an unknown policy id %s is POLICY_NOT_FOUND with one failed policy.revoke row: no secret id, not the id",
     async (_label, expected) => {
-      const idB = await makeSecret("policy-scope-unknown");
+      const idB = await makeSecretWith(engine, VALUE, "policy-scope-unknown");
       grant(idB, "mallory", ["admin"]);
       const unknown = "refused-policy-id";
 

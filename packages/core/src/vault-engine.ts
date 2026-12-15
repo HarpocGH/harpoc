@@ -1971,7 +1971,9 @@ export class VaultEngine {
    * turn or during it, makes a readable session give way, `VAULT_LOCKED` (an
    * unreadable or foreign one still answers false): at the test after the read with
    * the decrypted keys zeroed and the engine as the turn found it, at the test after
-   * the slide's settle by sealing the engine.
+   * the slide's settle by sealing the engine. `loadSession()` erases no session file,
+   * and where it answers false it starts no session check (no monitor, no tick): its
+   * caller calls `eraseExpiredSession()` itself to erase an expired session file.
    */
   async loadSession(): Promise<boolean> {
     const requests = this.sealRequests;
@@ -7098,9 +7100,8 @@ export class VaultEngine {
    * carrying a `project` claim or a non-empty `secrets` claim — `["*"]`
    * included — administers nothing here. The trusted path
    * passes no caller and is exempt; admin_scope does not waive it. The
-   * refusal is audited before it throws — the standing
-   * "interface scope refusals are unaudited" rule keeps holding for every
-   * other route, but a probe across the governance surface must leave a trace.
+   * refusal is audited before it throws, as every interface scope refusal is
+   * (`auditGovernanceRefusal`, the governance case of `auditScopeRefusal`).
    */
   private assertUnscopedGovernanceCaller(
     caller: CallerContext | undefined,

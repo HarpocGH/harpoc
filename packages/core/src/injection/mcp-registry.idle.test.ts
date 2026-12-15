@@ -65,7 +65,7 @@ describe("McpConnectionRegistry — idle TTL", () => {
     await registry.acquire("s1", () => Promise.reject(new Error("must reuse, not reconnect")));
     await vi.advanceTimersByTimeAsync(TTL - SWEEP);
     expect(registry.get("s1")).toBeDefined();
-    expect(close).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(0);
 
     await vi.advanceTimersByTimeAsync(2 * SWEEP);
     expect(registry.get("s1")).toBeUndefined();

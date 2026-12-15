@@ -1,6 +1,6 @@
 import { afterAll, beforeAll } from "vitest";
 
-const TOKENLESS_WARNING =
+export const TOKENLESS_WARNING =
   "[harpoc] WARNING: --allow-tokenless — all tools and resources are unrestricted (no launch token)\n";
 
 /**

@@ -44,7 +44,7 @@ import { resolveSecretValue } from "../../utils/secret-value.js";
 import { readPemFile, registerCertImportCommand } from "./import.js";
 import { registerCertStatusCommand } from "./status.js";
 import { buildCli, spyCli, tokenFixture, type CliSpies } from "../../__fixtures__/cli-harness.js";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 const FIXTURES = fileURLToPath(new URL("../../__fixtures__/certs/", import.meta.url));
 const KEY_PATH = join(FIXTURES, "rsa-key.pem");
@@ -133,7 +133,7 @@ describe("cert import", () => {
     expect(spies.logSpy).toHaveBeenCalledWith(expect.stringContaining("secret://web"));
     expect(spies.logSpy).toHaveBeenCalledWith(expect.stringContaining("imported"));
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
   });
 
   it("--json prints exactly the handle record", async () => {
@@ -174,7 +174,7 @@ describe("cert import", () => {
       run(["import", "web", "--key", KEY_PATH, "--cert", CERT_PATH, "--auto-renew"]),
     ).rejects.toThrow("unknown option '--auto-renew'");
 
-    expect(mockEngine.importCertificate).not.toHaveBeenCalled();
+    expect(mockEngine.importCertificate).toHaveBeenCalledTimes(0);
   });
 
   it("splits a bundled certificate file into leaf and chain", async () => {
@@ -243,13 +243,13 @@ describe("cert import", () => {
     ).rejects.toThrow("process.exit");
 
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("KEY_PASSPHRASE_INVALID"));
-    expect(mockEngine.importCertificate).not.toHaveBeenCalled();
+    expect(mockEngine.importCertificate).toHaveBeenCalledTimes(0);
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
   });
 
   it("an unencrypted key never prompts", async () => {
     await run(["import", "web", "--key", KEY_PATH, "--cert", CERT_PATH]);
-    expect(mockPromptHidden).not.toHaveBeenCalled();
+    expect(mockPromptHidden).toHaveBeenCalledTimes(0);
   });
 
   it("zeroes the resolved key buffer after the engine handoff", async () => {
@@ -257,7 +257,7 @@ describe("cert import", () => {
 
     const buffer = await resolvedKeyBuffer();
     expect(buffer.length).toBeGreaterThan(0);
-    expect([...buffer].every((byte) => byte === 0)).toBe(true);
+    expect(allZero(buffer)).toBe(true);
   });
 
   it("zeroes the resolved key buffer even when the engine rejects", async () => {
@@ -268,7 +268,7 @@ describe("cert import", () => {
     );
 
     const buffer = await resolvedKeyBuffer();
-    expect([...buffer].every((byte) => byte === 0)).toBe(true);
+    expect(allZero(buffer)).toBe(true);
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
   });
 
@@ -287,14 +287,14 @@ describe("cert import", () => {
     await expect(run(["import", "web", "--key", KEY_PATH])).rejects.toThrow(
       /required option '--cert/,
     );
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("a missing --key is refused by commander", async () => {
     await expect(run(["import", "web", "--cert", CERT_PATH])).rejects.toThrow(
       /required option '--key/,
     );
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("an out-of-range --renew-before-days fails before the vault is opened", async () => {
@@ -305,7 +305,7 @@ describe("cert import", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining('Invalid renew-before-days "4000"'),
     );
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("--renew-before-days above the engine's 365 ceiling is refused before the vault is opened", async () => {
@@ -316,7 +316,7 @@ describe("cert import", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining('Invalid renew-before-days "366"'),
     );
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("an empty --key is refused instead of falling through to the hidden prompt", async () => {
@@ -327,9 +327,9 @@ describe("cert import", () => {
     );
 
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("--key requires a path"));
-    expect(mockPromptHidden).not.toHaveBeenCalled();
-    expect(resolveSecretValue).not.toHaveBeenCalled();
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(mockPromptHidden).toHaveBeenCalledTimes(0);
+    expect(resolveSecretValue).toHaveBeenCalledTimes(0);
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("an empty --cert is refused up front", async () => {
@@ -338,7 +338,7 @@ describe("cert import", () => {
     );
 
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("--cert requires a path"));
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("an empty --chain is refused rather than silently ignored", async () => {
@@ -347,7 +347,7 @@ describe("cert import", () => {
     ).rejects.toThrow("process.exit");
 
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("--chain requires a path"));
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 
   it("a directory given as --cert is refused, not read", async () => {
@@ -358,7 +358,7 @@ describe("cert import", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("Cannot read certificate file"),
     );
-    expect(resolveSecretValue).not.toHaveBeenCalled();
+    expect(resolveSecretValue).toHaveBeenCalledTimes(0);
   });
 
   it("a certificate file over the 1 MiB cap is refused before it is read", async () => {
@@ -371,7 +371,7 @@ describe("cert import", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("certificate file exceeds the 1 MiB limit"),
     );
-    expect(resolveSecretValue).not.toHaveBeenCalled();
+    expect(resolveSecretValue).toHaveBeenCalledTimes(0);
   });
 
   it("an empty certificate file is refused", async () => {
@@ -384,7 +384,7 @@ describe("cert import", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("certificate file is empty"),
     );
-    expect(resolveSecretValue).not.toHaveBeenCalled();
+    expect(resolveSecretValue).toHaveBeenCalledTimes(0);
   });
 
   it("an unreadable certificate file fails before the key is read or prompted", async () => {
@@ -395,8 +395,8 @@ describe("cert import", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("Cannot read certificate file"),
     );
-    expect(resolveSecretValue).not.toHaveBeenCalled();
-    expect(mockPromptHidden).not.toHaveBeenCalled();
+    expect(resolveSecretValue).toHaveBeenCalledTimes(0);
+    expect(mockPromptHidden).toHaveBeenCalledTimes(0);
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
   });
 
@@ -408,7 +408,7 @@ describe("cert import", () => {
     );
 
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("CERT_INVALID"));
-    expect(mockEngine.importCertificate).not.toHaveBeenCalled();
+    expect(mockEngine.importCertificate).toHaveBeenCalledTimes(0);
   });
 
   it("a sealed vault fails before the key is read", async () => {
@@ -419,7 +419,7 @@ describe("cert import", () => {
     );
 
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("Vault is locked"));
-    expect(resolveSecretValue).not.toHaveBeenCalled();
+    expect(resolveSecretValue).toHaveBeenCalledTimes(0);
   });
 
   it("a token without 'create' is refused before any file is read", async () => {
@@ -433,8 +433,8 @@ describe("cert import", () => {
       expect.stringContaining("Token lacks permission: create"),
     );
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("ACCESS_DENIED"));
-    expect(resolveSecretValue).not.toHaveBeenCalled();
-    expect(mockEngine.importCertificate).not.toHaveBeenCalled();
+    expect(resolveSecretValue).toHaveBeenCalledTimes(0);
+    expect(mockEngine.importCertificate).toHaveBeenCalledTimes(0);
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
   });
 
@@ -565,8 +565,8 @@ describe("cert import — the input refusals are INVALID_INPUT envelopes under -
       expect(vi.mocked(readFileSync)).toHaveBeenCalledWith(readPath, "utf8");
     }
     expect(spies.exitSpy.mock.calls).toEqual([[1]]);
-    expect(resolveSecretValue).not.toHaveBeenCalled();
-    expect(mockEngine.importCertificate).not.toHaveBeenCalled();
+    expect(resolveSecretValue).toHaveBeenCalledTimes(0);
+    expect(mockEngine.importCertificate).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -754,7 +754,7 @@ describe("cert status", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("Token lacks permission: read"),
     );
-    expect(mockEngine.getCertificateStatus).not.toHaveBeenCalled();
+    expect(mockEngine.getCertificateStatus).toHaveBeenCalledTimes(0);
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
   });
 

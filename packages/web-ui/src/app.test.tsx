@@ -402,7 +402,7 @@ describe("App session signals", () => {
     vi.stubGlobal("fetch", fetchSpy);
     render(<App api={fakeApi()} />);
     await waitFor(() => expect(screen.getByText("UNLOCKED")).toBeTruthy());
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(fetchSpy).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -499,7 +499,7 @@ describe("App route decode", () => {
       expect(screen.getByRole("link", { name: "Back to the dashboard" }).getAttribute("href")).toBe(
         "#/",
       );
-      expect(api[member]).not.toHaveBeenCalled();
+      expect(api[member]).toHaveBeenCalledTimes(0);
     },
   );
 

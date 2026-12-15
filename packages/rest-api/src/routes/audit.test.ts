@@ -244,7 +244,7 @@ describe("audit routes", () => {
     expect(res.status).toBe(400);
     const body = (await res.json()) as ErrorBody;
     expect(body.error).toBe("SCHEMA_VALIDATION_ERROR");
-    expect(engine.queryAudit).not.toHaveBeenCalled();
+    expect(engine.queryAudit).toHaveBeenCalledTimes(0);
   });
 
   it("rejects an empty principal_id", async () => {
@@ -252,7 +252,7 @@ describe("audit routes", () => {
     expect(res.status).toBe(400);
     const body = (await res.json()) as ErrorBody;
     expect(body.error).toBe("SCHEMA_VALIDATION_ERROR");
-    expect(engine.queryAudit).not.toHaveBeenCalled();
+    expect(engine.queryAudit).toHaveBeenCalledTimes(0);
   });
 
   it.each(["limit", "since", "until"])(
@@ -262,7 +262,7 @@ describe("audit routes", () => {
       expect(res.status).toBe(400);
       const body = (await res.json()) as ErrorBody;
       expect(body.error).toBe("SCHEMA_VALIDATION_ERROR");
-      expect(engine.queryAudit).not.toHaveBeenCalled();
+      expect(engine.queryAudit).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -295,7 +295,7 @@ describe("audit routes", () => {
     expect(res.status).toBe(400);
     const body = (await res.json()) as ErrorBody;
     expect(body.error).toBe("SCHEMA_VALIDATION_ERROR");
-    expect(engine.queryAudit).not.toHaveBeenCalled();
+    expect(engine.queryAudit).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -367,8 +367,8 @@ describe("the chain's verification and the trail's listing through createApp", (
         { ...ADMIN_CALLER, ...claims },
         "POST /api/v1/audit/verify",
       );
-      expect(engine.auditScopeRefusal).not.toHaveBeenCalled();
-      expect(engine.verifyAuditChain).not.toHaveBeenCalled();
+      expect(engine.auditScopeRefusal).toHaveBeenCalledTimes(0);
+      expect(engine.verifyAuditChain).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -385,8 +385,8 @@ describe("the chain's verification and the trail's listing through createApp", (
         ...ADMIN_CALLER,
         ...claims,
       });
-      expect(engine.auditGovernanceRefusal).not.toHaveBeenCalled();
-      expect(engine.auditScopeRefusal).not.toHaveBeenCalled();
+      expect(engine.auditGovernanceRefusal).toHaveBeenCalledTimes(0);
+      expect(engine.auditScopeRefusal).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -399,7 +399,7 @@ describe("the chain's verification and the trail's listing through createApp", (
     expect(await res.json()).toEqual({ data: { valid: true, checked: 12, first_broken_id: null } });
     expect(engine.verifyAuditChain).toHaveBeenCalledTimes(1);
     expect(engine.verifyAuditChain).toHaveBeenCalledWith(undefined, ADMIN_CALLER);
-    expect(engine.auditGovernanceRefusal).not.toHaveBeenCalled();
-    expect(engine.auditScopeRefusal).not.toHaveBeenCalled();
+    expect(engine.auditGovernanceRefusal).toHaveBeenCalledTimes(0);
+    expect(engine.auditScopeRefusal).toHaveBeenCalledTimes(0);
   });
 });

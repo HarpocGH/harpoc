@@ -86,8 +86,8 @@ describe("proxy env — the consumer's environment block", () => {
       ].join("\n"),
     );
     expect(spies.stderr()).toBe("");
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
   });
 
   it("prints one placeholder per handle in argument order — harpoc://<project>/<name> for a project handle", async () => {
@@ -277,7 +277,7 @@ describe("proxy env — refusals, before anything is printed", () => {
 
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
     expect(spies.errorSpy.mock.calls).toEqual([[line]]);
-    expect(spies.logSpy).not.toHaveBeenCalled();
+    expect(spies.logSpy).toHaveBeenCalledTimes(0);
   });
 
   it("renders a refusal through the --json envelope", async () => {
@@ -288,6 +288,6 @@ describe("proxy env — refusals, before anything is printed", () => {
       message:
         'consumer "Alice": not a directory name (lowercase letters, digits, _ and -, not starting with -; at most 255)',
     });
-    expect(spies.logSpy).not.toHaveBeenCalled();
+    expect(spies.logSpy).toHaveBeenCalledTimes(0);
   });
 });

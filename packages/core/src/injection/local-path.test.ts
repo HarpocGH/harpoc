@@ -379,9 +379,9 @@ async function expectRefusedBeforeAnyCall(overrides: Partial<Input>, message: st
     ErrorCode.INVALID_INPUT,
   );
   expect(err.message).toBe(message);
-  expect(realpath).not.toHaveBeenCalled();
-  expect(lstat).not.toHaveBeenCalled();
-  expect(stat).not.toHaveBeenCalled();
+  expect(realpath).toHaveBeenCalledTimes(0);
+  expect(lstat).toHaveBeenCalledTimes(0);
+  expect(stat).toHaveBeenCalledTimes(0);
 }
 
 const WIN32_DOWNLOADS_WITH_A_TRAILING_DOT: readonly Case[] = [
@@ -540,9 +540,9 @@ describe("resolveSftpLocalPath", () => {
       ErrorCode.INVALID_INPUT,
     );
     expect(err.message).toBe(NAMES_A_SHARE);
-    expect(realpath).not.toHaveBeenCalled();
-    expect(lstat).not.toHaveBeenCalled();
-    expect(stat).not.toHaveBeenCalled();
+    expect(realpath).toHaveBeenCalledTimes(0);
+    expect(lstat).toHaveBeenCalledTimes(0);
+    expect(stat).toHaveBeenCalledTimes(0);
   });
 
   it("judges a name Windows reads differently before any file-system call", async () => {
@@ -555,9 +555,9 @@ describe("resolveSftpLocalPath", () => {
         ErrorCode.INVALID_INPUT,
       );
     }
-    expect(realpath).not.toHaveBeenCalled();
-    expect(lstat).not.toHaveBeenCalled();
-    expect(stat).not.toHaveBeenCalled();
+    expect(realpath).toHaveBeenCalledTimes(0);
+    expect(lstat).toHaveBeenCalledTimes(0);
+    expect(stat).toHaveBeenCalledTimes(0);
   });
 
   it.runIf(process.platform === "win32").each(WIN32_DOWNLOADS_WITH_A_TRAILING_DOT)(

@@ -27,7 +27,7 @@ import {
   setJobWrapperUnavailableHandler,
   VaultEngine,
 } from "@harpoc/core";
-import { expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectVaultError } from "@harpoc/test-utils";
 import {
   createEngine,
   loadUnlockedEngine,
@@ -40,6 +40,7 @@ import {
 import { registerLockCommand } from "../commands/lock.js";
 import { registerSecretListCommand } from "../commands/secret/list.js";
 import { buildCli, spyCli, type CliSpies } from "../__fixtures__/cli-harness.js";
+import { sealedVault } from "../__fixtures__/sealed-vault.js";
 
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
@@ -163,7 +164,7 @@ describe("refuseEmptyVaultDir (the root preAction hook)", () => {
     expect(spies.errorSpy.mock.calls).toEqual([
       [JSON.stringify({ error: "INVALID_INPUT", message: "--vault-dir: empty path" })],
     ]);
-    expect(spies.logSpy).not.toHaveBeenCalled();
+    expect(spies.logSpy).toHaveBeenCalledTimes(0);
   });
 
   it.each([
@@ -184,7 +185,7 @@ describe("refuseEmptyVaultDir (the root preAction hook)", () => {
     expect(spies.errorSpy.mock.calls).toEqual([
       [JSON.stringify({ error: "INVALID_INPUT", message: FLAG_AS_PATH })],
     ]);
-    expect(spies.logSpy).not.toHaveBeenCalled();
+    expect(spies.logSpy).toHaveBeenCalledTimes(0);
   });
 
   it("refuses `lock --vault-dir=-x` with the INVALID_INPUT line and exit 1", async () => {
@@ -289,13 +290,7 @@ describe("loadUnlockedEngine", () => {
   });
 
   it("throws VAULT_LOCKED when no valid session exists", async () => {
-    // Create vault but lock it (erases session)
-    const dbPath = join(tempDir, VAULT_DB_NAME);
-    const sessionPath = join(tempDir, "session.json");
-    const setupEngine = new VaultEngine({ dbPath, sessionPath });
-    await setupEngine.initVault("test-password");
-    await setupEngine.lock();
-    await setupEngine.destroy();
+    await sealedVault(tempDir, "test-password");
 
     await expectVaultError(() => loadUnlockedEngine(tempDir), ErrorCode.VAULT_LOCKED);
   });
@@ -390,7 +385,6 @@ describe("loadUnlockedEngine", () => {
 describe("unlockEngineWithKey", () => {
   const KEY_BYTES = Array.from({ length: 32 }, (_, i) => i + 1);
   // Every assertion on a key is a boolean: a red never echoes a byte of it.
-  const isWiped = (bytes: Uint8Array): boolean => bytes.every((byte) => byte === 0);
 
   it("hands the key itself to unlockWithKey, returns that engine and wipes the key after the call", async () => {
     let seen: number[] | undefined;
@@ -408,7 +402,7 @@ describe("unlockEngineWithKey", () => {
         expect(unlock.mock.calls[0]?.[0] === key).toBe(true);
         expect(unlock.mock.contexts[0]).toBe(engine);
         expect(seen !== undefined && Buffer.from(seen).equals(Buffer.from(KEY_BYTES))).toBe(true);
-        expect(isWiped(key)).toBe(true);
+        expect(allZero(key)).toBe(true);
       } finally {
         await engine.destroy();
       }
@@ -431,7 +425,7 @@ describe("unlockEngineWithKey", () => {
       expect(err).toBe(refusal);
       expect(destroy).toHaveBeenCalledTimes(1);
       expect(destroy.mock.contexts[0]).toBe(unlock.mock.contexts[0]);
-      expect(isWiped(key)).toBe(true);
+      expect(allZero(key)).toBe(true);
     } finally {
       unlock.mockRestore();
       destroy.mockRestore();
@@ -454,7 +448,7 @@ describe("unlockEngineWithKey", () => {
     const engine = await unlockEngineWithKey(tempDir, key);
     try {
       expect(engine.getState()).toBe("unlocked");
-      expect(isWiped(key)).toBe(true);
+      expect(allZero(key)).toBe(true);
     } finally {
       await engine.destroy();
     }

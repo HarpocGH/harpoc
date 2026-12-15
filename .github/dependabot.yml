@@ -9,6 +9,13 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    # The patched mongodb driver is pinned in core and moves by hand (pnpm-workspace.yaml).
+    ignore:
+      - dependency-name: "mongodb"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

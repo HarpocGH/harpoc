@@ -296,6 +296,32 @@ describe("a file-mode engine at its own expiry (fake timers)", () => {
     expect(told).toEqual([]);
   });
 
+  it("(a) the tick's seal at the expiry writes no vault.lock row under the session it ended", async () => {
+    vi.useFakeTimers();
+    const engine = await unlockedFromPassword();
+    const sessionId = sessionIdOf(engine);
+    vi.setSystemTime(Date.now() + DEFAULT_SESSION_TTL_MS + 1);
+
+    await vi.advanceTimersByTimeAsync(SESSION_CLEANUP_INTERVAL_MS);
+    await queueDrained(engine);
+
+    expect(engine.getState()).toBe(VaultState.SEALED);
+    expect(lockRowsOf(sessionId)).toBe(0);
+  });
+
+  it("(b) the lazy seal at the expiry writes no vault.lock row under the session it ended", async () => {
+    vi.useFakeTimers();
+    const engine = await unlockedFromPassword();
+    const sessionId = sessionIdOf(engine);
+    vi.setSystemTime(Date.now() + DEFAULT_SESSION_TTL_MS + 1);
+
+    await sealAtNextCall(engine);
+    await queueDrained(engine);
+
+    expect(engine.getState()).toBe(VaultState.SEALED);
+    expect(lockRowsOf(sessionId)).toBe(0);
+  });
+
   it("(b) a lazy seal whose erase throws: nothing unhandled, the warning seam told once, the file left", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const engine = await unlockedFromPassword();
@@ -310,7 +336,7 @@ describe("a file-mode engine at its own expiry (fake timers)", () => {
       await vi.waitFor(() => expect(unlinkAttemptsAtSessionPath() - attempts).toBe(5));
       await flushed();
 
-      expect(unhandled).not.toHaveBeenCalled();
+      expect(unhandled).toHaveBeenCalledTimes(0);
       expect(told).toEqual([EXPIRED_WARNING("EPERM")]);
       expect(existsSync(sessionPath)).toBe(true);
     } finally {
@@ -488,7 +514,7 @@ describe("a failed install whose own erase fails", () => {
         await flushed();
 
         if (text !== undefined) expect(err.message).toBe(text);
-        expect(unhandled).not.toHaveBeenCalled();
+        expect(unhandled).toHaveBeenCalledTimes(0);
         expect(told).toEqual([ERASE_WARNING("EPERM")]);
         expect(engine.getState()).toBe(VaultState.SEALED);
         expect(await engineWith().loadSession()).toBe(false);

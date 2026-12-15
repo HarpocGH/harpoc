@@ -7,13 +7,18 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/.github/workflows/*.yml",
         "$TURBO_ROOT$/deploy/**",
+        "$TURBO_ROOT$/README.md",
         "$TURBO_ROOT$/package.json",
         "$TURBO_ROOT$/pnpm-workspace.yaml",
+        "$TURBO_ROOT$/pnpm-lock.yaml",
         "$TURBO_ROOT$/.prettierignore",
         "$TURBO_ROOT$/.gitignore",
         "$TURBO_ROOT$/packages/*/package.json",
         "$TURBO_ROOT$/packages/*/src/**/*.ts",
         "$TURBO_ROOT$/packages/*/src/**/*.tsx",
+        "$TURBO_ROOT$/packages/*/vitest.config.ts",
+        "$TURBO_ROOT$/packages/*/vite.config.ts",
+        "$TURBO_ROOT$/packages/*/tsconfig.typecheck.json",
         "!$TURBO_ROOT$/**/NUL"
       ]
     }

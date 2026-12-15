@@ -1422,7 +1422,7 @@ describe("refreshOAuthToken — the SSRF floor on the token endpoint", () => {
 
       await expectVaultError(() => engine.refreshOAuthToken(secretId), ErrorCode.SSRF_BLOCKED);
 
-      expect(postSpy).not.toHaveBeenCalled();
+      expect(postSpy).toHaveBeenCalledTimes(0);
       expectOneRefusedRefresh(secretId);
     },
   );
@@ -1435,7 +1435,7 @@ describe("refreshOAuthToken — the SSRF floor on the token endpoint", () => {
 
       await expectVaultError(useOnTarget, ErrorCode.SSRF_BLOCKED);
 
-      expect(postSpy).not.toHaveBeenCalled();
+      expect(postSpy).toHaveBeenCalledTimes(0);
       expectOneRefusedRefresh(secretId);
       const useRows = engine.queryAudit({ secretId, eventType: AuditEventType.SECRET_USE });
       expect(useRows).toHaveLength(1);
@@ -1456,7 +1456,7 @@ describe("refreshOAuthToken — the SSRF floor on the token endpoint", () => {
 
       if (response.type !== "http") throw new Error("expected http result");
       expect(response.status).toBe(200);
-      expect(postSpy).not.toHaveBeenCalled();
+      expect(postSpy).toHaveBeenCalledTimes(0);
       expectOneRefusedRefresh(secretId);
     },
   );
@@ -1892,7 +1892,7 @@ describe.each(["refreshOAuthToken", "a use whose token has expired", "resolveFor
       expectAbsent(err.message, MARKER);
       expect(err.message).toBe("the stored token endpoint does not parse");
       expect([err.details, err.cause]).toEqual([undefined, undefined]);
-      expect(lookupMock).not.toHaveBeenCalled();
+      expect(lookupMock).toHaveBeenCalledTimes(0);
     });
 
     it("a stored auth method that spells the client secret is named as the marker", async () => {

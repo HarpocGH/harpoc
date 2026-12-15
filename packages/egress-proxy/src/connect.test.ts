@@ -418,7 +418,7 @@ describe("CONNECT — the tunnel", () => {
 
     expect(answer.startsWith("HTTP/1.1 400 ")).toBe(true);
     expect(upstream.seen).toHaveLength(0);
-    expect(double.resolveForProxy).not.toHaveBeenCalled();
+    expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
   });
 
   it("a two-placeholder request inside a tunnel leaves the row with the tunnel's origin", async () => {
@@ -436,7 +436,7 @@ describe("CONNECT — the tunnel", () => {
       ErrorCode.PROXY_PLACEHOLDER_DENIED,
     );
     expect(upstream.seen).toHaveLength(0);
-    expect(double.resolveForProxy).not.toHaveBeenCalled();
+    expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
   });
 
   it("keeps serving CONNECT after the caller zero-fills the key Buffer it passed", async () => {
@@ -475,9 +475,9 @@ describe("CONNECT — the tunnel", () => {
     expect(tunnel.established).toBe(ESTABLISHED);
     expect(tunnel.socket?.authorized).toBe(true);
     expect(tunnel.socket?.getPeerCertificate().subjectaltname).toBe("DNS:localhost");
-    expect(double.auditProxyPass).not.toHaveBeenCalled();
-    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
-    expect(double.proxyBrokersAuthority).not.toHaveBeenCalled();
+    expect(double.auditProxyPass).toHaveBeenCalledTimes(0);
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+    expect(double.proxyBrokersAuthority).toHaveBeenCalledTimes(0);
     tunnel.socket?.destroy();
   });
 
@@ -538,8 +538,8 @@ describe("CONNECT — the tunnel", () => {
           ],
         ]);
         expect(seenAtRow).toEqual([0]);
-        expect(double.auditProxyRefusal).not.toHaveBeenCalled();
-        expect(double.resolveForProxy).not.toHaveBeenCalled();
+        expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+        expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
       });
     },
   );
@@ -567,7 +567,7 @@ describe("CONNECT — refusals before the 200, each closing the connection, none
     });
     expect(`${answer.established}\r\n\r\n${answer.body ?? ""}`).toBe(MISSING_ANSWER);
     expect(reports).toEqual([[ErrorCode.INVALID_TOKEN, 407, undefined]]);
-    expect(double.verifyToken).not.toHaveBeenCalled();
+    expect(double.verifyToken).toHaveBeenCalledTimes(0);
   });
 
   it.each([
@@ -585,7 +585,7 @@ describe("CONNECT — refusals before the 200, each closing the connection, none
 
     expect(answer.established.startsWith("HTTP/1.1 401 Unauthorized\r\n")).toBe(true);
     expect(JSON.parse(answer.body ?? "")).toMatchObject({ error: ErrorCode.INVALID_TOKEN });
-    expect(double.verifyToken).not.toHaveBeenCalled();
+    expect(double.verifyToken).toHaveBeenCalledTimes(0);
   });
 
   it("an expired token is 407 TOKEN_EXPIRED with the Basic and the Bearer challenge and no WWW-Authenticate; no row", async () => {
@@ -612,7 +612,7 @@ describe("CONNECT — refusals before the 200, each closing the connection, none
       message: "Token expired",
     });
     expect(double.verifyToken).toHaveBeenCalledWith(TOKENS.expired);
-    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
   });
 
   it.each([
@@ -658,7 +658,7 @@ describe("CONNECT — refusals before the 200, each closing the connection, none
       "CONNECT evil.example:443",
       ErrorCode.PROXY_CONNECT_DENIED,
     );
-    expect(double.resolveForProxy).not.toHaveBeenCalled();
+    expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
   });
 
   it("a CONNECT without a token leaves no row", async () => {
@@ -670,7 +670,7 @@ describe("CONNECT — refusals before the 200, each closing the connection, none
     });
 
     expect(answer.established.startsWith("HTTP/1.1 407 ")).toBe(true);
-    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
   });
 
   it("a CONNECT with no CA enrolled leaves no row", async () => {
@@ -685,7 +685,7 @@ describe("CONNECT — refusals before the 200, each closing the connection, none
     });
 
     expect(answer.established.startsWith("HTTP/1.1 501 ")).toBe(true);
-    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
   });
 
   it("a CONNECT under an expired CA leaves no row", async () => {
@@ -705,7 +705,7 @@ describe("CONNECT — refusals before the 200, each closing the connection, none
     });
 
     expect(answer.established.startsWith("HTTP/1.1 410 ")).toBe(true);
-    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
   });
 
   it("a row that cannot be written answers 503, not 403", async () => {
@@ -800,7 +800,7 @@ describe("CONNECT — refusals before the 200, each closing the connection, none
         { operation: `CONNECT 127.0.0.1:${upstream.port}`, ...AGENT_A },
       ],
     ]);
-    expect(double.resolveForProxy).not.toHaveBeenCalled();
+    expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
   });
 
   it("onError receives the status a CONNECT refusal answered", async () => {

@@ -433,7 +433,7 @@ describe("runBootstrap", () => {
     expect(error.code).toBe(ErrorCode.INTERNAL_ERROR);
     expect(error.message).toBe(MARKS_UNDRAWN);
     expect("spawn" in outcome).toBe(false);
-    expect(vi.mocked(spawnCaptured)).not.toHaveBeenCalled();
+    expect(vi.mocked(spawnCaptured)).toHaveBeenCalledTimes(0);
     expect(readdirSync(tempRoot)).toEqual([]);
   });
 
@@ -515,7 +515,7 @@ describe("runBootstrap", () => {
     expect(error.code).toBe(ErrorCode.INVALID_SSH_CONFIG);
     expect(error.message).toBe(NAMES_REFUSED);
     expect("spawn" in outcome).toBe(false);
-    expect(vi.mocked(spawnCaptured)).not.toHaveBeenCalled();
+    expect(vi.mocked(spawnCaptured)).toHaveBeenCalledTimes(0);
     expect(readdirSync(tempRoot)).toEqual([]);
   });
 
@@ -547,7 +547,7 @@ describe("runBootstrap", () => {
       expect(error.code).toBe(ErrorCode.FILE_IO_ERROR);
       expect(error.message).toBe(TEMP_FILE_UNPREPARED);
       expect("spawn" in outcome).toBe(false);
-      expect(vi.mocked(spawnCaptured)).not.toHaveBeenCalled();
+      expect(vi.mocked(spawnCaptured)).toHaveBeenCalledTimes(0);
     }
 
     it.each([

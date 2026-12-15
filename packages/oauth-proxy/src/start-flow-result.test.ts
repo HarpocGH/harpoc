@@ -117,7 +117,7 @@ describe("startOAuthFlowResult", () => {
         startOAuthFlowResult(manager, baseInput({ grant_type: OAuthGrantType.CLIENT_CREDENTIALS })),
       ErrorCode.SCHEMA_VALIDATION_ERROR,
     );
-    expect(fns.startClientCredentials).not.toHaveBeenCalled();
+    expect(fns.startClientCredentials).toHaveBeenCalledTimes(0);
   });
 
   it("forwards the caller on the authorization_code arm", async () => {

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runNode } from "./helpers/spawn-cli.js";
-import { expectAbsent } from "@harpoc/test-utils";
+import { expectAbsent, TOKENLESS_WARNING } from "@harpoc/test-utils";
 
 const MCP_ENTRY = join(
   dirname(createRequire(import.meta.url).resolve("@harpoc/mcp-server/package.json")),
@@ -89,7 +89,7 @@ describe("harpoc-mcp --allow-tokenless (spawned binary)", () => {
     const result = await runMcp(["--allow-tokenless=no"]);
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("--allow-tokenless takes no value");
-    expect(result.stderr).not.toContain("WARNING: --allow-tokenless");
+    expect(result.stderr).not.toContain(TOKENLESS_WARNING);
     expect(result.stderr).not.toContain("Vault is locked");
   }, 30_000);
 });

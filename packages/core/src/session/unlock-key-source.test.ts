@@ -31,7 +31,7 @@ import {
   writeUnlockKeyDpapi,
   writeUnlockKeyFile,
 } from "./unlock-key-source.js";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -714,8 +714,8 @@ describe("readUnlockKeyDpapi", () => {
     expect(error.message).toBe(
       "--unlock-key-dpapi: DPAPI is Windows' own and this platform is linux (systemd's sealer is --unlock-credential)",
     );
-    expect(vi.mocked(listWindowsAcl)).not.toHaveBeenCalled();
-    expect(vi.mocked(dpapiUnprotect)).not.toHaveBeenCalled();
+    expect(vi.mocked(listWindowsAcl)).toHaveBeenCalledTimes(0);
+    expect(vi.mocked(dpapiUnprotect)).toHaveBeenCalledTimes(0);
   });
 
   it("refuses a missing path INVALID_INPUT naming the option and the path", async () => {
@@ -734,7 +734,7 @@ describe("readUnlockKeyDpapi", () => {
       expectVaultError(() => readUnlockKeyDpapi(path), ErrorCode.UNLOCK_KEY_SOURCE_UNSAFE),
     );
     expect(error.details).toEqual({ reason: "acl_unverified" });
-    expect(vi.mocked(dpapiUnprotect)).not.toHaveBeenCalled();
+    expect(vi.mocked(dpapiUnprotect)).toHaveBeenCalledTimes(0);
   });
 
   it.each([
@@ -767,7 +767,7 @@ describe("readUnlockKeyDpapi", () => {
       );
       expectNoKeyIn(error.message);
       expect(error.message).toBe(message(path));
-      expect(vi.mocked(dpapiUnprotect)).not.toHaveBeenCalled();
+      expect(vi.mocked(dpapiUnprotect)).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -796,7 +796,7 @@ describe("readUnlockKeyDpapi", () => {
     expect(error.message).toBe(
       `Invalid unlock key: ${path} unsealed to 31 bytes; an unlock key is exactly 32`,
     );
-    expect(short.every((byte) => byte === 0)).toBe(true);
+    expect(allZero(short)).toBe(true);
   });
 
   it("hands the file's bytes to the bridge with the unlock key's entropy, returns the key and wipes the blob", async () => {
@@ -814,7 +814,7 @@ describe("readUnlockKeyDpapi", () => {
     const key = await withPlatform("win32", () => readUnlockKeyDpapi(path));
     expect(Buffer.from(key).equals(KEY)).toBe(true);
     expect(handedMatched).toBe(true);
-    expect(handed !== undefined && handed.every((byte) => byte === 0)).toBe(true);
+    expect(handed !== undefined && allZero(handed)).toBe(true);
   });
 });
 
@@ -827,7 +827,7 @@ describe("writeUnlockKeyDpapi", () => {
     expect(error.message).toBe(
       "--dpapi: DPAPI is Windows' own and this platform is linux (seal the raw key with this platform's sealer: deploy/linux/enroll-unlock-key.sh)",
     );
-    expect(vi.mocked(dpapiProtect)).not.toHaveBeenCalled();
+    expect(vi.mocked(dpapiProtect)).toHaveBeenCalledTimes(0);
     expect(existsSync(path)).toBe(false);
   });
 
@@ -839,7 +839,7 @@ describe("writeUnlockKeyDpapi", () => {
         ErrorCode.INVALID_INPUT,
       ),
     );
-    expect(vi.mocked(dpapiProtect)).not.toHaveBeenCalled();
+    expect(vi.mocked(dpapiProtect)).toHaveBeenCalledTimes(0);
     expect(existsSync(path)).toBe(false);
   });
 
@@ -869,7 +869,7 @@ describe("writeUnlockKeyDpapi", () => {
     expect(sealedKey).toBe(true);
     expect(sizeAtRestriction).toBe(0);
     expect(readFileSync(path).equals(expected)).toBe(true);
-    expect(blob.every((byte) => byte === 0)).toBe(true);
+    expect(allZero(blob)).toBe(true);
   });
 
   it("a failed access-list reduction removes the file and refuses FILE_IO_ERROR naming the sealed file and the step's words, else a listed code, else unknown error", async () => {
@@ -936,7 +936,7 @@ describe.runIf(process.platform === "win32")(
         ErrorCode.UNLOCK_KEY_SOURCE_UNSAFE,
       );
       expect(error.details).toEqual({ reason: "acl" });
-      expect(vi.mocked(dpapiUnprotect)).not.toHaveBeenCalled();
+      expect(vi.mocked(dpapiUnprotect)).toHaveBeenCalledTimes(0);
     });
   },
 );

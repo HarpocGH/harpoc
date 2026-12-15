@@ -41,6 +41,15 @@ function values(text: string, key: string): string[] {
     .map(([, v]) => v);
 }
 
+/** The `#` lines above `[Unit]`, each without its `#` and the spaces after it, in order. */
+function headerComments(text: string): string[] {
+  const lines = text.split("\n");
+  return lines
+    .slice(0, lines.indexOf("[Unit]"))
+    .filter((l) => l.startsWith("#"))
+    .map((l) => l.replace(/^#\s*/, ""));
+}
+
 describe("the systemd unit (deployment model B)", () => {
   it("deploy/systemd holds exactly harpoc.service", () => {
     expect(readdirSync(resolve(deployRoot, "systemd")).sort()).toEqual(["harpoc.service"]);
@@ -132,6 +141,13 @@ describe("the systemd unit (deployment model B)", () => {
     expect(script).toContain('CRED_PATH="$CRED_DIR/$CRED_NAME.cred"');
     expect(values(unitText(), "LoadCredentialEncrypted")).toEqual([
       `${String(credName)}:${String(credDir)}/${String(credName)}.cred`,
+    ]);
+  });
+
+  it("the header's recipe ends the session that init and unlock-key enroll leave: its commands as harpoc are init, unlock-key enroll and lock, in that order", () => {
+    const recipe = headerComments(unitText()).filter((l) => l.includes("unlock-key enroll"));
+    expect(recipe.map((l) => l.split(", then ").map((step) => step.split(" --")[0]))).toEqual([
+      ["init", "unlock-key enroll", "lock"],
     ]);
   });
 });

@@ -132,7 +132,7 @@ describe("GET /api/v1/agents", () => {
     expect(res.status).toBe(400);
     const body = (await res.json()) as ErrorBody;
     expect(body.error).toBe("SCHEMA_VALIDATION_ERROR");
-    expect(engine.listAgents).not.toHaveBeenCalled();
+    expect(engine.listAgents).toHaveBeenCalledTimes(0);
   });
 
   it("requires admin scope before the engine call", async () => {
@@ -141,7 +141,7 @@ describe("GET /api/v1/agents", () => {
     const res = await app.request("/api/v1/agents", { headers: AUTH });
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.ACCESS_DENIED);
-    expect(engine.listAgents).not.toHaveBeenCalled();
+    expect(engine.listAgents).toHaveBeenCalledTimes(0);
   });
 
   it("requires auth", async () => {
@@ -176,7 +176,7 @@ describe("POST /api/v1/agents", () => {
     expect(res.status).toBe(400);
     const body = (await res.json()) as ErrorBody;
     expect(body.error).toBe("SCHEMA_VALIDATION_ERROR");
-    expect(engine.registerAgent).not.toHaveBeenCalled();
+    expect(engine.registerAgent).toHaveBeenCalledTimes(0);
   });
 
   it("rejects an empty body with the framing message", async () => {
@@ -185,7 +185,7 @@ describe("POST /api/v1/agents", () => {
     const body = (await res.json()) as ErrorBody;
     expect(body.error).toBe("SCHEMA_VALIDATION_ERROR");
     expect(body.message).toBe("Request body must be valid JSON");
-    expect(engine.registerAgent).not.toHaveBeenCalled();
+    expect(engine.registerAgent).toHaveBeenCalledTimes(0);
   });
 
   it("rejects a malformed JSON body with the framing message", async () => {
@@ -223,7 +223,7 @@ describe("POST /api/v1/agents", () => {
     });
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.ACCESS_DENIED);
-    expect(engine.registerAgent).not.toHaveBeenCalled();
+    expect(engine.registerAgent).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -251,7 +251,7 @@ describe("GET /api/v1/agents/:name", () => {
     expect(res.status).toBe(400);
     const body = (await res.json()) as ErrorBody;
     expect(body.error).toBe("SCHEMA_VALIDATION_ERROR");
-    expect(engine.getAgent).not.toHaveBeenCalled();
+    expect(engine.getAgent).toHaveBeenCalledTimes(0);
   });
 
   it("requires admin scope before the engine call", async () => {
@@ -260,7 +260,7 @@ describe("GET /api/v1/agents/:name", () => {
     const res = await app.request("/api/v1/agents/deploy-bot", { headers: AUTH });
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.ACCESS_DENIED);
-    expect(engine.getAgent).not.toHaveBeenCalled();
+    expect(engine.getAgent).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -288,7 +288,7 @@ describe("PUT /api/v1/agents/:name", () => {
       body: JSON.stringify({ description: "new" }),
     });
     expect(res.status).toBe(400);
-    expect(engine.updateAgent).not.toHaveBeenCalled();
+    expect(engine.updateAgent).toHaveBeenCalledTimes(0);
   });
 
   it("rejects an empty body with the framing message", async () => {
@@ -299,7 +299,7 @@ describe("PUT /api/v1/agents/:name", () => {
     expect(res.status).toBe(400);
     const body = (await res.json()) as ErrorBody;
     expect(body.message).toBe("Request body must be valid JSON");
-    expect(engine.updateAgent).not.toHaveBeenCalled();
+    expect(engine.updateAgent).toHaveBeenCalledTimes(0);
   });
 
   it("maps AGENT_NOT_FOUND to 404", async () => {
@@ -324,7 +324,7 @@ describe("PUT /api/v1/agents/:name", () => {
     });
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.ACCESS_DENIED);
-    expect(engine.updateAgent).not.toHaveBeenCalled();
+    expect(engine.updateAgent).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -354,7 +354,7 @@ describe("POST /api/v1/agents/:name/deactivate", () => {
       headers: AUTH,
     });
     expect(res.status).toBe(400);
-    expect(engine.deactivateAgent).not.toHaveBeenCalled();
+    expect(engine.deactivateAgent).toHaveBeenCalledTimes(0);
   });
 
   it("maps AGENT_NOT_FOUND to 404", async () => {
@@ -377,7 +377,7 @@ describe("POST /api/v1/agents/:name/deactivate", () => {
     });
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.ACCESS_DENIED);
-    expect(engine.deactivateAgent).not.toHaveBeenCalled();
+    expect(engine.deactivateAgent).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -399,7 +399,7 @@ describe("POST /api/v1/agents/:name/activate", () => {
       headers: AUTH,
     });
     expect(res.status).toBe(400);
-    expect(engine.activateAgent).not.toHaveBeenCalled();
+    expect(engine.activateAgent).toHaveBeenCalledTimes(0);
   });
 
   it("requires admin scope before the engine call", async () => {
@@ -411,7 +411,7 @@ describe("POST /api/v1/agents/:name/activate", () => {
     });
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.ACCESS_DENIED);
-    expect(engine.activateAgent).not.toHaveBeenCalled();
+    expect(engine.activateAgent).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -433,7 +433,7 @@ describe("DELETE /api/v1/agents/:name", () => {
       headers: AUTH,
     });
     expect(res.status).toBe(400);
-    expect(engine.deleteAgent).not.toHaveBeenCalled();
+    expect(engine.deleteAgent).toHaveBeenCalledTimes(0);
   });
 
   it("maps AGENT_NOT_FOUND to 404", async () => {
@@ -453,7 +453,7 @@ describe("DELETE /api/v1/agents/:name", () => {
     });
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.ACCESS_DENIED);
-    expect(engine.deleteAgent).not.toHaveBeenCalled();
+    expect(engine.deleteAgent).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -470,7 +470,7 @@ describe("GET /api/v1/agents/:name/policies", () => {
   it("rejects a malformed :name before the engine call", async () => {
     const res = await app.request("/api/v1/agents/bad%20name/policies", { headers: AUTH });
     expect(res.status).toBe(400);
-    expect(engine.listAgentPolicies).not.toHaveBeenCalled();
+    expect(engine.listAgentPolicies).toHaveBeenCalledTimes(0);
   });
 
   it("requires admin scope before the engine call", async () => {
@@ -479,7 +479,7 @@ describe("GET /api/v1/agents/:name/policies", () => {
     const res = await app.request("/api/v1/agents/deploy-bot/policies", { headers: AUTH });
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.ACCESS_DENIED);
-    expect(engine.listAgentPolicies).not.toHaveBeenCalled();
+    expect(engine.listAgentPolicies).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -551,8 +551,8 @@ describe("PUT /api/v1/agents/:name/secrets/:handle/permissions", () => {
     });
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.ACCESS_DENIED);
-    expect(engine.setAgentPermissions).not.toHaveBeenCalled();
-    expect(engine.resolveSecretId).not.toHaveBeenCalled();
+    expect(engine.setAgentPermissions).toHaveBeenCalledTimes(0);
+    expect(engine.resolveSecretId).toHaveBeenCalledTimes(0);
   });
 
   it("refuses a handle outside a name-scoped admin token with one audited secret denial", async () => {
@@ -571,8 +571,8 @@ describe("PUT /api/v1/agents/:name/secrets/:handle/permissions", () => {
       "PUT /api/v1/agents/deploy-bot/secrets/test-key/permissions",
       "secret",
     );
-    expect(engine.setAgentPermissions).not.toHaveBeenCalled();
-    expect(engine.resolveSecretId).not.toHaveBeenCalled();
+    expect(engine.setAgentPermissions).toHaveBeenCalledTimes(0);
+    expect(engine.resolveSecretId).toHaveBeenCalledTimes(0);
   });
 
   it("rejects a malformed :name before the engine call", async () => {
@@ -582,8 +582,8 @@ describe("PUT /api/v1/agents/:name/secrets/:handle/permissions", () => {
       body: JSON.stringify({ permissions: ["read"] }),
     });
     expect(res.status).toBe(400);
-    expect(engine.setAgentPermissions).not.toHaveBeenCalled();
-    expect(engine.resolveSecretId).not.toHaveBeenCalled();
+    expect(engine.setAgentPermissions).toHaveBeenCalledTimes(0);
+    expect(engine.resolveSecretId).toHaveBeenCalledTimes(0);
   });
 
   it("rejects an empty body with the framing message", async () => {
@@ -594,7 +594,7 @@ describe("PUT /api/v1/agents/:name/secrets/:handle/permissions", () => {
     expect(res.status).toBe(400);
     const body = (await res.json()) as ErrorBody;
     expect(body.message).toBe("Request body must be valid JSON");
-    expect(engine.setAgentPermissions).not.toHaveBeenCalled();
+    expect(engine.setAgentPermissions).toHaveBeenCalledTimes(0);
   });
 
   it("maps AGENT_INACTIVE to 403", async () => {
@@ -621,6 +621,6 @@ describe("PUT /api/v1/agents/:name/secrets/:handle/permissions", () => {
     });
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.ACCESS_DENIED);
-    expect(engine.setAgentPermissions).not.toHaveBeenCalled();
+    expect(engine.setAgentPermissions).toHaveBeenCalledTimes(0);
   });
 });

@@ -441,7 +441,7 @@ describe("the bridge collects no value and drives no browser leg", () => {
     expect(text(result)).toBe(
       `start_oauth_flow's ${grant} grant is not available through the REST bridge. Complete it as the vault user: ${command}`,
     );
-    expect(client.startOAuthFlow).not.toHaveBeenCalled();
+    expect(client.startOAuthFlow).toHaveBeenCalledTimes(0);
   });
 
   describe("start_oauth_flow's hints", () => {
@@ -458,7 +458,7 @@ describe("the bridge collects no value and drives no browser leg", () => {
         client_id: clientId,
       });
       expect(result.isError).toBe(true);
-      expect(client.startOAuthFlow).not.toHaveBeenCalled();
+      expect(client.startOAuthFlow).toHaveBeenCalledTimes(0);
       return text(result);
     }
 
@@ -608,7 +608,7 @@ describe("the bridge collects no value and drives no browser leg", () => {
         ...extra,
       });
       expect(result.isError).toBe(true);
-      expect(client.startOAuthFlow).not.toHaveBeenCalled();
+      expect(client.startOAuthFlow).toHaveBeenCalledTimes(0);
       expect(text(result)).toBe(`${lead(grant)} ${tail}`);
     });
   });
@@ -906,7 +906,7 @@ describe("the bridge's client failures", () => {
         ErrorCode.FILE_IO_ERROR,
       );
       expect(err.message).toBe(`--token-file ${path} is empty.`);
-      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(fetchSpy).toHaveBeenCalledTimes(0);
     });
   });
 });
@@ -1021,7 +1021,7 @@ describe("the bridge against a REST app on a loopback port (round trip)", () => 
       expect(result.isError).toBe(true);
       expectAbsent(text(result), REFUSED_TOKEN);
       expect(text(result)).toBe("Invalid token signature");
-      expect(engine.useSecret).not.toHaveBeenCalled();
+      expect(engine.useSecret).toHaveBeenCalledTimes(0);
     } finally {
       await bridge.close();
     }
@@ -1042,7 +1042,7 @@ describe("the bridge against a REST app on a loopback port (round trip)", () => 
         "POST /api/v1/secrets/test-key/use",
         "permission",
       );
-      expect(engine.useSecret).not.toHaveBeenCalled();
+      expect(engine.useSecret).toHaveBeenCalledTimes(0);
     } finally {
       await bridge.close();
     }

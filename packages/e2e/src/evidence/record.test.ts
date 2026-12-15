@@ -11,6 +11,7 @@ import {
   resetDirtyCacheForTests,
   type EvidenceRecord,
 } from "./record.js";
+import { UNKNOWN_COMMIT } from "../../scripts/recheck.mjs";
 
 // `vi.spyOn` on a bare namespace import of a Node built-in does not work here:
 // node:child_process's ESM export is non-configurable, so spying on it throws
@@ -163,6 +164,16 @@ describe("evidence records", () => {
   it("caches the commit sha and the dirty verdict", () => {
     expect(commitSha()).toBe(commitSha());
     expect(treeDirty()).toBe(treeDirty());
+  });
+
+  it("stamps, where git names no commit, the UNKNOWN_COMMIT that recheck refuses", async () => {
+    vi.resetModules();
+    const fresh = await import("node:child_process");
+    vi.mocked(fresh.execFileSync).mockImplementationOnce(() => {
+      throw new Error("not a git repository");
+    });
+    const { commitSha: freshCommitSha } = await import("./record.js");
+    expect(freshCommitSha()).toBe(UNKNOWN_COMMIT);
   });
 
   it("re-probes after a transient git failure instead of caching it", async () => {

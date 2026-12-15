@@ -71,7 +71,7 @@ describe("audit --since validation", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("--since must be a valid date"),
     );
-    expect(mockEngine.queryAudit).not.toHaveBeenCalled();
+    expect(mockEngine.queryAudit).toHaveBeenCalledTimes(0);
   });
 
   it("passes a valid --since to the engine as an epoch timestamp", async () => {
@@ -98,7 +98,7 @@ describe("audit --since validation", () => {
       error: "INVALID_INPUT",
       message: "--limit must be a positive number",
     });
-    expect(mockEngine.queryAudit).not.toHaveBeenCalled();
+    expect(mockEngine.queryAudit).toHaveBeenCalledTimes(0);
   });
 
   it("--limit is parsed before the vault opens: a typo on a locked vault reports INVALID_INPUT", async () => {
@@ -111,7 +111,7 @@ describe("audit --since validation", () => {
         error: "INVALID_INPUT",
         message: "--limit must be a positive number",
       });
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     } finally {
       vi.mocked(loadUnlockedEngine).mockReset();
       vi.mocked(loadUnlockedEngine).mockResolvedValue(mockEngine as never);
@@ -124,7 +124,7 @@ describe("audit --since validation", () => {
       error: "INVALID_INPUT",
       message: "--since must be a valid date (e.g. 2026-07-01 or 2026-07-01T12:00:00Z)",
     });
-    expect(mockEngine.queryAudit).not.toHaveBeenCalled();
+    expect(mockEngine.queryAudit).toHaveBeenCalledTimes(0);
   });
 
   it("refuses an empty --since instead of treating it as no filter", async () => {
@@ -133,7 +133,7 @@ describe("audit --since validation", () => {
       error: "INVALID_INPUT",
       message: "--since must be a valid date (e.g. 2026-07-01 or 2026-07-01T12:00:00Z)",
     });
-    expect(mockEngine.queryAudit).not.toHaveBeenCalled();
+    expect(mockEngine.queryAudit).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -223,7 +223,7 @@ describe("audit --until, --principal and --failed", () => {
 
   it("reach queryAudit as until, principalType and principalId, and success false", async () => {
     await run(["--until", "2026-07-01", "--principal", "agent:x", "--failed", "--json"]);
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     expect(mockEngine.queryAudit.mock.calls).toEqual([
       [{ ...FILTERS, limit: 50 }, undefined, undefined],
     ]);
@@ -231,10 +231,10 @@ describe("audit --until, --principal and --failed", () => {
 
   it("reach countAudit under --count, with no limit", async () => {
     await run(["--count", "--until", "2026-07-01", "--principal", "agent:x", "--failed"]);
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     expect(mockEngine.countAudit.mock.calls).toEqual([[FILTERS, undefined, undefined]]);
     expect(Object.keys(mockEngine.countAudit.mock.calls[0]?.[0] as object)).not.toContain("limit");
-    expect(mockEngine.queryAudit).not.toHaveBeenCalled();
+    expect(mockEngine.queryAudit).toHaveBeenCalledTimes(0);
   });
 
   it("an id that holds a colon is the id after the first one", async () => {
@@ -264,7 +264,7 @@ describe("audit --since and --until at the epoch", () => {
     await expect(run(["--until", EPOCH, "--json"])).resolves.toBeUndefined();
     await expect(run(["--count", "--until", EPOCH, "--json"])).resolves.toBeUndefined();
 
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     expect(mockEngine.queryAudit.mock.calls).toEqual([
       [{ until: 0, limit: 50 }, undefined, undefined],
     ]);
@@ -274,7 +274,7 @@ describe("audit --since and --until at the epoch", () => {
   it("--since and --until both at 1970-01-01T00:00:00Z hand the engine 0 for both", async () => {
     await expect(run(["--since", EPOCH, "--until", EPOCH, "--json"])).resolves.toBeUndefined();
 
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     expect(mockEngine.queryAudit.mock.calls).toEqual([
       [{ since: 0, until: 0, limit: 50 }, undefined, undefined],
     ]);
@@ -560,7 +560,7 @@ describe("audit --count", () => {
       ["vault.unlock  2          0       2    "],
       ["Total: 6"],
     ]);
-    expect(mockEngine.queryAudit).not.toHaveBeenCalled();
+    expect(mockEngine.queryAudit).toHaveBeenCalledTimes(0);
   });
 
   it("an empty trail prints a zero total, never No results.", async () => {
@@ -597,12 +597,12 @@ describe("audit --count", () => {
         }),
       ],
     ]);
-    expect(loadUnlockedEngine).not.toHaveBeenCalled();
-    expect(mockEngine.countAudit).not.toHaveBeenCalled();
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockEngine.countAudit).toHaveBeenCalledTimes(0);
 
     spies.errorSpy.mockClear();
     await run(["--count", "--json"]);
-    expect(spies.errorSpy).not.toHaveBeenCalled();
+    expect(spies.errorSpy).toHaveBeenCalledTimes(0);
     expect(mockEngine.countAudit).toHaveBeenCalledTimes(1);
   });
 });
@@ -703,8 +703,8 @@ describe("audit's filters are judged before the vault opens", () => {
       expect(spies.errorSpy.mock.calls).toEqual([
         [JSON.stringify({ error: "INVALID_INPUT", message })],
       ]);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
-      expect(mockEngine.queryAudit).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+      expect(mockEngine.queryAudit).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -720,7 +720,7 @@ describe("audit's filters are judged before the vault opens", () => {
         expect(spies.errorSpy.mock.calls).toEqual([
           [JSON.stringify({ error: "INVALID_INPUT", message })],
         ]);
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       } finally {
         vi.mocked(loadUnlockedEngine).mockReset();
         vi.mocked(loadUnlockedEngine).mockResolvedValue(mockEngine as never);
@@ -738,7 +738,7 @@ describe("audit's filters are judged before the vault opens", () => {
       for (const member of members) {
         await run([option, member, "--json"]);
       }
-      expect(spies.exitSpy).not.toHaveBeenCalled();
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
       expect(
         mockEngine.queryAudit.mock.calls.map((call) => (call[0] as Record<string, unknown>)[key]),
       ).toEqual(members);
@@ -903,7 +903,7 @@ describe("audit anchor / verify --anchor", () => {
     const out = join(tempDir, "vault.anchor");
     await run(["anchor", "--out", out]);
     expect(JSON.parse(readFileSync(out, "utf8"))).toEqual(validAnchor);
-    expect(spies.logSpy).not.toHaveBeenCalled();
+    expect(spies.logSpy).toHaveBeenCalledTimes(0);
     expect(spies.stderr()).toContain("Anchor written to");
     expect(spies.stderr()).toContain("OFF-HOST");
   });
@@ -941,8 +941,8 @@ describe("audit anchor / verify --anchor", () => {
     try {
       await expect(run(args())).rejects.toThrow("process.exit");
       expect(spies.errorSpy.mock.calls).toEqual([[line()]]);
-      expect(spies.logSpy).not.toHaveBeenCalled();
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(spies.logSpy).toHaveBeenCalledTimes(0);
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       expect(existsSync(stray)).toBe(false);
       const keptFile = kept?.();
       if (keptFile !== undefined) expect(readFileSync(keptFile, "utf8")).toBe("keep-me\n");
@@ -964,8 +964,8 @@ describe("audit anchor / verify --anchor", () => {
       expect(spies.errorSpy.mock.calls).toEqual([
         [`Error: [INVALID_INPUT] --out: ${out} exists; the anchor is written to a new file only`],
       ]);
-      expect(spies.logSpy).not.toHaveBeenCalled();
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(spies.logSpy).toHaveBeenCalledTimes(0);
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       expect(existsSync(target)).toBe(false);
     },
   );
@@ -984,7 +984,7 @@ describe("audit anchor / verify --anchor", () => {
         expect(spies.errorSpy.mock.calls).toEqual([
           [`Error: [INVALID_INPUT] --out: cannot check ${out} (is its directory searchable?)`],
         ]);
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       } finally {
         chmodSync(locked, 0o700);
       }
@@ -1021,7 +1021,7 @@ describe("audit anchor / verify --anchor", () => {
       ],
     ]);
     expect(readFileSync(jsonOut, "utf8")).toBe("planted\n");
-    expect(spies.logSpy).not.toHaveBeenCalled();
+    expect(spies.logSpy).toHaveBeenCalledTimes(0);
   });
 
   it("a write that fails after the create leaves the file, and the retry is refused", async () => {
@@ -1078,7 +1078,7 @@ describe("audit anchor / verify --anchor", () => {
       message:
         "No anchorable audit chain tail — the log is empty or its last row carries no link (run harpoc audit verify).",
     });
-    expect(spies.logSpy).not.toHaveBeenCalled();
+    expect(spies.logSpy).toHaveBeenCalledTimes(0);
   });
 
   it("verify always prints the current tail link, without and with --json", async () => {
@@ -1136,7 +1136,7 @@ describe("audit anchor / verify --anchor", () => {
       "process.exit",
     );
     expect(spies.stderr()).toContain("Cannot read anchor file");
-    expect(mockEngine.verifyAuditChain).not.toHaveBeenCalled();
+    expect(mockEngine.verifyAuditChain).toHaveBeenCalledTimes(0);
   });
 
   it("rejects a non-JSON anchor file with a clean error", async () => {
@@ -1144,7 +1144,7 @@ describe("audit anchor / verify --anchor", () => {
     writeFileSync(file, "not json {", "utf8");
     await expect(run(["verify", "--anchor", file])).rejects.toThrow("process.exit");
     expect(spies.stderr()).toContain("not valid JSON");
-    expect(mockEngine.verifyAuditChain).not.toHaveBeenCalled();
+    expect(mockEngine.verifyAuditChain).toHaveBeenCalledTimes(0);
   });
 
   it("rejects JSON that is not a harpoc anchor with a clean error", async () => {
@@ -1152,7 +1152,7 @@ describe("audit anchor / verify --anchor", () => {
     writeFileSync(file, JSON.stringify({ hello: "world" }), "utf8");
     await expect(run(["verify", "--anchor", file])).rejects.toThrow("process.exit");
     expect(spies.stderr()).toContain("Not a valid harpoc audit anchor");
-    expect(mockEngine.verifyAuditChain).not.toHaveBeenCalled();
+    expect(mockEngine.verifyAuditChain).toHaveBeenCalledTimes(0);
   });
 
   it("a missing anchor file is refused as an INVALID_INPUT envelope under --json", async () => {
@@ -1162,7 +1162,7 @@ describe("audit anchor / verify --anchor", () => {
       error: "INVALID_INPUT",
       message: `Cannot read anchor file: ${file}`,
     });
-    expect(mockEngine.verifyAuditChain).not.toHaveBeenCalled();
+    expect(mockEngine.verifyAuditChain).toHaveBeenCalledTimes(0);
   });
 
   it("a non-JSON anchor file is refused as an INVALID_INPUT envelope under --json", async () => {
@@ -1173,7 +1173,7 @@ describe("audit anchor / verify --anchor", () => {
       error: "INVALID_INPUT",
       message: `Anchor file is not valid JSON: ${file}`,
     });
-    expect(mockEngine.verifyAuditChain).not.toHaveBeenCalled();
+    expect(mockEngine.verifyAuditChain).toHaveBeenCalledTimes(0);
   });
 
   it("JSON that is not a harpoc anchor is refused as an INVALID_INPUT envelope under --json", async () => {
@@ -1184,7 +1184,7 @@ describe("audit anchor / verify --anchor", () => {
       error: "INVALID_INPUT",
       message: `Not a valid harpoc audit anchor (expected format "harpoc-audit-anchor/1"): ${file}`,
     });
-    expect(mockEngine.verifyAuditChain).not.toHaveBeenCalled();
+    expect(mockEngine.verifyAuditChain).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -1242,8 +1242,8 @@ describe.each(CHAIN_COMMANDS)("audit %s --token: the chain is vault-wide", (comm
         { ...ADMIN_CALLER, ...claims },
         `audit ${command}`,
       );
-      expect(reads()).not.toHaveBeenCalled();
-      expect(spies.logSpy).not.toHaveBeenCalled();
+      expect(reads()).toHaveBeenCalledTimes(0);
+      expect(spies.logSpy).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -1257,7 +1257,7 @@ describe.each(CHAIN_COMMANDS)("audit %s --token: the chain is vault-wide", (comm
       message: "Access denied: governance requires an unscoped admin token",
     });
     expect(mockEngine.auditGovernanceRefusal).toHaveBeenCalledTimes(1);
-    expect(reads()).not.toHaveBeenCalled();
+    expect(reads()).toHaveBeenCalledTimes(0);
   });
 
   it("still reads the chain for an unscoped admin token, with no governance row", async () => {
@@ -1266,7 +1266,7 @@ describe.each(CHAIN_COMMANDS)("audit %s --token: the chain is vault-wide", (comm
     await run([command, "--token", "jwt-value"]);
 
     expect(reads()).toHaveBeenCalledTimes(1);
-    expect(mockEngine.auditGovernanceRefusal).not.toHaveBeenCalled();
-    expect(spies.exitSpy).not.toHaveBeenCalled();
+    expect(mockEngine.auditGovernanceRefusal).toHaveBeenCalledTimes(0);
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
   });
 });

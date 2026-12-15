@@ -130,7 +130,7 @@ describe("auth token --principal-type", () => {
 
   it("rejects an invalid principal type with a clean message before reaching the engine", async () => {
     await expect(run(["--principal-type", "project"])).rejects.toThrow("process.exit");
-    expect(mockEngine.createToken).not.toHaveBeenCalled();
+    expect(mockEngine.createToken).toHaveBeenCalledTimes(0);
     const output = spies.errorSpy.mock.calls.map((c) => String(c[0])).join("\n");
     expect(output).toContain('Invalid principal type: "project"');
     expect(output).toContain("Valid: agent, tool, user");
@@ -142,7 +142,7 @@ describe("auth token --principal-type", () => {
       error: "INVALID_INPUT",
       message: "TTL must be a positive number of minutes",
     });
-    expect(mockEngine.createToken).not.toHaveBeenCalled();
+    expect(mockEngine.createToken).toHaveBeenCalledTimes(0);
   });
 
   it("--ttl is parsed before the vault opens: a typo on a locked vault reports INVALID_INPUT", async () => {
@@ -155,7 +155,7 @@ describe("auth token --principal-type", () => {
         error: "INVALID_INPUT",
         message: "TTL must be a positive number of minutes",
       });
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     } finally {
       vi.mocked(loadUnlockedEngine).mockReset();
       vi.mocked(loadUnlockedEngine).mockResolvedValue(mockEngine as never);
@@ -171,7 +171,7 @@ describe("auth token --principal-type", () => {
       error: "INVALID_INPUT",
       message: `TTL cannot exceed ${maxTtlMinutes} minutes (${maxTtlMinutes / 60}h)`,
     });
-    expect(mockEngine.createToken).not.toHaveBeenCalled();
+    expect(mockEngine.createToken).toHaveBeenCalledTimes(0);
   });
 
   it("an unknown --scope permission is refused as an INVALID_INPUT envelope under --json", async () => {
@@ -180,7 +180,7 @@ describe("auth token --principal-type", () => {
       error: "INVALID_INPUT",
       message: 'Invalid permission: "bogus". Valid: list, read, use, create, rotate, revoke, admin',
     });
-    expect(mockEngine.createToken).not.toHaveBeenCalled();
+    expect(mockEngine.createToken).toHaveBeenCalledTimes(0);
   });
 
   it("an invalid --principal-type is refused as an INVALID_INPUT envelope under --json", async () => {
@@ -189,7 +189,7 @@ describe("auth token --principal-type", () => {
       error: "INVALID_INPUT",
       message: 'Invalid principal type: "project". Valid: agent, tool, user',
     });
-    expect(mockEngine.createToken).not.toHaveBeenCalled();
+    expect(mockEngine.createToken).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -322,7 +322,7 @@ describe("auth token --out", () => {
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
     expect(spies.stderr()).toContain("INVALID_INPUT");
     expect(spies.stderr()).toContain(out);
-    expect(mockEngine.createToken).not.toHaveBeenCalled();
+    expect(mockEngine.createToken).toHaveBeenCalledTimes(0);
     expect(readFileSync(out, "utf8")).toBe("keep-me\n");
   });
 
@@ -372,8 +372,8 @@ describe("auth token --out", () => {
       await expect(run(["--agent", "bot-1", ...args()])).rejects.toThrow("process.exit");
       expect(spies.exitSpy.mock.calls).toEqual([[1]]);
       expect(spies.errorSpy.mock.calls).toEqual([[line()]]);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
-      expect(mockEngine.createToken).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+      expect(mockEngine.createToken).toHaveBeenCalledTimes(0);
     } finally {
       vi.mocked(loadUnlockedEngine).mockReset();
       vi.mocked(loadUnlockedEngine).mockResolvedValue(mockEngine as never);
@@ -386,7 +386,7 @@ describe("auth token --out", () => {
       await expect(run(["--agent", "bot-1", "--out", "--json"])).rejects.toThrow("process.exit");
       expect(spies.errorSpy.mock.calls).toEqual([[FLAG_AS_PATH]]);
       expect(existsSync(stray)).toBe(false);
-      expect(mockEngine.createToken).not.toHaveBeenCalled();
+      expect(mockEngine.createToken).toHaveBeenCalledTimes(0);
     } finally {
       rmSync(stray, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
@@ -403,7 +403,7 @@ describe("auth token --out", () => {
     expect(spies.errorSpy.mock.calls).toEqual([
       [`Error: [FILE_IO_ERROR] could not write the token file ${out} (EACCES)`],
     ]);
-    expect(mockEngine.createToken).not.toHaveBeenCalled();
+    expect(mockEngine.createToken).toHaveBeenCalledTimes(0);
 
     spies.errorSpy.mockClear();
     vi.mocked(openSync).mockImplementationOnce(() => {
@@ -419,7 +419,7 @@ describe("auth token --out", () => {
         }),
       ],
     ]);
-    expect(mockEngine.createToken).not.toHaveBeenCalled();
+    expect(mockEngine.createToken).toHaveBeenCalledTimes(0);
   });
 
   it("a failed write after the mint carries the path and the errno code, the token in neither stream", async () => {
@@ -690,7 +690,7 @@ describe("auth token --out", () => {
     expectAbsent(spies.stderr(), MINTED_TOKEN, "stderr");
     // The happy unlink path is silent: the warning is for an unlink that failed.
     expect(spies.stderr()).not.toContain("could not remove the empty");
-    expect(mockEngine.revokeToken).not.toHaveBeenCalled();
+    expect(mockEngine.revokeToken).toHaveBeenCalledTimes(0);
   });
 
   it.runIf(process.platform !== "win32")("writes it 0600 on POSIX", async () => {
@@ -713,9 +713,9 @@ describe("auth token --out", () => {
       expect(spies.errorSpy.mock.calls).toEqual([
         [`Error: [INVALID_INPUT] --out: ${out} exists; the token is written to a new file only`],
       ]);
-      expect(loadUnlockedEngine).not.toHaveBeenCalled();
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       expect(existsSync(target)).toBe(false);
-      expect(mockEngine.createToken).not.toHaveBeenCalled();
+      expect(mockEngine.createToken).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -733,8 +733,8 @@ describe("auth token --out", () => {
         expect(spies.errorSpy.mock.calls).toEqual([
           [`Error: [INVALID_INPUT] --out: cannot check ${out} (is its directory searchable?)`],
         ]);
-        expect(loadUnlockedEngine).not.toHaveBeenCalled();
-        expect(mockEngine.createToken).not.toHaveBeenCalled();
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+        expect(mockEngine.createToken).toHaveBeenCalledTimes(0);
       } finally {
         chmodSync(locked, 0o700);
       }

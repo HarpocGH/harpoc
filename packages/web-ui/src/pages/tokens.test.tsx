@@ -262,7 +262,7 @@ describe("TokensPage", () => {
     render(<TokensPage api={api({ revokeToken })} />);
     await waitFor(() => expect(screen.getByRole("button", { name: "Revoke" })).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
-    expect(revokeToken).not.toHaveBeenCalled();
+    expect(revokeToken).toHaveBeenCalledTimes(0);
   });
 
   it("warns in the confirmation when the row is the session's own token", async () => {

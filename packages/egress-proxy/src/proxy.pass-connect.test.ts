@@ -20,7 +20,7 @@ import {
   VaultError,
   proxySocketCaller,
 } from "@harpoc/shared";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectVaultError, watchUnhandled } from "@harpoc/test-utils";
 import type { ProxyCaOptions } from "./ca.js";
 import type { PassConnectSpec } from "./pass-connect.js";
 import { createPassTunnels } from "./pass-tunnel.js";
@@ -409,9 +409,9 @@ describe("blind tunnels — a CONNECT outside the CA's names that the caller's s
     ]);
     expect(dialsAtRow).toEqual([0]);
     expect(lookup).toHaveBeenCalledTimes(1);
-    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
-    expect(charge).not.toHaveBeenCalled();
-    expect(double.resolveForProxy).not.toHaveBeenCalled();
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+    expect(charge).toHaveBeenCalledTimes(0);
+    expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
     expect(errors).toEqual([]);
   });
 
@@ -481,7 +481,7 @@ describe("blind tunnels — a CONNECT outside the CA's names that the caller's s
     expect(blind.head).toBe(ESTABLISHED);
     await vi.waitFor(() => expect(upstream.accepted[0]?.read().toString("latin1")).toBe(HELLO));
     expect(double.assertProxyConsumer.mock.calls).toEqual([[TRUSTED]]);
-    expect(double.verifyToken).not.toHaveBeenCalled();
+    expect(double.verifyToken).toHaveBeenCalledTimes(0);
     expect(double.auditProxyPass.mock.calls).toEqual([[TRUSTED, `CONNECT ${NAME}:443`, undefined]]);
   });
 
@@ -604,8 +604,8 @@ describe("blind tunnels — the steps after the spec's match: the cap, the bucke
     expect(lookup).toHaveBeenCalledTimes(2);
     expect(dials).toHaveLength(2);
     expect(double.auditProxyPass).toHaveBeenCalledTimes(2);
-    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
-    expect(charge).not.toHaveBeenCalled();
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+    expect(charge).toHaveBeenCalledTimes(0);
   });
 
   it("the 65th open blind tunnel of a principal is 429 with retry-after: 1, reported, before the floor — no lookup, no dial, no row, no charge; another principal is served meanwhile, and the close of one of the 64 frees its slot", async () => {
@@ -630,8 +630,8 @@ describe("blind tunnels — the steps after the spec's match: the cap, the bucke
     expect(lookup).toHaveBeenCalledTimes(MAX_PROXY_PASS_TUNNELS + 1);
     expect(dials).toHaveLength(MAX_PROXY_PASS_TUNNELS + 1);
     expect(double.auditProxyPass).toHaveBeenCalledTimes(MAX_PROXY_PASS_TUNNELS + 1);
-    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
-    expect(charge).not.toHaveBeenCalled();
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+    expect(charge).toHaveBeenCalledTimes(0);
 
     (open[0] as Blind).socket.destroy();
     await vi.waitFor(() =>
@@ -982,9 +982,9 @@ describe("blind tunnels — a CONNECT the spec does not serve is 403, in the wor
       ]);
       expect(named).toEqual([{ ...reportedFor(authority), reason: "spec" }]);
       expect(charge).toHaveBeenCalledTimes(1);
-      expect(lookup).not.toHaveBeenCalled();
+      expect(lookup).toHaveBeenCalledTimes(0);
       expect(dials).toEqual([]);
-      expect(double.auditProxyPass).not.toHaveBeenCalled();
+      expect(double.auditProxyPass).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -1008,7 +1008,7 @@ describe("blind tunnels — a CONNECT the spec does not serve is 403, in the wor
         ],
       ]);
       expect(dials).toEqual([]);
-      expect(double.auditProxyPass).not.toHaveBeenCalled();
+      expect(double.auditProxyPass).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -1026,7 +1026,7 @@ describe("blind tunnels — a CONNECT the spec does not serve is 403, in the wor
       { ...reportedFor(`${NAME}:443`), principal: OTHER_AGENT, reason: "ca" },
     ]);
     expect(dials).toEqual([]);
-    expect(double.proxyBrokersAuthority).not.toHaveBeenCalled();
+    expect(double.proxyBrokersAuthority).toHaveBeenCalledTimes(0);
   });
 
   it.each([
@@ -1051,7 +1051,7 @@ describe("blind tunnels — a CONNECT the spec does not serve is 403, in the wor
         [TOKEN_CALLER, `CONNECT ${authority}`, ErrorCode.PROXY_CONNECT_DENIED],
       ]);
       expect(charge).toHaveBeenCalledTimes(1);
-      expect(double.proxyBrokersAuthority).not.toHaveBeenCalled();
+      expect(double.proxyBrokersAuthority).toHaveBeenCalledTimes(0);
       expect(dials).toEqual([]);
     },
   );
@@ -1071,7 +1071,7 @@ describe("blind tunnels — a CONNECT the spec does not serve is 403, in the wor
       [TOKEN_CALLER, `CONNECT ${NAME}:443`, ErrorCode.PROXY_CONNECT_DENIED],
     ]);
     expect(charge).toHaveBeenCalledTimes(1);
-    expect(double.proxyBrokersAuthority).not.toHaveBeenCalled();
+    expect(double.proxyBrokersAuthority).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -1116,9 +1116,9 @@ describe("blind tunnels — a host a secret of the caller is brokered for is nev
         [caller, `https://${NAME}`],
         [caller, `https://${NAME}`],
       ]);
-      expect(lookup).not.toHaveBeenCalled();
+      expect(lookup).toHaveBeenCalledTimes(0);
       expect(dials).toEqual([]);
-      expect(double.auditProxyPass).not.toHaveBeenCalled();
+      expect(double.auditProxyPass).toHaveBeenCalledTimes(0);
       expect(served).toEqual([]);
     },
   );
@@ -1213,10 +1213,10 @@ describe("blind tunnels — a host a secret of the caller is brokered for is nev
       expect(refused.body).toEqual(body);
       expect(errors).toEqual([reported]);
       expect(named).toEqual([reportedFor(`${NAME}:443`)]);
-      expect(double.auditProxyRefusal).not.toHaveBeenCalled();
-      expect(double.auditProxyPass).not.toHaveBeenCalled();
-      expect(charge).not.toHaveBeenCalled();
-      expect(lookup).not.toHaveBeenCalled();
+      expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+      expect(double.auditProxyPass).toHaveBeenCalledTimes(0);
+      expect(charge).toHaveBeenCalledTimes(0);
+      expect(lookup).toHaveBeenCalledTimes(0);
       expect(dials).toEqual([]);
     },
   );
@@ -1253,7 +1253,7 @@ describe("blind tunnels — the floor: no loopback name, every address public, t
       expect(named).toEqual([reportedFor(authority)]);
       expect(charge).toHaveBeenCalledTimes(1);
       expect(dials).toEqual([]);
-      expect(double.auditProxyPass).not.toHaveBeenCalled();
+      expect(double.auditProxyPass).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -1300,7 +1300,7 @@ describe("blind tunnels — the floor: no loopback name, every address public, t
 
     expect(blind.head).toBe(ESTABLISHED);
     expect(dials).toEqual([{ host: PUBLIC, port: 443 }]);
-    expect(lookup).not.toHaveBeenCalled();
+    expect(lookup).toHaveBeenCalledTimes(0);
   });
 
   it("a name that does not resolve is answered 502 DNS_RESOLUTION_FAILED after one failed proxy.pass row — no access.denied row, no charge, nothing dialled", async () => {
@@ -1314,8 +1314,8 @@ describe("blind tunnels — the floor: no loopback name, every address public, t
       [TOKEN_CALLER, "CONNECT nowhere.example:443", ErrorCode.DNS_RESOLUTION_FAILED],
     ]);
     expect(named).toEqual([reportedFor("nowhere.example:443")]);
-    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
-    expect(charge).not.toHaveBeenCalled();
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+    expect(charge).toHaveBeenCalledTimes(0);
     expect(dials).toEqual([]);
   });
 });
@@ -1336,7 +1336,7 @@ describe("blind tunnels — the tunnel's own rule beyond core's floor: the vault
     ]);
     expect(charge).toHaveBeenCalledTimes(1);
     expect(dials).toEqual([]);
-    expect(double.auditProxyPass).not.toHaveBeenCalled();
+    expect(double.auditProxyPass).toHaveBeenCalledTimes(0);
   }
 
   it.each([
@@ -1394,7 +1394,7 @@ describe("blind tunnels — the tunnel's own rule beyond core's floor: the vault
 
     expect(blind.head).toBe(ESTABLISHED);
     expect(dials).toEqual([{ host: NAT64_PUBLIC, port: 443 }]);
-    expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -1472,7 +1472,7 @@ describe("blind tunnels — their life", () => {
       expect((dialled[0] as Socket).destroyed).toBe(true);
       await until(() => upstream.accepted[0]?.closed === true);
       expect(upstream.accepted[0]?.read().toString("latin1")).toBe("at-29s");
-      expect(double.auditProxyRefusal).not.toHaveBeenCalled();
+      expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -1551,9 +1551,9 @@ describe("blind tunnels — their life", () => {
       await flushed();
 
       expect(await exchanged).toBe("");
-      expect(double.auditProxyRefusal).not.toHaveBeenCalled();
-      expect(charge).not.toHaveBeenCalled();
-      expect(double.auditProxyPass).not.toHaveBeenCalled();
+      expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+      expect(charge).toHaveBeenCalledTimes(0);
+      expect(double.auditProxyPass).toHaveBeenCalledTimes(0);
       expect(dials).toEqual([]);
     },
   );
@@ -1602,16 +1602,7 @@ describe("blind tunnels — a client that leaves while its floor or its upstream
   ] as const)(
     "a client that %s while the floor's lookup is pending gets no 200 and leaves no proxy.pass row: nothing dialled, nothing reported, no unhandled error; its slot is free",
     async (_title, ending, seen) => {
-      const unhandled: unknown[] = [];
-      const uncaught: unknown[] = [];
-      const onUnhandled = (reason: unknown): void => {
-        unhandled.push(reason);
-      };
-      const onUncaught = (err: unknown): void => {
-        uncaught.push(err);
-      };
-      process.on("unhandledRejection", onUnhandled);
-      process.on("uncaughtException", onUncaught);
+      const watched = watchUnhandled();
       try {
         await startTokenless();
         const lookingUp = holdLookups(() =>
@@ -1628,20 +1619,19 @@ describe("blind tunnels — a client that leaves while its floor or its upstream
         await vi.waitFor(() => expect(proxySide?.destroyed).toBe(true));
         await flushed();
 
-        expect(unhandled).toEqual([]);
-        expect(uncaught).toEqual([]);
+        expect(watched.rejections).toEqual([]);
+        expect(watched.exceptions).toEqual([]);
         expect(answer).toBe("");
         expect(dials).toEqual([]);
-        expect(double.auditProxyPass).not.toHaveBeenCalled();
+        expect(double.auditProxyPass).toHaveBeenCalledTimes(0);
         expect(errors).toEqual([]);
         lookupHold = async () => undefined;
         await expectCapFree([]);
         await flushed();
-        expect(unhandled).toEqual([]);
-        expect(uncaught).toEqual([]);
+        expect(watched.rejections).toEqual([]);
+        expect(watched.exceptions).toEqual([]);
       } finally {
-        process.off("unhandledRejection", onUnhandled);
-        process.off("uncaughtException", onUncaught);
+        watched.stop();
       }
     },
   );
@@ -1652,16 +1642,7 @@ describe("blind tunnels — a client that leaves while its floor or its upstream
   ] as const)(
     "a client that %s while the upstream connection is pending gets no 200: the pending upstream socket is destroyed, the row written before it left is the only one, nothing reported, no unhandled error; its slot is free",
     async (_title, ending) => {
-      const unhandled: unknown[] = [];
-      const uncaught: unknown[] = [];
-      const onUnhandled = (reason: unknown): void => {
-        unhandled.push(reason);
-      };
-      const onUncaught = (err: unknown): void => {
-        uncaught.push(err);
-      };
-      process.on("unhandledRejection", onUnhandled);
-      process.on("uncaughtException", onUncaught);
+      const watched = watchUnhandled();
       try {
         await startProxy();
         holdConnects = true;
@@ -1685,8 +1666,8 @@ describe("blind tunnels — a client that leaves while its floor or its upstream
         await vi.waitFor(() => expect(dialled[0]?.destroyed).toBe(true));
         await flushed();
 
-        expect(unhandled).toEqual([]);
-        expect(uncaught).toEqual([]);
+        expect(watched.rejections).toEqual([]);
+        expect(watched.exceptions).toEqual([]);
         expect(answer).toBe("");
         expect(double.auditProxyPass).toHaveBeenCalledTimes(1);
         expect(errors).toEqual([]);
@@ -1694,11 +1675,10 @@ describe("blind tunnels — a client that leaves while its floor or its upstream
         await expectCapFree(fields());
         expect(double.auditProxyPass).toHaveBeenCalledTimes(MAX_PROXY_PASS_TUNNELS + 1);
         await flushed();
-        expect(unhandled).toEqual([]);
-        expect(uncaught).toEqual([]);
+        expect(watched.rejections).toEqual([]);
+        expect(watched.exceptions).toEqual([]);
       } finally {
-        process.off("unhandledRejection", onUnhandled);
-        process.off("uncaughtException", onUncaught);
+        watched.stop();
       }
     },
   );
@@ -1728,7 +1708,7 @@ describe("blind tunnels — a client that leaves while its floor or its upstream
       await until(() => proxySide?.destroyed === true);
       await flushed();
       expect(dials).toEqual([]);
-      expect(double.auditProxyPass).not.toHaveBeenCalled();
+      expect(double.auditProxyPass).toHaveBeenCalledTimes(0);
       expect(errors).toEqual([]);
       lookupHold = async () => undefined;
       await expectCapFree([]);
@@ -1853,7 +1833,7 @@ describe("the hold's mark: PROXY_CONNECT_HOLD_BYTES on every platform, the bytes
     await until(() => proxySide?.destroyed === true);
     await flushed();
     expect(dials).toEqual([]);
-    expect(double.auditProxyPass).not.toHaveBeenCalled();
+    expect(double.auditProxyPass).toHaveBeenCalledTimes(0);
     expect(errors).toEqual([]);
   });
 

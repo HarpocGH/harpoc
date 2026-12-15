@@ -163,7 +163,7 @@ describe("secret routes", () => {
           expect.stringMatching(/^(GET|POST|PUT|DELETE) \/api\/v1\/secrets/),
           "permission",
         );
-        expect(engine[tc.engineFn]).not.toHaveBeenCalled();
+        expect(engine[tc.engineFn]).toHaveBeenCalledTimes(0);
       });
     }
 
@@ -238,7 +238,7 @@ describe("secret routes", () => {
           expect.stringMatching(/^(GET|POST|PUT|DELETE) \/api\/v1\/secrets/),
           "secret",
         );
-        expect(engine[tc.engineFn]).not.toHaveBeenCalled();
+        expect(engine[tc.engineFn]).toHaveBeenCalledTimes(0);
       });
     }
   });
@@ -336,7 +336,7 @@ describe("secret routes", () => {
         body,
         ROTATE_CALLER,
       );
-      expect(engine.auditScopeRefusal).not.toHaveBeenCalled();
+      expect(engine.auditScopeRefusal).toHaveBeenCalledTimes(0);
     });
 
     it('DELETE /:handle/connection-config succeeds on scope ["rotate"] and the engine deleter is called', async () => {
@@ -393,7 +393,7 @@ describe("GET /secrets — project scope", () => {
     expect(res.status).toBe(403);
     const body = (await res.json()) as { error: string };
     expect(body.error).toBe(ErrorCode.ACCESS_DENIED);
-    expect(engine.listSecrets).not.toHaveBeenCalled();
+    expect(engine.listSecrets).toHaveBeenCalledTimes(0);
     expect(engine.auditScopeRefusal).toHaveBeenCalledWith(
       expect.objectContaining({ project: "myproj", interface: "rest" }),
       "GET /api/v1/secrets",
@@ -406,7 +406,7 @@ describe("GET /secrets — project scope", () => {
     const res = await app.request("/api/v1/secrets?project=myproj", { headers: AUTH });
     expect(res.status).toBe(200);
     expect(engine.listSecrets).toHaveBeenCalledWith("myproj", expect.anything());
-    expect(engine.auditScopeRefusal).not.toHaveBeenCalled();
+    expect(engine.auditScopeRefusal).toHaveBeenCalledTimes(0);
   });
 
   it("a scope refusal on a sealed vault answers 503 VAULT_LOCKED (the writer re-enters assertUnlocked)", async () => {

@@ -14,7 +14,7 @@ import {
 import type { SecretManager } from "./secrets/secret-manager.js";
 import type { ProxyTarget } from "./vault-engine.js";
 import { VaultEngine } from "./vault-engine.js";
-import { registerAgents, storeOf } from "./__fixtures__/engine-seams.js";
+import { makeSecretWith, registerAgents, storeOf } from "./__fixtures__/engine-seams.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
@@ -57,11 +57,6 @@ afterEach(async () => {
 
 function agent(id: string): CallerContext {
   return { principal_type: "agent", principal_id: id, interface: "rest" };
-}
-
-async function makeSecret(name: string): Promise<string> {
-  await engine.createSecret({ name, type: SecretType.API_KEY, value: VALUE });
-  return engine.resolveSecretId(`secret://${name}`);
 }
 
 function grant(secretId: string, principalId: string, permissions: Permission[]): void {
@@ -157,7 +152,7 @@ describe("an unknown-handle probe is audited on every resolving surface", () => 
       eventType: AuditEventType.POLICY_GRANT,
       detail: { handle: H, policy: "injection" },
       call: async () => {
-        await makeSecret("policy-donor");
+        await makeSecretWith(engine, VALUE, "policy-donor");
         const policy = await engine.getInjectionPolicy("secret://policy-donor");
         return engine.setInjectionPolicy(H, policy, undefined, agent("bob"));
       },
@@ -229,10 +224,10 @@ describe("AMBIGUOUS_HANDLE is concealed for a grantless token caller", () => {
 
   /** Two revoked secrets named `twice`; alice holds `read` on the first. */
   async function makeAmbiguous(): Promise<void> {
-    const first = await makeSecret("twice");
+    const first = await makeSecretWith(engine, VALUE, "twice");
     grant(first, "alice", ["read"]);
     await engine.revokeSecret(H);
-    await makeSecret("twice");
+    await makeSecretWith(engine, VALUE, "twice");
     await engine.revokeSecret(H);
   }
 
@@ -398,9 +393,9 @@ describe("a raw throw at a concealment site leaves as INTERNAL_ERROR", () => {
   it.each(CONCEAL_SITES)(
     "$name: a raw throw of the concealment's lookup leaves as INTERNAL_ERROR",
     async ({ eventType, message, call }) => {
-      await makeSecret("twice");
+      await makeSecretWith(engine, VALUE, "twice");
       await engine.revokeSecret(H);
-      await makeSecret("twice");
+      await makeSecretWith(engine, VALUE, "twice");
       await engine.revokeSecret(H);
       registerAgents(engine, "bob");
       const lookup = manager().findByHandle.bind(manager());
@@ -440,7 +435,7 @@ describe("the gate's resolved secret is reused by the wrapped method", () => {
   it.each(REUSE)(
     "$name resolves the handle once, not twice",
     async ({ name, permission, call }) => {
-      const id = await makeSecret(`reuse-${name}`);
+      const id = await makeSecretWith(engine, VALUE, `reuse-${name}`);
       grant(id, "alice", [permission]);
       const spy = vi.spyOn(storeOf(engine), "getSecretsByNameHmac");
 
@@ -457,7 +452,7 @@ describe("the gate's resolved secret is reused by the wrapped method", () => {
 // It is an admin-user caller; only a genuinely scoped token is refused.
 describe("the vault-wide listPolicies form admits the admin-user classes", () => {
   it("the tokenless-stdio caller lists vault-wide, keeps its secret.read count and writes one vault.read row", async () => {
-    const id = await makeSecret("vault-wide");
+    const id = await makeSecretWith(engine, VALUE, "vault-wide");
     grant(id, "alice", ["read"]);
     const before = engine.queryAudit({ eventType: AuditEventType.SECRET_READ }).length;
 
@@ -481,7 +476,7 @@ describe("the vault-wide listPolicies form admits the admin-user classes", () =>
   });
 
   it("a scoped token caller must still name the secret", async () => {
-    await makeSecret("vault-wide-denied");
+    await makeSecretWith(engine, VALUE, "vault-wide-denied");
     const err = await expectVaultError(
       () => engine.listPolicies(undefined, agent("bob")),
       ErrorCode.INVALID_INPUT,

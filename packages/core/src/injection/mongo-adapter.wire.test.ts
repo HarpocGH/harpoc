@@ -173,7 +173,7 @@ describe("MongoAdapter against the wire stand-in (the real mongodb driver)", () 
       "Server returned an iteration count 100001 above the ceiling of 100000",
     );
     expect(server.received().some((entry) => entry.stage === "saslContinue")).toBe(false);
-    expect(derive).not.toHaveBeenCalled();
+    expect(derive).toHaveBeenCalledTimes(0);
   });
 
   it("a server that announces exactly 100000 is served: the key is derived, the command resolves and a saslContinue was sent", async () => {

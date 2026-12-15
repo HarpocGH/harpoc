@@ -16,7 +16,7 @@ import { join, sep } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
 import { expectVaultError, gitEnv } from "@harpoc/test-utils";
-import { HEAD_REF, inDirectory } from "./__fixtures__/git-suite.js";
+import { HEAD_REF, gitDirectoryAt, inDirectory, runGit } from "./__fixtures__/git-suite.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import {
@@ -277,13 +277,6 @@ describe("commondirPath", () => {
   });
 });
 
-function gitDirectory(dir: string): string {
-  mkdirSync(join(dir, "objects"), { recursive: true });
-  mkdirSync(join(dir, "refs"));
-  writeFileSync(join(dir, "HEAD"), HEAD_REF);
-  return dir;
-}
-
 /** A link to a directory: a junction on win32, which needs no privilege. */
 function directoryLink(target: string, link: string): void {
   symlinkSync(target, link, WIN32 ? "junction" : "dir");
@@ -362,14 +355,14 @@ describe("findServedRepository", () => {
       [
         "a .git directory, named from the top",
         () => {
-          gitDirectory(join(wt, ".git"));
+          gitDirectoryAt(join(wt, ".git"));
           return { named: wt, repo: served(wt, join(wt, ".git")) };
         },
       ],
       [
         "a .git directory, named from sub/deep",
         () => {
-          gitDirectory(join(wt, ".git"));
+          gitDirectoryAt(join(wt, ".git"));
           mkdirSync(join(wt, "sub", "deep"), { recursive: true });
           return { named: join(wt, "sub", "deep"), repo: served(wt, join(wt, ".git")) };
         },
@@ -377,14 +370,14 @@ describe("findServedRepository", () => {
       [
         "a gitfile with an absolute path",
         () => {
-          gitfile(`gitdir: ${gitDirectory(gd)}\n`);
+          gitfile(`gitdir: ${gitDirectoryAt(gd)}\n`);
           return { named: wt, repo: served(wt, gd, gd) };
         },
       ],
       [
         "a gitfile with a relative path",
         () => {
-          gitDirectory(gd);
+          gitDirectoryAt(gd);
           gitfile("gitdir: ../gd\n");
           return { named: wt, repo: served(wt, gd, spelledFrom(wt, "../gd")) };
         },
@@ -392,7 +385,7 @@ describe("findServedRepository", () => {
       [
         "a gitfile with CR LF",
         () => {
-          gitDirectory(gd);
+          gitDirectoryAt(gd);
           gitfile("gitdir: ../gd\r\n");
           return { named: wt, repo: served(wt, gd, spelledFrom(wt, "../gd")) };
         },
@@ -400,7 +393,7 @@ describe("findServedRepository", () => {
       [
         "a .git that is a link to a directory (a junction on win32)",
         () => {
-          gitDirectory(gd);
+          gitDirectoryAt(gd);
           mkdirSync(wt);
           directoryLink(gd, join(wt, ".git"));
           return { named: wt, repo: served(wt, gd) };
@@ -409,7 +402,7 @@ describe("findServedRepository", () => {
       [
         "an E whose commondir is ../..: the common directory resolved",
         () => {
-          const main = gitDirectory(join(root, "main", ".git"));
+          const main = gitDirectoryAt(join(root, "main", ".git"));
           const linked = join(main, "worktrees", "t");
           mkdirSync(linked, { recursive: true });
           writeFileSync(join(linked, "HEAD"), HEAD_REF);
@@ -424,7 +417,7 @@ describe("findServedRepository", () => {
       [
         "an E whose commondir names its common directory through a link (a junction on win32): the link's target",
         () => {
-          const main = gitDirectory(join(root, "main", ".git"));
+          const main = gitDirectoryAt(join(root, "main", ".git"));
           directoryLink(main, join(root, "main-link"));
           const linked = join(main, "worktrees", "t");
           mkdirSync(linked, { recursive: true });
@@ -447,7 +440,7 @@ describe("findServedRepository", () => {
   it.skipIf(WIN32)(
     "served: a .git that is a link to a gitfile kept elsewhere with a relative path, read from the top (skipped on win32, where a file link needs a privilege)",
     async () => {
-      gitDirectory(gd);
+      gitDirectoryAt(gd);
       const kept = join(root, "a", "b");
       mkdirSync(kept, { recursive: true });
       writeFileSync(join(kept, "gitfile"), "gitdir: ../gd\n");
@@ -461,15 +454,15 @@ describe("findServedRepository", () => {
     [
       "the named directory has the shape",
       () => {
-        gitDirectory(join(wt, ".git"));
-        return gitDirectory(join(wt, "planted"));
+        gitDirectoryAt(join(wt, ".git"));
+        return gitDirectoryAt(join(wt, "planted"));
       },
     ],
     [
       "a directory between has the shape: <wt>/a/planted/b",
       () => {
-        gitDirectory(join(wt, ".git"));
-        gitDirectory(join(wt, "a", "planted"));
+        gitDirectoryAt(join(wt, ".git"));
+        gitDirectoryAt(join(wt, "a", "planted"));
         mkdirSync(join(wt, "a", "planted", "b"));
         return join(wt, "a", "planted", "b");
       },
@@ -477,7 +470,7 @@ describe("findServedRepository", () => {
     [
       "a directory between holds HEAD and commondir alone",
       () => {
-        gitDirectory(join(wt, ".git"));
+        gitDirectoryAt(join(wt, ".git"));
         const planted = join(wt, "planted");
         mkdirSync(join(planted, "b"), { recursive: true });
         writeFileSync(join(planted, "HEAD"), HEAD_REF);
@@ -535,15 +528,15 @@ describe("findServedRepository", () => {
       "E holds a .git entry: the work tree named .git",
       () => {
         const b = join(root, "B");
-        gitDirectory(join(b, ".git"));
-        gitDirectory(join(b, ".git", ".git"));
+        gitDirectoryAt(join(b, ".git"));
+        gitDirectoryAt(join(b, ".git", ".git"));
         return b;
       },
     ],
     [
       "E's commondir is empty",
       () => {
-        writeFileSync(join(gitDirectory(gd), "commondir"), "\n");
+        writeFileSync(join(gitDirectoryAt(gd), "commondir"), "\n");
         gitfile("gitdir: ../gd\n");
         return wt;
       },
@@ -551,7 +544,7 @@ describe("findServedRepository", () => {
     [
       "E's commondir names a missing directory",
       () => {
-        writeFileSync(join(gitDirectory(gd), "commondir"), "../missing\n");
+        writeFileSync(join(gitDirectoryAt(gd), "commondir"), "../missing\n");
         gitfile("gitdir: ../gd\n");
         return wt;
       },
@@ -569,7 +562,7 @@ describe("findServedRepository", () => {
     [
       "a linked work tree whose commondir holds a leading blank, the name it spells a link (a junction on win32) to the common directory",
       () => {
-        const main = gitDirectory(join(root, "main", ".git"));
+        const main = gitDirectoryAt(join(root, "main", ".git"));
         const linked = join(main, "worktrees", "t");
         mkdirSync(linked, { recursive: true });
         writeFileSync(join(linked, "HEAD"), HEAD_REF);
@@ -582,7 +575,7 @@ describe("findServedRepository", () => {
     [
       "E's commondir naming, through a link (a junction on win32), a name that holds U+FFFD",
       () => {
-        directoryLink(gitDirectory(join(root, "main", ".git")), join(root, "l\uFFFDnk"));
+        directoryLink(gitDirectoryAt(join(root, "main", ".git")), join(root, "l\uFFFDnk"));
         const linked = join(root, "linked");
         mkdirSync(linked);
         writeFileSync(join(linked, "HEAD"), HEAD_REF);
@@ -594,7 +587,7 @@ describe("findServedRepository", () => {
     [
       "E's commondir naming a link (a junction on win32) to a common directory whose name holds U+FFFD",
       () => {
-        directoryLink(gitDirectory(join(root, "m\uFFFDin", ".git")), join(root, "main-link"));
+        directoryLink(gitDirectoryAt(join(root, "m\uFFFDin", ".git")), join(root, "main-link"));
         const linked = join(root, "linked");
         mkdirSync(linked);
         writeFileSync(join(linked, "HEAD"), HEAD_REF);
@@ -606,7 +599,7 @@ describe("findServedRepository", () => {
     [
       "a gitfile naming, through a link (a junction on win32), a name that holds U+FFFD",
       () => {
-        directoryLink(gitDirectory(gd), join(root, "l\uFFFDnk"));
+        directoryLink(gitDirectoryAt(gd), join(root, "l\uFFFDnk"));
         gitfile(Buffer.from("gitdir: ../l\uFFFDnk\n", "utf8"));
         return wt;
       },
@@ -615,7 +608,7 @@ describe("findServedRepository", () => {
       "a .git that is a link (a junction on win32) to a git directory whose name holds U+FFFD",
       () => {
         mkdirSync(wt);
-        directoryLink(gitDirectory(join(root, "g\uFFFDd")), join(wt, ".git"));
+        directoryLink(gitDirectoryAt(join(root, "g\uFFFDd")), join(wt, ".git"));
         return wt;
       },
     ],
@@ -629,7 +622,7 @@ describe("findServedRepository", () => {
   it.runIf(WIN32)(
     "refused: a gitfile naming, through a junction, a name that ends in a dot",
     async () => {
-      directoryLink(gitDirectory(gd), join(root, "link."));
+      directoryLink(gitDirectoryAt(gd), join(root, "link."));
       gitfile("gitdir: ../link.\n");
       await expectNotServed(wt);
     },
@@ -638,7 +631,7 @@ describe("findServedRepository", () => {
   it.runIf(WIN32)(
     "refused: a linked work tree whose commondir names <common>. beside <common>, a name that ends in a dot (win32 alone, whose path layer drops the dot Node reads as spelled)",
     async () => {
-      const main = gitDirectory(join(root, "main", ".git"));
+      const main = gitDirectoryAt(join(root, "main", ".git"));
       mkdirSync(`${main}.`);
       const linked = join(main, "worktrees", "t");
       mkdirSync(linked, { recursive: true });
@@ -652,7 +645,7 @@ describe("findServedRepository", () => {
   it.runIf(WIN32).each(["\\", "/"])(
     "refused: a gitfile naming the git directory rooted by %s without a drive; with the drive it is served (win32 alone, where such a path is read on the process's drive)",
     async (separator) => {
-      gitDirectory(gd);
+      gitDirectoryAt(gd);
       gitfile(`gitdir: ${withoutDrive(gd, separator)}\n`);
       await fromRoot(() => expectNotServed(wt));
 
@@ -664,7 +657,7 @@ describe("findServedRepository", () => {
   it.runIf(WIN32).each(["\\", "/"])(
     "refused: a linked work tree whose commondir names the common directory rooted by %s without a drive; with the drive it is served (win32 alone, where such a path is read on the process's drive)",
     async (separator) => {
-      const main = gitDirectory(join(root, "main", ".git"));
+      const main = gitDirectoryAt(join(root, "main", ".git"));
       const linked = join(main, "worktrees", "t");
       mkdirSync(linked, { recursive: true });
       writeFileSync(join(linked, "HEAD"), HEAD_REF);
@@ -688,7 +681,7 @@ describe("findServedRepository", () => {
   it.each(REFUSED_GITFILES.map((content) => [shown(content), content]))(
     "refused: a gitfile %s, its x a git directory's relative path",
     async (_shown, content) => {
-      gitDirectory(gd);
+      gitDirectoryAt(gd);
       gitfile(Buffer.from(content.replace("x", "../gd"), "latin1"));
       await expectNotServed(wt);
 
@@ -698,7 +691,7 @@ describe("findServedRepository", () => {
   );
 
   it("refused: a gitfile of 1 048 577 bytes; one of 1 048 576 is served", async () => {
-    gitDirectory(gd);
+    gitDirectoryAt(gd);
     const line = "gitdir: ../gd";
     gitfile(line + "\n".repeat(MAX_GITFILE_BYTES + 1 - line.length));
     await expectNotServed(wt);
@@ -708,7 +701,7 @@ describe("findServedRepository", () => {
   });
 
   it("refused: a gitfile of 1 048 577 bytes whose stat answered a small regular file, judged again on its handle", async () => {
-    gitDirectory(gd);
+    gitDirectoryAt(gd);
     const line = "gitdir: ../gd";
     gitfile(line + "\n".repeat(MAX_GITFILE_BYTES + 1 - line.length));
     const entry = join(wt, ".git");
@@ -723,7 +716,7 @@ describe("findServedRepository", () => {
   });
 
   it("refused: a gitfile that holds more bytes than its handle's stat answered, never read past that size", async () => {
-    gitDirectory(gd);
+    gitDirectoryAt(gd);
     const line = "gitdir: ../gd\n";
     gitfile(`${line}\n`);
     const entry = join(wt, ".git");
@@ -741,7 +734,7 @@ describe("findServedRepository", () => {
   });
 
   it("refused: a gitfile of 1 048 577 bytes is judged by its stat and never opened", async () => {
-    gitDirectory(gd);
+    gitDirectoryAt(gd);
     const line = "gitdir: ../gd";
     gitfile(line + "\n".repeat(MAX_GITFILE_BYTES + 1 - line.length));
     await expectNotServed(wt);
@@ -749,14 +742,14 @@ describe("findServedRepository", () => {
   });
 
   it("refused: E's commondir a directory, which is never opened", async () => {
-    const commondir = join(gitDirectory(join(wt, ".git")), "commondir");
+    const commondir = join(gitDirectoryAt(join(wt, ".git")), "commondir");
     mkdirSync(commondir);
     await expectNotServed(wt);
     expect(vi.mocked(open).mock.calls.map(([path]) => path)).not.toContain(commondir);
   });
 
   it("refused: a gitfile whose handle answers an entry that is no regular file, of the gitfile's size", async () => {
-    gitDirectory(gd);
+    gitDirectoryAt(gd);
     gitfile("gitdir: ../gd\n");
     const entry = join(wt, ".git");
     const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
@@ -806,14 +799,14 @@ describe("findServedRepository", () => {
   );
 
   it("refused: an lstat of <dir>/.git that answers EACCES makes <dir> the top, whose .git then names nothing", async () => {
-    gitDirectory(join(wt, ".git"));
+    gitDirectoryAt(join(wt, ".git"));
     mkdirSync(join(wt, "sub"));
     await answerLstat((path) => (path === join(wt, "sub", ".git") ? errno("EACCES") : null));
     await expectNotServed(join(wt, "sub"));
   });
 
   it('refused: E whose shape is "unreadable", its HEAD answering EACCES', async () => {
-    gitDirectory(join(wt, ".git"));
+    gitDirectoryAt(join(wt, ".git"));
     await answerLstat((path) => (path === join(wt, ".git", "HEAD") ? errno("EACCES") : null));
     await expectNotServed(wt);
   });
@@ -827,14 +820,7 @@ describe.skipIf(GIT === null)(
     let bareUrl: string;
     let env: NodeJS.ProcessEnv;
 
-    function git(cwd: string, ...args: string[]): string {
-      return execFileSync(GIT as string, args, {
-        cwd,
-        env,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-    }
+    const git = (cwd: string, ...args: string[]) => runGit(GIT as string, env, cwd, ...args);
 
     function clone(name: string, ...options: string[]): string {
       const wt = join(root, name);

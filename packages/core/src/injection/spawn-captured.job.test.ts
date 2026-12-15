@@ -157,7 +157,7 @@ describe("spawnCaptured — the job wrapper seam", () => {
         code: ErrorCode.STRICT_TREE_EXIT_UNAVAILABLE,
         message: expect.stringContaining("test: no wrapper on this host"),
       });
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(spawnMock).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -190,7 +190,7 @@ describe("spawnCaptured — the job wrapper seam", () => {
     expect(r.timed_out).toBe(true);
     expect(r.tree_kill).toBe("job");
     expect("descendant_sweep" in r).toBe(false);
-    expect(sweepMock).not.toHaveBeenCalled();
+    expect(sweepMock).toHaveBeenCalledTimes(0);
     expect(
       spawnMock.mock.calls.some(([c]) => String(c).toLowerCase().endsWith("taskkill.exe")),
     ).toBe(false);

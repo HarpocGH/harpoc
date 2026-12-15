@@ -171,7 +171,7 @@ describe("POST /api/v1/certificates/import", () => {
     const body = (await res.json()) as { error: string; message: string };
     expect(body.error).toBe(ErrorCode.ENCRYPTED_KEY_UNSUPPORTED);
     expect(body.message).toBe(ENCRYPTED_KEY_IMPORT_REFUSAL);
-    expect(certManager.importCertificate).not.toHaveBeenCalled();
+    expect(certManager.importCertificate).toHaveBeenCalledTimes(0);
   });
 
   it("rejects a body without certificate_pem (manager untouched)", async () => {
@@ -181,7 +181,7 @@ describe("POST /api/v1/certificates/import", () => {
     expect(res.status).toBe(400);
     const body = (await res.json()) as { error: string };
     expect(body.error).toBe(ErrorCode.SCHEMA_VALIDATION_ERROR);
-    expect(certManager.importCertificate).not.toHaveBeenCalled();
+    expect(certManager.importCertificate).toHaveBeenCalledTimes(0);
   });
 
   it("rejects a token without the create scope (403, manager untouched)", async () => {
@@ -189,7 +189,7 @@ describe("POST /api/v1/certificates/import", () => {
     const res = await post("/api/v1/certificates/import", IMPORT_BODY);
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.ACCESS_DENIED);
-    expect(certManager.importCertificate).not.toHaveBeenCalled();
+    expect(certManager.importCertificate).toHaveBeenCalledTimes(0);
   });
 
   it("rejects a cross-project request from a project-scoped token", async () => {
@@ -197,7 +197,7 @@ describe("POST /api/v1/certificates/import", () => {
     const res = await post("/api/v1/certificates/import", { ...IMPORT_BODY, project: "myproj" });
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.ACCESS_DENIED);
-    expect(certManager.importCertificate).not.toHaveBeenCalled();
+    expect(certManager.importCertificate).toHaveBeenCalledTimes(0);
   });
 
   it("rejects a name outside the token's secret-name patterns (403, audited, manager untouched)", async () => {
@@ -210,7 +210,7 @@ describe("POST /api/v1/certificates/import", () => {
       "POST /api/v1/certificates/import",
       "secret",
     );
-    expect(certManager.importCertificate).not.toHaveBeenCalled();
+    expect(certManager.importCertificate).toHaveBeenCalledTimes(0);
   });
 
   it("defaults auto_renew to false and renew_before_days to 30 when omitted", async () => {
@@ -295,7 +295,7 @@ describe("POST /api/v1/certificates/csr", () => {
     expect(res.status).toBe(400);
     const body = (await res.json()) as { error: string };
     expect(body.error).toBe(ErrorCode.SCHEMA_VALIDATION_ERROR);
-    expect(certManager.generateCsr).not.toHaveBeenCalled();
+    expect(certManager.generateCsr).toHaveBeenCalledTimes(0);
   });
 
   it("rejects a token without the create scope (403, manager untouched)", async () => {
@@ -303,7 +303,7 @@ describe("POST /api/v1/certificates/csr", () => {
     const res = await post("/api/v1/certificates/csr", CSR_BODY);
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.ACCESS_DENIED);
-    expect(certManager.generateCsr).not.toHaveBeenCalled();
+    expect(certManager.generateCsr).toHaveBeenCalledTimes(0);
   });
 
   it("rejects a name outside the token's secret-name patterns (403, audited, manager untouched)", async () => {
@@ -316,7 +316,7 @@ describe("POST /api/v1/certificates/csr", () => {
       "POST /api/v1/certificates/csr",
       "secret",
     );
-    expect(certManager.generateCsr).not.toHaveBeenCalled();
+    expect(certManager.generateCsr).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -355,7 +355,7 @@ describe("POST /api/v1/certificates/:handle/renew", () => {
     const res = await post("/api/v1/certificates/my-cert/renew", {});
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.ACCESS_DENIED);
-    expect(certManager.renewCertificate).not.toHaveBeenCalled();
+    expect(certManager.renewCertificate).toHaveBeenCalledTimes(0);
   });
 
   it("a bodyless POST renews (the route reads no body)", async () => {
@@ -410,7 +410,7 @@ describe("GET /api/v1/certificates/:handle/status", () => {
     const res = await app.request("/api/v1/certificates/my-cert/status", { headers: AUTH });
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.ACCESS_DENIED);
-    expect(engine.getCertificateStatus).not.toHaveBeenCalled();
+    expect(engine.getCertificateStatus).toHaveBeenCalledTimes(0);
   });
 
   it("resolves a project-qualified handle", async () => {
@@ -484,9 +484,9 @@ describe("POST /api/v1/certificates/:handle/attach", () => {
     const res = await post(ATTACH_PATH, { chain_pem: CHAIN_PEM });
     expect(res.status).toBe(400);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.SCHEMA_VALIDATION_ERROR);
-    expect(checkSecret).not.toHaveBeenCalled();
-    expect(engine.resolveSecretId).not.toHaveBeenCalled();
-    expect(engine.updateCertificate).not.toHaveBeenCalled();
+    expect(checkSecret).toHaveBeenCalledTimes(0);
+    expect(engine.resolveSecretId).toHaveBeenCalledTimes(0);
+    expect(engine.updateCertificate).toHaveBeenCalledTimes(0);
   });
 
   it("requires the rotate scope (403, engine untouched)", async () => {
@@ -494,8 +494,8 @@ describe("POST /api/v1/certificates/:handle/attach", () => {
     const res = await post(ATTACH_PATH, ATTACH_BODY);
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.ACCESS_DENIED);
-    expect(engine.resolveSecretId).not.toHaveBeenCalled();
-    expect(engine.updateCertificate).not.toHaveBeenCalled();
+    expect(engine.resolveSecretId).toHaveBeenCalledTimes(0);
+    expect(engine.updateCertificate).toHaveBeenCalledTimes(0);
   });
 
   it("maps an unknown handle to 404 SECRET_NOT_FOUND (the engine's update untouched)", async () => {
@@ -506,7 +506,7 @@ describe("POST /api/v1/certificates/:handle/attach", () => {
       error: ErrorCode.SECRET_NOT_FOUND,
       message: "Secret not found: secret://my-cert",
     });
-    expect(engine.updateCertificate).not.toHaveBeenCalled();
+    expect(engine.updateCertificate).toHaveBeenCalledTimes(0);
   });
 
   it.each([
@@ -558,7 +558,7 @@ describe("POST /api/v1/certificates/:handle/attach", () => {
       const res = await post(ATTACH_PATH, body);
       expect(res.status).toBe(400);
       expect(await res.json()).toEqual({ error: ErrorCode.SCHEMA_VALIDATION_ERROR, message });
-      expect(engine.updateCertificate).not.toHaveBeenCalled();
+      expect(engine.updateCertificate).toHaveBeenCalledTimes(0);
     },
   );
 });
@@ -608,7 +608,7 @@ describe("createApp certificate wiring", () => {
     });
     expect(imported.status).toBe(401);
     expect(((await imported.json()) as { error: string }).error).toBe(ErrorCode.INVALID_TOKEN);
-    expect(injected.importCertificate).not.toHaveBeenCalled();
+    expect(injected.importCertificate).toHaveBeenCalledTimes(0);
   });
 
   it("constructs its own certificate manager when none is injected", async () => {

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuditEventType } from "@harpoc/shared";
+import { allZero } from "@harpoc/test-utils";
 import { generateRandomBytes } from "../crypto/random.js";
 import { SqliteStore } from "../storage/sqlite-store.js";
 import { deriveAuditChainKey } from "./audit-chain.js";
@@ -176,7 +177,7 @@ describe("AuditQuery", () => {
     expect(query.verifyChain()).toEqual({ valid: true, checked: 1, firstBrokenId: null });
     expect(derive).toHaveBeenCalledOnce();
     const chainKey = derive.mock.results[0]?.value as Uint8Array;
-    expect(chainKey.every((b) => b === 0)).toBe(true);
+    expect(allZero(chainKey)).toBe(true);
   });
 });
 

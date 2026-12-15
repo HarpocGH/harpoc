@@ -6,7 +6,7 @@ import type { SessionFile, SessionKeyProtectionScheme } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import { SessionManager } from "./session-manager.js";
 import type { SessionKeyProtector } from "./session-key-protector.js";
-import { expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectVaultError } from "@harpoc/test-utils";
 
 /** Protector that records the raw key it was handed, then fails. */
 class RecordingFailingProtector implements SessionKeyProtector {
@@ -63,7 +63,7 @@ describe("writeSession raw-key wiping on protector failure", () => {
 
     // The raw key buffer handed to the (failing) protector must be zeroed.
     expect(protector.captured).toBeInstanceOf(Uint8Array);
-    expect((protector.captured as Uint8Array).every((b) => b === 0)).toBe(true);
+    expect(allZero(protector.captured as Uint8Array)).toBe(true);
 
     // Fail closed: nothing is written, unwrapped or otherwise.
     expect(existsSync(sessionPath)).toBe(false);

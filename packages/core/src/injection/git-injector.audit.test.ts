@@ -17,12 +17,11 @@ import type { ConnectionConfig, GitAction, InjectionPolicy } from "@harpoc/share
 import { ErrorCode, VaultError } from "@harpoc/shared";
 import type { AuditAttribution } from "../audit/attribution.js";
 import type { AuditLogger, AuditLogOptions } from "../audit/audit-logger.js";
-import { gitSubcommand } from "./__fixtures__/git-suite.js";
+import { failedGitRow, gitSubcommand, OK_STEP } from "./__fixtures__/git-suite.js";
 import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { GitInjector } from "./git-injector.js";
 import { spawnCaptured } from "./spawn-captured.js";
-import type { SpawnCapturedResult } from "./spawn-captured.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("./spawn-captured.js", async (importOriginal) => {
@@ -47,17 +46,6 @@ const SECRET = new Uint8Array(Buffer.from("git-user:s3cret-token-value"));
 
 const { spawnCaptured: realSpawnCaptured } =
   await vi.importActual<typeof import("./spawn-captured.js")>("./spawn-captured.js");
-
-const OK_RESULT: SpawnCapturedResult = {
-  exit_code: 0,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
 
 function policy(overrides: Partial<InjectionPolicy> = {}): InjectionPolicy {
   return {
@@ -94,13 +82,6 @@ function recorder() {
   const log = vi.fn();
   return { log, injector: new GitInjector({ log } as unknown as AuditLogger) };
 }
-
-const failedRow = (detail: Record<string, unknown>) => ({
-  eventType: "secret.use",
-  secretId: "secret-1",
-  detail: { context: "git", ...detail },
-  success: false,
-});
 
 const ATTRIBUTION: AuditAttribution = {
   principal_type: "agent",
@@ -151,8 +132,8 @@ describe("a pre-flight refusal writes one failed secret.use row and nothing spaw
       ErrorCode.INVALID_GIT_CONFIG,
     );
     expect(err.message).toBe(message);
-    expect(log.mock.calls).toEqual([[failedRow({ operation, error: "INVALID_GIT_CONFIG" })]]);
-    expect(spawnMock).not.toHaveBeenCalled();
+    expect(log.mock.calls).toEqual([[failedGitRow({ operation, error: "INVALID_GIT_CONFIG" })]]);
+    expect(spawnMock).toHaveBeenCalledTimes(0);
   }
 
   it.each<[string, Record<string, unknown>, string]>([
@@ -207,7 +188,7 @@ describe("a pre-flight refusal writes one failed secret.use row and nothing spaw
       ErrorCode.INVALID_GIT_CONFIG,
     );
     expectAttributed(expectOneFailedUse(log, "INVALID_GIT_CONFIG"));
-    expect(spawnMock).not.toHaveBeenCalled();
+    expect(spawnMock).toHaveBeenCalledTimes(0);
   });
 
   it("a non-VaultError from the pre-flight writes no injector row", async () => {
@@ -226,8 +207,8 @@ describe("a pre-flight refusal writes one failed secret.use row and nothing spaw
     }
     expect(thrown).toBeInstanceOf(Error);
     expect(thrown).not.toBeInstanceOf(VaultError);
-    expect(log).not.toHaveBeenCalled();
-    expect(spawnMock).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledTimes(0);
+    expect(spawnMock).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -280,8 +261,8 @@ describe("a repository that is no string, or begins or ends with whitespace, is 
     expect(
       err.message === "repository must be a string without leading or trailing whitespace",
     ).toBe(true);
-    expect(log.mock.calls).toEqual([[failedRow({ operation, error: "INVALID_GIT_CONFIG" })]]);
-    expect(spawnMock).not.toHaveBeenCalled();
+    expect(log.mock.calls).toEqual([[failedGitRow({ operation, error: "INVALID_GIT_CONFIG" })]]);
+    expect(spawnMock).toHaveBeenCalledTimes(0);
   }
 
   describe.each(NOT_A_STRING)("a repository that is %s", (_label, repository) => {
@@ -336,8 +317,8 @@ describeGit("a working-tree refusal writes one failed row in its function's form
         ErrorCode.INVALID_GIT_CONFIG,
       );
       expect(err.message).toBe(message);
-      expect(log.mock.calls).toEqual([[failedRow({ operation, error: "INVALID_GIT_CONFIG" })]]);
-      expect(spawnMock).not.toHaveBeenCalled();
+      expect(log.mock.calls).toEqual([[failedGitRow({ operation, error: "INVALID_GIT_CONFIG" })]]);
+      expect(spawnMock).toHaveBeenCalledTimes(0);
     },
   );
 
@@ -356,13 +337,13 @@ describeGit("a working-tree refusal writes one failed row in its function's form
       ErrorCode.INVALID_GIT_CONFIG,
     );
     expectAttributed(expectOneFailedUse(log, "INVALID_GIT_CONFIG"));
-    expect(spawnMock).not.toHaveBeenCalled();
+    expect(spawnMock).toHaveBeenCalledTimes(0);
   });
 
   it("a fetch refused by the remote lookup writes one failed row with the transport (inside the plan)", async () => {
     spawnMock.mockImplementation((cmd, args, opts) =>
       ["fetch", "ls-remote"].includes(gitSubcommand(args) ?? "")
-        ? Promise.resolve(OK_RESULT)
+        ? Promise.resolve(OK_STEP)
         : realSpawnCaptured(cmd, args, opts),
     );
     const wd = join(scratch, "wd");
@@ -384,7 +365,7 @@ describeGit("a working-tree refusal writes one failed row in its function's form
     expect(err.message).toBe(`no remote of the working tree has the URL ${REPO}`);
     expect(log.mock.calls).toEqual([
       [
-        failedRow({
+        failedGitRow({
           operation: "fetch",
           transport: "https",
           error: "INVALID_GIT_CONFIG",
@@ -421,9 +402,9 @@ describeGitSsh("an SSH working-tree refusal carries the host like its neighbours
     );
     expect(err.message).toBe("working_directory is required for push");
     expect(log.mock.calls).toEqual([
-      [failedRow({ operation: "push", host: "github.com", error: "INVALID_GIT_CONFIG" })],
+      [failedGitRow({ operation: "push", host: "github.com", error: "INVALID_GIT_CONFIG" })],
     ]);
-    expect(spawnMock).not.toHaveBeenCalled();
+    expect(spawnMock).toHaveBeenCalledTimes(0);
   });
 
   it("the row carries the caller's attribution", async () => {
@@ -441,7 +422,7 @@ describeGitSsh("an SSH working-tree refusal carries the host like its neighbours
       ErrorCode.INVALID_GIT_CONFIG,
     );
     expectAttributed(expectOneFailedUse(log, "INVALID_GIT_CONFIG"));
-    expect(spawnMock).not.toHaveBeenCalled();
+    expect(spawnMock).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -477,7 +458,7 @@ describeGit("a repository git reads otherwise than the vault: one failed row", (
             : sub === "config"
               ? "remote.origin.url\0"
               : "";
-      return Promise.resolve({ ...OK_RESULT, stdout });
+      return Promise.resolve({ ...OK_STEP, stdout });
     });
   });
 
@@ -503,7 +484,7 @@ describeGit("a repository git reads otherwise than the vault: one failed row", (
         ErrorCode.INVALID_GIT_CONFIG,
       );
       expect(err.message).toBe("repository must not start with '-'");
-      expect(log.mock.calls).toEqual([[failedRow({ operation, error: "INVALID_GIT_CONFIG" })]]);
+      expect(log.mock.calls).toEqual([[failedGitRow({ operation, error: "INVALID_GIT_CONFIG" })]]);
       expect(spawnMock.mock.calls.length).toBe(0);
     },
   );
@@ -525,7 +506,7 @@ describeGit("a repository git reads otherwise than the vault: one failed row", (
       err.message === "repository must be a string without leading or trailing whitespace",
     ).toBe(true);
     expect(log.mock.calls).toEqual([
-      [failedRow({ operation: "ls-remote", error: "INVALID_GIT_CONFIG" })],
+      [failedGitRow({ operation: "ls-remote", error: "INVALID_GIT_CONFIG" })],
     ]);
     expect(spawnMock.mock.calls.length).toBe(0);
   });
@@ -544,7 +525,7 @@ describeGit("a repository git reads otherwise than the vault: one failed row", (
       ErrorCode.GIT_UNSUPPORTED_TRANSPORT,
     );
     expect(log.mock.calls).toEqual([
-      [failedRow({ operation: "ls-remote", error: "GIT_UNSUPPORTED_TRANSPORT" })],
+      [failedGitRow({ operation: "ls-remote", error: "GIT_UNSUPPORTED_TRANSPORT" })],
     ]);
     expect(spawnMock.mock.calls.length).toBe(0);
   });

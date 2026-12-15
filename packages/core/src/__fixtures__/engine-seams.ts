@@ -3,10 +3,12 @@ import {
   AAD_INJECTION_POLICY,
   AuditEventType,
   ErrorCode,
+  SecretType,
   VaultError,
   VaultState,
 } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
+export { nonReadAuditCount } from "@harpoc/test-utils";
 import { encrypt } from "../crypto/aes-gcm.js";
 import type { McpConnectionEntry, McpConnectionRegistry } from "../injection/mcp-registry.js";
 import type { RenderControl, RenderPlan, RenderRun } from "../injection/sftp-render.js";
@@ -261,17 +263,6 @@ export function installRenderSeam(
 }
 
 /**
- * The number of audit rows whose type is not `vault.read`, counted in the
- * engine's store rather than through `queryAudit` (test seam — private field).
- */
-export function nonReadAuditCount(engine: VaultEngine): number {
-  const row = storeOf(engine)
-    .db.prepare("SELECT COUNT(*) AS count FROM audit_log WHERE event_type != ?")
-    .get(AuditEventType.VAULT_READ) as { count: number };
-  return row.count;
-}
-
-/**
  * The number of `vault.read` audit rows, the ones {@link nonReadAuditCount}
  * leaves out, counted in the engine's store (test seam — private field).
  */
@@ -280,4 +271,67 @@ export function readAuditCount(engine: VaultEngine): number {
     .db.prepare("SELECT COUNT(*) AS count FROM audit_log WHERE event_type = ?")
     .get(AuditEventType.VAULT_READ) as { count: number };
   return row.count;
+}
+
+/** The `secret.use` rows, of one secret where `id` is given. */
+export function secretUseRows(engine: VaultEngine, id?: string) {
+  return engine.queryAudit({ eventType: AuditEventType.SECRET_USE, secretId: id });
+}
+
+/** Each `secret.use` row's detail and outcome, of one outcome where `success` is given. */
+export function useOutcomes(
+  engine: VaultEngine,
+  success?: boolean,
+): { detail: Record<string, unknown> | null; success: boolean }[] {
+  return engine
+    .queryAudit({ eventType: AuditEventType.SECRET_USE })
+    .filter((row) => success === undefined || row.success === success)
+    .map((row) => ({ detail: row.detail, success: row.success }));
+}
+
+/** The `secret.use` rows of the secret `handle` names. */
+export async function handleUseRows(
+  engine: VaultEngine,
+  handle: string,
+): Promise<ReturnType<VaultEngine["queryAudit"]>> {
+  const secretId = await engine.resolveSecretId(handle);
+  return engine.queryAudit({ secretId, eventType: AuditEventType.SECRET_USE });
+}
+
+/** An `api_key` secret `name` whose value is `text` (`v` unless given) in UTF-8; its id. */
+export async function makeApiKey(engine: VaultEngine, name: string, text = "v"): Promise<string> {
+  await engine.createSecret({
+    name,
+    type: SecretType.API_KEY,
+    value: new Uint8Array(Buffer.from(text, "utf8")),
+  });
+  return engine.resolveSecretId(`secret://${name}`);
+}
+
+/** An `api_key` secret `name` holding a copy of `value`, in `project` and expiring at `expiresAt` where given; its id. */
+export async function makeProjectSecret(
+  engine: VaultEngine,
+  value: Uint8Array,
+  name: string,
+  project?: string,
+  expiresAt?: number,
+): Promise<string> {
+  await engine.createSecret({
+    name,
+    type: SecretType.API_KEY,
+    project,
+    value: new Uint8Array(value),
+    expiresAt,
+  });
+  return engine.resolveSecretId(project ? `secret://${project}/${name}` : `secret://${name}`);
+}
+
+/** An `api_key` secret `name` handed `value` itself; its id. */
+export async function makeSecretWith(
+  engine: VaultEngine,
+  value: Uint8Array,
+  name: string,
+): Promise<string> {
+  await engine.createSecret({ name, type: SecretType.API_KEY, value });
+  return engine.resolveSecretId(`secret://${name}`);
 }
