@@ -47,6 +47,11 @@ vi.mock("node:child_process", async (importOriginal) => {
   return { ...actual, spawnSync: vi.fn(actual.spawnSync) };
 });
 
+vi.mock("node:os", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:os")>();
+  return { ...actual, userInfo: vi.fn(actual.userInfo) };
+});
+
 vi.mock("./owner-only.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./owner-only.js")>();
   return {
@@ -116,6 +121,17 @@ const ACL_STEP_REASONS = [
   "ACL restriction failed to run",
   "EACCES",
   "unknown error",
+];
+
+const NO_ACCOUNT = "could not determine the current account name";
+
+/** The current account's name unread: `userInfo()` answering an empty one, then throwing. */
+const ACCOUNT_NAME_FAILURES: (() => ReturnType<typeof userInfo>)[] = [
+  () =>
+    ({ username: "", uid: -1, gid: -1, shell: null, homedir: "" }) as ReturnType<typeof userInfo>,
+  () => {
+    throw Object.assign(new Error(MARKER), { code: "ENOENT" });
+  },
 ];
 
 beforeEach(() => {
@@ -605,6 +621,26 @@ describe("writeUnlockKeyFile", () => {
     );
   });
 
+  it("an account name the access-list step cannot read removes the file and refuses FILE_IO_ERROR naming it, before icacls runs, never the error's text", async () => {
+    const path = join(dir, "unlock.key");
+    const messages: string[] = [];
+    for (const failure of ACCOUNT_NAME_FAILURES) {
+      vi.mocked(userInfo).mockImplementationOnce(failure);
+      const error = await withPlatform("win32", () =>
+        expectVaultError(() => writeUnlockKeyFile(path, KEY), ErrorCode.FILE_IO_ERROR),
+      );
+      expectNoKeyIn(error.message);
+      messages.push(error.message);
+      expect(existsSync(path)).toBe(false);
+    }
+    for (const message of messages) expectAbsent(message, MARKER);
+    expect(messages).toEqual([
+      `could not write the unlock key file ${path} (${NO_ACCOUNT})`,
+      `could not write the unlock key file ${path} (${NO_ACCOUNT})`,
+    ]);
+    expect(spawnSync).toHaveBeenCalledTimes(0);
+  });
+
   it("the access-list step's refusal names the file, never icacls' output", async () => {
     const path = join(dir, "unlock.key");
     vi.mocked(spawnSync).mockReturnValueOnce({
@@ -890,6 +926,26 @@ describe("writeUnlockKeyDpapi", () => {
         (reason) => `could not write the sealed unlock key file ${path} (${reason})`,
       ),
     );
+  });
+
+  it("an account name the access-list step cannot read removes the sealed file and refuses FILE_IO_ERROR naming it, before icacls runs", async () => {
+    const path = join(dir, "unlock.key.dpapi");
+    const messages: string[] = [];
+    for (const failure of ACCOUNT_NAME_FAILURES) {
+      vi.mocked(dpapiProtect).mockResolvedValueOnce(blobHeader(262, 0));
+      vi.mocked(userInfo).mockImplementationOnce(failure);
+      const error = await withPlatform("win32", () =>
+        expectVaultError(() => writeUnlockKeyDpapi(path, KEY), ErrorCode.FILE_IO_ERROR),
+      );
+      messages.push(error.message);
+      expect(existsSync(path)).toBe(false);
+    }
+    for (const message of messages) expectAbsent(message, MARKER);
+    expect(messages).toEqual([
+      `could not write the sealed unlock key file ${path} (${NO_ACCOUNT})`,
+      `could not write the sealed unlock key file ${path} (${NO_ACCOUNT})`,
+    ]);
+    expect(spawnSync).toHaveBeenCalledTimes(0);
   });
 });
 

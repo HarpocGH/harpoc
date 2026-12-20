@@ -1,3 +1,4 @@
+import type { LookupFunction } from "node:net";
 import type {
   ConnectionConfig,
   DatabaseAction,
@@ -21,6 +22,7 @@ import {
 import type { AuditAttribution } from "../audit/attribution.js";
 import { withAttribution } from "../audit/attribution.js";
 import type { AuditLogger } from "../audit/audit-logger.js";
+import { textOf } from "../crypto/plaintext.js";
 import { matchesHostPortAllowlist } from "./allowlist.js";
 import type {
   DbCommandAdapter,
@@ -30,10 +32,18 @@ import type {
   DbSqlEngine,
   DbTlsOptions,
 } from "./db-adapters.js";
-import { defaultDbAdapters, defaultDbCommandAdapters, defaultDbPort } from "./db-adapters.js";
+import { defaultDbAdapters, defaultDbCommandAdapters } from "./db-adapters.js";
 import { passError } from "./error-pass.js";
-import { splitHostPort, targetText } from "./host-port.js";
+import {
+  DEFAULT_DB_PORTS,
+  sentPortRefusal,
+  splitHostPort,
+  targetPort,
+  targetText,
+} from "./host-port.js";
+import { pinnedHostLookup } from "./http-injector.js";
 import { mapStringLeavesTracked, outside, redactValues } from "./output-sanitizer.js";
+import type { ValidatedHostPort } from "./url-validator.js";
 import { validateHostPort } from "./url-validator.js";
 
 /** The adapter an action dispatches through, tagged so each arm narrows without a cast. */
@@ -71,7 +81,7 @@ export class DatabaseInjector {
    * Resolves the action's adapter ahead of every pre-connect step, so an
    * unsupported engine is refused — and its audit row written — before the
    * host is parsed, allowlisted or resolved: the refusal row carries no
-   * `host`/`port` and is always the first row the action writes.
+   * `port`, since no dial follows, and is always the first row the action writes.
    */
   private resolveAdapter(
     action: DatabaseAction,
@@ -88,7 +98,7 @@ export class DatabaseInjector {
         if (adapter) return { kind: "sql", adapter };
       }
     }
-    this.audit(action, secretId, { error: "UNSUPPORTED_DB_ENGINE" }, false, attribution);
+    this.writeRow(action, secretId, { error: "UNSUPPORTED_DB_ENGINE" }, false, attribution);
     throw VaultError.unsupportedDbEngine(
       typeof engine === "string" ? echoField(action, "engine") : vaultText`(not a string)`,
     );
@@ -103,13 +113,13 @@ export class DatabaseInjector {
     attribution?: AuditAttribution,
     signal?: AbortSignal,
   ): Promise<DatabaseResult> {
-    const valueStr = Buffer.from(secretValue).toString("utf8");
+    const valueStr = textOf(secretValue);
     const splitValues = credentialParts(valueStr);
     const thrownValues = [valueStr, ...splitValues];
     try {
       const resolved = this.resolveAdapter(action, secretId, attribution);
 
-      let target: { host: string; port: number; embedsPort: boolean };
+      let target: ReturnType<typeof splitHostPort>;
       try {
         const refusal = databaseInputRefusal(action);
         if (refusal !== undefined) throw VaultError.invalidDatabaseConfig(refusal);
@@ -120,7 +130,7 @@ export class DatabaseInjector {
         target = splitHostPort(
           hostField,
           action.port,
-          defaultDbPort(action.engine),
+          DEFAULT_DB_PORTS[action.engine],
           VaultError.invalidDatabaseConfig,
         );
       } catch (err) {
@@ -132,26 +142,28 @@ export class DatabaseInjector {
       const { host, port } = target;
 
       // Target allowlist — deny-by-default; an unlisted or redirected host:port is refused before connecting.
-      if (!matchesHostPortAllowlist(host, port, policy.host_allowlist)) {
-        this.audit(action, secretId, { host, port, error: "HOST_NOT_ALLOWED" }, false, attribution);
+      if (!matchesHostPortAllowlist(target, policy.host_allowlist)) {
+        this.audit(action, secretId, { error: "HOST_NOT_ALLOWED" }, false, attribution);
         throw VaultError.hostNotAllowed(targetText(action, target.embedsPort, port));
       }
 
       // SSRF: reject private/internal targets (mandatory floor). The connection
-      // is then pinned to the address validated here — the driver dials the IP
-      // and never re-resolves the hostname, closing the DNS-rebinding TOCTOU
+      // is then pinned to the address validated here — the driver dials the IP,
+      // or the name `localhost` through a lookup over its judged answers, and
+      // never re-resolves the hostname, closing the DNS-rebinding TOCTOU
       // window (parity with the HTTP injector's pinned lookup).
       let pinnedAddress: string;
+      let lookup: LookupFunction;
+      let outsideValues: string[];
       try {
-        const validated = await validateHostPort(host, port, {
-          parts: echoField(action, "host"),
-          values: thrownValues,
-        });
+        const validated = await validateHostPort(host, port, { parts: echoField(action, "host") });
         if (signal?.aborted) throw VaultError.vaultLocked();
         pinnedAddress = validated.resolvedAddress;
+        lookup = pinnedHostLookup(validated);
+        outsideValues = [...thrownValues, ...answeredAddresses(validated)];
       } catch (err) {
         if (err instanceof VaultError) {
-          this.audit(action, secretId, { host, port, error: err.code }, false, attribution);
+          this.audit(action, secretId, { error: err.code }, false, attribution);
         }
         throw err;
       }
@@ -171,13 +183,7 @@ export class DatabaseInjector {
         credential = parseUserPassword(secretValue);
       } catch (err) {
         if (err instanceof VaultError) {
-          this.audit(
-            action,
-            secretId,
-            { host, port, error: err.code, ...tlsOptOut },
-            false,
-            attribution,
-          );
+          this.audit(action, secretId, { error: err.code, ...tlsOptOut }, false, attribution);
         }
         throw err;
       }
@@ -190,6 +196,7 @@ export class DatabaseInjector {
         servername: dbConfig?.servername,
         port,
         address: pinnedAddress,
+        lookup,
         user,
         password,
         database: action.database,
@@ -211,8 +218,6 @@ export class DatabaseInjector {
             action,
             secretId,
             {
-              host,
-              port,
               row_count: result.row_count,
               truncated,
               ...tlsOptOut,
@@ -224,20 +229,14 @@ export class DatabaseInjector {
           return result;
         } catch (err) {
           if (err instanceof VaultError && err.code === ErrorCode.VAULT_LOCKED) {
-            this.audit(
-              action,
-              secretId,
-              { host, port, error: err.code, ...tlsOptOut },
-              false,
-              attribution,
-            );
+            this.audit(action, secretId, { error: err.code, ...tlsOptOut }, false, attribution);
             throw err;
           }
-          const detail = outside(errMessage(err), thrownValues);
+          const detail = outside(errMessage(err), outsideValues);
           this.audit(
             action,
             secretId,
-            { host, port, error: "DB_QUERY_FAILED", ...tlsOptOut },
+            { error: "DB_QUERY_FAILED", ...tlsOptOut },
             false,
             attribution,
           );
@@ -252,20 +251,14 @@ export class DatabaseInjector {
         connection = await sqlAdapter.connect(connectOpts);
       } catch (err) {
         if (err instanceof VaultError && err.code === ErrorCode.VAULT_LOCKED) {
-          this.audit(
-            action,
-            secretId,
-            { host, port, error: err.code, ...tlsOptOut },
-            false,
-            attribution,
-          );
+          this.audit(action, secretId, { error: err.code, ...tlsOptOut }, false, attribution);
           throw err;
         }
-        const detail = outside(errMessage(err), thrownValues);
+        const detail = outside(errMessage(err), outsideValues);
         this.audit(
           action,
           secretId,
-          { host, port, error: "DB_CONNECTION_FAILED", ...tlsOptOut },
+          { error: "DB_CONNECTION_FAILED", ...tlsOptOut },
           false,
           attribution,
         );
@@ -284,8 +277,6 @@ export class DatabaseInjector {
           action,
           secretId,
           {
-            host,
-            port,
             row_count: result.row_count,
             truncated,
             ...tlsOptOut,
@@ -296,11 +287,11 @@ export class DatabaseInjector {
         );
         return result;
       } catch (err) {
-        const detail = outside(errMessage(err), thrownValues);
+        const detail = outside(errMessage(err), outsideValues);
         this.audit(
           action,
           secretId,
-          { host, port, error: "DB_QUERY_FAILED", ...tlsOptOut },
+          { error: "DB_QUERY_FAILED", ...tlsOptOut },
           false,
           attribution,
         );
@@ -343,6 +334,7 @@ export class DatabaseInjector {
     return { result, truncated, sanitized };
   }
 
+  /** A row of an engine the injector serves: `port` is the one a dial of the action uses (`targetPort`). */
   private audit(
     action: DatabaseAction,
     secretId: string | undefined,
@@ -350,7 +342,25 @@ export class DatabaseInjector {
     success: boolean,
     attribution?: AuditAttribution,
   ): void {
+    const port = targetPort(action.host, action.port, DEFAULT_DB_PORTS[action.engine]);
+    this.writeRow(
+      action,
+      secretId,
+      { ...(port === undefined ? {} : { port }), ...detail },
+      success,
+      attribution,
+    );
+  }
+
+  private writeRow(
+    action: DatabaseAction,
+    secretId: string | undefined,
+    detail: Record<string, unknown>,
+    success: boolean,
+    attribution?: AuditAttribution,
+  ): void {
     const engine: unknown = action.engine;
+    const host: unknown = action.host;
     this.auditLogger?.log(
       withAttribution(
         {
@@ -362,6 +372,7 @@ export class DatabaseInjector {
             ...(FIELD.database.safeParse(action.database).success
               ? { database: action.database }
               : {}),
+            ...(typeof host === "string" ? { host } : {}),
             ...detail,
           },
           success,
@@ -412,7 +423,7 @@ function databaseInputRefusal(action: DatabaseAction): VaultText | undefined {
   if (!FIELD.timeout_ms.safeParse(action.timeout_ms).success) {
     return vaultText`timeout_ms must be a positive integer up to 300000`;
   }
-  return undefined;
+  return sentPortRefusal(action.port);
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -425,7 +436,7 @@ function isStringArray(value: unknown): value is string[] {
 
 /** Split the secret value into username and password on the first colon. */
 function parseUserPassword(value: Uint8Array): { user: string; password: string } {
-  const s = Buffer.from(value).toString("utf8");
+  const s = textOf(value);
   const i = s.indexOf(":");
   if (i < 0) {
     throw VaultError.invalidDatabaseConfig(
@@ -442,6 +453,12 @@ function credentialParts(value: string): string[] {
   const user = value.slice(0, i);
   const password = value.slice(i + 1);
   return user.length >= MIN_REDACTABLE_FRAGMENT ? [password, user] : [password];
+}
+
+/** What a lookup answered for the target, which a driver's connect text names: the name `localhost`'s answers, or a name's one address; a literal is the caller's own. */
+function answeredAddresses(validated: ValidatedHostPort): string[] {
+  if (validated.resolvedAddresses !== undefined) return validated.resolvedAddresses;
+  return validated.resolvedAddress === validated.host ? [] : [validated.resolvedAddress];
 }
 
 /** Cap the result set by row count and serialized size. */

@@ -227,6 +227,33 @@ describeSsh("SshInjector spawn hardening (ssh resolvable)", () => {
     ]);
   });
 
+  it("a null port is not sent: ssh is spawned without -p, the tail as without a port", async () => {
+    await injector.executeWithSecret(
+      { ...ACTION, port: null } as unknown as SshAction,
+      new Uint8Array(Buffer.from(makeKeyPem())),
+      policy({ host_allowlist: ["deploy.example.com"], command_allowlist: [SSH as string] }),
+      SSH_CONFIG,
+    );
+    const [, args] = spawnMock.mock.calls[0] as [string, string[], { env: Record<string, string> }];
+    expect(args.includes("-p")).toBe(false);
+    expect(args.includes("null")).toBe(false);
+    expect(args.slice(-5)).toEqual(["-l", "deploy", "--", "deploy.example.com", "whoami"]);
+  });
+
+  it("leaves the port out of the detail where the action's port is null", async () => {
+    const log = vi.fn();
+    const audited = new SshInjector({ log } as unknown as AuditLogger);
+    await audited.executeWithSecret(
+      { ...ACTION, port: null } as unknown as SshAction,
+      new Uint8Array(Buffer.from(makeKeyPem())),
+      policy({ host_allowlist: ["deploy.example.com"], command_allowlist: [SSH as string] }),
+      SSH_CONFIG,
+      "secret-1",
+    );
+    const row = log.mock.calls.at(-1)?.[0] as { detail: Record<string, unknown> };
+    expect("port" in row.detail).toBe(false);
+  });
+
   it("records the port in the secret.use detail when present", async () => {
     const log = vi.fn();
     const audited = new SshInjector({ log } as unknown as AuditLogger);

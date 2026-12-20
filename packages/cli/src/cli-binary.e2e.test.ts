@@ -12,14 +12,28 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { auditChainAnchorSchema, SESSION_FILE_NAME, VAULT_DB_NAME } from "@harpoc/shared";
+import {
+  auditChainAnchorSchema,
+  MAX_HTTP_RESPONSE_BYTES,
+  SESSION_FILE_NAME,
+  VAULT_DB_NAME,
+} from "@harpoc/shared";
 import { SqliteStore } from "@harpoc/core";
 import type { AuditChainAnchor } from "@harpoc/shared";
-import { expectAbsent, TOKENLESS_WARNING } from "@harpoc/test-utils";
+import {
+  envProxyEnv,
+  envProxySkipReason,
+  expectAbsent,
+  probeEnvProxy,
+  startProxyRecorder,
+  TOKENLESS_WARNING,
+} from "@harpoc/test-utils";
+import type { ProxyRecorder } from "@harpoc/test-utils";
 
 const CLI_PATH = resolve(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
 const MASTER_PASSWORD = "smoke-master-pw-1";
@@ -41,6 +55,7 @@ interface CliResult {
 const CHILD_TIMEOUT_MS = 25_000;
 const KILL_GRACE_MS = 2_000;
 const TARGET_VALUE = "value-123";
+const PROXY_ROW_TOKEN = "cli.env-proxy.token";
 
 interface SpawnOptions {
   stdin?: string;
@@ -687,6 +702,74 @@ describe("compiled binary smoke: the REST mode without a token", () => {
   }, 60_000);
 });
 
+/**
+ * An `http:` base URL's requests go over the SDK's own sender, past the proxy node takes from
+ * `NODE_USE_ENV_PROXY`, whichever dispatcher stands once `@harpoc/core` has loaded. Both proxy
+ * variables stand at a recorder.
+ */
+describe("compiled binary smoke: --url under NODE_USE_ENV_PROXY=1", () => {
+  let recorder: ProxyRecorder;
+  let skipReason: string | undefined;
+  let cwd: string;
+  let tokenFile: string;
+
+  beforeAll(async () => {
+    recorder = await startProxyRecorder();
+    skipReason = envProxySkipReason(await probeEnvProxy());
+    cwd = join(tmpdir(), `harpoc-envproxy-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    mkdirSync(cwd);
+    tokenFile = join(cwd, "token.jwt");
+    writeFileSync(tokenFile, `${PROXY_ROW_TOKEN}\n`, { encoding: "utf8", mode: 0o600 });
+  }, 30_000);
+
+  afterAll(async () => {
+    await recorder.close();
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  it("an http: base URL's request reaches the server itself with the bearer, the proxy receiving nothing", async (ctx) => {
+    if (skipReason !== undefined) return ctx.skip(skipReason);
+    const received: Array<{ method?: string; url?: string; authorization?: string }> = [];
+    const target = createServer((req, res) => {
+      received.push({ method: req.method, url: req.url, authorization: req.headers.authorization });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [] }));
+    });
+    await new Promise<void>((resolvePromise) => {
+      target.listen(0, "127.0.0.1", resolvePromise);
+    });
+    try {
+      const { port } = target.address() as AddressInfo;
+      const env = envProxyEnv(recorder.url, { ...process.env, HOME: cwd, USERPROFILE: cwd });
+      delete env.HARPOC_TOKEN;
+      const result = await spawnNode(
+        [
+          CLI_PATH,
+          "--url",
+          `http://127.0.0.1:${String(port)}`,
+          "--token-file",
+          tokenFile,
+          "secret",
+          "list",
+        ],
+        "harpoc secret list",
+        env,
+        { cwd },
+      );
+
+      expect({ proxy: recorder.seen, code: result.code }).toEqual({ proxy: [], code: 0 });
+      expect(received).toEqual([
+        { method: "GET", url: "/api/v1/secrets", authorization: `Bearer ${PROXY_ROW_TOKEN}` },
+      ]);
+    } finally {
+      await new Promise<void>((resolvePromise) => {
+        target.closeAllConnections();
+        target.close(() => resolvePromise());
+      });
+    }
+  }, 60_000);
+});
+
 describe("compiled binary smoke: proxy env opens no vault", () => {
   it("prints the consumer's environment block from its arguments alone, exit 0, nothing created", async () => {
     const cwd = join(
@@ -1281,6 +1364,155 @@ describe("compiled binary smoke: a grantless admin-scoped token's secret allow i
   }, 60_000);
 });
 
+describe("compiled binary smoke: a use whose answer's body is not read whole", () => {
+  const CAPPED_MARKER = "cli-partial-marker-8e2b";
+  let target: Server;
+  let targetUrl: string;
+
+  beforeAll(async () => {
+    target = createServer((_req, res) => {
+      res.writeHead(200, {
+        "Content-Type": "text/plain",
+        "Content-Length": String(MAX_HTTP_RESPONSE_BYTES + 1),
+      });
+      res.write(CAPPED_MARKER);
+    });
+    await new Promise<void>((resolvePromise) => {
+      target.listen(0, "127.0.0.1", () => resolvePromise());
+    });
+    targetUrl = `http://127.0.0.1:${String((target.address() as AddressInfo).port)}`;
+    const set = await runCli(["secret", "set", "http-capped"], { stdin: "http-capped-value\n" });
+    expect(set.code).toBe(0);
+    const allow = await runCli([
+      "secret",
+      "allow",
+      "secret://http-capped",
+      "--url",
+      `${targetUrl}/*`,
+    ]);
+    expect(allow.code).toBe(0);
+  }, 60_000);
+
+  afterAll(async () => {
+    target.closeAllConnections();
+    await new Promise<void>((resolvePromise) => target.close(() => resolvePromise()));
+  });
+
+  it("exits 0 with `error` in its result's lines, `--json` carries the same values, and the use's row is failed with the status", async () => {
+    const url = `${targetUrl}/capped`;
+
+    const lines = await runCli(["secret", "use", "secret://http-capped", "--url", url]);
+    expectAbsent(lines.stdout, CAPPED_MARKER, "stdout");
+    expect({ code: lines.code, stdout: lines.stdout, stderr: lines.stderr }).toEqual({
+      code: 0,
+      stdout: "type    http\nstatus  200\nerror   RESPONSE_TOO_LARGE\n",
+      stderr: "",
+    });
+
+    const json = await runCli(["secret", "use", "secret://http-capped", "--url", url, "--json"]);
+    expectAbsent(json.stdout, CAPPED_MARKER, "stdout");
+    expect(json.code).toBe(0);
+    const result = JSON.parse(json.stdout) as Record<string, unknown>;
+    expect(result).toMatchObject({
+      type: "http",
+      status: 200,
+      headers: { "content-type": "text/plain" },
+      error: "RESPONSE_TOO_LARGE",
+    });
+    expect("body" in result).toBe(false);
+
+    const audit = await runCli(["audit", "--json", "--event", "secret.use", "--limit", "50"]);
+    expect(audit.code).toBe(0);
+    const uses = (
+      JSON.parse(audit.stdout) as Array<{
+        success?: boolean | number;
+        detail?: Record<string, unknown> | null;
+      }>
+    ).filter((row) => row.detail?.["url"] === url);
+    expect(uses).toHaveLength(2);
+    for (const row of uses) {
+      expect(Boolean(row.success)).toBe(false);
+      expect(row.detail).toMatchObject({ status: 200, error: "RESPONSE_TOO_LARGE" });
+    }
+  });
+});
+
+describe("compiled binary smoke: what a script that reads the CLI reads", () => {
+  const SHARE_PATH = "\\\\localhost\\harpoc-absent-share\\value.txt";
+  /** Outside text in a use's command: ESC, two format characters, U+0085, a Hangul filler, a line feed, backslashes, a letter of another script. */
+  const COMMAND = "print-probe\u001b[2K\u202e\u0085\u3164\nC:\\bin\\x \u0430";
+  const holdsEscapedClassRaw = (text: string): boolean =>
+    ["\u001b", "\u202e", "\u0085", "\u3164"].some((char) => text.includes(char));
+  let cwd: string;
+  let actionFile: string;
+
+  beforeAll(async () => {
+    cwd = join(tmpdir(), `harpoc-prints-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    mkdirSync(cwd);
+    actionFile = join(cwd, "action.json");
+    writeFileSync(
+      actionFile,
+      JSON.stringify({ type: "process", command: COMMAND, env_var: "PRINT_PROBE" }),
+    );
+    const set = await runCli(["secret", "set", "print-probe"], { stdin: "print-probe-value\n" });
+    expect(set.code).toBe(0);
+  }, 60_000);
+
+  afterAll(() => {
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  it("a share path in an Error: line reads as typed, its backslashes single, and the --json envelope parses back to it; exit 1", async () => {
+    const line = await runCli(["secret", "set", "share-probe", "--from-file", SHARE_PATH]);
+    const json = await runCli([
+      "secret",
+      "set",
+      "share-probe",
+      "--from-file",
+      SHARE_PATH,
+      "--json",
+    ]);
+
+    expect(line).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: `Error: [INVALID_INPUT] Cannot read file: ${SHARE_PATH}\n`,
+    });
+    expect({ code: json.code, stdout: json.stdout }).toEqual({ code: 1, stdout: "" });
+    expect(JSON.parse(json.stderr)).toEqual({
+      error: "INVALID_INPUT",
+      message: `Cannot read file: ${SHARE_PATH}`,
+    });
+  }, 60_000);
+
+  it("a refused use's command: one Error: line of escapes, the --json envelope and audit --json parsing back to it with no escaped class raw; exit codes kept", async () => {
+    const use = ["secret", "use", "secret://print-probe", "--action-file", actionFile];
+    const line = await runCli(use);
+    const json = await runCli([...use, "--json"]);
+    const audit = await runCli(["audit", "--json", "--event", "secret.use", "--limit", "50"]);
+
+    expect(line).toEqual({
+      code: 1,
+      stdout: "",
+      stderr:
+        "Error: [COMMAND_NOT_ALLOWED] Command not in secret allowlist: " +
+        "print-probe\\x1b[2K\\u202e\\x85\\u3164\\nC:\\bin\\x \u0430\n",
+    });
+    expect({ code: json.code, stdout: json.stdout }).toEqual({ code: 1, stdout: "" });
+    expect(holdsEscapedClassRaw(json.stderr)).toBe(false);
+    expect(JSON.parse(json.stderr)).toEqual({
+      error: "COMMAND_NOT_ALLOWED",
+      message: `Command not in secret allowlist: ${COMMAND}`,
+    });
+    expect(audit.code).toBe(0);
+    expect(holdsEscapedClassRaw(audit.stdout)).toBe(false);
+    const rows = (
+      JSON.parse(audit.stdout) as Array<{ detail?: Record<string, unknown> | null }>
+    ).filter((row) => row.detail?.["command"] === COMMAND);
+    expect(rows).toHaveLength(2);
+  }, 60_000);
+});
+
 describe("compiled binary smoke: the last resort", () => {
   const MARKER = "zq-foreign-text-marker";
   const STACK_FRAME = /\n\s+at /;
@@ -1291,8 +1523,16 @@ describe("compiled binary smoke: the last resort", () => {
     ),
   ).href;
 
-  function preloadRaising(raise: string): string {
+  /** Shared's entry as the binary resolves it, the same way. */
+  const SHARED_ENTRY = pathToFileURL(
+    realpathSync(
+      resolve(dirname(CLI_PATH), "..", "node_modules", "@harpoc", "shared", "dist", "index.js"),
+    ),
+  ).href;
+
+  function preloadRaising(raise: string, prelude = ""): string {
     const source =
+      prelude +
       `import { VaultEngine } from ${JSON.stringify(CORE_ENTRY)};\n` +
       "VaultEngine.prototype.loadSession = function () {\n" +
       `  setTimeout(() => { ${raise} }, 0);\n` +
@@ -1330,6 +1570,30 @@ describe("compiled binary smoke: the last resort", () => {
     },
     30_000,
   );
+
+  it("a VaultError's message prints escaped on one Fatal line, a backslash single, exit 1", async () => {
+    const message = "fatal \u001b[2K\u202e\nC:\\x \u0430";
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      NODE_OPTIONS: preloadRaising(
+        `Promise.reject(new VaultError("INTERNAL_ERROR", ${JSON.stringify(message)}));`,
+        `import { VaultError } from ${JSON.stringify(SHARED_ENTRY)};\n`,
+      ),
+    };
+    delete env.HARPOC_TOKEN;
+
+    const result = await spawnCli(vaultDir, ["secret", "list"], env);
+
+    expect({
+      code: result.code,
+      failures: result.stderr.split(/\r?\n/).filter((line) => /^(?:Error|Fatal):/.test(line)),
+      raw: ["\u001b", "\u202e"].some((char) => result.stderr.includes(char)),
+    }).toEqual({
+      code: 1,
+      failures: ["Fatal: fatal \\x1b[2K\\u202e\\nC:\\x \u0430"],
+      raw: false,
+    });
+  }, 30_000);
 });
 
 describe("the spawn helpers' deadline", () => {

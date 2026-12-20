@@ -16,7 +16,6 @@ import {
   freeBackupTime,
   isBackupTempName,
   newestBackupAt,
-  parseBackupFileName,
   pruneBackups,
   removeBackupTemps,
 } from "./backup-names.js";
@@ -52,44 +51,6 @@ function place(...names: string[]): void {
 }
 
 describe("backup names", () => {
-  it("a name round-trips", () => {
-    expect(backupFileName(new Date(AT))).toBe(NAME);
-    expect(backupFileName(new Date(AT + 999))).toBe(NAME);
-    expect(parseBackupFileName(NAME)).toBe(AT);
-    expect(parseBackupFileName(backupFileName(new Date(Date.UTC(2027, 0, 2, 3, 4, 5))))).toBe(
-      Date.UTC(2027, 0, 2, 3, 4, 5),
-    );
-  });
-
-  it("harpoc-x.db, a copy's name with .tmp after it, a 13-digit date and vault.db are no copies", () => {
-    for (const name of [
-      "harpoc-x.db",
-      `${NAME}.tmp`,
-      "harpoc-2026111T101500Z.db",
-      "harpoc-20261119T10150Z.db",
-      "vault.db",
-      TEMP,
-      `${NAME} `,
-      `x${NAME}`,
-      ...SIDES.map((side) => `${NAME}${side}`),
-      ...SIDES.map((side) => `${TEMP}${side}`),
-    ]) {
-      expect(parseBackupFileName(name), name).toBeNull();
-    }
-  });
-
-  it("a stamp that is no date of the calendar is no copy", () => {
-    for (const name of [
-      "harpoc-20261319T101500Z.db",
-      "harpoc-20260230T101500Z.db",
-      "harpoc-20261119T241500Z.db",
-      "harpoc-20261119T106000Z.db",
-      "harpoc-00501119T101500Z.db",
-    ]) {
-      expect(parseBackupFileName(name), name).toBeNull();
-    }
-  });
-
   it("newestBackupAt answers the newest copy's stamp and ignores every other name", () => {
     place(OLDER, NAME, NEWEST, "harpoc-x.db", "vault.db", "notes.txt", TEMP);
     place("harpoc-20991231T000000Z.db.0123456789ab.tmp", "harpoc-20991231T000000Z.db.tmp");

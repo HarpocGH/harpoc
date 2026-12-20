@@ -398,6 +398,7 @@ describe("smtp attachments", () => {
         detail: {
           context: "smtp",
           host: HOST,
+          port: smtp.port,
           from: "agent@harpoc.local",
           recipients: ["ops@example.com"],
           attachment_paths: [target.file()],
@@ -421,6 +422,7 @@ describe("smtp attachments", () => {
         detail: {
           context: "smtp",
           host: HOST,
+          port: smtp.port,
           from: "agent@harpoc.local",
           recipients: ["ops@example.com"],
           attachment_paths: [target.file()],

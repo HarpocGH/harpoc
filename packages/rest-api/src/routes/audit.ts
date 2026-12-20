@@ -7,7 +7,7 @@ import { schemaValidationError } from "../utils/schema-error.js";
 
 /** A query number read as `1*DIGIT`, or its text handed on for the schema to refuse. */
 function decimalQuery(value: string | undefined): number | string | undefined {
-  if (!value) return undefined;
+  if (value === undefined) return undefined;
   return isDecimalInteger(value) ? Number(value) : value;
 }
 
@@ -36,7 +36,7 @@ export function createAuditRoutes(): Hono<HarpocEnv> {
       exclude_event_type: excludeEventType ?? undefined,
       since: decimalQuery(since),
       until: decimalQuery(until),
-      limit: decimalQuery(limit),
+      limit: limit === "" ? undefined : decimalQuery(limit),
       success:
         success === undefined
           ? undefined

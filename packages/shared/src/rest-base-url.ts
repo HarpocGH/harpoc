@@ -11,8 +11,10 @@ export type RestBaseUrlParse =
 /**
  * The base URL of a Harpoc REST server as the CLI's `--url` and `harpoc-mcp --url` take it
  * (deployment model B): `https:` anywhere or `http:` on a loopback host — the bearer must not
- * cross a network in the clear — with no credentials and no query or fragment; a path prefix
- * is kept, so `baseUrl` (origin and path) is what `RestClient` prepends to `/api/v1/…`.
+ * cross a network in the clear, and `RestClient` sends to the name `localhost` only where every
+ * address the system answers for it is loopback — with no credentials and no query or fragment;
+ * a path prefix is kept, so `baseUrl` (origin and path) is what `RestClient` prepends to
+ * `/api/v1/…`.
  */
 export function parseRestBaseUrl(value: string): RestBaseUrlParse {
   if (value.startsWith("-")) return { ok: false, reason: "flag" };

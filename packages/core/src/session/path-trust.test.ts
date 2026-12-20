@@ -11,12 +11,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix, sep, win32 } from "node:path";
-import { ErrorCode } from "@harpoc/shared";
-import { expectVaultError } from "@harpoc/test-utils";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ErrorCode, vaultText } from "@harpoc/shared";
+import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { system32Path } from "../win32-paths.js";
 import type { WindowsAclEntry, WindowsAclListing } from "./owner-only.js";
-import { foreignToVaultAccounts } from "./owner-only.js";
+import { AclFailure, foreignToVaultAccounts, listWindowsAclSync } from "./owner-only.js";
 import {
   WIN32_PARENT_RIGHTS,
   WIN32_REPLACE_RIGHTS,
@@ -32,8 +32,15 @@ import {
   win32Held,
 } from "./path-trust.js";
 
+vi.mock("./owner-only.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./owner-only.js")>();
+  return { ...actual, listWindowsAclSync: vi.fn(actual.listWindowsAclSync) };
+});
+
 const WIN32 = process.platform === "win32";
+const REAL_PLATFORM = process.platform;
 const LABEL = "--backup-dir";
+const MARKER = "zq-foreign-text-marker";
 
 const EUID = 1001;
 const NEIGHBOUR_UID = 1002;
@@ -439,6 +446,44 @@ describe("on real directories", () => {
         ErrorCode.INVALID_INPUT,
       );
       expect(error.message).toBe(`${LABEL}: no such directory: ${missing}`);
+    });
+
+    describe("with win32 stubbed and the listing failing", () => {
+      beforeEach(() => {
+        Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+        vi.mocked(listWindowsAclSync).mockClear();
+      });
+
+      afterEach(() => {
+        Object.defineProperty(process, "platform", { value: REAL_PLATFORM, configurable: true });
+        vi.mocked(listWindowsAclSync).mockReset();
+      });
+
+      it("refuses naming the listing's words in parentheses, else unknown error, never the error's text", async () => {
+        const messages: string[] = [];
+        for (const failure of [
+          new AclFailure(vaultText`ACL listing failed (exit 1)`),
+          new AclFailure(vaultText`ACL listing: unexpected output`),
+          new Error(MARKER),
+        ]) {
+          vi.mocked(listWindowsAclSync).mockImplementationOnce(() => {
+            throw failure;
+          });
+          const error = await expectVaultError(
+            () => assertOwnerOnlyDir(base, LABEL),
+            ErrorCode.INVALID_INPUT,
+          );
+          messages.push(error.message);
+        }
+
+        for (const message of messages) expectAbsent(message, MARKER);
+        expect(messages).toEqual([
+          `${LABEL}: the access list cannot be read (ACL listing failed (exit 1)): ${base}`,
+          `${LABEL}: the access list cannot be read (ACL listing: unexpected output): ${base}`,
+          `${LABEL}: the access list cannot be read (unknown error): ${base}`,
+        ]);
+        expect(listWindowsAclSync).toHaveBeenCalledTimes(3);
+      });
     });
 
     it.runIf(WIN32)("passes a fresh directory under the temporary directory (win32)", () => {

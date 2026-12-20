@@ -6,6 +6,7 @@ import {
   ADMINISTRATORS_SID,
   SYSTEM_SID,
   TRUSTED_INSTALLER_SID,
+  aclFailureReason,
   foreignToVaultAccounts,
   listWindowsAclChain,
   listWindowsAclSync,
@@ -132,8 +133,10 @@ function assertOwnerOnlyAcl(path: string, label: string): void {
   let acl: WindowsAclListing;
   try {
     acl = listWindowsAclSync(path);
-  } catch {
-    throw VaultError.invalidInput(`${label}: the access list cannot be read: ${path}`);
+  } catch (err) {
+    throw VaultError.invalidInput(
+      `${label}: the access list cannot be read (${aclFailureReason(err)}): ${path}`,
+    );
   }
   const foreign = foreignToVaultAccounts(acl);
   if (foreign === undefined) return;

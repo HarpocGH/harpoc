@@ -3,7 +3,10 @@ import { MongoNetworkError } from "mongodb";
 import { ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import type { DbConnectOptions } from "./db-adapters.js";
+import { createPinnedLookup } from "./http-injector.js";
 import { MongoAdapter } from "./mongo-adapter.js";
+
+const LOOKUP = createPinnedLookup(new Map([["localhost", ["::1", "127.0.0.1"]]]));
 
 // mongodb's `MongoClientOptions` fields relevant to TLS/socket dialing
 // (`ca`, `checkServerIdentity`, `rejectUnauthorized`, `servername`, ...) are
@@ -52,6 +55,7 @@ interface MongoClientOptionsShape {
   connectTimeoutMS?: number;
   serverSelectionTimeoutMS?: number;
   socketTimeoutMS?: number;
+  lookup?: unknown;
   tls?: boolean;
   rejectUnauthorized?: boolean;
   tlsAllowInvalidCertificates?: boolean;
@@ -146,6 +150,7 @@ function opts(overrides: Partial<DbConnectOptions> = {}): DbConnectOptions {
     database: "app_db",
     tls: {},
     timeoutMs: 1000,
+    lookup: LOOKUP,
     ...overrides,
   };
 }
@@ -166,6 +171,19 @@ afterEach(() => {
 });
 
 describe("MongoAdapter connection config (SSRF pinning)", () => {
+  it("hands the driver the lookup it was handed, for the name localhost and an address alike, with TLS and without", async () => {
+    for (const [address, tls] of [
+      ["localhost", {}],
+      ["localhost", false],
+      ["203.0.113.9", {}],
+    ] as const) {
+      mongoClientCalls.length = 0;
+      await new MongoAdapter().execute(opts({ host: address, address, tls }), { ping: 1 });
+      expect(mongoClientCalls[0]?.uri).toBe(`mongodb://${address}:27017/app_db`);
+      expect(mongoClientCalls[0]?.options.lookup).toBe(LOOKUP);
+    }
+  });
+
   it("forces directConnection: true so the driver never dials undiscovered replica-set peers", async () => {
     await new MongoAdapter().execute(opts(), { ping: 1 });
     expect(mongoClientCalls[0]?.options.directConnection).toBe(true);

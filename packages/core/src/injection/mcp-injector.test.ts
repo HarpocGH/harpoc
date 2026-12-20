@@ -1,3 +1,4 @@
+import type { MockInstance } from "vitest";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { InjectionPolicy, McpAction, McpServerConfig } from "@harpoc/shared";
 import { ErrorCode, MAX_MCP_RESULT_BYTES, recordOf } from "@harpoc/shared";
@@ -6,7 +7,7 @@ import { POLICY, SECRET, STDIO_CONFIG, mcpAction } from "./__fixtures__/mcp-down
 import { McpInjector } from "./mcp-injector.js";
 import { McpConnectionRegistry } from "./mcp-registry.js";
 import { StdioChildTransport } from "./mcp-stdio-transport.js";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { copiesOf, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 let registry: McpConnectionRegistry;
 let injector: McpInjector;
@@ -430,5 +431,29 @@ describe("McpInjector — sanitized rides the success row", () => {
     );
 
     expect(lastDetail(log)).not.toHaveProperty("sanitized");
+  });
+});
+
+describe("McpInjector reads the value's text through a view", () => {
+  it("a use refused for its server name: no Buffer.from took the value", async () => {
+    const value = new TextEncoder().encode(SECRET);
+    const from: MockInstance<typeof Buffer.from> = vi.spyOn(Buffer, "from");
+    try {
+      await expectVaultError(
+        () =>
+          injector.executeWithSecret(
+            mcpAction("echo", { server: "other-mcp" }),
+            value,
+            POLICY,
+            STDIO_CONFIG,
+            "secret-1",
+          ),
+        ErrorCode.MCP_SERVER_MISMATCH,
+      );
+
+      expect(copiesOf(from, value)).toHaveLength(0);
+    } finally {
+      from.mockRestore();
+    }
   });
 });

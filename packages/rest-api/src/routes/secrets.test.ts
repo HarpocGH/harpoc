@@ -18,6 +18,7 @@ type ListBody = { data: [{ name: string }] };
 const VALUE_TEXT = "zq-rest-value-route";
 const VALUE_BASE64 = Buffer.from(VALUE_TEXT).toString("base64");
 const realFrom = Buffer.from.bind(Buffer) as unknown as (...args: unknown[]) => Buffer;
+const CREATED = { handle: "secret://new-key", status: "created", message: "Secret created" };
 
 let app: Hono<HarpocEnv>;
 let engine: ReturnType<typeof createMockEngine>;
@@ -113,15 +114,21 @@ describe("secret routes", () => {
 
     it("creates a secret with base64 value", async () => {
       const value = Buffer.from("my-secret-value").toString("base64");
+      let handed: unknown;
+      let atCall: string | undefined;
+      engine.createSecret.mockImplementation(async (input: { value?: Uint8Array }) => {
+        handed = input.value;
+        atCall = Buffer.from(input.value as Uint8Array).toString();
+        return CREATED;
+      });
       await app.request("/api/v1/secrets", {
         method: "POST",
         headers: { ...AUTH, "content-type": "application/json" },
         body: JSON.stringify({ name: "new-key", type: "api_key", value }),
       });
 
-      const call = engine.createSecret.mock.calls[0] as [{ value?: Uint8Array }];
-      expect(call[0].value).toBeInstanceOf(Uint8Array);
-      expect(Buffer.from(call[0].value as Uint8Array).toString()).toBe("my-secret-value");
+      expect(handed).toBeInstanceOf(Uint8Array);
+      expect(atCall).toBe("my-secret-value");
     });
 
     it("an empty create value still means no value: the engine receives none", async () => {
@@ -276,6 +283,10 @@ describe("secret routes", () => {
   describe("POST /api/v1/secrets/:handle/rotate", () => {
     it("rotates a secret", async () => {
       const value = Buffer.from("new-value").toString("base64");
+      let atCall: string | undefined;
+      engine.rotateSecret.mockImplementation(async (_handle: string, newValue: Uint8Array) => {
+        atCall = Buffer.from(newValue).toString();
+      });
       const res = await app.request("/api/v1/secrets/test-key/rotate", {
         method: "POST",
         headers: { ...AUTH, "content-type": "application/json" },
@@ -286,7 +297,7 @@ describe("secret routes", () => {
 
       const call = engine.rotateSecret.mock.calls[0] as [string, Uint8Array];
       expect(call[0]).toBe("secret://test-key");
-      expect(Buffer.from(call[1]).toString()).toBe("new-value");
+      expect(atCall).toBe("new-value");
     });
 
     it("rejects without value", async () => {
@@ -338,6 +349,129 @@ describe("secret routes", () => {
     });
   });
 
+  describe("POST /api/v1/secrets and /:handle/rotate — the new value's buffer", () => {
+    let from: MockInstance<typeof Buffer.from>;
+
+    beforeEach(() => {
+      from = vi.spyOn(Buffer, "from");
+    });
+
+    afterEach(() => {
+      from.mockRestore();
+    });
+
+    async function post(path: string, body: Record<string, unknown>): Promise<Response> {
+      return app.request(path, {
+        method: "POST",
+        headers: { ...AUTH, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    }
+
+    const create = (): Promise<Response> =>
+      post("/api/v1/secrets", { name: "new-key", type: "api_key", value: VALUE_BASE64 });
+    const rotate = (): Promise<Response> =>
+      post("/api/v1/secrets/test-key/rotate", { value: VALUE_BASE64 });
+
+    function expectOwnZeroed(handed: Uint8Array | undefined, atCall: number[]): void {
+      const bytes = handed as Uint8Array;
+      expect(atCall).toEqual(Array.from(new TextEncoder().encode(VALUE_TEXT)));
+      expect([bytes.byteOffset, bytes.buffer.byteLength]).toEqual([0, bytes.byteLength]);
+      expect(allZero(bytes)).toBe(true);
+      expect(from.mock.calls.filter((args) => args[0] === VALUE_BASE64)).toHaveLength(0);
+    }
+
+    it("create decodes the value into one buffer of its own, which holds the value at the engine's call and is zero once the route answers", async () => {
+      let handed: Uint8Array | undefined;
+      let atCall: number[] = [];
+      engine.createSecret.mockImplementation(async (input: { value?: Uint8Array }) => {
+        handed = input.value;
+        atCall = Array.from(input.value as Uint8Array);
+        return CREATED;
+      });
+
+      const res = await create();
+
+      expect(res.status).toBe(201);
+      expectOwnZeroed(handed, atCall);
+    });
+
+    it("create zeroes that buffer when the engine refuses the create", async () => {
+      let handed: Uint8Array | undefined;
+      let atCall: number[] = [];
+      engine.createSecret.mockImplementation(async (input: { value?: Uint8Array }) => {
+        handed = input.value;
+        atCall = Array.from(input.value as Uint8Array);
+        throw VaultError.duplicateSecret("new-key");
+      });
+
+      const res = await create();
+
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.DUPLICATE_SECRET);
+      expectOwnZeroed(handed, atCall);
+    });
+
+    it("rotate decodes the value into one buffer of its own, which holds the value at the engine's call and is zero once the route answers", async () => {
+      let handed: Uint8Array | undefined;
+      let atCall: number[] = [];
+      engine.rotateSecret.mockImplementation(async (_handle: string, newValue: Uint8Array) => {
+        handed = newValue;
+        atCall = Array.from(newValue);
+      });
+
+      const res = await rotate();
+
+      expect(res.status).toBe(200);
+      expectOwnZeroed(handed, atCall);
+    });
+
+    it("rotate zeroes that buffer when the engine refuses the rotation", async () => {
+      let handed: Uint8Array | undefined;
+      let atCall: number[] = [];
+      engine.rotateSecret.mockImplementation(async (_handle: string, newValue: Uint8Array) => {
+        handed = newValue;
+        atCall = Array.from(newValue);
+        throw VaultError.secretNotFound("test-key");
+      });
+
+      const res = await rotate();
+
+      expect(res.status).toBe(404);
+      expect(((await res.json()) as { error: string }).error).toBe(ErrorCode.SECRET_NOT_FOUND);
+      expectOwnZeroed(handed, atCall);
+    });
+
+    const nextTurn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+    it("create: an engine that reads the buffer a turn of the event loop after the call reads the value sent", async () => {
+      let read: number[] = [];
+      engine.createSecret.mockImplementation(async (input: { value?: Uint8Array }) => {
+        await nextTurn();
+        read = Array.from(input.value as Uint8Array);
+        return CREATED;
+      });
+
+      const res = await create();
+
+      expect(res.status).toBe(201);
+      expect(read).toEqual(Array.from(new TextEncoder().encode(VALUE_TEXT)));
+    });
+
+    it("rotate: an engine that reads the buffer a turn of the event loop after the call reads the value sent", async () => {
+      let read: number[] = [];
+      engine.rotateSecret.mockImplementation(async (_handle: string, newValue: Uint8Array) => {
+        await nextTurn();
+        read = Array.from(newValue);
+      });
+
+      const res = await rotate();
+
+      expect(res.status).toBe(200);
+      expect(read).toEqual(Array.from(new TextEncoder().encode(VALUE_TEXT)));
+    });
+  });
+
   describe("POST /api/v1/secrets create validation", () => {
     it("rejects non-numeric expires_at", async () => {
       const res = await app.request("/api/v1/secrets", {
@@ -346,6 +480,24 @@ describe("secret routes", () => {
         body: JSON.stringify({ name: "new-key", type: "api_key", expires_at: "never" }),
       });
       expect(res.status).toBe(400);
+    });
+
+    it("refuses an expires_at past Date's range with a 400 naming the bound before the engine is touched", async () => {
+      const res = await app.request("/api/v1/secrets", {
+        method: "POST",
+        headers: { ...AUTH, "content-type": "application/json" },
+        body: JSON.stringify({
+          name: "new-key",
+          type: "api_key",
+          expires_at: 8_640_000_000_000_001,
+        }),
+      });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({
+        error: ErrorCode.SCHEMA_VALIDATION_ERROR,
+        message: "expires_at: Too big: expected number to be <=8640000000000000",
+      });
+      expect(engine.createSecret).toHaveBeenCalledTimes(0);
     });
 
     it("accepts valid numeric expires_at", async () => {

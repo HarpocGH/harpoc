@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { MockInstance } from "vitest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ProcessAction, ProcessResult } from "@harpoc/shared";
 import { ErrorCode, MAX_PROCESS_OUTPUT_BYTES, vaultText } from "@harpoc/shared";
@@ -9,7 +10,7 @@ import { controlledPathDirs, resolveExecutable } from "./allowlist.js";
 import { forceFsIsolationUnavailableForTests } from "./fs-isolation.js";
 import { forceNetworkIsolationUnavailableForTests } from "./network-isolation.js";
 import { ProcessInjector } from "./process-injector.js";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { copiesOf, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 const NODE = process.execPath;
 const SECRET = "sk-supersecret-abcdef123456";
@@ -174,6 +175,25 @@ describe("ProcessInjector — command allowlist", () => {
         }),
       ErrorCode.COMMAND_NOT_ALLOWED,
     );
+  });
+
+  it("a refused use reads the value's text through a view: no Buffer.from took the value", async () => {
+    const value = new TextEncoder().encode(SECRET);
+    const from: MockInstance<typeof Buffer.from> = vi.spyOn(Buffer, "from");
+    try {
+      await expectVaultError(
+        () =>
+          injector.executeWithSecret(nodeAction(`process.stdout.write("x")`), value, {
+            command_allowlist: [],
+            env_allowlist: [],
+          }),
+        ErrorCode.COMMAND_NOT_ALLOWED,
+      );
+
+      expect(copiesOf(from, value)).toHaveLength(0);
+    } finally {
+      from.mockRestore();
+    }
   });
 });
 

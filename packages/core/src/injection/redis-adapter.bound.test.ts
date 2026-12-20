@@ -2,6 +2,7 @@ import { createServer } from "node:net";
 import type { AddressInfo, Socket } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DbConnectOptions } from "./db-adapters.js";
+import { createPinnedLookup } from "./http-injector.js";
 import { RedisAdapter } from "./redis-adapter.js";
 
 const PASSWORD = "stand-in-password";
@@ -91,6 +92,7 @@ function opts(port: number, timeoutMs: number): DbConnectOptions {
     database: "0",
     tls: false,
     timeoutMs,
+    lookup: createPinnedLookup(new Map()),
   };
 }
 

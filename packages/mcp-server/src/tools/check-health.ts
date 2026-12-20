@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import type { VaultEngine } from "@harpoc/core";
 import type { Permission } from "@harpoc/shared";
+import { modelNearingCertificate } from "../audit-detail.js";
 import type { RateLimiter } from "../guards/rate-limiter.js";
 import type { ScopeGuard } from "../guards/scope-guard.js";
 import { CHECK_SECRET_HEALTH_TOOL } from "./definitions.js";
@@ -46,9 +47,9 @@ export function registerCheckHealth(
       const oauthRefreshNeeded = args.handle
         ? oauthNeeding.filter((i) => i.handle === args.handle)
         : oauthNeeding;
-      const certificatesNearingRenewal = args.handle
-        ? certsNearing.filter((i) => i.handle === args.handle)
-        : certsNearing;
+      const certificatesNearingRenewal = (
+        args.handle ? certsNearing.filter((i) => i.handle === args.handle) : certsNearing
+      ).map(modelNearingCertificate);
 
       return {
         content: [

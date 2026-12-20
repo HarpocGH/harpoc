@@ -29,7 +29,6 @@ import {
   ErrorCode,
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENT_TOTAL_BYTES,
-  MAX_HTTP_RESPONSE_BYTES,
   MAX_SMTP_ATTACHMENTS,
   VaultError,
   echoField,
@@ -41,6 +40,7 @@ import {
   registryOf,
   retainDecryptedValues,
   storeOf,
+  useOutcomes,
 } from "./__fixtures__/engine-seams.js";
 import type { AuditLogger } from "./audit/audit-logger.js";
 import { encrypt } from "./crypto/aes-gcm.js";
@@ -1400,14 +1400,14 @@ describe("the git context's sites", () => {
     expect(text).toBe(`DNS resolution failed for ${repository}: ENOTFOUND`);
   });
 
-  it("an HTTPS repository the DNS answers with the value: the repository as sent, the answer redacted there", async () => {
+  it("an HTTPS repository the DNS answers with the value: the repository as sent, no address named", async () => {
     const repository = "https://git.example/org/repo.git";
     dnsLookupMock.mockResolvedValueOnce([{ address: VALUE_ADDRESS, family: 4 }]);
 
     const text = await gitText(VALUE_ADDRESS, { repository }, ErrorCode.SSRF_BLOCKED);
 
     expectAbsent(text, VALUE_ADDRESS);
-    expect(text).toBe(`SSRF blocked: ${repository} resolves to private IP [REDACTED]`);
+    expect(text).toBe(`SSRF blocked: ${repository} resolves to a private/internal IP address`);
   });
 });
 
@@ -1839,22 +1839,17 @@ describe("the http context's sites", () => {
   let server: Server;
   let port: number;
   let base: string;
+  let reached: number;
 
   beforeAll(async () => {
     server = createServer((req, res) => {
+      reached++;
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       if (url.pathname === "/loop") {
         res.writeHead(302, { Location: "/loop" });
         res.end();
       } else if (url.pathname === "/to") {
         res.writeHead(302, { Location: url.searchParams.get("location") ?? "/" });
-        res.end();
-      } else if (url.pathname === "/declared") {
-        res.writeHead(200, { "Content-Length": String(MAX_HTTP_RESPONSE_BYTES + 1) });
-        res.end();
-      } else if (url.pathname === "/streamed") {
-        res.writeHead(200, { "Content-Type": "text/plain" });
-        res.write(Buffer.alloc(MAX_HTTP_RESPONSE_BYTES + 1, 0x61));
         res.end();
       } else {
         res.writeHead(404);
@@ -1869,6 +1864,10 @@ describe("the http context's sites", () => {
   afterAll(async () => {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  beforeEach(() => {
+    reached = 0;
   });
 
   async function httpText(
@@ -1955,33 +1954,26 @@ describe("the http context's sites", () => {
   });
 
   it.each([
-    ["a declared length", "declared"],
-    ["a streamed body", "streamed"],
-  ])("%s past the cap on the first hop quotes the URL as sent", async (_title, path) => {
-    const url = `${base}/${path}?q=${WORD_EXCEEDS}`;
-
-    const text = await httpText(WORD_EXCEEDS, url, ErrorCode.RESPONSE_TOO_LARGE);
-
-    expect(text).toBe(
-      `Response body from ${url} exceeds the ${MAX_HTTP_RESPONSE_BYTES}-byte limit`,
-    );
-  });
-
-  it.each([
-    ["a declared length", "declared"],
-    ["a streamed body", "streamed"],
+    ["an address off loopback alone", ["203.0.113.7"]],
+    ["one beside 127.0.0.1", ["127.0.0.1", "203.0.113.7"]],
   ])(
-    "%s past the cap after a redirect: the hop's origin is outside text, redacted, the words around it as they stand",
-    async (_title, path) => {
-      const text = await httpText(
-        "o",
-        redirectTo(`http://localhost:${port}/${path}`),
-        ErrorCode.RESPONSE_TOO_LARGE,
-      );
+    "the name localhost answered %s: SSRF_BLOCKED quoting the URL as sent and naming no address, one failed row, the fixture on 127.0.0.1 reached by nothing",
+    async (_title, answers) => {
+      dnsLookupMock.mockResolvedValueOnce(answers.map((address) => ({ address, family: 4 })));
+      const url = `http://localhost:${port}/x`;
 
-      expect(text).toBe(
-        `Response body from http://l[REDACTED]calh[REDACTED]st:${port} exceeds the ${MAX_HTTP_RESPONSE_BYTES}-byte limit`,
-      );
+      const text = await httpText(WORD_TARGET, url, ErrorCode.SSRF_BLOCKED);
+
+      expectAbsent(text, "203.0.113.7");
+      expect(text).toBe(`SSRF blocked: ${url} resolves to an address that is not loopback`);
+      expect(dnsLookupMock).toHaveBeenCalledExactlyOnceWith("localhost", { all: true });
+      expect(reached).toBe(0);
+      expect(useOutcomes(engine)).toEqual([
+        {
+          detail: expect.objectContaining({ context: "http", url, error: ErrorCode.SSRF_BLOCKED }),
+          success: false,
+        },
+      ]);
     },
   );
 });
@@ -2084,7 +2076,7 @@ describe("the URL validator's sites", () => {
     expect(text).toBe(`DNS resolution failed for ${url}: no addresses returned`);
   });
 
-  it("a DNS answer that holds the value is redacted there", async () => {
+  it("a DNS answer that holds the value is named nowhere", async () => {
     dnsLookupMock.mockResolvedValueOnce([{ address: VALUE_ADDRESS, family: 4 }]);
     const handle = await storeSecret("http", VALUE_ADDRESS);
     await engine.setInjectionPolicy(handle, { url_allowlist: ["https://api.example.com/*"] });
@@ -2096,7 +2088,9 @@ describe("the URL validator's sites", () => {
     );
 
     expectAbsent(text, VALUE_ADDRESS);
-    expect(text).toBe("SSRF blocked: https://api.example.com/x resolves to private IP [REDACTED]");
+    expect(text).toBe(
+      "SSRF blocked: https://api.example.com/x resolves to a private/internal IP address",
+    );
   });
 
   it("a percent-encoded host answers no guess", async () => {
@@ -2136,7 +2130,7 @@ describe("the URL validator's sites", () => {
     expect(text).toBe(`SSRF blocked: ${VALUE_PRIVATE_HOST} is a private/internal IP address`);
   });
 
-  it("a host the DNS answers with the value: the host as sent, the answer redacted there", async () => {
+  it("a host the DNS answers with the value: the host as sent, no address named", async () => {
     const host = `${VALUE_ADDRESS}.example.com`;
     dnsLookupMock.mockResolvedValueOnce({ address: VALUE_ADDRESS, family: 4 });
 
@@ -2144,7 +2138,7 @@ describe("the URL validator's sites", () => {
       host_allowlist: ["*.example.com"],
     });
 
-    expect(text).toBe(`SSRF blocked: ${host} resolves to private IP [REDACTED]`);
+    expect(text).toBe(`SSRF blocked: ${host} resolves to a private/internal IP address`);
   });
 
   it("a host the lookup fails for: the host as sent, the code as a token", async () => {
@@ -2235,15 +2229,20 @@ describe("the database context's sites", () => {
       { host: `${VALUE_HOST}.example.net:6543`, port: 7000 },
       `${VALUE_HOST}.example.net:6543:7000`,
     ],
-    [
-      "a port sent as a string is quoted as sent",
-      { host: `${VALUE_HOST}.example.net`, port: "7000" },
-      `${VALUE_HOST}.example.net:7000`,
-    ],
   ])("%s", async (_title, fields, target) => {
     const text = await databaseText(VALUE_HOST, fields, ErrorCode.HOST_NOT_ALLOWED);
 
     expect(text).toBe(`Host not in secret allowlist: ${target}`);
+  });
+
+  it("a port sent as a string: the fixed words as they stand, nothing of it quoted", async () => {
+    const text = await databaseText(
+      WORD_MUST,
+      { host: `${VALUE_HOST}.example.net`, port: "7000" },
+      ErrorCode.INVALID_DATABASE_CONFIG,
+    );
+
+    expect(text).toBe("port must be an integer from 1 to 65535");
   });
 
   it("a secret that is not username:password: the fixed words as they stand", async () => {
@@ -2381,6 +2380,11 @@ function pinMailHost(port: number): void {
   });
 }
 
+/** A policy admitting the mail host at `port`, the loopback server's: a bare entry admits the context's default port alone. */
+function atPort(port: number): InjectionPolicyInput {
+  return { host_allowlist: [`${MAIL_HOST}:${String(port)}`] };
+}
+
 /** A secret holding `value`, its policy admitting the mail host, its mail connection config `mail`. */
 async function mailSecret(
   value: string,
@@ -2394,7 +2398,11 @@ async function mailSecret(
 }
 
 /** An OAuth secret whose access token is `token`, its policy and mail config as `mailSecret`'s. */
-async function oauthMailSecret(token: string, mail: MailConnectionConfig): Promise<string> {
+async function oauthMailSecret(
+  token: string,
+  mail: MailConnectionConfig,
+  policy: InjectionPolicyInput = {},
+): Promise<string> {
   const { handle, secretId } = await engine.createOAuthSecret("mailbox", {
     provider: "google",
     grant_type: "client_credentials",
@@ -2402,7 +2410,7 @@ async function oauthMailSecret(token: string, mail: MailConnectionConfig): Promi
     client_id: "cid",
   });
   await engine.completeOAuthFlow(secretId, token);
-  await engine.setInjectionPolicy(handle, { host_allowlist: [MAIL_HOST] });
+  await engine.setInjectionPolicy(handle, { host_allowlist: [MAIL_HOST], ...policy });
   await engine.setConnectionConfig(handle, { mail });
   return handle;
 }
@@ -2515,15 +2523,20 @@ describe("the smtp context's sites", () => {
       { host: `${VALUE_HOST}.example.net:2525`, port: 7000 },
       `${VALUE_HOST}.example.net:2525:7000`,
     ],
-    [
-      "a port sent as a string is quoted as sent",
-      { host: `${VALUE_HOST}.example.net`, port: "7000" },
-      `${VALUE_HOST}.example.net:7000`,
-    ],
   ])("%s", async (_title, fields, target) => {
     const text = await smtpText(VALUE_HOST, fields, ErrorCode.HOST_NOT_ALLOWED);
 
     expect(text).toBe(`Host not in secret allowlist: ${target}`);
+  });
+
+  it("a port sent as a string: the door's fixed words as they stand, nothing of it quoted", async () => {
+    const text = await smtpText(
+      WORD_MUST,
+      { host: `${VALUE_HOST}.example.net`, port: "7000" },
+      ErrorCode.INVALID_INPUT,
+    );
+
+    expect(text).toBe("port must be an integer from 1 to 65535");
   });
 
   it.each<[string, Record<string, unknown>]>([
@@ -2676,7 +2689,7 @@ describe("the smtp context's sites", () => {
     expect(text).toBe(`SSRF blocked: ${VALUE_PRIVATE_HOST} is a private/internal IP address`);
   });
 
-  it("a host the DNS answers with the value: the host as sent, the answer redacted there", async () => {
+  it("a host the DNS answers with the value: the host as sent, no address named", async () => {
     const host = `${VALUE_ADDRESS}.example.com`;
     dnsLookupMock.mockResolvedValueOnce({ address: VALUE_ADDRESS, family: 4 });
 
@@ -2684,7 +2697,7 @@ describe("the smtp context's sites", () => {
       host_allowlist: ["*.example.com"],
     });
 
-    expect(text).toBe(`SSRF blocked: ${host} resolves to private IP [REDACTED]`);
+    expect(text).toBe(`SSRF blocked: ${host} resolves to a private/internal IP address`);
   });
 
   it("a host the lookup fails for: the host as sent, the code as a token", async () => {
@@ -2717,7 +2730,7 @@ describe("the smtp context's sites", () => {
         SMTP_GREETING,
         smtpAnswer({ RCPT: "550 no such user\r\n" }),
       );
-      const handle = await mailSecret(MAIL_SECRET, PLAINTEXT_MAIL);
+      const handle = await mailSecret(MAIL_SECRET, PLAINTEXT_MAIL, atPort(port));
 
       const text = await deliveryText(handle, port, fields(port));
 
@@ -2736,7 +2749,7 @@ describe("the smtp context's sites", () => {
     ],
   ])("%s: the origin is the host as sent with its port", async (_title, greeting, over) => {
     const port = await mailServer(false, greeting, smtpAnswer(over));
-    const handle = await mailSecret(MAIL_SECRET, PLAINTEXT_MAIL);
+    const handle = await mailSecret(MAIL_SECRET, PLAINTEXT_MAIL, atPort(port));
 
     const text = await deliveryText(handle, port, { port });
 
@@ -2745,7 +2758,7 @@ describe("the smtp context's sites", () => {
 
   it("a server nothing listens on: the origin is the host as sent with its port", async () => {
     const port = await closedPort();
-    const handle = await mailSecret(MAIL_SECRET, PLAINTEXT_MAIL);
+    const handle = await mailSecret(MAIL_SECRET, PLAINTEXT_MAIL, atPort(port));
 
     const text = await deliveryText(handle, port, { port });
 
@@ -2754,20 +2767,17 @@ describe("the smtp context's sites", () => {
 
   it("a TLS handshake that never ends: the origin is the host as sent with its port", async () => {
     const port = await mailServer(false, "");
-    const handle = await mailSecret(MAIL_SECRET);
+    const handle = await mailSecret(MAIL_SECRET, undefined, atPort(port));
 
     const text = await deliveryText(handle, port, { port, timeout_ms: 1 });
 
     expect(text).toBe(`SMTP delivery failed: ${MAIL_HOST}:${port}`);
   });
 
-  it("a security that is neither tls nor starttls: the origin is the host as sent with its port", async () => {
-    const port = await mailServer(false, SMTP_GREETING, smtpAnswer());
-    const handle = await mailSecret(MAIL_SECRET);
+  it("a security that is neither tls nor starttls: the door's fixed words as they stand, nothing of it quoted", async () => {
+    const text = await smtpText(WORD_MUST, { security: "plain" }, ErrorCode.INVALID_INPUT);
 
-    const text = await deliveryText(handle, port, { port, security: "plain" });
-
-    expect(text).toBe(`SMTP delivery failed: ${MAIL_HOST}:${port}`);
+    expect(text).toBe("smtp security must be tls or starttls");
   });
 
   it.each<[string, Record<string, string>]>([
@@ -2775,7 +2785,7 @@ describe("the smtp context's sites", () => {
     ["an XOAUTH2 login the server refuses", { EHLO: "250 AUTH XOAUTH2\r\n", AUTH: "535 no\r\n" }],
   ])("%s: the origin is the host as sent with its port", async (_title, over) => {
     const port = await mailServer(false, SMTP_GREETING, smtpAnswer(over));
-    const handle = await oauthMailSecret(VALUE_MAIL, PLAINTEXT_MAIL);
+    const handle = await oauthMailSecret(VALUE_MAIL, PLAINTEXT_MAIL, atPort(port));
 
     const text = await deliveryText(handle, port, { port });
 
@@ -2791,7 +2801,7 @@ describe("the smtp context's sites", () => {
     ],
   ])("a server without STARTTLS: %s", async (_title, fields, named) => {
     const port = await mailServer(false, SMTP_GREETING, smtpAnswer());
-    const handle = await mailSecret(MAIL_SECRET);
+    const handle = await mailSecret(MAIL_SECRET, undefined, atPort(port));
 
     const text = await deliveryText(
       handle,
@@ -2809,7 +2819,7 @@ describe("the smtp context's sites", () => {
       SMTP_GREETING,
       smtpAnswer({ AUTH: `535 5.7.8 ${PW_FIXTURE} rejected\r\n` }),
     );
-    const handle = await mailSecret(REPLY_SECRET, PLAINTEXT_MAIL);
+    const handle = await mailSecret(REPLY_SECRET, PLAINTEXT_MAIL, atPort(port));
 
     const text = await deliveryText(handle, port, { port });
 
@@ -2930,15 +2940,20 @@ describe("the imap context's sites", () => {
       { host: `${VALUE_HOST}.example.net:1993`, port: 7000 },
       `${VALUE_HOST}.example.net:1993:7000`,
     ],
-    [
-      "a port sent as a string is quoted as sent",
-      { host: `${VALUE_HOST}.example.net`, port: "7000" },
-      `${VALUE_HOST}.example.net:7000`,
-    ],
   ])("%s", async (_title, fields, target) => {
     const text = await imapText(VALUE_HOST, fields, ErrorCode.HOST_NOT_ALLOWED);
 
     expect(text).toBe(`Host not in secret allowlist: ${target}`);
+  });
+
+  it("a port sent as a string: the door's fixed words as they stand, nothing of it quoted", async () => {
+    const text = await imapText(
+      WORD_MUST,
+      { host: `${VALUE_HOST}.example.net`, port: "7000" },
+      ErrorCode.INVALID_INPUT,
+    );
+
+    expect(text).toBe("port must be an integer from 1 to 65535");
   });
 
   it("a host that is not well formed: the fixed words, no host", async () => {
@@ -2963,7 +2978,7 @@ describe("the imap context's sites", () => {
     expect(text).toBe(`SSRF blocked: ${VALUE_PRIVATE_HOST} is a private/internal IP address`);
   });
 
-  it("a host the DNS answers with the value: the host as sent, the answer redacted there", async () => {
+  it("a host the DNS answers with the value: the host as sent, no address named", async () => {
     const host = `${VALUE_ADDRESS}.example.com`;
     dnsLookupMock.mockResolvedValueOnce({ address: VALUE_ADDRESS, family: 4 });
 
@@ -2971,7 +2986,7 @@ describe("the imap context's sites", () => {
       host_allowlist: ["*.example.com"],
     });
 
-    expect(text).toBe(`SSRF blocked: ${host} resolves to private IP [REDACTED]`);
+    expect(text).toBe(`SSRF blocked: ${host} resolves to a private/internal IP address`);
   });
 
   it("a host the lookup fails for: the host as sent, the code as a token", async () => {
@@ -2999,7 +3014,7 @@ describe("the imap context's sites", () => {
     ["a greeting that is no OK", "* BYE go away\r\n", "connect"],
   ])("%s: the origin is the host as sent with its port", async (_title, greeting, verb) => {
     const port = await mailServer(true, greeting, imapAnswer());
-    const handle = await mailSecret(MAIL_SECRET, TRUSTED_MAIL);
+    const handle = await mailSecret(MAIL_SECRET, TRUSTED_MAIL, atPort(port));
 
     const text = await operationText(handle, port, SEARCH);
 
@@ -3008,7 +3023,7 @@ describe("the imap context's sites", () => {
 
   it("a certificate the client cannot verify: the origin is the host as sent with its port", async () => {
     const port = await mailServer(true, IMAP_GREETING, imapAnswer());
-    const handle = await mailSecret(MAIL_SECRET);
+    const handle = await mailSecret(MAIL_SECRET, undefined, atPort(port));
 
     const text = await operationText(handle, port, SEARCH);
 
@@ -3017,7 +3032,7 @@ describe("the imap context's sites", () => {
 
   it("a TLS handshake that never ends: the origin is the host as sent with its port", async () => {
     const port = await mailServer(false, "");
-    const handle = await mailSecret(MAIL_SECRET, TRUSTED_MAIL);
+    const handle = await mailSecret(MAIL_SECRET, TRUSTED_MAIL, atPort(port));
 
     const text = await operationText(handle, port, SEARCH, ErrorCode.IMAP_OPERATION_FAILED, {
       timeout_ms: 1,
@@ -3084,7 +3099,7 @@ describe("the imap context's sites", () => {
     "%s: the origin is the host as sent with its port",
     async (_title, answer, operation, verb) => {
       const port = await mailServer(true, IMAP_GREETING, answer);
-      const handle = await mailSecret(MAIL_SECRET, TRUSTED_MAIL);
+      const handle = await mailSecret(MAIL_SECRET, TRUSTED_MAIL, atPort(port));
 
       const text = await operationText(handle, port, operation);
 
@@ -3094,7 +3109,7 @@ describe("the imap context's sites", () => {
 
   it("a literal the server does not continue: the origin is the host as sent with its port", async () => {
     const port = await mailServer(true, IMAP_GREETING, imapAnswer({ EXAMINE: refuse }));
-    const handle = await mailSecret(MAIL_SECRET, TRUSTED_MAIL);
+    const handle = await mailSecret(MAIL_SECRET, TRUSTED_MAIL, atPort(port));
 
     const text = await operationText(handle, port, SEARCH, ErrorCode.IMAP_OPERATION_FAILED, {
       mailbox: 'IN"BOX',
@@ -3105,7 +3120,7 @@ describe("the imap context's sites", () => {
 
   it("a server with neither MOVE nor UIDPLUS: the origin is the host as sent with its port", async () => {
     const port = await mailServer(true, IMAP_GREETING, imapAnswer({}, "IMAP4rev1"));
-    const handle = await mailSecret(MAIL_SECRET, TRUSTED_MAIL);
+    const handle = await mailSecret(MAIL_SECRET, TRUSTED_MAIL, atPort(port));
 
     const text = await operationText(handle, port, MOVE);
 
@@ -3128,7 +3143,7 @@ describe("the imap context's sites", () => {
       sasl = undefined;
       return refuse(tag);
     });
-    const handle = await oauthMailSecret(VALUE_MAIL, TRUSTED_MAIL);
+    const handle = await oauthMailSecret(VALUE_MAIL, TRUSTED_MAIL, atPort(port));
 
     const text = await operationText(handle, port, SEARCH, ErrorCode.IMAP_OPERATION_FAILED, {
       account: "ops@example.com",
@@ -3139,44 +3154,44 @@ describe("the imap context's sites", () => {
 
   it.each<[string, string, Record<string, unknown>, string]>([
     [
-      "a SEARCH date that is none quotes it as sent",
+      "a SEARCH date that is none: the operation guard's fixed words, nothing of it quoted",
       `u:${VALUE_DATE}`,
       { kind: "search", since: VALUE_DATE },
-      `invalid IMAP SEARCH date: ${VALUE_DATE}`,
+      "imap operation since must be a date written YYYY-MM-DD",
     ],
     [
-      "a fetch without a UID: the fixed words as they stand",
+      "a fetch without a UID: the operation guard's fixed words",
       `u:${WORD_REQUIRED}`,
       { kind: "fetch", uids: [], parts: "envelope" },
-      "at least one UID is required",
+      "imap operation uids must be an array of 1 to 100 positive integers",
     ],
     [
-      "a UID that is none: the number as sent",
+      "a UID that is none: the operation guard's fixed words, no number quoted",
       `u:${VALUE_UID}`,
       { kind: "fetch", uids: [-Number(VALUE_UID)], parts: "envelope" },
-      `invalid IMAP UID: -${VALUE_UID}`,
+      "imap operation uids must be an array of 1 to 100 positive integers",
     ],
     [
-      "a flag to add that is none quotes it as sent",
+      "a flag to add that is none: the operation guard's fixed words, nothing of it quoted",
       `u:${VALUE_FLAG}`,
       { kind: "store", uids: [1], add_flags: ["\\Seen", `${VALUE_FLAG}*`] },
-      `invalid IMAP flag: ${VALUE_FLAG}*`,
+      "imap operation add_flags and remove_flags must be arrays of \\Seen, \\Flagged, \\Answered and \\Deleted",
     ],
     [
-      "a flag to remove that is none quotes it as sent",
+      "a flag to remove that is none: the operation guard's fixed words, nothing of it quoted",
       `u:${VALUE_FLAG}`,
       { kind: "store", uids: [1], remove_flags: [`${VALUE_FLAG}*`] },
-      `invalid IMAP flag: ${VALUE_FLAG}*`,
+      "imap operation add_flags and remove_flags must be arrays of \\Seen, \\Flagged, \\Answered and \\Deleted",
     ],
     [
-      "fetch parts the client does not know quote them as sent",
+      "fetch parts the client does not know: the operation guard's fixed words, nothing of them quoted",
       `u:${VALUE_PARTS}`,
       { kind: "fetch", uids: [1], parts: VALUE_PARTS },
-      `unsupported IMAP fetch parts: ${VALUE_PARTS}`,
+      "imap operation parts must be envelope, headers, text or full",
     ],
   ])("%s", async (_title, secret, operation, message) => {
     const port = await mailServer(true, IMAP_GREETING, imapAnswer());
-    const handle = await mailSecret(secret, TRUSTED_MAIL);
+    const handle = await mailSecret(secret, TRUSTED_MAIL, atPort(port));
 
     const text = await operationText(handle, port, operation, ErrorCode.INVALID_INPUT);
 
@@ -3189,7 +3204,7 @@ describe("the imap context's sites", () => {
       IMAP_GREETING,
       imapAnswer({ LOGIN: (tag) => `${tag} NO [AUTHENTICATIONFAILED] ${PW_FIXTURE} rejected\r\n` }),
     );
-    const handle = await mailSecret(REPLY_SECRET, TRUSTED_MAIL);
+    const handle = await mailSecret(REPLY_SECRET, TRUSTED_MAIL, atPort(port));
 
     const text = await operationText(handle, port, SEARCH);
 
@@ -3388,7 +3403,7 @@ describe("the MCP context's sites", () => {
     expect(text).toBe("URL not in secret allowlist: https://[REDACTED].example/mcp");
   });
 
-  it("the endpoint's check before the connect: the stored host outside text", async () => {
+  it("the endpoint's check before the connect: the stored host outside text, no address named", async () => {
     const handle = await mcpSecret(WORD_PRIVATE, httpServer("srv", "https://private.example/mcp"), {
       url_allowlist: ["https://private.example/*"],
     });
@@ -3396,10 +3411,11 @@ describe("the MCP context's sites", () => {
 
     const text = await refusedText(handle, mcpUse("srv"), ErrorCode.SSRF_BLOCKED);
 
-    expect(text).toBe(`SSRF blocked: [REDACTED].example resolves to private IP ${VALUE_ADDRESS}`);
+    expectAbsent(text, VALUE_ADDRESS);
+    expect(text).toBe("SSRF blocked: [REDACTED].example resolves to a private/internal IP address");
   });
 
-  it("the endpoint's check on each request: the stored host outside text", async () => {
+  it("the endpoint's check on each request: the stored host outside text, no address named", async () => {
     const handle = await mcpSecret(WORD_PRIVATE, httpServer("srv", "https://private.example/mcp"), {
       url_allowlist: ["https://private.example/*"],
     });
@@ -3409,7 +3425,8 @@ describe("the MCP context's sites", () => {
 
     const text = await refusedText(handle, mcpUse("srv"), ErrorCode.SSRF_BLOCKED);
 
-    expect(text).toBe(`SSRF blocked: [REDACTED].example resolves to private IP ${VALUE_ADDRESS}`);
+    expectAbsent(text, VALUE_ADDRESS);
+    expect(text).toBe("SSRF blocked: [REDACTED].example resolves to a private/internal IP address");
     expect(dnsLookupMock).toHaveBeenCalledTimes(2);
   });
 

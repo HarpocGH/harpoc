@@ -2,6 +2,7 @@ import { statSync, realpathSync } from "node:fs";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import type { TextPart, VaultText } from "@harpoc/shared";
 import { VaultError } from "@harpoc/shared";
+import { isPortNumber } from "./host-port.js";
 
 /**
  * Per-secret allowlist enforcement for the two injection mechanisms.
@@ -152,25 +153,38 @@ export function matchesHostAllowlist(host: string, patterns: string[]): boolean 
   return patterns.some((p) => matchHost(p.trim(), host));
 }
 
+/** A database, SMTP or IMAP target as its injector split it: the port it dials and its context's default port. */
+export interface HostPortTarget {
+  host: string;
+  port: number;
+  defaultPort: number;
+}
+
 /**
- * Returns true if `host`:`port` is permitted by `patterns`. A pattern may be a
- * bare host (matches any port) or `host:port` (port must match exactly). Host
+ * Returns true if `target` is permitted by `patterns`. A pattern may be
+ * `host:port` (that port alone) or a bare host, address or `*.` pattern (the
+ * target's `defaultPort` alone, nothing where that is no port number). Host
  * matching supports the `*.` subdomain wildcard. Deny-by-default: an empty
  * allowlist permits no target — the SSRF check and TLS verification stay the
  * mandatory floor underneath for the database, SMTP and IMAP contexts.
  */
-export function matchesHostPortAllowlist(host: string, port: number, patterns: string[]): boolean {
+export function matchesHostPortAllowlist(target: HostPortTarget, patterns: string[]): boolean {
   if (patterns.length === 0) return false;
+  const port = String(target.port);
   return patterns.some((raw) => {
     const p = raw.trim();
     const colon = p.lastIndexOf(":");
     if (colon > 0 && /^\d+$/.test(p.slice(colon + 1))) {
       const patternHost = p.slice(0, colon);
       const patternPort = p.slice(colon + 1);
-      if (patternPort !== String(port)) return false;
-      return matchHost(patternHost, host);
+      if (patternPort !== port) return false;
+      return matchHost(patternHost, target.host);
     }
-    return matchHost(p, host);
+    return (
+      isPortNumber(target.defaultPort) &&
+      port === String(target.defaultPort) &&
+      matchHost(p, target.host)
+    );
   });
 }
 

@@ -1,5 +1,6 @@
 import type { IncomingHttpHeaders } from "node:http";
 import { ErrorCode, VaultError } from "@harpoc/shared";
+import { withOwnBytes } from "@harpoc/core";
 import { parsePlaceholder } from "./placeholder.js";
 import type { Placement } from "./placeholder.js";
 
@@ -47,7 +48,9 @@ export function swapCredential(
       headers["authorization"] = `${placement.scheme ?? "Bearer"} ${valueStr}`;
       break;
     case "basic_auth": {
-      const encoded = Buffer.from(`${placement.user}:${valueStr}`, "utf8").toString("base64");
+      const encoded = withOwnBytes(`${placement.user}:${valueStr}`, "utf8", (pair) =>
+        pair.toString("base64"),
+      );
       headers["authorization"] = `Basic ${encoded}`;
       needles.push(Buffer.from(encoded, "latin1"));
       break;

@@ -1,5 +1,6 @@
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -27,13 +28,18 @@ import { SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
 import type { VaultEngineOptions } from "./vault-engine.js";
 import {
+  holdSlide,
   liveKeys,
+  makeApiKey,
+  ownCopyOf,
   refuseSessionKeyProtector,
   sealAtNextCall,
+  seedLiveStdioEntry,
   useSessionManager,
 } from "./__fixtures__/engine-seams.js";
 import { deferred } from "./__fixtures__/render-suite.js";
 import { ioError, storedForm } from "./__fixtures__/files.js";
+import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -179,6 +185,14 @@ const EXPIRED_WARNING = (code: string): string =>
 const UNREADABLE = (code: string): string =>
   `keeping the session file: it could not be read (${code})`;
 
+const FILE_LINKED =
+  "the session file has more than one link: unlinked without its overwrite; another link keeps its bytes";
+
+const SKIPPING = (code: string): string =>
+  `skipping the session check: the session file could not be read (${code})`;
+
+const OVER_BOUND = "the session file is over 64 KiB: not read, kept";
+
 /** A vault a setup engine created and locked, and a file-mode engine unlocked on it from the password. */
 async function unlockedFromPassword(): Promise<VaultEngine> {
   const setup = engineWith();
@@ -215,6 +229,26 @@ function lockRowsOf(sessionId: string): number {
 
 const sessionIdOf = (engine: VaultEngine): string =>
   (engine as unknown as { sessionId: string }).sessionId;
+
+/** Settles once the engine's session slide in flight, if any, has (test seam — private method). */
+const slideSettled = (engine: VaultEngine): Promise<void> =>
+  (engine as unknown as { settleSessionSlide(): Promise<void> }).settleSessionSlide();
+
+/** Another process's slide of the session file, to the clock's now plus the default TTL; answers the file's bytes. */
+async function slideElsewhere(): Promise<Buffer> {
+  await new SessionManager(sessionPath, { protector: new NoneSessionKeyProtector() }).extendSession(
+    DEFAULT_SESSION_TTL_MS,
+  );
+  return readFileSync(sessionPath);
+}
+
+/** Run `count` intervals of a file-mode engine's monitor, each tick's turn settled before the next (fake timers). */
+async function fileTicks(engine: VaultEngine, count: number): Promise<void> {
+  for (let i = 0; i < count; i++) {
+    await vi.advanceTimersByTimeAsync(SESSION_CLEANUP_INTERVAL_MS);
+    await queueDrained(engine);
+  }
+}
 
 const MODES = [
   { mode: "file", options: {} },
@@ -412,6 +446,124 @@ describe("a file-mode engine at its own expiry (fake timers)", () => {
 
     await expect(engine.lock()).resolves.toBeUndefined();
     expect(existsSync(sessionPath)).toBe(false);
+  });
+});
+
+describe("a file-mode engine at its own copy of the expiry (fake timers)", () => {
+  it("(a) beside a file another process keeps live, the first tick past the engine's own copy seals it: getState() sealed, every key zero, no vault.lock row, the file byte-identical, and the next call VAULT_LOCKED", async () => {
+    vi.useFakeTimers();
+    const engine = await unlockedFromPassword();
+    const keys = liveKeys(engine);
+    const sessionId = sessionIdOf(engine);
+    const copy = ownCopyOf(engine) as number;
+    vi.setSystemTime(copy - 60_000);
+    const live = await slideElsewhere();
+    vi.setSystemTime(copy + 1);
+
+    await fileTicks(engine, 1);
+
+    expect(engine.getState()).toBe(VaultState.SEALED);
+    await expectVaultError(() => engine.listSecrets(), ErrorCode.VAULT_LOCKED);
+    expect(keys.map(allZero)).toEqual([true, true, true]);
+    expect(lockRowsOf(sessionId)).toBe(0);
+    expect(readFileSync(sessionPath).equals(live)).toBe(true);
+    expect(told).toEqual([]);
+  });
+
+  it("(a) the seal at its own copy ends a live downstream: its close is called, and one mcp.terminate row reads session_expired", async () => {
+    vi.useFakeTimers();
+    const engine = await unlockedFromPassword();
+    const secretId = await makeApiKey(engine, "k");
+    await slideSettled(engine);
+    const copy = ownCopyOf(engine) as number;
+    vi.setSystemTime(copy - 60_000);
+    await slideElsewhere();
+    vi.setSystemTime(copy + 1);
+    const close = vi.fn(() => Promise.resolve());
+    await seedLiveStdioEntry(engine, secretId, close);
+
+    await fileTicks(engine, 1);
+
+    expect(engine.getState()).toBe(VaultState.SEALED);
+    expect(close).toHaveBeenCalledTimes(1);
+    await engine.unlock(PASSWORD);
+    expect(
+      engine
+        .queryAudit({ eventType: AuditEventType.MCP_TERMINATE })
+        .map((row) => row.detail?.reason),
+    ).toEqual(["session_expired"]);
+  });
+
+  it("(g) a session file it cannot read: ten ticks tell the line once, the engine serving; after a tick that reads, a later failure tells again", async () => {
+    vi.useFakeTimers();
+    const engine = await unlockedFromPassword();
+    const keys = liveKeys(engine);
+    refuseSessionRead("EACCES");
+
+    await fileTicks(engine, 10);
+
+    expect(told).toEqual([SKIPPING("EACCES")]);
+    expect(engine.getState()).toBe(VaultState.UNLOCKED);
+    expect(keys.map(allZero)).toEqual([false, false, false]);
+
+    restoreSessionRead();
+    await fileTicks(engine, 1);
+    refuseSessionRead("EACCES");
+    await fileTicks(engine, 1);
+
+    expect(told).toEqual([SKIPPING("EACCES"), SKIPPING("EACCES")]);
+  });
+
+  it("(g) past its own copy it seals though the file cannot be read, and tells nothing", async () => {
+    vi.useFakeTimers();
+    const engine = await unlockedFromPassword();
+    const keys = liveKeys(engine);
+    const stored = readFileSync(sessionPath);
+    vi.setSystemTime((ownCopyOf(engine) as number) + 1);
+    refuseSessionRead("EACCES");
+
+    await fileTicks(engine, 1);
+
+    expect(engine.getState()).toBe(VaultState.SEALED);
+    expect(keys.map(allZero)).toEqual([true, true, true]);
+    expect(readFileSync(sessionPath).equals(stored)).toBe(true);
+    expect(told).toEqual([]);
+  });
+
+  it("(h) its own session padded past 64 KiB at the check: sealed as for a file gone, the file kept byte-identical, told once", async () => {
+    vi.useFakeTimers();
+    const engine = await unlockedFromPassword();
+    const text = readFileSync(sessionPath, "utf8");
+    const padded = text + " ".repeat(70_000 - Buffer.byteLength(text));
+    writeFileSync(sessionPath, padded);
+
+    await fileTicks(engine, 1);
+
+    expect(engine.getState()).toBe(VaultState.SEALED);
+    expect(readFileSync(sessionPath, "utf8")).toBe(padded);
+    expect(told).toEqual([OVER_BOUND]);
+  });
+
+  it("(i) a slide in flight lands before the copy is judged: a call at the copy's last instant, its slide held into the tick beside a file another process keeps live, leaves the engine serving", async () => {
+    vi.useFakeTimers();
+    const engine = await unlockedFromPassword();
+    const copy = ownCopyOf(engine) as number;
+    vi.setSystemTime(copy - 60_000);
+    await slideElsewhere();
+    vi.setSystemTime(copy - 1);
+    const slide = holdSlide(engine, { lands: true });
+    void slide.entered.then(slide.release);
+
+    try {
+      vi.setSystemTime(copy + 1);
+      await fileTicks(engine, 1);
+
+      expect(engine.getState()).toBe(VaultState.UNLOCKED);
+      expect(ownCopyOf(engine)).toBeGreaterThan(Date.now());
+    } finally {
+      slide.release();
+      await slideSettled(engine);
+    }
   });
 });
 
@@ -688,31 +840,84 @@ describe("a memory-mode engine's tick (fake timers)", () => {
     expect(told).toEqual([UNREADABLE("EACCES"), UNREADABLE("EACCES")]);
   });
 
-  it.each(["lock", "destroy"] as const)(
-    "(e) after %s() a further 60 s of timers call the session manager not at all",
-    async (seal) => {
-      const daemon = await memoryEngineBesideFile();
-      const manager = (daemon as unknown as { sessionManager: SessionManager }).sessionManager;
-      const touched: (string | symbol)[] = [];
-      useSessionManager(
-        daemon,
-        new Proxy(manager, {
-          get: (target, property, receiver): unknown => {
-            touched.push(property);
-            return Reflect.get(target, property, receiver);
-          },
-        }),
-      );
-      await memoryTicks(daemon, 1);
-      expect(touched.length).toBeGreaterThan(0);
+  it("(d) an erase that succeeded tells its line though the tick before it failed: after a tick that cannot read the file, the next unlinks it beside a second link and tells that line, and a later failure tells again", async () => {
+    const daemon = await memoryEngineBesideFile();
+    const stored = readFileSync(sessionPath);
+    vi.setSystemTime(Date.now() + MAX_SESSION_TTL_MS + 1);
+    refuseSessionRead("EACCES");
+    await memoryTicks(daemon, 1);
+    expect(told).toEqual([UNREADABLE("EACCES")]);
 
-      await daemon[seal]();
-      touched.length = 0;
-      await vi.advanceTimersByTimeAsync(60_000);
+    restoreSessionRead();
+    const link = join(tempDir, "second-link");
+    linkSync(sessionPath, link);
+    await memoryTicks(daemon, 1);
 
-      expect(touched).toEqual([]);
-    },
-  );
+    expect(existsSync(sessionPath)).toBe(false);
+    expect(readFileSync(link).equals(stored)).toBe(true);
+    expect(told).toEqual([UNREADABLE("EACCES"), FILE_LINKED]);
+
+    writeFileSync(sessionPath, stored);
+    refuseSessionRead("EACCES");
+    await memoryTicks(daemon, 1);
+    expect(told).toEqual([UNREADABLE("EACCES"), FILE_LINKED, UNREADABLE("EACCES")]);
+  });
+
+  it("(e) after lock() the tick runs on: an expired file planted after the lock goes at the next tick, a live one stays byte-identical", async () => {
+    const daemon = await memoryEngineBesideFile();
+    const live = readFileSync(sessionPath);
+
+    await daemon.lock();
+
+    expect(await memoryTicks(daemon, 1)).toBe(1);
+    expect(readFileSync(sessionPath).equals(live)).toBe(true);
+
+    writeFileSync(sessionPath, sessionFile({ expires_at: Date.now() - 1_000 }));
+    expect(await memoryTicks(daemon, 1)).toBe(1);
+
+    expect(existsSync(sessionPath)).toBe(false);
+    expect(daemon.getState()).toBe(VaultState.SEALED);
+    expect(told).toEqual([]);
+  });
+
+  it("(e) a re-unlock that fails at its commit leaves the tick running: sealed, and an expired file goes at the next tick", async () => {
+    const daemon = await memoryEngineBesideFile();
+    vi.spyOn(SqliteStore.prototype, "insertAuditEvent").mockImplementationOnce(() => {
+      throw new Error("disk I/O error");
+    });
+
+    await expectUnwritten(() => daemon.unlock(PASSWORD));
+    expect(daemon.getState()).toBe(VaultState.SEALED);
+
+    vi.setSystemTime(Date.now() + MAX_SESSION_TTL_MS + 1);
+    expect(await memoryTicks(daemon, 1)).toBe(1);
+
+    expect(existsSync(sessionPath)).toBe(false);
+    expect(told).toEqual([]);
+  });
+
+  it("(e) after destroy() a further 60 s of timers call the session manager not at all", async () => {
+    const daemon = await memoryEngineBesideFile();
+    const manager = (daemon as unknown as { sessionManager: SessionManager }).sessionManager;
+    const touched: (string | symbol)[] = [];
+    useSessionManager(
+      daemon,
+      new Proxy(manager, {
+        get: (target, property, receiver): unknown => {
+          touched.push(property);
+          return Reflect.get(target, property, receiver);
+        },
+      }),
+    );
+    await memoryTicks(daemon, 1);
+    expect(touched.length).toBeGreaterThan(0);
+
+    await daemon.destroy();
+    touched.length = 0;
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(touched).toEqual([]);
+  });
 
   it("(f) one erase at a time: the ticks while an erase runs start none", async () => {
     const daemon = await memoryEngineBesideFile();

@@ -27,6 +27,8 @@ import { buildCli, spyCli, type CliSpies } from "../../__fixtures__/cli-harness.
 
 const HANDLE = "secret://api-key";
 const VALUE_TEXT = "zq-cli-get-value";
+/** A value whose bytes a terminal escape would change: ESC, a letter of another script, a final space. */
+const TERMINAL_VALUE_TEXT = "zq-\u001b[2K\u0430-value ";
 const realDecode = TextDecoder.prototype.decode;
 
 let spies: CliSpies;
@@ -136,5 +138,20 @@ describe("secret get --value under --url zeroes the value the REST client handed
     expect(spies.exitSpy).toHaveBeenCalledWith(1);
     expect(stdoutWriteSpy).toHaveBeenCalledTimes(0);
     expect(allZero(value)).toBe(true);
+  });
+});
+
+describe("secret get --value prints the value's bytes", () => {
+  it("prints a value's ESC and a letter of another script unescaped, in-process and under --url", async () => {
+    mockEngine.getSecretValue.mockResolvedValue(new TextEncoder().encode(TERMINAL_VALUE_TEXT));
+    await run([HANDLE, "--value"]);
+    mockRestModeOf.mockReturnValue({ client: mockClient } as unknown as RestMode);
+    mockClient.getSecretValue.mockResolvedValue(new TextEncoder().encode(TERMINAL_VALUE_TEXT));
+    await run([HANDLE, "--value"]);
+
+    expect(stdoutWriteSpy.mock.calls.map(([written]) => written === TERMINAL_VALUE_TEXT)).toEqual([
+      true,
+      true,
+    ]);
   });
 });

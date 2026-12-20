@@ -120,7 +120,7 @@ function namedPath(content: Buffer, platform: NodeJS.Platform): string | null {
   const path = rest.toString("utf8");
   if (path.includes("\0") || path.includes("\n") || path.includes("\r")) return null;
   if (/^[ \t]|[ \t]$/.test(path)) return null;
-  if (platform === "win32" && (/^[A-Za-z]:(?![\\/])/.test(path) || /^[\\/](?![\\/])/.test(path))) {
+  if (platform === "win32" && (/^[A-Za-z]:(?![\\/])/.test(path) || /^[\\/]/.test(path))) {
     return null;
   }
   return path;
@@ -130,8 +130,9 @@ function namedPath(content: Buffer, platform: NodeJS.Platform): string | null {
  * The path a `commondir` file names, read as git reads it or more strictly:
  * every trailing line feed and carriage return cut, a valid UTF-8 path
  * without NUL, line feed or carriage return that neither begins nor ends with
- * a space or a tab and, on win32, is neither drive-relative nor rooted by one
- * separator without a drive; null for anything else.
+ * a space or a tab and, on win32, is neither drive-relative nor led by a
+ * separator, a share's and the device namespace's included; null for anything
+ * else.
  */
 export function commondirPath(content: Buffer, platform: NodeJS.Platform): string | null {
   return namedPath(content, platform);
@@ -242,6 +243,7 @@ async function commonDirectory(
   if (readsAsAnother(named)) throw notServed();
   const commonDir = await realpath(named);
   if (readsAsAnother(commonDir)) throw notServed();
+  if (!(await stat(commonDir)).isDirectory()) throw notServed();
   return { commonDir, commonDirNamed: named };
 }
 

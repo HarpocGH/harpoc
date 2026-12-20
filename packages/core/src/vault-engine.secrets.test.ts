@@ -9,7 +9,12 @@ import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import type { CallerContext, OAuthProviderConfig } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
-import { nonReadAuditCount, registerAgents } from "./__fixtures__/engine-seams.js";
+import {
+  TIMES_NO_DATE_HOLDS,
+  dateMillisRefusal,
+  nonReadAuditCount,
+  registerAgents,
+} from "./__fixtures__/engine-seams.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -341,6 +346,35 @@ describe("policies", () => {
     engine.revokePolicy(policy.id);
     expect(engine.listPolicies(secretId).length).toBe(0);
   });
+
+  it.each(TIMES_NO_DATE_HOLDS)(
+    "refuses an expiresAt of %s INVALID_INPUT before any read: no row, no policy, an unregistered agent not reached",
+    async (_kind, expiresAt) => {
+      const secretId = await engine.resolveSecretId("secret://policy-test");
+      const before = nonReadAuditCount(engine);
+
+      for (const principalId of ["agent-1", "agent-unregistered"]) {
+        const err = await expectVaultError(
+          () =>
+            engine.grantPolicy(
+              {
+                secretId,
+                principalType: "agent",
+                principalId,
+                permissions: ["read"],
+                expiresAt: expiresAt as number,
+              },
+              "admin",
+            ),
+          ErrorCode.INVALID_INPUT,
+        );
+        expect(err.message).toBe(dateMillisRefusal("expiresAt"));
+      }
+
+      expect(nonReadAuditCount(engine)).toBe(before);
+      expect(engine.listPolicies(secretId)).toEqual([]);
+    },
+  );
 });
 
 describe("secrets through VaultEngine — additional coverage", () => {
@@ -945,6 +979,28 @@ describe("createSecret's refusals: a taken name writes one failed secret.create 
         code,
       );
       expect(err.message.includes(refused)).toBe(true);
+
+      expect(nonReadAuditCount(engine)).toBe(before);
+      expect(creates(false)).toEqual([]);
+      expect(creates(true)).toHaveLength(0);
+      expect(engine.listSecrets()).toHaveLength(0);
+    },
+  );
+
+  it.each(TIMES_NO_DATE_HOLDS)(
+    "an expiresAt of %s: INVALID_INPUT before any vault state is read, so no row, nothing created",
+    async (_kind, expiresAt) => {
+      const before = nonReadAuditCount(engine);
+
+      const err = await expectVaultError(
+        () =>
+          engine.createSecret(
+            { name: "ledger-key", type: "api_key", expiresAt: expiresAt as number },
+            CREATOR,
+          ),
+        ErrorCode.INVALID_INPUT,
+      );
+      expect(err.message).toBe(dateMillisRefusal("expiresAt"));
 
       expect(nonReadAuditCount(engine)).toBe(before);
       expect(creates(false)).toEqual([]);

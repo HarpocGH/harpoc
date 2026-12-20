@@ -1,11 +1,10 @@
-import { VaultError, oauthProviderConfigSchema } from "@harpoc/shared";
+import { VaultError, oauthProviderConfigSchema, renderSchemaIssues } from "@harpoc/shared";
 import type { OAuthProviderConfig, StartOAuthFlowInput } from "@harpoc/shared";
 import { PROVIDER_PRESETS } from "./providers.js";
 
-/** The one Zod-issue → message rendering: this mapper and the CLI's flag mapper
- *  share it so their schema-validation messages cannot drift. */
+/** A schema refusal's issues as `renderSchemaIssues` renders them, kept for the package's callers. */
 export function formatIssues(issues: { path: PropertyKey[]; message: string }[]): string {
-  return issues.map((issue) => `${issue.path.map(String).join(".")}: ${issue.message}`).join("; ");
+  return renderSchemaIssues({ issues });
 }
 
 /** Wire input → validated provider config: preset endpoint merge, then config-schema parse. */
@@ -31,6 +30,6 @@ export function providerConfigFromFlowInput(
     scopes: input.scopes,
     redirect_uri: extras?.redirect_uri,
   });
-  if (!parsed.success) throw VaultError.schemaValidation(formatIssues(parsed.error.issues));
+  if (!parsed.success) throw VaultError.schemaValidation(renderSchemaIssues(parsed.error));
   return { config: parsed.data, project: input.project };
 }

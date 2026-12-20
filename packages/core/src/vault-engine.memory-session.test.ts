@@ -60,7 +60,7 @@ afterEach(async () => {
 type SessionInternals = {
   sessionId: string | null;
   sessionExpiresAt: number | null;
-  sessionMonitorInterval: ReturnType<typeof setInterval> | null;
+  expiredEraseInterval: ReturnType<typeof setInterval> | null;
   sessionSlide: Promise<void> | null;
   sessionManager: SessionManager;
   sessionMonitorTick(): Promise<void>;
@@ -194,13 +194,38 @@ describe("no slide, no idle seal", () => {
     await daemon.initVault(PASSWORD);
 
     expect(vi.getTimerCount()).toBe(1);
-    expect(internals(daemon).sessionMonitorInterval).not.toBeNull();
+    expect(internals(daemon).expiredEraseInterval).toEqual(expect.anything());
 
     await vi.advanceTimersByTimeAsync(MAX_SESSION_TTL_MS + SESSION_CLEANUP_INTERVAL_MS);
 
     expect(daemon.listSecrets()).toEqual([]);
     expect(daemon.getState()).toBe(VaultState.UNLOCKED);
     expect(internals(daemon).sessionExpiresAt).toBeNull();
+  });
+
+  it("a re-unlock of a memory-mode engine leaves one timer, over a live engine and after lock() (fake timers)", async () => {
+    vi.useFakeTimers();
+    await lockedVault();
+    const daemon = memoryEngine();
+    await daemon.unlock(PASSWORD);
+
+    await daemon.unlock(PASSWORD);
+    expect(vi.getTimerCount()).toBe(1);
+    await daemon.lock();
+    await daemon.unlock(PASSWORD);
+
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it("the memory-mode tick's timer holds no process open: unref'd from its start and after lock() (fake timers, whose timer models hasRef)", async () => {
+    vi.useFakeTimers();
+    const daemon = memoryEngine();
+    await daemon.initVault(PASSWORD);
+    expect(internals(daemon).expiredEraseInterval?.hasRef()).toBe(false);
+
+    await daemon.lock();
+
+    expect(internals(daemon).expiredEraseInterval?.hasRef()).toBe(false);
   });
 
   it("control: a file-mode engine arms the monitor and seals once its idle TTL has passed (fake timers)", async () => {
@@ -255,7 +280,7 @@ describe("loadSession detaches", () => {
 
     expect(internals(daemon).sessionId).toBeNull();
     expect(internals(daemon).sessionExpiresAt).toBeNull();
-    expect(internals(daemon).sessionMonitorInterval).not.toBeNull();
+    expect(internals(daemon).expiredEraseInterval).toEqual(expect.anything());
     expect(daemon.listSecrets()).toEqual([]);
     await expectVaultError(() => daemon.enrollUnlockKey(), ErrorCode.UNLOCK_KEY_PASSWORD_REQUIRED);
   });

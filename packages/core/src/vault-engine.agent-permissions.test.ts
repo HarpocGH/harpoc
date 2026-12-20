@@ -8,7 +8,13 @@ import { expectVaultError } from "@harpoc/test-utils";
 import type { DecryptedAuditEvent } from "./audit/audit-query.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
-import { makeProjectSecret, nonReadAuditCount, storeOf } from "./__fixtures__/engine-seams.js";
+import {
+  TIMES_NO_DATE_HOLDS,
+  dateMillisRefusal,
+  makeProjectSecret,
+  nonReadAuditCount,
+  storeOf,
+} from "./__fixtures__/engine-seams.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -215,6 +221,49 @@ describe("setAgentPermissions", () => {
       () => engine.setAgentPermissions("ghost", secretId, ["create"], undefined, "test-admin"),
       ErrorCode.INVALID_INPUT,
     );
+  });
+
+  it.each(TIMES_NO_DATE_HOLDS)(
+    "refuses an expiresAt of %s INVALID_INPUT with no row and leaves the standing cell as it was",
+    async (_kind, expiresAt) => {
+      const secretId = await makeSecret("db-password");
+      engine.registerAgent({ name: "alpha" });
+      const standing = engine.setAgentPermissions(
+        "alpha",
+        secretId,
+        ["read"],
+        undefined,
+        "test-admin",
+      );
+      const before = nonReadAuditCount(engine);
+
+      const err = await expectVaultError(
+        () =>
+          engine.setAgentPermissions(
+            "alpha",
+            secretId,
+            ["read", "use"],
+            expiresAt as number,
+            "test-admin",
+          ),
+        ErrorCode.INVALID_INPUT,
+      );
+      expect(err.message).toBe(dateMillisRefusal("expiresAt"));
+
+      expect(nonReadAuditCount(engine)).toBe(before);
+      expect(engine.listPolicies(secretId)).toEqual([standing.policy]);
+    },
+  );
+
+  it("refuses an expiresAt no Date holds before the registration gate, with no row", async () => {
+    const secretId = await makeSecret("db-password");
+    const before = nonReadAuditCount(engine);
+
+    await expectVaultError(
+      () => engine.setAgentPermissions("ghost", secretId, ["read"], NaN, "test-admin"),
+      ErrorCode.INVALID_INPUT,
+    );
+    expect(nonReadAuditCount(engine)).toBe(before);
   });
 
   it("refuses an unregistered agent", async () => {

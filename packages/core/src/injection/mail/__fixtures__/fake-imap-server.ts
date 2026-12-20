@@ -93,6 +93,10 @@ export interface ImapScript {
   postLoginCapabilities?: string[];
   /** Answer LOGIN / AUTHENTICATE with a tagged NO instead of OK. */
   auth?: "ok" | "fail";
+  /** Answer a literal's announcement with a tagged NO instead of the `+` continuation. */
+  refuseLiterals?: boolean;
+  /** Reset the connection on the first bytes of a literal after `+`, reading no more of it. */
+  resetInLiteral?: boolean;
   /** Greeting shape: normal `* OK`, never greet, or a hostile `* BYE`. */
   greeting?: "normal" | "silent" | "bye";
   /** SELECT/EXAMINE tagged result (default `ok`). */
@@ -142,7 +146,7 @@ class Connection {
   private readonly recorded: RecordedCommand[] = [];
 
   constructor(
-    raw: Socket,
+    private readonly raw: Socket,
     private readonly script: ImapScript,
   ) {
     raw.on("error", () => undefined);
@@ -195,6 +199,10 @@ class Connection {
         if (this.buf.length === 0) {
           return;
         }
+        if (this.script.resetInLiteral === true) {
+          this.raw.resetAndDestroy();
+          return;
+        }
         const take = Math.min(this.litRemaining, this.buf.length);
         this.litParts.push(this.buf.subarray(0, take));
         this.buf = this.buf.subarray(take);
@@ -224,6 +232,13 @@ class Connection {
       return;
     }
     const match = /\{(\d+)(\+?)\}$/.exec(line);
+    if (match && this.script.refuseLiterals === true) {
+      const tag = [...this.curTextChunks, line].join("").split(/\s+/)[0] ?? "";
+      this.curTextChunks = [];
+      this.curLiterals = [];
+      this.send(`${tag} NO literal refused\r\n`);
+      return;
+    }
     if (match) {
       const n = Number(match[1]);
       const nonSync = match[2] === "+";

@@ -270,7 +270,7 @@ export function registerSecretAllowCommand(secret: Command): void {
     )
     .option(
       "--host <pattern>",
-      "Allowlisted host or host:port for database/SSH/Git-SSH (repeatable)",
+      "Allowlisted host (ssh, sftp, git over SSH), docker registry as the image names it (port included) or host:port (database, smtp, imap; a bare host admits the context's default port alone) (repeatable)",
       collect,
       [],
     )

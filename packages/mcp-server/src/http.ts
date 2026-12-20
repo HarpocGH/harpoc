@@ -16,7 +16,8 @@ import {
   toWebRequest,
 } from "@modelcontextprotocol/node";
 import { CertManager } from "@harpoc/cert-manager";
-import type { VaultEngine } from "@harpoc/core";
+import { loopbackBindAddress } from "@harpoc/core";
+import type { LoopbackBind, VaultEngine } from "@harpoc/core";
 import {
   assertBindAllowed,
   buildAllowedHostSet,
@@ -34,6 +35,7 @@ import {
 import { InjectionGuard } from "./guards/injection-guard.js";
 import { RateLimiter } from "./guards/rate-limiter.js";
 import { DEFAULT_MCP_HTTP_PORT } from "./cli-options.js";
+import { refusalText } from "./handler-net.js";
 import { createDefaultOAuthManager, createMcpServer } from "./server.js";
 
 export { DEFAULT_MCP_HTTP_PORT };
@@ -115,6 +117,16 @@ function listenRefusal(err: unknown, host: string, port: number): VaultError {
   );
 }
 
+function bindRefusal(
+  bind: Exclude<LoopbackBind, { ok: true }>,
+  host: string,
+  port: number,
+): VaultError {
+  return bind.reason === "not_loopback"
+    ? VaultError.invalidInput(`${LABEL}: localhost resolves to an address that is not loopback`)
+    : listenRefusal(bind.failure, host, port);
+}
+
 function listenerFailure(err: unknown, host: string, port: number): VaultError {
   const errno = errnoOf(err);
   return new VaultError(
@@ -165,6 +177,8 @@ export async function startMcpHttpServer(options: McpHttpServerOptions): Promise
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw VaultError.invalidInput(`${LABEL}: port ${String(port)} is not 0-65535`);
   }
+  const bind = await loopbackBindAddress(host);
+  if (!bind.ok) throw bindRefusal(bind, host, port);
   const allowedHosts = buildAllowedHostSet(host, options.allowedHosts ?? []);
 
   const sessions = new Map<string, McpHttpSession>();
@@ -442,7 +456,7 @@ export async function startMcpHttpServer(options: McpHttpServerOptions): Promise
   await new Promise<void>((resolve, reject) => {
     const refuse = (err: Error): void => reject(listenRefusal(err, host, port));
     httpServer.once("error", refuse);
-    httpServer.listen(port, host, () => {
+    httpServer.listen(port, bind.address, () => {
       httpServer.removeListener("error", refuse);
       httpServer.on("error", (err: Error) =>
         onListenerError?.(listenerFailure(err, host, boundPort)),
@@ -529,7 +543,7 @@ async function readJsonBodyOrRespond(
     return { ok: true, body: await readJsonBody(req) };
   } catch (err) {
     if (err instanceof VaultError) {
-      sendJsonRpcError(res, 413, err.message);
+      sendJsonRpcError(res, 413, refusalText(err));
     } else {
       sendJsonRpcError(res, 400, "Parse error: invalid JSON", -32700);
     }
@@ -591,10 +605,14 @@ function sendUnauthorized(res: ServerResponse, message: string): void {
 function sendAuthError(res: ServerResponse, err: unknown): void {
   if (err instanceof VaultError) {
     if (err.statusCode === 401) {
-      sendUnauthorized(res, err.message);
+      sendUnauthorized(res, refusalText(err));
       return;
     }
-    sendJsonRpcError(res, err.code === ErrorCode.VAULT_LOCKED ? 503 : err.statusCode, err.message);
+    sendJsonRpcError(
+      res,
+      err.code === ErrorCode.VAULT_LOCKED ? 503 : err.statusCode,
+      refusalText(err),
+    );
     return;
   }
   sendJsonRpcError(res, 500, "Internal server error");

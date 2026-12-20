@@ -3,10 +3,11 @@ import { ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import type { DbConnectOptions, DbEngineAdapter, DbSqlEngine } from "./db-adapters.js";
 import { defaultDbAdapters } from "./db-adapters.js";
+import { createPinnedLookup } from "./http-injector.js";
 
 // Driver mocks capture the connection config the adapters assemble; no real
-// connection is made. node:net is mocked so the mysql2 pinned-stream factory
-// can be invoked and its dial target asserted.
+// connection is made. node:net is mocked so the pg and mysql2 stream factories
+// can be invoked and their dial targets asserted.
 const pgClientConfigs: unknown[] = [];
 vi.mock("pg", () => ({
   default: {
@@ -30,17 +31,27 @@ vi.mock("mysql2/promise", () => ({
 }));
 
 const netConnectCalls: unknown[][] = [];
+const socketConnectCalls: unknown[][] = [];
 const setNoDelay = vi.fn();
 vi.mock("node:net", () => ({
   createConnection: vi.fn((...args: unknown[]) => {
     netConnectCalls.push(args);
     return { setNoDelay };
   }),
+  Socket: class {
+    connect(...args: unknown[]): this {
+      socketConnectCalls.push(args);
+      return this;
+    }
+  },
 }));
+
+const LOOKUP = createPinnedLookup(new Map([["localhost", ["::1", "127.0.0.1"]]]));
 
 interface PgConfig {
   host: string;
   ssl: false | { rejectUnauthorized: boolean; ca?: string; servername?: string };
+  stream?: () => { connect: (port: number, host: string) => unknown };
 }
 
 interface MysqlConfig {
@@ -59,6 +70,7 @@ function opts(overrides: Partial<DbConnectOptions> = {}): DbConnectOptions {
     database: "app",
     tls: {},
     timeoutMs: 1000,
+    lookup: LOOKUP,
     ...overrides,
   };
 }
@@ -73,6 +85,7 @@ beforeEach(() => {
   pgClientConfigs.length = 0;
   mysqlConfigs.length = 0;
   netConnectCalls.length = 0;
+  socketConnectCalls.length = 0;
   setNoDelay.mockClear();
 });
 
@@ -100,6 +113,27 @@ describe("PostgresAdapter connection config", () => {
     const cfg = pgClientConfigs[0] as PgConfig;
     expect(cfg.host).toBe("203.0.113.7");
     expect(cfg.ssl).toBe(false);
+  });
+
+  it("hands pg a stream whose connect dials through the handed lookup, for the name localhost and an address alike, with TLS and without", async () => {
+    for (const [address, tls] of [
+      ["localhost", {}],
+      ["localhost", false],
+      ["203.0.113.7", {}],
+    ] as const) {
+      pgClientConfigs.length = 0;
+      socketConnectCalls.length = 0;
+      await adapterFor("postgresql").connect(opts({ host: address, address, tls }));
+      const cfg = pgClientConfigs[0] as PgConfig;
+      expect(cfg.host).toBe(address);
+      expect(typeof cfg.stream).toBe("function");
+
+      (cfg.stream as () => { connect: (port: number, host: string) => unknown })().connect(
+        5432,
+        address,
+      );
+      expect(socketConnectCalls).toEqual([[{ port: 5432, host: address, lookup: LOOKUP }]]);
+    }
   });
 
   it("a signal aborted while pg loads: VAULT_LOCKED, no client built", async () => {
@@ -136,7 +170,7 @@ describe("MysqlAdapter connection config", () => {
     expect(typeof cfg.stream).toBe("function");
 
     (cfg.stream as () => unknown)();
-    expect(netConnectCalls[0]).toEqual([3306, "203.0.113.7"]);
+    expect(netConnectCalls[0]).toEqual([{ port: 3306, host: "203.0.113.7", lookup: LOOKUP }]);
     expect(setNoDelay).toHaveBeenCalledWith(true);
   });
 
@@ -154,7 +188,7 @@ describe("MysqlAdapter connection config", () => {
     expect(typeof cfg.stream).toBe("function");
 
     (cfg.stream as () => unknown)();
-    expect(netConnectCalls[0]).toEqual([3306, "8.8.8.8"]);
+    expect(netConnectCalls[0]).toEqual([{ port: 3306, host: "8.8.8.8", lookup: LOOKUP }]);
   });
 
   it("still dials the pinned address with TLS disabled", async () => {
@@ -164,7 +198,19 @@ describe("MysqlAdapter connection config", () => {
     expect(cfg.ssl).toBeUndefined();
     expect(typeof cfg.stream).toBe("function");
     (cfg.stream as () => unknown)();
-    expect(netConnectCalls[0]).toEqual([3306, "203.0.113.7"]);
+    expect(netConnectCalls[0]).toEqual([{ port: 3306, host: "203.0.113.7", lookup: LOOKUP }]);
+  });
+
+  it("dials the name localhost through the handed lookup, with TLS and without", async () => {
+    for (const tls of [{}, false] as const) {
+      netConnectCalls.length = 0;
+      mysqlConfigs.length = 0;
+      await adapterFor("mysql").connect(
+        opts({ host: "localhost", address: "localhost", port: 3306, tls }),
+      );
+      (mysqlConfigs[0] as MysqlConfig).stream?.();
+      expect(netConnectCalls).toEqual([[{ port: 3306, host: "localhost", lookup: LOOKUP }]]);
+    }
   });
 
   it("a signal aborted while mysql2 loads: VAULT_LOCKED, no connection created", async () => {

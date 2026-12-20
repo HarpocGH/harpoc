@@ -481,6 +481,62 @@ describe("secret render approve", () => {
       expect(spies.stderr().includes("\u00a0")).toBe(false);
     });
 
+    const pathLines = (): unknown[] =>
+      spies.errorSpy.mock.calls
+        .map(([line]) => line as unknown)
+        .filter((line) => typeof line === "string" && line.startsWith("path"));
+
+    it("shows a path that holds a letter of another script a second time, right after path:, each such code point escaped", async () => {
+      storePolicies({
+        "secret://key": withEntries({ ...ENV_ENTRY, path: "/srv/\u0430pp/.env" }),
+        "secret://slot": SLOT,
+      });
+      await run(APPROVE);
+      const lines = spies.errorSpy.mock.calls.map(([line]) => line as unknown);
+      const at = lines.indexOf("path: /srv/\u0430pp/.env");
+      expect(lines.slice(at, at + 3)).toEqual([
+        "path: /srv/\u0430pp/.env",
+        "path (escaped): /srv/\\u0430pp/.env",
+        `host_key_fingerprints: ${FP_HOST}`,
+      ]);
+    });
+
+    it("shows a path that ends in a Hangul filler as an escape on both lines", async () => {
+      storePolicies({
+        "secret://key": withEntries({ ...ENV_ENTRY, path: "/srv/app/.env\u3164" }),
+        "secret://slot": SLOT,
+      });
+      await run(APPROVE);
+      expect(pathLines()).toEqual([
+        "path: /srv/app/.env\\u3164",
+        "path (escaped): /srv/app/.env\\u3164",
+      ]);
+      expect(spies.stderr().includes("\u3164")).toBe(false);
+    });
+
+    it("shows a path of U+0020 to U+007E alone once, a backslash doubled", async () => {
+      storePolicies({
+        "secret://key": withEntries({ ...ENV_ENTRY, path: "/srv/a\\b~c d" }),
+        "secret://slot": SLOT,
+      });
+      await run(APPROVE);
+      expect(pathLines()).toEqual(["path: /srv/a\\\\b~c d"]);
+    });
+
+    it("writes a path's final space and a template line's last space as \\u0020", async () => {
+      storePolicies({
+        "secret://key": withEntries({
+          ...ENV_ENTRY,
+          path: "/srv/app/.env ",
+          template: "A=1 \nTOKEN={{secret://bot-token}} ",
+        }),
+        "secret://slot": SLOT,
+      });
+      await run(APPROVE);
+      expect(pathLines()).toEqual(["path: /srv/app/.env\\u0020"]);
+      expect(shownTemplate()).toBe("A=1\\u0020\nTOKEN={{secret://bot-token}}\\u0020");
+    });
+
     it("shows a plain template byte for byte", async () => {
       const plain = "# é ü 😀 {} \"quoted\" 'single'\nTOKEN={{secret://bot-token}}\n";
       storePolicies({
@@ -814,6 +870,13 @@ describe("secret render list", () => {
     expect((JSON.parse(printed) as { entries: { path: string }[] }).entries[0]?.path).toBe(
       "/srv/app/my\u00a0env",
     );
+  });
+
+  it("list --template prints a template's ESC and a letter of another script as bytes, unescaped", async () => {
+    const template = "A=\u001b[2K\u0430 \nTOKEN={{secret://bot-token}}\n";
+    storePolicies({ "secret://k": withEntries({ ...ENV_ENTRY, template }) });
+    await run(["list", "secret://k", "--template", "env"]);
+    expect(stdoutWrite.mock.calls).toEqual([[template]]);
   });
 
   it("list --template prints the template's bytes alone", async () => {

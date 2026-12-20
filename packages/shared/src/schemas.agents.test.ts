@@ -8,6 +8,7 @@ import {
   setAgentPermissionsInputSchema,
   updateAgentInputSchema,
 } from "./schemas.js";
+import { renderSchemaIssues } from "./schema-issues.js";
 
 // ---------------------------------------------------------------------------
 // Agent governance schemas (v1.4)
@@ -96,6 +97,22 @@ describe("setAgentPermissionsInputSchema", () => {
   it("accepts an expires_at", () => {
     const result = setAgentPermissionsInputSchema.parse({ permissions: ["read"], expires_at: 1 });
     expect(result.expires_at).toBe(1);
+  });
+
+  it("takes an expires_at at the latest time a Date holds and refuses one past it, naming the bound", () => {
+    expect(
+      setAgentPermissionsInputSchema.safeParse({
+        permissions: ["read"],
+        expires_at: 8_640_000_000_000_000,
+      }).success,
+    ).toBe(true);
+    const past = setAgentPermissionsInputSchema.safeParse({
+      permissions: ["read"],
+      expires_at: 8_640_000_000_000_001,
+    });
+    expect(past.success ? "" : renderSchemaIssues(past.error)).toBe(
+      "expires_at: Too big: expected number to be <=8640000000000000",
+    );
   });
 });
 

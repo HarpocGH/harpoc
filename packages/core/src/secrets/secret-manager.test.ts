@@ -3,6 +3,7 @@ import { ErrorCode, recordOf } from "@harpoc/shared";
 import { dropSecretsNameHmacConstraint, expectVaultError } from "@harpoc/test-utils";
 import { createVaultKeys } from "../crypto/key-hierarchy.js";
 import { SqliteStore } from "../storage/sqlite-store.js";
+import { TIMES_NO_DATE_HOLDS, dateMillisRefusal } from "../__fixtures__/engine-seams.js";
 import { SecretManager } from "./secret-manager.js";
 
 let store: SqliteStore;
@@ -134,11 +135,16 @@ describe("createSecret", () => {
     expect(result.handle).toBe("secret://good-name");
   });
 
-  it("compile-time pin: onCommit answers undefined, so an async function, whose promise the insert's transaction would not wait for, is refused", () => {
+  it("compile-time pin: onCommit answers undefined: a callback that answers undefined is taken, and an async function, whose promise the insert's transaction would not wait for, is refused", () => {
+    const kept = (): Promise<unknown> =>
+      manager.createSecret({ name: "sync-commit", type: "api_key" }, () => undefined);
     const call = (): Promise<unknown> =>
-      // @ts-expect-error an async onCommit answers a promise, not undefined
-      manager.createSecret({ name: "async-commit", type: "api_key" }, async () => undefined);
-    expect(typeof call).toBe("function");
+      manager.createSecret(
+        { name: "async-commit", type: "api_key" },
+        // @ts-expect-error an async onCommit answers a promise, not undefined
+        async () => undefined,
+      );
+    expect([typeof kept, typeof call]).toEqual(["function", "function"]);
   });
 });
 
@@ -164,6 +170,19 @@ describe("setSecretValue", () => {
       ErrorCode.INVALID_INPUT,
     );
     expect(err.message).toContain("not pending");
+  });
+
+  it("compile-time pin: onCommit answers undefined: a callback that answers undefined is taken, and an async function, whose promise the update's transaction would not wait for, is refused", () => {
+    const kept = (): Promise<unknown> =>
+      manager.setSecretValue("secret://sync-commit", new Uint8Array(1), () => undefined);
+    const call = (): Promise<unknown> =>
+      manager.setSecretValue(
+        "secret://async-commit",
+        new Uint8Array(1),
+        // @ts-expect-error an async onCommit answers a promise, not undefined
+        async () => undefined,
+      );
+    expect([typeof kept, typeof call]).toEqual(["function", "function"]);
   });
 });
 
@@ -382,6 +401,19 @@ describe("rotateSecret", () => {
     expect(onResolved.mock.calls).toEqual([[id]]);
     expect(onCommit).toHaveBeenCalledTimes(0);
   });
+
+  it("compile-time pin: onCommit answers undefined: a callback that answers undefined is taken, and an async function, whose promise the update's transaction would not wait for, is refused", () => {
+    const kept = (): Promise<unknown> =>
+      manager.rotateSecret("secret://sync-commit", new Uint8Array(1), () => undefined);
+    const call = (): Promise<unknown> =>
+      manager.rotateSecret(
+        "secret://async-commit",
+        new Uint8Array(1),
+        // @ts-expect-error an async onCommit answers a promise, not undefined
+        async () => undefined,
+      );
+    expect([typeof kept, typeof call]).toEqual(["function", "function"]);
+  });
 });
 
 describe("revokeSecret", () => {
@@ -410,6 +442,18 @@ describe("revokeSecret", () => {
       () => manager.revokeSecret("secret://already"),
       ErrorCode.SECRET_REVOKED,
     );
+  });
+
+  it("compile-time pin: onCommit answers undefined: a callback that answers undefined is taken, and an async function, whose promise the update's transaction would not wait for, is refused", () => {
+    const kept = (): Promise<unknown> =>
+      manager.revokeSecret("secret://sync-commit", () => undefined);
+    const call = (): Promise<unknown> =>
+      manager.revokeSecret(
+        "secret://async-commit",
+        // @ts-expect-error an async onCommit answers a promise, not undefined
+        async () => undefined,
+      );
+    expect([typeof kept, typeof call]).toEqual(["function", "function"]);
   });
 });
 
@@ -448,6 +492,18 @@ describe("revokeResolved", () => {
 
     manager.revokeResolved(stays);
     expect(store.getSecret(stays.id)?.status).toBe("revoked");
+  });
+
+  it("compile-time pin: onCommit answers undefined: a callback that answers undefined is taken, and an async function, whose promise the update's transaction would not wait for, is refused", () => {
+    const kept = (secret: Parameters<SecretManager["revokeResolved"]>[0]): void =>
+      manager.revokeResolved(secret, () => undefined);
+    const call = (secret: Parameters<SecretManager["revokeResolved"]>[0]): void =>
+      manager.revokeResolved(
+        secret,
+        // @ts-expect-error an async onCommit answers a promise, not undefined
+        async () => undefined,
+      );
+    expect([typeof kept, typeof call]).toEqual(["function", "function"]);
   });
 });
 
@@ -626,6 +682,45 @@ describe("expiresAt handling", () => {
     expect(info.expiresAt).toBe(expiresAt);
   });
 
+  it.each(TIMES_NO_DATE_HOLDS)(
+    "refuses an expiresAt of %s INVALID_INPUT and stores nothing",
+    async (_kind, expiresAt) => {
+      const err = await expectVaultError(
+        () =>
+          manager.createSecret({
+            name: "unheld-expiry",
+            type: "api_key",
+            value: new Uint8Array(Buffer.from("v")),
+            expiresAt: expiresAt as number,
+          }),
+        ErrorCode.INVALID_INPUT,
+      );
+      expect(err.message).toBe(dateMillisRefusal("expiresAt"));
+      expect(manager.listSecrets()).toEqual([]);
+    },
+  );
+
+  it("takes null as no expiry, a past time and both ends of Date's range", async () => {
+    const taken: [string, number | null][] = [
+      ["no-expiry-null", null],
+      ["past", 1],
+      ["latest", 8_640_000_000_000_000],
+      ["earliest", -8_640_000_000_000_000],
+    ];
+    for (const [name, expiresAt] of taken) {
+      await manager.createSecret({
+        name,
+        type: "api_key",
+        value: new Uint8Array(Buffer.from("v")),
+        expiresAt: expiresAt as number,
+      });
+    }
+
+    for (const [name, expiresAt] of taken) {
+      expect((await manager.getSecretInfo(`secret://${name}`)).expiresAt).toBe(expiresAt);
+    }
+  });
+
   it("defaults expiresAt to null when not provided", async () => {
     await manager.createSecret({
       name: "no-expiry",
@@ -747,6 +842,18 @@ describe("expiresAt handling", () => {
     );
     expect((await watched.resolveHandle("secret://pending-past")).status).toBe("expired");
     expect(onLazyExpire.mock.calls).toEqual([[id, "secret://pending-past"]]);
+  });
+
+  it("compile-time pin: onLazyExpire answers undefined: a callback that answers undefined is taken, and an async function, whose promise the EXPIRED write's transaction would not wait for, is refused", () => {
+    const kept = (): SecretManager => new SecretManager(store, kek, () => undefined);
+    const make = (): SecretManager =>
+      new SecretManager(
+        store,
+        kek,
+        // @ts-expect-error an async onLazyExpire answers a promise, not undefined
+        async () => undefined,
+      );
+    expect([typeof kept, typeof make]).toEqual(["function", "function"]);
   });
 });
 

@@ -139,13 +139,18 @@ export function promptForValueMasked(
     const timeoutId = setTimeout(() => finish(null), timeoutMs);
 
     const onData = (chunk: Buffer): void => {
-      const text = decoder.write(chunk);
+      let text: string;
+      try {
+        text = decoder.write(chunk);
+      } finally {
+        chunk.fill(0);
+      }
       for (const char of text) {
         const next = nextEscapeState(escape, char);
         escape = next ?? "ground";
         if (next !== null) continue;
         if (char === "\r" || char === "\n") {
-          finish(value.length > 0 ? new Uint8Array(Buffer.from(value, "utf8")) : null);
+          finish(value.length > 0 ? new TextEncoder().encode(value) : null);
           return;
         }
         if (char === "\x7f" || char === "\b") {

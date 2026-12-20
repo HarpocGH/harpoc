@@ -449,7 +449,11 @@ export interface AuditVisibilityScope {
   secrets?: string[];
 }
 
-/** Result of a request-mediated (HTTP) use_secret invocation. */
+/**
+ * Result of a request-mediated (HTTP) use_secret invocation. `status` is
+ * `null` where no answer came; an answer whose body was not read whole keeps
+ * its `status` and `headers` beside `error` and has no `body`.
+ */
 export interface HttpResult {
   type: typeof ActionType.HTTP;
   status: number | null;

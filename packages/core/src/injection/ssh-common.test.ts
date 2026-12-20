@@ -10,12 +10,13 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { ErrorCode, sftpActionSchema, sshActionSchema } from "@harpoc/shared";
+import { ErrorCode, sftpActionSchema, sshActionSchema, VaultError } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import {
   isSshName,
   isSshReadablePath,
   sshHardeningArgs,
+  sshTargetRefusal,
   writeIdentityFile,
   writeKnownHosts,
 } from "./ssh-common.js";
@@ -303,5 +304,71 @@ describe("isSshName — parity with sshHostSchema and sshUserSchema: the parsed 
       sftpActionSchema.safeParse({ ...VALID_SFTP, user: value }).success,
     );
     expect(isName, "admitted").toBe(admitted);
+  });
+});
+
+const NAMES_TEXT = "host and user must be names of letters, digits, '.', '_' and '-'";
+const PORT_TEXT = "port must be an integer from 1 to 65535";
+
+function targetText(
+  target: { host: unknown; user: unknown; port?: unknown },
+  options?: { portRequired: boolean },
+): string | undefined {
+  const refusal = sshTargetRefusal(target, options);
+  return refusal === undefined ? undefined : VaultError.invalidSshConfig(refusal).message;
+}
+
+describe("sshTargetRefusal — the names, then the port", () => {
+  const TARGET = { host: "deploy.example.com", user: "deploy" };
+
+  it.each([
+    ["absent", undefined],
+    ["null", null],
+    ["1", 1],
+    ["22", 22],
+    ["65535", 65_535],
+  ])("a target whose port is %s passes", (_label, port) => {
+    expect(targetText({ ...TARGET, port })).toBeUndefined();
+  });
+
+  it.each([
+    ['the string "22"', "22"],
+    ["0", 0],
+    ["65536", 65_536],
+    ["22.5", 22.5],
+    ["an object", { port: 22 }],
+    ["NaN", Number.NaN],
+  ])("a port that is %s is refused in the port's words", (_label, port) => {
+    expect(targetText({ ...TARGET, port })).toBe(PORT_TEXT);
+  });
+
+  it.each([
+    ["a host that is no name", { host: "a b", user: "deploy" }],
+    ["a user that is no name", { host: "deploy.example.com", user: "u:x" }],
+    ["a host that is no string", { host: 5, user: "deploy" }],
+  ])("%s is refused in the names' words", (_label, target) => {
+    expect(targetText(target)).toBe(NAMES_TEXT);
+  });
+
+  it("the names are judged first: a name and a port both refused answer the names' words", () => {
+    expect(targetText({ host: "a b", user: "deploy", port: 0 })).toBe(NAMES_TEXT);
+    expect(targetText({ host: "deploy.example.com", user: "-l", port: "22" })).toBe(NAMES_TEXT);
+  });
+
+  it.each([
+    ["absent", undefined],
+    ["null", null],
+  ])(
+    "a port that is %s is refused in the port's words where the caller requires the port",
+    (_label, port) => {
+      expect(targetText({ ...TARGET, port }, { portRequired: true })).toBe(PORT_TEXT);
+    },
+  );
+
+  it("a required port that is an integer from 1 to 65535 passes, and the names are still judged first", () => {
+    expect(targetText({ ...TARGET, port: 22 }, { portRequired: true })).toBeUndefined();
+    expect(targetText({ ...TARGET, port: 65_535 }, { portRequired: true })).toBeUndefined();
+    expect(targetText({ host: "a b", user: "deploy" }, { portRequired: true })).toBe(NAMES_TEXT);
+    expect(targetText({ ...TARGET, port: 0 }, { portRequired: true })).toBe(PORT_TEXT);
   });
 });

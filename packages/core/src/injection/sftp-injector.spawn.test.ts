@@ -395,6 +395,20 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
     ]);
   });
 
+  it("a null port is not sent: sftp is spawned without -P", async () => {
+    await executeSftpAction(
+      { ...LIST_ACTION, port: null } as unknown as SftpAction,
+      new Uint8Array(Buffer.from(makeKeyPem())),
+      allowedPolicy(),
+      SFTP_CONFIG,
+    );
+    const [, args] = spawnMock.mock.calls[0] as [string, string[], { env: Record<string, string> }];
+    expect(args.includes("-P")).toBe(false);
+    expect(args.includes("null")).toBe(false);
+    expect(args.slice(-4, -2)).toEqual(["-oBatchMode=yes", "-b"]);
+    expect(args.at(-1)).toBe("deploy@deploy.example.com");
+  });
+
   it("removes the batch file after a successful invocation", async () => {
     let batchPath = "";
     spawnMock.mockImplementation((_cmd, args) => {

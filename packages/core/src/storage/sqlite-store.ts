@@ -14,16 +14,21 @@ import type {
 import {
   AuditEventType,
   errnoOf,
+  isDecimalInteger,
   permissionListSchema,
   secretIdListSchema,
   SQLITE_PRAGMAS,
   VaultError,
 } from "@harpoc/shared";
 import { baselineSchema } from "./migrations/baseline.js";
-import { CREATE_AUDIT_PRINCIPAL_ACTIVE_INDEX, LATEST_SCHEMA_VERSION } from "./schema.js";
+import {
+  CREATE_AUDIT_PRINCIPAL_ACTIVE_INDEX,
+  LATEST_SCHEMA_VERSION,
+  VAULT_META_STORED_SQL,
+} from "./schema.js";
 
-/** The handle `openExisting` opened, taken by the constructor it calls next. */
-let existingHandle: Database.Database | undefined;
+/** The key under which `openExisting` hands the constructor the handle it opened. */
+const ADOPT: unique symbol = Symbol("adopt");
 
 /** Whether nothing stands at `path`, read from `lstat` and never from a failed open. */
 function nothingAt(path: string): boolean {
@@ -36,14 +41,20 @@ function nothingAt(path: string): boolean {
   }
 }
 
+/** The store's refusal of an open, `Failed to open database (<code>)`. */
+export function openFailure(code: string): VaultError {
+  return VaultError.databaseError(`Failed to open database (${code})`);
+}
+
 /**
- * Refuses a path empty once trimmed: the driver trims a path and would open SQLite's temporary
- * database for it.
+ * Refuses a path the driver, which trims it, would open as another: one empty once trimmed, which
+ * it would read as SQLite's temporary database (`ENOENT`), and one with white space around it,
+ * which it would open trimmed, beside the name the store creates (`EINVAL`).
  */
-function refuseBlankPath(path: string): void {
-  if (path.trim() === "") {
-    throw VaultError.databaseError("Failed to open database (ENOENT)");
-  }
+export function refuseTrimmablePath(path: string): void {
+  const trimmed = path.trim();
+  if (trimmed === "") throw openFailure("ENOENT");
+  if (trimmed !== path) throw openFailure("EINVAL");
 }
 
 /** A failure as SQLite's result code, else a listed errno code (the open's file error), else `unknown`. */
@@ -58,24 +69,20 @@ export function storeCode(err: unknown): string {
   return errnoOf(err) ?? "unknown";
 }
 
-const VAULT_META_COLUMNS = '[["key","TEXT",1,1,1,0],["value","TEXT",1,0,1,0]]';
-
 /**
- * Whether the database holds an object of its own and no `vault_meta` that is the vault's: a
- * STRICT table of exactly `key TEXT PRIMARY KEY` and `value TEXT NOT NULL`, as
- * `pragma_table_xinfo` reads them. SQLite's own objects (`sqlite_…`) do not count.
+ * Whether the database holds an object of its own and no table `vault_meta` whose stored `sql`
+ * is exactly the store's own text, `VAULT_META_STORED_SQL`. SQLite's own objects (`sqlite_…`) do
+ * not count.
  */
 export function isForeignDatabase(db: Database.Database): boolean {
   const row = db
     .prepare(
       `SELECT
          EXISTS (SELECT 1 FROM sqlite_master WHERE substr(name, 1, 7) <> 'sqlite_') AS own,
-         (SELECT strict FROM pragma_table_list('vault_meta') WHERE schema = 'main' AND type = 'table') AS strict,
-         (SELECT json_group_array(json_array(name, type, "notnull", pk, dflt_value IS NULL, hidden) ORDER BY cid)
-            FROM pragma_table_xinfo('vault_meta', 'main')) AS columns`,
+         (SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'vault_meta') AS meta`,
     )
-    .get() as { own: number; strict: number | null; columns: string | null };
-  return row.own === 1 && !(row.strict === 1 && row.columns === VAULT_META_COLUMNS);
+    .get() as { own: number; meta: string | null };
+  return row.own === 1 && row.meta !== VAULT_META_STORED_SQL;
 }
 
 /** True for a better-sqlite3 UNIQUE/PRIMARY-KEY constraint violation. */
@@ -178,15 +185,37 @@ export interface AuditEventCount {
   failed: number;
 }
 
+const INT64_MIN = -(2n ** 63n);
+const INT64_MAX = 2n ** 63n - 1n;
+
+/** Whether the trail query takes a present `since` or `until`. */
+function isTakenTime(value: unknown): boolean {
+  if (typeof value === "number") return !Number.isNaN(value);
+  if (typeof value === "string") return isDecimalInteger(value);
+  return typeof value === "bigint" && value >= INT64_MIN && value <= INT64_MAX;
+}
+
 /**
- * Whether a `since` or `until` is a filter: 0 and every truthy value are, so `undefined`, `NaN`,
- * `null` and `""` are none (`NaN` bound to SQLite would list nothing). It is truthiness with 0
- * added and no type test, so that no answer above 0 changes: an infinity, and a digit string or
- * a non-zero bigint an untyped caller hands, is bound and filters, where a type test would drop
- * it and list every row without a sign.
+ * Refuses `INVALID_INPUT` the first of `since` and `until` the trail query does not take: one
+ * present and no number other than `NaN`, no string of decimal digits and no bigint within 64 bits.
  */
-export function isTimeFilter(value: number | undefined): value is number {
-  return value === 0 || Boolean(value);
+export function assertAuditTimes(filter: { since?: unknown; until?: unknown } | undefined): void {
+  for (const field of ["since", "until"] as const) {
+    const value = filter?.[field];
+    if (value !== undefined && value !== null && !isTakenTime(value)) {
+      throw VaultError.invalidInput(
+        `${field} must be a number other than NaN, a string of decimal digits or a bigint within 64 bits`,
+      );
+    }
+  }
+}
+
+/**
+ * Whether a judged `since` or `until` (`assertAuditTimes`) is a filter: every present value the
+ * door takes is, `0` and `0n` included.
+ */
+export function isTimeFilter<T>(value: T): value is NonNullable<T> {
+  return value !== undefined && value !== null;
 }
 
 /**
@@ -199,6 +228,7 @@ function auditWhereClause(filter: AuditFilter | undefined): {
   params: unknown[];
   visibleInJs?: ReadonlySet<string>;
 } {
+  assertAuditTimes(filter);
   let where = "1=1";
   const params: unknown[] = [];
 
@@ -459,25 +489,25 @@ export class SqliteStore {
    * after it run in one `try`: a failure closes the handle where one is open, which would
    * otherwise hold the file on Windows, and leaves as its `VaultError` or as `DATABASE_ERROR`.
    * Another application's database is refused before the mode, the pragmas and the migrations
-   * write to it. A path empty once trimmed, which the driver would read as SQLite's temporary
-   * database, is refused before any file is made.
+   * write to it. A path empty once trimmed or with white space around it is refused before any
+   * file is made (`refuseTrimmablePath`). `adopt` is `openExisting`'s: the handle it opened, under
+   * a key no caller outside this module can name.
    */
-  constructor(path: string) {
-    const existing = existingHandle;
-    existingHandle = undefined;
+  constructor(path: string, adopt?: { readonly [ADOPT]: Database.Database }) {
+    const existing = adopt?.[ADOPT];
     let db: Database.Database | undefined;
     try {
       if (existing !== undefined) {
         db = existing;
       } else {
-        refuseBlankPath(path);
+        refuseTrimmablePath(path);
         if (!path.startsWith(":") && !existsSync(path)) {
           closeSync(openSync(path, "a", 0o600));
         }
         db = new Database(path);
       }
       if (isForeignDatabase(db)) {
-        throw VaultError.databaseError("Failed to open database (not a vault)");
+        throw openFailure("not a vault");
       }
       this.db = db;
       restrictDatabasePermissions(path);
@@ -486,26 +516,25 @@ export class SqliteStore {
     } catch (err) {
       db?.close();
       if (err instanceof VaultError) throw err;
-      throw VaultError.databaseError(`Failed to open database (${storeCode(err)})`);
+      throw openFailure(storeCode(err));
     }
   }
 
   /**
    * The store at `path` without creating a file: `null` where the driver's open fails and
    * nothing stands at the path, else what the constructor answers or throws. A path empty
-   * once trimmed is refused as the constructor refuses it.
+   * once trimmed or with white space around it is refused as the constructor refuses it.
    */
   static openExisting(path: string): SqliteStore | null {
-    refuseBlankPath(path);
+    refuseTrimmablePath(path);
     let db: Database.Database;
     try {
       db = new Database(path, { fileMustExist: true });
     } catch (err) {
       if (nothingAt(path)) return null;
-      throw VaultError.databaseError(`Failed to open database (${storeCode(err)})`);
+      throw openFailure(storeCode(err));
     }
-    existingHandle = db;
-    return new SqliteStore(path);
+    return new SqliteStore(path, { [ADOPT]: db });
   }
 
   private setPragmas(): void {

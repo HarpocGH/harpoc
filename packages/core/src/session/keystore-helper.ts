@@ -23,8 +23,12 @@ export interface RunKeystoreHelperOptions {
 export interface KeystoreHelperResult {
   stdout: string;
   stderr: string;
+  /** The helper's exit code; `HELPER_NO_EXIT_CODE` where it closed without one. */
   exitCode: number;
 }
+
+/** The `exitCode` of a helper that closed without an exit code (ended by a signal). */
+export const HELPER_NO_EXIT_CODE = -1;
 
 /**
  * Run a platform keystore bridge process (thesis §4.6): OS-shipped binary from
@@ -122,7 +126,7 @@ export function runKeystoreHelper(
       const buffer = Buffer.concat(stdoutChunks);
       const stdout = buffer.toString("utf8");
       wipeBuffer(buffer);
-      finish(null, { stdout, stderr, exitCode: code ?? -1 });
+      finish(null, { stdout, stderr, exitCode: code ?? HELPER_NO_EXIT_CODE });
     });
 
     // EPIPE when the child dies before reading stdin — the close handler reports it.

@@ -266,6 +266,31 @@ describe("audit routes", () => {
     },
   );
 
+  it.each(["since", "until"])(
+    "refuses an empty %s= 400 SCHEMA_VALIDATION_ERROR before the query",
+    async (param) => {
+      const res = await app.request(`/api/v1/audit?${param}=`, { headers: AUTH });
+
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({
+        error: "SCHEMA_VALIDATION_ERROR",
+        message: `${param}: Invalid input: expected number, received string`,
+      });
+      expect(engine.queryAudit).toHaveBeenCalledTimes(0);
+    },
+  );
+
+  it("reads an empty limit= as no limit", async () => {
+    const res = await app.request("/api/v1/audit?limit=", { headers: AUTH });
+
+    expect(res.status).toBe(200);
+    expect(engine.queryAudit).toHaveBeenCalledWith(
+      expect.objectContaining({ limit: undefined }),
+      undefined,
+      ADMIN_CALLER,
+    );
+  });
+
   it("reads ?limit=5 as the number 5", async () => {
     const res = await app.request("/api/v1/audit?limit=5", { headers: AUTH });
     expect(res.status).toBe(200);

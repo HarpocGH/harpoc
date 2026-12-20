@@ -1093,3 +1093,40 @@ describe("secret allow command — a render entry stored with an over-long slot"
     expect(mockEngine.setInjectionPolicy).toHaveBeenCalledTimes(0);
   });
 });
+
+describe("secret allow --show prints the policy through the JSON escape", () => {
+  const SHOWN: InjectionPolicy = {
+    ...STORED_POLICY,
+    url_allowlist: ["https://h.example/\u001b[2K\u202e\nC:\\x \u0430*"],
+    render: {
+      entries: [
+        {
+          ...(RENDER.entries[0] as RenderPolicy["entries"][number]),
+          path: "/srv/app/my\u3164env\u2800",
+          template: "A=\u0085\u202e\ufe0f\u0430\nTOKEN={{secret://bot-token}}\n",
+        },
+      ],
+      approvals: [],
+    },
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockEngine.getInjectionPolicy.mockResolvedValue(structuredClone(SHOWN));
+  });
+
+  it("writes what JSON leaves raw as JSON escapes, and the text parses back to the stored policy", async () => {
+    await run(["secret://k", "--show"]);
+
+    const [printed = ""] = spies.logSpy.mock.calls.map(([line]) => String(line));
+    expect(spies.logSpy.mock.calls).toHaveLength(1);
+    expect(printed).toContain('"https://h.example/\\u001b[2K\\u202e\\nC:\\\\x \u0430*"');
+    expect(printed).toContain('"path": "/srv/app/my\\u3164env\\u2800"');
+    expect(printed).toContain('"template": "A=\\u0085\\u202e\\ufe0f\u0430\\nTOKEN=');
+    expect(
+      ["\u0085", "\u202e", "\u3164", "\u2800", "\ufe0f"].some((char) => printed.includes(char)),
+    ).toBe(false);
+    expect(JSON.parse(printed)).toStrictEqual(SHOWN);
+    expect(mockEngine.setInjectionPolicy).toHaveBeenCalledTimes(0);
+  });
+});

@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import {
+  AAD_NAME_ENCRYPTION,
   AAD_UNLOCK_KEY_WRAP,
   AAD_VAULT_KEK,
   AES_KEY_LENGTH,
@@ -351,6 +352,31 @@ describe("encryptName / decryptName", () => {
     expect(() =>
       decryptName(cachedKeys.kek, encrypted.ciphertext, encrypted.iv, encrypted.tag, "id2"),
     ).toThrow("decryption failed");
+  });
+
+  it("encryptName seals the name's UTF-8 bytes under the name's AAD, a lone surrogate as U+FFFD", () => {
+    const encrypted = encryptName(cachedKeys.kek, "zq-\u00fc\ud83d\udd11\ud800", "id-bytes");
+
+    const plaintext = decrypt(
+      cachedKeys.kek,
+      encrypted.ciphertext,
+      encrypted.iv,
+      encrypted.tag,
+      AAD_NAME_ENCRYPTION("id-bytes"),
+    );
+    expect(Buffer.from(plaintext).toString("hex")).toBe("7a712dc3bcf09f9491efbfbd");
+  });
+
+  it("decryptName reads a sealed name's bytes as UTF-8, an invalid sequence as U+FFFD", () => {
+    const sealed = encrypt(
+      cachedKeys.kek,
+      new Uint8Array([0x7a, 0x71, 0x2d, 0xc3, 0xbc, 0xff, 0x61]),
+      AAD_NAME_ENCRYPTION("id-bytes"),
+    );
+
+    expect(decryptName(cachedKeys.kek, sealed.ciphertext, sealed.iv, sealed.tag, "id-bytes")).toBe(
+      "zq-\u00fc\ufffda",
+    );
   });
 });
 

@@ -32,7 +32,7 @@ const POLICY: InjectionPolicy = {
   url_allowlist: [],
   command_allowlist: [],
   env_allowlist: [],
-  host_allowlist: [LOGICAL, "127.0.0.1"],
+  host_allowlist: [],
   response_mode: "filtered",
   response_header_allowlist: [],
   network_isolation: false,
@@ -46,6 +46,11 @@ const POLICY: InjectionPolicy = {
   ssh_bootstrap: null,
   render: { entries: [], approvals: [] },
 };
+
+/** The policy admitting the logical host and the loopback address at the port the row dials. */
+function policyAt(port: number): InjectionPolicy {
+  return { ...POLICY, host_allowlist: [`${LOGICAL}:${String(port)}`, `127.0.0.1:${String(port)}`] };
+}
 
 function action(engine: DbTlsEngine, host: string, port: number): DatabaseAction {
   const base = { type: "database" as const, engine, host, port, timeout_ms: 2_000 };
@@ -99,7 +104,7 @@ describe("database.servername — the TLS identity override", () => {
       server.accepted = 0;
       connectSpy = vi.spyOn(tls, "connect");
       const outcome = await injector
-        .executeWithSecret(action(engine, LOGICAL, server.port), SECRET, POLICY, {
+        .executeWithSecret(action(engine, LOGICAL, server.port), SECRET, policyAt(server.port), {
           database: { ca_pem: FIXTURE_CERT_PEM, servername: FIXTURE_NAME },
         })
         .then(
@@ -136,9 +141,12 @@ describe("database.servername — the TLS identity override", () => {
     connectSpy = vi.spyOn(tls, "connect");
     await expectVaultError(
       () =>
-        injector.executeWithSecret(action("postgresql", "127.0.0.1", server.port), SECRET, POLICY, {
-          database: { ca_pem: FIXTURE_CERT_PEM, servername: FIXTURE_NAME },
-        }),
+        injector.executeWithSecret(
+          action("postgresql", "127.0.0.1", server.port),
+          SECRET,
+          policyAt(server.port),
+          { database: { ca_pem: FIXTURE_CERT_PEM, servername: FIXTURE_NAME } },
+        ),
       ErrorCode.DB_CONNECTION_FAILED,
     );
     expect(sentOptions().map((options) => options.servername)).toEqual([FIXTURE_NAME]);
@@ -153,9 +161,14 @@ describe("database.servername — the TLS identity override", () => {
     connectSpy = vi.spyOn(tls, "connect");
     await expectVaultError(
       () =>
-        injector.executeWithSecret(action("mysql", LOGICAL, server.port), SECRET, POLICY, {
-          database: { ca_pem: FIXTURE_CERT_PEM, servername: "other.example.com" },
-        }),
+        injector.executeWithSecret(
+          action("mysql", LOGICAL, server.port),
+          SECRET,
+          policyAt(server.port),
+          {
+            database: { ca_pem: FIXTURE_CERT_PEM, servername: "other.example.com" },
+          },
+        ),
       ErrorCode.DB_CONNECTION_FAILED,
     );
     expect(sentOptions().map((options) => options.servername)).toEqual(["other.example.com"]);

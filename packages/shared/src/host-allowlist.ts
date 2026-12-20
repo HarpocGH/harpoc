@@ -19,9 +19,9 @@ export const LOOPBACK_BIND_HOSTS: ReadonlySet<string> = new Set(["127.0.0.1", ":
 /**
  * The same three names as `URL.hostname` spells them — the IPv6 literal
  * bracketed — for every "plain http(s)/ws for loopback only" URL refinement
- * (the OAuth endpoint and WebSocket schemas, the ACME directory check, core's
- * `isLoopback`) but `isPlainUpstreamHost`, which leaves `localhost` out: the
- * one declaration.
+ * (the OAuth endpoint and WebSocket schemas, core's `isLoopback`) but
+ * `isPlainUpstreamHost` and the ACME directory check that reads it, which
+ * leave `localhost` out: the one declaration.
  */
 export const LOOPBACK_URL_HOSTS: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
@@ -36,6 +36,58 @@ export function isLoopbackBindHost(host: string): boolean {
 /** Exactly the two literals `127.0.0.1` and `[::1]`, as `URL.hostname` spells them; `localhost` is left out because the system resolves it at connect. */
 export function isPlainUpstreamHost(hostname: string): boolean {
   return hostname === "127.0.0.1" || hostname === "[::1]";
+}
+
+/** The name `localhost` in any ASCII case: a name the system resolves, whose answers `isLoopbackAddress` judges. A trailing dot or a name under it is another name. */
+export function isLoopbackName(host: string): boolean {
+  return host.toLowerCase() === "localhost";
+}
+
+const DECIMAL_OCTET = /^(?:0|[1-9]\d{0,2})$/;
+const HEXTET = /^[0-9a-f]{1,4}$/i;
+
+function ipv4Octets(text: string): number[] | null {
+  const parts = text.split(".");
+  if (parts.length !== 4) return null;
+  const octets = parts.map((part) => (DECIMAL_OCTET.test(part) ? Number(part) : 256));
+  return octets.every((octet) => octet <= 255) ? octets : null;
+}
+
+function ipv6Hextets(text: string): number[] | null {
+  let hex = text;
+  const lastColon = text.lastIndexOf(":");
+  if (text.includes(".")) {
+    const octets = ipv4Octets(text.slice(lastColon + 1));
+    if (octets === null) return null;
+    const [a, b, c, d] = octets as [number, number, number, number];
+    hex = `${text.slice(0, lastColon + 1)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const halves = hex.split("::");
+  if (halves.length > 2) return null;
+  const groupsOf = (half: string): string[] => (half === "" ? [] : half.split(":"));
+  const head = groupsOf(halves[0] as string);
+  const tail = halves.length === 2 ? groupsOf(halves[1] as string) : [];
+  if (![...head, ...tail].every((group) => HEXTET.test(group))) return null;
+  const missing = 8 - head.length - tail.length;
+  if (halves.length === 1 ? missing !== 0 : missing < 1) return null;
+  return [...head, ...Array<string>(missing).fill("0"), ...tail].map((group) =>
+    Number.parseInt(group, 16),
+  );
+}
+
+/**
+ * An address the system answered, judged loopback: `127.0.0.0/8`, `::1` and
+ * `::ffff:127.0.0.0/104`, in any spelling of the address alone — no brackets,
+ * no zone, no name. Pure string logic, so shared stays free of `node:net`.
+ */
+export function isLoopbackAddress(address: string): boolean {
+  const octets = ipv4Octets(address);
+  if (octets !== null) return octets[0] === 127;
+  const hextets = ipv6Hextets(address);
+  if (hextets === null) return false;
+  const leadingZeros = hextets.slice(0, 5).every((hextet) => hextet === 0);
+  if (leadingZeros && hextets[5] === 0 && hextets[6] === 0) return hextets[7] === 1;
+  return leadingZeros && hextets[5] === 0xffff && (hextets[6] as number) >> 8 === 127;
 }
 
 const IPV4_LOOPBACK = /^127(?:\.\d{1,3}){3}$/;

@@ -1,10 +1,11 @@
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { dirname } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { createApp } from "@harpoc/rest-api";
 import { startMcpHttpServer } from "@harpoc/mcp-server";
 import type { McpHttpServer } from "@harpoc/mcp-server";
-import { AuditEventType, ErrorCode, SecretType } from "@harpoc/shared";
+import { AuditEventType, ErrorCode, MAX_HTTP_RESPONSE_BYTES, SecretType } from "@harpoc/shared";
 import type { InjectionPolicyInput, UseSecretAction } from "@harpoc/shared";
 import {
   createTestVault,
@@ -19,6 +20,8 @@ import { startFakeImap } from "./helpers/fake-imap-server.js";
 import type { FakeImap } from "./helpers/fake-imap-server.js";
 import { startFakeWsServer } from "./helpers/fake-ws-server.js";
 import type { FakeWsServer } from "./helpers/fake-ws-server.js";
+import { startPlainServer } from "./helpers/plain-server.js";
+import type { PlainServer } from "./helpers/plain-server.js";
 import { expectAbsent, silenceAuditLines } from "@harpoc/test-utils";
 
 silenceAuditLines();
@@ -43,6 +46,8 @@ const MCP_TOOL = "uif-mcp-tool";
 const HOST = "127.0.0.1";
 const UNUSED_HOST = "192.0.2.1";
 const EMBEDDED_PORT_PASSWORD = "uif-imap-embedded-port-pw-5b20e4";
+const BODY_MARKER = "uif-partial-marker-61d0";
+const DEADLINE_MS = 271_000;
 
 type Via = "rest" | "mcp";
 
@@ -112,6 +117,7 @@ const CELLS: Cell[] = [
     detail: () => ({
       context: "smtp",
       host: HOST,
+      port: smtp.port,
       from: "agent@harpoc.local",
       recipients: ["ops@example.com"],
       attachment_paths: [],
@@ -142,6 +148,7 @@ const CELLS: Cell[] = [
     detail: () => ({
       context: "imap",
       host: HOST,
+      port: imap.port,
       mailbox: "INBOX",
       operation: "search",
       uid_count: 2,
@@ -330,7 +337,7 @@ describe("use_secret through REST and MCP Streamable HTTP — the v1.3 contexts 
           });
         } else {
           expect(rendered.refused).toBe(true);
-          expect(rendered.text).toBe(outcome.message);
+          expect(rendered.text).toBe(`[${outcome.code}] ${outcome.message}`);
         }
 
         const secretId = await vault.engine.resolveSecretId(`secret://${name}`);
@@ -401,6 +408,7 @@ describe("use_secret imap through REST and MCP Streamable HTTP — the port the 
       expect(rows[0]?.detail).toEqual({
         context: "imap",
         host,
+        port: imap.port,
         mailbox: "INBOX",
         operation: "search",
         uid_count: 2,
@@ -454,6 +462,7 @@ describe("use_secret smtp through REST — the vault's own files are no attachme
     expect(rows[0]?.detail).toEqual({
       context: "smtp",
       host: HOST,
+      port: smtp.port,
       from: "agent@harpoc.local",
       recipients: ["ops@example.com"],
       attachment_paths: [vault.dbPath],
@@ -462,4 +471,112 @@ describe("use_secret smtp through REST — the vault's own files are no attachme
       interface: "rest",
     });
   });
+});
+
+/** Resolves once undici has handed on the head of an answer from `origin`, one turn later, when the fetch that asked has taken it. */
+function headFrom(origin: string): Promise<void> {
+  return new Promise((resolve) => {
+    const onHeaders = (message: unknown): void => {
+      if ((message as { request?: { origin?: unknown } }).request?.origin !== origin) return;
+      unsubscribe("undici:request:headers", onHeaders);
+      setImmediate(resolve);
+    };
+    subscribe("undici:request:headers", onHeaders);
+  });
+}
+
+describe("use_secret http through REST and MCP Streamable HTTP — an answer whose body is not read whole", () => {
+  let target: PlainServer;
+  let origin: string;
+
+  beforeAll(async () => {
+    target = await startPlainServer((url, res) => {
+      res.writeHead(
+        200,
+        url === "/capped"
+          ? { "Content-Type": "text/plain", "Content-Length": String(MAX_HTTP_RESPONSE_BYTES + 1) }
+          : { "Content-Type": "text/plain" },
+      );
+      res.write(BODY_MARKER);
+    });
+    origin = `http://${HOST}:${String(target.port)}`;
+  });
+
+  afterAll(async () => {
+    await (target as PlainServer | undefined)?.close();
+  });
+
+  const CASES = [
+    ["a body stalled after its head", "stall", ErrorCode.TIMEOUT],
+    ["a body declared past the cap", "capped", ErrorCode.RESPONSE_TOO_LARGE],
+  ] as const;
+
+  for (const [title, path, code] of CASES) {
+    for (const via of VIAS) {
+      it(`${title} via ${via}: ${code} inside the returned result beside the status, no body, one failed row with the status`, async () => {
+        const name = `uif-http-${path}-${via}`;
+        const handle = `secret://${name}`;
+        await vault.engine.createSecret({
+          name,
+          type: SecretType.API_KEY,
+          value: new Uint8Array(Buffer.from(`${name}-pw-2c9e41`, "utf8")),
+        });
+        await vault.engine.setInjectionPolicy(handle, { url_allowlist: [`${origin}/*`] });
+        if (via === "rest") await grantOn(vault.engine, handle, REST_AGENT, ["use"]);
+        else await grantOn(vault.engine, handle, MCP_TOOL, ["use"], "tool");
+        const action: UseSecretAction = {
+          type: "http",
+          method: "GET",
+          url: `${origin}/${path}`,
+          timeout_ms: DEADLINE_MS,
+          injection: { type: "bearer" },
+        };
+
+        const timers = vi.spyOn(globalThis, "setTimeout");
+        let rendered: Rendered;
+        try {
+          const head = path === "stall" ? headFrom(origin) : undefined;
+          const pending = via === "rest" ? viaRest(name, action) : viaMcp(name, action);
+          if (head !== undefined) {
+            await head;
+            (timers.mock.calls.find(([, ms]) => ms === DEADLINE_MS)?.[0] as () => void)();
+          }
+          rendered = await pending;
+        } finally {
+          timers.mockRestore();
+        }
+
+        expectAbsent(rendered.text, BODY_MARKER);
+        expect(rendered.refused, rendered.text).toBe(false);
+        if (via === "rest") expect(rendered.status).toBe(200);
+        const payload = JSON.parse(rendered.text) as { data?: unknown };
+        const result = (via === "rest" ? payload.data : payload) as Record<string, unknown>;
+        expect(result).toMatchObject({
+          type: "http",
+          status: 200,
+          headers: { "content-type": "text/plain" },
+          error: code,
+        });
+        expect("body" in result).toBe(false);
+
+        const secretId = await vault.engine.resolveSecretId(handle);
+        const rows = vault.engine.queryAudit({ eventType: AuditEventType.SECRET_USE, secretId });
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({
+          success: false,
+          principal_id: via === "rest" ? REST_AGENT : MCP_TOOL,
+        });
+        expect(rows[0]?.detail).toEqual({
+          context: "http",
+          method: "GET",
+          url: action.url,
+          status: 200,
+          error: code,
+          injection_type: "bearer",
+          response_mode: "filtered",
+          interface: INTERFACE[via],
+        });
+      });
+    }
+  }
 });

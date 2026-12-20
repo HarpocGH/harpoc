@@ -11,14 +11,18 @@ import type { CallerContext, OAuthProviderConfig, UseSecretAction } from "@harpo
 import {
   agentSocketCaller,
   AuditEventType,
+  DEFAULT_SESSION_TTL_MS,
   ErrorCode,
+  SESSION_CLEANUP_INTERVAL_MS,
   SecretStatus,
   VaultError,
+  VaultState,
 } from "@harpoc/shared";
 import { allZero, expectVaultError } from "@harpoc/test-utils";
 import {
   makeApiKey,
   nonReadAuditCount,
+  ownCopyOf,
   readAuditCount,
   registerAgents,
   registryOf,
@@ -42,6 +46,8 @@ import { controlledPathDirs, resolveExecutable } from "./injection/allowlist.js"
 import { StdioChildTransport } from "./injection/mcp-stdio-transport.js";
 import { validateHostPort, validateUrl } from "./injection/url-validator.js";
 import type { SecretManager } from "./secrets/secret-manager.js";
+import { NoneSessionKeyProtector } from "./session/session-key-protector.js";
+import { SessionManager } from "./session/session-manager.js";
 import type { ProxyTarget, SshBootstrapSeam } from "./vault-engine.js";
 import { VaultEngine } from "./vault-engine.js";
 import { isAlive } from "./injection/__fixtures__/spawn-children.js";
@@ -1078,6 +1084,204 @@ describe("a call acts under the state it began with", () => {
         }
       },
     );
+
+    describe("a use in flight at the file-mode check (Date faked; the tick called directly)", () => {
+      /** A session manager of another process on this engine's session file. */
+      const elsewhere = (): SessionManager =>
+        new SessionManager(join(tempDir, "session.json"), {
+          protector: new NoneSessionKeyProtector(),
+        });
+
+      /** `count` file-mode checks, each 30 s after the one before (test seam — private method). */
+      async function ticks(count: number): Promise<void> {
+        for (let i = 0; i < count; i++) {
+          vi.setSystemTime(Date.now() + SESSION_CLEANUP_INTERVAL_MS);
+          await (engine as unknown as { sessionMonitorTick(): Promise<void> }).sessionMonitorTick();
+        }
+      }
+
+      beforeEach(() => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+      });
+
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      it("a use held past the session file's expiry on a single engine: the check slides the session for it, and the use answers with its succeeded row", async () => {
+        const held = holdSeam("http");
+        const pending = quiet(use());
+        await Promise.race([held.entered(), pending]);
+
+        await ticks(DEFAULT_SESSION_TTL_MS / SESSION_CLEANUP_INTERVAL_MS + 2);
+
+        expect(engine.getState()).toBe(VaultState.UNLOCKED);
+        held.release();
+        expect(await pending).toStrictEqual({ type: "http" });
+        expect(useRows(secretId)).toStrictEqual([STUB_ROW]);
+      });
+
+      it("a use held past the engine's own copy, whose own slide fails, beside a file another process keeps live is not cut", async () => {
+        const manager = (engine as unknown as { sessionManager: SessionManager }).sessionManager;
+        vi.spyOn(manager, "extendSession").mockRejectedValue(
+          VaultError.sessionFileError("Failed to write session: EPERM"),
+        );
+        const held = holdSeam("http");
+        const pending = quiet(use());
+        await Promise.race([held.entered(), pending]);
+        const own = ownCopyOf(engine) as number;
+        vi.setSystemTime(own - 60_000);
+        await elsewhere().extendSession(DEFAULT_SESSION_TTL_MS);
+        vi.setSystemTime(own);
+
+        await ticks(1);
+
+        expect(engine.getState()).toBe(VaultState.UNLOCKED);
+        held.release();
+        expect(await pending).toStrictEqual({ type: "http" });
+        await engine.unlock("password");
+        expect(useRows(secretId)).toStrictEqual([STUB_ROW]);
+      });
+
+      it("a use held past its bound, 30 minutes and one tick from its registration, is slid for no more: the check seals 15 minutes after the last slide, and the call answers VAULT_LOCKED with its failed row", async () => {
+        const held = holdSeam("http");
+        const pending = quiet(use());
+        await Promise.race([held.entered(), pending]);
+
+        await ticks(90);
+        expect(engine.getState()).toBe(VaultState.UNLOCKED);
+        await ticks(1);
+        expect(engine.getState()).toBe(VaultState.SEALED);
+
+        held.release();
+        await expectVaultError(() => pending, ErrorCode.VAULT_LOCKED);
+        await engine.unlock("password");
+        expect(useRows(secretId)).toStrictEqual([lockedRow("rest")]);
+      });
+
+      it("a use sealed by a wipe and held across a re-unlock neither slides the new session nor holds off its seal: the first check past the new session's own copy seals it", async () => {
+        const held = holdSeam("http");
+        const pending = quiet(use());
+        await Promise.race([held.entered(), pending]);
+        at().sealExpired();
+        await engine.unlock("password");
+
+        await ticks(DEFAULT_SESSION_TTL_MS / SESSION_CLEANUP_INTERVAL_MS);
+        expect(engine.getState()).toBe(VaultState.UNLOCKED);
+        await ticks(1);
+        expect(engine.getState()).toBe(VaultState.SEALED);
+
+        held.release();
+        await expectVaultError(() => pending, ErrorCode.VAULT_LOCKED);
+      });
+
+      it("a lock by another process under a use in flight seals the engine at the next check: the call answers VAULT_LOCKED with its failed row", async () => {
+        const held = holdSeam("http");
+        const pending = quiet(use());
+        await Promise.race([held.entered(), pending]);
+
+        expect(await elsewhere().eraseSession()).toBe("erased");
+        await ticks(1);
+
+        expect(engine.getState()).toBe(VaultState.SEALED);
+        held.release();
+        await expectVaultError(() => pending, ErrorCode.VAULT_LOCKED);
+        await engine.unlock("password");
+        expect(useRows(secretId)).toStrictEqual([lockedRow("rest")]);
+      });
+
+      /** An entry of one of the engine's three other open sets, held until `end` lets it go as its use would. */
+      const OTHER_SETS: {
+        set: string;
+        needsSsh: boolean;
+        open: () => Promise<{ end: () => Promise<void> }>;
+      }[] = [
+        {
+          set: "a proxy lease left uncompleted",
+          needsSsh: false,
+          open: async () => {
+            const lease = await engine.resolveForProxy(HANDLE, PROXY_CALLER, TARGET);
+            return {
+              end: async () => {
+                lease.complete({ status: 200, sanitized: false });
+              },
+            };
+          },
+        },
+        {
+          set: "an sftp render",
+          needsSsh: false,
+          open: async () => {
+            const seal = (): void => undefined;
+            at().openRenders.add(seal);
+            return {
+              end: async () => {
+                at().openRenders.delete(seal);
+              },
+            };
+          },
+        },
+        {
+          set: "an ssh bootstrap",
+          needsSsh: true,
+          open: async () => {
+            await engine.setInjectionPolicy(HANDLE, {
+              command_allowlist: ["ssh"],
+              ssh_bootstrap: BLOCK,
+            });
+            const arrived = deferred<undefined>();
+            const gate = deferred<undefined>();
+            at().sshBootstrap = {
+              refuseVaultHost: () => undefined,
+              refuseOldClient: () => Promise.resolve(),
+              run: async () => {
+                arrived.resolve(undefined);
+                await gate.promise;
+                return { kind: "refused", error: VaultError.sshPasswordRefused() };
+              },
+            };
+            const pending = quiet(engine.useSecret(HANDLE, BOOT, ALICE));
+            await Promise.race([arrived.promise, pending]);
+            return {
+              end: async () => {
+                gate.resolve(undefined);
+                await pending.catch(() => undefined);
+              },
+            };
+          },
+        },
+      ];
+
+      describe.each(OTHER_SETS)("$set", ({ needsSsh, open }) => {
+        // The bootstrap's judgement resolves `ssh` on its command allowlist: without one on PATH it skips.
+        it.skipIf(needsSsh && SSH_ON_PATH === null)(
+          "held past the session file's expiry on a single engine: the check slides the session for it, and the engine serves",
+          async () => {
+            const held = await open();
+
+            await ticks(DEFAULT_SESSION_TTL_MS / SESSION_CLEANUP_INTERVAL_MS + 2);
+
+            expect(engine.getState()).toBe(VaultState.UNLOCKED);
+            await held.end();
+          },
+        );
+
+        it.skipIf(needsSsh && SSH_ON_PATH === null)(
+          "sealed by a wipe and held across a re-unlock: it neither slides the new session nor holds off its seal, and the first check past the new session's own copy seals it",
+          async () => {
+            const held = await open();
+            at().sealExpired();
+            await engine.unlock("password");
+
+            await ticks(DEFAULT_SESSION_TTL_MS / SESSION_CLEANUP_INTERVAL_MS);
+            expect(engine.getState()).toBe(VaultState.UNLOCKED);
+            await ticks(1);
+            expect(engine.getState()).toBe(VaultState.SEALED);
+            await held.end();
+          },
+        );
+      });
+    });
 
     describe("an MCP use", () => {
       let mcpId: string;

@@ -1,15 +1,33 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { connect as tlsConnect } from "node:tls";
+import type { TLSSocket } from "node:tls";
+import type { MockInstance } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
+import { handedOut, resetHandedOut } from "../../__fixtures__/plaintext-recorder.js";
+import { writesCalledBack } from "../__fixtures__/socket-writes.js";
 import { ImapClient } from "./imap-client.js";
+import { createPinnedLookup } from "../http-injector.js";
 import type { ImapConnectOptions } from "./imap-client.js";
 import { getFixtureCaPem, FIXTURE_HOST, startFakeImap } from "./__fixtures__/fake-imap-server.js";
 import type { FakeImap, ImapScript } from "./__fixtures__/fake-imap-server.js";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
+
+vi.mock("../../crypto/plaintext.js", async (importOriginal) =>
+  (await import("../../__fixtures__/plaintext-recorder.js")).plaintextRecorder(importOriginal),
+);
+
+vi.mock("node:tls", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:tls")>();
+  return { ...actual, connect: vi.fn(actual.connect) };
+});
 
 const servers: FakeImap[] = [];
 const clients: ImapClient[] = [];
 const LOGIN_PASSWORD = "hunter2secret";
 const ACCESS_TOKEN = "tok-abc-123";
+const LITERAL_PASSWORD = 'pa"ss-w\u00f6rd';
+const XOAUTH2_USER = "user@x.test";
+const LARGE_MAILBOX = "a mailbox name well past what one socket write takes ".repeat(160 * 1024);
 
 async function fake(script: ImapScript): Promise<FakeImap> {
   const srv = await startFakeImap(script);
@@ -22,6 +40,7 @@ function optsFor(srv: FakeImap, overrides: Partial<ImapConnectOptions> = {}): Im
     host: FIXTURE_HOST,
     port: srv.port,
     address: "127.0.0.1",
+    lookup: createPinnedLookup(new Map()),
     auth: { kind: "password", username: "u", password: "hunter2secret" },
     timeoutMs: 5_000,
     tls: { ca: getFixtureCaPem() },
@@ -41,6 +60,7 @@ async function connect(
 afterEach(async () => {
   await Promise.all(clients.splice(0).map((c) => c.logout().catch(() => undefined)));
   await Promise.all(servers.splice(0).map((s) => s.close()));
+  resetHandedOut();
 });
 
 /** An ENVELOPE of `depth` nested lists, every 4096 parens broken by a one-byte
@@ -231,5 +251,128 @@ describe("ImapClient — capped-output discipline and failures", () => {
     });
     const beyond = await connect(pastBound);
     await expectVaultError(() => beyond.fetch([3], "envelope"), ErrorCode.IMAP_OPERATION_FAILED);
+  });
+});
+
+describe("ImapClient — the login line reaches the server as written", () => {
+  it("a quoted LOGIN: the session's bytes on the server, byte for byte", async () => {
+    const srv = await fake({});
+    await connect(srv);
+
+    const expected = `A1 CAPABILITY\r\nA2 LOGIN "u" "${LOGIN_PASSWORD}"\r\nA3 CAPABILITY\r\n`;
+    expect(srv.raw().toString("hex")).toBe(Buffer.from(expected, "latin1").toString("hex"));
+  });
+
+  it("a LOGIN whose password holds a quote and a letter beyond ASCII goes as a UTF-8 literal and its line end, byte for byte", async () => {
+    const srv = await fake({});
+    await connect(srv, { auth: { kind: "password", username: "u", password: LITERAL_PASSWORD } });
+
+    const password = Buffer.from(LITERAL_PASSWORD, "utf8");
+    const expected = Buffer.concat([
+      Buffer.from(`A1 CAPABILITY\r\nA2 LOGIN "u" {${password.length}}\r\n`, "latin1"),
+      password,
+      Buffer.from("\r\nA3 CAPABILITY\r\n", "latin1"),
+    ]);
+    expect(srv.raw().toString("hex")).toBe(expected.toString("hex"));
+    const login = srv.commands().find((command) => command.name === "LOGIN");
+    expect(login?.literals.map((literal) => literal.toString("hex"))).toEqual([
+      password.toString("hex"),
+    ]);
+  });
+});
+
+describe("ImapClient — every line and literal goes out from a buffer of the client's own, zero once the call settles", () => {
+  let from: MockInstance<typeof Buffer.from>;
+
+  beforeEach(() => {
+    resetHandedOut();
+    from = vi.spyOn(Buffer, "from");
+  });
+
+  afterEach(() => {
+    from.mockRestore();
+  });
+
+  /** The calls of the spy that took a password, the token or a text that holds one of them. */
+  function credentialCopies(): unknown[][] {
+    return (from.mock.calls as unknown[][]).filter(
+      (args) =>
+        typeof args[0] === "string" &&
+        [LOGIN_PASSWORD, LITERAL_PASSWORD, ACCESS_TOKEN].some((needle) =>
+          (args[0] as string).includes(needle),
+        ),
+    );
+  }
+
+  it.each([
+    {
+      login: "a quoted LOGIN",
+      capabilities: ["IMAP4rev1"],
+      auth: { kind: "password", username: "u", password: LOGIN_PASSWORD },
+    },
+    {
+      login: "a literal LOGIN",
+      capabilities: ["IMAP4rev1"],
+      auth: { kind: "password", username: "u", password: LITERAL_PASSWORD },
+    },
+    {
+      login: "AUTHENTICATE XOAUTH2",
+      capabilities: ["IMAP4rev1", "AUTH=XOAUTH2"],
+      auth: { kind: "xoauth2", username: XOAUTH2_USER, accessToken: ACCESS_TOKEN },
+    },
+  ] satisfies { login: string; capabilities: string[]; auth: ImapConnectOptions["auth"] }[])(
+    "$login",
+    async ({ capabilities, auth }) => {
+      const srv = await fake({ capabilities });
+      const client = await ImapClient.connect(optsFor(srv, { auth }));
+      await client.logout();
+      await new Promise((resolve) => setImmediate(resolve));
+
+      const handed = handedOut();
+      expect(handed.length).toBeGreaterThan(3);
+      expect(handed.map(allZero)).toEqual(handed.map(() => true));
+      expect(credentialCopies()).toHaveLength(0);
+    },
+  );
+
+  it("a LOGIN whose literal the server refuses: the literal never written is zero too", async () => {
+    const srv = await fake({ refuseLiterals: true });
+
+    await expectVaultError(
+      () =>
+        ImapClient.connect(
+          optsFor(srv, { auth: { kind: "password", username: "u", password: LITERAL_PASSWORD } }),
+        ),
+      ErrorCode.IMAP_OPERATION_FAILED,
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const handed = handedOut();
+    expect(handed.map((bytes) => bytes.length)).toContain(Buffer.byteLength(LITERAL_PASSWORD));
+    expect(handed.map(allZero)).toEqual(handed.map(() => true));
+    expect(srv.commands().map((command) => command.name)).toEqual(["CAPABILITY"]);
+  });
+});
+
+describe("ImapClient — writes still pending when the connection is reset are zeroed in their callbacks", () => {
+  it("a SELECT whose literal the server resets on its first bytes: the literal and the line end queued behind it, every buffer zero once node has called back the writes it held", async () => {
+    const srv = await fake({ resetInLiteral: true });
+    const client = await connect(srv);
+    const socket = vi.mocked(tlsConnect).mock.results.at(-1)?.value as TLSSocket;
+    resetHandedOut();
+
+    await expectVaultError(
+      () => client.select(LARGE_MAILBOX, false),
+      ErrorCode.IMAP_OPERATION_FAILED,
+    );
+    expect(await writesCalledBack(socket)).toBe(true);
+
+    const handed = handedOut();
+    expect(handed.map((bytes) => bytes.length)).toEqual([
+      LARGE_MAILBOX.length,
+      `A4 SELECT {${LARGE_MAILBOX.length}}\r\n`.length,
+      "\r\n".length,
+    ]);
+    expect(handed.map(allZero)).toEqual([true, true, true]);
   });
 });

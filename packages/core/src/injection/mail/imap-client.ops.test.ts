@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
 import { ImapClient } from "./imap-client.js";
+import { createPinnedLookup } from "../http-injector.js";
 import type { ImapConnectOptions } from "./imap-client.js";
 import { getFixtureCaPem, FIXTURE_HOST, startFakeImap } from "./__fixtures__/fake-imap-server.js";
 import type { FakeImap, ImapScript } from "./__fixtures__/fake-imap-server.js";
@@ -20,6 +21,7 @@ function optsFor(srv: FakeImap, overrides: Partial<ImapConnectOptions> = {}): Im
     host: FIXTURE_HOST,
     port: srv.port,
     address: "127.0.0.1",
+    lookup: createPinnedLookup(new Map()),
     auth: { kind: "password", username: "u", password: "hunter2secret" },
     timeoutMs: 5_000,
     tls: { ca: getFixtureCaPem() },

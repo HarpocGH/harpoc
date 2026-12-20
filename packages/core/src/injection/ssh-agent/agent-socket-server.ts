@@ -11,7 +11,7 @@ import type {
   AgentSignRequest,
 } from "./agent-connection.js";
 import { prepareUnixSocketPath } from "./unix-socket.js";
-import { restrictWindowsPipeToAccount } from "../../session/owner-only.js";
+import { aclFailureReason, restrictWindowsPipeToAccount } from "../../session/owner-only.js";
 
 /**
  * The engine surface the agent socket uses — three members a `VaultEngine`
@@ -72,6 +72,17 @@ function bindRefusal(err: unknown, path: string): VaultError {
   }
   return VaultError.invalidInput(
     `${LABEL}: cannot listen on ${path} (${errnoOf(err) ?? "unknown error"})`,
+  );
+}
+
+/** A start row an engine other than `VaultEngine` failed, as a code (the egress proxy's form). */
+function unrecordedStart(err: unknown, path: string): VaultError {
+  if (err instanceof VaultError) return err;
+  const errno = errnoOf(err);
+  return new VaultError(
+    ErrorCode.INTERNAL_ERROR,
+    `${LABEL}: the start on ${path} could not be recorded (${errno ?? "unknown error"})`,
+    errno === undefined ? undefined : { errno },
   );
 }
 
@@ -148,10 +159,10 @@ export class AgentSocketServer {
     if (!posix && options.win32ConsumerSid !== undefined) {
       try {
         await restrictWindowsPipeToAccount(socketPath, options.win32ConsumerSid);
-      } catch {
+      } catch (err) {
         await instance.stop().catch(() => undefined);
         throw VaultError.invalidInput(
-          `${LABEL}: the access list of ${socketPath} could not be set to the consumer's account`,
+          `${LABEL}: the access list of ${socketPath} could not be set to the consumer's account (${aclFailureReason(err)})`,
         );
       }
     }
@@ -159,7 +170,7 @@ export class AgentSocketServer {
       engine.auditServerStart({ transport: "ssh-agent", tokenless: true, consumer });
     } catch (err) {
       await instance.stop().catch(() => undefined);
-      throw err;
+      throw unrecordedStart(err, socketPath);
     }
     instance.release(provider, idleTimeoutMs);
     return instance;

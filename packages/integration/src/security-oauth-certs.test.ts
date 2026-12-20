@@ -654,9 +654,19 @@ describe("OAuth and certificate security posture across the wired surfaces", () 
     }
 
     // The same two projections as an LLM receives them: check_secret_health is
-    // the one wired surface that serializes them.
+    // the one wired surface that serializes them, a certificate's subject left out.
     expect(health.oauth_refresh_needed).toEqual(oauthItems);
-    expect(health.certificates_nearing_renewal).toEqual(certItems);
+    expect(health.certificates_nearing_renewal).toEqual(
+      certItems.map((item) => ({
+        handle: item.handle,
+        name: item.name,
+        project: item.project,
+        not_after: item.not_after,
+        auto_renew: item.auto_renew,
+        renew_before_days: item.renew_before_days,
+        renewal_status: item.renewal_status,
+      })),
+    );
   });
 
   // The MCP client_credentials path completed on the real engine — the client

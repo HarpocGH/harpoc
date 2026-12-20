@@ -3,7 +3,10 @@ import type { Mock } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import type { DbConnectOptions } from "./db-adapters.js";
+import { createPinnedLookup } from "./http-injector.js";
 import { RedisAdapter } from "./redis-adapter.js";
+
+const LOOKUP = createPinnedLookup(new Map([["localhost", ["::1", "127.0.0.1"]]]));
 
 // node-redis's TLS socket options are spread straight into `tls.connect()`
 // (verified against @redis/client@6.2.1's compiled socket.js — no field
@@ -85,6 +88,7 @@ interface SocketConfig {
   connectTimeout?: number;
   socketTimeout?: number;
   reconnectStrategy?: false | number;
+  lookup?: unknown;
   rejectUnauthorized?: boolean;
   ca?: string;
   servername?: string;
@@ -108,6 +112,7 @@ function opts(overrides: Partial<DbConnectOptions> = {}): DbConnectOptions {
     database: "0",
     tls: {},
     timeoutMs: 1000,
+    lookup: LOOKUP,
     ...overrides,
   };
 }
@@ -143,6 +148,20 @@ afterEach(() => {
 });
 
 describe("RedisAdapter connection config (SSRF pinning + TLS identity)", () => {
+  it("hands the driver's socket the lookup it was handed, for the name localhost and an address alike, with TLS and without", async () => {
+    for (const [address, tls] of [
+      ["localhost", {}],
+      ["localhost", false],
+      ["203.0.113.9", {}],
+    ] as const) {
+      createClientCalls.length = 0;
+      await new RedisAdapter().execute(opts({ host: address, address, tls }), ["PING"]);
+      const cfg = createClientCalls[0] as RedisClientConfig;
+      expect(cfg.socket.host).toBe(address);
+      expect(cfg.socket.lookup).toBe(LOOKUP);
+    }
+  });
+
   it("dials the pinned address while binding TLS identity to the logical host", async () => {
     await new RedisAdapter().execute(opts(), ["PING"]);
     const cfg = createClientCalls[0] as RedisClientConfig;

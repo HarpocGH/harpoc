@@ -12,13 +12,21 @@ import {
   storeOf,
   useOutcomes,
 } from "./__fixtures__/engine-seams.js";
+import { decryptedAads, resetDecrypted } from "./__fixtures__/aes-gcm-recorder.js";
 import { internals as internalsOf } from "./__fixtures__/render-suite.js";
 import { ENTRY, keyPolicy } from "./injection/__fixtures__/render-entries.js";
 import { BLOCK, BOOT, KEY_A } from "./injection/__fixtures__/ssh-public-keys.js";
+import type { ImapClientLike } from "./injection/imap-injector.js";
+import { ImapInjector } from "./injection/imap-injector.js";
+import type { ImapConnectOptions } from "./injection/mail/imap-client.js";
 import { VaultEngine } from "./vault-engine.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
+);
+
+vi.mock("./crypto/aes-gcm.js", async (importOriginal) =>
+  (await import("./__fixtures__/aes-gcm-recorder.js")).aesGcmRecorder(importOriginal),
 );
 
 let tempDir: string;
@@ -61,6 +69,7 @@ interface EngineInternals {
   assertDockerIsolationAllowed: (...args: unknown[]) => void;
   httpInjector: { executeWithSecret: (...args: unknown[]) => Promise<unknown> };
   smtpInjector: { run: (...args: unknown[]) => Promise<unknown> };
+  imapInjector: ImapInjector;
   dockerExecutor: (...args: unknown[]) => Promise<unknown>;
 }
 
@@ -338,6 +347,193 @@ describe("useSecret — the action copied at the door", () => {
   });
 });
 
+type ConnectImap = (opts: ImapConnectOptions) => Promise<ImapClientLike>;
+
+/** An imap injector whose client is a spy that refuses every connect. */
+function spiedImapClient(): ReturnType<typeof vi.fn<ConnectImap>> {
+  const connectImap = vi.fn<ConnectImap>(() => Promise.reject(new Error("the client was reached")));
+  internals().imapInjector = new ImapInjector({ connectImap });
+  return connectImap;
+}
+
+const IMAP_SEARCH = {
+  type: "imap",
+  host: "imap.example.com",
+  mailbox: "INBOX",
+  operation: { kind: "search" },
+};
+const TO_EMPTY = "smtp to must name at least one recipient";
+const SECURITY = "smtp security must be tls or starttls";
+const MAILBOX = "imap mailbox must be a string of 1 to 255 characters";
+const PORT = "port must be an integer from 1 to 65535";
+const REFUSED_PORTS: ReadonlyArray<readonly [string, unknown]> = [
+  ['the string "5433"', "5433"],
+  ["0", 0],
+  ["65536", 65_536],
+  ["22.5", 22.5],
+  ["an object", { port: 993 }],
+];
+
+const MAIL_DOOR: ReadonlyArray<readonly [string, Record<string, unknown>, string]> = [
+  ["an smtp action without to", { ...SMTP_SEND, to: undefined }, TO_EMPTY],
+  ["an smtp to that is empty", { ...SMTP_SEND, to: [] }, TO_EMPTY],
+  [
+    "an smtp to that is empty beside a cc",
+    { ...SMTP_SEND, to: [], cc: ["cc@example.com"] },
+    TO_EMPTY,
+  ],
+  ["an smtp security of plain", { ...SMTP_SEND, security: "plain" }, SECURITY],
+  ["an smtp security that is a number", { ...SMTP_SEND, security: 5 }, SECURITY],
+  ["an imap mailbox that is empty", { ...IMAP_SEARCH, mailbox: "" }, MAILBOX],
+  ["an imap mailbox of 256 characters", { ...IMAP_SEARCH, mailbox: "m".repeat(256) }, MAILBOX],
+  ["an imap mailbox that is a number", { ...IMAP_SEARCH, mailbox: 5 }, MAILBOX],
+  ...REFUSED_PORTS.flatMap(([label, port]) => [
+    [`an smtp port that is ${label}`, { ...SMTP_SEND, port }, PORT] as const,
+    [`an imap port that is ${label}`, { ...IMAP_SEARCH, port }, PORT] as const,
+  ]),
+];
+
+describe("useSecret — the mail door", () => {
+  beforeEach(async () => {
+    await initWithSecret("mail", "ops@example.com:mailpass");
+  });
+
+  it.each(MAIL_DOOR)(
+    "%s is refused INVALID_INPUT in its words before the handle is read: no row, nothing decrypted",
+    async (_label, action, text) => {
+      const resolveHandle = vi.spyOn(internals().secretManager, "resolveHandle");
+      try {
+        const before = nonReadAuditCount(engine);
+        resetDecrypted();
+        const err = await expectVaultError(
+          () => engine.useSecret("secret://mail", unparsed(action)),
+          ErrorCode.INVALID_INPUT,
+        );
+        expect(err.message).toBe(text);
+        expect(decryptedAads()).toEqual([]);
+        expect(nonReadAuditCount(engine)).toBe(before);
+        expect(resolveHandle).toHaveBeenCalledTimes(0);
+      } finally {
+        resolveHandle.mockRestore();
+      }
+    },
+  );
+
+  it("a null port is not sent: it passes the door, is decrypted and reaches its context's own refusal", async () => {
+    const getSecretValue = vi.spyOn(internals().secretManager, "getSecretValue");
+    try {
+      resetDecrypted();
+      await expectVaultError(
+        () => engine.useSecret("secret://mail", unparsed({ ...SMTP_SEND, port: null })),
+        ErrorCode.HOST_NOT_ALLOWED,
+      );
+      expect(getSecretValue).toHaveBeenCalledTimes(1);
+      expect(decryptedAads().length).toBeGreaterThan(0);
+    } finally {
+      getSecretValue.mockRestore();
+    }
+  });
+});
+
+const OPERATION_REFUSALS: ReadonlyArray<readonly [string, Record<string, unknown>, string]> = [
+  [
+    "a search whose since is a date Date reads",
+    { kind: "search", since: "1 Aug 2026" },
+    "imap operation since must be a date written YYYY-MM-DD",
+  ],
+  [
+    "a search whose unseen is a string",
+    { kind: "search", unseen: "yes" },
+    "imap operation unseen must be a boolean",
+  ],
+  [
+    "a fetch with 101 uids",
+    { kind: "fetch", uids: Array.from({ length: 101 }, (_, i) => i + 1), parts: "envelope" },
+    "imap operation uids must be an array of 1 to 100 positive integers",
+  ],
+  [
+    "a fetch whose parts are unknown",
+    { kind: "fetch", uids: [1], parts: "body" },
+    "imap operation parts must be envelope, headers, text or full",
+  ],
+  [
+    "a store adding \\Draft",
+    { kind: "store", uids: [1], add_flags: ["\\Draft"] },
+    "imap operation add_flags and remove_flags must be arrays of \\Seen, \\Flagged, \\Answered and \\Deleted",
+  ],
+  [
+    "a move whose target_mailbox has 256 characters",
+    { kind: "move", uids: [1], target_mailbox: "a".repeat(256) },
+    "imap operation target_mailbox must be a string of 1 to 255 characters",
+  ],
+];
+
+/** An imap action the mail secret's policy admits, so that a use past the guard reaches the client. */
+const IMAP_ADMITTED = { ...IMAP_SEARCH, host: "127.0.0.1" };
+
+describe("useSecret — an imap operation's field its kind's schema refuses", () => {
+  beforeEach(async () => {
+    await initWithSecret("mail", "ops@example.com:mailpass");
+    await engine.setInjectionPolicy("secret://mail", { host_allowlist: ["127.0.0.1:993"] });
+  });
+
+  it.each(OPERATION_REFUSALS)(
+    "%s is refused INVALID_INPUT in its field's words before the decrypt, with one failed row, and never reaches the client",
+    async (_label, operation, text) => {
+      const connectImap = spiedImapClient();
+      const getSecretValue = vi.spyOn(internals().secretManager, "getSecretValue");
+      try {
+        let thrown: unknown;
+        try {
+          await engine.useSecret("secret://mail", unparsed({ ...IMAP_ADMITTED, operation }));
+        } catch (err) {
+          thrown = err;
+        }
+        expect(connectImap).toHaveBeenCalledTimes(0);
+        expect(getSecretValue).toHaveBeenCalledTimes(0);
+        expect(thrown).toBeInstanceOf(VaultError);
+        expect((thrown as VaultError).code).toBe(ErrorCode.INVALID_INPUT);
+        expect((thrown as VaultError).message).toBe(text);
+        expect(useOutcomes(engine)).toStrictEqual([
+          {
+            detail: {
+              context: "imap",
+              host: "127.0.0.1",
+              port: 993,
+              mailbox: "INBOX",
+              operation: operation.kind,
+              uid_count: 0,
+              error: ErrorCode.INVALID_INPUT,
+            },
+            success: false,
+          },
+        ]);
+      } finally {
+        getSecretValue.mockRestore();
+      }
+    },
+  );
+
+  it("a well-formed operation passes the guard, is decrypted and reaches the client once", async () => {
+    const connectImap = spiedImapClient();
+    const getSecretValue = vi.spyOn(internals().secretManager, "getSecretValue");
+    try {
+      await expectVaultError(
+        () =>
+          engine.useSecret(
+            "secret://mail",
+            unparsed({ ...IMAP_ADMITTED, operation: { kind: "fetch", uids: [1], parts: "full" } }),
+          ),
+        ErrorCode.INTERNAL_ERROR,
+      );
+      expect(getSecretValue).toHaveBeenCalledTimes(1);
+      expect(connectImap).toHaveBeenCalledTimes(1);
+    } finally {
+      getSecretValue.mockRestore();
+    }
+  });
+});
+
 const IMAP = {
   type: "imap",
   host: "imap.example.com",
@@ -366,6 +562,7 @@ describe("useSecret — an imap operation the vault cannot serve", () => {
       expect(rows[0]?.detail).toStrictEqual({
         context: "imap",
         host: "imap.example.com",
+        port: 993,
         mailbox: "INBOX",
         uid_count: 0,
         error: ErrorCode.INVALID_INPUT,
@@ -389,6 +586,7 @@ describe("useSecret — an imap operation the vault cannot serve", () => {
       expect(useOutcomes(engine)[0]?.detail).toStrictEqual({
         context: "imap",
         host: "imap.example.com",
+        port: 993,
         mailbox: "INBOX",
         operation: "delete",
         uid_count: 0,
@@ -426,9 +624,9 @@ describe("useSecret — the STARTTLS refusal of a malformed smtp action", () => 
     await engine.setConnectionConfig("secret://mail", { mail: { tls: false } });
   });
 
-  it("is refused with one failed row whatever the attachments look like, and without recipients", async () => {
+  it("is refused with one failed row whatever the attachments look like", async () => {
     const shapes = [
-      {},
+      { to: ["dev@example.com"] },
       { to: ["dev@example.com"], attachments: "x" },
       { to: ["dev@example.com"], attachments: [null] },
     ];
@@ -489,6 +687,7 @@ describe("useSecret — the STARTTLS refusal of a malformed smtp action", () => 
     expect(useOutcomes(engine)[0]?.detail).toStrictEqual({
       context: "smtp",
       host: "smtp.example.com",
+      port: 587,
       from: "ops@example.com",
       recipients: ["dev@example.com"],
       attachment_paths: ["/tmp/a.txt"],

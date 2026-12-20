@@ -39,6 +39,10 @@ describe("web-ui posture", () => {
     expect(readFileSync(ENTRY_HTML, "utf-8")).toContain("<script");
   });
 
+  it("names an empty data: icon in the entry HTML, so the browser asks the server for no /favicon.ico", () => {
+    expect(readFileSync(ENTRY_HTML, "utf-8")).toContain('<link rel="icon" href="data:," />');
+  });
+
   it("never touches localStorage (token lives in sessionStorage only)", () => {
     for (const file of sources) {
       expect(readFileSync(file, "utf-8"), file).not.toContain("localStorage");

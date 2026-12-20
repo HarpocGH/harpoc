@@ -21,6 +21,7 @@ import {
   MAX_WS_COLLECT_MESSAGES,
   MAX_WS_COLLECT_WINDOW_MS,
 } from "./constants.js";
+import { MAX_DATE_MILLIS } from "./date-millis.js";
 import { isDecimalInteger } from "./decimal-integer.js";
 import { isValidHandle } from "./handle.js";
 import { isLoopbackSshHost, LOOPBACK_URL_HOSTS } from "./host-allowlist.js";
@@ -158,7 +159,7 @@ export const createSecretInputSchema = z.strictObject({
   type: secretTypeSchema,
   project: namePattern.optional(),
   value: z.base64().optional(),
-  expires_at: z.number().int().positive().optional(),
+  expires_at: z.number().int().positive().max(MAX_DATE_MILLIS).optional(),
 });
 
 /**
@@ -1568,7 +1569,7 @@ export const accessPolicyInputSchema = z
     principal_type: principalTypeSchema,
     principal_id: z.string().min(1),
     permissions: z.array(permissionSchema).min(1),
-    expires_at: z.number().int().positive().optional(),
+    expires_at: z.number().int().positive().max(MAX_DATE_MILLIS).optional(),
   })
   .superRefine((data, ctx) => {
     if (data.principal_type === "agent" && !agentNameSchema.safeParse(data.principal_id).success) {
@@ -1612,7 +1613,7 @@ export const updateAgentInputSchema = z.strictObject({
  */
 export const setAgentPermissionsInputSchema = z.strictObject({
   permissions: z.array(permissionSchema),
-  expires_at: z.number().int().positive().optional(),
+  expires_at: z.number().int().positive().max(MAX_DATE_MILLIS).optional(),
 });
 
 export const listAgentsQuerySchema = z.object({

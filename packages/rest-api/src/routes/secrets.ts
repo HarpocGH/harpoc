@@ -9,7 +9,7 @@ import {
   setInjectionPolicyRequestSchema,
   useSecretBodySchema,
 } from "@harpoc/shared";
-import { InjectionGuard, sanitizeUseSecretResult, wipeBuffer } from "@harpoc/core";
+import { InjectionGuard, ownBytes, sanitizeUseSecretResult, wipeBuffer } from "@harpoc/core";
 import type { HarpocEnv } from "../types.js";
 import {
   checkScope,
@@ -68,20 +68,23 @@ export function createSecretRoutes(): Hono<HarpocEnv> {
 
     checkScope(c, "create", parsed.data.project, parsed.data.name);
 
-    const result = await engine.createSecret(
-      {
-        name: parsed.data.name,
-        type: parsed.data.type,
-        project: parsed.data.project,
-        value: parsed.data.value
-          ? new Uint8Array(Buffer.from(parsed.data.value, "base64"))
-          : undefined,
-        expiresAt: parsed.data.expires_at,
-      },
-      callerOf(c),
-    );
+    const value = parsed.data.value ? ownBytes(parsed.data.value, "base64") : undefined;
+    try {
+      const result = await engine.createSecret(
+        {
+          name: parsed.data.name,
+          type: parsed.data.type,
+          project: parsed.data.project,
+          value,
+          expiresAt: parsed.data.expires_at,
+        },
+        callerOf(c),
+      );
 
-    return c.json({ data: result }, 201);
+      return c.json({ data: result }, 201);
+    } finally {
+      if (value !== undefined) wipeBuffer(value);
+    }
   });
 
   // Get secret info
@@ -155,8 +158,12 @@ export function createSecretRoutes(): Hono<HarpocEnv> {
 
     const handle = buildHandle(c.req.param("handle"));
     c.get("limiter").checkSecret(handle);
-    const newValue = new Uint8Array(Buffer.from(parsedBody.data.value, "base64"));
-    await engine.rotateSecret(handle, newValue, callerOf(c));
+    const newValue = ownBytes(parsedBody.data.value, "base64");
+    try {
+      await engine.rotateSecret(handle, newValue, callerOf(c));
+    } finally {
+      wipeBuffer(newValue);
+    }
 
     return c.json({ data: { rotated: true } });
   });

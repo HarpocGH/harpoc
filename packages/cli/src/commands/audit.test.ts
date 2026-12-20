@@ -40,6 +40,7 @@ import { expectAbsent } from "@harpoc/test-utils";
 import { loadUnlockedEngine } from "../utils/vault-loader.js";
 import { registerAuditCommand } from "./audit.js";
 import { buildCli, spyCli, tokenFixture, type CliSpies } from "../__fixtures__/cli-harness.js";
+import { ESCAPED_CLASS } from "../__fixtures__/escaped-class.js";
 
 const run = buildCli(registerAuditCommand, ["audit"]);
 
@@ -325,7 +326,8 @@ const ESCAPED_TEXT = "a\u001b[31mb\u202ec\nd";
 /**
  * Code points of every class `escapeForTerminal` escapes: the C0 and C1 controls, format
  * characters, the line and paragraph separators, space separators but the space, private-use and
- * unassigned code points, and two unpaired surrogates — no space, `=`, `"` or backslash.
+ * unassigned code points, default-ignorable code points, U+2800 and two unpaired surrogates — no
+ * space, `=`, `"` or backslash.
  */
 const EVERY_ESCAPED_CLASS =
   [
@@ -352,11 +354,14 @@ const EVERY_ESCAPED_CLASS =
     0xf0000,
     0x2065,
     0xfefe,
+    0x034f,
+    0x3164,
+    0xfe0f,
+    0x2800,
+    0xe0100,
   ]
     .map((code) => String.fromCodePoint(code))
     .join("") + "\ud800x\udc00";
-
-const TERMINAL_HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Cs}]|(?! )\p{Zs}/u;
 
 function eventWithDetail(
   detail: Record<string, unknown> | null,
@@ -492,7 +497,7 @@ describe("audit --detail", () => {
 
       const [cell = ""] = await detailOf({ v: value });
 
-      expect(TERMINAL_HIDDEN.test(cell)).toBe(false);
+      expect(ESCAPED_CLASS.test(cell)).toBe(false);
       if (position !== "a bare value") expect(JSON.parse(cell.slice("v=".length))).toEqual(value);
     },
   );
@@ -517,13 +522,35 @@ describe("audit --detail", () => {
     expect(await detailOf({ operation: long })).toEqual([`operation=${long}`]);
   });
 
-  it("--json stays raw: the events as they are, no Detail cell", async () => {
+  it("--json prints the events as JSON, no Detail cell", async () => {
     const events = [eventWithDetail({ operation: "x error=NONE", name: "a\u001bb" })];
     mockEngine.queryAudit.mockReturnValue(events);
 
     await run(["--detail", "--json"]);
 
     expect(spies.logSpy.mock.calls).toEqual([[JSON.stringify(events, null, 2)]]);
+  });
+
+  it("--json writes a use's command through the JSON escape: no escaped class raw, the events parse back unchanged", async () => {
+    const command = "deploy\u001b[2K\u202e\u0085\u3164\u2800\ufe0f\nC:\\bin\\x \u0430";
+    const events = [
+      {
+        ...eventWithDetail({ handle: "secret://k", context: "process", command, error: "X" }),
+        event_type: "secret.use",
+        success: false,
+      },
+    ];
+    mockEngine.queryAudit.mockReturnValue(events);
+
+    await run(["--json"]);
+
+    const [printed = ""] = spies.logSpy.mock.calls.map(([line]) => String(line));
+    expect(spies.logSpy.mock.calls).toHaveLength(1);
+    expect(ESCAPED_CLASS.test(printed.replaceAll("\n", ""))).toBe(false);
+    expect(printed).toContain(
+      '"command": "deploy\\u001b[2K\\u202e\\u0085\\u3164\\u2800\\ufe0f\\nC:\\\\bin\\\\x \u0430"',
+    );
+    expect(JSON.parse(printed)).toStrictEqual(events);
   });
 });
 

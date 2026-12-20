@@ -4,7 +4,9 @@ import {
   assertBindAllowed,
   buildAllowedHostSet,
   checkRequestHost,
+  isLoopbackAddress,
   isLoopbackBindHost,
+  isLoopbackName,
   isLoopbackSshHost,
   isPlainUpstreamHost,
   LOOPBACK_BIND_HOSTS,
@@ -62,6 +64,77 @@ describe("isLoopbackSshHost: the vault host's own loopback forms", () => {
     "localhost.example",
   ])("%j is not", (host) => {
     expect(isLoopbackSshHost(host)).toBe(false);
+  });
+});
+
+describe("isLoopbackAddress: an address the system answers, judged loopback", () => {
+  it.each([
+    "127.0.0.1",
+    "127.255.0.1",
+    "127.0.0.0",
+    "127.255.255.255",
+    "::1",
+    "0:0:0:0:0:0:0:1",
+    "0000::0001",
+    "::ffff:127.0.0.1",
+    "::FFFF:127.1.2.3",
+    "::ffff:7f00:1",
+    "0:0:0:0:0:ffff:7fff:ffff",
+  ])("%j is loopback", (address) => {
+    expect(isLoopbackAddress(address)).toBe(true);
+  });
+
+  it.each([
+    "0.0.0.0",
+    "0.1.2.3",
+    "::",
+    "128.0.0.1",
+    "126.255.255.255",
+    "fe80::1",
+    "fe80::1%lo0",
+    "::1%lo0",
+    "::2",
+    "1::1",
+    "::127.0.0.1",
+    "::ffff:128.0.0.1",
+    "::ffff:8000:1",
+    "::fffe:127.0.0.1",
+    "203.0.113.7",
+    "10.0.0.1",
+    "[::1]",
+    "127.0.0.01",
+    "127.0.0.256",
+    "127.0.0",
+    "127.0.0.1.",
+    " 127.0.0.1",
+    "127.1",
+    "1:2:3:4:5:6:7:8:9",
+    ":::1",
+    "::1::",
+    "localhost",
+    "",
+  ])("%j is not", (address) => {
+    expect(isLoopbackAddress(address)).toBe(false);
+  });
+});
+
+describe("isLoopbackName: the name `localhost`, which the system resolves", () => {
+  it.each(["localhost", "LOCALHOST", "LocalHost"])("%j is the name", (host) => {
+    expect(isLoopbackName(host)).toBe(true);
+  });
+
+  it.each([
+    "localhost.",
+    "foo.localhost",
+    "localhost.localdomain",
+    "localhost-1",
+    " localhost",
+    "127.0.0.1",
+    "::1",
+    "[::1]",
+    "",
+  ])("%j is not", (host) => {
+    expect(isLoopbackName(host)).toBe(false);
   });
 });
 

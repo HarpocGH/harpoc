@@ -9,6 +9,11 @@ import {
   formatHandle,
   parseHandle,
 } from "@harpoc/shared";
+import {
+  modelAuditDetail,
+  modelCertificateStatus,
+  modelNearingCertificate,
+} from "./audit-detail.js";
 import { readLaunchTokenFile } from "./cli-options.js";
 import { netted } from "./handler-net.js";
 import { decodeHandlePath } from "./resources/secrets.js";
@@ -210,9 +215,10 @@ export function createBridgeServer(options: CreateBridgeServerOptions): McpServe
         oauth_refresh_needed: args.handle
           ? report.oauth_refresh_needed.filter((i) => i.handle === args.handle)
           : report.oauth_refresh_needed,
-        certificates_nearing_renewal: args.handle
+        certificates_nearing_renewal: (args.handle
           ? report.certificates_nearing_renewal.filter((i) => i.handle === args.handle)
-          : report.certificates_nearing_renewal,
+          : report.certificates_nearing_renewal
+        ).map(modelNearingCertificate),
       });
     },
   );
@@ -230,7 +236,9 @@ export function createBridgeServer(options: CreateBridgeServerOptions): McpServe
 
   server.registerTool(RENEW_CERTIFICATE_TOOL.name, RENEW_CERTIFICATE_TOOL.config, async (args) => {
     parseHandle(args.handle);
-    return text(await forward((client) => client.renewCertificate(args.handle)));
+    return text(
+      modelCertificateStatus(await forward((client) => client.renewCertificate(args.handle))),
+    );
   });
 
   server.registerResource(
@@ -336,7 +344,7 @@ export function createBridgeServer(options: CreateBridgeServerOptions): McpServe
           principal_type: e.principal_type,
           principal_id: e.principal_id,
           success: e.success,
-          detail: e.detail,
+          detail: modelAuditDetail(e),
         })),
       );
     },

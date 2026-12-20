@@ -28,7 +28,12 @@ import { VaultEngine } from "./vault-engine.js";
 import type { ProxyTarget } from "./vault-engine.js";
 import { pinnedPost } from "./injection/pinned-post.js";
 import { decryptedFor, resetDecrypted } from "./__fixtures__/aes-gcm-recorder.js";
-import { registerAgents, registryOf } from "./__fixtures__/engine-seams.js";
+import {
+  TIMES_NO_DATE_HOLDS,
+  dateMillisRefusal,
+  registerAgents,
+  registryOf,
+} from "./__fixtures__/engine-seams.js";
 import { quiet } from "./__fixtures__/render-suite.js";
 
 const BEARER_ACCESS_TOKEN = "bearer-token-value";
@@ -488,6 +493,25 @@ describe("completeOAuthFlow", () => {
     expect(events.length).toBe(1);
     expect(events[0]?.detail).toMatchObject({ has_refresh_token: true });
   });
+
+  it.each(TIMES_NO_DATE_HOLDS)(
+    "refuses an expiresAt of %s INVALID_INPUT after its state tests: one failed oauth.callback row, the secret pending with no token",
+    async (_kind, expiresAt) => {
+      const err = await expectVaultError(
+        () =>
+          engine.completeOAuthFlow(secretId, BEARER_ACCESS_TOKEN, undefined, expiresAt as number),
+        ErrorCode.INVALID_INPUT,
+      );
+      expect(err.message).toBe(dateMillisRefusal("expiresAt"));
+
+      const rows = engine.queryAudit({ eventType: AuditEventType.OAUTH_CALLBACK });
+      expect(rows.map(({ success, detail }) => ({ success, detail }))).toEqual([
+        { success: false, detail: { status: "pending", error: ErrorCode.INVALID_INPUT } },
+      ]);
+      expect((await engine.getSecretInfo("secret://flow-test")).status).toBe("pending");
+      expect(engine.getOAuthTokenStatus(secretId).has_access_token).toBe(false);
+    },
+  );
 });
 
 // ---------------------------------------------------------------------------

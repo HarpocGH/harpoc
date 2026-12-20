@@ -2,6 +2,7 @@ import {
   closeSync,
   constants,
   existsSync,
+  fchmodSync,
   fstatSync,
   fsyncSync,
   lstatSync,
@@ -18,7 +19,7 @@ import {
   writeSync,
 } from "node:fs";
 import type { BigIntStats } from "node:fs";
-import { readFile, chmod, open } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { randomFillSync, randomUUID } from "node:crypto";
 import type { SessionFile, SessionKeyProtectionScheme } from "@harpoc/shared";
@@ -33,16 +34,23 @@ import {
   sessionFileSchema,
 } from "@harpoc/shared";
 import { wipeBuffer } from "../crypto/random.js";
-import { aclFailureText, restrictWindowsAclToOwner } from "./owner-only.js";
+import { aclFailureReason, restrictWindowsAclToOwner } from "./owner-only.js";
 import { chosenWithoutKeystore, createSessionKeyProtector } from "./session-key-protector.js";
 import type { SessionKeyProtector } from "./session-key-protector.js";
 
 const LOCK_OWNER_FILE = "owner";
-const ERASE_UNLINK_TRIES = 5;
-const ERASE_UNLINK_RETRY_MS = 100;
+const BUSY_TRIES = 5;
+const BUSY_RETRY_MS = 100;
+const MAX_SESSION_FILE_BYTES = 65_536;
 const NO_KEYSTORE_WARNING =
   'the session file was written with key_protection "none": no key store was found on this host';
 const SESSION_FILE_CHANGED = "the session file changed before its overwrite";
+const SESSION_FILE_OVER_BOUND = "the session file is over 64 KiB: not read, kept";
+const SESSION_FILE_LINKED =
+  "the session file has more than one link: unlinked without its overwrite; another link keeps its bytes";
+const COPY_LINKED =
+  "a temporary copy of the session file has more than one link: unlinked without its overwrite; another link keeps its bytes";
+const OVERWRITE_PIECE_BYTES = 65_536;
 const OVERWRITE_FLAGS =
   constants.O_RDWR | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 const READ_FLAGS = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
@@ -75,16 +83,19 @@ export interface SessionManagerOptions {
    */
   protector?: SessionKeyProtector;
   /**
-   * Invoked when the owner-only permission repair after a write failed — the
-   * POSIX chmod or the Windows icacls step; the file itself is created with
-   * mode 0o600 from the first instant — and when the session mutex could not
+   * Invoked when a write's owner-only permission step failed — the POSIX
+   * fchmod of its copy or the Windows icacls step after its rename; the copy
+   * is created with mode 0o600 from the first instant — and when the session mutex could not
    * be taken for a reason other than contention (an EACCES on the lock
    * directory, say), so the bounded wait proceeded without it, or the expiry
    * slide was skipped, rather than failing silently; also when an erase's
    * overwrite failed, or wrote nothing because the file it opened was not the
-   * one it checked, when a conditional erase kept the file, or left a write's
-   * temporary copy, because the lock was not acquired, or kept a file it could
-   * not read under `tellUnreadable`, and when a session file was written with
+   * one it checked, when an erase, a sweep, a failed write or a slide's drop of
+   * its copy has unlinked a file of more than one link unwritten, when a
+   * conditional erase kept the file, or left a write's temporary copy, because
+   * the lock was not acquired, or kept a file it could not read under
+   * `tellUnreadable`, when a reader met a file over `MAX_SESSION_FILE_BYTES` (once until
+   * a read within it), and when a session file was written with
    * `key_protection: "none"` because the factory found no key store. The error
    * message is self-descriptive; what the callback throws is dropped.
    * Default: silent — core never logs; interactive entry points (the CLI)
@@ -111,12 +122,17 @@ function isMissingFileError(err: unknown): boolean {
 }
 
 function failureReason(err: unknown): string {
-  return aclFailureText(err) ?? errnoOf(err) ?? "unknown error";
+  return aclFailureReason(err);
 }
 
 /** A reader's refusal of an entry that is neither a regular file nor a directory: a FIFO, a device. */
 function notRegularFile(): NodeJS.ErrnoException {
   return Object.assign(new Error("the session path holds no regular file"), { code: "EFTYPE" });
+}
+
+/** A write's own refusal, coded as node codes a failed call: a text over the bound, no name left for its copy. */
+function writeRefusal(code: "EFBIG" | "EEXIST"): NodeJS.ErrnoException {
+  return Object.assign(new Error("the session write was refused"), { code });
 }
 
 /** The stored session, or null where the text is no JSON or fails the schema. */
@@ -132,11 +148,13 @@ function parseStoredSession(raw: string): SessionFile | null {
 }
 
 const ERASE_FAILURE_CODES = new WeakMap<VaultError, string>();
+const READ_FAILURE_CODES = new WeakMap<VaultError, string>();
 
-function eraseFailure(err: unknown): VaultError {
-  const error = VaultError.sessionFileError(`Failed to erase session: ${failureReason(err)}`);
+/** `SESSION_FILE_ERROR` `<text>: <reason>`, its errno code kept in `codes` where node's list holds it. */
+function codedFailure(text: string, codes: WeakMap<VaultError, string>, err: unknown): VaultError {
+  const error = VaultError.sessionFileError(`${text}: ${failureReason(err)}`);
   const code = errnoOf(err);
-  if (code !== undefined) ERASE_FAILURE_CODES.set(error, code);
+  if (code !== undefined) codes.set(error, code);
   return error;
 }
 
@@ -149,24 +167,81 @@ export function eraseFailureCode(err: unknown): string | undefined {
 }
 
 /**
- * Overwrite the regular file at `path` over its length with random bytes and sync it, where the
- * entry it opens is the one `seen` describes (its `dev` and `ino`, as bigints: a win32 file id
- * read as a number can equal another's); else nothing is written and the answer is false.
+ * The errno code of the read that a reader's `SESSION_FILE_ERROR` names, where node's list holds
+ * it; undefined for any other error.
  */
-function overwriteInPlace(path: string, seen: BigIntStats): boolean {
+export function readFailureCode(err: unknown): string | undefined {
+  return err instanceof VaultError ? READ_FAILURE_CODES.get(err) : undefined;
+}
+
+/** What `overwriteInPlace` did: wrote the file, or nothing — it was not the file checked, or it has another link. */
+type Overwrite = "written" | "changed" | "linked";
+
+/**
+ * Overwrite the regular file at `path` over its length with random bytes, `OVERWRITE_PIECE_BYTES`
+ * at a time, and sync it, where the entry it opens is the one `seen` describes (its `dev` and
+ * `ino`, as bigints: a win32 file id read as a number can equal another's) and its handle counts
+ * one link; else nothing is written: `"changed"`, `"linked"`.
+ */
+function overwriteInPlace(path: string, seen: BigIntStats): Overwrite {
   const fd = openSync(path, OVERWRITE_FLAGS);
   try {
     const opened = fstatSync(fd, { bigint: true });
-    if (!opened.isFile() || opened.dev !== seen.dev || opened.ino !== seen.ino) return false;
+    if (!opened.isFile() || opened.dev !== seen.dev || opened.ino !== seen.ino) return "changed";
+    if (opened.nlink > 1n) return "linked";
     const size = Number(opened.size);
-    const noise = randomFillSync(Buffer.alloc(size));
-    let at = 0;
-    while (at < size) at += writeSync(fd, noise, at, size - at, at);
+    const noise = Buffer.alloc(Math.min(size, OVERWRITE_PIECE_BYTES));
+    for (let at = 0; at < size;) {
+      const length = Math.min(noise.length, size - at);
+      randomFillSync(noise, 0, length);
+      let done = 0;
+      while (done < length) done += writeSync(fd, noise, done, length - done, at + done);
+      at += length;
+    }
     fsyncSync(fd);
-    return true;
+    return "written";
   } finally {
     closeSync(fd);
   }
+}
+
+/**
+ * The `fstat` of a handle a write's exclusive create answered, where it is a regular file of one
+ * link whose `dev` and `ino` are those `lstat` reads at `path`; else null — on win32 the create
+ * follows a junction or a symbolic link whose target does not exist.
+ */
+function ownCopy(fd: number, path: string): BigIntStats | null {
+  const opened = fstatSync(fd, { bigint: true });
+  if (!opened.isFile() || opened.nlink !== 1n) return null;
+  const named = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  return named?.dev === opened.dev && named.ino === opened.ino ? opened : null;
+}
+
+/**
+ * Overwrite a copy a write made and filled, where it is still that file of one link, and answer
+ * what `overwriteInPlace` did; silent where it fails, as the sweep's.
+ */
+function overwriteCopy(path: string, seen: BigIntStats): Overwrite | "failed" {
+  try {
+    return overwriteInPlace(path, seen);
+  } catch {
+    return "failed";
+  }
+}
+
+/**
+ * A failed write's drop of a copy it made and has not renamed: overwritten, then unlinked; both
+ * best effort. Answers whether it unlinked the copy unwritten for a second link.
+ */
+function discardCopy(path: string, seen: BigIntStats): boolean {
+  const overwrite = overwriteCopy(path, seen);
+  try {
+    unlinkSync(path);
+  } catch {
+    /* the next holder of the lock sweeps it */
+    return false;
+  }
+  return overwrite === "linked";
 }
 
 /**
@@ -234,7 +309,8 @@ type SessionLockMode<T> =
  * Manages the session file at ~/.harpoc/session.json.
  *
  * - Atomic writes: write to .tmp, fsync, rename.
- * - Secure erase: overwrite with random bytes, fsync, unlink.
+ * - Secure erase: overwrite with random bytes, fsync, unlink; a file of more
+ *   than one link is unlinked unwritten, told once unlinked.
  * - Sliding window TTL with absolute ceiling.
  * - A `session.json.lock` directory beside the file serialises the slide, the
  *   fresh write and the erase across processes: `mkdir` is atomic
@@ -253,6 +329,8 @@ export class SessionManager {
   private readonly protectorTimeoutMs: number;
   private lastLockError: Error | null = null;
   private lastLockDirCode: string | undefined;
+  /** A file over `MAX_SESSION_FILE_BYTES` has been told; a read within the bound clears it. */
+  private overBoundTold = false;
 
   constructor(
     private readonly sessionPath: string,
@@ -375,24 +453,26 @@ export class SessionManager {
 
   /**
    * Read and validate the session file as stored on disk. Returns null if
-   * missing, expired, or corrupted. `session_key` is returned as stored — it
-   * may be keystore-wrapped (see `key_protection`); use readSession() for the
-   * raw key.
+   * missing, expired, corrupted or over `MAX_SESSION_FILE_BYTES`. `session_key` is
+   * returned as stored — it may be keystore-wrapped (see `key_protection`); use
+   * readSession() for the raw key.
    *
    * Throws `SESSION_FILE_ERROR` when the file exists but could not be read
-   * (EMFILE, EIO, EACCES, EBUSY, …). Only an ENOENT-class failure means the
-   * session is gone: both consumers treat null as proof of that and tear the
-   * engine down — a transient error used to seal a live vault, wipe the KEK
-   * and kill downstream children while the on-disk session was intact.
+   * (EMFILE, EIO, EACCES, EBUSY, …; `readFailureCode` reads its errno code). Only an
+   * ENOENT-class failure means the session is gone: both consumers treat null as
+   * proof of that and tear the engine down — a transient error used to seal a live
+   * vault, wipe the KEK and kill downstream children while the on-disk session was
+   * intact.
    */
   async readStoredSession(): Promise<SessionFile | null> {
-    let raw: string;
+    let raw: string | null;
     try {
       raw = await this.readSessionText();
     } catch (err) {
       if (isMissingFileError(err)) return null;
-      throw VaultError.sessionFileError(`Failed to read session: ${failureReason(err)}`);
+      throw codedFailure("Failed to read session", READ_FAILURE_CODES, err);
     }
+    if (raw === null) return null;
 
     const session = parseStoredSession(raw);
     if (!session) return null;
@@ -408,17 +488,40 @@ export class SessionManager {
   /**
    * The session file's text, read through a handle opened without waiting (`O_NONBLOCK` off
    * win32): an entry that is neither a regular file nor a directory, judged by `fstat`, is
-   * refused `EFTYPE` unread; a directory fails in the read.
+   * refused `EFTYPE` unread; a directory fails in the read. At most `MAX_SESSION_FILE_BYTES` and
+   * one byte are read, into a buffer zeroed after; a regular file whose `fstat` size or bytes
+   * read pass the bound is null, told to the warning seam once until a read within the bound.
    */
-  private async readSessionText(): Promise<string> {
+  private async readSessionText(): Promise<string | null> {
     const handle = await open(this.sessionPath, READ_FLAGS);
     try {
       const stats = await handle.stat();
       if (!stats.isFile() && !stats.isDirectory()) throw notRegularFile();
-      return await readFile(handle, "utf8");
+      if (stats.isFile() && stats.size > MAX_SESSION_FILE_BYTES) return this.overBound();
+      const bytes = Buffer.alloc(MAX_SESSION_FILE_BYTES + 1);
+      try {
+        let length = 0;
+        while (length < bytes.length) {
+          const { bytesRead } = await handle.read(bytes, length, bytes.length - length, length);
+          if (bytesRead === 0) break;
+          length += bytesRead;
+        }
+        if (length > MAX_SESSION_FILE_BYTES) return this.overBound();
+        this.overBoundTold = false;
+        return bytes.toString("utf8", 0, length);
+      } finally {
+        wipeBuffer(bytes);
+      }
     } finally {
       await handle.close();
     }
+  }
+
+  /** A file over the bound reads as none: told once until a read within the bound. */
+  private overBound(): null {
+    if (!this.overBoundTold) this.report(new Error(SESSION_FILE_OVER_BOUND));
+    this.overBoundTold = true;
+    return null;
   }
 
   /**
@@ -485,7 +588,9 @@ export class SessionManager {
    * Erase whatever is at the session path. Nothing there and no write's
    * temporary copy, a regular file, beside it is `"absent"` before the session
    * lock; under it (its acquisition sweeps the copies) a link is unlinked, a
-   * regular file overwritten in place over its length, synced and unlinked. Throws
+   * regular file overwritten in place over its length, synced and unlinked — one
+   * of more than one link unlinked unwritten, the warning seam told once the
+   * unlink succeeded. Throws
    * `SESSION_FILE_ERROR` (`eraseFailureCode` reads its errno code) where the
    * unlink failed.
    */
@@ -542,7 +647,7 @@ export class SessionManager {
     test: SessionEraseTest,
     tellUnreadable: boolean,
   ): Promise<"absent" | "kept" | "candidate"> {
-    let raw: string;
+    let raw: string | null;
     try {
       raw = await this.readSessionText();
     } catch (err) {
@@ -554,7 +659,7 @@ export class SessionManager {
       }
       return "kept";
     }
-    const session = parseStoredSession(raw);
+    const session = raw === null ? null : parseStoredSession(raw);
     if (!session) return "kept";
     if (test.expired && Date.now() <= session.expires_at) return "kept";
     if (test.sessionIds && !test.sessionIds.includes(session.session_id)) return "kept";
@@ -571,10 +676,13 @@ export class SessionManager {
   }
 
   private async eraseUnderLock(): Promise<SessionEraseOutcome> {
+    let linked = false;
     try {
       const stats = lstatSync(this.sessionPath, { bigint: true });
-      if (stats.isFile() && !overwriteInPlace(this.sessionPath, stats)) {
-        this.report(new Error(SESSION_FILE_CHANGED));
+      if (stats.isFile()) {
+        const overwrite = overwriteInPlace(this.sessionPath, stats);
+        if (overwrite === "changed") this.report(new Error(SESSION_FILE_CHANGED));
+        linked = overwrite === "linked";
       }
     } catch (err) {
       if (isMissingFileError(err)) return "absent";
@@ -582,7 +690,9 @@ export class SessionManager {
         new Error(`failed to overwrite the session file before its erase (${failureReason(err)})`),
       );
     }
-    return this.unlinkSessionFile();
+    const outcome = await this.unlinkSessionFile();
+    if (linked && outcome === "erased") this.report(new Error(SESSION_FILE_LINKED));
+    return outcome;
   }
 
   private async unlinkSessionFile(): Promise<SessionEraseOutcome> {
@@ -593,84 +703,128 @@ export class SessionManager {
       } catch (err) {
         if (isMissingFileError(err)) return "absent";
         const code = errnoOf(err);
-        if (attempt >= ERASE_UNLINK_TRIES || (code !== "EBUSY" && code !== "EPERM")) {
-          throw eraseFailure(err);
+        if (attempt >= BUSY_TRIES || (code !== "EBUSY" && code !== "EPERM")) {
+          throw codedFailure("Failed to erase session", ERASE_FAILURE_CODES, err);
         }
       }
-      await sleep(ERASE_UNLINK_RETRY_MS);
+      await sleep(BUSY_RETRY_MS);
     }
   }
 
   /**
-   * Write the session file exactly as given, atomically. The temp file is
-   * created with mode 0o600 (POSIX: applied at creation and preserved by the
-   * rename, so the raw session key is never readable by other users at any
-   * instant — the trailing chmod is only a repair, and its failure fires the
-   * permission-repair callback). The temp name is unique per write (pid + counter), so
-   * overlapping writers — a use-driven expiry slide racing a session rewrite —
-   * never share a temp file; last rename wins.
+   * Write the session file exactly as given, atomically, in this order: a text over
+   * `MAX_SESSION_FILE_BYTES` fails `EFBIG` before any file step; the temporary copy is created
+   * and judged (`createCopy`); off win32 its mode is set through its handle (a failure fires the
+   * permission-repair callback and the write goes on); its bytes, from a buffer of the manager's
+   * own that is zeroed after, are written and synced through that handle; the rename is tried up
+   * to `BUSY_TRIES` times, `BUSY_RETRY_MS` apart, while it fails `EBUSY` or `EPERM`; on win32 the
+   * access list is then restricted by path. Where the write fails, a copy it made and has not
+   * renamed is dropped (`discardCopy`; one of more than one link is unlinked unwritten, the
+   * warning seam told once it is unlinked), and no other entry is touched. The temp name is
+   * unique per write (pid + counter), so overlapping writers — a use-driven expiry slide racing a
+   * session rewrite — never share a temp file; last rename wins.
    *
-   * With `requireExisting`, the rename is skipped (and the temp file removed)
-   * if the session file has vanished — a concurrent lock erased it — so an
-   * expiry slide can never resurrect a locked session. Returns whether the
-   * file was written.
+   * With `requireExisting`, the session file is tested before each rename: where it has vanished
+   * — a concurrent lock erased it — the copy is overwritten (silently where that fails; one of
+   * more than one link unwritten, the seam told once it is unlinked) and unlinked, an unlink that
+   * fails failing the write, and nothing is renamed, so an expiry slide can never resurrect a
+   * locked session. Returns whether the file was written.
    */
   private async writeStoredSession(
     session: SessionFile,
     requireExisting = false,
   ): Promise<boolean> {
-    const tmpPath = join(
-      dirname(this.sessionPath),
-      `${this.tempCopyPrefix}${process.pid}.${SessionManager.nextWriteId++}`,
-    );
-
+    let copy: { path: string; seen: BigIntStats } | null = null;
     try {
-      const data = JSON.stringify(session, null, 2);
-      writeFileSync(tmpPath, data, { encoding: "utf8", mode: 0o600 });
-
-      // fsync the temp file
-      const fd = openSync(tmpPath, "r+");
+      const text = JSON.stringify(session, null, 2);
+      const size = Buffer.byteLength(text, "utf8");
+      if (size > MAX_SESSION_FILE_BYTES) throw writeRefusal("EFBIG");
+      const { fd, path, seen } = this.createCopy();
+      copy = { path, seen };
+      const bytes = Buffer.alloc(size);
       try {
+        if (process.platform !== "win32") this.restrictCopyMode(fd);
+        bytes.write(text, "utf8");
+        let at = 0;
+        while (at < size) at += writeSync(fd, bytes, at, size - at, at);
         fsyncSync(fd);
       } finally {
+        wipeBuffer(bytes);
         closeSync(fd);
       }
 
-      // Under the session mutex this check cannot race a cross-process erase
-      // any more; it stays as the guard for a writer that reached
-      // here without the lock — the bounded wait that proceeded unlocked.
-      if (requireExisting && !existsSync(this.sessionPath)) {
-        unlinkSync(tmpPath);
-        return false;
+      for (let attempt = 1; ; attempt++) {
+        // Under the session lock no erase runs here: the test guards a writer, or an erase,
+        // that went on without the lock past its bound.
+        if (requireExisting && !existsSync(this.sessionPath)) {
+          const overwrite = overwriteCopy(path, seen);
+          unlinkSync(path);
+          if (overwrite === "linked") this.report(new Error(COPY_LINKED));
+          return false;
+        }
+        try {
+          renameSync(path, this.sessionPath);
+          break;
+        } catch (err) {
+          const code = errnoOf(err);
+          if (attempt >= BUSY_TRIES || (code !== "EBUSY" && code !== "EPERM")) throw err;
+        }
+        await sleep(BUSY_RETRY_MS);
       }
+      copy = null;
 
-      // Atomic rename
-      renameSync(tmpPath, this.sessionPath);
-
-      // Set file permissions: owner-only access
-      if (process.platform === "win32") {
-        this.restrictWindowsAcl();
-      } else {
-        await chmod(this.sessionPath, 0o600).catch((err: unknown) => {
-          this.report(
-            new Error(
-              `failed to restrict session file permissions to owner-only (${failureReason(err)})`,
-            ),
-          );
-        });
-      }
-
+      if (process.platform === "win32") this.restrictWindowsAcl();
       return true;
     } catch (err) {
-      // Clean up temp file on failure
-      try {
-        unlinkSync(tmpPath);
-      } catch {
-        // Ignore cleanup errors
-      }
-
+      if (copy && discardCopy(copy.path, copy.seen)) this.report(new Error(COPY_LINKED));
       if (err instanceof VaultError) throw err;
       throw VaultError.sessionFileError(`Failed to write session: ${failureReason(err)}`);
+    }
+  }
+
+  /**
+   * A write's temporary copy beside the session file, created exclusively (`wx`, `0600`) and
+   * judged before any byte (`ownCopy`). An entry at the name, or a handle that fails the
+   * judgement — closed, nothing written to it and nothing unlinked —, sends the write to the next
+   * name once; then it fails `EEXIST`.
+   */
+  private createCopy(): { fd: number; path: string; seen: BigIntStats } {
+    const dir = dirname(this.sessionPath);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const path = join(
+        dir,
+        `${this.tempCopyPrefix}${process.pid}.${SessionManager.nextWriteId++}`,
+      );
+      let fd: number;
+      try {
+        fd = openSync(path, "wx", 0o600);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException | null)?.code === "EEXIST") continue;
+        throw err;
+      }
+      let seen: BigIntStats | null;
+      try {
+        seen = ownCopy(fd, path);
+      } catch (err) {
+        closeSync(fd);
+        throw err;
+      }
+      if (seen) return { fd, path, seen };
+      closeSync(fd);
+    }
+    throw writeRefusal("EEXIST");
+  }
+
+  /** Off win32, the copy's owner-only mode through its handle; a failure is told and the write goes on. */
+  private restrictCopyMode(fd: number): void {
+    try {
+      fchmodSync(fd, 0o600);
+    } catch (err) {
+      this.report(
+        new Error(
+          `failed to restrict session file permissions to owner-only (${failureReason(err)})`,
+        ),
+      );
     }
   }
 
@@ -879,22 +1033,26 @@ export class SessionManager {
 
   /**
    * Best effort, as `sweepStaleLocks`: overwrite and unlink every write's
-   * temporary copy beside the session file. No holder of the lock is between
-   * its temporary file and its rename, so a copy found here is a dead write's,
-   * or that of a writer that went on without the lock, which then fails.
+   * temporary copy beside the session file; one of more than one link is
+   * unlinked unwritten, the warning seam told once it is unlinked. No holder of
+   * the lock is between its temporary file and its rename, so a copy found here
+   * is a dead write's, or that of a writer that went on without the lock, which
+   * then fails.
    */
   private sweepTemporaryCopies(): void {
     const dir = dirname(this.sessionPath);
     for (const entry of this.temporaryCopies()) {
       const path = join(dir, entry);
+      let linked = false;
       try {
         const stats = lstatSync(path, { bigint: true });
-        if (stats.isFile()) overwriteInPlace(path, stats);
+        linked = stats.isFile() && overwriteInPlace(path, stats) === "linked";
       } catch {
         /* best effort: the unlink still runs */
       }
       try {
         unlinkSync(path);
+        if (linked) this.report(new Error(COPY_LINKED));
       } catch {
         /* best effort */
       }

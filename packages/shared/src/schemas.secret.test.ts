@@ -17,6 +17,7 @@ import {
   smtpActionSchema,
   vaultStateSchema,
 } from "./schemas.js";
+import { renderSchemaIssues } from "./schema-issues.js";
 
 // ---------------------------------------------------------------------------
 // Enum schemas
@@ -246,6 +247,17 @@ describe("createSecretInputSchema", () => {
     expect(() =>
       createSecretInputSchema.parse({ name: "key", type: "api_key", expires_at: 0 }),
     ).toThrow();
+  });
+
+  it("takes an expires_at at the latest time a Date holds and refuses one past it, naming the bound", () => {
+    const base = { name: "key", type: "api_key" };
+    expect(
+      createSecretInputSchema.safeParse({ ...base, expires_at: 8_640_000_000_000_000 }).success,
+    ).toBe(true);
+    const past = createSecretInputSchema.safeParse({ ...base, expires_at: 8_640_000_000_000_001 });
+    expect(past.success ? "" : renderSchemaIssues(past.error)).toBe(
+      "expires_at: Too big: expected number to be <=8640000000000000",
+    );
   });
 });
 

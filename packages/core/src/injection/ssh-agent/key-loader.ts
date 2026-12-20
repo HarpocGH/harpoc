@@ -1,6 +1,8 @@
 import { createPrivateKey, createPublicKey, sign as cryptoSign } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import { VaultError, token, vaultText } from "@harpoc/shared";
+import { ownBytes, withOwnBytes } from "../../crypto/plaintext.js";
+import { wipeBuffer } from "../../crypto/random.js";
 import { hasEncryptedPemMarker } from "./key-detection.js";
 import {
   SshReader,
@@ -55,6 +57,10 @@ const KNOWN_UNSUPPORTED_KEY_TYPES: ReadonlySet<string> = new Set([
 
 const KNOWN_UNSUPPORTED_CURVES: ReadonlySet<string> = new Set(["secp256k1"]);
 
+/** The fixed head of an Ed25519 private key's PKCS#8 DER (RFC 8410), its 32-byte seed after it. */
+const ED25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
+const ED25519_SEED_BYTES = 32;
+
 /** A private key ready to serve: its SSH public-key blob and a signer. */
 export interface LoadedKey {
   publicKeyBlob: Buffer;
@@ -66,8 +72,11 @@ export interface LoadedKey {
  * Parse an unencrypted SSH private key (traditional PEM or the OpenSSH
  * `openssh-key-v1` container) into a node:crypto KeyObject and derive its SSH
  * public-key blob. All key math and signing are node:crypto; only the OpenSSH
- * container is walked by hand, and only to reach a JWK the platform ingests.
- * No third-party crypto, and no secret material in any thrown message.
+ * container is walked by hand, and only to reach a form the platform ingests:
+ * an ed25519 key's PKCS#8 DER, an RSA or EC key's JWK. A PEM and that DER reach
+ * node as bytes of the loader's own, zeroed once the key is built, never as a
+ * string, which node's import copies into its shared pool. No third-party
+ * crypto, and no secret material in any thrown message.
  */
 export function loadPrivateKey(pem: string): LoadedKey {
   const trimmed = pem.trim();
@@ -98,7 +107,7 @@ function keyObjectFromPem(pem: string): KeyObject {
     );
   }
   try {
-    return createPrivateKey(pem);
+    return withOwnBytes(pem, "utf8", (bytes) => createPrivateKey({ key: bytes, format: "pem" }));
   } catch {
     throw VaultError.sshAgentFailed(vaultText`unsupported or malformed private key`);
   }
@@ -120,16 +129,21 @@ function unsupportedCurve(name: unknown): VaultError {
   );
 }
 
-// --- OpenSSH container → JWK → KeyObject ------------------------------------
+// --- OpenSSH container → PKCS#8 DER or JWK → KeyObject ----------------------
 
-/** Strip the OpenSSH armor, verify the magic, and position a reader at the cipher name. */
-function openOpensshContainer(pem: string): SshReader {
-  const body = pem
+/** The base64 body of an OpenSSH container, its armor and white space stripped. */
+function opensshBody(pem: string): string {
+  return pem
     .replace(/-----BEGIN OPENSSH PRIVATE KEY-----/, "")
     .replace(/-----END OPENSSH PRIVATE KEY-----/, "")
     .replace(/\s+/g, "");
-  const raw = Buffer.from(body, "base64");
+}
 
+/**
+ * Verify the magic of a decoded container and position a reader at the cipher name. The reader's
+ * fields are views of `raw`, which its caller decodes through `withOwnBytes` and so zeroes.
+ */
+function openOpensshContainer(raw: Buffer): SshReader {
   const magic = raw.subarray(0, OPENSSH_MAGIC.length).toString("binary");
   if (magic !== OPENSSH_MAGIC) {
     throw VaultError.sshAgentFailed(vaultText`malformed OpenSSH private key (bad magic)`);
@@ -140,58 +154,87 @@ function openOpensshContainer(pem: string): SshReader {
 
 /** Cipher name of an OpenSSH-container key ("none" = unencrypted). */
 export function opensshKeyCipher(pem: string): string {
-  return openOpensshContainer(pem).readCString();
+  return withOwnBytes(opensshBody(pem), "base64", (raw) => openOpensshContainer(raw).readCString());
 }
 
 function keyObjectFromOpenssh(pem: string): KeyObject {
+  const copies: Buffer[] = [];
   try {
-    const r = openOpensshContainer(pem);
-    const cipher = r.readCString();
-    r.readString(); // kdfname
-    r.readString(); // kdfoptions
-    const nkeys = r.readUint32();
+    return withOwnBytes(opensshBody(pem), "base64", (raw) => {
+      const r = openOpensshContainer(raw);
+      const cipher = r.readCString();
+      r.readString(); // kdfname
+      r.readString(); // kdfoptions
+      const nkeys = r.readUint32();
 
-    if (cipher !== "none") {
-      throw VaultError.sshAgentFailed(
-        vaultText`encrypted private keys are not supported; convert with \`ssh-keygen -p -f <keyfile> -m PKCS8\` (RSA/ECDSA, passphrase kept) or strip the passphrase with \`ssh-keygen -p -f <keyfile> -N ''\` (ed25519), then re-import via \`harpoc secret set --from-file\` — the vault stores the key under its own encryption`,
-      );
-    }
-    if (nkeys !== 1) {
-      throw VaultError.sshAgentFailed(
-        vaultText`OpenSSH keys with multiple identities are not supported`,
-      );
-    }
+      if (cipher !== "none") {
+        throw VaultError.sshAgentFailed(
+          vaultText`encrypted private keys are not supported; convert with \`ssh-keygen -p -f <keyfile> -m PKCS8\` (RSA/ECDSA, passphrase kept) or strip the passphrase with \`ssh-keygen -p -f <keyfile> -N ''\` (ed25519), then re-import via \`harpoc secret set --from-file\` — the vault stores the key under its own encryption`,
+        );
+      }
+      if (nkeys !== 1) {
+        throw VaultError.sshAgentFailed(
+          vaultText`OpenSSH keys with multiple identities are not supported`,
+        );
+      }
 
-    r.readString(); // public key blob — re-derived from the private JWK below
-    const priv = new SshReader(r.readString());
+      const publicBlob = r.readString();
+      const priv = new SshReader(r.readString());
 
-    const check1 = priv.readUint32();
-    const check2 = priv.readUint32();
-    if (check1 !== check2) {
-      throw VaultError.sshAgentFailed(vaultText`malformed OpenSSH private key (check mismatch)`);
-    }
+      const check1 = priv.readUint32();
+      const check2 = priv.readUint32();
+      if (check1 !== check2) {
+        throw VaultError.sshAgentFailed(vaultText`malformed OpenSSH private key (check mismatch)`);
+      }
 
-    const keyType = priv.readCString();
-    const jwk = privateJwkFromOpenssh(keyType, priv);
-    return createPrivateKey({ key: jwk, format: "jwk" });
+      const keyType = priv.readCString();
+      return privateKeyFromOpenssh(keyType, priv, copies, publicBlob);
+    });
   } catch (err) {
     if (err instanceof VaultError) throw err;
     throw VaultError.sshAgentFailed(vaultText`malformed OpenSSH private key`);
+  } finally {
+    for (const copy of copies) wipeBuffer(copy);
   }
 }
 
-function privateJwkFromOpenssh(keyType: string, r: SshReader): Record<string, string> {
+/**
+ * The private key `r` reads; each private part it copies out of the container goes into `copies`.
+ * An ed25519 key's DER carries its seed alone, so the container's public section (`publicBlob`)
+ * and the private section's public field are held against the key it builds.
+ */
+function privateKeyFromOpenssh(
+  keyType: string,
+  r: SshReader,
+  copies: Buffer[],
+  publicBlob: Buffer,
+): KeyObject {
   if (keyType === "ssh-ed25519") {
-    const pub = r.readString(); // 32-byte A
+    const publicField = r.readString(); // 32-byte A
     const priv = r.readString(); // 64 bytes = seed(32) ‖ A(32)
-    return {
-      kty: "OKP",
-      crv: "Ed25519",
-      x: b64url(pub),
-      d: b64url(priv.subarray(0, 32)),
-    };
+    if (priv.length < ED25519_SEED_BYTES) {
+      throw VaultError.sshAgentFailed(vaultText`malformed OpenSSH private key`);
+    }
+    const der = Buffer.alloc(ED25519_PKCS8_PREFIX.length + ED25519_SEED_BYTES);
+    copies.push(der);
+    ED25519_PKCS8_PREFIX.copy(der);
+    priv.copy(der, ED25519_PKCS8_PREFIX.length, 0, ED25519_SEED_BYTES);
+    const key = createPrivateKey({ key: der, format: "der", type: "pkcs8" });
+    const built = publicKeyBlobFor(key);
+    if (!built.equals(publicBlob) || !built.equals(ed25519PublicKeyBlob(publicField))) {
+      throw VaultError.sshAgentFailed(vaultText`malformed OpenSSH private key`);
+    }
+    return key;
   }
+  return createPrivateKey({ key: privateJwkFromOpenssh(keyType, r, copies), format: "jwk" });
+}
 
+/** The private JWK of the RSA or EC key `r` reads; each private part it copies out of the container goes into `copies`. */
+function privateJwkFromOpenssh(
+  keyType: string,
+  r: SshReader,
+  copies: Buffer[],
+): Record<string, string> {
   if (keyType === "ssh-rsa") {
     const n = r.readMpint();
     const e = r.readMpint();
@@ -201,7 +244,9 @@ function privateJwkFromOpenssh(keyType: string, r: SshReader): Record<string, st
     const q = r.readMpint();
     const dBig = toBig(d);
     const dp = bigToBuf(dBig % (toBig(p) - 1n));
+    copies.push(dp);
     const dq = bigToBuf(dBig % (toBig(q) - 1n));
+    copies.push(dq);
     return {
       kty: "RSA",
       n: b64url(n),
@@ -233,7 +278,7 @@ function privateJwkFromOpenssh(keyType: string, r: SshReader): Record<string, st
       crv: jwkCrv,
       x: b64url(point.subarray(1, 1 + coord)),
       y: b64url(point.subarray(1 + coord, 1 + 2 * coord)),
-      d: b64url(leftPad(d, coord)),
+      d: b64url(padScalar(d, coord, copies)),
     };
   }
 
@@ -322,6 +367,15 @@ function leftPad(buf: Buffer, len: number): Buffer {
   return Buffer.concat([Buffer.alloc(len - buf.length), buf]);
 }
 
+/** `scalar` at `len` bytes: a view where it is that long, else a padded copy of its own, put into `copies`. */
+function padScalar(scalar: Buffer, len: number, copies: Buffer[]): Buffer {
+  if (scalar.length >= len) return scalar.subarray(scalar.length - len);
+  const padded = Buffer.alloc(len);
+  scalar.copy(padded, len - scalar.length);
+  copies.push(padded);
+  return padded;
+}
+
 function toBig(buf: Buffer): bigint {
   return buf.length ? BigInt(`0x${buf.toString("hex")}`) : 0n;
 }
@@ -329,5 +383,5 @@ function toBig(buf: Buffer): bigint {
 function bigToBuf(x: bigint): Buffer {
   let hex = x.toString(16);
   if (hex.length % 2) hex = `0${hex}`;
-  return Buffer.from(hex, "hex");
+  return ownBytes(hex, "hex");
 }

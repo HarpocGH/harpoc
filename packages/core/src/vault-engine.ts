@@ -84,12 +84,12 @@ import {
   distinctRenderSlots,
   echoField,
   echoHandle,
-  errnoOf,
   ErrorCode,
   formatHandle,
   injectionPolicyInputSchema,
   injectionPolicySchema,
   isAdminUserCaller,
+  isDateMillis,
   isNormalRemotePath,
   isPlainUpstreamHost,
   isProxyTrustedBy,
@@ -104,6 +104,7 @@ import {
   LOCKOUT_DURATIONS_MS,
   LOCKOUT_MAX_ATTEMPTS,
   matchesSecretNameScope,
+  MAX_DOCKER_TIMEOUT_MS,
   MAX_PROXY_REFUSAL_OPERATION_CHARS,
   MAX_RENDER_VALUE_BYTES,
   MAX_SESSION_TTL_MS,
@@ -162,6 +163,7 @@ import type {
   DecryptedAuditEvent,
 } from "./audit/audit-query.js";
 import { isRecordedRefusal } from "./audit/unwritten-row.js";
+import { assertExpiresAt, notDateMillis } from "./caller-time.js";
 import { decrypt, encrypt } from "./crypto/aes-gcm.js";
 import type { UnlockedKeys, WrappedKey } from "./crypto/key-hierarchy.js";
 import {
@@ -172,6 +174,7 @@ import {
   unlockVaultWithKey,
   wrapKekWithUnlockKey,
 } from "./crypto/key-hierarchy.js";
+import { decryptText, encryptText, textOf } from "./crypto/plaintext.js";
 import { assertNever } from "./assert-never.js";
 import { generateRandomBytes, generateUUIDv7, wipeBuffer } from "./crypto/random.js";
 import {
@@ -251,7 +254,7 @@ import type { SecretInfo, SecretListEntry } from "./secrets/secret-manager.js";
 import { SecretManager } from "./secrets/secret-manager.js";
 import { isVaultManagedCertificate } from "./secrets/vault-managed-certificate.js";
 import {
-  aclFailureText,
+  aclFailureReason,
   holdsOnlyVaultAccounts,
   listWindowsAclSync,
   restrictWindowsAclToVaultAccounts,
@@ -262,7 +265,7 @@ import {
   assertUnlinkedDir,
   isHeldPath,
 } from "./session/path-trust.js";
-import { SessionManager, eraseFailureCode } from "./session/session-manager.js";
+import { SessionManager, eraseFailureCode, readFailureCode } from "./session/session-manager.js";
 import type { SessionExpectation } from "./session/session-manager.js";
 import type { SessionKeyProtector } from "./session/session-key-protector.js";
 import {
@@ -272,7 +275,7 @@ import {
   pruneBackups,
   removeBackupTemps,
 } from "./storage/backup-names.js";
-import { SqliteStore, isTimeFilter } from "./storage/sqlite-store.js";
+import { SqliteStore, assertAuditTimes, isTimeFilter } from "./storage/sqlite-store.js";
 import type { AgentRow, CertificateRow, OAuthTokenRow } from "./storage/sqlite-store.js";
 import { takeVaultCopy } from "./storage/vault-copy.js";
 
@@ -307,9 +310,9 @@ export interface VaultEngineOptions {
   sessionTtlMs?: number;
   /**
    * `"memory"` (deployment model B, M2): no session file is written, slid or watched, and `lock()`
-   * erases none — the keys stay in this process until `lock()` or `destroy()`; the monitor's tick
-   * only erases an expired session file at the session path. Default `"file"`, the session file
-   * as before.
+   * erases none — the keys stay in this process until `lock()` or `destroy()`; the monitor's tick,
+   * which runs from the first install that succeeds until `destroy()`, only erases an expired
+   * session file at the session path. Default `"file"`, the session file as before.
    */
   sessionMode?: "file" | "memory";
 }
@@ -334,7 +337,7 @@ export interface ProxyTarget {
   plainOrigin?: string;
 }
 
-/** How a brokered request ended: the upstream status and whether the redaction changed the response, the code that ended it, or both with the code beside the status — a response whose body the upstream cut after its head was relayed. */
+/** How a brokered request ended: the upstream status and whether the redaction changed the response, the code that ended it, or both with the code beside the status — a response whose body the upstream cut, or the proxy's redactor failed on, after its head was relayed. */
 export type ProxyOutcome =
   | { status: number; sanitized: boolean }
   | { error: ErrorCode }
@@ -610,37 +613,6 @@ function computeOAuthRefreshStatus(row: OAuthTokenRow): OAuthTokenStatus["refres
   return "ok";
 }
 
-/** A value's UTF-8 text, read through a view of its buffer: no copy is made. */
-function textOf(value: Uint8Array): string {
-  return Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString("utf8");
-}
-
-/** A decrypted UTF-8 value as a string; the plaintext buffer is zeroed once it is read. */
-function decryptText(
-  key: Uint8Array,
-  ciphertext: Uint8Array,
-  iv: Uint8Array,
-  tag: Uint8Array,
-  aad: string,
-): string {
-  const plaintext = decrypt(key, ciphertext, iv, tag, aad);
-  try {
-    return textOf(plaintext);
-  } finally {
-    wipeBuffer(plaintext);
-  }
-}
-
-/** A UTF-8 text encrypted from a buffer of its own, zeroed once it is encrypted. */
-function encryptText(key: Uint8Array, text: string, aad: string): ReturnType<typeof encrypt> {
-  const plaintext = new TextEncoder().encode(text);
-  try {
-    return encrypt(key, plaintext, aad);
-  } finally {
-    wipeBuffer(plaintext);
-  }
-}
-
 /** The warning of an expired session file's erase that failed, naming the unlink's errno code. */
 function expiredEraseWarning(err: unknown): Error {
   return new Error(
@@ -653,6 +625,43 @@ function sessionEraseWarning(err: unknown): Error {
   return new Error(
     `the session file could not be erased (${eraseFailureCode(err) ?? "unknown error"})`,
   );
+}
+
+/** The warning of a file-mode check whose read of the session file failed, naming the read's errno code. */
+function sessionReadWarning(err: unknown): Error {
+  return new Error(
+    `skipping the session check: the session file could not be read (${readFailureCode(err) ?? "unknown error"})`,
+  );
+}
+
+/**
+ * How long an entry of the engine's open sets counts as a use in flight at the file-mode check,
+ * from its registration: the longest use the product allows and one interval of the check.
+ */
+const USE_IN_FLIGHT_BOUND_MS = MAX_DOCKER_TIMEOUT_MS + SESSION_CLEANUP_INTERVAL_MS;
+
+/** A set of the engine's open uses that keeps each entry's registration time. */
+class OpenSet<T extends object> extends Set<T> {
+  private readonly registeredAt = new WeakMap<T, number>();
+
+  override add(entry: T): this {
+    this.registeredAt.set(entry, Date.now());
+    return super.add(entry);
+  }
+
+  /** Drop every current entry's registration time: a use a wipe sealed, still awaiting its call, is no use in flight. */
+  forgetRegistrations(): void {
+    for (const entry of this) this.registeredAt.delete(entry);
+  }
+
+  /** Whether an entry registered less than `USE_IN_FLIGHT_BOUND_MS` before `now` is still open. */
+  holdsUseInFlight(now: number): boolean {
+    for (const entry of this) {
+      const since = this.registeredAt.get(entry);
+      if (since !== undefined && now - since < USE_IN_FLIGHT_BOUND_MS) return true;
+    }
+    return false;
+  }
 }
 
 /** Each value also as the URL parser writes a host: lower-cased, percent-decoded, IDNA-mapped. */
@@ -1561,13 +1570,21 @@ export class VaultEngine {
   };
   private daemonPaths: DaemonPaths | undefined;
   private sessionManager: SessionManager;
+  /** The file-mode monitor's timer. */
   private sessionMonitorInterval: ReturnType<typeof setInterval> | null = null;
+  /**
+   * The memory-mode tick's timer: started at an install that succeeds where none runs;
+   * `stopSessionMonitor` leaves it, `destroy()` alone clears it.
+   */
+  private expiredEraseInterval: ReturnType<typeof setInterval> | null = null;
   /** The memory-mode tick's erase is running; a tick meanwhile does nothing. */
   private expiredEraseRunning = false;
   /** The memory-mode tick's last erase failed and was told: the next failure is not. */
   private expiredEraseFailing = false;
   /** The session-file warnings of the memory-mode tick's running erase, held for its latch; null outside one. */
   private heldSessionWarnings: Error[] | null = null;
+  /** The file-mode check's last read of the session file failed and was told: the next failure is not. */
+  private sessionReadFailing = false;
   private lastSessionSlideAt = 0;
   private sessionSlide: Promise<void> | null = null;
   private lifecycle: Promise<void> = Promise.resolve();
@@ -1577,15 +1594,17 @@ export class VaultEngine {
    * one of its tests means a seal was called after it, queued behind it: the install gives way.
    */
   private sealRequests = 0;
-  // In-memory mirror of the session file's expiry, so every authenticated
-  // operation enforces the TTL synchronously — the monitor (loadSession only,
-  // ≤30 s granularity) is the backstop, not the sole enforcer.
+  /**
+   * The engine's own copy of its session's expiry, set by its install and its own slides: every
+   * authenticated operation enforces it synchronously, and the file-mode check seals once it has
+   * passed with no use in flight, whatever the file another process slides says.
+   */
   private sessionExpiresAt: number | null = null;
   private readonly sessionTtlMs: number;
   private readonly sessionMode: "file" | "memory";
   private readonly oauthRefreshInFlight = new Map<string, Promise<number | null>>();
   /** The egress proxy's open leases, each its own closer — drained by `wipeKeys`. */
-  private readonly openProxyLeases = new Set<(outcome: ProxyOutcome) => void>();
+  private readonly openProxyLeases = new OpenSet<(outcome: ProxyOutcome) => void>();
   /**
    * The public halves the agent sockets derived, by secret id, with the stored
    * value each came from (`version` and the ciphertext's IV) — null for a value
@@ -1617,11 +1636,11 @@ export class VaultEngine {
   /** The renders this engine runs, one per `<host, ASCII lower-cased, trailing dots dropped>:<port>:<path>`: each call drops its own once its run has settled; a lock leaves them. */
   private readonly renderHolds = new Set<string>();
   /** The registered renders, each its own seal — drained by `wipeKeys` before a key goes. */
-  private readonly openRenders = new Set<() => void>();
+  private readonly openRenders = new OpenSet<() => void>();
   /** The uses past their registration, each removed by its own call — sealed by `wipeKeys` before a key goes. */
-  private readonly openUses = new Set<OpenUse>();
+  private readonly openUses = new OpenSet<OpenUse>();
   /** The running bootstraps' spawns, each removed by its own call — aborted by `wipeKeys`. */
-  private readonly openBootstraps = new Set<AbortController>();
+  private readonly openBootstraps = new OpenSet<AbortController>();
 
   constructor(private readonly options: VaultEngineOptions) {
     this.sessionManager = new SessionManager(options.sessionPath, {
@@ -2152,6 +2171,10 @@ export class VaultEngine {
         } finally {
           this.wipeKeys();
           this.stopSessionMonitor();
+          if (this.expiredEraseInterval) {
+            clearInterval(this.expiredEraseInterval);
+            this.expiredEraseInterval = null;
+          }
           this.store?.close();
           this.store = null;
         }
@@ -4128,8 +4151,8 @@ export class VaultEngine {
    *   The mirror image refuses too: `account` on a username:password secret
    *   would be silently dead (that arm's username lives in the value), and
    *   dead config is refused, not dropped (the tls:false precedent above).
-   * - An `operation` that is no object with one of the six kinds
-   *   (`imapOperationRefusal`).
+   * - An `operation` that is no object with one of the six kinds, or with a
+   *   field its kind's schema refuses (`imapOperationRefusal`).
    *
    * The first two are architectural — no credential can satisfy either — so, like
    * `assertDockerIsolationAllowed`, they belong before the value block rather
@@ -4277,9 +4300,9 @@ export class VaultEngine {
     const row = s.store.getSecret(secretId);
     const ends = row !== undefined && row.status !== SecretStatus.REVOKED;
     if (ends) {
-      s.secretManager.revokeResolved(row, (id) =>
-        this.auditRevocation(s, id, handle, caller, { reason: "ssh_bootstrap" }),
-      );
+      s.secretManager.revokeResolved(row, (id) => {
+        this.auditRevocation(s, id, handle, caller, { reason: "ssh_bootstrap" });
+      });
     }
     s.store.clearBootstrapMark(secretId);
     return ends;
@@ -5895,6 +5918,7 @@ export class VaultEngine {
 
     const oauthRow = s.store.getOAuthToken(secretId);
     if (!oauthRow) throw VaultError.oauthNotConfigured();
+    assertExpiresAt(expiresAt);
 
     // Encrypt access token with KEK
     const accessTokenEnc = encryptText(s.kek, accessToken, AAD_OAUTH_ACCESS_TOKEN(secretId));
@@ -6149,7 +6173,6 @@ export class VaultEngine {
     }
     const validated = await validateUrl(oauthRow.token_endpoint, undefined, {
       parts: outside(endpointHost, hostForms(values)),
-      values,
     });
 
     // POST to token endpoint. Client authentication follows the stored method; an unknown value is corruption (fail closed).
@@ -6519,7 +6542,7 @@ export class VaultEngine {
     extra?: {
       action: string;
       detail?: Record<string, unknown>;
-      onCommit?: (secretId: string) => void;
+      onCommit?: (secretId: string) => undefined;
     },
   ): Promise<{ handle: string; secretId: string }> {
     const o = opts ?? {};
@@ -7474,6 +7497,7 @@ export class VaultEngine {
     if (input.permissions.includes("create" as Permission)) {
       throw VaultError.invalidInput(CREATE_NOT_GRANTABLE_MESSAGE);
     }
+    assertExpiresAt(input.expiresAt);
     const s = this.assertUnlocked();
     if (input.principalType === "agent") {
       try {
@@ -7625,6 +7649,7 @@ export class VaultEngine {
     if (permissions.includes("create" as Permission)) {
       throw VaultError.invalidInput(CREATE_NOT_GRANTABLE_MESSAGE);
     }
+    assertExpiresAt(expiresAt);
     const s = this.assertUnlocked();
     this.assertUnscopedGovernanceCaller(caller, "setAgentPermissions");
     try {
@@ -7765,6 +7790,7 @@ export class VaultEngine {
     scope?: AuditVisibilityScope,
     caller?: CallerContext,
   ): DecryptedAuditEvent[] {
+    assertAuditTimes(options);
     const s = this.assertUnlocked();
     const page = s.auditQuery.query(this.scopedAuditOptions(s, options, scope));
     this.auditTrailRead(s, caller, "audit_query", options, page.length);
@@ -7781,6 +7807,7 @@ export class VaultEngine {
     scope?: AuditVisibilityScope,
     caller?: CallerContext,
   ): AuditCounts {
+    assertAuditTimes(options);
     const s = this.assertUnlocked();
     const counts = s.auditQuery.count(this.scopedAuditOptions(s, options, scope));
     this.auditTrailRead(s, caller, "audit_count", { ...options, limit: undefined }, counts.total);
@@ -8063,6 +8090,8 @@ export class VaultEngine {
       if (options?.label !== undefined && options.label.length > TOKEN_LABEL_MAX_LENGTH) {
         throw VaultError.invalidInput(`Token label exceeds ${TOKEN_LABEL_MAX_LENGTH} characters`);
       }
+
+      if (!isDateMillis(ttlMs)) throw notDateMillis("ttlMs");
 
       if (options?.rotation !== undefined) {
         this.assertRotationLive(s, subject, effectiveType, options.rotation.previousJti);
@@ -8683,10 +8712,7 @@ export class VaultEngine {
           }
         }
       }
-      const failure =
-        err instanceof VaultError
-          ? err
-          : unwritten(aclFailureText(err) ?? errnoOf(err) ?? "unknown error");
+      const failure = err instanceof VaultError ? err : unwritten(aclFailureReason(err));
       try {
         this.auditDenied(s, AuditEventType.VAULT_BACKUP, failure, detail);
       } catch {
@@ -9380,6 +9406,14 @@ export class VaultEngine {
       }
     }
     for (const abort of this.openBootstraps) abort.abort();
+    for (const open of [
+      this.openProxyLeases,
+      this.openRenders,
+      this.openUses,
+      this.openBootstraps,
+    ]) {
+      open.forgetRegistrations();
+    }
     this.auditLogger?.seal();
     if (this.kek) {
       wipeBuffer(this.kek);
@@ -9475,14 +9509,15 @@ export class VaultEngine {
   }
 
   private startSessionMonitor(): void {
+    if (this.sessionMode === "memory") {
+      this.startExpiredEraseTick();
+      return;
+    }
     this.stopSessionMonitor();
     this.lastSessionSlideAt = 0;
-    const tick =
-      this.sessionMode === "memory"
-        ? (): Promise<void> => this.eraseExpiredSessionOnTick()
-        : (): Promise<void> => this.sessionMonitorTick();
+    this.sessionReadFailing = false;
     this.sessionMonitorInterval = setInterval(() => {
-      void tick();
+      void this.sessionMonitorTick();
     }, SESSION_CLEANUP_INTERVAL_MS);
 
     // Don't block Node.js exit
@@ -9491,36 +9526,58 @@ export class VaultEngine {
     }
   }
 
+  private startExpiredEraseTick(): void {
+    if (this.expiredEraseInterval) return;
+    this.expiredEraseInterval = setInterval(() => {
+      void this.eraseExpiredSessionOnTick();
+    }, SESSION_CLEANUP_INTERVAL_MS);
+    if (this.expiredEraseInterval.unref) {
+      this.expiredEraseInterval.unref();
+    }
+  }
+
   /**
-   * Monitor tick — enforcement only. The monitor never extends the session:
-   * the TTL slides exclusively on authenticated use (touchSession), so an
-   * idle-but-running engine process reaches expiry and seals instead of
-   * keeping the session alive to the absolute ceiling by mere liveness.
+   * The file-mode monitor's tick, one turn of the lifecycle queue, in this order: it returns
+   * where the engine holds nothing; slides the session (touchSession) where a use is in flight —
+   * an entry of the four open sets registered since the last wipe and less than
+   * `USE_IN_FLIGHT_BOUND_MS` ago — so the TTL runs from the end of the last use and never slides
+   * by mere liveness; settles a slide in flight; seals, without reading the file, where the
+   * engine's own copy of the expiry has passed with no use in flight, whatever another process's
+   * slides keep the file at; else reads the file and seals where it is gone or not this session's.
    *
-   * It also enforces identity, not merely presence: a file carrying a
-   * different `session_id` was written by another process's unlock, and one
-   * whose `key_protection` is not this protector's scheme is a downgraded
-   * copy. Either way the keys in memory belong to a session that is gone, so
-   * the tick seals instead of running on, and then erases the file of the
-   * session it held where that file has expired (by its id: another's is kept).
+   * Identity, not merely presence: a file carrying a different `session_id` was written by
+   * another process's unlock, and one whose `key_protection` is not this protector's scheme is a
+   * downgraded copy. A read that fails is no evidence the session ended: the tick skips, told
+   * once (`skipping the session check: …`) until a tick reads, and the own copy still seals. The
+   * seal erases the file of the session it held where that file has expired (by its id: another's
+   * is kept).
    */
   private async sessionMonitorTick(): Promise<void> {
     await this.runLifecycle(async () => {
       if (!this.holdsSession()) return;
-      let session: SessionFile | null;
-      try {
-        session = await this.sessionManager.readStoredSession();
-      } catch {
-        // The session file exists but could not be read (EMFILE, EIO, …). That
-        // is not evidence the session ended — skip this tick rather than seal a
-        // live vault on a transient filesystem failure. Expiry is still
-        // enforced synchronously by assertUnlocked and by the next tick.
-        return;
+      const useInFlight = (): boolean => {
+        const now = Date.now();
+        return [this.openUses, this.openRenders, this.openBootstraps, this.openProxyLeases].some(
+          (open) => open.holdsUseInFlight(now),
+        );
+      };
+      if (useInFlight()) this.touchSession();
+      await this.settleSessionSlide();
+      const copy = this.sessionExpiresAt;
+      if (copy === null || Date.now() <= copy || useInFlight()) {
+        let session: SessionFile | null;
+        try {
+          session = await this.sessionManager.readStoredSession();
+        } catch (err) {
+          if (!this.sessionReadFailing) this.tellSessionFileWarning(sessionReadWarning(err));
+          this.sessionReadFailing = true;
+          return;
+        }
+        this.sessionReadFailing = false;
+        if (session && this.sessionManager.matchesExpectation(session, this.sessionExpectation())) {
+          return;
+        }
       }
-      if (session && this.sessionManager.matchesExpectation(session, this.sessionExpectation())) {
-        return;
-      }
-      // Session expired or removed — close store and seal
       const ended = this.sessionId;
       this.state = VaultState.SEALED;
       try {
@@ -9544,9 +9601,10 @@ export class VaultEngine {
   /**
    * A memory-mode engine's monitor tick, outside the lifecycle queue: the erase of an expired
    * session file beside it, one at a time — a tick while one runs does nothing. An attempt fails
-   * where it throws or the session manager warns during it, and a file it cannot read is a failing
-   * attempt; a failure is told once, the manager's warnings then the erase's own, until an attempt
-   * no longer fails.
+   * where it throws, or where it erases no file and a warning reaches the seam while it runs — the
+   * session manager's, or the public `eraseExpiredSession()`'s own —, and a file it cannot read is
+   * a failing attempt; a failure is told once, the warnings then the erase's own, until an attempt
+   * no longer fails. An attempt that erases a file tells its warnings.
    */
   private async eraseExpiredSessionOnTick(): Promise<void> {
     if (this.expiredEraseRunning) return;
@@ -9554,8 +9612,13 @@ export class VaultEngine {
     const held: Error[] = [];
     this.heldSessionWarnings = held;
     let failure: Error | null = null;
+    let erased = false;
     try {
-      await this.sessionManager.eraseSessionIf({ expired: true }, { tellUnreadable: true });
+      const outcome = await this.sessionManager.eraseSessionIf(
+        { expired: true },
+        { tellUnreadable: true },
+      );
+      erased = outcome === "erased";
     } catch (err) {
       failure = expiredEraseWarning(err);
     } finally {
@@ -9563,7 +9626,8 @@ export class VaultEngine {
       this.expiredEraseRunning = false;
     }
     const warnings = failure ? [...held, failure] : held;
-    if (warnings.length === 0) {
+    if (erased || warnings.length === 0) {
+      for (const warning of warnings) this.tellSessionFileWarning(warning);
       this.expiredEraseFailing = false;
       return;
     }
@@ -9668,9 +9732,10 @@ export class VaultEngine {
    * Slide the session's expiry window on authenticated use, throttled to one
    * write per SESSION_SLIDE_INTERVAL_MS per process — the same file-write
    * cadence the monitor produced when it did the sliding. Called from
-   * assertUnlocked (every authenticated operation passes through it) and
-   * again on use_secret completion, so a long-running action both starts and
-   * ends with a fresh window. Fire-and-forget: a failed or already-expired
+   * assertUnlocked (every authenticated operation passes through it), again on
+   * use_secret completion and by the file-mode check while a use is in flight,
+   * so a long-running action both starts and ends with a fresh window and is not
+   * cut by its own length. Fire-and-forget: a failed or already-expired
    * slide never fails the operation — expiry enforcement stays with the
    * monitor. The slide operates on the stored form (no keystore roundtrip);
    * a lock() that holds a session settles an in-flight slide before erasing the

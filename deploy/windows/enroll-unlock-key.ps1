@@ -53,7 +53,10 @@ account's Windows password, then starts, as that account and with its profile lo
 in a new console window, where you type the vault's master password. The key is sealed in that
 process and written only sealed (default <Out>: <ProgramData>\harpoc\vault\unlock.key.dpapi);
 no plaintext key file is ever written. Re-enrolling replaces the vault's enrolled key; remove
-the old sealed file first (this script never overwrites one), then restart the daemon.
+the old sealed file first (this script never overwrites one), then restart the daemon. The
+enrolment's unlock leaves a session file for <VaultUser>; the script then ends it with a second
+launch as that account, <node> <cli>\dist\index.js --vault-dir <ProgramData>\harpoc\vault lock,
+and where that fails says what to run and exits 1.
 <node> defaults to the node.exe on PATH, <cli> to $env:ProgramFiles\harpoc\packages\cli: both
 must be readable by the vault account. No byte of the key and no password is printed.
 
@@ -161,18 +164,26 @@ $process = Start-Process -FilePath $Node -ArgumentList $argumentLine -Credential
 if ($process.ExitCode -eq -1073741502) {
   Stop-WithError "the CLI could not start as $VaultUser (exit 0xC0000142: the process could not initialise): a launch as another account needs this session's desktop - run this script in an elevated PowerShell window on the machine's own desktop (the console or a Remote Desktop session), not from a scheduled task or a service; nothing sealed" 1
 }
+$lockLine = (@($entry, '--vault-dir', $vaultDir, 'lock') | ForEach-Object { ConvertTo-Argument $_ }) -join ' '
+$lockRun = Start-Process -FilePath $Node -ArgumentList $lockLine -Credential $credential -LoadUserProfile -WorkingDirectory (Split-Path -Parent $vaultDir) -Wait -PassThru
+$sessionLeft = ''
+if ($lockRun.ExitCode -ne 0) {
+  $sessionLeft = "; the session the enrolment opened is not ended (lock exit $($lockRun.ExitCode)): in a console of $VaultUser (runas /user:$VaultUser powershell) run & '$Node' '$entry' --vault-dir '$vaultDir' lock"
+}
 if ($process.ExitCode -ne 0) {
-  Stop-WithError "the enrolment as $VaultUser failed (exit $($process.ExitCode)); nothing sealed" 1
+  Stop-WithError "the enrolment as $VaultUser failed (exit $($process.ExitCode)); nothing sealed$sessionLeft" 1
 }
 if (-not (Test-Path -LiteralPath $Out -PathType Leaf)) {
-  Stop-WithError "the enrolment as $VaultUser wrote no $Out" 1
+  Stop-WithError "the enrolment as $VaultUser wrote no $Out$sessionLeft" 1
 }
 $trusted = @($vaultAccount.SID.Value, $SystemSid, $AdministratorsSid)
 $acl = Get-Acl -LiteralPath $Out
 foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
   if ($rule.AccessControlType -eq 'Allow' -and $trusted -notcontains $rule.IdentityReference.Value) {
-    Stop-WithError "$Out grants access to $($rule.IdentityReference.Value); the daemon would refuse it" 1
+    Stop-WithError "$Out grants access to $($rule.IdentityReference.Value); the daemon would refuse it$sessionLeft" 1
   }
 }
 [Console]::Out.WriteLine("$Out written (sealed with DPAPI for $VaultUser)")
 [Console]::Out.WriteLine("the daemon reads it as $VaultUser with server start --unlock-key-dpapi $Out (register-service.ps1)")
+if ($sessionLeft -ne '') { Stop-WithError "the unlock key is sealed$sessionLeft" 1 }
+[Console]::Out.WriteLine("the session the enrolment opened is ended (lock as $VaultUser)")

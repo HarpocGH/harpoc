@@ -65,4 +65,16 @@ describe("renderSchemaIssues", () => {
     const error = refusalOf({ response_mode: "full", limits: { port: 80 }, url: "http://x" });
     expect(renderSchemaIssues(error)).toBe('<root>: Unrecognized key: "url"');
   });
+
+  it("takes plain issue objects: a path-less one under <root>, an invalid_value one without values by its message", () => {
+    expect(
+      renderSchemaIssues({
+        issues: [
+          { path: [], message: "missing" },
+          { path: ["mode"], message: "not a mode", code: "invalid_value" },
+          { path: ["kind"], message: "not a kind", code: "invalid_value", values: ["a", 1] },
+        ],
+      }),
+    ).toBe("<root>: missing; mode: not a mode; kind: must be one of a, 1");
+  });
 });

@@ -194,6 +194,7 @@ const PRIVATE_NAMES = {
     "wipeKeys",
     "writeNewSession",
     "startSessionMonitor",
+    "startExpiredEraseTick",
     "sessionMonitorTick",
     "eraseExpiredSessionOnTick",
     "eraseAfterLazySeal",

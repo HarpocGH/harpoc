@@ -114,7 +114,17 @@ async function viaMcp(action: HttpAction): Promise<Returned> {
     arguments: { handle: HANDLE, action },
   })) as { isError?: boolean; content: Array<{ text: string }> };
   const raw = result.content[0]?.text ?? "";
-  return { raw, refusal: () => ({ refused: result.isError ?? false, code: undefined, text: raw }) };
+  return {
+    raw,
+    refusal: () => {
+      const coded = /^\[([A-Z_]+)\] /.exec(raw);
+      return {
+        refused: result.isError ?? false,
+        code: coded?.[1],
+        text: coded === null ? raw : raw.slice(coded[0].length),
+      };
+    },
+  };
 }
 
 async function viaCli(
@@ -183,8 +193,8 @@ const UNRECORDED: Record<Surface, (action: HttpAction) => Promise<Returned>> = {
   "CLI secret use": (action) => viaCli(["--vault-dir", vault.tmpDir], action, REJECTING_INJECTOR),
 };
 
-function refusalOn(surface: Surface, code: ErrorCode, text: string): Refusal {
-  return { refused: true, code: surface === "MCP use_secret" ? undefined : code, text };
+function refusalOn(code: ErrorCode, text: string): Refusal {
+  return { refused: true, code, text };
 }
 
 beforeAll(async () => {
@@ -230,11 +240,7 @@ describe("a recorded error leaves written from its record, the caller's field as
       const returned = await SURFACES[surface](httpAction(OUTSIDE_URL));
 
       expect(returned.refusal()).toEqual(
-        refusalOn(
-          surface,
-          ErrorCode.URL_NOT_ALLOWED,
-          `URL not in secret allowlist: ${OUTSIDE_URL}`,
-        ),
+        refusalOn(ErrorCode.URL_NOT_ALLOWED, `URL not in secret allowlist: ${OUTSIDE_URL}`),
       );
     });
   }
@@ -260,9 +266,7 @@ describe("an unrecorded error forced through the engine's http injector is redac
       const returned = await UNRECORDED[surface](httpAction(INSIDE_URL));
 
       expectAbsent(returned.raw, VALUE_WORD);
-      expect(returned.refusal()).toEqual(
-        refusalOn(surface, ErrorCode.TLS_ERROR, "remote said [REDACTED]"),
-      );
+      expect(returned.refusal()).toEqual(refusalOn(ErrorCode.TLS_ERROR, "remote said [REDACTED]"));
     });
   }
 });

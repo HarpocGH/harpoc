@@ -67,14 +67,25 @@ describe("validateAcmeUrl", () => {
     }
   });
 
-  it("accepts plain HTTP on loopback only", () => {
-    for (const url of [
-      "http://localhost:14000/dir",
-      "http://127.0.0.1:14000/dir",
-      "http://[::1]:14000/dir",
-    ]) {
+  it("accepts plain HTTP for 127.0.0.1 and [::1] only", () => {
+    for (const url of ["http://127.0.0.1:14000/dir", "http://[::1]:14000/dir"]) {
       expect(() => validateAcmeUrl(url)).not.toThrow();
     }
+  });
+
+  it.each(["http://localhost:14000/dir", "http://LOCALHOST/dir", "http://localhost./dir"])(
+    "refuses plain HTTP to the name localhost, whose answer it does not see: %s, CERT_ACME_FAILED naming the two literals",
+    async (url) => {
+      const err = await expectVaultError(() => validateAcmeUrl(url), ErrorCode.CERT_ACME_FAILED);
+
+      expect(err.message).toBe(
+        "ACME operation failed: URL must use HTTPS (plain HTTP is allowed for 127.0.0.1 and [::1] only)",
+      );
+    },
+  );
+
+  it("control: https://localhost stays admitted, as any HTTPS host", () => {
+    expect(() => validateAcmeUrl("https://localhost:14000/dir")).not.toThrow();
   });
 
   it("rejects plain HTTP on a remote host", () => {
@@ -113,7 +124,7 @@ describe("validateAcmeUrl", () => {
 
       expectAbsent(err.message, MARKER);
       expect(err.message).toBe(
-        `ACME operation failed: ${role ?? "URL"} must use HTTPS (plain HTTP is allowed for loopback only)`,
+        `ACME operation failed: ${role ?? "URL"} must use HTTPS (plain HTTP is allowed for 127.0.0.1 and [::1] only)`,
       );
       expect([err.details, err.cause]).toEqual([undefined, undefined]);
     },
@@ -149,6 +160,12 @@ describe("validateDirectoryUrl", () => {
     expect(message).not.toContain("bad");
   });
 
+  it("refuses a plain-HTTP directory on the name localhost, naming its origin and the two literals", () => {
+    expect(messageOf("http://localhost:14000/dir")).toBe(
+      "ACME operation failed: URL must use HTTPS (plain HTTP is allowed for 127.0.0.1 and [::1] only): http://localhost:14000",
+    );
+  });
+
   it("validateDirectoryUrl admits and refuses exactly what validateAcmeUrl does", () => {
     const outcomes = DIRECTORY_URLS.map((url) => ({
       url,
@@ -160,7 +177,6 @@ describe("validateDirectoryUrl", () => {
     expect(outcomes.filter(({ acme }) => acme === "admitted").map(({ url }) => url)).toEqual([
       "https://acme.example.com/dir",
       "https://127.0.0.1:14000/dir",
-      "http://localhost:14000/dir",
       "http://127.0.0.1:14000/dir",
       "http://[::1]:14000/dir",
     ]);

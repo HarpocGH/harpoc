@@ -210,10 +210,15 @@ describe("startServer", () => {
     const engine = { getState: () => VaultState.UNLOCKED, auditServerStart: vi.fn() } as never;
     const onListenerError = vi.fn<(err: VaultError) => void>();
 
-    const started = startServer({ engine, port: 0, onListenerError });
-    const server = serveSpy.mock.results[0]?.value as { address: () => unknown };
-    server.address = () => ({ address: "127.0.0.1", family: "IPv4", port: 4100 });
-    await started;
+    const fake = serveSpy.getMockImplementation() as NonNullable<
+      ReturnType<typeof serveSpy.getMockImplementation>
+    >;
+    serveSpy.mockImplementationOnce((options) => {
+      const server = fake(options);
+      server.address = () => ({ address: "127.0.0.1", family: "IPv4", port: 4100 });
+      return server;
+    });
+    await startServer({ engine, port: 0, onListenerError });
     emitListenerError(
       Object.assign(new Error("accept ENOBUFS"), { code: "ENOBUFS", syscall: "accept" }),
     );

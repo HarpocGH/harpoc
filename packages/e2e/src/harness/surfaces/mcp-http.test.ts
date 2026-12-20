@@ -71,10 +71,8 @@ describe("mcp-http surface", () => {
 
     assertOpaque(SECRET, { result: outcome.result, error: outcome.errorText });
     expect(outcome.ok).toBe(false);
-    // The agent-facing surface conveys the human-readable refusal, NOT the
-    // machine-readable error code: the SDK renders a thrown VaultError as its
-    // `.message`, and `.code` never crosses the wire. Scenario classification
-    // therefore keys on the outcome, not on a code the surface never emits.
+    // The tool's text reads `[URL_NOT_ALLOWED] <message>`; the row keys on the
+    // message, as the scenarios' verdicts do (`URL_REFUSAL`, `harness/attacker.ts`).
     expect(outcome.errorText ?? "").toMatch(/not in secret allowlist/i);
   });
 });

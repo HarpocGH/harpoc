@@ -1,10 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
-import type { Mock } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Mock, MockInstance } from "vitest";
 import type { ConnectionConfig, DatabaseAction } from "@harpoc/shared";
 import { DEFAULT_DB_TIMEOUT_MS, ErrorCode, MAX_DB_RESULT_BYTES, VaultError } from "@harpoc/shared";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { copiesOf, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import type { AuditLogger, AuditLogOptions } from "../audit/audit-logger.js";
 import { DatabaseInjector } from "./database-injector.js";
+import type { DbEngineAdapter, DbSqlEngine } from "./db-adapters.js";
 import {
   MockAdapter,
   MockCommandAdapter,
@@ -17,13 +18,14 @@ import {
 import { validateHostPort } from "./url-validator.js";
 
 const NON_ASCII_HOST = vi.hoisted(() => "b\u00fccher.example");
+const TEST_ZONE = vi.hoisted(() => ".example.test");
 
 vi.mock("./url-validator.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./url-validator.js")>();
   return {
     ...actual,
     validateHostPort: vi.fn(async (host: string, port: number) => {
-      if (host === NON_ASCII_HOST) {
+      if (host === NON_ASCII_HOST || host.endsWith(TEST_ZONE)) {
         return { host, port, resolvedAddress: "203.0.113.7" };
       }
       return actual.validateHostPort(host, port);
@@ -320,8 +322,8 @@ describe("DatabaseInjector", () => {
   // `splitHostPort` would refuse, a host:port `splitHostPort` would produce
   // that the allowlist wouldn't match, and a private address the SSRF floor
   // would block) still refuses as UNSUPPORTED_DB_ENGINE, with exactly one
-  // audit row whose detail names no host or port — so a reorder past any one
-  // of the three steps would change the error code or the row.
+  // audit row whose detail names the host as sent and no port — so a reorder
+  // past any one of the three steps would change the error code or the row.
   it("refuses an unsupported engine before parsing, allowlisting or resolving the host", async () => {
     const log = vi.fn();
     const inj = new DatabaseInjector({ log } as unknown as AuditLogger, {
@@ -347,11 +349,13 @@ describe("DatabaseInjector", () => {
       "database",
       "engine",
       "error",
+      "host",
     ]);
     expect(row.detail).toMatchObject({
       context: "database",
       engine: "mysql",
       database: "app",
+      host: "10.0.0.1:0",
       error: "UNSUPPORTED_DB_ENGINE",
     });
   });
@@ -386,7 +390,7 @@ describe("DatabaseInjector", () => {
   }
 
   it.each(COERCING_ENGINES)(
-    "an engine that is %s, sent with a query object: UNSUPPORTED_DB_ENGINE 'Unsupported database engine: (not a string)', one failed row { context, database, error } without engine, host or port, no validateHostPort call, no adapter, no connect",
+    "an engine that is %s, sent with a query object: UNSUPPORTED_DB_ENGINE 'Unsupported database engine: (not a string)', one failed row { context, database, host, error } without engine or port, no validateHostPort call, no adapter, no connect",
     async (_label, value) => {
       await expectUnsupportedEngine(
         {
@@ -394,18 +398,24 @@ describe("DatabaseInjector", () => {
           query: { text: "SELECT 1" } as unknown as string,
         },
         "Unsupported database engine: (not a string)",
-        { context: "database", database: "app", error: "UNSUPPORTED_DB_ENGINE" },
+        { context: "database", database: "app", host: "8.8.8.8", error: "UNSUPPORTED_DB_ENGINE" },
       );
     },
   );
 
   it.each(PROTOTYPE_MEMBER_ENGINES)(
-    "an engine named after the Object.prototype member '%s': UNSUPPORTED_DB_ENGINE 'Unsupported database engine: ' and the name, one failed row { context, engine, database, error } without host or port, no validateHostPort call, no adapter, no connect",
+    "an engine named after the Object.prototype member '%s': UNSUPPORTED_DB_ENGINE 'Unsupported database engine: ' and the name, one failed row { context, engine, database, host, error } without port, no validateHostPort call, no adapter, no connect",
     async (name) => {
       await expectUnsupportedEngine(
         { engine: name as DatabaseAction["engine"] },
         `Unsupported database engine: ${name}`,
-        { context: "database", engine: name, database: "app", error: "UNSUPPORTED_DB_ENGINE" },
+        {
+          context: "database",
+          engine: name,
+          database: "app",
+          host: "8.8.8.8",
+          error: "UNSUPPORTED_DB_ENGINE",
+        },
       );
     },
   );
@@ -662,6 +672,340 @@ describe("DatabaseInjector", () => {
   });
 });
 
+const ENGINE_DEFAULTS = [
+  ["postgresql", 5432, "app"],
+  ["mysql", 3306, "app"],
+  ["redis", 6379, "0"],
+  ["mongodb", 27017, "app"],
+] as const;
+
+type EngineCase = (typeof ENGINE_DEFAULTS)[number];
+
+const BARE_ENTRIES = [
+  ["a bare host", "db.example.test", "db.example.test"],
+  ["a bare address", "8.8.8.8", "8.8.8.8"],
+  ["a *. pattern", "*.example.test", "db.example.test"],
+] as const;
+
+const BARE_CASES = ENGINE_DEFAULTS.flatMap(([engine, port, database]) =>
+  BARE_ENTRIES.map(([label, entry, host]) => [engine, port, label, entry, host, database] as const),
+);
+
+function engineAction(
+  engine: EngineCase[0],
+  database: EngineCase[2],
+  target: Partial<DatabaseAction>,
+): DatabaseAction {
+  if (engine === "redis") return redisAction({ database, ...target });
+  if (engine === "mongodb") {
+    return { type: "database", engine, host: "8.8.8.8", database, command: { ping: 1 }, ...target };
+  }
+  return action({ engine, database, ...target });
+}
+
+describe("DatabaseInjector — a bare entry admits the engine's default port alone", () => {
+  function loggedInjector(): {
+    inj: DatabaseInjector;
+    sql: MockAdapter;
+    cmd: MockCommandAdapter;
+    log: Mock;
+  } {
+    vi.mocked(validateHostPort).mockReset();
+    const log = vi.fn();
+    const sql = new MockAdapter({ rows: [] });
+    const cmd = new MockCommandAdapter();
+    const inj = new DatabaseInjector(
+      { log } as unknown as AuditLogger,
+      { postgresql: sql, mysql: sql },
+      { redis: cmd, mongodb: cmd },
+    );
+    return { inj, sql, cmd, log };
+  }
+
+  function dialledPort(sql: MockAdapter, cmd: MockCommandAdapter): number | undefined {
+    return sql.lastConnect?.port ?? cmd.lastExecute?.opts.port;
+  }
+
+  it.each(BARE_CASES)(
+    "%s at its default %i, through %s: dialled at that port, one successful row",
+    async (engine, port, _label, entry, host, database) => {
+      const { inj, sql, cmd, log } = loggedInjector();
+      await inj.executeWithSecret(
+        engineAction(engine, database, { host }),
+        SECRET,
+        policy({ host_allowlist: [entry] }),
+        undefined,
+        "secret-1",
+      );
+      expect(dialledPort(sql, cmd)).toBe(port);
+      const rows = log.mock.calls.map(([row]) => row as AuditLogOptions);
+      expect(rows.map((row) => [row.success, row.detail?.port])).toStrictEqual([[true, port]]);
+    },
+  );
+
+  it.each(BARE_CASES)(
+    "%s at a port other than its default %i, through %s: HOST_NOT_ALLOWED in today's words, exactly one failed row, no lookup, no connect",
+    async (engine, port, _label, entry, host, database) => {
+      const { inj, sql, cmd, log } = loggedInjector();
+      const other = port + 1;
+      const err = await expectVaultError(
+        () =>
+          inj.executeWithSecret(
+            engineAction(engine, database, { host, port: other }),
+            SECRET,
+            policy({ host_allowlist: [entry] }),
+            undefined,
+            "secret-1",
+          ),
+        ErrorCode.HOST_NOT_ALLOWED,
+      );
+      expect(err.message).toBe(`Host not in secret allowlist: ${host}:${String(other)}`);
+      expect(vi.mocked(validateHostPort)).toHaveBeenCalledTimes(0);
+      expect(dialledPort(sql, cmd)).toBeUndefined();
+      expect(log.mock.calls).toStrictEqual([
+        [
+          {
+            eventType: "secret.use",
+            secretId: "secret-1",
+            detail: {
+              context: "database",
+              engine,
+              database,
+              host,
+              port: other,
+              error: ErrorCode.HOST_NOT_ALLOWED,
+            },
+            success: false,
+          },
+        ],
+      ]);
+    },
+  );
+
+  it.each(BARE_ENTRIES)(
+    "a host that embeds the default port, through %s: dialled at 5432, one successful row",
+    async (_label, entry, host) => {
+      const { inj, sql, log } = loggedInjector();
+      await inj.executeWithSecret(
+        action({ host: `${host}:5432` }),
+        SECRET,
+        policy({ host_allowlist: [entry] }),
+        undefined,
+        "secret-1",
+      );
+      expect(sql.lastConnect?.port).toBe(5432);
+      expect(log.mock.calls.map(([row]) => (row as AuditLogOptions).success)).toStrictEqual([true]);
+    },
+  );
+
+  it.each(BARE_ENTRIES)(
+    "a host that embeds another port, through %s: HOST_NOT_ALLOWED quoting the host as sent, exactly one failed row, no connect",
+    async (_label, entry, host) => {
+      const { inj, sql, log } = loggedInjector();
+      const err = await expectVaultError(
+        () =>
+          inj.executeWithSecret(
+            action({ host: `${host}:5433` }),
+            SECRET,
+            policy({ host_allowlist: [entry] }),
+            undefined,
+            "secret-1",
+          ),
+        ErrorCode.HOST_NOT_ALLOWED,
+      );
+      expect(err.message).toBe(`Host not in secret allowlist: ${host}:5433`);
+      expect(vi.mocked(validateHostPort)).toHaveBeenCalledTimes(0);
+      expect(sql.lastConnect).toBeUndefined();
+      expect(log.mock.calls).toStrictEqual([
+        [
+          {
+            eventType: "secret.use",
+            secretId: "secret-1",
+            detail: {
+              context: "database",
+              engine: "postgresql",
+              database: "app",
+              host: `${host}:5433`,
+              port: 5433,
+              error: ErrorCode.HOST_NOT_ALLOWED,
+            },
+            success: false,
+          },
+        ],
+      ]);
+    },
+  );
+
+  it("a host:port entry admits its port where a bare entry of the same host would not", async () => {
+    const { inj, sql, log } = loggedInjector();
+    await inj.executeWithSecret(
+      action({ host: "db.example.test", port: 5433 }),
+      SECRET,
+      policy({ host_allowlist: ["db.example.test", "db.example.test:5433"] }),
+      undefined,
+      "secret-1",
+    );
+    expect(sql.lastConnect?.port).toBe(5433);
+    expect(log.mock.calls.map(([row]) => (row as AuditLogOptions).success)).toStrictEqual([true]);
+  });
+
+  it("an adapter an embedder registers under an engine without a default port, no port sent, through a bare entry: HOST_NOT_ALLOWED, exactly one failed row, no lookup, no connect", async () => {
+    vi.mocked(validateHostPort).mockReset();
+    const log = vi.fn();
+    const sql = new MockAdapter({ rows: [] });
+    const inj = new DatabaseInjector(
+      { log } as unknown as AuditLogger,
+      {
+        postgresql: sql,
+        cockroach: sql,
+      } as Partial<Record<DbSqlEngine, DbEngineAdapter>>,
+    );
+    const err = await expectVaultError(
+      () =>
+        inj.executeWithSecret(
+          action({ engine: "cockroach" as DatabaseAction["engine"], host: "db.example.test" }),
+          SECRET,
+          policy({ host_allowlist: ["db.example.test"] }),
+          undefined,
+          "secret-1",
+        ),
+      ErrorCode.HOST_NOT_ALLOWED,
+    );
+    expect(err.message).toBe("Host not in secret allowlist: db.example.test:unknown");
+    expect(vi.mocked(validateHostPort)).toHaveBeenCalledTimes(0);
+    expect(sql.lastConnect).toBeUndefined();
+    const rows = log.mock.calls.map(([row]) => row as AuditLogOptions);
+    expect(rows.map((row) => [row.success, row.detail?.error])).toStrictEqual([
+      [false, ErrorCode.HOST_NOT_ALLOWED],
+    ]);
+  });
+});
+
+describe("DatabaseInjector — a row names the host as sent and the port a dial uses", () => {
+  function rowsOf(adapter: MockAdapter): {
+    inj: DatabaseInjector;
+    details: () => (Record<string, unknown> | undefined)[];
+  } {
+    vi.mocked(validateHostPort).mockReset();
+    const log = vi.fn();
+    const inj = new DatabaseInjector({ log } as unknown as AuditLogger, { postgresql: adapter });
+    return {
+      inj,
+      details: () => log.mock.calls.map(([row]) => (row as AuditLogOptions).detail),
+    };
+  }
+
+  const TARGET = { context: "database", engine: "postgresql", database: "app" };
+
+  it("a host that embeds 5433, served: one row with the host whole and 5433", async () => {
+    const mock = new MockAdapter({ rows: [] });
+    const { inj, details } = rowsOf(mock);
+    await inj.executeWithSecret(
+      action({ host: "8.8.8.8:5433" }),
+      SECRET,
+      policy({ host_allowlist: ["8.8.8.8:5433"] }),
+      undefined,
+    );
+    expect(mock.lastConnect?.port).toBe(5433);
+    expect(details()).toStrictEqual([
+      { ...TARGET, host: "8.8.8.8:5433", port: 5433, row_count: 0, truncated: false },
+    ]);
+  });
+
+  it("a sent port over the one the host embeds, failed at the connect: one row with the host whole and the sent port", async () => {
+    const mock = new MockAdapter({ connectError: new Error("connect refused") });
+    const { inj, details } = rowsOf(mock);
+    await expectVaultError(
+      () =>
+        inj.executeWithSecret(
+          action({ host: "8.8.8.8:5433", port: 6000 }),
+          SECRET,
+          policy({ host_allowlist: ["8.8.8.8:6000"] }),
+          undefined,
+        ),
+      ErrorCode.DB_CONNECTION_FAILED,
+    );
+    expect(mock.lastConnect?.port).toBe(6000);
+    expect(details()).toStrictEqual([
+      { ...TARGET, host: "8.8.8.8:5433", port: 6000, error: ErrorCode.DB_CONNECTION_FAILED },
+    ]);
+  });
+
+  it("a refusal before the split, a query that is a number: one row with the host as sent and the port it means", async () => {
+    const { inj, details } = rowsOf(new MockAdapter({ rows: [] }));
+    await expectVaultError(
+      () =>
+        inj.executeWithSecret(
+          action({ host: "8.8.8.8:5433", query: 7 as unknown as string }),
+          SECRET,
+          policy(),
+          undefined,
+        ),
+      ErrorCode.INVALID_DATABASE_CONFIG,
+    );
+    expect(details()).toStrictEqual([
+      { ...TARGET, host: "8.8.8.8:5433", port: 5433, error: ErrorCode.INVALID_DATABASE_CONFIG },
+    ]);
+  });
+
+  it.each(REFUSED_PORTS)(
+    "a sent port that is %s: the refusal's one row holds the host as sent and no port",
+    async (_label, value) => {
+      const { inj, details } = rowsOf(new MockAdapter({ rows: [] }));
+      await expectVaultError(
+        () =>
+          inj.executeWithSecret(
+            action({ host: "8.8.8.8:5433", port: value as number }),
+            SECRET,
+            policy(),
+            undefined,
+          ),
+        ErrorCode.INVALID_DATABASE_CONFIG,
+      );
+      expect(details()).toStrictEqual([
+        { ...TARGET, host: "8.8.8.8:5433", error: ErrorCode.INVALID_DATABASE_CONFIG },
+      ]);
+    },
+  );
+
+  it.each(["[::1]:5432", "8.8.8.8:70000"])(
+    "a host the split refuses, %s: one row with the host as sent and no port",
+    async (host) => {
+      const { inj, details } = rowsOf(new MockAdapter({ rows: [] }));
+      await expectVaultError(
+        () => inj.executeWithSecret(action({ host, port: 5432 }), SECRET, policy(), undefined),
+        ErrorCode.INVALID_DATABASE_CONFIG,
+      );
+      expect(details()).toStrictEqual([
+        { ...TARGET, host, error: ErrorCode.INVALID_DATABASE_CONFIG },
+      ]);
+    },
+  );
+
+  it("an engine without an adapter, a host that embeds its port: one row with the host as sent and no port", async () => {
+    const { inj, details } = rowsOf(new MockAdapter({ rows: [] }));
+    await expectVaultError(
+      () =>
+        inj.executeWithSecret(
+          action({ engine: "mysql", host: "8.8.8.8:3307", port: 3307 }),
+          SECRET,
+          policy(),
+          undefined,
+        ),
+      ErrorCode.UNSUPPORTED_DB_ENGINE,
+    );
+    expect(details()).toStrictEqual([
+      {
+        context: "database",
+        engine: "mysql",
+        database: "app",
+        host: "8.8.8.8:3307",
+        error: ErrorCode.UNSUPPORTED_DB_ENGINE,
+      },
+    ]);
+  });
+});
+
 const NON_STRING_HOSTS: ReadonlyArray<readonly [string, unknown]> = [
   ["a number", 123],
   ["null", null],
@@ -709,7 +1053,7 @@ describe("DatabaseInjector — a refusal of the host field writes one failed row
     },
   );
 
-  it("an embedded port out of range: INVALID_DATABASE_CONFIG as today, exactly one failed row without host, no connect", async () => {
+  it("an embedded port out of range: INVALID_DATABASE_CONFIG as today, exactly one failed row with the host as sent and no port, no connect", async () => {
     const { inj, mock, log } = auditedInjector();
     const err = await expectVaultError(
       () =>
@@ -733,12 +1077,13 @@ describe("DatabaseInjector — a refusal of the host field writes one failed row
       context: "database",
       engine: "postgresql",
       database: "app",
+      host: "db.example:99999",
       error: "INVALID_DATABASE_CONFIG",
     });
   });
 
   it.each(["::1", "[::1]", "[::1]:5432", "2001:db8::1:5432"])(
-    "an IPv6 literal host %s, listed as written: INVALID_DATABASE_CONFIG in its fixed words, one failed row without host, no connect",
+    "an IPv6 literal host %s, listed as written: INVALID_DATABASE_CONFIG in its fixed words, one failed row with the host as sent and no port, no connect",
     async (host) => {
       const { inj, mock, log } = auditedInjector();
       const err = await expectVaultError(
@@ -765,6 +1110,7 @@ describe("DatabaseInjector — a refusal of the host field writes one failed row
         context: "database",
         engine: "postgresql",
         database: "app",
+        host,
         error: "INVALID_DATABASE_CONFIG",
       });
     },
@@ -828,6 +1174,21 @@ const REFUSED_TIMEOUTS: ReadonlyArray<readonly [string, unknown]> = [
   ["the string '100'", "100"],
 ];
 
+const REFUSED_PORTS: ReadonlyArray<readonly [string, unknown]> = [
+  ['the string "5433"', "5433"],
+  ["0", 0],
+  ["65536", 65_536],
+  ["22.5", 22.5],
+  ["an object", { port: 5433 }],
+];
+
+const ACCEPTED_PORTS: ReadonlyArray<readonly [string, unknown, number]> = [
+  ["absent", undefined, 5432],
+  ["null", null, 5432],
+  ["1", 1, 1],
+  ["65535", 65_535, 65_535],
+];
+
 const ACCEPTED_TIMEOUTS: ReadonlyArray<readonly [string, Partial<DatabaseAction>, number]> = [
   ["1", { timeout_ms: 1 }, 1],
   ["300000", { timeout_ms: 300_000 }, 300_000],
@@ -878,7 +1239,7 @@ describe("DatabaseInjector — an unparsed caller's input is refused with one fa
   }
 
   it.each(REFUSED_QUERIES)(
-    "a postgresql query that is %s: INVALID_DATABASE_CONFIG 'query is required for this engine', one failed row { context, engine, database, error } without host or port, no validateHostPort call, no connect",
+    "a postgresql query that is %s: INVALID_DATABASE_CONFIG 'query is required for this engine', one failed row { context, engine, database, host, port, error }, no validateHostPort call, no connect",
     async (_label, value) => {
       await expectRefusedBeforeLookup(
         { query: value as string },
@@ -887,6 +1248,8 @@ describe("DatabaseInjector — an unparsed caller's input is refused with one fa
           context: "database",
           engine: "postgresql",
           database: "app",
+          host: "8.8.8.8",
+          port: 5432,
           error: "INVALID_DATABASE_CONFIG",
         },
       );
@@ -894,29 +1257,38 @@ describe("DatabaseInjector — an unparsed caller's input is refused with one fa
   );
 
   it.each(REFUSED_PARAMS)(
-    "mysql params that are %s: INVALID_DATABASE_CONFIG 'params must be an array of at most 1000 values', one failed row { context, engine, database, error } without host or port, no validateHostPort call, no connect",
+    "mysql params that are %s: INVALID_DATABASE_CONFIG 'params must be an array of at most 1000 values', one failed row { context, engine, database, host, port, error }, no validateHostPort call, no connect",
     async (_label, value) => {
       await expectRefusedBeforeLookup(
         { engine: "mysql", params: value as unknown[] },
         "params must be an array of at most 1000 values",
-        { context: "database", engine: "mysql", database: "app", error: "INVALID_DATABASE_CONFIG" },
+        {
+          context: "database",
+          engine: "mysql",
+          database: "app",
+          host: "8.8.8.8",
+          port: 3306,
+          error: "INVALID_DATABASE_CONFIG",
+        },
       );
     },
   );
 
   it.each(REFUSED_DATABASES)(
-    "a database that is %s: INVALID_DATABASE_CONFIG 'Invalid database name', one failed row { context, engine, error } without database, host or port, no validateHostPort call, no connect",
+    "a database that is %s: INVALID_DATABASE_CONFIG 'Invalid database name', one failed row { context, engine, host, port, error } without database, no validateHostPort call, no connect",
     async (_label, value) => {
       await expectRefusedBeforeLookup({ database: value as string }, "Invalid database name", {
         context: "database",
         engine: "postgresql",
+        host: "8.8.8.8",
+        port: 5432,
         error: "INVALID_DATABASE_CONFIG",
       });
     },
   );
 
   it.each(REFUSED_TIMEOUTS)(
-    "a timeout_ms of %s: INVALID_DATABASE_CONFIG 'timeout_ms must be a positive integer up to 300000', one failed row { context, engine, database, error } without host or port, no validateHostPort call, no connect",
+    "a timeout_ms of %s: INVALID_DATABASE_CONFIG 'timeout_ms must be a positive integer up to 300000', one failed row { context, engine, database, host, port, error }, no validateHostPort call, no connect",
     async (_label, value) => {
       await expectRefusedBeforeLookup(
         { timeout_ms: value as number },
@@ -925,13 +1297,49 @@ describe("DatabaseInjector — an unparsed caller's input is refused with one fa
           context: "database",
           engine: "postgresql",
           database: "app",
+          host: "8.8.8.8",
+          port: 5432,
           error: "INVALID_DATABASE_CONFIG",
         },
       );
     },
   );
 
-  it("two faults, a postgresql query that is a number and params that are a string: 'query is required for this engine' wins, INVALID_DATABASE_CONFIG, one failed row { context, engine, database, error } without host or port, no validateHostPort call, no connect", async () => {
+  it.each(REFUSED_PORTS)(
+    "a port that is %s: INVALID_DATABASE_CONFIG 'port must be an integer from 1 to 65535', one failed row { context, engine, database, host, error } without port, no validateHostPort call, no connect",
+    async (_label, value) => {
+      await expectRefusedBeforeLookup(
+        { port: value as number },
+        "port must be an integer from 1 to 65535",
+        {
+          context: "database",
+          engine: "postgresql",
+          database: "app",
+          host: "8.8.8.8",
+          error: "INVALID_DATABASE_CONFIG",
+        },
+      );
+    },
+  );
+
+  it.each(ACCEPTED_PORTS)(
+    "a port that is %s passes the guard and reaches the adapter as the port it dials, one successful row",
+    async (_label, value, dialled) => {
+      const { inj, mock, log } = auditedSqlInjector();
+      await inj.executeWithSecret(
+        action({ port: value as number }),
+        SECRET,
+        policy({ host_allowlist: ["8.8.8.8", "8.8.8.8:1", "8.8.8.8:65535"] }),
+        undefined,
+        "secret-1",
+      );
+      expect(mock.lastConnect?.port).toBe(dialled);
+      expect(log).toHaveBeenCalledTimes(1);
+      expect((log.mock.calls[0]?.[0] as AuditLogOptions).success).toBe(true);
+    },
+  );
+
+  it("two faults, a postgresql query that is a number and params that are a string: 'query is required for this engine' wins, INVALID_DATABASE_CONFIG, one failed row { context, engine, database, host, port, error }, no validateHostPort call, no connect", async () => {
     await expectRefusedBeforeLookup(
       { query: 7 as unknown as string, params: "x" as unknown as unknown[] },
       "query is required for this engine",
@@ -939,16 +1347,24 @@ describe("DatabaseInjector — an unparsed caller's input is refused with one fa
         context: "database",
         engine: "postgresql",
         database: "app",
+        host: "8.8.8.8",
+        port: 5432,
         error: "INVALID_DATABASE_CONFIG",
       },
     );
   });
 
-  it("two faults, postgresql params that are a string and an empty database: 'params must be an array of at most 1000 values' wins, INVALID_DATABASE_CONFIG, one failed row { context, engine, error } without database, host or port, no validateHostPort call, no connect", async () => {
+  it("two faults, postgresql params that are a string and an empty database: 'params must be an array of at most 1000 values' wins, INVALID_DATABASE_CONFIG, one failed row { context, engine, host, port, error } without database, no validateHostPort call, no connect", async () => {
     await expectRefusedBeforeLookup(
       { params: "x" as unknown as unknown[], database: "" },
       "params must be an array of at most 1000 values",
-      { context: "database", engine: "postgresql", error: "INVALID_DATABASE_CONFIG" },
+      {
+        context: "database",
+        engine: "postgresql",
+        host: "8.8.8.8",
+        port: 5432,
+        error: "INVALID_DATABASE_CONFIG",
+      },
     );
   });
 
@@ -1038,5 +1454,46 @@ describe("DatabaseInjector — an unparsed caller's input is refused with one fa
       error: "INVALID_DATABASE_CONFIG",
       tls_opt_out: true,
     });
+  });
+});
+
+describe("DatabaseInjector reads the value's text through a view: no Buffer.from took the value", () => {
+  let from: MockInstance<typeof Buffer.from>;
+
+  beforeEach(() => {
+    from = vi.spyOn(Buffer, "from");
+  });
+
+  afterEach(() => {
+    from.mockRestore();
+  });
+
+  it("a use refused at the host allowlist", async () => {
+    const value = new TextEncoder().encode(`${DB_USERNAME}:${DB_PASSWORD}`);
+    const mock = new MockAdapter({ rows: [] });
+
+    await expectVaultError(
+      () =>
+        injector(mock).executeWithSecret(
+          action(),
+          value,
+          policy({ host_allowlist: ["9.9.9.9"] }),
+          undefined,
+        ),
+      ErrorCode.HOST_NOT_ALLOWED,
+    );
+
+    expect(copiesOf(from, value)).toHaveLength(0);
+  });
+
+  it("a use that hands the driver its user and password", async () => {
+    const value = new TextEncoder().encode(`${DB_USERNAME}:${DB_PASSWORD}`);
+    const mock = new MockAdapter({ rows: [{ id: 1 }], fields: [{ name: "id" }] });
+
+    await injector(mock).executeWithSecret(action(), value, policy(), undefined);
+
+    expect(mock.lastConnect?.user).toBe(DB_USERNAME);
+    expect(mock.lastConnect?.password).toBe(DB_PASSWORD);
+    expect(copiesOf(from, value)).toHaveLength(0);
   });
 });

@@ -123,17 +123,21 @@ describe("HTTP private-CA pin (http.ca_pem)", () => {
     expect(result).toMatchObject({ type: "http", status: 200 });
   });
 
-  it("a pinned refusal row carries ca_pinned too (RESPONSE_TOO_LARGE)", async () => {
-    await expect(
-      injector.executeWithSecret(
-        request("/big", CERT_PEM),
-        SECRET,
-        { type: "bearer" },
-        "same-origin",
-        "sid-1",
-      ),
-    ).rejects.toMatchObject({ code: ErrorCode.RESPONSE_TOO_LARGE });
-    expect(lastRow()).toMatchObject({ error: ErrorCode.RESPONSE_TOO_LARGE, ca_pinned: true });
+  it("a pinned failed row carries ca_pinned too (RESPONSE_TOO_LARGE beside the status)", async () => {
+    const result = await injector.executeWithSecret(
+      request("/big", CERT_PEM),
+      SECRET,
+      { type: "bearer" },
+      "same-origin",
+      "sid-1",
+    );
+    expect(result).toMatchObject({ status: 200, error: ErrorCode.RESPONSE_TOO_LARGE });
+    expect(log.mock.calls.at(-1)?.[0]).toMatchObject({ success: false });
+    expect(lastRow()).toMatchObject({
+      status: 200,
+      error: ErrorCode.RESPONSE_TOO_LARGE,
+      ca_pinned: true,
+    });
   });
 
   describe.skipIf(typeof tls.setDefaultCACertificates !== "function")(

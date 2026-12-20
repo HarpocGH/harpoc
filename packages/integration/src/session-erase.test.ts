@@ -1,5 +1,4 @@
-import { existsSync, linkSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { describe, it, expect, afterEach } from "vitest";
 import { createTestVault, destroyTestVault } from "./helpers/engine-factory.js";
 import type { TestVault } from "./helpers/engine-factory.js";
@@ -9,8 +8,8 @@ import { expectAbsent } from "@harpoc/test-utils";
  * The core unit pin covers `SessionManager.eraseSession`
  * directly; this one walks the path an operator takes — unlock writes a
  * session file, `lock()` erases it — and asserts the same property on the
- * bytes that were actually on disk. A hard link keeps the inode reachable
- * after the unlink, so the freed blocks can be read back.
+ * bytes that were actually on disk. A descriptor held open across the lock
+ * keeps the file reachable after the unlink, so its bytes can be read back.
  */
 
 const PASSWORD = "session-erase-test-pw";
@@ -34,14 +33,18 @@ describe("session file secure erase", () => {
     };
     expect(parsed.session_key.length).toBeGreaterThan(0);
 
-    const alias = join(vault.tmpDir, "session-inode-alias");
-    linkSync(vault.sessionPath, alias);
-
-    await vault.engine.lock();
+    const held = openSync(vault.sessionPath, "r");
+    let after: Buffer;
+    try {
+      await vault.engine.lock();
+      after = Buffer.alloc(fstatSync(held).size);
+      readSync(held, after, 0, after.length, 0);
+    } finally {
+      closeSync(held);
+    }
 
     expect(existsSync(vault.sessionPath)).toBe(false);
 
-    const after = readFileSync(alias);
     expect(after.length).toBe(before.length);
     expectAbsent(after.toString("utf8"), parsed.session_key);
     expectAbsent(after.toString("utf8"), parsed.wrapped_kek);

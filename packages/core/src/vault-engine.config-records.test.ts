@@ -264,13 +264,15 @@ describe("connection config", () => {
       type: "api_key",
       value: new Uint8Array(Buffer.from("dbuser:dbpass")),
     });
-    await engine.setInjectionPolicy("secret://db", { host_allowlist: ["127.0.0.1"] });
     await engine.setConnectionConfig("secret://db", {
       database: { ca_pem: FIXTURE_CERT_PEM, servername: FIXTURE_NAME },
     });
     const server = await startDbTlsServer("postgresql");
     const connectSpy = vi.spyOn(tls, "connect");
     try {
+      await engine.setInjectionPolicy("secret://db", {
+        host_allowlist: [`127.0.0.1:${String(server.port)}`],
+      });
       await expectVaultError(
         () =>
           engine.useSecret("secret://db", {

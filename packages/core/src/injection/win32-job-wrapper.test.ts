@@ -131,6 +131,10 @@ describe("the source and its paths", () => {
     );
   });
 
+  it("pins the hash's first sixteen digits, which every edit of the source moves, a comment's included", () => {
+    expect(JOB_WRAPPER_SOURCE_SHA256.slice(0, 16)).toBe("9a5885279cf613c6");
+  });
+
   it("keeps the wrapper C# 5 and silent: no interpolation, no environment read, one failure prefix", () => {
     expect(JOB_WRAPPER_SOURCE).not.toMatch(/\$"/);
     expect(JOB_WRAPPER_SOURCE).not.toMatch(/nameof\(|out var /);

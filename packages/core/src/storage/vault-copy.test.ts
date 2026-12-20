@@ -302,6 +302,138 @@ describe("takeVaultCopy", () => {
     expect(existsSync(missing)).toBe(false);
   });
 
+  const AT_THE_TRIMMED_NAME = [
+    ["the empty temporary file", (): void => undefined],
+    [
+      "a database whose vault_meta holds the slot",
+      (): void => {
+        unlinkSync(tmpPath);
+        const other = new Database(tmpPath);
+        other.exec("CREATE TABLE vault_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;");
+        const meta = other.prepare("INSERT INTO vault_meta (key, value) VALUES (?, ?)");
+        for (const [key, value] of SLOT) meta.run(key, value);
+        other.close();
+      },
+    ],
+  ] as const;
+
+  it.each(AT_THE_TRIMMED_NAME)(
+    "a temporary path that ends with a space, %s at the trimmed name: DATABASE_ERROR (EINVAL) before any worker starts, the padded file left empty, the trimmed one byte for byte, nothing made",
+    async (_, make) => {
+      make();
+      const padded = `${tmpPath} `;
+      closeSync(openSync(padded, "wx", 0o600));
+      const trimmed = readFileSync(tmpPath);
+      const entries = readdirSync(dir);
+      const workers = started.length;
+
+      const err = await expectVaultError(
+        () => takeVaultCopy({ dbPath, tmpPath: padded, slotKeys: SLOT_KEYS }),
+        ErrorCode.DATABASE_ERROR,
+      );
+
+      expect(err.message).toBe("Database error: Failed to open database (EINVAL)");
+      expect(started.length).toBe(workers);
+      expect(statSync(padded).size).toBe(0);
+      expect(readFileSync(tmpPath).equals(trimmed)).toBe(true);
+      expect(readdirSync(dir)).toEqual(entries);
+    },
+  );
+
+  async function fromDir<T>(run: () => Promise<T>): Promise<T> {
+    const saved = process.cwd();
+    process.chdir(dir);
+    try {
+      return await run();
+    } finally {
+      process.chdir(saved);
+    }
+  }
+
+  it.each([
+    ["begins with a space", (): string => ` ${basename(tmpPath)}`],
+    ["is spaces alone", (): string => "  "],
+  ])(
+    "a relative temporary path that %s, its directory the working one and an empty file at that name: DATABASE_ERROR (EINVAL) before any worker starts, that file and the temporary one left empty, nothing made",
+    async (_, name) => {
+      const path = name();
+      closeSync(openSync(join(dir, path), "wx", 0o600));
+      const entries = readdirSync(dir);
+      const workers = started.length;
+
+      const err = await expectVaultError(
+        () => fromDir(() => takeVaultCopy({ dbPath, tmpPath: path, slotKeys: SLOT_KEYS })),
+        ErrorCode.DATABASE_ERROR,
+      );
+
+      expect(err.message).toBe("Database error: Failed to open database (EINVAL)");
+      expect(started.length).toBe(workers);
+      expect([statSync(join(dir, path)).size, statSync(tmpPath).size]).toEqual([0, 0]);
+      expect(readdirSync(dir)).toEqual(entries);
+    },
+  );
+
+  it.each([
+    ["ends with a space", (): string => `${dbPath} `],
+    ["is spaces alone", (): string => "  "],
+  ])(
+    "a source path that %s: DATABASE_ERROR (EINVAL) before any worker starts, the temporary file left empty, nothing made",
+    async (_, source) => {
+      const entries = readdirSync(dir);
+      const workers = started.length;
+
+      const err = await expectVaultError(
+        () => takeVaultCopy({ dbPath: source(), tmpPath, slotKeys: SLOT_KEYS }),
+        ErrorCode.DATABASE_ERROR,
+      );
+
+      expect(err.message).toBe("Database error: Failed to open database (EINVAL)");
+      expect(started.length).toBe(workers);
+      expect(statSync(tmpPath).size).toBe(0);
+      expect(readdirSync(dir)).toEqual(entries);
+    },
+  );
+
+  it.each([
+    ["temporary path", (): { dbPath: string; tmpPath: string } => ({ dbPath, tmpPath: "" })],
+    ["source path", (): { dbPath: string; tmpPath: string } => ({ dbPath: "", tmpPath })],
+  ])("the empty %s is refused as before: backup copy failed", async (_, paths) => {
+    const err = await expectVaultError(
+      () => takeVaultCopy({ ...paths(), slotKeys: SLOT_KEYS }),
+      ErrorCode.DATABASE_ERROR,
+    );
+
+    expect(err.message).toBe("Database error: backup copy failed");
+    expect(statSync(tmpPath).size).toBe(0);
+  });
+
+  it.each([
+    ["no request", undefined],
+    ["a null request", null],
+  ])(
+    "%s answers as before the guard: DATABASE_ERROR, backup did not finish",
+    async (_, request) => {
+      const err = await expectVaultError(
+        () => takeVaultCopy(request as unknown as Parameters<typeof takeVaultCopy>[0]),
+        ErrorCode.DATABASE_ERROR,
+      );
+
+      expect(err.message).toBe("Database error: backup did not finish");
+    },
+  );
+
+  it("paths that are no strings answer as before the guard: DATABASE_ERROR, backup copy failed", async () => {
+    const request = { dbPath: 5, tmpPath: 6, slotKeys: SLOT_KEYS };
+
+    const err = await expectVaultError(
+      () => takeVaultCopy(request as unknown as Parameters<typeof takeVaultCopy>[0]),
+      ErrorCode.DATABASE_ERROR,
+    );
+
+    expect(err.message).toBe("Database error: backup copy failed");
+    expect(statSync(tmpPath).size).toBe(0);
+  });
+
   it("a source without a vault_meta table is refused at the strip", async () => {
     const bare = join(dir, "bare.db");
     const db = new Database(bare);

@@ -1,5 +1,5 @@
-import { createConnection as netConnect } from "node:net";
-import type { Socket } from "node:net";
+import { Socket, createConnection as netConnect } from "node:net";
+import type { LookupFunction } from "node:net";
 import { checkServerIdentity } from "node:tls";
 import type { PeerCertificate } from "node:tls";
 import type { DatabaseEngine } from "@harpoc/shared";
@@ -37,6 +37,13 @@ export interface DbConnectOptions {
    * retarget the connection between validation and connect.
    */
   address: string;
+  /**
+   * The lookup every dial goes through: for the name `localhost` it serves the
+   * loopback answers the validator judged, for any other name it fails
+   * `ENOTFOUND`; an address literal never asks it. An adapter hands it to its
+   * driver's socket so nothing resolves `address` again.
+   */
+  lookup: LookupFunction;
   user: string;
   password: string;
   database: string;
@@ -102,9 +109,22 @@ export function identityCheckerFor(host: string) {
  * Empirically verified against Node v24.13.1.
  */
 function dialPinned(opts: DbConnectOptions): Socket {
-  const socket = netConnect(opts.port, opts.address);
+  const socket = netConnect({ port: opts.port, host: opts.address, lookup: opts.lookup });
   socket.setNoDelay(true);
   (socket as Socket & { _host?: string })._host = opts.servername ?? opts.host;
+  return socket;
+}
+
+/**
+ * The socket pg's `stream` option builds: pg calls `connect(port, host)` on
+ * it, which dials through `lookup`, so the name `localhost` reaches its judged
+ * answers alone (pg 8 takes no lookup of its own).
+ */
+function lookupSocket(lookup: LookupFunction): Socket {
+  const socket = new Socket();
+  const connect = socket.connect.bind(socket);
+  socket.connect = ((port: number, host: string) =>
+    connect({ port, host, lookup })) as Socket["connect"];
   return socket;
 }
 
@@ -138,6 +158,7 @@ class PostgresAdapter implements DbEngineAdapter {
       connectionTimeoutMillis: opts.timeoutMs,
       statement_timeout: opts.timeoutMs,
       query_timeout: opts.timeoutMs,
+      stream: () => lookupSocket(opts.lookup),
     });
     await client.connect();
     return {
@@ -262,18 +283,4 @@ export function defaultDbCommandAdapters(): Partial<Record<DbCommandEngine, DbCo
     redis: new RedisAdapter(),
     mongodb: new MongoAdapter(),
   };
-}
-
-/** Default TCP port for an engine when the action omits one. */
-export function defaultDbPort(engine: DatabaseEngine): number {
-  switch (engine) {
-    case "mysql":
-      return 3306;
-    case "redis":
-      return 6379;
-    case "mongodb":
-      return 27017;
-    default:
-      return 5432;
-  }
 }

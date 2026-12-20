@@ -12,6 +12,7 @@ import {
   proxySocketCaller,
 } from "@harpoc/shared";
 import type { CallerContext, VaultApiToken } from "@harpoc/shared";
+import { withOwnBytes } from "@harpoc/core";
 import { connectOperation, parseConnectTarget } from "./connect.js";
 import type { TrustedConsumer, Tunnel } from "./connect.js";
 import type { PeerUidLookup } from "./peer-uid.js";
@@ -68,10 +69,12 @@ function missingCredential(): Refusal {
  * with a colon and a token without whitespace after it.
  */
 function basicToken(credentials: string): string | null {
-  const decoded = Buffer.from(credentials, "base64");
-  if (decoded.toString("base64") !== credentials) return null;
-  const text = decoded.toString("utf8");
-  if (!Buffer.from(text, "utf8").equals(decoded)) return null;
+  const text = withOwnBytes(credentials, "base64", (decoded) => {
+    if (decoded.toString("base64") !== credentials) return null;
+    const pair = decoded.toString("utf8");
+    return withOwnBytes(pair, "utf8", (encoded) => encoded.equals(decoded)) ? pair : null;
+  });
+  if (text === null) return null;
   const colon = text.indexOf(":");
   if (colon === -1) return null;
   const token = text.slice(colon + 1);

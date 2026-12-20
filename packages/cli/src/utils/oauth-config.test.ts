@@ -262,6 +262,18 @@ describe("validateOAuthConnectFlags", () => {
     );
   });
 
+  it("refuses an unknown --provider SCHEMA_VALIDATION_ERROR naming the presets, never zod's sentence", async () => {
+    const err = await expectVaultError(
+      () =>
+        validateOAuthConnectFlags("gh-token", OAuthGrantType.AUTHORIZATION_CODE, {
+          provider: "nope",
+          clientId: "client-1",
+        }),
+      ErrorCode.SCHEMA_VALIDATION_ERROR,
+    );
+    expect(err.message).toBe("provider: must be one of github, google, microsoft, slack, custom");
+  });
+
   it.each<{ row: string; grant: OAuthGrantType; flags: OAuthConnectFlags }>([
     {
       row: "github authorization_code",

@@ -1,8 +1,9 @@
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AuditEventType } from "@harpoc/shared";
 import { baselineSchema } from "./migrations/baseline.js";
 import { SqliteStore } from "./sqlite-store.js";
-import { LATEST_SCHEMA_VERSION } from "./schema.js";
+import { CREATE_VAULT_META, LATEST_SCHEMA_VERSION, VAULT_META_STORED_SQL } from "./schema.js";
 import { sqliteErrorCode } from "@harpoc/test-utils";
 
 let store: SqliteStore;
@@ -105,6 +106,20 @@ describe("v1.5 baseline DDL", () => {
       .prepare("SELECT sql FROM sqlite_master WHERE name = 'idx_secrets_name_hmac_live'")
       .get() as { sql: string };
     expect(live.sql).toContain("WHERE status != 'revoked'");
+  });
+
+  it("VAULT_META_STORED_SQL is, byte for byte, the text an in-memory database stores for CREATE_VAULT_META", () => {
+    const db = new Database(":memory:");
+    try {
+      db.exec(CREATE_VAULT_META);
+      const stored = db
+        .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'vault_meta'")
+        .get() as { sql: string };
+
+      expect(stored.sql).toBe(VAULT_META_STORED_SQL);
+    } finally {
+      db.close();
+    }
   });
 
   it("secrets has no sync_version and name_hmac is NOT NULL", () => {

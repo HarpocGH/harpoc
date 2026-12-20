@@ -11,6 +11,7 @@ import type { SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
 import type { VaultEngineOptions } from "./vault-engine.js";
 import { registerAgents, storeOf } from "./__fixtures__/engine-seams.js";
+import { internals } from "./__fixtures__/render-suite.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -692,19 +693,89 @@ describe("the trail's own reads write their vault.read row", () => {
   it.each([
     ["since", { since: NaN }],
     ["until", { until: NaN }],
-  ])("%s: NaN filters nothing and is not recorded", (_filter, options) => {
+  ])(
+    "%s: NaN is refused INVALID_INPUT by the query and the count, with no vault.read row",
+    async (field, options) => {
+      const before = rowCount();
+
+      const listing = await expectVaultError(
+        () => engine.queryAudit(options, undefined, READER),
+        ErrorCode.INVALID_INPUT,
+      );
+      const count = await expectVaultError(
+        () => engine.countAudit(options, undefined, READER),
+        ErrorCode.INVALID_INPUT,
+      );
+
+      expect(listing.message).toBe(
+        `${field} must be a number other than NaN, a string of decimal digits or a bigint within 64 bits`,
+      );
+      expect(count.message).toBe(listing.message);
+      expect(rowCount()).toBe(before);
+      expect(readDetails()).toEqual([]);
+    },
+  );
+
+  it("a scoped reader's empty since is refused INVALID_INPUT before any name is listed: no listing, no store read, no row", async () => {
     const before = rowCount();
+    const listNames = vi.spyOn(internals(engine).secretManager, "listSecretsWithIds");
+    const listRows = vi.spyOn(liveStore(), "queryAuditLog");
+    const countRows = vi.spyOn(liveStore(), "countAuditLog");
+    const options = { since: "" as unknown as number };
+    const scope = { project: "finance" };
 
-    const page = engine.queryAudit(options, undefined, READER);
-    const counts = engine.countAudit(options, undefined, READER);
+    const listing = await expectVaultError(
+      () => engine.queryAudit(options, scope, READER),
+      ErrorCode.INVALID_INPUT,
+    );
+    const count = await expectVaultError(
+      () => engine.countAudit(options, scope, READER),
+      ErrorCode.INVALID_INPUT,
+    );
 
-    expect(page).toHaveLength(before);
-    expect(counts.total).toBe(before + 1);
-    expect(readDetails()).toEqual([
-      { operation: "audit_count", count: before + 1, interface: "rest" },
-      { operation: "audit_query", count: before, interface: "rest" },
-    ]);
+    expect(listing.message).toBe(
+      "since must be a number other than NaN, a string of decimal digits or a bigint within 64 bits",
+    );
+    expect(count.message).toBe(listing.message);
+    expect(listNames).toHaveBeenCalledTimes(0);
+    expect(listRows).toHaveBeenCalledTimes(0);
+    expect(countRows).toHaveBeenCalledTimes(0);
+    expect(rowCount()).toBe(before);
   });
+
+  it.each([
+    ["since", { since: NaN }, { since: 0 }],
+    ["until", { until: "" as unknown as number }, { until: 0 }],
+  ])(
+    "on a sealed engine a refused %s answers INVALID_INPUT before the unlock test and a taken one VAULT_LOCKED, no row either way",
+    async (field, refused, taken) => {
+      await engine.lock();
+      const before = rowCount();
+
+      const listing = await expectVaultError(
+        () => engine.queryAudit(refused, undefined, READER),
+        ErrorCode.INVALID_INPUT,
+      );
+      const count = await expectVaultError(
+        () => engine.countAudit(refused, undefined, READER),
+        ErrorCode.INVALID_INPUT,
+      );
+      await expectVaultError(
+        () => engine.queryAudit(taken, undefined, READER),
+        ErrorCode.VAULT_LOCKED,
+      );
+      await expectVaultError(
+        () => engine.countAudit(taken, undefined, READER),
+        ErrorCode.VAULT_LOCKED,
+      );
+
+      expect(listing.message).toBe(
+        `${field} must be a number other than NaN, a string of decimal digits or a bigint within 64 bits`,
+      );
+      expect(count.message).toBe(listing.message);
+      expect(rowCount()).toBe(before);
+    },
+  );
 
   it("since: Infinity stays a filter: no row listed or counted, each read recorded with since true", () => {
     const page = engine.queryAudit({ since: Infinity }, undefined, READER);
@@ -737,6 +808,20 @@ describe("the trail's own reads write their vault.read row", () => {
       ]);
     },
   );
+
+  it("until handed untyped as 0n is a filter at 0 as 0 is: no row listed or counted, each read recorded with until true", () => {
+    const until = 0n as unknown as number;
+
+    const page = engine.queryAudit({ until }, undefined, READER);
+    const counts = engine.countAudit({ until }, undefined, READER);
+
+    expect(page).toEqual([]);
+    expect(counts).toEqual({ total: 0, by_event: [] });
+    expect(readDetails()).toEqual([
+      { operation: "audit_count", until: true, count: 0, interface: "rest" },
+      { operation: "audit_query", until: true, count: 0, interface: "rest" },
+    ]);
+  });
 
   it("a limit in countAudit's options is ignored: the counts cover every row the filters admit", () => {
     const options = { excludeEventType: AuditEventType.VAULT_READ };

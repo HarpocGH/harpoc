@@ -260,8 +260,7 @@ describe("oauth connect", () => {
         "--auth-method",
         "none",
       ],
-      message:
-        'token_endpoint_auth_method: Invalid option: expected one of "client_secret_post"|"client_secret_basic"',
+      message: "token_endpoint_auth_method: must be one of client_secret_post, client_secret_basic",
     },
   ])(
     "$refusal is refused SCHEMA_VALIDATION_ERROR before the vault loads and before the prompt",

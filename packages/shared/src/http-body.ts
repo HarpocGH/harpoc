@@ -27,35 +27,47 @@ export function contentLengthExceeds(
  * Read `body` up to `maxBytes`. Past the cap the stream is cancelled and the
  * read refused — nothing is truncated, because a body cut mid-string can
  * split an echoed credential past the redactor. A null body reads as empty.
+ *
+ * Under `zeroChunks` the chunks are the function's once read: each is zeroed
+ * once copied, and at the cap or where a read rejects part-way too. Set it only
+ * for a stream whose chunks nobody else holds — a stream may enqueue one
+ * buffer twice or keep its chunks.
  */
 export async function readBodyCapped(
   body: ReadableStream<Uint8Array> | null,
   maxBytes: number,
+  options: { zeroChunks?: boolean } = {},
 ): Promise<CappedBodyRead> {
   if (body === null) return { ok: true, bytes: new Uint8Array(0) };
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value === undefined) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => undefined);
-        return { ok: false, reason: "too_large" };
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value === undefined) continue;
+        chunks.push(value);
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          return { ok: false, reason: "too_large" };
+        }
       }
-      chunks.push(value);
+    } finally {
+      reader.releaseLock();
     }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return { ok: true, bytes };
   } finally {
-    reader.releaseLock();
+    if (options.zeroChunks === true) {
+      for (const chunk of chunks) chunk.fill(0);
+    }
   }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return { ok: true, bytes };
 }

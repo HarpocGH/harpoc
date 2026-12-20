@@ -183,7 +183,7 @@ describe("per-secret access policy enforcement end-to-end", () => {
       arguments: { handle: "secret://db-prod", action },
     });
     expect(deniedResult.isError).toBe(true);
-    expect(textOf(deniedResult)).toBe("Secret not found: secret://db-prod");
+    expect(textOf(deniedResult)).toBe("[SECRET_NOT_FOUND] Secret not found: secret://db-prod");
 
     // The granted principal clears the policy gate and fails deterministically
     // one layer down, at the fail-safe command allowlist.

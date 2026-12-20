@@ -29,6 +29,7 @@ import type {
   InjectionPolicy,
   McpServerConfigInput,
   OAuthProviderConfig,
+  ProcessAction,
   SessionFile,
   SmtpAction,
 } from "@harpoc/shared";
@@ -637,6 +638,12 @@ const HTTP_ACTION: HttpAction = {
   injection: { type: "bearer" },
 };
 const HTTP_RESULT = { type: "http", status: 200, headers: {}, body: "{}" };
+const PROCESS_ACTION: ProcessAction = {
+  type: "process",
+  command: process.execPath,
+  args: ["-e", ""],
+  env_var: "HARPOC_BUFFERS_VALUE",
+};
 const PROXY_TARGET: ProxyTarget = {
   method: "GET",
   origin: "https://api.example.test",
@@ -781,6 +788,21 @@ describe("the use path decodes the value through a view: no copy in the engine's
     expect(retained.length).toBe(1);
     const value = retained[0] as Uint8Array;
     expect(engineCopiesOf(window, value)).toBe(0);
+    expect(allZero(value)).toBe(true);
+  });
+
+  it("a process use its injector refuses at the command allowlist: no Buffer.from took the value in the engine or the injector", async () => {
+    await createValueSecret();
+    const retained = retainDecryptedValues(ctx.engine);
+
+    await expectVaultError(
+      () => ctx.engine.useSecret(HANDLE, PROCESS_ACTION),
+      ErrorCode.COMMAND_NOT_ALLOWED,
+    );
+
+    expect(retained.length).toBe(1);
+    const value = retained[0] as Uint8Array;
+    expect(copiesOf(from, value)).toHaveLength(0);
     expect(allZero(value)).toBe(true);
   });
 

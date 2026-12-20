@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server";
-import { ErrorCode, VaultError } from "@harpoc/shared";
+import { McpServer, ProtocolError, ResourceTemplate } from "@modelcontextprotocol/server";
+import { ErrorCode, VaultError, vaultText } from "@harpoc/shared";
 import { connectInMemoryClient, expectAbsent, invokeHandler } from "@harpoc/test-utils";
 import type { InMemoryMcpClient } from "@harpoc/test-utils";
-import { HANDLER_FAILED_TEXT, netted } from "./handler-net.js";
+import { netted, refusalText } from "./handler-net.js";
 
 const MARKER = "zq-foreign-text-marker";
+const FAILED = "[INTERNAL_ERROR] the request failed unexpectedly";
+const LOCKED = "[VAULT_LOCKED] Vault is locked";
 
 const STATIC_URI = "test://static";
 const TEMPLATE_URI = "test://items/{id}";
@@ -90,6 +92,37 @@ async function answersOf(client: InMemoryMcpClient): Promise<{
   };
 }
 
+describe("refusalText", () => {
+  it.each([
+    { label: "a locked vault", err: VaultError.vaultLocked(), text: LOCKED },
+    {
+      label: "an access refusal",
+      err: VaultError.accessDenied("Token lacks permission: use"),
+      text: "[ACCESS_DENIED] Access denied: Token lacks permission: use",
+    },
+    {
+      label: "a message that holds brackets, a line feed and a code of its own",
+      err: new VaultError(ErrorCode.INVALID_INPUT, "[ACCESS_DENIED] a [b]\n  c "),
+      text: "[INVALID_INPUT] [ACCESS_DENIED] a [b]\n  c ",
+    },
+    {
+      label: "a recorded error with details",
+      err: new VaultError(ErrorCode.URL_NOT_ALLOWED, vaultText`URL not in secret allowlist`, {
+        url: "https://api.example.com/x",
+      }),
+      text: "[URL_NOT_ALLOWED] URL not in secret allowlist",
+    },
+  ])("$label reads [<CODE>] and its message byte for byte", ({ err, text }) => {
+    expect(refusalText(err)).toBe(text);
+  });
+
+  it.each(THROWN)("$label reads the one fixed text, nothing of the value", ({ thrown }) => {
+    const text = refusalText(thrown());
+    expectAbsent(text, MARKER, "the refusal's text");
+    expect(text).toBe(FAILED);
+  });
+});
+
 describe("netted", () => {
   it("answers the server it was given", () => {
     const server = new McpServer({ name: "net-test", version: "0.0.0" });
@@ -97,7 +130,7 @@ describe("netted", () => {
   });
 
   it.each(THROWN)(
-    "a tool, a static read, a template read and a template list that throw $label answer the fixed text, never the thrown value's words",
+    "a tool, a static read, a template read and a template list that throw $label answer [INTERNAL_ERROR] and the fixed text, never the thrown value's words",
     async ({ thrown }) => {
       const client = await connectInMemoryClient(throwingServer(thrown));
       try {
@@ -107,9 +140,9 @@ describe("netted", () => {
           expectAbsent(refusal.message, MARKER, "the refusal's message");
           expect(refusal.data).toBeUndefined();
         }
-        expect(answers.tool).toEqual({ isError: true, text: HANDLER_FAILED_TEXT });
+        expect(answers.tool).toEqual({ isError: true, text: FAILED });
         for (const refusal of [answers.read, answers.templateRead, answers.templateList]) {
-          expect(refusal.message).toContain(HANDLER_FAILED_TEXT);
+          expect(refusal.message).toBe(FAILED);
           expect(refusal.code).toBe(-32603);
         }
       } finally {
@@ -118,22 +151,20 @@ describe("netted", () => {
     },
   );
 
-  it("a thrown VaultError passes the net with its own message", async () => {
-    const locked = VaultError.vaultLocked();
-    const client = await connectInMemoryClient(throwingServer(() => locked));
+  it("a thrown VaultError answers [<CODE>] <message>, the tool's text and each resource refusal's message at -32603", async () => {
+    const client = await connectInMemoryClient(throwingServer(() => VaultError.vaultLocked()));
     try {
       const answers = await answersOf(client);
-      expect(answers.tool).toEqual({ isError: true, text: locked.message });
+      expect(answers.tool).toEqual({ isError: true, text: LOCKED });
       for (const refusal of [answers.read, answers.templateRead, answers.templateList]) {
-        expect(refusal.message).toContain(locked.message);
-        expect(refusal.message.includes(HANDLER_FAILED_TEXT)).toBe(false);
+        expect(refusal).toEqual({ message: LOCKED, code: -32603, data: undefined });
       }
     } finally {
       await client.close();
     }
   });
 
-  it("the net's own refusal is INTERNAL_ERROR with nothing of the error, and a VaultError leaves as the same object", async () => {
+  it("the net's own refusal is a protocol error at -32603 that carries [INTERNAL_ERROR] and nothing of the error, and a VaultError leaves as one that carries its code and message", async () => {
     const locked = VaultError.vaultLocked();
     let failing: unknown;
     const server = netted(new McpServer({ name: "net-test", version: "0.0.0" }));
@@ -157,12 +188,15 @@ describe("netted", () => {
       }
     }
     const [netRefusal, passed] = seen;
-    expect(netRefusal).toBeInstanceOf(VaultError);
-    expect((netRefusal as VaultError).code).toBe(ErrorCode.INTERNAL_ERROR);
-    expect((netRefusal as VaultError).message).toBe(HANDLER_FAILED_TEXT);
-    expect((netRefusal as VaultError).details).toBeUndefined();
-    expect((netRefusal as VaultError).cause).toBeUndefined();
-    expect(passed).toBe(locked);
+    expectAbsent((netRefusal as Error).message, MARKER, "the refusal's message");
+    for (const refusal of [netRefusal, passed]) {
+      expect(refusal).toBeInstanceOf(ProtocolError);
+      expect((refusal as ProtocolError).code).toBe(-32603);
+      expect((refusal as ProtocolError).data).toBeUndefined();
+      expect((refusal as ProtocolError).cause).toBeUndefined();
+    }
+    expect((netRefusal as ProtocolError).message).toBe(FAILED);
+    expect((passed as ProtocolError).message).toBe(LOCKED);
   });
 
   it("a template's completion callback runs behind the net", async () => {
@@ -189,13 +223,13 @@ describe("netted", () => {
         }),
       );
       expectAbsent(refusal.message, MARKER, "the refusal's message");
-      expect(refusal.message).toContain(HANDLER_FAILED_TEXT);
+      expect(refusal).toEqual({ message: FAILED, code: -32603, data: undefined });
     } finally {
       await client.close();
     }
   });
 
-  it("a prompt's callback, as registered and as installed through update(), runs behind the net, and a VaultError passes it", async () => {
+  it("a prompt's callback, as registered and as installed through update(), runs behind the net, and a VaultError answers its code and message", async () => {
     const locked = VaultError.vaultLocked();
     let failing: unknown;
     const fail = (): never => {
@@ -219,12 +253,9 @@ describe("netted", () => {
       for (const refusal of refusals)
         expectAbsent(refusal.message, MARKER, "the refusal's message");
       for (const refusal of refusals) {
-        expect(refusal.message).toContain(HANDLER_FAILED_TEXT);
-        expect(refusal.code).toBe(-32603);
-        expect(refusal.data).toBeUndefined();
+        expect(refusal).toEqual({ message: FAILED, code: -32603, data: undefined });
       }
-      expect(passed.message).toContain(locked.message);
-      expect(passed.message.includes(HANDLER_FAILED_TEXT)).toBe(false);
+      expect(passed).toEqual({ message: LOCKED, code: -32603, data: undefined });
     } finally {
       await client.close();
     }
@@ -264,10 +295,32 @@ describe("netted", () => {
       for (const refusal of [answers.read, answers.templateRead, answers.templateList]) {
         expectAbsent(refusal.message, MARKER, "the refusal's message");
       }
-      expect(answers.tool).toEqual({ isError: true, text: HANDLER_FAILED_TEXT });
+      expect(answers.tool).toEqual({ isError: true, text: FAILED });
       for (const refusal of [answers.read, answers.templateRead, answers.templateList]) {
-        expect(refusal.message).toContain(HANDLER_FAILED_TEXT);
+        expect(refusal).toEqual({ message: FAILED, code: -32603, data: undefined });
       }
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("a VaultError a tool installed later through update() throws answers its code and message as the tool's error result", async () => {
+    const server = netted(new McpServer({ name: "net-test", version: "0.0.0" }));
+    const tool = server.registerTool("fails", { description: "throws" }, () => ({
+      content: [],
+    }));
+    tool.update({
+      callback: () => {
+        throw VaultError.secretNotFound("secret://gone");
+      },
+    });
+    const client = await connectInMemoryClient(server);
+    try {
+      const result = await client.callTool("fails", {});
+      expect(result).toEqual({
+        content: [{ type: "text", text: "[SECRET_NOT_FOUND] Secret not found: secret://gone" }],
+        isError: true,
+      });
     } finally {
       await client.close();
     }

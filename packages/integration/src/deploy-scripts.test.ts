@@ -377,7 +377,7 @@ describe("deploy PowerShell scripts (deployment model B on Windows)", () => {
         checks: 1,
         nth: 0,
         imports: ["Microsoft.PowerShell.LocalAccounts", "Microsoft.PowerShell.Security"],
-        change: "Start-Process -FilePath $Node",
+        change: "$process = Start-Process -FilePath $Node",
       },
       {
         script: "windows/install-two-identity.ps1",
@@ -588,7 +588,7 @@ describe("deploy PowerShell scripts (deployment model B on Windows)", () => {
     const branch = "if ($process.ExitCode -eq -1073741502) {";
     const generic = "if ($process.ExitCode -ne 0) {";
     const genericFailure =
-      '  Stop-WithError "the enrolment as $VaultUser failed (exit $($process.ExitCode)); nothing sealed" 1';
+      '  Stop-WithError "the enrolment as $VaultUser failed (exit $($process.ExitCode)); nothing sealed$sessionLeft" 1';
     const desktopFailure =
       "  Stop-WithError \"the CLI could not start as $VaultUser (exit 0xC0000142: the process could not initialise): a launch as another account needs this session's desktop - run this script in an elevated PowerShell window on the machine's own desktop (the console or a Remote Desktop session), not from a scheduled task or a service; nothing sealed\" 1";
     for (const needle of [launch, branch, generic, genericFailure, desktopFailure]) {
@@ -598,9 +598,8 @@ describe("deploy PowerShell scripts (deployment model B on Windows)", () => {
     const branchAt = text.indexOf(branch);
     expect(branchAt).toBeGreaterThan(launchAt);
     expect(branchAt).toBeLessThan(text.indexOf(generic));
-    expect(text).toContain(
-      ` -Wait -PassThru\n${branch}\n${desktopFailure}\n}\n${generic}\n${genericFailure}\n}\n`,
-    );
+    expect(text).toContain(` -Wait -PassThru\n${branch}\n${desktopFailure}\n}\n`);
+    expect(text).toContain(`\n${generic}\n${genericFailure}\n}\n`);
     const usage = [
       "Run it in an elevated PowerShell window on the machine's own desktop (the console or a Remote",
       "Desktop session): it asks for a password and opens a console window. If the launch as",
@@ -630,6 +629,58 @@ describe("deploy PowerShell scripts (deployment model B on Windows)", () => {
     }
     expect(text).toContain(`\n${prompt}\n${noCredential}\n${anotherAccount}${launch}`);
     expect(text.indexOf("Start-Process -FilePath $Node")).toBeGreaterThan(text.indexOf(launch));
+  });
+
+  it("windows/enroll-unlock-key.ps1 ends the session its enrolment opened: directly after the 0xC0000142 branch and directly before the generic failure (whatever the enrolment answered, never after a launch that could not start) a second Start-Process with the same credential runs lock as the vault account; a lock that exits non-zero makes every later failure, and a stop with exit 1 after the sealed key's lines, say what to run in a console of the vault account; else the script ends with the ended line, and its usage text says so", () => {
+    const text = psText("windows/enroll-unlock-key.ps1");
+    const lockLine =
+      "$lockLine = (@($entry, '--vault-dir', $vaultDir, 'lock') | ForEach-Object { ConvertTo-Argument $_ }) -join ' '";
+    const lockLaunch =
+      "$lockRun = Start-Process -FilePath $Node -ArgumentList $lockLine -Credential $credential -LoadUserProfile -WorkingDirectory (Split-Path -Parent $vaultDir) -Wait -PassThru";
+    const sessionLeft = [
+      "$sessionLeft = ''",
+      "if ($lockRun.ExitCode -ne 0) {",
+      "  $sessionLeft = \"; the session the enrolment opened is not ended (lock exit $($lockRun.ExitCode)): in a console of $VaultUser (runas /user:$VaultUser powershell) run & '$Node' '$entry' --vault-dir '$vaultDir' lock\"",
+      "}",
+    ].join("\n");
+    const generic = [
+      "if ($process.ExitCode -ne 0) {",
+      '  Stop-WithError "the enrolment as $VaultUser failed (exit $($process.ExitCode)); nothing sealed$sessionLeft" 1',
+      "}",
+    ].join("\n");
+    for (const needle of [lockLine, lockLaunch, sessionLeft, generic]) {
+      expect(text.split(needle).length - 1, needle).toBe(1);
+    }
+    expect(text.split("Start-Process -FilePath $Node").length - 1).toBe(2);
+    const branchAt = text.indexOf("\nif ($process.ExitCode -eq -1073741502) {\n");
+    expect(branchAt).toBeGreaterThan(text.indexOf("\n$process = Start-Process -FilePath $Node "));
+    const branchEnd = text.indexOf("\n}\n", branchAt) + "\n}\n".length;
+    const block = `${lockLine}\n${lockLaunch}\n${sessionLeft}\n${generic}\n`;
+    expect(text.slice(branchEnd, branchEnd + block.length)).toBe(block);
+    const stops = [...text.slice(branchEnd).matchAll(/Stop-WithError "[^"]*" \d+/g)].map(
+      (stop) => stop[0],
+    );
+    expect(stops).toEqual([
+      'Stop-WithError "the enrolment as $VaultUser failed (exit $($process.ExitCode)); nothing sealed$sessionLeft" 1',
+      'Stop-WithError "the enrolment as $VaultUser wrote no $Out$sessionLeft" 1',
+      'Stop-WithError "$Out grants access to $($rule.IdentityReference.Value); the daemon would refuse it$sessionLeft" 1',
+      'Stop-WithError "the unlock key is sealed$sessionLeft" 1',
+    ]);
+    const tail = [
+      '[Console]::Out.WriteLine("$Out written (sealed with DPAPI for $VaultUser)")',
+      '[Console]::Out.WriteLine("the daemon reads it as $VaultUser with server start --unlock-key-dpapi $Out (register-service.ps1)")',
+      "if ($sessionLeft -ne '') { Stop-WithError \"the unlock key is sealed$sessionLeft\" 1 }",
+      '[Console]::Out.WriteLine("the session the enrolment opened is ended (lock as $VaultUser)")',
+      "",
+    ].join("\n");
+    expect(text.slice(-tail.length)).toBe(tail);
+    const usage = [
+      "the old sealed file first (this script never overwrites one), then restart the daemon. The",
+      "enrolment's unlock leaves a session file for <VaultUser>; the script then ends it with a second",
+      "launch as that account, <node> <cli>\\dist\\index.js --vault-dir <ProgramData>\\harpoc\\vault lock,",
+      "and where that fails says what to run and exits 1.",
+    ].join("\n");
+    expect(text.split(usage).length - 1).toBe(1);
   });
 });
 

@@ -1,13 +1,12 @@
-import { lookup as dnsLookup } from "node:dns";
 import type { LookupAddress } from "node:dns";
 import { isIP } from "node:net";
 import type {
+  CappedBodyRead,
   FollowRedirects,
   HttpMethod,
   HttpResult,
   InjectionConfig,
   ResponseMode,
-  TextPart,
 } from "@harpoc/shared";
 import {
   DEFAULT_HTTP_TIMEOUT_MS,
@@ -17,6 +16,7 @@ import {
   contentLengthExceeds,
   echoField,
   readBodyCapped,
+  remoteCodeOf,
   vaultText,
 } from "@harpoc/shared";
 import { Agent, fetch as undiciFetch } from "undici";
@@ -25,10 +25,12 @@ import type { AuditAttribution } from "../audit/attribution.js";
 import { withAttribution } from "../audit/attribution.js";
 import type { AuditLogger } from "../audit/audit-logger.js";
 import { isRecordedRefusal } from "../audit/unwritten-row.js";
+import { textOf, withOwnBytes } from "../crypto/plaintext.js";
+import { wipeBuffer } from "../crypto/random.js";
 import { matchesUrlAllowlist } from "./allowlist.js";
 import { passError } from "./error-pass.js";
 import { outside, redactSecretEncodings, redactValuesTracked } from "./output-sanitizer.js";
-import type { ValidationSubject } from "./url-validator.js";
+import type { ValidatedHostPort } from "./url-validator.js";
 import { validateUrl } from "./url-validator.js";
 
 type PinnedLookup = (
@@ -46,17 +48,13 @@ type PinnedLookup = (
  * validation approved. Pinning at the socket layer keeps the URL's hostname
  * intact, so the Host header and TLS SNI/certificate validation are untouched
  * while the connection cannot be re-resolved to an attacker-controlled address
- * between validation and connect (DNS-rebinding TOCTOU).
+ * between validation and connect (DNS-rebinding TOCTOU). A name without a pin
+ * fails `ENOTFOUND` as an empty pin does, never asking the system resolver: a
+ * name that reaches a dial unjudged fails there.
  */
 export function createPinnedLookup(pins: ReadonlyMap<string, readonly string[]>): PinnedLookup {
   return (hostname, options, callback) => {
-    const pinned = pins.get(hostname.toLowerCase());
-    if (pinned === undefined) {
-      // Only loopback targets reach the socket layer unpinned — validateUrl
-      // pins every public hostname. Delegate to the system resolver.
-      (dnsLookup as unknown as PinnedLookup)(hostname, options, callback);
-      return;
-    }
+    const pinned = pins.get(hostname.toLowerCase()) ?? [];
     const requestedFamily = typeof options.family === "number" ? options.family : 0;
     const entries = pinned
       .map((address) => ({ address, family: isIP(address) }))
@@ -82,6 +80,19 @@ export function createPinnedLookup(pins: ReadonlyMap<string, readonly string[]>)
 }
 
 /**
+ * The lookup a database driver or a mail client dials `resolvedAddress`
+ * through: the name `localhost` served its judged answers, any other name
+ * `ENOTFOUND`. An address literal never asks it.
+ */
+export function pinnedHostLookup(validated: ValidatedHostPort): PinnedLookup {
+  const pins = new Map<string, readonly string[]>();
+  if (validated.resolvedAddresses !== undefined) {
+    pins.set(validated.resolvedAddress.toLowerCase(), validated.resolvedAddresses);
+  }
+  return createPinnedLookup(pins);
+}
+
+/**
  * Applies an `injectionConfigSchema` credential to a request: `bearer`/
  * `basic_auth` set the `Authorization` header, `header` sets a named header,
  * `query` sets a URL search param (mutating `url` in place — `URL` objects are
@@ -97,7 +108,7 @@ export function applyInjectionConfig(
   secretValue: Uint8Array,
 ): { url: string; headers: Record<string, string> } {
   const outHeaders = { ...headers };
-  const valueStr = Buffer.from(secretValue).toString("utf8");
+  const valueStr = textOf(secretValue);
 
   switch (injection.type) {
     case "bearer":
@@ -105,7 +116,8 @@ export function applyInjectionConfig(
       break;
     case "basic_auth":
       // RFC 7617: value is expected to be "user:password", base64-encoded as-is
-      outHeaders["Authorization"] = `Basic ${Buffer.from(valueStr).toString("base64")}`;
+      outHeaders["Authorization"] =
+        `Basic ${withOwnBytes(valueStr, "utf8", (bytes) => bytes.toString("base64"))}`;
       break;
     case "header":
       if (!injection.header_name) {
@@ -164,11 +176,6 @@ function redactHttpResult(result: HttpResult, valueStr: string): boolean {
     changed = changed || out !== result.body;
     result.body = out;
   }
-  if (result.error) {
-    const out = redactSecretEncodings(result.error, valueStr);
-    changed = changed || out !== result.error;
-    result.error = out;
-  }
   if (result.headers) {
     for (const [key, val] of Object.entries(result.headers)) {
       const out = redactSecretEncodings(val, valueStr);
@@ -196,12 +203,9 @@ export class HttpInjector {
     signal?: AbortSignal,
   ): Promise<HttpResult> {
     try {
-      const subject: ValidationSubject = {
-        parts: echoField(request, "url"),
-        values: [Buffer.from(secretValue).toString("utf8")],
-      };
+      const target = echoField(request, "url");
       // Validate URL (includes DNS rebinding check)
-      const validated = await validateUrl(request.url, undefined, subject);
+      const validated = await validateUrl(request.url, undefined, { parts: target });
       if (signal?.aborted) throw VaultError.vaultLocked();
       const url = validated.url;
 
@@ -217,8 +221,8 @@ export class HttpInjector {
       // DNS-rebinding TOCTOU protection: every request connects through a
       // dispatcher whose connection-time lookup serves only the addresses the
       // pre-flight validation approved (redirect hops register their own pins
-      // after re-validation). Loopback targets carry no pin — they resolve
-      // locally and never leave the host.
+      // after re-validation). An address literal needs no pin; the name
+      // `localhost` is pinned to its loopback answers.
       const pins = new Map<string, string[]>();
       if (validated.resolvedAddresses) {
         pins.set(url.hostname.toLowerCase(), validated.resolvedAddresses);
@@ -251,14 +255,14 @@ export class HttpInjector {
           request.urlAllowlist ?? [],
           pins,
           dispatcher,
-          subject,
+          [textOf(secretValue)],
         );
       } finally {
         // destroy(), not close(): the abort at `timeoutMs` settles the fetch
         // but does not reach undici's connector, and close() waited for that
         // pending connect — a stalled connect settled the use ~10 s late. The
-        // dispatcher is per-call and the response body is fully read by now —
-        // nothing is left to drain.
+        // dispatcher is per-call and the response body is read, cancelled or
+        // errored by now — nothing is left to drain.
         await dispatcher.destroy();
       }
       const { response } = fetched;
@@ -268,10 +272,11 @@ export class HttpInjector {
       // `full` opt-out.
       let sanitized = fetched.originRedacted;
       if ((request.responseMode ?? "filtered") !== "full") {
-        const valueStr = Buffer.from(secretValue).toString("utf8");
+        const valueStr = textOf(secretValue);
         if (valueStr.length > 0) sanitized = redactHttpResult(response, valueStr) || sanitized;
       }
 
+      const unread = response.error !== undefined;
       this.auditLogger?.log(
         withAttribution(
           {
@@ -282,11 +287,13 @@ export class HttpInjector {
               method: request.method,
               url: request.url,
               status: response.status,
+              ...(unread ? { error: response.error } : {}),
               injection_type: injection.type,
               response_mode: request.responseMode ?? "filtered",
               ...(request.caPem === undefined ? {} : { ca_pinned: true }),
               ...(sanitized ? { sanitized: true } : {}),
             },
+            ...(unread ? { success: false } : {}),
           },
           attribution,
         ),
@@ -298,7 +305,7 @@ export class HttpInjector {
       // redirect targets and driver messages are attacker-influenced text, and
       // a thrown message reaches the model through the MCP tool result and the
       // REST error body without passing any result-shaped redaction.
-      const err = passError(rawErr, [Buffer.from(secretValue).toString("utf8")]);
+      const err = passError(rawErr, [textOf(secretValue)]);
       if (isRecordedRefusal(err)) {
         this.auditLogger?.log(
           withAttribution(
@@ -373,13 +380,12 @@ export class HttpInjector {
     urlAllowlist: string[],
     pins: Map<string, string[]>,
     dispatcher: Agent,
-    subject: ValidationSubject,
+    values: readonly string[],
   ): Promise<{ response: HttpResult; originRedacted: boolean }> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
     let currentUrl = url;
-    let currentTarget = subject.parts;
     let currentHeaders = { ...headers };
     let remainingRedirects = HttpInjector.MAX_REDIRECTS;
     let redirectWarning: { text: string; originRedacted: boolean } | undefined;
@@ -403,9 +409,9 @@ export class HttpInjector {
         if (followRedirects === "none" || !location) {
           const result = await this.buildResponse(
             response,
-            currentTarget,
             responseMode,
             responseHeaderAllowlist,
+            controller.signal,
           );
           if (redirectWarning) result.redirect_warning = redirectWarning.text;
           return { response: result, originRedacted: redirectWarning?.originRedacted ?? false };
@@ -444,7 +450,7 @@ export class HttpInjector {
           // attacker-controlled and can carry the value back.
           throw new VaultError(
             ErrorCode.REDIRECT_POLICY_VIOLATION,
-            vaultText`Redirect target blocked: ${outside(redirectUrl.origin, subject.values)}`,
+            vaultText`Redirect target blocked: ${outside(redirectUrl.origin, values)}`,
           );
         }
 
@@ -453,7 +459,7 @@ export class HttpInjector {
         // request to a non-allowlisted target, whichever follow_redirects mode
         // is active. Checked before the hop executes.
         if (!matchesUrlAllowlist(redirectUrl.toString(), urlAllowlist)) {
-          throw VaultError.urlNotAllowed(outside(redirectUrl.origin, subject.values));
+          throw VaultError.urlNotAllowed(outside(redirectUrl.origin, values));
         }
 
         const originalUrl = new URL(currentUrl);
@@ -483,7 +489,7 @@ export class HttpInjector {
           const shown =
             responseMode === "full"
               ? { text: redirectUrl.origin, changed: false }
-              : redactValuesTracked(redirectUrl.origin, subject.values);
+              : redactValuesTracked(redirectUrl.origin, values);
           redirectWarning = {
             text: `Cross-origin redirect to ${shown.text} — credentials stripped`,
             originRedacted: shown.changed,
@@ -491,7 +497,6 @@ export class HttpInjector {
         }
 
         currentUrl = redirectUrl.toString();
-        currentTarget = outside(redirectUrl.origin, subject.values);
       }
     } finally {
       clearTimeout(timeout);
@@ -500,9 +505,9 @@ export class HttpInjector {
 
   private async buildResponse(
     response: UndiciResponse,
-    target: TextPart,
     responseMode: ResponseMode,
     responseHeaderAllowlist: string[],
+    deadline: AbortSignal,
   ): Promise<HttpResult> {
     if (responseMode === "status_only") {
       // Structural I2a (thesis §4.5.2): the body is never read — the echo
@@ -528,27 +533,38 @@ export class HttpInjector {
     response.headers.forEach((value, key) => {
       responseHeaders[key] = value;
     });
+    const unread = (error: ErrorCode): HttpResult => ({
+      type: "http",
+      status: response.status,
+      headers: responseHeaders,
+      error,
+    });
 
     // Bounded read: past `MAX_HTTP_RESPONSE_BYTES` the body is refused,
     // never truncated — a cut mid-string can split an echoed credential past
-    // the redactor. The thrown VaultError lands in `executeWithSecret`'s own
-    // catch, which writes the failed row.
+    // the redactor.
     if (contentLengthExceeds(response.headers, MAX_HTTP_RESPONSE_BYTES)) {
       await response.body?.cancel().catch(() => {});
-      throw VaultError.responseTooLarge(target, MAX_HTTP_RESPONSE_BYTES);
+      return unread(ErrorCode.RESPONSE_TOO_LARGE);
     }
 
-    let body: string | undefined;
+    let read: CappedBodyRead;
     try {
-      const read = await readBodyCapped(
+      read = await readBodyCapped(
         response.body as ReadableStream<Uint8Array> | null,
         MAX_HTTP_RESPONSE_BYTES,
+        { zeroChunks: true },
       );
-      if (!read.ok) throw VaultError.responseTooLarge(target, MAX_HTTP_RESPONSE_BYTES);
-      body = new TextDecoder().decode(read.bytes);
     } catch (err) {
-      if (err instanceof VaultError) throw err;
-      body = undefined;
+      return unread(this.bodyReadCode(err, deadline));
+    }
+    if (!read.ok) return unread(ErrorCode.RESPONSE_TOO_LARGE);
+
+    let body: string;
+    try {
+      body = new TextDecoder().decode(read.bytes);
+    } finally {
+      wipeBuffer(read.bytes);
     }
 
     return {
@@ -557,6 +573,19 @@ export class HttpInjector {
       headers: responseHeaders,
       body,
     };
+  }
+
+  /**
+   * The code of a body read that failed after the head: `TIMEOUT` by the
+   * deadline's own signal or undici's body timeout — the classifier's `abort`
+   * also reads a peer's `ECONNABORTED` —, `TLS_ERROR` where the classifier
+   * names one, any other the target's `RESPONSE_INCOMPLETE`.
+   */
+  private bodyReadCode(err: unknown, deadline: AbortSignal): ErrorCode {
+    if (deadline.aborted || remoteCodeOf(err) === "UND_ERR_BODY_TIMEOUT") return ErrorCode.TIMEOUT;
+    return this.classifyFetchError(err) === ErrorCode.TLS_ERROR
+      ? ErrorCode.TLS_ERROR
+      : ErrorCode.RESPONSE_INCOMPLETE;
   }
 
   private classifyFetchError(err: unknown): string {

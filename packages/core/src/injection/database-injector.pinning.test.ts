@@ -14,6 +14,9 @@ vi.mock("./url-validator.js", async (importOriginal) => {
       if (host.endsWith(".pinned.test")) {
         return { host, port, resolvedAddress: "203.0.113.7" };
       }
+      if (host === "localhost") {
+        return { host, port, resolvedAddress: host, resolvedAddresses: ["::1", "127.0.0.1"] };
+      }
       return actual.validateHostPort(host, port);
     }),
   };
@@ -72,6 +75,28 @@ describe("database DNS-rebinding pinning", () => {
     await inj.executeWithSecret(action(), SECRET, POLICY, undefined);
     expect(adapter.lastConnect?.address).toBe("203.0.113.7");
     expect(adapter.lastConnect?.host).toBe("db.pinned.test");
+  });
+
+  it("hands the adapter the name localhost with a lookup that serves exactly the validator's answers, in its order, and fails any other name ENOTFOUND", async () => {
+    const adapter = new CapturingAdapter();
+    const inj = new DatabaseInjector(null, { postgresql: adapter, mysql: adapter });
+    const allowed: InjectionPolicy = { ...POLICY, host_allowlist: ["localhost"] };
+    await inj.executeWithSecret(action({ host: "localhost" }), SECRET, allowed, undefined);
+    const opts = adapter.lastConnect as DbConnectOptions;
+
+    const served = await new Promise<unknown>((resolve) => {
+      opts.lookup("localhost", { all: true }, (err, address) => resolve(err ?? address));
+    });
+    const elsewhere = await new Promise<NodeJS.ErrnoException | null>((resolve) => {
+      opts.lookup("elsewhere.example", { all: true }, (err) => resolve(err));
+    });
+
+    expect([opts.host, opts.address]).toEqual(["localhost", "localhost"]);
+    expect(served).toEqual([
+      { address: "::1", family: 6 },
+      { address: "127.0.0.1", family: 4 },
+    ]);
+    expect(elsewhere?.code).toBe("ENOTFOUND");
   });
 
   it("matches the host allowlist on the logical hostname while dialing the pin", async () => {

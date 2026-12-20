@@ -525,6 +525,17 @@ describe("accessPolicyInputSchema", () => {
     ).toThrow();
   });
 
+  it("takes an expires_at at the latest time a Date holds and refuses one past it, naming the bound", () => {
+    const base = { principal_type: "agent", principal_id: "claude-code", permissions: ["read"] };
+    expect(
+      accessPolicyInputSchema.safeParse({ ...base, expires_at: 8_640_000_000_000_000 }).success,
+    ).toBe(true);
+    const past = accessPolicyInputSchema.safeParse({ ...base, expires_at: 8_640_000_000_000_001 });
+    expect(past.success ? "" : renderSchemaIssues(past.error)).toBe(
+      "expires_at: Too big: expected number to be <=8640000000000000",
+    );
+  });
+
   it("refuses an agent-type principal_id that is not a valid agent name", () => {
     const base = { permissions: ["read"] as const, principal_type: "agent" as const };
     expect(accessPolicyInputSchema.safeParse({ ...base, principal_id: "a b" }).success).toBe(false);

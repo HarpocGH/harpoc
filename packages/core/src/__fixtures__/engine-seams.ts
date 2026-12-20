@@ -113,11 +113,14 @@ export function holdWrite(engine: VaultEngine): {
 
 /**
  * Hold the engine in its settle of a session slide until `release` (test seam — private fields):
- * on a live engine a slide of the old session whose write waits; a sealed engine runs none, so
- * there the slide is set on the private field. `entered` settles once the engine has begun to
- * settle it.
+ * on a live engine a slide of the old session whose write waits — answering null once released,
+ * or with `lands` running the manager's own slide then —; a sealed engine runs none, so there the
+ * slide is set on the private field. `entered` settles once the engine has begun to settle it.
  */
-export function holdSlide(engine: VaultEngine): {
+export function holdSlide(
+  engine: VaultEngine,
+  options: { lands?: boolean } = {},
+): {
   entered: Promise<undefined>;
   release: () => void;
 } {
@@ -129,7 +132,16 @@ export function holdSlide(engine: VaultEngine): {
   };
   const slide = deferred<null>();
   if (engine.getState() === VaultState.UNLOCKED) {
-    vi.spyOn(at.sessionManager, "extendSession").mockReturnValueOnce(slide.promise);
+    const extend = at.sessionManager.extendSession.bind(at.sessionManager);
+    const spy = vi.spyOn(at.sessionManager, "extendSession");
+    if (options.lands === true) {
+      spy.mockImplementationOnce(async (...args) => {
+        await slide.promise;
+        return extend(...args);
+      });
+    } else {
+      spy.mockReturnValueOnce(slide.promise);
+    }
     at.lastSessionSlideAt = 0;
     engine.listSecrets();
   } else {
@@ -156,6 +168,11 @@ export function refuseSessionKeyProtector(engine: VaultEngine): void {
     protect: refuse,
     unprotect: refuse,
   };
+}
+
+/** The engine's own copy of its session's expiry, `sessionExpiresAt` (test seam — private field). */
+export function ownCopyOf(engine: VaultEngine): number | null {
+  return (engine as unknown as { sessionExpiresAt: number | null }).sessionExpiresAt;
 }
 
 /** Put `manager` in the place of the engine's session manager (test seam — private field). */
@@ -334,4 +351,17 @@ export async function makeSecretWith(
 ): Promise<string> {
   await engine.createSecret({ name, type: SecretType.API_KEY, value });
   return engine.resolveSecretId(`secret://${name}`);
+}
+
+/** The times no `Date` holds that a door's refusal rows hand in, each with its kind for the title. */
+export const TIMES_NO_DATE_HOLDS: [string, unknown][] = [
+  ["NaN", NaN],
+  ["a fraction", 1.5],
+  ["a number past Date's range", 8_640_000_000_000_001],
+  ["a digit text", "1700000000000"],
+];
+
+/** The text a door refuses such a time with, `expiresAt` or `ttlMs` leading. */
+export function dateMillisRefusal(field: "expiresAt" | "ttlMs"): string {
+  return `${field} must be a whole number of milliseconds from -8640000000000000 to 8640000000000000`;
 }

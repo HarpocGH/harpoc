@@ -113,6 +113,7 @@ describe("v1.3 contexts — lifecycle through the real engine", () => {
     expect(row.detail).toEqual({
       context: "smtp",
       host: LOOPBACK_HOST,
+      port: fake.port,
       from: "agent@harpoc.local",
       recipients: ["ops@example.com"],
       attachment_paths: [],
@@ -168,6 +169,7 @@ describe("v1.3 contexts — lifecycle through the real engine", () => {
     expect(row.detail).toEqual({
       context: "smtp",
       host: LOOPBACK_HOST,
+      port: fake.port,
       from: "agent@harpoc.local",
       recipients: ["ops@example.com"],
       attachment_paths: [attachmentPath],
@@ -202,6 +204,7 @@ describe("v1.3 contexts — lifecycle through the real engine", () => {
     expect(row.detail).toEqual({
       context: "imap",
       host: LOOPBACK_HOST,
+      port: fake.port,
       mailbox: "INBOX",
       operation: "search",
       uid_count: 2,
@@ -229,6 +232,7 @@ describe("v1.3 contexts — lifecycle through the real engine", () => {
     expect(row.detail).toEqual({
       context: "imap",
       host: LOOPBACK_HOST,
+      port: 993,
       mailbox: "INBOX",
       operation: "expunge",
       uid_count: 0,

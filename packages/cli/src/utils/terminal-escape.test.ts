@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ESCAPED_CLASS } from "../__fixtures__/escaped-class.js";
 import { escapeForTerminal, jsonForTerminal, jsonTextForTerminal } from "./terminal-escape.js";
 
 const hex = (code: number, width: number): string => code.toString(16).padStart(width, "0");
@@ -86,13 +87,32 @@ describe("escapeForTerminal", () => {
     expect(escapeForTerminal("😀")).toBe("😀");
   });
 
-  it("escapes by class: no code point of an escaped class but LF and the space is shown raw", () => {
-    const hidden = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Zs}\p{Co}\p{Cn}\p{Cs}]/u;
+  it.each(
+    codes(
+      [0x034f, 0x034f],
+      [0x115f, 0x1160],
+      [0x17b4, 0x17b4],
+      [0x180b, 0x180b],
+      [0x2800, 0x2800],
+      [0x3164, 0x3164],
+      [0xfe0f, 0xfe0f],
+      [0xffa0, 0xffa0],
+      [0xe0100, 0xe0100],
+    ),
+  )(
+    "shows the default-ignorable code point or the Braille blank U+%s, which render blank, as an escape",
+    (_label, code) => {
+      const escape = code > 0xffff ? `\\u{${code.toString(16)}}` : `\\u${hex(code, 4)}`;
+      expect(escapeForTerminal(`a${String.fromCodePoint(code)}b`)).toBe(`a${escape}b`);
+    },
+  );
+
+  it("escapes by class: no code point of an escaped class but LF and the space is shown raw, the runtime's default-ignorable table included", () => {
     const raw: string[] = [];
     let judged = 0;
     for (let code = 0; code <= 0x10ffff; code++) {
       const char = String.fromCodePoint(code);
-      if (char === "\n" || char === " " || !hidden.test(char)) continue;
+      if (char === "\n" || !ESCAPED_CLASS.test(char)) continue;
       judged += 1;
       const shown = escapeForTerminal(char);
       if (!/^\\(?:[tr]|x[0-9a-f]{2}|u[0-9a-f]{4}|u\{[0-9a-f]{5,6}\})$/.test(shown)) {
@@ -111,6 +131,60 @@ describe("escapeForTerminal", () => {
   it("leaves every other character as it is, the escaped ranges' neighbours included", () => {
     const plain = " ~\u00e9\u00fc\u2010\u2027\uff01😀{{secret://bot-token}}\"'`$";
     expect(escapeForTerminal(plain)).toBe(plain);
+  });
+
+  it.each([
+    ["a ", "a\\u0020"],
+    ["a  ", "a \\u0020"],
+    [" ", "\\u0020"],
+    ["a \nb", "a\\u0020\nb"],
+    ["a  \nb \n", "a \\u0020\nb\\u0020\n"],
+    ["a b\n", "a b\n"],
+    ["a \u3164", "a \\u3164"],
+    ["a \r\n", "a \\r\n"],
+  ])(
+    "writes a space that ends the text or a line whose line feed it keeps as \\u0020: %j",
+    (text, shown) => {
+      expect(escapeForTerminal(text)).toBe(shown);
+    },
+  );
+
+  it("writes the space before an escaped line feed as it is, and the text's last space as \\u0020", () => {
+    expect(escapeForTerminal("a \nb", { lineFeed: "escape" })).toBe("a \\nb");
+    expect(escapeForTerminal("a \nb ", { lineFeed: "escape" })).toBe("a \\nb\\u0020");
+  });
+
+  it("leaves a backslash single where it is asked to, every other escape as before", () => {
+    expect(escapeForTerminal("\\\\server\\share\\dir", { backslash: "keep" })).toBe(
+      "\\\\server\\share\\dir",
+    );
+    expect(
+      escapeForTerminal("C:\\x\u001b[2K\u202e\nd ", { lineFeed: "escape", backslash: "keep" }),
+    ).toBe("C:\\x\\x1b[2K\\u202e\\nd\\u0020");
+  });
+
+  it.each([
+    ["/etc/\u0430pp/x", "/etc/\\u0430pp/x"],
+    ["/srv/\u{1d159}/\u00e9", "/srv/\\u{1d159}/\\u00e9"],
+    ["/srv/a\\b ", "/srv/a\\\\b\\u0020"],
+    ["/srv/my\u00a0env\u3164", "/srv/my\\u00a0env\\u3164"],
+    [" ~!/{}", " ~!/{}"],
+  ])(
+    "writes every code point outside U+0020 to U+007E as an escape where it is asked to: %j",
+    (text, shown) => {
+      expect(escapeForTerminal(text, { nonAscii: "escape" })).toBe(shown);
+    },
+  );
+
+  it("an escaped text passes the text printers' escape a second time byte for byte", () => {
+    const printed = { lineFeed: "escape", backslash: "keep" } as const;
+    const text = "C:\\x \u001b[31m\u202e\u0085\u3164\u2800\ufe0f\u0430\ud800\nend ";
+
+    const once = escapeForTerminal(text, printed);
+
+    expect(once).toBe("C:\\x \\x1b[31m\\u202e\\x85\\u3164\\u2800\\ufe0f\u0430\\ud800\\nend\\u0020");
+    expect(escapeForTerminal(once, printed)).toBe(once);
+    expect(escapeForTerminal(once, { backslash: "keep" })).toBe(once);
   });
 });
 
@@ -134,14 +208,18 @@ describe("jsonForTerminal", () => {
     )
       .map(([, code]) => String.fromCodePoint(code))
       .join(""),
+    z: "\u034f\u115f\u1160\u17b4\u180b\u2800\u3164\ufe0f\uffa0\u{e0100}",
+    e: "\u001b[2K\u202e\nC:\\x \u0430",
   };
 
   it("writes every code point of the escaped classes as a JSON escape, and the JSON parses back to the same value", () => {
     const out = jsonForTerminal(DATA);
-    expect(/[\u007f-\u009f\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Cs}]|(?! )\p{Zs}/u.test(out)).toBe(
-      false,
-    );
+    expect(ESCAPED_CLASS.test(out.replaceAll("\n", ""))).toBe(false);
     expect(JSON.parse(out)).toStrictEqual(DATA);
+    expect(out).toContain(
+      "\\u034f\\u115f\\u1160\\u17b4\\u180b\\u2800\\u3164\\ufe0f\\uffa0\\udb40\\udd00",
+    );
+    expect(out).toContain('"\\u001b[2K\\u202e\\nC:\\\\x \u0430"');
     expect(out).toContain("a\\u00a0b");
     expect(out).toContain("\\udb80\\udc00");
     expect(out).toContain("x\\\\u00a0y\\u00a0");
@@ -165,5 +243,12 @@ describe("jsonTextForTerminal", () => {
 
     expect(text).toBe('["\\u202e","a\\"b\\\\c","\\u0085\\u00a0","\\ud800","\\u001b"]');
     expect(JSON.parse(text)).toStrictEqual(value);
+  });
+
+  it("an escaped JSON text passes the escape a second time byte for byte", () => {
+    const once = jsonTextForTerminal(JSON.stringify(["\u202e\u3164\u2800\ufe0f", "C:\\x\n\u0430"]));
+
+    expect(once).toBe('["\\u202e\\u3164\\u2800\\ufe0f","C:\\\\x\\n\u0430"]');
+    expect(jsonTextForTerminal(once)).toBe(once);
   });
 });

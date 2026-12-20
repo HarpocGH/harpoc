@@ -14,6 +14,7 @@ import {
 import type { AuditAttribution } from "../audit/attribution.js";
 import { withAttribution } from "../audit/attribution.js";
 import type { AuditLogger } from "../audit/audit-logger.js";
+import { textOf } from "../crypto/plaintext.js";
 import { controlledPathDirs, resolveAndMatchCommandPaths } from "./allowlist.js";
 import { buildCleanEnv } from "./clean-env.js";
 import { spawnCaptured } from "./spawn-captured.js";
@@ -53,7 +54,7 @@ export class ProcessInjector {
     signal?: AbortSignal,
   ): Promise<ProcessResult> {
     const pathDirs = controlledPathDirs();
-    const valueStr = Buffer.from(secretValue).toString("utf8");
+    const valueStr = textOf(secretValue);
 
     let resolvedPath: string;
     let env: Record<string, string>;

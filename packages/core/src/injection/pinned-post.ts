@@ -1,6 +1,7 @@
 import { MAX_HTTP_RESPONSE_BYTES, readBodyCapped } from "@harpoc/shared";
 import { Agent, fetch as undiciFetch } from "undici";
 import type { Response as UndiciResponse } from "undici";
+import { wipeBuffer } from "../crypto/random.js";
 import { createPinnedLookup } from "./http-injector.js";
 import type { ValidatedUrl } from "./url-validator.js";
 
@@ -51,9 +52,15 @@ async function bodyText(response: UndiciResponse): Promise<string | undefined> {
     const read = await readBodyCapped(
       response.body as ReadableStream<Uint8Array> | null,
       MAX_HTTP_RESPONSE_BYTES,
+      { zeroChunks: true },
     );
-    // A leading byte order mark is dropped, as `response.json()` drops it.
-    return read.ok ? new TextDecoder().decode(read.bytes) : undefined;
+    if (!read.ok) return undefined;
+    try {
+      // A leading byte order mark is dropped, as `response.json()` drops it.
+      return new TextDecoder().decode(read.bytes);
+    } finally {
+      wipeBuffer(read.bytes);
+    }
   } catch {
     return undefined;
   }

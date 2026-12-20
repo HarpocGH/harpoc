@@ -11,9 +11,9 @@ import { assertTierAvailable } from "./helpers/platform-tiers.js";
  * runs the daemon as `harpoc` and unlocks it at boot from the unlock key sealed by
  * `deploy/linux/enroll-unlock-key.sh` — no human, no password — in the memory session:
  * the daemon writes no session file of its own and, unlocked by its credential as this
- * unit starts it, reads none (a daemon started without an unlock key after an
- * administrator's unlock reads that unlock's session file once); it erases one that has
- * expired, every 30 seconds. Its text is pinned here;
+ * unit starts it, takes its keys from none (a daemon started without an unlock key after
+ * an administrator's unlock takes them from that unlock's session file once); it erases
+ * one that has expired, every 30 seconds, until it stops. Its text is pinned here;
  * `systemd-analyze verify` judges it where systemd is installed (the ubuntu legs and the
  * dev container), on a copy whose `ExecStart=` names an executable that exists, since
  * the operator's install path (`/usr/local/bin/harpoc`) does not exist on a test host.
@@ -96,7 +96,7 @@ describe("the systemd unit (deployment model B)", () => {
     expect(values(text, "WantedBy")).toEqual(["multi-user.target"]);
   });
 
-  it("the daemon runs in the memory session, writes no session file of its own and, unlocked by its credential, reads none — it erases one that has expired, every 30 seconds —, so the unit sets no Environment=: HARPOC_SESSION_KEYSTORE=off stays on the administrator's sudo command lines", () => {
+  it("the daemon runs in the memory session, writes no session file of its own and, unlocked by its credential, takes its keys from none — it erases one that has expired, every 30 seconds —, so the unit sets no Environment=: HARPOC_SESSION_KEYSTORE=off stays on the administrator's sudo command lines", () => {
     const text = unitText();
     expect(values(text, "Environment")).toEqual([]);
     const argv = values(text, "ExecStart")[0]?.split(" ") ?? [];

@@ -454,6 +454,7 @@ describe("useSecret (smtp) — engine dispatch", () => {
     expect(rows[0]?.detail).toEqual({
       context: "smtp",
       host: "smtp.example.com",
+      port: 465,
       from: "ops@example.com",
       recipients: ["dev@example.com"],
       // Sizes are only known once the injector has read the files; a denial
@@ -509,6 +510,7 @@ describe("useSecret (smtp) — engine dispatch", () => {
         detail: {
           context: "smtp",
           host: "10.0.0.1",
+          port: 465,
           from: "ops@example.com",
           recipients: ["dev@example.com"],
           attachment_paths: [],
@@ -577,6 +579,7 @@ describe("useSecret (smtp) — engine dispatch", () => {
         detail: {
           context: "smtp",
           host: "127.0.0.1",
+          port: 465,
           from: "ops@example.com",
           recipients: ["dev@example.com"],
           attachment_paths: [],
@@ -790,6 +793,7 @@ describe("useSecret (imap) — engine dispatch", () => {
     expect(useOutcomes(engine, false)[0]?.detail).toEqual({
       context: "imap",
       host: "imap.example.com",
+      port: 993,
       mailbox: "INBOX",
       operation: "expunge",
       uid_count: 0,
@@ -815,6 +819,7 @@ describe("useSecret (imap) — engine dispatch", () => {
     expect(useOutcomes(engine, false)[0]?.detail).toEqual({
       context: "imap",
       host: "imap.example.com",
+      port: 993,
       mailbox: "INBOX",
       operation: "search",
       uid_count: 0,
@@ -878,6 +883,7 @@ describe("useSecret (imap) — engine dispatch", () => {
         detail: {
           context: "imap",
           host: "10.0.0.1",
+          port: 993,
           mailbox: "INBOX",
           operation: "search",
           uid_count: 0,
@@ -951,6 +957,7 @@ describe("useSecret (imap) — engine dispatch", () => {
         detail: {
           context: "imap",
           host: "127.0.0.1",
+          port: 993,
           mailbox: "INBOX",
           operation: "search",
           uid_count: 0,
@@ -996,6 +1003,7 @@ describe("useSecret (imap) — mail TLS opt-out is refused (implicit-TLS only)",
     expect(useOutcomes(engine, false)[0]?.detail).toEqual({
       context: "imap",
       host: "imap.example.com",
+      port: 993,
       mailbox: "INBOX",
       operation: "search",
       uid_count: 0,
@@ -1048,6 +1056,7 @@ describe("useSecret (imap) — an OAuth-type secret is refused (no XOAUTH2 accou
     expect(useOutcomes(engine, false)[0]?.detail).toEqual({
       context: "imap",
       host: "imap.example.com",
+      port: 993,
       mailbox: "INBOX",
       operation: "search",
       uid_count: 0,
@@ -1127,6 +1136,7 @@ describe("useSecret (imap) — the account field is refused for the username:pas
     expect(useOutcomes(engine, false)[0]?.detail).toEqual({
       context: "imap",
       host: "imap.example.com",
+      port: 993,
       mailbox: "INBOX",
       operation: "search",
       uid_count: 0,
@@ -1803,6 +1813,64 @@ describe("useSecret (sftp) — a non-string host or user of an unparsed caller i
   );
 });
 
+describe("useSecret (ssh, sftp) — a port of an unparsed caller that is no integer from 1 to 65535 is refused in core", () => {
+  const REFUSED_PORTS: ReadonlyArray<readonly [string, unknown]> = [
+    ['the string "22"', "22"],
+    ["0", 0],
+    ["65536", 65_536],
+    ["22.5", 22.5],
+    ["an object", { port: 22 }],
+  ];
+  const CASES = (["ssh", "sftp"] as const).flatMap((context) =>
+    REFUSED_PORTS.map(([label, port]) => [context, label, port] as const),
+  );
+
+  beforeEach(async () => {
+    await initWithSecret("deploy", "FAKE-PRIVATE-KEY-PEM");
+    await engine.setInjectionPolicy("secret://deploy", { host_allowlist: ["deploy.example.com"] });
+    await engine.setConnectionConfig("secret://deploy", {
+      ssh: { known_hosts: ["deploy.example.com ssh-ed25519 AAAA"] },
+    });
+  });
+
+  it.each(CASES)(
+    "%s, a port that is %s: INVALID_SSH_CONFIG in the port's words, one failed row that holds no port",
+    async (context, _label, port) => {
+      const action = context === "ssh" ? SSH_ACTION : SFTP_ACTION;
+      const err = await expectVaultError(
+        () =>
+          engine.useSecret("secret://deploy", { ...action, port } as unknown as UseSecretAction),
+        ErrorCode.INVALID_SSH_CONFIG,
+      );
+      expect(err.message).toBe("port must be an integer from 1 to 65535");
+      expect(useOutcomes(engine)).toStrictEqual([
+        {
+          detail:
+            context === "ssh"
+              ? {
+                  context,
+                  host: "deploy.example.com",
+                  user: "deploy",
+                  error: ErrorCode.INVALID_SSH_CONFIG,
+                }
+              : {
+                  context,
+                  host: "deploy.example.com",
+                  operation: "list",
+                  port: null,
+                  remote_path: "/srv/reports",
+                  local_path: null,
+                  network_isolation: false,
+                  fs_isolation: false,
+                  error: ErrorCode.INVALID_SSH_CONFIG,
+                },
+          success: false,
+        },
+      ]);
+    },
+  );
+});
+
 const PATH_DASH_MESSAGE = "sftp path must not start with '-' (would be parsed as an sftp option)";
 const LOCAL_PATH_REQUIRED = "local_path is required for upload";
 const LOCAL_PATH_MUST_BE_ABSOLUTE = "sftp local path must be absolute";
@@ -2334,6 +2402,7 @@ describe("useSecret (database) — a non-string host of an unparsed caller is re
       context: "database",
       engine: "postgresql",
       database: "app",
+      host: "db.example:99999",
       error: ErrorCode.INVALID_DATABASE_CONFIG,
     });
   });
@@ -2421,6 +2490,7 @@ describe("useSecret (smtp) — a non-string host of an unparsed caller is refuse
         detail: {
           context: "smtp",
           host: "unlisted.example.net",
+          port: 465,
           from: "ops@example.com",
           recipients: ["dev@example.com"],
           attachment_paths: [],
@@ -2456,6 +2526,7 @@ describe("useSecret (smtp) — the arm reads only a node:fs system error as an a
         detail: {
           context: "smtp",
           host: "smtp.example.com",
+          port: 465,
           from: "ops@example.com",
           recipients: ["dev@example.com"],
           attachment_paths: [],
@@ -2485,6 +2556,7 @@ describe("useSecret (smtp) — the arm reads only a node:fs system error as an a
         detail: {
           context: "smtp",
           host: "smtp.example.com",
+          port: 465,
           from: "ops@example.com",
           recipients: ["dev@example.com"],
           attachment_paths: [],
@@ -2550,6 +2622,7 @@ describe("useSecret (imap) — a non-string host of an unparsed caller is refuse
         detail: {
           context: "imap",
           host: "unlisted.example.net",
+          port: 993,
           mailbox: "INBOX",
           operation: "search",
           uid_count: 0,

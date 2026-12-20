@@ -1,12 +1,14 @@
+import type { MockInstance } from "vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  AAD_NAME_ENCRYPTION,
   AAD_UNLOCK_KEY_WRAP,
   AAD_VAULT_KEK,
   AAD_WRAPPED_AUDIT_KEY,
   AAD_WRAPPED_JWT_KEY,
   HKDF_INFO_NAME_INDEX,
 } from "@harpoc/shared";
-import { allZero } from "@harpoc/test-utils";
+import { allZero, copiesOf } from "@harpoc/test-utils";
 
 // Capture every buffer the real decrypt returns, and allow forcing a failure
 // on a specific AAD so we can drive the unwrap-failure path.
@@ -99,6 +101,8 @@ const {
   changePassword,
   computeNameHmac,
   createVaultKeys,
+  decryptName,
+  encryptName,
   unlockVault,
   unlockVaultWithKey,
   wrapKekWithUnlockKey,
@@ -419,5 +423,73 @@ describe("computeNameHmac name-index key wiping", () => {
     expect(keys).toHaveLength(1);
     expect(keys[0]?.length).toBe(32);
     expect(allZero(keys[0] as Uint8Array)).toBe(true);
+  });
+});
+
+const NAME_ID = "name-wipe-id";
+const SECRET_NAME = "zq-schl\u00fcssel-name";
+
+describe("secret name plaintext wiping", () => {
+  const kek = new Uint8Array(32).fill(0x2a);
+  const aad = AAD_NAME_ENCRYPTION(NAME_ID);
+  let from: MockInstance<typeof Buffer.from>;
+
+  beforeEach(() => {
+    from = vi.spyOn(Buffer, "from");
+  });
+
+  afterEach(() => {
+    from.mockRestore();
+  });
+
+  function decryptedNames(): Uint8Array[] {
+    const sealed = encryptName(kek, SECRET_NAME, NAME_ID);
+    expect(decryptName(kek, sealed.ciphertext, sealed.iv, sealed.tag, NAME_ID)).toBe(SECRET_NAME);
+    return decryptResults.filter((c) => c.aad === aad).map((c) => c.result);
+  }
+
+  function encryptedNames(): Uint8Array[] {
+    return encryptInputs.filter((c) => c.aad === aad).map((c) => c.plaintext);
+  }
+
+  it("decryptName zeroes the name's plaintext once it has decoded it", () => {
+    const plaintexts = decryptedNames();
+
+    expect(plaintexts).toHaveLength(1);
+    expect(plaintexts[0]?.length).toBeGreaterThan(0);
+    expect(allZero(plaintexts[0] as Uint8Array)).toBe(true);
+  });
+
+  it("decryptName decodes the name's plaintext through a view, with no Buffer.from copy of it", () => {
+    const plaintexts = decryptedNames();
+
+    expect(plaintexts).toHaveLength(1);
+    expect(copiesOf(from, plaintexts[0] as Uint8Array)).toHaveLength(0);
+  });
+
+  it("encryptName zeroes the name's plaintext once it is encrypted", () => {
+    encryptName(kek, SECRET_NAME, NAME_ID);
+
+    const plaintexts = encryptedNames();
+    expect(plaintexts).toHaveLength(1);
+    expect(plaintexts[0]?.length).toBeGreaterThan(0);
+    expect(allZero(plaintexts[0] as Uint8Array)).toBe(true);
+  });
+
+  it("encryptName zeroes the name's plaintext when the encrypt throws", () => {
+    throwOnEncryptAad = aad;
+
+    expect(() => encryptName(kek, SECRET_NAME, NAME_ID)).toThrow("forced encrypt failure");
+
+    const plaintexts = encryptedNames();
+    expect(plaintexts).toHaveLength(1);
+    expect(plaintexts[0]?.length).toBeGreaterThan(0);
+    expect(allZero(plaintexts[0] as Uint8Array)).toBe(true);
+  });
+
+  it("encryptName hands Buffer.from no copy of the name", () => {
+    encryptName(kek, SECRET_NAME, NAME_ID);
+
+    expect((from.mock.calls as unknown[][]).filter((args) => args[0] === SECRET_NAME)).toEqual([]);
   });
 });

@@ -25,7 +25,8 @@ import { DB_CLOSE_GRACE_MS, identityCheckerFor } from "./db-adapters.js";
  *    hole, only `directConnection` does.
  *
  * 2. Dial-target pinning. The connection URI's host is the SSRF-validated
- *    `opts.address` (always an IP literal — never `opts.host` — closing the
+ *    `opts.address` (an IP literal, or the name `localhost` that `lookup`
+ *    serves its judged answers for — never `opts.host` — closing the
  *    validate-then-reconnect DNS-rebinding TOCTOU window the pg/redis
  *    adapters close via a pinned socket/dial). TLS identity is bound to
  *    `database.servername` when configured, else to the *logical*
@@ -40,9 +41,10 @@ import { DB_CLOSE_GRACE_MS, identityCheckerFor } from "./db-adapters.js";
  *        below): the driver's own default-servername logic
  *        (`parseSslOptions`, "set default sni servername to be the same as
  *        host") only fires when `!net.isIP(result.host)`, and
- *        `result.host` here is always `opts.address` — an IP literal — so
- *        the driver's auto-default never engages and would otherwise send no
- *        SNI name at all.
+ *        `result.host` here is `opts.address`: for an IP literal the
+ *        driver's auto-default never engages and would otherwise send no SNI
+ *        name at all; for the name `localhost` it engages and names
+ *        `localhost`, which is `opts.host`.
  *      - `checkServerIdentity` must be bound to `database.servername` when
  *        configured, else to `opts.host`, explicitly
  *        (`identityCheckerFor`, shared with Postgres/Redis) rather than left
@@ -88,6 +90,7 @@ export class MongoAdapter implements DbCommandAdapter {
       // Forces a single, non-discovering topology — the driver
       // dials exactly this seed and never any peer it claims to have.
       directConnection: true,
+      lookup: opts.lookup,
       auth: { username: opts.user, password: opts.password },
       connectTimeoutMS: opts.timeoutMs,
       serverSelectionTimeoutMS: opts.timeoutMs,

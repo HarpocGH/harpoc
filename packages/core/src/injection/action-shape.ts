@@ -1,5 +1,12 @@
 import type { ImapAction, UseSecretAction } from "@harpoc/shared";
-import { isValidName, MAX_SSH_KEY_LINE_CHARS, VaultError } from "@harpoc/shared";
+import {
+  imapActionSchema,
+  isValidName,
+  MAX_SSH_KEY_LINE_CHARS,
+  renderVaultText,
+  VaultError,
+} from "@harpoc/shared";
+import { isPortNumber, sentPortRefusal } from "./host-port.js";
 import { isSshName } from "./ssh-common.js";
 
 export function snapshotAction(action: unknown): unknown {
@@ -44,15 +51,37 @@ function smtpShapeRefusal(action: Record<string, unknown>): string | undefined {
       return "smtp to, cc and bcc must be arrays of strings";
     }
   }
+  if (!Array.isArray(action.to) || action.to.length === 0) {
+    return "smtp to must name at least one recipient";
+  }
   if (typeof action.from !== "string") return "smtp from must be a string";
-  return undefined;
+  if (
+    action.security !== undefined &&
+    action.security !== "tls" &&
+    action.security !== "starttls"
+  ) {
+    return "smtp security must be tls or starttls";
+  }
+  return mailPortRefusal(action.port);
 }
 
 function imapShapeRefusal(action: Record<string, unknown>): string | undefined {
   if (action.account !== undefined && typeof action.account !== "string") {
     return "imap account must be a string";
   }
-  return undefined;
+  const mailbox = action.mailbox;
+  if (
+    mailbox !== undefined &&
+    (typeof mailbox !== "string" || mailbox.length < 1 || mailbox.length > 255)
+  ) {
+    return "imap mailbox must be a string of 1 to 255 characters";
+  }
+  return mailPortRefusal(action.port);
+}
+
+function mailPortRefusal(port: unknown): string | undefined {
+  const refusal = sentPortRefusal(port);
+  return refusal === undefined ? undefined : renderVaultText(refusal);
 }
 
 function isStringArray(value: unknown): boolean {
@@ -96,11 +125,7 @@ function sshBootstrapShapeRefusal(action: Record<string, unknown>): string | und
   if (!isSshName(action.host) || !isSshName(action.user)) {
     return "an ssh bootstrap's host and user must be names of letters, digits, '.', '_' and '-'";
   }
-  const port = action.port;
-  if (
-    port !== undefined &&
-    !(Number.isInteger(port) && (port as number) >= 1 && (port as number) <= 65_535)
-  ) {
+  if (action.port !== undefined && !isPortNumber(action.port)) {
     return "an ssh bootstrap's port must be an integer from 1 to 65535";
   }
   if (typeof action.public_key !== "string" || action.public_key.length > MAX_SSH_KEY_LINE_CHARS) {
@@ -112,21 +137,58 @@ function sshBootstrapShapeRefusal(action: Record<string, unknown>): string | und
   return undefined;
 }
 
-const IMAP_KINDS: Record<ImapAction["operation"]["kind"], true> = {
-  search: true,
-  fetch: true,
-  store: true,
-  move: true,
-  copy: true,
-  expunge: true,
+type KeysOf<T> = T extends unknown ? keyof T : never;
+type OperationField = Exclude<KeysOf<ImapAction["operation"]>, "kind">;
+
+interface FieldRule {
+  safeParse(value: unknown): { success: boolean };
+}
+
+const IMAP_FLAGS_REFUSED =
+  "imap operation add_flags and remove_flags must be arrays of \\Seen, \\Flagged, \\Answered and \\Deleted";
+
+const OPERATION_FIELD_REFUSED: Record<OperationField, string> = {
+  unseen: "imap operation unseen must be a boolean",
+  since: "imap operation since must be a date written YYYY-MM-DD",
+  from: "imap operation from must be a string of 1 to 320 characters",
+  subject: "imap operation subject must be a string of 1 to 998 characters",
+  text: "imap operation text must be a string of 1 to 1024 characters",
+  uids: "imap operation uids must be an array of 1 to 100 positive integers",
+  parts: "imap operation parts must be envelope, headers, text or full",
+  add_flags: IMAP_FLAGS_REFUSED,
+  remove_flags: IMAP_FLAGS_REFUSED,
+  target_mailbox: "imap operation target_mailbox must be a string of 1 to 255 characters",
 };
 
+/** Each kind of the imap action schema's operation, with the rule of each field its member names. */
+const OPERATION_FIELDS: ReadonlyMap<string, readonly (readonly [OperationField, FieldRule])[]> =
+  new Map(
+    imapActionSchema.shape.operation.options.map((member) => [
+      member.shape.kind.value,
+      Object.entries(member.shape).filter(([field]) => field !== "kind") as [
+        OperationField,
+        FieldRule,
+      ][],
+    ]),
+  );
+
+/**
+ * An imap `operation` that is no object of one of the schema's kinds, or a field of its kind the
+ * schema refuses, in fixed words for each field; keys its kind does not know are not read.
+ */
 export function imapOperationRefusal(action: UseSecretAction): string | undefined {
   if (action.type !== "imap") return undefined;
   const operation: unknown = action.operation;
   if (typeof operation === "object" && operation !== null && !Array.isArray(operation)) {
     const kind: unknown = (operation as { kind?: unknown }).kind;
-    if (typeof kind === "string" && Object.hasOwn(IMAP_KINDS, kind)) return undefined;
+    const fields = typeof kind === "string" ? OPERATION_FIELDS.get(kind) : undefined;
+    if (fields !== undefined) {
+      for (const [field, rule] of fields) {
+        const value: unknown = (operation as Record<string, unknown>)[field];
+        if (!rule.safeParse(value).success) return OPERATION_FIELD_REFUSED[field];
+      }
+      return undefined;
+    }
   }
   return "imap operation must be an object with a supported kind";
 }

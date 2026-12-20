@@ -104,6 +104,7 @@ describe("useSecret (smtp) — the engine's injector refuses the vault's own fil
         {
           context: "smtp",
           host: "10.0.0.1",
+          port: 465,
           from: "ops@example.com",
           recipients: ["dev@example.com"],
           attachment_paths: [path],
@@ -191,6 +192,7 @@ describe("useSecret (smtp) — an attachment comes only from a directory the sec
       {
         context: "smtp",
         host: "10.0.0.1",
+        port: 465,
         from: "ops@example.com",
         recipients: ["dev@example.com"],
         attachment_paths: [path],

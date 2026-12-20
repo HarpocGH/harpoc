@@ -1,22 +1,35 @@
 import {
+  closeSync,
   existsSync,
-  linkSync,
+  fstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   rmSync,
   writeFileSync,
   statSync,
   readdirSync,
 } from "node:fs";
+import { open } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionFile } from "@harpoc/shared";
 import { DEFAULT_SESSION_TTL_MS, ErrorCode, MAX_SESSION_TTL_MS, VaultError } from "@harpoc/shared";
 import { SessionManager } from "./session-manager.js";
 import { NoneSessionKeyProtector, createSessionKeyProtector } from "./session-key-protector.js";
 import type { SessionKeyProtector } from "./session-key-protector.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, open: vi.fn(actual.open) };
+});
+
+const actualFsPromises =
+  await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
 
 const MARKER = "zq-foreign-text-marker";
 const KEY_MATERIAL = Buffer.from("harpoc-session-key-material").toString("base64");
@@ -60,6 +73,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.mocked(open).mockReset();
   // Clean up
   rmSync(sessionDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
@@ -106,6 +120,88 @@ describe("readSession", () => {
 
     const result = await manager.readSession();
     expect(result).toBeNull();
+  });
+});
+
+/** A valid session's text padded with trailing spaces to `bytes` bytes: JSON that parses at any length. */
+function paddedSession(bytes: number, overrides: Partial<SessionFile> = {}): string {
+  const text = JSON.stringify(makeValidSession(overrides));
+  return text + " ".repeat(bytes - Buffer.byteLength(text));
+}
+
+describe("the reader's bound", () => {
+  const OVER_BOUND = "the session file is over 64 KiB: not read, kept";
+  let told: string[];
+
+  beforeEach(() => {
+    told = [];
+    manager = new SessionManager(sessionPath, {
+      protector: new NoneSessionKeyProtector(),
+      onPermissionRepairFailure: (error) => told.push(error.message),
+    });
+  });
+
+  it("a session file of 65 536 bytes reads; one of 65 537 reads as none", async () => {
+    writeFileSync(sessionPath, paddedSession(65_536));
+    expect((await manager.readStoredSession())?.session_id).toBe("test-session");
+
+    writeFileSync(sessionPath, paddedSession(65_537));
+    expect(await manager.readStoredSession()).toBeNull();
+  });
+
+  it("a padded session past 64 KiB reads as none ten times, told once, the file kept; after a read that succeeds it is told again", async () => {
+    const padded = paddedSession(70_000);
+    writeFileSync(sessionPath, padded);
+
+    const reads: (SessionFile | null)[] = [];
+    for (let i = 0; i < 10; i++) reads.push(await manager.readStoredSession());
+
+    expect(reads).toEqual(Array<null>(10).fill(null));
+    expect(told).toEqual([OVER_BOUND]);
+    expect(readFileSync(sessionPath, "utf8")).toBe(padded);
+
+    writeFileSync(sessionPath, JSON.stringify(makeValidSession()));
+    expect(await manager.readStoredSession()).not.toBeNull();
+    writeFileSync(sessionPath, padded);
+    expect(await manager.readStoredSession()).toBeNull();
+    expect(told).toEqual([OVER_BOUND, OVER_BOUND]);
+  });
+
+  it("a padded session past 64 KiB is no session to any reader: no load and no slide, the file byte-identical; expired, every conditional erase keeps it, told once in all, and eraseSession() erases it", async () => {
+    const live = paddedSession(70_000);
+    writeFileSync(sessionPath, live);
+
+    expect(await manager.readSession()).toBeNull();
+    expect(await manager.extendSession(DEFAULT_SESSION_TTL_MS, true)).toBeNull();
+    expect(readFileSync(sessionPath, "utf8")).toBe(live);
+
+    const expired = paddedSession(70_000, { expires_at: Date.now() - 1_000 });
+    writeFileSync(sessionPath, expired);
+    expect(await manager.eraseSessionIf({ expired: true })).toBe("kept");
+    expect(
+      await manager.eraseSessionIf(
+        { expired: true, sessionIds: ["test-session"] },
+        { tellUnreadable: true },
+      ),
+    ).toBe("kept");
+    expect(readFileSync(sessionPath, "utf8")).toBe(expired);
+    expect(told).toEqual([OVER_BOUND]);
+
+    expect(await manager.eraseSession()).toBe("erased");
+    expect(existsSync(sessionPath)).toBe(false);
+  });
+
+  it("a file whose handle's stat reads 10 bytes but whose bytes pass 64 KiB reads as none, told once", async () => {
+    writeFileSync(sessionPath, paddedSession(70_000));
+    vi.mocked(open).mockImplementationOnce(async (...args: Parameters<typeof open>) => {
+      const handle = await actualFsPromises.open(...args);
+      const stat = handle.stat.bind(handle);
+      handle.stat = (async () => Object.assign(await stat(), { size: 10 })) as FileHandle["stat"];
+      return handle;
+    });
+
+    expect(await manager.readStoredSession()).toBeNull();
+    expect(told).toEqual([OVER_BOUND]);
   });
 });
 
@@ -245,8 +341,8 @@ describe("secure erase", () => {
    * lock` left the raw session key recoverable from the freed blocks — the one
    * property the erase exists for.
    *
-   * A second hard link to the same inode survives the unlink, so the bytes the
-   * erase actually wrote to disk can be read back without mocking `node:fs`.
+   * A descriptor held open across the erase survives the unlink, so the bytes
+   * the erase actually wrote to disk can be read back without mocking `node:fs`.
    */
   it("overwrites the key material before unlinking", async () => {
     const session = makeValidSession({ session_key: KEY_MATERIAL });
@@ -255,13 +351,17 @@ describe("secure erase", () => {
     const before = readFileSync(sessionPath);
     expect(before.toString("utf8")).toContain(KEY_MATERIAL);
 
-    const inodeAlias = join(sessionDir, "inode-alias");
-    linkSync(sessionPath, inodeAlias);
-
-    await manager.eraseSession();
+    const held = openSync(sessionPath, "r");
+    let after: Buffer;
+    try {
+      await manager.eraseSession();
+      after = Buffer.alloc(fstatSync(held).size);
+      readSync(held, after, 0, after.length, 0);
+    } finally {
+      closeSync(held);
+    }
 
     expect(existsSync(sessionPath)).toBe(false);
-    const after = readFileSync(inodeAlias);
     expect(after.length).toBe(before.length);
     expectAbsent(after.toString("utf8"), KEY_MATERIAL);
     expect(after.toString("binary")).not.toContain("session_key");

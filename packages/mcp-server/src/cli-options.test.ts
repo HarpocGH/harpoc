@@ -236,6 +236,22 @@ describe("parseVaultDirOption", () => {
     expect(parseVaultDirOption("./-weird")).toEqual({ ok: true, value: "./-weird" });
   });
 
+  it.each([
+    ["a space", " x"],
+    ["a tab", "\tx"],
+    ["a no-break space", "\u00a0x"],
+  ])("refuses a --vault-dir that begins with white space (%s)", (_, raw) => {
+    expect(parseVaultDirOption(raw)).toEqual({
+      ok: false,
+      message:
+        "Error: --vault-dir must not begin with white space; give such a directory by its absolute path.\n",
+    });
+  });
+
+  it("accepts a --vault-dir that ends with white space as given", () => {
+    expect(parseVaultDirOption("x ")).toEqual({ ok: true, value: "x " });
+  });
+
   it("index.ts routes --vault-dir through parseVaultDirOption and never tests it for truthiness", () => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     expect(source).toContain('parseVaultDirOption(values["vault-dir"])');

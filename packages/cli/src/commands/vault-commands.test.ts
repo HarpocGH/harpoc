@@ -12,6 +12,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -19,6 +20,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import type { MakeDirectoryOptions, PathLike } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -41,11 +43,11 @@ const { mockPromptPassword } = vi.hoisted(() => ({ mockPromptPassword: vi.fn() }
 
 vi.mock("../utils/prompt.js", () => ({ promptPassword: mockPromptPassword }));
 
-// Core's session manager unlinks through this mock too: @harpoc/core links outside every
-// node_modules, so vitest runs its built files itself.
+// Core's session manager unlinks and makes its lock directory through this mock too: @harpoc/core
+// links outside every node_modules, so vitest runs its built files itself.
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
-  return { ...actual, unlinkSync: vi.fn(actual.unlinkSync) };
+  return { ...actual, unlinkSync: vi.fn(actual.unlinkSync), mkdirSync: vi.fn(actual.mkdirSync) };
 });
 
 import { registerInitCommand } from "./init.js";
@@ -53,6 +55,8 @@ import { registerUnlockCommand } from "./unlock.js";
 import { registerLockCommand } from "./lock.js";
 import { buildCli, spyCli, type CliSpies } from "../__fixtures__/cli-harness.js";
 import { sealedVault } from "../__fixtures__/sealed-vault.js";
+
+const actualFs = await vi.importActual<typeof import("node:fs")>("node:fs");
 
 const PASSWORD = "vault-commands-pw-1";
 const UUID_V7 = /[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/;
@@ -146,6 +150,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.mocked(unlinkSync).mockReset();
+  vi.mocked(mkdirSync).mockReset();
   spies.restore();
   rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
@@ -542,6 +547,41 @@ describe("harpoc lock", () => {
     },
     120_000,
   );
+
+  /** `step`, another process's, run once where lock's erase first makes the session lock's directory. */
+  function atTheEraseLock(step: () => void): void {
+    const lockPath = `${sessionPath()}.lock`;
+    let pending = true;
+    vi.mocked(mkdirSync).mockImplementation(((path: PathLike, options?: MakeDirectoryOptions) => {
+      if (pending && path === lockPath) {
+        pending = false;
+        step();
+      }
+      return actualFs.mkdirSync(path, options);
+    }) as typeof mkdirSync);
+  }
+
+  it("over a session another process writes while lock runs, its copy renamed into place as lock's erase takes the session lock, erases it and says the session file was erased", async () => {
+    await unlockedVault();
+    const copy = join(vaultDir, `.${SESSION_FILE_NAME}.tmp.999.0`);
+    renameSync(sessionPath(), copy);
+    atTheEraseLock(() => actualFs.renameSync(copy, sessionPath()));
+    await run(["lock"]);
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+    expect(spies.errorSpy.mock.calls).toEqual([[ERASED]]);
+    expect(existsSync(sessionPath())).toBe(false);
+    expect(existsSync(copy)).toBe(false);
+  }, 120_000);
+
+  it("over an expired session file another process erases before lock's erase, says there was no session file", async () => {
+    await unlockedVault();
+    rewriteSession({ expires_at: Date.now() - 1_000 });
+    atTheEraseLock(() => actualFs.unlinkSync(sessionPath()));
+    await run(["lock"]);
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+    expect(spies.errorSpy.mock.calls).toEqual([["OK: Vault locked. There was no session file."]]);
+    expect(existsSync(sessionPath())).toBe(false);
+  }, 120_000);
 
   it("over a session file beside no database erases it and creates nothing", async () => {
     const session = await otherVaultSession();

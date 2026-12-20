@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ErrorCode, OAuthGrantType } from "@harpoc/shared";
 import type { StartOAuthFlowInput } from "@harpoc/shared";
-import { providerConfigFromFlowInput } from "./flow-input.js";
+import { formatIssues, providerConfigFromFlowInput } from "./flow-input.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
 function baseInput(overrides: Partial<StartOAuthFlowInput> = {}): StartOAuthFlowInput {
@@ -107,5 +107,29 @@ describe("providerConfigFromFlowInput", () => {
   it("leaves project undefined when the input has none", () => {
     const { project } = providerConfigFromFlowInput(baseInput());
     expect(project).toBeUndefined();
+  });
+});
+
+describe("the refusal text", () => {
+  it("renders as renderSchemaIssues does: a path-less issue as <root> (formatIssues), an enum's refusal as its option list (the mapper)", async () => {
+    expect(
+      formatIssues([
+        { path: [], message: 'Unrecognized key: "bogus"' },
+        { path: ["scopes", 0], message: "Too small" },
+      ]),
+    ).toBe('<root>: Unrecognized key: "bogus"; scopes.0: Too small');
+
+    const err = await expectVaultError(
+      () =>
+        providerConfigFromFlowInput(
+          baseInput({
+            provider: "nope" as never,
+            grant_type: OAuthGrantType.CLIENT_CREDENTIALS,
+            token_endpoint: "https://auth.example.com/token",
+          }),
+        ),
+      ErrorCode.SCHEMA_VALIDATION_ERROR,
+    );
+    expect(err.message).toBe("provider: must be one of github, google, microsoft, slack, custom");
   });
 });

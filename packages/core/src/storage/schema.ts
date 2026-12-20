@@ -20,6 +20,17 @@ CREATE TABLE IF NOT EXISTS vault_meta (
 ) STRICT;
 `;
 
+/**
+ * The text SQLite stores in `sqlite_master.sql` for CREATE_VAULT_META, which the store's guard
+ * (`isForeignDatabase`) compares exactly. A literal, not a form read back at load: under a
+ * SQLite that stored the statement otherwise, a form read back would refuse every vault made
+ * before, unseen by any row, where the row that pins this literal turns red.
+ */
+export const VAULT_META_STORED_SQL = `CREATE TABLE vault_meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+) STRICT`;
+
 /** `name_hmac` is populated on every insert (see CREATE_NAME_HMAC_UNIQUE_INDEX). */
 export const CREATE_SECRETS = `
 CREATE TABLE IF NOT EXISTS secrets (

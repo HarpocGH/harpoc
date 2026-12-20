@@ -47,10 +47,10 @@ export function registerLockCommand(program: Command): void {
             console.error(`Warning: ${loadFailureText(err)}`);
             return false;
           });
-          await engine.lock();
           if (loaded) {
+            await engine.lock();
             printSuccess("Vault locked.");
-          } else if (there.sessionFile) {
+          } else if ((await createSessionManager(vaultDir).eraseSession()) === "erased") {
             printSuccess(ERASED);
           } else {
             printSuccess("Vault locked. There was no session file.");

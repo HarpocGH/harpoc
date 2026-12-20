@@ -1,9 +1,10 @@
 import * as dns from "node:dns";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { builtinModules } from "node:module";
-import { resolve, sep } from "node:path";
+import { basename, dirname, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { getSystemErrorMap } from "node:util";
+import { minVersion, subset } from "semver";
 import { beforeAll, describe, expect, it } from "vitest";
 import { ERRNO_CODES } from "@harpoc/shared";
 import { describeBuildOutput, getPkgRoot } from "@harpoc/test-utils";
@@ -961,6 +962,147 @@ describe("no third-party crypto library beside argon2", () => {
   });
 });
 
+/** The node range every manifest declares: undici 8's floor on the 22 line, and 24 on. */
+const NODE_RANGE = "^22.19.0 || >=24.0.0";
+/** devDependencies whose engines.node leaves part of the declared range out, and why each may. */
+const ENGINES_EXEMPT: Record<string, string> = {
+  jsdom: "the web UI's tests alone: CONTRIBUTING.md",
+};
+
+type Manifest = {
+  name: string;
+  version: string;
+  engines?: { node?: string };
+  dependencies?: Record<string, string>;
+  optionalDependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+};
+
+function manifestIn(dir: string): Manifest {
+  return JSON.parse(readFileSync(resolve(dir, "package.json"), "utf-8")) as Manifest;
+}
+
+/** Where node finds the package `name` from the package directory `from`: the first `node_modules` that holds it on the way up inside the monorepo, followed through pnpm's links; null where none does. */
+function installedAt(from: string, name: string): string | null {
+  for (let dir = from; dir.startsWith(monorepoRoot); dir = dirname(dir)) {
+    if (basename(dir) === "node_modules") continue;
+    const at = resolve(dir, "node_modules", name);
+    if (existsSync(resolve(at, "package.json"))) return realpathSync(at);
+    if (dir === monorepoRoot) break;
+  }
+  return null;
+}
+
+/** Every installed package the manifests' `dependencies` and `optionalDependencies` reach, transitively, once each by its `name@version` with its `engines.node`; a required one that is not installed is listed in `missing`, an optional one this platform skipped is not. */
+function runtimeClosure(): { packages: Map<string, string | undefined>; missing: string[] } {
+  const packages = new Map<string, string | undefined>();
+  const missing: string[] = [];
+  const seen = new Set<string>();
+  const queue = MANIFESTS.map((path) => dirname(resolve(monorepoRoot, path)));
+  while (queue.length > 0) {
+    const dir = queue.shift() as string;
+    const manifest = manifestIn(dir);
+    const optional = Object.keys(manifest.optionalDependencies ?? {});
+    for (const name of [...Object.keys(manifest.dependencies ?? {}), ...optional]) {
+      if (name.startsWith("@harpoc/")) continue;
+      const at = installedAt(dir, name);
+      if (at === null) {
+        if (!optional.includes(name)) missing.push(`${name} (of ${manifest.name})`);
+        continue;
+      }
+      if (seen.has(at)) continue;
+      seen.add(at);
+      const dependency = manifestIn(at);
+      packages.set(`${dependency.name}@${dependency.version}`, dependency.engines?.node);
+      queue.push(at);
+    }
+  }
+  return { packages, missing };
+}
+
+/** The `node-version:` list of ci.yml's `floor` job, read as text; empty where the job or its list is not where it stands. */
+function floorJobNodeVersions(): string[] {
+  const lines = readFileSync(
+    resolve(monorepoRoot, ".github", "workflows", "ci.yml"),
+    "utf-8",
+  ).split(/\r?\n/);
+  const jobAt = lines.indexOf("  floor:");
+  if (jobAt < 0) return [];
+  for (const line of lines.slice(jobAt + 1)) {
+    if (/^ {0,2}\S/.test(line)) break;
+    const list = /^\s+node-version: \[(.*)\]\s*$/.exec(line);
+    if (list) return (list[1] as string).split(",").map((version) => version.trim());
+  }
+  return [];
+}
+
+const RUNTIME_CLOSURE = runtimeClosure();
+const DEV_DEPENDENCIES = MANIFESTS.flatMap((path) =>
+  Object.keys(manifestIn(dirname(resolve(monorepoRoot, path))).devDependencies ?? {})
+    .filter((name) => !name.startsWith("@harpoc/"))
+    .map((name) => [path, name] as const),
+);
+
+describe("the node floor", () => {
+  const declaredRange = (): string => manifestIn(monorepoRoot).engines?.node as string;
+  const installedEngines = (path: string, name: string): string | undefined => {
+    const at = installedAt(dirname(resolve(monorepoRoot, path)), name);
+    expect(at, `${name} is installed for ${path}`).not.toBeNull();
+    return manifestIn(at as string).engines?.node;
+  };
+
+  it.each(MANIFESTS)(`%s declares engines.node ${NODE_RANGE}`, (path) => {
+    expect(manifestIn(dirname(resolve(monorepoRoot, path))).engines?.node).toBe(NODE_RANGE);
+  });
+
+  it(`ci.yml's floor job runs the lowest version of each alternative of ${NODE_RANGE}`, () => {
+    expect(floorJobNodeVersions()).toEqual(
+      NODE_RANGE.split("||").map((alternative) => minVersion(alternative.trim())?.version),
+    );
+  });
+
+  it("finds undici among more than fifty installed runtime dependencies, and every required one installed", () => {
+    expect(RUNTIME_CLOSURE.missing).toEqual([]);
+    expect(RUNTIME_CLOSURE.packages.size).toBeGreaterThan(50);
+    expect([...RUNTIME_CLOSURE.packages.keys()].some((key) => key.startsWith("undici@"))).toBe(
+      true,
+    );
+  });
+
+  it.each([...RUNTIME_CLOSURE.packages])(
+    "the runtime dependency %s admits the root's range by its engines.node (%s)",
+    (key, engines) => {
+      const range = declaredRange();
+      expect(engines === undefined || subset(range, engines), `${key}: ${engines}`).toBe(true);
+    },
+  );
+
+  it.each(DEV_DEPENDENCIES)(
+    "%s's devDependency %s admits the root's range by its engines.node, or is exempted by name",
+    (path, name) => {
+      const engines = installedEngines(path, name);
+      const range = declaredRange();
+      expect(
+        Object.hasOwn(ENGINES_EXEMPT, name) || engines === undefined || subset(range, engines),
+        `${name}: ${engines}`,
+      ).toBe(true);
+    },
+  );
+
+  it.each(Object.keys(ENGINES_EXEMPT))(
+    "the exemption of %s holds while a devDependency of that name leaves part of the root's range out",
+    (name) => {
+      const declaring = DEV_DEPENDENCIES.filter(([, dependency]) => dependency === name);
+      expect(declaring.length, `${name} is a devDependency`).toBeGreaterThan(0);
+      const range = declaredRange();
+      for (const [path] of declaring) {
+        const engines = installedEngines(path, name);
+        expect(engines !== undefined && !subset(range, engines), `${path}: ${engines}`).toBe(true);
+      }
+    },
+  );
+});
+
 function productSources(packages: readonly string[]): string[] {
   return packages.flatMap((pkg) => {
     const srcDir = resolve(monorepoRoot, "packages", pkg, "src");
@@ -1192,7 +1334,7 @@ const ERROR_TEXT_READS: Record<string, readonly string[]> = {
     "const value = this.message.subarray(this.offset, this.offset + length);",
   ],
   "packages/cli/src/utils/output.ts": [
-    "console.error(JSON.stringify({ error: err.code, message: err.message }));",
+    "console.error(jsonTextForTerminal(JSON.stringify({ error: err.code, message: err.message })));",
     "return err.message;",
     "return err.message;",
     "return `${err.code}${err.message}`;",
@@ -1204,9 +1346,6 @@ const ERROR_TEXT_READS: Record<string, readonly string[]> = {
     'throw VaultError.invalidInput(read.message.replace("", "").trimEnd());',
   ],
   "packages/cli/src/utils/vault-loader.ts": ["console.error(`${error.message}`);", "`${reason}`,"],
-  "packages/core/src/access/agent-registry.ts": [
-    'return issues.map((issue) => `${issue.path.map(String).join("")}${issue.message}`).join("");',
-  ],
   "packages/core/src/injection/database-injector.ts": [
     'return err instanceof Error ? err.message : "";',
   ],
@@ -1263,10 +1402,8 @@ const ERROR_TEXT_READS: Record<string, readonly string[]> = {
   "packages/mcp-server/src/bridge.ts": [
     'throw new VaultError(ErrorCode.FILE_IO_ERROR, read.message.replace("", "").trim());',
   ],
-  "packages/mcp-server/src/http.ts": [
-    "sendJsonRpcError(res, 413, err.message);",
-    "sendUnauthorized(res, err.message);",
-    "sendJsonRpcError(res, err.code === ErrorCode.VAULT_LOCKED ? 503 : err.statusCode, err.message);",
+  "packages/mcp-server/src/handler-net.ts": [
+    "if (err instanceof VaultError) return `${err.code}${err.message}`;",
   ],
   "packages/mcp-server/src/index.ts": [
     "process.stderr.write(tokenFileOption.message);",
@@ -1281,9 +1418,6 @@ const ERROR_TEXT_READS: Record<string, readonly string[]> = {
     "process.stderr.write(`${err.message}`);",
   ],
   "packages/mcp-server/src/tools/create-secret.ts": [": result.message,"],
-  "packages/oauth-proxy/src/flow-input.ts": [
-    'return issues.map((issue) => `${issue.path.map(String).join("")}${issue.message}`).join("");',
-  ],
   "packages/oauth-proxy/src/start-flow-result.ts": [
     "return { handle: result.handle, status: result.status, message: result.message };",
     "message: device.message,",
@@ -1309,7 +1443,7 @@ const ERROR_TEXT_READS: Record<string, readonly string[]> = {
 };
 
 const ERROR_TEXT_NOT_JUDGED_SAFE: Record<
-  "noErrorText" | "ownWordsOrUnread" | "openConflict",
+  "noErrorText" | "ownWordsOrUnread",
   Record<string, readonly string[]>
 > = {
   noErrorText: {
@@ -1385,15 +1519,6 @@ const ERROR_TEXT_NOT_JUDGED_SAFE: Record<
     ],
     "packages/mcp-server/src/index.ts": ["process.stderr.write(`${error.message}`);"],
   },
-  // A second zod renderer beside renderSchemaIssues, against shared.md: the owner's to settle.
-  openConflict: {
-    "packages/core/src/access/agent-registry.ts": [
-      'return issues.map((issue) => `${issue.path.map(String).join("")}${issue.message}`).join("");',
-    ],
-    "packages/oauth-proxy/src/flow-input.ts": [
-      'return issues.map((issue) => `${issue.path.map(String).join("")}${issue.message}`).join("");',
-    ],
-  },
 };
 
 /** Every line puts a word of a closed list into a text: an `ErrorCode`, or an errno code through `errnoToken` or a closed switch (`shared.md`). */
@@ -1405,6 +1530,9 @@ const CODES_IN_TEXT: Record<string, readonly string[]> = {
   "packages/cli/src/utils/output.ts": ["return `${err.code}${err.message}`;"],
   "packages/core/src/injection/ssh-agent/index.ts": [
     "vaultText`${errnoToken((err as NodeJS.ErrnoException | null | undefined)?.code)}`,",
+  ],
+  "packages/mcp-server/src/handler-net.ts": [
+    "if (err instanceof VaultError) return `${err.code}${err.message}`;",
   ],
 };
 

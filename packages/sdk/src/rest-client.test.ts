@@ -11,7 +11,7 @@ import type {
 } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { createServer as createTcpServer, Socket } from "node:net";
-import type { AddressInfo, LookupFunction } from "node:net";
+import type { AddressInfo } from "node:net";
 import * as tls from "node:tls";
 import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, afterEach } from "vitest";
 import type { Mock, MockInstance } from "vitest";
@@ -29,30 +29,37 @@ import type {
   SetAgentPermissionsInput,
   UseSecretAction,
 } from "@harpoc/shared";
-import { allZero, copiesOf, expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import {
+  allZero,
+  answerLocalhost,
+  copiesOf,
+  expectAbsent,
+  expectVaultError,
+  watchUnhandled,
+} from "@harpoc/test-utils";
 import { RestClient } from "./rest-client.js";
 import type { VaultClient } from "./client.js";
 
 type Transport = (options: RequestOptions, answer: (res: IncomingMessage) => void) => ClientRequest;
 
-const useLookup = vi.hoisted(() => ({ current: undefined as LookupFunction | undefined }));
 const useTransport = vi.hoisted(() => ({ current: undefined as Transport | undefined }));
 
-// The connect bound's rows hand the use a lookup through its request options, and one row a
-// transport of its own; no public option can.
+// Some rows hand a request over node:http a transport of their own; no public option can. A row
+// that stands in for the resolver stubs `dns.lookup`, beneath the SDK's lookup of the name
+// `localhost`, which judges what it answers.
 vi.mock("node:http", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:http")>();
   const request: Transport = (options, answer) =>
     useTransport.current === undefined
-      ? actual.request(
-          useLookup.current === undefined ? options : { ...options, lookup: useLookup.current },
-          answer,
-        )
+      ? actual.request(options, answer)
       : useTransport.current(options, answer);
   return { ...actual, request };
 });
 
-const BASE_URL = "http://localhost:3000";
+/** An `https:` base URL's requests but the use go through `fetch`, which the suite stubs. */
+const BASE_URL = "https://localhost:3000";
+/** An `http:` base URL's go over `node:http`, which the suite's mock reaches. */
+const PLAIN_BASE_URL = "http://localhost:3000";
 const TOKEN = "test-jwt-token";
 const LF_TOKEN = "lf-bearer-first-half\nlf-bearer-second-half";
 const EDGE_LF_TOKEN = "abc\n";
@@ -635,8 +642,14 @@ async function rawLoopback(answer: (socket: Socket) => void): Promise<Omit<Loopb
   };
 }
 
-function auditTrailText(base: string): string {
-  return `The connection to the harpoc server at ${base} ended before its answer; the use's outcome is in the audit trail`;
+/** A loopback base URL's `https:` twin, whose requests but the use go through `fetch`. */
+function overFetch(base: string): string {
+  return base.replace("http://", "https://");
+}
+
+function auditTrailText(base: string, code?: string): string {
+  const named = code === undefined ? "" : ` (${code})`;
+  return `The connection to the harpoc server at ${base} ended before its answer${named}; the use's outcome is in the audit trail`;
 }
 
 async function closedPort(): Promise<number> {
@@ -661,13 +674,16 @@ async function thrownBy(call: () => Promise<unknown>): Promise<unknown> {
   return thrown;
 }
 
-/** Arms a lookup that never calls back for the next use; settles once the use has asked it. */
-function neverResolving(): Promise<void> {
-  return new Promise<void>((resolve) => {
-    useLookup.current = (() => {
-      resolve();
-    }) as unknown as LookupFunction;
+/** Stubs `dns.lookup` with a lookup that never calls back; `lookedUp` settles once a request has asked it. */
+function neverResolving(): { lookedUp: Promise<void>; lookup: MockInstance } {
+  let asked: () => void = () => undefined;
+  const lookedUp = new Promise<void>((resolve) => {
+    asked = resolve;
   });
+  const lookup = vi.spyOn(dns, "lookup").mockImplementation((() => {
+    asked();
+  }) as unknown as typeof dns.lookup);
+  return { lookedUp, lookup: lookup as unknown as MockInstance };
 }
 
 /** Awaits a condition through real event-loop turns: under fake timers `vi.waitFor` would advance them. */
@@ -1809,10 +1825,10 @@ describe("RestClient", () => {
   });
 
   describe("every member — verb, path, headers, body and unwrapped data", () => {
-    const OVER_NODE_HTTP: ReadonlySet<keyof RestClient> = new Set(["useSecret"]);
+    const OVER_NODE_HTTPS: ReadonlySet<keyof RestClient> = new Set(["useSecret"]);
 
-    it.each(MEMBERS.filter((row) => OVER_NODE_HTTP.has(row.method)))(
-      "$method sends $verb $path",
+    it.each(MEMBERS)(
+      "$method sends $verb $path on an http: base URL to the server itself, fetch untouched",
       async ({ invoke, verb, path, body, data, returns }) => {
         fetchSpy.mockRejectedValue(new TypeError("fetch failed"));
         const server = await loopback(answerJson(200, { data }));
@@ -1820,23 +1836,32 @@ describe("RestClient", () => {
           const result = await invoke(new RestClient({ baseUrl: server.base, token: TOKEN }));
 
           expect(result).toStrictEqual(returns);
+          expect(fetchSpy).toHaveBeenCalledTimes(0);
           expect(server.seen).toHaveLength(1);
           const seen = server.seen[0] as SeenRequest;
-          expect(seen.url).toBe(path);
-          expect(seen.method).toBe(verb);
-          expect({
-            authorization: seen.headers.authorization,
-            "content-type": seen.headers["content-type"],
-          }).toEqual({ authorization: `Bearer ${TOKEN}`, "content-type": "application/json" });
-          expect(JSON.parse(seen.body)).toEqual(body);
+          expect({ method: seen.method, url: seen.url }).toEqual({ method: verb, url: path });
+          expect(seen.headers).toEqual({
+            host: new URL(server.base).host,
+            connection: "close",
+            authorization: `Bearer ${TOKEN}`,
+            ...(body === undefined
+              ? verb === "POST" || verb === "PUT"
+                ? { "content-length": "0" }
+                : {}
+              : {
+                  "content-type": "application/json",
+                  "content-length": String(Buffer.byteLength(seen.body)),
+                }),
+          });
+          expect(body === undefined ? seen.body : JSON.parse(seen.body)).toEqual(body ?? "");
         } finally {
           await server.close();
         }
       },
     );
 
-    it.each(MEMBERS.filter((row) => !OVER_NODE_HTTP.has(row.method)))(
-      "$method sends $verb $path",
+    it.each(MEMBERS.filter((row) => !OVER_NODE_HTTPS.has(row.method)))(
+      "$method sends $verb $path on an https: base URL through fetch",
       async ({ invoke, verb, path, body, data, returns }) => {
         mockFetchResponse(data);
         const result = await invoke(client);
@@ -1857,7 +1882,7 @@ describe("RestClient", () => {
 
     it("the table holds one row for every RestClient member", () => {
       const members = Object.getOwnPropertyNames(RestClient.prototype).filter(
-        (name) => !["constructor", "encodeHandle", "request", "requestUse"].includes(name),
+        (name) => !["constructor", "encodeHandle", "request", "send"].includes(name),
       );
       expect(MEMBERS.map((row) => row.method).sort()).toEqual(members.sort());
     });
@@ -1865,32 +1890,20 @@ describe("RestClient", () => {
 });
 
 describe("request timeout", () => {
-  it("aborts a request against a server that never responds", async () => {
-    vi.unstubAllGlobals(); // this test needs the real fetch against a real hung server
+  it("aborts a request against a server that never responds, over node:http and over fetch", async () => {
+    vi.unstubAllGlobals(); // the real fetch against a real hung server
 
-    const { createServer } = await import("node:http");
-    const hung = createServer(() => {
-      // never respond
-    });
-    await new Promise<void>((resolve) => {
-      hung.listen(0, "127.0.0.1", () => resolve());
-    });
-    const { port } = hung.address() as { port: number };
-
-    const slowClient = new RestClient({
-      baseUrl: `http://127.0.0.1:${port}`,
-      token: "t",
-      timeoutMs: 250,
-    });
-
+    const hung = await rawLoopback(() => undefined);
     try {
-      await expect(slowClient.listSecrets()).rejects.toMatchObject({
-        code: ErrorCode.INTERNAL_ERROR,
-        message: expect.stringContaining("timed out"),
-      });
+      for (const baseUrl of [hung.base, hung.base.replace("http://", "https://")]) {
+        const slowClient = new RestClient({ baseUrl, token: "t", timeoutMs: 250 });
+        await expect(slowClient.listSecrets()).rejects.toMatchObject({
+          code: ErrorCode.INTERNAL_ERROR,
+          message: "Request timed out after 250ms (GET /api/v1/secrets)",
+        });
+      }
     } finally {
-      hung.closeAllConnections();
-      hung.close();
+      await hung.close();
     }
   });
 });
@@ -1967,14 +1980,6 @@ describe("useSecret over node:http, and what leaves either transport", () => {
     const server = await loopback(SILENT);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const timeout = fakeDeadline();
-    fetchSpy.mockImplementation(
-      (_url: string, init: RequestInit) =>
-        new Promise((_resolve, reject) => {
-          init.signal?.addEventListener("abort", () => {
-            reject(init.signal?.reason);
-          });
-        }),
-    );
     try {
       const unbounded = new RestClient({ baseUrl: server.base, token: TOKEN });
       const info = thrownBy(() => unbounded.getSecretInfo(HANDLE));
@@ -1983,7 +1988,7 @@ describe("useSecret over node:http, and what leaves either transport", () => {
       void use.then(() => {
         useSettled = true;
       });
-      await whenTrue(() => server.seen.length === 1);
+      await whenTrue(() => server.seen.length === 2);
 
       await vi.advanceTimersByTimeAsync(30_001);
       expect(await info).toMatchObject({
@@ -2054,16 +2059,16 @@ describe("useSecret over node:http, and what leaves either transport", () => {
   it("a refused connection names ECONNREFUSED from both transports", async () => {
     vi.unstubAllGlobals();
     const port = await closedPort();
-    const refused = new RestClient({ baseUrl: `http://127.0.0.1:${String(port)}`, token: TOKEN });
-    for (const call of [
-      () => refused.getSecretInfo(HANDLE),
-      () => refused.useSecret(HANDLE, HTTP_ACTION),
-    ]) {
-      const err = await expectVaultError(call, ErrorCode.CONNECTION_REFUSED);
-      expect(err.message).toBe(
-        `Cannot reach the harpoc server at http://127.0.0.1:${String(port)} (ECONNREFUSED)`,
-      );
-      expect(recordOf(err)).toBeUndefined();
+    for (const base of [`http://127.0.0.1:${String(port)}`, `https://127.0.0.1:${String(port)}`]) {
+      const refused = new RestClient({ baseUrl: base, token: TOKEN });
+      for (const call of [
+        () => refused.getSecretInfo(HANDLE),
+        () => refused.useSecret(HANDLE, HTTP_ACTION),
+      ]) {
+        const err = await expectVaultError(call, ErrorCode.CONNECTION_REFUSED);
+        expect(err.message).toBe(`Cannot reach the harpoc server at ${base} (ECONNREFUSED)`);
+        expect(recordOf(err)).toBeUndefined();
+      }
     }
   });
 
@@ -2073,22 +2078,20 @@ describe("useSecret over node:http, and what leaves either transport", () => {
         cause: Object.assign(new Error(MARKER), { code: "ENOTFOUND" }),
       }),
     );
-    useLookup.current = ((_hostname, _options, callback) => {
-      callback(Object.assign(new Error(MARKER), { code: "ENOTFOUND" }), []);
-    }) as LookupFunction;
+    const resolver = answerLocalhost(Object.assign(new Error(MARKER), { code: "ENOTFOUND" }));
+    const plain = new RestClient({ baseUrl: PLAIN_BASE_URL, token: TOKEN });
     try {
-      for (const call of [
-        () => client.getSecretInfo(HANDLE),
-        () => client.useSecret(HANDLE, HTTP_ACTION),
+      for (const { call, base } of [
+        { call: () => client.getSecretInfo(HANDLE), base: BASE_URL },
+        { call: () => plain.getSecretInfo(HANDLE), base: PLAIN_BASE_URL },
+        { call: () => plain.useSecret(HANDLE, HTTP_ACTION), base: PLAIN_BASE_URL },
       ]) {
         const err = await expectVaultError(call, ErrorCode.CONNECTION_REFUSED);
         expectAbsent(err.message, MARKER);
-        expect(err.message).toBe(
-          "Cannot reach the harpoc server at http://localhost:3000 (ENOTFOUND)",
-        );
+        expect(err.message).toBe(`Cannot reach the harpoc server at ${base} (ENOTFOUND)`);
       }
     } finally {
-      useLookup.current = undefined;
+      resolver.restore();
     }
   });
 
@@ -2137,15 +2140,17 @@ describe("useSecret over node:http, and what leaves either transport", () => {
       });
       return fake as unknown as ClientRequest;
     };
+    const plain = new RestClient({ baseUrl: PLAIN_BASE_URL, token: TOKEN });
     try {
-      for (const call of [
-        () => client.getSecretInfo(HANDLE),
-        () => client.getSecretInfo(HANDLE),
-        () => client.useSecret(HANDLE, HTTP_ACTION),
+      for (const { call, base } of [
+        { call: () => client.getSecretInfo(HANDLE), base: BASE_URL },
+        { call: () => client.getSecretInfo(HANDLE), base: BASE_URL },
+        { call: () => plain.getSecretInfo(HANDLE), base: PLAIN_BASE_URL },
+        { call: () => plain.useSecret(HANDLE, HTTP_ACTION), base: PLAIN_BASE_URL },
       ]) {
         const err = await expectVaultError(call, ErrorCode.CONNECTION_REFUSED);
         expectAbsent(err.message, MARKER);
-        expect(err.message).toBe("Cannot reach the harpoc server at http://localhost:3000");
+        expect(err.message).toBe(`Cannot reach the harpoc server at ${base}`);
       }
     } finally {
       useTransport.current = undefined;
@@ -2164,10 +2169,10 @@ describe("useSecret over node:http, and what leaves either transport", () => {
       () => client.getSecretInfo(HANDLE),
       ErrorCode.CONNECTION_REFUSED,
     );
-    expect(err.message).toBe("Cannot reach the harpoc server at http://localhost:3000 (timeout)");
+    expect(err.message).toBe(`Cannot reach the harpoc server at ${BASE_URL} (timeout)`);
   });
 
-  it("a connection ended after the request reads the audit-trail text", async () => {
+  it("a connection ended after the request reads the audit-trail text with the failure's code", async () => {
     const server = await loopback((req) => {
       req.socket.destroy();
     });
@@ -2177,13 +2182,50 @@ describe("useSecret over node:http, and what leaves either transport", () => {
         () => ended.useSecret(HANDLE, HTTP_ACTION),
         ErrorCode.CONNECTION_REFUSED,
       );
-      expect(err.message).toBe(auditTrailText(server.base));
+      expect(err.message).toBe(auditTrailText(server.base, "ECONNRESET"));
       expect(recordOf(err)).toBeUndefined();
       expect(server.seen).toHaveLength(1);
     } finally {
       await server.close();
     }
   });
+
+  it.each([
+    { what: "a code of the closed lists names it", code: "ECONNRESET", named: "ECONNRESET" },
+    { what: "a code off the lists names none", code: MARKER, named: undefined },
+  ])(
+    "a use whose request was written and whose connection then fails: $what, the failure's text in none (a fake transport)",
+    async ({ code, named }) => {
+      useTransport.current = () => {
+        const req = new EventEmitter();
+        const fake = Object.assign(req, {
+          setSocketKeepAlive: vi.fn(),
+          destroy: vi.fn(),
+          end: () => {
+            setImmediate(() => {
+              const socket = new EventEmitter();
+              req.emit("socket", socket);
+              socket.emit("connect");
+              req.emit("finish");
+              req.emit("error", Object.assign(new Error(MARKER), { code }));
+            });
+          },
+        });
+        return fake as unknown as ClientRequest;
+      };
+      try {
+        const plain = new RestClient({ baseUrl: PLAIN_BASE_URL, token: TOKEN });
+        const err = await expectVaultError(
+          () => plain.useSecret(HANDLE, HTTP_ACTION),
+          ErrorCode.CONNECTION_REFUSED,
+        );
+        expectAbsent(err.message, MARKER);
+        expect(err.message).toBe(auditTrailText(PLAIN_BASE_URL, named));
+      } finally {
+        useTransport.current = undefined;
+      }
+    },
+  );
 
   it("a 101 answer to useSecret settles with the audit-trail text before the caller's deadline", async () => {
     const server = await rawLoopback((socket) => {
@@ -2203,7 +2245,7 @@ describe("useSecret over node:http, and what leaves either transport", () => {
     }
   });
 
-  it("an answer whose body the connection cuts short reads the audit-trail text", async () => {
+  it("an answer whose body the connection cuts short reads the audit-trail text with the failure's code", async () => {
     const server = await rawLoopback((socket) => {
       socket.end(
         'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"da',
@@ -2215,13 +2257,140 @@ describe("useSecret over node:http, and what leaves either transport", () => {
         () => cut.useSecret(HANDLE, HTTP_ACTION),
         ErrorCode.CONNECTION_REFUSED,
       );
-      expect(err.message).toBe(auditTrailText(server.base));
+      expect(err.message).toBe(auditTrailText(server.base, "ECONNRESET"));
     } finally {
       await server.close();
     }
   });
 
+  it("getSecretValue on an http: base URL hands the value byte for byte and zeroes every chunk of the answer it collected and the buffer it joined them into", async () => {
+    const value = Buffer.from(Array.from({ length: 200 * 1024 }, (_, at) => at % 251));
+    const payload = { data: { value: value.toString("base64") } };
+    const answerText = JSON.stringify(payload);
+    const server = await loopback(answerJson(200, payload));
+    const concat = Buffer.concat.bind(Buffer);
+    const joins: Array<{ chunks: Uint8Array[]; joined: Buffer; text: string }> = [];
+    const spy = vi
+      .spyOn(Buffer, "concat")
+      .mockImplementation((list: readonly Uint8Array[], totalLength?: number) => {
+        const joined = concat(list, totalLength);
+        joins.push({ chunks: [...list], joined, text: joined.toString("utf8") });
+        return joined;
+      });
+    try {
+      const served = new RestClient({ baseUrl: server.base, token: TOKEN });
+      const result = await served.getSecretValue(HANDLE);
+      spy.mockRestore();
+
+      expect(Buffer.from(result).equals(value)).toBe(true);
+      const answers = joins.filter((join) => join.text === answerText);
+      expect(answers).toHaveLength(1);
+      const { chunks, joined } = answers[0] as (typeof joins)[number];
+      expect(chunks.length).toBeGreaterThan(1);
+      expect({
+        chunks: chunks.map((chunk) => allZero(chunk)),
+        joined: allZero(joined),
+      }).toEqual({ chunks: chunks.map(() => true), joined: true });
+    } finally {
+      spy.mockRestore();
+      await server.close();
+    }
+  });
+
+  it("a read that fails after a chunk of the answer arrived leaves that chunk zero, and one that comes after the failure (a fake transport)", async () => {
+    const chunk = Buffer.from(`{"data":{"value":"${Buffer.from(VALUE_BYTES).toString("base64")}`);
+    const late = Buffer.from(`${Buffer.from(VALUE_BYTES).toString("base64")}"}}`);
+    useTransport.current = (_options, answer) => {
+      const req = new EventEmitter();
+      const fake = Object.assign(req, {
+        setSocketKeepAlive: vi.fn(),
+        destroy: vi.fn(),
+        end: () => {
+          setImmediate(() => {
+            const socket = new EventEmitter();
+            req.emit("socket", socket);
+            socket.emit("connect");
+            req.emit("finish");
+            const res = Object.assign(new EventEmitter(), { statusCode: 200, complete: false });
+            answer(res as unknown as IncomingMessage);
+            res.emit("data", chunk);
+            res.emit("error", Object.assign(new Error(MARKER), { code: "ECONNRESET" }));
+            res.emit("data", late);
+          });
+        },
+      });
+      return fake as unknown as ClientRequest;
+    };
+    try {
+      const plain = new RestClient({ baseUrl: PLAIN_BASE_URL, token: TOKEN });
+      const err = await expectVaultError(
+        () => plain.getSecretValue(HANDLE),
+        ErrorCode.INTERNAL_ERROR,
+      );
+      expect(err.message).toBe("Server returned non-JSON response (HTTP 200)");
+      expect([allZero(chunk), allZero(late)]).toEqual([true, true]);
+    } finally {
+      useTransport.current = undefined;
+    }
+  });
+
+  it("an answer whose join or decode throws at its end rejects as the non-JSON answer, leaves its chunk zero and raises nothing uncaught (a fake transport)", async () => {
+    const chunk = Buffer.from(
+      `{"data":{"value":"${Buffer.from(VALUE_BYTES).toString("base64")}"}}`,
+    );
+    useTransport.current = (_options, answer) => {
+      const req = new EventEmitter();
+      const fake = Object.assign(req, {
+        setSocketKeepAlive: vi.fn(),
+        destroy: vi.fn(),
+        end: () => {
+          setImmediate(() => {
+            const socket = new EventEmitter();
+            req.emit("socket", socket);
+            socket.emit("connect");
+            req.emit("finish");
+            const res = Object.assign(new EventEmitter(), { statusCode: 200, complete: true });
+            answer(res as unknown as IncomingMessage);
+            res.emit("data", chunk);
+            res.emit("end");
+          });
+        },
+      });
+      return fake as unknown as ClientRequest;
+    };
+    const concat = Buffer.concat.bind(Buffer);
+    const join = vi
+      .spyOn(Buffer, "concat")
+      .mockImplementation((list: readonly Uint8Array[], totalLength?: number) => {
+        if (list.includes(chunk)) {
+          throw Object.assign(new Error(MARKER), { code: "ERR_STRING_TOO_LONG" });
+        }
+        return concat(list, totalLength);
+      });
+    const unhandled = watchUnhandled();
+    try {
+      const plain = new RestClient({ baseUrl: PLAIN_BASE_URL, token: TOKEN });
+      const call = plain.getSecretValue(HANDLE);
+      const settled = call.then(
+        () => "settled",
+        () => "settled",
+      );
+      await new Promise<void>((resolve) => setImmediate(() => setImmediate(resolve)));
+
+      expect(await Promise.race([settled, Promise.resolve("pending")])).toBe("settled");
+      const err = await expectVaultError(() => call, ErrorCode.INTERNAL_ERROR);
+      expect(err.message).toBe("Server returned non-JSON response (HTTP 200)");
+      expect(allZero(chunk)).toBe(true);
+      expect(unhandled.exceptions.length).toBe(0);
+    } finally {
+      unhandled.stop();
+      join.mockRestore();
+      useTransport.current = undefined;
+    }
+  });
+
   it("a request whose close comes after its answer began and before the answer's end is no failure: the use resolves with the answer (a fake transport)", async () => {
+    const plain = new RestClient({ baseUrl: PLAIN_BASE_URL, token: TOKEN });
     useTransport.current = (_options, answer) => {
       const req = new EventEmitter();
       const fake = Object.assign(req, {
@@ -2246,7 +2415,7 @@ describe("useSecret over node:http, and what leaves either transport", () => {
       return fake as unknown as ClientRequest;
     };
     try {
-      expect(await client.useSecret(HANDLE, HTTP_ACTION)).toEqual(USE_RESULT);
+      expect(await plain.useSecret(HANDLE, HTTP_ACTION)).toEqual(USE_RESULT);
     } finally {
       useTransport.current = undefined;
     }
@@ -2255,7 +2424,9 @@ describe("useSecret over node:http, and what leaves either transport", () => {
   it("a token with a line feed leaves coded, the token in no text", async () => {
     vi.unstubAllGlobals();
     const lineFed = new RestClient({ baseUrl: "http://127.0.0.1:1", token: LF_TOKEN });
+    const fetched = new RestClient({ baseUrl: "https://127.0.0.1:1", token: LF_TOKEN });
     for (const call of [
+      () => fetched.getSecretInfo(HANDLE),
       () => lineFed.getSecretInfo(HANDLE),
       () => lineFed.useSecret(HANDLE, HTTP_ACTION),
     ]) {
@@ -2275,26 +2446,31 @@ describe("useSecret over node:http, and what leaves either transport", () => {
     vi.unstubAllGlobals();
     const server = await loopback(answerJson(200, { data: USE_RESULT }));
     try {
-      const credentialed = new RestClient({
-        baseUrl: server.base.replace("://", `://harpoc:${URL_PASSWORD}@`),
-        token: TOKEN,
-      });
-      for (const call of [
-        () => credentialed.getSecretInfo(HANDLE),
-        () => credentialed.useSecret(HANDLE, HTTP_ACTION),
-      ]) {
-        const thrown = await thrownBy(call);
-        expectAbsent(
-          thrown instanceof Error ? thrown.message : thrown,
-          URL_PASSWORD,
-          "the message",
-        );
-        expect(thrown).toMatchObject({
-          code: ErrorCode.CONNECTION_REFUSED,
-          message: `Cannot reach the harpoc server at ${server.base}`,
+      for (const base of [server.base, server.base.replace("http://", "https://")]) {
+        const credentialed = new RestClient({
+          baseUrl: base.replace("://", `://harpoc:${URL_PASSWORD}@`),
+          token: TOKEN,
         });
+        for (const call of [
+          () => credentialed.getSecretInfo(HANDLE),
+          () => credentialed.useSecret(HANDLE, HTTP_ACTION),
+        ]) {
+          const thrown = await thrownBy(call);
+          expectAbsent(
+            thrown instanceof Error ? thrown.message : thrown,
+            URL_PASSWORD,
+            "the message",
+          );
+          expect(thrown).toMatchObject({
+            code: ErrorCode.CONNECTION_REFUSED,
+            message: `Cannot reach the harpoc server at ${base}`,
+          });
+        }
       }
-      expect(server.seen).toEqual([]);
+      expect({ seen: server.seen, connections: server.sockets.length }).toEqual({
+        seen: [],
+        connections: 0,
+      });
     } finally {
       await server.close();
     }
@@ -2370,6 +2546,28 @@ describe("useSecret over node:http, and what leaves either transport", () => {
     }
   });
 
+  it("a 307 answer to any other request of an http: base URL is not followed", async () => {
+    vi.unstubAllGlobals();
+    const elsewhere = await loopback(answerJson(200, { data: { handle: HANDLE } }));
+    const redirecting = await loopback((_req, res) => {
+      res.writeHead(307, { location: `${elsewhere.base}/api/v1/secrets/${ENCODED}` });
+      res.end();
+    });
+    try {
+      const redirected = new RestClient({ baseUrl: redirecting.base, token: TOKEN });
+      const err = await expectVaultError(
+        () => redirected.getSecretInfo(HANDLE),
+        ErrorCode.INTERNAL_ERROR,
+      );
+      expect(err.message).toBe("Server returned non-JSON response (HTTP 307)");
+      expect(redirecting.seen).toHaveLength(1);
+      expect(elsewhere.seen).toEqual([]);
+    } finally {
+      await redirecting.close();
+      await elsewhere.close();
+    }
+  });
+
   it("a null answer and an envelope without error keep request()'s texts", async () => {
     const answers = [
       { status: 200, payload: null, text: "Server returned non-JSON response (HTTP 200)" },
@@ -2391,7 +2589,9 @@ describe("useSecret over node:http, and what leaves either transport", () => {
           json: async () => payload,
         });
         const answered = new RestClient({ baseUrl: server.base, token: TOKEN });
+        const fetched = new RestClient({ baseUrl: overFetch(server.base), token: TOKEN });
         for (const call of [
+          () => fetched.getSecretInfo(HANDLE),
           () => answered.getSecretInfo(HANDLE),
           () => answered.useSecret(HANDLE, HTTP_ACTION),
         ]) {
@@ -2451,7 +2651,9 @@ describe("useSecret over node:http, and what leaves either transport", () => {
     const server = await loopback(answerJson(200, { data: USE_RESULT }));
     try {
       const unsent = new RestClient({ baseUrl: server.base, token: TOKEN });
+      const fetched = new RestClient({ baseUrl: overFetch(server.base), token: TOKEN });
       for (const call of [
+        () => fetched.registerAgent(body() as unknown as RegisterAgentInput),
         () => unsent.registerAgent(body() as unknown as RegisterAgentInput),
         () => unsent.useSecret(HANDLE, body() as unknown as UseSecretAction),
       ]) {
@@ -2476,7 +2678,13 @@ describe("useSecret over node:http, and what leaves either transport", () => {
       const warn = vi.spyOn(process, "emitWarning").mockImplementation(() => undefined);
       try {
         const unsent = new RestClient({ baseUrl: server.base, token: TOKEN, timeoutMs });
+        const fetched = new RestClient({
+          baseUrl: overFetch(server.base),
+          token: TOKEN,
+          timeoutMs,
+        });
         for (const call of [
+          () => fetched.listSecrets(),
           () => unsent.listSecrets(),
           () => unsent.useSecret(HANDLE, HTTP_ACTION),
         ]) {
@@ -2498,16 +2706,23 @@ describe("useSecret over node:http, and what leaves either transport", () => {
   );
 
   it("a timeoutMs of 2 ** 31 - 1, the largest a node timer takes, is served by both transports", async () => {
-    vi.unstubAllGlobals();
+    mockFetchResponse(USE_RESULT);
     const server = await loopback(answerJson(200, { data: USE_RESULT }));
     try {
+      const fetched = new RestClient({
+        baseUrl: overFetch(server.base),
+        token: TOKEN,
+        timeoutMs: 2 ** 31 - 1,
+      });
       const longest = new RestClient({
         baseUrl: server.base,
         token: TOKEN,
         timeoutMs: 2 ** 31 - 1,
       });
+      expect(await fetched.listSecrets()).toEqual(USE_RESULT);
       expect(await longest.listSecrets()).toEqual(USE_RESULT);
       expect(await longest.useSecret(HANDLE, HTTP_ACTION)).toEqual(USE_RESULT);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
       expect(server.seen).toHaveLength(2);
     } finally {
       await server.close();
@@ -2522,7 +2737,12 @@ describe("useSecret over node:http, and what leaves either transport", () => {
         baseUrl: server.base,
         token: undefined as unknown as string,
       });
+      const fetched = new RestClient({
+        baseUrl: overFetch(server.base),
+        token: undefined as unknown as string,
+      });
       for (const call of [
+        () => fetched.listSecrets(),
         () => unsent.listSecrets(),
         () => unsent.useSecret(HANDLE, HTTP_ACTION),
       ]) {
@@ -2539,12 +2759,20 @@ describe("useSecret over node:http, and what leaves either transport", () => {
   });
 
   it("a token with a line feed at its end is served by both transports, trimmed", async () => {
-    vi.unstubAllGlobals();
+    mockFetchResponse(USE_RESULT);
     const server = await loopback(answerJson(200, { data: USE_RESULT }));
     try {
+      const fetched = new RestClient({ baseUrl: overFetch(server.base), token: EDGE_LF_TOKEN });
       const trimmed = new RestClient({ baseUrl: server.base, token: EDGE_LF_TOKEN });
+      expect(await fetched.listSecrets()).toEqual(USE_RESULT);
       expect(await trimmed.listSecrets()).toEqual(USE_RESULT);
       expect(await trimmed.useSecret(HANDLE, HTTP_ACTION)).toEqual(USE_RESULT);
+      expect(
+        fetchSpy.mock.calls.map(
+          (call) =>
+            ((call as [string, RequestInit])[1].headers as Record<string, string>).authorization,
+        ),
+      ).toEqual(["Bearer abc"]);
       expect(server.seen.map((seen) => seen.headers.authorization)).toEqual([
         "Bearer abc",
         "Bearer abc",
@@ -2559,7 +2787,9 @@ describe("useSecret over node:http, and what leaves either transport", () => {
     const server = await loopback(answerJson(200, { data: USE_RESULT }));
     try {
       const unsent = new RestClient({ baseUrl: server.base, token: INNER_LF_TOKEN });
+      const fetched = new RestClient({ baseUrl: overFetch(server.base), token: INNER_LF_TOKEN });
       for (const call of [
+        () => fetched.listSecrets(),
         () => unsent.listSecrets(),
         () => unsent.useSecret(HANDLE, HTTP_ACTION),
       ]) {
@@ -2582,11 +2812,13 @@ describe("useSecret over node:http, and what leaves either transport", () => {
   ])(
     "a 500 envelope with $what reads as the non-JSON answer from both transports, its message in no text",
     async ({ payload }) => {
-      vi.unstubAllGlobals();
+      mockFetchResponse(payload, 500);
       const server = await loopback(answerJson(500, payload));
       try {
         const answered = new RestClient({ baseUrl: server.base, token: TOKEN });
+        const fetched = new RestClient({ baseUrl: overFetch(server.base), token: TOKEN });
         for (const call of [
+          () => fetched.listSecrets(),
           () => answered.listSecrets(),
           () => answered.useSecret(HANDLE, HTTP_ACTION),
         ]) {
@@ -2602,11 +2834,13 @@ describe("useSecret over node:http, and what leaves either transport", () => {
   );
 
   it("a 500 envelope whose message is no string reads as the non-JSON answer from both transports", async () => {
-    vi.unstubAllGlobals();
+    mockFetchResponse({ error: "VAULT_LOCKED", message: 7 }, 500);
     const server = await loopback(answerJson(500, { error: "VAULT_LOCKED", message: 7 }));
     try {
       const answered = new RestClient({ baseUrl: server.base, token: TOKEN });
+      const fetched = new RestClient({ baseUrl: overFetch(server.base), token: TOKEN });
       for (const call of [
+        () => fetched.listSecrets(),
         () => answered.listSecrets(),
         () => answered.useSecret(HANDLE, HTTP_ACTION),
       ]) {
@@ -2620,11 +2854,13 @@ describe("useSecret over node:http, and what leaves either transport", () => {
   });
 
   it("a 500 envelope with an ErrorCode and a string message is that error from both transports", async () => {
-    vi.unstubAllGlobals();
+    mockFetchResponse({ error: "VAULT_LOCKED", message: "m" }, 500);
     const server = await loopback(answerJson(500, { error: "VAULT_LOCKED", message: "m" }));
     try {
       const answered = new RestClient({ baseUrl: server.base, token: TOKEN });
+      const fetched = new RestClient({ baseUrl: overFetch(server.base), token: TOKEN });
       for (const call of [
+        () => fetched.listSecrets(),
         () => answered.listSecrets(),
         () => answered.useSecret(HANDLE, HTTP_ACTION),
       ]) {
@@ -2638,7 +2874,7 @@ describe("useSecret over node:http, and what leaves either transport", () => {
 
   it("a use whose host never resolves gives up at REST_CONNECT_TIMEOUT_MS from the call, unreachable", async () => {
     const base = `http://localhost:${String(await closedPort())}`;
-    const lookedUp = neverResolving();
+    const { lookedUp, lookup } = neverResolving();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const stalled = new RestClient({ baseUrl: base, token: TOKEN });
@@ -2661,7 +2897,36 @@ describe("useSecret over node:http, and what leaves either transport", () => {
       });
     } finally {
       vi.useRealTimers();
-      useLookup.current = undefined;
+      lookup.mockRestore();
+    }
+  });
+
+  it("any other request of an http: base URL whose host never resolves gives up at REST_CONNECT_TIMEOUT_MS from the call, unreachable", async () => {
+    const base = `http://localhost:${String(await closedPort())}`;
+    const { lookedUp, lookup } = neverResolving();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const stalled = new RestClient({ baseUrl: base, token: TOKEN });
+      const info = thrownBy(() => stalled.getSecretInfo(HANDLE));
+      let settled = false;
+      void info.then(() => {
+        settled = true;
+      });
+      await lookedUp;
+
+      await vi.advanceTimersByTimeAsync(REST_CONNECT_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await whenTrue(() => settled);
+      const err = await info;
+      expect(err).toBeInstanceOf(VaultError);
+      expect(err).toMatchObject({
+        code: ErrorCode.CONNECTION_REFUSED,
+        message: `Cannot reach the harpoc server at ${base} (timeout)`,
+      });
+    } finally {
+      vi.useRealTimers();
+      lookup.mockRestore();
     }
   });
 
@@ -2696,7 +2961,7 @@ describe("useSecret over node:http, and what leaves either transport", () => {
 
   it("a timeoutMs below the bound governs alone: a host that never resolves answers the deadline's text at 2 s", async () => {
     const base = `http://localhost:${String(await closedPort())}`;
-    const lookedUp = neverResolving();
+    const { lookedUp, lookup } = neverResolving();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const timeout = fakeDeadline();
     try {
@@ -2721,7 +2986,7 @@ describe("useSecret over node:http, and what leaves either transport", () => {
     } finally {
       timeout.mockRestore();
       vi.useRealTimers();
-      useLookup.current = undefined;
+      lookup.mockRestore();
     }
   });
 
@@ -2749,6 +3014,144 @@ describe("useSecret over node:http, and what leaves either transport", () => {
       expect(await outcome).toEqual({ value: USE_RESULT });
     } finally {
       vi.useRealTimers();
+      await server.close();
+    }
+  });
+});
+
+describe("an http: base URL on the name localhost is dialled only where every answer is loopback", () => {
+  const NOT_LOOPBACK = "localhost resolves to an address that is not loopback";
+
+  it.each([
+    ["127.0.0.1, where the server listens, and 203.0.113.7", ["127.0.0.1", "203.0.113.7"]],
+    ["203.0.113.7 and 127.0.0.1", ["203.0.113.7", "127.0.0.1"]],
+    ["0.0.0.0", ["0.0.0.0"]],
+  ])(
+    "a lookup that answers %s: getSecretInfo and useSecret send nothing, CONNECTION_REFUSED naming the origin and the reason",
+    async (_case, answers) => {
+      const server = await loopback(answerJson(200, { data: USE_RESULT }));
+      const resolver = answerLocalhost(answers);
+      try {
+        const base = server.base.replace("127.0.0.1", "localhost");
+        const named = new RestClient({ baseUrl: base, token: TOKEN });
+        for (const call of [
+          () => named.getSecretInfo(HANDLE),
+          () => named.useSecret(HANDLE, HTTP_ACTION),
+        ]) {
+          const err = await expectVaultError(call, ErrorCode.CONNECTION_REFUSED);
+          expect(err.message).toBe(`Cannot reach the harpoc server at ${base}: ${NOT_LOOPBACK}`);
+          expect(recordOf(err)).toBeUndefined();
+        }
+        expect({ seen: server.seen, connections: server.sockets.length }).toEqual({
+          seen: [],
+          connections: 0,
+        });
+        expect(resolver.lookup.mock.calls.map(([host, options]) => [host, options])).toEqual([
+          ["localhost", { all: true }],
+          ["localhost", { all: true }],
+        ]);
+      } finally {
+        resolver.restore();
+        await server.close();
+      }
+    },
+  );
+
+  it.each([
+    ["127.0.0.1 alone", ["127.0.0.1"]],
+    ["::1 and 127.0.0.1, where the server listens", ["::1", "127.0.0.1"]],
+  ])(
+    "control: a lookup that answers %s serves both requests, the bearer sent to the server",
+    async (_case, answers) => {
+      const server = await loopback(answerJson(200, { data: USE_RESULT }));
+      const resolver = answerLocalhost(answers);
+      try {
+        const base = server.base.replace("127.0.0.1", "localhost");
+        const named = new RestClient({ baseUrl: base, token: TOKEN });
+
+        expect(await named.getSecretInfo(HANDLE)).toEqual(USE_RESULT);
+        expect(await named.useSecret(HANDLE, HTTP_ACTION)).toEqual(USE_RESULT);
+        expect(
+          server.seen.map(({ method, url, headers }) => [method, url, headers.authorization]),
+        ).toEqual([
+          ["GET", `/api/v1/secrets/${ENCODED}`, `Bearer ${TOKEN}`],
+          ["POST", USE_PATH, `Bearer ${TOKEN}`],
+        ]);
+      } finally {
+        resolver.restore();
+        await server.close();
+      }
+    },
+  );
+
+  /** Hands node a request of the SDK's own options with `family: 4`, as no option of the SDK can. */
+  async function askingIpv4(): Promise<void> {
+    const real = await vi.importActual<typeof import("node:http")>("node:http");
+    useTransport.current = (options, answer) => real.request({ ...options, family: 4 }, answer);
+  }
+
+  it("a request asking IPv4 over the answers ::1 and 127.0.0.1 is served 127.0.0.1 alone and reaches the server", async () => {
+    const server = await loopback(answerJson(200, { data: USE_RESULT }));
+    const resolver = answerLocalhost(["::1", "127.0.0.1"]);
+    await askingIpv4();
+    try {
+      const base = server.base.replace("127.0.0.1", "localhost");
+      const named = new RestClient({ baseUrl: base, token: TOKEN });
+
+      expect(await named.getSecretInfo(HANDLE)).toEqual(USE_RESULT);
+      expect(server.seen.map(({ method, url }) => [method, url])).toEqual([
+        ["GET", `/api/v1/secrets/${ENCODED}`],
+      ]);
+      expect(resolver.lookup.mock.calls.map(([host, options]) => [host, options])).toEqual([
+        ["localhost", { all: true }],
+      ]);
+    } finally {
+      resolver.restore();
+      await server.close();
+    }
+  });
+
+  it("a request asking IPv4 where every answer is ::1 is served no address: CONNECTION_REFUSED naming ENOTFOUND, nothing sent", async () => {
+    const server = await loopback(answerJson(200, { data: USE_RESULT }));
+    const resolver = answerLocalhost(["::1"]);
+    await askingIpv4();
+    try {
+      const base = server.base.replace("127.0.0.1", "localhost");
+      const named = new RestClient({ baseUrl: base, token: TOKEN });
+
+      const err = await expectVaultError(
+        () => named.getSecretInfo(HANDLE),
+        ErrorCode.CONNECTION_REFUSED,
+      );
+      expect(err.message).toBe(`Cannot reach the harpoc server at ${base} (ENOTFOUND)`);
+      expect({ seen: server.seen, connections: server.sockets.length }).toEqual({
+        seen: [],
+        connections: 0,
+      });
+    } finally {
+      resolver.restore();
+      await server.close();
+    }
+  });
+
+  it("control: a use on an https: base URL on the name is dialled as any host and judged by its certificate, never refused for the name's answers", async () => {
+    const server = await loopback(answerJson(200, { data: USE_RESULT }), "https");
+    const resolver = answerLocalhost(["127.0.0.1", "203.0.113.7"]);
+    try {
+      const base = server.base.replace("127.0.0.1", "localhost");
+      const named = new RestClient({ baseUrl: base, token: TOKEN });
+
+      const err = await expectVaultError(
+        () => named.useSecret(HANDLE, HTTP_ACTION),
+        ErrorCode.CONNECTION_REFUSED,
+      );
+      expect(err.message).toBe(
+        `Cannot reach the harpoc server at ${base} (DEPTH_ZERO_SELF_SIGNED_CERT)`,
+      );
+      expect(server.sockets.length).toBe(1);
+      expect(server.seen).toEqual([]);
+    } finally {
+      resolver.restore();
       await server.close();
     }
   });

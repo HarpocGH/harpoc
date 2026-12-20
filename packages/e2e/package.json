@@ -7,7 +7,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22.0.0"
+    "node": "^22.19.0 || >=24.0.0"
   },
   "dependencies": {
     "@harpoc/cli": "workspace:*",

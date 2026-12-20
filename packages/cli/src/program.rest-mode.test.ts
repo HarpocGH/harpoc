@@ -1,4 +1,6 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,6 +8,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { MockInstance } from "vitest";
 import { Command } from "commander";
 import { AuditEventType, ErrorCode, VaultError } from "@harpoc/shared";
+import type { RestClientOptions } from "@harpoc/sdk";
+import { answerLocalhost } from "@harpoc/test-utils";
 
 const {
   mockEngine,
@@ -121,7 +125,7 @@ vi.mock("./utils/vault-loader.js", () => ({
   resolveVaultDir: vi.fn().mockReturnValue("/mock/.harpoc"),
   loadUnlockedEngine: vi.fn().mockResolvedValue(mockEngine),
   createEngine: vi.fn().mockReturnValue(mockEngine),
-  vaultDirEntries: vi.fn().mockReturnValue({ sessionFile: false, database: true }),
+  vaultDirEntries: vi.fn().mockReturnValue({ regularFile: false, database: true }),
   resolveSecretId: vi.fn().mockResolvedValue("sid-1"),
   refuseEmptyVaultDir: vi.fn(),
 }));
@@ -1061,6 +1065,51 @@ describe("the REST mode of every REST-capable command (--url / --token-file)", (
     ]);
   });
 
+  it("a server's refusal that holds ESC, a format character, a line feed and a backslash: the Error: line escaped on one line, the --json envelope parsing back to it", async () => {
+    const message = "denied \u001b[2K\u202e\nC:\\x \u0430\u0085";
+    mockClient.getSecretInfo.mockRejectedValue(new VaultError(ErrorCode.ACCESS_DENIED, message));
+
+    await expect(run([...rest, "secret", "get", "secret://k"])).rejects.toThrow("process.exit");
+    await expect(run([...rest, "secret", "get", "secret://k", "--json"])).rejects.toThrow(
+      "process.exit",
+    );
+
+    expect(spies.exitSpy.mock.calls).toEqual([[1], [1]]);
+    const [line, envelope = ""] = spies.errorSpy.mock.calls.map(([printed]) => String(printed));
+    expect(line).toBe("Error: [ACCESS_DENIED] denied \\x1b[2K\\u202e\\nC:\\x \u0430\\x85");
+    expect(envelope).toBe(
+      '{"error":"ACCESS_DENIED","message":"denied \\u001b[2K\\u202e\\nC:\\\\x \u0430\\u0085"}',
+    );
+    expect(JSON.parse(envelope)).toStrictEqual({ error: "ACCESS_DENIED", message });
+  });
+
+  it("secret allow --show over REST prints the server's policy through the JSON escape: the values parse back", async () => {
+    const policy = {
+      ...STORED_POLICY,
+      url_allowlist: ["https://h.example/\u001b[2K\u202e\nC:\\x \u0430*"],
+      render: {
+        entries: [
+          {
+            ...RENDER_ENTRY,
+            path: "/srv/app/my\u3164env",
+            template: "A=\u0085\u202e\u0430\nTOKEN={{secret://bot-token}}\n",
+          },
+        ],
+        approvals: [],
+      },
+    };
+    mockClient.getInjectionPolicy.mockResolvedValue(policy);
+
+    const out = await capture([...rest, "secret", "allow", "secret://k", "--show"]);
+
+    expect(spies.logSpy.mock.calls).toHaveLength(1);
+    expect(out.stdout).toContain('"https://h.example/\\u001b[2K\\u202e\\nC:\\\\x \u0430*"');
+    expect(out.stdout).toContain('"path": "/srv/app/my\\u3164env"');
+    expect(["\u0085", "\u202e", "\u3164"].some((char) => out.stdout.includes(char))).toBe(false);
+    expect(JSON.parse(out.stdout)).toStrictEqual(policy);
+    expect(clientCalls()).toEqual({ getInjectionPolicy: [["secret://k"]] });
+  });
+
   it("an unreachable server is the client's CONNECTION_REFUSED naming the origin, printed with its code", async () => {
     mockClient.listSecrets.mockRejectedValueOnce(
       new VaultError(ErrorCode.CONNECTION_REFUSED, `Cannot reach the harpoc server at ${BASE}`),
@@ -1070,6 +1119,40 @@ describe("the REST mode of every REST-capable command (--url / --token-file)", (
     expect(spies.errorSpy.mock.calls).toEqual([
       [`Error: [CONNECTION_REFUSED] Cannot reach the harpoc server at ${BASE}`],
     ]);
+  });
+
+  it("a --url on the name localhost whose lookup answers an address off loopback beside 127.0.0.1 is the SDK's CONNECTION_REFUSED naming the reason, printed with its code; the server on 127.0.0.1 is sent nothing", async () => {
+    const sdk = await vi.importActual<typeof import("@harpoc/sdk")>("@harpoc/sdk");
+    MockRestClient.mockImplementationOnce(function (...args: unknown[]) {
+      return new sdk.RestClient(args[0] as RestClientOptions) as unknown as typeof mockClient;
+    });
+    const seen: string[] = [];
+    const server = createHttpServer((req, res) => {
+      seen.push(`${String(req.method)} ${String(req.url)}`);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [] }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const base = `http://localhost:${String((server.address() as AddressInfo).port)}`;
+    const resolver = answerLocalhost(["127.0.0.1", "203.0.113.7"]);
+    try {
+      await expect(
+        run(["--url", base, "--token-file", tokenFile, "secret", "list"]),
+      ).rejects.toThrow("process.exit");
+      expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+      expect(spies.errorSpy.mock.calls).toEqual([
+        [
+          `Error: [CONNECTION_REFUSED] Cannot reach the harpoc server at ${base}: localhost resolves to an address that is not loopback`,
+        ],
+      ]);
+      expect(seen).toEqual([]);
+    } finally {
+      resolver.restore();
+      await new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      });
+    }
   });
 
   it("refuses agent update's set flag beside its clear twin INVALID_INPUT through the --json envelope, the server never contacted", async () => {
@@ -1340,6 +1423,36 @@ describe("the rendering twins print the same bytes in-process and under --url", 
         ["stderr", "OK: Policy granted."],
       ]);
       expectBranch(mode, 3);
+    },
+  );
+
+  it.each(MODES)(
+    "policy grant prints an expires_at no Date holds as its number (%s)",
+    async (mode) => {
+      const unheld = { ...GRANTED, expires_at: 8_640_000_000_000_001 };
+      mockEngine.grantPolicy.mockReturnValue(unheld);
+      mockClient.grantPolicy.mockResolvedValue(unheld);
+      const argv = [
+        "policy",
+        "grant",
+        "secret://k",
+        "--principal-type",
+        "agent",
+        "--principal-id",
+        "bot",
+        "--permissions",
+        "use,read",
+      ];
+
+      expect(await printed(inMode(mode, argv))).toEqual([
+        ["stdout", "Policy ID    pol-1-0000-0000"],
+        ["stdout", "Secret       secret://k"],
+        ["stdout", "Principal    agent:bot"],
+        ["stdout", "Permissions  use, read"],
+        ["stdout", "Expires      8640000000000001"],
+        ["stderr", "OK: Policy granted."],
+      ]);
+      expectBranch(mode, 1);
     },
   );
 

@@ -10,6 +10,7 @@ import {
   echoField,
   vaultText,
 } from "@harpoc/shared";
+import { textOf } from "../../crypto/plaintext.js";
 import { controlledPathDirs, matchesHostAllowlist, resolveAndMatchCommand } from "../allowlist.js";
 import { passError } from "../error-pass.js";
 import { spawnCaptured } from "../spawn-captured.js";
@@ -194,7 +195,7 @@ export function parseImageReference(image: string): {
 
 /** Parse the `username:password` registry credential from the secret value. */
 function parseDockerCredential(value: Uint8Array): { user: string; secret: string } {
-  const s = Buffer.from(value).toString("utf8");
+  const s = textOf(value);
   const i = s.indexOf(":");
   if (i < 0) return { user: "", secret: s };
   return { user: s.slice(0, i), secret: s.slice(i + 1) };
@@ -304,7 +305,7 @@ export async function executeDockerRegistryAction(
   signal?: AbortSignal,
 ): Promise<DockerExecution> {
   const { user, secret } = parseDockerCredential(secretValue);
-  const whole = Buffer.from(secretValue).toString("utf8");
+  const whole = textOf(secretValue);
   const thrownValues = [
     secret,
     ...(user.length >= MIN_REDACTABLE_FRAGMENT ? [user] : []),

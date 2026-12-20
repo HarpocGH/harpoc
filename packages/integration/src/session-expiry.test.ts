@@ -4,7 +4,7 @@ import { VaultEngine, SessionManager } from "@harpoc/core";
 import { createMcpServer } from "@harpoc/mcp-server";
 import { createApp } from "@harpoc/rest-api";
 import { DirectClient } from "@harpoc/sdk";
-import { SESSION_CLEANUP_INTERVAL_MS, VaultState } from "@harpoc/shared";
+import { DEFAULT_SESSION_TTL_MS, SESSION_CLEANUP_INTERVAL_MS, VaultState } from "@harpoc/shared";
 import type { SessionFile } from "@harpoc/shared";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { createTestVault, destroyTestVault, registerAgents } from "./helpers/engine-factory.js";
@@ -262,5 +262,40 @@ describe("Session Expiry", () => {
     expect(existsSync(vault.sessionPath)).toBe(true);
     expect(readFileSync(vault.sessionPath).equals(stored)).toBe(true);
     await engine2.destroy();
+  });
+
+  // ---- Test 11: the check seals on the engine's own copy of the expiry -----
+  // Another process slides the session file before the engine's own copy
+  // passes; the first tick past that copy seals the engine without reading
+  // the file, and the health reads, which take no lazy check, say so.
+  it("an engine past its own copy of the expiry beside a file another process keeps live: the check seals it, REST's health and the SDK's direct client read sealed, the file kept", async () => {
+    const engine1 = new VaultEngine({ dbPath: vault.dbPath, sessionPath: vault.sessionPath });
+    await engine1.unlock(PASSWORD);
+    await engine1.destroy();
+
+    vi.useFakeTimers();
+    const engine2 = new VaultEngine({ dbPath: vault.dbPath, sessionPath: vault.sessionPath });
+    try {
+      expect(await engine2.loadSession()).toBe(true);
+      const app = createApp(engine2);
+      const client = new DirectClient(engine2);
+      const copy = (JSON.parse(readFileSync(vault.sessionPath, "utf8")) as SessionFile).expires_at;
+      vi.setSystemTime(copy - 60_000);
+      await new SessionManager(vault.sessionPath).extendSession(DEFAULT_SESSION_TTL_MS);
+      vi.setSystemTime(copy + 1);
+
+      await vi.advanceTimersByTimeAsync(SESSION_CLEANUP_INTERVAL_MS);
+      await (engine2 as unknown as { lifecycle: Promise<void> }).lifecycle;
+
+      const res = await app.request("/api/v1/health", { headers: { host: "localhost" } });
+      expect(((await res.json()) as { data: { state: string } }).data.state).toBe(
+        VaultState.SEALED,
+      );
+      expect((await client.getHealth()).state).toBe(VaultState.SEALED);
+      expect(existsSync(vault.sessionPath)).toBe(true);
+    } finally {
+      await engine2.destroy();
+      vi.useRealTimers();
+    }
   });
 });

@@ -194,7 +194,7 @@ describe("database TLS server-identity binding", () => {
     await injector.executeWithSecret(
       action({ engine: "mysql", host: `127.0.0.1:${echoPort}` }),
       SECRET,
-      policy(),
+      policy({ host_allowlist: [`127.0.0.1:${echoPort}`] }),
       undefined,
     );
 

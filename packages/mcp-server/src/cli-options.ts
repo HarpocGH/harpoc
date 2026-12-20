@@ -113,9 +113,16 @@ export function parseAllowTokenlessOption(raw: unknown): OptionParse<boolean> {
   return { ok: false, message: "Error: --allow-tokenless takes no value.\n" };
 }
 
-/** A value starting with `-` is the next flag `parseArgs` took as the path (`--vault-dir --http`); a path that starts with a dash is given as `./-name`. */
+/** A value starting with `-` is the next flag `parseArgs` took as the path (`--vault-dir --http`); a path that starts with a dash is given as `./-name`. One starting with white space is refused, since the store's driver trims the database's path alone. */
 export function parseVaultDirOption(raw: unknown): OptionParse<string | undefined> {
   if (raw === undefined) return { ok: true, value: undefined };
+  if (typeof raw === "string" && raw.trim() !== "" && raw !== raw.trimStart()) {
+    return {
+      ok: false,
+      message:
+        "Error: --vault-dir must not begin with white space; give such a directory by its absolute path.\n",
+    };
+  }
   if (typeof raw === "string" && raw.trim() !== "" && !raw.startsWith("-")) {
     return { ok: true, value: raw };
   }

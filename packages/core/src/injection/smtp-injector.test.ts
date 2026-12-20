@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { InjectionPolicy, InjectionPolicyInput, SmtpAction, SmtpResult } from "@harpoc/shared";
 import {
   ActionType,
@@ -16,9 +16,18 @@ import { SmtpInjector, buildSmtpAuditDetails, executeSmtpAction } from "./smtp-i
 import { validateHostPort } from "./url-validator.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
+const TEST_ZONE = vi.hoisted(() => ".example.test");
+
 vi.mock("./url-validator.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./url-validator.js")>();
-  return { ...actual, validateHostPort: vi.fn(actual.validateHostPort) };
+  return {
+    ...actual,
+    validateHostPort: vi.fn(async (...args: Parameters<typeof actual.validateHostPort>) =>
+      args[0].endsWith(TEST_ZONE)
+        ? { host: args[0], port: args[1], resolvedAddress: "203.0.113.7" }
+        : actual.validateHostPort(...args),
+    ),
+  };
 });
 
 const SECRET = "smtpuser:smtppass";
@@ -432,7 +441,13 @@ describe("SmtpInjector — TLS and port derivation", () => {
   it("honors an explicit port over the security default", async () => {
     const { fn, calls } = makeFakeSend();
     const injector = new SmtpInjector({ sendSmtp: fn });
-    await injector.run(baseAction({ port: 2525 }), SECRET, basePolicy({}), undefined, undefined);
+    await injector.run(
+      baseAction({ port: 2525 }),
+      SECRET,
+      basePolicy({ host_allowlist: ["127.0.0.1:2525"] }),
+      undefined,
+      undefined,
+    );
     expect(firstCall(calls).port).toBe(2525);
   });
 
@@ -449,6 +464,96 @@ describe("SmtpInjector — TLS and port derivation", () => {
       port: 465,
       security: "tls",
     });
+  });
+});
+
+const BARE_ENTRIES = [
+  ["a bare host", "mail.example.test", "mail.example.test"],
+  ["a bare address", "127.0.0.1", "127.0.0.1"],
+  ["a *. pattern", "*.example.test", "mail.example.test"],
+] as const;
+
+const SECURITY_DEFAULTS = [
+  ["tls", 465, 587],
+  ["starttls", 587, 465],
+] as const;
+
+const SMTP_BARE_CASES = SECURITY_DEFAULTS.flatMap(([security, port, other]) =>
+  BARE_ENTRIES.map(([label, entry, host]) => [security, port, label, entry, host, other] as const),
+);
+
+describe("SmtpInjector — a bare entry admits the default port of the action's security alone", () => {
+  beforeEach(() => {
+    vi.mocked(validateHostPort).mockReset();
+  });
+
+  it.each(SMTP_BARE_CASES)(
+    "%s at its default %i, through %s: sent at that port",
+    async (security, port, _label, entry, host) => {
+      const { fn, calls } = makeFakeSend();
+      await new SmtpInjector({ sendSmtp: fn }).run(
+        baseAction({ host, security }),
+        SECRET,
+        basePolicy({ host_allowlist: [entry] }),
+        undefined,
+        undefined,
+      );
+      expect(calls.map((call) => [call.port, call.security])).toStrictEqual([[port, security]]);
+    },
+  );
+
+  it.each(SMTP_BARE_CASES)(
+    "%s at a port other than its default %i (the other leg's), through %s: HOST_NOT_ALLOWED in today's words, nothing sent, no lookup",
+    async (security, _port, _label, entry, host, other) => {
+      const { fn, calls } = makeFakeSend();
+      const err = await expectVaultError(
+        () =>
+          new SmtpInjector({ sendSmtp: fn }).run(
+            baseAction({ host, security, port: other }),
+            SECRET,
+            basePolicy({ host_allowlist: [entry] }),
+            undefined,
+            undefined,
+          ),
+        ErrorCode.HOST_NOT_ALLOWED,
+      );
+      expect(err.message).toBe(`Host not in secret allowlist: ${host}:${String(other)}`);
+      expect(calls).toEqual([]);
+      expect(vi.mocked(validateHostPort)).toHaveBeenCalledTimes(0);
+    },
+  );
+
+  it.each(BARE_ENTRIES)(
+    "tls with a host that embeds 2525, through %s: HOST_NOT_ALLOWED quoting the host as sent, nothing sent, no lookup",
+    async (_label, entry, host) => {
+      const { fn, calls } = makeFakeSend();
+      const err = await expectVaultError(
+        () =>
+          new SmtpInjector({ sendSmtp: fn }).run(
+            baseAction({ host: `${host}:2525` }),
+            SECRET,
+            basePolicy({ host_allowlist: [entry] }),
+            undefined,
+            undefined,
+          ),
+        ErrorCode.HOST_NOT_ALLOWED,
+      );
+      expect(err.message).toBe(`Host not in secret allowlist: ${host}:2525`);
+      expect(calls).toEqual([]);
+      expect(vi.mocked(validateHostPort)).toHaveBeenCalledTimes(0);
+    },
+  );
+
+  it("a host:port entry admits its port where a bare entry of the same host would not", async () => {
+    const { fn, calls } = makeFakeSend();
+    await new SmtpInjector({ sendSmtp: fn }).run(
+      baseAction({ host: "mail.example.test", port: 2525 }),
+      SECRET,
+      basePolicy({ host_allowlist: ["mail.example.test", "mail.example.test:2525"] }),
+      undefined,
+      undefined,
+    );
+    expect(calls.map((call) => call.port)).toStrictEqual([2525]);
   });
 });
 
@@ -590,6 +695,57 @@ describe("buildSmtpAuditDetails", () => {
     const envelope = firstCall(calls).envelope.recipients;
     expect(envelope).toContain("hidden@example.com");
     expect(auditDetails.recipients).toStrictEqual(envelope);
+  });
+});
+
+describe("buildSmtpAuditDetails names the host as sent and the port a dial uses", () => {
+  const PROJECTION = {
+    from: "sender@example.com",
+    recipients: ["to@example.com"],
+    attachment_paths: [],
+    attachment_total_bytes: 0,
+  };
+
+  it("a use of mail.example.com:465 at port 2525 names 2525 beside the host whole", () => {
+    const action = baseAction({ host: "mail.example.com:465", port: 2525 });
+    expect(buildSmtpAuditDetails(action, [])).toStrictEqual({
+      host: "mail.example.com:465",
+      port: 2525,
+      ...PROJECTION,
+    });
+  });
+
+  it.each([
+    ["tls", "mail.example.com", 465],
+    ["starttls", "mail.example.com", 587],
+    [undefined, "mail.example.com", 465],
+    ["starttls", "mail.example.com:2600", 2600],
+  ])("security %s, host %s, no port sent: %i", (security, host, port) => {
+    const action = baseAction({ host, security });
+    expect(buildSmtpAuditDetails(action, [])).toStrictEqual({ host, port, ...PROJECTION });
+  });
+
+  it.each([
+    ["a bracketed host", "[::1]:25", undefined],
+    ["an embedded port out of range", "mail.example.com:70000", undefined],
+    ["a sent port the test refuses", "mail.example.com:465", "2525"],
+  ])("%s: the host as sent and no port", (_label, host, port) => {
+    const action = baseAction({ host, port });
+    expect(buildSmtpAuditDetails(action, [])).toStrictEqual({ host, ...PROJECTION });
+  });
+
+  it("run() hands the engine a success projection that names the port it sent at", async () => {
+    const { fn, calls } = makeFakeSend();
+    const injector = new SmtpInjector({ sendSmtp: fn });
+    const { auditDetails } = await injector.run(
+      baseAction({ host: "127.0.0.1:2600" }),
+      SECRET,
+      basePolicy({ host_allowlist: ["127.0.0.1:2600"] }),
+      undefined,
+      undefined,
+    );
+    expect(firstCall(calls).port).toBe(2600);
+    expect(auditDetails).toStrictEqual({ host: "127.0.0.1:2600", port: 2600, ...PROJECTION });
   });
 });
 

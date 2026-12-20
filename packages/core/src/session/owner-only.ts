@@ -1,11 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { userInfo } from "node:os";
 import type { VaultText } from "@harpoc/shared";
-import { num, renderVaultText, vaultText } from "@harpoc/shared";
+import { errnoOf, num, renderVaultText, vaultText } from "@harpoc/shared";
 import { system32Path } from "../win32-paths.js";
-import { runKeystoreHelper } from "./keystore-helper.js";
+import { HELPER_NO_EXIT_CODE, runKeystoreHelper } from "./keystore-helper.js";
+import type { KeystoreHelperResult } from "./keystore-helper.js";
 
-/** A failure of the access-list restriction step, in the vault's own words. */
+/** A failure of an access-list step — the restriction, the listing, the pipe's — in the vault's own words. */
 export class AclFailure extends Error {
   constructor(readonly text: VaultText) {
     super(renderVaultText(text));
@@ -15,6 +16,23 @@ export class AclFailure extends Error {
 /** The text of an `AclFailure`, else undefined. */
 export function aclFailureText(err: unknown): string | undefined {
   return err instanceof AclFailure ? renderVaultText(err.text) : undefined;
+}
+
+/** The text of an `AclFailure`, else node's errno code, else `unknown error`: a failure's reason in core's texts. */
+export function aclFailureReason(err: unknown): string {
+  return aclFailureText(err) ?? errnoOf(err) ?? "unknown error";
+}
+
+/** This process's account name; an empty one or a `userInfo()` that throws is an `AclFailure`. */
+function currentAccountName(): string {
+  let account: string | undefined;
+  try {
+    account = userInfo().username;
+  } catch {
+    account = undefined;
+  }
+  if (!account) throw new AclFailure(vaultText`could not determine the current account name`);
+  return account;
 }
 
 /**
@@ -31,8 +49,7 @@ export function aclFailureText(err: unknown): string | undefined {
  * the key is written.
  */
 export function restrictWindowsAclToOwner(path: string): void {
-  const account = userInfo().username;
-  if (!account) throw new Error("could not determine the current account name");
+  const account = currentAccountName();
   const res = spawnSync(
     system32Path("icacls.exe"),
     [path, "/inheritance:r", "/grant:r", `${account}:F`],
@@ -51,8 +68,7 @@ export function restrictWindowsAclToOwner(path: string): void {
  * value-free when the step fails.
  */
 export function restrictWindowsAclToVaultAccounts(path: string): void {
-  const account = userInfo().username;
-  if (!account) throw new Error("could not determine the current account name");
+  const account = currentAccountName();
   const res = spawnSync(
     system32Path("icacls.exe"),
     [
@@ -222,13 +238,18 @@ function listingInput(path: string, account: string | undefined): string {
  * the rules it returns carry `WindowsAclEntry`'s fields too.
  */
 export async function listWindowsAcl(path: string): Promise<WindowsAcl> {
-  const result = await runKeystoreHelper(
-    powershellPath(),
-    powershellArgs(ACL_SCRIPT),
-    listingInput(path, undefined),
-    { label: "ACL listing" },
-  );
-  return parseWindowsAcl(result.stdout);
+  let stdout: string;
+  try {
+    ({ stdout } = await runKeystoreHelper(
+      powershellPath(),
+      powershellArgs(ACL_SCRIPT),
+      listingInput(path, undefined),
+      { label: "ACL listing" },
+    ));
+  } catch {
+    throw new AclFailure(vaultText`ACL listing failed`);
+  }
+  return parseWindowsAcl(stdout);
 }
 
 /**
@@ -250,11 +271,13 @@ export function listWindowsAclSync(
     timeout: LISTING_TIMEOUT_MS,
     maxBuffer: MAX_LISTING_BYTES,
   });
-  if (res.error) throw new Error("ACL listing failed to run");
-  if (res.status !== 0) throw new Error(`ACL listing failed (exit ${String(res.status)})`);
+  if (res.error) throw new AclFailure(vaultText`ACL listing failed to run`);
+  if (res.status !== 0) {
+    throw new AclFailure(vaultText`ACL listing failed (exit ${num(res.status)})`);
+  }
   const listing = parseWindowsAcl(res.stdout);
   if (options.account !== undefined && listing.account === undefined) {
-    throw new Error("ACL listing: incomplete output");
+    throw new AclFailure(vaultText`ACL listing: incomplete output`);
   }
   return listing;
 }
@@ -275,7 +298,7 @@ export async function listWindowsAclChain(paths: readonly string[]): Promise<Win
       { label: "ACL listing", timeoutMs: LISTING_TIMEOUT_MS },
     ));
   } catch {
-    throw new Error("ACL listing failed");
+    throw new AclFailure(vaultText`ACL listing failed`);
   }
   return parseWindowsAclChain(stdout, paths.length);
 }
@@ -286,15 +309,17 @@ function parseWindowsAclChain(text: string, count: number): WindowsAclListing[] 
     if (line.trim() === "") continue;
     const marker = /^path (\d+)$/.exec(line.trim());
     if (marker !== null) {
-      if (Number(marker[1]) !== sections.length) throw new Error("ACL listing: unexpected output");
+      if (Number(marker[1]) !== sections.length) {
+        throw new AclFailure(vaultText`ACL listing: unexpected output`);
+      }
       sections.push([]);
       continue;
     }
     const section = sections.at(-1);
-    if (section === undefined) throw new Error("ACL listing: unexpected output");
+    if (section === undefined) throw new AclFailure(vaultText`ACL listing: unexpected output`);
     section.push(line);
   }
-  if (sections.length !== count) throw new Error("ACL listing: incomplete output");
+  if (sections.length !== count) throw new AclFailure(vaultText`ACL listing: incomplete output`);
   return sections.map((lines) => parseWindowsAcl(lines.join("\n")));
 }
 
@@ -329,14 +354,23 @@ export async function restrictWindowsPipeToAccount(
 ): Promise<WindowsAclListing> {
   const prefix = "\\\\.\\pipe\\";
   if (!pipePath.startsWith(prefix) || !SID_PATTERN.test(consumerSid)) {
-    throw new Error("pipe access list: not a pipe path or not a SID");
+    throw new AclFailure(vaultText`pipe access list: not a pipe path or not a SID`);
   }
-  const result = await runKeystoreHelper(
-    powershellPath(),
-    powershellArgs(PIPE_DACL_SCRIPT),
-    `${Buffer.from(pipePath.slice(prefix.length), "utf8").toString("base64")}\n${consumerSid}\n`,
-    { label: "pipe access list" },
-  );
+  let result: KeystoreHelperResult;
+  try {
+    result = await runKeystoreHelper(
+      powershellPath(),
+      powershellArgs(PIPE_DACL_SCRIPT),
+      `${Buffer.from(pipePath.slice(prefix.length), "utf8").toString("base64")}\n${consumerSid}\n`,
+      { label: "pipe access list", expectZeroExit: false },
+    );
+  } catch {
+    throw new AclFailure(vaultText`pipe access list failed to run`);
+  }
+  if (result.exitCode !== 0) {
+    const exit = result.exitCode === HELPER_NO_EXIT_CODE ? null : result.exitCode;
+    throw new AclFailure(vaultText`pipe access list failed (exit ${num(exit)})`);
+  }
   const listing = parseWindowsAcl(result.stdout);
   const expected = new Map(
     [listing.user, SYSTEM_SID, ADMINISTRATORS_SID].map((sid) => [sid, PIPE_FULL_CONTROL_RIGHTS]),
@@ -348,7 +382,7 @@ export async function restrictWindowsPipeToAccount(
     listing.rules.every(
       (rule) => rule.allow && !rule.inherited && expected.get(rule.sid) === rule.rights,
     );
-  if (!exact) throw new Error("pipe access list: not as set");
+  if (!exact) throw new AclFailure(vaultText`pipe access list: not as set`);
   return listing;
 }
 
@@ -400,10 +434,12 @@ export function parseWindowsAcl(text: string): WindowsAclListing {
         propagation: Number(propagation),
       });
     } else {
-      throw new Error("ACL listing: unexpected output");
+      throw new AclFailure(vaultText`ACL listing: unexpected output`);
     }
   }
-  if (user === undefined || owner === undefined) throw new Error("ACL listing: incomplete output");
+  if (user === undefined || owner === undefined) {
+    throw new AclFailure(vaultText`ACL listing: incomplete output`);
+  }
   if (account === undefined) return { user, owner, rules };
   return accountClass === undefined
     ? { user, owner, account, rules }

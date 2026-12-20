@@ -6,6 +6,7 @@ import type { AuditLogger, AuditLogOptions } from "../audit/audit-logger.js";
 import { DatabaseInjector } from "./database-injector.js";
 import type { DbConnectOptions, DbConnection, DbEngineAdapter } from "./db-adapters.js";
 import { DB_CLOSE_GRACE_MS, defaultDbAdapters } from "./db-adapters.js";
+import { createPinnedLookup } from "./http-injector.js";
 import { SECRET, action, policy } from "./__fixtures__/database-injector-doubles.js";
 
 interface FakeBehavior {
@@ -98,6 +99,7 @@ function opts(): DbConnectOptions {
     database: "app",
     tls: {},
     timeoutMs: 1500,
+    lookup: createPinnedLookup(new Map()),
   };
 }
 

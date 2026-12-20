@@ -1,9 +1,11 @@
 import { connect as netConnect, isIP } from "node:net";
-import type { Socket } from "node:net";
+import type { LookupFunction, Socket } from "node:net";
 import { connect as tlsConnect } from "node:tls";
 import type { ConnectionOptions, TLSSocket } from "node:tls";
 import type { TextPart, VaultText } from "@harpoc/shared";
 import { VaultError } from "@harpoc/shared";
+import { ownBytes, withOwnBytes } from "../../crypto/plaintext.js";
+import { wipeBuffer } from "../../crypto/random.js";
 import { identityCheckerFor } from "../db-adapters.js";
 
 /**
@@ -29,6 +31,8 @@ export interface SmtpSendOptions {
   sentHost?: TextPart;
   /** SSRF-pinned address to dial; TLS identity is verified against `host`. */
   address: string;
+  /** The lookup the dial goes through: the judged answers for the name `localhost`, `ENOTFOUND` for any other name. */
+  lookup: LookupFunction;
   security: "tls" | "starttls";
   auth: SmtpAuth;
   envelope: { from: string; recipients: string[] };
@@ -121,8 +125,14 @@ class SmtpChannel {
     this.stream = null;
   }
 
+  /** Writes `data` from a buffer of its own, zeroed in the write's callback. */
   write(data: string): void {
-    this.stream?.write(Buffer.from(data, "utf8"));
+    const stream = this.stream;
+    if (!stream) {
+      return;
+    }
+    const bytes = ownBytes(data, "utf8");
+    stream.write(bytes, () => wipeBuffer(bytes));
   }
 
   readResponse(): Promise<SmtpResponse> {
@@ -225,13 +235,18 @@ function tlsOptions(opts: SmtpSendOptions): ConnectionOptions {
 }
 
 function openImplicitTls(opts: SmtpSendOptions): TLSSocket {
-  const socket = tlsConnect({ host: opts.address, port: opts.port, ...tlsOptions(opts) });
+  const socket = tlsConnect({
+    host: opts.address,
+    port: opts.port,
+    lookup: opts.lookup,
+    ...tlsOptions(opts),
+  });
   socket.setNoDelay(true);
   return socket;
 }
 
 function openPlain(opts: SmtpSendOptions): Socket {
-  const socket = netConnect(opts.port, opts.address);
+  const socket = netConnect({ port: opts.port, host: opts.address, lookup: opts.lookup });
   socket.setNoDelay(true);
   // Node derives the TLS name to verify as `servername || _host || "localhost"`;
   // pin the logical host so a later STARTTLS upgrade over an IP-literal dial
@@ -330,10 +345,11 @@ async function authenticate(
     if (!caps.mechanisms.has("XOAUTH2")) {
       throw VaultError.smtpDeliveryFailed(origin);
     }
-    const blob = Buffer.from(
+    const blob = withOwnBytes(
       `user=${auth.username}\x01auth=Bearer ${auth.accessToken}\x01\x01`,
       "utf8",
-    ).toString("base64");
+      (bytes) => bytes.toString("base64"),
+    );
     channel.write(`AUTH XOAUTH2 ${blob}\r\n`);
     const response = await channel.readResponse();
     if (response.code === 235) {
@@ -352,7 +368,9 @@ async function authenticate(
   }
 
   if (caps.mechanisms.has("PLAIN")) {
-    const cred = Buffer.from(`\0${auth.username}\0${auth.password}`, "utf8").toString("base64");
+    const cred = withOwnBytes(`\0${auth.username}\0${auth.password}`, "utf8", (bytes) =>
+      bytes.toString("base64"),
+    );
     channel.write(`AUTH PLAIN ${cred}\r\n`);
     await expectCode(channel, 235, origin);
     return;
@@ -360,9 +378,13 @@ async function authenticate(
   if (caps.mechanisms.has("LOGIN")) {
     channel.write("AUTH LOGIN\r\n");
     await expectCode(channel, 334, origin);
-    channel.write(`${Buffer.from(auth.username, "utf8").toString("base64")}\r\n`);
+    channel.write(
+      `${withOwnBytes(auth.username, "utf8", (bytes) => bytes.toString("base64"))}\r\n`,
+    );
     await expectCode(channel, 334, origin);
-    channel.write(`${Buffer.from(auth.password, "utf8").toString("base64")}\r\n`);
+    channel.write(
+      `${withOwnBytes(auth.password, "utf8", (bytes) => bytes.toString("base64"))}\r\n`,
+    );
     await expectCode(channel, 235, origin);
     return;
   }

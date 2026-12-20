@@ -33,6 +33,7 @@ import {
 import type { AuditAttribution } from "../audit/attribution.js";
 import { withAttribution } from "../audit/attribution.js";
 import type { AuditLogger } from "../audit/audit-logger.js";
+import { textOf } from "../crypto/plaintext.js";
 import {
   controlledPathDirs,
   matchesHostAllowlist,
@@ -628,7 +629,6 @@ export class GitInjector {
     try {
       ({ url, resolvedAddresses } = await validateUrl(action.repository, undefined, {
         parts: echoField(action, "repository"),
-        values: gitThrownValues(action.repository, secretValue),
       }));
     } catch (err) {
       if (err instanceof VaultError)
@@ -715,7 +715,7 @@ export class GitInjector {
         ...(resolvedAddresses
           ? pinNames.flatMap((name) => [
               "-c",
-              `http.curloptResolve=${name}:${url.port || "443"}:${resolvedAddresses
+              `http.curloptResolve=${name}:${url.port || (url.protocol === "http:" ? "80" : "443")}:${resolvedAddresses
                 .map((a) => (isIPv6(a) ? `[${a}]` : a))
                 .join(",")}`,
             ])
@@ -854,7 +854,7 @@ export class GitInjector {
       this.audit(action, secretId, { host, error: "INVALID_GIT_CONFIG" }, false, attribution);
       throw VaultError.invalidGitConfig(vaultText`ssh binary not found on the controlled PATH`);
     }
-    const keyPem = Buffer.from(secretValue).toString("utf8");
+    const keyPem = textOf(secretValue);
     try {
       assertNativeWin32SshClient(sshPath, [keyPem]);
     } catch (err) {
@@ -1346,7 +1346,7 @@ function sshDialHost(host: string): string | null {
 }
 
 function parseGitCredential(value: Uint8Array): { user: string; password: string } {
-  const s = Buffer.from(value).toString("utf8");
+  const s = textOf(value);
   const i = s.indexOf(":");
   if (i < 0) return { user: "x-access-token", password: s };
   return { user: s.slice(0, i), password: s.slice(i + 1) };
@@ -1364,7 +1364,7 @@ function httpsRedactList(user: string, password: string): string[] {
 
 /** What an error thrown out of a use is redacted of: the whole value, and over HTTPS each part split off it. */
 function gitThrownValues(repository: unknown, secretValue: Uint8Array): string[] {
-  const value = Buffer.from(secretValue).toString("utf8");
+  const value = textOf(secretValue);
   if (typeof repository !== "string" || detectTransport(repository) !== "https") return [value];
   const { user, password } = parseGitCredential(secretValue);
   return [value, ...httpsRedactList(user, password)];

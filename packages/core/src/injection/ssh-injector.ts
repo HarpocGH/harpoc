@@ -9,16 +9,17 @@ import {
 import type { AuditAttribution } from "../audit/attribution.js";
 import { withAttribution } from "../audit/attribution.js";
 import type { AuditLogger } from "../audit/audit-logger.js";
+import { textOf } from "../crypto/plaintext.js";
 import { controlledPathDirs, matchesHostAllowlist, resolveAndMatchCommand } from "./allowlist.js";
+import { isPortNumber } from "./host-port.js";
 import { spawnCaptured } from "./spawn-captured.js";
 import { EphemeralSshAgent } from "./ssh-agent/index.js";
 import {
-  NAMES_REFUSED,
   assertNativeWin32SshClient,
   buildSshEnv,
   isHostKeyFailure,
-  isSshName,
   sshHardeningArgs,
+  sshTargetRefusal,
   startsWithDash,
   writeIdentityFile,
   writeKnownHosts,
@@ -54,9 +55,10 @@ export class SshInjector {
       throw VaultError.invalidSshConfig(vaultText`host and user must not start with '-'`);
     }
 
-    if (!isSshName(action.host) || !isSshName(action.user)) {
+    const targetRefusal = sshTargetRefusal(action);
+    if (targetRefusal !== undefined) {
       this.audit(action, secretId, { error: "INVALID_SSH_CONFIG" }, false, attribution);
-      throw VaultError.invalidSshConfig(NAMES_REFUSED);
+      throw VaultError.invalidSshConfig(targetRefusal);
     }
 
     // Host target allowlist — deny-by-default (an empty list refuses).
@@ -72,7 +74,7 @@ export class SshInjector {
       throw VaultError.sshNotConfigured();
     }
 
-    const keyPem = Buffer.from(secretValue).toString("utf8");
+    const keyPem = textOf(secretValue);
 
     // Resolve + allowlist the ssh binary (fail-safe deny, absolute-path pinned).
     let sshPath: string;
@@ -121,7 +123,7 @@ export class SshInjector {
       }
       const args = [
         ...sshHardeningArgs(kh, identity.file, Math.max(1, Math.ceil(timeoutMs / 1000))),
-        ...(action.port !== undefined ? ["-p", String(action.port)] : []),
+        ...(isPortNumber(action.port) ? ["-p", String(action.port)] : []),
         "-l",
         action.user,
         "--",
@@ -232,7 +234,7 @@ export class SshInjector {
           detail: {
             context: "ssh",
             ...(typeof action.host === "string" ? { host: action.host } : {}),
-            ...(action.port !== undefined ? { port: action.port } : {}),
+            ...(isPortNumber(action.port) ? { port: action.port } : {}),
             ...(typeof action.user === "string" ? { user: action.user } : {}),
             ...detail,
           },

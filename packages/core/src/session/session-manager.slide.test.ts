@@ -1,11 +1,20 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionFile } from "@harpoc/shared";
 import type { SessionKeyProtectionScheme } from "@harpoc/shared";
+import { ioError } from "../__fixtures__/files.js";
+import { NoneSessionKeyProtector } from "./session-key-protector.js";
 import type { SessionKeyProtector } from "./session-key-protector.js";
 import { SessionManager } from "./session-manager.js";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, renameSync: vi.fn(actual.renameSync) };
+});
+
+const actualFs = await vi.importActual<typeof import("node:fs")>("node:fs");
 
 let tempDir: string;
 let sessionPath: string;
@@ -50,6 +59,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.mocked(renameSync).mockReset();
   rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
@@ -110,5 +120,26 @@ describe("extendSession slide/lock resurrection guard", () => {
 
     expect(result).not.toBeNull();
     expect(existsSync(sessionPath)).toBe(true);
+  });
+
+  it("a slide whose session file is removed at the rename's first refusal answers null and leaves no file", async () => {
+    const manager = new SessionManager(sessionPath, { protector: new NoneSessionKeyProtector() });
+    writeFileSync(sessionPath, JSON.stringify(sessionExpiringNow()));
+    vi.spyOn(manager, "readStoredSession").mockResolvedValue(sessionExpiringNow());
+    let refused = false;
+    vi.mocked(renameSync).mockImplementation((from, to) => {
+      if (!refused) {
+        refused = true;
+        rmSync(sessionPath);
+        throw ioError("EPERM");
+      }
+      actualFs.renameSync(from, to);
+    });
+
+    const result = await manager.extendSession(60_000, true);
+
+    expect(result).toBeNull();
+    expect(existsSync(sessionPath)).toBe(false);
+    expect(readdirSync(tempDir)).toEqual([]);
   });
 });

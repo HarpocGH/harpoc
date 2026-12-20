@@ -1,5 +1,6 @@
 import { createServer as createTcpServer } from "node:net";
 import type { AddressInfo, Socket } from "node:net";
+import type { MockInstance } from "vitest";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { InjectionPolicy, InjectionPolicyInput, WebsocketAction } from "@harpoc/shared";
 import { ActionType, ErrorCode, injectionPolicyInputSchema } from "@harpoc/shared";
@@ -7,7 +8,7 @@ import type { FakeWsServer, FakeWsScript } from "./__fixtures__/fake-ws-server.j
 import { startFakeWsServer } from "./__fixtures__/fake-ws-server.js";
 import { validateUrl } from "./url-validator.js";
 import { buildWsAuditDetails, executeWebsocketAction } from "./websocket-injector.js";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { copiesOf, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("./url-validator.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./url-validator.js")>();
@@ -489,5 +490,25 @@ describe("executeWebsocketAction — a signal aborted during the lookup", () => 
     );
 
     expect(fake.requests().length).toBe(0);
+  });
+});
+
+describe("executeWebsocketAction reads the value's text through a view", () => {
+  it("a handshake that carries the value: no Buffer.from took it", async () => {
+    const fake = await start({});
+    const value = secretBytes();
+    const from: MockInstance<typeof Buffer.from> = vi.spyOn(Buffer, "from");
+    try {
+      await executeWebsocketAction(
+        baseAction({ url: `ws://127.0.0.1:${fake.port}/` }),
+        value,
+        basePolicy(),
+      );
+
+      expect(fake.requests()[0]?.headers.authorization).toBe(`Bearer ${SECRET}`);
+      expect(copiesOf(from, value)).toHaveLength(0);
+    } finally {
+      from.mockRestore();
+    }
   });
 });

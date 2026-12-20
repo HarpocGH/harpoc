@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import type { MockInstance } from "vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DockerRegistryAction, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
@@ -12,7 +13,7 @@ import {
   executeDockerRegistryAction,
   parseImageReference,
 } from "./docker-injector.js";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { copiesOf, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("../spawn-captured.js", () => ({ spawnCaptured: vi.fn() }));
 
@@ -150,6 +151,21 @@ describe("executeDockerRegistryAction enforcement", () => {
       executeDockerRegistryAction({ ...PULL_ACTION, image: "-oEvil" }, SECRET, allowed()),
     ).rejects.toMatchObject({ code: ErrorCode.INVALID_INPUT });
     expect(spawnCaptured).toHaveBeenCalledTimes(0);
+  });
+
+  it("a refused use reads the value's text through a view: no Buffer.from took the value", async () => {
+    const value = Uint8Array.from(SECRET);
+    const from: MockInstance<typeof Buffer.from> = vi.spyOn(Buffer, "from");
+    try {
+      await expectVaultError(
+        () => executeDockerRegistryAction({ ...PULL_ACTION, image: "-oEvil" }, value, allowed()),
+        ErrorCode.INVALID_INPUT,
+      );
+
+      expect(copiesOf(from, value)).toHaveLength(0);
+    } finally {
+      from.mockRestore();
+    }
   });
 });
 

@@ -72,6 +72,7 @@ const { redactCaptured: realRedactCaptured } =
 const win32 = process.platform === "win32";
 const LAUNCHER = win32 ? "askpass.cmd" : "askpass.sh";
 const NAMES_REFUSED = "host and user must be names of letters, digits, '.', '_' and '-'";
+const PORT_REFUSED = "port must be an integer from 1 to 65535";
 const MARKS_UNDRAWN = "ssh bootstrap could not draw its marks";
 const TEMP_FILE_UNPREPARED = "a temporary file of the ssh bootstrap could not be prepared";
 const MARK = /^[A-Za-z0-9_-]{24}$/;
@@ -500,20 +501,36 @@ describe("runBootstrap", () => {
   );
 
   it.each([
-    ["a host with a leading dash", { host: "-oProxyCommand=x" }],
-    ["a host with a blank", { host: "host example" }],
-    ["an empty host", { host: "" }],
-    ["a user with a leading dash", { user: "-l" }],
-    ["a user with an at sign", { user: "deploy@host" }],
-    ["a port of 0", { port: 0 }],
-    ["a port of 65536", { port: 65_536 }],
-    ["a port that is no integer", { port: 22.5 }],
-    ["a port that is no number", { port: Number.NaN }],
-  ] as const)("%s is not_spawned with INVALID_SSH_CONFIG", async (_name, overrides) => {
+    ["a host with a leading dash", { host: "-oProxyCommand=x" }, NAMES_REFUSED],
+    ["a host with a blank", { host: "host example" }, NAMES_REFUSED],
+    ["an empty host", { host: "" }, NAMES_REFUSED],
+    ["a user with a leading dash", { user: "-l" }, NAMES_REFUSED],
+    ["a user with an at sign", { user: "deploy@host" }, NAMES_REFUSED],
+    ["a port of 0", { port: 0 }, PORT_REFUSED],
+    ["a port of 65536", { port: 65_536 }, PORT_REFUSED],
+    ["a port that is no integer", { port: 22.5 }, PORT_REFUSED],
+    ["a port that is no number", { port: Number.NaN }, PORT_REFUSED],
+    ["an absent port, which the bootstrap requires", { port: undefined }, PORT_REFUSED],
+    [
+      "a null port, which the bootstrap requires",
+      { port: null as unknown as number },
+      PORT_REFUSED,
+    ],
+    [
+      "an empty host beside a port of 0, the names judged first",
+      { host: "", port: 0 },
+      NAMES_REFUSED,
+    ],
+    [
+      "an empty host beside an absent port, the names judged first",
+      { host: "", port: undefined },
+      NAMES_REFUSED,
+    ],
+  ] as const)("%s is not_spawned with INVALID_SSH_CONFIG", async (_name, overrides, text) => {
     const outcome = await runBootstrap(bootstrapCall(overrides));
     const error = refusedError(outcome, "not_spawned");
     expect(error.code).toBe(ErrorCode.INVALID_SSH_CONFIG);
-    expect(error.message).toBe(NAMES_REFUSED);
+    expect(error.message).toBe(text);
     expect("spawn" in outcome).toBe(false);
     expect(vi.mocked(spawnCaptured)).toHaveBeenCalledTimes(0);
     expect(readdirSync(tempRoot)).toEqual([]);

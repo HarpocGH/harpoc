@@ -39,7 +39,10 @@ vi.mock("./url-validator.js", async (importOriginal) => {
       if (url.hostname === "ipv4.git.example") {
         return { url, resolvedAddresses: ["93.184.216.34"] };
       }
-      if (["127.0.0.1", "localhost", "8.8.8.8", "8.8.4.4"].includes(url.hostname)) {
+      if (url.hostname === "localhost") {
+        return { url, resolvedAddresses: ["::1", "127.0.0.1"] };
+      }
+      if (["127.0.0.1", "8.8.8.8", "8.8.4.4"].includes(url.hostname)) {
         return actual.validateUrl(urlStr);
       }
       throw new Error(`unexpected host ${url.hostname}`);
@@ -77,6 +80,25 @@ const SSH_REPOSITORY = "git@allowed.invalid:org/repo.git";
 const SSH_HOST = "allowed.invalid";
 const PIN_443 = "-c http.curloptResolve=git.example:443:93.184.216.34,[2606:2800:220:1::1]";
 
+/** The name `localhost` at each port a URL can give it, with the pin of its judged pair at that port: the scheme's default where the URL names none. */
+const LOOPBACK_NAMES: ReadonlyArray<readonly [string, string, string]> = [
+  [
+    "HTTP to the name localhost",
+    LOOPBACK_NAME,
+    "-c http.curloptResolve=localhost:80:[::1],127.0.0.1",
+  ],
+  [
+    "HTTPS to the name localhost",
+    "https://localhost/org/repo.git",
+    "-c http.curloptResolve=localhost:443:[::1],127.0.0.1",
+  ],
+  [
+    "HTTP to the name localhost at port 8080",
+    "http://localhost:8080/org/repo.git",
+    "-c http.curloptResolve=localhost:8080:[::1],127.0.0.1",
+  ],
+];
+
 const HTTPS_CREDENTIAL = new Uint8Array(Buffer.from("git-user:s3cret-token-value"));
 
 const PINNED: ConnectionConfig = {
@@ -101,7 +123,6 @@ const FLOOR_HTTPS: ReadonlyArray<readonly [string, string]> = [
 
 const UNPINNED_HTTPS: ReadonlyArray<readonly [string, string]> = [
   ["HTTPS to an IP literal", IP_LITERAL],
-  ["HTTP to a loopback name", LOOPBACK_NAME],
 ];
 
 function olderThanFloor(version: string): string {
@@ -140,6 +161,8 @@ function policy(overrides: Partial<InjectionPolicy> = {}): InjectionPolicy {
       "http://127.0.0.1/*",
       "https://8.8.8.8/*",
       "http://localhost/*",
+      "https://localhost/*",
+      "http://localhost:8080/*",
     ],
     command_allowlist: [GIT as string],
     env_allowlist: [],
@@ -414,6 +437,40 @@ describe.skipIf(GIT === null)(
         );
       },
     );
+
+    it.each(
+      OPERATIONS.flatMap((operation) =>
+        LOOPBACK_NAMES.map(([label, repository]) => [operation, label, repository] as const),
+      ),
+    )(
+      "%s over %s with git 2.36.9: the name's judged answers are pinned, so refused after exactly one validateUrl call with the 2.37 floor's message, one failed row of context, operation, error and git_version, nothing spawned, no temporary directory",
+      async (operation, _label, repository) => {
+        readVersion.mockResolvedValue(gitVersion(2, 36, 9));
+        await expectFloorRefusal(actionFor(operation, repository), olderThanPinFloor("2.36.9"), {
+          operation,
+          error: "GIT_OPERATION_FAILED",
+          git_version: "2.36.9",
+        });
+        expect(vi.mocked(validateUrl)).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.each(
+      UNFLOORED.flatMap((operation) =>
+        LOOPBACK_NAMES.map(
+          ([label, repository, pin]) => [operation, label, repository, pin] as const,
+        ),
+      ),
+    )(
+      "control: %s over %s with git 2.37.0: the operation's plan spawned step by step, every network step handed the pin of both judged answers at the port the URL gives, the scheme's default where it names none, and every local step none, one success row of the unchanged form",
+      async (operation, _label, repository, pin) => {
+        readVersion.mockResolvedValue(gitVersion(2, 37, 0));
+        await expectRuns(actionFor(operation, repository), HTTPS_SUCCESS);
+        expect(pinsOfSteps()).toEqual(
+          PLANS[operation].map((kind) => (kind === "network" ? [pin] : [])),
+        );
+      },
+    );
   },
 );
 
@@ -502,6 +559,25 @@ describe.skipIf(GIT === null)(
         await expectRuns(actionFor(operation, RESOLVED_HOST), HTTPS_SUCCESS);
         expect(pinsOfSteps()).toEqual(
           PLANS[operation].map((kind) => (kind === "network" ? [PIN_443] : [])),
+        );
+      },
+    );
+
+    it
+      .runIf(WIN32)
+      .each(
+        WIN32_FLOORED.flatMap((operation) =>
+          LOOPBACK_NAMES.map(
+            ([label, repository, pin]) => [operation, label, repository, pin] as const,
+          ),
+        ),
+      )(
+      "control: %s over %s with git 2.37.1: the operation's plan spawned step by step, every network step handed the pin of both judged answers at the port the URL gives, the scheme's default where it names none, and every local step none, one success row of the unchanged form (win32 only)",
+      async (operation, _label, repository, pin) => {
+        readVersion.mockResolvedValue(gitVersion(2, 37, 1));
+        await expectRuns(actionFor(operation, repository), HTTPS_SUCCESS);
+        expect(pinsOfSteps()).toEqual(
+          PLANS[operation].map((kind) => (kind === "network" ? [pin] : [])),
         );
       },
     );

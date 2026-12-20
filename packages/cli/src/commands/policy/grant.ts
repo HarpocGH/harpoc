@@ -38,6 +38,12 @@ function parseGrantFlags(options: GrantOptions): {
   return { permissions: permStrings as Permission[], principalType: parsedType.data };
 }
 
+/** An expiry in ISO form, or as its number where a `Date` cannot hold it. */
+function isoOrNumber(expiresAt: number): string {
+  const date = new Date(expiresAt);
+  return Number.isNaN(date.getTime()) ? String(expiresAt) : date.toISOString();
+}
+
 /** The granted policy: the record and its last line, or the policy as JSON under `--json`. */
 function printGrantedPolicy(
   handle: string,
@@ -52,7 +58,7 @@ function printGrantedPolicy(
       Secret: handle,
       Principal: `${policyResult.principal_type}:${policyResult.principal_id}`,
       Permissions: policyResult.permissions.join(", "),
-      Expires: policyResult.expires_at ? new Date(policyResult.expires_at).toISOString() : "-",
+      Expires: policyResult.expires_at ? isoOrNumber(policyResult.expires_at) : "-",
     });
     printSuccess("Policy granted.");
   }

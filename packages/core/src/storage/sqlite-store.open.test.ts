@@ -17,11 +17,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MockInstance } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
-import { LATEST_SCHEMA_VERSION } from "./schema.js";
+import { CREATE_VAULT_META, LATEST_SCHEMA_VERSION } from "./schema.js";
 import { SqliteStore } from "./sqlite-store.js";
 
 const TEXT = "a file of text, no database\n".repeat(8);
 const NOT_A_VAULT = "Database error: Failed to open database (not a vault)";
+const STAMP_13 = "INSERT INTO vault_meta VALUES ('schema_version', '13');";
+const VAULT_ID = "01890000-0000-7000-8000-000000000001";
+
+const WAYS = [
+  ["the constructor", (path: string) => new SqliteStore(path)],
+  ["openExisting", (path: string) => SqliteStore.openExisting(path)],
+] as const;
 
 let dir: string;
 let store: SqliteStore | null = null;
@@ -165,12 +172,46 @@ describe("SqliteStore.openExisting", () => {
   });
 });
 
-describe("a database that is no vault's", () => {
-  const WAYS = [
-    ["the constructor", (path: string) => new SqliteStore(path)],
-    ["openExisting", (path: string) => SqliteStore.openExisting(path)],
+describe("a path with white space around it", () => {
+  const PADDED = [
+    ["a space", "x.db "],
+    ["a no-break space", "x.db\u00a0"],
   ] as const;
 
+  it.each(
+    WAYS.flatMap(([way, open]) => PADDED.map(([label, name]) => [way, label, name, open] as const)),
+  )(
+    "%s refuses a path that ends with %s: DATABASE_ERROR (EINVAL), the directory left empty",
+    async (_, __, name, open) => {
+      const err = await expectVaultError(() => {
+        store = open(join(dir, name));
+      }, ErrorCode.DATABASE_ERROR);
+
+      expect(err.message).toBe("Database error: Failed to open database (EINVAL)");
+      expect(readdirSync(dir)).toEqual([]);
+    },
+  );
+
+  it.each(WAYS)(
+    "%s refuses a relative path that begins with a space: DATABASE_ERROR (EINVAL), the working directory left empty",
+    async (_, open) => {
+      const saved = process.cwd();
+      process.chdir(dir);
+      try {
+        const err = await expectVaultError(() => {
+          store = open(" x.db");
+        }, ErrorCode.DATABASE_ERROR);
+        expect(err.message).toBe("Database error: Failed to open database (EINVAL)");
+      } finally {
+        process.chdir(saved);
+      }
+
+      expect(readdirSync(dir)).toEqual([]);
+    },
+  );
+});
+
+describe("a database that is no vault's", () => {
   it.each(WAYS)(
     "a rollback-mode database with a table of its own: %s throws DATABASE_ERROR (not a vault), the driver's handle closed, its bytes unchanged and nothing beside it",
     async (_, open) => {
@@ -236,6 +277,26 @@ describe("a database that is no vault's", () => {
       "STRICT with a unique key that is no primary key",
       "CREATE TABLE vault_meta (key TEXT NOT NULL UNIQUE, value TEXT NOT NULL) STRICT;",
     ],
+    [
+      "the vault's columns WITHOUT ROWID, a schema_version of 13 in it",
+      `CREATE TABLE vault_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT, WITHOUT ROWID; ${STAMP_13}`,
+    ],
+    [
+      "the vault's columns with a COLLATE on key, a schema_version of 13 in it",
+      `CREATE TABLE vault_meta (key TEXT PRIMARY KEY COLLATE NOCASE, value TEXT NOT NULL) STRICT; ${STAMP_13}`,
+    ],
+    [
+      "the vault's columns with a CHECK on value, a schema_version of 13 in it",
+      `CREATE TABLE vault_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL CHECK (value <> '')) STRICT; ${STAMP_13}`,
+    ],
+    [
+      "the vault's columns with PRIMARY KEY ON CONFLICT IGNORE, a schema_version of 13 in it",
+      `CREATE TABLE vault_meta (key TEXT PRIMARY KEY ON CONFLICT IGNORE, value TEXT NOT NULL) STRICT; ${STAMP_13}`,
+    ],
+    [
+      "the vault's columns on one line, a schema_version of 13 in it",
+      `CREATE TABLE vault_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT; ${STAMP_13}`,
+    ],
   ] as const;
 
   it.each(
@@ -261,6 +322,71 @@ describe("a database that is no vault's", () => {
       expect(close).toHaveBeenCalledTimes(1);
       expect(readFileSync(path).equals(bytes)).toBe(true);
       expect(readdirSync(dir)).toEqual(["other.db"]);
+    },
+  );
+
+  it.each(WAYS)(
+    "a vault whose vault_meta was renamed away and back, in rollback mode: %s throws DATABASE_ERROR (not a vault), the driver's handle closed, its bytes unchanged and nothing beside it",
+    async (_, open) => {
+      const path = join(dir, "renamed.vault.db");
+      const made = new SqliteStore(path);
+      made.setMeta("vault_id", VAULT_ID);
+      made.close();
+      onRawDb(path, (db) => {
+        db.exec(
+          "ALTER TABLE vault_meta RENAME TO vault_meta_away; ALTER TABLE vault_meta_away RENAME TO vault_meta;",
+        );
+        db.pragma("journal_mode = DELETE");
+      });
+      const bytes = readFileSync(path);
+      expect([bytes[18], bytes[19]]).toEqual([1, 1]);
+      close.mockClear();
+
+      const err = await expectVaultError(() => {
+        store = open(path);
+      }, ErrorCode.DATABASE_ERROR);
+
+      expect(err.message).toBe(NOT_A_VAULT);
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(readFileSync(path).equals(bytes)).toBe(true);
+      expect(readdirSync(dir)).toEqual(["renamed.vault.db"]);
+    },
+  );
+
+  it.each(WAYS)(
+    "a UTF-16 database whose vault_meta holds the store's own text, a schema_version of 13 in it: %s takes it as a vault",
+    (_, open) => {
+      const path = join(dir, "utf16.vault.db");
+      onRawDb(path, (db) => {
+        db.pragma("encoding = 'UTF-16le'");
+        db.exec(
+          `${CREATE_VAULT_META} ${STAMP_13} CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);`,
+        );
+      });
+
+      store = open(path);
+
+      expect(store?.db.pragma("encoding", { simple: true })).toBe("UTF-16le");
+      expect(store?.getMeta("schema_version")).toBe("13");
+    },
+  );
+
+  it.each(WAYS)(
+    "a vault the store built in a UTF-16 database without objects: %s reopens it",
+    (_, open) => {
+      const path = join(dir, "utf16.vault.db");
+      onRawDb(path, (db) => {
+        db.pragma("encoding = 'UTF-16le'");
+        db.exec("CREATE TABLE gone (x); DROP TABLE gone;");
+      });
+      const made = new SqliteStore(path);
+      made.setMeta("vault_id", VAULT_ID);
+      made.close();
+
+      store = open(path);
+
+      expect(store?.db.pragma("encoding", { simple: true })).toBe("UTF-16le");
+      expect(store?.getMeta("vault_id")).toBe(VAULT_ID);
     },
   );
 

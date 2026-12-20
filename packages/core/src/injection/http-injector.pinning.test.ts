@@ -6,6 +6,11 @@ import { ErrorCode } from "@harpoc/shared";
 
 const DNS = vi.hoisted(() => ({ unresolvedHost: "unresolved.pinned.test" }));
 
+vi.mock("node:dns", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:dns")>();
+  return { ...actual, lookup: vi.fn(actual.lookup) };
+});
+
 // Partial mock: hostnames under *.pinned.test validate successfully and pin to
 // the loopback test server, except unresolved.pinned.test, which fails the way
 // the real validator fails on ENOTFOUND; any other hostname throws, so no case
@@ -33,6 +38,7 @@ vi.mock("./url-validator.js", async (importOriginal) => {
   };
 });
 
+import { lookup as systemLookup } from "node:dns";
 import { HttpInjector, createPinnedLookup } from "./http-injector.js";
 import { validateUrl } from "./url-validator.js";
 
@@ -143,7 +149,7 @@ describe("HTTP DNS resolution failure", () => {
       path: ["url"],
       shown: url,
     });
-    expect(call?.[2]?.values.length).toBe(1);
+    expect(Object.keys(call?.[2] ?? {})).toEqual(["parts"]);
   });
 });
 
@@ -213,9 +219,20 @@ describe("createPinnedLookup", () => {
     expect(address).toEqual([]);
   });
 
-  it("delegates unpinned hostnames to the system resolver (loopback only)", async () => {
-    const { err, address } = await callLookup("localhost", {});
-    expect(err).toBeNull();
-    expect(address).toBeDefined();
-  });
+  it.each([
+    ["localhost", {}],
+    ["localhost", { all: true }],
+    ["unpinned.example.com", { all: true }],
+  ])(
+    "a name without a pin (%s, %j) is a failed lookup, ENOTFOUND, never the system resolver's",
+    async (hostname, options) => {
+      vi.mocked(systemLookup).mockClear();
+
+      const { err, address } = await callLookup(hostname, options);
+
+      expect(err?.code).toBe("ENOTFOUND");
+      expect(address).toEqual([]);
+      expect(systemLookup).toHaveBeenCalledTimes(0);
+    },
+  );
 });

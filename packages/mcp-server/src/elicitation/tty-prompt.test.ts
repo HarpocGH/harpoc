@@ -1,8 +1,9 @@
 import { EventEmitter } from "node:events";
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
+import type { MockInstance } from "vitest";
 import { collectValueFromTty, promptForValueMasked } from "./tty-prompt.js";
 import type { ControllingTerminal } from "./tty-prompt.js";
-import { expectAbsent } from "@harpoc/test-utils";
+import { allZero, expectAbsent } from "@harpoc/test-utils";
 
 const TYPED_PREFIX = "s3c";
 const TYPED_VALUE = "s3cret";
@@ -232,6 +233,75 @@ describe("promptForValueMasked", () => {
     const value = await promptForValueMasked(fake.terminal, "> ", 20);
     expect(value).toBe(null);
     expect(fake.setRawMode).toHaveBeenLastCalledWith(false);
+  });
+});
+
+describe("promptForValueMasked — the keystrokes' and the value's buffers", () => {
+  const PROMPT_TIMEOUT_MS = 60_000;
+  let from: MockInstance<typeof Buffer.from>;
+
+  beforeEach(() => {
+    from = vi.spyOn(Buffer, "from");
+  });
+
+  afterEach(() => {
+    from.mockRestore();
+    vi.useRealTimers();
+  });
+
+  /** Each chunk in a buffer of its own, which the row keeps to read after the prompt settles. */
+  function typed(fake: FakeTerminal, texts: string[]): Uint8Array[] {
+    const chunks = texts.map((text) => new TextEncoder().encode(text));
+    for (const chunk of chunks) fake.emitBytes(Buffer.from(chunk.buffer, 0, chunk.byteLength));
+    return chunks;
+  }
+
+  it("on Enter: every input chunk is zero once the prompt answers, and the value is encoded into a buffer of its own that no Buffer.from took", async () => {
+    const fake = fakeTerminal();
+    const promise = promptForValueMasked(fake.terminal, "> ", PROMPT_TIMEOUT_MS);
+
+    const chunks = typed(fake, [TYPED_PREFIX, "ret\u00fc", "\r"]);
+    const value = (await promise) as Uint8Array;
+
+    expect(Array.from(value)).toEqual(Array.from(new TextEncoder().encode(`${TYPED_VALUE}\u00fc`)));
+    expect([value.byteOffset, value.buffer.byteLength]).toEqual([0, value.byteLength]);
+    expect(chunks.map(allZero)).toEqual([true, true, true]);
+    expect(from.mock.calls.filter((args) => args[0] === `${TYPED_VALUE}\u00fc`)).toHaveLength(0);
+  });
+
+  it("on Ctrl+C: every input chunk is zero once the prompt answers null", async () => {
+    const fake = fakeTerminal();
+    const promise = promptForValueMasked(fake.terminal, "> ", PROMPT_TIMEOUT_MS);
+
+    const chunks = typed(fake, [TYPED_PREFIX, "ret\x03"]);
+
+    expect(await promise).toBe(null);
+    expect(chunks.map(allZero)).toEqual([true, true]);
+  });
+
+  it("at the timeout: every input chunk is zero once the prompt answers null", async () => {
+    vi.useFakeTimers();
+    const fake = fakeTerminal();
+    const promise = promptForValueMasked(fake.terminal, "> ", PROMPT_TIMEOUT_MS);
+
+    const chunks = typed(fake, [TYPED_PREFIX, "ret"]);
+    vi.advanceTimersByTime(PROMPT_TIMEOUT_MS);
+
+    expect(await promise).toBe(null);
+    expect(chunks.map(allZero)).toEqual([true, true]);
+  });
+
+  it("a character split across two chunks: both chunks zero, the character in the value", async () => {
+    const fake = fakeTerminal();
+    const promise = promptForValueMasked(fake.terminal, "> ", PROMPT_TIMEOUT_MS);
+
+    const bytes = new TextEncoder().encode("\u20ac");
+    const chunks = [bytes.slice(0, 1), bytes.slice(1)];
+    for (const chunk of chunks) fake.emitBytes(Buffer.from(chunk.buffer, 0, chunk.byteLength));
+    typed(fake, ["\r"]);
+
+    expect(Array.from((await promise) as Uint8Array)).toEqual(Array.from(bytes));
+    expect(chunks.map(allZero)).toEqual([true, true]);
   });
 });
 

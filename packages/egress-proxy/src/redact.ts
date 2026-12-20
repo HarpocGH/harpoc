@@ -67,8 +67,16 @@ class RedactingStream extends Transform implements RedactingTransform {
       callback(null, chunk);
       return;
     }
-    const buf = this.carry.length === 0 ? chunk : Buffer.concat([this.carry, chunk]);
-    const result = scan(buf, this.needles, this.covered, false, this.lineBound);
+    // A throw of the scan errors this stream, as in `_flush`: out of `write` it would reach the
+    // upstream body's push on node 22, whose `pipe` catches none. A downstream throw stays outside.
+    let result: Scanned;
+    try {
+      const buf = this.carry.length === 0 ? chunk : Buffer.concat([this.carry, chunk]);
+      result = scan(buf, this.needles, this.covered, false, this.lineBound);
+    } catch (error) {
+      callback(error as Error);
+      return;
+    }
     this.carry = result.carry;
     this.covered = result.covered;
     this.replaced ||= result.replaced;
@@ -76,7 +84,13 @@ class RedactingStream extends Transform implements RedactingTransform {
   }
 
   override _flush(callback: TransformCallback): void {
-    const result = scan(this.carry, this.needles, this.covered, true);
+    let result: Scanned;
+    try {
+      result = scan(this.carry, this.needles, this.covered, true);
+    } catch (error) {
+      callback(error as Error);
+      return;
+    }
     this.carry = Buffer.alloc(0);
     this.covered = 0;
     this.replaced ||= result.replaced;
@@ -104,6 +118,13 @@ function ownNeedles(values: readonly Uint8Array[]): Buffer[] {
   return needles.sort((a, b) => b.length - a.length);
 }
 
+interface Scanned {
+  output: Buffer;
+  carry: Buffer;
+  covered: number;
+  replaced: boolean;
+}
+
 /**
  * Mark every occurrence that starts before `limit` — where the whole of every
  * needle is already in `buf` or, with `lineBound`, before its last line feed;
@@ -120,7 +141,7 @@ function scan(
   covered: number,
   final: boolean,
   lineBound = false,
-): { output: Buffer; carry: Buffer; covered: number; replaced: boolean } {
+): Scanned {
   const longest = needles[0]?.length ?? 0;
   let limit = buf.length;
   if (!final) {

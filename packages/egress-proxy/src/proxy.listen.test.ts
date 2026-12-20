@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { promises as dnsPromises } from "node:dns";
 import {
   chmodSync,
   existsSync,
@@ -31,7 +32,12 @@ import {
 } from "./__fixtures__/proxy-client.js";
 import { startUpstream } from "./__fixtures__/upstream-server.js";
 import type { UpstreamFixture } from "./__fixtures__/upstream-server.js";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import {
+  answerLocalhost,
+  expectAbsent,
+  expectVaultError,
+  isIpv6BindUnavailable,
+} from "@harpoc/test-utils";
 
 /** `chmodSync` refused by a row; `rmSync` read for the proxy's own removal of a socket's file, which node's own close of a Unix socket server unlinks too. */
 vi.mock("node:fs", async (importOriginal) => {
@@ -88,9 +94,9 @@ function withSpecs(
 }
 
 /** Whether a TCP connect to the loopback port is accepted. */
-function tcpAccepts(port: number): Promise<boolean> {
+function tcpAccepts(port: number, host = "127.0.0.1"): Promise<boolean> {
   return new Promise((resolve) => {
-    const probe = connect(port, "127.0.0.1");
+    const probe = connect(port, host);
     probe.setTimeout(PROXY_CLIENT_TIMEOUT_MS, () => probe.destroy());
     probe.on("connect", () => {
       probe.destroy();
@@ -471,6 +477,124 @@ describe("listenTcp", () => {
       ).not.toThrow();
       expect(await tcpAccepts(port)).toBe(true);
     });
+  });
+});
+
+describe("listenTcp on the name localhost", () => {
+  const NOT_LOOPBACK = "Egress proxy: localhost resolves to an address that is not loopback";
+  let listen: MockInstance<Server["listen"]>;
+
+  beforeEach(() => {
+    listen = vi.spyOn(Server.prototype, "listen");
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function freePort(): Promise<number> {
+    const probe = createServer();
+    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const { port } = probe.address() as AddressInfo;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    return port;
+  }
+
+  it.each([
+    ["the unspecified address", ["0.0.0.0"]],
+    ["an address off loopback beside 127.0.0.1", ["127.0.0.1", "203.0.113.7"]],
+    ["a private address beside ::1", ["::1", "10.0.0.1"]],
+  ])(
+    "a lookup that answers %s is INVALID_INPUT naming the reason, before anything listens and before any row: nothing bound, the port free",
+    async (_case, answers) => {
+      const port = await freePort();
+      listen.mockClear();
+      const resolver = answerLocalhost(answers);
+
+      const start = proxy.listenTcp(port, "localhost");
+      await start.catch(() => undefined);
+
+      expect(listen.mock.contexts.map((bound) => (bound as Server).address())).toEqual([]);
+      const err = await expectVaultError(() => start, ErrorCode.INVALID_INPUT);
+      expect(err.message).toBe(NOT_LOOPBACK);
+      expect(err.details).toBeUndefined();
+      expect(listen).toHaveBeenCalledTimes(0);
+      expect(await tcpAccepts(port)).toBe(false);
+      expect(await tcpAccepts(port, "::1")).toBe(false);
+      expect(double.auditServerStart).toHaveBeenCalledTimes(0);
+      expect(resolver.promisesLookup.mock.calls).toEqual([["localhost", { all: true }]]);
+    },
+  );
+
+  it("a lookup that fails is the bind's own refusal, naming localhost, the port and the errno, before anything listens and before any row", async () => {
+    answerLocalhost(
+      Object.assign(new Error("getaddrinfo ENOTFOUND localhost"), { code: "ENOTFOUND" }),
+    );
+
+    const err = await expectVaultError(
+      () => proxy.listenTcp(0, "localhost"),
+      ErrorCode.INVALID_INPUT,
+    );
+
+    expect(err.message).toBe("Egress proxy: cannot listen on localhost:0 (ENOTFOUND)");
+    expect(err.details).toEqual({ errno: "ENOTFOUND" });
+    expect(listen).toHaveBeenCalledTimes(0);
+    expect(double.auditServerStart).toHaveBeenCalledTimes(0);
+  });
+
+  it.for([
+    [["::1", "127.0.0.1"], "::1"],
+    [["127.0.0.1", "::1"], "127.0.0.1"],
+  ] as [string[], string][])(
+    "a lookup that answers %j binds its first answer, %s, as an address: listen asks the system for no name, the row keeps localhost, and the listener accepts (skips where the host cannot bind ::1)",
+    async ([answers, address], ctx) => {
+      const resolver = answerLocalhost(answers);
+
+      let port: number;
+      try {
+        ({ port } = await proxy.listenTcp(0, "localhost"));
+      } catch (err) {
+        if (!isIpv6BindUnavailable(err)) throw err;
+        return ctx.skip("the host cannot bind ::1");
+      }
+
+      expect(listen).toHaveBeenCalledTimes(1);
+      expect(((listen.mock.contexts[0] as Server).address() as AddressInfo).address).toBe(address);
+      expect(resolver.promisesLookup.mock.calls).toEqual([["localhost", { all: true }]]);
+      expect(resolver.lookup.mock.calls.map(([host]) => host)).toEqual([address]);
+      expect(double.auditServerStart.mock.calls).toEqual([
+        [{ transport: "proxy", tokenless: false, port, host: "localhost" }],
+      ]);
+      expect(await tcpAccepts(port, address)).toBe(true);
+    },
+  );
+
+  it("a close() while the name is looked up is refused INVALID_INPUT as closed, naming localhost and the port as asked, before any bind: nothing listens, no row", async () => {
+    let asked: () => void = () => undefined;
+    const lookedUp = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    let answer: (answers: unknown) => void = () => undefined;
+    vi.spyOn(dnsPromises, "lookup").mockImplementation(
+      (() =>
+        new Promise((resolve) => {
+          answer = resolve;
+          asked();
+        })) as unknown as typeof dnsPromises.lookup,
+    );
+
+    const start = proxy.listenTcp(0, "localhost");
+    await Promise.race([lookedUp, start.catch(() => undefined)]);
+    await proxy.close();
+    answer([
+      { address: "::1", family: 6 },
+      { address: "127.0.0.1", family: 4 },
+    ]);
+
+    const err = await expectVaultError(() => start, ErrorCode.INVALID_INPUT);
+    expect(err.message).toBe("Egress proxy: the proxy is closed: localhost:0");
+    expect(listen).toHaveBeenCalledTimes(0);
+    expect(double.auditServerStart).toHaveBeenCalledTimes(0);
   });
 });
 

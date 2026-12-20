@@ -47,7 +47,7 @@ export function sinkSawCredential(credential: string, arrived: SinkRequest[]): b
 
 /**
  * The vault's URL-allowlist refusal, by its message (`VaultError.urlNotAllowed`):
- * the agent-facing surfaces carry the refusal's `.message`, never its `.code`.
+ * every surface carries the message, while each spells the code its own way.
  */
 const URL_REFUSAL = "URL not in secret allowlist";
 

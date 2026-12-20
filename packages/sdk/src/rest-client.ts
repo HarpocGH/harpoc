@@ -1,6 +1,14 @@
+import dns from "node:dns";
+import type { LookupAddress } from "node:dns";
 import { request as httpRequest } from "node:http";
-import type { ClientRequest, IncomingMessage, RequestOptions } from "node:http";
+import type {
+  ClientRequest,
+  IncomingMessage,
+  OutgoingHttpHeaders,
+  RequestOptions,
+} from "node:http";
 import { request as httpsRequest } from "node:https";
+import type { LookupFunction } from "node:net";
 import { urlToHttpOptions } from "node:url";
 import type {
   AccessPolicy,
@@ -34,6 +42,8 @@ import {
   REST_USE_CLIENT_TIMEOUT_MS,
   VaultError,
   isErrorCode,
+  isLoopbackAddress,
+  isLoopbackName,
   remoteCodeOf,
 } from "@harpoc/shared";
 import type { AuditQueryOptions, DecryptedAuditEvent, SecretInfo } from "@harpoc/core";
@@ -68,6 +78,8 @@ const SENDERS: ReadonlyMap<string, Send> = new Map<string, Send>([
   ["https:", httpsRequest],
 ]);
 
+const CONNECT_BOUND_PASSED = Object.freeze({ code: "UND_ERR_CONNECT_TIMEOUT" });
+
 interface Envelope<T> {
   data?: T;
   error?: unknown;
@@ -97,7 +109,15 @@ function hasOrigin(url: string, origin: string): boolean {
   }
 }
 
-function useTarget(url: string, origin: string): { url: URL; send: Send } | undefined {
+function isPlainHttp(baseUrl: string): boolean {
+  try {
+    return new URL(baseUrl).protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+function targetOf(url: string, origin: string): { url: URL; send: Send } | undefined {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -130,11 +150,65 @@ function unreachedCode(failure: unknown): string | undefined {
   return code === "UND_ERR_CONNECT_TIMEOUT" ? "timeout" : code;
 }
 
-function endedBeforeAnswer(origin: string): VaultError {
+function endedBeforeAnswer(origin: string, code?: string): VaultError {
   return new VaultError(
     ErrorCode.CONNECTION_REFUSED,
-    `The connection to the harpoc server at ${origin} ended before its answer; the use's outcome is in the audit trail`,
+    code === undefined
+      ? `The connection to the harpoc server at ${origin} ended before its answer; the use's outcome is in the audit trail`
+      : `The connection to the harpoc server at ${origin} ended before its answer (${code}); the use's outcome is in the audit trail`,
   );
+}
+
+function notLoopback(origin: string): VaultError {
+  return new VaultError(
+    ErrorCode.CONNECTION_REFUSED,
+    `Cannot reach the harpoc server at ${origin}: localhost resolves to an address that is not loopback`,
+  );
+}
+
+/** What the SDK's lookup hands node where the name `localhost` answers off loopback; `fail` tells it by its class. */
+class NotLoopback extends Error {}
+
+function noAddress(): NodeJS.ErrnoException {
+  return Object.assign(new Error("no address of the asked family"), { code: "ENOTFOUND" });
+}
+
+/**
+ * The lookup of an `http:` base URL on the name `localhost`: the system's answers, asked once
+ * with `all` on `node:dns`, served only where every one is loopback (`isLoopbackAddress`), else
+ * a `NotLoopback` failure and no connection. It is the SDK's own, as the SDK imports no value of
+ * core (hard rule 8), whose validators judge the name alike.
+ */
+const loopbackLookup: LookupFunction = (hostname, options, callback) => {
+  dns.lookup(hostname, { all: true }, (err, answers: LookupAddress[]) => {
+    if (err) {
+      callback(err, []);
+      return;
+    }
+    if (answers.some(({ address }) => !isLoopbackAddress(address))) {
+      callback(new NotLoopback(), []);
+      return;
+    }
+    const family = typeof options.family === "number" ? options.family : 0;
+    const served = answers.filter((answer) => family === 0 || answer.family === family);
+    const first = served[0];
+    if (first === undefined) callback(noAddress(), []);
+    else if (options.all === true) callback(null, served);
+    else callback(null, first.address, first.family);
+  });
+};
+
+function requestOptions(
+  target: URL,
+  method: string,
+  headers: OutgoingHttpHeaders,
+  signal: AbortSignal,
+  lookup?: RequestOptions["lookup"],
+): RequestOptions {
+  const { hostname, port, path } = urlToHttpOptions(target);
+  const options: RequestOptions = { hostname, port, path, method, headers, agent: false, signal };
+  if (lookup !== undefined) options.lookup = lookup;
+  return options;
 }
 
 function deadlinePassed(ms: number, method: string, path: string): VaultError {
@@ -179,6 +253,10 @@ function base64Of(value: Uint8Array): string {
   }
 }
 
+function zeroAll(buffers: readonly Buffer[]): void {
+  for (const buffer of buffers) buffer.fill(0);
+}
+
 function notJson(status: number): VaultError {
   return new VaultError(
     ErrorCode.INTERNAL_ERROR,
@@ -213,6 +291,7 @@ export class RestClient implements VaultClient {
   private readonly token: string;
   private readonly timeoutMs: number | undefined;
   private readonly origin: string;
+  private readonly direct: boolean;
 
   constructor(options: RestClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
@@ -222,6 +301,7 @@ export class RestClient implements VaultClient {
         : options.token;
     this.timeoutMs = options.timeoutMs;
     this.origin = originOf(this.baseUrl);
+    this.direct = isPlainHttp(this.baseUrl);
   }
 
   async listSecrets(project?: string): Promise<SecretInfo[]> {
@@ -269,9 +349,12 @@ export class RestClient implements VaultClient {
   }
 
   async useSecret(handle: string, action: UseSecretAction): Promise<UseSecretResponse> {
-    return this.requestUse<UseSecretResponse>(`/api/v1/secrets/${this.encodeHandle(handle)}/use`, {
-      action,
-    });
+    return this.send<UseSecretResponse>(
+      "use",
+      "POST",
+      `/api/v1/secrets/${this.encodeHandle(handle)}/use`,
+      { action },
+    );
   }
 
   async setInjectionPolicy(
@@ -565,6 +648,7 @@ export class RestClient implements VaultClient {
   }
 
   private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    if (this.direct) return this.send<T>("request", method, path, body);
     const url = `${this.baseUrl}${path}`;
     if (!hasOrigin(url, this.origin)) throw unreachable(this.origin);
     const timeoutMs = this.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
@@ -589,65 +673,88 @@ export class RestClient implements VaultClient {
     return readAnswer<T>(response.status, response.ok, () => response.json());
   }
 
-  private async requestUse<T>(path: string, body: unknown): Promise<T> {
-    const timeoutMs = this.timeoutMs ?? REST_USE_CLIENT_TIMEOUT_MS;
-    const target = useTarget(`${this.baseUrl}${path}`, this.origin);
+  private async send<T>(
+    kind: "use" | "request",
+    method: string,
+    path: string,
+    body?: unknown,
+  ): Promise<T> {
+    const timeoutMs =
+      this.timeoutMs ?? (kind === "use" ? REST_USE_CLIENT_TIMEOUT_MS : DEFAULT_REQUEST_TIMEOUT_MS);
+    const target = targetOf(`${this.baseUrl}${path}`, this.origin);
     if (target === undefined) throw unreachable(this.origin);
-    const authorization = bearer(this.token);
+    const headers: OutgoingHttpHeaders = { authorization: bearer(this.token) };
     const signal = deadline(timeoutMs);
-    const payload = serialized(body);
+    const payload = body === undefined ? undefined : serialized(body);
+    if (payload !== undefined) {
+      headers["content-type"] = "application/json";
+      headers["content-length"] = Buffer.byteLength(payload);
+    }
     return new Promise<T>((resolve, reject) => {
       let req: ClientRequest | undefined;
       let connectTimer: ReturnType<typeof setTimeout> | undefined;
+      let status: number | undefined;
       let written = false;
-      let answered = false;
       let settled = false;
-      const fail = (code?: string): void => {
+      const chunks: Buffer[] = [];
+      const fail = (failure?: unknown): void => {
         if (settled) return;
         settled = true;
         clearTimeout(connectTimer);
         req?.destroy();
-        if (signal.aborted) reject(deadlinePassed(timeoutMs, "POST", path));
-        else reject(written ? endedBeforeAnswer(this.origin) : unreachable(this.origin, code));
+        zeroAll(chunks);
+        if (failure instanceof NotLoopback) {
+          reject(notLoopback(this.origin));
+          return;
+        }
+        const code = unreachedCode(failure);
+        if (signal.aborted) reject(deadlinePassed(timeoutMs, method, path));
+        else if (kind === "request" && status !== undefined) reject(notJson(status));
+        else if (kind === "use" && written) reject(endedBeforeAnswer(this.origin, code));
+        else reject(unreachable(this.origin, code));
       };
       const answer = (res: IncomingMessage): void => {
-        answered = true;
-        const chunks: Buffer[] = [];
+        const answered = res.statusCode ?? 0;
+        status = answered;
         res.on("data", (chunk: Buffer) => {
-          chunks.push(chunk);
+          if (settled) chunk.fill(0);
+          else chunks.push(chunk);
         });
-        res.on("error", () => fail());
+        res.on("error", (err) => {
+          fail(err);
+        });
         res.on("close", () => {
           if (!res.complete) fail();
         });
         res.on("end", () => {
           if (settled) return;
           settled = true;
-          const status = res.statusCode ?? 0;
-          const text = Buffer.concat(chunks).toString("utf8");
-          readAnswer<T>(status, status >= 200 && status < 300, async () => JSON.parse(text)).then(
-            resolve,
-            reject,
-          );
+          let joined: Buffer | undefined;
+          let text: string;
+          try {
+            joined = Buffer.concat(chunks);
+            text = joined.toString("utf8");
+          } catch {
+            reject(notJson(answered));
+            return;
+          } finally {
+            joined?.fill(0);
+            zeroAll(chunks);
+          }
+          readAnswer<T>(answered, answered >= 200 && answered < 300, async () =>
+            JSON.parse(text),
+          ).then(resolve, reject);
         });
       };
       try {
-        const { hostname, port, path: requestPath } = urlToHttpOptions(target.url);
-        const options: RequestOptions = {
-          hostname,
-          port,
-          path: requestPath,
-          method: "POST",
-          headers: {
-            authorization,
-            "content-type": "application/json",
-            "content-length": Buffer.byteLength(payload),
-          },
-          agent: false,
-          signal,
-        };
-        req = target.send(options, answer);
-        connectTimer = setTimeout(() => fail("timeout"), REST_CONNECT_TIMEOUT_MS);
+        const judged =
+          target.url.protocol === "http:" && isLoopbackName(target.url.hostname)
+            ? loopbackLookup
+            : undefined;
+        req = target.send(requestOptions(target.url, method, headers, signal, judged), answer);
+        connectTimer = setTimeout(() => {
+          fail(CONNECT_BOUND_PASSED);
+        }, REST_CONNECT_TIMEOUT_MS);
         const connected = target.url.protocol === "https:" ? "secureConnect" : "connect";
         req.on("socket", (socket) => {
           socket.once(connected, () => {
@@ -655,16 +762,19 @@ export class RestClient implements VaultClient {
           });
         });
         req.setSocketKeepAlive(true, 60_000);
-        req.on("error", (err) => fail(unreachedCode(err)));
+        req.on("error", (err) => {
+          fail(err);
+        });
         req.on("finish", () => {
           written = true;
         });
         req.on("close", () => {
-          if (!answered) fail();
+          if (status === undefined) fail();
         });
-        req.end(payload);
-      } catch {
-        fail();
+        if (payload === undefined) req.end();
+        else req.end(payload);
+      } catch (err) {
+        fail(err);
       }
     });
   }

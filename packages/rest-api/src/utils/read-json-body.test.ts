@@ -2,12 +2,19 @@ import { request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
-import { describe, expect, it } from "vitest";
-import { ErrorCode, MAX_REQUEST_BODY_BYTES } from "@harpoc/shared";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ErrorCode, MAX_REQUEST_BODY_BYTES, readBodyCapped } from "@harpoc/shared";
+import type { CappedBodyRead } from "@harpoc/shared";
+import { allZero } from "@harpoc/test-utils";
 import type { Context } from "hono";
 import { errorHandler } from "../middleware/error-handler.js";
 import type { HarpocEnv } from "../types.js";
 import { readJsonBody } from "./read-json-body.js";
+
+vi.mock("@harpoc/shared", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@harpoc/shared")>();
+  return { ...actual, readBodyCapped: vi.fn(actual.readBodyCapped) };
+});
 
 function app(): Hono<HarpocEnv> {
   const a = new Hono<HarpocEnv>();
@@ -82,6 +89,41 @@ describe("readJsonBody — the request-body cap", () => {
     const res = await app().request("/echo", { method: "POST", body: "\uFEFF" + '{"a":1}' });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ keys: ["a"] });
+  });
+});
+
+describe("readJsonBody — the body's bytes", () => {
+  beforeEach(() => {
+    vi.mocked(readBodyCapped).mockClear();
+  });
+
+  async function readBytes(): Promise<Uint8Array> {
+    const reads = vi.mocked(readBodyCapped).mock.results;
+    expect(reads).toHaveLength(1);
+    const read = (await reads[0]?.value) as CappedBodyRead;
+    expect(read.ok).toBe(true);
+    return (read as { bytes: Uint8Array }).bytes;
+  }
+
+  it("reads the body under zeroChunks, so each chunk is zeroed once copied", async () => {
+    const res = await app().request("/echo", { method: "POST", body: '{"a":1}' });
+
+    expect(res.status).toBe(200);
+    expect(vi.mocked(readBodyCapped).mock.calls.map((args) => args[2])).toEqual([
+      { zeroChunks: true },
+    ]);
+  });
+
+  it.each([
+    ["a JSON object, once parsed", '{"value":"enEtYm9keS1ieXRlcw=="}', 200],
+    ["malformed JSON, once refused", '{"value":"enEtYm9keS1ieXRlcw=="', 400],
+  ])("the body's assembled bytes are zero after %s", async (_what, body, status) => {
+    const res = await app().request("/echo", { method: "POST", body });
+
+    expect(res.status).toBe(status);
+    const bytes = await readBytes();
+    expect(bytes.length).toBe(body.length);
+    expect(allZero(bytes)).toBe(true);
   });
 });
 

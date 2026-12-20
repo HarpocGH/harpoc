@@ -1,8 +1,11 @@
 import { isIP } from "node:net";
+import type { LookupFunction } from "node:net";
 import { connect as tlsConnect } from "node:tls";
 import type { ConnectionOptions, TLSSocket } from "node:tls";
 import type { TextPart, VaultText } from "@harpoc/shared";
 import { VaultError, num, token, vaultText } from "@harpoc/shared";
+import { ownBytes, withOwnBytes } from "../../crypto/plaintext.js";
+import { wipeBuffer } from "../../crypto/random.js";
 import { identityCheckerFor } from "../db-adapters.js";
 import type { SmtpAuth } from "./smtp-client.js";
 
@@ -37,6 +40,8 @@ export interface ImapConnectOptions {
   origin?: TextPart | VaultText;
   /** SSRF-pinned address to dial; TLS identity is verified against `host`. */
   address: string;
+  /** The lookup the dial goes through: the judged answers for the name `localhost`, `ENOTFOUND` for any other name. */
+  lookup: LookupFunction;
   auth: ImapAuth;
   timeoutMs: number;
   tls?: { ca?: string };
@@ -160,7 +165,7 @@ function encodeArg(arg: ImapArg): Segment[] {
     if (isQuotable(arg.value)) {
       return [{ kind: "inline", text: `"${arg.value}"` }];
     }
-    return [{ kind: "literal", bytes: Buffer.from(arg.value, "utf8") }];
+    return [{ kind: "literal", bytes: ownBytes(arg.value, "utf8") }];
   }
   const segments: Segment[] = [{ kind: "inline", text: "(" }];
   arg.items.forEach((item, index) => {
@@ -211,12 +216,15 @@ class ImapChannel {
     stream.on("timeout", this.timeoutHandler);
   }
 
+  /** Writes `text` from a buffer of its own, zeroed in the write's callback. */
   write(text: string): void {
-    this.stream.write(Buffer.from(text, "latin1"));
+    const bytes = ownBytes(text, "latin1");
+    this.stream.write(bytes, () => wipeBuffer(bytes));
   }
 
+  /** Writes `bytes` and zeroes them in the write's callback. */
   writeBytes(bytes: Buffer): void {
-    this.stream.write(bytes);
+    this.stream.write(bytes, () => wipeBuffer(bytes));
   }
 
   destroy(): void {
@@ -717,7 +725,12 @@ export class ImapClient {
    */
   static async connect(opts: ImapConnectOptions): Promise<ImapClient> {
     const origin: Origin = opts.origin ?? `${opts.host}:${opts.port}`;
-    const socket = tlsConnect({ host: opts.address, port: opts.port, ...tlsOptions(opts) });
+    const socket = tlsConnect({
+      host: opts.address,
+      port: opts.port,
+      lookup: opts.lookup,
+      ...tlsOptions(opts),
+    });
     socket.setNoDelay(true);
     try {
       await awaitSecure(socket, opts.timeoutMs, origin);
@@ -969,18 +982,26 @@ export class ImapClient {
    * then writes the counted octets — the injection defense on the wire.
    */
   private async sendSegments(segments: Segment[]): Promise<void> {
-    let lineBuf = "";
-    for (const segment of segments) {
-      if (segment.kind === "inline") {
-        lineBuf += segment.text;
-        continue;
+    const unsent = segments.flatMap((segment) => (segment.kind === "literal" ? [segment] : []));
+    try {
+      let lineBuf = "";
+      for (const segment of segments) {
+        if (segment.kind === "inline") {
+          lineBuf += segment.text;
+          continue;
+        }
+        this.channel.write(`${lineBuf}{${segment.bytes.length}}\r\n`);
+        lineBuf = "";
+        await this.awaitContinuation();
+        unsent.shift();
+        this.channel.writeBytes(segment.bytes);
       }
-      this.channel.write(`${lineBuf}{${segment.bytes.length}}\r\n`);
-      lineBuf = "";
-      await this.awaitContinuation();
-      this.channel.writeBytes(segment.bytes);
+      this.channel.write(`${lineBuf}\r\n`);
+    } finally {
+      for (const literal of unsent) {
+        wipeBuffer(literal.bytes);
+      }
     }
-    this.channel.write(`${lineBuf}\r\n`);
   }
 
   private async awaitContinuation(): Promise<void> {
@@ -1056,10 +1077,11 @@ export class ImapClient {
     const tag = this.nextTag();
     this.channel.write(`${tag} AUTHENTICATE XOAUTH2\r\n`);
     await this.awaitContinuation();
-    const blob = Buffer.from(
+    const blob = withOwnBytes(
       `user=${username}\x01auth=Bearer ${accessToken}\x01\x01`,
       "utf8",
-    ).toString("base64");
+      (bytes) => bytes.toString("base64"),
+    );
     this.channel.write(`${blob}\r\n`);
     for (;;) {
       const line = await this.channel.nextLine();

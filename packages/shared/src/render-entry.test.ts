@@ -52,6 +52,21 @@ describe("isNormalRemotePath", () => {
   );
 
   it.each([
+    ["a Hangul filler, U+3164", "/srv/app/.env\u3164"],
+    ["a Hangul filler, U+115F", "/srv/\u115f/.env"],
+    ["the Braille blank, U+2800", "/srv/app/\u2800env"],
+    ["an invisible mark, the variation selector U+FE0F", "/srv/app/.env\ufe0f"],
+    ["an invisible mark, U+034F", "/srv/app/e\u034fnv"],
+    ["a trailing space", "/srv/app/.env "],
+    ["a letter of another script, U+0430", "/srv/\u0430pp/.env"],
+  ])(
+    "admits a path that renders other than it is, which the CLI's display escapes: %s",
+    (_label, path) => {
+      expect(isNormalRemotePath(path)).toBe(true);
+    },
+  );
+
+  it.each([
     "",
     "srv/app",
     "/",

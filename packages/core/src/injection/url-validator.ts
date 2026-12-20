@@ -6,12 +6,13 @@ import {
   LOOPBACK_BIND_HOSTS,
   LOOPBACK_URL_HOSTS,
   VaultError,
+  isLoopbackAddress,
+  isLoopbackName,
   renderVaultText,
   token,
   vaultText,
 } from "@harpoc/shared";
 import { errnoToken } from "./error-words.js";
-import { outside } from "./output-sanitizer.js";
 
 /** RFC 1918 and link-local IPv4 ranges. */
 const PRIVATE_IPV4_RANGES: [number, number, number][] = [
@@ -122,7 +123,9 @@ function isLinkLocal(ipv6: string): boolean {
 }
 
 /**
- * Check if a hostname is a loopback address.
+ * Whether a hostname is spelled as loopback: `localhost` in any case,
+ * `127.0.0.1`, `::1` or `[::1]`. It reads the spelling alone; the validators
+ * look the name `localhost` up and judge its answers.
  */
 export function isLoopback(hostname: string): boolean {
   const name = hostname.toLowerCase();
@@ -133,8 +136,9 @@ export interface ValidatedUrl {
   url: URL;
   /**
    * Every address returned by the pre-flight A/AAAA lookup — set only when DNS
-   * was performed (public hostnames). Callers must pin the connection to these
-   * addresses so the socket cannot be re-resolved between validation and connect.
+   * was performed (public hostnames and the name `localhost`). Callers must pin
+   * the connection to these addresses so the socket cannot be re-resolved
+   * between validation and connect.
    */
   resolvedAddresses?: string[];
 }
@@ -165,12 +169,13 @@ const SCHEME_WORDS: readonly string[] = [
 
 /**
  * What a use hands the validator: the part that names its target where a
- * refusal quotes the URL or the host, and the context's list, which the DNS
- * answer is redacted with. Without it every refusal is built from strings.
+ * refusal quotes the URL or the host. Without it every refusal is built from
+ * strings.
  */
 export interface ValidationSubject {
   parts: TextPart;
-  values: readonly string[];
+  /** @deprecated Read by nothing: no refusal names an address a lookup answered. */
+  values?: readonly string[];
 }
 
 /**
@@ -239,19 +244,14 @@ export async function validateUrl(
   // DNS rebinding protection: resolve every A/AAAA address up front and check
   // each one — the full set is returned so the connection can be pinned to it.
   let resolvedAddresses: string[] | undefined;
-  if (!isLoopback(hostname) && !isPrivateIp(hostname) && !isIpAddress(hostname)) {
+  if (isLoopbackName(hostname)) {
+    resolvedAddresses = await loopbackAnswers(hostname, subject);
+  } else if (!isLoopback(hostname) && !isPrivateIp(hostname) && !isIpAddress(hostname)) {
     try {
       const results = await dns.lookup(hostname, { all: true });
-      if (results.length === 0) {
-        throw new VaultError(
-          ErrorCode.DNS_RESOLUTION_FAILED,
-          subject === undefined
-            ? `DNS resolution failed for ${hostname}: no addresses returned`
-            : vaultText`DNS resolution failed for ${subject.parts}: no addresses returned`,
-        );
-      }
+      if (results.length === 0) throw noAddresses(hostname, subject);
       for (const { address } of results) {
-        if (isPrivateIp(address)) throw privateAnswer(hostname, address, subject);
+        if (isPrivateIp(address)) throw privateAnswer(hostname, subject);
       }
       resolvedAddresses = results.map((result) => result.address);
     } catch (err) {
@@ -267,16 +267,79 @@ function errnoCode(err: unknown): unknown {
   return err instanceof Error ? (err as NodeJS.ErrnoException).code : undefined;
 }
 
-function privateAnswer(
+function noAddresses(hostname: string, subject: ValidationSubject | undefined): VaultError {
+  return new VaultError(
+    ErrorCode.DNS_RESOLUTION_FAILED,
+    subject === undefined
+      ? `DNS resolution failed for ${hostname}: no addresses returned`
+      : vaultText`DNS resolution failed for ${subject.parts}: no addresses returned`,
+  );
+}
+
+/**
+ * The name `localhost`, looked up once with `all`: its answers in the system's
+ * order where every one is loopback (`isLoopbackAddress`), else the whole name
+ * is refused, naming no address.
+ */
+async function loopbackAnswers(
   hostname: string,
-  address: string,
   subject: ValidationSubject | undefined,
-): VaultError {
+): Promise<string[]> {
+  try {
+    const results = await dns.lookup(hostname, { all: true });
+    if (results.length === 0) throw noAddresses(hostname, subject);
+    if (results.some(({ address }) => !isLoopbackAddress(address))) {
+      throw new VaultError(
+        ErrorCode.SSRF_BLOCKED,
+        subject === undefined
+          ? `SSRF blocked: ${hostname} resolves to an address that is not loopback`
+          : vaultText`SSRF blocked: ${subject.parts} resolves to an address that is not loopback`,
+      );
+    }
+    return results.map(({ address }) => address);
+  } catch (err) {
+    if (err instanceof VaultError) throw err;
+    throw failedLookup(hostname, err, subject);
+  }
+}
+
+/** What a listener binds for its host: an address, or the reason it binds nothing. */
+export type LoopbackBind =
+  | { ok: true; address: string }
+  | { ok: false; reason: "not_loopback" }
+  | { ok: false; reason: "lookup_failed"; failure: unknown };
+
+/**
+ * The address a listener binds for `host`, read trimmed and lower-cased as
+ * `isLoopbackBindHost` reads it: for the name `localhost` the first answer of
+ * one lookup with `all`, only where every answer is loopback
+ * (`isLoopbackAddress`), so `listen` is handed an address and never resolves
+ * the name itself; any other host as given. Each listener renders the reason
+ * under its own label.
+ */
+export async function loopbackBindAddress(host: string): Promise<LoopbackBind> {
+  const name = host.trim().toLowerCase();
+  if (!isLoopbackName(name)) return { ok: true, address: host };
+  let answers: { address: string }[];
+  try {
+    answers = await dns.lookup(name, { all: true });
+  } catch (failure) {
+    return { ok: false, reason: "lookup_failed", failure };
+  }
+  const first = answers[0];
+  if (first === undefined) return { ok: false, reason: "lookup_failed", failure: undefined };
+  if (answers.some(({ address }) => !isLoopbackAddress(address))) {
+    return { ok: false, reason: "not_loopback" };
+  }
+  return { ok: true, address: first.address };
+}
+
+function privateAnswer(hostname: string, subject: ValidationSubject | undefined): VaultError {
   return new VaultError(
     ErrorCode.SSRF_BLOCKED,
     subject === undefined
-      ? `SSRF blocked: ${hostname} resolves to private IP ${address}`
-      : vaultText`SSRF blocked: ${subject.parts} resolves to private IP ${outside(address, subject.values)}`,
+      ? `SSRF blocked: ${hostname} resolves to a private/internal IP address`
+      : vaultText`SSRF blocked: ${subject.parts} resolves to a private/internal IP address`,
   );
 }
 
@@ -335,16 +398,20 @@ function isWellFormedHost(host: string): boolean {
 export interface ValidatedHostPort {
   host: string;
   port: number;
+  /** The address to dial: the one a public name resolved to, a literal as given, or the name `localhost` itself. */
   resolvedAddress: string;
+  /** Every answer of the name `localhost`, each loopback, in the system's order — set for that name alone; the dial serves them through `createPinnedLookup`. */
+  resolvedAddresses?: string[];
 }
 
 /**
- * Validate a bare host and port for a non-HTTP network context (database, SSH,
- * Git-over-SSH). Applies the same SSRF / DNS-rebinding protection as validateUrl
+ * Validate a bare host and port for a non-HTTP network context (database,
+ * SMTP, IMAP). Applies the same SSRF / DNS-rebinding protection as validateUrl
  * without the HTTPS-scheme requirement: private/internal targets are rejected,
  * hostnames are resolved and the resolved IP re-checked, and the resolved
- * address is returned so callers can pin the connection. Loopback is permitted
- * (trusted local sockets — e.g. a database over 127.0.0.1). A host the floor
+ * address is returned so callers can pin the connection. A loopback literal is
+ * permitted (trusted local sockets — e.g. a database over 127.0.0.1), and the
+ * name `localhost` where every answer is loopback. A host the floor
  * cannot classify (see {@link isWellFormedHost}) is refused `SSRF_BLOCKED`
  * before any lookup, named escaped so no control character reaches a log.
  */
@@ -363,6 +430,10 @@ export async function validateHostPort(
   }
   const hostname = host.replace(/^\[|\]$/g, "");
 
+  if (isLoopbackName(hostname)) {
+    const resolvedAddresses = await loopbackAnswers(hostname, subject);
+    return { host: hostname, port, resolvedAddress: hostname, resolvedAddresses };
+  }
   if (isLoopback(hostname)) {
     return { host: hostname, port, resolvedAddress: hostname };
   }
@@ -380,7 +451,7 @@ export async function validateHostPort(
 
   try {
     const { address } = await dns.lookup(hostname);
-    if (isPrivateIp(address)) throw privateAnswer(hostname, address, subject);
+    if (isPrivateIp(address)) throw privateAnswer(hostname, subject);
     return { host: hostname, port, resolvedAddress: address };
   } catch (err) {
     if (err instanceof VaultError) throw err;

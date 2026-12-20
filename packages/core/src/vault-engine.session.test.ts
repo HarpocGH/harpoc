@@ -252,7 +252,7 @@ describe("session TTL sliding (use-driven, thesis §5.4.7)", () => {
     expect(readExpiry()).toBe(tampered);
   });
 
-  it("the monitor tick never extends a live session", async () => {
+  it("the monitor tick never extends a live session with no use in flight", async () => {
     await engine.initVault("password");
     await internals(engine).sessionSlide;
     const tampered = Date.now() + 60_000;

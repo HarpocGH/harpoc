@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Mock } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Mock, MockInstance } from "vitest";
 import type { ConnectionConfig, GitAction, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
@@ -8,7 +8,7 @@ import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { readGitVersion } from "./git-injector-version.js";
 import { GitInjector } from "./git-injector.js";
 import { spawnCaptured } from "./spawn-captured.js";
-import { expectVaultError } from "@harpoc/test-utils";
+import { copiesOf, expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("./git-injector-version.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./git-injector-version.js")>();
@@ -1077,4 +1077,46 @@ describeGit("GitInjector target enforcement (git resolvable)", () => {
       ).rejects.toMatchObject({ code: ErrorCode.SSH_AGENT_FAILED });
     },
   );
+});
+
+describe("GitInjector reads the value's text through a view: no Buffer.from took the value", () => {
+  const injector = new GitInjector(null);
+  let from: MockInstance<typeof Buffer.from>;
+
+  beforeEach(() => {
+    from = vi.spyOn(Buffer, "from");
+  });
+
+  afterEach(() => {
+    from.mockRestore();
+  });
+
+  it("an HTTPS use refused at a denied argument", async () => {
+    const value = Uint8Array.from(SECRET);
+
+    await expectVaultError(
+      () => injector.executeWithSecret(gitAction({ args: ["-c"] }), value, policy(), undefined),
+      ErrorCode.INVALID_GIT_CONFIG,
+    );
+
+    expect(copiesOf(from, value)).toHaveLength(0);
+  });
+
+  // Skipped where no supported git or no native ssh client resolves.
+  it.skipIf(GIT === null || SSH === null)("an SSH use that reaches the key's load", async () => {
+    const value = new TextEncoder().encode("not-a-valid-key");
+
+    await expectVaultError(
+      () =>
+        injector.executeWithSecret(
+          gitAction({ operation: "clone", repository: "git@github.com:org/repo.git" }),
+          value,
+          policy({ command_allowlist: [GIT as string], host_allowlist: ["github.com"] }),
+          { ssh: { known_hosts: ["github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAABOGUS"] } },
+        ),
+      ErrorCode.SSH_AGENT_FAILED,
+    );
+
+    expect(copiesOf(from, value)).toHaveLength(0);
+  });
 });

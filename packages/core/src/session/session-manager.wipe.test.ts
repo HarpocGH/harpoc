@@ -1,10 +1,11 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionFile, SessionKeyProtectionScheme } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import { SessionManager } from "./session-manager.js";
+import { NoneSessionKeyProtector } from "./session-key-protector.js";
 import type { SessionKeyProtector } from "./session-key-protector.js";
 import { allZero, expectVaultError } from "@harpoc/test-utils";
 
@@ -67,5 +68,36 @@ describe("writeSession raw-key wiping on protector failure", () => {
 
     // Fail closed: nothing is written, unwrapped or otherwise.
     expect(existsSync(sessionPath)).toBe(false);
+  });
+});
+
+describe("the reader's buffer", () => {
+  it("holds no byte of the session file after a read: one buffer of 64 KiB and one byte, zero", async () => {
+    const manager = new SessionManager(sessionPath, { protector: new NoneSessionKeyProtector() });
+    const b64 = Buffer.from("wrapped").toString("base64");
+    await manager.writeSession({
+      ...sampleSession(),
+      wrapped_kek: b64,
+      wrapped_kek_iv: b64,
+      wrapped_kek_tag: b64,
+      wrapped_jwt_key: b64,
+      wrapped_jwt_key_iv: b64,
+      wrapped_jwt_key_tag: b64,
+      wrapped_audit_key: b64,
+      wrapped_audit_key_iv: b64,
+      wrapped_audit_key_tag: b64,
+    });
+    const alloc = vi.spyOn(Buffer, "alloc");
+    try {
+      expect(await manager.readStoredSession()).not.toBeNull();
+
+      const buffers = alloc.mock.results
+        .map((result) => result.value as Buffer)
+        .filter((buffer) => buffer.length === 65_537);
+      expect(buffers).toHaveLength(1);
+      expect(allZero(buffers[0] as Buffer)).toBe(true);
+    } finally {
+      alloc.mockRestore();
+    }
   });
 });

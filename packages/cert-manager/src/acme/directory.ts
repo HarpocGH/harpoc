@@ -1,4 +1,4 @@
-import { LOOPBACK_URL_HOSTS, VaultError } from "@harpoc/shared";
+import { VaultError, isPlainUpstreamHost } from "@harpoc/shared";
 
 export const LETS_ENCRYPT_PRODUCTION = "https://acme-v02.api.letsencrypt.org/directory";
 export const LETS_ENCRYPT_STAGING = "https://acme-staging-v02.api.letsencrypt.org/directory";
@@ -12,7 +12,7 @@ export function validateDirectoryUrl(url: string): void {
   const refused = refusedUrl(url);
   if (refused !== undefined) {
     throw VaultError.certAcmeFailed(
-      `URL must use HTTPS (plain HTTP is allowed for loopback only): ${originOf(refused)}`,
+      `URL must use HTTPS (plain HTTP is allowed for 127.0.0.1 and [::1] only): ${originOf(refused)}`,
     );
   }
 }
@@ -20,7 +20,7 @@ export function validateDirectoryUrl(url: string): void {
 export function validateAcmeUrl(url: string, role = "URL"): void {
   if (refusedUrl(url) !== undefined) {
     throw VaultError.certAcmeFailed(
-      `${role} must use HTTPS (plain HTTP is allowed for loopback only)`,
+      `${role} must use HTTPS (plain HTTP is allowed for 127.0.0.1 and [::1] only)`,
     );
   }
 }
@@ -33,7 +33,9 @@ function refusedUrl(url: string): URL | undefined {
     throw VaultError.certAcmeFailed("URL is not parseable");
   }
   if (parsed.protocol === "https:") return undefined;
-  if (parsed.protocol === "http:" && LOOPBACK_URL_HOSTS.has(parsed.hostname)) return undefined;
+  // The name `localhost` is left out: the client pins no address, so it would
+  // dial whatever the system answers for the name.
+  if (parsed.protocol === "http:" && isPlainUpstreamHost(parsed.hostname)) return undefined;
   return parsed;
 }
 

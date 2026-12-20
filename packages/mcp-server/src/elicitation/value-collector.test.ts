@@ -1,5 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
-import { describe, it, expect, vi } from "vitest";
+import { IncomingMessage } from "node:http";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
+import type { MockInstance } from "vitest";
 import { Client } from "@modelcontextprotocol/client";
 import { CLIENT_CAPABILITIES_META_KEY, InMemoryTransport } from "@modelcontextprotocol/server";
 import type { McpServer, ServerContext } from "@modelcontextprotocol/server";
@@ -158,6 +160,88 @@ describe("startValueCollector", () => {
     await collector.close();
     await expect(wait).rejects.toThrow("closed");
     await expect(fetch(collector.url)).rejects.toThrow();
+  });
+});
+
+describe("startValueCollector — the form's chunks and the value's buffer", () => {
+  let read: MockInstance<IncomingMessage["read"]>;
+  let from: MockInstance<typeof Buffer.from>;
+
+  beforeEach(() => {
+    read = vi.spyOn(IncomingMessage.prototype, "read");
+    from = vi.spyOn(Buffer, "from");
+  });
+
+  afterEach(() => {
+    read.mockRestore();
+    from.mockRestore();
+  });
+
+  /** Every chunk of a request body the collector's server read, as node handed it. */
+  function chunksRead(): Buffer[] {
+    return read.mock.results
+      .map((result) => result.value as unknown)
+      .filter((value): value is Buffer => Buffer.isBuffer(value) && value.length > 0);
+  }
+
+  it("a posted value: every chunk of the form's body is zero once the value resolves, and the value is encoded into a buffer of its own that no Buffer.from took", async () => {
+    const collector = await startValueCollector({ subject: "k", operation: "create" });
+    try {
+      const post = await fetch(collector.url, {
+        method: "POST",
+        headers: FORM_HEADERS,
+        body: postBody(FORM_CREATE_VALUE),
+      });
+      expect(post.status).toBe(200);
+      const value = await collector.waitForValue();
+
+      expect(Array.from(value)).toEqual(Array.from(new TextEncoder().encode(FORM_CREATE_VALUE)));
+      expect([value.byteOffset, value.buffer.byteLength]).toEqual([0, value.byteLength]);
+      const chunks = chunksRead();
+      expect(chunks.reduce((total, chunk) => total + chunk.length, 0)).toBe(
+        postBody(FORM_CREATE_VALUE).length,
+      );
+      expect(chunks.every(allZero)).toBe(true);
+      expect(from.mock.calls.filter((args) => args[0] === FORM_CREATE_VALUE)).toHaveLength(0);
+    } finally {
+      await collector.close();
+    }
+  });
+
+  it("an empty value: every chunk of the form's body is zero once the 400 is answered", async () => {
+    const collector = await startValueCollector({ subject: "k", operation: "create" });
+    try {
+      const empty = await fetch(collector.url, {
+        method: "POST",
+        headers: FORM_HEADERS,
+        body: "value=",
+      });
+      expect(empty.status).toBe(400);
+
+      const chunks = chunksRead();
+      expect(chunks.map((chunk) => chunk.length)).toEqual(["value=".length]);
+      expect(chunks.every(allZero)).toBe(true);
+    } finally {
+      await collector.close();
+    }
+  });
+
+  it("an oversized body: every chunk the collector read, the one past the cap included, is zero once the 413 is answered", async () => {
+    const collector = await startValueCollector({ subject: "k", operation: "create" });
+    try {
+      const res = await fetch(collector.url, {
+        method: "POST",
+        headers: FORM_HEADERS,
+        body: postBody("x".repeat(200 * 1024)),
+      });
+      expect(res.status).toBe(413);
+
+      const chunks = chunksRead();
+      expect(chunks.reduce((total, chunk) => total + chunk.length, 0)).toBeGreaterThan(128 * 1024);
+      expect(chunks.every(allZero)).toBe(true);
+    } finally {
+      await collector.close();
+    }
   });
 });
 

@@ -15,7 +15,13 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
-import { ErrorCode, VaultError, agentSocketCaller, maxUnixSocketPathBytes } from "@harpoc/shared";
+import {
+  ErrorCode,
+  VaultError,
+  agentSocketCaller,
+  maxUnixSocketPathBytes,
+  vaultText,
+} from "@harpoc/shared";
 import { AgentSocketServer } from "./agent-socket-server.js";
 import type { AgentSocketEngine, AgentSocketServerOptions } from "./agent-socket-server.js";
 import { loadPrivateKey } from "./key-loader.js";
@@ -32,7 +38,7 @@ import {
   requestSignature,
 } from "../__fixtures__/agent-client.js";
 import type { AgentClient } from "../__fixtures__/agent-client.js";
-import { restrictWindowsPipeToAccount } from "../../session/owner-only.js";
+import { AclFailure, restrictWindowsPipeToAccount } from "../../session/owner-only.js";
 import { system32Path } from "../../win32-paths.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
@@ -189,6 +195,38 @@ describe("AgentSocketServer: the listener", () => {
     const socketPath = socketPathFor("consumer");
 
     await expectVaultError(() => start({ socketPath }), ErrorCode.VAULT_LOCKED);
+    expect(await agentSocketAccepts(socketPath)).toBe(false);
+  });
+
+  it("a start row the engine fails with an error that is no VaultError is INTERNAL_ERROR naming the path and the errno code, never the error's text, the bind undone", async () => {
+    double.auditServerStart.mockImplementationOnce(() => {
+      throw Object.assign(new Error(MARKER), { code: "EACCES" });
+    });
+    const socketPath = socketPathFor("consumer");
+
+    const err = await expectVaultError(() => start({ socketPath }), ErrorCode.INTERNAL_ERROR);
+
+    expectAbsent(err.message, MARKER);
+    expect(err.message).toBe(
+      `ssh-agent socket: the start on ${socketPath} could not be recorded (EACCES)`,
+    );
+    expect([err.details, err.cause]).toEqual([{ errno: "EACCES" }, undefined]);
+    expect(await agentSocketAccepts(socketPath)).toBe(false);
+  });
+
+  it("a start row the engine fails with an unlisted code is INTERNAL_ERROR (unknown error), with no errno detail, the bind undone", async () => {
+    double.auditServerStart.mockImplementationOnce(() => {
+      throw Object.assign(new Error(MARKER), { code: MARKER });
+    });
+    const socketPath = socketPathFor("consumer");
+
+    const err = await expectVaultError(() => start({ socketPath }), ErrorCode.INTERNAL_ERROR);
+
+    expectAbsent(err.message, MARKER);
+    expect(err.message).toBe(
+      `ssh-agent socket: the start on ${socketPath} could not be recorded (unknown error)`,
+    );
+    expect([err.details, err.cause]).toEqual([undefined, undefined]);
     expect(await agentSocketAccepts(socketPath)).toBe(false);
   });
 
@@ -624,9 +662,9 @@ describe.runIf(process.platform === "win32")("AgentSocketServer on Windows", () 
     expect(parseIdentities(await requestIdentities(client))).toHaveLength(2);
   });
 
-  it("a DACL that cannot be set refuses INVALID_INPUT naming the pipe, writes no row and stops listening", async () => {
+  it("a DACL that cannot be set refuses INVALID_INPUT naming the pipe and the step's words, writes no row and stops listening", async () => {
     vi.mocked(restrictWindowsPipeToAccount).mockRejectedValueOnce(
-      new Error("pipe access list: not as set"),
+      new AclFailure(vaultText`pipe access list: not as set`),
     );
     const socketPath = socketPathFor("consumer");
     const err = await expectVaultError(
@@ -634,10 +672,32 @@ describe.runIf(process.platform === "win32")("AgentSocketServer on Windows", () 
       ErrorCode.INVALID_INPUT,
     );
     expect(err.message).toBe(
-      `ssh-agent socket: the access list of ${socketPath} could not be set to the consumer's account`,
+      `ssh-agent socket: the access list of ${socketPath} could not be set to the consumer's account (pipe access list: not as set)`,
     );
     expect(double.auditServerStart).toHaveBeenCalledTimes(0);
     await expect(connectAgent(socketPath)).rejects.toThrow();
+  });
+
+  it("a DACL step that fails with an error of no access-list step refuses naming its errno code, else unknown error, never its text", async () => {
+    vi.mocked(restrictWindowsPipeToAccount)
+      .mockRejectedValueOnce(Object.assign(new Error(MARKER), { code: "EACCES" }))
+      .mockRejectedValueOnce(new Error(MARKER));
+    const paths = [socketPathFor("consumer"), socketPathFor("consumer")];
+    const messages: string[] = [];
+    for (const socketPath of paths) {
+      const err = await expectVaultError(
+        () => start({ socketPath, win32ConsumerSid: "S-1-5-32-545" }),
+        ErrorCode.INVALID_INPUT,
+      );
+      messages.push(err.message);
+    }
+
+    for (const message of messages) expectAbsent(message, MARKER);
+    expect(messages).toEqual([
+      `ssh-agent socket: the access list of ${paths[0] as string} could not be set to the consumer's account (EACCES)`,
+      `ssh-agent socket: the access list of ${paths[1] as string} could not be set to the consumer's account (unknown error)`,
+    ]);
+    expect(double.auditServerStart).toHaveBeenCalledTimes(0);
   });
 
   it("a connection accepted while the DACL is set is served only after the start row", async () => {

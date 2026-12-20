@@ -2,16 +2,13 @@ import type { Agent, RegisterAgentInput, UpdateAgentInput } from "@harpoc/shared
 import {
   AgentStatus,
   registerAgentInputSchema,
+  renderSchemaIssues,
   updateAgentInputSchema,
   VaultError,
 } from "@harpoc/shared";
 import { generateUUIDv7 } from "../crypto/random.js";
 import type { AgentRow, SqliteStore } from "../storage/sqlite-store.js";
 import { isUniqueConstraintError } from "../storage/sqlite-store.js";
-
-function formatIssues(issues: { path: PropertyKey[]; message: string }[]): string {
-  return issues.map((issue) => `${issue.path.map(String).join(".")}: ${issue.message}`).join("; ");
-}
 
 /**
  * The agent registry: the named identities a token may be issued
@@ -32,7 +29,7 @@ export class AgentRegistry {
   register(input: RegisterAgentInput, now = Date.now()): AgentRow {
     const parsed = registerAgentInputSchema.safeParse(input);
     if (!parsed.success) {
-      throw VaultError.invalidInput(formatIssues(parsed.error.issues));
+      throw VaultError.invalidInput(renderSchemaIssues(parsed.error));
     }
 
     const row: AgentRow = {
@@ -83,7 +80,7 @@ export class AgentRegistry {
   updateMetadata(name: string, input: UpdateAgentInput, now = Date.now()): AgentRow {
     const parsed = updateAgentInputSchema.safeParse(input);
     if (!parsed.success) {
-      throw VaultError.invalidInput(formatIssues(parsed.error.issues));
+      throw VaultError.invalidInput(renderSchemaIssues(parsed.error));
     }
 
     const row = this.getByName(name);

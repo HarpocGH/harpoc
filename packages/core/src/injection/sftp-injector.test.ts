@@ -2,12 +2,13 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import type { MockInstance } from "vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionConfig, InjectionPolicy, SftpAction } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import { buildSftpAuditDetails, executeSftpAction } from "./sftp-injector.js";
 import { spawnCaptured } from "./spawn-captured.js";
-import { expectVaultError } from "@harpoc/test-utils";
+import { copiesOf, expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("./spawn-captured.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./spawn-captured.js")>();
@@ -237,6 +238,107 @@ describe("a non-string host or user of an unparsed caller is refused with the ch
   );
 });
 
+const PORT_MESSAGE = "port must be an integer from 1 to 65535";
+
+const REFUSED_PORTS: ReadonlyArray<readonly [string, unknown]> = [
+  ['the string "22"', "22"],
+  ["0", 0],
+  ["65536", 65_536],
+  ["22.5", 22.5],
+  ["an object", { port: 22 }],
+];
+
+describe("a port of an unparsed caller that is no integer from 1 to 65535 is refused before the allowlist", () => {
+  const spawnMock = vi.mocked(spawnCaptured);
+
+  beforeEach(() => {
+    spawnMock.mockReset();
+  });
+
+  it.each(REFUSED_PORTS)(
+    "a port that is %s: INVALID_SSH_CONFIG in the port's words, nothing spawned",
+    async (_label, port) => {
+      const err = await expectVaultError(
+        () =>
+          executeSftpAction(
+            { ...ACTION, port } as unknown as SftpAction,
+            SECRET,
+            policy({ host_allowlist: [ACTION.host] }),
+            SFTP_CONFIG,
+          ),
+        ErrorCode.INVALID_SSH_CONFIG,
+      );
+      expect(err.message).toBe(PORT_MESSAGE);
+      expect(spawnMock.mock.calls.length).toBe(0);
+    },
+  );
+
+  it.each([
+    ['the string "22"', "22"],
+    ["an object", { port: 22 }],
+    ["0", 0],
+  ])("the row's projection of a port that is %s holds no port: port is null", (_label, port) => {
+    expect(
+      buildSftpAuditDetails({ ...ACTION, port } as unknown as SftpAction, policy()),
+    ).toStrictEqual({
+      host: "deploy.example.com",
+      operation: "list",
+      port: null,
+      remote_path: "/srv/reports",
+      local_path: null,
+      network_isolation: false,
+      fs_isolation: false,
+    });
+  });
+
+  it("the row's projection of a port number holds the number: the whole projection", () => {
+    expect(buildSftpAuditDetails({ ...ACTION, port: 2222 }, policy())).toStrictEqual({
+      host: "deploy.example.com",
+      operation: "list",
+      port: 2222,
+      remote_path: "/srv/reports",
+      local_path: null,
+      network_isolation: false,
+      fs_isolation: false,
+    });
+  });
+
+  it("the names are judged first: a user outside the charset beside a port of 0 answers the charset message", async () => {
+    const err = await expectVaultError(
+      () =>
+        executeSftpAction(
+          { ...ACTION, user: "u@[evil.example]", port: 0 },
+          SECRET,
+          policy({ host_allowlist: [ACTION.host] }),
+          SFTP_CONFIG,
+        ),
+      ErrorCode.INVALID_SSH_CONFIG,
+    );
+    expect(err.message).toBe(FIXED_MESSAGE);
+  });
+
+  it.each([
+    ["absent", undefined],
+    ["null", null],
+    ["1", 1],
+    ["65535", 65_535],
+  ])(
+    "a port that is %s passes and meets the next refusal, the pinned host keys",
+    async (_label, port) => {
+      await expectVaultError(
+        () =>
+          executeSftpAction(
+            { ...ACTION, port } as unknown as SftpAction,
+            SECRET,
+            policy({ host_allowlist: [ACTION.host] }),
+            undefined,
+          ),
+        ErrorCode.SSH_NOT_CONFIGURED,
+      );
+    },
+  );
+});
+
 const PATH_DASH_MESSAGE = "sftp path must not start with '-' (would be parsed as an sftp option)";
 const LOCAL_PATH_REQUIRED = "local_path is required for upload";
 const LOCAL_PATH_MUST_BE_ABSOLUTE = "sftp local path must be absolute";
@@ -369,5 +471,28 @@ describe("buildSftpAuditDetails", () => {
     expect(
       buildSftpAuditDetails(ACTION, policy({ network_isolation: true, fs_isolation: true })),
     ).toMatchObject({ network_isolation: true, fs_isolation: true });
+  });
+});
+
+describe("executeSftpAction reads the key's text through a view", () => {
+  it("a use refused at the sftp binary: no Buffer.from took the value", async () => {
+    const value = Uint8Array.from(SECRET);
+    const from: MockInstance<typeof Buffer.from> = vi.spyOn(Buffer, "from");
+    try {
+      await expectVaultError(
+        () =>
+          executeSftpAction(
+            ACTION,
+            value,
+            policy({ host_allowlist: ["deploy.example.com"] }),
+            SFTP_CONFIG,
+          ),
+        ErrorCode.COMMAND_NOT_ALLOWED,
+      );
+
+      expect(copiesOf(from, value)).toHaveLength(0);
+    } finally {
+      from.mockRestore();
+    }
   });
 });

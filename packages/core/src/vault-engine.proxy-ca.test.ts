@@ -265,6 +265,16 @@ describe("createProxyCa — secret://harpoc-ca", () => {
     expect(rows(AuditEventType.CERT_ISSUE)).toMatchObject([{ success: false, secret_id: null }]);
   });
 
+  it("compile-time pin: the import's onCommit answers undefined: a callback that answers undefined is taken, and an async function, whose promise the insert's transaction would not wait for, is refused", () => {
+    type ImportOnCommit = NonNullable<
+      Parameters<VaultEngine["doImportCertificate"]>[6]
+    >["onCommit"];
+    const kept: ImportOnCommit = () => undefined;
+    // @ts-expect-error an async onCommit answers a promise, not undefined
+    const refused: ImportOnCommit = async () => undefined;
+    expect([typeof kept, typeof refused]).toEqual(["function", "function"]);
+  });
+
   it("a refused --force replacement leaves the stored CA live (the checks run before the revoke)", async () => {
     await engine.createProxyCa(CA);
     const oldId = await engine.resolveSecretId(PROXY_CA_HANDLE);

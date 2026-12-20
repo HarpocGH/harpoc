@@ -213,3 +213,47 @@ jobs:
           HARPOC_RUN_README_UNLOCK_KEY_BLOCK: "1"
         run: dbus-run-session -- sh -c 'echo harpoc-ci | gnome-keyring-daemon --unlock; keyctl link @u @s || true; pnpm test'
       - run: pnpm format:check
+  # engines.node's two floors: install, build and load, and no suite - jsdom, which the web
+  # UI's tests run on, declares a floor above both.
+  floor:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [22.19.0, 24.0.0]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Print the CLI's version
+        run: node packages/cli/dist/index.js --version
+      - name: Import every product library
+        run: |
+          for entry in shared/dist/index.js core/dist/index.js sdk/dist/index.js rest-api/dist/index.js mcp-server/dist/lib.js egress-proxy/dist/index.js oauth-proxy/dist/index.js cert-manager/dist/index.js; do
+            node --input-type=module -e "await import('./packages/$entry'); console.log('imported packages/$entry')"
+          done
+      - name: Compare shared's ERRNO_CODES with the running node's error map and dns codes
+        run: |
+          node --input-type=module -e '
+          import * as dns from "node:dns";
+          import { getSystemErrorMap } from "node:util";
+          import { ERRNO_CODES } from "./packages/shared/dist/index.js";
+          const node = new Set([
+            ...[...getSystemErrorMap().values()].map(([name]) => name),
+            ...Object.values(dns).filter((value) => typeof value === "string"),
+            "UNKNOWN",
+          ]);
+          const listed = new Set(ERRNO_CODES);
+          const unlisted = [...node].filter((code) => !listed.has(code));
+          const unknown = [...listed].filter((code) => !node.has(code));
+          console.log(`node ${process.version}: ${node.size} codes, ERRNO_CODES ${listed.size}`);
+          if (unlisted.length > 0 || unknown.length > 0) {
+            console.log(`not in ERRNO_CODES: ${unlisted.join(" ") || "none"}; not in node: ${unknown.join(" ") || "none"}`);
+            process.exit(1);
+          }
+          '

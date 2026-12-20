@@ -921,7 +921,7 @@ describe("AcmeClient — a URL the ACME server named is named by its role", () =
 
     expectAbsent(err.message, MARKER);
     expect(err.message).toBe(
-      "ACME operation failed: the order response's finalize member must use HTTPS (plain HTTP is allowed for loopback only)",
+      "ACME operation failed: the order response's finalize member must use HTTPS (plain HTTP is allowed for 127.0.0.1 and [::1] only)",
     );
     expect([err.details, err.cause]).toEqual([undefined, undefined]);
   });
@@ -942,7 +942,7 @@ describe("AcmeClient — a URL the ACME server named is named by its role", () =
 
     expectAbsent(err.message, MARKER);
     expect(err.message).toBe(
-      "ACME operation failed: the newAccount response's Location header must use HTTPS (plain HTTP is allowed for loopback only)",
+      "ACME operation failed: the newAccount response's Location header must use HTTPS (plain HTTP is allowed for 127.0.0.1 and [::1] only)",
     );
     expect([err.details, err.cause]).toEqual([undefined, undefined]);
   });
@@ -1015,7 +1015,7 @@ describe("AcmeClient — a URL the ACME server named is named by its role", () =
       what: "a plain-http directory URL",
       run: (): unknown =>
         new AcmeClient({ directoryUrl: "http://acme.operator.example/directory", accountKeyPem }),
-      text: "URL must use HTTPS (plain HTTP is allowed for loopback only): http://acme.operator.example",
+      text: "URL must use HTTPS (plain HTTP is allowed for 127.0.0.1 and [::1] only): http://acme.operator.example",
     },
     {
       what: "a directory request that fails",

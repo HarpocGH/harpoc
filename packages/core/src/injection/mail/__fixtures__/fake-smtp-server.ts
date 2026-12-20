@@ -67,6 +67,8 @@ export interface SmtpScript {
   rcpt?: "ok" | "fail";
   /** `flood` = a multi-megabyte bannerless line; `silent` = never greet. */
   banner?: "normal" | "flood" | "silent";
+  /** Reset the connection on the first bytes of the message after `354`, reading no more of it. */
+  resetInData?: boolean;
 }
 
 export interface RecordedWire {
@@ -110,6 +112,10 @@ class Connection {
 
   private onChunk(chunk: Buffer): void {
     (this.secure ? this.postTls : this.plaintext).push(Buffer.from(chunk));
+    if (this.inData && this.script.resetInData === true) {
+      this.raw.resetAndDestroy();
+      return;
+    }
     this.lineBuf += chunk.toString("latin1");
     let idx = this.lineBuf.indexOf("\r\n");
     while (idx !== -1) {

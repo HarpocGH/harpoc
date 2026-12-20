@@ -1,6 +1,7 @@
 import type { AddressInfo } from "node:net";
 import { serve } from "@hono/node-server";
-import type { VaultEngine } from "@harpoc/core";
+import { loopbackBindAddress } from "@harpoc/core";
+import type { LoopbackBind, VaultEngine } from "@harpoc/core";
 import type { CertManager } from "@harpoc/cert-manager";
 import type { OAuthManager } from "@harpoc/oauth-proxy";
 import {
@@ -53,6 +54,16 @@ function listenRefusal(err: unknown, host: string, port: number): VaultError {
   );
 }
 
+function bindRefusal(
+  bind: Exclude<LoopbackBind, { ok: true }>,
+  host: string,
+  port: number,
+): VaultError {
+  return bind.reason === "not_loopback"
+    ? VaultError.invalidInput(`${LABEL}: localhost resolves to an address that is not loopback`)
+    : listenRefusal(bind.failure, host, port);
+}
+
 function listenerFailure(err: unknown, host: string, port: number): VaultError {
   const errno = errnoOf(err);
   return new VaultError(
@@ -75,11 +86,13 @@ export async function startServer(options: ServerOptions): Promise<ReturnType<ty
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw VaultError.invalidInput(`${LABEL}: port ${String(port)} is not 0-65535`);
   }
+  const bind = await loopbackBindAddress(hostname);
+  if (!bind.ok) throw bindRefusal(bind, hostname, port);
   const allowedHostSet = buildAllowedHostSet(hostname, options.allowedHosts ?? []);
 
   const app = createApp(engine, { ...options, allowedHostSet });
 
-  const server = serve({ fetch: app.fetch, port, hostname });
+  const server = serve({ fetch: app.fetch, port, hostname: bind.address });
   // `serve` returns before the socket is listening and reports a failed bind
   // only as an `error` event on the server it already handed back.
   // Without this the process died on an unhandled EADDRINUSE — and the start

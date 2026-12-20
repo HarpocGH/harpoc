@@ -18,6 +18,7 @@ silenceTokenlessWarning();
 
 const REFUSED_LAUNCH_TOKEN_PART = "refused-launch-token";
 const MARKER = "zq-foreign-text-marker";
+const FAILED = `[INTERNAL_ERROR] ${HANDLER_FAILED_TEXT}`;
 
 async function callTool(server: McpServer, name: string, args: Record<string, unknown>) {
   return (await inMemoryClientFor(server)).callTool(name, args);
@@ -463,23 +464,72 @@ describe("createMcpServer — the handler net", () => {
         }
         readAnswers.push({ uri, message: (thrown as Error).message });
       }
+      let listRefusal: unknown;
+      try {
+        await invokeHandler(failing, "resources/list", {});
+      } catch (err) {
+        listRefusal = err;
+      }
       for (const answer of toolAnswers) expectAbsent(answer.text, MARKER, answer.tool);
       for (const answer of readAnswers) expectAbsent(answer.message, MARKER, answer.uri);
-      const listRefusal = await expectVaultError(
-        () => invokeHandler(failing, "resources/list", {}),
-        ErrorCode.INTERNAL_ERROR,
-      );
-      expectAbsent(listRefusal.message, MARKER, "resources/list");
-      expect(toolAnswers).toEqual(
-        tools.map((tool) => ({ tool, isError: true, text: HANDLER_FAILED_TEXT })),
-      );
-      for (const answer of readAnswers) expect(answer.message).toContain(HANDLER_FAILED_TEXT);
-      expect(listRefusal.message).toBe(HANDLER_FAILED_TEXT);
+      expectAbsent((listRefusal as Error).message, MARKER, "resources/list");
+      expect(toolAnswers).toEqual(tools.map((tool) => ({ tool, isError: true, text: FAILED })));
+      expect(readAnswers).toEqual(reads.map((uri) => ({ uri, message: FAILED })));
+      expect(listRefusal).toMatchObject({ code: -32603, message: FAILED });
     } finally {
       await lister.close();
       await client.close();
     }
   });
+
+  const CODED: Array<{ tool: string; member: keyof VaultEngine; refusal: VaultError }> = [
+    { tool: "list_secrets", member: "listSecrets", refusal: VaultError.vaultLocked() },
+    {
+      tool: "get_secret_info",
+      member: "getSecretInfo",
+      refusal: VaultError.secretNotFound("secret://my-key"),
+    },
+    {
+      tool: "use_secret",
+      member: "useSecret",
+      refusal: new VaultError(
+        ErrorCode.URL_NOT_ALLOWED,
+        "URL not in secret allowlist: https://api.example.com/v1/me",
+      ),
+    },
+    {
+      tool: "revoke_secret",
+      member: "revokeSecret",
+      refusal: VaultError.accessDenied("Token lacks permission: admin"),
+    },
+    {
+      tool: "rotate_secret",
+      member: "assertRotateAllowed",
+      refusal: new VaultError(ErrorCode.SECRET_REVOKED, "Secret secret://my-key is revoked"),
+    },
+  ];
+
+  it.each(CODED)(
+    "$tool: the engine's $refusal.code reads [<CODE>] <message>, the bracketed word the error's own code",
+    async ({ tool, member, refusal }) => {
+      const engine = mockEngine({
+        [member]: vi.fn(() => {
+          throw refusal;
+        }),
+      });
+      const client = await connectInMemoryClient(createMcpServer({ engine, allowTokenless: true }));
+      try {
+        const result = await client.callTool(tool, TOOL_ARGS[tool] ?? {});
+        const text = (result.content[0] as { text: string }).text;
+        expect(result.isError).toBe(true);
+        expect(/^\[([A-Z_]+)\] /.exec(text)?.[1]).toBe(refusal.code);
+        expect(text).toBe(`[${refusal.code}] ${refusal.message}`);
+        expect(engine[member]).toHaveBeenCalledTimes(1);
+      } finally {
+        await client.close();
+      }
+    },
+  );
 
   it("the default OAuth manager's background-flow line holds fixed words, never the error's own text", () => {
     const manager = createDefaultOAuthManager(mockEngine()) as unknown as {

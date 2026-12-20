@@ -1,5 +1,6 @@
 import {
   existsSync,
+  fchmodSync,
   linkSync,
   lstatSync,
   mkdirSync,
@@ -23,8 +24,7 @@ import type {
   PathOrFileDescriptor,
   WriteFileOptions,
 } from "node:fs";
-import { chmod, open, readFile } from "node:fs/promises";
-import type { FileHandle } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -46,6 +46,7 @@ vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return {
     ...actual,
+    fchmodSync: vi.fn(actual.fchmodSync),
     mkdirSync: vi.fn(actual.mkdirSync),
     openSync: vi.fn(actual.openSync),
     renameSync: vi.fn(actual.renameSync),
@@ -60,9 +61,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
-    chmod: vi.fn(actual.chmod),
     open: vi.fn(actual.open),
-    readFile: vi.fn(actual.readFile),
   };
 });
 
@@ -76,6 +75,10 @@ const FOREIGN_ID = "01890000-0000-7000-8000-00000000ffff";
 const MARKER = "zq-foreign-text-marker";
 const NO_KEYSTORE =
   'the session file was written with key_protection "none": no key store was found on this host';
+const FILE_LINKED =
+  "the session file has more than one link: unlinked without its overwrite; another link keeps its bytes";
+const COPY_LINKED =
+  "a temporary copy of the session file has more than one link: unlinked without its overwrite; another link keeps its bytes";
 
 const b64 = (text: string): string => Buffer.from(text).toString("base64");
 
@@ -144,6 +147,26 @@ function swapBeforeFirstOpen(swap: () => void): void {
   });
 }
 
+/** What a descriptor held open on `path` across `run` reads from the file's start, before and after it. */
+async function readAcross<T>(
+  path: string,
+  run: () => Promise<T>,
+): Promise<{ before: Buffer; after: Buffer; result: T }> {
+  const fd = actualFs.openSync(path, "r");
+  const read = (): Buffer => {
+    const bytes = Buffer.alloc(actualFs.fstatSync(fd).size);
+    actualFs.readSync(fd, bytes, 0, bytes.length, 0);
+    return bytes;
+  };
+  try {
+    const before = read();
+    const result = await run();
+    return { before, after: read(), result };
+  } finally {
+    actualFs.closeSync(fd);
+  }
+}
+
 const expiredAt = (): number => Date.now() - 1_000;
 
 const PLANT = {
@@ -198,6 +221,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.mocked(fchmodSync).mockReset();
   vi.mocked(mkdirSync).mockReset();
   vi.mocked(openSync).mockReset();
   vi.mocked(renameSync).mockReset();
@@ -206,8 +230,6 @@ afterEach(() => {
   vi.mocked(writeFileSync).mockReset();
   vi.mocked(writeSync).mockReset();
   vi.mocked(open).mockReset();
-  vi.mocked(readFile).mockReset();
-  vi.mocked(chmod).mockReset();
   vi.mocked(restrictWindowsAclToOwner).mockReset();
   rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
@@ -215,18 +237,88 @@ afterEach(() => {
 describe("eraseSession tells what it did", () => {
   it("(a) a written session is erased: overwritten in place over its length, then unlinked", async () => {
     await manager.writeSession(session());
-    const before = readFileSync(sessionPath);
-    const alias = join(tempDir, "inode-alias");
-    linkSync(sessionPath, alias);
+
+    const {
+      before,
+      after,
+      result: outcome,
+    } = await readAcross(sessionPath, () => manager.eraseSession());
+
+    expect(outcome).toBe("erased");
+    expect(existsSync(sessionPath)).toBe(false);
+    expectAbsent(after.toString("utf8"), SESSION_KEY);
+    expect(after.length).toBe(before.length);
+    expect(after.equals(before)).toBe(false);
+  });
+
+  it("a session file with a second link is unlinked without its overwrite: the link byte-identical, the path gone, the seam told once", async () => {
+    await manager.writeSession(session());
+    const link = join(tempDir, "second-link");
+    linkSync(sessionPath, link);
+    const before = readFileSync(link);
 
     const outcome = await manager.eraseSession();
 
     expect(outcome).toBe("erased");
     expect(existsSync(sessionPath)).toBe(false);
-    const after = readFileSync(alias);
+    expect(readFileSync(link).equals(before)).toBe(true);
+    expect(told).toEqual([FILE_LINKED]);
+  });
+
+  it("a session file with a second link whose unlink fails tells nothing of the link: SESSION_FILE_ERROR, the link byte-identical, and the erase that unlinks it tells once", async () => {
+    await manager.writeSession(session());
+    const link = join(tempDir, "second-link");
+    linkSync(sessionPath, link);
+    const before = readFileSync(link);
+    vi.mocked(unlinkSync).mockImplementation((path) => {
+      if (path === sessionPath) throw ioError("EACCES");
+      actualFs.unlinkSync(path);
+    });
+
+    const err = await expectVaultError(() => manager.eraseSession(), ErrorCode.SESSION_FILE_ERROR);
+    const toldAtFailure = [...told];
+    vi.mocked(unlinkSync).mockImplementation(actualFs.unlinkSync);
+    const outcome = await manager.eraseSession();
+
+    expect(err.message).toBe("Session file error: Failed to erase session: EACCES");
+    expect(toldAtFailure).toEqual([]);
+    expect(outcome).toBe("erased");
+    expect(told).toEqual([FILE_LINKED]);
+    expect(existsSync(sessionPath)).toBe(false);
+    expect(readFileSync(link).equals(before)).toBe(true);
+  });
+
+  it("the overwrite writes a 200 KiB file 64 KiB at a time from a buffer of 64 KiB, and a descriptor held across the erase reads none of its key", async () => {
+    const text = JSON.stringify(session());
+    writeFileSync(sessionPath, text.repeat(Math.ceil(204_800 / text.length)).slice(0, 204_800));
+    const pieces: [number, number, number][] = [];
+    vi.mocked(writeSync).mockImplementation(((
+      fd: number,
+      buffer: Buffer,
+      offset: number,
+      size: number,
+      position: number,
+    ) => {
+      pieces.push([buffer.length, size, position]);
+      return actualFs.writeSync(fd, buffer, offset, size, position);
+    }) as typeof writeSync);
+
+    const {
+      before,
+      after,
+      result: outcome,
+    } = await readAcross(sessionPath, () => manager.eraseSession());
+
     expectAbsent(after.toString("utf8"), SESSION_KEY);
-    expect(after.length).toBe(before.length);
-    expect(after.equals(before)).toBe(false);
+    expect(outcome).toBe("erased");
+    expect(pieces).toEqual([
+      [65_536, 65_536, 0],
+      [65_536, 65_536, 65_536],
+      [65_536, 65_536, 131_072],
+      [65_536, 8_192, 196_608],
+    ]);
+    expect(before.length).toBe(204_800);
+    expect(after.length).toBe(204_800);
   });
 
   it("(b) no file is absent", async () => {
@@ -305,11 +397,10 @@ describe("eraseSession tells what it did", () => {
     expect(outcome).toBe("erased");
   });
 
-  it("(s) the overwrite opens the file without truncating it: an alias's size at the first write is the file's length", async () => {
+  it("(s) the overwrite opens the file without truncating it: the size a descriptor held across the erase reads at the first write is the file's length", async () => {
     await manager.writeSession(session());
     const length = statSync(sessionPath).size;
-    const alias = join(tempDir, "inode-alias");
-    linkSync(sessionPath, alias);
+    const held = actualFs.openSync(sessionPath, "r");
     let atFirstWrite: number | undefined;
     vi.mocked(writeSync).mockImplementationOnce(((
       fd: number,
@@ -318,11 +409,16 @@ describe("eraseSession tells what it did", () => {
       size: number,
       position: number,
     ) => {
-      atFirstWrite = statSync(alias).size;
+      atFirstWrite = actualFs.fstatSync(held).size;
       return actualFs.writeSync(fd, buffer, offset, size, position);
     }) as typeof writeSync);
 
-    const outcome = await manager.eraseSession();
+    let outcome: string;
+    try {
+      outcome = await manager.eraseSession();
+    } finally {
+      actualFs.closeSync(held);
+    }
 
     expect(outcome).toBe("erased");
     expect(atFirstWrite).toBe(length);
@@ -430,12 +526,15 @@ describe("eraseSessionIf erases only where every condition holds", () => {
   it("(i) a live session written between the two reads is kept, byte-identical", async () => {
     PLANT.expired();
     let live: Buffer | undefined;
-    vi.mocked(readFile).mockImplementationOnce(async (handle, options) => {
-      const raw = await actualFsPromises.readFile(handle, options);
-      await (handle as FileHandle).close();
-      await managerAt(sessionPath).writeSession(session({ session_id: FOREIGN_ID }));
-      live = readFileSync(sessionPath);
-      return raw;
+    vi.mocked(open).mockImplementationOnce(async (...args: Parameters<typeof open>) => {
+      const handle = await actualFsPromises.open(...args);
+      const close = handle.close.bind(handle);
+      handle.close = async () => {
+        await close();
+        await managerAt(sessionPath).writeSession(session({ session_id: FOREIGN_ID }));
+        live = readFileSync(sessionPath);
+      };
+      return handle;
     });
 
     const outcome = await manager.eraseSessionIf({ expired: true });
@@ -465,6 +564,20 @@ describe("eraseSessionIf erases only where every condition holds", () => {
     expect(storedForm(sessionPath)).toBe(before);
     expect(told).toEqual([`keeping the session file: the session lock at ${lockPath} is held`]);
     expect(outcome).toBe("kept");
+  });
+
+  it("an expired session file with a second link is erased without its overwrite: the link byte-identical, the path gone, the seam told once", async () => {
+    PLANT.expired();
+    const link = join(tempDir, "second-link");
+    linkSync(sessionPath, link);
+    const before = readFileSync(link);
+
+    const outcome = await manager.eraseSessionIf({ expired: true });
+
+    expect(outcome).toBe("erased");
+    expect(existsSync(sessionPath)).toBe(false);
+    expect(readFileSync(link).equals(before)).toBe(true);
+    expect(told).toEqual([FILE_LINKED]);
   });
 
   it.skipIf(process.platform === "win32")(
@@ -651,18 +764,56 @@ describe("a write's leftover temporary copy", () => {
       await manager.writeSession(session({ expires_at: Date.now() + 5_000 }));
       const copy = join(tempDir, ".session.json.tmp.999.0");
       writeFileSync(copy, JSON.stringify(session()));
-      const before = readFileSync(copy);
-      const alias = join(tempDir, "copy-alias");
-      linkSync(copy, alias);
 
-      await operation(manager);
+      const { before, after } = await readAcross(copy, () => operation(manager));
 
       expect(existsSync(copy)).toBe(false);
-      const after = readFileSync(alias);
       expectAbsent(after.toString("utf8"), SESSION_KEY);
       expect(after.length).toBe(before.length);
     },
   );
+
+  it.each(OPERATIONS)(
+    "with a second link is unlinked without its overwrite after %s takes the session lock: the link byte-identical, the seam told once",
+    async (_, operation) => {
+      await manager.writeSession(session({ expires_at: Date.now() + 5_000 }));
+      const copy = join(tempDir, ".session.json.tmp.999.0");
+      writeFileSync(copy, JSON.stringify(session()));
+      const link = join(tempDir, "copy-link");
+      linkSync(copy, link);
+      const before = readFileSync(link);
+
+      await operation(manager);
+
+      expect(existsSync(copy)).toBe(false);
+      expect(readFileSync(link).equals(before)).toBe(true);
+      expect(told).toEqual([COPY_LINKED]);
+    },
+  );
+
+  it("with a second link whose unlink fails is not told by that sweep, and the sweep that unlinks it tells once: the link byte-identical", async () => {
+    const copy = join(tempDir, ".session.json.tmp.999.0");
+    writeFileSync(copy, JSON.stringify(session()));
+    const link = join(tempDir, "copy-link");
+    linkSync(copy, link);
+    const before = readFileSync(link);
+    vi.mocked(unlinkSync).mockImplementation((path) => {
+      if (path === copy) throw ioError("EBUSY");
+      actualFs.unlinkSync(path);
+    });
+
+    await manager.writeSession(session());
+    const toldAtFailure = [...told];
+    const stayed = existsSync(copy);
+    vi.mocked(unlinkSync).mockImplementation(actualFs.unlinkSync);
+    await manager.writeSession(session());
+
+    expect(toldAtFailure).toEqual([]);
+    expect(stayed).toBe(true);
+    expect(told).toEqual([COPY_LINKED]);
+    expect(existsSync(copy)).toBe(false);
+    expect(readFileSync(link).equals(before)).toBe(true);
+  });
 
   it.each(OPERATIONS)(
     "(m) of another session path in the same directory stays through %s of this path, which takes its own",
@@ -717,14 +868,10 @@ describe("a write's leftover temporary copy", () => {
     async (_, erase) => {
       const copy = join(tempDir, ".session.json.tmp.999.0");
       writeFileSync(copy, JSON.stringify(session()));
-      const before = readFileSync(copy);
-      const alias = join(tempDir, "copy-alias");
-      linkSync(copy, alias);
 
-      const outcome = await erase(manager);
+      const { before, after, result: outcome } = await readAcross(copy, () => erase(manager));
 
       expect(existsSync(copy)).toBe(false);
-      const after = readFileSync(alias);
       expectAbsent(after.toString("utf8"), SESSION_KEY);
       expect(after.length).toBe(before.length);
       expect(outcome).toBe("absent");
@@ -834,8 +981,10 @@ describe("(l) a warning callback that throws fails nothing", () => {
     });
   });
 
-  it("the chmod repair's warning (POSIX branch): the write stands", async () => {
-    vi.mocked(chmod).mockRejectedValueOnce(ioError("EPERM"));
+  it("the fchmod's warning (POSIX branch): the write stands", async () => {
+    vi.mocked(fchmodSync).mockImplementationOnce(() => {
+      throw ioError("EPERM");
+    });
     const platform = process.platform;
     Object.defineProperty(process, "platform", { value: "linux", configurable: true });
     try {

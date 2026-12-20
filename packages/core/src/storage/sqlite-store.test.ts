@@ -6,6 +6,7 @@ import type { AccessPolicy, AuditEvent, Secret } from "@harpoc/shared";
 import { AuditEventType, ErrorCode, SecretStatus, SecretType } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import type {
+  AuditFilter,
   CertificateRow,
   ConnectionConfigRow,
   InjectionPolicyRow,
@@ -566,6 +567,70 @@ describe("audit_log", () => {
 
     expect(store.queryAuditLog({ since: 1500, until: 2500 }).length).toBe(1);
   });
+
+  const REFUSED_TIMES: Array<[string, unknown]> = [
+    ["NaN", NaN],
+    ["an empty string", ""],
+    ["false", false],
+    ["true", true],
+    ["a padded digit string", " 1500 "],
+    ["a signed digit string", "+1500"],
+    ["a text in exponent form", "1e3"],
+    ["a negative number's text", "-5"],
+    ["a fraction's text", "1000.5"],
+    ["a date text", "2026-12-01"],
+    ["a Buffer", Buffer.from("1")],
+    ["a Date", new Date(1500)],
+    ["a Number object", Object(1500)],
+    ["an array of one number", [1500]],
+    ["an array of two numbers", [1500, 2500]],
+    ["an object", {}],
+    ["a bigint above 64 bits", 2n ** 63n],
+    ["a bigint below 64 bits", -(2n ** 63n) - 1n],
+  ];
+
+  it.each(
+    (["since", "until"] as const).flatMap((field) =>
+      REFUSED_TIMES.map(([kind, value]) => [field, kind, value] as const),
+    ),
+  )(
+    "%s as %s is refused INVALID_INPUT by the listing and the count, before a statement is prepared",
+    async (field, _kind, value) => {
+      store.insertAuditEvent(
+        {
+          timestamp: 2000,
+          event_type: AuditEventType.SECRET_USE,
+          secret_id: null,
+          principal_type: null,
+          principal_id: null,
+          detail_encrypted: null,
+          detail_iv: null,
+          detail_tag: null,
+          ip_address: null,
+          session_id: null,
+          success: true,
+        },
+        LINK,
+      );
+      const prepare = vi.spyOn(store.db, "prepare");
+      const filter = { [field]: value } as AuditFilter;
+
+      const listing = await expectVaultError(
+        () => store.queryAuditLog(filter),
+        ErrorCode.INVALID_INPUT,
+      );
+      const count = await expectVaultError(
+        () => store.countAuditLog(filter),
+        ErrorCode.INVALID_INPUT,
+      );
+
+      expect(listing.message).toBe(
+        `${field} must be a number other than NaN, a string of decimal digits or a bigint within 64 bits`,
+      );
+      expect(count.message).toBe(listing.message);
+      expect(prepare).toHaveBeenCalledTimes(0);
+    },
+  );
 
   it("respects limit", () => {
     for (let i = 0; i < 5; i++) {

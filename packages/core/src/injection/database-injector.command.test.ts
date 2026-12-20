@@ -293,48 +293,77 @@ describe("DatabaseInjector — an unparsed caller's redis action is judged befor
   }
 
   it.each(NON_ARRAY_REDIS_COMMANDS)(
-    "a redis command that is %s: INVALID_DATABASE_CONFIG 'command must be a string array for redis', one failed row { context, engine, database, error } without host or port, no validateHostPort call, no adapter call",
+    "a redis command that is %s: INVALID_DATABASE_CONFIG 'command must be a string array for redis', one failed row { context, engine, database, host, port, error }, no validateHostPort call, no adapter call",
     async (_label, value) => {
       await expectRefusedBeforeLookup(
         { command: value as DatabaseAction["command"] },
         "command must be a string array for redis",
-        { context: "database", engine: "redis", database: "0", error: "INVALID_DATABASE_CONFIG" },
+        {
+          context: "database",
+          engine: "redis",
+          database: "0",
+          host: "8.8.8.8",
+          port: 6379,
+          error: "INVALID_DATABASE_CONFIG",
+        },
       );
     },
   );
 
   it.each(NON_INDEX_REDIS_DATABASES)(
-    "a redis database of '%s': INVALID_DATABASE_CONFIG 'database must be a non-negative integer index for redis', one failed row { context, engine, database, error } without host or port, no validateHostPort call, no adapter call",
+    "a redis database of '%s': INVALID_DATABASE_CONFIG 'database must be a non-negative integer index for redis', one failed row { context, engine, database, host, port, error }, no validateHostPort call, no adapter call",
     async (value) => {
       await expectRefusedBeforeLookup(
         { database: value },
         "database must be a non-negative integer index for redis",
-        { context: "database", engine: "redis", database: value, error: "INVALID_DATABASE_CONFIG" },
+        {
+          context: "database",
+          engine: "redis",
+          database: value,
+          host: "8.8.8.8",
+          port: 6379,
+          error: "INVALID_DATABASE_CONFIG",
+        },
       );
     },
   );
 
-  it("two faults, a redis command that is a string and a database with a slash: 'command must be a string array for redis' wins, INVALID_DATABASE_CONFIG, one failed row { context, engine, error } without database, host or port, no validateHostPort call, no adapter call", async () => {
+  it("two faults, a redis command that is a string and a database with a slash: 'command must be a string array for redis' wins, INVALID_DATABASE_CONFIG, one failed row { context, engine, host, port, error } without database, no validateHostPort call, no adapter call", async () => {
     await expectRefusedBeforeLookup(
       { command: "PING" as unknown as string[], database: "a/b" },
       "command must be a string array for redis",
-      { context: "database", engine: "redis", error: "INVALID_DATABASE_CONFIG" },
+      {
+        context: "database",
+        engine: "redis",
+        host: "8.8.8.8",
+        port: 6379,
+        error: "INVALID_DATABASE_CONFIG",
+      },
     );
   });
 
-  it("a redis database with a slash, which the index check would refuse too: 'Invalid database name' wins, INVALID_DATABASE_CONFIG, one failed row { context, engine, error } without database, host or port, no validateHostPort call, no adapter call", async () => {
+  it("a redis database with a slash, which the index check would refuse too: 'Invalid database name' wins, INVALID_DATABASE_CONFIG, one failed row { context, engine, host, port, error } without database, no validateHostPort call, no adapter call", async () => {
     await expectRefusedBeforeLookup({ database: "a/b" }, "Invalid database name", {
       context: "database",
       engine: "redis",
+      host: "8.8.8.8",
+      port: 6379,
       error: "INVALID_DATABASE_CONFIG",
     });
   });
 
-  it("two faults, a redis database of 'app' and a timeout_ms of 0: 'database must be a non-negative integer index for redis' wins, INVALID_DATABASE_CONFIG, one failed row { context, engine, database, error } without host or port, no validateHostPort call, no adapter call", async () => {
+  it("two faults, a redis database of 'app' and a timeout_ms of 0: 'database must be a non-negative integer index for redis' wins, INVALID_DATABASE_CONFIG, one failed row { context, engine, database, host, port, error }, no validateHostPort call, no adapter call", async () => {
     await expectRefusedBeforeLookup(
       { database: "app", timeout_ms: 0 },
       "database must be a non-negative integer index for redis",
-      { context: "database", engine: "redis", database: "app", error: "INVALID_DATABASE_CONFIG" },
+      {
+        context: "database",
+        engine: "redis",
+        database: "app",
+        host: "8.8.8.8",
+        port: 6379,
+        error: "INVALID_DATABASE_CONFIG",
+      },
     );
   });
 
@@ -507,12 +536,14 @@ describe("DatabaseInjector mongodb dispatch wiring", () => {
         context: "database",
         engine: "mongodb",
         database: "app_db",
+        host: "8.8.8.8",
+        port: 27017,
         error: "INVALID_DATABASE_CONFIG",
       });
     },
   );
 
-  it("two faults, a mongodb command that is a string and a database with a slash: 'command must be a document for mongodb' wins, INVALID_DATABASE_CONFIG, one failed row { context, engine, error } without database, host or port, no validateHostPort call, no client", async () => {
+  it("two faults, a mongodb command that is a string and a database with a slash: 'command must be a document for mongodb' wins, INVALID_DATABASE_CONFIG, one failed row { context, engine, host, port, error } without database, no validateHostPort call, no client", async () => {
     vi.mocked(validateHostPort).mockClear();
     const log = vi.fn();
     const inj = new DatabaseInjector({ log } as unknown as AuditLogger);
@@ -536,6 +567,8 @@ describe("DatabaseInjector mongodb dispatch wiring", () => {
     expect(row.detail).toStrictEqual({
       context: "database",
       engine: "mongodb",
+      host: "8.8.8.8",
+      port: 27017,
       error: "INVALID_DATABASE_CONFIG",
     });
   });

@@ -1,12 +1,4 @@
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { MakeDirectoryOptions, PathLike } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -71,6 +63,8 @@ afterEach(() => {
 
 const FLAG_AS_PATH =
   "--vault-dir: a flag, not a path (give a path that starts with a dash as ./-name)";
+const LEADING_WHITE_SPACE =
+  "--vault-dir: a path that begins with white space (give such a directory by its absolute path)";
 const LOCK_DIR_FAILURE = "zq-foreign-lock-dir-failure";
 
 function lockDirAttempts(sessionPath: string): number {
@@ -109,6 +103,22 @@ describe("resolveVaultDir", () => {
 
   it("accepts a dash-led path written as ./-name", () => {
     expect(resolveVaultDir("./-vault")).toBe("./-vault");
+  });
+
+  it.each([
+    ["a space", " x"],
+    ["a tab", "\tx"],
+    ["a no-break space", "\u00a0x"],
+  ])(
+    "refuses a --vault-dir that begins with white space (%s) as INVALID_INPUT",
+    async (_, value) => {
+      const err = await expectVaultError(() => resolveVaultDir(value), ErrorCode.INVALID_INPUT);
+      expect(err.message).toBe(LEADING_WHITE_SPACE);
+    },
+  );
+
+  it("takes a --vault-dir that ends with white space as given", () => {
+    expect(resolveVaultDir("x ")).toBe("x ");
   });
 
   it("falls back to the home vault with no flag and no .harpoc in the working directory", () => {
@@ -193,26 +203,18 @@ describe("refuseEmptyVaultDir (the root preAction hook)", () => {
     expect(spies.exitSpy.mock.calls).toEqual([[1]]);
     expect(spies.errorSpy.mock.calls).toEqual([[`Error: [INVALID_INPUT] ${FLAG_AS_PATH}`]]);
   });
+
+  it('refuses `lock --vault-dir " x"` with the INVALID_INPUT line and exit 1', async () => {
+    await expect(run(["--vault-dir", " x", "lock"])).rejects.toThrow("process.exit");
+    expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+    expect(spies.errorSpy.mock.calls).toEqual([[`Error: [INVALID_INPUT] ${LEADING_WHITE_SPACE}`]]);
+  });
 });
 
 describe("vaultDirEntries", () => {
-  it("counts a dangling link at the session path as a session file: lstat, the link not followed", () => {
-    // A junction needs no privilege on win32; elsewhere the type is ignored and a symlink is made.
-    symlinkSync(join(tempDir, "gone"), join(tempDir, SESSION_FILE_NAME), "junction");
-    expect(vaultDirEntries(tempDir)).toEqual({
-      sessionFile: true,
-      regularFile: false,
-      database: false,
-    });
-  });
-
   it("answers a regular file at the session path as one", () => {
     writeFileSync(join(tempDir, SESSION_FILE_NAME), "");
-    expect(vaultDirEntries(tempDir)).toEqual({
-      sessionFile: true,
-      regularFile: true,
-      database: false,
-    });
+    expect(vaultDirEntries(tempDir)).toEqual({ regularFile: true, database: false });
   });
 
   it.skipIf(process.platform === "win32")(
@@ -220,11 +222,7 @@ describe("vaultDirEntries", () => {
     () => {
       const file = join(tempDir, "not-a-directory");
       writeFileSync(file, "");
-      expect(vaultDirEntries(file)).toEqual({
-        sessionFile: false,
-        regularFile: false,
-        database: false,
-      });
+      expect(vaultDirEntries(file)).toEqual({ regularFile: false, database: false });
     },
   );
 });

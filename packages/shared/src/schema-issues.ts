@@ -11,16 +11,25 @@
  * string. `unrecognized_keys` deliberately keeps zod's wording (`Unrecognized
  * key: "url"`): the key names are the schema's own vocabulary and that exact
  * sentence is pinned on the REST and MCP wires.
+ *
+ * The parameter is structural, a `ZodError` among what it takes, so that
+ * `@harpoc/oauth-proxy`'s exported `formatIssues` hands it a caller's plain
+ * issue objects.
  */
 
-import type { ZodError } from "zod";
-
 /** Every issue of a zod refusal, rendered value-free where the value is the caller's. */
-export function renderSchemaIssues(error: ZodError): string {
+export function renderSchemaIssues(error: {
+  readonly issues: readonly {
+    readonly path: readonly PropertyKey[];
+    readonly message: string;
+    readonly code?: string;
+    readonly values?: readonly unknown[];
+  }[];
+}): string {
   return error.issues
     .map((issue) => {
       const path = issue.path.map(String).join(".") || "<root>";
-      return issue.code === "invalid_value"
+      return issue.code === "invalid_value" && issue.values !== undefined
         ? `${path}: must be one of ${issue.values.map(String).join(", ")}`
         : `${path}: ${issue.message}`;
     })

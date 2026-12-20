@@ -462,55 +462,102 @@ describe.skipIf(GIT === null)(
       writeFileSync(join(gitDir, "commondir"), `${file}\n`);
     }
 
+    /** A linked work tree of a fresh clone of `bare` at `<root>/linked`, its git directory `<root>/wt/.git/worktrees/linked`. */
+    function linkedWorkTree(bare: string): { linked: string; linkedGitDir: string; main: string } {
+      const wt = join(root, "wt");
+      git(root, "clone", "-q", bare, wt);
+      git(wt, "checkout", "-q", "--detach");
+      const linked = join(root, "linked");
+      git(wt, "worktree", "add", "-q", linked, "main");
+      return {
+        linked,
+        linkedGitDir: join(wt, ".git", "worktrees", "linked"),
+        main: join(wt, ".git"),
+      };
+    }
+
     it.each(TREE_OPERATIONS)(
-      "a commondir that names a regular file ends at git's first probe: a %s in a linked work tree whose git directory's commondir names one, git exiting 128",
+      "a commondir that names a regular file is refused before git runs: a %s in a linked work tree whose git directory's commondir names one",
       async (operation) => {
         const { name, bare } = remote();
-        const wt = join(root, "wt");
-        git(root, "clone", "-q", bare, wt);
-        git(wt, "checkout", "-q", "--detach");
-        const linked = join(root, "linked");
-        git(wt, "worktree", "add", "-q", linked, "main");
-        commondirNamingAFile(join(wt, ".git", "worktrees", "linked"));
+        const { linked, linkedGitDir } = linkedWorkTree(bare);
+        commondirNamingAFile(linkedGitDir);
         const requests = server.requests.length;
         const err = await expectVaultError(
           () => serve(operation, name, linked),
-          ErrorCode.GIT_OPERATION_FAILED,
+          ErrorCode.INVALID_GIT_CONFIG,
         );
-        expect(err.message).toBe(UNRESOLVED);
-        expect(log.mock.calls).toEqual([[failedRow(operation, "GIT_OPERATION_FAILED")]]);
-        expect(spawnMock.mock.settledResults).toEqual([
-          { type: "fulfilled", value: expect.objectContaining({ exit_code: 128 }) },
-        ]);
+        expect(err.message).toBe(NOT_SERVED);
+        expect(log.mock.calls).toEqual([[failedRow(operation, "INVALID_GIT_CONFIG")]]);
+        expect(spawnMock).toHaveBeenCalledTimes(0);
         expect(server.requests.length).toBe(requests);
       },
     );
 
     it.each(TREE_OPERATIONS)(
-      "a commondir that names a regular file is refused by the vault's equality: a %s in a .git directory inside another repository whose commondir names one, git answering the enclosing repository",
+      "a commondir that names a regular file is refused before git runs: a %s in a .git directory inside another repository whose commondir names one",
       async (operation) => {
         const { name, bare } = remote();
         const wt = join(root, "wt");
         git(root, "clone", "-q", bare, wt);
         const inner = join(wt, "inner");
         commondirNamingAFile(gitDirectoryAt(join(inner, ".git")));
-        const enclosing = printed(join(wt, ".git"));
         const requests = server.requests.length;
         const err = await expectVaultError(
           () => serve(operation, name, inner),
-          ErrorCode.GIT_OPERATION_FAILED,
+          ErrorCode.INVALID_GIT_CONFIG,
         );
-        expect(err.message).toBe(UNRESOLVED);
-        expect(log.mock.calls).toEqual([[failedRow(operation, "GIT_OPERATION_FAILED")]]);
-        expect(spawnMock.mock.settledResults).toEqual([
-          {
-            type: "fulfilled",
-            value: expect.objectContaining({
-              exit_code: 0,
-              stdout: expect.stringContaining(`\n${enclosing}\n${enclosing}\nfalse\n`),
-            }),
-          },
-        ]);
+        expect(err.message).toBe(NOT_SERVED);
+        expect(log.mock.calls).toEqual([[failedRow(operation, "INVALID_GIT_CONFIG")]]);
+        expect(spawnMock).toHaveBeenCalledTimes(0);
+        expect(server.requests.length).toBe(requests);
+      },
+    );
+
+    it.each(TREE_OPERATIONS)(
+      "in a daemon a commondir that names a regular file is answered as not served, not as changeable by another account: a %s in a linked work tree",
+      async (operation) => {
+        const { name, bare } = remote();
+        const { linked, linkedGitDir } = linkedWorkTree(bare);
+        commondirNamingAFile(linkedGitDir);
+        const requests = server.requests.length;
+        const err = await expectVaultError(
+          () => serve(operation, name, linked, { protectedDirs: [], protectedFiles: [] }),
+          ErrorCode.INVALID_GIT_CONFIG,
+        );
+        expect(err.message).toBe(NOT_SERVED);
+        expect(log.mock.calls).toEqual([[failedRow(operation, "INVALID_GIT_CONFIG")]]);
+        expect(spawnMock).toHaveBeenCalledTimes(0);
+        expect(server.requests.length).toBe(requests);
+      },
+    );
+
+    /** The operation, the label of a spelling of a drive path led by separators, and that spelling. */
+    const LED_COMMONDIRS = TREE_OPERATIONS.flatMap((operation) => [
+      [operation, "\\\\?\\<the path>", (path: string) => `\\\\?\\${path}`] as const,
+      [
+        operation,
+        "\\\\localhost\\<drive>$\\<the path>",
+        (path: string) => `\\\\localhost\\${path.charAt(0)}$${path.slice(2)}`,
+      ] as const,
+    ]);
+
+    it.runIf(WIN32).each(LED_COMMONDIRS)(
+      "a commondir led by a separator is refused before git runs: a %s in a linked work tree whose commondir names the common directory as %s (win32 alone)",
+      async (operation, _label, spell) => {
+        const { name, bare } = remote();
+        const { linked, linkedGitDir, main } = linkedWorkTree(bare);
+        git(linked, "config", "remote.origin.url", url(name));
+        writeFileSync(join(linkedGitDir, "commondir"), `${spell(main)}\n`);
+        const requests = server.requests.length;
+        const err = await expectVaultError(
+          () => serve(operation, name, linked),
+          ErrorCode.INVALID_GIT_CONFIG,
+        );
+        expect(err.message).toBe(NOT_SERVED);
+        expect(log.mock.calls).toEqual([[failedRow(operation, "INVALID_GIT_CONFIG")]]);
+        expect(spawnMock).toHaveBeenCalledTimes(0);
+        expect(readVersion).toHaveBeenCalledTimes(1);
         expect(server.requests.length).toBe(requests);
       },
     );

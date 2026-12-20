@@ -2,17 +2,28 @@ import { createServer } from "node:http";
 import type { Server } from "node:http";
 import { createServer as createTcpServer } from "node:net";
 import type { AddressInfo, Socket } from "node:net";
-import { ErrorCode, MAX_HTTP_RESPONSE_BYTES } from "@harpoc/shared";
-import type { ResponseMode } from "@harpoc/shared";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { ErrorCode, MAX_HTTP_RESPONSE_BYTES, readBodyCapped } from "@harpoc/shared";
+import type { CappedBodyRead, ResponseMode } from "@harpoc/shared";
+import type { MockInstance } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuditLogger } from "../audit/audit-logger.js";
+import { handedOut, resetHandedOut } from "../__fixtures__/plaintext-recorder.js";
 import { HttpInjector, applyInjectionConfig } from "./http-injector.js";
 import { validateUrl } from "./url-validator.js";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { allZero, copiesOf, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("./url-validator.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./url-validator.js")>();
   return { ...actual, validateUrl: vi.fn(actual.validateUrl) };
+});
+
+vi.mock("../crypto/plaintext.js", async (importOriginal) =>
+  (await import("../__fixtures__/plaintext-recorder.js")).plaintextRecorder(importOriginal),
+);
+
+vi.mock("@harpoc/shared", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@harpoc/shared")>();
+  return { ...actual, readBodyCapped: vi.fn(actual.readBodyCapped) };
 });
 
 let server: Server;
@@ -35,6 +46,8 @@ const VAL_TOKEN = "val";
 const REDIRECT_TOKEN = "token";
 const SHAPE_TOKEN = "shape-tok";
 const BASIC_CREDENTIAL = "user:pass";
+const BASIC_HEADER = `Basic ${Buffer.from(BASIC_CREDENTIAL).toString("base64")}`;
+const VIEW_TOKEN = "zq-view-decoded-token";
 const REFUSAL_CREDENTIAL = "sk-live-refusal-9f3a2b7c1d4e5f60";
 const STRIP_CREDENTIAL = "sk-live-strip-4c8e1a90fb27d635";
 const CAP_TOKEN = "cap-tok";
@@ -53,6 +66,10 @@ const LATE_BODY_END_MS = 10_000;
 // starts from an empty log — no row may be load-bearing across cases.
 beforeEach(() => {
   rows.length = 0;
+});
+
+afterEach(() => {
+  resetHandedOut();
 });
 
 /** Listen on a loopback port whose decimal digits do not hold `digits`. */
@@ -394,6 +411,111 @@ describe("HttpInjector", () => {
       const body = JSON.parse(response.body ?? "{}") as Record<string, string>;
       expect(body.authorization).toBe(`Basic ${Buffer.from(BASIC_CREDENTIAL).toString("base64")}`);
     });
+
+    it.each([
+      { hex: "753afffe61", header: "Basic dTrvv73vv71h" },
+      { hex: "613aeda08062", header: "Basic YTrvv73vv73vv71i" },
+    ])(
+      "encodes the pair of a value that is no UTF-8 from its decoded text, as sent today: $hex reaches the wire as $header",
+      async ({ hex, header }) => {
+        const response = await injector.executeWithSecret(
+          { method: "GET", url: `${baseUrl}/echo`, responseMode: "full" },
+          new Uint8Array(Buffer.from(hex, "hex")),
+          { type: "basic_auth" },
+        );
+
+        const body = JSON.parse(response.body ?? "{}") as Record<string, string>;
+        expect(body.authorization).toBe(header);
+      },
+    );
+  });
+
+  describe("the value's text is read through a view and encoded into buffers of the injector's own", () => {
+    let from: MockInstance<typeof Buffer.from>;
+
+    beforeEach(() => {
+      resetHandedOut();
+      vi.mocked(readBodyCapped).mockClear();
+      from = vi.spyOn(Buffer, "from");
+    });
+
+    afterEach(() => {
+      from.mockRestore();
+    });
+
+    it("a use that succeeds: no Buffer.from took the value", async () => {
+      const value = new TextEncoder().encode(VIEW_TOKEN);
+
+      const response = await injector.executeWithSecret(
+        { method: "GET", url: `${baseUrl}/echo` },
+        value,
+        { type: "bearer" },
+      );
+
+      expect(response.status).toBe(200);
+      expect(copiesOf(from, value)).toHaveLength(0);
+    });
+
+    it("a use whose error is passed on: no Buffer.from took the value", async () => {
+      const value = new TextEncoder().encode(VIEW_TOKEN);
+
+      await expectVaultError(
+        () =>
+          injector.executeWithSecret({ method: "GET", url: `${baseUrl}/echo` }, value, {
+            type: "header",
+            header_name: "__proto__",
+          }),
+        ErrorCode.INVALID_INJECTION_CONFIG,
+      );
+
+      expect(copiesOf(from, value)).toHaveLength(0);
+    });
+
+    it("a basic_auth pair is encoded into one buffer of its own, zero once the call settles, and no Buffer.from took the pair", async () => {
+      const response = await injector.executeWithSecret(
+        { method: "GET", url: `${baseUrl}/echo`, responseMode: "full" },
+        new TextEncoder().encode(BASIC_CREDENTIAL),
+        { type: "basic_auth" },
+      );
+
+      const body = JSON.parse(response.body ?? "{}") as Record<string, string>;
+      expect(body.authorization).toBe(BASIC_HEADER);
+      const handed = handedOut();
+      expect(handed).toHaveLength(1);
+      expect(handed.map((bytes) => bytes.length)).toEqual([BASIC_CREDENTIAL.length]);
+      expect(allZero(handed[0] as Buffer)).toBe(true);
+      expect(from.mock.calls.filter((args) => args[0] === BASIC_CREDENTIAL)).toHaveLength(0);
+    });
+
+    it("the answer's assembled bytes are zero once its text is decoded", async () => {
+      const response = await injector.executeWithSecret(
+        { method: "GET", url: `${baseUrl}/echo`, responseMode: "full" },
+        new TextEncoder().encode(VIEW_TOKEN),
+        { type: "bearer" },
+      );
+
+      expect(response.body).toContain(VIEW_TOKEN);
+      const reads = vi.mocked(readBodyCapped).mock.results;
+      expect(reads).toHaveLength(1);
+      const read = (await reads[0]?.value) as CappedBodyRead;
+      expect(read.ok).toBe(true);
+      const bytes = (read as { bytes: Uint8Array }).bytes;
+      expect(bytes.length).toBe(Buffer.byteLength(response.body ?? ""));
+      expect(allZero(bytes)).toBe(true);
+    });
+
+    it("the answer's body is read under zeroChunks, so each chunk undici handed is zeroed once copied", async () => {
+      const response = await injector.executeWithSecret(
+        { method: "GET", url: `${baseUrl}/echo`, responseMode: "full" },
+        new TextEncoder().encode(VIEW_TOKEN),
+        { type: "bearer" },
+      );
+
+      expect(response.status).toBe(200);
+      expect(vi.mocked(readBodyCapped).mock.calls.map((args) => args[2])).toEqual([
+        { zeroChunks: true },
+      ]);
+    });
   });
 
   describe("timeout handling", () => {
@@ -458,22 +580,27 @@ describe("HttpInjector", () => {
       }
     });
 
-    it("a 3xx without a Location whose body outlasts timeout_ms settles at the deadline without its body", async () => {
+    it("a 3xx without a Location whose body outlasts timeout_ms settles at the deadline: TIMEOUT beside its status, no body, one failed row with the status", async () => {
       const started = performance.now();
-      const response = await injector.executeWithSecret(
+      const response = await new HttpInjector(logger).executeWithSecret(
         { method: "GET", url: `${baseUrl}/redirect-late-body-bare`, timeoutMs: 1_000 },
         new Uint8Array(Buffer.from(VAL_TOKEN)),
         { type: "bearer" },
       );
       const elapsed = performance.now() - started;
       expect(response.status).toBe(302);
+      expect(response.error).toBe(ErrorCode.TIMEOUT);
       expect(elapsed).toBeLessThan(5_000);
-      expect(response.body).toBeUndefined();
+      expect("body" in response).toBe(false);
+      expect(rows.at(-1)).toMatchObject({
+        success: false,
+        detail: { status: 302, error: ErrorCode.TIMEOUT },
+      });
     });
 
-    it("a 3xx under the none redirect policy whose body outlasts timeout_ms settles at the deadline without its body", async () => {
+    it("a 3xx under the none redirect policy whose body outlasts timeout_ms settles at the deadline: TIMEOUT beside its status, no body, one failed row with the status", async () => {
       const started = performance.now();
-      const response = await injector.executeWithSecret(
+      const response = await new HttpInjector(logger).executeWithSecret(
         { method: "GET", url: `${baseUrl}/redirect-late-body`, timeoutMs: 1_000 },
         new Uint8Array(Buffer.from(VAL_TOKEN)),
         { type: "bearer" },
@@ -481,8 +608,13 @@ describe("HttpInjector", () => {
       );
       const elapsed = performance.now() - started;
       expect(response.status).toBe(302);
+      expect(response.error).toBe(ErrorCode.TIMEOUT);
       expect(elapsed).toBeLessThan(5_000);
-      expect(response.body).toBeUndefined();
+      expect("body" in response).toBe(false);
+      expect(rows.at(-1)).toMatchObject({
+        success: false,
+        detail: { status: 302, error: ErrorCode.TIMEOUT },
+      });
     });
   });
 
@@ -1235,40 +1367,41 @@ describe("HttpInjector", () => {
   });
 
   describe("response byte cap", () => {
-    it("refuses a streamed body one byte past the cap, audits it, and returns no body", async () => {
+    it("answers a streamed body one byte past the cap RESPONSE_TOO_LARGE beside its status, audits it failed with the status, and returns no body", async () => {
       const capped = new HttpInjector(logger);
-      const err = await rejectionOf(
-        capped.executeWithSecret(
-          { method: "GET", url: `${baseUrl}/big?bytes=${MAX_HTTP_RESPONSE_BYTES + 1}` },
-          new Uint8Array(Buffer.from(CAP_TOKEN)),
-          { type: "bearer" },
-          "any",
-          "secret-1",
-        ),
+      const response = await capped.executeWithSecret(
+        { method: "GET", url: `${baseUrl}/big?bytes=${MAX_HTTP_RESPONSE_BYTES + 1}` },
+        new Uint8Array(Buffer.from(CAP_TOKEN)),
+        { type: "bearer" },
+        "any",
+        "secret-1",
       );
-      expect((err as { code?: string }).code).toBe(ErrorCode.RESPONSE_TOO_LARGE);
-      expect(err.message).toBe(
-        `Response body from ${baseUrl}/big?bytes=${MAX_HTTP_RESPONSE_BYTES + 1} exceeds the ${MAX_HTTP_RESPONSE_BYTES}-byte limit`,
-      );
-      const last = rows.at(-1) as { detail: { error?: string }; success?: boolean };
+      expect(response.status).toBe(200);
+      expect(response.error).toBe(ErrorCode.RESPONSE_TOO_LARGE);
+      expect("body" in response).toBe(false);
+      const last = rows.at(-1) as {
+        detail: { error?: string; status?: number };
+        success?: boolean;
+      };
       expect(last.success).toBe(false);
+      expect(last.detail.status).toBe(200);
       expect(last.detail.error).toBe(ErrorCode.RESPONSE_TOO_LARGE);
     });
 
     // The body is 100 bytes — well inside the cap — so only the declared
     // Content-Length can refuse it: the case reds the moment the pre-check goes.
-    it("refuses a declared Content-Length past the cap without reading the body", async () => {
-      const err = await rejectionOf(
-        injector.executeWithSecret(
-          {
-            method: "GET",
-            url: `${baseUrl}/big?bytes=100&declared=${MAX_HTTP_RESPONSE_BYTES + 1}`,
-          },
-          new Uint8Array(Buffer.from(CAP_TOKEN)),
-          { type: "bearer" },
-        ),
+    it("answers a declared Content-Length past the cap RESPONSE_TOO_LARGE beside its status without reading the body", async () => {
+      const response = await injector.executeWithSecret(
+        {
+          method: "GET",
+          url: `${baseUrl}/big?bytes=100&declared=${MAX_HTTP_RESPONSE_BYTES + 1}`,
+        },
+        new Uint8Array(Buffer.from(CAP_TOKEN)),
+        { type: "bearer" },
       );
-      expect((err as { code?: string }).code).toBe(ErrorCode.RESPONSE_TOO_LARGE);
+      expect(response.status).toBe(200);
+      expect(response.error).toBe(ErrorCode.RESPONSE_TOO_LARGE);
+      expect("body" in response).toBe(false);
     });
 
     it("returns a body sitting exactly on the cap", async () => {

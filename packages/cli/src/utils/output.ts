@@ -1,7 +1,11 @@
 import { ErrorCode, VaultError, failureText } from "@harpoc/shared";
+import { escapeForTerminal, jsonTextForTerminal } from "./terminal-escape.js";
+
+/** The escape of a text printer's line: a line feed as `\n`, a backslash single, so a path reads as typed. */
+const ONE_LINE = { lineFeed: "escape", backslash: "keep" } as const;
 
 /**
- * Print a table of objects to stdout.
+ * Print a table of objects to stdout, each cell through `escapeForTerminal` (`ONE_LINE`).
  */
 export function printTable(rows: Record<string, unknown>[]): void {
   if (rows.length === 0) {
@@ -13,13 +17,10 @@ export function printTable(rows: Record<string, unknown>[]): void {
   if (!firstRow) return;
 
   const keys = Object.keys(firstRow);
-  const widths = keys.map((key) => {
-    const maxValueLen = rows.reduce((max, row) => {
-      const val = formatCell(row[key]);
-      return Math.max(max, val.length);
-    }, 0);
-    return Math.max(key.length, maxValueLen);
-  });
+  const cells = rows.map((row) => keys.map((key) => formatCell(row[key])));
+  const widths = keys.map((key, i) =>
+    cells.reduce((max, line) => Math.max(max, (line[i] ?? "").length), key.length),
+  );
 
   // Header
   const header = keys.map((key, i) => key.padEnd(widths[i] ?? 0)).join("  ");
@@ -28,21 +29,22 @@ export function printTable(rows: Record<string, unknown>[]): void {
   console.log(separator);
 
   // Rows
-  for (const row of rows) {
-    const line = keys.map((key, i) => formatCell(row[key]).padEnd(widths[i] ?? 0)).join("  ");
-    console.log(line);
+  for (const line of cells) {
+    console.log(line.map((cell, i) => cell.padEnd(widths[i] ?? 0)).join("  "));
   }
 }
 
 /**
- * Print data as JSON to stdout.
+ * Print data as JSON to stdout, through `jsonTextForTerminal`: it parses to the same value. A value
+ * JSON writes nothing for prints `undefined`, as `console.log` prints it.
  */
 export function printJson(data: unknown): void {
-  console.log(JSON.stringify(data, null, 2));
+  const text: string | undefined = JSON.stringify(data, null, 2);
+  console.log(text === undefined ? text : jsonTextForTerminal(text));
 }
 
 /**
- * Print a single key-value record.
+ * Print a single key-value record, each value through `escapeForTerminal` (`ONE_LINE`).
  */
 export function printRecord(record: Record<string, unknown>): void {
   const maxKeyLen = Math.max(...Object.keys(record).map((k) => k.length));
@@ -52,32 +54,44 @@ export function printRecord(record: Record<string, unknown>): void {
 }
 
 /**
- * Print a success message to stderr.
+ * Print a success message to stderr, through `escapeForTerminal` (`ONE_LINE`).
  */
 export function printSuccess(message: string): void {
-  console.error(`OK: ${message}`);
+  console.error(`OK: ${escapeForTerminal(message, ONE_LINE)}`);
 }
 
 const UNEXPECTED_FAILURE = "the command failed unexpectedly";
 
 /**
- * The text `handleError` prints after `Error: ` outside `--json`.
+ * The text `handleError` prints after `Error: ` outside `--json`, through `escapeForTerminal`
+ * (`ONE_LINE`).
  */
 export function errorText(err: unknown): string {
-  return err instanceof VaultError ? formatVaultError(err) : failureText(err, UNEXPECTED_FAILURE);
+  return escapeForTerminal(
+    err instanceof VaultError ? formatVaultError(err) : failureText(err, UNEXPECTED_FAILURE),
+    ONE_LINE,
+  );
+}
+
+/** The text the binary's last resort prints after `Fatal: `, through `escapeForTerminal` (`ONE_LINE`). */
+export function fatalText(err: unknown): string {
+  return escapeForTerminal(failureText(err, "the process failed unexpectedly"), ONE_LINE);
 }
 
 /**
- * Print an error message to stderr and exit.
+ * Print an error message to stderr and exit; under `--json` the envelope through
+ * `jsonTextForTerminal`.
  */
 export function handleError(err: unknown, json = false): never {
   if (!json) {
     console.error(`Error: ${errorText(err)}`);
   } else if (err instanceof VaultError) {
-    console.error(JSON.stringify({ error: err.code, message: err.message }));
+    console.error(jsonTextForTerminal(JSON.stringify({ error: err.code, message: err.message })));
   } else {
     console.error(
-      JSON.stringify({ error: "UNKNOWN", message: failureText(err, UNEXPECTED_FAILURE) }),
+      jsonTextForTerminal(
+        JSON.stringify({ error: "UNKNOWN", message: failureText(err, UNEXPECTED_FAILURE) }),
+      ),
     );
   }
   process.exit(1);
@@ -109,17 +123,20 @@ function formatCell(value: unknown): string {
   if (value === null || value === undefined) return "-";
   if (value instanceof Date) return value.toISOString();
   if (typeof value === "number") return String(value);
-  return String(value);
+  return escapeForTerminal(String(value), ONE_LINE);
 }
 
 /**
- * Format a Unix timestamp (seconds or milliseconds) to a readable date string.
+ * Format a Unix timestamp (seconds or milliseconds) to a readable date string; a time a `Date`
+ * cannot hold prints as its number.
  */
 export function formatTimestamp(ts: number | null): string {
   if (ts === null) return "-";
   // If the timestamp looks like seconds (< 10 billion), convert to ms
   const ms = ts < 1e10 ? ts * 1000 : ts;
-  return new Date(ms)
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) return String(ts);
+  return date
     .toISOString()
     .replace("T", " ")
     .replace(/\.\d{3}Z$/, "Z");

@@ -19,6 +19,7 @@ import {
   unwrapDek,
   wrapDek,
 } from "../crypto/key-hierarchy.js";
+import { assertExpiresAt } from "../caller-time.js";
 import { generateRandomBytes, generateUUIDv7, wipeBuffer } from "../crypto/random.js";
 import { isVaultManagedCertificate } from "./vault-managed-certificate.js";
 import { isUniqueConstraintError } from "../storage/sqlite-store.js";
@@ -66,7 +67,8 @@ export class SecretManager {
      * status write is a vault mutation and must reach the audit trail, which
      * lives at the engine layer.
      */
-    private readonly onLazyExpire: (secretId: string, handle: string) => void = (): void => {},
+    private readonly onLazyExpire: (secretId: string, handle: string) => undefined = () =>
+      undefined,
   ) {}
 
   /**
@@ -83,6 +85,7 @@ export class SecretManager {
     onCommit?: (result: CreateSecretResponse, secretId: string) => undefined,
   ): Promise<CreateSecretResponse> {
     const { name, type, project, value, expiresAt } = input;
+    assertExpiresAt(expiresAt);
 
     // Validates name and project before any row is written — a post-insert
     // failure would leave an unaddressable row that breaks every listSecrets.
@@ -192,7 +195,7 @@ export class SecretManager {
   async setSecretValue(
     handle: string,
     value: Uint8Array,
-    onCommit?: (secretId: string) => void,
+    onCommit?: (secretId: string) => undefined,
     onResolved?: (secretId: string) => void,
   ): Promise<void> {
     const secret = await this.resolveHandleToSecret(handle);
@@ -364,7 +367,7 @@ export class SecretManager {
   async rotateSecret(
     handle: string,
     newValue: Uint8Array,
-    onCommit?: (secretId: string) => void,
+    onCommit?: (secretId: string) => undefined,
     onResolved?: (secretId: string) => void,
     resolved?: Secret,
   ): Promise<void> {
@@ -421,7 +424,7 @@ export class SecretManager {
    */
   async revokeSecret(
     handle: string,
-    onCommit?: (secretId: string) => void,
+    onCommit?: (secretId: string) => undefined,
     resolved?: Secret,
   ): Promise<void> {
     const secret = resolved ?? (await this.resolveHandleToSecret(handle));
@@ -439,7 +442,7 @@ export class SecretManager {
    *
    * @internal Engine seam, not part of the `@harpoc/core` public API.
    */
-  revokeResolved(secret: Secret, onCommit?: (secretId: string) => void): void {
+  revokeResolved(secret: Secret, onCommit?: (secretId: string) => undefined): void {
     this.store.transaction(() => {
       this.store.updateSecret(secret.id, {
         status: SecretStatus.REVOKED,

@@ -28,6 +28,7 @@ export type {
   UnlockKeySlot,
 } from "./crypto/key-hierarchy.js";
 export { generateRandomBytes, generateUUIDv7, wipeBuffer } from "./crypto/random.js";
+export { ownBytes, withOwnBytes } from "./crypto/plaintext.js";
 
 // Storage
 export { SqliteStore } from "./storage/sqlite-store.js";
@@ -94,6 +95,8 @@ export {
 } from "./session/unlock-key-source.js";
 export type { ReadUnlockKeyFileOptions } from "./session/unlock-key-source.js";
 export {
+  AclFailure,
+  aclFailureText,
   holdsOnlyVaultAccounts,
   listWindowsAclChain,
   listWindowsAclSync,
@@ -148,8 +151,10 @@ export {
   validateHostPort,
   isPrivateIp,
   isLoopback,
+  loopbackBindAddress,
 } from "./injection/url-validator.js";
 export type {
+  LoopbackBind,
   UrlSchemePolicy,
   ValidatedHostPort,
   ValidatedUrl,
@@ -261,6 +266,7 @@ export {
   resolveExecutablePaths,
   controlledPathDirs,
 } from "./injection/allowlist.js";
+export type { HostPortTarget } from "./injection/allowlist.js";
 export type { DaemonPaths } from "./injection/local-path.js";
 export { redactSecretEncodings, mapStringLeaves } from "./injection/output-sanitizer.js";
 export { remoteErrorToken, unreachedEndpoint } from "./injection/error-words.js";

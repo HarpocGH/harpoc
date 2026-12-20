@@ -28,6 +28,7 @@ import type { AuditAttribution } from "../audit/attribution.js";
 import { withAttribution } from "../audit/attribution.js";
 import type { AuditLogger } from "../audit/audit-logger.js";
 import { isRecordedRefusal } from "../audit/unwritten-row.js";
+import { textOf } from "../crypto/plaintext.js";
 import { controlledPathDirs, matchesUrlAllowlist, resolveAndMatchCommand } from "./allowlist.js";
 import { buildCleanEnv } from "./clean-env.js";
 import { SIGNAL_WORDS, errnoToken } from "./error-words.js";
@@ -142,7 +143,7 @@ export class McpInjector {
     attribution?: AuditAttribution,
     signal?: AbortSignal,
   ): Promise<McpResult> {
-    const valueStr = Buffer.from(secretValue).toString("utf8");
+    const valueStr = textOf(secretValue);
     const server = outside(config.server_name, [valueStr]);
 
     if (action.server !== config.server_name) {
@@ -733,7 +734,7 @@ export class McpInjector {
 /** The validator's subject for the stored endpoint: the host its refusals quote, as outside text. */
 function endpointSubject(url: string, valueStr: string): ValidationSubject {
   const quoted = URL.canParse(url) ? new URL(url).hostname : url;
-  return { parts: outside(quoted, [valueStr]), values: [valueStr] };
+  return { parts: outside(quoted, [valueStr]) };
 }
 
 /** node's spawn error names the file it could not start: it is read by its code alone. */

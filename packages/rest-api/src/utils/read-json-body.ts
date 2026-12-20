@@ -5,6 +5,7 @@ import {
   contentLengthExceeds,
   readBodyCapped,
 } from "@harpoc/shared";
+import { wipeBuffer } from "@harpoc/core";
 import type { HarpocEnv } from "../types.js";
 
 /**
@@ -25,7 +26,9 @@ export async function readJsonBody(c: Context<HarpocEnv>): Promise<Record<string
   if (contentLengthExceeds(c.req.raw.headers, MAX_REQUEST_BODY_BYTES)) {
     throw VaultError.invalidInput("Request body too large");
   }
-  const read = await readBodyCapped(c.req.raw.body, MAX_REQUEST_BODY_BYTES);
+  const read = await readBodyCapped(c.req.raw.body, MAX_REQUEST_BODY_BYTES, {
+    zeroChunks: true,
+  });
   if (!read.ok) {
     throw VaultError.invalidInput("Request body too large");
   }
@@ -34,6 +37,8 @@ export async function readJsonBody(c: Context<HarpocEnv>): Promise<Record<string
     body = JSON.parse(new TextDecoder().decode(read.bytes));
   } catch {
     throw VaultError.schemaValidation("Request body must be valid JSON");
+  } finally {
+    wipeBuffer(read.bytes);
   }
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
     throw VaultError.schemaValidation("Request body must be valid JSON");

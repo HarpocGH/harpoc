@@ -9,8 +9,6 @@ import {
   ActionType,
   DEFAULT_HTTP_TIMEOUT_MS,
   DEFAULT_SMTP_SECURITY,
-  DEFAULT_SMTP_STARTTLS_PORT,
-  DEFAULT_SMTP_TLS_PORT,
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENT_TOTAL_BYTES,
   MAX_SMTP_ATTACHMENTS,
@@ -21,9 +19,11 @@ import {
   num,
   vaultText,
 } from "@harpoc/shared";
+import type { HostPortTarget } from "./allowlist.js";
 import { matchesHostPortAllowlist } from "./allowlist.js";
 import { passError } from "./error-pass.js";
-import { splitHostPort, targetText } from "./host-port.js";
+import { smtpDefaultPort, splitHostPort, targetPort, targetText } from "./host-port.js";
+import { pinnedHostLookup } from "./http-injector.js";
 import type { DaemonPaths, LocalPathRefusal } from "./local-path.js";
 import { judgeLocalPath } from "./local-path.js";
 import type { MimeAttachment } from "./mail/mime.js";
@@ -50,12 +50,14 @@ export interface SmtpOAuth {
 }
 
 /**
- * Metadata-only audit projection of an SMTP send. Names the origin, the
- * envelope sender, every recipient (to ∪ cc ∪ bcc) and every attachment path
- * plus the total attachment bytes — never a body, header value or credential.
+ * Metadata-only audit projection of an SMTP send. Names the host as sent and
+ * the port a dial uses (`targetPort`), the envelope sender, every recipient
+ * (to ∪ cc ∪ bcc) and every attachment path plus the total attachment bytes —
+ * never a body, header value or credential.
  */
 export interface SmtpAuditDetails {
   host?: string;
+  port?: number;
   from: string;
   recipients: string[];
   attachment_paths: string[];
@@ -117,8 +119,10 @@ export function buildSmtpAuditDetails(
   action: SmtpAction,
   attachments: readonly SmtpResolvedAttachment[],
 ): SmtpAuditDetails {
+  const port = targetPort(action.host, action.port, smtpDefaultPort(smtpSecurityOf(action)));
   return {
     ...(typeof action.host === "string" ? { host: action.host } : {}),
+    ...(port === undefined ? {} : { port }),
     from: action.from,
     recipients: auditRecipients(action),
     attachment_paths: attachments.map((a) => a.path),
@@ -181,7 +185,7 @@ export class SmtpInjector {
     // path (SMTP joins the HTTP rule: origin-only, credential stripped).
     const material = redactionMaterial(secretValue, oauth);
     try {
-      return await this.execute(action, secretValue, policy, connection, oauth, material, signal);
+      return await this.execute(action, secretValue, policy, connection, oauth, signal);
     } catch (err) {
       throw passError(err, material);
     }
@@ -193,13 +197,13 @@ export class SmtpInjector {
     policy: InjectionPolicy,
     connection: MailTlsConfig | undefined,
     oauth: SmtpOAuth | undefined,
-    material: string[],
     signal: AbortSignal | undefined,
   ): Promise<SmtpExecution> {
-    const { host, port, target } = resolveHostPort(action);
+    const split = resolveHostPort(action);
+    const { host, port, target } = split;
 
     // 1. Host allowlist (deny-by-default, atop the mandatory SSRF floor).
-    if (!matchesHostPortAllowlist(host, port, policy.host_allowlist)) {
+    if (!matchesHostPortAllowlist(split, policy.host_allowlist)) {
       throw VaultError.hostNotAllowed(target);
     }
 
@@ -308,12 +312,10 @@ export class SmtpInjector {
     //    address so the socket cannot be re-resolved (TLS identity stays bound
     //    to the logical host — mirrors the database injector).
     const sentHost = echoField(action, "host");
-    const validated = await validateHostPort(host, port, {
-      parts: sentHost,
-      values: [secretValue, ...material],
-    });
+    const validated = await validateHostPort(host, port, { parts: sentHost });
     if (signal?.aborted) throw VaultError.vaultLocked();
     const pinnedAddress = validated.resolvedAddress;
+    const lookup = pinnedHostLookup(validated);
 
     // 7. Auth arm (credential injected here only).
     const auth = buildAuth(secretValue, oauth);
@@ -331,6 +333,7 @@ export class SmtpInjector {
       origin: target,
       sentHost,
       address: pinnedAddress,
+      lookup,
       security: smtpSecurityOf(action),
       auth,
       envelope: { from: action.from, recipients: envelope },
@@ -398,20 +401,18 @@ function auditRecipients(action: SmtpAction): string[] {
  * STARTTLS); a `host:port` embedded in the host field is honored unless an
  * explicit `port` overrides it.
  */
-function resolveHostPort(action: SmtpAction): { host: string; port: number; target: VaultText } {
+function resolveHostPort(action: SmtpAction): HostPortTarget & { target: VaultText } {
   const hostField: unknown = action.host;
   if (typeof hostField !== "string") {
     throw VaultError.invalidInput(vaultText`host must be a string`);
   }
-  const fallback =
-    smtpSecurityOf(action) === "tls" ? DEFAULT_SMTP_TLS_PORT : DEFAULT_SMTP_STARTTLS_PORT;
-  const { host, port, embedsPort } = splitHostPort(
+  const { host, port, defaultPort, embedsPort } = splitHostPort(
     action.host,
     action.port,
-    fallback,
+    smtpDefaultPort(smtpSecurityOf(action)),
     VaultError.invalidInput,
   );
-  return { host, port, target: targetText(action, embedsPort, port) };
+  return { host, port, defaultPort, target: targetText(action, embedsPort, port) };
 }
 
 /** XOAUTH2 when an OAuth token is present, else the `username:password` arm. */

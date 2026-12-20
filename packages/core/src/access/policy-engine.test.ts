@@ -3,6 +3,7 @@ import type { Secret } from "@harpoc/shared";
 import { ErrorCode, SecretStatus, SecretType } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { SqliteStore } from "../storage/sqlite-store.js";
+import { TIMES_NO_DATE_HOLDS, dateMillisRefusal } from "../__fixtures__/engine-seams.js";
 import { PolicyEngine } from "./policy-engine.js";
 
 let store: SqliteStore;
@@ -78,6 +79,26 @@ describe("grantPolicy", () => {
 
     expect(policy.expires_at).toBe(future);
   });
+
+  it.each(TIMES_NO_DATE_HOLDS)(
+    "refuses an expiresAt of %s INVALID_INPUT and inserts nothing",
+    async (_kind, expiresAt) => {
+      const err = await expectVaultError(
+        () =>
+          engine.grantPolicy({
+            secretId: "s1",
+            principalType: "tool",
+            principalId: "tool-1",
+            permissions: ["use"],
+            expiresAt: expiresAt as number,
+            createdBy: "admin",
+          }),
+        ErrorCode.INVALID_INPUT,
+      );
+      expect(err.message).toBe(dateMillisRefusal("expiresAt"));
+      expect(store.listPolicies()).toEqual([]);
+    },
+  );
 });
 
 describe("revokePolicy", () => {

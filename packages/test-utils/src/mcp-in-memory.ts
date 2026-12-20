@@ -117,9 +117,9 @@ export function inMemoryClientFor(server: McpServer): Promise<InMemoryMcpClient>
 }
 
 /**
- * The one place a test may reach a registered handler directly — for the
- * assertions that need a resource handler's thrown VaultError intact (on the
- * wire the SDK renders it as a ProtocolError -32603 carrying the message only).
+ * The one place a test may reach a registered handler directly, without a
+ * client: what the handler throws is rejected as thrown — behind the vault's
+ * handler net a ProtocolError -32603 whose message is `[<CODE>] <message>`.
  * The vault's handlers read nothing from the context object.
  */
 export async function invokeHandler(

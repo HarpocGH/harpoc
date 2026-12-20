@@ -15,14 +15,13 @@ import type { SpawnCapturedResult } from "./spawn-captured.js";
 import { writeHelperFiles } from "./spawn-captured-helpers.js";
 import type { HelperFiles, HelperFilesSpec } from "./spawn-captured-helpers.js";
 import {
-  NAMES_REFUSED,
   buildSshPasswordEnv,
   isHostKeyFailure,
   knownHostsLines,
   notSpawned,
-  sshNamesAndPortRefused,
   sshPasswordLoginArgs,
   sshPasswordPrompt,
+  sshTargetRefusal,
   writeKnownHosts,
 } from "./ssh-common.js";
 import type { KnownHostsFiles } from "./ssh-common.js";
@@ -297,9 +296,8 @@ export async function runBootstrap(
   call: BootstrapCall,
   signal?: AbortSignal,
 ): Promise<BootstrapOutcome> {
-  if (sshNamesAndPortRefused(call)) {
-    return notSpawned(VaultError.invalidSshConfig(NAMES_REFUSED));
-  }
+  const refusal = sshTargetRefusal(call, { portRequired: true });
+  if (refusal !== undefined) return notSpawned(VaultError.invalidSshConfig(refusal));
   const host = asciiLowerCase(call.host);
   const secrets = [call.password.toString("utf8")];
   const redact = (text: string): string => redactCaptured(text, secrets);

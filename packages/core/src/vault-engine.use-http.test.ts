@@ -10,6 +10,7 @@ import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import { validateUrl } from "./injection/url-validator.js";
 import { retainDecryptedValues } from "./__fixtures__/engine-seams.js";
+import { watchReads } from "./injection/__fixtures__/stream-reads.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -67,8 +68,10 @@ const HTTP_BODY_CREDENTIAL = "http-body-credential";
 const PRE_ROTATION_VALUE = "pre-rotation-value";
 const POST_ROTATION_VALUE = "post-rotation-value";
 const SECRET_VALUE = "rm-secret-value-2026";
+const DEADLINE_MS = 271_000;
+const STALLED_CHUNK = "stalled-body-chunk-4f9a";
 
-/** The `validateUrl` call for `url`, read field by field so a red prints no value: the URL, the default schemes and a subject that names the action's `url`. */
+/** The `validateUrl` call for `url`, read field by field so a red prints no value: the URL, the default schemes and a subject that names the action's `url` and nothing else. */
 function expectValidatedWithSubject(url: string): void {
   const call = vi.mocked(validateUrl).mock.calls.find(([called]) => called === url);
   expect(call?.length).toBe(3);
@@ -80,7 +83,7 @@ function expectValidatedWithSubject(url: string): void {
     path: ["url"],
     shown: url,
   });
-  expect(call?.[2]?.values.length).toBe(1);
+  expect(Object.keys(call?.[2] ?? {})).toEqual(["parts"]);
 }
 
 beforeAll(async () => {
@@ -119,6 +122,12 @@ beforeAll(async () => {
       // only the bounded read can refuse it.
       res.writeHead(200, { "Content-Type": "text/plain" });
       res.end(Buffer.alloc(MAX_HTTP_RESPONSE_BYTES + 1, 0x61));
+      return;
+    }
+    if (req.url?.startsWith("/stall")) {
+      // The head and a first chunk, then nothing: only the deadline ends the read.
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.write(STALLED_CHUNK);
       return;
     }
     if (req.url?.startsWith("/redirect-hop")) {
@@ -860,23 +869,78 @@ describe("HTTP bodies, request headers, the response cap and the scheme floor", 
     });
   });
 
-  it("refuses a body one byte past the cap RESPONSE_TOO_LARGE, with a failed row", async () => {
-    await expectVaultError(
-      () =>
-        engine.useSecret("secret://http-body", {
-          type: "http",
-          method: "GET",
-          url: `${baseUrl}/big`,
-          injection: { type: "bearer" },
-        }),
-      ErrorCode.RESPONSE_TOO_LARGE,
-    );
+  it("answers a body one byte past the cap RESPONSE_TOO_LARGE beside its status and headers, no body, with a failed row that keeps the status", async () => {
+    const res = await engine.useSecret("secret://http-body", {
+      type: "http",
+      method: "GET",
+      url: `${baseUrl}/big`,
+      injection: { type: "bearer" },
+    });
 
+    if (res.type !== "http") throw new Error("expected http result");
+    expect(res.status).toBe(200);
+    expect(res.headers?.["content-type"]).toBe("text/plain");
+    expect(res.error).toBe(ErrorCode.RESPONSE_TOO_LARGE);
+    expect("body" in res).toBe(false);
     expect(failedRow()).toMatchObject({
       context: "http",
       url: `${baseUrl}/big`,
+      status: 200,
       error: ErrorCode.RESPONSE_TOO_LARGE,
     });
+  });
+
+  it("answers a body stalled after its head TIMEOUT at the deadline beside its status and headers, no byte of the body in the result or the row, with a failed row that keeps the status", async () => {
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    const reads = watchReads();
+    try {
+      const pending = engine.useSecret("secret://http-body", {
+        type: "http",
+        method: "GET",
+        url: `${baseUrl}/stall`,
+        timeout_ms: DEADLINE_MS,
+        injection: { type: "bearer" },
+      });
+      await reads.firstChunk;
+      const deadline = timers.mock.calls.find(([, ms]) => ms === DEADLINE_MS)?.[0] as () => void;
+      deadline();
+      const res = await pending;
+
+      if (res.type !== "http") throw new Error("expected http result");
+      expect(Object.keys(res).sort()).toEqual(["error", "headers", "status", "type"]);
+      for (const value of Object.values(res.headers as Record<string, string>)) {
+        expectAbsent(value, STALLED_CHUNK, "a header of the result");
+      }
+      expectAbsent(res.error, STALLED_CHUNK, "the result's error");
+      const detail = failedRow() as Record<string, unknown>;
+      expect(Object.keys(detail).sort()).toEqual([
+        "context",
+        "error",
+        "injection_type",
+        "method",
+        "response_mode",
+        "status",
+        "url",
+      ]);
+      for (const value of Object.values(detail)) {
+        if (typeof value === "string") expectAbsent(value, STALLED_CHUNK, "a field of the row");
+      }
+      expect(res.status).toBe(200);
+      expect(res.headers?.["content-type"]).toBe("text/plain");
+      expect(res.error).toBe(ErrorCode.TIMEOUT);
+      expect(detail).toMatchObject({
+        context: "http",
+        url: `${baseUrl}/stall`,
+        status: 200,
+        error: ErrorCode.TIMEOUT,
+      });
+      const chunks = await reads.chunks();
+      expect(chunks.map((chunk) => chunk.byteLength)).toEqual([STALLED_CHUNK.length]);
+      expect(chunks.every(allZero)).toBe(true);
+    } finally {
+      timers.mockRestore();
+      reads.restore();
+    }
   });
 
   // 192.0.2.1 (RFC 5737 TEST-NET-1) is a public-classified literal that routes

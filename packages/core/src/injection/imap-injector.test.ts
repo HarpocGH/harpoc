@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ImapAction, ImapResult, InjectionPolicy, InjectionPolicyInput } from "@harpoc/shared";
 import {
   ActionType,
@@ -18,9 +18,18 @@ import { ImapInjector, buildImapAuditDetails, executeImapAction } from "./imap-i
 import { validateHostPort } from "./url-validator.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
+const TEST_ZONE = vi.hoisted(() => ".example.test");
+
 vi.mock("./url-validator.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./url-validator.js")>();
-  return { ...actual, validateHostPort: vi.fn(actual.validateHostPort) };
+  return {
+    ...actual,
+    validateHostPort: vi.fn(async (...args: Parameters<typeof actual.validateHostPort>) =>
+      args[0].endsWith(TEST_ZONE)
+        ? { host: args[0], port: args[1], resolvedAddress: "203.0.113.7" }
+        : actual.validateHostPort(...args),
+    ),
+  };
 });
 
 const SECRET = "imapuser:imappass";
@@ -448,6 +457,74 @@ describe("ImapInjector — host allowlist", () => {
   });
 });
 
+const BARE_ENTRIES = [
+  ["a bare host", "imap.example.test", "imap.example.test"],
+  ["a bare address", "127.0.0.1", "127.0.0.1"],
+  ["a *. pattern", "*.example.test", "imap.example.test"],
+] as const;
+
+describe("ImapInjector — a bare entry admits 993 alone", () => {
+  beforeEach(() => {
+    vi.mocked(validateHostPort).mockReset();
+  });
+
+  it.each(BARE_ENTRIES)(
+    "993 sent or left to the default, and a host that embeds 993, through %s: connected at 993",
+    async (_label, entry, host) => {
+      const { fn, opts } = connectReturning(makeFakeClient());
+      const injector = new ImapInjector({ connectImap: fn });
+      for (const target of [{ host }, { host, port: 993 }, { host: `${host}:993` }]) {
+        await injector.run(
+          baseAction({ port: undefined, ...target }),
+          SECRET,
+          basePolicy({ host_allowlist: [entry] }),
+          undefined,
+          undefined,
+        );
+      }
+      expect(opts.map((o) => o.port)).toStrictEqual([993, 993, 993]);
+    },
+  );
+
+  it.each(
+    BARE_ENTRIES.flatMap(([label, entry, host]) => [
+      [label, "port 143 sent", entry, { host, port: 143 }, `${host}:143`] as const,
+      [label, "a host that embeds 143", entry, { host: `${host}:143` }, `${host}:143`] as const,
+    ]),
+  )(
+    "through %s, %s: HOST_NOT_ALLOWED in today's words, no connect, no lookup",
+    async (_label, _form, entry, target, quoted) => {
+      const { fn, calls } = connectMustNotBeCalled();
+      const err = await expectVaultError(
+        () =>
+          new ImapInjector({ connectImap: fn }).run(
+            baseAction({ port: undefined, ...target }),
+            SECRET,
+            basePolicy({ host_allowlist: [entry] }),
+            undefined,
+            undefined,
+          ),
+        ErrorCode.HOST_NOT_ALLOWED,
+      );
+      expect(err.message).toBe(`Host not in secret allowlist: ${quoted}`);
+      expect(calls).toEqual([]);
+      expect(vi.mocked(validateHostPort)).toHaveBeenCalledTimes(0);
+    },
+  );
+
+  it("a host:port entry admits its port where a bare entry of the same host would not", async () => {
+    const { fn, opts } = connectReturning(makeFakeClient());
+    await new ImapInjector({ connectImap: fn }).run(
+      baseAction({ host: "imap.example.test", port: 143 }),
+      SECRET,
+      basePolicy({ host_allowlist: ["imap.example.test", "imap.example.test:143"] }),
+      undefined,
+      undefined,
+    );
+    expect(opts.map((o) => o.port)).toStrictEqual([143]);
+  });
+});
+
 describe("ImapInjector — fetched content sanitization", () => {
   it("redacts a credential planted in a fetched message body", async () => {
     const secretValue = "imapuser:s3cr3tpass";
@@ -625,8 +702,54 @@ describe("ImapInjector — fetched content sanitization", () => {
   });
 });
 
+describe("buildImapAuditDetails names the host as sent and the port a dial uses", () => {
+  const PROJECTION = { mailbox: "INBOX", operation: "search", uid_count: 0 };
+
+  it.each([
+    ["imap.example.com:2600", 2700, 2700],
+    ["imap.example.com:2600", undefined, 2600],
+    ["imap.example.com:2600", null, 2600],
+    ["imap.example.com", undefined, 993],
+  ])("host %s, port %s: %i beside the host whole", (host, port, named) => {
+    const action = baseAction({ host, port });
+    expect(buildImapAuditDetails(action, { affected: 0 })).toStrictEqual({
+      host,
+      port: named,
+      ...PROJECTION,
+    });
+  });
+
+  it.each([
+    ["a bracketed host", "[::1]:993", undefined],
+    ["an embedded port out of range", "imap.example.com:0", undefined],
+    ["a sent port the test refuses", "imap.example.com", "993"],
+  ])("%s: the host as sent and no port", (_label, host, port) => {
+    const action = baseAction({ host, port });
+    expect(buildImapAuditDetails(action, { affected: 0 })).toStrictEqual({ host, ...PROJECTION });
+  });
+
+  it("run() hands the engine a success projection that names the port it connected at", async () => {
+    const ports: number[] = [];
+    const injector = new ImapInjector({
+      connectImap: (opts) => {
+        ports.push(opts.port);
+        return Promise.resolve(makeFakeClient({ searchUids: () => Promise.resolve([]) }));
+      },
+    });
+    const { auditDetails } = await injector.run(
+      baseAction({ host: "127.0.0.1:2600", port: undefined }),
+      SECRET,
+      basePolicy({ host_allowlist: ["127.0.0.1:2600"] }),
+      undefined,
+      undefined,
+    );
+    expect(ports).toStrictEqual([2600]);
+    expect(auditDetails).toStrictEqual({ host: "127.0.0.1:2600", port: 2600, ...PROJECTION });
+  });
+});
+
 describe("ImapInjector — audit details shape", () => {
-  it("buildImapAuditDetails names host, mailbox, operation kind and uid_count from the result", () => {
+  it("buildImapAuditDetails names host, port, mailbox, operation kind and uid_count from the result", () => {
     const action = baseAction({
       host: "imap.example.com",
       mailbox: "Work",
@@ -634,12 +757,14 @@ describe("ImapInjector — audit details shape", () => {
     });
     expect(buildImapAuditDetails(action, { uids: [1, 2] })).toEqual({
       host: "imap.example.com",
+      port: 993,
       mailbox: "Work",
       operation: "search",
       uid_count: 2,
     });
     expect(buildImapAuditDetails(action, { affected: 5 })).toEqual({
       host: "imap.example.com",
+      port: 993,
       mailbox: "Work",
       operation: "search",
       uid_count: 5,
@@ -655,6 +780,7 @@ describe("ImapInjector — audit details shape", () => {
     });
     expect(buildImapAuditDetails(action, { uids: [1] })).toEqual({
       host: "imap.example.com",
+      port: 993,
       mailbox: "Work",
       operation: "search",
       uid_count: 1,
@@ -681,6 +807,7 @@ describe("ImapInjector — audit details shape", () => {
       const action = { ...base, operation } as unknown as ImapAction;
       expect(buildImapAuditDetails(action, { affected: 0 })).toStrictEqual({
         host: base.host,
+        port: 993,
         mailbox: "Work",
         uid_count: 0,
       });
@@ -696,11 +823,12 @@ describe("ImapInjector — audit details shape", () => {
     const details = buildImapAuditDetails(baseAction({ mailbox: undefined }), { uids: [1] });
     expect(details).toStrictEqual({
       host: "127.0.0.1",
+      port: 993,
       mailbox: "INBOX",
       operation: "search",
       uid_count: 1,
     });
-    expect(Object.keys(details)).toEqual(["host", "mailbox", "operation", "uid_count"]);
+    expect(Object.keys(details)).toEqual(["host", "port", "mailbox", "operation", "uid_count"]);
   });
 
   it("run() returns audit details reflecting the operation kind and mailbox", async () => {
@@ -717,6 +845,7 @@ describe("ImapInjector — audit details shape", () => {
     );
     expect(auditDetails).toEqual({
       host: "127.0.0.1",
+      port: 993,
       mailbox: "INBOX",
       operation: "search",
       uid_count: 3,

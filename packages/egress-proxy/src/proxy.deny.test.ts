@@ -1,4 +1,4 @@
-import { promises as dnsPromises, getDefaultResultOrder, setDefaultResultOrder } from "node:dns";
+import { promises as dnsPromises } from "node:dns";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createConnection } from "node:net";
 import type { TcpNetConnectOpts } from "node:net";
@@ -59,7 +59,7 @@ const DENIED = "downloads.example";
 /** A name `*` admits, which the resolver answers with `PUBLIC` and the upstream fixture's certificate names: a blind tunnel to it carries TLS to that fixture. */
 const NAME = "fixture.example.com";
 const PUBLIC = "203.0.113.7";
-/** The denied name the CA's names hold, and a loopback name the upstream fixture is reached by. */
+/** The denied name the CA's names hold, and a loopback name the upstream fixture is reached by: the resolver answers it `127.0.0.1` and `::1`, which the validator judges and pins. */
 const LOOPBACK = "localhost";
 /** `bücher.example` as the URL parser spells it. */
 const IDN = "xn--bcher-kva.example";
@@ -124,18 +124,6 @@ let drawn: string[];
 let lookup: MockInstance;
 const proxies: EgressProxy[] = [];
 
-/** The rows that reach the upstream fixture by `localhost` get 127.0.0.1, where it listens, first: none rests on node falling from `::1` to it. */
-let resultOrder: ReturnType<typeof getDefaultResultOrder>;
-
-beforeAll(() => {
-  resultOrder = getDefaultResultOrder();
-  setDefaultResultOrder("ipv4first");
-});
-
-afterAll(() => {
-  setDefaultResultOrder(resultOrder);
-});
-
 beforeAll(async () => {
   upstream = await startUpstream();
 });
@@ -155,6 +143,12 @@ beforeEach(() => {
   drawn = [];
   clock = 0;
   lookup = vi.spyOn(dnsPromises, "lookup").mockImplementation((async (hostname: string) => {
+    if (hostname === LOOPBACK) {
+      return [
+        { address: "127.0.0.1", family: 4 },
+        { address: "::1", family: 6 },
+      ];
+    }
     if (hostname !== NAME) throw Object.assign(new Error("not found"), { code: "ENOTFOUND" });
     return [{ address: PUBLIC, family: 4 }];
   }) as unknown as typeof dnsPromises.lookup);

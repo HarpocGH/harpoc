@@ -170,6 +170,25 @@ describe("register", () => {
     expect(err.message).toContain('Unrecognized key: "extra"');
   });
 
+  it("renders a path-less issue as <root> through renderSchemaIssues, on register and on update", async () => {
+    registry.register({ name: "alpha" }, NOW);
+
+    const refusals = [
+      await expectVaultError(
+        () => registry.register({ name: "bot", bogus: 1 } as never),
+        ErrorCode.INVALID_INPUT,
+      ),
+      await expectVaultError(
+        () => registry.updateMetadata("alpha", { bogus: 1 } as never, NOW),
+        ErrorCode.INVALID_INPUT,
+      ),
+    ];
+    expect(refusals.map((err) => err.message)).toEqual([
+      '<root>: Unrecognized key: "bogus"',
+      '<root>: Unrecognized key: "bogus"',
+    ]);
+  });
+
   it("maps a duplicate name to AGENT_EXISTS, whatever the existing status", async () => {
     registry.register({ name: "alpha" }, NOW);
     await expectVaultError(() => registry.register({ name: "alpha" }), ErrorCode.AGENT_EXISTS);

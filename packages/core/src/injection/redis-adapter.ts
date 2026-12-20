@@ -54,6 +54,7 @@ export class RedisAdapter implements DbCommandAdapter {
         ? {
             host: opts.address,
             port: opts.port,
+            lookup: opts.lookup,
             tls: false as const,
             connectTimeout: opts.timeoutMs,
             socketTimeout: opts.timeoutMs,
@@ -62,6 +63,7 @@ export class RedisAdapter implements DbCommandAdapter {
         : {
             host: opts.address,
             port: opts.port,
+            lookup: opts.lookup,
             tls: true as const,
             rejectUnauthorized: true,
             ca: opts.tls.ca,

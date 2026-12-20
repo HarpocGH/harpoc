@@ -16,6 +16,7 @@ import {
   resolveExecutable,
   resolveExecutablePaths,
 } from "./allowlist.js";
+import type { HostPortTarget } from "../index.js";
 
 // ---------------------------------------------------------------------------
 // Host / host:port allowlist
@@ -47,36 +48,81 @@ describe("matchesHostAllowlist", () => {
 
 describe("matchesHostPortAllowlist", () => {
   it("denies by default when the allowlist is empty", () => {
-    expect(matchesHostPortAllowlist("db.example.com", 5432, [])).toBe(false);
+    expect(
+      matchesHostPortAllowlist({ host: "db.example.com", port: 5432, defaultPort: 5432 }, []),
+    ).toBe(false);
   });
 
   it("matches host:port exactly", () => {
-    expect(matchesHostPortAllowlist("db.example.com", 5432, ["db.example.com:5432"])).toBe(true);
-    expect(matchesHostPortAllowlist("db.example.com", 5433, ["db.example.com:5432"])).toBe(false);
+    const target = { host: "db.example.com", port: 5432, defaultPort: 5432 };
+    expect(matchesHostPortAllowlist(target, ["db.example.com:5432"])).toBe(true);
+    expect(matchesHostPortAllowlist({ ...target, port: 5433 }, ["db.example.com:5432"])).toBe(
+      false,
+    );
   });
 
-  it("matches any port when the pattern omits the port", () => {
-    expect(matchesHostPortAllowlist("db.example.com", 5432, ["db.example.com"])).toBe(true);
-    expect(matchesHostPortAllowlist("db.example.com", 3306, ["db.example.com"])).toBe(true);
+  it("a host:port pattern admits its own port whatever the target's default", () => {
+    const target = { host: "db.example.com", port: 5433, defaultPort: 5432 };
+    expect(matchesHostPortAllowlist(target, ["db.example.com:5433"])).toBe(true);
+    expect(matchesHostPortAllowlist({ ...target, port: 5432 }, ["db.example.com:5433"])).toBe(
+      false,
+    );
+  });
+
+  it("a pattern that omits the port admits the target's default port alone", () => {
+    const host = "db.example.com";
+    expect(matchesHostPortAllowlist({ host, port: 5432, defaultPort: 5432 }, [host])).toBe(true);
+    expect(matchesHostPortAllowlist({ host, port: 3306, defaultPort: 3306 }, [host])).toBe(true);
+    expect(matchesHostPortAllowlist({ host, port: 3306, defaultPort: 5432 }, [host])).toBe(false);
+    expect(matchesHostPortAllowlist({ host, port: 5432, defaultPort: 3306 }, [host])).toBe(false);
+  });
+
+  it.each([
+    ["a bare address", "10.1.2.3", "10.1.2.3"],
+    ["a *. pattern", "*.db.example.com", "primary.db.example.com"],
+  ])("%s admits the target's default port alone", (_label, pattern, host) => {
+    expect(matchesHostPortAllowlist({ host, port: 993, defaultPort: 993 }, [pattern])).toBe(true);
+    expect(matchesHostPortAllowlist({ host, port: 143, defaultPort: 993 }, [pattern])).toBe(false);
+    expect(matchesHostPortAllowlist({ host, port: 1, defaultPort: 993 }, [pattern])).toBe(false);
+    expect(matchesHostPortAllowlist({ host, port: 65_535, defaultPort: 993 }, [pattern])).toBe(
+      false,
+    );
+  });
+
+  it("a pattern that omits the port admits nothing where the target has no default port", () => {
+    const host = "db.example.com";
+    const unset = { host, port: undefined, defaultPort: undefined };
+    expect(matchesHostPortAllowlist(unset as unknown as HostPortTarget, [host])).toBe(false);
+    expect(
+      matchesHostPortAllowlist({ host, port: Number.NaN, defaultPort: Number.NaN }, [host]),
+    ).toBe(false);
   });
 
   it("supports a subdomain wildcard with a port", () => {
     expect(
-      matchesHostPortAllowlist("primary.db.example.com", 5432, ["*.db.example.com:5432"]),
+      matchesHostPortAllowlist({ host: "primary.db.example.com", port: 5432, defaultPort: 5432 }, [
+        "*.db.example.com:5432",
+      ]),
     ).toBe(true);
-    expect(matchesHostPortAllowlist("evil.example.com", 5432, ["*.db.example.com:5432"])).toBe(
-      false,
-    );
+    expect(
+      matchesHostPortAllowlist({ host: "evil.example.com", port: 5432, defaultPort: 5432 }, [
+        "*.db.example.com:5432",
+      ]),
+    ).toBe(false);
   });
 
   it("a target host carrying a non-ASCII letter matches no pattern, not even its own spelling", () => {
-    expect(matchesHostPortAllowlist("b\u00fccher.example", 5432, ["b\u00fccher.example"])).toBe(
-      false,
-    );
+    expect(
+      matchesHostPortAllowlist({ host: "b\u00fccher.example", port: 5432, defaultPort: 5432 }, [
+        "b\u00fccher.example",
+      ]),
+    ).toBe(false);
   });
 
   it("a capital sigma ending the target host does not fold onto a final-sigma pattern", () => {
-    expect(matchesHostPortAllowlist("x.a\u03a3", 1, ["x.a\u03c2"])).toBe(false);
+    expect(
+      matchesHostPortAllowlist({ host: "x.a\u03a3", port: 1, defaultPort: 1 }, ["x.a\u03c2"]),
+    ).toBe(false);
   });
 });
 

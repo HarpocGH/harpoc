@@ -2,6 +2,7 @@ import { createServer } from "node:net";
 import type { AddressInfo, Socket } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { DbConnectOptions } from "./db-adapters.js";
+import { createPinnedLookup } from "./http-injector.js";
 import { RedisAdapter } from "./redis-adapter.js";
 
 type Drop = "fin-on-connect" | "reset-after-hello";
@@ -49,6 +50,7 @@ function opts(port: number): DbConnectOptions {
     database: "0",
     tls: false,
     timeoutMs: 1_000,
+    lookup: createPinnedLookup(new Map()),
   };
 }
 

@@ -1,7 +1,7 @@
 import { request as httpRequest } from "node:http";
 import type { IncomingHttpHeaders } from "node:http";
 import { readFileSync } from "node:fs";
-import { Server, createServer } from "node:net";
+import { Server, connect, createServer } from "node:net";
 import type { AddressInfo } from "node:net";
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import type { MockInstance } from "vitest";
@@ -16,11 +16,13 @@ import type { McpHttpServer } from "./http.js";
 import { startValueCollector } from "./elicitation/value-collector.js";
 import type { ValueCollector } from "./elicitation/value-collector.js";
 import {
+  answerLocalhost,
   expectAbsent,
   expectVaultError,
   isConnectionRefused,
   isIpv6BindUnavailable,
 } from "@harpoc/test-utils";
+import type { LocalhostResolver } from "@harpoc/test-utils";
 
 // The listener builds its rate limiter and its
 // injection guard itself, so both modules are wrapped — every instance is
@@ -146,9 +148,10 @@ function rawRequest(
   headers: Record<string, string>,
   body: string,
   method = "POST",
+  host = "127.0.0.1",
 ): Promise<RawResponse> {
   return new Promise((resolve, reject) => {
-    const req = httpRequest({ host: "127.0.0.1", port, path: "/mcp", method, headers }, (res) => {
+    const req = httpRequest({ host, port, path: "/mcp", method, headers }, (res) => {
       let data = "";
       res.on("data", (chunk: Buffer) => (data += chunk.toString("utf8")));
       res.on("end", () =>
@@ -453,6 +456,76 @@ describe("startMcpHttpServer", () => {
       body: JSON.stringify(INIT_BODY),
     });
     expect(res.status).toBe(503);
+  });
+
+  it("a refusal before a session names its code: 401 and 503 at the token check on every leg, 413 at the body cap; a fixed text stays as it was", async () => {
+    const engine = mockEngine();
+    const { port } = await start(engine);
+    const { client, transport } = await connectClient(port, TOKEN);
+    clients.push(client);
+    const sessionId = transport.sessionId as string;
+    const answer = async (headers: Record<string, string>, body: string) => {
+      const res = await rawRequest(port, rpcHeaders(headers), body);
+      return {
+        status: res.status,
+        challenge: res.headers["www-authenticate"],
+        body: JSON.parse(res.body) as unknown,
+      };
+    };
+    const bearer = { authorization: `Bearer ${TOKEN}` };
+    const refusing = (refusal: VaultError): void => {
+      vi.mocked(engine.verifyToken).mockImplementation(() => {
+        throw refusal;
+      });
+    };
+
+    refusing(VaultError.tokenExpired());
+    const expired = await answer(bearer, JSON.stringify(INIT_BODY));
+    refusing(VaultError.tokenRevoked());
+    const revoked = await answer(
+      { ...bearer, "mcp-session-id": sessionId },
+      JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+    );
+    refusing(VaultError.vaultLocked());
+    const locked = await answer({ ...bearer, ...MODERN_HEADERS }, MODERN_LIST_BODY);
+    vi.mocked(engine.verifyToken).mockReturnValue(tokenPayload() as unknown as VaultApiToken);
+    const oversized = await answer(
+      bearer,
+      JSON.stringify({ ...INIT_BODY, padding: "x".repeat(4 * 1024 * 1024) }),
+    );
+    const missing = await answer({}, JSON.stringify(INIT_BODY));
+
+    const refusal = (message: string) => ({
+      jsonrpc: "2.0",
+      error: { code: -32000, message },
+      id: null,
+    });
+    const CHALLENGE = 'Bearer realm="harpoc"';
+    expect(expired).toEqual({
+      status: 401,
+      challenge: CHALLENGE,
+      body: refusal("[TOKEN_EXPIRED] Token expired"),
+    });
+    expect(revoked).toEqual({
+      status: 401,
+      challenge: CHALLENGE,
+      body: refusal("[TOKEN_REVOKED] Token revoked"),
+    });
+    expect(locked).toEqual({
+      status: 503,
+      challenge: undefined,
+      body: refusal("[VAULT_LOCKED] Vault is locked"),
+    });
+    expect(oversized).toEqual({
+      status: 413,
+      challenge: undefined,
+      body: refusal("[INVALID_INPUT] Request body too large"),
+    });
+    expect(missing).toEqual({
+      status: 401,
+      challenge: CHALLENGE,
+      body: refusal("Missing or malformed Authorization: Bearer header"),
+    });
   });
 
   // The modern (2026-07-28) leg has no session, so the four session cases
@@ -1041,6 +1114,138 @@ describe("startMcpHttpServer — a refused bind and a failed listener", () => {
     );
     expect(listen).toHaveBeenCalledTimes(2);
   });
+});
+
+describe("startMcpHttpServer on the name localhost", () => {
+  const NOT_LOOPBACK = "MCP Streamable HTTP: localhost resolves to an address that is not loopback";
+  let listen: MockInstance<Server["listen"]>;
+  let resolver: LocalhostResolver | undefined;
+  let server: McpHttpServer | undefined;
+
+  beforeEach(() => {
+    listen = vi.spyOn(Server.prototype, "listen");
+  });
+
+  afterEach(async () => {
+    resolver?.restore();
+    resolver = undefined;
+    listen.mockRestore();
+    await server?.close();
+    server = undefined;
+  });
+
+  async function freePort(): Promise<number> {
+    const probe = createServer();
+    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const { port } = probe.address() as AddressInfo;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    return port;
+  }
+
+  function accepts(port: number, host: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      const probe = connect(port, host);
+      probe.setTimeout(2_000, () => probe.destroy());
+      probe.on("connect", () => {
+        probe.destroy();
+        resolve(true);
+      });
+      probe.on("error", () => resolve(false));
+      probe.on("close", () => resolve(false));
+    });
+  }
+
+  /** The start, a listener that came up kept for the teardown. */
+  function starting(options: Parameters<typeof startMcpHttpServer>[0]): Promise<McpHttpServer> {
+    return startMcpHttpServer(options).then((started) => {
+      server = started;
+      return started;
+    });
+  }
+
+  it.each([
+    ["the unspecified address", ["0.0.0.0"]],
+    ["an address off loopback beside 127.0.0.1", ["127.0.0.1", "203.0.113.7"]],
+    ["a private address beside ::1", ["::1", "10.0.0.1"]],
+  ])(
+    "a lookup that answers %s is INVALID_INPUT naming the reason, before anything listens and before any row: nothing bound, the port free",
+    async (_case, answers) => {
+      const port = await freePort();
+      listen.mockClear();
+      resolver = answerLocalhost(answers);
+      const engine = mockEngine();
+
+      const start = starting({ engine, port, host: "localhost" });
+      await start.catch(() => undefined);
+
+      expect(listen.mock.contexts.map((bound) => (bound as Server).address())).toEqual([]);
+      const err = await expectVaultError(() => start, ErrorCode.INVALID_INPUT);
+      expect(err.message).toBe(NOT_LOOPBACK);
+      expect(err.details).toBeUndefined();
+      expect(listen).toHaveBeenCalledTimes(0);
+      expect(await Promise.all([accepts(port, "127.0.0.1"), accepts(port, "::1")])).toEqual([
+        false,
+        false,
+      ]);
+      expect(engine.auditServerStart).toHaveBeenCalledTimes(0);
+      expect(resolver.promisesLookup.mock.calls).toEqual([["localhost", { all: true }]]);
+    },
+  );
+
+  it("a lookup that fails is the bind's own refusal, naming localhost, the port and the errno, before anything listens and before any row", async () => {
+    resolver = answerLocalhost(
+      Object.assign(new Error("getaddrinfo ENOTFOUND localhost"), { code: "ENOTFOUND" }),
+    );
+    const engine = mockEngine();
+
+    const err = await expectVaultError(
+      () => starting({ engine, port: 4100, host: "localhost" }),
+      ErrorCode.INVALID_INPUT,
+    );
+
+    expect(err.message).toBe("MCP Streamable HTTP: cannot listen on localhost:4100 (ENOTFOUND)");
+    expect(err.details).toEqual({ errno: "ENOTFOUND" });
+    expect(listen).toHaveBeenCalledTimes(0);
+    expect(engine.auditServerStart).toHaveBeenCalledTimes(0);
+  });
+
+  it.for([
+    [["::1", "127.0.0.1"], "::1"],
+    [["127.0.0.1", "::1"], "127.0.0.1"],
+  ] as [string[], string][])(
+    "a lookup that answers %j binds its first answer, %s, as an address: listen asks the system for no name, the row keeps localhost, and the listener answers (skips where the host cannot bind ::1)",
+    async ([answers, address], ctx) => {
+      resolver = answerLocalhost(answers);
+      const engine = mockEngine();
+
+      let started: McpHttpServer;
+      try {
+        started = await starting({ engine, port: 0, host: "localhost" });
+      } catch (err) {
+        if (!isIpv6BindUnavailable(err)) throw err;
+        return ctx.skip("the host cannot bind ::1");
+      }
+
+      expect(listen).toHaveBeenCalledTimes(1);
+      expect(((listen.mock.contexts[0] as Server).address() as AddressInfo).address).toBe(address);
+      expect(resolver.promisesLookup.mock.calls).toEqual([["localhost", { all: true }]]);
+      expect(resolver.lookup.mock.calls.map(([host]) => host)).toEqual([address]);
+      expect(engine.auditServerStart).toHaveBeenCalledWith({
+        transport: "http",
+        tokenless: false,
+        port: started.port,
+        host: "localhost",
+      });
+      const res = await rawRequest(
+        started.port,
+        rpcHeaders({ host: "localhost" }),
+        JSON.stringify(INIT_BODY),
+        "POST",
+        address,
+      );
+      expect(res.status).toBe(401);
+    },
+  );
 });
 
 /**

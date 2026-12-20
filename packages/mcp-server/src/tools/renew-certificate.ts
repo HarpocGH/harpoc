@@ -3,6 +3,7 @@ import type { CertManager } from "@harpoc/cert-manager";
 import type { VaultEngine } from "@harpoc/core";
 import type { Permission } from "@harpoc/shared";
 import { AuditEventType, parseHandle } from "@harpoc/shared";
+import { modelCertificateStatus } from "../audit-detail.js";
 import type { RateLimiter } from "../guards/rate-limiter.js";
 import type { ScopeGuard } from "../guards/scope-guard.js";
 import { RENEW_CERTIFICATE_TOOL } from "./definitions.js";
@@ -29,6 +30,10 @@ export function registerRenewCertificate(
       caller: scopeGuard.caller,
       handle: args.handle,
     });
-    return { content: [{ type: "text" as const, text: JSON.stringify(status, null, 2) }] };
+    return {
+      content: [
+        { type: "text" as const, text: JSON.stringify(modelCertificateStatus(status), null, 2) },
+      ],
+    };
   });
 }

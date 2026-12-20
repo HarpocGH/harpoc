@@ -72,6 +72,7 @@ interface PolicyAccess {
 
 const WRITE_OPTIONS = { acknowledge_interpreters: false };
 const DIGEST_CHANGED = "the entry's digest changed; approvals of the old digest no longer hold";
+const BEYOND_PRINTABLE_ASCII = /[^\u0020-\u007e]/u;
 
 function collect(value: string, acc: string[]): string[] {
   acc.push(value);
@@ -260,6 +261,9 @@ function showEntry(keyId: string, entry: RenderEntry): RenderApproval {
   showField("port", String(detail.port));
   showField("user", detail.user);
   showField("path", detail.path);
+  if (BEYOND_PRINTABLE_ASCII.test(detail.path)) {
+    console.error(`path (escaped): ${escapeForTerminal(detail.path, { nonAscii: "escape" })}`);
+  }
   showField("host_key_fingerprints", detail.host_key_fingerprints.join(", "));
   showField("slots", detail.slots.join(", "));
   showField("digest", detail.digest);

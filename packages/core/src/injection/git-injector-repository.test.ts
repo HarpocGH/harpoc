@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -10,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import type { Stats } from "node:fs";
-import { lstat, open, stat } from "node:fs/promises";
+import { lstat, open, realpath, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -34,6 +35,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     ...actual,
     lstat: vi.fn(actual.lstat),
     open: vi.fn(actual.open),
+    realpath: vi.fn(actual.realpath),
     stat: vi.fn(actual.stat),
   };
 });
@@ -195,14 +197,44 @@ describe.skipIf(GIT === null)(
 const NOT_SERVED = "working_directory is not in a repository the vault serves";
 const MAX_GITFILE_BYTES = 1_048_576;
 
+/** Paths led by two separators, beside the tables' own rows: each names itself off win32 and nothing on win32, a share's included. */
+const LED_BY_SEPARATORS = [
+  "//x",
+  "\\\\x",
+  "/\\x",
+  "///x/y",
+  "\\\\\\x\\y",
+  "//x/",
+  "//.",
+  "//?",
+  "\\\\.\\C:\\x",
+  "//?/C:/x",
+  "//./C:/x",
+  "\\\\?\\UNC\\s\\h\\x",
+  "\\\\.\\UNC\\s\\h\\x",
+  "\\\\.\\pipe\\x",
+  "//./pipe/x",
+  "\\\\.\\\\C:\\x",
+  "\\\\s\\h\\x",
+  "/\\s\\h\\x",
+  "\\/s/h/x",
+  "\\\\s\\\\h\\x",
+  "//s/h",
+  "\\\\localhost\\pipe\\x",
+  "//localhost/pipe/x",
+  "\\\\127.0.0.1\\pipe\\x",
+  "\\\\localhost\\C$\\x",
+];
+
 /** A gitfile's bytes (each code unit one byte), the path it names on linux and darwin, on win32; null where it names none. */
 const GITFILES: ReadonlyArray<readonly [string, string | null, string | null]> = [
   ["gitdir: /abs/x\n", "/abs/x", null],
   ["gitdir: /x", "/x", null],
   ["gitdir: \\x", "\\x", null],
   ["gitdir: /", "/", null],
-  ["gitdir: //server/share/x", "//server/share/x", "//server/share/x"],
-  ["gitdir: \\\\?\\C:\\x", "\\\\?\\C:\\x", "\\\\?\\C:\\x"],
+  ["gitdir: //server/share/x", "//server/share/x", null],
+  ["gitdir: \\\\?\\C:\\x", "\\\\?\\C:\\x", null],
+  ...LED_BY_SEPARATORS.map((path) => [`gitdir: ${path}`, path, null] as const),
   ["gitdir: C:/x", "C:/x", "C:/x"],
   ["gitdir: ../x.git", "../x.git", "../x.git"],
   ["gitdir: x\r\n", "x", "x"],
@@ -223,10 +255,9 @@ const GITFILES: ReadonlyArray<readonly [string, string | null, string | null]> =
   ["gitdir: C:x\n", "C:x", null],
 ];
 
-/** The refused gitfiles whose x can stand for a relative path: not one rooted by a single separator. */
+/** The refused gitfiles whose x can stand for a relative path: not one led by a separator. */
 const REFUSED_GITFILES = GITFILES.filter(
-  ([content, linux, win32]) =>
-    (WIN32 ? win32 : linux) === null && !/^gitdir: [\\/](?![\\/])/.test(content),
+  ([content, linux, win32]) => (WIN32 ? win32 : linux) === null && !/^gitdir: [\\/]/.test(content),
 ).map(([content]) => content);
 
 describe("gitfilePath", () => {
@@ -262,8 +293,11 @@ const COMMONDIRS: ReadonlyArray<readonly [string, string | null, string | null]>
   ["C:x", "C:x", null],
   ["/x", "/x", null],
   ["\\x", "\\x", null],
+  ["/", "/", null],
   ["C:\\x", "C:\\x", "C:\\x"],
-  ["//s/h/x", "//s/h/x", "//s/h/x"],
+  ["//s/h/x", "//s/h/x", null],
+  ["\\\\?\\C:\\x", "\\\\?\\C:\\x", null],
+  ...LED_BY_SEPARATORS.map((path) => [path, path, null] as const),
 ];
 
 describe("commondirPath", () => {
@@ -305,6 +339,7 @@ describe("findServedRepository", () => {
   afterEach(() => {
     vi.mocked(lstat).mockReset();
     vi.mocked(open).mockReset();
+    vi.mocked(realpath).mockReset();
     vi.mocked(stat).mockReset();
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
@@ -343,6 +378,11 @@ describe("findServedRepository", () => {
   /** `path` without its drive, each separator `separator`. */
   function withoutDrive(path: string, separator: string): string {
     return path.replace(/^[A-Za-z]:/, "").replace(/\\/g, separator);
+  }
+
+  /** A drive path on its drive's administrative share behind `prefix`: `<prefix><drive>$<the path without its drive>`. */
+  function administrativeShare(prefix: string, path: string): string {
+    return `${prefix}${path.charAt(0)}$${path.slice(2)}`;
   }
 
   /** `judge` run with the process in `root`, so a path without a drive names a path on root's drive. */
@@ -550,6 +590,16 @@ describe("findServedRepository", () => {
       },
     ],
     [
+      "an E whose commondir names a regular file",
+      () => {
+        const file = join(root, "common-file");
+        writeFileSync(file, "");
+        writeFileSync(join(gitDirectoryAt(gd), "commondir"), `${file}\n`);
+        gitfile("gitdir: ../gd\n");
+        return wt;
+      },
+    ],
+    [
       "E's commondir is a link that leads nowhere (a junction on win32), the entry its shape was counted by",
       () => {
         mkdirSync(gd);
@@ -667,6 +717,109 @@ describe("findServedRepository", () => {
 
       writeFileSync(join(linked, "commondir"), `${main}\n`);
       expect(await findServedRepository(wt)).toEqual(served(wt, linked, linked, main, main));
+    },
+  );
+
+  /** Every path `lstat`, `open`, `realpath` and `stat` were handed that is `spelled` or begins with it. */
+  function handedAt(spelled: string): string[] {
+    return [
+      ...vi.mocked(lstat).mock.calls.map(([path]) => String(path)),
+      ...vi.mocked(open).mock.calls.map(([path]) => String(path)),
+      ...vi.mocked(realpath).mock.calls.map(([path]) => String(path)),
+      ...vi.mocked(stat).mock.calls.map(([path]) => String(path)),
+    ].filter((path) => path.startsWith(spelled));
+  }
+
+  /** A drive path, the label of a spelling of it led by separators, and that spelling. */
+  const LED_SPELLINGS: ReadonlyArray<readonly [string, (path: string) => string]> = [
+    ["///<the path without its drive>", (path) => `//${withoutDrive(path, "/")}`],
+    ["\\\\\\<the path without its drive>", (path) => `\\\\${withoutDrive(path, "\\")}`],
+    ["\\\\?\\<the path>", (path) => `\\\\?\\${path}`],
+    ["\\\\.\\<the path>", (path) => `\\\\.\\${path}`],
+    ["//?/<the path>", (path) => `//?/${path.replace(/\\/g, "/")}`],
+    ["//./<the path>", (path) => `//./${path.replace(/\\/g, "/")}`],
+    ["\\\\localhost\\<drive>$\\<the path>", (path) => administrativeShare("\\\\localhost\\", path)],
+    [
+      "//127.0.0.1/<drive>$/<the path>",
+      (path) => administrativeShare("\\\\127.0.0.1\\", path).replace(/\\/g, "/"),
+    ],
+    [
+      "\\\\?\\UNC\\localhost\\<drive>$\\<the path>",
+      (path) => administrativeShare("\\\\?\\UNC\\localhost\\", path),
+    ],
+  ];
+
+  it.runIf(WIN32).each(LED_SPELLINGS)(
+    "refused before the path is handed to any file-system call: a gitfile naming the git directory as %s; with the drive it is served (win32 alone)",
+    async (_label, spell) => {
+      gitDirectoryAt(gd);
+      const spelled = spell(gd);
+      gitfile(`gitdir: ${spelled}\n`);
+      await fromRoot(() => expectNotServed(wt));
+      expect(handedAt(spelled)).toEqual([]);
+
+      gitfile(`gitdir: ${gd}\n`);
+      expect(await findServedRepository(wt)).toEqual(served(wt, gd, gd));
+    },
+  );
+
+  it.runIf(WIN32).each(LED_SPELLINGS)(
+    "refused before the path is handed to any file-system call: a linked work tree whose commondir names the common directory as %s; with the drive it is served (win32 alone)",
+    async (_label, spell) => {
+      const main = gitDirectoryAt(join(root, "main", ".git"));
+      const linked = join(main, "worktrees", "t");
+      mkdirSync(linked, { recursive: true });
+      writeFileSync(join(linked, "HEAD"), HEAD_REF);
+      const spelled = spell(main);
+      writeFileSync(join(linked, "commondir"), `${spelled}\n`);
+      gitfile(`gitdir: ${linked}\n`);
+      await fromRoot(() => expectNotServed(wt));
+      expect(handedAt(spelled)).toEqual([]);
+
+      writeFileSync(join(linked, "commondir"), `${main}\n`);
+      expect(await findServedRepository(wt)).toEqual(served(wt, linked, linked, main, main));
+    },
+  );
+
+  it.runIf(WIN32)(
+    "served: a linked work tree named through its drive's administrative share, its gitfile's and its commondir's paths relative; the rule reads the path a file holds, not where the file lies (win32 alone; skipped where this host's administrative share does not answer)",
+    async (ctx) => {
+      const shared = (path: string) => administrativeShare("\\\\127.0.0.1\\", path);
+      if (!existsSync(shared(root)))
+        return ctx.skip("this host's administrative share does not answer");
+      const main = gitDirectoryAt(join(root, "main", ".git"));
+      const linked = join(main, "worktrees", "t");
+      mkdirSync(linked, { recursive: true });
+      writeFileSync(join(linked, "HEAD"), HEAD_REF);
+      writeFileSync(join(linked, "commondir"), "../..\n");
+      gitfile("gitdir: ../main/.git/worktrees/t\n");
+      expect(await findServedRepository(shared(wt))).toEqual(
+        served(
+          shared(wt),
+          shared(linked),
+          spelledFrom(shared(wt), "../main/.git/worktrees/t"),
+          shared(main),
+          spelledFrom(shared(linked), "../.."),
+        ),
+      );
+    },
+  );
+
+  it.skipIf(WIN32).each([
+    ["one separator", ""],
+    ["two separators", "/"],
+  ])(
+    "served off win32: a gitfile and a commondir whose absolute paths are led by %s (skipped on win32, where a path led by a separator is refused)",
+    async (_label, extra) => {
+      const main = gitDirectoryAt(join(root, "main", ".git"));
+      const linked = join(main, "worktrees", "t");
+      mkdirSync(linked, { recursive: true });
+      writeFileSync(join(linked, "HEAD"), HEAD_REF);
+      writeFileSync(join(linked, "commondir"), `${extra}${main}\n`);
+      gitfile(`gitdir: ${extra}${linked}\n`);
+      expect(await findServedRepository(wt)).toEqual(
+        served(wt, linked, `${extra}${linked}`, main, `${extra}${main}`),
+      );
     },
   );
 

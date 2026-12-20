@@ -60,6 +60,7 @@ const { mkdtempSync: realMkdtempSync, writeFileSync: realWriteFileSync } =
 const win32 = process.platform === "win32";
 const REMOTE_PATH = "/srv/app/app.env";
 const NAMES_REFUSED = "host and user must be names of letters, digits, '.', '_' and '-'";
+const PORT_REFUSED = "port must be an integer from 1 to 65535";
 const TEMP_FILE_UNPREPARED = "a temporary file of the sftp render could not be prepared";
 const PATH_UNREADABLE =
   "the temporary directory's path holds a character the ssh client does not read as written";
@@ -763,16 +764,28 @@ describe("runRender", () => {
   });
 
   it.each([
-    ["a host with a leading dash", { host: "-oProxyCommand=x" }],
-    ["a host with a blank", { host: "host example" }],
-    ["an empty host", { host: "" }],
-    ["a user with a leading dash", { user: "-l" }],
-    ["a user with an at sign", { user: "deploy@host" }],
-    ["a port of 0", { port: 0 }],
-    ["a port of 65536", { port: 65_536 }],
-    ["a port that is no integer", { port: 22.5 }],
-    ["a port that is no number", { port: Number.NaN }],
-  ] as const)("%s is not_spawned with INVALID_SSH_CONFIG", async (_name, overrides) => {
+    ["a host with a leading dash", { host: "-oProxyCommand=x" }, NAMES_REFUSED],
+    ["a host with a blank", { host: "host example" }, NAMES_REFUSED],
+    ["an empty host", { host: "" }, NAMES_REFUSED],
+    ["a user with a leading dash", { user: "-l" }, NAMES_REFUSED],
+    ["a user with an at sign", { user: "deploy@host" }, NAMES_REFUSED],
+    ["a port of 0", { port: 0 }, PORT_REFUSED],
+    ["a port of 65536", { port: 65_536 }, PORT_REFUSED],
+    ["a port that is no integer", { port: 22.5 }, PORT_REFUSED],
+    ["a port that is no number", { port: Number.NaN }, PORT_REFUSED],
+    ["an absent port, which the render requires", { port: undefined }, PORT_REFUSED],
+    ["a null port, which the render requires", { port: null as unknown as number }, PORT_REFUSED],
+    [
+      "an empty host beside a port of 0, the names judged first",
+      { host: "", port: 0 },
+      NAMES_REFUSED,
+    ],
+    [
+      "an empty host beside an absent port, the names judged first",
+      { host: "", port: undefined },
+      NAMES_REFUSED,
+    ],
+  ] as const)("%s is not_spawned with INVALID_SSH_CONFIG", async (_name, overrides, text) => {
     scriptSeam(writtenChild());
     const run = await runRender(
       renderPlan({ entry: renderEntry(overrides) }),
@@ -780,7 +793,7 @@ describe("runRender", () => {
     );
     const error = notSpawned(run);
     expect(error.code).toBe(ErrorCode.INVALID_SSH_CONFIG);
-    expect(error.message).toBe(NAMES_REFUSED);
+    expect(error.message).toBe(text);
     expect("spawn" in run).toBe(false);
     expect(vi.mocked(spawnDuplex)).toHaveBeenCalledTimes(0);
     expect(vi.mocked(mkdtempSync)).toHaveBeenCalledTimes(0);

@@ -15,6 +15,7 @@ import {
 import { decrypt, encrypt } from "./aes-gcm.js";
 import { deriveKey, generateSalt } from "./argon2.js";
 import { deriveSubkey } from "./hkdf.js";
+import { decryptText, encryptText } from "./plaintext.js";
 import { generateRandomBytes, generateUUIDv7, wipeBuffer } from "./random.js";
 
 /** A key wrapped with AES-256-GCM. */
@@ -290,8 +291,7 @@ export function decryptSecretValue(
  * Encrypt a secret name with the vault KEK (not per-secret DEK).
  */
 export function encryptName(kek: Uint8Array, name: string, secretId: string): EncryptedValue {
-  const plaintext = new Uint8Array(Buffer.from(name, "utf8"));
-  const { ciphertext, iv, tag } = encrypt(kek, plaintext, AAD_NAME_ENCRYPTION(secretId));
+  const { ciphertext, iv, tag } = encryptText(kek, name, AAD_NAME_ENCRYPTION(secretId));
   return { ciphertext, iv, tag };
 }
 
@@ -305,8 +305,7 @@ export function decryptName(
   tag: Uint8Array,
   secretId: string,
 ): string {
-  const plaintext = decrypt(kek, ciphertext, iv, tag, AAD_NAME_ENCRYPTION(secretId));
-  return Buffer.from(plaintext).toString("utf8");
+  return decryptText(kek, ciphertext, iv, tag, AAD_NAME_ENCRYPTION(secretId));
 }
 
 /**

@@ -14,12 +14,18 @@ export type EngineOptions = Pick<VaultEngineOptions, "sessionMode">;
 /**
  * Resolve the vault directory. Checks --vault-dir option, then cwd, then home;
  * an empty or whitespace-only --vault-dir refuses INVALID_INPUT, and so does a
- * value starting with `-`: Commander takes the next flag as the path
+ * value starting with white space, since the store's driver trims the database's
+ * path alone, and one starting with `-`: Commander takes the next flag as the path
  * (`--vault-dir --http`); a path that starts with a dash is given as `./-name`.
  */
 export function resolveVaultDir(vaultDirOption?: string): string {
   if (vaultDirOption !== undefined) {
     if (vaultDirOption.trim() === "") throw VaultError.invalidInput("--vault-dir: empty path");
+    if (vaultDirOption !== vaultDirOption.trimStart()) {
+      throw VaultError.invalidInput(
+        "--vault-dir: a path that begins with white space (give such a directory by its absolute path)",
+      );
+    }
     if (vaultDirOption.startsWith("-")) {
       throw VaultError.invalidInput(
         "--vault-dir: a flag, not a path (give a path that starts with a dash as ./-name)",
@@ -35,8 +41,8 @@ export function resolveVaultDir(vaultDirOption?: string): string {
 }
 
 /**
- * The root program's preAction hook: an empty or flag-shaped --vault-dir refuses before any
- * command's action runs, through the --json envelope where the command has one.
+ * The root program's preAction hook: an empty, white-space-led or flag-shaped --vault-dir refuses
+ * before any command's action runs, through the --json envelope where the command has one.
  */
 export function refuseEmptyVaultDir(program: Command, actionCommand: Command): void {
   try {
@@ -47,24 +53,18 @@ export function refuseEmptyVaultDir(program: Command, actionCommand: Command): v
 }
 
 /**
- * What the vault directory holds, read without creating anything: an entry at the session path (a
- * link counts; only `ENOENT` and `ENOTDIR` mean none), whether that entry is a regular file (a link
- * is not, whatever it leads to), and the database file.
+ * What the vault directory holds, read without creating anything: whether a regular file stands at
+ * the session path (a link is none, whatever it leads to, and so is an entry `lstat` cannot read),
+ * and the database file.
  */
-export function vaultDirEntries(vaultDir: string): {
-  sessionFile: boolean;
-  regularFile: boolean;
-  database: boolean;
-} {
-  let sessionFile = true;
-  let regularFile = false;
+export function vaultDirEntries(vaultDir: string): { regularFile: boolean; database: boolean } {
+  let regularFile: boolean;
   try {
     regularFile = lstatSync(join(vaultDir, SESSION_FILE_NAME)).isFile();
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException | null)?.code;
-    sessionFile = code !== "ENOENT" && code !== "ENOTDIR";
+  } catch {
+    regularFile = false;
   }
-  return { sessionFile, regularFile, database: existsSync(join(vaultDir, VAULT_DB_NAME)) };
+  return { regularFile, database: existsSync(join(vaultDir, VAULT_DB_NAME)) };
 }
 
 function warnOfSessionFile(error: Error): void {

@@ -14,18 +14,23 @@ import type { Server, Socket } from "node:net";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { VaultError } from "@harpoc/shared";
+import { expectAbsent } from "@harpoc/test-utils";
 import { system32Path } from "../win32-paths.js";
-import { runKeystoreHelper } from "./keystore-helper.js";
+import { HELPER_NO_EXIT_CODE, runKeystoreHelper } from "./keystore-helper.js";
 import {
+  AclFailure,
   TRUSTED_INSTALLER_SID,
   WINDOWS_PIPE_CONSUMER_RIGHTS,
   WINDOWS_READ_EXECUTE_RIGHTS,
+  aclFailureText,
   foreignToVaultAccounts,
   holdsOnlyVaultAccounts,
   listWindowsAcl,
   listWindowsAclChain,
   listWindowsAclSync,
   parseWindowsAcl,
+  restrictWindowsAclToOwner,
   restrictWindowsAclToVaultAccounts,
   restrictWindowsPipeToAccount,
 } from "./owner-only.js";
@@ -37,10 +42,75 @@ vi.mock("./keystore-helper.js", async (importOriginal) => {
   return { ...actual, runKeystoreHelper: vi.fn(actual.runKeystoreHelper) };
 });
 
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, spawnSync: vi.fn(actual.spawnSync) };
+});
+
+vi.mock("node:os", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:os")>();
+  return { ...actual, userInfo: vi.fn(actual.userInfo) };
+});
+
 // restrictWindowsAclToOwner is pinned through its first caller, the session file's ACL step
 // (session-manager.permissions.test.ts — the argv, shell:false, the failure report, the real path).
 
 const USERS_SID = "S-1-5-32-545";
+const MARKER = "zq-foreign-text-marker";
+const NO_ACCOUNT = "could not determine the current account name";
+
+/** What `fn` threw, or undefined. */
+function thrownBy(fn: () => unknown): unknown {
+  try {
+    fn();
+  } catch (err) {
+    return err;
+  }
+  return undefined;
+}
+
+/** What `promise` rejected with, or undefined. */
+async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+  } catch (err) {
+    return err;
+  }
+  return undefined;
+}
+
+describe("the restriction steps without the account's name (node:os mocked)", () => {
+  beforeEach(() => {
+    vi.mocked(spawnSync).mockClear();
+  });
+
+  it.each([
+    ["restrictWindowsAclToOwner", restrictWindowsAclToOwner],
+    ["restrictWindowsAclToVaultAccounts", restrictWindowsAclToVaultAccounts],
+  ])(
+    "%s throws an AclFailure naming the name it cannot read, an empty one or a throwing userInfo(), before icacls runs",
+    (_, step) => {
+      vi.mocked(userInfo)
+        .mockReturnValueOnce({
+          username: "",
+          uid: -1,
+          gid: -1,
+          shell: null,
+          homedir: "",
+        } as ReturnType<typeof userInfo>)
+        .mockImplementationOnce(() => {
+          throw Object.assign(new Error(MARKER), { code: "ENOENT" });
+        });
+      const path = join(tmpdir(), "harpoc-owner-only-unnamed");
+      const thrown = [thrownBy(() => step(path)), thrownBy(() => step(path))];
+
+      for (const err of thrown) expectAbsent((err as Error).message, MARKER);
+      expect(thrown.map((err) => err instanceof AclFailure)).toEqual([true, true]);
+      expect(thrown.map(aclFailureText)).toEqual([NO_ACCOUNT, NO_ACCOUNT]);
+      expect(spawnSync).toHaveBeenCalledTimes(0);
+    },
+  );
+});
 
 describe("parseWindowsAcl", () => {
   it("reads the user, the owner and every rule by SID with its mask and flags, a deny rule as allow: false", () => {
@@ -254,12 +324,82 @@ describe.runIf(process.platform === "win32")(
     });
 
     it("throws, value-free, on a path that does not exist", () => {
-      expect(() => listWindowsAclSync(join(dir, "missing"))).toThrow(
-        /^ACL listing failed \(exit 1\)$/,
-      );
+      const err = thrownBy(() => listWindowsAclSync(join(dir, "missing")));
+      expect(err).toBeInstanceOf(AclFailure);
+      expect((err as Error).message).toMatch(/^ACL listing failed \(exit 1\)$/);
     });
   },
 );
+
+describe("listWindowsAclSync's failures (the host's run stubbed)", () => {
+  afterEach(() => {
+    vi.mocked(spawnSync).mockReset();
+  });
+
+  function ran(run: object): ReturnType<typeof spawnSync> {
+    return {
+      pid: 1,
+      output: [],
+      signal: null,
+      stdout: "",
+      stderr: MARKER,
+      ...run,
+    } as unknown as ReturnType<typeof spawnSync>;
+  }
+
+  it("throws an AclFailure with its fixed words for each failure, never the host's output or the spawn error", () => {
+    const cases: [ReturnType<typeof spawnSync>, { account?: string }, string][] = [
+      [
+        ran({ status: null, error: Object.assign(new Error(MARKER), { code: "ETIMEDOUT" }) }),
+        {},
+        "ACL listing failed to run",
+      ],
+      [ran({ status: 1, stdout: MARKER }), {}, "ACL listing failed (exit 1)"],
+      [ran({ status: null, signal: "SIGTERM" }), {}, "ACL listing failed (exit unknown)"],
+      [
+        ran({ status: 0, stdout: `user S-1-5-18\nowner S-1-5-18\n${MARKER}\n` }),
+        {},
+        "ACL listing: unexpected output",
+      ],
+      [
+        ran({ status: 0, stdout: "user S-1-5-18\nowner S-1-5-18\n" }),
+        { account: "agent1" },
+        "ACL listing: incomplete output",
+      ],
+    ];
+    const thrown = cases.map(([run, options]) => {
+      vi.mocked(spawnSync).mockReturnValueOnce(run);
+      return thrownBy(() => listWindowsAclSync("C:\\ProgramData\\harpoc\\run", options));
+    });
+
+    for (const err of thrown) expectAbsent((err as Error).message, MARKER);
+    expect(thrown.map((err) => err instanceof AclFailure)).toEqual(cases.map(() => true));
+    expect(thrown.map(aclFailureText)).toEqual(cases.map(([, , words]) => words));
+  });
+});
+
+describe("listWindowsAcl's failures (the host's run stubbed)", () => {
+  afterEach(() => {
+    vi.mocked(runKeystoreHelper).mockReset();
+  });
+
+  it("rejects an AclFailure: ACL listing failed where the host run rejects, nothing of the helper's error passed on, and the parse's words for an answer it cannot read", async () => {
+    vi.mocked(runKeystoreHelper)
+      .mockRejectedValueOnce(VaultError.sessionFileError(`ACL listing failed (exit 1): ${MARKER}`))
+      .mockResolvedValueOnce({ stdout: `${MARKER}\n`, stderr: "", exitCode: 0 });
+    const rejected = [
+      await rejectionOf(listWindowsAcl("C:\\ProgramData\\harpoc\\unlock.key")),
+      await rejectionOf(listWindowsAcl("C:\\ProgramData\\harpoc\\unlock.key")),
+    ];
+
+    for (const err of rejected) expectAbsent((err as Error).message, MARKER);
+    expect(rejected.map((err) => err instanceof AclFailure)).toEqual([true, true]);
+    expect(rejected.map(aclFailureText)).toEqual([
+      "ACL listing failed",
+      "ACL listing: unexpected output",
+    ]);
+  });
+});
 
 describe.runIf(process.platform === "win32")("restrictWindowsPipeToAccount on win32", () => {
   let server: Server | undefined;
@@ -338,12 +478,15 @@ describe.runIf(process.platform === "win32")("restrictWindowsPipeToAccount on wi
   });
 
   it("rejects a path that is not a pipe and a consumer that is not a SID, before any host runs", async () => {
-    await expect(restrictWindowsPipeToAccount("C:\\run\\agent1", USERS_SID)).rejects.toThrow(
+    const rejected = [
+      await rejectionOf(restrictWindowsPipeToAccount("C:\\run\\agent1", USERS_SID)),
+      await rejectionOf(restrictWindowsPipeToAccount("\\\\.\\pipe\\x", "users")),
+    ];
+    expect(rejected.map((err) => err instanceof AclFailure)).toEqual([true, true]);
+    expect(rejected.map(aclFailureText)).toEqual([
       "pipe access list: not a pipe path or not a SID",
-    );
-    await expect(restrictWindowsPipeToAccount("\\\\.\\pipe\\x", "users")).rejects.toThrow(
       "pipe access list: not a pipe path or not a SID",
-    );
+    ]);
   });
 
   it("rejects when no pipe of that name is listening", async () => {
@@ -412,16 +555,40 @@ describe("restrictWindowsPipeToAccount's read-back check (the host's output stub
 
   it("rejects a read-back in which a trusted SID holds less than full control", async () => {
     readBack(SYSTEM_RULE, "rule 0 S-1-5-32-544 00120089 0 0 0", CONSUMER_RULE, OWNER_RULE);
-    await expect(restrictWindowsPipeToAccount(PIPE, USERS_SID)).rejects.toThrow(
-      "pipe access list: not as set",
-    );
+    const err = await rejectionOf(restrictWindowsPipeToAccount(PIPE, USERS_SID));
+    expect(err).toBeInstanceOf(AclFailure);
+    expect(aclFailureText(err)).toBe("pipe access list: not as set");
   });
 
   it("rejects a read-back missing a trusted SID, another rule standing in its place", async () => {
     readBack(SYSTEM_RULE, SYSTEM_RULE, CONSUMER_RULE, OWNER_RULE);
-    await expect(restrictWindowsPipeToAccount(PIPE, USERS_SID)).rejects.toThrow(
-      "pipe access list: not as set",
-    );
+    const err = await rejectionOf(restrictWindowsPipeToAccount(PIPE, USERS_SID));
+    expect(err).toBeInstanceOf(AclFailure);
+    expect(aclFailureText(err)).toBe("pipe access list: not as set");
+  });
+
+  it("rejects an AclFailure naming the step where the host exits non-zero, ends without an exit code or fails to run — never the helper's output or message", async () => {
+    vi.mocked(runKeystoreHelper)
+      .mockResolvedValueOnce({ stdout: `${MARKER}\n`, stderr: MARKER, exitCode: 1 })
+      .mockResolvedValueOnce({ stdout: "", stderr: MARKER, exitCode: HELPER_NO_EXIT_CODE })
+      .mockRejectedValueOnce(
+        VaultError.sessionFileError(`pipe access list timed out after 15000ms ${MARKER}`),
+      );
+    const rejected: unknown[] = [];
+    for (let run = 0; run < 3; run += 1) {
+      rejected.push(await rejectionOf(restrictWindowsPipeToAccount(PIPE, USERS_SID)));
+    }
+
+    for (const err of rejected) expectAbsent((err as Error).message, MARKER);
+    expect(rejected.map((err) => err instanceof AclFailure)).toEqual([true, true, true]);
+    expect(rejected.map(aclFailureText)).toEqual([
+      "pipe access list failed (exit 1)",
+      "pipe access list failed (exit unknown)",
+      "pipe access list failed to run",
+    ]);
+    expect(
+      vi.mocked(runKeystoreHelper).mock.calls.map(([, , , options]) => options.expectZeroExit),
+    ).toEqual([false, false, false]);
   });
 });
 
@@ -448,9 +615,9 @@ describe.runIf(process.platform === "win32")("listWindowsAclChain on win32", () 
   });
 
   it("rejects, value-free, when a path does not exist", async () => {
-    await expect(listWindowsAclChain(["C:\\", join(dir, "missing")])).rejects.toThrow(
-      /^ACL listing failed$/,
-    );
+    const err = await rejectionOf(listWindowsAclChain(["C:\\", join(dir, "missing")]));
+    expect(err).toBeInstanceOf(AclFailure);
+    expect((err as Error).message).toMatch(/^ACL listing failed$/);
   });
 });
 
@@ -520,16 +687,18 @@ describe("listWindowsAclChain's answer check (the host's output stubbed)", () =>
     ["a listing without its owner", [...ROOT.slice(0, 2), ...PROGRAM_DATA]],
   ])("rejects %s — never a partial chain", async (_, lines) => {
     answer(lines);
-    await expect(listWindowsAclChain(PATHS)).rejects.toThrow(
-      /^ACL listing: (unexpected|incomplete) output$/,
-    );
+    const err = await rejectionOf(listWindowsAclChain(PATHS));
+    expect(err).toBeInstanceOf(AclFailure);
+    expect((err as Error).message).toMatch(/^ACL listing: (unexpected|incomplete) output$/);
   });
 
   it("rejects value-free when the host run rejects: nothing of its message is passed on", async () => {
     vi.mocked(runKeystoreHelper).mockRejectedValueOnce(
       new Error("ACL listing failed (exit 1): Exception calling GetAccessControl"),
     );
-    await expect(listWindowsAclChain(PATHS)).rejects.toThrow(/^ACL listing failed$/);
+    const err = await rejectionOf(listWindowsAclChain(PATHS));
+    expect(err).toBeInstanceOf(AclFailure);
+    expect((err as Error).message).toMatch(/^ACL listing failed$/);
   });
 });
 

@@ -13,13 +13,12 @@ import { redactCaptured, spawnDuplex } from "./spawn-captured.js";
 import type { DuplexChild, SpawnCapturedResult } from "./spawn-captured.js";
 import { EphemeralSshAgent } from "./ssh-agent/index.js";
 import {
-  NAMES_REFUSED,
   assertNativeWin32SshClient,
   buildSshEnv,
   knownHostsLines,
   notSpawned,
-  sshNamesAndPortRefused,
   sshSftpSubsystemArgs,
+  sshTargetRefusal,
   writeIdentityFile,
   writeKnownHosts,
 } from "./ssh-common.js";
@@ -114,9 +113,8 @@ export async function runRender(plan: RenderPlan, control: RenderControl): Promi
   let identity: TempSshFile | undefined;
   let detach: (() => void) | undefined;
   try {
-    if (sshNamesAndPortRefused(entry)) {
-      return notSpawned(VaultError.invalidSshConfig(NAMES_REFUSED));
-    }
+    const refusal = sshTargetRefusal(entry, { portRequired: true });
+    if (refusal !== undefined) return notSpawned(VaultError.invalidSshConfig(refusal));
     const hostKeys = parseSshPublicKeys(entry.host_keys, SSH_HOST_KEY_TYPES);
     if (hostKeys === null) return notSpawned(VaultError.vaultCorrupted(HOST_KEY_UNREAD));
     if (control.signal.aborted) return notSpawned(VaultError.vaultLocked());

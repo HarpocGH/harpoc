@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import type { VaultEngine } from "@harpoc/core";
 import { AuditEventType } from "@harpoc/shared";
+import { modelAuditDetail } from "../audit-detail.js";
 import type { RateLimiter } from "../guards/rate-limiter.js";
 import type { ScopeGuard } from "../guards/scope-guard.js";
 
@@ -35,7 +36,7 @@ export function registerAuditResource(
         principal_type: e.principal_type,
         principal_id: e.principal_id,
         success: e.success,
-        detail: e.detail,
+        detail: modelAuditDetail(e),
       }));
 
       return {

@@ -2,6 +2,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { StringDecoder } from "node:string_decoder";
 import {
   CLIENT_CAPABILITIES_META_KEY,
   inputRequired,
@@ -172,7 +173,7 @@ export async function startValueCollector(options: ValueCollectorOptions): Promi
             "OK",
             "<h1>Value saved to vault</h1><p>You can close this window and return to your agent.</p>",
           );
-          settle(() => resolveValue(new Uint8Array(Buffer.from(value, "utf8"))));
+          settle(() => resolveValue(new TextEncoder().encode(value)));
         })
         .catch(() => {
           sendHtml(res, 413, "Payload Too Large", "<h1>Value too large</h1>");
@@ -482,15 +483,20 @@ function escapeHtml(text: string): string {
 }
 
 async function readBody(req: IncomingMessage): Promise<string> {
-  const chunks: Buffer[] = [];
+  const decoder = new StringDecoder("utf8");
+  let text = "";
   let total = 0;
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
-    total += buf.length;
-    if (total > MAX_FORM_BODY_BYTES) {
-      throw new Error("Form body too large");
+    try {
+      total += buf.length;
+      if (total > MAX_FORM_BODY_BYTES) {
+        throw new Error("Form body too large");
+      }
+      text += decoder.write(buf);
+    } finally {
+      buf.fill(0);
     }
-    chunks.push(buf);
   }
-  return Buffer.concat(chunks).toString("utf8");
+  return text + decoder.end();
 }

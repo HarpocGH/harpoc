@@ -8,7 +8,12 @@ import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import type { VaultEngineOptions } from "./vault-engine.js";
-import { nonReadAuditCount, registerAgents } from "./__fixtures__/engine-seams.js";
+import {
+  TIMES_NO_DATE_HOLDS,
+  dateMillisRefusal,
+  nonReadAuditCount,
+  registerAgents,
+} from "./__fixtures__/engine-seams.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -175,6 +180,46 @@ describe("JWT tokens", () => {
   it("defaults the token TTL to one hour when none is given", () => {
     const decoded = engine.verifyToken(engine.createToken("user-1", ["read"]));
     expect(decoded.exp - decoded.iat).toBe(60 * 60);
+  });
+
+  it.each<[string, unknown]>([...TIMES_NO_DATE_HOLDS, ["an infinity", Infinity]])(
+    "refuses a ttlMs of %s INVALID_INPUT before any read: no token.create row, no issued token, an unregistered subject not reached",
+    async (_kind, ttlMs) => {
+      const before = nonReadAuditCount(engine);
+
+      for (const subject of ["user-1", "user-unregistered"]) {
+        const err = await expectVaultError(
+          () => engine.createToken(subject, ["read"], ttlMs as number),
+          ErrorCode.INVALID_INPUT,
+        );
+        expect(err.message).toBe(dateMillisRefusal("ttlMs"));
+      }
+
+      expect(nonReadAuditCount(engine)).toBe(before);
+      expect(engine.listIssuedTokens()).toEqual([]);
+    },
+  );
+
+  it("refuses a ttlMs of null INVALID_INPUT, where it was read as 0: no token signed, no token.create row, no issued token", async () => {
+    const signJwt = vi.spyOn(engine as unknown as { signJwt(payload: unknown): string }, "signJwt");
+    const before = nonReadAuditCount(engine);
+
+    const err = await expectVaultError(
+      () => engine.createToken("user-1", ["read"], null as unknown as number),
+      ErrorCode.INVALID_INPUT,
+    );
+    expect(err.message).toBe(dateMillisRefusal("ttlMs"));
+
+    expect(signJwt).toHaveBeenCalledTimes(0);
+    expect(nonReadAuditCount(engine)).toBe(before);
+    expect(engine.listIssuedTokens()).toEqual([]);
+  });
+
+  it("takes a ttlMs at the latest time a Date holds and still clamps it to 24 h", () => {
+    const decoded = engine.verifyToken(
+      engine.createToken("user-1", ["read"], 8_640_000_000_000_000),
+    );
+    expect(decoded.exp - decoded.iat).toBe(24 * 60 * 60);
   });
 
   // The verifier recomputes HMAC-SHA256 and ignores the header entirely —

@@ -4,8 +4,8 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { prepareUnixSocketPath, validateUrl } from "@harpoc/core";
-import type { ProxyLease, ProxyOutcome, ProxyTarget } from "@harpoc/core";
+import { loopbackBindAddress, prepareUnixSocketPath, validateUrl } from "@harpoc/core";
+import type { LoopbackBind, ProxyLease, ProxyOutcome, ProxyTarget } from "@harpoc/core";
 import {
   DEFAULT_HTTP_TIMEOUT_MS,
   ErrorCode,
@@ -67,6 +67,7 @@ import {
 import type { Refusal } from "./proxy-refusal.js";
 import type { Pass, ProxyEngine, ProxyReported, ProxyServed } from "./proxy-types.js";
 import { createRedactingTransform } from "./redact.js";
+import type { RedactingTransform } from "./redact.js";
 import { RefusalBudget, refusalBudgetKey } from "./refusal-budget.js";
 import { swapCredential } from "./swap.js";
 import {
@@ -219,6 +220,16 @@ function tcpRefusal(err: unknown, host: string, port: number): VaultError {
   );
 }
 
+function bindRefusal(
+  bind: Exclude<LoopbackBind, { ok: true }>,
+  host: string,
+  port: number,
+): VaultError {
+  return bind.reason === "not_loopback"
+    ? VaultError.invalidInput(`${TCP_LABEL}: localhost resolves to an address that is not loopback`)
+    : tcpRefusal(bind.failure, host, port);
+}
+
 function unrecordedStart(err: unknown, subject: string): VaultError {
   if (err instanceof VaultError) return err;
   const errno = errnoOf(err);
@@ -235,9 +246,12 @@ function hasBody(req: IncomingMessage): boolean {
   );
 }
 
-type ListenTarget = { port: number; host: string } | { path: string };
+type BindTarget = { port: number; host: string } | { path: string };
 
-function listen(server: Server, target: ListenTarget, onFailure: (err: unknown) => void) {
+/** A TCP target's `host` as given, which its rows and texts name, beside the `address` it binds. */
+type ListenTarget = { port: number; host: string; address: string } | { path: string };
+
+function listen(server: Server, target: BindTarget, onFailure: (err: unknown) => void) {
   return new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(target, () => {
@@ -518,16 +532,25 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
   }
 
   /**
-   * Which side ended a relayed body, read once the relay has failed: the first
-   * of the upstream body's `error` and the response's `close` before it
-   * finished decides. The upstream's error is answered only when it came first
-   * and the proxy was not closing; a client's hang-up, `close()` and a relay
-   * neither event ended answer `null`.
+   * Which party ended a relayed body, read once the relay has failed: the
+   * first of the upstream body's `error`, the redactor's `error` and the
+   * response's `close` before it finished decides — a fault reaches the other
+   * streams after it, so the order, not the error, tells whose it was. The
+   * upstream's error is answered only when it came first and the proxy was not
+   * closing, the redactor's as `"fault"`; a client's hang-up, `close()` and a
+   * relay no event ended answer `null`.
    */
-  function watchCut(body: Readable, res: ServerResponse): () => { error: unknown } | null {
-    let first: { error: unknown } | null | undefined;
+  function watchCut(
+    body: Readable,
+    transform: RedactingTransform | null,
+    res: ServerResponse,
+  ): () => { error: unknown } | "fault" | null {
+    let first: { error: unknown } | "fault" | null | undefined;
     body.once("error", (error: unknown) => {
       if (first === undefined) first = closed ? null : { error };
+    });
+    transform?.once("error", () => {
+      if (first === undefined) first = "fault";
     });
     res.once("close", () => {
       if (first === undefined && !res.writableFinished) first = null;
@@ -547,7 +570,9 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
    * goes upstream and a pass writes no row; a brokered request's refused
    * validation keeps its code for the lease's row. A body the upstream cuts after
    * the head (`watchCut`) is reported once, a 502 `PROXY_UPSTREAM_FAILED`, and
-   * its outcome carries that code beside the relayed status.
+   * its outcome carries that code beside the relayed status; a redactor fault
+   * after it, its flush's included, is reported once, `INTERNAL_ERROR` with 500,
+   * and its outcome carries that code.
    */
   async function exchange(
     req: IncomingMessage,
@@ -625,18 +650,23 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
           status: upstream.statusCode,
         });
       }
-      const cutByUpstream = watchCut(upstream.body, res);
-      let cut: { error: unknown } | null = null;
+      const endedBy = watchCut(upstream.body, transform, res);
+      let cut: { error: unknown } | "fault" | null = null;
       try {
         if (transform === null) await pipeline(upstream.body, res);
         else await pipeline(upstream.body, transform, res);
       } catch {
-        cut = cutByUpstream();
+        cut = endedBy();
         res.destroy();
       }
       const status = upstream.statusCode;
       const sanitized = relayed.changed || transform?.changed === true;
       if (cut === null) return { status, sanitized };
+      if (cut === "fault") {
+        const fault = VaultError.internalError("the response's redaction failed unexpectedly");
+        report(fault, fault.statusCode, requestReports.get(res));
+        return { status, error: ErrorCode.INTERNAL_ERROR, sanitized };
+      }
       const failure = VaultError.proxyUpstreamFailed(target.url.origin, failureClass(cut.error));
       report(scrub(failure), failure.statusCode, requestReports.get(res));
       return { status, error: ErrorCode.PROXY_UPSTREAM_FAILED, sanitized };
@@ -943,7 +973,11 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
       onListenerError(failure);
     };
     try {
-      await listen(server, target, failed);
+      await listen(
+        server,
+        "path" in target ? target : { port: target.port, host: target.address },
+        failed,
+      );
     } catch (err) {
       servers.delete(server);
       throw "path" in target ? err : tcpRefusal(err, target.host, target.port);
@@ -1021,8 +1055,11 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
         throw VaultError.invalidInput(`Egress proxy: port ${String(port)} is not 0-65535`);
       }
       if (closed) throw closedTcpRefusal(bindHost, port);
+      const bind = await loopbackBindAddress(bindHost);
+      if (!bind.ok) throw bindRefusal(bind, bindHost, port);
+      if (closed) throw closedTcpRefusal(bindHost, port);
       const server = newServer(undefined, true);
-      await startListener(server, { port, host: bindHost });
+      await startListener(server, { port, host: bindHost, address: bind.address });
       const bound = (server.address() as AddressInfo).port;
       tcpListeners.push({ server, port: bound, host: bindHost });
       return { port: bound };

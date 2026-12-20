@@ -212,6 +212,7 @@ vi.mock("@harpoc/shared", async (importOriginal) => {
 // (vault-loader.js, the engine's one other path, is mocked above).
 vi.mock("@harpoc/core", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@harpoc/core")>();
+  const { vaultText } = await import("@harpoc/shared");
   return {
     AgentSocketServer: mockAgentSocketServer,
     readUnlockKeyFile: mockUnlockKeySource.readUnlockKeyFile,
@@ -221,8 +222,9 @@ vi.mock("@harpoc/core", async (importOriginal) => {
     // runtime-dir.ts's win32 access-list read: a listing that fails, so the real ladder on
     // win32 refuses fail-closed unless a row stubs the ladder.
     listWindowsAclSync: vi.fn(() => {
-      throw new Error("ACL listing failed (exit 1)");
+      throw new actual.AclFailure(vaultText`ACL listing failed (exit 1)`);
     }),
+    aclFailureText: actual.aclFailureText,
     TokenRotationScheduler: vi.fn().mockImplementation(function (
       engine: unknown,
       specs: unknown,
@@ -902,14 +904,38 @@ describe("server start", () => {
 
     // On win32 the directory is judged by its access list; a listing that
     // cannot be read refuses fail-closed (core's listing is mocked to fail in this suite).
-    it("on Windows --runtime-dir is judged by its access list before the vault opens; an unreadable list refuses", async () => {
+    it("on Windows --runtime-dir is judged by its access list before the vault opens; an unreadable list refuses naming the listing's words", async () => {
       const { loadUnlockedEngine } = await import("../utils/vault-loader.js");
       stubPlatform("win32");
 
       await expect(run(["--rest", "--runtime-dir", dir])).rejects.toThrow("process.exit");
       expect(spies.exitSpy).toHaveBeenCalledWith(1);
       expect(spies.errorSpy.mock.calls[0]).toEqual([
-        `Error: [INVALID_INPUT] --runtime-dir: the access list cannot be read: ${dir}`,
+        `Error: [INVALID_INPUT] --runtime-dir: the access list cannot be read (ACL listing failed (exit 1)): ${dir}`,
+      ]);
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    });
+
+    it("on Windows a listing that fails with an error of no access-list step refuses naming its errno code, else unknown error, never its text", async () => {
+      const { loadUnlockedEngine } = await import("../utils/vault-loader.js");
+      stubPlatform("win32");
+      vi.mocked(listWindowsAclSync)
+        .mockImplementationOnce(() => {
+          throw Object.assign(new Error(MARKER), { code: "EACCES" });
+        })
+        .mockImplementationOnce(() => {
+          throw new Error(MARKER);
+        });
+
+      await expect(run(["--rest", "--runtime-dir", dir])).rejects.toThrow("process.exit");
+      await expect(run(["--rest", "--runtime-dir", dir])).rejects.toThrow("process.exit");
+
+      expectAbsent(spies.stderr(), MARKER, "stderr");
+      expect(spies.errorSpy.mock.calls).toEqual([
+        [`Error: [INVALID_INPUT] --runtime-dir: the access list cannot be read (EACCES): ${dir}`],
+        [
+          `Error: [INVALID_INPUT] --runtime-dir: the access list cannot be read (unknown error): ${dir}`,
+        ],
       ]);
       expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     });
@@ -3669,7 +3695,9 @@ describe("server start", () => {
         run(["--session", "memory", "--ssh-agent", "--runtime-dir", dir]),
       ).rejects.toThrow("process.exit");
       expect(spies.errorSpy.mock.calls).toEqual([
-        [`Error: [INVALID_INPUT] --runtime-dir: the access list cannot be read: ${dir}`],
+        [
+          `Error: [INVALID_INPUT] --runtime-dir: the access list cannot be read (ACL listing failed (exit 1)): ${dir}`,
+        ],
       ]);
       expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
       expect(mockAgentSocketServer.start).toHaveBeenCalledTimes(0);

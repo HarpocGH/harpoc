@@ -13,8 +13,10 @@ import {
   token,
   vaultText,
 } from "@harpoc/shared";
+import { textOf } from "../crypto/plaintext.js";
 import { controlledPathDirs, matchesHostAllowlist, resolveAndMatchCommand } from "./allowlist.js";
 import type { FsIsolationMechanism } from "./fs-isolation.js";
+import { isPortNumber } from "./host-port.js";
 import type { DaemonPaths } from "./local-path.js";
 import { resolveSftpLocalPath } from "./local-path.js";
 import type { NetworkIsolationMechanism } from "./network-isolation.js";
@@ -22,12 +24,11 @@ import type { SpawnCapturedResult } from "./spawn-captured.js";
 import { spawnCaptured } from "./spawn-captured.js";
 import { EphemeralSshAgent } from "./ssh-agent/index.js";
 import {
-  NAMES_REFUSED,
   assertNativeWin32SshClient,
   buildSshEnv,
   isHostKeyFailure,
-  isSshName,
   sshHardeningArgs,
+  sshTargetRefusal,
   startsWithDash,
   writeIdentityFile,
   writeKnownHosts,
@@ -107,7 +108,7 @@ export function buildSftpAuditDetails(
   return {
     ...(typeof action.host === "string" ? { host: action.host } : {}),
     operation: action.operation,
-    port: action.port ?? null,
+    port: isPortNumber(action.port) ? action.port : null,
     ...(typeof action.remote_path === "string" ? { remote_path: action.remote_path } : {}),
     local_path: typeof action.local_path === "string" ? action.local_path : null,
     network_isolation: policy.network_isolation === true,
@@ -300,9 +301,8 @@ export async function executeSftpAction(
     throw VaultError.invalidSshConfig(vaultText`host and user must not start with '-'`);
   }
 
-  if (!isSshName(action.host) || !isSshName(action.user)) {
-    throw VaultError.invalidSshConfig(NAMES_REFUSED);
-  }
+  const targetRefusal = sshTargetRefusal(action);
+  if (targetRefusal !== undefined) throw VaultError.invalidSshConfig(targetRefusal);
 
   // Host target allowlist — deny-by-default (an empty list refuses).
   if (!matchesHostAllowlist(action.host, policy.host_allowlist)) {
@@ -316,7 +316,7 @@ export async function executeSftpAction(
     throw VaultError.sshNotConfigured();
   }
 
-  const keyPem = Buffer.from(secretValue).toString("utf8");
+  const keyPem = textOf(secretValue);
 
   // Resolve + allowlist the sftp binary (fail-safe deny, absolute-path pinned).
   const sftpPath = resolveAndMatchCommand(
@@ -364,7 +364,7 @@ export async function executeSftpAction(
 
     const args = [
       ...sshHardeningArgs(kh, identity.file, Math.max(1, Math.ceil(timeoutMs / 1000))),
-      ...(action.port !== undefined ? ["-P", String(action.port)] : []),
+      ...(isPortNumber(action.port) ? ["-P", String(action.port)] : []),
       "-oBatchMode=yes",
       "-b",
       batch.file,

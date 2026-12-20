@@ -1,4 +1,4 @@
-import { ResourceTemplate } from "@modelcontextprotocol/server";
+import { ProtocolError, ProtocolErrorCode, ResourceTemplate } from "@modelcontextprotocol/server";
 import type {
   CompleteResourceTemplateCallback,
   McpServer,
@@ -15,22 +15,33 @@ type Handler = (...params: never[]) => unknown;
 type Updates = { callback?: Handler; template?: ResourceTemplate };
 type Registered =
   RegisteredTool | RegisteredPrompt | RegisteredResource | RegisteredResourceTemplate;
+type Answer = (text: string) => unknown;
 
-function refusal(err: unknown): VaultError {
+/**
+ * The text an agent reads for a refusal: `[<CODE>] <message>` for a `VaultError`, its message as
+ * thrown, and `[INTERNAL_ERROR] the request failed unexpectedly` for anything else, nothing of it.
+ */
+export function refusalText(err: unknown): string {
   try {
-    if (err instanceof VaultError) return err;
+    if (err instanceof VaultError) return `[${err.code}] ${err.message}`;
   } catch {
     // A proxy whose prototype trap throws is answered like any other foreign value.
   }
-  return new VaultError(ErrorCode.INTERNAL_ERROR, HANDLER_FAILED_TEXT);
+  return `[${ErrorCode.INTERNAL_ERROR}] ${HANDLER_FAILED_TEXT}`;
 }
 
-function behindNet<T extends Handler>(callback: T): T {
+const toolRefusal: Answer = (text) => ({ content: [{ type: "text", text }], isError: true });
+
+const protocolRefusal: Answer = (text) => {
+  throw new ProtocolError(ProtocolErrorCode.InternalError, text);
+};
+
+function behindNet<T extends Handler>(callback: T, answer: Answer): T {
   return (async (...params: Parameters<T>) => {
     try {
       return await callback(...params);
     } catch (err) {
-      throw refusal(err);
+      return answer(refusalText(err));
     }
   }) as unknown as T;
 }
@@ -40,20 +51,20 @@ function templateBehindNet(template: ResourceTemplate): ResourceTemplate {
   const complete: Record<string, CompleteResourceTemplateCallback> = {};
   for (const variable of template.uriTemplate.variableNames) {
     const callback = template.completeCallback(variable);
-    if (callback !== undefined) complete[variable] = behindNet(callback);
+    if (callback !== undefined) complete[variable] = behindNet(callback, protocolRefusal);
   }
   return new ResourceTemplate(template.uriTemplate, {
-    list: list === undefined ? undefined : behindNet(list),
+    list: list === undefined ? undefined : behindNet(list, protocolRefusal),
     complete,
   });
 }
 
-function updatesBehindNet<R extends Registered>(registered: R): R {
+function updatesBehindNet<R extends Registered>(registered: R, answer: Answer): R {
   const update = registered.update.bind(registered) as (updates: Updates) => void;
   registered.update = ((updates: Updates) =>
     update({
       ...updates,
-      ...(updates.callback === undefined ? {} : { callback: behindNet(updates.callback) }),
+      ...(updates.callback === undefined ? {} : { callback: behindNet(updates.callback, answer) }),
       ...(updates.template === undefined ? {} : { template: templateBehindNet(updates.template) }),
     })) as R["update"];
   return registered;
@@ -61,8 +72,9 @@ function updatesBehindNet<R extends Registered>(registered: R): R {
 
 /**
  * Every tool handler, prompt, resource read and resource template callback registered on `server`
- * runs behind one net: a `VaultError` leaves as thrown, any other throw as `INTERNAL_ERROR`
- * with one fixed text, so no foreign error's words reach the agent.
+ * runs behind one net that answers every throw itself with `refusalText`: a tool's as its own
+ * error result, any other callback's as a protocol error at -32603, so no foreign error's words
+ * reach the agent.
  */
 export function netted(server: McpServer): McpServer {
   const registerTool = server.registerTool.bind(server) as (
@@ -83,11 +95,13 @@ export function netted(server: McpServer): McpServer {
   ) => RegisteredResource | RegisteredResourceTemplate;
   server.registerTool = ((name: string, config: unknown, callback: Handler) =>
     updatesBehindNet(
-      registerTool(name, config, behindNet(callback)),
+      registerTool(name, config, behindNet(callback, toolRefusal)),
+      toolRefusal,
     )) as unknown as McpServer["registerTool"];
   server.registerPrompt = ((name: string, config: unknown, callback: Handler) =>
     updatesBehindNet(
-      registerPrompt(name, config, behindNet(callback)),
+      registerPrompt(name, config, behindNet(callback, protocolRefusal)),
+      protocolRefusal,
     )) as unknown as McpServer["registerPrompt"];
   server.registerResource = ((
     name: string,
@@ -100,8 +114,9 @@ export function netted(server: McpServer): McpServer {
         name,
         typeof uriOrTemplate === "string" ? uriOrTemplate : templateBehindNet(uriOrTemplate),
         config,
-        behindNet(callback),
+        behindNet(callback, protocolRefusal),
       ),
+      protocolRefusal,
     )) as unknown as McpServer["registerResource"];
   return server;
 }

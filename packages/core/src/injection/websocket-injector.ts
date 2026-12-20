@@ -15,6 +15,7 @@ import {
 } from "@harpoc/shared";
 import { Agent, WebSocket } from "undici";
 import type { CloseEvent, MessageEvent } from "undici";
+import { textOf } from "../crypto/plaintext.js";
 import { matchesUrlAllowlist } from "./allowlist.js";
 import { passError } from "./error-pass.js";
 import { applyInjectionConfig, createPinnedLookup } from "./http-injector.js";
@@ -312,9 +313,9 @@ export async function executeWebsocketAction(
     throw VaultError.urlNotAllowed(named);
   }
 
-  const valueStr = Buffer.from(secretValue).toString("utf8");
+  const valueStr = textOf(secretValue);
 
-  const validated = await validateUrl(action.url, WS_SCHEMES, { parts: named, values: [valueStr] });
+  const validated = await validateUrl(action.url, WS_SCHEMES, { parts: named });
   if (signal?.aborted) throw VaultError.vaultLocked();
   const url = validated.url;
 

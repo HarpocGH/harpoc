@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AuditEventType } from "@harpoc/shared";
-import { allZero } from "@harpoc/test-utils";
+import { AuditEventType, ErrorCode } from "@harpoc/shared";
+import { allZero, expectVaultError } from "@harpoc/test-utils";
 import { generateRandomBytes } from "../crypto/random.js";
 import { SqliteStore } from "../storage/sqlite-store.js";
 import { deriveAuditChainKey } from "./audit-chain.js";
@@ -323,15 +323,72 @@ describe("AuditQuery.count", () => {
   });
 
   it.each<[string, AuditQueryOptions]>([
-    ["since: NaN", { since: NaN }],
-    ["until: NaN", { until: NaN }],
-  ])("%s is no filter: every row is listed and counted", (_filter, options) => {
+    ["since", { since: NaN }],
+    ["until", { until: NaN }],
+  ])("%s: NaN is refused INVALID_INPUT by the query and the count", async (field, options) => {
     seedTrail();
 
-    expect(query.query(options)).toEqual(query.query());
-    expect(query.count(options)).toEqual(query.count());
-    expect(query.count(options).total).toBe(6);
+    const listing = await expectVaultError(() => query.query(options), ErrorCode.INVALID_INPUT);
+    const count = await expectVaultError(() => query.count(options), ErrorCode.INVALID_INPUT);
+
+    expect(listing.message).toBe(
+      `${field} must be a number other than NaN, a string of decimal digits or a bigint within 64 bits`,
+    );
+    expect(count.message).toBe(listing.message);
   });
+
+  it("0n is a filter at 0 as 0 is: until: 0n lists and counts the row stamped before the epoch alone, since: 0n every row from the epoch on", () => {
+    store.insertAuditEvent(
+      {
+        timestamp: -1,
+        event_type: AuditEventType.VAULT_UNLOCK,
+        secret_id: null,
+        principal_type: null,
+        principal_id: null,
+        detail_encrypted: null,
+        detail_iv: null,
+        detail_tag: null,
+        ip_address: null,
+        session_id: null,
+        success: true,
+      },
+      new Uint8Array(32),
+    );
+    seedTrail();
+    const zero = 0n as unknown as number;
+
+    const before = query.query({ until: zero });
+    const after = query.query({ since: zero });
+
+    expect(before.map((event) => event.timestamp)).toEqual([-1]);
+    expect(query.count({ until: zero })).toEqual(countedByHand(before));
+    expect(after.map((event) => event.timestamp)).toEqual([3500, 3000, 2500, 2000, 1500, 1000]);
+    expect(query.count({ since: zero })).toEqual(countedByHand(after));
+    expect(query.count().total).toBe(7);
+  });
+
+  const EVERY_ROW = [3500, 3000, 2500, 2000, 1500, 1000];
+
+  it.each<[string, AuditQueryOptions, number[]]>([
+    ["until as a digit string", { until: "2000" as unknown as number }, [2000, 1500, 1000]],
+    ["since at the 64-bit ceiling, 2^63 - 1", { since: (2n ** 63n - 1n) as unknown as number }, []],
+    ["until at the 64-bit floor, -2^63", { until: -(2n ** 63n) as unknown as number }, []],
+    ["until: -5", { until: -5 }, []],
+    ["until: 1500.5", { until: 1500.5 }, [1500, 1000]],
+    ["since: Infinity", { since: Infinity }, []],
+    ["until: -Infinity", { until: -Infinity }, []],
+    ["since: null, absent", { since: null as unknown as number }, EVERY_ROW],
+  ])(
+    "%s stays taken: the query lists the rows it admits and the count counts them",
+    (_value, options, timestamps) => {
+      seedTrail();
+
+      const listed = query.query(options);
+
+      expect(listed.map((event) => event.timestamp)).toEqual(timestamps);
+      expect(query.count(options)).toEqual(countedByHand(listed));
+    },
+  );
 
   it.each<[string, AuditQueryOptions]>([
     ["a digit string", { since: "2500" as unknown as number }],

@@ -1,7 +1,9 @@
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import type { VaultText } from "@harpoc/shared";
 import { ErrorCode, VaultError, vaultText } from "@harpoc/shared";
+import { isPortNumber, PORT_REFUSED, sentPortRefusal } from "./host-port.js";
 import { outside } from "./output-sanitizer.js";
 import type { SshPublicKey } from "./ssh-common-keys.js";
 
@@ -284,20 +286,20 @@ export function isSshName(text: unknown): boolean {
   return typeof text === "string" && SSH_NAME.test(text);
 }
 
-export const NAMES_REFUSED = vaultText`host and user must be names of letters, digits, '.', '_' and '-'`;
+const NAMES_REFUSED = vaultText`host and user must be names of letters, digits, '.', '_' and '-'`;
 
-export function sshNamesAndPortRefused(target: {
-  host: string;
-  user: string;
-  port: number;
-}): boolean {
-  return (
-    !isSshName(target.host) ||
-    !isSshName(target.user) ||
-    !Number.isInteger(target.port) ||
-    target.port < 1 ||
-    target.port > 65_535
-  );
+/**
+ * The refusal of an ssh target, `INVALID_SSH_CONFIG`'s text: the names' words where the host or
+ * the user is no name (`isSshName`), judged first, else `PORT_REFUSED` where the port is no integer
+ * from 1 to 65535 — an absent or `null` port only where the caller requires the port.
+ */
+export function sshTargetRefusal(
+  target: { host: unknown; user: unknown; port?: unknown },
+  options: { portRequired?: boolean } = {},
+): VaultText | undefined {
+  if (!isSshName(target.host) || !isSshName(target.user)) return NAMES_REFUSED;
+  if (options.portRequired === true && !isPortNumber(target.port)) return PORT_REFUSED;
+  return sentPortRefusal(target.port);
 }
 
 export function notSpawned(error: VaultError): { kind: "not_spawned"; error: VaultError } {

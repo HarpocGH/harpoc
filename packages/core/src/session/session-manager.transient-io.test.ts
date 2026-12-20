@@ -1,11 +1,22 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SessionFile } from "@harpoc/shared";
 import { ErrorCode, VaultState } from "@harpoc/shared";
 import { VaultEngine } from "../vault-engine.js";
 import { SessionManager } from "./session-manager.js";
+import { NoneSessionKeyProtector } from "./session-key-protector.js";
 import type { SessionKeyProtector } from "./session-key-protector.js";
 import { ioError } from "../__fixtures__/files.js";
 import { expectVaultError } from "@harpoc/test-utils";
@@ -22,8 +33,15 @@ import { expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...actual, readFile: vi.fn(actual.readFile) };
+  return { ...actual, open: vi.fn(actual.open) };
 });
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, renameSync: vi.fn(actual.renameSync) };
+});
+
+const actualFs = await vi.importActual<typeof import("node:fs")>("node:fs");
 
 vi.mock("../crypto/argon2.js", async (importOriginal) =>
   (await import("../__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -46,28 +64,92 @@ let dir: string;
 let sessionPath: string;
 
 const PLACEHOLDER = Buffer.from("transient-io").toString("base64");
+const OTHER_SESSION_ID = "transient-io-other-session";
+const HOLDER_DEADLINE_MS = 10_000;
+const HOLDER_SCRIPT =
+  "const fs = require('node:fs'); const fd = fs.openSync(process.argv[1], 'r'); process.stdin.once('data', () => { fs.closeSync(fd); process.exit(0); }); process.stdout.write('held\\n');";
 
-/** A live session file at the session path, so the reader's open succeeds and reaches `readFile`. */
-function plantLiveSession(): void {
-  writeFileSync(
-    sessionPath,
-    JSON.stringify(
-      SessionManager.createSessionData(
-        "transient-io-session",
-        "transient-io-vault",
-        PLACEHOLDER,
-        PLACEHOLDER,
-        PLACEHOLDER,
-        PLACEHOLDER,
-        PLACEHOLDER,
-        PLACEHOLDER,
-        PLACEHOLDER,
-        PLACEHOLDER,
-        PLACEHOLDER,
-        PLACEHOLDER,
-      ),
-    ),
+function liveSession(sessionId = "transient-io-session"): SessionFile {
+  return SessionManager.createSessionData(
+    sessionId,
+    "transient-io-vault",
+    PLACEHOLDER,
+    PLACEHOLDER,
+    PLACEHOLDER,
+    PLACEHOLDER,
+    PLACEHOLDER,
+    PLACEHOLDER,
+    PLACEHOLDER,
+    PLACEHOLDER,
+    PLACEHOLDER,
+    PLACEHOLDER,
   );
+}
+
+/** A live session file at the session path: only an injected failure keeps the reader from it. */
+function plantLiveSession(): void {
+  writeFileSync(sessionPath, JSON.stringify(liveSession()));
+}
+
+function plainManager(): SessionManager {
+  return new SessionManager(sessionPath, { protector: new NoneSessionKeyProtector() });
+}
+
+interface Holder {
+  /** Tells the child to close the file and exit; a second call does nothing. */
+  release: () => void;
+  /** Releases the child and waits for its exit, killing it past the deadline. */
+  done: () => Promise<void>;
+}
+
+/**
+ * A child process that opens `path` for reading and holds it until it reads a line on its
+ * standard input; resolves once it holds the file.
+ */
+async function holdOpen(path: string): Promise<Holder> {
+  const child = spawn(process.execPath, ["-e", HOLDER_SCRIPT, path], {
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  child.stdin.on("error", () => undefined);
+  const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
+  const release = (): void => {
+    if (!child.stdin.writableEnded) child.stdin.end("release\n");
+  };
+  const held = await new Promise<boolean>((resolve) => {
+    const deadline = setTimeout(() => {
+      child.kill();
+      resolve(false);
+    }, HOLDER_DEADLINE_MS);
+    child.stdout.once("data", () => {
+      clearTimeout(deadline);
+      resolve(true);
+    });
+    void exited.then(() => {
+      clearTimeout(deadline);
+      resolve(false);
+    });
+  });
+  if (!held) {
+    await exited;
+    throw new Error("the holding process did not open the session file");
+  }
+  const done = async (): Promise<void> => {
+    release();
+    let deadline: NodeJS.Timeout | undefined;
+    const inTime = await Promise.race([
+      exited.then(() => true),
+      new Promise<boolean>((resolve) => {
+        deadline = setTimeout(() => resolve(false), HOLDER_DEADLINE_MS);
+      }),
+    ]);
+    clearTimeout(deadline);
+    if (!inTime) {
+      child.kill();
+      await exited;
+      throw new Error("the holding process did not exit");
+    }
+  };
+  return { release, done };
 }
 
 beforeEach(() => {
@@ -78,13 +160,14 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.mocked(renameSync).mockReset();
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 describe("SessionManager transient read failures", () => {
   it("throws SESSION_FILE_ERROR instead of reporting the session as absent", async () => {
     plantLiveSession();
-    vi.mocked(readFile).mockRejectedValueOnce(ioError("EMFILE"));
+    vi.mocked(open).mockRejectedValueOnce(ioError("EMFILE"));
     await expect(new SessionManager(sessionPath).readStoredSession()).rejects.toMatchObject({
       code: ErrorCode.SESSION_FILE_ERROR,
     });
@@ -101,9 +184,89 @@ describe("SessionManager transient read failures", () => {
 
   it("readSession degrades to null — a load attempt tears nothing down", async () => {
     plantLiveSession();
-    vi.mocked(readFile).mockRejectedValueOnce(ioError("EIO"));
+    vi.mocked(open).mockRejectedValueOnce(ioError("EIO"));
     expect(await new SessionManager(sessionPath).readSession()).toBeNull();
   });
+});
+
+describe("the session write's rename under a refusal", () => {
+  it.each(["EPERM", "EBUSY"])(
+    "a rename refused %s twice is tried again: the session is written at the third attempt",
+    async (code) => {
+      let refusals = 2;
+      vi.mocked(renameSync).mockImplementation((from, to) => {
+        if (refusals > 0) {
+          refusals -= 1;
+          throw ioError(code);
+        }
+        actualFs.renameSync(from, to);
+      });
+      const manager = plainManager();
+
+      await manager.writeSession(liveSession());
+
+      expect(vi.mocked(renameSync)).toHaveBeenCalledTimes(3);
+      expect(await manager.readStoredSession()).not.toBeNull();
+    },
+  );
+
+  it("a rename refused EPERM at every attempt fails SESSION_FILE_ERROR naming it after five attempts, its copy gone", async () => {
+    vi.mocked(renameSync).mockImplementation(() => {
+      throw ioError("EPERM");
+    });
+
+    const error = await expectVaultError(
+      () => plainManager().writeSession(liveSession()),
+      ErrorCode.SESSION_FILE_ERROR,
+    );
+
+    expect(error.message).toBe("Session file error: Failed to write session: EPERM");
+    expect(vi.mocked(renameSync)).toHaveBeenCalledTimes(5);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it("a rename refused EACCES is not tried again: one attempt, SESSION_FILE_ERROR naming it, its copy gone", async () => {
+    vi.mocked(renameSync).mockImplementation(() => {
+      throw ioError("EACCES");
+    });
+
+    const error = await expectVaultError(
+      () => plainManager().writeSession(liveSession()),
+      ErrorCode.SESSION_FILE_ERROR,
+    );
+
+    expect(error.message).toBe("Session file error: Failed to write session: EACCES");
+    expect(vi.mocked(renameSync)).toHaveBeenCalledTimes(1);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it.runIf(process.platform === "win32")(
+    "a write while another process holds the session file open for reading is renamed once that process lets go (win32: a rename over a file held open fails EPERM there)",
+    async () => {
+      const manager = plainManager();
+      await manager.writeSession(liveSession());
+      const holder = await holdOpen(sessionPath);
+      const refusals: (string | undefined)[] = [];
+      vi.mocked(renameSync).mockImplementation((from, to) => {
+        try {
+          actualFs.renameSync(from, to);
+        } catch (err) {
+          refusals.push((err as NodeJS.ErrnoException).code);
+          holder.release();
+          throw err;
+        }
+      });
+
+      try {
+        await manager.writeSession(liveSession(OTHER_SESSION_ID));
+      } finally {
+        await holder.done();
+      }
+
+      expect(refusals[0]).toBe("EPERM");
+      expect((await manager.readStoredSession())?.session_id).toBe(OTHER_SESSION_ID);
+    },
+  );
 });
 
 describe("engine session monitor under a transient read failure", () => {
@@ -117,7 +280,7 @@ describe("engine session monitor under a transient read failure", () => {
         value: new Uint8Array(Buffer.from("v")),
       });
 
-      vi.mocked(readFile).mockRejectedValueOnce(ioError("EMFILE"));
+      vi.mocked(open).mockRejectedValueOnce(ioError("EMFILE"));
       await (engine as unknown as { sessionMonitorTick: () => Promise<void> }).sessionMonitorTick();
 
       expect(engine.getState()).toBe(VaultState.UNLOCKED);

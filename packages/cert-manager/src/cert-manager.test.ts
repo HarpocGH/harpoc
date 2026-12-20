@@ -1203,7 +1203,7 @@ describe("CertManager", () => {
       {
         what: "a plain-http account URL",
         accountUrl: `http://${MARKER}.example/acme/acct/9`,
-        text: "ACME operation failed: the stored ACME account URL must use HTTPS (plain HTTP is allowed for loopback only)",
+        text: "ACME operation failed: the stored ACME account URL must use HTTPS (plain HTTP is allowed for 127.0.0.1 and [::1] only)",
       },
     ])(
       "names no part of a stored account URL — the marker in the host of $what",

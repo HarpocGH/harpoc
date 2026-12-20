@@ -1,13 +1,13 @@
 import { generateKeyPairSync } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Mock } from "vitest";
+import type { Mock, MockInstance } from "vitest";
 import type { ConnectionConfig, InjectionPolicy, SshAction } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import type { AuditAttribution } from "../audit/attribution.js";
 import type { AuditLogger, AuditLogOptions } from "../audit/audit-logger.js";
 import { spawnCaptured } from "./spawn-captured.js";
 import { SshInjector } from "./ssh-injector.js";
-import { expectVaultError } from "@harpoc/test-utils";
+import { copiesOf, expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("./spawn-captured.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./spawn-captured.js")>();
@@ -301,4 +301,166 @@ describe("a non-string host or user of an unparsed caller is refused with the ch
       expect(spawnMock.mock.calls.length).toBe(0);
     },
   );
+});
+
+const PORT_MESSAGE = "port must be an integer from 1 to 65535";
+
+const REFUSED_PORTS: ReadonlyArray<readonly [string, unknown]> = [
+  ['the string "22"', "22"],
+  ["0", 0],
+  ["65536", 65_536],
+  ["22.5", 22.5],
+  ["an object", { port: 22 }],
+];
+
+describe("a port of an unparsed caller that is no integer from 1 to 65535 is refused before the allowlist", () => {
+  const spawnMock = vi.mocked(spawnCaptured);
+
+  beforeEach(() => {
+    spawnMock.mockReset();
+  });
+
+  it.each(REFUSED_PORTS)(
+    "a port that is %s: INVALID_SSH_CONFIG in the port's words, one failed row, nothing spawned",
+    async (_label, port) => {
+      const { log, injector } = recorder();
+      const err = await expectVaultError(
+        () =>
+          injector.executeWithSecret(
+            { ...ACTION, port } as unknown as SshAction,
+            SECRET,
+            policy({ host_allowlist: [ACTION.host] }),
+            SSH_CONFIG,
+            "secret-1",
+          ),
+        ErrorCode.INVALID_SSH_CONFIG,
+      );
+      expect(err.message).toBe(PORT_MESSAGE);
+      const rows = rowsOf(log);
+      expect(rows.length).toBe(1);
+      expect(rows[0]?.eventType).toBe("secret.use");
+      expect(rows[0]?.success).toBe(false);
+      expect(rows[0]?.detail?.error).toBe("INVALID_SSH_CONFIG");
+      expect(spawnMock.mock.calls.length).toBe(0);
+    },
+  );
+
+  it.each([
+    ['the string "22"', "22"],
+    ["an object", { port: 22 }],
+    ["0", 0],
+  ])("the failed row of a port that is %s holds no port: the whole row", async (_label, port) => {
+    const { log, injector } = recorder();
+    await expectVaultError(
+      () =>
+        injector.executeWithSecret(
+          { ...ACTION, port } as unknown as SshAction,
+          SECRET,
+          policy({ host_allowlist: [ACTION.host] }),
+          SSH_CONFIG,
+          "secret-1",
+        ),
+      ErrorCode.INVALID_SSH_CONFIG,
+    );
+    expect(rowsOf(log)).toStrictEqual([
+      {
+        eventType: "secret.use",
+        secretId: "secret-1",
+        detail: {
+          context: "ssh",
+          host: "deploy.example.com",
+          user: "deploy",
+          error: "INVALID_SSH_CONFIG",
+        },
+        success: false,
+      },
+    ]);
+  });
+
+  it("the failed row of a port number holds the number: the whole row", async () => {
+    const { log, injector } = recorder();
+    await expectVaultError(
+      () =>
+        injector.executeWithSecret(
+          { ...ACTION, port: 2222 },
+          SECRET,
+          policy({ host_allowlist: ["other.example.com"] }),
+          SSH_CONFIG,
+          "secret-1",
+        ),
+      ErrorCode.HOST_NOT_ALLOWED,
+    );
+    expect(rowsOf(log)).toStrictEqual([
+      {
+        eventType: "secret.use",
+        secretId: "secret-1",
+        detail: {
+          context: "ssh",
+          host: "deploy.example.com",
+          port: 2222,
+          user: "deploy",
+          error: "HOST_NOT_ALLOWED",
+        },
+        success: false,
+      },
+    ]);
+  });
+
+  it("the names are judged first: a user outside the charset beside a port of 0 answers the charset message", async () => {
+    const err = await expectVaultError(
+      () =>
+        new SshInjector(null).executeWithSecret(
+          { ...ACTION, user: "u:x", port: 0 },
+          SECRET,
+          policy({ host_allowlist: [ACTION.host] }),
+          SSH_CONFIG,
+        ),
+      ErrorCode.INVALID_SSH_CONFIG,
+    );
+    expect(err.message).toBe(FIXED_MESSAGE);
+  });
+
+  it.each([
+    ["absent", undefined],
+    ["null", null],
+    ["1", 1],
+    ["65535", 65_535],
+  ])(
+    "a port that is %s passes and meets the next refusal, the pinned host keys",
+    async (_label, port) => {
+      await expectVaultError(
+        () =>
+          new SshInjector(null).executeWithSecret(
+            { ...ACTION, port } as unknown as SshAction,
+            SECRET,
+            policy({ host_allowlist: [ACTION.host] }),
+            undefined,
+          ),
+        ErrorCode.SSH_NOT_CONFIGURED,
+      );
+    },
+  );
+});
+
+describe("SshInjector reads the key's text through a view", () => {
+  it("a use refused at the ssh binary: no Buffer.from took the value", async () => {
+    const value = Uint8Array.from(SECRET);
+    const from: MockInstance<typeof Buffer.from> = vi.spyOn(Buffer, "from");
+    try {
+      await expectVaultError(
+        () =>
+          new SshInjector(null).executeWithSecret(
+            ACTION,
+            value,
+            policy({ host_allowlist: ["deploy.example.com"] }),
+            SSH_CONFIG,
+          ),
+        ErrorCode.COMMAND_NOT_ALLOWED,
+      );
+
+      expect(copiesOf(from, value)).toHaveLength(0);
+    } finally {
+      from.mockRestore();
+    }
+  });
 });

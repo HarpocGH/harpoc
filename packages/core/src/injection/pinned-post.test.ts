@@ -1,13 +1,20 @@
 import { createServer } from "node:http";
 import type { IncomingHttpHeaders, Server, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { MAX_HTTP_RESPONSE_BYTES } from "@harpoc/shared";
+import { MAX_HTTP_RESPONSE_BYTES, readBodyCapped } from "@harpoc/shared";
+import type { CappedBodyRead } from "@harpoc/shared";
+import { allZero } from "@harpoc/test-utils";
 import { Agent, EnvHttpProxyAgent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import type { MockInstance } from "vitest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { withProcessEnv } from "./__fixtures__/git-suite.js";
 import { answerObject, answerSeconds, pinnedPost } from "./pinned-post.js";
 import type { ValidatedUrl } from "../index.js";
+
+vi.mock("@harpoc/shared", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@harpoc/shared")>();
+  return { ...actual, readBodyCapped: vi.fn(actual.readBodyCapped) };
+});
 
 interface SeenRequest {
   method: string | undefined;
@@ -234,6 +241,38 @@ describe("pinnedPost: the answer", () => {
     const answered = await pinnedPost(loopbackLiteral("/"), FORM, DEADLINE_MS);
 
     expect(answered).toStrictEqual({ status: 200, text: OBJECT_TEXT });
+  });
+
+  it.each([
+    { path: "/", length: Buffer.byteLength(OBJECT_TEXT) },
+    { path: "/bom", length: BYTE_ORDER_MARK.length + Buffer.byteLength(OBJECT_TEXT) },
+  ])(
+    "the answer's assembled bytes at $path are zero once its text is decoded",
+    async ({ path, length }) => {
+      vi.mocked(readBodyCapped).mockClear();
+
+      const answered = await pinnedPost(loopbackLiteral(path), FORM, DEADLINE_MS);
+
+      expect(answered).toStrictEqual({ status: 200, text: OBJECT_TEXT });
+      const reads = vi.mocked(readBodyCapped).mock.results;
+      expect(reads).toHaveLength(1);
+      const read = (await reads[0]?.value) as CappedBodyRead;
+      expect(read.ok).toBe(true);
+      const bytes = (read as { bytes: Uint8Array }).bytes;
+      expect(bytes.length).toBe(length);
+      expect(allZero(bytes)).toBe(true);
+    },
+  );
+
+  it("the answer's body is read under zeroChunks, so each chunk undici handed is zeroed once copied", async () => {
+    vi.mocked(readBodyCapped).mockClear();
+
+    const answered = await pinnedPost(loopbackLiteral("/"), FORM, DEADLINE_MS);
+
+    expect(answered).toStrictEqual({ status: 200, text: OBJECT_TEXT });
+    expect(vi.mocked(readBodyCapped).mock.calls.map((args) => args[2])).toEqual([
+      { zeroChunks: true },
+    ]);
   });
 
   it("a body that begins with a byte order mark answers the text without it, which answerObject reads as the object", async () => {

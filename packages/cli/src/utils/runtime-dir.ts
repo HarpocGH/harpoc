@@ -1,8 +1,8 @@
 import { readdirSync, statSync, type Dirent, type Stats } from "node:fs";
 import { basename, dirname, join, win32 } from "node:path";
-import { isLinkPath, listWindowsAclSync } from "@harpoc/core";
+import { aclFailureText, isLinkPath, listWindowsAclSync } from "@harpoc/core";
 import type { WindowsAclListing } from "@harpoc/core";
-import { agentNameSchema, maxUnixSocketPathBytes, VaultError } from "@harpoc/shared";
+import { agentNameSchema, errnoOf, maxUnixSocketPathBytes, VaultError } from "@harpoc/shared";
 import type { ProxyTrustSpec } from "./proxy-trust-spec.js";
 
 /** A consumer's trusted proxy socket, beside its `proxy.sock`. */
@@ -401,8 +401,10 @@ function assertWindowsDirAcl(
   let acl: WindowsAclListing;
   try {
     acl = listWindowsAclSync(path, reader === undefined ? {} : { account: reader.name });
-  } catch {
-    throw VaultError.invalidInput(`${label}: the access list cannot be read: ${path}`);
+  } catch (err) {
+    throw VaultError.invalidInput(
+      `${label}: the access list cannot be read (${aclFailureText(err) ?? errnoOf(err) ?? "unknown error"}): ${path}`,
+    );
   }
   const verdict = judgeWindowsDirAcl(acl, reader);
   if ("refusal" in verdict) {

@@ -9,19 +9,29 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { SessionManager, SqliteStore } from "@harpoc/core";
 import { SESSION_FILE_NAME, VAULT_DB_NAME } from "@harpoc/shared";
 import type { SessionFile } from "@harpoc/shared";
 import {
+  envProxyEnv,
+  envProxySkipReason,
   expectAbsent,
   FORBIDDEN_MODULE_MARKER,
+  probeEnvProxy,
   resolveTripwireImportUrl,
+  startProxyRecorder,
   TOKENLESS_WARNING,
 } from "@harpoc/test-utils";
+import type { ProxyRecorder } from "@harpoc/test-utils";
 
 /**
  * `harpoc-mcp`'s own `--allow-tokenless` conflict checks (`index.ts`: a
@@ -166,6 +176,7 @@ const URL_PASSWORD = "s3cret";
 const BRIDGE_AMBIENT_TOKEN = "bridge.ambient.launch-token";
 const BRIDGE_FILE_TOKEN = "bridge.file.token";
 const BRIDGE_CONTROL_TOKEN = "bridge.control.token";
+const BRIDGE_PROXY_ROW_TOKEN = "bridge.env-proxy.token";
 
 describe("harpoc-mcp --allow-tokenless conflicts (spawned binary)", () => {
   it("refuses --allow-tokenless with --http before any vault is opened", async () => {
@@ -316,6 +327,101 @@ describe("harpoc-mcp --url holds no engine (spawned binary under the resolve-hoo
     expect(result.stderr).toContain(`${FORBIDDEN_MODULE_MARKER} @harpoc/core`);
     expect(result.stderr).toContain("Error: Vault is locked.");
     expect(result.code).toBe(1);
+  }, 30_000);
+});
+
+/**
+ * The bridge loads the SDK and no `@harpoc/core`, so node's own dispatcher for
+ * `NODE_USE_ENV_PROXY` stands in it: the row drives `list_secrets` through an MCP client over
+ * the binary's standard input, both proxy variables at a recorder.
+ */
+describe("harpoc-mcp --url on an http: base URL under NODE_USE_ENV_PROXY=1 (spawned binary)", () => {
+  const SECRET = {
+    handle: "secret://env-proxy-row",
+    name: "env-proxy-row",
+    type: "api_key",
+    project: null,
+    status: "active",
+    version: 1,
+    createdAt: 1_000,
+    updatedAt: 2_000,
+    expiresAt: null,
+  };
+  let recorder: ProxyRecorder;
+  let target: Server;
+  let targetBase: string;
+  let skipReason: string | undefined;
+  const received: Array<{ method?: string; url?: string; authorization?: string }> = [];
+
+  beforeAll(async () => {
+    recorder = await startProxyRecorder();
+    skipReason = envProxySkipReason(await probeEnvProxy());
+    target = createServer((req, res) => {
+      received.push({ method: req.method, url: req.url, authorization: req.headers.authorization });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [SECRET] }));
+    });
+    await new Promise<void>((resolvePromise) => {
+      target.listen(0, "127.0.0.1", resolvePromise);
+    });
+    targetBase = `http://127.0.0.1:${String((target.address() as AddressInfo).port)}`;
+  }, 30_000);
+
+  afterAll(async () => {
+    await recorder.close();
+    await new Promise<void>((resolvePromise) => {
+      target.closeAllConnections();
+      target.close(() => resolvePromise());
+    });
+  });
+
+  it("answers list_secrets from the server at --url, the bearer sent to it, the proxy receiving nothing", async (ctx) => {
+    if (skipReason !== undefined) return ctx.skip(skipReason);
+    const tokenFile = join(vaultDir, "token.jwt");
+    writeFileSync(tokenFile, `${BRIDGE_PROXY_ROW_TOKEN}\n`, "utf8");
+    const env = envProxyEnv(recorder.url, childEnv({ HOME: vaultDir, USERPROFILE: vaultDir }));
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [MCP_ENTRY, "--url", targetBase, "--token-file", tokenFile],
+      env,
+      cwd: vaultDir,
+      stderr: "pipe",
+    });
+    const client = new Client({ name: "harpoc-env-proxy-row", version: "1.0.0" });
+    await client.connect(transport);
+    try {
+      const result = await client.callTool({ name: "list_secrets", arguments: {} });
+      const content = result.content as Array<{ type: string; text?: string }>;
+
+      expect({
+        proxy: recorder.seen,
+        answer: JSON.parse(content[0]?.text ?? "null") as unknown,
+      }).toEqual({
+        proxy: [],
+        answer: [
+          {
+            handle: SECRET.handle,
+            name: SECRET.name,
+            type: SECRET.type,
+            project: null,
+            status: SECRET.status,
+            version: SECRET.version,
+            created_at: SECRET.createdAt,
+            updated_at: SECRET.updatedAt,
+            expires_at: null,
+          },
+        ],
+      });
+      expect(received).toEqual([
+        {
+          method: "GET",
+          url: "/api/v1/secrets",
+          authorization: `Bearer ${BRIDGE_PROXY_ROW_TOKEN}`,
+        },
+      ]);
+    } finally {
+      await client.close();
+    }
   }, 30_000);
 });
 

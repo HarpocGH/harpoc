@@ -65,6 +65,7 @@ const STATUS_CASES = [
   [ErrorCode.URL_NOT_ALLOWED, 403],
   [ErrorCode.RESPONSE_MODE_NOT_ALLOWED, 403],
   [ErrorCode.RESPONSE_TOO_LARGE, 502],
+  [ErrorCode.RESPONSE_INCOMPLETE, 502],
   // Process execution
   [ErrorCode.COMMAND_NOT_ALLOWED, 403],
   [ErrorCode.PROCESS_SPAWN_FAILED, 500],

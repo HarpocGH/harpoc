@@ -1,6 +1,6 @@
-import { VaultError, startOAuthFlowInputSchema } from "@harpoc/shared";
+import { VaultError, renderSchemaIssues, startOAuthFlowInputSchema } from "@harpoc/shared";
 import type { OAuthGrantType, OAuthProviderConfig } from "@harpoc/shared";
-import { formatIssues, providerConfigFromFlowInput } from "@harpoc/oauth-proxy";
+import { providerConfigFromFlowInput } from "@harpoc/oauth-proxy";
 
 export interface OAuthConnectFlags {
   provider?: string;
@@ -53,7 +53,7 @@ export function buildOAuthProviderConfig(
     device_authorization_endpoint: flags.deviceEndpoint,
   });
   if (!parsedInput.success) {
-    throw VaultError.schemaValidation(formatIssues(parsedInput.error.issues));
+    throw VaultError.schemaValidation(renderSchemaIssues(parsedInput.error));
   }
 
   return providerConfigFromFlowInput(parsedInput.data, { redirect_uri: flags.redirectUri });

@@ -15,11 +15,11 @@ import {
 import type { Stats } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import { AES_KEY_LENGTH, ErrorCode, VaultError, errnoOf } from "@harpoc/shared";
+import { AES_KEY_LENGTH, ErrorCode, VaultError } from "@harpoc/shared";
 import type { UnlockKeySourceUnsafeReason } from "@harpoc/shared";
 import { wipeBuffer } from "../crypto/random.js";
 import { UNLOCK_KEY_DPAPI_ENTROPY, dpapiBlobScope, dpapiProtect, dpapiUnprotect } from "./dpapi.js";
-import { aclFailureText, listWindowsAcl, restrictWindowsAclToOwner } from "./owner-only.js";
+import { aclFailureReason, listWindowsAcl, restrictWindowsAclToOwner } from "./owner-only.js";
 import type { WindowsAcl } from "./owner-only.js";
 
 /** Why a source is refused before a byte of it is read, and what was seen (never the key). */
@@ -455,10 +455,6 @@ export async function writeUnlockKeyDpapi(path: string, key: Uint8Array): Promis
   }
 }
 
-function failureReason(err: unknown): string {
-  return aclFailureText(err) ?? errnoOf(err) ?? "unknown error";
-}
-
 /** The owner-only, exclusive, `fsync`ed write both unlock key writers share. */
 function writeOwnerOnlyNewFile(path: string, bytes: Uint8Array, what: string): void {
   let fd: number;
@@ -492,7 +488,7 @@ function writeOwnerOnlyNewFile(path: string, bytes: Uint8Array, what: string): v
   } catch (err) {
     throw new VaultError(
       ErrorCode.FILE_IO_ERROR,
-      `could not write ${what} ${path} (${failureReason(err)})`,
+      `could not write ${what} ${path} (${aclFailureReason(err)})`,
     );
   } finally {
     closeSync(fd);

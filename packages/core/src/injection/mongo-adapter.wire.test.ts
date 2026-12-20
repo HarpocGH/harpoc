@@ -2,6 +2,7 @@ import { webcrypto } from "node:crypto";
 import { MongoNetworkError } from "mongodb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DbConnectOptions } from "./db-adapters.js";
+import { createPinnedLookup } from "./http-injector.js";
 import { MongoAdapter } from "./mongo-adapter.js";
 import { startFakeMongod } from "./__fixtures__/fake-mongod.js";
 import type { FakeMongod, FakeMongodOptions } from "./__fixtures__/fake-mongod.js";
@@ -55,6 +56,7 @@ function opts(port: number, timeoutMs: number): DbConnectOptions {
     database: "app_db",
     tls: false,
     timeoutMs,
+    lookup: createPinnedLookup(new Map()),
   };
 }
 

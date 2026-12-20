@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import Database from "better-sqlite3";
 import { errnoOf, VaultError } from "@harpoc/shared";
-import { isForeignDatabase, storeCode } from "./sqlite-store.js";
+import { isForeignDatabase, openFailure, refuseTrimmablePath, storeCode } from "./sqlite-store.js";
 
 /**
  * A read-only open of a database in WAL mode makes its `-wal` and `-shm` and leaves them. Where
@@ -32,15 +32,17 @@ function openReadOnly(dbPath: string): Database.Database | null {
  * Whether the database at `dbPath` holds a vault (a `vault_id` row), read without a migration
  * and without changing the file: false for no file, an empty file, a database without objects
  * of its own and one whose `vault_meta` holds no such row; `DATABASE_ERROR` for a file that is
- * no database and for another application's database, as the store refuses it.
+ * no database and for another application's database, as the store refuses it. A path the store
+ * refuses (`refuseTrimmablePath`) it refuses alike, before any read.
  */
 export function databaseHoldsVault(dbPath: string): boolean {
+  refuseTrimmablePath(dbPath);
   let db: Database.Database | null = null;
   try {
     db = openReadOnly(dbPath);
     if (db === null) return false;
     if (isForeignDatabase(db)) {
-      throw VaultError.databaseError("Failed to open database (not a vault)");
+      throw openFailure("not a vault");
     }
     const table = db
       .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vault_meta'")
@@ -49,7 +51,7 @@ export function databaseHoldsVault(dbPath: string): boolean {
     return db.prepare("SELECT 1 FROM vault_meta WHERE key = 'vault_id'").get() !== undefined;
   } catch (err) {
     if (err instanceof VaultError) throw err;
-    throw VaultError.databaseError(`Failed to open database (${storeCode(err)})`);
+    throw openFailure(storeCode(err));
   } finally {
     db?.close();
   }

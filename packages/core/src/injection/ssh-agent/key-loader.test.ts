@@ -1,12 +1,38 @@
-import { generateKeyPairSync, verify as cryptoVerify } from "node:crypto";
+import {
+  createPrivateKey,
+  generateKeyPairSync,
+  sign as cryptoSign,
+  verify as cryptoVerify,
+} from "node:crypto";
+import type { KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ErrorCode, recordOf } from "@harpoc/shared";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
-import { describe, expect, it } from "vitest";
-import { loadPrivateKey } from "./key-loader.js";
-import { SshReader, writeMpint, writeString, writeUint32 } from "./ssh-wire.js";
+import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { handedOut, resetHandedOut } from "../../__fixtures__/plaintext-recorder.js";
+import { loadPrivateKey, opensshKeyCipher } from "./key-loader.js";
+import {
+  SshReader,
+  ed25519PublicKeyBlob,
+  writeMpint,
+  writeString,
+  writeUint32,
+} from "./ssh-wire.js";
+
+vi.mock("../../crypto/plaintext.js", async (importOriginal) =>
+  (await import("../../__fixtures__/plaintext-recorder.js")).plaintextRecorder(importOriginal),
+);
+
+vi.mock("node:crypto", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:crypto")>();
+  return { ...actual, createPrivateKey: vi.fn(actual.createPrivateKey) };
+});
+
+afterEach(() => {
+  resetHandedOut();
+});
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "..", "__fixtures__", "ssh");
 const readFixture = (name: string): string => readFileSync(join(FIXTURES, name), "utf8");
@@ -183,6 +209,11 @@ function armor(body: Buffer): string {
 
 /** An unencrypted one-key `openssh-key-v1` container whose private section holds `fields` after its check pair. */
 function container(...fields: Buffer[]): string {
+  return containerWithPublic(Buffer.alloc(0), ...fields);
+}
+
+/** {@link container} whose public section holds `publicBlob`. */
+function containerWithPublic(publicBlob: Buffer, ...fields: Buffer[]): string {
   const priv = Buffer.concat([writeUint32(7), writeUint32(7), ...fields, writeString("comment")]);
   return armor(
     Buffer.concat([
@@ -191,7 +222,7 @@ function container(...fields: Buffer[]): string {
       writeString("none"),
       writeString(""),
       writeUint32(1),
-      writeString(Buffer.alloc(0)),
+      writeString(publicBlob),
       writeString(priv),
     ]),
   );
@@ -333,3 +364,296 @@ function pubKeyObjectFromBlob(blob: Buffer) {
   const y = point.subarray(1 + size, 1 + 2 * size).toString("base64url");
   return createPublicKey({ key: { kty: "EC", crv, x, y }, format: "jwk" });
 }
+
+/** The bytes of an `openssh-key-v1` container's armored body. */
+function containerBytes(pem: string): number {
+  const body = pem
+    .replace("-----BEGIN OPENSSH PRIVATE KEY-----", "")
+    .replace("-----END OPENSSH PRIVATE KEY-----", "")
+    .replace(/\s+/g, "");
+  return Buffer.byteLength(body, "base64");
+}
+
+/** A P-256 key whose private scalar begins with a zero byte, so its mpint is shorter than the curve. */
+function shortScalarEcKey(): { pem: string; publicKey: KeyObject } {
+  for (;;) {
+    const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const jwk = privateKey.export({ format: "jwk" });
+    const d = Buffer.from(jwk.d as string, "base64url");
+    if (d[0] !== 0) continue;
+    const point = Buffer.concat([
+      Buffer.from([0x04]),
+      Buffer.from(jwk.x as string, "base64url"),
+      Buffer.from(jwk.y as string, "base64url"),
+    ]);
+    const pem = container(
+      writeString("ecdsa-sha2-nistp256"),
+      writeString("nistp256"),
+      writeString(point),
+      writeMpint(d),
+    );
+    return { pem, publicKey };
+  }
+}
+
+describe("the key loader zeroes the container it decodes and each private part it copies out", () => {
+  beforeEach(() => {
+    resetHandedOut();
+  });
+
+  it.each([
+    { name: "ed25519_openssh", copies: 0 },
+    { name: "ecdsa256_openssh", copies: 0 },
+    { name: "rsa_openssh", copies: 2 },
+  ])(
+    "$name: the container and $copies private copies through `ownBytes`, each zero once the key is loaded",
+    ({ name, copies }) => {
+      const pem = readFixture(name);
+
+      const key = loadPrivateKey(pem);
+
+      expect(key.publicKeyBlob).toEqual(pubBlob(name));
+      const handed = handedOut();
+      expect(handed.map((bytes) => bytes.length)[0]).toBe(containerBytes(pem));
+      expect(handed).toHaveLength(1 + copies);
+      expect(handed.map(allZero)).toEqual(handed.map(() => true));
+    },
+  );
+
+  it("an ECDSA key whose scalar is shorter than its curve: the padded copy is a buffer of its own, zero once the key is loaded, and the key signs verifiably", () => {
+    const { pem, publicKey } = shortScalarEcKey();
+    const alloc = vi.spyOn(Buffer, "alloc");
+    let key: ReturnType<typeof loadPrivateKey>;
+    let padded: Buffer[];
+    try {
+      key = loadPrivateKey(pem);
+      padded = alloc.mock.results
+        .map((result) => result.value as Buffer)
+        .filter((bytes) => bytes.length === 32);
+    } finally {
+      alloc.mockRestore();
+    }
+
+    expect(padded).toHaveLength(1);
+    expect(allZero(padded[0] as Buffer)).toBe(true);
+    const sig = splitSig(key.sign(CHALLENGE, 0));
+    const p1363 = ecInnerToP1363(sig.inner, 32);
+    expect(
+      cryptoVerify("sha256", CHALLENGE, { key: publicKey, dsaEncoding: "ieee-p1363" }, p1363),
+    ).toBe(true);
+    const handed = handedOut();
+    expect(handed.map((bytes) => bytes.length)).toEqual([containerBytes(pem)]);
+    expect(handed.map(allZero)).toEqual([true]);
+  });
+
+  it("a malformed container: zero once the load has thrown", async () => {
+    const truncated = armor(Buffer.from("openssh-key-v1\0", "binary"));
+
+    await expectVaultError(() => loadPrivateKey(truncated), ErrorCode.SSH_AGENT_FAILED);
+
+    const handed = handedOut();
+    expect(handed.map((bytes) => bytes.length)).toEqual([containerBytes(truncated)]);
+    expect(handed.map(allZero)).toEqual([true]);
+  });
+
+  it("opensshKeyCipher: the container zero once its cipher name is read", () => {
+    const pem = readFixture("ed25519_enc");
+
+    expect(opensshKeyCipher(pem)).toBe("aes256-ctr");
+
+    const handed = handedOut();
+    expect(handed.map((bytes) => bytes.length)).toEqual([containerBytes(pem)]);
+    expect(handed.map(allZero)).toEqual([true]);
+  });
+});
+
+const IMPORT_FAILURE = "harpoc-import-failure-5b0e";
+
+/**
+ * An ed25519 key made at run time, in an OpenSSH container whose public section and private
+ * section's public field name its public key, `publicSection` or `publicField` in their place where
+ * given, and whose private field holds its seed and public key, cut to `privateBytes` where given.
+ */
+function ed25519Container(
+  options: { privateBytes?: number; publicSection?: Buffer; publicField?: Buffer } = {},
+): {
+  pem: string;
+  seed: Buffer;
+  publicKey: Buffer;
+} {
+  const jwk = generateKeyPairSync("ed25519").privateKey.export({ format: "jwk" });
+  const seed = Buffer.from(jwk.d as string, "base64url");
+  const publicKey = Buffer.from(jwk.x as string, "base64url");
+  const field = Buffer.concat([seed, publicKey]);
+  const pem = containerWithPublic(
+    ed25519PublicKeyBlob(options.publicSection ?? publicKey),
+    writeString("ssh-ed25519"),
+    writeString(options.publicField ?? publicKey),
+    writeString(
+      options.privateBytes === undefined ? field : field.subarray(0, options.privateBytes),
+    ),
+  );
+  return { pem, seed, publicKey };
+}
+
+/** The public key of an ed25519 key pair made at run time: another key's, for a container's public fields. */
+function anotherPublicKey(): Buffer {
+  const jwk = generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" });
+  return Buffer.from(jwk.x as string, "base64url");
+}
+
+/** Each call of `Buffer.from` during `run`, its arguments and its answer, read before the spy goes. */
+function bufferFromCalls(run: () => void): { args: unknown[]; value: unknown }[] {
+  const from = vi.spyOn(Buffer, "from");
+  try {
+    run();
+    return from.mock.calls.map((args, at) => ({ args, value: from.mock.results[at]?.value }));
+  } finally {
+    from.mockRestore();
+  }
+}
+
+/** What the key loader handed `createPrivateKey` since the last clear, each call's input. */
+function imports(): { key?: unknown; format?: unknown; type?: unknown }[] {
+  return vi.mocked(createPrivateKey).mock.calls.map(([input]) => input as { key?: unknown });
+}
+
+describe("the key loader hands node no private key as a string node copies into its shared pool", () => {
+  beforeEach(() => {
+    vi.mocked(createPrivateKey).mockClear();
+    resetHandedOut();
+  });
+
+  it("an ed25519 key: no Buffer.from during its load is handed a string that answers its seed", () => {
+    const { pem, seed } = ed25519Container();
+
+    const calls = bufferFromCalls(() => loadPrivateKey(pem));
+
+    const seedFromText = calls.filter(
+      ({ args, value }) =>
+        typeof args[0] === "string" && Buffer.isBuffer(value) && value.includes(seed),
+    );
+    expect(seedFromText.map(({ args }) => (args[0] as string).length)).toEqual([]);
+  });
+
+  it.each([
+    { what: "a PKCS#1 RSA PEM", pem: () => readFixture("rsa_pem") },
+    { what: "a SEC1 EC PEM", pem: () => readFixture("ecdsa256_pem") },
+    {
+      what: "a PKCS#8 ed25519 PEM",
+      pem: () => generateKeyPairSync("ed25519", PEM_ENCODING).privateKey,
+    },
+  ])(
+    "$what: no Buffer.from during its load takes the PEM's text, and node is handed its bytes in a buffer of the loader's own, zero once the key is loaded",
+    ({ pem: make }) => {
+      const pem = make();
+
+      const calls = bufferFromCalls(() => loadPrivateKey(pem));
+
+      const pemText = calls.filter(
+        ({ args }) => typeof args[0] === "string" && args[0].includes("PRIVATE KEY"),
+      );
+      expect(pemText.map(({ args }) => (args[0] as string).length)).toEqual([]);
+      const handed = handedOut();
+      expect(handed.map((bytes) => bytes.length)).toEqual([Buffer.byteLength(pem.trim())]);
+      expect(imports().map((input) => [input.key === handed[0], input.format])).toEqual([
+        [true, "pem"],
+      ]);
+      expect(handed.map(allZero)).toEqual([true]);
+    },
+  );
+
+  it.each([
+    { outcome: "once the key is loaded", fails: false },
+    { outcome: "where the import throws", fails: true },
+  ])(
+    "an ed25519 key is imported from a PKCS#8 DER buffer of the loader's own, zero $outcome",
+    async ({ fails }) => {
+      const { pem } = ed25519Container();
+      if (fails) {
+        vi.mocked(createPrivateKey).mockImplementationOnce(() => {
+          throw new Error(IMPORT_FAILURE);
+        });
+        const err = await expectVaultError(() => loadPrivateKey(pem), ErrorCode.SSH_AGENT_FAILED);
+        expect(err.message).toBe("Ephemeral ssh-agent failed: malformed OpenSSH private key");
+      } else {
+        loadPrivateKey(pem);
+      }
+
+      const ders = imports()
+        .filter((input) => input.format === "der")
+        .map((input) => ({ type: input.type, key: input.key as Buffer }));
+      expect(
+        ders.map(({ type, key }) => [type, key.length, key.byteOffset, key.buffer.byteLength]),
+      ).toEqual([["pkcs8", 48, 0, 48]]);
+      expect(ders.map(({ key }) => allZero(key))).toEqual([true]);
+    },
+  );
+
+  it("an ed25519 private field of 31 bytes is refused in today's words before any import, never read as a padded seed", async () => {
+    const { pem } = ed25519Container({ privateBytes: 31 });
+
+    const err = await expectVaultError(() => loadPrivateKey(pem), ErrorCode.SSH_AGENT_FAILED);
+
+    expect(err.message).toBe("Ephemeral ssh-agent failed: malformed OpenSSH private key");
+    expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(0);
+    expect(handedOut().map(allZero)).toEqual([true]);
+  });
+
+  it("an ed25519 key loads as the JWK route built it: the same public key blob and the same signature, for each of eight keys", () => {
+    for (let n = 0; n < 8; n++) {
+      const { pem, seed, publicKey } = ed25519Container();
+      const reference = createPrivateKey({
+        key: {
+          kty: "OKP",
+          crv: "Ed25519",
+          x: publicKey.toString("base64url"),
+          d: seed.toString("base64url"),
+        },
+        format: "jwk",
+      });
+
+      const key = loadPrivateKey(pem);
+
+      expect(key.publicKeyBlob).toEqual(ed25519PublicKeyBlob(publicKey));
+      expect(splitSig(key.sign(CHALLENGE, 0)).inner).toEqual(
+        cryptoSign(null, CHALLENGE, reference),
+      );
+    }
+  });
+});
+
+describe("an OpenSSH ed25519 key whose container names another public key than its seed's", () => {
+  beforeEach(() => {
+    vi.mocked(createPrivateKey).mockClear();
+    resetHandedOut();
+  });
+
+  it.each([
+    { where: "the private section's public field", options: { publicField: anotherPublicKey() } },
+    { where: "the public section", options: { publicSection: anotherPublicKey() } },
+  ])(
+    "another key's in $where is refused malformed OpenSSH private key, the DER buffer zero",
+    async ({ options }) => {
+      const { pem } = ed25519Container(options);
+
+      const err = await expectVaultError(() => loadPrivateKey(pem), ErrorCode.SSH_AGENT_FAILED);
+
+      expect(err.message).toBe("Ephemeral ssh-agent failed: malformed OpenSSH private key");
+      expect(recordOf(err)).toBeDefined();
+      const ders = imports()
+        .filter((input) => input.format === "der")
+        .map((input) => input.key as Buffer);
+      expect(ders.map((key) => [key.length, allZero(key)])).toEqual([[48, true]]);
+      expect(handedOut().map(allZero)).toEqual([true]);
+    },
+  );
+
+  it("one whose public section and private section name its seed's public key loads and serves that key", () => {
+    const { pem, publicKey } = ed25519Container();
+
+    const key = loadPrivateKey(pem);
+
+    expect(key.publicKeyBlob).toEqual(ed25519PublicKeyBlob(publicKey));
+  });
+});

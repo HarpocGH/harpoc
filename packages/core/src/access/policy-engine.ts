@@ -1,5 +1,6 @@
 import type { AccessPolicy, Permission, PrincipalType } from "@harpoc/shared";
 import { ErrorCode, VaultError } from "@harpoc/shared";
+import { assertExpiresAt } from "../caller-time.js";
 import { generateUUIDv7 } from "../crypto/random.js";
 import type { SqliteStore } from "../storage/sqlite-store.js";
 
@@ -51,6 +52,7 @@ export class PolicyEngine {
   constructor(private readonly store: SqliteStore) {}
 
   grantPolicy(input: GrantPolicyInput): AccessPolicy {
+    assertExpiresAt(input.expiresAt);
     const policy: AccessPolicy = {
       id: generateUUIDv7(),
       secret_id: input.secretId,

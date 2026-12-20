@@ -1,15 +1,17 @@
 import { createServer } from "node:http";
 import type { IncomingHttpHeaders, Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MockInstance } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
 import type { InjectionConfig } from "@harpoc/shared";
 import { HttpInjector } from "@harpoc/core";
+import { allocatedBy } from "./__fixtures__/allocations.js";
 import { findPlaceholder } from "./placeholder.js";
 import type { Placement } from "./placeholder.js";
 import { swapCredential } from "./swap.js";
 import type { SwapResult } from "./swap.js";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 const VALUE = "ghp_S3cr3tValue-xyz";
 const ENCODED_VALUE = "a b+/=~é";
@@ -169,6 +171,50 @@ describe("swapCredential — the needles for the redactor: the value and its on-
     );
     for (const needle of needles) needle.fill(0);
     expect(Buffer.from(value).toString("utf8")).toBe(VALUE);
+  });
+});
+
+describe("swapCredential — the Basic pair goes through a buffer of the swap's own", () => {
+  const BASIC_HEADERS = { authorization: `Basic ${b64("u:harpoc:k")}` };
+  let alloc: MockInstance<typeof Buffer.alloc>;
+  let from: MockInstance<typeof Buffer.from>;
+
+  beforeEach(() => {
+    alloc = vi.spyOn(Buffer, "alloc");
+    from = vi.spyOn(Buffer, "from");
+  });
+
+  afterEach(() => {
+    alloc.mockRestore();
+    from.mockRestore();
+  });
+
+  it("a value that is no UTF-8 sends the Basic header of its decoded text, byte for byte", () => {
+    const placement = placementOf(BASIC_HEADERS, target());
+
+    const result = swapCredential(
+      { headers: BASIC_HEADERS, url: target() },
+      placement,
+      new Uint8Array([0xff, 0xfe, 0x61]),
+    );
+
+    expect(result.headers["authorization"]).toBe("Basic dTrvv73vv71h");
+  });
+
+  it("the pair is encoded into one buffer of its own, zero once the swap returns, and no Buffer.from took the pair", () => {
+    const placement = placementOf(BASIC_HEADERS, target());
+    const value = bytes(VALUE);
+    const header = `Basic ${b64(`u:${VALUE}`)}`;
+    alloc.mockClear();
+    from.mockClear();
+
+    const result = swapCredential({ headers: BASIC_HEADERS, url: target() }, placement, value);
+
+    expect(result.headers["authorization"]).toBe(header);
+    const allocated = allocatedBy(alloc);
+    expect(allocated.map((buffer) => buffer.length)).toEqual([Buffer.byteLength(`u:${VALUE}`)]);
+    expect(allocated.every(allZero)).toBe(true);
+    expect(from.mock.calls.filter((args) => args[0] === `u:${VALUE}`)).toHaveLength(0);
   });
 });
 

@@ -3,16 +3,16 @@ import {
   ActionType,
   DEFAULT_HTTP_TIMEOUT_MS,
   DEFAULT_IMAP_MAILBOX,
-  DEFAULT_IMAP_PORT,
   MIN_REDACTABLE_FRAGMENT,
   VaultError,
   echoField,
   token,
   vaultText,
 } from "@harpoc/shared";
+import type { HostPortTarget } from "./allowlist.js";
 import { matchesHostPortAllowlist } from "./allowlist.js";
 import { passError } from "./error-pass.js";
-import { splitHostPort, targetText } from "./host-port.js";
+import { DEFAULT_IMAP_PORT, splitHostPort, targetPort, targetText } from "./host-port.js";
 import type {
   ImapAuth,
   ImapConnectOptions,
@@ -21,6 +21,7 @@ import type {
   ImapOperationNames,
   ImapSearchCriteria,
 } from "./mail/imap-client.js";
+import { pinnedHostLookup } from "./http-injector.js";
 import { ImapClient } from "./mail/imap-client.js";
 import { mapStringLeavesTracked, redactValues } from "./output-sanitizer.js";
 import type { MailTlsConfig } from "./smtp-injector.js";
@@ -57,12 +58,14 @@ export type ImapOperationFields =
   | { affected: number; uids?: never; messages?: never };
 
 /**
- * Metadata-only audit projection of an IMAP operation. Names the origin, the
- * selected mailbox, the operation kind and the number of UIDs/messages the
- * result touched — never message content or a credential.
+ * Metadata-only audit projection of an IMAP operation. Names the host as sent
+ * and the port a dial uses (`targetPort`), the selected mailbox, the operation
+ * kind and the number of UIDs/messages the result touched — never message
+ * content or a credential.
  */
 export interface ImapAuditDetails {
   host?: string;
+  port?: number;
   mailbox: string;
   operation?: string;
   uid_count: number;
@@ -160,8 +163,10 @@ export function buildImapAuditDetails(
     typeof operation === "object" && operation !== null
       ? (operation as { kind?: unknown }).kind
       : undefined;
+  const port = targetPort(action.host, action.port, DEFAULT_IMAP_PORT);
   return {
     ...(typeof action.host === "string" ? { host: action.host } : {}),
+    ...(port === undefined ? {} : { port }),
     mailbox: imapMailboxOf(action),
     ...(typeof kind === "string" ? { operation: kind } : {}),
     uid_count: resultUidCount(result),
@@ -224,7 +229,8 @@ export class ImapInjector {
     material: string[],
     signal: AbortSignal | undefined,
   ): Promise<ImapExecution> {
-    const { host, port, target } = resolveHostPort(action);
+    const split = resolveHostPort(action);
+    const { host, port, target } = split;
     const kind = action.operation.kind;
     const isMutation = MUTATION_KINDS.has(kind);
 
@@ -235,19 +241,17 @@ export class ImapInjector {
     }
 
     // 2. Host allowlist (deny-by-default, atop the mandatory SSRF floor).
-    if (!matchesHostPortAllowlist(host, port, policy.host_allowlist)) {
+    if (!matchesHostPortAllowlist(split, policy.host_allowlist)) {
       throw VaultError.hostNotAllowed(target);
     }
 
     // 3. SSRF pre-flight: reject private/internal targets and pin the dialed
     //    address so the socket cannot be re-resolved (TLS identity stays
     //    bound to the logical host — mirrors the database/SMTP injectors).
-    const validated = await validateHostPort(host, port, {
-      parts: echoField(action, "host"),
-      values: [secretValue, ...material],
-    });
+    const validated = await validateHostPort(host, port, { parts: echoField(action, "host") });
     if (signal?.aborted) throw VaultError.vaultLocked();
     const pinnedAddress = validated.resolvedAddress;
+    const lookup = pinnedHostLookup(validated);
 
     // 4. Auth arm (credential injected here only).
     const auth = buildAuth(secretValue, oauth);
@@ -260,6 +264,7 @@ export class ImapInjector {
       port,
       origin: target,
       address: pinnedAddress,
+      lookup,
       auth,
       timeoutMs,
       ...(tls !== undefined ? { tls } : {}),
@@ -369,18 +374,18 @@ export async function executeImapAction(
 }
 
 /** Split `host` (which may embed `:port`) and an optional explicit port. */
-function resolveHostPort(action: ImapAction): { host: string; port: number; target: VaultText } {
+function resolveHostPort(action: ImapAction): HostPortTarget & { target: VaultText } {
   const hostField: unknown = action.host;
   if (typeof hostField !== "string") {
     throw VaultError.invalidInput(vaultText`host must be a string`);
   }
-  const { host, port, embedsPort } = splitHostPort(
+  const { host, port, defaultPort, embedsPort } = splitHostPort(
     action.host,
     action.port,
     DEFAULT_IMAP_PORT,
     VaultError.invalidInput,
   );
-  return { host, port, target: targetText(action, embedsPort, port) };
+  return { host, port, defaultPort, target: targetText(action, embedsPort, port) };
 }
 
 function flagParts(
