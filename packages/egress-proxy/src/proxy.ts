@@ -5,7 +5,7 @@ import type { AddressInfo, Socket } from "node:net";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { loopbackBindAddress, prepareUnixSocketPath, validateUrl } from "@harpoc/core";
-import type { LoopbackBind, ProxyLease, ProxyOutcome, ProxyTarget } from "@harpoc/core";
+import type { LoopbackBind, ProxyLease, ProxyOutcome } from "@harpoc/core";
 import {
   DEFAULT_HTTP_TIMEOUT_MS,
   ErrorCode,
@@ -18,6 +18,7 @@ import {
   errnoOf,
   isLoopbackBindHost,
   parseHandle,
+  pickKeptResponseHeaders,
   tokenScopeRefusal,
 } from "@harpoc/shared";
 import type { CallerContext, ScopeRefusalReason } from "@harpoc/shared";
@@ -51,6 +52,7 @@ import { createPeerUidLookup } from "./peer-uid.js";
 import type { PeerUidLookup } from "./peer-uid.js";
 import { findPlaceholder } from "./placeholder.js";
 import type { PlaceholderMatch } from "./placeholder.js";
+import { OWN_OPERATION, checkTarget, isOwnRequestLine, parseOwnRequest } from "./proxy-own.js";
 import {
   BUDGET_EXCEEDED,
   agentPrincipal,
@@ -73,6 +75,7 @@ import { swapCredential } from "./swap.js";
 import {
   failureClass,
   forwardUpstream,
+  judgedTarget,
   parseTarget,
   redactText,
   relayResponseHeaders,
@@ -84,7 +87,7 @@ export type { Pass, ProxyEngine, ProxyLimit, ProxyReported, ProxyServed } from "
 
 export interface EgressProxyOptions {
   engine: ProxyEngine;
-  /** The per-handle bucket of brokered requests and the per-principal pass bucket — but for an agent whose `passConnect` spec gives `rate`, a limiter of that spec's own; `RATE_LIMIT_USE_SECRET` per minute each by default. */
+  /** The per-handle bucket of brokered requests and the per-principal pass bucket — but for an agent whose `passConnect` spec gives `rate`, a limiter of that spec's own; `RATE_LIMIT_USE_SECRET` per minute each by default. The own requests' bucket of a principal and handle draws on it without the use flag: `RATE_LIMIT_PER_SECRET` per minute by default. */
   rateLimiter?: Pick<RateLimiter, "checkSecret">;
   /** The per-principal budget of refusals that leave a row; `RATE_LIMIT_PROXY_REFUSALS` per `RATE_LIMIT_PROXY_REFUSAL_WINDOW_MS` by default. */
   refusalBudget?: RefusalBudget;
@@ -124,7 +127,7 @@ export interface EgressProxyOptions {
    * caller and its limit. A hook that throws changes no answer.
    */
   onError?: (err: VaultError, status: number, reported?: ProxyReported) => void;
-  /** Every request served, once: a brokered one when its lease completes with the status its response began with, a pass-through at its response's head, a blind tunnel at its 200 — never a refusal, and never an intercepted CONNECT, whose tunnel's requests are served each. A hook that throws changes no answer. */
+  /** Every request served, once: a brokered one when its lease completes with the status its response began with, a pass-through at its response's head, a blind tunnel at its 200 — never a refusal, never a request of the proxy's own, which sends nothing upstream, and never an intercepted CONNECT, whose tunnel's requests are served each. A hook that throws changes no answer. */
   onServed?: (served: ProxyServed) => void;
   /** A listener's error after its bind (an accept failure), value-free: `INTERNAL_ERROR` naming the address and the errno; without it the error is ignored. */
   onListenerError?: (err: VaultError) => void;
@@ -175,8 +178,9 @@ const NOT_SERVED: Record<TrustedConsumer["by"], string> = {
   uid: "The trusted uid does not serve this secret",
 };
 
-function refusesConsumer(err: unknown): boolean {
-  return err instanceof VaultError && statusOf(err) < 500 && err.code !== ErrorCode.INVALID_INPUT;
+/** Whether a refusal of `code` is the consumer's and charges its budget — a thrown refusal's and a refusing check's verdict alike: its status as the proxy answers it below 500, and no `INVALID_INPUT`. */
+function refusesConsumer(code: ErrorCode): boolean {
+  return statusOf(new VaultError(code, "")) < 500 && code !== ErrorCode.INVALID_INPUT;
 }
 
 const TCP_LABEL = "Egress proxy";
@@ -244,6 +248,49 @@ function hasBody(req: IncomingMessage): boolean {
   return (
     req.headers["content-length"] !== undefined || req.headers["transfer-encoding"] !== undefined
   );
+}
+
+/** How an exchange ended and, once its response's head was written, the fields the client got. */
+interface Exchanged {
+  outcome: ProxyOutcome;
+  relayed?: ProxyHeaders;
+}
+
+/** A lease's `keptHeaders`: a copy where it is a list of texts, `undefined` where it is absent, `null` where it is anything else. */
+function keptEntries(field: unknown): string[] | undefined | null {
+  if (field === undefined) return undefined;
+  if (!Array.isArray(field)) return null;
+  const entries: unknown[] = [...field];
+  return entries.every((entry) => typeof entry === "string") ? (entries as string[]) : null;
+}
+
+/**
+ * The outcome with the relayed fields the lease's entries keep
+ * (`pickKeptResponseHeaders`), each picked value through the exact-value
+ * redactor again — the join of a name's lines can assemble a needle no line
+ * holds —, on an outcome with a status and only where they keep any: never
+ * `headers: {}`. A pick that throws keeps nothing, the outcome the client's
+ * answer.
+ */
+function withKeptHeaders(
+  outcome: ProxyOutcome,
+  entries: readonly string[] | undefined,
+  relayed: ProxyHeaders | undefined,
+  needles: readonly Uint8Array[],
+): ProxyOutcome {
+  if (entries === undefined || relayed === undefined || !("status" in outcome)) return outcome;
+  let headers: Record<string, string>;
+  try {
+    headers = Object.fromEntries(
+      Object.entries(pickKeptResponseHeaders(entries, relayed)).map(([name, value]) => [
+        name,
+        redactText(value, needles, "latin1").text,
+      ]),
+    );
+  } catch {
+    return outcome;
+  }
+  return Object.keys(headers).length === 0 ? outcome : { ...outcome, headers };
 }
 
 type BindTarget = { port: number; host: string } | { path: string };
@@ -508,6 +555,54 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
     return undefined;
   }
 
+  /**
+   * An own request's bucket, of its principal and handle, at the handles'
+   * limiter's per-secret rate (no use flag), under a key no handle spells, so
+   * a looping reader never spends the handle's bucket every principal shares:
+   * a refusal is its reported `429` with `retry-after`, `limit: "secret"`.
+   */
+  function ownLimited(caller: CallerContext, handle: string): Refusal | undefined {
+    try {
+      limiter.checkSecret(`own ${refusalBudgetKey(caller)} ${handle}`);
+    } catch (err) {
+      if (!(err instanceof VaultError)) throw err;
+      return limiterRefusal(err, "secret");
+    }
+    return undefined;
+  }
+
+  /**
+   * The scope of a request for `handle`: a token's `use` permission, project
+   * and name patterns (`checkTokenScope`; per-secret grants stay the engine's),
+   * a tokenless consumer's patterns (`tokenScopeRefusal`, in the words of the
+   * way it came in). A refusal throws after its `access.denied` row under
+   * `operation` and its charge.
+   */
+  function assertScope(auth: Authenticated, handle: string, operation: string): void {
+    const { project, name } = parseHandle(handle);
+    const refused = (reason: ScopeRefusalReason): void => {
+      engine.auditScopeRefusal(auth.caller, operation, reason);
+      charge(auth.caller);
+    };
+    if (auth.token !== undefined) {
+      checkTokenScope(auth.token, "use", project, name, refused);
+      return;
+    }
+    const reason = tokenScopeRefusal(auth.caller, project, name);
+    if (reason !== undefined) {
+      refused(reason);
+      throw VaultError.accessDenied(NOT_SERVED[auth.trusted.by]);
+    }
+  }
+
+  /** The engine's answer, its refusal charged where it is the consumer's (`refusesConsumer`). */
+  function charged<T>(caller: CallerContext, answer: Promise<T>): Promise<T> {
+    return answer.catch((err: unknown) => {
+      if (err instanceof VaultError && refusesConsumer(err.code)) charge(caller);
+      throw err;
+    });
+  }
+
   /** The `proxy.pass` row, failed with `error`; a row that cannot be written answers in its place. */
   function passRecorded(pass: Pass, error?: ErrorCode): Refusal | undefined {
     try {
@@ -562,8 +657,10 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
    * Validate, forward, relay. `needles` is set on a brokered request: the body
    * runs through the redactor and every response field is redacted. A brokered
    * request goes upstream to `brokered.url` (the credential in place), while a
-   * `Location` is mapped against `target`, the client's own URL. The outcome is
-   * what the lease's `complete` records; a pass-through ignores it and hands
+   * `Location` is mapped against `target`, the client's own URL. It answers the
+   * outcome the lease's `complete` records and, once the response's head was
+   * written, the fields the client got (`relayed`, behind the redactor), which
+   * `broker` picks the kept headers from; a pass-through ignores both and hands
    * `pass`: its `proxy.pass` row is written between the validation and the
    * upstream call, a refused validation is answered through `passRefused`, and
    * its response's head is served to `onServed`. Once `close()` began nothing
@@ -581,7 +678,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
     headers: ProxyHeaders,
     brokered: { url: URL; caPem?: string; needles: Uint8Array[] } | null,
     pass?: Pass,
-  ): Promise<ProxyOutcome> {
+  ): Promise<Exchanged> {
     const needles = brokered?.needles ?? null;
     const scrub = (err: VaultError): VaultError =>
       needles === null
@@ -599,17 +696,17 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
     if (closed && (pass !== undefined || invalid === undefined)) {
       const failure = VaultError.proxyUpstreamFailed(target.url.origin);
       refuse(res, { status: failure.statusCode, error: scrub(failure) });
-      return { error: ErrorCode.PROXY_UPSTREAM_FAILED };
+      return { outcome: { error: ErrorCode.PROXY_UPSTREAM_FAILED } };
     }
     if (invalid !== undefined) {
       const refusal: Refusal = { status: statusOf(invalid), error: scrub(invalid) };
       refuse(res, pass === undefined ? refusal : passRefused(pass, refusal));
-      return { error: invalid.code };
+      return { outcome: { error: invalid.code } };
     }
     const unrecorded = pass === undefined ? undefined : passRecorded(pass);
     if (unrecorded !== undefined) {
       refuse(res, unrecorded);
-      return { error: unrecorded.error.code };
+      return { outcome: { error: unrecorded.error.code } };
     }
 
     let upstream: Awaited<ReturnType<typeof forwardUpstream>>;
@@ -630,7 +727,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
       // class keyed on the error's code.
       const failure = VaultError.proxyUpstreamFailed(target.url.origin, failureClass(err));
       refuse(res, { status: failure.statusCode, error: scrub(failure) });
-      return { error: ErrorCode.PROXY_UPSTREAM_FAILED };
+      return { outcome: { error: ErrorCode.PROXY_UPSTREAM_FAILED } };
     }
 
     const transform = needles === null ? null : createRedactingTransform(needles);
@@ -661,15 +758,21 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
       }
       const status = upstream.statusCode;
       const sanitized = relayed.changed || transform?.changed === true;
-      if (cut === null) return { status, sanitized };
+      if (cut === null) return { outcome: { status, sanitized }, relayed: relayed.headers };
       if (cut === "fault") {
         const fault = VaultError.internalError("the response's redaction failed unexpectedly");
         report(fault, fault.statusCode, requestReports.get(res));
-        return { status, error: ErrorCode.INTERNAL_ERROR, sanitized };
+        return {
+          outcome: { status, error: ErrorCode.INTERNAL_ERROR, sanitized },
+          relayed: relayed.headers,
+        };
       }
       const failure = VaultError.proxyUpstreamFailed(target.url.origin, failureClass(cut.error));
       report(scrub(failure), failure.statusCode, requestReports.get(res));
-      return { status, error: ErrorCode.PROXY_UPSTREAM_FAILED, sanitized };
+      return {
+        outcome: { status, error: ErrorCode.PROXY_UPSTREAM_FAILED, sanitized },
+        relayed: relayed.headers,
+      };
     } finally {
       await upstream.release();
     }
@@ -682,44 +785,18 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
     match: PlaceholderMatch,
     auth: Authenticated,
   ): Promise<void> {
-    const { placeholder } = match;
-    const { project, name } = parseHandle(placeholder.handle);
+    const { placeholder, placement } = match;
     note(res, { handle: reportedText(placeholder.handle) });
-    const judged: ProxyTarget = {
-      method: req.method ?? "GET",
-      origin: target.url.origin,
-      path: target.url.pathname,
-      ...(target.plain === undefined ? {} : { plainOrigin: target.plain.origin }),
-    };
+    const judged = judgedTarget(req.method ?? "GET", target, placement);
     let lease: ProxyLease;
     try {
-      // Token scope is the interface's (the per-secret name scope stays
-      // checkTokenScope's); the refusal's access.denied row first.
-      const refused = (reason: ScopeRefusalReason): void => {
-        engine.auditScopeRefusal(
-          auth.caller,
-          `${judged.method} ${judged.origin}${judged.path}`,
-          reason,
-        );
-        charge(auth.caller);
-      };
-      if (auth.token !== undefined) {
-        checkTokenScope(auth.token, "use", project, name, refused);
-      } else {
-        const reason = tokenScopeRefusal(auth.caller, project, name);
-        if (reason !== undefined) {
-          refused(reason);
-          throw VaultError.accessDenied(NOT_SERVED[auth.trusted.by]);
-        }
-      }
+      assertScope(auth, placeholder.handle, `${judged.method} ${judged.origin}${judged.path}`);
       const limited = secretLimited(placeholder.handle);
       if (limited !== undefined) return refuse(res, limited);
-      lease = await engine
-        .resolveForProxy(placeholder.handle, auth.caller, judged)
-        .catch((err: unknown) => {
-          if (refusesConsumer(err)) charge(auth.caller);
-          throw err;
-        });
+      lease = await charged(
+        auth.caller,
+        engine.resolveForProxy(placeholder.handle, auth.caller, judged),
+      );
     } catch (err) {
       if (!(err instanceof VaultError)) throw err;
       refuse(res, { status: statusOf(err), error: err, ...retryAfter(err) });
@@ -746,20 +823,34 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
         }
         served = { url: target.plain, form: target.form };
       }
+      if (placement.type === "path") {
+        if (lease.pathPrefix !== placement.prefix) {
+          throw VaultError.internalError(
+            "the lease does not name the path prefix the request sent",
+          );
+        }
+      } else if (lease.pathPrefix !== undefined) {
+        throw VaultError.internalError("the lease names a path prefix the request does not have");
+      }
+      const keptHeaders = keptEntries(lease.keptHeaders);
+      if (keptHeaders === null) {
+        throw VaultError.internalError("the lease names kept headers that are no list of texts");
+      }
       const swapped = swapCredential(
         { headers: req.headers, url: served.url },
-        match.placement,
+        placement,
         lease.value,
       );
       needles = swapped.needles;
       lease.value.fill(0);
       const headers = upstreamRequestHeaders(swapped.headers);
       headers["accept-encoding"] = "identity";
-      const outcome = await exchange(req, res, served, headers, {
+      const exchanged = await exchange(req, res, served, headers, {
         url: swapped.url,
         ...(lease.caPem === undefined ? {} : { caPem: lease.caPem }),
         needles,
       });
+      const outcome = withKeptHeaders(exchanged.outcome, keptHeaders, exchanged.relayed, needles);
       complete(outcome);
       if ("status" in outcome) {
         journal(auth.caller, {
@@ -775,18 +866,86 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
         throw err;
       }
       // Its code reaches the row and onError; the client gets the generic 500 —
-      // a descriptive code would disclose a property of the secret.
-      complete({ error: err.code });
+      // a descriptive code would disclose a property of the secret. The report
+      // is scrubbed before `complete`, which zero-fills the lease's value.
       const secret = needles.length > 0 ? needles : [lease.value];
-      refuse(res, {
+      const refusal: Refusal = {
         status: 500,
         error: internalProxyError(),
         reported: new VaultError(err.code, redactText(err.message, secret, "utf8").text),
-      });
+      };
+      complete({ error: err.code });
+      refuse(res, refusal);
     } finally {
       lease.value.fill(0);
       for (const needle of needles) needle.fill(0);
     }
+  }
+
+  /**
+   * A request of the proxy's own (`isOwnRequestLine`), answered here with
+   * nothing sent upstream, past the admission and the spent budget: its shape
+   * (`parseOwnRequest`, `400` with no row), for a caller without a token the
+   * gate, the scope, its own bucket, then the engine — the read's record, the
+   * check's verdict, `200` JSON. Every answer from here on, a fault's generic
+   * `500` included, carries `cache-control: no-store`, set before anything
+   * else; the admission's and the spent budget's do not. A row and a report
+   * name it by `OWN_OPERATION`'s string; an engine's refusal is answered and
+   * charged as a brokered request's, and a refusing verdict charged as a
+   * refused use of its code; `onServed` hears neither.
+   */
+  async function own(
+    req: IncomingMessage,
+    res: ServerResponse,
+    auth: Authenticated,
+  ): Promise<void> {
+    res.setHeader("cache-control", "no-store");
+    const request = parseOwnRequest(req.method ?? "GET", req.url ?? "");
+    if ("refused" in request) {
+      if (request.kind !== undefined) note(res, { operation: OWN_OPERATION[request.kind] });
+      return refuse(res, { status: 400, error: VaultError.invalidInput(request.refused) });
+    }
+    const operation = OWN_OPERATION[request.kind];
+    note(res, { operation });
+    if (auth.token === undefined) {
+      const refusal = gate(auth.caller, operation);
+      if (refusal !== undefined) return refuse(res, refusal);
+    }
+    let answer: Record<string, unknown>;
+    try {
+      assertScope(auth, request.handle, operation);
+      const limited = ownLimited(auth.caller, request.handle);
+      if (limited !== undefined) return refuse(res, limited);
+      if (request.kind === "response-headers") {
+        const kept = await charged(
+          auth.caller,
+          engine.keptResponseHeaders(request.handle, auth.caller),
+        );
+        answer = { headers: kept.headers, omitted: kept.omitted };
+      } else {
+        const verdict = await charged(
+          auth.caller,
+          engine.checkForProxy(request.handle, auth.caller, checkTarget(request)),
+        );
+        if (!verdict.allowed && refusesConsumer(verdict.error)) charge(auth.caller);
+        answer = {
+          allowed: verdict.allowed,
+          ...(verdict.allowed ? {} : { error: verdict.error }),
+          ...(verdict.policy_updated_at === undefined
+            ? {}
+            : { policy_updated_at: verdict.policy_updated_at }),
+        };
+      }
+    } catch (err) {
+      if (!(err instanceof VaultError)) throw err;
+      return refuse(res, { status: statusOf(err), error: err, ...retryAfter(err) });
+    }
+    const body = JSON.stringify(answer);
+    res.writeHead(200, {
+      "content-type": "application/json",
+      "content-length": Buffer.byteLength(body),
+    });
+    res.end(body);
   }
 
   async function serve(
@@ -805,6 +964,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
     const key = refusalBudgetKey(auth.caller);
     if (budget.spent(key)) return refuse(res, budgetExceeded(budget.remainingMs(key)));
     note(res, reportedCaller(auth.caller));
+    if (tunnel === undefined && isOwnRequestLine(req.url ?? "")) return own(req, res, auth);
 
     const parsed =
       tunnel === undefined ? parseTarget(req.url ?? "") : tunnelTarget(req.url ?? "", tunnel);

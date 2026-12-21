@@ -217,6 +217,8 @@ const STORED_POLICY = {
   local_dirs: [],
   ssh_bootstrap: null,
   render: { entries: [], approvals: [] },
+  kept_response_headers: [],
+  proxy_path_prefix: null,
 };
 // The public key lines of core's injection/__fixtures__/ssh-public-keys.ts (ssh-keygen 10.0p2).
 const HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICn+7qKS67vacwftKjgcrwUlmC2TZ6j0dyFpyO5UDiVx";
@@ -1677,6 +1679,12 @@ describe("audit's filters under --url are judged before any request", () => {
       typed: "robot:x",
       message: "--principal: not <type>:<id> (the type agent, tool, project or user)",
     },
+    {
+      kind: "unsafe",
+      option: "--limit",
+      typed: "9007199254740992",
+      message: "--limit must be at most 9007199254740991",
+    },
   ])(
     "refuses an $kind $option value as the fixed INVALID_INPUT envelope, the server never contacted",
     async ({ option, typed, message }) => {
@@ -1727,9 +1735,15 @@ describe("audit's filters under --url are judged before any request", () => {
     expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     expect(clientCalls()).toEqual({ queryAudit: [[{ since: 0, until: 0, limit: 50 }]] });
   });
+
+  it("--limit 9007199254740991, Number.MAX_SAFE_INTEGER, reaches the client as that number", async () => {
+    await run([...rest, "audit", "--limit", "9007199254740991", "--json"]);
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+    expect(clientCalls()).toEqual({ queryAudit: [[{ limit: 9007199254740991 }]] });
+  });
 });
 
-describe("secret allow under --url: each of the 16 flag groups alone is a set", () => {
+describe("secret allow under --url: each of the 18 flag groups alone is a set", () => {
   it.each<{ flag: string; args: string[]; set: Record<string, unknown> }>([
     { flag: "--command", args: ["--command", "git"], set: { command_allowlist: ["git"] } },
     {
@@ -1764,6 +1778,18 @@ describe("secret allow under --url: each of the 16 flag groups alone is a set", 
     { flag: "--strict-tree-exit", args: ["--strict-tree-exit"], set: { strict_tree_exit: true } },
     { flag: "--proxy", args: ["--proxy"], set: { proxy: true } },
     { flag: "--ssh-agent-socket", args: ["--ssh-agent-socket"], set: { ssh_agent_socket: true } },
+    {
+      flag: "--keep-response-header",
+      args: ["--keep-response-header", "X-RateLimit-Remaining"],
+      set: { kept_response_headers: ["x-ratelimit-remaining"] },
+    },
+    {
+      flag: "--no-keep-response-header",
+      args: ["--no-keep-response-header"],
+      set: { kept_response_headers: [] },
+    },
+    { flag: "--proxy-path", args: ["--proxy-path"], set: { proxy_path_prefix: "" } },
+    { flag: "--no-proxy-path", args: ["--no-proxy-path"], set: { proxy_path_prefix: null } },
     { flag: "--local-dir", args: ["--local-dir", "/srv/out"], set: { local_dirs: ["/srv/out"] } },
     { flag: "--clear", args: ["--clear"], set: {} },
     { flag: "--clear-bootstrap", args: ["--clear-bootstrap"], set: { ssh_bootstrap: null } },
@@ -1780,6 +1806,122 @@ describe("secret allow under --url: each of the 16 flag groups alone is a set", 
     await run([...rest, "secret", "allow", "secret://k", "--acknowledge-interpreter"]);
     expect(clientCalls()).toEqual({ getInjectionPolicy: [["secret://k"]] });
     expect(spies.stdout()).toBe(JSON.stringify(STORED_POLICY, null, 2));
+  });
+});
+
+describe("secret allow under --url: --keep-response-header and --proxy-path", () => {
+  const STORED_WITH_FIELDS = {
+    ...STORED_POLICY,
+    kept_response_headers: ["x-old-*"],
+    proxy_path_prefix: "bot",
+  };
+
+  it("the PUT carries both fields as the flags set them, the entries in lower case", async () => {
+    mockClient.getInjectionPolicy.mockResolvedValue({
+      ...STORED_POLICY,
+      kept_response_headers: ["x-old-*"],
+      proxy_path_prefix: null,
+    });
+    await run([
+      ...rest,
+      "secret",
+      "allow",
+      "secret://k",
+      "--keep-response-header",
+      "X-RateLimit-*",
+      "--proxy-path",
+      "bot",
+    ]);
+    expect(mockClient.setInjectionPolicy.mock.calls).toEqual([
+      [
+        "secret://k",
+        { ...STORED_POLICY, kept_response_headers: ["x-ratelimit-*"], proxy_path_prefix: "bot" },
+        { acknowledge_interpreters: false },
+      ],
+    ]);
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+  });
+
+  it("the pair omitted: the PUT carries a stored list and prefix unchanged", async () => {
+    mockClient.getInjectionPolicy.mockResolvedValue({ ...STORED_WITH_FIELDS });
+    await run([...rest, "secret", "allow", "secret://k", "--url", "https://api.example.com/*"]);
+    expect(mockClient.setInjectionPolicy.mock.calls).toEqual([
+      [
+        "secret://k",
+        { ...STORED_WITH_FIELDS, url_allowlist: ["https://api.example.com/*"] },
+        { acknowledge_interpreters: false },
+      ],
+    ]);
+  });
+
+  it("--clear beside --proxy-path: the PUT carries the cleared list and the prefix given", async () => {
+    mockClient.getInjectionPolicy.mockResolvedValue({ ...STORED_WITH_FIELDS });
+    await run([...rest, "secret", "allow", "secret://k", "--clear", "--proxy-path", "tg"]);
+    expect(mockClient.setInjectionPolicy.mock.calls).toEqual([
+      [
+        "secret://k",
+        { ...STORED_POLICY, proxy_path_prefix: "tg" },
+        { acknowledge_interpreters: false },
+      ],
+    ]);
+  });
+
+  it.each<[string, string[], string]>([
+    [
+      "--no-keep-response-header beside --keep-response-header",
+      ["--keep-response-header", "x-a", "--no-keep-response-header"],
+      "Error: [INVALID_INPUT] --no-keep-response-header conflicts with --keep-response-header",
+    ],
+    [
+      "--no-proxy-path taken as the entry",
+      ["--keep-response-header", "--no-proxy-path"],
+      "Error: [INVALID_INPUT] --keep-response-header: a flag, not an entry",
+    ],
+  ])("refused before any request, as in-process: %s", async (_case, args, line) => {
+    mockClient.getInjectionPolicy.mockResolvedValue({ ...STORED_WITH_FIELDS });
+    await expect(run([...rest, "secret", "allow", "secret://k", ...args])).rejects.toThrow(
+      "process.exit",
+    );
+    expect(spies.errorSpy.mock.calls).toEqual([[line]]);
+    expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+    expect(clientCalls()).toEqual({});
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+  });
+
+  it("an entry that can name only a header never kept is sent, and the server's refusal printed", async () => {
+    const text = "kept_response_headers names a header that is never kept";
+    mockClient.setInjectionPolicy.mockRejectedValueOnce(VaultError.invalidInput(text));
+    await expect(
+      run([...rest, "secret", "allow", "secret://k", "--keep-response-header", "Authorization"]),
+    ).rejects.toThrow("process.exit");
+    expect(clientCalls()).toEqual({
+      getInjectionPolicy: [["secret://k"]],
+      setInjectionPolicy: [
+        [
+          "secret://k",
+          { ...STORED_POLICY, kept_response_headers: ["authorization"] },
+          { acknowledge_interpreters: false },
+        ],
+      ],
+    });
+    expect(spies.errorSpy.mock.calls).toEqual([[`Error: [INVALID_INPUT] ${text}`]]);
+    expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+  });
+});
+
+describe("secret allow under --url: a flag after --response-header", () => {
+  it("is refused as in-process, before any request", async () => {
+    mockClient.getInjectionPolicy.mockResolvedValue({ ...STORED_POLICY, proxy: true });
+    await expect(
+      run([...rest, "secret", "allow", "secret://k", "--response-header", "--no-proxy"]),
+    ).rejects.toThrow("process.exit");
+    expect(spies.errorSpy.mock.calls).toEqual([
+      ["Error: [INVALID_INPUT] --response-header: a flag, not a header name"],
+    ]);
+    expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+    expect(clientCalls()).toEqual({});
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 });
 

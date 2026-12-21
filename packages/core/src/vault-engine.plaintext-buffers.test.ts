@@ -132,6 +132,8 @@ const STORED_POLICY: InjectionPolicy = {
   local_dirs: [],
   ssh_bootstrap: null,
   render: { entries: [], approvals: [] },
+  kept_response_headers: [],
+  proxy_path_prefix: null,
 };
 const MCP_CONFIG: McpServerConfigInput = {
   server_name: "docs",

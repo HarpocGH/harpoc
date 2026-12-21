@@ -14,6 +14,7 @@ import {
 } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { registerAgents, registryOf, storeOf } from "./__fixtures__/engine-seams.js";
+import { proxyCaller } from "./__fixtures__/proxy-suite.js";
 import { internals as internalsOf } from "./__fixtures__/render-suite.js";
 import type { AgentRegistry } from "./access/agent-registry.js";
 import type { PolicyEngine } from "./access/policy-engine.js";
@@ -87,15 +88,6 @@ function unparsed(value: unknown): UseSecretAction {
 
 function restCaller(id: string): CallerContext {
   return { principal_type: "agent", principal_id: id, interface: "rest" };
-}
-
-function proxyCaller(id: string): CallerContext {
-  return {
-    principal_type: "agent",
-    principal_id: id,
-    interface: "proxy",
-    remote_address: "127.0.0.1",
-  };
 }
 
 function signRequest(keyBlob: Buffer): AgentSignRequest {

@@ -1090,6 +1090,15 @@ describe("factory methods", () => {
     );
   });
 
+  it("proxyPathPlacementDenied() names the origin and the path opt-in's remedy, nothing else", () => {
+    const err = VaultError.proxyPathPlacementDenied("https://api.telegram.org");
+    expect(err.code).toBe(ErrorCode.PROXY_PLACEHOLDER_DENIED);
+    expect(err.statusCode).toBe(403);
+    expect(err.message).toBe(
+      "Placeholder refused for https://api.telegram.org: the secret is not enabled for this position in the path (harpoc secret allow --proxy-path [prefix])",
+    );
+  });
+
   it("proxyMultiplePlaceholders() names the origin and the one-placeholder rule", () => {
     const err = VaultError.proxyMultiplePlaceholders("https://api.github.com");
     expect(err.code).toBe(ErrorCode.PROXY_PLACEHOLDER_DENIED);

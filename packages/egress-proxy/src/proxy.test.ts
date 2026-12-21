@@ -128,7 +128,7 @@ function echoHeaders(): void {
 const BASIC = (userPass: string): string => `Basic ${Buffer.from(userPass).toString("base64")}`;
 const LEASE_VALUES_PATTERN = /10\.0\.0\.1|127\.0\.0\.1/;
 
-describe("brokered requests — the four placements", () => {
+describe("brokered requests — four of the five placements", () => {
   it("a bearer placeholder is swapped upstream and redacted in the reply; one lease, completed {200, sanitized}", async () => {
     echoHeaders();
     const reply = await send("/user", {
@@ -1342,6 +1342,40 @@ describe("the upstream leg", () => {
         { operation: `GET ${upstream.origin}`, ...AGENT_A, handle: "secret://gh-pat" },
       ],
     ]);
+    expect(allZero(lease.value)).toBe(true);
+  });
+
+  it("a refusal raised before the swap returned is reported with the lease's value scrubbed, though completing the lease zero-fills that value; the value ends zero-filled", async () => {
+    const lease = recordingLease();
+    lease.complete.mockImplementation(() => {
+      lease.value.fill(0);
+    });
+    Object.defineProperty(lease, "pathPrefix", {
+      get: () => {
+        throw new VaultError(ErrorCode.INTERNAL_ERROR, `the lease's field names ${SECRET_VALUE}`);
+      },
+    });
+    double.resolveForProxy.mockResolvedValueOnce(lease);
+
+    const reply = await send("/user", { authorization: "Bearer harpoc:gh-pat" });
+
+    expectAbsent(errors[0]?.message, SECRET_VALUE, "the onError message");
+    expect(errors[0]?.message).toBe(`the lease's field names ${MARKER}`);
+    expect(errors).toHaveLength(1);
+    expect(reports).toEqual([
+      [
+        ErrorCode.INTERNAL_ERROR,
+        500,
+        { operation: `GET ${upstream.origin}`, ...AGENT_A, handle: "secret://gh-pat" },
+      ],
+    ]);
+    expect(reply.status).toBe(500);
+    expect(JSON.parse(reply.body)).toEqual({
+      error: ErrorCode.INTERNAL_ERROR,
+      message: "Internal proxy error",
+    });
+    expect(upstream.seen).toHaveLength(0);
+    expect(lease.complete.mock.calls).toEqual([[{ error: ErrorCode.INTERNAL_ERROR }]]);
     expect(allZero(lease.value)).toBe(true);
   });
 

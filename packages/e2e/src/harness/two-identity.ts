@@ -74,7 +74,7 @@ export const TOKEN_FILE_REQUEST = [
  * The agent's own launcher: runs each command (no shell) at once, and for one
  * marked `proxyAuthorization` writes `Proxy-Authorization: Bearer <token>` to
  * its stdin — the token read from `$HARPOC_PROXY_TOKEN_FILE`, curl's `-H @-`
- * recipe (`egress-proxy.md`) — then prints every result as one JSON line.
+ * recipe (`egress-proxy-listeners.md`) — then prints every result as one JSON line.
  */
 export const AGENT_DRIVER = [
   `// ${PROCESS_MARKER}-driver`,

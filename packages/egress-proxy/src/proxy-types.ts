@@ -2,15 +2,17 @@ import type { ProxyLease, ProxyTarget } from "@harpoc/core";
 import type {
   CallerContext,
   ErrorCode,
+  KeptResponseHeaders,
   ProxyConnectDenial,
   ProxyTrustedBy,
+  ProxyUseCheck,
   ScopeRefusalReason,
   ServerTransport,
   VaultApiToken,
 } from "@harpoc/shared";
 
 /**
- * The engine surface the proxy uses — eight members a `VaultEngine` has;
+ * The engine surface the proxy uses — ten members a `VaultEngine` has;
  * declared here so the package depends on them, not on the class. The lease
  * types are core's (`resolveForProxy`).
  */
@@ -42,6 +44,10 @@ export interface ProxyEngine {
   /** Whether a secret the caller may use through the proxy is allowed for `origin`, an `https:` origin as the URL parser spells it. */
   proxyBrokersAuthority(caller: CallerContext, origin: string): boolean;
   resolveForProxy(handle: string, caller: CallerContext, target: ProxyTarget): Promise<ProxyLease>;
+  /** What the answers to the caller's principal's brokered requests kept of the secret's named response headers: an own request's read. */
+  keptResponseHeaders(handle: string, caller: CallerContext): Promise<KeptResponseHeaders>;
+  /** Whether a use of the secret through the proxy would pass for the caller at `target`, judged without the use: an own request's check. */
+  checkForProxy(handle: string, caller: CallerContext, target: ProxyTarget): Promise<ProxyUseCheck>;
 }
 
 /** A request the proxy served, for the daemon's journal: never a path, a query, a header or a body. */
@@ -62,7 +68,7 @@ export interface ProxyServed {
   trustedBy?: ProxyTrustedBy;
 }
 
-/** Which limit a `429` met: the handle's bucket, the pass bucket, the blind tunnels' cap, the intercepted tunnels' cap, or the refusal budget at its trip. */
+/** Which limit a `429` met: the handle's bucket (an own request's bucket of its principal and handle among them), the pass bucket, the blind tunnels' cap, the intercepted tunnels' cap, or the refusal budget at its trip. */
 export type ProxyLimit = "secret" | "pass" | "tunnels" | "intercepted" | "refusals";
 
 /**
@@ -71,7 +77,7 @@ export type ProxyLimit = "secret" | "pass" | "tunnels" | "intercepted" | "refusa
  * header or a body.
  */
 export interface ProxyReported {
-  /** `CONNECT <host>:<port>` or `<METHOD> <origin>` — a denied request's under its host as judged, its trailing dots dropped —, cut at `MAX_PROXY_REFUSAL_OPERATION_CHARS`: once the target has parsed and its host is one a CONNECT line can name. */
+  /** `CONNECT <host>:<port>` or `<METHOD> <origin>` — a denied request's under its host as judged, its trailing dots dropped —, cut at `MAX_PROXY_REFUSAL_OPERATION_CHARS`: once the target has parsed and its host is one a CONNECT line can name; an own request's `proxy response-headers` or `proxy check` once its name is known. */
   operation?: string;
   /** The caller's id where `agentNameSchema` takes it, `null` where it does not: once a caller is admitted. */
   principal?: string | null;

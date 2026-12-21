@@ -80,6 +80,8 @@ function policy(hosts: string[]): InjectionPolicy {
     local_dirs: [],
     ssh_bootstrap: null,
     render: { entries: [], approvals: [] },
+    kept_response_headers: [],
+    proxy_path_prefix: null,
   };
 }
 

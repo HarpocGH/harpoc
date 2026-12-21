@@ -55,18 +55,27 @@ export interface RecordingLease extends ProxyLease {
   complete: Mock<(outcome: ProxyOutcome) => void>;
 }
 
-/** A lease whose `complete` records every call — the exactly-once pins read it; `caPem: null` pins no CA. */
+/** A lease whose `complete` records every call — the exactly-once pins read it, and the outcome it was completed with; `caPem: null` pins no CA; `keptHeaders` a frozen copy of the entries, only where they name any, as the engine's; `pathPrefix` the path placement's prefix it approved, only where given. */
 export function recordingLease(
   value: string = SECRET_VALUE,
   caPem: string | null = FIXTURE_CA_PEM,
   plainHttp = false,
+  keptHeaders: readonly string[] = [],
+  pathPrefix?: string,
 ): RecordingLease {
   return {
     value: new Uint8Array(Buffer.from(value)),
     ...(caPem === null ? {} : { caPem }),
     ...(plainHttp ? { plainHttp: true as const } : {}),
+    ...(keptHeaders.length === 0 ? {} : { keptHeaders: Object.freeze([...keptHeaders]) }),
+    ...(pathPrefix === undefined ? {} : { pathPrefix }),
     complete: vi.fn<(outcome: ProxyOutcome) => void>(),
   };
+}
+
+/** The outcome each `complete` call was handed, in order. */
+export function outcomes(lease: RecordingLease): ProxyOutcome[] {
+  return lease.complete.mock.calls.map(([outcome]) => outcome);
 }
 
 export interface EngineDouble {
@@ -79,11 +88,13 @@ export interface EngineDouble {
   assertProxyConsumer: Mock<ProxyEngine["assertProxyConsumer"]>;
   proxyBrokersAuthority: Mock<ProxyEngine["proxyBrokersAuthority"]>;
   resolveForProxy: Mock<ProxyEngine["resolveForProxy"]>;
+  keptResponseHeaders: Mock<ProxyEngine["keptResponseHeaders"]>;
+  checkForProxy: Mock<ProxyEngine["checkForProxy"]>;
   /** Every lease the default `resolveForProxy` handed out, in order. */
   leases: RecordingLease[];
 }
 
-/** The engine surface with `resolveForProxy` answering a fresh recording lease per call and `proxyBrokersAuthority` false. */
+/** The engine surface with `resolveForProxy` answering a fresh recording lease per call, `proxyBrokersAuthority` false, `keptResponseHeaders` an empty record and `checkForProxy` `{ allowed: true }`. */
 export function engineDouble(): EngineDouble {
   const leases: RecordingLease[] = [];
   const double: EngineDouble = {
@@ -99,6 +110,11 @@ export function engineDouble(): EngineDouble {
       leases.push(lease);
       return lease;
     }),
+    keptResponseHeaders: vi.fn<ProxyEngine["keptResponseHeaders"]>(async () => ({
+      headers: {},
+      omitted: [],
+    })),
+    checkForProxy: vi.fn<ProxyEngine["checkForProxy"]>(async () => ({ allowed: true })),
     leases,
     engine: undefined as unknown as ProxyEngine,
   };
@@ -111,6 +127,8 @@ export function engineDouble(): EngineDouble {
     assertProxyConsumer: double.assertProxyConsumer,
     proxyBrokersAuthority: double.proxyBrokersAuthority,
     resolveForProxy: double.resolveForProxy,
+    keptResponseHeaders: double.keptResponseHeaders,
+    checkForProxy: double.checkForProxy,
   };
   return double;
 }

@@ -1,8 +1,10 @@
 import type { Readable } from "node:stream";
 import { createPinnedLookup } from "@harpoc/core";
+import type { ProxyTarget } from "@harpoc/core";
 import { isPlainUpstreamHost } from "@harpoc/shared";
 import type { ProxyUpstreamFailureReason } from "@harpoc/shared";
 import { Agent, request } from "undici";
+import type { Placement } from "./placeholder.js";
 import { redactBytes } from "./redact.js";
 
 /** Header values as the proxy forwards them: lower-case names, duplicates as arrays. */
@@ -83,6 +85,26 @@ export function parseTarget(requestUrl: string): TargetParse {
       { url, form: "absolute-http" },
       `http://${given.host}${given.pathname}${given.search}`,
     ),
+  };
+}
+
+/**
+ * The target the engine judges of a request with `method` to `target`: the
+ * TLS reading's origin and path, the plain reading's origin where the line has
+ * one, and a path placement's prefix — what `broker` hands `resolveForProxy`
+ * and an own request's check `checkForProxy`.
+ */
+export function judgedTarget(
+  method: string,
+  target: ParsedTarget,
+  placement: Placement | undefined,
+): ProxyTarget {
+  return {
+    method,
+    origin: target.url.origin,
+    path: target.url.pathname,
+    ...(target.plain === undefined ? {} : { plainOrigin: target.plain.origin }),
+    ...(placement?.type === "path" ? { pathPrefix: placement.prefix } : {}),
   };
 }
 

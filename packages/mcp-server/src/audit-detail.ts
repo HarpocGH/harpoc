@@ -9,6 +9,7 @@ import {
   isValidHandle,
   isValidName,
   parseBackupFileName,
+  proxyPathPrefixSchema,
 } from "@harpoc/shared";
 
 /** What a key's test reads of the row beside the value: its event type and whether it names a stored secret. */
@@ -46,6 +47,7 @@ const agentName: DetailTest = (value, row) =>
   AGENT_GOVERNANCE_TYPES.has(row.event_type) && typeof value === "string" && isValidName(value);
 const vaultBackupName: DetailTest = (value) =>
   typeof value === "string" && parseBackupFileName(value) !== null;
+const pathPrefix: DetailTest = (value) => proxyPathPrefixSchema.safeParse(value).success;
 
 /** A word of the closed set `vocabulary` names. */
 function oneOf(vocabulary: Readonly<Record<string, string>>): DetailTest {
@@ -97,6 +99,7 @@ export const MODEL_DETAIL_KEYS: Readonly<Record<string, DetailTest>> = Object.fr
   exit_code: finite,
   expires_at: finite,
   host_count: finite,
+  kept_response_header_count: finite,
   known_hosts_count: finite,
   local_dir_count: finite,
   mark_at: finite,
@@ -153,6 +156,7 @@ export const MODEL_DETAIL_KEYS: Readonly<Record<string, DetailTest>> = Object.fr
   handle: storedHandle,
   name: agentName,
   file: vaultBackupName,
+  proxy_path_prefix: pathPrefix,
 });
 
 /** The row's `detail` as the model reads it: the listed keys whose value passes the key's test; null for a detail that is no object. */

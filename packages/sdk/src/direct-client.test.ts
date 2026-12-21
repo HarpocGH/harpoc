@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, it, expect, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, it, expect, vi } from "vitest";
 import {
   AuditEventType,
   ENCRYPTED_KEY_IMPORT_REFUSAL,
@@ -14,6 +14,7 @@ import {
 } from "@harpoc/shared";
 import type { ConnectionConfig, McpServerConfigInput, UseSecretAction } from "@harpoc/shared";
 import { VaultEngine } from "@harpoc/core";
+import type { AuditQueryOptions } from "@harpoc/core";
 import { DirectClient } from "./direct-client.js";
 import type { VaultClient } from "./client.js";
 import {
@@ -26,7 +27,7 @@ import {
   createFakeOAuthManager,
   createMockEngine,
 } from "./__fixtures__/direct-client-fixtures.js";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { expectAbsent, expectVaultError, storeDbOf } from "@harpoc/test-utils";
 
 const MARKER = "zq-foreign-text-marker";
 
@@ -499,6 +500,77 @@ describe("DirectClient", () => {
     expect(engine.queryAudit.mock.calls).toStrictEqual([
       [{ excludeEventType: AuditEventType.VAULT_READ, limit: 10 }],
     ]);
+  });
+
+  describe("queryAudit on a real engine: the engine's door judges the options, a caller's visibleSecretIds kept", () => {
+    let dir: string;
+    let engine: VaultEngine;
+    let client: VaultClient;
+
+    beforeAll(async () => {
+      dir = mkdtempSync(join(tmpdir(), "harpoc-sdk-audit-"));
+      engine = new VaultEngine({
+        dbPath: join(dir, "vault.db"),
+        sessionPath: join(dir, "session.json"),
+      });
+      await engine.initVault("password");
+      client = new DirectClient(engine);
+      for (const name of ["seen", "unseen"]) {
+        await client.createSecret({ name, type: "api_key", value: new Uint8Array([1]) });
+      }
+    });
+
+    afterAll(async () => {
+      await engine.destroy();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    });
+
+    function rowCount(): number {
+      const db = storeDbOf<{ prepare(sql: string): { get(): unknown } }>(engine);
+      return (db.prepare("SELECT COUNT(*) AS count FROM audit_log").get() as { count: number })
+        .count;
+    }
+
+    const LIMIT_REFUSAL = "limit must be a whole number of at least 1";
+    const SECRET_ID_REFUSAL = "secretId must be a string";
+
+    it.each<[string, AuditQueryOptions, string]>([
+      ["a limit of 0", { limit: 0 }, LIMIT_REFUSAL],
+      ["a limit of -1", { limit: -1 }, LIMIT_REFUSAL],
+      ["a limit of 1.5", { limit: 1.5 }, LIMIT_REFUSAL],
+      ['a limit of "5"', { limit: "5" as unknown as number }, LIMIT_REFUSAL],
+      ["a limit of true", { limit: true as unknown as number }, LIMIT_REFUSAL],
+      ["a limit of NaN", { limit: NaN }, LIMIT_REFUSAL],
+      ["a limit of {}", { limit: {} as unknown as number }, LIMIT_REFUSAL],
+      ["a secretId of true", { secretId: true as unknown as string }, SECRET_ID_REFUSAL],
+      ["a secretId of 7", { secretId: 7 as unknown as string }, SECRET_ID_REFUSAL],
+    ])(
+      "%s is refused INVALID_INPUT with the engine's text, no row written",
+      async (_case, options, text) => {
+        const before = rowCount();
+
+        const err = await expectVaultError(
+          () => client.queryAudit(options),
+          ErrorCode.INVALID_INPUT,
+        );
+
+        expect(err.message).toBe(text);
+        expect(rowCount()).toBe(before);
+      },
+    );
+
+    it("a caller's own visibleSecretIds restricts the page to that secret's rows and rows of no secret", async () => {
+      const seen = await engine.resolveSecretId("secret://seen");
+      const unseen = await engine.resolveSecretId("secret://unseen");
+
+      const all = await client.queryAudit({});
+      const page = await client.queryAudit({ visibleSecretIds: [seen] });
+
+      expect(all.some((row) => row.secret_id === unseen)).toBe(true);
+      expect(page.some((row) => row.secret_id === seen)).toBe(true);
+      expect(page.some((row) => row.secret_id === null)).toBe(true);
+      expect(page.filter((row) => row.secret_id !== null && row.secret_id !== seen)).toEqual([]);
+    });
   });
 
   it("verifyAuditChain answers the engine's chain report without the tail, no anchor, through the VaultClient interface", async () => {

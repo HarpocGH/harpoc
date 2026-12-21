@@ -1,3 +1,5 @@
+import type { ErrorCode } from "./errors.js";
+
 // ---------------------------------------------------------------------------
 // Domain enums (as const objects — idiomatic with Zod, works with verbatimModuleSyntax)
 // ---------------------------------------------------------------------------
@@ -92,6 +94,8 @@ export const AuditEventType = {
   VAULT_BACKUP: "vault.backup",
   /** The egress proxy let a request or a tunnel leave without a secret. */
   PROXY_PASS: "proxy.pass",
+  /** The engine judged a proxied use of a secret without making it. */
+  SECRET_CHECK: "secret.check",
 } as const;
 export type AuditEventType = (typeof AuditEventType)[keyof typeof AuditEventType];
 
@@ -623,6 +627,24 @@ export type UseSecretResponse =
   | SftpResult
   | SftpRenderResult
   | DockerResult;
+
+/** A response header the egress proxy kept: its last value, with the time and the status of the answer that carried it. */
+export interface KeptResponseHeader {
+  value: string;
+  at: number;
+  status: number;
+}
+
+/** What a consumer's requests through the egress proxy kept of a secret's response headers, and the names left out. */
+export interface KeptResponseHeaders {
+  headers: Record<string, KeptResponseHeader>;
+  omitted: string[];
+}
+
+/** The engine's judgement of a proxied use, made without the use: the code the use would answer where it would refuse. */
+export type ProxyUseCheck =
+  | { allowed: true; policy_updated_at?: number }
+  | { allowed: false; error: ErrorCode; policy_updated_at?: number };
 
 /**
  * Options for the trusted-admin injection-policy set path.

@@ -76,6 +76,8 @@ describeGit("Git ls-remote through an empty relay — real git over smart HTTP (
       local_dirs: [],
       ssh_bootstrap: null,
       render: { entries: [], approvals: [] },
+      kept_response_headers: [],
+      proxy_path_prefix: null,
     };
   }
 

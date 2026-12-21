@@ -241,6 +241,9 @@ export function registerAuditCommand(program: Command): void {
             options.limit ?? "50",
             "--limit must be a positive number",
           );
+          if (!Number.isSafeInteger(limit)) {
+            throw VaultError.invalidInput(`--limit must be at most ${Number.MAX_SAFE_INTEGER}`);
+          }
 
           const since = parseDateOption(options.since, "--since");
           const until = parseDateOption(options.until, "--until");

@@ -95,6 +95,8 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
       local_dirs: [],
       ssh_bootstrap: null,
       render: { entries: [], approvals: [] },
+      kept_response_headers: [],
+      proxy_path_prefix: null,
     };
   }
 

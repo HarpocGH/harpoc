@@ -36,8 +36,8 @@ describe("enum member counts", () => {
     expect(Object.values(Permission)).toHaveLength(7);
   });
 
-  it("AuditEventType has 41 members", () => {
-    expect(Object.values(AuditEventType)).toHaveLength(41);
+  it("AuditEventType has 42 members", () => {
+    expect(Object.values(AuditEventType)).toHaveLength(42);
   });
 
   it("PrincipalType has 4 members", () => {
@@ -279,5 +279,9 @@ describe("AuditEventType audit completeness values", () => {
 describe("AuditEventType egress proxy values", () => {
   it("AuditEventType carries the proxy's pass event", () => {
     expect(AuditEventType.PROXY_PASS).toBe("proxy.pass");
+  });
+
+  it("AuditEventType carries the check of a proxied use", () => {
+    expect(AuditEventType.SECRET_CHECK).toBe("secret.check");
   });
 });

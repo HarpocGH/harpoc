@@ -119,6 +119,36 @@ describe("audit --since validation", () => {
     }
   });
 
+  it.each([
+    [
+      "under --json, as the envelope",
+      ["--json"],
+      '{"error":"INVALID_INPUT","message":"--limit must be at most 9007199254740991"}',
+    ],
+    [
+      "without --json, as the Error: line",
+      [],
+      "Error: [INVALID_INPUT] --limit must be at most 9007199254740991",
+    ],
+  ])(
+    "refuses --limit 9007199254740992, past Number.MAX_SAFE_INTEGER, before the vault opens, %s",
+    async (_form, extra, printed) => {
+      await expect(run(["--limit", "9007199254740992", ...extra])).rejects.toThrow("process.exit");
+      expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+      expect(spies.errorSpy.mock.calls).toEqual([[printed]]);
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+      expect(mockEngine.queryAudit).toHaveBeenCalledTimes(0);
+    },
+  );
+
+  it("passes --limit 9007199254740991, Number.MAX_SAFE_INTEGER, on to the engine's query", async () => {
+    await run(["--limit", "9007199254740991", "--json"]);
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+    expect(mockEngine.queryAudit.mock.calls).toEqual([
+      [expect.objectContaining({ limit: 9007199254740991 }), undefined, undefined],
+    ]);
+  });
+
   it("an invalid --since is refused as an INVALID_INPUT envelope under --json", async () => {
     await expect(run(["--since", "bogus", "--json"])).rejects.toThrow("process.exit");
     expect(JSON.parse(String(spies.errorSpy.mock.calls[0]?.[0]))).toEqual({

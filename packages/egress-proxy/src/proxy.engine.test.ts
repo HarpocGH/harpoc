@@ -78,7 +78,7 @@ beforeEach(async () => {
   await engine.initVault("password");
   engine.registerAgent({ name: "agent-a" });
   resolveForProxy = vi.fn<ProxyEngine["resolveForProxy"]>();
-  // The real engine behind the eight members; resolveForProxy is the engine
+  // The real engine behind the ten members; resolveForProxy is the engine
   // lane's, so these rows reach it only to prove they never do.
   proxyEngine = {
     verifyToken: (token) => engine.verifyToken(token),
@@ -91,6 +91,8 @@ beforeEach(async () => {
     assertProxyConsumer: (caller) => engine.assertProxyConsumer(caller),
     proxyBrokersAuthority: (caller, origin) => engine.proxyBrokersAuthority(caller, origin),
     resolveForProxy,
+    keptResponseHeaders: (handle, caller) => engine.keptResponseHeaders(handle, caller),
+    checkForProxy: (handle, caller, target) => engine.checkForProxy(handle, caller, target),
   };
   reports = [];
   proxy = createEgressProxy({ engine: proxyEngine, onError });

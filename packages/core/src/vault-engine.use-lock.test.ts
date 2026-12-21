@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Mock } from "vitest";
+import type { Mock, MockInstance } from "vitest";
 import type { CallerContext, OAuthProviderConfig, UseSecretAction } from "@harpoc/shared";
 import {
   agentSocketCaller,
@@ -95,6 +95,7 @@ const REFRESH_TOKEN = "S3CRET-TOKEN-refresh";
 const CLIENT_SECRET = "S3CRET-TOKEN-operator";
 const RENEWED = "S3CRET-TOKEN-renewed";
 const MCP = "secret://mcp";
+const CA_PEM = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
 /** Under MCP_INIT_TIMEOUT_MS: a child the wipe leaves in its handshake ends only at that bound. */
 const GONE_TIMEOUT_MS = 10_000;
 
@@ -130,6 +131,8 @@ describe("a call acts under the state it began with", () => {
   let secretId: string;
 
   const at = (): EngineInternals => internalsOf<EngineInternals>(engine);
+  /** The call logger's writes a check tries after the wipe of its row's `WAITS` entry. */
+  let checkRowTries: MockInstance | undefined;
 
   const WIPES = [
     { wipe: "lock()", run: (): Promise<void> => engine.lock(), lockRows: 1 },
@@ -254,6 +257,38 @@ describe("a call acts under the state it began with", () => {
       rows: 0,
     },
     {
+      path: "a proxied resolve",
+      wait: "its judgement's return",
+      arrange: async (wipe: Wipe) => wipeDuring(engine, "judgeProxyRequest", wipe),
+      call: () => proxy(),
+      rows: 0,
+    },
+    {
+      path: "a proxied resolve with a stored http.ca_pem",
+      wait: "its judgement's return",
+      arrange: async (wipe: Wipe) => {
+        await engine.setConnectionConfig(HANDLE, { http: { ca_pem: CA_PEM } });
+        wipeDuring(engine, "judgeProxyRequest", wipe);
+      },
+      call: () => proxy(),
+      rows: 0,
+    },
+    {
+      path: "a check",
+      wait: "its judgement's return",
+      arrange: async (wipe: Wipe) => {
+        checkRowTries = undefined;
+        const logger = at().auditLogger;
+        wipeDuring(engine, "judgeProxyRequest", async () => {
+          await wipe();
+          checkRowTries = vi.spyOn(logger, "log");
+        });
+      },
+      call: () => engine.checkForProxy(HANDLE, PROXY_CALLER, TARGET),
+      rows: 0,
+      tries: () => checkRowTries?.mock.calls.length ?? 0,
+    },
+    {
       path: "a signature",
       wait: "its servable keys",
       arrange: async (wipe: Wipe) => {
@@ -278,7 +313,7 @@ describe("a call acts under the state it began with", () => {
   describe.each(WIPES)("a wipe by $wipe", ({ run, lockRows }) => {
     it.each(WAITS)(
       "$path: a wipe during $wait answers VAULT_LOCKED with no row and reads no value",
-      async ({ arrange, call, rows }) => {
+      async ({ arrange, call, rows, tries }) => {
         await arrange(run);
         const count = nonReadAuditCount(engine);
         const decrypt = vi.spyOn(at().secretManager, "getSecretValue");
@@ -286,6 +321,7 @@ describe("a call acts under the state it began with", () => {
         await expectVaultError(call, ErrorCode.VAULT_LOCKED);
 
         expect(decrypt).toHaveBeenCalledTimes(0);
+        expect(tries?.() ?? 0).toBe(0);
         await engine.unlock("password");
         expect(nonReadAuditCount(engine)).toBe(count + rows + lockRows + 1);
       },

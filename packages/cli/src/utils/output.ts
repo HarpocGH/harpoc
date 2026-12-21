@@ -2,7 +2,7 @@ import { ErrorCode, VaultError, failureText } from "@harpoc/shared";
 import { escapeForTerminal, jsonTextForTerminal } from "./terminal-escape.js";
 
 /** The escape of a text printer's line: a line feed as `\n`, a backslash single, so a path reads as typed. */
-const ONE_LINE = { lineFeed: "escape", backslash: "keep" } as const;
+export const ONE_LINE = { lineFeed: "escape", backslash: "keep" } as const;
 
 /**
  * Print a table of objects to stdout, each cell through `escapeForTerminal` (`ONE_LINE`).

@@ -284,6 +284,38 @@ describe("AuditQuery.count", () => {
     expect(query.count({ success: false }).total).toBe(2);
   });
 
+  it.each<[string, unknown]>([
+    ["0", 0],
+    ["-1", -1],
+    ["1.5", 1.5],
+    ['"5"', "5"],
+    ["true", true],
+    ["NaN", NaN],
+    ["{}", {}],
+    ["2 ** 53", 2 ** 53],
+    ["5n", 5n],
+  ])(
+    "a limit of %s is refused INVALID_INPUT by the count as by the query, before a statement is prepared",
+    async (_value, limit) => {
+      seedTrail();
+      const prepare = vi.spyOn(store.db, "prepare");
+      const options = { limit } as AuditQueryOptions;
+
+      const listing = await expectVaultError(() => query.query(options), ErrorCode.INVALID_INPUT);
+      const count = await expectVaultError(() => query.count(options), ErrorCode.INVALID_INPUT);
+
+      expect(listing.message).toBe("limit must be a whole number of at least 1");
+      expect(count.message).toBe(listing.message);
+      expect(prepare).toHaveBeenCalledTimes(0);
+    },
+  );
+
+  it("a limit of Number.MAX_SAFE_INTEGER passes the count's door and is ignored as any valid limit", () => {
+    seedTrail();
+    expect(query.count({ limit: Number.MAX_SAFE_INTEGER })).toEqual(query.count());
+    expect(query.count({ success: false, limit: Number.MAX_SAFE_INTEGER }).total).toBe(2);
+  });
+
   it("an empty trail counts { total: 0, by_event: [] }", () => {
     expect(query.count()).toEqual({ total: 0, by_event: [] });
   });

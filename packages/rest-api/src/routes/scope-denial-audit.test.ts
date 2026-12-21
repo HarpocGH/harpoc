@@ -49,6 +49,8 @@ const FULL_POLICY = {
   local_dirs: [],
   ssh_bootstrap: null,
   render: { entries: [], approvals: [] },
+  kept_response_headers: [],
+  proxy_path_prefix: null,
 };
 const CREATE_BODY = { name: "k", type: "api_key" };
 const USE_BODY = {

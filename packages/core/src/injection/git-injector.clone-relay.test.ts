@@ -83,6 +83,8 @@ describeGit("Git clone through the relay — today's clone semantics on real git
       local_dirs: [],
       ssh_bootstrap: null,
       render: { entries: [], approvals: [] },
+      kept_response_headers: [],
+      proxy_path_prefix: null,
     };
   }
 

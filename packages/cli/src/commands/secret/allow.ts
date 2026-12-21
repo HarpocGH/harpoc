@@ -7,6 +7,8 @@ import type {
 } from "@harpoc/shared";
 import {
   injectionPolicyInputSchema,
+  keptResponseHeadersSchema,
+  proxyPathPrefixSchema,
   renderSchemaIssues,
   sshBootstrapPolicySchema,
   VaultError,
@@ -22,6 +24,21 @@ import { readablePolicy } from "../../utils/policy-answer.js";
 function collect(value: string, acc: string[]): string[] {
   acc.push(value);
   return acc;
+}
+
+/** What the kept-header pair gave: every `--keep-response-header` entry, and whether `--no-keep-response-header` stood among them. */
+export interface KeptHeaderFlags {
+  entries: string[];
+  emptied: boolean;
+}
+
+function collectKept(value: string, given: KeptHeaderFlags | undefined): KeptHeaderFlags {
+  return { entries: [...(given?.entries ?? []), value], emptied: given?.emptied ?? false };
+}
+
+/** Commander hands the parser of a flag without a value the value before it, so the pair is told apart in either order. */
+function emptyKept(_value: string, given: KeptHeaderFlags | undefined): KeptHeaderFlags {
+  return { entries: given?.entries ?? [], emptied: true };
 }
 
 export interface AllowOptions {
@@ -45,6 +62,10 @@ export interface AllowOptions {
   proxy?: boolean;
   /** Tri-state: true (--ssh-agent-socket), false (--no-ssh-agent-socket), undefined (keep stored). */
   sshAgentSocket?: boolean;
+  /** The entries replace the stored list, `emptied` empties it, undefined keeps it. */
+  keepResponseHeader?: KeptHeaderFlags;
+  /** The prefix (--proxy-path <prefix>), true (--proxy-path alone: ""), false (--no-proxy-path: null), undefined (keep stored). */
+  proxyPath?: string | boolean;
   localDir?: string[];
   bootstrapHost?: string;
   bootstrapPort?: string;
@@ -78,6 +99,8 @@ const EMPTY_POLICY: InjectionPolicy = {
   local_dirs: [],
   ssh_bootstrap: null,
   render: { entries: [], approvals: [] },
+  kept_response_headers: [],
+  proxy_path_prefix: null,
 };
 
 type MergedPolicy = Omit<InjectionPolicy, "ssh_bootstrap"> & {
@@ -111,6 +134,20 @@ function mergeBootstrap(
     install_keys: options.bootstrapKey?.length ? options.bootstrapKey : stored?.install_keys,
     sudoers: options.bootstrapSudoers ?? stored?.sudoers,
   };
+}
+
+function mergeKeptHeaders(stored: string[], given: KeptHeaderFlags | undefined): string[] {
+  if (given === undefined) return stored;
+  return given.emptied ? [] : given.entries;
+}
+
+function mergeProxyPathPrefix(
+  stored: string | null,
+  given: string | boolean | undefined,
+): string | null {
+  if (given === undefined) return stored;
+  if (given === false) return null;
+  return given === true ? "" : given;
 }
 
 /**
@@ -149,6 +186,8 @@ export function mergePolicy(current: InjectionPolicy, options: AllowOptions): Me
     local_dirs: options.localDir?.length ? options.localDir : base.local_dirs,
     ssh_bootstrap: mergeBootstrap(base.ssh_bootstrap, options),
     render: base.render,
+    kept_response_headers: mergeKeptHeaders(base.kept_response_headers, options.keepResponseHeader),
+    proxy_path_prefix: mergeProxyPathPrefix(base.proxy_path_prefix, options.proxyPath),
   };
 }
 
@@ -168,6 +207,8 @@ function countSetFlags(options: AllowOptions): number {
     (options.strictTreeExit !== undefined ? 1 : 0) +
     (options.proxy !== undefined ? 1 : 0) +
     (options.sshAgentSocket !== undefined ? 1 : 0) +
+    (options.keepResponseHeader !== undefined ? 1 : 0) +
+    (options.proxyPath !== undefined ? 1 : 0) +
     (options.localDir?.length ?? 0) +
     (options.bootstrapHost !== undefined ? 1 : 0) +
     (options.bootstrapPort !== undefined ? 1 : 0) +
@@ -184,6 +225,12 @@ function assertLocalDirs(dirs: string[] | undefined): void {
   for (const dir of dirs ?? []) {
     if (dir.trim() === "") throw VaultError.invalidInput("--local-dir: empty path");
     if (dir.startsWith("-")) throw VaultError.invalidInput("--local-dir: a flag, not a path");
+  }
+}
+
+function assertResponseHeaders(names: string[] | undefined): void {
+  if (names?.some((name) => name.startsWith("-"))) {
+    throw VaultError.invalidInput("--response-header: a flag, not a header name");
   }
 }
 
@@ -206,6 +253,39 @@ function assertBootstrapFlags(options: AllowOptions): void {
   });
   if (!parts.success) {
     throw VaultError.schemaValidation(renderSchemaIssues(parts.error));
+  }
+}
+
+/** A flag's value a shared schema refuses: each kind of issue once, under the flag's name, never the value. */
+function flagSchemaRefusal(
+  flag: string,
+  error: Parameters<typeof renderSchemaIssues>[0],
+): VaultError {
+  const issues = error.issues.filter(
+    (issue, index, all) => all.findIndex((other) => other.code === issue.code) === index,
+  );
+  return VaultError.schemaValidation(
+    renderSchemaIssues({ issues: issues.map((issue) => ({ ...issue, path: [flag] })) }),
+  );
+}
+
+function assertProxyFieldFlags(options: AllowOptions): void {
+  const kept = options.keepResponseHeader;
+  if (kept?.entries.some((entry) => entry.startsWith("-"))) {
+    throw VaultError.invalidInput("--keep-response-header: a flag, not an entry");
+  }
+  if (kept !== undefined && kept.emptied && kept.entries.length > 0) {
+    throw VaultError.invalidInput(
+      "--no-keep-response-header conflicts with --keep-response-header",
+    );
+  }
+  if (kept !== undefined && kept.entries.length > 0) {
+    const parsed = keptResponseHeadersSchema.safeParse(kept.entries);
+    if (!parsed.success) throw flagSchemaRefusal("--keep-response-header", parsed.error);
+  }
+  if (typeof options.proxyPath === "string") {
+    const parsed = proxyPathPrefixSchema.safeParse(options.proxyPath);
+    if (!parsed.success) throw flagSchemaRefusal("--proxy-path", parsed.error);
   }
 }
 
@@ -317,6 +397,21 @@ export function registerSecretAllowCommand(secret: Command): void {
     )
     .option("--no-proxy", "Remove a stored egress-proxy opt-in")
     .option(
+      "--keep-response-header <entry>",
+      "A response header the egress proxy keeps from this secret's brokered answers: a header name, or a name's beginning followed by * (repeatable, replaces the stored list; set-cookie, authorization, location, every proxy-* and the other headers never kept are refused)",
+      collectKept,
+    )
+    .option(
+      "--no-keep-response-header",
+      "Remove every stored kept response header (refused beside --keep-response-header)",
+      emptyKept,
+    )
+    .option(
+      "--proxy-path [prefix]",
+      "Let the egress proxy write this secret into a URL path segment that reads <prefix>harpoc:<name> (bot for Telegram); without a prefix the segment is the placeholder alone",
+    )
+    .option("--no-proxy-path", "Remove a stored path-position opt-in")
+    .option(
       "--ssh-agent-socket",
       "Allow the ssh-agent socket (server start --ssh-agent) to sign with this secret's SSH key for a consumer granted use, for a host that secret connection --known-host pins and the --host allowlist admits (session-bind@openssh.com)",
     )
@@ -363,7 +458,9 @@ export function registerSecretAllowCommand(secret: Command): void {
       const vaultDir = resolveVaultDir(cmd.optsWithGlobals().vaultDir);
       try {
         assertLocalDirs(options.localDir);
+        assertResponseHeaders(options.responseHeader);
         assertBootstrapFlags(options);
+        assertProxyFieldFlags(options);
         const rest = restModeOf(cmd);
         if (rest) {
           await runRestMode(rest, async (client) => {

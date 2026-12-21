@@ -45,6 +45,8 @@ const POLICY: InjectionPolicy = {
   local_dirs: [],
   ssh_bootstrap: null,
   render: { entries: [], approvals: [] },
+  kept_response_headers: [],
+  proxy_path_prefix: null,
 };
 
 /** The policy admitting the logical host and the loopback address at the port the row dials. */

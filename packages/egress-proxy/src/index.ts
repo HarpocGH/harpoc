@@ -32,7 +32,7 @@ export {
 export type { PassConnectDenyEntry, PassConnectEntry, PassConnectSpec } from "./pass-connect.js";
 
 // Placeholders
-export { findPlaceholder, parsePlaceholder } from "./placeholder.js";
+export { findPathPlaceholder, findPlaceholder, parsePlaceholder } from "./placeholder.js";
 export type { Placeholder, PlaceholderMatch, PlaceholderScan, Placement } from "./placeholder.js";
 
 // Credential swap

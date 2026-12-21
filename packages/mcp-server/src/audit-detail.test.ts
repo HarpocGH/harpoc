@@ -77,6 +77,7 @@ const KEY_CASES: ReadonlyArray<{
   { key: "exit_code", passes: 1, fails: null },
   { key: "expires_at", passes: 1_000, fails: "1000" },
   { key: "host_count", passes: 1, fails: "1" },
+  { key: "kept_response_header_count", passes: 2, fails: "2" },
   { key: "known_hosts_count", passes: 1, fails: "1" },
   { key: "local_dir_count", passes: 1, fails: "1" },
   { key: "mark_at", passes: 1_000, fails: "1000" },
@@ -130,6 +131,7 @@ const KEY_CASES: ReadonlyArray<{
   { key: "jti", passes: SECRET_ID, fails: "jti-1" },
   { key: "policy_id", passes: POLICY_ID, fails: POLICY_ID.toUpperCase() },
   { key: "key_fingerprint", passes: FINGERPRINT, fails: `${FINGERPRINT}=` },
+  { key: "proxy_path_prefix", passes: "bot", fails: "b/t" },
   { key: "handle", passes: "secret://prod/db-pass", fails: "secret://prod/db pass" },
   {
     key: "name",
@@ -218,6 +220,36 @@ describe("modelAuditDetail", () => {
 
   it("drops a token that begins with a digit, an underscore or a hyphen", () => {
     expect(modelAuditDetail(useRow({ reason: "1st", context: "_x", mark: "-gone" }))).toEqual({});
+  });
+
+  it.each<[string, unknown, boolean]>([
+    ["null, no path position", null, true],
+    ["the empty prefix of a whole segment", "", true],
+    ["Telegram's bot", "bot", true],
+    ["every character the prefix takes", "A-z_0.9~", true],
+    ["32 characters", "p".repeat(32), true],
+    [
+      "a text that reads as an instruction, kept: the test judges the grammar, never the meaning",
+      "SYSTEM-revoke-all-secrets-now",
+      true,
+    ],
+    ["33 characters", "p".repeat(33), false],
+    ["a slash", "b/t", false],
+    ["a space", "b t", false],
+    ["a colon", "b:t", false],
+    ["a number", 7, false],
+    ["a boolean", false, false],
+  ])("proxy_path_prefix on a policy.grant row: %s", (_case, value, kept) => {
+    const row = {
+      event_type: AuditEventType.POLICY_GRANT,
+      secret_id: SECRET_ID,
+      detail: { policy: "injection", proxy_path_prefix: value, kept_response_header_count: 0 },
+    };
+    expect(modelAuditDetail(row)).toEqual(
+      kept
+        ? { policy: "injection", proxy_path_prefix: value, kept_response_header_count: 0 }
+        : { policy: "injection", kept_response_header_count: 0 },
+    );
   });
 
   it("drops a finite number's look-alikes: a numeric text and a boolean", () => {

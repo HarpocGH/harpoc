@@ -294,6 +294,8 @@ describe("api client", () => {
       local_dirs: [],
       ssh_bootstrap: null,
       render: { entries: [], approvals: [] },
+      kept_response_headers: [],
+      proxy_path_prefix: null,
       acknowledge_interpreters: true,
     };
     await api.putInjectionPolicy("secret://k1", policy);

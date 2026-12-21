@@ -76,9 +76,11 @@ const NOT_EDITED_CODES = [
   "imap_read_only",
   "ssh_bootstrap",
   "render",
+  "kept_response_headers",
+  "proxy_path_prefix",
 ];
 const NOT_EDITED_TEXT =
-  "env_allowlist, response_header_allowlist, smtp_recipient_allowlist, imap_read_only, ssh_bootstrap and render are not editable here and are sent back unchanged.";
+  "env_allowlist, response_header_allowlist, smtp_recipient_allowlist, imap_read_only, ssh_bootstrap, render, kept_response_headers and proxy_path_prefix are not editable here and are sent back unchanged.";
 const TYPED_VALUE = "s3cret-bytes";
 const TYPED_VALUE_B64 = "czNjcmV0LWJ5dGVz";
 const NON_LATIN1_VALUE = "pässwörd✓";
@@ -562,6 +564,8 @@ describe("PolicyEditor", () => {
         local_dirs: [],
         ssh_bootstrap: null,
         render: { entries: [], approvals: [] },
+        kept_response_headers: [],
+        proxy_path_prefix: null,
       },
     ]);
   });
@@ -617,6 +621,8 @@ describe("PolicyEditor", () => {
         local_dirs: [],
         ssh_bootstrap: null,
         render: { entries: [], approvals: [] },
+        kept_response_headers: [],
+        proxy_path_prefix: null,
       },
     ]);
   });
@@ -744,6 +750,38 @@ describe("PolicyEditor", () => {
     fireEvent.submit(screen.getByRole("button", { name: "Save policy" }));
     await waitFor(() => expect(put).toHaveBeenCalled());
     expect((put.mock.calls[0]?.[1] as Record<string, unknown>)["render"]).toEqual(RENDER);
+  });
+
+  it("sends stored kept_response_headers and proxy_path_prefix back unchanged, and their defaults where none was read", async () => {
+    const put = vi.fn().mockResolvedValue(undefined);
+    const { unmount } = render(
+      <PolicyEditor
+        api={{ putInjectionPolicy: put } as unknown as ApiClient}
+        handle="k1"
+        initial={{ kept_response_headers: ["x-ratelimit-*"], proxy_path_prefix: "bot" }}
+        onDone={vi.fn()}
+      />,
+    );
+    fireEvent.submit(screen.getByRole("button", { name: "Save policy" }));
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    const stored = put.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(stored["kept_response_headers"]).toEqual(["x-ratelimit-*"]);
+    expect(stored["proxy_path_prefix"]).toBe("bot");
+    unmount();
+
+    render(
+      <PolicyEditor
+        api={{ putInjectionPolicy: put } as unknown as ApiClient}
+        handle="k1"
+        initial={{}}
+        onDone={vi.fn()}
+      />,
+    );
+    fireEvent.submit(screen.getByRole("button", { name: "Save policy" }));
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2));
+    const defaults = put.mock.calls[1]?.[1] as Record<string, unknown>;
+    expect(defaults["kept_response_headers"]).toEqual([]);
+    expect(defaults["proxy_path_prefix"]).toBeNull();
   });
 
   it("sends every injectionPolicyInputSchema key on save (drift pin)", async () => {

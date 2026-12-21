@@ -6,6 +6,8 @@ import {
   connectionConfigSchema,
   injectionPolicyInputSchema,
   injectionPolicySchema,
+  keptResponseHeadersSchema,
+  proxyPathPrefixSchema,
   setInjectionPolicyRequestSchema,
 } from "./schemas.js";
 import { renderSchemaIssues } from "./schema-issues.js";
@@ -35,6 +37,8 @@ describe("injectionPolicyInputSchema", () => {
       local_dirs: [],
       ssh_bootstrap: null,
       render: { entries: [], approvals: [] },
+      kept_response_headers: [],
+      proxy_path_prefix: null,
     });
   });
 
@@ -195,6 +199,8 @@ describe("injectionPolicySchema (the stored-blob shape)", () => {
     local_dirs: [],
     ssh_bootstrap: null,
     render: { entries: [], approvals: [] },
+    kept_response_headers: [],
+    proxy_path_prefix: null,
   };
 
   it("accepts a complete policy unchanged", () => {
@@ -262,10 +268,10 @@ describe("injectionPolicySchema (the stored-blob shape)", () => {
     );
   });
 
-  it("applies no defaults — an empty object is sixteen misses", () => {
+  it("applies no defaults — an empty object is eighteen misses", () => {
     const result = injectionPolicySchema.safeParse({});
     expect(result.success).toBe(false);
-    if (!result.success) expect(result.error.issues).toHaveLength(16);
+    if (!result.success) expect(result.error.issues).toHaveLength(18);
   });
 
   it.each(["/srv/out", "/", "C:\\data", "c:/data/out"])("accepts the local directory %j", (dir) => {
@@ -345,6 +351,8 @@ describe("setInjectionPolicyRequestSchema", () => {
     local_dirs: ["/srv/out"],
     ssh_bootstrap: null,
     render: { entries: [], approvals: [] },
+    kept_response_headers: [],
+    proxy_path_prefix: null,
   };
 
   it("is the stored policy shape plus the acknowledgement flag (key-set pin)", () => {
@@ -404,6 +412,17 @@ describe("setInjectionPolicyRequestSchema", () => {
       expect(wire.error.issues.map((i) => i.path.join("."))).toEqual(["render"]);
     }
   });
+
+  it.each(["kept_response_headers", "proxy_path_prefix"])(
+    "requires %s on the wire — a body without it is refused naming it alone",
+    (field) => {
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      const { [field]: _omitted, ...seventeenFields } = complete as Record<string, unknown>;
+      const wire = setInjectionPolicyRequestSchema.safeParse(seventeenFields);
+      expect(wire.success).toBe(false);
+      if (!wire.success) expect(wire.error.issues.map((i) => i.path.join("."))).toEqual([field]);
+    },
+  );
 
   it("refuses an unknown key (strict — inherited from injectionPolicySchema through .extend)", () => {
     const result = setInjectionPolicyRequestSchema.safeParse({
@@ -592,4 +611,42 @@ describe("connectionConfigSchema", () => {
     ).toBe(true);
     expect(connectionConfigSchema.safeParse({ mail: { tls: false } }).success).toBe(true);
   });
+});
+
+describe("keptResponseHeadersSchema", () => {
+  it("stores an entry in lower case", () => {
+    expect(keptResponseHeadersSchema.parse(["X-RateLimit-*", "X-Request-ID"])).toEqual([
+      "x-ratelimit-*",
+      "x-request-id",
+    ]);
+  });
+
+  it("takes 32 entries and refuses a 33rd", () => {
+    const entries = Array.from({ length: 33 }, (_, i) => `x-h${i}`);
+    expect(keptResponseHeadersSchema.safeParse(entries.slice(0, 32)).success).toBe(true);
+    expect(keptResponseHeadersSchema.safeParse(entries).success).toBe(false);
+  });
+
+  it("takes 256 characters of a header name before an optional *, and refuses a 257th", () => {
+    expect(keptResponseHeadersSchema.safeParse(["a".repeat(256)]).success).toBe(true);
+    expect(keptResponseHeadersSchema.safeParse([`${"a".repeat(256)}*`]).success).toBe(true);
+    expect(keptResponseHeadersSchema.safeParse(["a".repeat(257)]).success).toBe(false);
+  });
+
+  it.each(["", "x-a**", "x-*-b", "*x", "x a", "x:a", "x.a"])("refuses the entry %j", (entry) => {
+    expect(keptResponseHeadersSchema.safeParse([entry]).success).toBe(false);
+  });
+});
+
+describe("proxyPathPrefixSchema", () => {
+  it.each([null, "", "bot", "A-z_0.9~", "a".repeat(32)])("takes %j", (prefix) => {
+    expect(proxyPathPrefixSchema.parse(prefix)).toBe(prefix);
+  });
+
+  it.each(["a".repeat(33), "b/t", "b?t", "b#t", "b%t", "b t", "b:t", "b+t", undefined])(
+    "refuses %j",
+    (prefix) => {
+      expect(proxyPathPrefixSchema.safeParse(prefix).success).toBe(false);
+    },
+  );
 });

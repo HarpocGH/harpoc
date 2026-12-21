@@ -7,6 +7,7 @@ import type { Agent } from "undici";
 import {
   failureClass,
   forwardUpstream,
+  judgedTarget,
   mapLocation,
   parseTarget,
   redactText,
@@ -104,6 +105,34 @@ describe("parseTarget", () => {
       ok: false,
       message:
         "Not a proxy request target: send http://<proxy>/<host>[:<port>]/<path> or an absolute http:// or https:// URI",
+    });
+  });
+});
+
+describe("judgedTarget", () => {
+  it("names the TLS reading, a plain reading's origin and a path placement's prefix, no other placement's", () => {
+    const tls = target("https://api.example.com/v1/x?q=1");
+    expect(judgedTarget("POST", tls, { type: "path", prefix: "" })).toStrictEqual({
+      method: "POST",
+      origin: "https://api.example.com",
+      path: "/v1/x",
+      pathPrefix: "",
+    });
+    expect(judgedTarget("POST", tls, { type: "query", query_param: "key" })).toStrictEqual({
+      method: "POST",
+      origin: "https://api.example.com",
+      path: "/v1/x",
+    });
+    expect(judgedTarget("POST", tls, undefined)).toStrictEqual({
+      method: "POST",
+      origin: "https://api.example.com",
+      path: "/v1/x",
+    });
+    expect(judgedTarget("GET", target("/127.0.0.1:8080/a?b=1"), undefined)).toStrictEqual({
+      method: "GET",
+      origin: "https://127.0.0.1:8080",
+      path: "/a",
+      plainOrigin: "http://127.0.0.1:8080",
     });
   });
 });

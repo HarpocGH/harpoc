@@ -2,7 +2,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CallerContext, Permission } from "@harpoc/shared";
+import type { Permission } from "@harpoc/shared";
 import { ErrorCode, SecretType, VaultError } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
@@ -12,6 +12,7 @@ import {
   retainDecryptedValues,
   secretUseRows,
 } from "./__fixtures__/engine-seams.js";
+import { proxyCaller } from "./__fixtures__/proxy-suite.js";
 import type { SecretManager } from "./secrets/secret-manager.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -39,15 +40,6 @@ const CA_PEM = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
 let tempDir: string;
 let engine: VaultEngine;
 let secretId: string;
-
-function proxyCaller(id: string): CallerContext {
-  return {
-    principal_type: "agent",
-    principal_id: id,
-    interface: "proxy",
-    remote_address: "127.0.0.1",
-  };
-}
 
 function grant(principalId: string, permissions: Permission[]): void {
   registerAgents(engine, principalId);

@@ -39,6 +39,8 @@ const FULL_POLICY = {
   local_dirs: [],
   ssh_bootstrap: null,
   render: { entries: [], approvals: [] },
+  kept_response_headers: [],
+  proxy_path_prefix: null,
 };
 
 // The public key lines of core's injection/__fixtures__/ssh-public-keys.ts (ssh-keygen 10.0p2).
@@ -363,6 +365,41 @@ describe("the injection-policy PUT requires render", () => {
       "render.entries.0.port: Invalid input: expected number, received undefined",
     );
     expect(engine.setInjectionPolicy).toHaveBeenCalledTimes(0);
+  });
+});
+
+describe("the injection-policy PUT requires kept_response_headers and proxy_path_prefix", () => {
+  it.each([
+    [
+      "kept_response_headers",
+      "kept_response_headers: Invalid input: expected array, received undefined",
+    ],
+    ["proxy_path_prefix", "proxy_path_prefix: Invalid input: expected string, received undefined"],
+  ])("a PUT without %s is 400 SCHEMA_VALIDATION_ERROR naming it", async (field, message) => {
+    const { app, engine } = build();
+    const partial = Object.fromEntries(
+      Object.entries(FULL_POLICY).filter(([key]) => key !== field),
+    );
+    const res = await send(app, "PUT", "/api/v1/secrets/k/injection-policy", partial);
+    expect(res.status).toBe(400);
+    const json = (await res.json()) as { error: string; message: string };
+    expect(json.error).toBe(ErrorCode.SCHEMA_VALIDATION_ERROR);
+    expect(json.message).toBe(message);
+    expect(engine.setInjectionPolicy).toHaveBeenCalledTimes(0);
+  });
+
+  it("a PUT with both hands them to the engine, the entries in lower case", async () => {
+    const { app, engine } = build();
+    const res = await send(app, "PUT", "/api/v1/secrets/k/injection-policy", {
+      ...FULL_POLICY,
+      kept_response_headers: ["X-RateLimit-*"],
+      proxy_path_prefix: "bot",
+    });
+    expect(res.status).toBe(200);
+    expect(engine.setInjectionPolicy).toHaveBeenCalledTimes(1);
+    const policy = engine.setInjectionPolicy.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(policy["kept_response_headers"]).toEqual(["x-ratelimit-*"]);
+    expect(policy["proxy_path_prefix"]).toBe("bot");
   });
 });
 

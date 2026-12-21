@@ -57,6 +57,8 @@ const STORED_POLICY: InjectionPolicy = {
   local_dirs: [],
   ssh_bootstrap: null,
   render: { entries: [], approvals: [] },
+  kept_response_headers: [],
+  proxy_path_prefix: null,
 };
 
 const current: InjectionPolicy = {
@@ -76,6 +78,8 @@ const current: InjectionPolicy = {
   local_dirs: [],
   ssh_bootstrap: null,
   render: { entries: [], approvals: [] },
+  kept_response_headers: [],
+  proxy_path_prefix: null,
 };
 
 // The public key lines of core's injection/__fixtures__/ssh-public-keys.ts (ssh-keygen 10.0p2).
@@ -196,6 +200,8 @@ describe("mergePolicy", () => {
       local_dirs: [],
       ssh_bootstrap: null,
       render: { entries: [], approvals: [] },
+      kept_response_headers: [],
+      proxy_path_prefix: null,
     });
   });
 
@@ -214,6 +220,20 @@ describe("mergePolicy", () => {
   it("--clear empties it", () => {
     const merged = mergePolicy({ ...current, render: RENDER }, { clear: true });
     expect(merged.render).toEqual({ entries: [], approvals: [] });
+  });
+
+  it("keeps a stored kept_response_headers and proxy_path_prefix, and --clear resets both", () => {
+    const stored = {
+      ...current,
+      kept_response_headers: ["x-ratelimit-*"],
+      proxy_path_prefix: "bot",
+    };
+    const merged = mergePolicy(stored, { url: ["https://api.example.com/*"] });
+    expect(merged.kept_response_headers).toEqual(["x-ratelimit-*"]);
+    expect(merged.proxy_path_prefix).toBe("bot");
+    const cleared = mergePolicy(stored, { clear: true });
+    expect(cleared.kept_response_headers).toEqual([]);
+    expect(cleared.proxy_path_prefix).toBeNull();
   });
 
   it("keeps a stored smtp_recipient_allowlist when --recipient is absent", () => {
@@ -771,6 +791,30 @@ describe("secret allow command — local directories", () => {
   });
 });
 
+describe("secret allow command — a flag after --response-header", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockEngine.getInjectionPolicy.mockResolvedValue({ ...STORED_POLICY, proxy: true });
+  });
+
+  it.each<[string, string[]]>([
+    ["--no-proxy taken as the header name", ["--response-header", "--no-proxy"]],
+    ["--show taken as the header name", ["--response-header", "--show"]],
+    [
+      "a later --response-header taking --network-isolation",
+      ["--response-header", "Content-Type", "--response-header", "--network-isolation"],
+    ],
+  ])("refused before the vault opens: %s", async (_case, args) => {
+    await expect(run(["secret://k", ...args])).rejects.toThrow("process.exit");
+    expect(spies.errorSpy.mock.calls).toEqual([
+      ["Error: [INVALID_INPUT] --response-header: a flag, not a header name"],
+    ]);
+    expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockEngine.setInjectionPolicy).toHaveBeenCalledTimes(0);
+  });
+});
+
 describe("secret allow command — the ssh bootstrap block", () => {
   const STORED_BLOCK: InjectionPolicy = { ...STORED_POLICY, ssh_bootstrap: BLOCK };
   const blocksWritten = (): unknown[] =>
@@ -960,7 +1004,7 @@ describe("secret allow command — the ssh bootstrap block", () => {
   );
 });
 
-describe("secret allow command — each of the 16 flag groups alone is a set", () => {
+describe("secret allow command — each of the 18 flag groups alone is a set", () => {
   const STORED: InjectionPolicy = { ...STORED_POLICY, imap_read_only: false };
 
   beforeEach(() => {
@@ -1003,6 +1047,18 @@ describe("secret allow command — each of the 16 flag groups alone is a set", (
     { flag: "--strict-tree-exit", args: ["--strict-tree-exit"], set: { strict_tree_exit: true } },
     { flag: "--proxy", args: ["--proxy"], set: { proxy: true } },
     { flag: "--ssh-agent-socket", args: ["--ssh-agent-socket"], set: { ssh_agent_socket: true } },
+    {
+      flag: "--keep-response-header",
+      args: ["--keep-response-header", "X-RateLimit-Remaining"],
+      set: { kept_response_headers: ["x-ratelimit-remaining"] },
+    },
+    {
+      flag: "--no-keep-response-header",
+      args: ["--no-keep-response-header"],
+      set: { kept_response_headers: [] },
+    },
+    { flag: "--proxy-path", args: ["--proxy-path"], set: { proxy_path_prefix: "" } },
+    { flag: "--no-proxy-path", args: ["--no-proxy-path"], set: { proxy_path_prefix: null } },
     { flag: "--local-dir", args: ["--local-dir", "/srv/out"], set: { local_dirs: ["/srv/out"] } },
     { flag: "--clear", args: ["--clear"], set: { command_allowlist: [] } },
     { flag: "--clear-bootstrap", args: ["--clear-bootstrap"], set: { ssh_bootstrap: null } },

@@ -28,11 +28,14 @@ import type {
   InjectionPolicyInput,
   IssuedToken,
   IssuedTokenStatusFilter,
+  KeptResponseHeader,
+  KeptResponseHeaders,
   McpServerConfig,
   McpServerConfigInput,
   OAuthProviderConfig,
   OAuthTokenStatus,
   Permission,
+  ProxyUseCheck,
   RegisterAgentInput,
   RenderApproval,
   RenderEntry,
@@ -100,11 +103,16 @@ import {
   isWellFormedVaultVersion,
   IssuedTokenStatus,
   execWrapperName,
+  keepsResponseHeader,
+  keptEntryNamesOnlyNeverKept,
   knownInterpreterName,
   LOCKOUT_DURATIONS_MS,
   LOCKOUT_MAX_ATTEMPTS,
   matchesSecretNameScope,
   MAX_DOCKER_TIMEOUT_MS,
+  MAX_KEPT_RESPONSE_HEADER_BYTES,
+  MAX_KEPT_RESPONSE_HEADER_VALUE_BYTES,
+  MAX_KEPT_RESPONSE_HEADERS,
   MAX_PROXY_REFUSAL_OPERATION_CHARS,
   MAX_RENDER_VALUE_BYTES,
   MAX_SESSION_TTL_MS,
@@ -119,6 +127,7 @@ import {
   parseHandle,
   parseRenderTemplate,
   PrincipalType,
+  proxyPathPrefixSchema,
   RATE_LIMIT_GLOBAL,
   RATE_LIMIT_PER_SECRET,
   RateLimiter,
@@ -275,7 +284,12 @@ import {
   pruneBackups,
   removeBackupTemps,
 } from "./storage/backup-names.js";
-import { SqliteStore, assertAuditTimes, isTimeFilter } from "./storage/sqlite-store.js";
+import {
+  SqliteStore,
+  assertAuditLimitAndSecretId,
+  assertAuditTimes,
+  isTimeFilter,
+} from "./storage/sqlite-store.js";
 import type { AgentRow, CertificateRow, OAuthTokenRow } from "./storage/sqlite-store.js";
 import { takeVaultCopy } from "./storage/vault-copy.js";
 
@@ -328,33 +342,49 @@ export interface AuditChainVerificationReport extends AuditChainVerification {
  * serialization (`https://host[:port]`), beside it the origin of its plain
  * reading where the proxy has one (`http://127.0.0.1:9000`), which the engine
  * judges, and the path without the query — the query is a credential
- * placement, so it is neither matched nor recorded.
+ * placement, so it is neither matched nor recorded. `pathPrefix`, where the
+ * placeholder stands in a path segment, is what that segment holds before it
+ * (`proxyPathPrefixSchema`'s strings): the placement is admitted only where it
+ * is exactly the policy's `proxy_path_prefix`, and is never recorded.
  */
 export interface ProxyTarget {
   method: string;
   origin: string;
   path: string;
   plainOrigin?: string;
+  pathPrefix?: string;
 }
 
-/** How a brokered request ended: the upstream status and whether the redaction changed the response, the code that ended it, or both with the code beside the status — a response whose body the upstream cut, or the proxy's redactor failed on, after its head was relayed. */
+/**
+ * How a brokered request ended: the upstream status and whether the redaction changed the response, the code that ended it, or both with the code beside the status — a response whose body the upstream cut, or the proxy's redactor failed on, after its head was relayed.
+ * A shape with a status may carry `headers`, the relayed response headers the lease's `keptHeaders` keep, each name in lower case; the engine filters them again by the policy it loaded.
+ */
 export type ProxyOutcome =
-  | { status: number; sanitized: boolean }
+  | { status: number; sanitized: boolean; headers?: Readonly<Record<string, string>> }
   | { error: ErrorCode }
-  | { status: number; error: ErrorCode; sanitized: boolean };
+  | {
+      status: number;
+      error: ErrorCode;
+      sanitized: boolean;
+      headers?: Readonly<Record<string, string>>;
+    };
 
 /**
  * The credential `resolveForProxy` hands the egress proxy for one request: a
  * copy of the value the proxy owns and zero-fills after the swap, the handle's
  * pinned HTTP CA when one is stored, `plainHttp` when the request is served on
- * its plain reading, and `complete`, which writes the request's one
- * `secret.use` row once the upstream exchange has ended — on the first call
- * only; a later call, or one after the vault sealed, does nothing.
+ * its plain reading, `keptHeaders`, the policy's `kept_response_headers` where
+ * it names any, `pathPrefix`, the path placement's prefix it approved, only
+ * for a target that carried one, and `complete`, which writes the request's
+ * one `secret.use` row once the upstream exchange has ended — on the first
+ * call only; a later call, or one after the vault sealed, does nothing.
  */
 export interface ProxyLease {
   readonly value: Uint8Array;
   readonly caPem?: string;
   readonly plainHttp?: true;
+  readonly keptHeaders?: readonly string[];
+  readonly pathPrefix?: string;
   complete(outcome: ProxyOutcome): void;
 }
 
@@ -763,14 +793,145 @@ const HTTP_METHOD_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const MALFORMED_PROXY_TARGET =
   "Invalid proxy target: an https origin and a path without query or fragment";
 
-/** A read of a proxied request's target or caller; one that throws is a malformed target, its error dropped. */
-function readProxyInput<T>(read: () => T): T {
+/** A read of a proxied request's target or caller; one that throws is refused with `words` (the malformed target's unless given), its error dropped. */
+function readProxyInput<T>(read: () => T, words: string = MALFORMED_PROXY_TARGET): T {
   try {
     return read();
   } catch {
-    throw VaultError.invalidInput(MALFORMED_PROXY_TARGET);
+    throw VaultError.invalidInput(words);
   }
 }
+
+/** A proxied request's target read once, each field, and the URL its TLS reading names; a malformed target is `INVALID_INPUT` before any row. */
+function readProxyTarget(target: ProxyTarget): { read: ProxyTarget; url: URL } {
+  const read = readProxyInput((): ProxyTarget => {
+    const { method, origin, path, plainOrigin, pathPrefix } =
+      (target as ProxyTarget | null) ?? ({} as ProxyTarget);
+    return { method, origin, path, plainOrigin, pathPrefix };
+  });
+  const url = proxyTargetUrl(read);
+  if (url === null || !isTargetPathPrefix(read.pathPrefix)) {
+    throw VaultError.invalidInput(MALFORMED_PROXY_TARGET);
+  }
+  return { read, url };
+}
+
+/** A target's `pathPrefix`: absent, or a string `proxyPathPrefixSchema` takes — the policy's `null` is no prefix a target can carry. */
+function isTargetPathPrefix(prefix: unknown): boolean {
+  return (
+    prefix === undefined ||
+    (typeof prefix === "string" && proxyPathPrefixSchema.safeParse(prefix).success)
+  );
+}
+
+/** The request detail of a proxied use's rows: the context, the method, the TLS reading's origin and the query-less path. */
+function proxyRequestDetail(read: ProxyTarget): Record<string, unknown> {
+  return { context: "proxy", method: read.method, origin: read.origin, path: read.path };
+}
+
+/** What the test of a proxied caller (`assertProxyCaller`) takes from its method: its refusal row's event type and detail, and its words. */
+interface ProxyCallerTest {
+  eventType: AuditEventType;
+  detail: Record<string, unknown>;
+  /** A field of the caller whose read throws. */
+  unread: string;
+  /** A caller marked `tokenless` that is no trusted socket's. */
+  marked: string;
+}
+
+/** The words a proxied call's caller is refused in, with no row: none given, a field whose read throws, a caller marked `tokenless` that is no trusted socket's. */
+interface ProxyCallerWords {
+  readonly missing: string;
+  readonly unread: string;
+  readonly marked: string;
+}
+
+/**
+ * Who runs a use's judgement: the use, whose rows are `secret.use` and which acts on what it
+ * meets — it stamps a lazy expiry, ends a secret at a bootstrap mark and terminates the secret's
+ * MCP child —, or the egress proxy's check (`checkForProxy`), whose rows are `secret.check` and
+ * which reports each of them and acts on none; each refuses its caller in words naming itself.
+ */
+interface Judging {
+  readonly eventType: AuditEventType;
+  readonly acts: boolean;
+  readonly words: ProxyCallerWords;
+}
+
+const BY_USE: Judging = {
+  eventType: AuditEventType.SECRET_USE,
+  acts: true,
+  words: {
+    missing: "resolveForProxy needs the token caller of the request",
+    unread: MALFORMED_PROXY_TARGET,
+    marked: "resolveForProxy needs a trusted socket's caller",
+  },
+};
+const BY_CHECK: Judging = {
+  eventType: AuditEventType.SECRET_CHECK,
+  acts: false,
+  words: {
+    missing: "checkForProxy needs the caller of the request",
+    unread: "checkForProxy needs a caller whose fields can be read",
+    marked: "checkForProxy needs a trusted socket's caller",
+  },
+};
+
+/** What the proxy's judgement (`judgeProxyRequest`) has learnt of a request, read by its caller's net: the detail its rows carry, the secret once resolved, the policy row's time once the grant has passed. */
+interface ProxyJudged {
+  request: Record<string, unknown>;
+  secret?: Secret;
+  policyUpdatedAt?: number;
+}
+
+/** A check's `policy_updated_at`, where the judgement reached the policy row. */
+function policyTime(judged: ProxyJudged): { policy_updated_at?: number } {
+  return judged.policyUpdatedAt === undefined ? {} : { policy_updated_at: judged.policyUpdatedAt };
+}
+
+/** A request the proxy's judgement admits: what the use goes on with, the CA pin of its TLS reading and the path placement's prefix it approved among it. */
+interface ProxyAdmitted {
+  secret: Secret;
+  policy: InjectionPolicy;
+  request: Record<string, unknown>;
+  denied: Record<string, unknown>;
+  attribution: AuditAttribution | undefined;
+  plainHttp: boolean;
+  caPem: string | undefined;
+  pathPrefix: string | undefined;
+}
+
+/** What the steps before the proxy's judgement (`beginProxyCall`) hand it. */
+interface ProxyCall {
+  s: UnlockedState;
+  read: ProxyTarget;
+  url: URL;
+  judged: ProxyJudged;
+}
+
+/**
+ * The codes the proxy's judgement refuses a request with, each after its failed row: the check
+ * answers them as its verdict and throws every other, as the use throws it.
+ */
+const PROXY_JUDGEMENT_REFUSALS: ReadonlySet<ErrorCode> = new Set<ErrorCode>([
+  ErrorCode.AGENT_NOT_FOUND,
+  ErrorCode.AGENT_INACTIVE,
+  ErrorCode.INVALID_HANDLE,
+  ErrorCode.SECRET_NOT_FOUND,
+  ErrorCode.AMBIGUOUS_HANDLE,
+  ErrorCode.ACCESS_DENIED,
+  ErrorCode.CERT_VALUE_UNSUPPORTED,
+  ErrorCode.SECRET_EXPIRED,
+  ErrorCode.SECRET_REVOKED,
+  ErrorCode.SECRET_VALUE_REQUIRED,
+  ErrorCode.OAUTH_NOT_CONFIGURED,
+  ErrorCode.RENDER_ONLY_KEY,
+  ErrorCode.SSH_BOOTSTRAP_NOT_ALLOWED,
+  ErrorCode.SSH_BOOTSTRAP_IN_FLIGHT,
+  ErrorCode.SSH_BOOTSTRAP_UNCONFIRMED,
+  ErrorCode.PROXY_PLACEHOLDER_DENIED,
+  ErrorCode.URL_NOT_ALLOWED,
+]);
 
 /**
  * The URL a proxy target names, or null when it names none: an https
@@ -878,6 +1039,176 @@ function httpsOriginUrl(origin: string): URL | null {
   return url.protocol === "https:" && url.origin === origin ? url : null;
 }
 
+/**
+ * What the egress proxy's answers kept of one secret's response headers for one
+ * principal: the stored value the requests were made with (`version`, the
+ * ciphertext's IV) and, in the order of their last write, each name's last
+ * value, or `null` where that value was too long to keep and the name stands as
+ * omitted. A `Map`, so no header name can act as a prototype key.
+ */
+interface KeptHeaderRecord {
+  version: number;
+  ctIv: string;
+  names: Map<string, KeptResponseHeader | null>;
+}
+
+/** What a lease's close needs to write its answer's headers: the record's key, the stored value it was resolved with, and the policy's entries as the engine loaded them. */
+interface KeptHeaderDraw {
+  key: string;
+  version: number;
+  ctIv: string;
+  entries: readonly string[];
+}
+
+/** The key of a secret's record for a caller: the secret's id and the caller's principal, its type and id. */
+function keptRecordKey(secretId: string, caller: CallerContext): string {
+  return JSON.stringify([secretId, caller.principal_type, caller.principal_id]);
+}
+
+/** The record under `key` where it was drawn with the stored value `version` and `ctIv` name; a record of another value is forgotten. */
+function currentKeptRecord(
+  records: Map<string, KeptHeaderRecord>,
+  key: string,
+  version: number,
+  ctIv: string,
+): KeptHeaderRecord | undefined {
+  const record = records.get(key);
+  if (record === undefined) return undefined;
+  if (record.version === version && record.ctIv === ctIv) return record;
+  records.delete(key);
+  return undefined;
+}
+
+/** Whether a value is a plain object: no array, its prototype `Object.prototype` or none. */
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+/**
+ * The status of an answer and the own headers of it the policy's entries keep,
+ * judged by the shared matcher alone and each name in lower case; a name whose
+ * value is no text is read as not carried. Null for an outcome without a
+ * status, for headers that are no plain object, for headers that keep none and
+ * for a read that throws.
+ */
+function keptAnswerOf(
+  outcome: ProxyOutcome,
+  entries: readonly string[],
+): { status: number; picked: [string, string][] } | null {
+  try {
+    if (!("status" in outcome) || !Number.isInteger(outcome.status)) return null;
+    const headers: unknown = outcome.headers;
+    if (!isPlainRecord(headers)) return null;
+    const picked: [string, string][] = [];
+    for (const [name, value] of Object.entries(headers)) {
+      if (typeof value !== "string" || !keepsResponseHeader(entries, name)) continue;
+      picked.push([name.toLowerCase(), value]);
+    }
+    return picked.length === 0 ? null : { status: outcome.status, picked };
+  } catch {
+    return null;
+  }
+}
+
+/** The UTF-8 bytes an entry counts against `MAX_KEPT_RESPONSE_HEADER_BYTES`: its name, and its value where kept. */
+function keptEntryBytes(name: string, header: KeptResponseHeader | null): number {
+  return (
+    Buffer.byteLength(name, "utf8") +
+    (header === null ? 0 : Buffer.byteLength(header.value, "utf8"))
+  );
+}
+
+/**
+ * The oldest entries out until at most `MAX_KEPT_RESPONSE_HEADERS` names are
+ * kept, as many stand as omitted, and the names with the kept values hold at
+ * most `MAX_KEPT_RESPONSE_HEADER_BYTES`: past a count the oldest of its kind
+ * goes, past the bytes the oldest of either.
+ */
+function trimKeptRecord(names: Map<string, KeptResponseHeader | null>): void {
+  let kept = 0;
+  let omitted = 0;
+  let bytes = 0;
+  for (const [name, header] of names) {
+    if (header === null) omitted += 1;
+    else kept += 1;
+    bytes += keptEntryBytes(name, header);
+  }
+  for (const [name, header] of names) {
+    if (
+      kept <= MAX_KEPT_RESPONSE_HEADERS &&
+      omitted <= MAX_KEPT_RESPONSE_HEADERS &&
+      bytes <= MAX_KEPT_RESPONSE_HEADER_BYTES
+    ) {
+      return;
+    }
+    const overKind = header === null ? omitted : kept;
+    if (bytes <= MAX_KEPT_RESPONSE_HEADER_BYTES && overKind <= MAX_KEPT_RESPONSE_HEADERS) continue;
+    names.delete(name);
+    bytes -= keptEntryBytes(name, header);
+    if (header === null) omitted -= 1;
+    else kept -= 1;
+  }
+}
+
+/**
+ * Write one answer's kept headers into the record its draw names, after the
+ * lease's row: a record of another stored value forgotten first, then each
+ * name, in the answer's order, moved to the end with its value, the answer's
+ * time and status — or as omitted where its value passes
+ * `MAX_KEPT_RESPONSE_HEADER_VALUE_BYTES` —, the oldest entries out past the
+ * bounds. A name whose entry alone passes `MAX_KEPT_RESPONSE_HEADER_BYTES` is
+ * kept nowhere. An answer that keeps none changes nothing.
+ */
+function keepAnswerHeaders(
+  records: Map<string, KeptHeaderRecord>,
+  draw: KeptHeaderDraw,
+  outcome: ProxyOutcome,
+): void {
+  if (draw.entries.length === 0) return;
+  const answer = keptAnswerOf(outcome, draw.entries);
+  if (answer === null) return;
+  let record = currentKeptRecord(records, draw.key, draw.version, draw.ctIv);
+  if (record === undefined) {
+    record = { version: draw.version, ctIv: draw.ctIv, names: new Map() };
+    records.set(draw.key, record);
+  }
+  const at = Date.now();
+  for (const [name, value] of answer.picked) {
+    record.names.delete(name);
+    const header =
+      Buffer.byteLength(value, "utf8") > MAX_KEPT_RESPONSE_HEADER_VALUE_BYTES
+        ? null
+        : { value, at, status: answer.status };
+    if (keptEntryBytes(name, header) > MAX_KEPT_RESPONSE_HEADER_BYTES) continue;
+    record.names.set(name, header);
+    trimKeptRecord(record.names);
+  }
+}
+
+/**
+ * A record as a read serves it: every name the policy's entries no longer keep
+ * forgotten first, each kept value a copy; `Object.fromEntries` defines each
+ * name as an own property, so no name reaches a prototype.
+ */
+function servedKeptHeaders(
+  record: KeptHeaderRecord | undefined,
+  entries: readonly string[],
+): KeptResponseHeaders {
+  const headers: [string, KeptResponseHeader][] = [];
+  const omitted: string[] = [];
+  for (const [name, header] of record?.names ?? []) {
+    if (!keepsResponseHeader(entries, name)) {
+      record?.names.delete(name);
+      continue;
+    }
+    if (header === null) omitted.push(name);
+    else headers.push([name, { ...header }]);
+  }
+  return { headers: Object.fromEntries(headers), omitted };
+}
+
 /** The block's key lines read with their list; a line that does not parse is corruption. */
 function parseBlockKeys(lines: readonly string[], types: readonly string[]): SshPublicKey[] {
   const keys = parseSshPublicKeys(lines, types);
@@ -907,6 +1238,24 @@ function renderPolicyDetail(render: RenderPolicy): {
 } {
   return { entries: render.entries.map(renderEntryDetail), approvals: render.approvals };
 }
+
+/**
+ * The injection-policy fields added after the baseline, each with its read-side
+ * default: a stored blob that lacks the key reads the default, made anew for
+ * each read; a present value, `null` included, goes to the strict parse.
+ */
+const POLICY_READ_DEFAULTS: ReadonlyArray<readonly [keyof InjectionPolicy, () => unknown]> = [
+  ["strict_tree_exit", () => false],
+  // `proxy` off is the opt-in withheld: the proxy refuses the placeholder.
+  ["proxy", () => false],
+  // `ssh_agent_socket` off is the opt-in withheld: the socket neither lists nor signs.
+  ["ssh_agent_socket", () => false],
+  ["local_dirs", () => []],
+  ["ssh_bootstrap", () => null],
+  ["render", () => ({ entries: [], approvals: [] })],
+  ["kept_response_headers", () => []],
+  ["proxy_path_prefix", () => null],
+];
 
 const SSH_BOOTSTRAP_PASSWORD_MAX_BYTES = 1023;
 
@@ -1614,6 +1963,13 @@ export class VaultEngine {
     string,
     { version: number; ctIv: string; publicKeyBlob: Buffer | null }
   >();
+  /**
+   * The egress proxy's kept response headers, one record a secret and principal
+   * (`keptRecordKey`), each with the stored value its requests were made with:
+   * written by a lease's close after its row, judged against the store at every
+   * read (`keptResponseHeaders`). Memory only; cleared by `wipeKeys`.
+   */
+  private readonly keptHeaderRecords = new Map<string, KeptHeaderRecord>();
   /** The bootstrap marks this engine's running calls hold: the claim by secret id. Cleared by `wipeKeys`. */
   private readonly bootstrapHolds = new Map<string, string>();
   /**
@@ -3398,157 +3754,42 @@ export class VaultEngine {
    * caller's `use` grant, the secret's status, each refusal the failed
    * `secret.use` row `use_secret` writes, `context: "proxy"` — then a render
    * entry, the bootstrap block, a bootstrap mark, the secret's `proxy` opt-in,
-   * the judgement of the target's plain reading, and the URL allowlist over the
-   * origin and path of its TLS reading where the plain one does not hold, all
-   * before the credential is decrypted or an OAuth token refreshed (no
-   * credential can satisfy them: the docker, SMTP and IMAP guards' placement);
-   * the opt-in and the allowlist are each refused with a failed row and a
-   * message naming the TLS reading's origin, never the query. Once the plain
+   * for a placeholder in a path segment the path opt-in (its `pathPrefix` the
+   * policy's `proxy_path_prefix`), the judgement of the target's plain
+   * reading, and the URL allowlist over the origin and path of its TLS reading
+   * where the plain one does not hold, all before the credential is decrypted
+   * or an OAuth token refreshed (no credential can satisfy them: the docker,
+   * SMTP and IMAP guards' placement); the two opt-ins and the allowlist are
+   * each refused with a failed row and a message naming the TLS reading's
+   * origin, never the path's prefix or the query. Once the plain
    * reading holds, every later row of the request names its `http://` origin
    * with `plain_http`; every row before it, and every row of a request on its
    * TLS reading, names the TLS one. The lease carries a copy of the value — the
    * engine wipes its own before returning, the proxy wipes the copy after the
    * swap and `complete` wipes it again — the handle's `http.ca_pem` pin on the
-   * TLS reading, and `plainHttp` on the plain one. The request's one success or
+   * TLS reading, `plainHttp` on the plain one, and `pathPrefix` where the
+   * target's path placement was admitted. The request's one success or
    * failure row is `complete`'s, written after the upstream exchange as the
    * HTTP injector writes its row after the response; a lease still open when
    * the vault seals is recorded then, `VAULT_LOCKED`, by `wipeKeys`. A caller
    * marked `tokenless` must be a trusted socket's (`INVALID_INPUT` without a
    * row) and its agent registered and active, checked before the handle is
    * resolved: `AGENT_NOT_FOUND` or `AGENT_INACTIVE` with one failed
-   * `secret.use` row and no secret id.
+   * `secret.use` row and no secret id. Everything up to the allowlist is the
+   * judgement `checkForProxy` runs too (`judgeProxyRequest`).
    */
   async resolveForProxy(
     handle: string,
     caller: CallerContext,
     target: ProxyTarget,
   ): Promise<ProxyLease> {
-    // The proxy hands every request a caller — its token's, or a trusted
-    // socket's consumer: a caller-less call would read as the trusted local
-    // path and skip the grant check.
-    if (!caller) {
-      throw VaultError.invalidInput("resolveForProxy needs the token caller of the request");
-    }
-    const read = readProxyInput((): ProxyTarget => {
-      const { method, origin, path, plainOrigin } =
-        (target as ProxyTarget | null) ?? ({} as ProxyTarget);
-      return { method, origin, path, plainOrigin };
-    });
-    const { method, origin, path } = read;
-    const url = proxyTargetUrl(read);
-    if (url === null) {
-      throw VaultError.invalidInput(MALFORMED_PROXY_TARGET);
-    }
-    const s = this.assertUnlocked();
-    const tokenless = readProxyInput(() => caller.tokenless !== undefined);
-    if (tokenless && !readProxyInput(() => isProxySocketCaller(caller))) {
-      throw VaultError.invalidInput("resolveForProxy needs a trusted socket's caller");
-    }
-    let request: Record<string, unknown> = { context: "proxy", method, origin, path };
-    let secret: Secret | undefined;
+    const { s, read, url, judged } = this.beginProxyCall(caller, target, BY_USE);
     let value: Uint8Array | undefined;
     try {
-      let denied = { handle, ...request };
-      if (tokenless) {
-        try {
-          s.agentRegistry.assertActive(caller.principal_id);
-        } catch (err) {
-          if (err instanceof VaultError) {
-            this.auditDenied(s, AuditEventType.SECRET_USE, err, denied, undefined, caller);
-          }
-          throw err;
-        }
-      }
-      try {
-        secret = await s.secretManager.resolveHandle(handle);
-      } catch (err) {
-        this.auditDenied(s, AuditEventType.SECRET_USE, err, denied, undefined, caller);
-        const concealed = await this.concealHandleError(s, err, handle, caller);
-        this.assertCallKeys(s);
-        throw concealed;
-      }
+      const admitted = await this.judgeProxyRequest(s, handle, caller, read, url, BY_USE, judged);
       this.assertCallKeys(s);
-
-      let attribution = attributionFromCaller(caller, this.sessionId);
-      try {
-        this.checkResolvedCallerPolicy(
-          s,
-          secret.id,
-          caller,
-          "use",
-          AuditEventType.SECRET_USE,
-          denied,
-          handle,
-        );
-      } catch (err) {
-        if (isRecordedRefusal(err)) {
-          await this.terminateAfterRow(s, secret.id, "use_denied", attribution);
-        } else {
-          await s.mcpRegistry.terminate(secret.id, "use_denied", attribution);
-        }
-        throw err;
-      }
-
-      const policy = this.loadInjectionPolicy(s, secret.id);
-      try {
-        if (isVaultManagedCertificate(s.store, secret)) {
-          throw VaultError.certValueUnsupported(handle);
-        }
-        s.secretManager.assertUsable(secret, handle, {
-          pending:
-            secret.type === SecretType.OAUTH_TOKEN
-              ? () => VaultError.oauthNotConfigured("OAuth flow not completed")
-              : undefined,
-        });
-      } catch (err) {
-        this.auditDenied(s, AuditEventType.SECRET_USE, err, denied, secret.id, caller);
-        await this.terminateAfterRow(s, secret.id, "secret_unusable", attribution);
-        throw toVaultError(err);
-      }
-
-      this.refuseRenderOnly(s, secret.id, policy, request, attribution);
-      this.refuseBootstrapOnly(s, secret.id, policy, request, attribution);
-      const refusal = await this.refuseOnBootstrapMark(
-        s,
-        secret,
-        handle,
-        request,
-        caller,
-        attribution,
-      );
-      this.assertCallKeys(s);
-      if (refusal !== undefined) throw refusal;
-      if (!policy.proxy) {
-        this.auditUse(
-          s,
-          secret.id,
-          { ...request, error: ErrorCode.PROXY_PLACEHOLDER_DENIED },
-          false,
-          attribution,
-        );
-        throw VaultError.proxyPlaceholderDenied(origin);
-      }
-      const plainUrl = plainTargetUrl(read);
-      const plainHttp =
-        plainUrl !== null &&
-        !allowlistNamesAuthority(url, policy.url_allowlist) &&
-        matchesPlainUpstream(plainUrl, policy.url_allowlist) &&
-        this.showsNoHttpCa(s, secret.id);
-      if (plainHttp) {
-        request = { ...request, origin: plainUrl.origin, plain_http: true };
-        denied = { handle, ...request };
-      } else if (!matchesUrlAllowlist(url.href, policy.url_allowlist)) {
-        this.auditUse(
-          s,
-          secret.id,
-          { ...request, error: ErrorCode.URL_NOT_ALLOWED },
-          false,
-          attribution,
-        );
-        throw VaultError.urlNotAllowed(origin);
-      }
-
-      const caPem = plainHttp ? undefined : this.loadConnectionConfig(s, secret.id)?.http?.ca_pem;
+      const { secret, policy, request, denied, plainHttp, caPem, pathPrefix } = admitted;
+      let { attribution } = admitted;
 
       const use = this.openUse(s, secret.id, { ...request }, attribution);
       attribution = use.attribution;
@@ -3578,6 +3819,13 @@ export class VaultEngine {
           request,
           attribution,
           plainHttp,
+          pathPrefix,
+          {
+            key: keptRecordKey(secret.id, caller),
+            version: secret.version,
+            ctIv: Buffer.from(secret.ct_iv).toString("hex"),
+            entries: Object.freeze([...policy.kept_response_headers]),
+          },
         );
       } finally {
         this.openUses.delete(use);
@@ -3587,8 +3835,8 @@ export class VaultEngine {
         this.netAnswer(
           s,
           err,
-          request,
-          secret?.id,
+          judged.request,
+          judged.secret?.id,
           caller,
           vaultText`the proxy resolution failed unexpectedly`,
         ),
@@ -3597,6 +3845,239 @@ export class VaultEngine {
       );
     } finally {
       if (value !== undefined) wipeBuffer(value);
+    }
+  }
+
+  /**
+   * Whether a use of the secret through the egress proxy would pass, asked
+   * without the use: `resolveForProxy`'s judgement (`judgeProxyRequest`), run
+   * by the check, answers `{ allowed: true }` or `{ allowed: false, error }`,
+   * the code the use would answer this caller, concealed as the use conceals
+   * it, and `policy_updated_at`, the policy row's own time, once the `use`
+   * grant has passed and a row stands. It decrypts no value and opens no use;
+   * a lazy expiry and a bootstrap mark are reported, never stamped or ended,
+   * and no MCP child is terminated. One `secret.check` row a check, with the use
+   * row's request detail, is written before the answer: a refusal's by the
+   * judgement, an admission's here — a row that cannot be written gives no
+   * verdict. A missing or malformed caller (in its own words), a malformed
+   * target, a sealed vault and every code the judgement does not refuse with
+   * throw as from the use; an error that is no `VaultError` leaves after one
+   * failed row as `INTERNAL_ERROR` in the words of the step that met it. It
+   * runs no name lookup, no OAuth refresh and no upstream request.
+   */
+  async checkForProxy(
+    handle: string,
+    caller: CallerContext,
+    target: ProxyTarget,
+  ): Promise<ProxyUseCheck> {
+    const { s, read, url, judged } = this.beginProxyCall(caller, target, BY_CHECK);
+    let admitted: ProxyAdmitted;
+    try {
+      admitted = await this.judgeProxyRequest(s, handle, caller, read, url, BY_CHECK, judged);
+    } catch (err) {
+      if (err instanceof VaultError && PROXY_JUDGEMENT_REFUSALS.has(err.code)) {
+        return { allowed: false, error: err.code, ...policyTime(judged) };
+      }
+      throw this.netAnswer(
+        s,
+        err,
+        judged.request,
+        judged.secret?.id,
+        caller,
+        vaultText`the proxy check failed unexpectedly`,
+        BY_CHECK.eventType,
+      );
+    }
+    this.assertCallKeys(s);
+    this.auditUse(
+      s,
+      admitted.secret.id,
+      { ...admitted.request },
+      true,
+      admitted.attribution,
+      BY_CHECK.eventType,
+    );
+    return { allowed: true, ...policyTime(judged) };
+  }
+
+  /**
+   * The steps before the proxy's judgement, the use's and the check's, in this
+   * order and each refused with no row: a caller (`INVALID_INPUT` in
+   * `judging`'s words — a caller-less call would read as the trusted local path
+   * and skip the grant check), the target read once and judged (the malformed
+   * target's text), the vault unlocked (`VAULT_LOCKED`), which slides the
+   * session as any admitted request does.
+   */
+  private beginProxyCall(caller: CallerContext, target: ProxyTarget, judging: Judging): ProxyCall {
+    if (!caller) {
+      throw VaultError.invalidInput(judging.words.missing);
+    }
+    const { read, url } = readProxyTarget(target);
+    const s = this.assertUnlocked();
+    return { s, read, url, judged: { request: proxyRequestDetail(read) } };
+  }
+
+  /**
+   * The judgement of one brokered request, from the caller's test to the
+   * allowlist, that `resolveForProxy` acts on and `checkForProxy` records:
+   * the trusted socket's caller (`assertProxyCaller`), the handle and its
+   * concealment, the `use` grant, the vault-managed certificate, the status, a
+   * render entry, the bootstrap block and mark, the `proxy` opt-in, the path
+   * opt-in, the plain reading and the URL allowlist, in that order, then the
+   * TLS reading's CA pin read, whose fault the use would meet. Each refusal
+   * writes its failed row under `judging`'s event type and throws; `judging`
+   * alone decides whether the steps act — a lazy expiry stamped, a secret
+   * ended at a mark, the MCP child terminated after a refusal — or report.
+   * `judged` carries the request, the secret and the policy row's time to the
+   * caller's net and verdict. Its return is a wait: each caller tests the seal
+   * of its keys behind it.
+   */
+  private async judgeProxyRequest(
+    s: UnlockedState,
+    handle: string,
+    caller: CallerContext,
+    read: ProxyTarget,
+    url: URL,
+    judging: Judging,
+    judged: ProxyJudged,
+  ): Promise<ProxyAdmitted> {
+    const { eventType } = judging;
+    const { origin, pathPrefix } = read;
+    let request = judged.request;
+    let denied = { handle, ...request };
+    this.assertProxyCaller(s, caller, {
+      eventType,
+      detail: denied,
+      unread: judging.words.unread,
+      marked: judging.words.marked,
+    });
+    let secret: Secret;
+    try {
+      secret = await s.secretManager.resolveHandle(handle);
+    } catch (err) {
+      this.auditDenied(s, eventType, err, denied, undefined, caller);
+      const concealed = await this.concealHandleError(s, err, handle, caller);
+      this.assertCallKeys(s);
+      throw concealed;
+    }
+    judged.secret = secret;
+    this.assertCallKeys(s);
+
+    const attribution = attributionFromCaller(caller, this.sessionId);
+    try {
+      this.checkResolvedCallerPolicy(s, secret.id, caller, "use", eventType, denied, handle);
+    } catch (err) {
+      if (judging.acts) {
+        if (isRecordedRefusal(err)) {
+          await this.terminateAfterRow(s, secret.id, "use_denied", attribution);
+        } else {
+          await s.mcpRegistry.terminate(secret.id, "use_denied", attribution);
+        }
+      }
+      throw err;
+    }
+
+    const policy = this.loadInjectionPolicy(s, secret.id, judged);
+    try {
+      if (isVaultManagedCertificate(s.store, secret)) {
+        throw VaultError.certValueUnsupported(handle);
+      }
+      s.secretManager.assertUsable(secret, handle, {
+        pending:
+          secret.type === SecretType.OAUTH_TOKEN
+            ? () => VaultError.oauthNotConfigured("OAuth flow not completed")
+            : undefined,
+        stamp: judging.acts,
+      });
+    } catch (err) {
+      this.auditDenied(s, eventType, err, denied, secret.id, caller);
+      if (judging.acts) {
+        await this.terminateAfterRow(s, secret.id, "secret_unusable", attribution);
+      }
+      throw toVaultError(err);
+    }
+
+    this.refuseRenderOnly(s, secret.id, policy, request, attribution, judging);
+    this.refuseBootstrapOnly(s, secret.id, policy, request, attribution, judging);
+    const refusal = await this.refuseOnBootstrapMark(
+      s,
+      secret,
+      handle,
+      request,
+      caller,
+      attribution,
+      judging,
+    );
+    this.assertCallKeys(s);
+    if (refusal !== undefined) throw refusal;
+    if (!policy.proxy) {
+      this.auditUse(
+        s,
+        secret.id,
+        { ...request, error: ErrorCode.PROXY_PLACEHOLDER_DENIED },
+        false,
+        attribution,
+        eventType,
+      );
+      throw VaultError.proxyPlaceholderDenied(origin);
+    }
+    if (pathPrefix !== undefined && pathPrefix !== policy.proxy_path_prefix) {
+      this.auditUse(
+        s,
+        secret.id,
+        { ...request, error: ErrorCode.PROXY_PLACEHOLDER_DENIED },
+        false,
+        attribution,
+        eventType,
+      );
+      throw VaultError.proxyPathPlacementDenied(origin);
+    }
+    const plainUrl = plainTargetUrl(read);
+    const plainHttp =
+      plainUrl !== null &&
+      !allowlistNamesAuthority(url, policy.url_allowlist) &&
+      matchesPlainUpstream(plainUrl, policy.url_allowlist) &&
+      this.showsNoHttpCa(s, secret.id);
+    if (plainHttp) {
+      request = { ...request, origin: plainUrl.origin, plain_http: true };
+      judged.request = request;
+      denied = { handle, ...request };
+    } else if (!matchesUrlAllowlist(url.href, policy.url_allowlist)) {
+      this.auditUse(
+        s,
+        secret.id,
+        { ...request, error: ErrorCode.URL_NOT_ALLOWED },
+        false,
+        attribution,
+        eventType,
+      );
+      throw VaultError.urlNotAllowed(origin);
+    }
+    const caPem = plainHttp ? undefined : this.loadConnectionConfig(s, secret.id)?.http?.ca_pem;
+    return { secret, policy, request, denied, attribution, plainHttp, caPem, pathPrefix };
+  }
+
+  /**
+   * The one test of who a proxied caller is (`resolveForProxy`,
+   * `checkForProxy`, `keptResponseHeaders`): its `tokenless` mark read once; a
+   * marked caller judged by `isProxySocketCaller`, else `INVALID_INPUT` with
+   * the method's words and no row (a field whose read throws: its own words),
+   * then its agent asked of the registry, an unknown or inactive one refused
+   * with one failed row of the method's event type and detail, no secret id.
+   */
+  private assertProxyCaller(s: UnlockedState, caller: CallerContext, test: ProxyCallerTest): void {
+    const tokenless = readProxyInput(() => caller.tokenless !== undefined, test.unread);
+    if (!tokenless) return;
+    if (!readProxyInput(() => isProxySocketCaller(caller), test.unread)) {
+      throw VaultError.invalidInput(test.marked);
+    }
+    try {
+      s.agentRegistry.assertActive(caller.principal_id);
+    } catch (err) {
+      if (err instanceof VaultError) {
+        this.auditDenied(s, test.eventType, err, test.detail, undefined, caller);
+      }
+      throw err;
     }
   }
 
@@ -3614,7 +4095,8 @@ export class VaultEngine {
    * for the URL — and wipes the value, once: it leaves `openProxyLeases` first,
    * so a second `complete`, or a `complete` after `wipeKeys` drained the set,
    * finds nothing to do. While it is in the set the keys and the logger are the
-   * live ones.
+   * live ones. After the row, and only once it is written, the answer's headers
+   * the policy's entries keep go into the caller's record of the secret.
    */
   private openProxyLease(
     secretId: string,
@@ -3623,6 +4105,8 @@ export class VaultEngine {
     request: Record<string, unknown>,
     attribution: AuditAttribution | undefined,
     plainHttp: boolean,
+    pathPrefix: string | undefined,
+    kept: KeptHeaderDraw,
   ): ProxyLease {
     const pinned = caPem === undefined ? {} : { ca_pinned: true };
     const close = (outcome: ProxyOutcome): boolean => {
@@ -3649,6 +4133,7 @@ export class VaultEngine {
           attribution,
         ),
       );
+      keepAnswerHeaders(this.keptHeaderRecords, kept, outcome);
       return true;
     };
     this.openProxyLeases.add(close);
@@ -3656,11 +4141,90 @@ export class VaultEngine {
       value,
       ...(caPem === undefined ? {} : { caPem }),
       ...(plainHttp ? { plainHttp: true as const } : {}),
+      ...(kept.entries.length > 0 ? { keptHeaders: Object.freeze([...kept.entries]) } : {}),
+      ...(pathPrefix === undefined ? {} : { pathPrefix }),
       complete: (outcome) => {
         // Completion slide, as useSecret's: the request ends with a fresh window.
         if (close(outcome)) this.touchSession();
       },
     };
+  }
+
+  /**
+   * What the egress proxy kept of a secret's named response headers from the
+   * answers to the brokered requests of the caller's principal: each name's last
+   * value with the time and the status of the answer that carried it, and the
+   * names whose last value was too long to keep. A caller-less call is
+   * `INVALID_INPUT`, a sealed vault `VAULT_LOCKED`; a caller marked `tokenless`
+   * meets the test `resolveForProxy` makes (`assertProxyCaller`, in the read's
+   * own words and rows); then the handle is resolved,
+   * concealed and the caller's `use` grant asked (`resolveForConfig`), a revoked
+   * secret refused `SECRET_REVOKED` and its record forgotten, a record of
+   * another stored value forgotten, and the stored policy loaded: a name its
+   * `kept_response_headers` no longer keep is forgotten before the answer. It
+   * asks nothing else of the secret's status or policy, so it says nothing about
+   * whether a use would pass. One `secret.read` row, `{ handle, kept:
+   * "response_headers", count }`, `count` the names in `headers` (an omitted
+   * name is not counted) and never a name or a value, is written before the
+   * answer; each refusal past the caller's test leaves its failed row, and an
+   * error that is no `VaultError` before that row one failed row and
+   * `INTERNAL_ERROR`.
+   */
+  async keptResponseHeaders(handle: string, caller: CallerContext): Promise<KeptResponseHeaders> {
+    if (!caller) {
+      throw VaultError.invalidInput("keptResponseHeaders needs the caller of the request");
+    }
+    const s = this.assertUnlocked();
+    const detail = { handle, kept: "response_headers" };
+    let secret: Secret | undefined;
+    let served: KeptResponseHeaders;
+    try {
+      this.assertProxyCaller(s, caller, {
+        eventType: AuditEventType.SECRET_READ,
+        detail,
+        unread: "keptResponseHeaders needs a caller whose fields can be read",
+        marked: "keptResponseHeaders needs a trusted socket's caller",
+      });
+      secret = await this.resolveForConfig(
+        s,
+        handle,
+        caller,
+        "use",
+        AuditEventType.SECRET_READ,
+        detail,
+      );
+      this.assertCallKeys(s);
+      const key = keptRecordKey(secret.id, caller);
+      if (secret.status === SecretStatus.REVOKED) {
+        this.keptHeaderRecords.delete(key);
+        const revoked = VaultError.secretRevoked(echoHandle(handle));
+        this.auditDenied(s, AuditEventType.SECRET_READ, revoked, detail, secret.id, caller);
+        throw revoked;
+      }
+      const record = currentKeptRecord(
+        this.keptHeaderRecords,
+        key,
+        secret.version,
+        Buffer.from(secret.ct_iv).toString("hex"),
+      );
+      const policy = this.loadInjectionPolicy(s, secret.id);
+      served = servedKeptHeaders(record, policy.kept_response_headers);
+    } catch (err) {
+      throw this.netAnswer(
+        s,
+        err,
+        detail,
+        secret?.id,
+        caller,
+        vaultText`the kept-header read failed unexpectedly`,
+        AuditEventType.SECRET_READ,
+      );
+    }
+    this.auditConfigRead(s, secret.id, caller, {
+      ...detail,
+      count: Object.keys(served.headers).length,
+    });
+    return served;
   }
 
   /**
@@ -4262,31 +4826,33 @@ export class VaultEngine {
     throw err;
   }
 
-  /** Writes `{ ...row, error: "RENDER_ONLY_KEY" }` (failed) and throws, where the policy holds a render entry. */
+  /** Writes `{ ...row, error: "RENDER_ONLY_KEY" }` (failed, under `judging`'s event type) and throws, where the policy holds a render entry. */
   private refuseRenderOnly(
     s: UnlockedState,
     secretId: string,
     policy: InjectionPolicy,
     row: Record<string, unknown>,
     attribution: AuditAttribution | undefined,
+    judging: Judging = BY_USE,
   ): void {
     if (policy.render.entries.length === 0) return;
     const err = VaultError.renderOnlyKey();
-    this.auditUse(s, secretId, { ...row, error: err.code }, false, attribution);
+    this.auditUse(s, secretId, { ...row, error: err.code }, false, attribution, judging.eventType);
     throw err;
   }
 
-  /** Writes `{ ...row, error: "SSH_BOOTSTRAP_NOT_ALLOWED" }` (failed) and throws, where the policy holds the block. */
+  /** Writes `{ ...row, error: "SSH_BOOTSTRAP_NOT_ALLOWED" }` (failed, under `judging`'s event type) and throws, where the policy holds the block. */
   private refuseBootstrapOnly(
     s: UnlockedState,
     secretId: string,
     policy: InjectionPolicy,
     row: Record<string, unknown>,
     attribution: AuditAttribution | undefined,
+    judging: Judging = BY_USE,
   ): void {
     if (policy.ssh_bootstrap === null) return;
     const err = VaultError.sshBootstrapNotAllowed("bootstrap_only");
-    this.auditUse(s, secretId, { ...row, error: err.code }, false, attribution);
+    this.auditUse(s, secretId, { ...row, error: err.code }, false, attribution, judging.eventType);
     throw err;
   }
 
@@ -4308,6 +4874,12 @@ export class VaultEngine {
     return ends;
   }
 
+  /**
+   * A bootstrap mark met by a use: one this engine's running bootstrap holds is refused
+   * `SSH_BOOTSTRAP_IN_FLIGHT`; any other ends the secret `SSH_BOOTSTRAP_UNCONFIRMED` with its row
+   * in one transaction, its MCP child after — or, judged by the check, is reported with its row
+   * (`secret_ended: false`) and ends nothing. Answers the refusal whose row is written.
+   */
   private async refuseOnBootstrapMark(
     s: UnlockedState,
     secret: Secret,
@@ -4315,15 +4887,34 @@ export class VaultEngine {
     row: Record<string, unknown>,
     caller: CallerContext | undefined,
     attribution: AuditAttribution | undefined,
+    judging: Judging = BY_USE,
   ): Promise<VaultError | undefined> {
     const mark = s.store.readBootstrapMark(secret.id);
     if (mark === undefined) return undefined;
     if (this.bootstrapHolds.get(secret.id) === mark.claim) {
       const err = VaultError.sshBootstrapInFlight();
-      this.auditUse(s, secret.id, { ...row, error: err.code }, false, attribution);
+      this.auditUse(
+        s,
+        secret.id,
+        { ...row, error: err.code },
+        false,
+        attribution,
+        judging.eventType,
+      );
       return err;
     }
     const err = VaultError.sshBootstrapUnconfirmed();
+    if (!judging.acts) {
+      this.auditUse(
+        s,
+        secret.id,
+        { ...row, error: err.code, secret_ended: false, mark_at: mark.at },
+        false,
+        attribution,
+        judging.eventType,
+      );
+      return err;
+    }
     const met = s.store.transaction(() => {
       const current = s.store.readBootstrapMark(secret.id);
       if (current === undefined) return false;
@@ -4334,6 +4925,7 @@ export class VaultEngine {
         { ...row, error: err.code, secret_ended: ended, mark_at: current.at },
         false,
         attribution,
+        judging.eventType,
       );
       return true;
     });
@@ -4895,7 +5487,8 @@ export class VaultEngine {
    * Write the `secret.use` row for a context whose injector returns a
    * metadata-only projection instead of logging its own row (the v1.3
    * mail/WebSocket contexts). Same envelope the injector-written
-   * rows use, so attribution and the encrypted detail stay identical.
+   * rows use, so attribution and the encrypted detail stay identical. The
+   * proxy's check writes its `secret.check` rows through it (`eventType`).
    */
   private auditUse(
     s: UnlockedState,
@@ -4903,13 +5496,9 @@ export class VaultEngine {
     detail: Record<string, unknown>,
     success: boolean,
     attribution: AuditAttribution | undefined,
+    eventType: AuditEventType = AuditEventType.SECRET_USE,
   ): void {
-    s.auditLogger.log(
-      withAttribution(
-        { eventType: AuditEventType.SECRET_USE, secretId, detail, success },
-        attribution,
-      ),
-    );
+    s.auditLogger.log(withAttribution({ eventType, secretId, detail, success }, attribution));
   }
 
   /**
@@ -4917,13 +5506,19 @@ export class VaultEngine {
    * allowlists when no policy is set — and every allowlist denies by default,
    * so an unconfigured secret is usable in no target context
    * until an administrator writes its policy. A stored blob is parsed strictly:
-   * the writer always emits all sixteen fields, so a miss (other
+   * the writer always emits all eighteen fields, so a miss (other
    * than the post-baseline `strict_tree_exit`, `proxy`, `ssh_agent_socket`,
-   * `local_dirs`, `ssh_bootstrap` and `render`, defaulted below) or an extra key (other
+   * `local_dirs`, `ssh_bootstrap`, `render`, `kept_response_headers` and
+   * `proxy_path_prefix`, defaulted below) or an extra key (other
    * than `local_dirs`'s first name `sftp_local_dirs` standing alone, moved
-   * below) is corruption.
+   * below) is corruption. Where `timed` is given, it takes the `updated_at` of
+   * the row a policy was read from (the proxy's check: `policy_updated_at`).
    */
-  private loadInjectionPolicy(s: UnlockedState, secretId: string): InjectionPolicy {
+  private loadInjectionPolicy(
+    s: UnlockedState,
+    secretId: string,
+    timed?: { policyUpdatedAt?: number },
+  ): InjectionPolicy {
     const row = s.store.getInjectionPolicy(secretId);
     if (!row) {
       return {
@@ -4943,6 +5538,8 @@ export class VaultEngine {
         local_dirs: [],
         ssh_bootstrap: null,
         render: { entries: [], approvals: [] },
+        kept_response_headers: [],
+        proxy_path_prefix: null,
       };
     }
     const text = decryptText(
@@ -4958,74 +5555,25 @@ export class VaultEngine {
     } catch {
       throw VaultError.vaultCorrupted(`injection policy for secret ${secretId} is not JSON`);
     }
-    // The post-baseline fields: blobs written by the
+    // The post-baseline fields (`POLICY_READ_DEFAULTS`): blobs written by the
     // prepared v1.5.0 tree carry the baseline ten, blobs written before the
     // egress proxy eleven, blobs written before the agent socket twelve, blobs
     // written before the local directories thirteen, blobs written before the
     // bootstrap block fourteen, blobs written before the render field fifteen,
-    // so these six fields — and only these — default on read; no rewrite
-    // (policy writes are POLICY_GRANT events). The writer writes all sixteen;
-    // any other miss stays corruption.
-    if (
-      typeof raw === "object" &&
-      raw !== null &&
-      !Array.isArray(raw) &&
-      !Object.hasOwn(raw, "strict_tree_exit")
-    ) {
-      (raw as Record<string, unknown>)["strict_tree_exit"] = false;
-    }
-    // `proxy` off is the opt-in withheld: the proxy refuses the placeholder.
-    if (
-      typeof raw === "object" &&
-      raw !== null &&
-      !Array.isArray(raw) &&
-      !Object.hasOwn(raw, "proxy")
-    ) {
-      (raw as Record<string, unknown>)["proxy"] = false;
-    }
-    // `ssh_agent_socket` off is the opt-in withheld: the socket neither lists nor signs.
-    if (
-      typeof raw === "object" &&
-      raw !== null &&
-      !Array.isArray(raw) &&
-      !Object.hasOwn(raw, "ssh_agent_socket")
-    ) {
-      (raw as Record<string, unknown>)["ssh_agent_socket"] = false;
-    }
-    if (
-      typeof raw === "object" &&
-      raw !== null &&
-      !Array.isArray(raw) &&
-      Object.hasOwn(raw, "sftp_local_dirs") &&
-      !Object.hasOwn(raw, "local_dirs")
-    ) {
+    // blobs written before the kept response headers and the path prefix
+    // sixteen, so these eight fields — and only these — default on read; no
+    // rewrite (policy writes are POLICY_GRANT events). The writer writes all
+    // eighteen; any other miss stays corruption. `local_dirs`'s first name
+    // `sftp_local_dirs`, standing alone, moves first.
+    if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
       const blob = raw as Record<string, unknown>;
-      blob["local_dirs"] = blob["sftp_local_dirs"];
-      delete blob["sftp_local_dirs"];
-    }
-    if (
-      typeof raw === "object" &&
-      raw !== null &&
-      !Array.isArray(raw) &&
-      !Object.hasOwn(raw, "local_dirs")
-    ) {
-      (raw as Record<string, unknown>)["local_dirs"] = [];
-    }
-    if (
-      typeof raw === "object" &&
-      raw !== null &&
-      !Array.isArray(raw) &&
-      !Object.hasOwn(raw, "ssh_bootstrap")
-    ) {
-      (raw as Record<string, unknown>)["ssh_bootstrap"] = null;
-    }
-    if (
-      typeof raw === "object" &&
-      raw !== null &&
-      !Array.isArray(raw) &&
-      !Object.hasOwn(raw, "render")
-    ) {
-      (raw as Record<string, unknown>)["render"] = { entries: [], approvals: [] };
+      if (Object.hasOwn(blob, "sftp_local_dirs") && !Object.hasOwn(blob, "local_dirs")) {
+        blob["local_dirs"] = blob["sftp_local_dirs"];
+        delete blob["sftp_local_dirs"];
+      }
+      for (const [key, value] of POLICY_READ_DEFAULTS) {
+        if (!Object.hasOwn(blob, key)) blob[key] = value();
+      }
     }
     const parsed = injectionPolicySchema.safeParse(raw);
     if (!parsed.success) {
@@ -5034,6 +5582,7 @@ export class VaultEngine {
         `injection policy for secret ${secretId} is malformed (${paths.join(", ")})`,
       );
     }
+    if (timed !== undefined) timed.policyUpdatedAt = row.updated_at;
     return parsed.data;
   }
 
@@ -5142,6 +5691,9 @@ export class VaultEngine {
         refuse("a render entry's host is not in host_allowlist", "render_host_not_allowed");
       }
     }
+    if (input.kept_response_headers.some((entry) => keptEntryNamesOnlyNeverKept(entry))) {
+      refuse("kept_response_headers names a header that is never kept", "kept_header_never_kept");
+    }
 
     const before = this.loadInjectionPolicy(s, secret.id);
     const stored = new Set(before.command_allowlist);
@@ -5214,6 +5766,8 @@ export class VaultEngine {
           local_dir_count: input.local_dirs.length,
           ssh_bootstrap: bootstrapBlockDetail(input.ssh_bootstrap),
           render: renderPolicyDetail(input.render),
+          kept_response_header_count: input.kept_response_headers.length,
+          proxy_path_prefix: input.proxy_path_prefix,
           ...callerInterfaceDetail(caller),
         },
         sessionId: this.sessionId ?? undefined,
@@ -7791,6 +8345,7 @@ export class VaultEngine {
     caller?: CallerContext,
   ): DecryptedAuditEvent[] {
     assertAuditTimes(options);
+    assertAuditLimitAndSecretId(options);
     const s = this.assertUnlocked();
     const page = s.auditQuery.query(this.scopedAuditOptions(s, options, scope));
     this.auditTrailRead(s, caller, "audit_query", options, page.length);
@@ -7808,6 +8363,7 @@ export class VaultEngine {
     caller?: CallerContext,
   ): AuditCounts {
     assertAuditTimes(options);
+    assertAuditLimitAndSecretId(options);
     const s = this.assertUnlocked();
     const counts = s.auditQuery.count(this.scopedAuditOptions(s, options, scope));
     this.auditTrailRead(s, caller, "audit_count", { ...options, limit: undefined }, counts.total);
@@ -9104,10 +9660,11 @@ export class VaultEngine {
     secretId: string | undefined,
     caller: CallerContext,
     words: VaultText,
+    eventType: AuditEventType = AuditEventType.SECRET_USE,
   ): VaultError {
     if (isRecordedRefusal(err)) return err;
     try {
-      this.auditDenied(s, AuditEventType.SECRET_USE, err, detail, secretId, caller);
+      this.auditDenied(s, eventType, err, detail, secretId, caller);
       return VaultError.internalError(words);
     } catch (auditErr) {
       return auditErr instanceof VaultError
@@ -9232,10 +9789,11 @@ export class VaultEngine {
    * as one call: resolve the handle; audit a failed resolution under
    * the operation's own event type and conceal an ambiguity for a grantless
    * token caller; then run the per-secret gate — before anything is decrypted,
-   * written, or terminated. Nine callers, byte-identical in behavior — the
-   * eight secret-scoped configuration accessors and `enforceCallerPolicy`,
-   * which adds only the caller-less short-circuit in front of it; the
-   * regression net is the `SITES` table of vault-engine.handle-resolution.test.ts.
+   * written, or terminated. Ten callers, byte-identical in behavior — the
+   * eight secret-scoped configuration accessors, `keptResponseHeaders` and
+   * `enforceCallerPolicy`, which adds only the caller-less short-circuit in
+   * front of it; the regression net is the `SITES` and `CONCEAL_SITES` tables
+   * of vault-engine.handle-resolution.test.ts.
    */
   private async resolveForConfig(
     s: UnlockedState,
@@ -9433,6 +9991,7 @@ export class VaultEngine {
     this.mcpRegistry?.killAllSync();
     this.oauthRefreshInFlight.clear();
     this.agentSocketBlobs.clear();
+    this.keptHeaderRecords.clear();
     this.bootstrapHolds.clear();
 
     this.secretManager = null;

@@ -25,6 +25,8 @@ export const FULL_POLICY = {
   local_dirs: [] as string[],
   ssh_bootstrap: null,
   render: { entries: [], approvals: [] },
+  kept_response_headers: [],
+  proxy_path_prefix: null,
 };
 
 /** The VaultEngine methods DirectClient calls, each a vitest mock. */

@@ -1,11 +1,11 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { request } from "node:http";
-import type { IncomingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AuditEventType, ErrorCode } from "@harpoc/shared";
-import { RAW_GET_TIMEOUT_MS, runCli, startCliServerOnFreePort } from "./helpers/spawn-cli.js";
+import { proxyGet } from "./helpers/proxy-get.js";
+import type { ProxyAnswer } from "./helpers/proxy-get.js";
+import { runCli, startCliServerOnFreePort } from "./helpers/spawn-cli.js";
 import type { CliServer } from "./helpers/spawn-cli.js";
 import { startPlainServer } from "./helpers/plain-server.js";
 import type { PlainServer } from "./helpers/plain-server.js";
@@ -28,30 +28,6 @@ interface AuditRow {
   event_type: string;
   success: boolean;
   detail: Record<string, unknown> | null;
-}
-
-function rawGet(
-  port: number,
-  path: string,
-  headers: Record<string, string>,
-  timeoutMs = RAW_GET_TIMEOUT_MS,
-): Promise<{ status: number; headers: IncomingHttpHeaders; body: string }> {
-  return new Promise((resolve, reject) => {
-    const req = request({ host: "127.0.0.1", port, path, method: "GET", headers }, (res) => {
-      let data = "";
-      res.on("data", (chunk: Buffer) => (data += chunk.toString("utf8")));
-      res.on("end", () =>
-        resolve({ status: res.statusCode ?? 0, headers: res.headers, body: data }),
-      );
-    });
-    req.on("error", reject);
-    req.setTimeout(timeoutMs, () => {
-      req.destroy(
-        new Error(`rawGet ${path} on port ${String(port)} timed out after ${String(timeoutMs)} ms`),
-      );
-    });
-    req.end();
-  });
 }
 
 describe("egress proxy, the plain reading end to end (built CLI)", () => {
@@ -81,8 +57,8 @@ describe("egress proxy, the plain reading end to end (built CLI)", () => {
     return rows.filter((r) => r.detail?.["context"] === "proxy");
   }
 
-  function brokered(path: string): ReturnType<typeof rawGet> {
-    return rawGet(proxyPort, path, {
+  function brokered(path: string): Promise<ProxyAnswer> {
+    return proxyGet({ port: proxyPort }, path, {
       authorization: `Bearer ${PLACEHOLDER}`,
       "proxy-authorization": `Bearer ${useToken}`,
     });

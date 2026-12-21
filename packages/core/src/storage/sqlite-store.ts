@@ -211,6 +211,27 @@ export function assertAuditTimes(filter: { since?: unknown; until?: unknown } | 
 }
 
 /**
+ * Refuses `INVALID_INPUT`, beside `assertAuditTimes`, a present `limit` that is no safe integer of
+ * at least 1, then a present `secretId` that is no string; `undefined` and `null` are absent.
+ */
+export function assertAuditLimitAndSecretId(
+  filter: { limit?: unknown; secretId?: unknown } | undefined,
+): void {
+  const limit = filter?.limit;
+  if (
+    limit !== undefined &&
+    limit !== null &&
+    !(Number.isSafeInteger(limit) && (limit as number) >= 1)
+  ) {
+    throw VaultError.invalidInput("limit must be a whole number of at least 1");
+  }
+  const secretId = filter?.secretId;
+  if (secretId !== undefined && secretId !== null && typeof secretId !== "string") {
+    throw VaultError.invalidInput("secretId must be a string");
+  }
+}
+
+/**
  * Whether a judged `since` or `until` (`assertAuditTimes`) is a filter: every present value the
  * door takes is, `0` and `0n` included.
  */
@@ -229,6 +250,7 @@ function auditWhereClause(filter: AuditFilter | undefined): {
   visibleInJs?: ReadonlySet<string>;
 } {
   assertAuditTimes(filter);
+  assertAuditLimitAndSecretId(filter);
   let where = "1=1";
   const params: unknown[] = [];
 

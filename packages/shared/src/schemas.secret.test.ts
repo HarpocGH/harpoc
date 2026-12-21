@@ -89,6 +89,10 @@ describe("enum schemas", () => {
     expect(auditEventTypeSchema.parse("proxy.pass")).toBe("proxy.pass");
   });
 
+  it("auditEventTypeSchema accepts the check's event type", () => {
+    expect(auditEventTypeSchema.parse("secret.check")).toBe("secret.check");
+  });
+
   it("principalTypeSchema accepts valid values", () => {
     for (const p of ["agent", "tool", "project", "user"]) {
       expect(principalTypeSchema.parse(p)).toBe(p);

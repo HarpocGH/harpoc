@@ -1290,6 +1290,13 @@ export class VaultError extends Error {
     );
   }
 
+  static proxyPathPlacementDenied(origin: string): VaultError {
+    return new VaultError(
+      ErrorCode.PROXY_PLACEHOLDER_DENIED,
+      `Placeholder refused for ${origin}: the secret is not enabled for this position in the path (harpoc secret allow --proxy-path [prefix])`,
+    );
+  }
+
   static proxyMultiplePlaceholders(origin: string): VaultError {
     return new VaultError(
       ErrorCode.PROXY_PLACEHOLDER_DENIED,

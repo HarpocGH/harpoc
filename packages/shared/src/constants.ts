@@ -109,6 +109,11 @@ export const PROXY_CONNECT_HOLD_BYTES = 65_536; // a CONNECT's held bytes reachi
 export const PROXY_REFUSED_CONNECT_LINGER_MS = 10_000; // a refused CONNECT's socket is destroyed this long after its refusal
 export const PROXY_TUNNEL_KEEP_ALIVE_MARGIN_MS = 5_000; // after a response an intercepted tunnel is held this long past the timeout its Keep-Alive advertises
 export const MAX_PROXY_INTERCEPT_TUNNELS = 256; // open intercepted tunnels per principal
+export const MAX_KEPT_RESPONSE_HEADER_ENTRIES = 32; // entries of a policy's kept_response_headers
+export const MAX_KEPT_RESPONSE_HEADERS = 64; // names one record of a secret and principal keeps, and names it lists as omitted
+export const MAX_KEPT_RESPONSE_HEADER_VALUE_BYTES = 1024; // a longer value is left out and its name listed as omitted
+export const MAX_KEPT_RESPONSE_HEADER_BYTES = 8192; // a record's names and values together
+export const MAX_PROXY_PATH_PREFIX_CHARS = 32; // a policy's proxy_path_prefix
 
 // -- Lockout -----------------------------------------------------------------
 

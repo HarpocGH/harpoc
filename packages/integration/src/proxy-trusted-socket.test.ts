@@ -7,18 +7,13 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { request } from "node:http";
-import type { IncomingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AuditEventType, ErrorCode } from "@harpoc/shared";
-import {
-  RAW_GET_TIMEOUT_MS,
-  freePort,
-  runCli,
-  startCliServerOnFreePort,
-} from "./helpers/spawn-cli.js";
+import { proxyGet } from "./helpers/proxy-get.js";
+import type { ProxyAnswer } from "./helpers/proxy-get.js";
+import { freePort, runCli, startCliServerOnFreePort } from "./helpers/spawn-cli.js";
 import type { CliServer } from "./helpers/spawn-cli.js";
 import { startPlainServer } from "./helpers/plain-server.js";
 import type { PlainServer } from "./helpers/plain-server.js";
@@ -52,31 +47,6 @@ interface AuditRow {
   ip_address: string | null;
   success: boolean;
   detail: Record<string, unknown> | null;
-}
-
-function socketGet(
-  socketPath: string,
-  path: string,
-  headers: Record<string, string>,
-): Promise<{ status: number; headers: IncomingHttpHeaders; body: string }> {
-  return new Promise((resolve, reject) => {
-    const req = request({ socketPath, path, method: "GET", headers, agent: false }, (res) => {
-      let data = "";
-      res.on("data", (chunk: Buffer) => (data += chunk.toString("utf8")));
-      res.on("end", () =>
-        resolve({ status: res.statusCode ?? 0, headers: res.headers, body: data }),
-      );
-    });
-    req.on("error", reject);
-    req.setTimeout(RAW_GET_TIMEOUT_MS, () => {
-      req.destroy(
-        new Error(
-          `socketGet ${path} on ${socketPath} timed out after ${String(RAW_GET_TIMEOUT_MS)} ms`,
-        ),
-      );
-    });
-    req.end();
-  });
 }
 
 // The trusted socket is a Unix socket: the proxy refuses it on Windows, and so does the option.
@@ -127,8 +97,8 @@ describe.skipIf(process.platform === "win32")(
         (row) => row.detail?.["context"] === "proxy",
       );
 
-    function brokered(socketPath: string, path: string): ReturnType<typeof socketGet> {
-      return socketGet(socketPath, `/${upstreamHost()}${path}`, {
+    function brokered(socketPath: string, path: string): Promise<ProxyAnswer> {
+      return proxyGet({ socketPath }, `/${upstreamHost()}${path}`, {
         authorization: `Bearer ${PLACEHOLDER}`,
       });
     }

@@ -141,6 +141,8 @@ describe("injection policy", () => {
       local_dirs: [],
       ssh_bootstrap: null,
       render: { entries: [], approvals: [] },
+      kept_response_headers: [],
+      proxy_path_prefix: null,
     });
   });
 
@@ -359,6 +361,106 @@ describe("injection policy", () => {
     expect(
       engine.queryAudit({ eventType: AuditEventType.POLICY_GRANT })[0]?.detail?.render,
     ).toEqual({ entries: [], approvals });
+  });
+
+  it("round-trips kept_response_headers and proxy_path_prefix, reads them at their defaults when omitted, and records a count and the prefix in the POLICY_GRANT detail", async () => {
+    await engine.setInjectionPolicy("secret://pol", {
+      kept_response_headers: ["X-RateLimit-*", "x-request-id", "set-cookie*"],
+      proxy_path_prefix: "bot",
+    });
+    const stored = await engine.getInjectionPolicy("secret://pol");
+    expect(stored.kept_response_headers).toEqual(["x-ratelimit-*", "x-request-id", "set-cookie*"]);
+    expect(stored.proxy_path_prefix).toBe("bot");
+    const detail = engine.queryAudit({ eventType: AuditEventType.POLICY_GRANT })[0]?.detail;
+    expect(detail?.kept_response_header_count).toBe(3);
+    expect(detail?.proxy_path_prefix).toBe("bot");
+    for (const entry of ["ratelimit", "request-id", "set-cookie"]) {
+      expect(JSON.stringify(detail).toLowerCase().includes(entry)).toBe(false);
+    }
+
+    await engine.setInjectionPolicy("secret://pol", { proxy_path_prefix: "" });
+    expect((await engine.getInjectionPolicy("secret://pol")).proxy_path_prefix).toBe("");
+    expect(
+      engine.queryAudit({ eventType: AuditEventType.POLICY_GRANT })[0]?.detail?.proxy_path_prefix,
+    ).toBe("");
+
+    await engine.setInjectionPolicy("secret://pol", {});
+    const omitted = await engine.getInjectionPolicy("secret://pol");
+    expect(omitted.kept_response_headers).toEqual([]);
+    expect(omitted.proxy_path_prefix).toBeNull();
+    const cleared = engine.queryAudit({ eventType: AuditEventType.POLICY_GRANT })[0]?.detail;
+    expect(cleared?.kept_response_header_count).toBe(0);
+    expect(cleared?.proxy_path_prefix).toBeNull();
+  });
+
+  it.each([
+    ["an exact never-kept name", ["set-cookie"]],
+    ["an exact never-kept name in another case", ["Authorization"]],
+    ["__proto__", ["__proto__"]],
+    ["a * entry whose literal part begins proxy-", ["proxy-*"]],
+    ["an exact proxy- name", ["proxy-authorization"]],
+    ["one such entry among taken ones", ["x-request-id", "location", "x-ratelimit-*"]],
+  ])(
+    "refuses a kept_response_headers entry that names only headers never kept, with a fixed text and a failed policy.grant row that name no entry: %s",
+    async (_case, entries) => {
+      await engine.setInjectionPolicy("secret://pol", { url_allowlist: [`${baseUrl}/*`] });
+      const first = await engine.getInjectionPolicy("secret://pol");
+      const secretId = await engine.resolveSecretId("secret://pol");
+
+      const err = await expectVaultError(
+        () => engine.setInjectionPolicy("secret://pol", { kept_response_headers: entries }),
+        ErrorCode.INVALID_INPUT,
+      );
+      expect(err.message).toBe("kept_response_headers names a header that is never kept");
+      const grants = engine.queryAudit({ eventType: AuditEventType.POLICY_GRANT });
+      expect(grants.map((row) => row.success)).toEqual([false, true]);
+      expect(grants[0]?.secret_id).toBe(secretId);
+      expect(grants[0]?.detail).toEqual({
+        policy: "injection",
+        handle: "secret://pol",
+        error: ErrorCode.INVALID_INPUT,
+        reason: "kept_header_never_kept",
+      });
+      expect(await engine.getInjectionPolicy("secret://pol")).toEqual(first);
+    },
+  );
+
+  it.each([["set-cookie*"], ["x-ratelimit-*"], ["proxy*"], ["__proto__*"], ["x-request-id"]])(
+    "takes the kept entry %s, which can name a header that is kept",
+    async (entry) => {
+      await engine.setInjectionPolicy("secret://pol", { kept_response_headers: [entry] });
+      expect((await engine.getInjectionPolicy("secret://pol")).kept_response_headers).toEqual([
+        entry,
+      ]);
+    },
+  );
+
+  it("answers the kept entry's refusal behind the render refusals and ahead of the interpreter gate", async () => {
+    const behindRender = await expectVaultError(
+      () =>
+        engine.setInjectionPolicy("secret://pol", {
+          ...keyPolicy([ENTRY]),
+          host_allowlist: ["h2.example"],
+          kept_response_headers: ["set-cookie"],
+        }),
+      ErrorCode.INVALID_INPUT,
+    );
+    expect(behindRender.message).toBe("a render entry's host is not in host_allowlist");
+    const aheadOfGate = await expectVaultError(
+      () =>
+        engine.setInjectionPolicy("secret://pol", {
+          command_allowlist: ["python3"],
+          kept_response_headers: ["set-cookie"],
+        }),
+      ErrorCode.INVALID_INPUT,
+    );
+    expect(aheadOfGate.message).toBe("kept_response_headers names a header that is never kept");
+    expect(engine.queryAudit({ eventType: AuditEventType.POLICY_INTERPRETER_REFUSED })).toEqual([]);
+    expect(
+      engine
+        .queryAudit({ eventType: AuditEventType.POLICY_GRANT })
+        .map((row) => row.detail?.reason),
+    ).toEqual(["kept_header_never_kept", "render_host_not_allowed"]);
   });
 
   it.each(["oauth_token", "certificate"] as const)(
@@ -844,6 +946,78 @@ describe("injection policy", () => {
     expect(loaded.host_allowlist).toEqual(["sftp.example.com"]);
     expect(store.getInjectionPolicy(secretId)?.updated_at).toBe(now);
   });
+
+  it("loads a sixteen-field blob written before the kept headers and the path prefix existed with no kept header and no prefix — the seventh and eighth post-baseline read defaults", async () => {
+    const secretId = await engine.resolveSecretId("secret://pol");
+    const store = storeOf(engine);
+    const sixteenFields = {
+      url_allowlist: ["https://api.telegram.org/*"],
+      command_allowlist: [],
+      env_allowlist: [],
+      host_allowlist: [],
+      response_mode: "filtered",
+      response_header_allowlist: [],
+      network_isolation: false,
+      fs_isolation: false,
+      smtp_recipient_allowlist: [],
+      imap_read_only: false,
+      strict_tree_exit: false,
+      proxy: true,
+      ssh_agent_socket: false,
+      local_dirs: [],
+      ssh_bootstrap: null,
+      render: { entries: [], approvals: [] },
+    };
+    const now = storeInjectionPolicyBlob(engine, secretId, sixteenFields);
+    const loaded = await engine.getInjectionPolicy("secret://pol");
+    expect(loaded.kept_response_headers).toEqual([]);
+    expect(loaded.proxy_path_prefix).toBeNull();
+    expect(loaded.proxy).toBe(true);
+    expect(loaded.url_allowlist).toEqual(["https://api.telegram.org/*"]);
+    expect(store.getInjectionPolicy(secretId)?.updated_at).toBe(now);
+
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const { kept_response_headers: _kept, ...withoutKept } = loaded;
+    storeInjectionPolicyBlob(engine, secretId, { ...withoutKept, proxy_path_prefix: "bot" });
+    const prefixOnly = await engine.getInjectionPolicy("secret://pol");
+    expect(prefixOnly.kept_response_headers).toEqual([]);
+    expect(prefixOnly.proxy_path_prefix).toBe("bot");
+
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const { proxy_path_prefix: _prefix, ...withoutPrefix } = loaded;
+    storeInjectionPolicyBlob(engine, secretId, {
+      ...withoutPrefix,
+      kept_response_headers: ["x-ratelimit-*"],
+    });
+    const keptOnly = await engine.getInjectionPolicy("secret://pol");
+    expect(keptOnly.kept_response_headers).toEqual(["x-ratelimit-*"]);
+    expect(keptOnly.proxy_path_prefix).toBeNull();
+  });
+
+  it.each([
+    ["kept_response_headers", null],
+    ["proxy_path_prefix", 5],
+  ])(
+    "a blob holding %s as %j is VAULT_CORRUPTED naming the field — a present value takes no read-side default",
+    async (field, value) => {
+      const secretId = await engine.resolveSecretId("secret://pol");
+      const store = storeOf(engine);
+      const malformed = {
+        ...(await engine.getInjectionPolicy("secret://pol")),
+        [field]: value,
+      };
+      const now = storeInjectionPolicyBlob(engine, secretId, malformed);
+
+      const err = await expectVaultError(
+        () => engine.getInjectionPolicy("secret://pol"),
+        ErrorCode.VAULT_CORRUPTED,
+      );
+      expect(err.message).toBe(
+        `Vault corrupted: injection policy for secret ${secretId} is malformed (${field})`,
+      );
+      expect(store.getInjectionPolicy(secretId)?.updated_at).toBe(now);
+    },
+  );
 
   it("the old key reads", async () => {
     const secretId = await engine.resolveSecretId("secret://pol");

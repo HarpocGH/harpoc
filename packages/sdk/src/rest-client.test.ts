@@ -85,6 +85,8 @@ const FULL_POLICY = {
   local_dirs: [] as string[],
   ssh_bootstrap: null,
   render: { entries: [], approvals: [] },
+  kept_response_headers: [] as string[],
+  proxy_path_prefix: null,
 };
 // The public key lines of core's injection/__fixtures__/ssh-public-keys.ts (ssh-keygen 10.0p2).
 const BOOTSTRAP_BLOCK = {
@@ -1109,6 +1111,29 @@ describe("RestClient", () => {
       });
     });
 
+    it("setInjectionPolicy sends kept_response_headers and proxy_path_prefix in the whole-policy body", async () => {
+      mockFetchResponse({ updated: true });
+      await client.setInjectionPolicy("secret://k", {
+        ...FULL_POLICY,
+        kept_response_headers: ["x-ratelimit-*", "x-request-id"],
+        proxy_path_prefix: "bot",
+      });
+      mockFetchResponse({ updated: true });
+      await client.setInjectionPolicy("secret://k", FULL_POLICY);
+      const [withBoth, without] = fetchSpy.mock.calls.map(
+        (call) =>
+          JSON.parse((call as [string, RequestInit])[1].body as string) as Record<string, unknown>,
+      );
+      expect(withBoth).toStrictEqual({
+        ...FULL_POLICY,
+        kept_response_headers: ["x-ratelimit-*", "x-request-id"],
+        proxy_path_prefix: "bot",
+        acknowledge_interpreters: false,
+      });
+      expect((without as Record<string, unknown>)["kept_response_headers"]).toStrictEqual([]);
+      expect((without as Record<string, unknown>)["proxy_path_prefix"]).toBeNull();
+    });
+
     it("setInjectionPolicy serializes every injectionPolicyInputSchema key when supplied (drift pin)", async () => {
       mockFetchResponse({ updated: true });
       const full = {
@@ -1128,6 +1153,8 @@ describe("RestClient", () => {
         local_dirs: ["/srv/out"],
         ssh_bootstrap: BOOTSTRAP_BLOCK,
         render: RENDER,
+        kept_response_headers: ["x-ratelimit-*"],
+        proxy_path_prefix: "bot",
       };
       await client.setInjectionPolicy("secret://k", full);
       const call = fetchSpy.mock.calls[0] as [string, RequestInit];

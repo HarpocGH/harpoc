@@ -98,7 +98,7 @@ describe("parsePlaceholder — harpoc:<name> and harpoc://<project>/<name>", () 
   });
 });
 
-describe("findPlaceholder — the four positions", () => {
+describe("findPlaceholder — four of the five positions", () => {
   it("Authorization: Bearer <placeholder> derives the bearer placement", () => {
     expect(findPlaceholder({ authorization: "Bearer harpoc:gh-pat" }, target())).toStrictEqual({
       outcome: "found",
@@ -235,8 +235,7 @@ describe("findPlaceholder — the four positions", () => {
     ["under an empty name", target("?=harpoc:k")],
     ["inside a longer value", target("?q=xharpoc:k")],
     ["as the parameter name", target("?harpoc:k=1")],
-    ["in a path segment", new URL("https://192.0.2.10/harpoc:k/repos")],
-  ])("not a placeholder: the query or URL %s", (_label, url) => {
+  ])("not a placeholder: the query %s", (_label, url) => {
     expect(findPlaceholder({}, url)).toEqual({ outcome: "none" });
   });
 

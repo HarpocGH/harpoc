@@ -382,6 +382,8 @@ export class RestClient implements VaultClient {
         local_dirs: policy.local_dirs,
         ssh_bootstrap: policy.ssh_bootstrap,
         render: policy.render,
+        kept_response_headers: policy.kept_response_headers,
+        proxy_path_prefix: policy.proxy_path_prefix,
         acknowledge_interpreters: options?.acknowledge_interpreters ?? false,
       },
     );

@@ -9,8 +9,10 @@ import {
   DEFAULT_WS_COLLECT_WINDOW_MS,
   MAX_DOCKER_TIMEOUT_MS,
   MAX_IMAP_FETCH_UIDS,
+  MAX_KEPT_RESPONSE_HEADER_ENTRIES,
   MAX_NAME_LENGTH,
   MAX_PROCESS_ARGS,
+  MAX_PROXY_PATH_PREFIX_CHARS,
   MAX_RENDER_APPROVALS,
   MAX_RENDER_ENTRIES,
   MAX_RENDER_HOST_KEYS,
@@ -1042,15 +1044,41 @@ const envAllowlistSchema = z
   )
   .max(100);
 const hostAllowlistSchema = z.array(z.string().min(1).max(2048)).max(100);
+const HEADER_NAME_CHAR = "[a-zA-Z0-9\\-_]";
 const responseHeaderAllowlistSchema = z
   .array(
     z
       .string()
       .min(1)
       .max(256)
-      .regex(/^(?!__proto__$)[a-zA-Z0-9\-_]+$/, "Invalid header name characters"),
+      .regex(new RegExp(`^(?!__proto__$)${HEADER_NAME_CHAR}+$`), "Invalid header name characters"),
   )
   .max(100);
+
+/**
+ * The response headers a policy keeps from the egress proxy's answers: a header
+ * name of `response_header_allowlist`'s characters, or a name's beginning
+ * followed by one `*`; stored in lower case.
+ */
+export const keptResponseHeadersSchema = z
+  .array(
+    z
+      .string()
+      .regex(
+        new RegExp(`^${HEADER_NAME_CHAR}{1,256}\\*?$`),
+        "Invalid kept response header: a header name, or a name's beginning followed by one *",
+      )
+      .toLowerCase(),
+  )
+  .max(MAX_KEPT_RESPONSE_HEADER_ENTRIES);
+
+/** What a path segment holds before `harpoc:<name>` where the egress proxy may write the secret into the path; `null` where it may not. */
+export const proxyPathPrefixSchema = z
+  .string()
+  .max(MAX_PROXY_PATH_PREFIX_CHARS)
+  .regex(/^[A-Za-z0-9._~-]*$/, "Invalid proxy path prefix characters")
+  .nullable();
+
 const smtpRecipientAllowlistSchema = z.array(recipientPatternSchema).max(100);
 const localDirsSchema = z
   .array(
@@ -1244,20 +1272,22 @@ export type RenderPolicyInput = z.input<typeof renderPolicyInputSchema>;
 
 /**
  * Per-secret injection policy as stored and loaded: every field present, no
- * defaults, no unknown keys. The vault always writes all sixteen fields, so a
+ * defaults, no unknown keys. The vault always writes all eighteen fields, so a
  * decrypted blob that fails this schema is corruption, not a policy
- * from before a field existed — no such vault opens under v1.5. The six
+ * from before a field existed — no such vault opens under v1.5. The eight
  * exceptions are read-side and live in core: the post-baseline fields
  * `strict_tree_exit`, `proxy` and `ssh_agent_socket` are defaulted to
  * `false`, `local_dirs` (read from `sftp_local_dirs` where only that key is
- * stored) to `[]`, `ssh_bootstrap` to `null` and `render` to
- * `{ entries: [], approvals: [] }` by
+ * stored) to `[]`, `ssh_bootstrap` to `null`, `render` to
+ * `{ entries: [], approvals: [] }`, `kept_response_headers` to `[]` and
+ * `proxy_path_prefix` to `null` by
  * `loadInjectionPolicy` before this parse, because blobs written by the
  * prepared v1.5.0 tree carry the baseline ten, blobs written before
  * deployment model B's egress proxy carry eleven, blobs written before its
  * agent socket carry twelve, blobs written before the local directories
  * carry thirteen, blobs written before the bootstrap block carry fourteen,
- * and blobs written before the render field carry fifteen.
+ * blobs written before the render field carry fifteen, and blobs written
+ * before the kept response headers and the path prefix carry sixteen.
  */
 export const injectionPolicySchema = z.strictObject({
   url_allowlist: urlAllowlistSchema,
@@ -1276,6 +1306,8 @@ export const injectionPolicySchema = z.strictObject({
   local_dirs: localDirsSchema,
   ssh_bootstrap: sshBootstrapPolicySchema.nullable(),
   render: renderPolicySchema,
+  kept_response_headers: keptResponseHeadersSchema,
+  proxy_path_prefix: proxyPathPrefixSchema,
 });
 
 /** Per-secret injection policy input (URL + host + command + env allowlists + HTTP response mode); every field defaults, an unknown key is refused. */
@@ -1296,6 +1328,8 @@ export const injectionPolicyInputSchema = z.strictObject({
   local_dirs: localDirsSchema.optional().default([]),
   ssh_bootstrap: sshBootstrapPolicyInputSchema.nullable().optional().default(null),
   render: renderPolicyInputSchema.optional().default(() => ({ entries: [], approvals: [] })),
+  kept_response_headers: keptResponseHeadersSchema.optional().default([]),
+  proxy_path_prefix: proxyPathPrefixSchema.optional().default(null),
 });
 
 /**
@@ -1373,6 +1407,13 @@ export const injectionPolicyInputSchema = z.strictObject({
  * of the entry as approved. The rules across fields and secrets — entries
  * beside approvals or beside another field, an entry's host outside
  * `host_allowlist` — are the engine's, not this schema's.
+ * `kept_response_headers` (default `[]`) names the response headers the
+ * egress proxy keeps from a brokered answer (`keptResponseHeadersSchema`);
+ * an entry that can name only a header never kept is refused by the engine
+ * (`INVALID_INPUT`, a failed `policy.grant` row), not by this schema.
+ * `proxy_path_prefix` (default `null`) is the secret's opt-in to a path
+ * position in the egress proxy: what a path segment holds before
+ * `harpoc:<name>` (`proxyPathPrefixSchema`); `null` opts out.
  * The shape the vault stores, loads and returns: every field
  * present, no defaults — defaults apply at `injectionPolicyInputSchema`, never
  * on the stored blob.

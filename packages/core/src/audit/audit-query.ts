@@ -3,6 +3,7 @@ import { AAD_AUDIT_DETAIL_V2 } from "@harpoc/shared";
 import { decrypt } from "../crypto/aes-gcm.js";
 import { wipeBuffer } from "../crypto/random.js";
 import type { AuditEventCount, AuditFilter, SqliteStore } from "../storage/sqlite-store.js";
+import { assertAuditLimitAndSecretId, assertAuditTimes } from "../storage/sqlite-store.js";
 import {
   AUDIT_CHAIN_GENESIS_BYTES,
   auditHmacEqual,
@@ -98,6 +99,8 @@ export class AuditQuery {
 
   /** What `query` lists for the options without a limit, counted per event type; nothing is decrypted. */
   count(options?: AuditQueryOptions): AuditCounts {
+    assertAuditTimes(options);
+    assertAuditLimitAndSecretId(options);
     const byEvent = this.store.countAuditLog(auditFilter(options));
     return {
       total: byEvent.reduce((sum, count) => sum + count.succeeded + count.failed, 0),

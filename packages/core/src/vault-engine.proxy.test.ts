@@ -25,6 +25,7 @@ import {
   storeInjectionPolicyBlob,
   storeOf,
 } from "./__fixtures__/engine-seams.js";
+import { proxyCaller, throwingField } from "./__fixtures__/proxy-suite.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import { ENTRY } from "./injection/__fixtures__/render-entries.js";
 import { BLOCK } from "./injection/__fixtures__/ssh-public-keys.js";
@@ -70,31 +71,12 @@ let tempDir: string;
 let engine: VaultEngine;
 let secretId: string;
 
-function proxyCaller(id: string): CallerContext {
-  return {
-    principal_type: "agent",
-    principal_id: id,
-    interface: "proxy",
-    remote_address: "127.0.0.1",
-  };
-}
-
 function grant(principalId: string, permissions: Permission[]): void {
   registerAgents(engine, principalId);
   engine.grantPolicy({ secretId, principalType: "agent", principalId, permissions }, "test-admin");
 }
 
 const liveStore = (): SqliteStore => storeOf(engine);
-
-/** A copy of `base` whose `field` is a getter that throws. */
-function throwingField<T extends object>(base: T, field: string): T {
-  return Object.defineProperty({ ...base }, field, {
-    enumerable: true,
-    get: () => {
-      throw new Error(`the ${field} getter failed`);
-    },
-  });
-}
 
 /** A copy of `base` whose `trusted_by` answers `first` at its first read and `after` at every read after. */
 function shiftingWay(base: CallerContext, first: string, after: string): CallerContext {
@@ -803,7 +785,7 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
     expect(secretUseRows(engine)).toHaveLength(0);
   });
 
-  it.each(["origin", "method"])(
+  it.each(["origin", "method", "pathPrefix"])(
     "refuses a target whose %s getter throws INVALID_INPUT with the malformed target's text, unaudited",
     async (field) => {
       const before = nonReadAuditCount(engine);

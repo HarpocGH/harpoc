@@ -16,6 +16,7 @@ import {
   storeOf,
 } from "./__fixtures__/engine-seams.js";
 import { nameIndex } from "./__fixtures__/name-index-stub.js";
+import { proxyCaller } from "./__fixtures__/proxy-suite.js";
 import { quiet } from "./__fixtures__/render-suite.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
@@ -574,15 +575,6 @@ describe("proxyCaCertificate — the export's read", () => {
 });
 
 describe("secret://harpoc-ca is never a credential", () => {
-  function proxyCaller(id: string): CallerContext {
-    return {
-      principal_type: "agent",
-      principal_id: id,
-      interface: "proxy",
-      remote_address: "127.0.0.1",
-    };
-  }
-
   async function brokerable(): Promise<string> {
     await engine.createProxyCa(CA);
     const secretId = await engine.resolveSecretId(PROXY_CA_HANDLE);

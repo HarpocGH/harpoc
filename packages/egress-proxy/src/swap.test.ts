@@ -34,6 +34,7 @@ const PLACEMENTS: [string, IncomingHttpHeaders, string][] = [
   ["basic_auth", { authorization: `Basic ${b64("x-access-token:harpoc:gh-pat")}` }, ""],
   ["header", { "x-api-key": "harpoc://api/gh-pat" }, ""],
   ["query", {}, "?page=2&api_key=harpoc%3Agh-pat"],
+  ["path", {}, "/botharpoc:gh-pat?page=2"],
 ];
 const VALUE_BEFORE_LF = "ghp_left";
 
@@ -116,12 +117,12 @@ describe("swapCredential — the value where the placeholder stood", () => {
   );
 
   it.each(PLACEMENTS)(
-    "%s: the target's origin and path are untouched; only a query placement changes the query",
+    "%s: the target's origin is untouched; only a query placement changes the query, only a path placement the path",
     (label, headers, search) => {
       const url = target(search);
       const result = swapped(headers, url, VALUE);
       expect(result.url.origin).toBe(url.origin);
-      expect(result.url.pathname).toBe(url.pathname);
+      expect(result.url.pathname).toBe(label === "path" ? `/v1/user/bot${VALUE}` : url.pathname);
       expect(result.url.search).toBe(label === "query" ? `?page=2&api_key=${VALUE}` : url.search);
     },
   );
@@ -241,9 +242,13 @@ describe("swapCredential — the same bytes on the wire as the HTTP injector's p
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  it.each<[string, InjectionConfig, string, IncomingHttpHeaders, string, string]>([
-    ["bearer", { type: "bearer" }, VALUE, { authorization: "Bearer harpoc:k" }, "", VALUE],
-    [
+  /** One row a placement but the path's, which `use_secret` has none of: a placement added to `Placement` fails the typecheck here until it has a row or is excepted. */
+  const INJECTOR_PINS: Record<
+    Exclude<Placement["type"], "path">,
+    [string, InjectionConfig, string, IncomingHttpHeaders, string, string]
+  > = {
+    bearer: ["bearer", { type: "bearer" }, VALUE, { authorization: "Bearer harpoc:k" }, "", VALUE],
+    header: [
       "header",
       { type: "header", header_name: "x-api-key" },
       VALUE,
@@ -251,7 +256,7 @@ describe("swapCredential — the same bytes on the wire as the HTTP injector's p
       "",
       VALUE,
     ],
-    [
+    query: [
       "query",
       { type: "query", query_param: "api_key" },
       ENCODED_VALUE,
@@ -259,7 +264,7 @@ describe("swapCredential — the same bytes on the wire as the HTTP injector's p
       "?api_key=harpoc:k",
       ENCODED_VALUE,
     ],
-    [
+    basic_auth: [
       "basic_auth (the injector's value is <user>:<value>)",
       { type: "basic_auth" },
       `x-access-token:${VALUE}`,
@@ -267,21 +272,26 @@ describe("swapCredential — the same bytes on the wire as the HTTP injector's p
       "",
       VALUE,
     ],
-  ])("%s", async (_label, injection, injectorValue, headers, search, proxyValue) => {
-    const response = await new HttpInjector(null).executeWithSecret(
-      { method: "GET", url: `${base}/echo`, responseMode: "full" },
-      bytes(injectorValue),
-      injection,
-    );
-    const viaInjector = JSON.parse(response.body ?? "{}") as Record<string, string>;
-    const url = new URL(`${base}/echo${search}`);
-    const swap = swapCredential({ headers, url }, placementOf(headers, url), bytes(proxyValue));
-    expect({
-      authorization: swap.headers["authorization"],
-      apiKey: swap.headers["x-api-key"],
-      path: `${swap.url.pathname}${swap.url.search}`,
-    }).toEqual(viaInjector);
-  });
+  };
+
+  it.each(Object.values(INJECTOR_PINS))(
+    "%s",
+    async (_label, injection, injectorValue, headers, search, proxyValue) => {
+      const response = await new HttpInjector(null).executeWithSecret(
+        { method: "GET", url: `${base}/echo`, responseMode: "full" },
+        bytes(injectorValue),
+        injection,
+      );
+      const viaInjector = JSON.parse(response.body ?? "{}") as Record<string, string>;
+      const url = new URL(`${base}/echo${search}`);
+      const swap = swapCredential({ headers, url }, placementOf(headers, url), bytes(proxyValue));
+      expect({
+        authorization: swap.headers["authorization"],
+        apiKey: swap.headers["x-api-key"],
+        path: `${swap.url.pathname}${swap.url.search}`,
+      }).toEqual(viaInjector);
+    },
+  );
 });
 
 describe("swapCredential — refusals never carry the value", () => {
@@ -326,5 +336,85 @@ describe("swapCredential — refusals never carry the value", () => {
     );
     expectAbsent(err.message, VALUE);
     expect(err.message).toBe("query parameter api_key carries no placeholder");
+  });
+});
+
+describe("swapCredential — a refused swap leaves no copy of the value behind", () => {
+  let from: MockInstance<typeof Buffer.from>;
+
+  beforeEach(() => {
+    from = vi.spyOn(Buffer, "from");
+  });
+
+  afterEach(() => {
+    from.mockRestore();
+  });
+
+  /** The calls of the calling-through spy that copied `text` into a buffer. */
+  const copiesOfText = (text: string): unknown[][] =>
+    (from.mock.calls as unknown[][]).filter((args) => args[0] === text);
+
+  it.each<[string, IncomingHttpHeaders, URL, Placement | undefined, string]>([
+    [
+      "bearer, a value with CR",
+      { authorization: "Bearer harpoc:k" },
+      target(),
+      undefined,
+      `${VALUE_BEFORE_LF}\rright`,
+    ],
+    [
+      "header, a value with LF",
+      { "x-api-key": "harpoc:k" },
+      target(),
+      undefined,
+      `${VALUE_BEFORE_LF}\nright`,
+    ],
+    [
+      "query, a parameter that holds no placeholder",
+      {},
+      target("?api_key=hunter2"),
+      { type: "query", query_param: "api_key" },
+      VALUE,
+    ],
+    [
+      "path, a value with a slash",
+      {},
+      target("/botharpoc:k"),
+      undefined,
+      `${VALUE_BEFORE_LF}/right`,
+    ],
+    ["path, an empty value", {}, target("/botharpoc:k"), undefined, ""],
+    [
+      "path, no segment of the placement's prefix",
+      {},
+      target("/botharpoc:k"),
+      { type: "path", prefix: "x" },
+      VALUE,
+    ],
+  ])("%s: no Buffer.from took the value", async (_label, headers, url, given, value) => {
+    const placement = given ?? placementOf(headers, url);
+    const input = bytes(value);
+    from.mockClear();
+
+    await expectVaultError(
+      () => swapCredential({ headers, url }, placement, input),
+      ErrorCode.INVALID_INJECTION_CONFIG,
+    );
+
+    expect(copiesOfText(value)).toHaveLength(0);
+  });
+
+  it("a swap that passes copies the value once, its first needle (control)", () => {
+    const headers = { authorization: "Bearer harpoc:k" };
+    const placement = placementOf(headers, target());
+    const input = bytes(VALUE);
+    from.mockClear();
+
+    const result = swapCredential({ headers, url: target() }, placement, input);
+
+    expect(copiesOfText(VALUE)).toHaveLength(1);
+    expect(from.mock.results[from.mock.calls.findIndex((args) => args[0] === VALUE)]?.value).toBe(
+      result.needles[0],
+    );
   });
 });

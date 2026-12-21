@@ -39,6 +39,7 @@ const OPERATOR: CallerContext = {
   interface: "rest",
   admin_scope: true,
 };
+const PROXIED: ProxyTarget = { method: "GET", origin: "https://api.example.com", path: "/x" };
 
 beforeEach(async () => {
   tempDir = join(tmpdir(), `harpoc-ve-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -194,6 +195,12 @@ describe("an unknown-handle probe is audited on every resolving surface", () => 
       detail: { handle: H, policy: "connection" },
       call: () => engine.deleteConnectionConfig(H, agent("bob")),
     },
+    {
+      name: "keptResponseHeaders",
+      eventType: AuditEventType.SECRET_READ,
+      detail: { handle: H, kept: "response_headers" },
+      call: () => engine.keptResponseHeaders(H, agent("bob")),
+    },
   ];
 
   it.each(SITES)(
@@ -212,6 +219,31 @@ describe("an unknown-handle probe is audited on every resolving surface", () => 
       });
     },
   );
+
+  it("checkForProxy on an unknown handle answers SECRET_NOT_FOUND after its failed secret.check row", async () => {
+    registerAgents(engine, "bob");
+
+    expect(await engine.checkForProxy(H, agent("bob"), PROXIED)).toStrictEqual({
+      allowed: false,
+      error: ErrorCode.SECRET_NOT_FOUND,
+    });
+
+    const rows = engine.queryAudit({ eventType: AuditEventType.SECRET_CHECK });
+    expect(rows.map((row) => [row.success, row.principal_id, row.secret_id, row.detail])).toEqual([
+      [
+        false,
+        "bob",
+        null,
+        {
+          handle: H,
+          context: "proxy",
+          ...PROXIED,
+          error: ErrorCode.SECRET_NOT_FOUND,
+          interface: "rest",
+        },
+      ],
+    ]);
+  });
 });
 
 // The existence rule applied to ambiguity: a bare name resolving to more
@@ -287,6 +319,34 @@ describe("AMBIGUOUS_HANDLE is concealed for a grantless token caller", () => {
     );
   });
 
+  it("checkForProxy conceals as resolveForProxy does: a caller holding nothing reads SECRET_NOT_FOUND, a candidate's grant holder AMBIGUOUS_HANDLE; each row keeps the truth", async () => {
+    await makeAmbiguous();
+    registerAgents(engine, "bob");
+
+    await expectVaultError(
+      () => engine.resolveForProxy(H, agent("bob"), PROXIED),
+      ErrorCode.SECRET_NOT_FOUND,
+    );
+    expect(await engine.checkForProxy(H, agent("bob"), PROXIED)).toStrictEqual({
+      allowed: false,
+      error: ErrorCode.SECRET_NOT_FOUND,
+    });
+    await expectVaultError(
+      () => engine.resolveForProxy(H, agent("alice"), PROXIED),
+      ErrorCode.AMBIGUOUS_HANDLE,
+    );
+    expect(await engine.checkForProxy(H, agent("alice"), PROXIED)).toStrictEqual({
+      allowed: false,
+      error: ErrorCode.AMBIGUOUS_HANDLE,
+    });
+
+    const rows = engine.queryAudit({ eventType: AuditEventType.SECRET_CHECK }).reverse();
+    expect(rows.map((row) => [row.principal_id, row.detail?.error])).toStrictEqual([
+      ["bob", ErrorCode.AMBIGUOUS_HANDLE],
+      ["alice", ErrorCode.AMBIGUOUS_HANDLE],
+    ]);
+  });
+
   it("findByHandle returns the candidate set the resolver discards", async () => {
     await makeAmbiguous();
     const manager = (
@@ -354,6 +414,12 @@ describe("a raw throw at a concealment site leaves as INTERNAL_ERROR", () => {
       call: (caller) => engine.resolveForProxy(H, caller ?? agent("bob"), TARGET),
     },
     {
+      name: "checkForProxy",
+      eventType: AuditEventType.SECRET_CHECK,
+      message: RESOLUTION_FAILED,
+      call: (caller) => engine.checkForProxy(H, caller ?? agent("bob"), TARGET),
+    },
+    {
       name: "resolveSecretId",
       eventType: AuditEventType.SECRET_READ,
       message: RESOLUTION_FAILED,
@@ -364,6 +430,12 @@ describe("a raw throw at a concealment site leaves as INTERNAL_ERROR", () => {
       eventType: AuditEventType.SECRET_READ,
       message: RESOLUTION_FAILED,
       call: (caller) => engine.getInjectionPolicy(H, caller),
+    },
+    {
+      name: "keptResponseHeaders",
+      eventType: AuditEventType.SECRET_READ,
+      message: RESOLUTION_FAILED,
+      call: (caller) => engine.keptResponseHeaders(H, caller ?? agent("bob")),
     },
   ];
 

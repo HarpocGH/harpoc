@@ -16,13 +16,16 @@ export interface Placeholder {
  * Where a placeholder stood — `InjectionConfig`'s four placements, the
  * basic-auth one carrying the user the client sent beside the placeholder,
  * the bearer one the `token` scheme when the client sent that one (the GitHub
- * CLI's `Authorization: token <p>`), spelled as sent.
+ * CLI's `Authorization: token <p>`), spelled as sent — and the proxy's own
+ * fifth, a path segment, carrying what the segment holds before the
+ * placeholder (`use_secret` has no path placement).
  */
 export type Placement =
   | { type: "bearer"; scheme?: string }
   | { type: "basic_auth"; user: string }
   | { type: "header"; header_name: string }
-  | { type: "query"; query_param: string };
+  | { type: "query"; query_param: string }
+  | { type: "path"; prefix: string };
 
 export interface PlaceholderMatch {
   placeholder: Placeholder;
@@ -71,10 +74,11 @@ export function parsePlaceholder(text: string): Placeholder | null {
 }
 
 /**
- * Find the placeholder of one request in the four positions the placement is
+ * Find the placeholder of one request in the five positions the placement is
  * derived from — `Authorization: Bearer <ph>` (or `token <ph>`), `Authorization: Basic
- * base64(<user>:<ph>)`, any other header whose whole value is `<ph>` and a
- * query parameter whose whole value is `<ph>`. A placeholder-shaped token
+ * base64(<user>:<ph>)`, any other header whose whole value is `<ph>`, a
+ * query parameter whose whole value is `<ph>` and a path segment
+ * (`findPathPlaceholder`). A placeholder-shaped token
  * anywhere else is not a placeholder. `headers` is node's `req.headers`
  * (names lowercased, duplicates joined, `__proto__` dropped); never
  * `req.headersDistinct`, which throws on a `__proto__` header in Node 24.
@@ -93,9 +97,42 @@ export function findPlaceholder(headers: IncomingHttpHeaders, url: URL): Placeho
       matches.push({ placeholder, placement });
     }
   }
+  matches.push(...pathMatches(url));
+  return scanOf(matches);
+}
+
+/** A request's matches as its scan: none, the one, or more than one. */
+function scanOf(matches: readonly PlaceholderMatch[]): PlaceholderScan {
   if (matches.length === 0) return { outcome: "none" };
   if (matches.length > 1) return { outcome: "multiple" };
   return { outcome: "found", match: matches[0] as PlaceholderMatch };
+}
+
+/** A path segment that reads `<prefix>harpoc:<name>` to its end. */
+const PATH_POSITION = /^([A-Za-z0-9._~-]{0,32})harpoc:([A-Za-z0-9_-]+)$/;
+
+/** The path placement one segment holds, its prefix what stands before the placeholder; `null` where the segment is no position. */
+export function pathSegmentMatch(segment: string): PlaceholderMatch | null {
+  const position = PATH_POSITION.exec(segment);
+  if (position === null) return null;
+  const placeholder = parsePlaceholder(`${BARE_PREFIX}${position[2] as string}`);
+  if (placeholder === null) return null;
+  return { placeholder, placement: { type: "path", prefix: position[1] as string } };
+}
+
+/**
+ * Find a placeholder in the path, read segment by segment as `url.pathname`
+ * holds it, nothing decoded: a segment that reads `<prefix>harpoc:<name>` to
+ * its end, `<prefix>` zero to 32 characters of `A–Z a–z 0–9 . _ ~ -` and
+ * `<name>` a bare secret name. The project form holds slashes and is no path
+ * position. Two such segments are `multiple`.
+ */
+export function findPathPlaceholder(url: URL): PlaceholderScan {
+  return scanOf(pathMatches(url));
+}
+
+function pathMatches(url: URL): PlaceholderMatch[] {
+  return url.pathname.split("/").flatMap((segment) => pathSegmentMatch(segment) ?? []);
 }
 
 function authorizationMatch(value: string): PlaceholderMatch | null {

@@ -18,7 +18,8 @@ import {
 import type { ServerStopTrigger, ServerTransport } from "@harpoc/shared";
 import type { ProxyReported, ProxyServed } from "@harpoc/egress-proxy";
 import { resolveVaultDir, loadUnlockedEngine, unlockEngineWithKey } from "../utils/vault-loader.js";
-import { handleError } from "../utils/output.js";
+import { ONE_LINE, handleError } from "../utils/output.js";
+import { escapeForTerminal } from "../utils/terminal-escape.js";
 import { buildName } from "../utils/build-stamp.js";
 import { parseIntOption } from "../utils/options.js";
 import {
@@ -66,28 +67,50 @@ function tokenlessPart(trustedBy: unknown): string {
   return isProxyTrustedBy(trustedBy) ? `tokenless=${trustedBy}` : "tokenless";
 }
 
+/** A journal part a request or its caller gave, through `escapeForTerminal` (`ONE_LINE`). */
+function shown(text: string): string {
+  return escapeForTerminal(text, ONE_LINE);
+}
+
 /**
  * The journal's line for a refusal the egress proxy reports: its code, then each field the report
  * gives, in this order — `[harpoc] egress proxy: <CODE>[ (+<n> since the last line)][ <operation>]
  * [ principal=<id or ->][ limit=<limit>][ reason=<reason>][ uid=<n or ->][ secret=<handle>]
- * [ tokenless[=<way>]]`. The handle only under `--proxy-log` (`handles`), the one option that puts
- * handles in the journal.
+ * [ tokenless[=<way>]]`, the operation, the principal and the handle through `shown`. The handle
+ * only under `--proxy-log` (`handles`), the one option that puts handles in the journal.
  */
-function refusalLine(code: string, reported: ProxyReported | undefined, handles: boolean): string {
+export function refusalLine(
+  code: string,
+  reported: ProxyReported | undefined,
+  handles: boolean,
+): string {
   const parts = [`[harpoc] egress proxy: ${code}`];
   if (reported?.unreported !== undefined) {
     parts.push(`(+${String(reported.unreported)} since the last line)`);
   }
-  if (reported?.operation !== undefined) parts.push(reported.operation);
-  if (reported?.principal !== undefined) parts.push(`principal=${reported.principal ?? "-"}`);
+  if (reported?.operation !== undefined) parts.push(shown(reported.operation));
+  if (reported?.principal !== undefined) {
+    parts.push(`principal=${reported.principal === null ? "-" : shown(reported.principal)}`);
+  }
   if (reported?.limit !== undefined) parts.push(`limit=${reported.limit}`);
   if (reported?.reason !== undefined) parts.push(`reason=${reported.reason}`);
   if (reported?.uid !== undefined) {
     parts.push(`uid=${reported.uid === null ? "-" : String(reported.uid)}`);
   }
-  if (handles && reported?.handle !== undefined) parts.push(`secret=${reported.handle}`);
+  if (handles && reported?.handle !== undefined) parts.push(`secret=${shown(reported.handle)}`);
   if (reported?.tokenless === true) parts.push(tokenlessPart(reported.trustedBy));
   return parts.join(" ");
+}
+
+/**
+ * `--proxy-log`'s line for a request the egress proxy served — `[audit] proxy <METHOD> <origin> →
+ * <status> principal=<id or ->[ secret=<handle>][ tokenless[=<way>]]` —, the method, the origin,
+ * the principal and the handle through `shown`.
+ */
+export function servedLine(served: ProxyServed): string {
+  const secret = served.handle === undefined ? "" : ` secret=${shown(served.handle)}`;
+  const tokenless = served.tokenless ? ` ${tokenlessPart(served.trustedBy)}` : "";
+  return `[audit] proxy ${shown(served.method)} ${shown(served.target)} → ${String(served.status)} principal=${shown(served.principal ?? "-")}${secret}${tokenless}`;
 }
 
 /** The kernel's overflow uid, the default where `/proc/sys/kernel/overflowuid` cannot be read. */
@@ -1120,10 +1143,7 @@ export function registerServerCommand(program: Command): void {
             };
             const onServed = (served: ProxyServed): void => {
               if (shuttingDown) return;
-              const secret = served.handle === undefined ? "" : ` secret=${served.handle}`;
-              console.error(
-                `[audit] proxy ${served.method} ${served.target} → ${String(served.status)} principal=${served.principal ?? "-"}${secret}${served.tokenless ? ` ${tokenlessPart(served.trustedBy)}` : ""}`,
-              );
+              console.error(servedLine(served));
             };
             // The proxy parses the key when it is created (caSigner) and keeps no reference to
             // the bytes: they are zero-filled here, whether the creation succeeds or throws.

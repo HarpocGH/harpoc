@@ -269,6 +269,8 @@ describe("per-secret access policy enforcement end-to-end", () => {
           local_dirs: [],
           ssh_bootstrap: null,
           render: { entries: [], approvals: [] },
+          kept_response_headers: [],
+          proxy_path_prefix: null,
         }),
       });
       expect(res.status).toBe(403);

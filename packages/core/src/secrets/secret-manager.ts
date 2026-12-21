@@ -532,24 +532,31 @@ export class SecretManager {
    * + the engine's `secret.expire` row via `onLazyExpire`, one transaction) of a
    * secret neither expired nor revoked — REVOKED is terminal — then EXPIRED /
    * REVOKED / PENDING — the PENDING error is the caller's when it has a better
-   * one (an OAuth secret's `OAUTH_NOT_CONFIGURED`).
+   * one (an OAuth secret's `OAUTH_NOT_CONFIGURED`). `stamp: false` (the egress
+   * proxy's check) reports a lazy expiry, `SECRET_EXPIRED`, without the write.
    *
    * @internal Engine seam, not part of the `@harpoc/core` public API.
    */
-  assertUsable(secret: Secret, handle: string, opts?: { pending?: () => VaultError }): void {
+  assertUsable(
+    secret: Secret,
+    handle: string,
+    opts?: { pending?: () => VaultError; stamp?: boolean },
+  ): void {
     if (
       secret.status !== SecretStatus.EXPIRED &&
       secret.status !== SecretStatus.REVOKED &&
       secret.expires_at !== null &&
       secret.expires_at <= Date.now()
     ) {
-      this.store.transaction(() => {
-        this.store.updateSecret(secret.id, {
-          status: SecretStatus.EXPIRED,
-          updated_at: Date.now(),
+      if (opts?.stamp !== false) {
+        this.store.transaction(() => {
+          this.store.updateSecret(secret.id, {
+            status: SecretStatus.EXPIRED,
+            updated_at: Date.now(),
+          });
+          this.onLazyExpire(secret.id, handle);
         });
-        this.onLazyExpire(secret.id, handle);
-      });
+      }
       throw VaultError.secretExpired(echoHandle(handle));
     }
 

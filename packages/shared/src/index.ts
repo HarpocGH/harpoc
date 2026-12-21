@@ -14,6 +14,7 @@ export * from "./dedicated-contexts.js";
 export * from "./date-millis.js";
 export * from "./decimal-integer.js";
 export * from "./interpreters.js";
+export * from "./kept-headers.js";
 export * from "./name-pattern.js";
 export * from "./oauth-scopes.js";
 export * from "./pem.js";

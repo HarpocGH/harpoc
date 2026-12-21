@@ -632,6 +632,79 @@ describe("audit_log", () => {
     },
   );
 
+  const pageRow = (timestamp: number, secretId: string | null) => ({
+    timestamp,
+    event_type: AuditEventType.SECRET_READ,
+    secret_id: secretId,
+    principal_type: null,
+    principal_id: null,
+    detail_encrypted: null,
+    detail_iv: null,
+    detail_tag: null,
+    ip_address: null,
+    session_id: null,
+    success: true,
+  });
+
+  const LIMIT_REFUSAL = "limit must be a whole number of at least 1";
+  const SECRET_ID_REFUSAL = "secretId must be a string";
+
+  it.each<[string, Record<string, unknown>, string]>([
+    ["a limit of 0", { limit: 0 }, LIMIT_REFUSAL],
+    ["a limit of -1", { limit: -1 }, LIMIT_REFUSAL],
+    ["a limit of 1.5", { limit: 1.5 }, LIMIT_REFUSAL],
+    ['a limit of "5"', { limit: "5" }, LIMIT_REFUSAL],
+    ["a limit of true", { limit: true }, LIMIT_REFUSAL],
+    ["a limit of NaN", { limit: NaN }, LIMIT_REFUSAL],
+    ["a limit of {}", { limit: {} }, LIMIT_REFUSAL],
+    ["a limit of 2 ** 53, no safe integer", { limit: 2 ** 53 }, LIMIT_REFUSAL],
+    ["a limit of 5n, no number", { limit: 5n }, LIMIT_REFUSAL],
+    ["a secretId of true", { secretId: true }, SECRET_ID_REFUSAL],
+    ["a secretId of 7", { secretId: 7 }, SECRET_ID_REFUSAL],
+  ])(
+    "%s is refused INVALID_INPUT by the listing and the count, before a statement is prepared",
+    async (_case, fields, text) => {
+      store.insertAuditEvent(pageRow(2000, "s1"), LINK);
+      const prepare = vi.spyOn(store.db, "prepare");
+      const filter = fields as AuditFilter;
+
+      const listing = await expectVaultError(
+        () => store.queryAuditLog(filter),
+        ErrorCode.INVALID_INPUT,
+      );
+      const count = await expectVaultError(
+        () => store.countAuditLog(filter),
+        ErrorCode.INVALID_INPUT,
+      );
+
+      expect(listing.message).toBe(text);
+      expect(count.message).toBe(text);
+      expect(prepare).toHaveBeenCalledTimes(0);
+    },
+  );
+
+  it.each<[string, Record<string, unknown>]>([
+    ["a limit of undefined", { limit: undefined }],
+    ["a limit of null", { limit: null }],
+    ["a secretId of undefined", { secretId: undefined }],
+    ["a secretId of null", { secretId: null }],
+  ])(
+    "%s is taken as absent: the listing and the count answer what they do without it",
+    (_case, fields) => {
+      store.insertAuditEvent(pageRow(1000, "s1"), LINK);
+      store.insertAuditEvent(pageRow(2000, "s2"), LINK);
+      store.insertAuditEvent(pageRow(3000, null), LINK);
+      const filter = fields as AuditFilter;
+
+      expect(store.queryAuditLog(filter).map((event) => event.timestamp)).toEqual([
+        3000, 2000, 1000,
+      ]);
+      expect(store.countAuditLog(filter)).toEqual([
+        { event_type: AuditEventType.SECRET_READ, succeeded: 3, failed: 0 },
+      ]);
+    },
+  );
+
   it("respects limit", () => {
     for (let i = 0; i < 5; i++) {
       store.insertAuditEvent(
@@ -829,6 +902,7 @@ describe("audit_log visibility — failed rows without a secret_id and read rows
     AuditEventType.SECRET_EXPIRE,
     AuditEventType.SECRET_REVOKE,
     AuditEventType.SECRET_DELETE,
+    AuditEventType.SECRET_CHECK,
     AuditEventType.POLICY_GRANT,
     AuditEventType.POLICY_REVOKE,
     AuditEventType.POLICY_INTERPRETER_REFUSED,
@@ -904,10 +978,10 @@ describe("audit_log visibility — failed rows without a secret_id and read rows
       .map((event) => event.event_type)
       .sort();
 
-  it("self-check: the three lists classify all 41 audit event types exactly once", () => {
+  it("self-check: the three lists classify all 42 audit event types exactly once", () => {
     const classified = [...HIDDEN_WHEN_FAILED, ...VAULT_LEVEL, ...HIDDEN_FROM_SCOPED_READERS];
-    expect(classified).toHaveLength(41);
-    expect(new Set(classified).size).toBe(41);
+    expect(classified).toHaveLength(42);
+    expect(new Set(classified).size).toBe(42);
     expect([...classified].sort()).toEqual([...Object.values(AuditEventType)].sort());
   });
 
@@ -935,7 +1009,7 @@ describe("audit_log visibility — failed rows without a secret_id and read rows
   it("control: a scoped read keeps every successful secret-less row of the hidden-when-failed and vault-level lists", () => {
     for (const type of [...HIDDEN_WHEN_FAILED, ...VAULT_LEVEL]) insert(type, null, true);
     for (const visibleSecretIds of [["id-a"], [], BEYOND_SQL_CEILING]) {
-      expect(store.queryAuditLog({ visibleSecretIds })).toHaveLength(39);
+      expect(store.queryAuditLog({ visibleSecretIds })).toHaveLength(40);
     }
   });
 

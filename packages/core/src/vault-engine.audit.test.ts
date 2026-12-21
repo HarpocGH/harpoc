@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallerContext, PrincipalType } from "@harpoc/shared";
 import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
-import type { AuditCounts, DecryptedAuditEvent } from "./audit/audit-query.js";
+import type { AuditCounts, AuditQueryOptions, DecryptedAuditEvent } from "./audit/audit-query.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
 import type { VaultEngineOptions } from "./vault-engine.js";
@@ -773,6 +773,123 @@ describe("the trail's own reads write their vault.read row", () => {
         `${field} must be a number other than NaN, a string of decimal digits or a bigint within 64 bits`,
       );
       expect(count.message).toBe(listing.message);
+      expect(rowCount()).toBe(before);
+    },
+  );
+
+  const LIMIT_REFUSAL = "limit must be a whole number of at least 1";
+  const SECRET_ID_REFUSAL = "secretId must be a string";
+  const REFUSED_LIMITS_AND_IDS: Array<[string, AuditQueryOptions, string]> = [
+    ["a limit of 0", { limit: 0 }, LIMIT_REFUSAL],
+    ["a limit of -1", { limit: -1 }, LIMIT_REFUSAL],
+    ["a limit of 1.5", { limit: 1.5 }, LIMIT_REFUSAL],
+    ['a limit of "5"', { limit: "5" as unknown as number }, LIMIT_REFUSAL],
+    ["a limit of true", { limit: true as unknown as number }, LIMIT_REFUSAL],
+    ["a limit of NaN", { limit: NaN }, LIMIT_REFUSAL],
+    ["a limit of {}", { limit: {} as unknown as number }, LIMIT_REFUSAL],
+    ["a limit of 2 ** 53, no safe integer", { limit: 2 ** 53 }, LIMIT_REFUSAL],
+    ["a limit of 5n, no number", { limit: 5n as unknown as number }, LIMIT_REFUSAL],
+    ["a secretId of true", { secretId: true as unknown as string }, SECRET_ID_REFUSAL],
+    ["a secretId of 7", { secretId: 7 as unknown as string }, SECRET_ID_REFUSAL],
+  ];
+
+  it.each(REFUSED_LIMITS_AND_IDS)(
+    "%s is refused INVALID_INPUT by the query and the count before a scoped reader's names are listed: no listing, no store read, no row",
+    async (_case, options, text) => {
+      const before = rowCount();
+      const listNames = vi.spyOn(internals(engine).secretManager, "listSecretsWithIds");
+      const listRows = vi.spyOn(liveStore(), "queryAuditLog");
+      const countRows = vi.spyOn(liveStore(), "countAuditLog");
+      const scope = { project: "finance" };
+
+      const listing = await expectVaultError(
+        () => engine.queryAudit(options, scope, READER),
+        ErrorCode.INVALID_INPUT,
+      );
+      const count = await expectVaultError(
+        () => engine.countAudit(options, scope, READER),
+        ErrorCode.INVALID_INPUT,
+      );
+
+      expect(listing.message).toBe(text);
+      expect(count.message).toBe(text);
+      expect(listNames).toHaveBeenCalledTimes(0);
+      expect(listRows).toHaveBeenCalledTimes(0);
+      expect(countRows).toHaveBeenCalledTimes(0);
+      expect(rowCount()).toBe(before);
+    },
+  );
+
+  it.each(REFUSED_LIMITS_AND_IDS)(
+    "on a sealed engine %s answers INVALID_INPUT from the query and the count before the unlock test, no row",
+    async (_case, options, text) => {
+      await engine.lock();
+      const before = rowCount();
+
+      const listing = await expectVaultError(
+        () => engine.queryAudit(options, undefined, READER),
+        ErrorCode.INVALID_INPUT,
+      );
+      const count = await expectVaultError(
+        () => engine.countAudit(options, undefined, READER),
+        ErrorCode.INVALID_INPUT,
+      );
+
+      expect(listing.message).toBe(text);
+      expect(count.message).toBe(text);
+      expect(rowCount()).toBe(before);
+    },
+  );
+
+  const TAKEN_LIMITS_AND_IDS: Array<[string, AuditQueryOptions]> = [
+    ["a limit of undefined", { limit: undefined }],
+    ["a limit of null", { limit: null as unknown as number }],
+    ["a secretId of undefined", { secretId: undefined }],
+    ["a secretId of null", { secretId: null as unknown as string }],
+  ];
+
+  it.each(TAKEN_LIMITS_AND_IDS)(
+    "%s is taken as absent: the query lists and the count counts what they do without it, each read recorded as theirs",
+    (_case, options) => {
+      const plain = { excludeEventType: AuditEventType.VAULT_READ };
+
+      const page = engine.queryAudit({ ...plain, ...options }, undefined, READER);
+      const counts = engine.countAudit({ ...plain, ...options }, undefined, READER);
+      const plainPage = engine.queryAudit(plain, undefined, READER);
+      const plainCounts = engine.countAudit(plain, undefined, READER);
+
+      expect(page.length).toBeGreaterThan(1);
+      expect(page).toEqual(plainPage);
+      expect(counts).toEqual(plainCounts);
+      const reads = readDetails();
+      expect(reads).toHaveLength(4);
+      const [plainCountRead, plainQueryRead, countRead, queryRead] = reads;
+      expect(queryRead).toEqual({
+        operation: "audit_query",
+        exclude_event_type: "vault.read",
+        count: page.length,
+        interface: "rest",
+      });
+      expect(queryRead).toEqual(plainQueryRead);
+      expect(countRead).toEqual(plainCountRead);
+    },
+  );
+
+  it.each(TAKEN_LIMITS_AND_IDS)(
+    "on a sealed engine %s passes the door to the unlock test: VAULT_LOCKED from the query and the count, no row",
+    async (_case, options) => {
+      await engine.lock();
+      const before = rowCount();
+
+      await expectVaultError(
+        () => engine.queryAudit(options, undefined, READER),
+        ErrorCode.VAULT_LOCKED,
+      );
+      await expectVaultError(
+        () => engine.countAudit(options, undefined, READER),
+        ErrorCode.VAULT_LOCKED,
+      );
+
       expect(rowCount()).toBe(before);
     },
   );

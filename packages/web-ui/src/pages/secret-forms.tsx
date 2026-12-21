@@ -291,13 +291,16 @@ export function PolicyEditor({
       // Not edited here, and a PUT replaces the whole policy — resubmitting
       // them unchanged is the difference between "not edited" and "cleared".
       // Covers env_allowlist, response_header_allowlist, smtp_recipient_allowlist,
-      // imap_read_only, ssh_bootstrap and render.
+      // imap_read_only, ssh_bootstrap, render, kept_response_headers and
+      // proxy_path_prefix.
       env_allowlist: initial.env_allowlist ?? [],
       response_header_allowlist: initial.response_header_allowlist ?? [],
       smtp_recipient_allowlist: initial.smtp_recipient_allowlist ?? [],
       imap_read_only: initial.imap_read_only ?? false,
       ssh_bootstrap: initial.ssh_bootstrap ?? null,
       render: initial.render ?? { entries: [], approvals: [] },
+      kept_response_headers: initial.kept_response_headers ?? [],
+      proxy_path_prefix: initial.proxy_path_prefix ?? null,
       response_mode: mode,
       network_isolation: networkIsolation,
       fs_isolation: fsIsolation,
@@ -329,8 +332,8 @@ export function PolicyEditor({
       <p class="empty">
         <code>env_allowlist</code>, <code>response_header_allowlist</code>,{" "}
         <code>smtp_recipient_allowlist</code>, <code>imap_read_only</code>,{" "}
-        <code>ssh_bootstrap</code> and <code>render</code> are not editable here and are sent back
-        unchanged.
+        <code>ssh_bootstrap</code>, <code>render</code>, <code>kept_response_headers</code> and{" "}
+        <code>proxy_path_prefix</code> are not editable here and are sent back unchanged.
       </p>
       <label for="policy-urls">URL allowlist (comma-separated)</label>
       <input
