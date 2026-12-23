@@ -11,7 +11,14 @@ import {
   readSecretValueFromFile,
   resolveSecretValue,
 } from "./secret-value.js";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import {
+  KEYGEN_FIXTURES,
+  OPENSSH_MAGIC,
+  coreSshFixturePath,
+  opensshArmor,
+  opensshEd25519Key,
+} from "../__fixtures__/openssh-key.js";
 
 vi.mock("@harpoc/core", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@harpoc/core")>();
@@ -26,6 +33,12 @@ vi.mock("node:fs", async (importOriginal) => {
 const MARKER = "zq-foreign-text-marker";
 const PASSPHRASE = "correct horse battery";
 const TYPED_PASSPHRASE = "sentinel-passphrase-xyz";
+const NOT_LOADED =
+  "The OpenSSH private key is not stored: the vault cannot load it (malformed or truncated, or of a kind the vault does not take), so no SSH use of it would work.";
+const NOT_LOADED_WAY_ROUND =
+  "The OpenSSH private key is not stored: the vault cannot load it (malformed or truncated, or of a kind the vault does not take), so no SSH use of it would work. --no-decrypt stores it as it is.";
+const NOT_LOADED_AT_PROMPT =
+  "The OpenSSH private key is not stored: the vault cannot load it (malformed or truncated, or of a kind the vault does not take), so no SSH use of it would work. The prompt reads one line: give the key's file with --from-file.";
 
 let tempDir: string;
 
@@ -312,6 +325,182 @@ describe("resolveSecretValue — decrypt at import", () => {
       (e: unknown) => e as Error,
     );
     expectAbsent(err.message, TYPED_PASSPHRASE);
+  });
+});
+
+describe("resolveSecretValue — an unencrypted OpenSSH key the use-time loader refuses", () => {
+  const refused: { what: string; key: () => string }[] = [
+    {
+      what: "an armor around bytes that are no container",
+      key: () => opensshArmor(Buffer.from("no container, 24 bytes  ")),
+    },
+    { what: "a container cut behind its magic", key: () => opensshArmor(OPENSSH_MAGIC) },
+    {
+      what: "a container whose public section names another key",
+      key: () => opensshEd25519Key({ foreignPublicSection: true }),
+    },
+    {
+      what: "such a container behind a line that holds no base64 character",
+      key: () => `#\n${opensshEd25519Key({ foreignPublicSection: true })}`,
+    },
+  ];
+
+  it.each(refused)(
+    "refuses $what INVALID_INPUT in the import's own words, the value wiped",
+    async ({ key }) => {
+      const file = key();
+      const path = writeTemp("id_key", file);
+      vi.mocked(readFileSync).mockClear();
+
+      const err = await expectVaultError(
+        () =>
+          resolveSecretValue({
+            fromFile: path,
+            hasImportFlags: true,
+            input: endedInput(),
+            output: sink(),
+          }),
+        ErrorCode.INVALID_INPUT,
+      );
+
+      expectAbsent(err.message, file.split("\n").at(-3) as string, "the message");
+      expect(err.message).toBe(NOT_LOADED_WAY_ROUND);
+      expect(err.details).toBeUndefined();
+      expect(err.cause).toBeUndefined();
+      const read = vi.mocked(readFileSync).mock.results.map((result) => result.value as Buffer);
+      expect(read.map((bytes) => [bytes.length, allZero(bytes)])).toEqual([[file.length, true]]);
+    },
+  );
+
+  it.each(refused)("stores $what byte for byte under --no-decrypt", async ({ key }) => {
+    const bytes = Buffer.from(key(), "utf8");
+    const path = writeTemp("id_key", bytes);
+
+    const value = await resolveSecretValue({
+      fromFile: path,
+      noDecrypt: true,
+      hasImportFlags: true,
+      input: endedInput(),
+      output: sink(),
+    });
+
+    expect(value.equals(bytes)).toBe(true);
+  });
+
+  it("stores a container the loader takes byte for byte", async () => {
+    const bytes = Buffer.from(opensshEd25519Key(), "utf8");
+    const path = writeTemp("id_ed25519", bytes);
+
+    const value = await resolveSecretValue({
+      fromFile: path,
+      hasImportFlags: true,
+      input: endedInput(),
+      output: sink(),
+    });
+
+    expect(value.equals(bytes)).toBe(true);
+  });
+
+  it("stores a container the loader takes behind a line that holds no base64 character byte for byte", async () => {
+    const bytes = Buffer.from(`#\n${opensshEd25519Key()}`, "utf8");
+    const path = writeTemp("id_ed25519", bytes);
+
+    const value = await resolveSecretValue({
+      fromFile: path,
+      hasImportFlags: true,
+      input: endedInput(),
+      output: sink(),
+    });
+
+    expect(value.equals(bytes)).toBe(true);
+  });
+
+  it("stores a container the loader takes behind text that holds a base64 character byte for byte, as before: the import reads a plain value, which no SSH use loads", async () => {
+    const bytes = Buffer.from(`deploy notes\n${opensshEd25519Key()}`, "utf8");
+    const path = writeTemp("notes.txt", bytes);
+
+    const value = await resolveSecretValue({
+      fromFile: path,
+      hasImportFlags: true,
+      input: endedInput(),
+      output: sink(),
+    });
+
+    expect(value.equals(bytes)).toBe(true);
+  });
+
+  it.each(KEYGEN_FIXTURES)("stores core's ssh-keygen fixture %s byte for byte", async (name) => {
+    const path = coreSshFixturePath(name);
+
+    const value = await resolveSecretValue({
+      fromFile: path,
+      hasImportFlags: true,
+      input: endedInput(),
+      output: sink(),
+    });
+
+    expect(value.equals(readFileSync(path))).toBe(true);
+  });
+
+  it("names no --no-decrypt where the command has none", async () => {
+    const path = writeTemp("id_key", opensshArmor(OPENSSH_MAGIC));
+
+    const err = await expectVaultError(
+      () => resolveSecretValue({ fromFile: path, input: endedInput(), output: sink() }),
+      ErrorCode.INVALID_INPUT,
+    );
+
+    expect(err.message).toBe(NOT_LOADED);
+  });
+
+  it("stores a value that names the armor behind other text byte for byte, as before", async () => {
+    const bytes = Buffer.from(`deploy notes\n${opensshArmor(OPENSSH_MAGIC)}`, "utf8");
+    const path = writeTemp("notes.txt", bytes);
+
+    const value = await resolveSecretValue({
+      fromFile: path,
+      hasImportFlags: true,
+      input: endedInput(),
+      output: sink(),
+    });
+
+    expect(value.equals(bytes)).toBe(true);
+  });
+
+  it("an OpenSSH container beside an encrypted PKCS#8 key keeps KEY_BUNDLE_UNSUPPORTED, in front of the loader's check", async () => {
+    const bundle = `${opensshArmor(OPENSSH_MAGIC)}${encryptedPkcs8Ed25519().privateKey}`;
+    const path = writeTemp("bundle.pem", bundle);
+
+    await expectVaultError(
+      () =>
+        resolveSecretValue({
+          fromFile: path,
+          hasImportFlags: true,
+          input: endedInput(),
+          output: sink(),
+        }),
+      ErrorCode.KEY_BUNDLE_UNSUPPORTED,
+    );
+  });
+
+  it("a prompted line that begins with the armor is refused in words that name --from-file, not --no-decrypt", async () => {
+    const input = new PassThrough();
+    const pending = resolveSecretValue({ hasImportFlags: true, input, output: sink() });
+    input.write("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEA\n");
+
+    const err = await expectVaultError(() => pending, ErrorCode.INVALID_INPUT);
+
+    expect(err.message).toBe(NOT_LOADED_AT_PROMPT);
+  });
+
+  it("a prompted line that begins with the armor names no flag where the command has none", async () => {
+    const input = new PassThrough();
+    const pending = resolveSecretValue({ input, output: sink() });
+    input.write("-----BEGIN OPENSSH PRIVATE KEY-----\n");
+
+    const err = await expectVaultError(() => pending, ErrorCode.INVALID_INPUT);
+
+    expect(err.message).toBe(NOT_LOADED);
   });
 });
 

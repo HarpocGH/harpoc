@@ -7,6 +7,7 @@ import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import { makeApiKey, registerAgents } from "./__fixtures__/engine-seams.js";
+import { agent, internals } from "./__fixtures__/render-suite.js";
 
 /**
  * Secret-scoped *configuration* under the per-secret policy layer.
@@ -47,12 +48,6 @@ afterEach(async () => {
   await engine.destroy();
   rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
-
-function agent(id: string, project?: string): CallerContext {
-  const caller: CallerContext = { principal_type: "agent", principal_id: id, interface: "rest" };
-  if (project) caller.project = project;
-  return caller;
-}
 
 const makeSecret = (name: string): Promise<string> => makeApiKey(engine, name, "value");
 
@@ -247,14 +242,14 @@ describe("permission granularity (read→read, endpoint mutations→rotate, inje
       engine.setConnectionConfig(
         "secret://project-scoped",
         { database: { tls_mode: "require" } },
-        agent("any-agent", "api"),
+        agent("any-agent", { project: "api" }),
       ),
     ).resolves.toBeUndefined();
     await expectNotFound(
       engine.setConnectionConfig(
         "secret://project-scoped",
         { database: { tls_mode: "require" } },
-        agent("any-agent", "other"),
+        agent("any-agent", { project: "other" }),
       ),
     );
   });
@@ -413,8 +408,9 @@ describe("denial ordering (nothing happens before the check)", () => {
     // terminate() kills a live downstream child. A denied caller reaching it
     // would have a repeatable DoS against another principal's session, so the
     // check must sit ahead of it — spied directly, not inferred from audit.
-    const registry = (engine as unknown as { mcpRegistry: { terminate: () => Promise<void> } })
-      .mcpRegistry;
+    const registry = internals<{ mcpRegistry: { terminate: () => Promise<void> } }>(
+      engine,
+    ).mcpRegistry;
     const terminate = vi.spyOn(registry, "terminate");
 
     await expectNotFound(engine.setMcpServerConfig("secret://registry", MCP_CONFIG, agent("bob")));

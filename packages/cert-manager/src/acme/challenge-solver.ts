@@ -30,17 +30,25 @@ export class Http01Solver {
        * caller surface into a port-occupancy oracle. Only the caller-supplied
        * port — already known to the caller — appears. */
       const onStartError = (): void => {
-        this.server = null;
+        server.removeListener("close", onClosed);
+        if (this.server === server) this.server = null;
         reject(
           VaultError.certAcmeFailed(`http-01 challenge server failed to start on port ${port}`),
         );
       };
+      const onClosed = (): void => {
+        reject(
+          VaultError.certAcmeFailed("http-01 challenge server was stopped before it listened"),
+        );
+      };
       server.once("error", onStartError);
+      server.once("close", onClosed);
       /* The ACME CA, not this host, must reach this server, so it binds all
        * interfaces (0.0.0.0) — the one deliberate non-loopback bind in this
        * codebase. */
       server.listen(port, "0.0.0.0", () => {
         server.removeListener("error", onStartError);
+        server.removeListener("close", onClosed);
         server.on("error", () => undefined);
         const address = server.address();
         resolve(typeof address === "object" && address !== null ? address.port : port);

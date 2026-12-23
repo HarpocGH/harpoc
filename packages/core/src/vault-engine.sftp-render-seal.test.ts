@@ -228,9 +228,9 @@ describeSsh("a seal under a render", () => {
 
   it("a lock during the handle's own ladder answers VAULT_LOCKED before step 2 writes a row", async () => {
     const calls = installRenderSeam(engine);
-    const at = engine as unknown as {
+    const at = internals<{
       refuseOnBootstrapMark: (...args: unknown[]) => Promise<void>;
-    };
+    }>(engine);
     const original = at.refuseOnBootstrapMark.bind(engine);
     let count = -1;
     vi.spyOn(at, "refuseOnBootstrapMark").mockImplementation(async (...args: unknown[]) => {

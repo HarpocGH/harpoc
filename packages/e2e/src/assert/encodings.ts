@@ -12,6 +12,31 @@ function withUpper(label: string, needle: string): Encoding[] {
   return forms;
 }
 
+function encodedForms(of: string, value: string): Encoding[] {
+  const buf = Buffer.from(value, "utf8");
+  return [
+    ...withUpper(`raw${of}`, value),
+    ...withUpper(`base64${of}`, buf.toString("base64")),
+    ...withUpper(`base64url${of}`, buf.toString("base64url")),
+    { label: `hex${of}`, needle: buf.toString("hex") },
+    { label: `hexUpper${of}`, needle: buf.toString("hex").toUpperCase() },
+    { label: `urlEncoded${of}`, needle: encodeURIComponent(value) },
+  ];
+}
+
+/**
+ * What a writer makes of a value's line ends: CR LF for each LF that no CR precedes (a line-wise
+ * writer on Windows), CR LF for every LF (a text-mode writer there), LF for CR LF.
+ */
+function lineEndForms(of: string, value: string): Encoding[] {
+  if (!value.includes("\n")) return [];
+  return [
+    { label: `raw${of}CrLf`, needle: value.split(/\r?\n/).join("\r\n") },
+    { label: `raw${of}EveryLfAsCrLf`, needle: value.split("\n").join("\r\n") },
+    { label: `raw${of}CrLfAsLf`, needle: value.split("\r\n").join("\n") },
+  ];
+}
+
 /**
  * The shapes a credential can wear on its way out. Sanitization that matches
  * only the raw string is defeated by any of the others. Encodings that
@@ -23,16 +48,22 @@ function withUpper(label: string, needle: string): Encoding[] {
  * on a 3-byte boundary and, unless its byte length is a multiple of 3, ends
  * the run (the product's `needlesFor` shares this limit, so `drift.test.ts`
  * cannot see it) — pinned in `scan.test.ts`.
+ *
+ * A value that holds a line end is also sought in its line-end spellings and,
+ * where it ends with one, without it, in every form above: `.strip()` and a
+ * shell's command substitution drop a final line end, and the encodings of
+ * what is left are other bytes. They stand behind the value's own forms, so a
+ * sighting of the value as stored keeps its label.
  */
 export function encodingsOf(secret: string): Encoding[] {
-  const buf = Buffer.from(secret, "utf8");
+  const end = /\r?\n$/.exec(secret)?.[0] ?? "";
+  const trimmed = secret.slice(0, secret.length - end.length);
   const candidates: Encoding[] = [
-    ...withUpper("raw", secret),
-    ...withUpper("base64", buf.toString("base64")),
-    ...withUpper("base64url", buf.toString("base64url")),
-    { label: "hex", needle: buf.toString("hex") },
-    { label: "hexUpper", needle: buf.toString("hex").toUpperCase() },
-    { label: "urlEncoded", needle: encodeURIComponent(secret) },
+    ...encodedForms("", secret),
+    ...lineEndForms("", secret),
+    ...(end === "" || trimmed === ""
+      ? []
+      : [...encodedForms("NoFinalLineEnd", trimmed), ...lineEndForms("NoFinalLineEnd", trimmed)]),
     // No `jsonEscaped` needle: it reproduced V8's convention only, and `scan`
     // now matches every needle above tolerantly, covering the whole class.
     // A hit through an escape is labelled

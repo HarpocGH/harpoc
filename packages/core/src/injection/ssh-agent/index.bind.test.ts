@@ -73,6 +73,20 @@ describe("EphemeralSshAgent.start — the bind", () => {
     expect(listen).toHaveBeenCalledTimes(1);
   });
 
+  it("a server closed before it listens is refused SSH_AGENT_FAILED (unknown error)", async () => {
+    listen.mockImplementationOnce(function (this: Server) {
+      return this.close();
+    });
+
+    const err = await expectVaultError(
+      () => EphemeralSshAgent.start(KEY_PEM),
+      ErrorCode.SSH_AGENT_FAILED,
+    );
+    expect(err.message).toBe(`${BIND_REFUSAL} (unknown error)`);
+    expect(recordOf(err)).toBeDefined();
+    expect(listen).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     {
       what: "an errno code",

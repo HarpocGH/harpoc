@@ -2,7 +2,7 @@ import { lstatSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import type { Command } from "commander";
 import { VaultError } from "@harpoc/shared";
-import { assertOwnerOnlyDir, assertUnlinkedDir, isHeldPath } from "@harpoc/core";
+import { assertOwnerOnlyDir, assertUnlinkedDir, heldVerdict } from "@harpoc/core";
 import { loadUnlockedEngine, resolveVaultDir } from "../utils/vault-loader.js";
 import { handleError, printJson, printSuccess } from "../utils/output.js";
 
@@ -23,6 +23,12 @@ async function assertBackupTarget(file: string): Promise<string> {
     );
   }
   const target = resolve(file);
+  const win32 = process.platform === "win32";
+  if (win32 && /[. ]$/.test(target)) {
+    throw VaultError.invalidInput(
+      "<file>: a name that ends in a dot or a space, which Windows drops when the file is opened",
+    );
+  }
   let exists: boolean;
   try {
     exists = lstatSync(target, { throwIfNoEntry: false }) !== undefined;
@@ -35,12 +41,16 @@ async function assertBackupTarget(file: string): Promise<string> {
   const parent = dirname(target);
   const dir = directoryOf(parent);
   if (dir === undefined) throw VaultError.invalidInput(`<file>: no such directory: ${parent}`);
-  const win32 = process.platform === "win32";
   if (win32) assertUnlinkedDir(parent, "<file>");
   const real = join(dir, basename(target));
-  const held = await isHeldPath(real);
+  const verdict = await heldVerdict(real);
   if (win32) assertOwnerOnlyDir(dir, "<file>");
-  if (!held) {
+  if (!verdict.held) {
+    if (verdict.unread !== undefined) {
+      throw VaultError.invalidInput(
+        `<file>: the access list of a directory on its path cannot be read (${verdict.unread})`,
+      );
+    }
     throw VaultError.invalidInput(
       "<file>: a directory on its path can be changed by another account",
     );

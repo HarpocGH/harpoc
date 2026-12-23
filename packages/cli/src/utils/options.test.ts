@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
-import { ErrorCode, VaultError } from "@harpoc/shared";
-import { parseIntOption, parsePositiveInteger } from "./options.js";
+import { ErrorCode, MAX_DATE_MILLIS, VaultError } from "@harpoc/shared";
+import { parseExpires, parseIntOption, parsePositiveInteger } from "./options.js";
 
 function refusalOf(run: () => unknown): unknown {
   try {
@@ -93,5 +93,60 @@ describe("parsePositiveInteger", () => {
   it("parses a decimal integer of at least 1", () => {
     expect(parsePositiveInteger("7", "m")).toBe(7);
     expect(parsePositiveInteger("1", "m")).toBe(1);
+  });
+});
+
+describe("parseExpires", () => {
+  // A whole number of minutes before MAX_DATE_MILLIS, so the last minute that fits ends on it.
+  const NOW = 1_700_000_040_000;
+  const LAST = "143971666666";
+  const NEXT = "143971666667";
+  const PAST_THE_LATEST = {
+    code: ErrorCode.INVALID_INPUT,
+    message: "--expires reaches past the latest time a date can hold (275760-09-13)",
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("answers the time that many minutes from now, the last minute a Date holds included", () => {
+    expect(parseExpires("60")).toBe(NOW + 3_600_000);
+    expect(parseExpires(LAST)).toBe(MAX_DATE_MILLIS);
+  });
+
+  it.each([
+    ["the next minute", NEXT],
+    ["144000000000 minutes", "144000000000"],
+    ["a number past every double", "9".repeat(400)],
+  ])("refuses %s, naming the flag", (_label, value) => {
+    const refusal = refusalOf(() => parseExpires(value));
+    expect(refusal).toBeInstanceOf(VaultError);
+    expect(refusal).toMatchObject(PAST_THE_LATEST);
+  });
+
+  it("judges by the clock at the call: a millisecond later the last minute no longer fits", () => {
+    vi.setSystemTime(NOW + 1);
+    expect(refusalOf(() => parseExpires(LAST))).toMatchObject(PAST_THE_LATEST);
+  });
+
+  it("answers the time it judged, by one reading of the clock", () => {
+    vi.spyOn(Date, "now")
+      .mockReturnValueOnce(NOW)
+      .mockReturnValue(NOW + 60_000);
+    expect(parseExpires(LAST)).toBe(MAX_DATE_MILLIS);
+  });
+
+  it("answers no time for no option, and keeps the refusal of a text that is no number of minutes", () => {
+    expect(parseExpires(undefined)).toBeUndefined();
+    expect(refusalOf(() => parseExpires("5abc"))).toMatchObject({
+      code: ErrorCode.INVALID_INPUT,
+      message: "--expires must be a positive number of minutes",
+    });
   });
 });

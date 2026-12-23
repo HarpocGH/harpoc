@@ -20,7 +20,7 @@ import { encrypt } from "./crypto/aes-gcm.js";
 import { VaultEngine } from "./vault-engine.js";
 import { registerAgents, sealAtNextCall, storeOf } from "./__fixtures__/engine-seams.js";
 import { nameIndex } from "./__fixtures__/name-index-stub.js";
-import { quiet } from "./__fixtures__/render-suite.js";
+import { internals, quiet } from "./__fixtures__/render-suite.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -187,7 +187,7 @@ function transplantAcmeBlob(fromSecretId: string, toSecretId: string): void {
 
 /** Replace a stored private key out-of-band, encrypted as the engine encrypts it (test seam — private field). */
 function replaceStoredKey(secretId: string, pem: string): void {
-  const { kek } = engine as unknown as { kek: Uint8Array };
+  const { kek } = internals<{ kek: Uint8Array }>(engine);
   const enc = encrypt(
     kek,
     new Uint8Array(Buffer.from(pem, "utf8")),
@@ -953,7 +953,7 @@ describe("certificate accessors", () => {
   it("getCertificateStatus reports metadata without decrypting", async () => {
     // Every decrypt under a zeroed KEK fails, so a status read that decrypted
     // anything would throw; the private-key read below is the control.
-    (engine as unknown as { kek: Uint8Array }).kek.fill(0);
+    internals<{ kek: Uint8Array }>(engine).kek.fill(0);
 
     const st = engine.getCertificateStatus(secretId);
     expect(st.secret_id).toBe(secretId);

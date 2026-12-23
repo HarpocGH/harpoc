@@ -15,6 +15,7 @@ import type { SecretManager } from "./secrets/secret-manager.js";
 import type { ProxyTarget } from "./vault-engine.js";
 import { VaultEngine } from "./vault-engine.js";
 import { makeSecretWith, registerAgents, storeOf } from "./__fixtures__/engine-seams.js";
+import { agent, internals } from "./__fixtures__/render-suite.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
@@ -55,10 +56,6 @@ afterEach(async () => {
   await engine.destroy();
   rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
-
-function agent(id: string): CallerContext {
-  return { principal_type: "agent", principal_id: id, interface: "rest" };
-}
 
 function grant(secretId: string, principalId: string, permissions: Permission[]): void {
   registerAgents(engine, principalId);
@@ -349,11 +346,9 @@ describe("AMBIGUOUS_HANDLE is concealed for a grantless token caller", () => {
 
   it("findByHandle returns the candidate set the resolver discards", async () => {
     await makeAmbiguous();
-    const manager = (
-      engine as unknown as {
-        secretManager: { findByHandle(h: string): Promise<unknown[]> };
-      }
-    ).secretManager;
+    const manager = internals<{
+      secretManager: { findByHandle(h: string): Promise<unknown[]> };
+    }>(engine).secretManager;
     expect((await manager.findByHandle(H)).length).toBe(2);
     expect((await manager.findByHandle("secret://nope")).length).toBe(0);
   });
@@ -440,7 +435,7 @@ describe("a raw throw at a concealment site leaves as INTERNAL_ERROR", () => {
   ];
 
   function manager(): SecretManager {
-    return (engine as unknown as { secretManager: SecretManager }).secretManager;
+    return internals(engine).secretManager;
   }
 
   function failedRows(eventType: AuditEventType) {

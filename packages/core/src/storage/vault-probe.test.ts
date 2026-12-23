@@ -270,6 +270,45 @@ describe("databaseHoldsVault", () => {
     },
   );
 
+  const win32 = process.platform === "win32";
+
+  // Windows drops the dots and spaces that end a final name at the driver's open; node keeps them.
+  it.runIf(win32).each([
+    ["a dot", "."],
+    ["two dots", ".."],
+    ["a space and a dot", " ."],
+    ["a dot, a space and a dot", ". ."],
+  ])(
+    "a path that ends in %s beside a vault at the name without it: DATABASE_ERROR (EINVAL), as the store refuses it, nothing made (win32)",
+    async (_, end) => {
+      await realVault();
+      const bytes = readFileSync(dbPath);
+      const entries = readdirSync(dir);
+
+      const err = await expectVaultError(
+        () => databaseHoldsVault(`${dbPath}${end}`),
+        ErrorCode.DATABASE_ERROR,
+      );
+
+      expect(err.message).toBe("Database error: Failed to open database (EINVAL)");
+      expect(readFileSync(dbPath).equals(bytes)).toBe(true);
+      expect(readdirSync(dir)).toEqual(entries);
+    },
+  );
+
+  it.skipIf(win32)(
+    "a vault whose final name ends in a dot, nothing at the name without it: true (POSIX, where it is a name)",
+    () => {
+      const made = new SqliteStore(`${dbPath}.`);
+      made.setMeta("vault_id", VAULT_ID);
+      made.close();
+
+      expect(databaseHoldsVault(`${dbPath}.`)).toBe(true);
+      expect(databaseHoldsVault(dbPath)).toBe(false);
+      expect(readdirSync(dir)).toEqual(["probe.vault.db."]);
+    },
+  );
+
   it("a vault made by initVault: true", async () => {
     await realVault();
     expect(databaseHoldsVault(dbPath)).toBe(true);

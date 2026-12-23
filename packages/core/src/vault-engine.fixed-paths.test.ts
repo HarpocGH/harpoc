@@ -21,6 +21,7 @@ import {
   registryOf,
   storeOf,
 } from "./__fixtures__/engine-seams.js";
+import { OK_STEP } from "./injection/__fixtures__/git-suite.js";
 import {
   preferNativeSsh,
   resolveNativeSshClient,
@@ -51,7 +52,17 @@ import type { SecretManager } from "./secrets/secret-manager.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
 import type { SshBootstrapSeam } from "./vault-engine.js";
 import { VaultEngine } from "./vault-engine.js";
-import { API, BOT, bytes, DB, deferred, KEY, quiet, SLOTS } from "./__fixtures__/render-suite.js";
+import {
+  API,
+  BOT,
+  bytes,
+  DB,
+  deferred,
+  internals,
+  KEY,
+  quiet,
+  SLOTS,
+} from "./__fixtures__/render-suite.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -138,7 +149,7 @@ function failAuditInsert(nth: number): void {
 
 /** The live manager's decrypt answers as before, `then` running once it has. */
 function afterDecrypt(then: () => unknown): void {
-  const manager = (engine as unknown as { secretManager: SecretManager }).secretManager;
+  const manager = internals(engine).secretManager;
   const decrypt = manager.getSecretValue.bind(manager);
   vi.spyOn(manager, "getSecretValue").mockImplementation(
     async (...args: Parameters<SecretManager["getSecretValue"]>) => {
@@ -241,7 +252,7 @@ async function storePassword(
 
 /** Replaces the engine's bootstrap seam: the two refusals pass, `run` answers `DONE` unless overridden. */
 function installSeam(overrides: Partial<SshBootstrapSeam> = {}): void {
-  (engine as unknown as { sshBootstrap: SshBootstrapSeam }).sshBootstrap = {
+  internals<{ sshBootstrap: SshBootstrapSeam }>(engine).sshBootstrap = {
     refuseVaultHost: () => undefined,
     refuseOldClient: () => Promise.resolve(),
     run: () => Promise.resolve(DONE),
@@ -254,17 +265,7 @@ function boot(): Promise<unknown> {
 }
 
 function ran(overrides: Partial<SpawnCapturedResult>): SpawnCapturedResult {
-  return {
-    exit_code: 0,
-    stdout: "",
-    stderr: "",
-    timed_out: false,
-    truncated: false,
-    signal: null,
-    spawn_failed: false,
-    redacted: false,
-    ...overrides,
-  };
+  return { ...OK_STEP, ...overrides };
 }
 
 /** The seam reads `seen` with the product's reader, the call's redaction and marks of the test's own. */
@@ -713,7 +714,7 @@ function onDecryptOf(
     onResolved: ((secretId: string) => void) | undefined,
   ) => Promise<Uint8Array>,
 ): void {
-  const manager = (engine as unknown as { secretManager: SecretManager }).secretManager;
+  const manager = internals(engine).secretManager;
   const decrypt = manager.getSecretValue.bind(manager);
   vi.spyOn(manager, "getSecretValue").mockImplementation(
     (target: string, onResolved?: (secretId: string) => void) =>

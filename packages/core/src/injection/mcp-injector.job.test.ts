@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InjectionPolicy, McpAction, McpServerConfig } from "@harpoc/shared";
-import { ErrorCode, vaultText } from "@harpoc/shared";
+import { ErrorCode, MAX_MCP_WRAPPER_FAILURE_CHARS, vaultText } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
+import { capForms, lineCases } from "./__fixtures__/cap-walk.js";
 import {
   MONITOR_WRAPPER,
   NODE,
@@ -37,6 +38,10 @@ const actualIsolation = await vi.importActual<typeof import("./isolation.js")>("
 const jobMock = vi.mocked(wrapInJob);
 const actualJob =
   await vi.importActual<typeof import("./win32-job-wrapper.js")>("./win32-job-wrapper.js");
+
+const WIDE = "Zq7\u20ac\u00fc\u{1f511}9x";
+const LINED = "upper-half\nlower-half";
+const SPACED = "value-with-a-tail \t";
 
 let registry: McpConnectionRegistry;
 let injector: McpInjector;
@@ -409,8 +414,7 @@ process.stderr.write("gpid=" + String(g.pid) + "\\n");
    * payload faking the reserved pair, so the payload CHOOSES it — and the
    * thrown message is served to the model as tool-result text and to a REST
    * client as an error body, a surface no result-shaped redaction sees. The
-   * line must therefore be bounded where it is built and given the crash
-   * row's own treatment (exact-value redaction, then the guard's patterns).
+   * line must therefore be cut from the redacted ring, not redacted once cut.
    */
   it.runIf(process.platform === "win32")(
     "the wrapper-failure line in the message is bounded, exact-redacted and pattern-guarded",
@@ -445,12 +449,9 @@ process.stderr.write("gpid=" + String(g.pid) + "\\n");
       const prefix = "Failed to connect to MCP server 'test-mcp': spawn failed: ";
       expect(err?.code).toBe(ErrorCode.MCP_CONNECT_FAILED);
       expect(err?.message.startsWith(prefix + markerHead)).toBe(true);
-      // Bounded at its one construction site: a line's worth, never 64 KiB.
       expect((err?.message.length ?? 0) - prefix.length).toBeLessThanOrEqual(512);
       expectAbsent(err?.message, SECRET);
       expect(err?.message).not.toContain("PAST-THE-BOUND");
-      // Exact-value redaction, then the guard's pattern pass — the crash row's
-      // treatment, not a third variant of it.
       expect(err?.message).toContain("token:[REDACTED]");
     },
   );
@@ -530,6 +531,115 @@ rl.on("line", (line) => {
       } finally {
         await auditedRegistry.closeAll("test_cleanup");
       }
+    },
+  );
+
+  const FAILED = "Failed to connect to MCP server 'test-mcp': spawn failed: ";
+  const FAKED_HEAD = "harpoc-job: ";
+
+  /** The wrapper stand-in writes `stderr` and ends with the wrapper's reserved code: the connect fails. */
+  function failingAtConnect(stderr: string): void {
+    jobMock.mockImplementation(() =>
+      Promise.resolve({
+        command: NODE,
+        args: ["-e", `process.stderr.write(${JSON.stringify(stderr)}); process.exit(9009)`],
+        mechanism: "job" as const,
+        mode: "keep" as const,
+      }),
+    );
+  }
+
+  /** A server that completes the handshake and writes `stderr` behind the reserved code under its first call. */
+  function failingUnderCall(stderr: string): McpServerConfig {
+    return {
+      ...STDIO_CONFIG,
+      args: [
+        "-e",
+        `
+const readline = require("node:readline");
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  let m; try { m = JSON.parse(line); } catch { return; }
+  if (m.method === "initialize") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: {
+      protocolVersion: m.params.protocolVersion,
+      capabilities: { tools: {} },
+      serverInfo: { name: "harpoc-faked-wrapper-failure", version: "1.0.0" },
+    }}));
+  } else if (m.method === "tools/call") {
+    process.stderr.write(${JSON.stringify(stderr)});
+    process.exit(9009);
+  }
+});
+`,
+      ],
+    };
+  }
+
+  async function failureText(
+    secret: string,
+    config: McpServerConfig,
+    secretId: string,
+  ): Promise<string> {
+    const err = await run(mcpAction("echo"), { secret, config, secretId }).then(
+      () => undefined,
+      (e: unknown) => e as { code: string; message: string },
+    );
+    expect(err?.code).toBe(ErrorCode.MCP_CONNECT_FAILED);
+    return err?.message ?? "";
+  }
+
+  // An exit code above 255 exists on win32 alone, where the job tier is.
+  it
+    .runIf(process.platform === "win32")
+    .each(capForms(WIDE).map((form) => ({ title: form.name, form })))(
+    "the $title form of the value across the wrapper-failure line's cut leaves one whole marker or none, under a call and at the connect",
+    async ({ form }) => {
+      const cut = MAX_MCP_WRAPPER_FAILURE_CHARS;
+      const length = form.text.length;
+      const starts = new Set([cut - 1, cut - Math.floor(length / 2), cut - length + 1]);
+      const walked = lineCases(form, FAKED_HEAD, cut).filter((one) => starts.has(one.start));
+      const wrong: string[] = [];
+      for (const one of walked) {
+        const text = await failureText(
+          WIDE,
+          failingUnderCall(one.line),
+          `call-${String(one.start)}`,
+        );
+        if (text !== FAILED + one.text) wrong.push(`under a call: ${one.label}`);
+      }
+      for (const one of walked) {
+        failingAtConnect(one.line);
+        const text = await failureText(WIDE, STDIO_CONFIG, `connect-${String(one.start)}`);
+        if (text !== FAILED + one.text) wrong.push(`at the connect: ${one.label}`);
+      }
+      expect(walked).toHaveLength(starts.size);
+      expect(wrong).toEqual([]);
+    },
+    60_000,
+  );
+
+  it.runIf(process.platform === "win32")(
+    "a value that holds a line feed, and one that ends in white space at the line's end, leave no part in the error text",
+    async () => {
+      failingAtConnect(`${FAKED_HEAD}failed env=${LINED} after\nsecond line`);
+      const lined = await failureText(LINED, STDIO_CONFIG, "lined");
+      expectAbsent(lined, LINED.slice(0, 5), "the error message");
+      expect(lined).toBe(`${FAILED}${FAKED_HEAD}failed env=[REDACTED] after`);
+
+      failingAtConnect(`${FAKED_HEAD}failed env=${SPACED}`);
+      const spaced = await failureText(SPACED, STDIO_CONFIG, "spaced");
+      expectAbsent(spaced, SPACED.slice(0, 5), "the error message");
+      expect(spaced).toBe(`${FAILED}${FAKED_HEAD}failed env=[REDACTED]`);
+    },
+  );
+
+  it.runIf(process.platform === "win32")(
+    "a wrapper-failure line without the value is its first line, trimmed and cut at 512 characters, byte for byte",
+    async () => {
+      const line = FAKED_HEAD + "x".repeat(700);
+      failingAtConnect(`${line}  \r\nsecond line`);
+      expect(await failureText(SECRET, STDIO_CONFIG, "plain")).toBe(FAILED + line.slice(0, 512));
     },
   );
 });

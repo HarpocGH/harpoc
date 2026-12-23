@@ -1063,6 +1063,101 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
     expectAbsent(JSON.stringify(result), GIT_USERNAME);
     expect(headAtFetch === `ref: refs/heads/${GIT_USERNAME}-main\n`).toBe(true);
   });
+
+  type SeamCall = [string, string[], SpawnCall[2] & { redactFailed?: string[] }];
+  const FULL_LIST = JSON.stringify([`${GIT_USERNAME}:${GIT_TOKEN}`, GIT_TOKEN, GIT_USERNAME]);
+
+  it("the clone's ls-remote, a parse step, hands the seam its parse list and, for a run that fails, the full list; the fetch and the clone hand no second list", async () => {
+    const calls = await cloneWith(`${GIT_USERNAME}:${GIT_TOKEN}`);
+    const [, , listOpts] = calls[0] as SeamCall;
+    const [, , fetchOpts] = calls[1] as SeamCall;
+    const [, , cloneOpts] = calls[2] as SeamCall;
+    expect(
+      JSON.stringify(listOpts.redact) ===
+        JSON.stringify([`${GIT_USERNAME}:${GIT_TOKEN}`, GIT_TOKEN]),
+    ).toBe(true);
+    expect(JSON.stringify(listOpts.redactFailed) === FULL_LIST).toBe(true);
+    expect(JSON.stringify(fetchOpts.redact) === FULL_LIST).toBe(true);
+    expect("redactFailed" in fetchOpts).toBe(false);
+    expect(JSON.stringify(cloneOpts.redact) === FULL_LIST).toBe(true);
+    expect("redactFailed" in cloneOpts).toBe(false);
+  });
+
+  it("every working-tree probe of a push hands the seam no list for a run that succeeds and the full list for one that fails; the network step hands no second list", async () => {
+    const wd = initRepo();
+    relayWithRealProbes();
+    try {
+      await injector.executeWithSecret(
+        {
+          type: "git",
+          operation: "push",
+          repository: "https://8.8.8.8/org/repo.git",
+          working_directory: wd,
+        },
+        new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
+        policy({ command_allowlist: [GIT as string], url_allowlist: ["https://8.8.8.8/*"] }),
+        undefined,
+      );
+      const calls = spawnMock.mock.calls as SeamCall[];
+      expect(
+        calls.map(([, args, opts]) => [
+          gitSubcommand(args),
+          (opts.redact ?? []).length === 0 ? "none" : "list",
+          !("redactFailed" in opts)
+            ? "none"
+            : JSON.stringify(opts.redactFailed) === FULL_LIST
+              ? "list"
+              : "other",
+        ]),
+      ).toEqual([
+        ["rev-parse", "none", "list"],
+        ["config", "none", "list"],
+        ["symbolic-ref", "none", "list"],
+        ["for-each-ref", "none", "list"],
+        ["push", "list", "none"],
+      ]);
+    } finally {
+      rmSync(wd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  it("a failed working-tree probe that the seam returned redacted keeps its flag: the row is sanitized", async () => {
+    const wd = initRepo();
+    spawnMock.mockImplementation((cmd, args, opts) => {
+      const sub = gitSubcommand(args);
+      if (sub === "for-each-ref") {
+        return Promise.resolve({
+          ...OK_STEP,
+          exit_code: 128,
+          stderr: "fatal: [REDACTED]\n",
+          redacted: true,
+        });
+      }
+      return sub === "push" ? Promise.resolve(OK_STEP) : realSpawnCaptured(cmd, args, opts);
+    });
+    const log = vi.fn();
+    const audited = new GitInjector({ log } as unknown as AuditLogger);
+    try {
+      const result = await audited.executeWithSecret(
+        {
+          type: "git",
+          operation: "push",
+          repository: "https://8.8.8.8/org/repo.git",
+          working_directory: wd,
+        },
+        new Uint8Array(Buffer.from(`${GIT_USERNAME}:${GIT_TOKEN}`)),
+        policy({ command_allowlist: [GIT as string], url_allowlist: ["https://8.8.8.8/*"] }),
+        undefined,
+        "secret-1",
+      );
+      expect(result.exit_code).toBe(128);
+      expect(result.stderr).toBe("fatal: [REDACTED]\n");
+      const row = log.mock.calls.at(-1)?.[0] as { detail: Record<string, unknown> };
+      expect(row.detail.sanitized).toBe(true);
+    } finally {
+      rmSync(wd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
 });
 
 // Target control for Git-over-HTTPS must survive past the initially supplied

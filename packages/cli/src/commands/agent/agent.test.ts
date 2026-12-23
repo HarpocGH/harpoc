@@ -524,6 +524,27 @@ describe("harpoc agent group", () => {
       }
     });
 
+    it("--expires past the latest time a date can hold is refused before the vault opens, naming the flag", async () => {
+      await expect(
+        run([
+          "permissions",
+          "bot",
+          "secret://k",
+          "--permissions",
+          "use",
+          "--expires",
+          "144000000000",
+          "--json",
+        ]),
+      ).rejects.toThrow("process.exit");
+      expect(JSON.parse(String(spies.errorSpy.mock.calls[0]?.[0]))).toEqual({
+        error: "INVALID_INPUT",
+        message: "--expires reaches past the latest time a date can hold (275760-09-13)",
+      });
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+      expect(mockEngine.setAgentPermissions).toHaveBeenCalledTimes(0);
+    });
+
     it("refuses an empty --expires instead of writing a grant with no expiry", async () => {
       await expect(
         run(["permissions", "bot", "secret://k", "--permissions", "use", "--expires", ""]),

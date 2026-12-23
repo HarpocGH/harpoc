@@ -14,6 +14,7 @@ import {
   nonReadAuditCount,
   registerAgents,
 } from "./__fixtures__/engine-seams.js";
+import { internals as internalsOf } from "./__fixtures__/render-suite.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -70,10 +71,10 @@ describe("JWT tokens", () => {
   });
 
   it("refuses a signed payload without a principal_type claim (claim-shape check)", async () => {
-    const internals = engine as unknown as {
+    const internals = internalsOf<{
       signJwt(payload: Record<string, unknown>): string;
       vaultId: string;
-    };
+    }>(engine);
     const now = Math.floor(Date.now() / 1000);
     const base = {
       sub: "user-1",
@@ -201,7 +202,7 @@ describe("JWT tokens", () => {
   );
 
   it("refuses a ttlMs of null INVALID_INPUT, where it was read as 0: no token signed, no token.create row, no issued token", async () => {
-    const signJwt = vi.spyOn(engine as unknown as { signJwt(payload: unknown): string }, "signJwt");
+    const signJwt = vi.spyOn(internalsOf<{ signJwt(payload: unknown): string }>(engine), "signJwt");
     const before = nonReadAuditCount(engine);
 
     const err = await expectVaultError(

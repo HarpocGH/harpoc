@@ -169,6 +169,20 @@ describe("CallbackServer", () => {
     await server.stop(); // again — should be safe
   });
 
+  it("a stop() before the server listens refuses the start OAUTH_FLOW_FAILED in fixed words and arms no timer", async () => {
+    const srv = new CallbackServer(0);
+    server = srv;
+    const starting = srv.start("state", 60_000);
+    const refused = expectVaultError(() => starting, ErrorCode.OAUTH_FLOW_FAILED);
+    await srv.stop();
+
+    const err = await refused;
+    expect(err.message).toBe("OAuth flow failed: Callback server was stopped before it listened");
+    expect(err.details).toBeUndefined();
+    expect((srv as unknown as { timeoutId: unknown }).timeoutId).toBeNull();
+    expect(srv.isRunning).toBe(false);
+  });
+
   it("serves success HTML on valid callback", async () => {
     server = new CallbackServer(0);
     const state = "htmltest";

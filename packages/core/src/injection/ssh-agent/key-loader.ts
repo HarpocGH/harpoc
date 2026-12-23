@@ -1,4 +1,4 @@
-import { createPrivateKey, createPublicKey, sign as cryptoSign } from "node:crypto";
+import { createECDH, createPrivateKey, createPublicKey, sign as cryptoSign } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import { VaultError, token, vaultText } from "@harpoc/shared";
 import { ownBytes, withOwnBytes } from "../../crypto/plaintext.js";
@@ -21,14 +21,15 @@ const SSH_AGENT_RSA_SHA2_512 = 4;
 
 interface EcParams {
   curve: string; // SSH curve id, e.g. "nistp256"
+  nodeCurve: string;
   hash: string; // node digest, e.g. "sha256"
   size: number; // coordinate byte length
 }
 
 const EC_BY_JWK_CRV: Record<string, EcParams> = {
-  "P-256": { curve: "nistp256", hash: "sha256", size: 32 },
-  "P-384": { curve: "nistp384", hash: "sha384", size: 48 },
-  "P-521": { curve: "nistp521", hash: "sha512", size: 66 },
+  "P-256": { curve: "nistp256", nodeCurve: "prime256v1", hash: "sha256", size: 32 },
+  "P-384": { curve: "nistp384", nodeCurve: "secp384r1", hash: "sha384", size: 48 },
+  "P-521": { curve: "nistp521", nodeCurve: "secp521r1", hash: "sha512", size: 66 },
 };
 
 const EC_BY_NAMED_CURVE: Record<string, string> = {
@@ -200,8 +201,11 @@ function keyObjectFromOpenssh(pem: string): KeyObject {
 
 /**
  * The private key `r` reads; each private part it copies out of the container goes into `copies`.
- * An ed25519 key's DER carries its seed alone, so the container's public section (`publicBlob`)
- * and the private section's public field are held against the key it builds.
+ * The container's public section (`publicBlob`) and the private section's public copy are held
+ * against the public part the private one gives. An ed25519 key's DER carries its seed alone, so
+ * the key it builds answers that part. An RSA or EC key's JWK carries the container's copy beside
+ * the private part, and a node whose import does not hold the pair builds a key that answers the
+ * copy, so {@link privateJwkFromOpenssh} derives the part itself before the JWK is built.
  */
 function privateKeyFromOpenssh(
   keyType: string,
@@ -226,14 +230,23 @@ function privateKeyFromOpenssh(
     }
     return key;
   }
-  return createPrivateKey({ key: privateJwkFromOpenssh(keyType, r, copies), format: "jwk" });
+  return createPrivateKey({
+    key: privateJwkFromOpenssh(keyType, r, copies, publicBlob),
+    format: "jwk",
+  });
 }
 
-/** The private JWK of the RSA or EC key `r` reads; each private part it copies out of the container goes into `copies`. */
+/**
+ * The private JWK of the RSA or EC key `r` reads, refused where `publicBlob` or the private
+ * section's public copy is not the public part its private part gives; each private part it copies
+ * out of the container goes into `copies`. An RSA key's `e` is held as well as its `n`: a node
+ * that takes a foreign `e` builds a key whose signatures do not verify under the key it offers.
+ */
 function privateJwkFromOpenssh(
   keyType: string,
   r: SshReader,
   copies: Buffer[],
+  publicBlob: Buffer,
 ): Record<string, string> {
   if (keyType === "ssh-rsa") {
     const n = r.readMpint();
@@ -243,10 +256,21 @@ function privateJwkFromOpenssh(
     const p = r.readMpint();
     const q = r.readMpint();
     const dBig = toBig(d);
-    const dp = bigToBuf(dBig % (toBig(p) - 1n));
+    const pBig = toBig(p);
+    const qBig = toBig(q);
+    const dp = bigToBuf(dBig % (pBig - 1n));
     copies.push(dp);
-    const dq = bigToBuf(dBig % (toBig(q) - 1n));
+    const dq = bigToBuf(dBig % (qBig - 1n));
     copies.push(dq);
+    const ed = toBig(e) * dBig;
+    if (
+      pBig * qBig !== toBig(n) ||
+      (ed - 1n) % (pBig - 1n) !== 0n ||
+      (ed - 1n) % (qBig - 1n) !== 0n ||
+      !rsaPublicKeyBlob(e, n).equals(publicBlob)
+    ) {
+      throw VaultError.sshAgentFailed(vaultText`malformed OpenSSH private key`);
+    }
     return {
       kty: "RSA",
       n: b64url(n),
@@ -273,12 +297,17 @@ function privateJwkFromOpenssh(
       );
     }
     const coord = ec.size;
+    const scalar = padScalar(d, coord, copies);
+    const derived = pointOf(ec.nodeCurve, scalar);
+    if (!derived.equals(point) || !ecdsaPublicKeyBlob(curveId, derived).equals(publicBlob)) {
+      throw VaultError.sshAgentFailed(vaultText`malformed OpenSSH private key`);
+    }
     return {
       kty: "EC",
       crv: jwkCrv,
       x: b64url(point.subarray(1, 1 + coord)),
       y: b64url(point.subarray(1 + coord, 1 + 2 * coord)),
-      d: b64url(padScalar(d, coord, copies)),
+      d: b64url(scalar),
     };
   }
 
@@ -365,6 +394,13 @@ function fromB64url(s: string): Buffer {
 function leftPad(buf: Buffer, len: number): Buffer {
   if (buf.length >= len) return buf.subarray(buf.length - len);
   return Buffer.concat([Buffer.alloc(len - buf.length), buf]);
+}
+
+/** The uncompressed point (0x04 ‖ x ‖ y) of `scalar` on the curve node names `curve`. */
+function pointOf(curve: string, scalar: Buffer): Buffer {
+  const ecdh = createECDH(curve);
+  ecdh.setPrivateKey(scalar);
+  return ecdh.getPublicKey();
 }
 
 /** `scalar` at `len` bytes: a view where it is that long, else a padded copy of its own, put into `copies`. */

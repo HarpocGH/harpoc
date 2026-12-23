@@ -5,6 +5,7 @@ import { decodeJwtClaims } from "../auth/jwt-claims";
 import { getToken } from "../auth/token-store";
 import { TokenStatusChip } from "../components/token-status-chip";
 import { useAsync } from "../hooks";
+import { timeText } from "../time";
 
 const MINUTE = 60_000;
 const HOUR = 3_600_000;
@@ -14,8 +15,6 @@ const STATUS_FILTERS: IssuedTokenStatusFilter[] = ["active", "expired", "revoked
 
 const SELF_REVOKE_WARNING =
   "This is the token this session is using — revoking it signs you out. Revoke anyway?";
-
-const timestamp = (value: number): string => new Date(value).toISOString();
 
 /** An absent OR empty secret-name pattern list is the unrestricted claim. */
 const patterns = (values: string[] | null): string =>
@@ -154,11 +153,11 @@ export function TokensPage({ api }: { api: ApiClient }) {
                   <td>{t.project ?? "-"}</td>
                   <td>{patterns(t.secrets)}</td>
                   <td>{t.label ?? "-"}</td>
-                  <td>{timestamp(t.issued_at)}</td>
+                  <td>{timeText(t.issued_at)}</td>
                   <td>
                     <span
                       class="countdown"
-                      title={timestamp(t.expires_at)}
+                      title={timeText(t.expires_at)}
                       data-tone={remaining > 0 && remaining < HOUR ? "warn" : undefined}
                     >
                       {countdown(t.expires_at, now)}

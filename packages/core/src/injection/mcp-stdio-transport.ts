@@ -1,11 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import type { JSONRPCMessage, Transport } from "@modelcontextprotocol/client";
-import {
-  MAX_MCP_STDERR_BYTES,
-  MAX_MCP_STDOUT_BUFFER_BYTES,
-  MAX_MCP_WRAPPER_FAILURE_CHARS,
-  VaultError,
-} from "@harpoc/shared";
+import { MAX_MCP_STDERR_BYTES, MAX_MCP_STDOUT_BUFFER_BYTES, VaultError } from "@harpoc/shared";
 import { CappedOutput } from "./capped-output.js";
 import type { TreeKillMechanism } from "./win32-job-wrapper.js";
 import { isJobWrapperFailure } from "./win32-job-wrapper.js";
@@ -15,11 +10,12 @@ export interface ChildExitInfo {
   code: number | null;
   signal: string | null;
   /**
-   * The wrapper's own failure line: the reserved exit code plus
-   * the `harpoc-job: ` marker under the job tier — the server never started.
-   * `code` and `signal` are null then, as for a Node-level spawn failure.
+   * The wrapper's own failure: the reserved exit code plus the `harpoc-job: `
+   * marker under the job tier — the server never started. `code` and `signal`
+   * are null then, as for a Node-level spawn failure. A flag and no text: the
+   * line stays in `stderrTail`, since the transport holds no value to redact it of.
    */
-  wrapper_failure?: string;
+  wrapper_failure?: true;
 }
 
 export interface StdioChildParams {
@@ -40,6 +36,11 @@ export interface StdioChildParams {
    * the server exits, on its own or under close(). Off POSIX the job does it.
    */
   strictTreeExit?: boolean;
+  /**
+   * The bytes the stderr ring keeps behind its cap for the redaction of the tail: the
+   * transport does not hold the credential, so the caller measures them (`redactionReach`).
+   */
+  stderrSlack?: number;
 }
 
 /** Grace period between shutdown escalation steps (stdin end → SIGTERM → SIGKILL). */
@@ -76,7 +77,7 @@ export class StdioChildTransport implements Transport {
   onmessage?: (message: JSONRPCMessage) => void;
 
   exitInfo: ChildExitInfo | null = null;
-  readonly stderrTail = new CappedOutput(MAX_MCP_STDERR_BYTES);
+  readonly stderrTail: CappedOutput;
 
   private child: ChildProcess | null = null;
   private serializeMessage: McpStdioModule["serializeMessage"] | null = null;
@@ -86,7 +87,9 @@ export class StdioChildTransport implements Transport {
   private stdoutBuffer: Buffer = Buffer.alloc(0);
   private framingFailed = false;
 
-  constructor(private readonly params: StdioChildParams) {}
+  constructor(private readonly params: StdioChildParams) {
+    this.stderrTail = new CappedOutput(MAX_MCP_STDERR_BYTES, params.stderrSlack ?? 0);
+  }
 
   get pid(): number | undefined {
     return this.child?.pid;
@@ -154,17 +157,10 @@ export class StdioChildTransport implements Transport {
       }
 
       child.on("close", (code, signal) => {
-        const stderrHead = this.stderrTail.toString();
         const wrapperFailed =
-          this.params.treeKill === "job" && isJobWrapperFailure(code, stderrHead);
+          this.params.treeKill === "job" && isJobWrapperFailure(code, this.stderrTail.toString());
         this.exitInfo = wrapperFailed
-          ? {
-              code: null,
-              signal: null,
-              wrapper_failure: (stderrHead.split(/\r?\n/, 1)[0] ?? stderrHead)
-                .trim()
-                .slice(0, MAX_MCP_WRAPPER_FAILURE_CHARS),
-            }
+          ? { code: null, signal: null, wrapper_failure: true }
           : { code, signal };
         this.child = null;
         this.stdoutBuffer = Buffer.alloc(0);

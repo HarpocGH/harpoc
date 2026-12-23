@@ -11,6 +11,7 @@ import {
   preferNativeSsh,
   resolveNativeSshClient,
 } from "./injection/__fixtures__/native-ssh-client.js";
+import { OK_STEP } from "./injection/__fixtures__/git-suite.js";
 import { isAlive, untilWritten } from "./injection/__fixtures__/spawn-children.js";
 import { B0, BLOCK, BOOT } from "./injection/__fixtures__/ssh-public-keys.js";
 import { resolveSupportedGit } from "./injection/__fixtures__/supported-git.js";
@@ -66,16 +67,11 @@ const GONE_TIMEOUT_MS = 15_000;
 const HANDLE = "secret://k";
 
 const KILLED: SpawnCapturedResult = {
+  ...OK_STEP,
   exit_code: null,
-  stdout: "",
-  stderr: "",
   timed_out: true,
-  truncated: false,
   signal: "SIGKILL",
-  spawn_failed: false,
-  redacted: false,
 };
-const EXITED: SpawnCapturedResult = { ...KILLED, exit_code: 0, timed_out: false, signal: null };
 
 interface EngineInternals {
   sshBootstrap: SshBootstrapSeam;
@@ -302,7 +298,7 @@ describe("a wipe under a use with a child", () => {
           entered.resolve(undefined);
           await Promise.race([untilAborted(opts.signal), gate.promise]);
         }
-        return opts.signal?.aborted ? KILLED : EXITED;
+        return opts.signal?.aborted ? KILLED : OK_STEP;
       });
       const action = await gitUse();
       pending = quiet(engine.useSecret(HANDLE, action));

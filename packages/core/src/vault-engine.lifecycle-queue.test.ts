@@ -10,7 +10,7 @@ import {
   SecretType,
   VaultState,
 } from "@harpoc/shared";
-import { allZero, expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectVaultError, watchUnhandled } from "@harpoc/test-utils";
 import type { AuditLogger } from "./audit/audit-logger.js";
 import { SessionManager } from "./session/session-manager.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
@@ -283,8 +283,7 @@ describe("a closeAll that rejects still wipes", () => {
     await open();
     const keys = liveKeys(engine);
     vi.spyOn(registryOf(engine), "closeAll").mockRejectedValue(new Error("closeAll failed"));
-    const unhandled = vi.fn();
-    process.on("unhandledRejection", unhandled);
+    const watched = watchUnhandled();
     try {
       vi.setSystemTime(Date.now() + DEFAULT_SESSION_TTL_MS + 1);
 
@@ -295,9 +294,10 @@ describe("a closeAll that rejects still wipes", () => {
       expect(storeOf(engine)).toBeNull();
       vi.useRealTimers();
       await flushed();
-      expect(unhandled).toHaveBeenCalledTimes(0);
+      expect(watched.rejections.length).toBe(0);
+      expect(watched.exceptions.length).toBe(0);
     } finally {
-      process.off("unhandledRejection", unhandled);
+      watched.stop();
     }
   });
 });

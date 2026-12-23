@@ -6,25 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SftpAction } from "@harpoc/shared";
 import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
+import { OK_STEP } from "./injection/__fixtures__/git-suite.js";
 import { spawnCaptured } from "./injection/spawn-captured.js";
-import type { SpawnCapturedResult } from "./injection/spawn-captured.js";
 import { VaultEngine } from "./vault-engine.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
 );
 vi.mock("./injection/spawn-captured.js", () => ({ spawnCaptured: vi.fn() }));
-
-const OK_RESULT: SpawnCapturedResult = {
-  exit_code: 0,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
 
 const KEY_PEM = generateKeyPairSync("rsa", {
   modulusLength: 2048,
@@ -54,7 +43,7 @@ beforeEach(async () => {
   savedPath = process.env.PATH;
   process.env.PATH = binDir + delimiter + (savedPath ?? "");
   spawnMock.mockReset();
-  spawnMock.mockResolvedValue(OK_RESULT);
+  spawnMock.mockResolvedValue(OK_STEP);
   engine = new VaultEngine({
     dbPath: join(tempDir, "vault", "test.vault.db"),
     sessionPath: join(tempDir, "session", "session.json"),

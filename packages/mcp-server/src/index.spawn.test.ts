@@ -26,6 +26,8 @@ import {
   envProxySkipReason,
   expectAbsent,
   FORBIDDEN_MODULE_MARKER,
+  modulePreludeImportUrl,
+  nodeVersionImportUrl,
   probeEnvProxy,
   resolveTripwireImportUrl,
   startProxyRecorder,
@@ -34,7 +36,7 @@ import {
 import type { ProxyRecorder } from "@harpoc/test-utils";
 
 /**
- * `harpoc-mcp`'s own `--allow-tokenless` conflict checks (`index.ts`: a
+ * `harpoc-mcp`'s own `--allow-tokenless` conflict checks (`main.ts`: a
  * supplied token — `--token-file` or ambient `HARPOC_TOKEN` — is refused, and
  * so is `--http`, which has no tokenless mode) driven on the built binary:
  * the documented message and exit 1 before any vault is opened.
@@ -52,6 +54,13 @@ const MARKER = "zq-foreign-text-marker";
 const CORE_ENTRY = pathToFileURL(
   realpathSync(
     resolve(dirname(MCP_ENTRY), "..", "node_modules", "@harpoc", "core", "dist", "index.js"),
+  ),
+).href;
+
+/** Shared's entry as the binary resolves it, the same way. */
+const SHARED_ENTRY = pathToFileURL(
+  realpathSync(
+    resolve(dirname(MCP_ENTRY), "..", "node_modules", "@harpoc", "shared", "dist", "index.js"),
   ),
 ).href;
 
@@ -602,6 +611,21 @@ describe("harpoc-mcp's failed start and last resort (spawned binary)", () => {
     30_000,
   );
 
+  it("a VaultError's message prints on the last resort's one line", async () => {
+    const result = await runWithPreload(
+      `import { VaultError } from ${JSON.stringify(SHARED_ENTRY)};\n` +
+        "VaultEngine.prototype.loadSession = function () {\n" +
+        '  setTimeout(() => { Promise.reject(new VaultError("INTERNAL_ERROR", "a fixed text")); }, 0);\n' +
+        "  return new Promise(() => {});\n" +
+        "};\n",
+    );
+    expect({ code: result.code, failures: failureLines(result.stderr) }).toEqual({
+      code: 1,
+      failures: ["Fatal: a fixed text"],
+    });
+    expect(result.stdout).toBe("");
+  }, 30_000);
+
   it("a stop during the load of a locked vault exits 0 in silence", async () => {
     const result = await runWithPreload(
       "const load = VaultEngine.prototype.loadSession;\n" +
@@ -634,6 +658,123 @@ describe("harpoc-mcp's failed start and last resort (spawned binary)", () => {
       failures: [],
     });
     expect(result.stdout).toBe("");
+  }, 30_000);
+});
+
+/**
+ * Each node outside the range is the running one under a preload; a real one runs in ci.yml's
+ * `below-floor` job. The binary loads twice: its own graph, then the engine's, which the bridge
+ * never asks for — so the node that cannot load undici refuses a vault and still bridges.
+ */
+describe("harpoc-mcp and the node range (spawned binary)", () => {
+  const NEED = "Harpoc needs Node.js 22.19 or later on the 22 line, or 24 or later";
+  const LOCKED = "Error: Vault is locked. Run `harpoc unlock` first.\n";
+
+  function runUnder(preload: string | null, args: string[]): Promise<McpResult> {
+    return spawnMcp(
+      args,
+      childEnv({ HARPOC_SESSION_KEYSTORE: "off", HOME: vaultDir, USERPROFILE: vaultDir }),
+      vaultDir,
+      preload === null ? [] : ["--import", preload],
+    );
+  }
+
+  it("a node outside the range on which the engine does not load: the refusal alone, exit 1", async () => {
+    const result = await runUnder(nodeVersionImportUrl("22.14.0", { withoutZstd: true }), [
+      "--vault-dir",
+      vaultDir,
+    ]);
+    expect(result).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: `Error: ${NEED}; it does not load on v22.14.0\n`,
+    });
+    expect(readdirSync(vaultDir)).toEqual([]);
+  }, 30_000);
+
+  it("a node outside the range on which the engine loads: the warning on standard error, then the start", async () => {
+    expect(await runUnder(nodeVersionImportUrl("22.18.0"), ["--vault-dir", vaultDir])).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: `Warning: ${NEED}; it runs on v22.18.0 unsupported\n${LOCKED}`,
+    });
+  }, 30_000);
+
+  it("the bridge on the node the engine does not load on: the warning, then its banner", async () => {
+    const tokenFile = join(vaultDir, "token");
+    writeFileSync(tokenFile, BRIDGE_FILE_TOKEN);
+    expect(
+      await runUnder(nodeVersionImportUrl("22.14.0", { withoutZstd: true }), [
+        "--url",
+        "http://127.0.0.1:1",
+        "--token-file",
+        tokenFile,
+      ]),
+    ).toEqual({
+      code: 0,
+      stdout: "",
+      stderr:
+        `Warning: ${NEED}; it runs on v22.14.0 unsupported\n` +
+        "Harpoc MCP bridge → http://127.0.0.1:1 (stdio)\n",
+    });
+  }, 30_000);
+
+  it("the running node: the locked line alone on standard error", async () => {
+    expect(await runUnder(null, ["--vault-dir", vaultDir])).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: LOCKED,
+    });
+  }, 30_000);
+
+  it.each([
+    {
+      label: "a module of its own graph that throws",
+      module: "/mcp-server/dist/bridge.js",
+      prelude: `throw new Error(${JSON.stringify(MARKER)});`,
+      line: "Fatal: the program could not be loaded\n",
+    },
+    {
+      label: "a rejection nobody handles as it loads",
+      module: "/mcp-server/dist/bridge.js",
+      prelude: `Promise.reject(new Error(${JSON.stringify(MARKER)}));\nawait new Promise(() => {});`,
+      line: "Fatal: the process failed unexpectedly\n",
+    },
+    {
+      label: "a module of the engine that throws",
+      module: "/core/dist/index.js",
+      prelude: `throw new Error(${JSON.stringify(MARKER)});`,
+      line: "Fatal: the start failed unexpectedly\n",
+    },
+  ])(
+    "in the range, $label: one fixed line, exit 1",
+    async ({ module, prelude, line }) => {
+      const result = await runUnder(modulePreludeImportUrl(module, prelude), [
+        "--vault-dir",
+        vaultDir,
+      ]);
+      expectAbsent(result.stderr, MARKER, "stderr");
+      expect(result).toEqual({ code: 1, stdout: "", stderr: line });
+    },
+    30_000,
+  );
+
+  it("in the range, a load of its own graph that never settles: nothing printed, exit 1", async () => {
+    expect(
+      await runUnder(
+        modulePreludeImportUrl("/mcp-server/dist/bridge.js", "await new Promise(() => {});"),
+        ["--vault-dir", vaultDir],
+      ),
+    ).toEqual({ code: 1, stdout: "", stderr: "" });
+  }, 30_000);
+
+  it("in the range, a load of the engine that never settles: nothing printed, exit 1", async () => {
+    expect(
+      await runUnder(
+        modulePreludeImportUrl("/core/dist/index.js", "await new Promise(() => {});"),
+        ["--vault-dir", vaultDir],
+      ),
+    ).toEqual({ code: 1, stdout: "", stderr: "" });
   }, 30_000);
 });
 

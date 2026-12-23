@@ -15,11 +15,12 @@
 // there) and the HARPOC_BENCH_RESULTS_DIR precedent. No code assumes the docs
 // repository sits beside this one.
 //
-// The generator REFUSES to emit from a compromised record set: a dirty
-// run, an outcome that diverged from its pre-registration, an expectation that
-// never ran, or a record that fits no table. Each refusal has an opt-out flag,
-// and using one stamps the caveat into the provenance block so it travels with
-// the artifact instead of living in someone's memory.
+// The generator REFUSES to emit from a compromised record set: a record that
+// names no clean commit, an outcome that diverged from its pre-registration, an
+// expectation that never ran, records of several commits, or a record that fits
+// no table or stands twice. Each has an opt-out flag but a record that fits no
+// table or stands twice, and using one stamps the caveat into the provenance
+// block so it travels with the artifact instead of living in someone's memory.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";

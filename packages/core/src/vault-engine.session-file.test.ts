@@ -21,7 +21,7 @@ import {
   SESSION_CLEANUP_INTERVAL_MS,
   VaultState,
 } from "@harpoc/shared";
-import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectAbsent, expectVaultError, watchUnhandled } from "@harpoc/test-utils";
 import { NoneSessionKeyProtector } from "./session/session-key-protector.js";
 import { SessionManager } from "./session/session-manager.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
@@ -37,7 +37,7 @@ import {
   seedLiveStdioEntry,
   useSessionManager,
 } from "./__fixtures__/engine-seams.js";
-import { deferred } from "./__fixtures__/render-suite.js";
+import { deferred, internals } from "./__fixtures__/render-suite.js";
 import { ioError, storedForm } from "./__fixtures__/files.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
@@ -188,10 +188,13 @@ const UNREADABLE = (code: string): string =>
 const FILE_LINKED =
   "the session file has more than one link: unlinked without its overwrite; another link keeps its bytes";
 
+const COPY_LINK_STAYS =
+  "a temporary copy of the session file has more than one link and could not be unlinked: it was not overwritten, and its bytes stay beside the session file";
+
 const SKIPPING = (code: string): string =>
   `skipping the session check: the session file could not be read (${code})`;
 
-const OVER_BOUND = "the session file is over 64 KiB: not read, kept";
+const OVER_BOUND = "the session file is over 64 KiB: not read";
 
 /** A vault a setup engine created and locked, and a file-mode engine unlocked on it from the password. */
 async function unlockedFromPassword(): Promise<VaultEngine> {
@@ -205,7 +208,7 @@ async function unlockedFromPassword(): Promise<VaultEngine> {
 
 /** The lifecycle queue's tail (test seam — private field): settles once every turn queued so far has. */
 function queueDrained(engine: VaultEngine): Promise<void> {
-  return (engine as unknown as { lifecycle: Promise<void> }).lifecycle;
+  return internals<{ lifecycle: Promise<void> }>(engine).lifecycle;
 }
 
 const flushed = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
@@ -228,11 +231,11 @@ function lockRowsOf(sessionId: string): number {
 }
 
 const sessionIdOf = (engine: VaultEngine): string =>
-  (engine as unknown as { sessionId: string }).sessionId;
+  internals<{ sessionId: string }>(engine).sessionId;
 
 /** Settles once the engine's session slide in flight, if any, has (test seam — private method). */
 const slideSettled = (engine: VaultEngine): Promise<void> =>
-  (engine as unknown as { settleSessionSlide(): Promise<void> }).settleSessionSlide();
+  internals<{ settleSessionSlide(): Promise<void> }>(engine).settleSessionSlide();
 
 /** Another process's slide of the session file, to the clock's now plus the default TTL; answers the file's bytes. */
 async function slideElsewhere(): Promise<Buffer> {
@@ -362,19 +365,19 @@ describe("a file-mode engine at its own expiry (fake timers)", () => {
     vi.setSystemTime(Date.now() + DEFAULT_SESSION_TTL_MS + 1);
     failSessionUnlink("EPERM");
     const attempts = unlinkAttemptsAtSessionPath();
-    const unhandled = vi.fn();
-    process.on("unhandledRejection", unhandled);
+    const watched = watchUnhandled();
     try {
       await sealAtNextCall(engine);
       await engine.destroy();
       await vi.waitFor(() => expect(unlinkAttemptsAtSessionPath() - attempts).toBe(5));
       await flushed();
 
-      expect(unhandled).toHaveBeenCalledTimes(0);
+      expect(watched.rejections.length).toBe(0);
+      expect(watched.exceptions.length).toBe(0);
       expect(told).toEqual([EXPIRED_WARNING("EPERM")]);
       expect(existsSync(sessionPath)).toBe(true);
     } finally {
-      process.off("unhandledRejection", unhandled);
+      watched.stop();
     }
   });
 
@@ -581,7 +584,7 @@ describe("a failed install whose own erase fails", () => {
 
   /** The engine's next session write runs and then rejects, the file renamed into place. */
   function rejectAfterRename(engine: VaultEngine): void {
-    const manager = (engine as unknown as { sessionManager: SessionManager }).sessionManager;
+    const manager = internals<{ sessionManager: SessionManager }>(engine).sessionManager;
     const write = manager.writeSession.bind(manager);
     vi.spyOn(manager, "writeSession").mockImplementationOnce(async (session) => {
       await write(session);
@@ -659,20 +662,20 @@ describe("a failed install whose own erase fails", () => {
     async ({ open, code, text }) => {
       const { engine, run } = await open();
       failSessionUnlink("EPERM");
-      const unhandled = vi.fn();
-      process.on("unhandledRejection", unhandled);
+      const watched = watchUnhandled();
       try {
         const err = await expectVaultError(run, code);
         await flushed();
 
         if (text !== undefined) expect(err.message).toBe(text);
-        expect(unhandled).toHaveBeenCalledTimes(0);
+        expect(watched.rejections.length).toBe(0);
+        expect(watched.exceptions.length).toBe(0);
         expect(told).toEqual([ERASE_WARNING("EPERM")]);
         expect(engine.getState()).toBe(VaultState.SEALED);
-        expect(await engineWith().loadSession()).toBe(false);
       } finally {
-        process.off("unhandledRejection", unhandled);
+        watched.stop();
       }
+      expect(await engineWith().loadSession()).toBe(false);
     },
   );
 });
@@ -710,7 +713,7 @@ async function memoryEngineBesideFile(): Promise<VaultEngine> {
  */
 async function memoryTicks(engine: VaultEngine, count: number): Promise<number> {
   const tick = vi.spyOn(
-    engine as unknown as { eraseExpiredSessionOnTick(): Promise<void> },
+    internals<{ eraseExpiredSessionOnTick(): Promise<void> }>(engine),
     "eraseExpiredSessionOnTick",
   );
   try {
@@ -786,7 +789,7 @@ describe("a memory-mode engine's tick (fake timers)", () => {
 
   it("(d) a session lock it cannot take (a directory it may not write): the manager's line told once in five ticks, the file as it was, the engine serving; once the lock is free the file goes at the next tick, and a later failure tells again", async () => {
     const daemon = await memoryEngineBesideFile();
-    const seam = daemon as unknown as { tellSessionFileWarning(warning: Error): void };
+    const seam = internals<{ tellSessionFileWarning(warning: Error): void }>(daemon);
     useSessionManager(
       daemon,
       new SessionManager(sessionPath, {
@@ -863,6 +866,28 @@ describe("a memory-mode engine's tick (fake timers)", () => {
     expect(told).toEqual([UNREADABLE("EACCES"), FILE_LINKED, UNREADABLE("EACCES")]);
   });
 
+  it("(d) a line first met inside a run of failing ticks is told: after a tick that may neither overwrite nor unlink the file, five more beside a copy of two links whose unlink fails tell that copy's line, each line once", async () => {
+    const daemon = await memoryEngineBesideFile();
+    const stored = readFileSync(sessionPath);
+    vi.setSystemTime(Date.now() + MAX_SESSION_TTL_MS + 1);
+    refuseSessionFile("EACCES");
+    const oneAttempt = [OVERWRITE_WARNING("EACCES"), EXPIRED_WARNING("EACCES")];
+    await memoryTicks(daemon, 1);
+    expect(told).toEqual(oneAttempt);
+
+    const copy = join(tempDir, ".session.json.tmp.4711.1");
+    writeFileSync(copy, stored);
+    linkSync(copy, join(tempDir, "copy-link"));
+    vi.mocked(unlinkSync).mockImplementation((path) => {
+      if (path === sessionPath || path === copy) throw ioError("EACCES");
+      actualFs.unlinkSync(path);
+    });
+    expect(await memoryTicks(daemon, 5)).toBe(5);
+
+    expect(told).toEqual([...oneAttempt, COPY_LINK_STAYS]);
+    expect(readFileSync(copy).equals(stored)).toBe(true);
+  });
+
   it("(e) after lock() the tick runs on: an expired file planted after the lock goes at the next tick, a live one stays byte-identical", async () => {
     const daemon = await memoryEngineBesideFile();
     const live = readFileSync(sessionPath);
@@ -898,7 +923,7 @@ describe("a memory-mode engine's tick (fake timers)", () => {
 
   it("(e) after destroy() a further 60 s of timers call the session manager not at all", async () => {
     const daemon = await memoryEngineBesideFile();
-    const manager = (daemon as unknown as { sessionManager: SessionManager }).sessionManager;
+    const manager = internals<{ sessionManager: SessionManager }>(daemon).sessionManager;
     const touched: (string | symbol)[] = [];
     useSessionManager(
       daemon,
@@ -921,7 +946,7 @@ describe("a memory-mode engine's tick (fake timers)", () => {
 
   it("(f) one erase at a time: the ticks while an erase runs start none", async () => {
     const daemon = await memoryEngineBesideFile();
-    const manager = (daemon as unknown as { sessionManager: SessionManager }).sessionManager;
+    const manager = internals<{ sessionManager: SessionManager }>(daemon).sessionManager;
     const gate = deferred<undefined>();
     const erase = vi.spyOn(manager, "eraseSessionIf").mockImplementation(async () => {
       await gate.promise;

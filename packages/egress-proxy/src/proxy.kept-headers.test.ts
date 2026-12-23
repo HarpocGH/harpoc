@@ -62,7 +62,7 @@ const RATE_HEADERS = { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": KEP
 const KEPT = { ...RATE_HEADERS, "x-echo": `Bearer ${MARKER}` };
 /** A credential that holds `, `: an upstream can echo it split across two field lines, neither of which holds it. */
 const COMMA_VALUE = "pa55, w0rd-kept-xyz";
-/** Two field lines of one name joined, which the relay never redacts as one value. */
+/** Two field lines of one name joined: the relay's pass over the join finds no needle and leaves them apart, the pick's keeps it. */
 const JOINED_SCOPE = "core, search";
 /** A held answer's fields: the credential echoed in a named header, and a named field its `Connection` lists, which the relay drops. */
 const HELD_FIELDS = {
@@ -293,7 +293,7 @@ describe("a brokered answer's named headers reach the lease's outcome as the cli
     expect(reply.headers["x-ratelimit-scope"]).toBe(JOINED_SCOPE);
   });
 
-  it("a credential holding `, ` that the upstream echoes split across two field lines of a named header is kept redacted: the joined value passes the redactor again", async () => {
+  it("a credential holding `, ` that the upstream echoes split across two field lines of a named header reaches the client as one redacted line and is kept redacted, its row sanitized", async () => {
     const { lease, completed } = leaseWith(["x-echo"], COMMA_VALUE);
     upstream.script((req, res) => {
       res.writeHead(200, {
@@ -303,20 +303,26 @@ describe("a brokered answer's named headers reach the lease's outcome as the cli
       res.end("ok");
     });
 
-    await viaPath();
+    const reply = await viaPath();
     await inTime(completed, "the lease was not completed");
 
     expectAbsent(keptOf(lease)?.["x-echo"], COMMA_VALUE, "the kept x-echo");
+    expectAbsent(reply.headers["x-echo"], COMMA_VALUE, "the client's x-echo");
     expect(upstream.seen[0]?.headers.authorization).toBe(`Bearer ${COMMA_VALUE}`);
+    expect(reply.raw.split("\n").filter((line) => line.startsWith("x-echo:"))).toEqual([
+      `x-echo: Bearer ${MARKER}`,
+    ]);
     expect(outcomes(lease)).toEqual([
-      { status: 200, sanitized: false, headers: { "x-echo": `Bearer ${MARKER}` } },
+      { status: 200, sanitized: true, headers: { "x-echo": `Bearer ${MARKER}` } },
     ]);
   });
 
   it("a pick whose second redaction throws keeps nothing: the lease completes with the answer the client got, onServed hears it, onError hears nothing", async () => {
     const { lease, completed } = leaseWith(ENTRIES);
+    // The relay redacts the lines' join first: the pick's pass over it is the second.
+    let joins = 0;
     vi.mocked(redactBytes).mockImplementation((input, values) => {
-      if (Buffer.from(input).toString("latin1") === JOINED_SCOPE) {
+      if (Buffer.from(input).toString("latin1") === JOINED_SCOPE && (joins += 1) === 2) {
         throw new Error("planted second-pass fault");
       }
       return realRedact.redactBytes(input, values);
@@ -329,6 +335,7 @@ describe("a brokered answer's named headers reach the lease's outcome as the cli
 
     expect(reply.status).toBe(200);
     expect(reply.body).toBe("ok");
+    expect(joins).toBe(2);
     const [outcome] = outcomes(lease);
     expect(outcomes(lease)).toEqual([{ status: 200, sanitized: true }]);
     expect("headers" in (outcome as object)).toBe(false);

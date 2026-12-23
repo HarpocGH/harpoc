@@ -158,7 +158,7 @@ export interface EgressProxy {
   listenTcp(port: number, host: string): Promise<{ port: number }>;
   /** Listen on a Unix socket (`<runtime-dir>/<consumer>/proxy.sock`), mode 0660, no row of its own; refused on Windows and on a closed proxy — before the ladder, before the bind and again after it (no file). */
   listenSocket(path: string): Promise<void>;
-  /** Listen on a consumer's trusted Unix socket (`<runtime-dir>/<consumer>/proxy-trusted.sock`), mode 0660, then one `server.start` row naming the consumer; a request or a CONNECT outside a tunnel without `Proxy-Authorization` is served as `consumer`, limited to the `secrets` patterns. Refused on Windows, for an empty `secrets` and on a closed proxy — before the ladder, before the bind and again after it, before the row (no file, no row); a `close()` at the listening tick leaves the call unsettled, one after the start row leaves the row and resolves the call, the file removed either way. */
+  /** Listen on a consumer's trusted Unix socket (`<runtime-dir>/<consumer>/proxy-trusted.sock`), mode 0660, then one `server.start` row naming the consumer; a request or a CONNECT outside a tunnel without `Proxy-Authorization` is served as `consumer`, limited to the `secrets` patterns. Refused on Windows, for an empty `secrets` and on a closed proxy — before the ladder, before the bind and again after it, before the row (no file, no row); a `close()` before the listening tick refuses the call as closed; one after the start row leaves the row and resolves the call, the file removed either way. */
   listenTrustedSocket(path: string, consumer: string, secrets: readonly string[]): Promise<void>;
   /** Serve a CONNECT without `Proxy-Authorization` on the TCP listener as `consumer`, limited to the `secrets` patterns, where the client's end of the connection is `uid`'s. One `server.start` row naming the consumer, the uid and the TCP listener first; refused off Linux, for an empty `secrets`, on a closed proxy, without a TCP listener and for a uid already trusted (no row). */
   trustPeerUid(uid: number, consumer: string, secrets: readonly string[]): void;
@@ -300,9 +300,16 @@ type ListenTarget = { port: number; host: string; address: string } | { path: st
 
 function listen(server: Server, target: BindTarget, onFailure: (err: unknown) => void) {
   return new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
+    const closed = (): void => reject();
+    const refuse = (err: unknown): void => {
+      server.removeListener("close", closed);
+      reject(err);
+    };
+    server.once("error", refuse);
+    server.once("close", closed);
     server.listen(target, () => {
-      server.removeListener("error", reject);
+      server.removeListener("error", refuse);
+      server.removeListener("close", closed);
       server.on("error", onFailure);
       resolve();
     });
@@ -1132,6 +1139,8 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
       );
       onListenerError(failure);
     };
+    const closedBind = (): VaultError =>
+      "path" in target ? closedRefusal(target.path) : closedTcpRefusal(target.host, target.port);
     try {
       await listen(
         server,
@@ -1140,14 +1149,11 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
       );
     } catch (err) {
       servers.delete(server);
+      if (closed) throw closedBind();
       throw "path" in target ? err : tcpRefusal(err, target.host, target.port);
     }
     try {
-      if (closed) {
-        throw "path" in target
-          ? closedRefusal(target.path)
-          : closedTcpRefusal(target.host, target.port);
-      }
+      if (closed) throw closedBind();
       if ("path" in target) {
         chmodSync(target.path, 0o660);
         // A proxy.sock rides the TCP listener's row pair, with no row of its own;

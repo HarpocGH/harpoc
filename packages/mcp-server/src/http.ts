@@ -454,10 +454,16 @@ export async function startMcpHttpServer(options: McpHttpServerOptions): Promise
 
   let boundPort = port;
   await new Promise<void>((resolve, reject) => {
-    const refuse = (err: Error): void => reject(listenRefusal(err, host, port));
+    const closed = (): void => reject(listenRefusal(undefined, host, port));
+    const refuse = (err: Error): void => {
+      httpServer.removeListener("close", closed);
+      reject(listenRefusal(err, host, port));
+    };
     httpServer.once("error", refuse);
+    httpServer.once("close", closed);
     httpServer.listen(port, bind.address, () => {
       httpServer.removeListener("error", refuse);
+      httpServer.removeListener("close", closed);
       httpServer.on("error", (err: Error) =>
         onListenerError?.(listenerFailure(err, host, boundPort)),
       );

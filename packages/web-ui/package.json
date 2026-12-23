@@ -34,6 +34,6 @@
     "build": "vite build",
     "typecheck": "tsc --noEmit -p tsconfig.typecheck.json",
     "test": "vitest run",
-    "lint": "eslint src/"
+    "lint": "eslint src/ vite.config.ts"
   }
 }

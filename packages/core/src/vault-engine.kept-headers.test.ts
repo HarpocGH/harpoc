@@ -236,6 +236,15 @@ describe("keptResponseHeaders — the record a lease's close writes", () => {
     expect(kept.headers["x-ratelimit-00"]?.value).toBe(LATER_VALUE);
   });
 
+  it("one answer with 64 fresh names under a `*` entry puts out every earlier name", async () => {
+    await answered(ALICE, { "retry-after": "30", "x-ratelimit-reset": RESET });
+    const fresh = numbered("x-ratelimit-n", 64, FIRST_VALUE);
+
+    await answered(ALICE, fresh);
+
+    expect(Object.keys((await read()).headers)).toStrictEqual(Object.keys(fresh));
+  });
+
   it("counts the names toward the 8 KiB: of eight values of 1 020 bytes the oldest goes", async () => {
     await answered(ALICE, numbered("x-ratelimit-", 8, KILOBYTE_LESS_FOUR));
 
@@ -421,6 +430,99 @@ describe("keptResponseHeaders — one record a secret and principal", () => {
     expect(await read(ALICE_TOOL)).toStrictEqual(EMPTY);
     await answered(ALICE_TOOL, { "x-ratelimit-reset": RESET });
     expect(Object.keys((await read(ALICE_TOOL)).headers)).toStrictEqual(["x-ratelimit-reset"]);
+    expect(Object.keys((await read()).headers)).toStrictEqual(["retry-after"]);
+  });
+
+  /** `name` deleted and registered again with its `use` grant by a second engine, as `harpoc agent` does in a process of its own. */
+  async function registeredAgain(name: string): Promise<void> {
+    const other = await elsewhere();
+    other.deleteAgent(name);
+    other.registerAgent({ name });
+    other.grantPolicy(
+      { secretId, principalType: "agent", principalId: name, permissions: ["use"] },
+      "test-admin",
+    );
+  }
+
+  it("an agent deleted and registered again under its name reads an empty record", async () => {
+    await answered(ALICE, { "retry-after": "30" });
+    await registeredAgain("alice");
+
+    expect(await read()).toStrictEqual(EMPTY);
+    await answered(ALICE, { "x-ratelimit-reset": RESET });
+    expect(Object.keys((await read()).headers)).toStrictEqual(["x-ratelimit-reset"]);
+  });
+
+  it("a lease of the deleted agent completed after the new one's answer serves the new one nothing of it", async () => {
+    const earlier = await engine.resolveForProxy(HANDLE, ALICE, TARGET);
+    await registeredAgain("alice");
+    await answered(ALICE, { "retry-after": "30" });
+
+    earlier.complete({ status: 200, sanitized: false, headers: { "x-ratelimit-reset": RESET } });
+
+    expect(await read()).toStrictEqual(EMPTY);
+  });
+
+  it("a lease judged for the deleted agent, its value decrypted once the name is registered again, serves the new one nothing", async () => {
+    const manager = internals<{
+      secretManager: { getSecretValue: (...args: unknown[]) => Promise<Uint8Array> };
+    }>(engine).secretManager;
+    const decrypt = manager.getSecretValue.bind(manager);
+    vi.spyOn(manager, "getSecretValue").mockImplementationOnce(async (...args) => {
+      await registeredAgain("alice");
+      return decrypt(...args);
+    });
+
+    await answered(ALICE, { "x-ratelimit-reset": RESET });
+
+    expect(await read()).toStrictEqual(EMPTY);
+  });
+
+  it("an agent deactivated and activated again keeps its record", async () => {
+    await answered(ALICE, { "retry-after": "30" });
+    const registered = storeOf(engine).getAgentByName("alice");
+    vi.useFakeTimers({ now: Date.now() + 60_000, toFake: ["Date"] });
+    try {
+      engine.deactivateAgent("alice");
+      engine.activateAgent("alice");
+
+      const active = storeOf(engine).getAgentByName("alice");
+      expect(active?.id).toBe(registered?.id);
+      expect(active?.updated_at).toBeGreaterThan(registered?.updated_at as number);
+      expect(Object.keys((await read()).headers)).toStrictEqual(["retry-after"]);
+      expect(Object.keys((await read(ALICE_SOCKET)).headers)).toStrictEqual(["retry-after"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a deletion in this engine drops the agent's record at once, and no other principal's", async () => {
+    grant("bob", ["use"]);
+    engine.grantPolicy(
+      { secretId, principalType: "tool", principalId: "alice", permissions: ["use"] },
+      "test-admin",
+    );
+    await answered(ALICE, { "retry-after": "30" });
+    await answered(proxyCaller("bob"), { "retry-after": "31" });
+    await answered(ALICE_TOOL, { "retry-after": "32" });
+    expect(records().size).toBe(3);
+
+    engine.deleteAgent("alice");
+
+    expect(records().size).toBe(2);
+    expect((await read(proxyCaller("bob"))).headers["retry-after"]?.value).toBe("31");
+    expect((await read(ALICE_TOOL)).headers["retry-after"]?.value).toBe("32");
+  });
+
+  it("a deletion that rolls back drops nothing: the agent still reads its record", async () => {
+    await answered(ALICE, { "retry-after": "30" });
+    vi.spyOn(storeOf(engine), "insertAuditEvent").mockImplementation(() => {
+      throw new Error("audit unavailable");
+    });
+
+    await expectUnwritten(() => engine.deleteAgent("alice"));
+
+    vi.restoreAllMocks();
     expect(Object.keys((await read()).headers)).toStrictEqual(["retry-after"]);
   });
 });
@@ -691,10 +793,16 @@ describe("keptResponseHeaders — the read's row and its refusals", () => {
       onSecret: false,
     },
     {
-      at: "the grant read, inside the resolution's helper, before the read holds the secret",
+      at: "the grant read",
       method: "listPoliciesByPrincipal" as const,
       words: "the kept-header read failed unexpectedly",
-      onSecret: false,
+      onSecret: true,
+    },
+    {
+      at: "the registry read",
+      method: "getAgentByName" as const,
+      words: "the kept-header read failed unexpectedly",
+      onSecret: true,
     },
     {
       at: "the policy read",

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ErrorCode, vaultText } from "@harpoc/shared";
-import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectAbsent, expectVaultError, unhandledDuring } from "@harpoc/test-utils";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import {
@@ -35,26 +35,6 @@ const DIGEST = [
 const OPEN_PIPE = ["-e", STDIN_OPEN_PIPE_SCRIPT];
 
 let dir: string;
-
-async function unhandledDuring(run: () => Promise<void>): Promise<string[]> {
-  const seen: string[] = [];
-  const onRejection = (): void => {
-    seen.push("unhandledRejection");
-  };
-  const onException = (): void => {
-    seen.push("uncaughtException");
-  };
-  process.once("unhandledRejection", onRejection);
-  process.once("uncaughtException", onException);
-  try {
-    await run();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-  } finally {
-    process.removeListener("unhandledRejection", onRejection);
-    process.removeListener("uncaughtException", onException);
-  }
-  return seen;
-}
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "harpoc-spawn-stdin-"));
@@ -94,7 +74,8 @@ describe("spawnCaptured — the standard input seam", () => {
         { env: ENV, timeoutMs: 10_000, stdin: input },
       );
     });
-    expect(unhandled).toEqual([]);
+    expect(unhandled.rejections.length).toBe(0);
+    expect(unhandled.exceptions.length).toBe(0);
     expect(r?.exit_code).toBe(0);
     expect(r?.spawn_failed).toBe(false);
     expect(allZero(input)).toBe(true);
@@ -110,7 +91,8 @@ describe("spawnCaptured — the standard input seam", () => {
         stdin: input,
       });
     });
-    expect(unhandled).toEqual([]);
+    expect(unhandled.rejections.length).toBe(0);
+    expect(unhandled.exceptions.length).toBe(0);
     expect(r?.exit_code).toBe(3);
     expect(allZero(input)).toBe(true);
   });
@@ -152,7 +134,8 @@ describe("spawnCaptured — the standard input seam", () => {
           stdin: input,
         });
       });
-      expect(unhandled).toEqual([]);
+      expect(unhandled.rejections.length).toBe(0);
+      expect(unhandled.exceptions.length).toBe(0);
       expect(r?.spawn_failed).toBe(true);
       expect(allZero(input)).toBe(true);
     });

@@ -279,8 +279,52 @@ const SPECIAL = [
 const SMALL = "acdetRED10";
 const MIXED = 'ab"\\/x1[]{}: ,n';
 const LIMITS = [400, 400, 160, 60, 30];
+const SEPARATORS = ["", "", " ", ",", "=", "\\", '"'];
 
-function makeGenerator(seed: number): () => { text: string; values: string[] } {
+/**
+ * Values that hold a line end: lines that are JSON tokens or a JSON document, a first character
+ * that reads as an escape behind a backslash, each line end alone and both, with a final one and
+ * without, and one line with a final line end.
+ */
+const LINED = [
+  "1,\n2",
+  "[1,\n2]",
+  '{\n"k": 1\n}',
+  "n1\nt2",
+  "t\r\nb",
+  "ab\ncd\n",
+  "ab\r\ncd\r\n",
+  "x\ny\r\nz\n",
+  "10\r\n",
+  "tok-en-2\n",
+  'p"w\n',
+  "a\nb",
+];
+
+/**
+ * Values of three letters for the lists in which a marker completes a value: `RUNS` hold a line
+ * end, and their line-end spellings begin or end inside a neighbouring match; `COMPLETED` begin
+ * or end with a piece of the marker.
+ */
+const RUNS = [
+  "sss\n",
+  "ss\n",
+  "s\n",
+  "st\n",
+  "s\nt",
+  "\r\nt",
+  "tt\r\n",
+  "ts\r\n",
+  "a\ns\n",
+  "]\n]\n",
+];
+const COMPLETED = ["as[", "s[", "ts[", "t[", "a[", "sa[", "]s", "]t", "]a", "]\n"];
+
+function makeGenerator(
+  seed: number,
+  lineEnds: boolean,
+  completions: boolean,
+): () => { text: string; values: string[] } {
   const rnd = mulberry32(seed);
   const int = (n: number): number => Math.floor(rnd() * n);
   const pick = <T>(list: readonly T[]): T => list[int(list.length)] as T;
@@ -291,6 +335,12 @@ function makeGenerator(seed: number): () => { text: string; values: string[] } {
   };
 
   const value = (): string => {
+    if (completions) {
+      const r = rnd();
+      if (r < 0.4) return pick(RUNS);
+      if (r < 0.8) return pick(COMPLETED);
+    }
+    if (lineEnds && rnd() < 0.6) return pick(LINED);
     const r = rnd();
     if (r < 0.5) return pick(SPECIAL);
     if (r < 0.75) return word(SMALL, 1, 3);
@@ -312,7 +362,7 @@ function makeGenerator(seed: number): () => { text: string; values: string[] } {
     ).join("");
   const form = (v: string): string => {
     const bytes = Buffer.from(v, "utf8");
-    switch (int(12)) {
+    switch (int(lineEnds ? 18 : 12)) {
       case 0:
         return bytes.toString("base64");
       case 1:
@@ -333,11 +383,24 @@ function makeGenerator(seed: number): () => { text: string; values: string[] } {
         return unicodeEscape(v, false);
       case 9:
         return v.toUpperCase();
+      case 12:
+        return v.replace(/(?<!\r)\n/g, "\r\n");
+      case 13:
+        return v.replace(/\n/g, "\r\n");
+      case 14:
+        return v.replace(/\r\n/g, "\n");
+      case 15:
+        return v.replace(/\r?\n$/, "");
+      case 16:
+        return JSON.stringify(v.replace(/\n/g, "\r\n")).slice(1, -1);
+      case 17:
+        return Buffer.from(v.replace(/\r?\n$/, ""), "utf8").toString("base64");
       default:
         return v;
     }
   };
   const atom = (vals: readonly string[]): string => {
+    if (completions && rnd() < 0.5) return rnd() < 0.5 ? word("ast", 1, 3) : pick(vals);
     const r = rnd();
     if (r < 0.5) return form(pick(vals));
     if (r < 0.6) {
@@ -353,7 +416,7 @@ function makeGenerator(seed: number): () => { text: string; values: string[] } {
   const plain = (vals: readonly string[]): string => {
     let out = "";
     for (let n = 1 + int(4); n > 0; n--)
-      out += atom(vals) + pick(["", "", " ", ",", "=", "\\", '"']);
+      out += atom(vals) + pick(completions ? ["", "", "", "", " ", ","] : SEPARATORS);
     return out;
   };
 
@@ -373,7 +436,10 @@ function makeGenerator(seed: number): () => { text: string; values: string[] } {
       if (depth > 0 && r < 0.4) return token(doc(vals, depth - 1));
       if (r < 0.75) return token(plain(vals));
       if (r < 0.82) return pick(["1000", "10", "1e3", "true", "null", "12"]);
-      if (r < 0.88) return pick(vals);
+      if (r < 0.88) {
+        const bare = pick(vals);
+        return lineEnds && rnd() < 0.5 ? bare.replace(/(?<!\r)\n/g, "\r\n") : bare;
+      }
       if (r < 0.93) return `"${pick(vals)}"`;
       return depth > 0 ? doc(vals, depth - 1) : "[1,2]";
     };
@@ -402,9 +468,20 @@ function makeGenerator(seed: number): () => { text: string; values: string[] } {
   };
 }
 
-/** Seeded texts and lists: short, over a small alphabet, so that overlaps and collisions are frequent. */
-export function randomCases(seed: number, count: number): { text: string; values: string[] }[] {
-  const next = makeGenerator(seed);
+/**
+ * Seeded texts and lists: short, over a small alphabet, so that overlaps and collisions are
+ * frequent. With `lineEnds` most values hold a line end and the texts hold their line-end
+ * spellings too; with `completions` most lists also hold a value that a marker completes
+ * beside one with a line end, over three letters. Without an option the generator spends no
+ * draw on it, so a seed's cases do not depend on the options it is not given.
+ */
+export function randomCases(
+  seed: number,
+  count: number,
+  options: { lineEnds?: boolean; completions?: boolean } = {},
+): { text: string; values: string[] }[] {
+  const completions = options.completions === true;
+  const next = makeGenerator(seed, completions || options.lineEnds === true, completions);
   return Array.from({ length: count }, () => next());
 }
 

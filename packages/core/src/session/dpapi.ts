@@ -1,7 +1,7 @@
 import { VaultError } from "@harpoc/shared";
 import { wipeBuffer } from "../crypto/random.js";
 import { system32Path } from "../win32-paths.js";
-import { runKeystoreHelper } from "./keystore-helper.js";
+import { exitText, runKeystoreHelper } from "./keystore-helper.js";
 import type { RunKeystoreHelperOptions } from "./keystore-helper.js";
 
 /**
@@ -108,7 +108,9 @@ async function runDpapi(
   );
   if (result.exitCode === DPAPI_REFUSED_EXIT) return undefined;
   if (result.exitCode !== 0) {
-    throw VaultError.sessionFileError(`${options.label} failed (exit ${String(result.exitCode)})`);
+    throw VaultError.sessionFileError(
+      `${options.label} failed (exit ${exitText(result.exitCode)})`,
+    );
   }
   const text = result.stdout.trim();
   if (!BASE64_PATTERN.test(text)) {

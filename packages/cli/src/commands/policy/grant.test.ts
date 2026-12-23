@@ -136,6 +136,29 @@ describe("policy grant --principal-type validation", () => {
     }
   });
 
+  it("--expires past the latest time a date can hold is refused before the vault opens, naming the flag", async () => {
+    await expect(
+      run([
+        "secret://k",
+        "--principal-type",
+        "agent",
+        "--principal-id",
+        "a",
+        "--permissions",
+        "use",
+        "--expires",
+        "144000000000",
+        "--json",
+      ]),
+    ).rejects.toThrow("process.exit");
+    expect(JSON.parse(String(spies.errorSpy.mock.calls[0]?.[0]))).toEqual({
+      error: "INVALID_INPUT",
+      message: "--expires reaches past the latest time a date can hold (275760-09-13)",
+    });
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockEngine.grantPolicy).toHaveBeenCalledTimes(0);
+  });
+
   it("an invalid --principal-type is refused as an INVALID_INPUT envelope under --json", async () => {
     await expect(
       run([

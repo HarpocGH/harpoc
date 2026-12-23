@@ -179,6 +179,7 @@ describe("recordSeriesLine", () => {
   });
 
   it("prints on console.error when no print channel is passed (the stream the harvest greps)", () => {
+    process.env["HARPOC_SERIES_FILE"] = join(dir, "env-series.md");
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
     try {
       recordSeriesLine(LINE, { judgedMs: SERIES_TRIGGER_MS + 1 });
@@ -190,4 +191,36 @@ describe("recordSeriesLine", () => {
       errorSpy.mockRestore();
     }
   });
+
+  it("prints on console.error where GITHUB_STEP_SUMMARY alone is set and no print channel is passed", () => {
+    process.env["GITHUB_STEP_SUMMARY"] = join(dir, "env-summary.md");
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      recordSeriesLine(LINE, { judgedMs: 1 });
+      expect(errorSpy.mock.calls).toEqual([[LINE]]);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    ["unset", undefined],
+    ["empty", ""],
+  ])(
+    "prints nothing where both sink variables are %s and no print channel is passed, the outcome unchanged",
+    (_state, value) => {
+      if (value !== undefined) {
+        process.env["GITHUB_STEP_SUMMARY"] = value;
+        process.env["HARPOC_SERIES_FILE"] = value;
+      }
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        const outcome = recordSeriesLine(LINE, { judgedMs: SERIES_TRIGGER_MS + 1 });
+        expect(errorSpy).toHaveBeenCalledTimes(0);
+        expect(outcome).toEqual({ fired: true });
+      } finally {
+        errorSpy.mockRestore();
+      }
+    },
+  );
 });

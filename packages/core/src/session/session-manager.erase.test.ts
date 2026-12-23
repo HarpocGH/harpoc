@@ -79,6 +79,10 @@ const FILE_LINKED =
   "the session file has more than one link: unlinked without its overwrite; another link keeps its bytes";
 const COPY_LINKED =
   "a temporary copy of the session file has more than one link: unlinked without its overwrite; another link keeps its bytes";
+const FILE_LINK_STAYS =
+  "the session file has more than one link and could not be unlinked: it was not overwritten, and its bytes stay at the path";
+const COPY_LINK_STAYS =
+  "a temporary copy of the session file has more than one link and could not be unlinked: it was not overwritten, and its bytes stay beside the session file";
 
 const b64 = (text: string): string => Buffer.from(text).toString("base64");
 
@@ -265,7 +269,7 @@ describe("eraseSession tells what it did", () => {
     expect(told).toEqual([FILE_LINKED]);
   });
 
-  it("a session file with a second link whose unlink fails tells nothing of the link: SESSION_FILE_ERROR, the link byte-identical, and the erase that unlinks it tells once", async () => {
+  it("a session file with a second link whose unlink fails is told as not overwritten and still at the path: SESSION_FILE_ERROR, the link byte-identical, and the erase that unlinks it tells its unlink once", async () => {
     await manager.writeSession(session());
     const link = join(tempDir, "second-link");
     linkSync(sessionPath, link);
@@ -281,9 +285,9 @@ describe("eraseSession tells what it did", () => {
     const outcome = await manager.eraseSession();
 
     expect(err.message).toBe("Session file error: Failed to erase session: EACCES");
-    expect(toldAtFailure).toEqual([]);
+    expect(toldAtFailure).toEqual([FILE_LINK_STAYS]);
     expect(outcome).toBe("erased");
-    expect(told).toEqual([FILE_LINKED]);
+    expect(told).toEqual([FILE_LINK_STAYS, FILE_LINKED]);
     expect(existsSync(sessionPath)).toBe(false);
     expect(readFileSync(link).equals(before)).toBe(true);
   });
@@ -791,7 +795,7 @@ describe("a write's leftover temporary copy", () => {
     },
   );
 
-  it("with a second link whose unlink fails is not told by that sweep, and the sweep that unlinks it tells once: the link byte-identical", async () => {
+  it("with a second link whose unlink fails is told by that sweep as not overwritten and still there, and the sweep that unlinks it tells its unlink once: the link byte-identical", async () => {
     const copy = join(tempDir, ".session.json.tmp.999.0");
     writeFileSync(copy, JSON.stringify(session()));
     const link = join(tempDir, "copy-link");
@@ -808,12 +812,60 @@ describe("a write's leftover temporary copy", () => {
     vi.mocked(unlinkSync).mockImplementation(actualFs.unlinkSync);
     await manager.writeSession(session());
 
-    expect(toldAtFailure).toEqual([]);
+    expect(toldAtFailure).toEqual([COPY_LINK_STAYS]);
     expect(stayed).toBe(true);
-    expect(told).toEqual([COPY_LINKED]);
+    expect(told).toEqual([COPY_LINK_STAYS, COPY_LINKED]);
     expect(existsSync(copy)).toBe(false);
     expect(readFileSync(link).equals(before)).toBe(true);
   });
+
+  it("with a second link that stays through two sweeps is told once, and once more where a copy at that name stays after an unlink", async () => {
+    const copy = join(tempDir, ".session.json.tmp.999.0");
+    const plant = (link: string): void => {
+      writeFileSync(copy, JSON.stringify(session()));
+      linkSync(copy, join(tempDir, link));
+    };
+    const refuseUnlink = (): void => {
+      vi.mocked(unlinkSync).mockImplementation((path) => {
+        if (path === copy) throw ioError("EBUSY");
+        actualFs.unlinkSync(path);
+      });
+    };
+    plant("copy-link");
+    refuseUnlink();
+
+    await manager.writeSession(session());
+    await manager.writeSession(session());
+    const attempts = unlinkAttemptsAt(copy);
+    const toldWhileItStays = [...told];
+    vi.mocked(unlinkSync).mockImplementation(actualFs.unlinkSync);
+    await manager.writeSession(session());
+    plant("later-link");
+    refuseUnlink();
+    await manager.writeSession(session());
+
+    expect(attempts).toBe(2);
+    expect(toldWhileItStays).toEqual([COPY_LINK_STAYS]);
+    expect(told).toEqual([COPY_LINK_STAYS, COPY_LINKED, COPY_LINK_STAYS]);
+  });
+
+  it.each(["ENOENT", "ENOTDIR"])(
+    "with a second link whose unlink finds it gone (%s) tells nothing",
+    async (code) => {
+      const copy = join(tempDir, ".session.json.tmp.999.0");
+      writeFileSync(copy, JSON.stringify(session()));
+      linkSync(copy, join(tempDir, "copy-link"));
+      vi.mocked(unlinkSync).mockImplementation((path) => {
+        if (path === copy) throw ioError(code);
+        actualFs.unlinkSync(path);
+      });
+
+      await manager.writeSession(session());
+
+      expect(unlinkAttemptsAt(copy)).toBe(1);
+      expect(told).toEqual([]);
+    },
+  );
 
   it.each(OPERATIONS)(
     "(m) of another session path in the same directory stays through %s of this path, which takes its own",

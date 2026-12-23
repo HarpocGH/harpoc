@@ -7,6 +7,7 @@ import {
   SYSTEM_SID,
   TRUSTED_INSTALLER_SID,
   aclFailureReason,
+  aclFailureText,
   foreignToVaultAccounts,
   listWindowsAclChain,
   listWindowsAclSync,
@@ -216,6 +217,9 @@ function directoryChain(dir: string): string[] {
   return chain;
 }
 
+/** `unread`: the listing's own words, where the win32 access lists could not be read. */
+export type HeldVerdict = { held: true } | { held: false; unread?: string };
+
 /**
  * Whether every directory of `dirname(resolvedFile)`, from the root down, is
  * held (`posixHeld`, `win32Held`); the file itself need not exist. False for a
@@ -225,28 +229,39 @@ function directoryChain(dir: string): string[] {
  * Off win32 `ownGroup` is the group for which the group's write bit passes; no
  * caller but the git context passes one, and the win32 walk ignores it.
  */
-export async function isHeldPath(resolvedFile: string, ownGroup?: number): Promise<boolean> {
-  if (!isAbsolute(resolvedFile)) return false;
+export async function heldVerdict(resolvedFile: string, ownGroup?: number): Promise<HeldVerdict> {
+  if (!isAbsolute(resolvedFile)) return { held: false };
   const dirs = directoryChain(dirname(resolvedFile));
   if (process.platform === "win32" && dirs.some((dir) => WIN32_TRIMMED_NAME.test(dir))) {
-    return false;
+    return { held: false };
   }
   try {
     const stats = await Promise.all(dirs.map((dir) => lstat(dir)));
-    if (stats.some((stat) => stat.isSymbolicLink() || !stat.isDirectory())) return false;
-    if (process.platform === "win32") return win32Held(await listWindowsAclChain(dirs));
+    if (stats.some((stat) => stat.isSymbolicLink() || !stat.isDirectory())) {
+      return { held: false };
+    }
+    if (process.platform === "win32") {
+      return { held: win32Held(await listWindowsAclChain(dirs)) };
+    }
     const euid = process.geteuid?.();
-    return euid !== undefined && posixHeld(stats, euid, ownGroup);
-  } catch {
-    return false;
+    return { held: euid !== undefined && posixHeld(stats, euid, ownGroup) };
+  } catch (err) {
+    const unread = aclFailureText(err);
+    return unread === undefined ? { held: false } : { held: false, unread };
   }
+}
+
+/** `heldVerdict`'s `held` alone, for a caller whose refusal names no cause. */
+export async function isHeldPath(resolvedFile: string, ownGroup?: number): Promise<boolean> {
+  return (await heldVerdict(resolvedFile, ownGroup)).held;
 }
 
 /**
  * Refuses `INVALID_INPUT` naming the path unless the directory it names,
- * resolved through links, is held from the root down (`isHeldPath` on a name
- * inside it); a path that does not resolve is refused the same way. Answers
- * the resolved directory, the one to write into.
+ * resolved through links, is held from the root down (`heldVerdict` on a name
+ * inside it); a path that does not resolve is refused the same way, and access
+ * lists that cannot be listed with the listing's words. Answers the resolved
+ * directory, the one to write into.
  */
 export async function assertHeldDir(path: string, label: string): Promise<string> {
   let real: string | undefined;
@@ -255,7 +270,14 @@ export async function assertHeldDir(path: string, label: string): Promise<string
   } catch {
     real = undefined;
   }
-  if (real === undefined || !(await isHeldPath(join(real, "harpoc-held-probe")))) {
+  const verdict: HeldVerdict =
+    real === undefined ? { held: false } : await heldVerdict(join(real, "harpoc-held-probe"));
+  if (real === undefined || !verdict.held) {
+    if (!verdict.held && verdict.unread !== undefined) {
+      throw VaultError.invalidInput(
+        `${label}: the access list of a directory on its path cannot be read (${verdict.unread}): ${path}`,
+      );
+    }
     throw VaultError.invalidInput(
       `${label}: a directory on its path can be changed by another account: ${path}`,
     );

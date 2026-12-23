@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
 import { Http01Solver, dns01TxtValue } from "./challenge-solver.js";
-import { expectAbsent } from "@harpoc/test-utils";
+import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 const TOKEN = "evaGxfADs6pSRb2LAv9IZf17Dt3juxGJ-PCt92wr-oA";
 const KEY_AUTHORIZATION = `${TOKEN}.mock-thumbprint-value`;
@@ -106,6 +106,50 @@ describe("Http01Solver", () => {
     await solver.start(TOKEN, KEY_AUTHORIZATION, 0);
     await solver.stop();
     await expect(solver.stop()).resolves.toBeUndefined();
+  });
+
+  it("a stop() before the server listens refuses the start CERT_ACME_FAILED in fixed words, with no details", async () => {
+    solver = new Http01Solver();
+    const starting = solver.start(TOKEN, KEY_AUTHORIZATION, 0);
+    const refused = expectVaultError(() => starting, ErrorCode.CERT_ACME_FAILED);
+    await solver.stop();
+
+    const err = await refused;
+    expect(err.message).toBe(
+      "ACME operation failed: http-01 challenge server was stopped before it listened",
+    );
+    expect(err.details).toBeUndefined();
+  });
+
+  it("a start refused by a stop() leaves the start made after that stop() its server: it serves, and a later stop() closes it", async () => {
+    solver = new Http01Solver();
+    const first = solver.start(TOKEN, KEY_AUTHORIZATION, 0);
+    const refused = expectVaultError(() => first, ErrorCode.CERT_ACME_FAILED);
+    const stopped = solver.stop();
+    const port = await solver.start(TOKEN, KEY_AUTHORIZATION, 0);
+    await refused;
+    await stopped;
+
+    const url = challengeUrl(port, `/.well-known/acme-challenge/${TOKEN}`);
+    expect((await fetch(url)).status).toBe(200);
+    await solver.stop();
+    await expect(fetch(url)).rejects.toThrow();
+  });
+
+  it("a late error of a server stopped before it listened leaves the newer start its server: a later stop() closes it", async () => {
+    solver = new Http01Solver();
+    const first = solver.start(TOKEN, KEY_AUTHORIZATION, 0);
+    const refused = expectVaultError(() => first, ErrorCode.CERT_ACME_FAILED);
+    const stopped = (solver as unknown as { server: Server }).server;
+    await solver.stop();
+    await refused;
+    const port = await solver.start(TOKEN, KEY_AUTHORIZATION, 0);
+
+    expect(() => stopped.emit("error", new Error("simulated late error"))).not.toThrow();
+    await solver.stop();
+    await expect(
+      fetch(challengeUrl(port, `/.well-known/acme-challenge/${TOKEN}`)),
+    ).rejects.toThrow();
   });
 
   it("bind failure names the port but never the cause", async () => {

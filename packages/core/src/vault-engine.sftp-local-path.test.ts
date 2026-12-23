@@ -6,25 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SftpAction, VaultError } from "@harpoc/shared";
 import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
+import { gitDirectory, OK_STEP } from "./injection/__fixtures__/git-suite.js";
 import { spawnCaptured } from "./injection/spawn-captured.js";
-import type { SpawnCapturedResult } from "./injection/spawn-captured.js";
 import { VaultEngine } from "./vault-engine.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
 );
 vi.mock("./injection/spawn-captured.js", () => ({ spawnCaptured: vi.fn() }));
-
-const OK_RESULT: SpawnCapturedResult = {
-  exit_code: 0,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
 
 const KEY_PEM = generateKeyPairSync("rsa", {
   modulusLength: 2048,
@@ -57,7 +46,7 @@ beforeEach(async () => {
   savedPath = process.env.PATH;
   process.env.PATH = binDir + delimiter + (savedPath ?? "");
   spawnMock.mockReset();
-  spawnMock.mockResolvedValue(OK_RESULT);
+  spawnMock.mockResolvedValue(OK_STEP);
   engine = new VaultEngine({ dbPath, sessionPath });
   await engine.initVault("password");
 });
@@ -178,13 +167,6 @@ describe("VaultEngine sftp: the local path is judged against the policy's direct
     expect(engine.verifyAuditChain().valid).toBe(true);
   });
 });
-
-function gitDirectory(dir: string): void {
-  mkdirSync(join(dir, "objects"), { recursive: true });
-  mkdirSync(join(dir, "refs"));
-  writeFileSync(join(dir, "HEAD"), "ref: refs/heads/main\n");
-  writeFileSync(join(dir, "config"), "[core]\n");
-}
 
 describe("VaultEngine sftp: a git directory is answered as a path in no listed directory", () => {
   const NOT_LISTED_ERROR = {

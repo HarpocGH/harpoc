@@ -130,7 +130,7 @@ function paddedSession(bytes: number, overrides: Partial<SessionFile> = {}): str
 }
 
 describe("the reader's bound", () => {
-  const OVER_BOUND = "the session file is over 64 KiB: not read, kept";
+  const OVER_BOUND = "the session file is over 64 KiB: not read";
   let told: string[];
 
   beforeEach(() => {

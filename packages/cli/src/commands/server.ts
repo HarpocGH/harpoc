@@ -1,5 +1,6 @@
 import { open, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
 import { Option } from "commander";
 import type { Command } from "commander";
@@ -13,6 +14,7 @@ import {
   errnoOf,
   failureText,
   isDecimalInteger,
+  isLoopbackName,
   isProxyTrustedBy,
 } from "@harpoc/shared";
 import type { ServerStopTrigger, ServerTransport } from "@harpoc/shared";
@@ -55,6 +57,9 @@ import {
 } from "../utils/proxy-ca.js";
 
 const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGBREAK"] as const;
+
+/** Above the 15 s a Windows pipe's access-list step may take, and well under the 90 s systemd gives a stop by default. */
+const PENDING_START_STOP_CAP_MS = 20_000;
 
 /** The number the kernel shows for a uid it cannot name to the reader, by default. */
 const DEFAULT_OVERFLOW_UID = 65_534;
@@ -111,6 +116,18 @@ export function servedLine(served: ProxyServed): string {
   const secret = served.handle === undefined ? "" : ` secret=${shown(served.handle)}`;
   const tokenless = served.tokenless ? ` ${tokenlessPart(served.trustedBy)}` : "";
   return `[audit] proxy ${shown(served.method)} ${shown(served.target)} → ${String(served.status)} principal=${shown(served.principal ?? "-")}${secret}${tokenless}`;
+}
+
+/** `start`'s end, or `PENDING_START_STOP_CAP_MS` where it has not ended by then: a name lookup has no deadline of its own. */
+async function endedOrCapped(start: Promise<void>): Promise<void> {
+  let cap: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    start,
+    new Promise<void>((resolveCap) => {
+      cap = setTimeout(resolveCap, PENDING_START_STOP_CAP_MS);
+    }),
+  ]);
+  clearTimeout(cap);
 }
 
 /** The kernel's overflow uid, the default where `/proc/sys/kernel/overflowuid` cannot be read. */
@@ -177,10 +194,27 @@ async function readSubuidRanges(): Promise<{ start: number; count: number }[]> {
   });
 }
 
+/** One byte of a table every peer lookup reads, so a daemon that cannot read it is refused here and not at each lookup. */
+async function assertSocketTable(path: "/proc/net/tcp" | "/proc/net/tcp6"): Promise<void> {
+  try {
+    const table = await open(path, "r");
+    try {
+      await table.read({ buffer: Buffer.alloc(1) });
+    } finally {
+      await table.close();
+    }
+  } catch (err) {
+    const code = errnoOf(err);
+    // As the lookup: a kernel booted with ipv6.disable=1 has no tcp6 table.
+    if (path === "/proc/net/tcp6" && code === "ENOENT") return;
+    throw specRefusal("--proxy-trust-uid", `${path} cannot be read (${code ?? "unknown error"})`);
+  }
+}
+
 /**
  * `--proxy-trust-uid`'s specs, judged before the vault opens: the option requires `--proxy` and
- * Linux, each uid is judged against what this host says of it, and the daemon reads
- * `/proc/net/tcp` once itself — every peer lookup reads that table.
+ * Linux, each uid is judged against what this host says of it, and the daemon must be able to read
+ * the kernel's socket tables.
  */
 async function parseTrustUidOption(
   values: readonly string[],
@@ -199,17 +233,8 @@ async function parseTrustUidOption(
     overflowUid: await readOverflowUid(),
     subuidRanges: await readSubuidRanges(),
   });
-  try {
-    const table = await open("/proc/net/tcp", "r");
-    try {
-      await table.read({ buffer: Buffer.alloc(1) });
-    } finally {
-      await table.close();
-    }
-  } catch (err) {
-    const code = errnoOf(err) ?? "unknown error";
-    throw specRefusal("--proxy-trust-uid", `/proc/net/tcp cannot be read (${code})`);
-  }
+  await assertSocketTable("/proc/net/tcp");
+  await assertSocketTable("/proc/net/tcp6");
   return specs;
 }
 
@@ -830,6 +855,7 @@ export function registerServerCommand(program: Command): void {
             unlockKey === undefined
               ? await loadUnlockedEngine(vaultDir, ...engineOptions)
               : await unlockEngineWithKey(vaultDir, unlockKey, ...engineOptions);
+          const unlocked = engine;
           const credentialsDir = process.env.CREDENTIALS_DIRECTORY;
           engine.declareDaemon({
             protectedDirs: [
@@ -903,8 +929,10 @@ export function registerServerCommand(program: Command): void {
               .then(step)
               .catch(() => undefined);
           let stopping: Promise<void> | undefined;
+          let pendingStart: Promise<void> | undefined;
           const stopAll = (trigger: ServerStopTrigger): Promise<void> =>
             (stopping ??= (async () => {
+              if (pendingStart) await endedOrCapped(pendingStart);
               // First: no token file is written after the stop rows.
               if (rotationScheduler) await settle(() => rotationScheduler?.stop());
               // Drain an in-flight refresh tick before the store closes — a
@@ -949,6 +977,27 @@ export function registerServerCommand(program: Command): void {
               await settle(() => restOAuthManager?.cancelPendingFlows());
             })());
           stopStarted = stopAll;
+
+          // The starts run one after another, so one slot is enough. The refusal once a stop began
+          // ends the action, whose catch leaves the exit to that stop.
+          const bringUp = async <T>(
+            start: () => Promise<T>,
+            serving?: (listener: T) => void,
+          ): Promise<T> => {
+            if (stopping !== undefined) throw VaultError.vaultLocked();
+            const up = start().then((listener) => {
+              serving?.(listener);
+              return listener;
+            });
+            pendingStart = up.then(
+              () => undefined,
+              () => undefined,
+            );
+            const listener = await up;
+            pendingStart = undefined;
+            if (stopping !== undefined) throw VaultError.vaultLocked();
+            return listener;
+          };
 
           const shutdown = async (trigger: ServerStopTrigger): Promise<void> => {
             if (shuttingDown) return;
@@ -1032,77 +1081,96 @@ export function registerServerCommand(program: Command): void {
           }
 
           if (opts.mcp) {
-            const { createStdioServerFactory } = await import("@harpoc/mcp-server");
-            const { serveStdio } = await import("@modelcontextprotocol/server/stdio");
-            // The launch token arrives through --token-file or the ambient
-            // HARPOC_TOKEN (the file wins) — never argv. A profile-set
-            // variable must not error out --rest-only starts, so the env var
-            // is never checked without --mcp.
-            const factory = createStdioServerFactory({
-              engine,
-              launchToken: fileToken ?? process.env.HARPOC_TOKEN,
-              allowTokenless: opts.allowTokenless,
-              enableTtyPrompt: true,
-            });
-            const handle = serveStdio(factory, {
-              onerror: (error) =>
-                process.stderr.write(
-                  `[harpoc] MCP stdio error: ${failureText(error, "unexpected failure")}\n`,
-                ),
-            });
-            mcpServer = handle;
-            // The SDK transport listens for data and error only: an MCP host
-            // that hangs up (stdin EOF) closes nothing. That hang-up is the
-            // stdio server's graceful stop — alone, it ends the
-            // process; beside a listener or a scheduler it ends only the stdio
-            // server, and the rest keeps serving.
-            process.stdin.once("end", () => {
-              if (stdioClosed || shuttingDown) return;
-              stdioClosed = true;
-              auditStop("stdio", opts.allowTokenless === true, undefined, "transport_closed");
-              const alone =
-                !opts.rest &&
-                !opts.mcpHttp &&
-                !opts.proxy &&
-                !opts.sshAgent &&
-                !opts.oauthRefresh &&
-                !opts.certRenew;
-              const closed = handle.close().catch(() => undefined);
-              if (alone) void closed.then(() => shutdown("transport_closed"));
-            });
+            await bringUp(
+              async () => {
+                const { createStdioServerFactory } = await import("@harpoc/mcp-server");
+                const { serveStdio } = await import("@modelcontextprotocol/server/stdio");
+                // The launch token arrives through --token-file or the ambient
+                // HARPOC_TOKEN (the file wins) — never argv. A profile-set
+                // variable must not error out --rest-only starts, so the env var
+                // is never checked without --mcp.
+                const factory = createStdioServerFactory({
+                  engine: unlocked,
+                  launchToken: fileToken ?? process.env.HARPOC_TOKEN,
+                  allowTokenless: opts.allowTokenless,
+                  enableTtyPrompt: true,
+                });
+                return serveStdio(factory, {
+                  onerror: (error) =>
+                    process.stderr.write(
+                      `[harpoc] MCP stdio error: ${failureText(error, "unexpected failure")}\n`,
+                    ),
+                });
+              },
+              (handle) => {
+                mcpServer = handle;
+                // The SDK transport listens for data and error only: an MCP host
+                // that hangs up (stdin EOF) closes nothing. That hang-up is the
+                // stdio server's graceful stop — alone, it ends the
+                // process; beside a listener or a scheduler it ends only the stdio
+                // server, and the rest keeps serving.
+                process.stdin.once("end", () => {
+                  if (stdioClosed || shuttingDown) return;
+                  stdioClosed = true;
+                  auditStop("stdio", opts.allowTokenless === true, undefined, "transport_closed");
+                  const alone =
+                    !opts.rest &&
+                    !opts.mcpHttp &&
+                    !opts.proxy &&
+                    !opts.sshAgent &&
+                    !opts.oauthRefresh &&
+                    !opts.certRenew;
+                  const closed = handle.close().catch(() => undefined);
+                  if (alone) void closed.then(() => shutdown("transport_closed"));
+                });
+              },
+            );
             console.error("[harpoc] MCP server running on stdio");
           }
 
           if (opts.mcpHttp) {
-            const { startMcpHttpServer } = await import("@harpoc/mcp-server");
-            const server = await startMcpHttpServer({
-              engine,
-              port: mcpHttpPort,
-              onListenerError: failStop,
-            });
-            mcpHttpServer = server;
-            mcpHttpBoundPort = server.port;
+            const server = await bringUp(
+              async () => {
+                const { startMcpHttpServer } = await import("@harpoc/mcp-server");
+                return startMcpHttpServer({
+                  engine: unlocked,
+                  port: mcpHttpPort,
+                  onListenerError: failStop,
+                });
+              },
+              (listener) => {
+                mcpHttpServer = listener;
+                mcpHttpBoundPort = listener.port;
+              },
+            );
             console.error(
               `[harpoc] MCP server (Streamable HTTP) listening on http://127.0.0.1:${server.port}${server.endpoint}`,
             );
           }
 
           if (opts.rest) {
-            const { startServer, createDefaultOAuthManager } = await import("@harpoc/rest-api");
-            // Constructed here, not inside createApp: the shutdown path needs a
-            // handle on the manager to cancel its pending flows.
-            const oauthManager = createDefaultOAuthManager(engine);
-            restOAuthManager = oauthManager;
-            const uiDir = opts.ui ? resolveUiDistDir() : undefined;
-            restServer = await startServer({
-              engine,
-              port,
-              hostname: opts.host,
-              allowedHosts: opts.allowedHost,
-              oauthManager,
-              uiDir,
-              onListenerError: failStop,
-            });
+            const server = await bringUp(
+              async () => {
+                const { startServer, createDefaultOAuthManager } = await import("@harpoc/rest-api");
+                // Constructed here, not inside createApp: the shutdown path needs a
+                // handle on the manager to cancel its pending flows.
+                const oauthManager = createDefaultOAuthManager(unlocked);
+                restOAuthManager = oauthManager;
+                const uiDir = opts.ui ? resolveUiDistDir() : undefined;
+                return startServer({
+                  engine: unlocked,
+                  port,
+                  hostname: opts.host,
+                  allowedHosts: opts.allowedHost,
+                  oauthManager,
+                  uiDir,
+                  onListenerError: failStop,
+                });
+              },
+              (listener) => {
+                restServer = listener;
+              },
+            );
             if (opts.ui) {
               // Fragment, not query: the token must never appear in a request
               // line a server or proxy could log.
@@ -1115,8 +1183,14 @@ export function registerServerCommand(program: Command): void {
                   label: "web-ui launch",
                 },
               );
+              // A browser looks a name up for itself, and the token goes where its answer leads; any
+              // other host stays as given, since the host check need not admit the address it bound.
+              const uiHost = isLoopbackName(opts.host.trim())
+                ? (server.address() as AddressInfo).address
+                : opts.host;
+              const bare = uiHost.includes(":") && !uiHost.startsWith("[");
               console.error(
-                `[harpoc] Web UI: http://${opts.host}:${String(port)}/ui#token=${launchToken}`,
+                `[harpoc] Web UI: http://${bare ? `[${uiHost}]` : uiHost}:${String(port)}/ui#token=${launchToken}`,
               );
               const validity =
                 uiTokenTtlMs === undefined ? "24 h cap" : `${String(uiTokenTtlMs / 60_000)} min`;
@@ -1127,7 +1201,6 @@ export function registerServerCommand(program: Command): void {
           }
 
           if (opts.proxy) {
-            const { createEgressProxy } = await import("@harpoc/egress-proxy");
             // Nothing for a missing credential's 407 but where its report carries the kernel's
             // uid: git draws that challenge on every healthy CONNECT and answers it.
             const onError = (err: VaultError, status: number, reported?: ProxyReported): void => {
@@ -1145,29 +1218,43 @@ export function registerServerCommand(program: Command): void {
               if (shuttingDown) return;
               console.error(servedLine(served));
             };
-            // The proxy parses the key when it is created (caSigner) and keeps no reference to
-            // the bytes: they are zero-filled here, whether the creation succeeds or throws.
-            let proxy: ReturnType<typeof createEgressProxy>;
-            try {
-              proxy = createEgressProxy({
-                engine,
-                ...(proxyCa === undefined ? {} : { ca: proxyCa.options }),
-                ...(passSpecs.length === 0 ? {} : { passConnect: passSpecs }),
-                onListenerError: failStop,
-                onError,
-                ...(opts.proxyLog ? { onServed } : {}),
-                ...proxyLimits,
-              });
-            } finally {
-              proxyCa?.options.keyPem.fill(0);
+            const { proxy, boundPort } = await bringUp(
+              async () => {
+                const { createEgressProxy } = await import("@harpoc/egress-proxy");
+                // The proxy parses the key when it is created (caSigner) and keeps no reference to
+                // the bytes: they are zero-filled here, whether the creation succeeds or throws.
+                let created: ReturnType<typeof createEgressProxy>;
+                try {
+                  created = createEgressProxy({
+                    engine: unlocked,
+                    ...(proxyCa === undefined ? {} : { ca: proxyCa.options }),
+                    ...(passSpecs.length === 0 ? {} : { passConnect: passSpecs }),
+                    onListenerError: failStop,
+                    onError,
+                    ...(opts.proxyLog ? { onServed } : {}),
+                    ...proxyLimits,
+                  });
+                } finally {
+                  proxyCa?.options.keyPem.fill(0);
+                }
+                const bound = await created.listenTcp(proxyPort, "127.0.0.1");
+                return { proxy: created, boundPort: bound.port };
+              },
+              (listener) => {
+                egressProxy = listener.proxy;
+                proxyBoundPort = listener.boundPort;
+              },
+            );
+            for (const socketPath of proxySockets) {
+              await bringUp(() => proxy.listenSocket(socketPath));
             }
-            const { port: boundPort } = await proxy.listenTcp(proxyPort, "127.0.0.1");
-            egressProxy = proxy;
-            proxyBoundPort = boundPort;
-            for (const socketPath of proxySockets) await proxy.listenSocket(socketPath);
             for (const { socketPath, consumer, secrets } of trustedSockets) {
-              await proxy.listenTrustedSocket(socketPath, consumer, secrets);
-              trustedConsumers.push(consumer);
+              await bringUp(
+                () => proxy.listenTrustedSocket(socketPath, consumer, secrets),
+                () => {
+                  trustedConsumers.push(consumer);
+                },
+              );
             }
             for (const { uid, agent, secrets } of trustUidSpecs) {
               proxy.trustPeerUid(uid, agent, secrets);
@@ -1200,22 +1287,25 @@ export function registerServerCommand(program: Command): void {
           }
 
           if (opts.sshAgent && runtimeDir !== undefined) {
-            const { AgentSocketServer } = await import("@harpoc/core");
             for (const { consumer, socketPath, sid } of sshAgentSockets) {
-              // Kept as each start resolves: a signal during a start stops only the sockets
-              // already serving and writes no stop row for the pending one.
-              agentSockets.push(
-                await AgentSocketServer.start({
-                  socketPath,
-                  consumer,
-                  engine,
-                  ...(sid !== undefined ? { win32ConsumerSid: sid } : {}),
-                  onError: (err) => {
-                    // The code alone: the refusal's row is the engine's; no message reaches stderr.
-                    if (shuttingDown) return;
-                    console.error(`[harpoc] ssh-agent ${consumer}: ${err.code}`);
-                  },
-                }),
+              await bringUp(
+                async () => {
+                  const { AgentSocketServer } = await import("@harpoc/core");
+                  return AgentSocketServer.start({
+                    socketPath,
+                    consumer,
+                    engine: unlocked,
+                    ...(sid !== undefined ? { win32ConsumerSid: sid } : {}),
+                    onError: (err) => {
+                      // The code alone: the refusal's row is the engine's; no message reaches stderr.
+                      if (shuttingDown) return;
+                      console.error(`[harpoc] ssh-agent ${consumer}: ${err.code}`);
+                    },
+                  });
+                },
+                (listener) => {
+                  agentSockets.push(listener);
+                },
               );
             }
             const count = sshAgentSockets.length;

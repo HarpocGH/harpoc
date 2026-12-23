@@ -3,6 +3,7 @@ import type { TextPart } from "@harpoc/shared";
 import {
   AuditEventType,
   MAX_MCP_CRASH_STDERR_TAIL_CHARS,
+  MAX_MCP_WRAPPER_FAILURE_CHARS,
   MCP_IDLE_SWEEP_INTERVAL_MS,
   MCP_IDLE_TTL_MS,
   MCP_SHUTDOWN_TIMEOUT_MS,
@@ -13,11 +14,12 @@ import {
 import type { AuditAttribution } from "../audit/attribution.js";
 import { withAttribution } from "../audit/attribution.js";
 import type { AuditLogger } from "../audit/audit-logger.js";
+import type { CappedOutput } from "./capped-output.js";
 import { SIGNAL_WORDS } from "./error-words.js";
 import { InjectionGuard } from "./injection-guard.js";
 import type { IsolationDimensions } from "./isolation.js";
 import type { StdioChildTransport } from "./mcp-stdio-transport.js";
-import { outside, redactSecretEncodings } from "./output-sanitizer.js";
+import { outside, redactedHead, redactedTail } from "./output-sanitizer.js";
 
 export type McpEntryState = "connecting" | "ready" | "closing";
 
@@ -417,11 +419,17 @@ export class McpConnectionRegistry {
     }
   }
 
-  /** The crash row's stderr tail — see `sanitizeDownstreamStderr`. */
+  /**
+   * The crash row's stderr tail. A server that logs its own environment writes the credential
+   * there, and the row is durable and served to admin-scoped MCP clients, which have no other
+   * path to a value: the pattern guard alone knows no arbitrary credential, so the ring is first
+   * redacted against the value this child was handed.
+   */
   private sanitizedStderrTail(entry: McpConnectionEntry): string | undefined {
-    const raw = entry.stdioTransport?.stderrTail.toString();
-    if (!raw) return undefined;
-    return sanitizeDownstreamStderr(raw, entry.redact);
+    const ring = entry.stdioTransport?.stderrTail;
+    const raw = ring?.toString();
+    if (!ring || !raw) return undefined;
+    return patternSanitizedTail(ring.redacted(entry.redact ? [entry.redact] : []).text, raw.length);
   }
 }
 
@@ -430,24 +438,28 @@ function serverOf(entry: McpConnectionEntry): string | TextPart {
 }
 
 /**
- * Downstream stderr may contain the credential — a server logging its own
- * environment is a common debug accident, and the audit detail is durable
- * and served to admin-scoped MCP clients, which otherwise have no path to
- * any secret value. Pattern sanitization alone does not recognize an
- * arbitrary credential, so the text is first passed through exact-value
- * redaction against the value that was injected into this very child
- * (`redact`, supplied by the injector that holds it), exactly as the result
- * path does; the pattern pass and the cap then still apply.
- *
- * Exported because the injector's two wrapper-failure sites put downstream
- * stderr into a thrown `VaultError` message, which reaches
- * the model as tool-result text and the REST client as an error body — a
- * surface no result-shaped redaction sees. They give it this same treatment
- * rather than a third variant of it.
+ * The job wrapper's failure line of a stdio child's standard error, for the
+ * thrown `VaultError` message that reaches the model as tool-result text and
+ * the REST client as an error body — a surface no result-shaped redaction
+ * sees, and a line a payload that fakes the wrapper's marker pair chooses. The
+ * ring is redacted first and the line taken from that text: split, trimmed or
+ * cut first, a value that holds a line feed, ends in white space at the line's
+ * end or lies across the cut would leave a part.
  */
-export function sanitizeDownstreamStderr(raw: string, redact: string | undefined): string {
-  const tail = raw.slice(-MAX_MCP_CRASH_STDERR_TAIL_CHARS);
-  const exact = redact ? redactSecretEncodings(tail, redact) : tail;
-  const guard = new InjectionGuard();
-  return guard.sanitize(exact);
+export function sanitizeWrapperFailureLine(ring: CappedOutput, redact: string): string {
+  const redacted = ring.redacted([redact]).text;
+  const line = (redacted.split(/\r?\n/, 1)[0] ?? redacted).trim();
+  return new InjectionGuard().sanitize(redactedHead(line, MAX_MCP_WRAPPER_FAILURE_CHARS));
+}
+
+/**
+ * The tail is cut from the redacted text: cut first, a value across the cut's front would leave
+ * its end. A text no longer than the tail is returned whole, however long its redaction.
+ */
+function patternSanitizedTail(redacted: string, rawChars: number): string {
+  const tail =
+    rawChars > MAX_MCP_CRASH_STDERR_TAIL_CHARS
+      ? redactedTail(redacted, MAX_MCP_CRASH_STDERR_TAIL_CHARS)
+      : redacted;
+  return new InjectionGuard().sanitize(tail);
 }

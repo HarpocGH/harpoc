@@ -56,11 +56,11 @@ describe("parseHttpPortOption", () => {
 
   // Source-text tripwire: main() is not exported, and the integration test
   // `mcp-port-refusal.test.ts` spawns the built binary; this tripwire keeps
-  // `index.ts` on the helper even when that dist is stale.
-  it("index.ts routes --port through parseHttpPortOption and never coerces it", () => {
-    const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+  // `main.ts` on the helper even when that dist is stale.
+  it("main.ts routes --port through parseHttpPortOption and never coerces it", () => {
+    const source = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
     expect(source).toContain("parseHttpPortOption(");
-    // Rename-proof: index.ts has no numeric coercion at all — every numeric
+    // Rename-proof: main.ts has no numeric coercion at all — every numeric
     // flag routes through shared's isDecimalInteger via parseHttpPortOption.
     expect(source).not.toMatch(/\b(Number|parseInt|parseFloat)\(/);
   });
@@ -143,10 +143,10 @@ describe("readLaunchTokenFile", () => {
     });
   });
 
-  // Source-text tripwire, like the --port one above: index.ts reads the
+  // Source-text tripwire, like the --port one above: main.ts reads the
   // launch token through the helper and carries no argv value channel.
-  it("index.ts reads the launch token through readLaunchTokenFile and never from an argv value", () => {
-    const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+  it("main.ts reads the launch token through readLaunchTokenFile and never from an argv value", () => {
+    const source = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
     expect(source).toContain("readLaunchTokenFile(");
     expect(source).not.toMatch(/launchToken:\s*\(?values\.token\b/);
   });
@@ -252,8 +252,8 @@ describe("parseVaultDirOption", () => {
     expect(parseVaultDirOption("x ")).toEqual({ ok: true, value: "x " });
   });
 
-  it("index.ts routes --vault-dir through parseVaultDirOption and never tests it for truthiness", () => {
-    const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+  it("main.ts routes --vault-dir through parseVaultDirOption and never tests it for truthiness", () => {
+    const source = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
     expect(source).toContain('parseVaultDirOption(values["vault-dir"])');
     expect(source).not.toContain('values["vault-dir"] as string');
     expect(source).not.toMatch(/if \(vaultDirOption\) return/);
@@ -341,8 +341,8 @@ describe("parseUrlOption", () => {
     },
   );
 
-  it("index.ts routes --url through parseUrlOption", () => {
-    const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+  it("main.ts routes --url through parseUrlOption", () => {
+    const source = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
     expect(source).toContain("parseUrlOption(values.url)");
     expect(source).not.toMatch(/new URL\(values\.url/);
   });
@@ -350,12 +350,12 @@ describe("parseUrlOption", () => {
   // Source-text tripwire beside the spawned binary's resolve hook
   // (`index.spawn.test.ts`): the binary's static graph holds no engine module,
   // so `--url` runs without one even when that dist is stale.
-  it("index.ts and cli-options.ts import no engine module statically", () => {
-    const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-    expect(index).not.toMatch(/^import (?!type )[^;]*from "@harpoc\/core";$/m);
-    expect(index).not.toMatch(/^import (?!type )[^;]*from "\.\/(server|http)\.js";$/m);
-    expect(index).not.toMatch(/^export [^;]*from "/m);
-    expect(index).toContain('import("@harpoc/core")');
+  it("main.ts and cli-options.ts import no engine module statically", () => {
+    const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
+    expect(main).not.toMatch(/^import (?!type )[^;]*from "@harpoc\/core";$/m);
+    expect(main).not.toMatch(/^import (?!type )[^;]*from "\.\/(server|http)\.js";$/m);
+    expect(main).not.toMatch(/^export [^;]*from "/m);
+    expect(main).toContain('import("@harpoc/core")');
     const options = readFileSync(new URL("./cli-options.ts", import.meta.url), "utf8");
     expect(options).not.toMatch(/from "\.\/(server|http)\.js";/);
   });
@@ -419,8 +419,8 @@ describe("parseAllowedHostsOption", () => {
   });
 });
 
-describe("index.ts lifecycle ordering", () => {
-  const source = (): string => readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+describe("main.ts lifecycle ordering", () => {
+  const source = (): string => readFileSync(new URL("./main.ts", import.meta.url), "utf8");
 
   // The latch is the first act of main(): a stop that lands while argv is
   // parsed, the session loads or the transport comes up meets a handler, not
@@ -433,7 +433,7 @@ describe("index.ts lifecycle ordering", () => {
     expect(latch).toBeGreaterThanOrEqual(0);
     expect(argv).toBeGreaterThan(latch);
     expect(load).toBeGreaterThan(latch);
-    // Rename-proof: index.ts registers no signal listener of its own.
+    // Rename-proof: main.ts registers no signal listener of its own.
     expect(text).not.toMatch(/process\.on\("SIG(INT|TERM|BREAK)"/);
   });
 

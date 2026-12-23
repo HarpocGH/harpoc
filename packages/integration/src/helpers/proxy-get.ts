@@ -9,9 +9,10 @@ export interface ProxyAnswer {
 }
 
 /**
- * A GET on one connection of its own to the egress proxy's TCP listener on 127.0.0.1 or to one
- * of its sockets, under a deadline: node:http, since fetch cannot observe the proxy's 407 (the
- * Fetch standard turns it into a network error).
+ * A GET on one connection of its own to a listener's TCP port on 127.0.0.1 or to one of the
+ * egress proxy's sockets, under a deadline: node:http, since fetch cannot observe the proxy's 407
+ * (the Fetch standard turns it into a network error); a `Host` header may be given, which fetch
+ * forbids.
  */
 export function proxyGet(
   to: { port: number } | { socketPath: string },

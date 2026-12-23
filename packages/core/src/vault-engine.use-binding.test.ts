@@ -7,6 +7,7 @@ import type { CallerContext, UseSecretAction } from "@harpoc/shared";
 import { agentSocketCaller, AuditEventType, ErrorCode, SecretType } from "@harpoc/shared";
 import { allZero, expectVaultError } from "@harpoc/test-utils";
 import { makeApiKey, registerAgents, retainDecryptedValues } from "./__fixtures__/engine-seams.js";
+import { internals } from "./__fixtures__/render-suite.js";
 import {
   buildUserauthRequest,
   fixtureKnownHostsLine,
@@ -14,7 +15,6 @@ import {
   readSshFixture,
 } from "./injection/__fixtures__/agent-client.js";
 import type { AgentSignRequest } from "./injection/ssh-agent/agent-connection.js";
-import type { SecretManager } from "./secrets/secret-manager.js";
 import type { ProxyTarget } from "./vault-engine.js";
 import { VaultEngine } from "./vault-engine.js";
 
@@ -64,7 +64,7 @@ beforeEach(async () => {
   });
   await engine.initVault("password");
   injector = vi.fn<Inject>(() => Promise.resolve({ type: "http", status: 200 }));
-  (engine as unknown as { httpInjector: { executeWithSecret: Inject } }).httpInjector = {
+  internals<{ httpInjector: { executeWithSecret: Inject } }>(engine).httpInjector = {
     executeWithSecret: injector,
   };
 });
@@ -133,7 +133,7 @@ function sign(request = signRequest(ED_KEY, "ssh-ed25519")): Promise<Buffer> {
  * `onResolved`; with `thenThrow` it throws once that has reported the id.
  */
 function atDecrypt(before: () => Promise<void>, thenThrow = false): void {
-  const manager = (engine as unknown as { secretManager: SecretManager }).secretManager;
+  const manager = internals(engine).secretManager;
   const decrypt = manager.getSecretValue.bind(manager);
   manager.getSecretValue = async (handle, onResolved) => {
     await before();

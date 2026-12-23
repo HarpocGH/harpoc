@@ -26,6 +26,7 @@ import {
   storeOf,
 } from "./__fixtures__/engine-seams.js";
 import { proxyCaller, throwingField } from "./__fixtures__/proxy-suite.js";
+import { internals } from "./__fixtures__/render-suite.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import { ENTRY } from "./injection/__fixtures__/render-entries.js";
 import { BLOCK } from "./injection/__fixtures__/ssh-public-keys.js";
@@ -314,7 +315,7 @@ describe("resolveForProxy — the lease", () => {
   });
 
   it("a seal while the value is being decrypted refuses VAULT_LOCKED and wipes the value — no lease opens on a sealed engine", async () => {
-    const manager = (engine as unknown as { secretManager: SecretManager }).secretManager;
+    const manager = internals(engine).secretManager;
     const decrypt = manager.getSecretValue.bind(manager);
     let decrypted: Uint8Array | undefined;
     manager.getSecretValue = async (...args: Parameters<SecretManager["getSecretValue"]>) => {
@@ -339,7 +340,7 @@ describe("resolveForProxy — the lease", () => {
     await engine.lock();
     await engine.unlock("password");
     const rowsBefore = secretUseRows(engine, secretId).length;
-    const slide = vi.spyOn(engine as unknown as { touchSession: () => void }, "touchSession");
+    const slide = vi.spyOn(internals<{ touchSession: () => void }>(engine), "touchSession");
 
     lease.complete({ status: 200, sanitized: false });
 
@@ -349,7 +350,7 @@ describe("resolveForProxy — the lease", () => {
 
   it("a live lease's complete slides the session once", async () => {
     const lease = await engine.resolveForProxy(HANDLE, proxyCaller("alice"), TARGET);
-    const slide = vi.spyOn(engine as unknown as { touchSession: () => void }, "touchSession");
+    const slide = vi.spyOn(internals<{ touchSession: () => void }>(engine), "touchSession");
 
     lease.complete({ status: 200, sanitized: false });
     expect(slide).toHaveBeenCalledTimes(1);
@@ -598,10 +599,7 @@ describe("resolveForProxy — the refusals, each with its failed secret.use row"
 
   it("a held mark refuses a proxied request in flight", async () => {
     liveStore().claimBootstrapMark(secretId, "claim-other", MARK_AT);
-    (engine as unknown as { bootstrapHolds: Map<string, string> }).bootstrapHolds.set(
-      secretId,
-      "claim-other",
-    );
+    internals(engine).bootstrapHolds.set(secretId, "claim-other");
     const retained = retainDecryptedValues(engine);
 
     const err = await expectVaultError(
@@ -897,7 +895,7 @@ describe("resolveForProxy — after the decrypt, an error leaves through the use
   const SHORT = "secret://short";
   const openLease = () =>
     vi.spyOn(
-      engine as unknown as { openProxyLease: (...args: unknown[]) => unknown },
+      internals<{ openProxyLease: (...args: unknown[]) => unknown }>(engine),
       "openProxyLease",
     );
 

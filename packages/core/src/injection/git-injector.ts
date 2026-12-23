@@ -60,6 +60,7 @@ import {
   ownConfigListingArgs,
   refStorageArgs,
   removeRepositoryVariables,
+  SERVED_REF_STORAGES,
   servesRefStorage,
   writeLocalStepVariables,
 } from "./git-injector-local-steps.js";
@@ -146,6 +147,9 @@ const CLONE_DANGEROUS_ARG_PREFIXES = [
   "--reference-if-able",
   "--shared",
   "-s",
+  // From git 2.98 its value is `<format>://<path>`, and git writes the clone's
+  // objects at that path, outside the destination the vault judged.
+  "--object-storage-format",
 ];
 
 /** A pull opens no editor. */
@@ -1188,6 +1192,30 @@ const OPERATION_DENIED_OPTION_VALUES: Record<GitAction["operation"], readonly De
     ],
   };
 
+interface ValueBoundOption {
+  entry: string;
+  long: string;
+  values: readonly string[];
+}
+
+/**
+ * The options taken with one of their listed values alone, per operation.
+ * From git 2.98 a clone's `--ref-storage-format`, and `--ref-format`, git's
+ * alias of it, take `<format>://<path>` and git writes the clone's refs at that
+ * path, outside the destination the vault judged: a clone asks for a ref
+ * storage the gate serves in a repository, or for none.
+ */
+const OPERATION_VALUE_BOUND_OPTIONS: Record<GitAction["operation"], readonly ValueBoundOption[]> = {
+  clone: [
+    { entry: "--ref-storage-format", long: "--ref-storage-format", values: SERVED_REF_STORAGES },
+    { entry: "--ref-format", long: "--ref-format", values: SERVED_REF_STORAGES },
+  ],
+  pull: [],
+  push: [],
+  fetch: [],
+  "ls-remote": [],
+};
+
 /** Every entry a denied argument can reach: the words a refusal names it by. */
 const DENIED_ARGUMENT_ENTRIES: ReadonlySet<string> = new Set([
   ...DANGEROUS_ARG_PREFIXES,
@@ -1195,7 +1223,33 @@ const DENIED_ARGUMENT_ENTRIES: ReadonlySet<string> = new Set([
   ...Object.values(OPERATION_DENIED_OPTION_VALUES)
     .flat()
     .map((option) => option.entry),
+  ...Object.values(OPERATION_VALUE_BOUND_OPTIONS)
+    .flat()
+    .map((option) => option.entry),
 ]);
+
+/**
+ * The entry of `bound` that `arg` reaches without one of its values, or null.
+ * An argument reaches an option as deniedOptionReached reads one: it begins
+ * with the option's name, or its name is git's abbreviation of it. It passes
+ * only as `--<the name or an abbreviation>=<a listed value>`, compared as
+ * sent: git takes a value from the next token as well, which is judged as a
+ * token of its own and never as this option's value, so the name alone is
+ * refused whatever follows it.
+ */
+function valueBoundOptionRefused(arg: string, bound: readonly ValueBoundOption[]): string | null {
+  const a = arg.trim();
+  if (!a.startsWith("--")) return null;
+  const eq = a.indexOf("=");
+  const name = eq >= 0 ? a.slice(0, eq) : a;
+  for (const option of bound) {
+    const abbreviates = name.length > 2 && option.long.startsWith(name);
+    if (!abbreviates && !a.startsWith(option.long)) continue;
+    if (abbreviates && eq >= 0 && a === arg && option.values.includes(a.slice(eq + 1))) continue;
+    return option.entry;
+  }
+  return null;
+}
 
 /**
  * The entry of `denied` that `arg` reaches with a denied value, or null:
@@ -1253,7 +1307,8 @@ function assertSafeArgs(operation: GitAction["operation"], args: string[] | unde
         arg,
         OPERATION_DENIED_OPTION_VALUES[operation],
         SHORT_WITH_VALUE[operation],
-      );
+      ) ??
+      valueBoundOptionRefused(arg, OPERATION_VALUE_BOUND_OPTIONS[operation]);
     if (entry !== null) {
       throw VaultError.invalidGitConfig(
         vaultText`disallowed git argument: ${token(entry, DENIED_ARGUMENT_ENTRIES)}`,
@@ -1568,12 +1623,14 @@ async function runPlan(
     cwd: string | undefined,
     env: Record<string, string>,
     redact: string[],
+    redactFailed?: string[],
   ) =>
     spawnCaptured(gitPath, args, {
       env,
       cwd,
       timeoutMs: Math.max(1, deadline - Date.now()),
       redact,
+      ...(redactFailed ? { redactFailed } : {}),
       networkIsolation: opts.networkIsolation,
       fsIsolation: opts.fsIsolation,
       strictTreeExit: opts.strictTreeExit,
@@ -1581,18 +1638,23 @@ async function runPlan(
     });
   const step: GitStep = (args, cwd, env) => spawnStep(args, cwd, env, opts.redact);
   const probeStep: GitStep = async (args, cwd, env) => {
-    const r = await spawnStep(args, cwd, env, []);
+    const r = await spawnStep(args, cwd, env, [], opts.redact);
     if (succeeded(r)) return r;
     const stdout = redactCaptured(r.stdout, opts.redact);
     const stderr = redactCaptured(r.stderr, opts.redact);
-    return { ...r, stdout, stderr, redacted: stdout !== r.stdout || stderr !== r.stderr };
+    return {
+      ...r,
+      stdout,
+      stderr,
+      redacted: r.redacted || stdout !== r.stdout || stderr !== r.stderr,
+    };
   };
   /**
    * A credential-bearing step whose output the vault parses; it is returned only when the
    * step fails or times out, and then through the full redaction.
    */
   const parseStep: GitStep = async (args, cwd, env) => {
-    const r = await spawnStep(args, cwd, env, [...opts.parseRedact]);
+    const r = await spawnStep(args, cwd, env, [...opts.parseRedact], opts.redact);
     if (succeeded(r)) return r;
     const stdout = redactCaptured(r.stdout, opts.redact);
     const stderr = redactCaptured(r.stderr, opts.redact);

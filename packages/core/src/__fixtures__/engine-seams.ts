@@ -1,14 +1,15 @@
 import { vi } from "vitest";
 import {
+  AAD_CONNECTION_CONFIG,
   AAD_INJECTION_POLICY,
+  AAD_MCP_SERVER_CONFIG,
   AuditEventType,
   ErrorCode,
   SecretType,
-  VaultError,
   VaultState,
 } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
-export { nonReadAuditCount } from "@harpoc/test-utils";
+export { handleUseRows, nonReadAuditCount, registerAgents } from "@harpoc/test-utils";
 import { encrypt } from "../crypto/aes-gcm.js";
 import type { McpConnectionEntry, McpConnectionRegistry } from "../injection/mcp-registry.js";
 import type { RenderControl, RenderPlan, RenderRun } from "../injection/sftp-render.js";
@@ -18,21 +19,6 @@ import type { SessionManager } from "../session/session-manager.js";
 import type { SqliteStore } from "../storage/sqlite-store.js";
 import type { SftpRenderSeam, VaultEngine } from "../vault-engine.js";
 import { deferred } from "./render-suite.js";
-
-/**
- * Register the agent identities a suite mints tokens or grants for — the v1.4
- * registration gate refuses an unregistered agent-typed principal. A name that
- * is already registered is accepted; any other refusal propagates.
- */
-export function registerAgents(engine: VaultEngine, ...names: string[]): void {
-  for (const name of names) {
-    try {
-      engine.registerAgent({ name });
-    } catch (err) {
-      if (!(err instanceof VaultError) || err.code !== ErrorCode.AGENT_EXISTS) throw err;
-    }
-  }
-}
 
 /** The engine's live MCP connection registry (test seam — private field). */
 export function registryOf(engine: VaultEngine): McpConnectionRegistry {
@@ -170,6 +156,17 @@ export function refuseSessionKeyProtector(engine: VaultEngine): void {
   };
 }
 
+/** `name` on `target` wrapped: the awaited call goes through, then `wipe` lands before its caller resumes. */
+export function wipeDuring(target: object, name: string, wipe: () => Promise<void>): void {
+  const methods = target as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const original = (methods[name] as (...args: unknown[]) => Promise<unknown>).bind(target);
+  vi.spyOn(methods, name).mockImplementation(async (...args: unknown[]) => {
+    const answer = await original(...args);
+    await wipe();
+    return answer;
+  });
+}
+
 /** The engine's own copy of its session's expiry, `sessionExpiresAt` (test seam — private field). */
 export function ownCopyOf(engine: VaultEngine): number | null {
   return (engine as unknown as { sessionExpiresAt: number | null }).sessionExpiresAt;
@@ -247,6 +244,32 @@ export function storeInjectionPolicyBlob(
   return now;
 }
 
+/**
+ * Store `text` as a secret's MCP server config or connection config past its
+ * setter, which refuses what does not parse (test seam — private fields).
+ */
+export function storeConfigBlob(
+  engine: VaultEngine,
+  kind: "mcp" | "connection",
+  secretId: string,
+  text: string,
+): void {
+  const { kek, store } = engine as unknown as { kek: Uint8Array; store: SqliteStore };
+  const aad = kind === "mcp" ? AAD_MCP_SERVER_CONFIG(secretId) : AAD_CONNECTION_CONFIG(secretId);
+  const enc = encrypt(kek, new Uint8Array(Buffer.from(text, "utf8")), aad);
+  const now = Date.now();
+  const row = {
+    secret_id: secretId,
+    config_encrypted: enc.ciphertext,
+    config_iv: enc.iv,
+    config_tag: enc.tag,
+    created_at: now,
+    updated_at: now,
+  };
+  if (kind === "mcp") store.upsertMcpServer(row);
+  else store.upsertConnectionConfig(row);
+}
+
 /** What the render seam's stand-in answers where its script answers nothing: the file written, no child flag. */
 export const RENDER_WRITTEN: RenderRun = {
   kind: "ran",
@@ -304,15 +327,6 @@ export function useOutcomes(
     .queryAudit({ eventType: AuditEventType.SECRET_USE })
     .filter((row) => success === undefined || row.success === success)
     .map((row) => ({ detail: row.detail, success: row.success }));
-}
-
-/** The `secret.use` rows of the secret `handle` names. */
-export async function handleUseRows(
-  engine: VaultEngine,
-  handle: string,
-): Promise<ReturnType<VaultEngine["queryAudit"]>> {
-  const secretId = await engine.resolveSecretId(handle);
-  return engine.queryAudit({ secretId, eventType: AuditEventType.SECRET_USE });
 }
 
 /** An `api_key` secret `name` whose value is `text` (`v` unless given) in UTF-8; its id. */

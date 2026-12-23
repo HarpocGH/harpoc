@@ -19,6 +19,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { system32Path } from "../win32-paths.js";
+import { NO_PATHS } from "./__fixtures__/git-suite.js";
 import type { DaemonPaths, LocalPathInput } from "./local-path.js";
 import { judgeLocalPath, namesDeviceNamespaceDrive, resolveSftpLocalPath } from "./local-path.js";
 
@@ -42,7 +43,6 @@ const READ_DIFFERENTLY = "sftp local path holds a name Windows reads differently
 const DOT_SEGMENT = "sftp local path must not hold a .. segment";
 const DOT_GIT = "sftp local path must not hold a .git segment";
 const WIN32 = process.platform === "win32";
-const NO_PATHS: DaemonPaths = { protectedDirs: [], protectedFiles: [] };
 const USERS = "S-1-5-32-545";
 const STICKY_DIR = "/tmp";
 

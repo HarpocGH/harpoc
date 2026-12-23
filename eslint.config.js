@@ -200,6 +200,11 @@ export default tseslint.config(
           message:
             "use toHaveBeenCalledTimes(0): a failing not.toHaveBeenCalled prints every call's arguments",
         },
+        {
+          selector: `CallExpression[callee.object.name="process"][callee.property.name=/^(?:on|once|addListener|prependListener|prependOnceListener)$/][arguments.0.value=/^(?:unhandledRejection|uncaughtException)$/]`,
+          message:
+            "use watchUnhandled or unhandledDuring from @harpoc/test-utils, which hear both events, and check both lists",
+        },
       ],
     },
   },

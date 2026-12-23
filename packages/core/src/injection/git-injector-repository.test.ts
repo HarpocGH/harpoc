@@ -720,6 +720,44 @@ describe("findServedRepository", () => {
     },
   );
 
+  const RESERVED_NAMES = ["NUL", "COM1", "CONIN$", "NUL.txt"] as const;
+
+  /** `lstat` and `realpath` of `path` each answer `ENOENT`. */
+  async function expectNoEntryAt(path: string): Promise<void> {
+    await expect(lstat(path)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(realpath(path)).rejects.toMatchObject({ code: "ENOENT" });
+  }
+
+  it.runIf(WIN32).each(RESERVED_NAMES)(
+    "refused: a gitfile naming the reserved device name %s, a relative path at which lstat and realpath answer ENOENT; naming the git directory it is served (win32 alone, where such a name can read as a device)",
+    async (name) => {
+      gitDirectoryAt(gd);
+      gitfile(`gitdir: ${name}\n`);
+      await expectNoEntryAt(join(wt, name));
+      await expectNotServed(wt);
+
+      gitfile("gitdir: ../gd\n");
+      expect(await findServedRepository(wt)).toEqual(served(wt, gd, spelledFrom(wt, "../gd")));
+    },
+  );
+
+  it.runIf(WIN32).each(RESERVED_NAMES)(
+    "refused: a git directory whose commondir names the reserved device name %s, a relative path at which lstat and realpath answer ENOENT; naming the common directory it is served (win32 alone, where such a name can read as a device)",
+    async (name) => {
+      gitDirectoryAt(gd);
+      const common = gitDirectoryAt(join(root, "common"));
+      gitfile("gitdir: ../gd\n");
+      writeFileSync(join(gd, "commondir"), `${name}\n`);
+      await expectNoEntryAt(join(gd, name));
+      await expectNotServed(wt);
+
+      writeFileSync(join(gd, "commondir"), "../common\n");
+      expect(await findServedRepository(wt)).toEqual(
+        served(wt, gd, spelledFrom(wt, "../gd"), common, spelledFrom(gd, "../common")),
+      );
+    },
+  );
+
   /** Every path `lstat`, `open`, `realpath` and `stat` were handed that is `spelled` or begins with it. */
   function handedAt(spelled: string): string[] {
     return [

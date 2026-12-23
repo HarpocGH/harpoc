@@ -13,7 +13,7 @@ import {
   secretUseRows,
 } from "./__fixtures__/engine-seams.js";
 import { proxyCaller } from "./__fixtures__/proxy-suite.js";
-import type { SecretManager } from "./secrets/secret-manager.js";
+import { internals } from "./__fixtures__/render-suite.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -119,7 +119,7 @@ describe("resolveForProxy — the plain reading of a loopback literal", () => {
   });
 
   it("a decrypt that fails after the judgement leaves its row on the plain reading", async () => {
-    const manager = (engine as unknown as { secretManager: SecretManager }).secretManager;
+    const manager = internals(engine).secretManager;
     const spy = vi.spyOn(manager, "getSecretValue").mockRejectedValue(VaultError.vaultCorrupted());
     try {
       await expectVaultError(
@@ -355,7 +355,7 @@ describe("resolveForProxy — a connection config that cannot be read", () => {
   function unreadableConfig() {
     return vi
       .spyOn(
-        engine as unknown as { loadConnectionConfig: (...args: unknown[]) => unknown },
+        internals<{ loadConnectionConfig: (...args: unknown[]) => unknown }>(engine),
         "loadConnectionConfig",
       )
       .mockImplementation(() => {

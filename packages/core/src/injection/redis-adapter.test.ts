@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectVaultError, watchUnhandled } from "@harpoc/test-utils";
 import type { DbConnectOptions } from "./db-adapters.js";
 import { createPinnedLookup } from "./http-injector.js";
 import { RedisAdapter } from "./redis-adapter.js";
@@ -363,44 +363,36 @@ describe("RedisAdapter command execution", () => {
 });
 
 describe("RedisAdapter one deadline over the whole use, the client destroyed", () => {
-  let unhandled = 0;
-  const countUnhandled = (): void => {
-    unhandled += 1;
-  };
-
-  beforeEach(() => {
-    unhandled = 0;
-  });
-
-  afterEach(() => {
-    process.off("unhandledRejection", countUnhandled);
-  });
-
   it("a connect that never settles ends at the budget with the deadline's text, no command sent, the client destroyed once, no unhandled rejection", async () => {
-    process.on("unhandledRejection", countUnhandled);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    behavior.connectHangs = true;
-    const connecting = nextConnect();
-    let outcome: unknown = "pending";
-    void new RedisAdapter().execute(opts({ timeoutMs: 1500 }), ["PING"]).then(
-      () => {
-        outcome = "resolved";
-      },
-      (err: unknown) => {
-        outcome = err;
-      },
-    );
-    await connecting;
-    await vi.advanceTimersByTimeAsync(1499);
-    await flushed();
-    expect(outcome).toBe("pending");
-    await vi.advanceTimersByTimeAsync(1);
-    await flushed();
-    expect(unhandled).toBe(0);
-    expect(outcome).toBeInstanceOf(Error);
-    expect((outcome as Error).message).toBe("command did not complete within 1500 ms");
-    expect(lastClient?.sendCommand).toHaveBeenCalledTimes(0);
-    expect(lastClient?.destroy).toHaveBeenCalledTimes(1);
+    const watched = watchUnhandled();
+    try {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      behavior.connectHangs = true;
+      const connecting = nextConnect();
+      let outcome: unknown = "pending";
+      void new RedisAdapter().execute(opts({ timeoutMs: 1500 }), ["PING"]).then(
+        () => {
+          outcome = "resolved";
+        },
+        (err: unknown) => {
+          outcome = err;
+        },
+      );
+      await connecting;
+      await vi.advanceTimersByTimeAsync(1499);
+      await flushed();
+      expect(outcome).toBe("pending");
+      await vi.advanceTimersByTimeAsync(1);
+      await flushed();
+      expect(watched.rejections.length).toBe(0);
+      expect(watched.exceptions.length).toBe(0);
+      expect(outcome).toBeInstanceOf(Error);
+      expect((outcome as Error).message).toBe("command did not complete within 1500 ms");
+      expect(lastClient?.sendCommand).toHaveBeenCalledTimes(0);
+      expect(lastClient?.destroy).toHaveBeenCalledTimes(1);
+    } finally {
+      watched.stop();
+    }
   });
 
   it("a command that never settles ends at the budget with the deadline's text, the client destroyed once", async () => {

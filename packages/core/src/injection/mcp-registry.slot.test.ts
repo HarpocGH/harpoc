@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { AuditEventType, ErrorCode } from "@harpoc/shared";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectVaultError, watchUnhandled } from "@harpoc/test-utils";
 import type { AuditLogger } from "../audit/audit-logger.js";
 import { unwrittenRow } from "../audit/unwritten-row.js";
 import { expectUnwritten } from "../__fixtures__/unwritten-row.js";
@@ -318,14 +318,14 @@ describe("McpConnectionRegistry — killAllSync tears every live entry down sync
     // handlers), so only a plain function can show the swallow in
     // killEntrySync's catch — Node emits unhandledRejection after the
     // microtask queue drains.
-    const unhandled = vi.fn();
-    process.once("unhandledRejection", unhandled);
+    const watched = watchUnhandled();
     try {
       registry.killAllSync();
       await new Promise((resolve) => setImmediate(resolve));
-      expect(unhandled.mock.calls).toEqual([]);
+      expect(watched.rejections).toEqual([]);
+      expect(watched.exceptions).toEqual([]);
     } finally {
-      process.off("unhandledRejection", unhandled);
+      watched.stop();
     }
 
     expect(closeCalls).toBe(1);

@@ -3,9 +3,9 @@ import type { ApiClient } from "../api/client";
 import { StatusChip } from "../components/status-chip";
 import { useAsync } from "../hooks";
 import { navigate } from "../router";
+import { timeText } from "../time";
 
-const timestamp = (value: number | null): string =>
-  value === null ? "-" : new Date(value).toISOString();
+const timestamp = (value: number | null): string => (value === null ? "-" : timeText(value));
 
 /**
  * The agent registry: who holds tokens against this vault, and how much each of

@@ -10,7 +10,7 @@ import {
   dpapiScript,
   dpapiUnprotect,
 } from "./dpapi.js";
-import { runKeystoreHelper } from "./keystore-helper.js";
+import { HELPER_NO_EXIT_CODE, runKeystoreHelper } from "./keystore-helper.js";
 import { DpapiSessionKeyProtector } from "./session-key-protector.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
@@ -94,6 +94,19 @@ describe("the DPAPI bridge's input check and helper failures", () => {
       ErrorCode.SESSION_FILE_ERROR,
     );
     expect(error.message).toBe("Session file error: DPAPI test failed (exit 1)");
+  });
+
+  it("a helper that a signal ended rejects SESSION_FILE_ERROR naming its exit unknown", async () => {
+    vi.mocked(runKeystoreHelper).mockResolvedValueOnce({
+      stdout: "",
+      stderr: "",
+      exitCode: HELPER_NO_EXIT_CODE,
+    });
+    const error = await expectVaultError(
+      () => dpapiUnprotect(new Uint8Array(randomBytes(262)), UNLOCK_KEY_DPAPI_ENTROPY, LABEL),
+      ErrorCode.SESSION_FILE_ERROR,
+    );
+    expect(error.message).toBe("Session file error: DPAPI test failed (exit unknown)");
   });
 
   it("helper output that is not base64 rejects SESSION_FILE_ERROR as malformed", async () => {

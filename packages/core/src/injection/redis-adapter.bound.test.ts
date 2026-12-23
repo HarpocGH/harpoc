@@ -1,6 +1,7 @@
 import { createServer } from "node:net";
 import type { AddressInfo, Socket } from "node:net";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { watchUnhandled } from "@harpoc/test-utils";
 import type { DbConnectOptions } from "./db-adapters.js";
 import { createPinnedLookup } from "./http-injector.js";
 import { RedisAdapter } from "./redis-adapter.js";
@@ -138,17 +139,8 @@ async function socketsClosed(resp: RespServer, boundMs: number): Promise<void> {
 
 describe("RedisAdapter against the RESP stand-in (the real driver): one deadline over the whole use", () => {
   let server: RespServer | undefined;
-  let unhandled = 0;
-  const countUnhandled = (): void => {
-    unhandled += 1;
-  };
-
-  beforeEach(() => {
-    unhandled = 0;
-  });
 
   afterEach(async () => {
-    process.off("unhandledRejection", countUnhandled);
     await server?.close();
     server = undefined;
   });
@@ -159,17 +151,22 @@ describe("RedisAdapter against the RESP stand-in (the real driver): one deadline
   ] as const)(
     "%s: a trickled reply ends at the budget with the deadline's text, the stand-in sees the socket closed, no unhandled rejection",
     async (trickled, budgetMs) => {
-      process.on("unhandledRejection", countUnhandled);
       const resp = await startRespServer(trickled);
       server = resp;
-      const outcome = await execute(resp.port, budgetMs);
-      await flushed();
-      expect(unhandled).toBe(0);
-      expect(resp.stalledOn()).toBe(trickled);
-      expect(outcome).toBeInstanceOf(Error);
-      expect((outcome as Error).message).toBe(
-        `command did not complete within ${String(budgetMs)} ms`,
-      );
+      const watched = watchUnhandled();
+      try {
+        const outcome = await execute(resp.port, budgetMs);
+        await flushed();
+        expect(watched.rejections.length).toBe(0);
+        expect(watched.exceptions.length).toBe(0);
+        expect(resp.stalledOn()).toBe(trickled);
+        expect(outcome).toBeInstanceOf(Error);
+        expect((outcome as Error).message).toBe(
+          `command did not complete within ${String(budgetMs)} ms`,
+        );
+      } finally {
+        watched.stop();
+      }
       await socketsClosed(resp, GUARD_MS);
     },
   );

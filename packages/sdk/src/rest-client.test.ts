@@ -2409,6 +2409,7 @@ describe("useSecret over node:http, and what leaves either transport", () => {
       expect(err.message).toBe("Server returned non-JSON response (HTTP 200)");
       expect(allZero(chunk)).toBe(true);
       expect(unhandled.exceptions.length).toBe(0);
+      expect(unhandled.rejections.length).toBe(0);
     } finally {
       unhandled.stop();
       join.mockRestore();

@@ -995,12 +995,12 @@ describe("the client's bytes and its end while the lookup is held", () => {
     expect(upstream.seen).toHaveLength(1);
   });
 
-  it("with the real lookup, its table held 50 ms: a client whose TLS hello arrives during the read gets the uid's tunnel and the handshake completes", async () => {
+  it("with the real lookup, each of its two tables held 50 ms: a client whose TLS hello arrives during the read gets the uid's tunnel and the handshake completes", async () => {
     let grew = false;
     const held = heldLookup(async (socket) => {
       const before = socket.bytesRead;
       await new Promise((resolve) => setTimeout(resolve, 50));
-      grew = socket.bytesRead > before;
+      grew ||= socket.bytesRead > before;
     });
     await startProxy({ peerUid: held.peerUid });
     trust();

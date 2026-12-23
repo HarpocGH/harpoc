@@ -314,9 +314,12 @@ describe("formatTimestamp", () => {
     expect(result).toMatch(/2024-03-01/);
   });
 
-  it("formats a second-based timestamp", () => {
-    const result = formatTimestamp(1709251200);
-    expect(result).toMatch(/2024-03-01/);
+  it.each([
+    [1_709_251_200, "1970-01-20 18:47:31Z"],
+    [0, "1970-01-01 00:00:00Z"],
+    [-8_640_000_000_001, "1696-03-16 23:59:59Z"],
+  ])("reads an early time, %d, as milliseconds", (ts, printed) => {
+    expect(formatTimestamp(ts)).toBe(printed);
   });
 
   it("returns '-' for null", () => {

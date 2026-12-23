@@ -17,11 +17,11 @@ import type { ConnectionConfig, InjectionPolicy, SftpAction } from "@harpoc/shar
 import { ErrorCode, VaultError } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { agentSocketAccepts } from "./__fixtures__/agent-socket.js";
+import { OK_STEP } from "./__fixtures__/git-suite.js";
 import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { executeSftpAction } from "./sftp-injector.js";
 import { spawnCaptured } from "./spawn-captured.js";
-import type { SpawnCapturedResult } from "./spawn-captured.js";
 import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
 
 vi.mock("./spawn-captured.js", () => ({ spawnCaptured: vi.fn() }));
@@ -49,17 +49,6 @@ it("ssh-live tier: required legs fail instead of skipping when sftp is unresolva
     );
   }
 });
-
-const OK_RESULT: SpawnCapturedResult = {
-  exit_code: 0,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
 
 function makeKeyPem(): string {
   const { privateKey } = generateKeyPairSync("rsa", {
@@ -202,7 +191,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
 
   beforeEach(() => {
     spawnMock.mockReset();
-    spawnMock.mockResolvedValue(OK_RESULT);
+    spawnMock.mockResolvedValue(OK_STEP);
   });
 
   it("spawns sftp with strict host-key hardening, batch mode and no shell", async () => {
@@ -278,7 +267,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
         args: [...args],
         pin: readFileSync(optionValue(args, "UserKnownHostsFile"), "utf8"),
       };
-      return Promise.resolve(OK_RESULT);
+      return Promise.resolve(OK_STEP);
     });
 
     await executeSftpAction(
@@ -415,7 +404,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
     let batchPath = "";
     spawnMock.mockImplementation((_cmd, args) => {
       batchPath = args[args.indexOf("-b") + 1] as string;
-      return Promise.resolve(OK_RESULT);
+      return Promise.resolve(OK_STEP);
     });
 
     await executeSftpAction(
@@ -455,7 +444,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
     spawnMock.mockImplementation(async (_cmd, _args, opts) => {
       sock = opts.env.SSH_AUTH_SOCK ?? "";
       servingAtSpawn = await agentSocketAccepts(sock);
-      return OK_RESULT;
+      return OK_STEP;
     });
 
     await executeSftpAction(
@@ -478,7 +467,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
       spawnMock.mockImplementation((_cmd, args) => {
         const batchPath = args[args.indexOf("-b") + 1] as string;
         modeAtSpawn = statSync(batchPath).mode & 0o777;
-        return Promise.resolve(OK_RESULT);
+        return Promise.resolve(OK_STEP);
       });
 
       await executeSftpAction(
@@ -498,7 +487,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
       spawnMock.mockImplementation((_cmd, args) => {
         const batchPath = args[args.indexOf("-b") + 1] as string;
         content = readFileSync(batchPath, "utf8");
-        return Promise.resolve(OK_RESULT);
+        return Promise.resolve(OK_STEP);
       });
 
       await executeSftpAction(
@@ -516,7 +505,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
       spawnMock.mockImplementation((_cmd, args) => {
         const batchPath = args[args.indexOf("-b") + 1] as string;
         content = readFileSync(batchPath, "utf8");
-        return Promise.resolve(OK_RESULT);
+        return Promise.resolve(OK_STEP);
       });
 
       await executeSftpAction(
@@ -534,7 +523,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
       spawnMock.mockImplementation((_cmd, args) => {
         const batchPath = args[args.indexOf("-b") + 1] as string;
         content = readFileSync(batchPath, "utf8");
-        return Promise.resolve(OK_RESULT);
+        return Promise.resolve(OK_STEP);
       });
 
       await executeSftpAction(
@@ -552,7 +541,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
       spawnMock.mockImplementation((_cmd, args) => {
         const batchPath = args[args.indexOf("-b") + 1] as string;
         content = readFileSync(batchPath, "utf8");
-        return Promise.resolve(OK_RESULT);
+        return Promise.resolve(OK_STEP);
       });
 
       await executeSftpAction(
@@ -570,7 +559,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
       spawnMock.mockImplementation((_cmd, args) => {
         const batchPath = args[args.indexOf("-b") + 1] as string;
         content = readFileSync(batchPath, "utf8");
-        return Promise.resolve(OK_RESULT);
+        return Promise.resolve(OK_STEP);
       });
 
       await executeSftpAction(
@@ -746,7 +735,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
       spawnMock.mockImplementation((_cmd, args) => {
         const batchPath = args[args.indexOf("-b") + 1] as string;
         content = readFileSync(batchPath, "utf8");
-        return Promise.resolve(OK_RESULT);
+        return Promise.resolve(OK_STEP);
       });
       const remote = remoteForLineOf("download", 2047);
 
@@ -794,7 +783,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
       let content = "";
       spawnMock.mockImplementation((_cmd, args) => {
         content = readFileSync(args[args.indexOf("-b") + 1] as string, "utf8");
-        return Promise.resolve(OK_RESULT);
+        return Promise.resolve(OK_STEP);
       });
       await executeSftpAction(
         action,
@@ -840,7 +829,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
   });
 
   it("reports sanitized when the spawn seam's redaction changed the captured output", async () => {
-    spawnMock.mockResolvedValue({ ...OK_RESULT, redacted: true });
+    spawnMock.mockResolvedValue({ ...OK_STEP, redacted: true });
 
     const result = await executeSftpAction(
       LIST_ACTION,
@@ -856,7 +845,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
 
   it("carries the descendant sweep's outcome on the envelope, never the wire result", async () => {
     spawnMock.mockResolvedValue({
-      ...OK_RESULT,
+      ...OK_STEP,
       exit_code: null,
       timed_out: true,
       signal: "SIGKILL",
@@ -875,7 +864,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
   });
 
   it("carries the spawn tier on the envelope as treeKill", async () => {
-    spawnMock.mockResolvedValue({ ...OK_RESULT, tree_kill: "job" });
+    spawnMock.mockResolvedValue({ ...OK_STEP, tree_kill: "job" });
 
     const result = await executeSftpAction(
       LIST_ACTION,
@@ -890,7 +879,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
   });
 
   it("leaves treeKill off the envelope when the result carries none (POSIX)", async () => {
-    spawnMock.mockResolvedValue(OK_RESULT);
+    spawnMock.mockResolvedValue(OK_STEP);
 
     const result = await executeSftpAction(
       LIST_ACTION,
@@ -903,7 +892,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
   });
 
   it("threads the policy's strict tree exit into the seam and onto the envelope", async () => {
-    spawnMock.mockResolvedValue({ ...OK_RESULT, strict_tree_exit: true });
+    spawnMock.mockResolvedValue({ ...OK_STEP, strict_tree_exit: true });
 
     const result = await executeSftpAction(
       LIST_ACTION,
@@ -919,7 +908,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
   });
 
   it("leaves strictTreeExit off the envelope when the result carries none", async () => {
-    spawnMock.mockResolvedValue(OK_RESULT);
+    spawnMock.mockResolvedValue(OK_STEP);
 
     const result = await executeSftpAction(
       LIST_ACTION,
@@ -934,7 +923,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
 
   it("carries the isolation tiers the spawn ran under on the envelope, never the wire result", async () => {
     spawnMock.mockResolvedValue({
-      ...OK_RESULT,
+      ...OK_STEP,
       isolation_mechanism: "unshare",
       fs_isolation_mechanism: "bwrap",
     });
@@ -953,7 +942,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
   });
 
   it("leaves both tiers off the envelope when the result carries none", async () => {
-    spawnMock.mockResolvedValue(OK_RESULT);
+    spawnMock.mockResolvedValue(OK_STEP);
 
     const result = await executeSftpAction(
       LIST_ACTION,
@@ -967,7 +956,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
   });
 
   it("maps a non-zero exit to SFTP_OPERATION_FAILED", async () => {
-    spawnMock.mockResolvedValue({ ...OK_RESULT, exit_code: 1, stderr: "No such file" });
+    spawnMock.mockResolvedValue({ ...OK_STEP, exit_code: 1, stderr: "No such file" });
 
     await expect(
       executeSftpAction(
@@ -979,9 +968,25 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
     ).rejects.toMatchObject({ code: ErrorCode.SFTP_OPERATION_FAILED });
   });
 
+  it("names the exit code of a client that a signal ended unknown", async () => {
+    spawnMock.mockResolvedValue({ ...OK_STEP, exit_code: null, signal: "SIGKILL" });
+
+    const err = await expectVaultError(
+      () =>
+        executeSftpAction(
+          LIST_ACTION,
+          new Uint8Array(Buffer.from(makeKeyPem())),
+          allowedPolicy(),
+          SFTP_CONFIG,
+        ),
+      ErrorCode.SFTP_OPERATION_FAILED,
+    );
+    expect(err.message).toBe("SFTP operation failed (exit code unknown)");
+  });
+
   it("maps a plain exit 255 (connect/auth failure) to SSH_CONNECT_FAILED", async () => {
     spawnMock.mockResolvedValue({
-      ...OK_RESULT,
+      ...OK_STEP,
       exit_code: 255,
       stderr: "ssh: connect to host 127.0.0.2 port 22: Connection refused",
     });
@@ -997,7 +1002,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
   });
 
   it("maps a spawn failure (spawn_failed) to SSH_CONNECT_FAILED", async () => {
-    spawnMock.mockResolvedValue({ ...OK_RESULT, exit_code: null, spawn_failed: true });
+    spawnMock.mockResolvedValue({ ...OK_STEP, exit_code: null, spawn_failed: true });
 
     await expect(
       executeSftpAction(
@@ -1011,7 +1016,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
 
   it("returns PROCESS_TIMEOUT for a timed-out sftp run", async () => {
     spawnMock.mockResolvedValue({
-      ...OK_RESULT,
+      ...OK_STEP,
       exit_code: null,
       timed_out: true,
       signal: "SIGKILL",
@@ -1032,7 +1037,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
   it("prefers PROCESS_TIMEOUT over the 255 connect classification (ssh-injector ordering)", async () => {
     // Seam-impossible input (a timed-out child reports exit_code null) — pins
     // the classification order only, mirroring ssh-injector's.
-    spawnMock.mockResolvedValue({ ...OK_RESULT, exit_code: 255, timed_out: true });
+    spawnMock.mockResolvedValue({ ...OK_STEP, exit_code: 255, timed_out: true });
 
     await expect(
       executeSftpAction(
@@ -1046,7 +1051,7 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
 
   it("maps host-key verification failure text to SSH_HOST_KEY_MISMATCH", async () => {
     spawnMock.mockResolvedValue({
-      ...OK_RESULT,
+      ...OK_STEP,
       exit_code: 255,
       stderr: "Host key verification failed.",
     });
@@ -1119,7 +1124,7 @@ describe.runIf(process.platform === "win32")(
 
     beforeEach(() => {
       spawnMock.mockReset();
-      spawnMock.mockResolvedValue(OK_RESULT);
+      spawnMock.mockResolvedValue(OK_STEP);
       fixtureDir = realpathSync(mkdtempSync(join(tmpdir(), "harpoc-msys-sftp-")));
       stub = join(fixtureDir, "sftp.exe");
       writeFileSync(stub, "");

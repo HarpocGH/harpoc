@@ -111,7 +111,7 @@ export function writeIdentityFile(publicKeyLine: string): TempSshFile {
  * Double-quote an ssh option VALUE for readconf. ssh re-tokenizes option values
  * on whitespace after argv is already split — a space in an unquoted
  * UserKnownHostsFile path yields two filenames, so a pinned known_hosts under
- * "C:/Users/Stefan G/…" silently stops matching and strict checking refuses a
+ * "C:/Users/a b/…" silently stops matching and strict checking refuses a
  * correctly pinned host. Double quotes are readconf's documented grouping
  * mechanism. Inside a quoted value the client reads `\\`, `\'` and `\"` as their
  * second character and expands nothing of `$`; `UserKnownHostsFile` and the

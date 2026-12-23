@@ -66,8 +66,6 @@ function nativeBinaries(): Record<string, string> {
   const coreManifest = join(repoRoot, "packages", "core", "package.json");
   const turbo = packageDir(rootManifest, "turbo");
   const vite = packageDir(join(packageDir(rootManifest, "vitest"), "package.json"), "vite");
-  const esbuild = packageDir(join(vite, "package.json"), "esbuild");
-  const rollup = packageDir(join(vite, "package.json"), "rollup");
   const rolldown = entryOf(join(vite, "package.json"), "rolldown");
   const lightningcss = entryOf(join(vite, "package.json"), "lightningcss");
   const argon2 = packageDir(coreManifest, "argon2");
@@ -79,14 +77,6 @@ function nativeBinaries(): Record<string, string> {
       packageDir(join(turbo, "package.json"), "@turbo/windows-64"),
       "bin",
       "turbo.exe",
-    ),
-    "esbuild.exe": join(
-      packageDir(join(esbuild, "package.json"), "@esbuild/win32-x64"),
-      "esbuild.exe",
-    ),
-    "rollup.win32-x64-msvc.node": join(
-      packageDir(join(rollup, "package.json"), "@rollup/rollup-win32-x64-msvc"),
-      "rollup.win32-x64-msvc.node",
     ),
     "rolldown-binding.win32-x64-msvc.node": entryOf(rolldown, "@rolldown/binding-win32-x64-msvc"),
     "lightningcss.win32-x64-msvc.node": entryOf(lightningcss, "lightningcss-win32-x64-msvc"),
@@ -115,8 +105,6 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
     });
 
     it.each([
-      "esbuild.exe",
-      "rollup.win32-x64-msvc.node",
       "rolldown-binding.win32-x64-msvc.node",
       "lightningcss.win32-x64-msvc.node",
       "better-sqlite3 prebuilds/win32-x64.node",

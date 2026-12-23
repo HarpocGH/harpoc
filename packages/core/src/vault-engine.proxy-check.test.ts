@@ -200,7 +200,7 @@ interface State {
   code: ErrorCode | "allowed";
   /** Whether the check's answer carries `policy_updated_at`. */
   timed: boolean;
-  /** A fault both throw, with no row, in place of a verdict. */
+  /** A fault both throw, after one failed row, in place of a verdict. */
   fault?: true;
   arrange?: (v: Vault) => Promise<void> | void;
   caller?: () => CallerContext;
@@ -411,6 +411,12 @@ const STATES: State[] = [
     target: inPath("bot"),
   },
   {
+    name: "policy bot, no path prefix: the path opt-in admits the path alone",
+    code: ErrorCode.PROXY_PLACEHOLDER_DENIED,
+    timed: true,
+    arrange: pathOptIn("bot"),
+  },
+  {
     name: "policy bot, path prefix bot outside the allowlist: the opt-in admits, the allowlist refuses",
     code: ErrorCode.URL_NOT_ALLOWED,
     timed: true,
@@ -580,13 +586,42 @@ describe("checkForProxy — one table through both: every state judged by the us
     expect(answered).toBe(state.code);
     expect("thrown" in outcome).toBe(state.fault === true);
     expect("verdict" in outcome && "policy_updated_at" in outcome.verdict).toBe(state.timed);
-    expect(secretUseRows(used.engine)).toHaveLength(state.fault ? 0 : 1);
-    expect(checkRows(checked.engine)).toHaveLength(state.fault ? 0 : 1);
+    expect(secretUseRows(used.engine)).toHaveLength(1);
+    expect(checkRows(checked.engine)).toHaveLength(1);
     expect(secretUseRows(checked.engine)).toHaveLength(0);
     expect(rowOf(checkRows(checked.engine)[0])).toStrictEqual(
       asCheckRow(secretUseRows(used.engine)[0]),
     );
   });
+
+  it.each(STATES.filter((state) => state.fault))(
+    "$name: the fault's one failed row, the use's and the check's, holds the request and its code alone ($code)",
+    async (state) => {
+      const v = await openVault();
+      await state.arrange?.(v);
+
+      await useAnswer(v, state);
+      await checkOutcome(v, state);
+
+      const written = (rows: DecryptedAuditEvent[]): unknown[] =>
+        rows.map((row) => [
+          row.success,
+          row.secret_id,
+          row.principal_type,
+          row.principal_id,
+          row.detail,
+        ]);
+      const row = [
+        false,
+        v.secretId,
+        "agent",
+        "alice",
+        { ...REQUEST, error: state.code, interface: "proxy" },
+      ];
+      expect(written(secretUseRows(v.engine))).toStrictEqual([row]);
+      expect(written(checkRows(v.engine))).toStrictEqual([row]);
+    },
+  );
 });
 
 describe("checkForProxy — what the check does not do", () => {
@@ -892,7 +927,7 @@ describe("checkForProxy — what it throws instead of a verdict", () => {
 
   it("an admitted check slides the session once, as any admitted request does", async () => {
     const v = await openVault();
-    const slide = vi.spyOn(v.engine as unknown as { touchSession: () => void }, "touchSession");
+    const slide = vi.spyOn(internals<{ touchSession: () => void }>(v.engine), "touchSession");
 
     const verdict = await v.engine.checkForProxy(HANDLE, alice(), TARGET);
 
@@ -1001,7 +1036,7 @@ describe("resolveForProxy — a stored connection config that cannot be read, at
       text: (v: Vault) => `Vault corrupted: Connection config for secret ${v.secretId} is not JSON`,
     },
   ])(
-    "a config $config: the use throws its code and text with no row and no value decrypted",
+    "a config $config: the use throws its code and text after one failed secret.use row, no value decrypted",
     async ({ arrange, code, text }) => {
       const v = await openVault();
       arrange(v);
@@ -1017,7 +1052,9 @@ describe("resolveForProxy — a stored connection config that cannot be read, at
 
       expect(err.message).toBe(text(v));
       expect(decrypt).toHaveBeenCalledTimes(0);
-      expect(secretUseRows(v.engine)).toHaveLength(0);
+      expect(
+        secretUseRows(v.engine).map((row) => [row.success, row.secret_id, row.detail]),
+      ).toStrictEqual([[false, v.secretId, { ...REQUEST, error: code, interface: "proxy" }]]);
       expect(checkRows(v.engine)).toHaveLength(0);
     },
   );

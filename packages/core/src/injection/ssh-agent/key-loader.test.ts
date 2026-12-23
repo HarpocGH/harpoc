@@ -1,24 +1,44 @@
 import {
+  createECDH,
   createPrivateKey,
   generateKeyPairSync,
+  randomBytes,
   sign as cryptoSign,
   verify as cryptoVerify,
 } from "node:crypto";
 import type { KeyObject } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ErrorCode, recordOf } from "@harpoc/shared";
 import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handedOut, resetHandedOut } from "../../__fixtures__/plaintext-recorder.js";
+import {
+  armor,
+  container,
+  containerWithPublic,
+  CURVES,
+  ecdsaContainer,
+  ecdsaParts,
+  NISTP256_POINT,
+  rsaContainer,
+  rsaParts,
+} from "../__fixtures__/openssh-containers.js";
+import type {
+  EcdsaParts,
+  EcdsaSwap,
+  RsaParts,
+  RsaSwap,
+} from "../__fixtures__/openssh-containers.js";
 import { loadPrivateKey, opensshKeyCipher } from "./key-loader.js";
 import {
   SshReader,
+  ecdsaPublicKeyBlob,
   ed25519PublicKeyBlob,
+  rsaPublicKeyBlob,
   writeMpint,
   writeString,
-  writeUint32,
 } from "./ssh-wire.js";
 
 vi.mock("../../crypto/plaintext.js", async (importOriginal) =>
@@ -201,32 +221,6 @@ describe("loadPrivateKey — rejections (no secret material in messages)", () =>
 
 const KEY_FIELD_FIXTURE = "harpoc-key-field-c41d";
 const CERT_BLOB_FIXTURE = "harpoc-cert-blob-9e27";
-const NISTP256_POINT = Buffer.concat([Buffer.from([0x04]), Buffer.alloc(64, 7)]);
-
-function armor(body: Buffer): string {
-  return `-----BEGIN OPENSSH PRIVATE KEY-----\n${body.toString("base64")}\n-----END OPENSSH PRIVATE KEY-----`;
-}
-
-/** An unencrypted one-key `openssh-key-v1` container whose private section holds `fields` after its check pair. */
-function container(...fields: Buffer[]): string {
-  return containerWithPublic(Buffer.alloc(0), ...fields);
-}
-
-/** {@link container} whose public section holds `publicBlob`. */
-function containerWithPublic(publicBlob: Buffer, ...fields: Buffer[]): string {
-  const priv = Buffer.concat([writeUint32(7), writeUint32(7), ...fields, writeString("comment")]);
-  return armor(
-    Buffer.concat([
-      Buffer.from("openssh-key-v1\0", "binary"),
-      writeString("none"),
-      writeString("none"),
-      writeString(""),
-      writeUint32(1),
-      writeString(publicBlob),
-      writeString(priv),
-    ]),
-  );
-}
 
 const PEM_ENCODING = {
   privateKeyEncoding: { type: "pkcs8", format: "pem" },
@@ -386,7 +380,8 @@ function shortScalarEcKey(): { pem: string; publicKey: KeyObject } {
       Buffer.from(jwk.x as string, "base64url"),
       Buffer.from(jwk.y as string, "base64url"),
     ]);
-    const pem = container(
+    const pem = containerWithPublic(
+      ecdsaPublicKeyBlob("nistp256", point),
       writeString("ecdsa-sha2-nistp256"),
       writeString("nistp256"),
       writeString(point),
@@ -655,5 +650,268 @@ describe("an OpenSSH ed25519 key whose container names another public key than i
     const key = loadPrivateKey(pem);
 
     expect(key.publicKeyBlob).toEqual(ed25519PublicKeyBlob(publicKey));
+  });
+});
+
+const ANOTHER_EXPONENT = Buffer.from([3]);
+const UNENCRYPTED_FIXTURES = readdirSync(FIXTURES)
+  .filter((name) => !name.endsWith(".pub") && name !== "ed25519_enc")
+  .sort();
+
+type RsaPublicPart = { n: Buffer } | { e: Buffer };
+
+const RSA_FOREIGN_PARTS = [
+  { what: "the modulus of another key", part: (): RsaPublicPart => ({ n: rsaParts().n }) },
+  { what: "another exponent", part: (): RsaPublicPart => ({ e: ANOTHER_EXPONENT }) },
+];
+
+const RSA_COPIES = [
+  {
+    where: "its public section alone",
+    swap: (part: RsaPublicPart): RsaSwap => ({ publicSection: part }),
+  },
+  { where: "its private section alone", swap: (part: RsaPublicPart): RsaSwap => part },
+  {
+    where: "both, the two copies equal",
+    swap: (part: RsaPublicPart): RsaSwap => ({ publicSection: part, ...part }),
+  },
+];
+
+/** `exponent` and `prime − 1` added: it inverts modulo `prime − 1` what `exponent` inverts there. */
+function exponentPlusPrimeLessOne(exponent: Buffer, prime: Buffer): Buffer {
+  const sum = BigInt(`0x${exponent.toString("hex")}`) + BigInt(`0x${prime.toString("hex")}`) - 1n;
+  const hex = sum.toString(16);
+  return Buffer.from(hex.length % 2 ? `0${hex}` : hex, "hex");
+}
+
+/** `own` in a container whose public section is `section` as given, where {@link rsaContainer} writes each integer at its shortest. */
+function rsaContainerWithSection(own: RsaParts, section: Buffer): string {
+  return containerWithPublic(
+    section,
+    writeString("ssh-rsa"),
+    writeMpint(own.n),
+    writeMpint(own.e),
+    writeMpint(own.d),
+    writeMpint(own.iqmp),
+    writeMpint(own.p),
+    writeMpint(own.q),
+  );
+}
+
+const CURVE_FACTS = {
+  nistp256: {
+    node: "prime256v1",
+    bytes: 32,
+    order: 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n,
+  },
+  nistp384: {
+    node: "secp384r1",
+    bytes: 48,
+    order:
+      0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973n,
+  },
+  nistp521: {
+    node: "secp521r1",
+    bytes: 66,
+    order:
+      0x01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409n,
+  },
+} as const;
+
+function atLength(value: bigint, bytes: number): Buffer {
+  return Buffer.from(value.toString(16).padStart(bytes * 2, "0"), "hex");
+}
+
+/** An ECDSA key of a scalar no longer than 17 bytes, its scalar written with the curve's order added: still at the curve's length, and of the same point. */
+function scalarPlusOrderKey(curve: (typeof CURVES)[number]): EcdsaParts {
+  const { node, bytes, order } = CURVE_FACTS[curve];
+  const scalar = BigInt(`0x${randomBytes(16).toString("hex")}`) + 1n;
+  const ecdh = createECDH(node);
+  ecdh.setPrivateKey(atLength(scalar, bytes));
+  return { curve, point: ecdh.getPublicKey(), d: atLength(scalar + order, bytes) };
+}
+
+const ECDSA_COPIES = [
+  {
+    where: "its public section alone",
+    swap: (point: Buffer): EcdsaSwap => ({ publicSection: point }),
+  },
+  { where: "its private section alone", swap: (point: Buffer): EcdsaSwap => ({ point }) },
+  {
+    where: "both, the two copies equal",
+    swap: (point: Buffer): EcdsaSwap => ({ publicSection: point, point }),
+  },
+];
+
+describe("an OpenSSH RSA or ECDSA key whose container names another public part than its private part gives", () => {
+  beforeEach(() => {
+    vi.mocked(createPrivateKey).mockClear();
+    resetHandedOut();
+  });
+
+  /** The load of `pem` refused in the one text before node is handed any key, each of the `buffers` the loader was handed zero. */
+  async function expectRefusedBeforeImport(pem: string, buffers: number): Promise<void> {
+    const err = await expectVaultError(() => loadPrivateKey(pem), ErrorCode.SSH_AGENT_FAILED);
+
+    expect(err.message).toBe("Ephemeral ssh-agent failed: malformed OpenSSH private key");
+    expect(recordOf(err)).toBeDefined();
+    expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(0);
+    const handed = handedOut();
+    expect(handed.map((bytes) => bytes.length)[0]).toBe(containerBytes(pem));
+    expect(handed).toHaveLength(buffers);
+    expect(handed.map(allZero)).toEqual(handed.map(() => true));
+  }
+
+  it.each(
+    RSA_FOREIGN_PARTS.flatMap((foreign) => RSA_COPIES.map((copies) => ({ ...foreign, ...copies }))),
+  )(
+    "an RSA key that names $what in $where is refused malformed OpenSSH private key before any import, the container and its two private copies zero",
+    async ({ part, swap }) => {
+      const pem = rsaContainer(rsaParts(), swap(part()));
+
+      await expectRefusedBeforeImport(pem, 3);
+    },
+  );
+
+  it.each([
+    { holds: "p − 1", fails: "q − 1", prime: (own: RsaParts): Buffer => own.p },
+    { holds: "q − 1", fails: "p − 1", prime: (own: RsaParts): Buffer => own.q },
+  ])(
+    "an RSA key that names in both copies an exponent that inverts its d modulo $holds and not modulo $fails is refused malformed OpenSSH private key before any import, the container and its two private copies zero",
+    async ({ prime }) => {
+      const own = rsaParts();
+      const e = exponentPlusPrimeLessOne(own.e, prime(own));
+      const pem = rsaContainer(own, { publicSection: { e }, e });
+
+      await expectRefusedBeforeImport(pem, 3);
+    },
+  );
+
+  it.each([
+    {
+      what: "its modulus with a zero byte more",
+      section: (own: RsaParts): Buffer =>
+        Buffer.concat([
+          writeString("ssh-rsa"),
+          writeMpint(own.e),
+          writeString(Buffer.concat([Buffer.alloc(2), own.n])),
+        ]),
+    },
+    {
+      what: "a byte behind its own blob",
+      section: (own: RsaParts): Buffer =>
+        Buffer.concat([rsaPublicKeyBlob(own.e, own.n), Buffer.alloc(1)]),
+    },
+  ])(
+    "an RSA key whose public section holds $what is refused malformed OpenSSH private key before any import, the container and its two private copies zero",
+    async ({ section }) => {
+      const own = rsaParts();
+      const pem = rsaContainerWithSection(own, section(own));
+
+      await expectRefusedBeforeImport(pem, 3);
+    },
+  );
+
+  it.each(CURVES.flatMap((curve) => ECDSA_COPIES.map((copies) => ({ curve, ...copies }))))(
+    "an ECDSA $curve key that names another key's point in $where is refused malformed OpenSSH private key before any import, the container zero",
+    async ({ curve, swap }) => {
+      const pem = ecdsaContainer(ecdsaParts(curve), swap(ecdsaParts(curve).point));
+
+      await expectRefusedBeforeImport(pem, 1);
+    },
+  );
+
+  it.each(
+    CURVES.flatMap((curve) => ECDSA_COPIES.slice(0, 2).map((copies) => ({ curve, ...copies }))),
+  )(
+    "an ECDSA $curve key that names its own point with a byte behind it in $where is refused malformed OpenSSH private key before any import, the container zero",
+    async ({ curve, swap }) => {
+      const own = ecdsaParts(curve);
+      const pem = ecdsaContainer(own, swap(Buffer.concat([own.point, Buffer.alloc(1)])));
+
+      await expectRefusedBeforeImport(pem, 1);
+    },
+  );
+
+  it.each(
+    CURVES.flatMap((curve) => [
+      { curve, scalar: "zero", fill: 0x00 },
+      { curve, scalar: "all ones at its length, above the order of its curve", fill: 0xff },
+    ]),
+  )(
+    "an ECDSA $curve key whose scalar is $scalar is refused malformed OpenSSH private key before any import, not in node's words, the container zero",
+    async ({ curve, fill }) => {
+      const own = ecdsaParts(curve);
+      const pem = ecdsaContainer({ ...own, d: Buffer.alloc(own.d.length, fill) });
+
+      await expectRefusedBeforeImport(pem, 1);
+    },
+  );
+
+  it.each(CURVES)(
+    "an ECDSA %s key whose scalar is its point's with the curve's order added, at the curve's length, is refused malformed OpenSSH private key before any import, the container zero",
+    async (curve) => {
+      const pem = ecdsaContainer(scalarPlusOrderKey(curve));
+
+      await expectRefusedBeforeImport(pem, 1);
+    },
+  );
+
+  it.each(CURVES)(
+    "an ECDSA %s key whose scalar has a byte in front of its curve's length still loads and serves the key of the scalar's last bytes",
+    (curve) => {
+      const own = ecdsaParts(curve);
+      const longer = Buffer.concat([Buffer.from([0x01]), own.d]);
+
+      const key = loadPrivateKey(ecdsaContainer({ ...own, d: longer }));
+
+      expect(key.publicKeyBlob).toEqual(ecdsaPublicKeyBlob(curve, own.point));
+    },
+  );
+
+  it.each(CURVES)(
+    "an ECDSA %s key whose private section holds its point compressed is refused unsupported ECDSA point encoding as before, in front of the checks of its copies",
+    async (curve) => {
+      const own = ecdsaParts(curve);
+      const compressed = Buffer.concat([
+        Buffer.from([0x02]),
+        own.point.subarray(1, 1 + (own.point.length - 1) / 2),
+      ]);
+      const pem = ecdsaContainer(own, { point: compressed });
+
+      const err = await expectVaultError(() => loadPrivateKey(pem), ErrorCode.SSH_AGENT_FAILED);
+
+      expect(err.message).toBe(
+        "Ephemeral ssh-agent failed: unsupported ECDSA point encoding (not uncompressed)",
+      );
+      expect(recordOf(err)).toBeDefined();
+      expect(handedOut().map(allZero)).toEqual([true]);
+    },
+  );
+
+  it("an RSA key whose public section and private section name its primes' modulus and its exponent loads and serves that key", () => {
+    const own = rsaParts();
+
+    const key = loadPrivateKey(rsaContainer(own));
+
+    expect(key.publicKeyBlob).toEqual(rsaPublicKeyBlob(own.e, own.n));
+  });
+
+  it.each(CURVES)(
+    "an ECDSA %s key whose public section and private section name its scalar's point loads and serves that key",
+    (curve) => {
+      const own = ecdsaParts(curve);
+
+      const key = loadPrivateKey(ecdsaContainer(own));
+
+      expect(key.publicKeyBlob).toEqual(ecdsaPublicKeyBlob(curve, own.point));
+    },
+  );
+
+  it("every ssh-keygen fixture that is not encrypted, seven of them, still loads and serves the key of its .pub", () => {
+    expect(UNENCRYPTED_FIXTURES).toHaveLength(7);
+    for (const name of UNENCRYPTED_FIXTURES) {
+      expect(loadPrivateKey(readFixture(name)).publicKeyBlob, name).toEqual(pubBlob(name));
+    }
   });
 });

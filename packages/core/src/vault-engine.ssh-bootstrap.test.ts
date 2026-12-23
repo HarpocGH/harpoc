@@ -51,7 +51,7 @@ import type { SecretManager } from "./secrets/secret-manager.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
 import type { SpawnAuditKeyRecord, SshBootstrapSeam } from "./vault-engine.js";
 import { VaultEngine } from "./vault-engine.js";
-import { internals as internalsOf, quiet } from "./__fixtures__/render-suite.js";
+import { internals as internalsOf, quiet, unparsed } from "./__fixtures__/render-suite.js";
 import { overrideTempEnv, restoreTempEnv } from "./injection/__fixtures__/temp-env.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -122,10 +122,6 @@ interface EngineInternals {
 }
 
 const internals = (of: VaultEngine = engine) => internalsOf<EngineInternals>(of);
-
-function unparsed(value: unknown): UseSecretAction {
-  return value as UseSecretAction;
-}
 
 function boot(fields: Record<string, unknown> = {}): UseSecretAction {
   return unparsed({ ...BOOT, ...fields });

@@ -8,12 +8,15 @@ import { AuditEventType, ErrorCode, injectionPolicyInputSchema, VaultError } fro
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import {
   nonReadAuditCount,
+  registerAgents,
+  storeConfigBlob,
   storeInjectionPolicyBlob,
   storeOf,
   useOutcomes,
 } from "./__fixtures__/engine-seams.js";
 import { decryptedAads, resetDecrypted } from "./__fixtures__/aes-gcm-recorder.js";
-import { internals as internalsOf } from "./__fixtures__/render-suite.js";
+import { internals as internalsOf, unparsed } from "./__fixtures__/render-suite.js";
+import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import { ENTRY, keyPolicy } from "./injection/__fixtures__/render-entries.js";
 import { BLOCK, BOOT, KEY_A } from "./injection/__fixtures__/ssh-public-keys.js";
 import type { ImapClientLike } from "./injection/imap-injector.js";
@@ -66,6 +69,9 @@ interface EngineInternals {
     assertUsable: (...args: unknown[]) => void;
   };
   loadInjectionPolicy: (...args: unknown[]) => unknown;
+  auditLogger: {
+    log: (row: { eventType: AuditEventType; use?: { recorded: boolean } }) => number;
+  };
   assertDockerIsolationAllowed: (...args: unknown[]) => void;
   httpInjector: { executeWithSecret: (...args: unknown[]) => Promise<unknown> };
   smtpInjector: { run: (...args: unknown[]) => Promise<unknown> };
@@ -74,10 +80,6 @@ interface EngineInternals {
 }
 
 const HANDLE = "secret://k";
-
-function unparsed(value: unknown): UseSecretAction {
-  return value as UseSecretAction;
-}
 
 const internals = (): EngineInternals => internalsOf<EngineInternals>(engine);
 
@@ -1020,16 +1022,42 @@ describe("useSecret — a raw throw before the decrypt", () => {
     }
   });
 
-  it("a VaultError passes untouched and gets no row from the net", async () => {
+  it("a VaultError of the policy's load passes untouched after one failed secret.use row with its code", async () => {
+    const fault = VaultError.vaultCorrupted("policy");
     const spy = vi.spyOn(internals(), "loadInjectionPolicy").mockImplementation(() => {
-      throw VaultError.vaultCorrupted("policy");
+      throw fault;
     });
     try {
-      await expectVaultError(() => engine.useSecret(HANDLE, ACTION), ErrorCode.VAULT_CORRUPTED);
-      expect(useOutcomes(engine)).toHaveLength(0);
+      const err = await expectVaultError(
+        () => engine.useSecret(HANDLE, ACTION),
+        ErrorCode.VAULT_CORRUPTED,
+      );
+      expect(Object.is(err, fault)).toBe(true);
+      expect(useOutcomes(engine)).toStrictEqual([
+        {
+          detail: { handle: HANDLE, context: "http", error: ErrorCode.VAULT_CORRUPTED },
+          success: false,
+        },
+      ]);
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it("a VaultError of the policy's load whose row cannot be written leaves as the audit failure", async () => {
+    const policy = vi.spyOn(internals(), "loadInjectionPolicy").mockImplementation(() => {
+      throw VaultError.vaultCorrupted("policy");
+    });
+    const insert = vi.spyOn(storeOf(engine), "insertAuditEvent").mockImplementation(() => {
+      throw new Error("audit unavailable");
+    });
+    try {
+      await expectUnwritten(() => engine.useSecret(HANDLE, ACTION));
+    } finally {
+      insert.mockRestore();
+      policy.mockRestore();
+    }
+    expect(useOutcomes(engine)).toHaveLength(0);
   });
 
   it("a row write that fails leaves as the audit failure, never raw", async () => {
@@ -1050,4 +1078,143 @@ describe("useSecret — a raw throw before the decrypt", () => {
       policy.mockRestore();
     }
   });
+});
+
+describe("useSecret — a stored connection or MCP server config that does not parse, at each load of a use", () => {
+  const BOB: CallerContext = { principal_type: "agent", principal_id: "bob", interface: "rest" };
+  const MAIL = { from: "a@example.com", to: ["b@example.com"], subject: "s", text: "t" };
+  const LOADS: {
+    load: string;
+    kind: "mcp" | "connection";
+    /** Whether the load stands behind the decrypt, on a use that is open. */
+    open: boolean;
+    action: Record<string, unknown> & { type: string };
+  }[] = [
+    {
+      load: "the http arm's",
+      kind: "connection",
+      open: true,
+      action: { type: "http", method: "GET", url: "https://api.example.com/" },
+    },
+    {
+      load: "the database arm's",
+      kind: "connection",
+      open: true,
+      action: {
+        type: "database",
+        engine: "postgres",
+        host: "db.example.com",
+        database: "app",
+        query: "select 1",
+      },
+    },
+    {
+      load: "the ssh arm's",
+      kind: "connection",
+      open: true,
+      action: { type: "ssh", host: "h.example.com", user: "u", command: "id" },
+    },
+    {
+      load: "the git arm's",
+      kind: "connection",
+      open: true,
+      action: { type: "git", operation: "ls-remote", url: "https://git.example.com/r.git" },
+    },
+    {
+      load: "the smtp arm's, on implicit TLS",
+      kind: "connection",
+      open: true,
+      action: { type: "smtp", host: "smtp.example.com", security: "tls", ...MAIL },
+    },
+    {
+      load: "the smtp guard's before the decrypt, on STARTTLS",
+      kind: "connection",
+      open: false,
+      action: { type: "smtp", host: "smtp.example.com", security: "starttls", ...MAIL },
+    },
+    {
+      load: "the imap guard's before the decrypt",
+      kind: "connection",
+      open: false,
+      action: { type: "imap", host: "imap.example.com", operation: { kind: "search" } },
+    },
+    {
+      load: "the sftp arm's",
+      kind: "connection",
+      open: true,
+      action: {
+        type: "sftp",
+        operation: "list",
+        host: "h.example.com",
+        user: "u",
+        remote_path: "/srv",
+      },
+    },
+    {
+      load: "the mcp arm's, of the MCP server config",
+      kind: "mcp",
+      open: true,
+      action: { type: "mcp", server: "github-mcp", tool: "echo" },
+    },
+  ];
+  let id: string;
+
+  beforeEach(async () => {
+    await initWithSecret("k", "value-for-no-injector");
+    id = await engine.resolveSecretId(HANDLE);
+    await engine.setInjectionPolicy(HANDLE, { url_allowlist: ["https://api.example.com/*"] });
+    registerAgents(engine, "bob");
+    engine.grantPolicy(
+      { secretId: id, principalType: "agent", principalId: "bob", permissions: ["use"] },
+      "test-admin",
+    );
+  });
+
+  it.each(LOADS)(
+    "$load load: the use throws VAULT_CORRUPTED in the loader's text after exactly one failed secret.use row, which marks the use where one is open",
+    async ({ kind, open, action }) => {
+      storeConfigBlob(engine, kind, id, "not json");
+      const log = vi.spyOn(internals().auditLogger, "log");
+      try {
+        const err = await expectVaultError(
+          () => engine.useSecret(HANDLE, unparsed(action), BOB),
+          ErrorCode.VAULT_CORRUPTED,
+        );
+
+        const config = kind === "mcp" ? "MCP server config" : "Connection config";
+        expect(err.message).toBe(`Vault corrupted: ${config} for secret ${id} is not JSON`);
+        expect(
+          engine
+            .queryAudit({ eventType: AuditEventType.SECRET_USE })
+            .map((row) => [
+              row.success,
+              row.secret_id,
+              row.principal_type,
+              row.principal_id,
+              row.detail,
+            ]),
+        ).toStrictEqual([
+          [
+            false,
+            id,
+            "agent",
+            "bob",
+            {
+              handle: HANDLE,
+              context: action.type,
+              error: ErrorCode.VAULT_CORRUPTED,
+              interface: "rest",
+            },
+          ],
+        ]);
+        expect(
+          log.mock.calls
+            .filter(([row]) => row.eventType === AuditEventType.SECRET_USE)
+            .map(([row]) => row.use?.recorded === true),
+        ).toStrictEqual([open]);
+      } finally {
+        log.mockRestore();
+      }
+    },
+  );
 });

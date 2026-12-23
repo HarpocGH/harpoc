@@ -193,8 +193,8 @@ async function win32Verdict(path: string): Promise<UnlockKeySourceVerdict> {
   let acl: WindowsAcl;
   try {
     acl = await listWindowsAcl(path);
-  } catch {
-    return { reason: "acl_unverified" };
+  } catch (err) {
+    return { reason: "acl_unverified", observed: aclFailureReason(err) };
   }
   return windowsAclVerdict(acl);
 }

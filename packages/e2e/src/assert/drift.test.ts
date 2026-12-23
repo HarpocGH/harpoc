@@ -21,6 +21,15 @@ import { scan } from "./scan.js";
  * workflow builds before it tests.
  */
 
+/** Stored with LF, with CR LF, with both, and one line with a final line end: their lists differ. */
+const LINED_SECRETS = [
+  "line-one-Zq7\nline-two-k3y\nline-three-9x\n",
+  "line-one-Zq7\r\nline-two-k3y\r\nline-three-9x\r\n",
+  "line-one-Zq7\nline-two-k3y\r\nline-three-9x",
+  "one-line-token-0123\n",
+  "deadbeef02\r\n", // without its final line end it is hex-shaped: the vault redacts that in upper case too
+];
+
 const SECRETS = [
   "plain-ascii-token",
   "sk-live/abc+def", // solidus and plus: PHP escapes one, base64url the other
@@ -30,17 +39,53 @@ const SECRETS = [
   "deadbeef", // hex-shaped: the vault redacts its upper case too
   "h!4", // its base64 and base64url, aCE0, are hex-shaped
   "x", // its base64url, eA, is hex-shaped; its base64, eA==, is not
+  ...LINED_SECRETS,
 ];
 
-/** What an echo carries: the value, its encodings, and the upper case of each. */
-function shapesOf(secret: string): string[] {
-  const buf = Buffer.from(secret, "utf8");
-  const shapes = [
-    secret,
+function encodedShapes(value: string): string[] {
+  const buf = Buffer.from(value, "utf8");
+  return [
+    value,
     buf.toString("base64"),
     buf.toString("base64url"),
     buf.toString("hex"),
-    encodeURIComponent(secret),
+    encodeURIComponent(value),
+  ];
+}
+
+/** What a writer makes of a value's line ends: CR LF for LF, at every one or where no CR stands, and LF for CR LF. */
+function lineEndShapes(value: string): string[] {
+  return [
+    value.replace(/(?<!\r)\n/g, "\r\n"),
+    value.replace(/\n/g, "\r\n"),
+    value.replace(/\r\n/g, "\n"),
+  ].filter((shape) => shape !== value);
+}
+
+/** The value as `.strip()` or a shell's command substitution leaves it, where that is another text. */
+function withoutFinalLineEnd(value: string): string[] {
+  const trimmed = value.replace(/\r?\n$/, "");
+  return trimmed === value || trimmed === "" ? [] : [trimmed];
+}
+
+/** The spellings of a value with a line end that hold no encoding: what a child's text stream carries. */
+function writtenShapes(secret: string): string[] {
+  const trimmed = withoutFinalLineEnd(secret);
+  return [...new Set([...lineEndShapes(secret), ...trimmed, ...trimmed.flatMap(lineEndShapes)])];
+}
+
+/**
+ * What an echo carries: the value, its encodings, the spellings of its line ends, the same of
+ * the value without its final line end, and the upper case of each.
+ */
+function shapesOf(secret: string): string[] {
+  const shapes = [
+    ...encodedShapes(secret),
+    ...lineEndShapes(secret),
+    ...withoutFinalLineEnd(secret).flatMap((trimmed) => [
+      ...encodedShapes(trimmed),
+      ...lineEndShapes(trimmed),
+    ]),
   ];
   return [...new Set([...shapes, ...shapes.map((shape) => shape.toUpperCase())])];
 }
@@ -180,6 +225,24 @@ describe("product/harness drift", () => {
     const body = `echo ${literal} end`;
     expect(Object.is(redactSecretEncodings(body, literal), body)).toBe(false); // vault: redacts
     expect(scan(literal, { body }).length).toBeGreaterThan(0); // harness: sees
+  });
+
+  it("detects a value with a line end in every spelling a writer makes of its line ends, written raw", () => {
+    const notRedacted: string[] = [];
+    const blindSpots: string[] = [];
+    let spellings = 0;
+    for (const secret of LINED_SECRETS) {
+      for (const shape of writtenShapes(secret)) {
+        spellings++;
+        const body = `echo ${shape} end`;
+        const label = `${JSON.stringify(secret)} / ${JSON.stringify(shape)}`;
+        if (redactSecretEncodings(body, secret) === body) notRedacted.push(label);
+        if (scan(secret, { body }).length === 0) blindSpots.push(label);
+      }
+    }
+    expect(spellings).toBeGreaterThan(LINED_SECRETS.length);
+    expect(notRedacted).toEqual([]);
+    expect(blindSpots).toEqual([]);
   });
 
   it("negative control: both are blind to a transform outside the class", () => {

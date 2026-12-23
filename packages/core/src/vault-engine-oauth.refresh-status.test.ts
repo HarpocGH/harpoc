@@ -4,6 +4,7 @@ import type { CallerContext, OAuthProviderConfig } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { registerAgents } from "./__fixtures__/engine-seams.js";
 import { readRow, runSql, useOAuthEngine } from "./__fixtures__/oauth-engine.js";
+import { internals } from "./__fixtures__/render-suite.js";
 
 /**
  * A refresh reads the secret's status first, through
@@ -46,11 +47,9 @@ async function activeSecret(expiresAt = Date.now() - 1000): Promise<string> {
 /** The engine's HTTP injector replaced: records the token each use hands it and answers 200. */
 function stubHttpInjector(): string[] {
   const handed: string[] = [];
-  (
-    ctx.engine as unknown as {
-      httpInjector: { executeWithSecret: (...args: unknown[]) => Promise<unknown> };
-    }
-  ).httpInjector = {
+  internals<{
+    httpInjector: { executeWithSecret: (...args: unknown[]) => Promise<unknown> };
+  }>(ctx.engine).httpInjector = {
     executeWithSecret: (...args: unknown[]) => {
       handed.push(Buffer.from(args[1] as Uint8Array).toString("utf8"));
       return Promise.resolve({ type: "http", status: 200 });
@@ -299,7 +298,7 @@ describe("refreshOAuthToken — a revoke during the token-endpoint round trip st
       "test-admin",
     );
     const lease = vi.spyOn(
-      ctx.engine as unknown as { openProxyLease: () => unknown },
+      internals<{ openProxyLease: () => unknown }>(ctx.engine),
       "openProxyLease",
     );
 

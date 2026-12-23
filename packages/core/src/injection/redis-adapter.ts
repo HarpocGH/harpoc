@@ -87,9 +87,8 @@ export class RedisAdapter implements DbCommandAdapter {
     });
     // node-redis emits `error` on the client for every socket failure, beside
     // rejecting the pending connect() / sendCommand(). An emitter with no
-    // listener throws the event inside the socket's own handler: an uncaught
-    // exception for the process and, on a FIN during the handshake, a connect
-    // promise that never settles. The rejection carries the error; the event
+    // listener throws the event inside the socket's own handler, an uncaught
+    // exception for the process. The rejection carries the error; the event
     // needs only a listener.
     client.on("error", () => {});
 

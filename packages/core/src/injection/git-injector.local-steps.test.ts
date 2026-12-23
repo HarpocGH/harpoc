@@ -473,11 +473,14 @@ describe.skipIf(GIT === null)(
       );
     }
 
-    async function expectNoRepositoryVariable(transport: Transport): Promise<void> {
+    async function expectNoRepositoryVariable(
+      operation: Operation,
+      transport: Transport,
+    ): Promise<void> {
       script();
       const values = Object.fromEntries(ALLOWLISTED.map((name) => [name, `/allowlisted/${name}`]));
       const result = await withProcessEnv(values, () =>
-        use("pull", transport, { envAllowlist: ALLOWLISTED }),
+        use(operation, transport, { envAllowlist: ALLOWLISTED }),
       );
       expect(result.exit_code).toBe(0);
       const [[, versionEnv]] = readVersion.mock.calls as [[string, Record<string, string>]];
@@ -494,13 +497,24 @@ describe.skipIf(GIT === null)(
     }
 
     it("git's repository variables pass no allowlist, on any step: a pull over HTTPS, the version read's environment included", async () => {
-      await expectNoRepositoryVariable("https");
+      await expectNoRepositoryVariable("pull", "https");
     });
 
     it.skipIf(SSH === null)(
       "git's repository variables pass no allowlist, on any step: a pull over SSH, the version read's environment included, the network step's GIT_SSH_COMMAND the vault's (skipped where the native ssh client does not resolve)",
       async () => {
-        await expectNoRepositoryVariable("ssh");
+        await expectNoRepositoryVariable("pull", "ssh");
+      },
+    );
+
+    it("git's repository variables pass no allowlist, on any step: a clone over HTTPS, the version read's environment included", async () => {
+      await expectNoRepositoryVariable("clone", "https");
+    });
+
+    it.skipIf(SSH === null)(
+      "git's repository variables pass no allowlist, on any step: a clone over SSH, the version read's environment included, the network step's GIT_SSH_COMMAND the vault's (skipped where the native ssh client does not resolve)",
+      async () => {
+        await expectNoRepositoryVariable("clone", "ssh");
       },
     );
   },

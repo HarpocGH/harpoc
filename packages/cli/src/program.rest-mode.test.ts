@@ -156,6 +156,7 @@ import { readLaunchTokenFile } from "@harpoc/mcp-server";
 import { loadUnlockedEngine } from "./utils/vault-loader.js";
 import { buildProgram } from "./program.js";
 import { spyCli, type CliSpies } from "./__fixtures__/cli-harness.js";
+import { OPENSSH_MAGIC, opensshArmor, opensshEd25519Key } from "./__fixtures__/openssh-key.js";
 
 const FIXTURES = new URL("./__fixtures__/certs/", import.meta.url);
 const KEY_PATH = fileURLToPath(new URL("rsa-key.pem", FIXTURES));
@@ -163,6 +164,10 @@ const CERT_PATH = fileURLToPath(new URL("rsa-cert.pem", FIXTURES));
 const CERT_PEM = readFileSync(CERT_PATH, "utf8");
 
 const BASE = "http://127.0.0.1:3000";
+const NOT_LOADED =
+  "The OpenSSH private key is not stored: the vault cannot load it (malformed or truncated, or of a kind the vault does not take), so no SSH use of it would work.";
+const NOT_LOADED_WAY_ROUND =
+  "The OpenSSH private key is not stored: the vault cannot load it (malformed or truncated, or of a kind the vault does not take), so no SSH use of it would work. --no-decrypt stores it as it is.";
 const TOKEN = "rest-mode.jwt";
 const CONSTRUCTED = { baseUrl: `${BASE}/`, token: TOKEN };
 /** Never created: `ssh-agent status --consumer` probes the one socket path and lists nothing. */
@@ -971,6 +976,30 @@ describe("the REST mode of every REST-capable command (--url / --token-file)", (
     ]);
   });
 
+  it("secret allow --proxy-path over REST prints the note of a path position without the proxy opt-in before the OK line, and none beside --proxy", async () => {
+    const url = ["--url", "https://api.example.com/*"];
+    await capture([...rest, "secret", "allow", "secret://k", "--proxy-path", "bot", ...url]);
+    expect(spies.errorSpy.mock.calls).toEqual([
+      [
+        "Note: secret://k names a path position but is not open to the egress proxy — the proxy brokers it nowhere until --proxy opts it in.",
+      ],
+      ["OK: Injection policy updated (secret://k)"],
+    ]);
+
+    await capture([
+      ...rest,
+      "secret",
+      "allow",
+      "secret://k",
+      "--proxy-path",
+      "bot",
+      "--proxy",
+      ...url,
+    ]);
+    expect(spies.errorSpy.mock.calls).toEqual([["OK: Injection policy updated (secret://k)"]]);
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+  });
+
   it("secret allow --ssh-agent-socket over REST reads the pin through the route and prints both notes before the OK line", async () => {
     await capture([...rest, "secret", "allow", "secret://k", "--ssh-agent-socket"]);
     expect(mockClient.getConnectionConfig.mock.calls).toEqual([["secret://k"]]);
@@ -1627,6 +1656,76 @@ describe("the input refusals of the REST-capable commands under --url", () => {
   );
 });
 
+describe("the key import under --url: an OpenSSH key the use-time loader refuses", () => {
+  let cutFile: string;
+  let foreignBehindFile: string;
+  let ownBehind: string;
+  let ownBehindFile: string;
+
+  beforeAll(() => {
+    cutFile = join(dir, "id_cut");
+    writeFileSync(cutFile, opensshArmor(OPENSSH_MAGIC));
+    foreignBehindFile = join(dir, "id_foreign_behind");
+    writeFileSync(foreignBehindFile, `#\n${opensshEd25519Key({ foreignPublicSection: true })}`);
+    ownBehind = `#\n${opensshEd25519Key()}`;
+    ownBehindFile = join(dir, "id_own_behind");
+    writeFileSync(ownBehindFile, ownBehind);
+  });
+
+  beforeEach(async () => {
+    const actual =
+      await vi.importActual<typeof import("./utils/secret-value.js")>("./utils/secret-value.js");
+    mockResolveSecretValue.mockImplementation(actual.resolveSecretValue);
+  });
+
+  it.each<[string, () => string[], string]>([
+    ["secret set", () => ["secret", "set", "k", "--from-file", cutFile], NOT_LOADED_WAY_ROUND],
+    [
+      "secret rotate",
+      () => ["secret", "rotate", "secret://k", "--from-file", cutFile],
+      NOT_LOADED_WAY_ROUND,
+    ],
+    [
+      "cert import --key",
+      () => ["cert", "import", "c", "--key", cutFile, "--cert", CERT_PATH],
+      NOT_LOADED,
+    ],
+    [
+      "secret set of a refused container behind a line that holds no base64 character",
+      () => ["secret", "set", "k", "--from-file", foreignBehindFile],
+      NOT_LOADED_WAY_ROUND,
+    ],
+    [
+      "secret rotate of a refused container behind a line that holds no base64 character",
+      () => ["secret", "rotate", "secret://k", "--from-file", foreignBehindFile],
+      NOT_LOADED_WAY_ROUND,
+    ],
+  ])(
+    "%s is refused INVALID_INPUT in the import's own words, the server never contacted",
+    async (_label, argv, message) => {
+      await expect(run([...rest, ...argv()])).rejects.toThrow("process.exit");
+      expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+      expect(spies.errorSpy.mock.calls).toEqual([[`Error: [INVALID_INPUT] ${message}`]]);
+      expect(clientCalls()).toEqual({});
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    },
+  );
+
+  it("secret set and secret rotate send the file's bytes under --no-decrypt", async () => {
+    await run([...rest, "secret", "set", "k", "--from-file", cutFile, "--no-decrypt"]);
+    await run([...rest, "secret", "rotate", "secret://k", "--from-file", cutFile, "--no-decrypt"]);
+    expect(sentValues).toEqual([opensshArmor(OPENSSH_MAGIC), opensshArmor(OPENSSH_MAGIC)]);
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+  });
+
+  it("secret set and secret rotate send a container the loader takes behind a line that holds no base64 character byte for byte", async () => {
+    await run([...rest, "secret", "set", "k", "--from-file", ownBehindFile]);
+    await run([...rest, "secret", "rotate", "secret://k", "--from-file", ownBehindFile]);
+    expect(sentValues.map((sent) => sent === ownBehind)).toEqual([true, true]);
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+  });
+});
+
 describe("audit's filters under --url are judged before any request", () => {
   it.each([
     {
@@ -1925,6 +2024,35 @@ describe("secret allow under --url: a flag after --response-header", () => {
   });
 });
 
+describe("secret allow under --url: a flag after --command, --url or --host", () => {
+  it.each<[string, string[], string]>([
+    [
+      "--no-proxy taken as the command",
+      ["--command", "--no-proxy"],
+      "Error: [INVALID_INPUT] --command: a flag, not a command",
+    ],
+    [
+      "--show taken as the URL pattern",
+      ["--url", "--show"],
+      "Error: [INVALID_INPUT] --url: a flag, not a URL pattern",
+    ],
+    [
+      "--network-isolation taken as the host",
+      ["--host", "--network-isolation"],
+      "Error: [INVALID_INPUT] --host: a flag, not a host",
+    ],
+  ])("refused before any request, as in-process: %s", async (_case, args, line) => {
+    mockClient.getInjectionPolicy.mockResolvedValue({ ...STORED_POLICY, proxy: true });
+    await expect(run([...rest, "secret", "allow", "secret://k", ...args])).rejects.toThrow(
+      "process.exit",
+    );
+    expect(spies.errorSpy.mock.calls).toEqual([[line]]);
+    expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+    expect(clientCalls()).toEqual({});
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+  });
+});
+
 describe("secret allow under --url: each bootstrap flag alone is a set on a stored block", () => {
   const STORED = { ...STORED_POLICY, ssh_bootstrap: BOOTSTRAP_BLOCK };
 
@@ -2146,6 +2274,12 @@ describe("the flag refusals of agent permissions and policy grant under --url, a
       message: "--permissions and --clear are mutually exclusive",
     },
     {
+      command: "agent permissions",
+      label: "an --expires past the latest time a date can hold",
+      argv: [...PERMISSIONS, "--permissions", "use", "--expires", "144000000000", "--json"],
+      message: "--expires reaches past the latest time a date can hold (275760-09-13)",
+    },
+    {
       command: "policy grant",
       label: "an unknown permission",
       argv: [...GRANT, "--principal-type", "agent", "--permissions", "bogus", "--json"],
@@ -2162,6 +2296,21 @@ describe("the flag refusals of agent permissions and policy grant under --url, a
       label: "a bad permission before a bad type",
       argv: [...GRANT, "--principal-type", "bogus", "--permissions", "sudo", "--json"],
       message: 'Invalid permission: "sudo". Valid: list, read, use, create, rotate, revoke, admin',
+    },
+    {
+      command: "policy grant",
+      label: "an --expires past the latest time a date can hold",
+      argv: [
+        ...GRANT,
+        "--principal-type",
+        "agent",
+        "--permissions",
+        "use",
+        "--expires",
+        "144000000000",
+        "--json",
+      ],
+      message: "--expires reaches past the latest time a date can hold (275760-09-13)",
     },
   ];
 

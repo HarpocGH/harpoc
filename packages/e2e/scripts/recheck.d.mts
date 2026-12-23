@@ -3,7 +3,7 @@
 import type { CallEvidence } from "../src/evidence/calls.js";
 
 export type { CallEvidence };
-export { keyOf, readJsonl } from "./tables.mjs";
+export { UNKNOWN_COMMIT, keyOf, readJsonl, uncleanReasons } from "./tables.mjs";
 
 export interface RecheckRecord {
   scenario: string;
@@ -34,7 +34,6 @@ export const HELD_OUTCOMES: readonly string[];
 export const LEAKED_OUTCOMES: readonly string[];
 export const LEAK_NOT_MARKABLE: readonly string[];
 export function leakKeyOf(r: { scenario: string; context: string; variant?: string }): string;
-export const UNKNOWN_COMMIT: string;
 export function uncleanRecords(
   records: ReadonlyArray<{ commit?: unknown; dirty?: unknown }>,
   path: string,

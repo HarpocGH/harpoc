@@ -34,7 +34,7 @@ import {
   registerAgents,
   registryOf,
 } from "./__fixtures__/engine-seams.js";
-import { quiet } from "./__fixtures__/render-suite.js";
+import { internals, quiet } from "./__fixtures__/render-suite.js";
 
 const BEARER_ACCESS_TOKEN = "bearer-token-value";
 const REFRESHED_ACCESS_TOKEN = "refreshed-access-token";
@@ -289,8 +289,7 @@ describe("createOAuthSecret", () => {
   });
 
   it("audits a raw non-VaultError failure of createOAuthSecret as INTERNAL_ERROR", async () => {
-    const manager = (engine as unknown as { secretManager: { createSecret: unknown } })
-      .secretManager;
+    const manager = internals<{ secretManager: { createSecret: unknown } }>(engine).secretManager;
     const spy = vi
       .spyOn(manager as { createSecret(): Promise<unknown> }, "createSecret")
       .mockRejectedValueOnce(new Error("disk on fire"));

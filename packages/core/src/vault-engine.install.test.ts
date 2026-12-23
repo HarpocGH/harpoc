@@ -27,7 +27,7 @@ import {
   VaultState,
 } from "@harpoc/shared";
 import type { SessionFile } from "@harpoc/shared";
-import { allZero, expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectVaultError, watchUnhandled } from "@harpoc/test-utils";
 import type { AuditLogger } from "./audit/audit-logger.js";
 import { NoneSessionKeyProtector } from "./session/session-key-protector.js";
 import { SessionManager } from "./session/session-manager.js";
@@ -366,8 +366,7 @@ describe("a failed install leaves no session file of the session it began or end
       const run = await open();
       refuseSessionKeyProtector(engine);
       const held = holdWrite(engine);
-      const unhandled = vi.fn();
-      process.on("unhandledRejection", unhandled);
+      const watched = watchUnhandled();
       try {
         const unlocking = quiet(run());
         let destroying: Promise<void>;
@@ -382,13 +381,14 @@ describe("a failed install leaves no session file of the session it began or end
         await destroying;
         await new Promise<void>((resolve) => setImmediate(resolve));
 
-        expect(unhandled).toHaveBeenCalledTimes(0);
+        expect(watched.rejections.length).toBe(0);
+        expect(watched.exceptions.length).toBe(0);
         expect(engine.getState()).toBe(VaultState.SEALED);
         expect(existsSync(sessionPath)).toBe(false);
-        await expect(secondEngine({}).loadSession()).resolves.toBe(false);
       } finally {
-        process.off("unhandledRejection", unhandled);
+        watched.stop();
       }
+      await expect(secondEngine({}).loadSession()).resolves.toBe(false);
     },
   );
 });
@@ -1310,8 +1310,7 @@ describe("the failed-attempt count of the right password after two wrong ones", 
     "a lock requested in %s: VAULT_LOCKED, the count as it stood, nothing unhandled",
     async (_, hold) => {
       await twoGuesses();
-      const unhandled = vi.fn();
-      process.on("unhandledRejection", unhandled);
+      const watched = watchUnhandled();
       try {
         const held = hold();
         const unlocking = quiet(engine.unlock(PASSWORD));
@@ -1327,9 +1326,10 @@ describe("the failed-attempt count of the right password after two wrong ones", 
         await locking;
         expect(readMeta("failed_attempts")).toBe("2");
         await new Promise<void>((resolve) => setImmediate(resolve));
-        expect(unhandled).toHaveBeenCalledTimes(0);
+        expect(watched.rejections.length).toBe(0);
+        expect(watched.exceptions.length).toBe(0);
       } finally {
-        process.off("unhandledRejection", unhandled);
+        watched.stop();
       }
     },
   );

@@ -121,36 +121,84 @@ export function mapStringLeaves(
 }
 
 /**
+ * The forms one value is sought in. `lineEnds` are handed apart from `forms`
+ * because the descent also tries its candidates without them (`levelSpans`).
+ */
+export interface Needles {
+  /** The value, its encodings, and the upper case of each that is hex-shaped. */
+  readonly forms: readonly string[];
+  /** For a value that holds a line end, the spellings a writer makes of it; none is among `forms`. */
+  readonly lineEnds: readonly string[];
+}
+
+function encodedForms(value: string): string[] {
+  const bytes = Buffer.from(value, "utf8");
+  const forms = new Set<string>();
+  try {
+    for (const form of [
+      value,
+      bytes.toString("base64"),
+      bytes.toString("base64url"),
+      bytes.toString("hex"),
+      encodeURIComponent(value),
+    ]) {
+      if (form.length === 0) continue;
+      forms.add(form);
+      const upper = form.toUpperCase();
+      if (upper !== form && /^[0-9a-fA-F]+$/.test(form)) forms.add(upper);
+    }
+  } finally {
+    bytes.fill(0);
+  }
+  return [...forms];
+}
+
+/** `value` without its final line end, LF or CR LF, where it has one and is more than it. */
+function withoutFinalLineEnd(value: string): string {
+  const end = value.endsWith("\r\n") ? 2 : value.endsWith("\n") ? 1 : 0;
+  return end > 0 && end < value.length ? value.slice(0, -end) : value;
+}
+
+function lineEndSpellings(value: string): string[] {
+  if (!value.includes("\n")) return [];
+  return [
+    value.replace(/(?<!\r)\n/g, "\r\n"),
+    value.replace(/\n/g, "\r\n"),
+    value.replace(/\r\n/g, "\n"),
+  ];
+}
+
+/**
  * The credential, the encodings a careless or hostile endpoint may echo it
  * in, and the upper-case form of each that is hex-shaped (hex is
  * case-insensitive on the wire). Computed once per redaction call and reused at
- * every nesting level; the buffer the encodings are read from is zeroed before
+ * every nesting level; each buffer the encodings are read from is zeroed before
  * this returns.
  *
  * The V8 `JSON.stringify(secret).slice(1, -1)` needle is gone: it covered one
  * escaping convention, and the tolerant scan covers the class it belongs
  * to — including the conventions V8 does not use.
+ *
+ * A value that holds a line end comes back in other spellings than the stored
+ * one without any transform being shaped: a line-wise writer on Windows writes
+ * CR LF where no carriage return stands, a text-mode writer there writes every
+ * line feed CR LF, one behind a carriage return too, and a reader or a writer
+ * whose line end is LF writes CR LF as LF. The encodings are of the value's own
+ * bytes and an escaped form carries the line feed as `\n`, so none of them has
+ * such a spelling of its own. `.strip()` and a shell's command substitution
+ * drop the final line end, and the encodings of what is left are other bytes:
+ * the value without it is sought in every form a value of its own would have.
  */
-function needlesFor(secret: string): string[] {
-  const secretBytes = Buffer.from(secret, "utf8");
-  const needles = new Set<string>();
-  try {
-    for (const form of [
-      secret,
-      secretBytes.toString("base64"),
-      secretBytes.toString("base64url"),
-      secretBytes.toString("hex"),
-      encodeURIComponent(secret),
-    ]) {
-      if (form.length === 0) continue;
-      needles.add(form);
-      const upper = form.toUpperCase();
-      if (upper !== form && /^[0-9a-fA-F]+$/.test(form)) needles.add(upper);
-    }
-  } finally {
-    secretBytes.fill(0);
+export function needlesFor(secret: string): Needles {
+  const forms = encodedForms(secret);
+  const lineEnds = new Set(lineEndSpellings(secret));
+  const trimmed = withoutFinalLineEnd(secret);
+  if (trimmed !== secret) {
+    for (const form of encodedForms(trimmed)) lineEnds.add(form);
+    for (const form of lineEndSpellings(trimmed)) lineEnds.add(form);
   }
-  return [...needles];
+  for (const form of forms) lineEnds.delete(form);
+  return { forms, lineEnds: [...lineEnds] };
 }
 
 /**
@@ -424,7 +472,7 @@ function sameSpans(a: Spans, b: Spans): boolean {
  */
 function leafSpans(
   text: string,
-  needles: readonly string[][],
+  needles: readonly Needles[],
   depth: number,
   found: Spans,
 ): boolean {
@@ -445,7 +493,7 @@ function leafSpans(
     const leaf = JSON.parse(`"${raw}"`) as string;
     if (!leaf.includes("\\")) return;
     const inner = isKey
-      ? needles.flatMap((own) => flatSpans(leaf, own))
+      ? needles.flatMap((own) => [...flatSpans(leaf, own.forms), ...flatSpans(leaf, own.lineEnds)])
       : levelSpans(leaf, needles, depth + 1);
     if (inner.length === 0) return;
     const offsets = unitOffsets(raw);
@@ -469,18 +517,31 @@ function leafSpans(
  * spans of its string leaves; `depth` counts the parses made to reach it. A text
  * that is no document as it stands but holds a hit is parsed again with its flat
  * spans written — all of them, and each value's alone — since a marker can be
- * what makes it parse.
+ * what makes it parse. A marker can also be what stops it: one written for a
+ * line-end spelling where that spelling was valid JSON. So the spans of `forms`
+ * alone are written too, and a marker for a line-end spelling costs no mark
+ * that `forms` give.
  */
-function levelSpans(text: string, needles: readonly string[][], depth: number): Spans {
-  const perValue = needles.map((own) => flatSpans(text, own));
+function levelSpans(text: string, needles: readonly Needles[], depth: number): Spans {
+  const plain = needles.map((own) => flatSpans(text, own.forms));
+  const perValue = needles.map((own, i) =>
+    own.lineEnds.length === 0
+      ? (plain[i] as Spans)
+      : [...(plain[i] as Spans), ...flatSpans(text, own.lineEnds)],
+  );
   const found = perValue.flat();
   if (depth >= MAX_JSON_PARSES || !text.includes("\\")) return found;
   const doc = text.trim();
   if (!doc.startsWith("{") && !doc.startsWith("[")) return found;
   if (leafSpans(text, needles, depth, found) || found.length === 0) return found;
-  const candidates = [mergeSpans(found)];
-  if (perValue.length > 1) {
-    for (const own of perValue) if (own.length > 0) candidates.push(mergeSpans(own));
+  const candidates: Spans[] = [];
+  for (const each of [perValue, plain]) {
+    const all = each.flat();
+    if (all.length === 0) continue;
+    candidates.push(mergeSpans(all));
+    if (each.length > 1) {
+      for (const own of each) if (own.length > 0) candidates.push(mergeSpans(own));
+    }
   }
   const tried: Spans[] = [];
   for (const merged of candidates) {
@@ -493,7 +554,7 @@ function levelSpans(text: string, needles: readonly string[][], depth: number): 
   return found;
 }
 
-/** A value that can complete a match together with a marker another span wrote. */
+/** A text that can complete a match together with a marker another span wrote. */
 function markerAffine(value: string): boolean {
   if (value.includes(REDACTION)) return true;
   for (let n = 1; n < REDACTION.length && n < value.length; n++) {
@@ -503,20 +564,82 @@ function markerAffine(value: string): boolean {
   return false;
 }
 
+/**
+ * A value of which a sought form can complete a match together with a marker: judged on the
+ * value and on the value without its final line end, the two whose first and last characters
+ * every other form of them keeps or encodes away.
+ */
+function markerCompletes(value: string): boolean {
+  return markerAffine(value) || markerAffine(withoutFinalLineEnd(value));
+}
+
 function distinctValues(values: readonly string[]): string[] {
   return [...new Set(values)].filter((value) => value.length > 0);
 }
 
-function applyOnce(text: string, needles: readonly string[][]): { merged: Spans; out: string } {
+function applyOnce(text: string, needles: readonly Needles[]): { merged: Spans; out: string } {
   if (text.length === 0 || needles.length === 0) return { merged: [], out: text };
   const merged = mergeSpans(levelSpans(text, needles, 0));
   return { merged, out: writeSpans(text, merged) };
 }
 
+/** The merged spans one application writes a marker for, of the needles it is handed. */
+export function spansOf(text: string, needles: readonly Needles[]): Spans {
+  return applyOnce(text, needles).merged;
+}
+
+/**
+ * Whether what the pass removes of a list is united with what its forms alone remove. A marker
+ * written for a line-end spelling moves where a later application meets a marker and can stop
+ * a parse a later application makes. The pass makes a later application where a marker can
+ * complete a match of a value, so there, where a value has a line-end spelling too, its
+ * applications do not remove all that those of the forms alone remove. A capture cut at its
+ * cap applies the redaction twice for every list and unites by the line feed alone
+ * ({@link redactCapped}).
+ */
+function unites(values: readonly string[]): boolean {
+  return values.some((value) => value.includes("\n")) && values.some(markerCompletes);
+}
+
+function formsAlone(needles: readonly Needles[]): Needles[] {
+  return needles.map((own) => ({ forms: own.forms, lineEnds: [] }));
+}
+
+/**
+ * The spans of `text` that the applications of one list remove, in `text`'s own coordinates:
+ * the first application's and those of the bounded further ones, each mapped back through the
+ * markers that every application before it wrote.
+ */
+function passSpans(text: string, needles: readonly Needles[]): Spans {
+  const first = applyOnce(text, needles);
+  if (first.merged.length === 0) return first.merged;
+  const written: Spans[] = [first.merged];
+  let out = first.out;
+  for (let round = 0; round <= needles.length; round++) {
+    const next = applyOnce(out, needles);
+    if (next.merged.length === 0) break;
+    written.push(next.merged);
+    out = next.out;
+  }
+  let removed: Spans = [];
+  for (let i = written.length - 1; i >= 0; i--) {
+    const spans = written[i] as Spans;
+    removed = [...spans, ...mapBack(removed, spans)];
+  }
+  return mergeSpans(removed);
+}
+
+/** What one application writes a marker for where a list {@link unites}: the spans of its own pass and of its forms alone. */
+function unitedSpans(text: string, needles: readonly Needles[]): Spans {
+  return mergeSpans([...passSpans(text, needles), ...passSpans(text, formsAlone(needles))]);
+}
+
 /** The merged spans one application of {@link redactValues} writes a marker for. */
 export function redactSpans(text: string, values: readonly string[]): Spans {
   if (text.length === 0) return [];
-  return applyOnce(text, distinctValues(values).map(needlesFor)).merged;
+  const distinct = distinctValues(values);
+  const needles = distinct.map(needlesFor);
+  return unites(distinct) ? unitedSpans(text, needles) : applyOnce(text, needles).merged;
 }
 
 /** {@link redactValues}, and whether it changed the text. */
@@ -527,10 +650,21 @@ export function redactValuesTracked(
   const distinct = text.length === 0 ? [] : distinctValues(values);
   if (distinct.length === 0) return { text, changed: false };
   const needles = distinct.map(needlesFor);
+  if (unites(distinct)) {
+    let united = text;
+    let changed = false;
+    for (let round = 0; round <= distinct.length + 1; round++) {
+      const spans = unitedSpans(united, needles);
+      if (spans.length === 0) break;
+      united = writeSpans(united, spans);
+      changed = true;
+    }
+    return { text: united, changed };
+  }
   const first = applyOnce(text, needles);
   if (first.merged.length === 0) return { text, changed: false };
   let out = first.out;
-  if (distinct.some(markerAffine)) {
+  if (distinct.some(markerCompletes)) {
     for (let round = 0; round <= distinct.length; round++) {
       const next = applyOnce(out, needles);
       if (next.merged.length === 0) break;
@@ -562,9 +696,9 @@ export function redactValuesTracked(
  * bytes: nothing is re-serialized, so a document keeps its whitespace, key
  * order and numbers around a nested marker. A match inside a `[REDACTED]` of the
  * text is dropped and one that overlaps it covers it whole. A value that begins
- * or ends with a piece of the marker gets the function applied again to its
- * result, a bounded number of times, so that one call and two in a row read
- * alike.
+ * or ends with a piece of the marker, with or without its final line end, gets
+ * the function applied again to its result, a bounded number of times, so that
+ * one call and two in a row read alike where those applications settle.
  *
  * Cost is linear in `text` but carries a per-needle constant on escape-dense
  * input (every backslash is a candidate escape start for every needle) — a
@@ -576,6 +710,91 @@ export function redactValues(text: string, values: readonly string[]): string {
 
 export function redactSecretEncodings(text: string, secret: string): string {
   return redactValues(text, [secret]);
+}
+
+/**
+ * `\uXXXX`, the longest spelling the scan of one escape layer takes for one needle character,
+ * in bytes; a literal character is at most three bytes a code unit.
+ */
+const MAX_BYTES_PER_NEEDLE_UNIT = 6;
+
+/**
+ * The bytes a capture keeps behind its cap so that every match of {@link redactSpans}'s flat
+ * scan that begins in front of the cap ends inside what is kept: six times the longest form
+ * the redaction seeks of any value. Throws where the redaction of the list would.
+ */
+export function redactionReach(values: readonly string[]): number {
+  let longest = 0;
+  for (const value of distinctValues(values)) {
+    const own = needlesFor(value);
+    for (const needle of [...own.forms, ...own.lineEnds]) {
+      longest = Math.max(longest, needle.length);
+    }
+  }
+  return MAX_BYTES_PER_NEEDLE_UNIT * longest;
+}
+
+/**
+ * The spans of `head` that a capture's redaction removes for one list: the cut's own, and those
+ * of the applications made on the cut text, mapped back through the cut's markers.
+ */
+function cappedSpans(head: string, full: string, needles: readonly Needles[]): Spans {
+  const once = mergeSpans([...applyOnce(full, needles).merged, ...applyOnce(head, needles).merged]);
+  const cut: Spans = [];
+  for (let i = 0; i < once.length && (once[i] as number) < head.length; i += 2) {
+    cut.push(once[i] as number, Math.min(once[i + 1] as number, head.length));
+  }
+  return mergeSpans([...cut, ...mapBack(passSpans(writeSpans(head, cut), needles), cut)]);
+}
+
+/**
+ * {@link redactValues} for a capture cut at its cap: `head` is the text of the bytes up to the
+ * cap, `full` that of the cap and the slack behind it. The two read alike up to a character
+ * the cap cuts, which `head` ends with as one U+FFFD, so `head`'s length is the cap's offset in
+ * `full`. The cut is made there, never in the redacted text: a marker shorter than its value
+ * would pull text from behind the cap forward, and the slack's end may hold a value's head.
+ * `head`'s own spans are written beside `full`'s, so the cut loses nothing an uncut reading of
+ * the same bytes finds: a document that ends at the cap parses only without the slack. The
+ * second pass makes the rounds of a value that a written marker completes, and for every list
+ * it reads what the first one's markers made readable. A marker for a line-end spelling can
+ * stop that, so where a value holds a line feed the spans of the whole list's passes and of
+ * its forms' alone are united.
+ */
+export function redactCapped(head: string, full: string, values: readonly string[]): string {
+  if (values.some((value) => value.includes("\n"))) {
+    const needles = distinctValues(values).map(needlesFor);
+    const united = mergeSpans([
+      ...cappedSpans(head, full, needles),
+      ...cappedSpans(head, full, formsAlone(needles)),
+    ]);
+    return redactValues(writeSpans(head, united), values);
+  }
+  const spans = mergeSpans([...redactSpans(full, values), ...redactSpans(head, values)]);
+  const parts: string[] = [];
+  let cursor = 0;
+  for (let i = 0; i < spans.length && (spans[i] as number) < head.length; i += 2) {
+    parts.push(head.slice(cursor, spans[i] as number), REDACTION);
+    cursor = spans[i + 1] as number;
+  }
+  parts.push(head.slice(cursor));
+  return redactValues(parts.join(""), values);
+}
+
+/** The first `chars` characters of a redacted text, ended behind the marker where they would end inside one. */
+export function redactedHead(text: string, chars: number): string {
+  if (text.length <= chars) return text;
+  const marker = text.lastIndexOf(REDACTION, chars - 1);
+  return text.slice(
+    0,
+    marker !== -1 && marker + REDACTION.length > chars ? marker + REDACTION.length : chars,
+  );
+}
+
+/** The last `chars` characters of a redacted text, begun at the marker where they would begin inside one. */
+export function redactedTail(text: string, chars: number): string {
+  const start = Math.max(0, text.length - chars);
+  const marker = text.lastIndexOf(REDACTION, start);
+  return text.slice(marker !== -1 && marker + REDACTION.length > start ? marker : start);
 }
 
 /** Outside text as a part of an error text, redacted of every value of its context's list. */

@@ -16,6 +16,7 @@ import { VaultEngine } from "./vault-engine.js";
 import type { VaultEngineOptions } from "./vault-engine.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
 import { liveKeys } from "./__fixtures__/engine-seams.js";
+import { internals } from "./__fixtures__/render-suite.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -269,9 +270,9 @@ describe("unlock() store handle on failure paths", () => {
 describe("key-buffer wiping on re-unlock / re-load", () => {
   it("wipes the old KEK/JWT/audit buffers when unlock() runs over a live engine", async () => {
     await engine.initVault("password");
-    const oldKek = (engine as unknown as { kek: Uint8Array }).kek;
-    const oldJwt = (engine as unknown as { jwtKey: Uint8Array }).jwtKey;
-    const oldAudit = (engine as unknown as { auditKey: Uint8Array }).auditKey;
+    const oldKek = internals<{ kek: Uint8Array }>(engine).kek;
+    const oldJwt = internals<{ jwtKey: Uint8Array }>(engine).jwtKey;
+    const oldAudit = internals<{ auditKey: Uint8Array }>(engine).auditKey;
     expect(allZero(oldKek)).toBe(false);
 
     await engine.unlock("password");
@@ -287,7 +288,7 @@ describe("key-buffer wiping on re-unlock / re-load", () => {
 
   it("wipes the old key buffers when loadSession() runs over a live engine", async () => {
     await engine.initVault("password");
-    const oldKek = (engine as unknown as { kek: Uint8Array }).kek;
+    const oldKek = internals<{ kek: Uint8Array }>(engine).kek;
     expect(allZero(oldKek)).toBe(false);
 
     const loaded = await engine.loadSession();
@@ -299,7 +300,7 @@ describe("key-buffer wiping on re-unlock / re-load", () => {
 
   it("does not seal a working engine when a re-unlock fails (wrong password)", async () => {
     await engine.initVault("password");
-    const kek = (engine as unknown as { kek: Uint8Array }).kek;
+    const kek = internals<{ kek: Uint8Array }>(engine).kek;
 
     await expectVaultError(() => engine.unlock("wrong-password"), ErrorCode.INVALID_PASSWORD);
 
@@ -562,7 +563,7 @@ describe("double lock / double destroy edge cases", () => {
 describe("long-lived key buffers are never stringified", () => {
   it("a workflow over the live keys stringifies none of them", async () => {
     await engine.initVault("password");
-    const live = engine as unknown as { kek: Uint8Array; jwtKey: Uint8Array; auditKey: Uint8Array };
+    const live = internals<{ kek: Uint8Array; jwtKey: Uint8Array; auditKey: Uint8Array }>(engine);
     const keys = [live.kek, live.jwtKey, live.auditKey];
     const copies = keys.map((key) => Buffer.from(key));
     const trips: string[] = [];

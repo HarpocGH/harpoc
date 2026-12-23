@@ -246,7 +246,7 @@ function baseDockerEnv(envAllowlist: string[]): Record<string, string> {
  */
 function toDockerResult(action: DockerRegistryAction, r: SpawnCapturedResult): DockerResult {
   if (r.spawn_failed) {
-    throw VaultError.dockerOperationFailed(r.exit_code ?? -1);
+    throw VaultError.dockerOperationFailed(r.exit_code);
   }
   if (r.timed_out) {
     return {
@@ -262,7 +262,7 @@ function toDockerResult(action: DockerRegistryAction, r: SpawnCapturedResult): D
     };
   }
   if (r.exit_code !== 0) {
-    throw VaultError.dockerOperationFailed(r.exit_code ?? -1);
+    throw VaultError.dockerOperationFailed(r.exit_code);
   }
   return {
     type: "docker_registry",

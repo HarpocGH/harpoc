@@ -2,10 +2,10 @@ import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { UseSecretAction } from "@harpoc/shared";
 import { DatabaseEngine, ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { useOutcomes } from "./__fixtures__/engine-seams.js";
+import { internals, unparsed } from "./__fixtures__/render-suite.js";
 import { VaultEngine } from "./vault-engine.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -59,10 +59,6 @@ const CONTEXTS = [
   "websocket",
 ] as const;
 
-function unparsed(fields: Record<string, unknown>): UseSecretAction {
-  return fields as unknown as UseSecretAction;
-}
-
 describe("useSecret — an out-of-schema timeout_ms of an unparsed caller", () => {
   beforeEach(async () => {
     await initWithSecret("k", "value-for-no-injector");
@@ -70,7 +66,7 @@ describe("useSecret — an out-of-schema timeout_ms of an unparsed caller", () =
 
   it.each(CONTEXTS)("%s: refused before the decrypt with one failed row", async (type) => {
     const getSecretValue = vi.spyOn(
-      (engine as unknown as EngineInternals).secretManager,
+      internals<EngineInternals>(engine).secretManager,
       "getSecretValue",
     );
     try {
@@ -106,7 +102,7 @@ describe("useSecret — an out-of-schema timeout_ms of an unparsed caller", () =
 
   it("a timeout_ms at the cap passes the guard and reaches the context's own refusal", async () => {
     const getSecretValue = vi.spyOn(
-      (engine as unknown as EngineInternals).secretManager,
+      internals<EngineInternals>(engine).secretManager,
       "getSecretValue",
     );
     try {
@@ -131,7 +127,7 @@ describe("useSecret — an out-of-schema timeout_ms of an unparsed caller", () =
 
   it("the database context keeps its own refusal, after the decrypt", async () => {
     const getSecretValue = vi.spyOn(
-      (engine as unknown as EngineInternals).secretManager,
+      internals<EngineInternals>(engine).secretManager,
       "getSecretValue",
     );
     try {

@@ -263,7 +263,7 @@ function toSftpResult(r: SpawnCapturedResult, host: TextPart): SftpResult {
     throw VaultError.sshConnectFailed(host);
   }
   if (r.exit_code !== 0) {
-    throw VaultError.sftpOperationFailed(r.exit_code ?? -1);
+    throw VaultError.sftpOperationFailed(r.exit_code);
   }
   return {
     type: "sftp",

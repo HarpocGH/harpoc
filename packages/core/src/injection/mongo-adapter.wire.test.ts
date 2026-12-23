@@ -1,6 +1,7 @@
 import { webcrypto } from "node:crypto";
 import { MongoNetworkError } from "mongodb";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { watchUnhandled } from "@harpoc/test-utils";
 import type { DbConnectOptions } from "./db-adapters.js";
 import { createPinnedLookup } from "./http-injector.js";
 import { MongoAdapter } from "./mongo-adapter.js";
@@ -14,18 +15,9 @@ const TRICKLE_MS = 100;
 const FIND = { find: "c", filter: {} };
 
 let fake: FakeMongod | undefined;
-let unhandled = 0;
-const countUnhandled = (): void => {
-  unhandled += 1;
-};
-
-beforeEach(() => {
-  unhandled = 0;
-});
 
 afterEach(async () => {
   vi.restoreAllMocks();
-  process.off("unhandledRejection", countUnhandled);
   await fake?.close();
   fake = undefined;
 });
@@ -95,23 +87,33 @@ describe("MongoAdapter against the wire stand-in (the real mongodb driver)", () 
   it.each([["auth-hello"], ["saslContinue"]] as const)(
     "%s: a trickled authentication ends at the budget with the deadline's reason, no unhandled rejection",
     async (trickled) => {
-      process.on("unhandledRejection", countUnhandled);
-      const server = await standIn((stage) => (stage === trickled ? "trickle" : "answer"));
-      const outcome = await execute(server.port, 1_000);
-      await flushed();
-      expect(unhandled).toBe(0);
-      expect(outcome).toBeInstanceOf(MongoNetworkError);
-      expect((outcome as Error).message).toBe("command did not complete within 1000 ms");
+      const watched = watchUnhandled();
+      try {
+        const server = await standIn((stage) => (stage === trickled ? "trickle" : "answer"));
+        const outcome = await execute(server.port, 1_000);
+        await flushed();
+        expect(watched.rejections.length).toBe(0);
+        expect(watched.exceptions.length).toBe(0);
+        expect(outcome).toBeInstanceOf(MongoNetworkError);
+        expect((outcome as Error).message).toBe("command did not complete within 1000 ms");
+      } finally {
+        watched.stop();
+      }
     },
   );
 
   it("a monitor whose hello is closed ends the use with the driver's MongoServerSelectionError, not the deadline's reason, no unhandled rejection", async () => {
-    process.on("unhandledRejection", countUnhandled);
-    const server = await standIn((stage) => (stage === "monitor-hello" ? "close" : "answer"));
-    const outcome = await execute(server.port, 300);
-    await flushed();
-    expect(unhandled).toBe(0);
-    expect((outcome as Error).name).toBe("MongoServerSelectionError");
+    const watched = watchUnhandled();
+    try {
+      const server = await standIn((stage) => (stage === "monitor-hello" ? "close" : "answer"));
+      const outcome = await execute(server.port, 300);
+      await flushed();
+      expect(watched.rejections.length).toBe(0);
+      expect(watched.exceptions.length).toBe(0);
+      expect((outcome as Error).name).toBe("MongoServerSelectionError");
+    } finally {
+      watched.stop();
+    }
   });
 
   it("a trickled reply ends at the budget and the command carried maxTimeMS at the budget", async () => {
@@ -165,17 +167,22 @@ describe("MongoAdapter against the wire stand-in (the real mongodb driver)", () 
 
   it("a server that announces a SCRAM iteration count of 100001 is refused before the key is derived: the driver's MongoRuntimeError naming the count and the ceiling, not the deadline's reason, no saslContinue sent, no unhandled rejection", async () => {
     const derive = vi.spyOn(webcrypto.subtle, "deriveBits");
-    process.on("unhandledRejection", countUnhandled);
-    const server = await standIn(undefined, undefined, 100_001);
-    const outcome = await execute(server.port, 3_000);
-    await flushed();
-    expect(unhandled).toBe(0);
-    expect((outcome as Error).name).toBe("MongoRuntimeError");
-    expect((outcome as Error).message).toBe(
-      "Server returned an iteration count 100001 above the ceiling of 100000",
-    );
-    expect(server.received().some((entry) => entry.stage === "saslContinue")).toBe(false);
-    expect(derive).toHaveBeenCalledTimes(0);
+    const watched = watchUnhandled();
+    try {
+      const server = await standIn(undefined, undefined, 100_001);
+      const outcome = await execute(server.port, 3_000);
+      await flushed();
+      expect(watched.rejections.length).toBe(0);
+      expect(watched.exceptions.length).toBe(0);
+      expect((outcome as Error).name).toBe("MongoRuntimeError");
+      expect((outcome as Error).message).toBe(
+        "Server returned an iteration count 100001 above the ceiling of 100000",
+      );
+      expect(server.received().some((entry) => entry.stage === "saslContinue")).toBe(false);
+      expect(derive).toHaveBeenCalledTimes(0);
+    } finally {
+      watched.stop();
+    }
   });
 
   it("a server that announces exactly 100000 is served: the key is derived, the command resolves and a saslContinue was sent", async () => {

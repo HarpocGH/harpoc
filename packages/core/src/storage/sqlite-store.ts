@@ -1,4 +1,5 @@
 import { chmodSync, closeSync, existsSync, lstatSync, openSync } from "node:fs";
+import { resolve } from "node:path";
 import Database from "better-sqlite3";
 import type {
   AccessPolicy,
@@ -47,14 +48,29 @@ export function openFailure(code: string): VaultError {
 }
 
 /**
- * Refuses a path the driver, which trims it, would open as another: one empty once trimmed, which
- * it would read as SQLite's temporary database (`ENOENT`), and one with white space around it,
- * which it would open trimmed, beside the name the store creates (`EINVAL`).
+ * Whether the path's final name, a last separator, `.` or `..` resolved first, ends in a dot or a
+ * space on Windows, which drops them where a file is opened by its Win32 path; node keeps them.
+ */
+export function windowsDropsNameEnd(path: string): boolean {
+  return process.platform === "win32" && /[. ]$/.test(resolve(path));
+}
+
+/**
+ * Whether the driver would open `path` under another name: it trims a path, and Windows drops a
+ * final name's end (`windowsDropsNameEnd`).
+ */
+export function opensAsAnother(path: string): boolean {
+  return path !== path.trim() || windowsDropsNameEnd(path);
+}
+
+/**
+ * Refuses a path the driver would open as another: one empty once trimmed, which it would read as
+ * SQLite's temporary database (`ENOENT`), and one it would open under another name, beside the
+ * name the store creates (`opensAsAnother`, `EINVAL`).
  */
 export function refuseTrimmablePath(path: string): void {
-  const trimmed = path.trim();
-  if (trimmed === "") throw openFailure("ENOENT");
-  if (trimmed !== path) throw openFailure("EINVAL");
+  if (path.trim() === "") throw openFailure("ENOENT");
+  if (opensAsAnother(path)) throw openFailure("EINVAL");
 }
 
 /** A failure as SQLite's result code, else a listed errno code (the open's file error), else `unknown`. */
@@ -511,9 +527,9 @@ export class SqliteStore {
    * after it run in one `try`: a failure closes the handle where one is open, which would
    * otherwise hold the file on Windows, and leaves as its `VaultError` or as `DATABASE_ERROR`.
    * Another application's database is refused before the mode, the pragmas and the migrations
-   * write to it. A path empty once trimmed or with white space around it is refused before any
-   * file is made (`refuseTrimmablePath`). `adopt` is `openExisting`'s: the handle it opened, under
-   * a key no caller outside this module can name.
+   * write to it. A path empty once trimmed or that the driver would open under another name is
+   * refused before any file is made (`refuseTrimmablePath`). `adopt` is `openExisting`'s: the
+   * handle it opened, under a key no caller outside this module can name.
    */
   constructor(path: string, adopt?: { readonly [ADOPT]: Database.Database }) {
     const existing = adopt?.[ADOPT];
@@ -544,8 +560,8 @@ export class SqliteStore {
 
   /**
    * The store at `path` without creating a file: `null` where the driver's open fails and
-   * nothing stands at the path, else what the constructor answers or throws. A path empty
-   * once trimmed or with white space around it is refused as the constructor refuses it.
+   * nothing stands at the path, else what the constructor answers or throws. A path the
+   * constructor refuses (`refuseTrimmablePath`) is refused alike.
    */
   static openExisting(path: string): SqliteStore | null {
     refuseTrimmablePath(path);

@@ -19,7 +19,7 @@ export const HEAD_REF = "ref: refs/heads/main\n";
 
 export const GIT_DIR_ARG_INDEX = 10;
 
-export const OK_STEP: SpawnCapturedResult = {
+export const OK_STEP: SpawnCapturedResult = Object.freeze({
   exit_code: 0,
   stdout: "",
   stderr: "",
@@ -28,7 +28,7 @@ export const OK_STEP: SpawnCapturedResult = {
   signal: null,
   spawn_failed: false,
   redacted: false,
-};
+});
 
 export const FAILED_STEP: SpawnCapturedResult = { ...OK_STEP, exit_code: 1 };
 
@@ -132,6 +132,11 @@ export function gitDirectoryAt(dir: string): string {
   mkdirSync(join(dir, "refs"));
   writeFileSync(join(dir, "HEAD"), HEAD_REF);
   return dir;
+}
+
+export function gitDirectory(dir: string): void {
+  gitDirectoryAt(dir);
+  writeFileSync(join(dir, "config"), "[core]\n");
 }
 
 /** Whether the temporary directory's file system takes a name that is no UTF-8, probed in a directory whose name begins with `prefix`. */

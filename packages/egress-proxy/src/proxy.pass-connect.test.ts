@@ -1754,6 +1754,7 @@ describe("blind tunnels — a client that leaves while its floor or its upstream
       const onUnhandled = (reason: unknown): void => {
         unhandled.push(reason);
       };
+      // eslint-disable-next-line no-restricted-syntax -- it hears rejections alone, so vitest still reports an uncaught exception
       process.on("unhandledRejection", onUnhandled);
       try {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

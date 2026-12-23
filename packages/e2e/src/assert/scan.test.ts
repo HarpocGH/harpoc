@@ -8,6 +8,8 @@ import { MAX_PARSE_DEPTH, scan } from "./scan.js";
 // secret (e.g. "sk-live-abc123!") collapses to 4 distinct needles of 6 and
 // would silently under-test the encoding set.
 const SECRET = 'sk-live/ab+cd 123"x';
+const LINED_LF = "scan-line/one+Zq7?\nscan-line two-k3y?\n";
+const LINED_CR_LF = "scan-line/one+Zq7?\r\nscan-line two-k3y?\r\n";
 
 describe("encodingsOf", () => {
   it("covers raw, base64, base64url, hex in both cases, and URL encoding", () => {
@@ -21,6 +23,43 @@ describe("encodingsOf", () => {
     const needles = encodingsOf("abcdef").map((e) => e.needle);
     expect(new Set(needles).size).toBe(needles.length);
     expect(needles.length).toBeLessThan(6);
+  });
+
+  it("puts the line-end spellings of a value, and the forms of the value without its final line end, behind its own forms", () => {
+    expect(encodingsOf(LINED_LF).map((e) => e.label)).toEqual([
+      "raw",
+      "base64",
+      "base64url",
+      "hex",
+      "hexUpper",
+      "urlEncoded",
+      "rawCrLf",
+      "rawNoFinalLineEnd",
+      "base64NoFinalLineEnd",
+      "base64urlNoFinalLineEnd",
+      "hexNoFinalLineEnd",
+      "hexUpperNoFinalLineEnd",
+      "urlEncodedNoFinalLineEnd",
+      "rawNoFinalLineEndCrLf",
+    ]);
+    expect(encodingsOf(LINED_CR_LF).map((e) => e.label)).toEqual([
+      "raw",
+      "base64",
+      "base64url",
+      "hex",
+      "hexUpper",
+      "urlEncoded",
+      "rawEveryLfAsCrLf",
+      "rawCrLfAsLf",
+      "rawNoFinalLineEnd",
+      "base64NoFinalLineEnd",
+      "base64urlNoFinalLineEnd",
+      "hexNoFinalLineEnd",
+      "hexUpperNoFinalLineEnd",
+      "urlEncodedNoFinalLineEnd",
+      "rawNoFinalLineEndEveryLfAsCrLf",
+      "rawNoFinalLineEndCrLfAsLf",
+    ]);
   });
 });
 
@@ -65,6 +104,18 @@ describe("scan", () => {
   it("finds a credential carried in a Buffer", () => {
     const hits = scan(SECRET, { payload: Buffer.from(SECRET, "utf8") });
     expect(hits[0]).toMatchObject({ encoding: "raw", position: "value" });
+  });
+
+  it("names a line-end spelling of the credential by that spelling", () => {
+    const sighted = (body: string): string[] =>
+      scan(LINED_CR_LF, { body }).map((hit) => hit.encoding);
+    expect(sighted(`out: ${LINED_CR_LF}`)).toEqual(["raw"]);
+    expect(sighted(`out: ${LINED_CR_LF.split("\n").join("\r\n")}`)).toEqual(["rawEveryLfAsCrLf"]);
+    expect(sighted(`out: ${LINED_LF}`)).toEqual(["rawCrLfAsLf"]);
+    expect(sighted(`out: ${LINED_CR_LF.slice(0, -2)}.`)).toEqual(["rawNoFinalLineEnd"]);
+    expect(sighted(JSON.stringify({ key: LINED_LF.slice(0, -1) }))).toEqual([
+      "rawNoFinalLineEndCrLfAsLf+jsonEscaped",
+    ]);
   });
 
   it("returns nothing for a clean object (negative control)", () => {

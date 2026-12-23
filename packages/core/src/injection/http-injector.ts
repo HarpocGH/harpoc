@@ -29,7 +29,12 @@ import { textOf, withOwnBytes } from "../crypto/plaintext.js";
 import { wipeBuffer } from "../crypto/random.js";
 import { matchesUrlAllowlist } from "./allowlist.js";
 import { passError } from "./error-pass.js";
-import { outside, redactSecretEncodings, redactValuesTracked } from "./output-sanitizer.js";
+import {
+  mapStringLeavesTracked,
+  outside,
+  redactSecretEncodings,
+  redactValuesTracked,
+} from "./output-sanitizer.js";
 import type { ValidatedHostPort } from "./url-validator.js";
 import { validateUrl } from "./url-validator.js";
 
@@ -177,10 +182,14 @@ function redactHttpResult(result: HttpResult, valueStr: string): boolean {
     result.body = out;
   }
   if (result.headers) {
-    for (const [key, val] of Object.entries(result.headers)) {
-      const out = redactSecretEncodings(val, valueStr);
-      changed = changed || out !== val;
-      result.headers[key] = out;
+    const walked = mapStringLeavesTracked(
+      result.headers,
+      (text) => redactSecretEncodings(text, valueStr),
+      0,
+    );
+    if (walked.changed) {
+      result.headers = walked.value as Record<string, string>;
+      changed = true;
     }
   }
   return changed;

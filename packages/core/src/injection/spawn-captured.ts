@@ -8,7 +8,7 @@ import type { DescendantSweepResult } from "./descendant-sweep.js";
 import type { FsIsolationMechanism } from "./fs-isolation.js";
 import { requireIsolation } from "./isolation.js";
 import type { NetworkIsolationMechanism } from "./network-isolation.js";
-import { redactValues } from "./output-sanitizer.js";
+import { redactValues, redactionReach } from "./output-sanitizer.js";
 import { isJobWrapperFailure, wrapInJob } from "./win32-job-wrapper.js";
 import type { TreeKillMechanism } from "./win32-job-wrapper.js";
 
@@ -65,6 +65,12 @@ export interface SpawnCapturedOptions {
   timeoutMs: number;
   /** Secret strings whose raw value and common encodings are stripped from output. */
   redact?: string[];
+  /**
+   * Stripped as well from the output of a run that did not end with exit 0: a caller that
+   * reads a successful run's output itself under a shorter `redact` hands the rest here, so
+   * that a failed run's output is redacted whole before it is cut at the cap.
+   */
+  redactFailed?: string[];
   maxOutputBytes?: number;
   /**
    * Wrap the spawn in the platform network-isolation prefix (thesis §4.5.3
@@ -305,7 +311,6 @@ export async function spawnDuplex(
       expire = expireChild;
       spawned.stdin?.on("error", () => {});
     },
-    stdout: () => ({ text: "", truncated: false }),
   });
   const settled = supervised.then((result) => {
     done = true;
@@ -366,16 +371,14 @@ async function spawnUnwiped(
   opts: SpawnCapturedOptions,
 ): Promise<SpawnCapturedResult> {
   const prepared = await prepareSpawn(command, args, opts);
-  const stdout = new CappedOutput(opts.maxOutputBytes ?? MAX_PROCESS_OUTPUT_BYTES);
   return superviseChild(prepared, opts, {
-    wire: (child) => {
+    wire: (child, _expire, stdout) => {
       if (opts.stdin !== undefined) {
         child.stdin?.on("error", () => {});
         child.stdin?.end(opts.stdin);
       }
       child.stdout?.on("data", (chunk: Buffer) => stdout.push(chunk));
     },
-    stdout: () => ({ text: stdout.toString(), truncated: stdout.truncated }),
   });
 }
 
@@ -426,8 +429,8 @@ async function prepareSpawn(
 }
 
 interface ChildWiring {
-  wire(child: ChildProcess, expire: () => void): void;
-  stdout(): { text: string; truncated: boolean };
+  /** `stdout` is the capture the result's standard output is read from; a wiring that pushes nothing returns none. */
+  wire(child: ChildProcess, expire: () => void, stdout: CappedOutput): void;
 }
 
 function superviseChild(
@@ -437,7 +440,9 @@ function superviseChild(
 ): Promise<SpawnCapturedResult> {
   const { command, args, isolationMechanism, fsIsolationMechanism, treeKill, strict } = prepared;
   const cap = opts.maxOutputBytes ?? MAX_PROCESS_OUTPUT_BYTES;
-  const stderr = new CappedOutput(cap);
+  const slack = redactionReach([...(opts.redact ?? []), ...(opts.redactFailed ?? [])]);
+  const stdout = new CappedOutput(cap, slack);
+  const stderr = new CappedOutput(cap, slack);
 
   return new Promise<SpawnCapturedResult>((resolvePromise) => {
     let child: ReturnType<typeof spawn>;
@@ -511,27 +516,31 @@ function superviseChild(
 
     const finish = (code: number | null, signal: string | null, spawnFailed: boolean): void => {
       const emit = (descendantSweep?: DescendantSweepResult): void => {
-        const captured = wiring.stdout();
-        const rawOut = captured.text;
-        const rawErr = stderr.toString();
         // The wrapper's own failure (its reserved code AND its marker) is a
         // spawn that never ran — what a Node-level ENOENT is today.
-        const wrapperFailed = treeKill === "job" && !timedOut && isJobWrapperFailure(code, rawErr);
-        const out = redactCaptured(rawOut, opts.redact);
-        const errText = redactCaptured(rawErr, opts.redact);
+        const wrapperFailed =
+          treeKill === "job" && !timedOut && isJobWrapperFailure(code, stderr.toString());
+        // A timed-out child was killed by the vault, so it reports as killed on
+        // every platform: Windows has no signals and surfaces the taskkill as
+        // an ordinary non-zero exit, which would otherwise read as the payload
+        // having chosen that status.
+        const exitCode = timedOut || wrapperFailed ? null : code;
+        const failed = spawnFailed || wrapperFailed;
+        const values = [
+          ...(opts.redact ?? []),
+          ...(exitCode === 0 && !failed ? [] : (opts.redactFailed ?? [])),
+        ];
+        const out = stdout.redacted(values);
+        const err = stderr.redacted(values);
         settle({
-          // A timed-out child was killed by the vault, so it reports as killed on
-          // every platform: Windows has no signals and surfaces the taskkill as
-          // an ordinary non-zero exit, which would otherwise read as the payload
-          // having chosen that status.
-          exit_code: timedOut || wrapperFailed ? null : code,
-          stdout: out,
-          stderr: errText,
+          exit_code: exitCode,
+          stdout: out.text,
+          stderr: err.text,
           timed_out: timedOut,
-          truncated: captured.truncated || stderr.truncated,
+          truncated: stdout.truncated || stderr.truncated,
           signal: timedOut ? (signal ?? "SIGKILL") : signal,
-          spawn_failed: spawnFailed || wrapperFailed,
-          redacted: out !== rawOut || errText !== rawErr,
+          spawn_failed: failed,
+          redacted: out.changed || err.changed,
           isolation_mechanism: isolationMechanism,
           fs_isolation_mechanism: fsIsolationMechanism,
           ...(treeKill ? { tree_kill: treeKill } : {}),
@@ -572,7 +581,7 @@ function superviseChild(
     const timer = setTimeout(expire, opts.timeoutMs);
     if (timer.unref) timer.unref();
     opts.signal?.addEventListener("abort", onAbort, { once: true });
-    wiring.wire(child, expire);
+    wiring.wire(child, expire, stdout);
 
     child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
 

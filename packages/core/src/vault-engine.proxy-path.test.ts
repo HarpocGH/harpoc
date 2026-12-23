@@ -41,6 +41,8 @@ const ALLOWLIST = [`${ORIGIN}/botharpoc:tg/*`, "http://127.0.0.1:9000/*"];
 const LONGEST = "A-Za.z_0~9".padEnd(32, "x");
 const PATH_DENIED = `Placeholder refused for ${ORIGIN}: the secret is not enabled for this position in the path (harpoc secret allow --proxy-path [prefix])`;
 const PROXY_DENIED = `Placeholder refused for ${ORIGIN}: the secret is not enabled for the egress proxy (harpoc secret allow --proxy)`;
+const pathOnly = (origin: string): string =>
+  `Placeholder refused for ${origin}: the secret is enabled for a position in the path alone (harpoc secret allow --no-proxy-path lifts it)`;
 const MALFORMED_TARGET =
   "Invalid proxy target: an https origin and a path without query or fragment";
 
@@ -224,6 +226,81 @@ describe("resolveForProxy — the path opt-in refuses a path placement whose pre
   });
 });
 
+describe("resolveForProxy — a secret with a path opt-in is brokered in the path alone: a target without a pathPrefix is refused for it", () => {
+  it.each([
+    { policy: "", target: TARGET, label: 'a whole segment ("")' },
+    { policy: "bot", target: TARGET, label: "bot" },
+    {
+      policy: "bot",
+      target: { ...TARGET, pathPrefix: undefined },
+      label: "bot, the key undefined",
+    },
+  ])(
+    "a target without a pathPrefix under $label: PROXY_PLACEHOLDER_DENIED (403) before the decrypt, one failed secret.use row of the request's keys and the code, no key for the prefix, its own text naming the origin alone",
+    async ({ policy, target }) => {
+      await optIn(policy);
+      const decrypt = decryptSpy();
+
+      const err = await expectVaultError(
+        () => engine.resolveForProxy(HANDLE, alice(), target),
+        ErrorCode.PROXY_PLACEHOLDER_DENIED,
+      );
+
+      expect([err.statusCode, err.message, err.details]).toStrictEqual([
+        403,
+        pathOnly(ORIGIN),
+        undefined,
+      ]);
+      expect(decrypt).toHaveBeenCalledTimes(0);
+      expect(
+        secretUseRows(engine).map((row) => [row.success, row.secret_id, row.detail]),
+      ).toStrictEqual([
+        [
+          false,
+          secretId,
+          { ...requestOf(TARGET), error: ErrorCode.PROXY_PLACEHOLDER_DENIED, interface: "proxy" },
+        ],
+      ]);
+    },
+  );
+
+  it.each([
+    { target: ELSEWHERE, label: "an origin outside the allowlist" },
+    { target: PLAIN, label: "a target whose plain reading would hold" },
+  ])(
+    "is judged where the other path refusal is, before the plain reading and the allowlist: on $label the refusal and its row name the https origin, without plain_http",
+    async ({ target }) => {
+      await optIn("bot");
+      const decrypt = decryptSpy();
+
+      const err = await expectVaultError(
+        () => engine.resolveForProxy(HANDLE, alice(), target),
+        ErrorCode.PROXY_PLACEHOLDER_DENIED,
+      );
+
+      expect(err.message).toBe(pathOnly(target.origin));
+      expect(decrypt).toHaveBeenCalledTimes(0);
+      expect(secretUseRows(engine).map((row) => row.detail)).toStrictEqual([
+        { ...requestOf(target), error: ErrorCode.PROXY_PLACEHOLDER_DENIED, interface: "proxy" },
+      ]);
+    },
+  );
+
+  it("needs the proxy opt-in first: a secret whose policy names bot and has no proxy opt-in is refused by the proxy opt-in's refusal, its text and row", async () => {
+    await optIn("bot", { proxy: false });
+
+    const err = await expectVaultError(
+      () => engine.resolveForProxy(HANDLE, alice(), TARGET),
+      ErrorCode.PROXY_PLACEHOLDER_DENIED,
+    );
+
+    expect(err.message).toBe(PROXY_DENIED);
+    expect(secretUseRows(engine).map((row) => row.detail)).toStrictEqual([
+      { ...requestOf(TARGET), error: ErrorCode.PROXY_PLACEHOLDER_DENIED, interface: "proxy" },
+    ]);
+  });
+});
+
 describe("resolveForProxy — the path opt-in admits the policy's prefix alone, and the lease names it", () => {
   /** The lease holds the value, and its completion writes one succeeded row: the request's keys, `detail`, and no other. */
   function admitted(lease: ProxyLease, target: ProxyTarget, detail: object): void {
@@ -265,18 +342,15 @@ describe("resolveForProxy — the path opt-in admits the policy's prefix alone, 
   });
 
   it.each([
-    { policy: null, target: TARGET, label: "no path opt-in (null)" },
-    { policy: "", target: TARGET, label: 'a whole segment ("")' },
-    { policy: "bot", target: TARGET, label: "bot" },
+    { target: TARGET, label: "no path opt-in (null)" },
     {
-      policy: "bot",
       target: { ...TARGET, pathPrefix: undefined },
-      label: "bot, the key undefined",
+      label: "no path opt-in (null), the key undefined",
     },
   ])(
     "a target without a pathPrefix under $label is judged as before: admitted, its lease carrying no pathPrefix",
-    async ({ policy, target }) => {
-      await optIn(policy);
+    async ({ target }) => {
+      await optIn(null);
 
       const lease = await engine.resolveForProxy(HANDLE, alice(), target);
 

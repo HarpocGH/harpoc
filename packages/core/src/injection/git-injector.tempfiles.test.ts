@@ -8,7 +8,7 @@ import type { ConnectionConfig, GitOperation, InjectionPolicy } from "@harpoc/sh
 import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
 import { agentSocketAccepts } from "./__fixtures__/agent-socket.js";
-import { gitSubcommand } from "./__fixtures__/git-suite.js";
+import { gitSubcommand, OK_STEP } from "./__fixtures__/git-suite.js";
 import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { GitInjector } from "./git-injector.js";
@@ -434,16 +434,7 @@ describeGitSsh("the call completes (SSH)", () => {
         sock = opts.env.SSH_AUTH_SOCK;
         servingAtSpawn = await agentSocketAccepts(sock);
       }
-      return {
-        exit_code: 0,
-        stdout: "",
-        stderr: "",
-        timed_out: false,
-        truncated: false,
-        signal: null,
-        spawn_failed: false,
-        redacted: false,
-      };
+      return OK_STEP;
     });
     const { privateKey: keyPem } = generateKeyPairSync("rsa", {
       modulusLength: 2048,

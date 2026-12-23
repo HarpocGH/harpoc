@@ -109,7 +109,9 @@ export class EphemeralSshAgent {
         });
       });
 
-      const refuse = (err: Error): void => {
+      const closed = (): void => refuse();
+      const refuse = (err?: Error): void => {
+        server.removeListener("close", closed);
         if (tempDir) {
           try {
             rmSync(tempDir, { recursive: true, force: true });
@@ -124,9 +126,11 @@ export class EphemeralSshAgent {
         );
       };
       server.once("error", refuse);
+      server.once("close", closed);
 
       server.listen(authSock, () => {
         server.removeListener("error", refuse);
+        server.removeListener("close", closed);
         server.on("error", () => undefined);
         resolvePromise(
           new EphemeralSshAgent(

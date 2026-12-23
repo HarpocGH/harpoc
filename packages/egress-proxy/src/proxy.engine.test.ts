@@ -13,7 +13,7 @@ import {
   callerFromToken,
 } from "@harpoc/shared";
 import type { VaultError } from "@harpoc/shared";
-import { nonReadAuditCount } from "@harpoc/test-utils";
+import { nonReadAuditCount, stubbedDerivations } from "@harpoc/test-utils";
 import type { ProxyCaOptions } from "./ca.js";
 import { createEgressProxy } from "./proxy.js";
 import type { EgressProxy, ProxyEngine, ProxyReported } from "./proxy.js";
@@ -27,17 +27,9 @@ import {
 } from "./__fixtures__/upstream-server.js";
 import type { UpstreamFixture } from "./__fixtures__/upstream-server.js";
 
-// Mock argon2 for speed (oauth-proxy's real-engine suites, the same stub).
-vi.mock("argon2", () => ({
-  hash: async (password: Buffer | string, opts: { salt: Buffer | Uint8Array }) => {
-    const { createHash } = await import("node:crypto");
-    const salt = opts.salt instanceof Uint8Array ? Buffer.from(opts.salt) : opts.salt;
-    return createHash("sha256")
-      .update(typeof password === "string" ? password : Buffer.from(password))
-      .update(salt)
-      .digest();
-  },
-}));
+vi.mock("../../core/dist/crypto/argon2.js", async (importOriginal) =>
+  (await import("@harpoc/test-utils")).argon2DistStub(importOriginal),
+);
 
 const CA_HOSTS = ["127.0.0.1"];
 const CA = createCa({ permittedHosts: CA_HOSTS, validityDays: 30 });
@@ -167,6 +159,10 @@ describe.skipIf(!CAN_SET_DEFAULT_CA)("a pass-through against a real engine", () 
 });
 
 describe("the proxy against a real engine", () => {
+  it("the Argon2 stub answers the engine's key derivations", () => {
+    expect(stubbedDerivations()).toBeGreaterThan(0);
+  });
+
   it("an expired token is 407 TOKEN_EXPIRED with the Basic and the Bearer challenge and no WWW-Authenticate, and writes no audit row", async () => {
     const token = engine.createToken("agent-a", ["use"], 0);
     const rowsBefore = nonReadAuditCount(engine);

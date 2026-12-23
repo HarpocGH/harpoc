@@ -41,6 +41,9 @@
  *    trip through `systemd-run` and the built CLI under a transient unit
  *    (`systemd-credential.test.ts`); where systemd is installed, also
  *    `systemd-analyze verify` of the unit (`deploy-unit.test.ts`).
+ *  - `system-localhost` — macOS and Linux (the ubuntu legs): no probe; the tier alone
+ *    lets core's `url-validator.localhost-system` row run, which reads the image's own
+ *    answer for the name `localhost`.
  */
 export function tierRequired(tier: string): boolean {
   return (process.env["HARPOC_REQUIRE_PLATFORM_TESTS"] ?? "")

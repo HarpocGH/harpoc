@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Command } from "commander";
 import type {
   ConnectionConfig,
   InjectionPolicy,
@@ -498,6 +499,15 @@ describe("secret allow command — strict tree exit flag", () => {
     );
   });
 
+  it("--strict-tree-exit's help names what escapes it on POSIX", () => {
+    const secret = new Command().command("secret");
+    registerSecretAllowCommand(secret);
+    const allow = secret.commands.find((c) => c.name() === "allow");
+    expect(allow?.options.find((o) => o.long === "--strict-tree-exit")?.description).toMatch(
+      /; POSIX kills the child's process group after it exits, which a descendant that called setsid and what sudo, doas or su runs under another account escape$/,
+    );
+  });
+
   it("--no-strict-tree-exit clears the stored requirement", async () => {
     await run(["secret://k", "--no-strict-tree-exit"]);
     expect(mockEngine.setInjectionPolicy).toHaveBeenCalledWith(
@@ -595,6 +605,64 @@ describe("secret allow command — egress proxy opt-in", () => {
       ["OK: Injection policy updated (secret://k)"],
     ]);
   });
+
+  it.each<{ written: string; stored: Partial<InjectionPolicy>; args: string[] }>([
+    {
+      written: "--proxy-path bot on a secret without the proxy opt-in",
+      stored: {},
+      args: ["--proxy-path", "bot"],
+    },
+    {
+      written: "--no-proxy on a secret that keeps a stored prefix",
+      stored: { proxy: true, proxy_path_prefix: "" },
+      args: ["--no-proxy"],
+    },
+  ])(
+    "a merged policy that names a path position without the proxy opt-in is noted as brokered nowhere: $written",
+    async ({ stored, args }) => {
+      mockEngine.getInjectionPolicy.mockResolvedValue({
+        ...STORED_POLICY,
+        url_allowlist: GITHUB,
+        ...stored,
+      });
+      await run(["secret://k", ...args]);
+      expect(spies.errorSpy.mock.calls).toEqual([
+        [
+          "Note: secret://k names a path position but is not open to the egress proxy — the proxy brokers it nowhere until --proxy opts it in.",
+        ],
+        ["OK: Injection policy updated (secret://k)"],
+      ]);
+    },
+  );
+
+  it.each<{ written: string; stored: Partial<InjectionPolicy>; args: string[] }>([
+    {
+      written: "--proxy-path bot beside --proxy",
+      stored: {},
+      args: ["--proxy-path", "bot", "--proxy"],
+    },
+    {
+      written: "--proxy-path bot on a secret with a stored proxy opt-in",
+      stored: { proxy: true },
+      args: ["--proxy-path", "bot"],
+    },
+    {
+      written: "--no-proxy-path on a secret without the proxy opt-in",
+      stored: { proxy_path_prefix: "bot" },
+      args: ["--no-proxy-path"],
+    },
+  ])(
+    "no note where the merged policy has the proxy opt-in or names no path position: $written",
+    async ({ stored, args }) => {
+      mockEngine.getInjectionPolicy.mockResolvedValue({
+        ...STORED_POLICY,
+        url_allowlist: GITHUB,
+        ...stored,
+      });
+      await run(["secret://k", ...args]);
+      expect(spies.errorSpy.mock.calls).toEqual([["OK: Injection policy updated (secret://k)"]]);
+    },
+  );
 
   it("mergePolicy: --clear resets proxy to false unless --proxy re-asserts it", () => {
     expect(mergePolicy({ ...STORED_POLICY, proxy: true }, { clear: true }).proxy).toBe(false);
@@ -812,6 +880,73 @@ describe("secret allow command — a flag after --response-header", () => {
     expect(spies.exitSpy.mock.calls).toEqual([[1]]);
     expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     expect(mockEngine.setInjectionPolicy).toHaveBeenCalledTimes(0);
+  });
+});
+
+describe("secret allow command — a flag after --command, --url or --host", () => {
+  const COMMAND_LINE = "Error: [INVALID_INPUT] --command: a flag, not a command";
+  const URL_LINE = "Error: [INVALID_INPUT] --url: a flag, not a URL pattern";
+  const HOST_LINE = "Error: [INVALID_INPUT] --host: a flag, not a host";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockEngine.getInjectionPolicy.mockResolvedValue({ ...STORED_POLICY, proxy: true });
+  });
+
+  it.each<[string, string[], string]>([
+    ["--no-proxy taken as the command", ["--command", "--no-proxy"], COMMAND_LINE],
+    ["--show taken as the URL pattern", ["--url", "--show"], URL_LINE],
+    ["--network-isolation taken as the host", ["--host", "--network-isolation"], HOST_LINE],
+    [
+      "a later --command taking --no-proxy",
+      ["--command", "gh", "--command", "--no-proxy"],
+      COMMAND_LINE,
+    ],
+    [
+      "a later --url taking --show",
+      ["--url", "https://api.example.com/*", "--url", "--show"],
+      URL_LINE,
+    ],
+    [
+      "a later --host taking --network-isolation",
+      ["--host", "db.example.com:5432", "--host", "--network-isolation"],
+      HOST_LINE,
+    ],
+    ["--command=-x", ["--command=-x"], COMMAND_LINE],
+    ["--url=-x", ["--url=-x"], URL_LINE],
+    ["--host=-x", ["--host=-x"], HOST_LINE],
+  ])("refused before the vault opens: %s", async (_case, args, line) => {
+    await expect(run(["secret://k", ...args])).rejects.toThrow("process.exit");
+    expect(spies.errorSpy.mock.calls).toEqual([[line]]);
+    expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockEngine.setInjectionPolicy).toHaveBeenCalledTimes(0);
+  });
+
+  it("a value with a dash behind its first character is stored as given", async () => {
+    await run([
+      "secret://k",
+      "--command",
+      "git-lfs",
+      "--url",
+      "https://my-api.example.com/a-b/-/*",
+      "--host",
+      "my-db.example.com:5432",
+    ]);
+    expect(mockEngine.setInjectionPolicy.mock.calls).toEqual([
+      [
+        "secret://k",
+        {
+          ...STORED_POLICY,
+          proxy: true,
+          command_allowlist: ["git-lfs"],
+          url_allowlist: ["https://my-api.example.com/a-b/-/*"],
+          host_allowlist: ["my-db.example.com:5432"],
+        },
+        { acknowledge_interpreters: false },
+        undefined,
+      ],
+    ]);
   });
 });
 

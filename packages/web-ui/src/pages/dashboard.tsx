@@ -3,6 +3,7 @@ import { secretPath } from "../api/client";
 import { StatusChip } from "../components/status-chip";
 import { useAsync } from "../hooks";
 import { navigate } from "../router";
+import { timeText } from "../time";
 
 export function DashboardPage({ api }: { api: ApiClient }) {
   const secrets = useAsync(() => api.listSecrets(), []);
@@ -135,7 +136,7 @@ export function DashboardPage({ api }: { api: ApiClient }) {
             <tbody>
               {failures.data.map((e) => (
                 <tr key={e.id}>
-                  <td>{new Date(e.timestamp).toISOString()}</td>
+                  <td>{timeText(e.timestamp)}</td>
                   <td>{e.event_type}</td>
                   <td>{e.principal_id ?? "-"}</td>
                   <td>

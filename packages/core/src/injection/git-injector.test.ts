@@ -5,6 +5,7 @@ import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
 import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
+import { servesRefStorage } from "./git-injector-local-steps.js";
 import { readGitVersion } from "./git-injector-version.js";
 import { GitInjector } from "./git-injector.js";
 import { spawnCaptured } from "./spawn-captured.js";
@@ -757,6 +758,7 @@ describe("GitInjector enforcement (no git binary required)", () => {
       args: string[],
       entry: string,
       repository: string = REPOSITORY,
+      destination?: string,
     ): Promise<void> {
       const err = await expectVaultError(
         () =>
@@ -766,9 +768,11 @@ describe("GitInjector enforcement (no git binary required)", () => {
               operation,
               repository,
               args,
-              ...(operation === "clone" || operation === "ls-remote"
-                ? {}
-                : { working_directory: "./wd" }),
+              ...(destination !== undefined
+                ? { working_directory: destination }
+                : operation === "clone" || operation === "ls-remote"
+                  ? {}
+                  : { working_directory: "./wd" }),
             },
             SECRET,
             policy({
@@ -952,6 +956,150 @@ describe("GitInjector enforcement (no git binary required)", () => {
         await expectAdmitted(operation, [arg]);
       },
     );
+
+    // From git 2.98 a clone's --ref-storage-format, its hidden alias --ref-format
+    // and --object-storage-format take `<format>://<path>`, and git writes the
+    // clone's refs or objects at that path. git reads a long option under every
+    // unambiguous abbreviation (measured on git 2.98.0: `--ref-` and `--ob` are
+    // the shortest), its value behind `=` or in the next token.
+    describe("a clone names no storage of its own", () => {
+      const spellings = (name: string, shortest: string): string[] =>
+        Array.from({ length: name.length - shortest.length + 1 }, (_, i) =>
+          name.slice(0, shortest.length + i),
+        );
+      const labelled = (rows: string[][]) => rows.map((args) => [args.join(" "), args] as const);
+      const OBJECT_SPELLINGS = spellings("--object-storage-format", "--o");
+      const REF_SPELLINGS = [
+        ...spellings("--ref-storage-format", "--ref-"),
+        ...spellings("--ref-format", "--ref-f"),
+      ];
+      const refEntry = (name: string) =>
+        "--ref-storage-format".startsWith(name) ? "--ref-storage-format" : "--ref-format";
+
+      it.each(
+        labelled(
+          OBJECT_SPELLINGS.flatMap((name) => [
+            [`${name}=files:///elsewhere`],
+            [`${name}=files`],
+            [name],
+            [name, "files:///elsewhere"],
+          ]),
+        ),
+      )(
+        "a clone takes no --object-storage-format, under any abbreviation, with a value, without one or with one in a token of its own: %s is refused",
+        async (_label, args) => {
+          await expectDenied(
+            "clone",
+            [...args],
+            "--object-storage-format",
+            REPOSITORY,
+            "./checkout-dir",
+          );
+        },
+      );
+
+      it.each(
+        REF_SPELLINGS.flatMap((name) =>
+          labelled([
+            [`${name}=files:///elsewhere`],
+            [`${name}=reftable:///elsewhere`],
+            [name],
+            [name, "reftable"],
+            [name, "files:///elsewhere"],
+          ]).map(([label, args]) => [label, args, refEntry(name)] as const),
+        ),
+      )(
+        "a clone takes --ref-storage-format and --ref-format, under any abbreviation, with no path, no other value and no value in a token of its own: %s is refused naming %s",
+        async (_label, args, entry) => {
+          await expectDenied("clone", [...args], entry, REPOSITORY, "./checkout-dir");
+        },
+      );
+
+      it.each(
+        ["--ref-storage-format", "--ref-format"].flatMap((name) =>
+          [
+            "",
+            "files://",
+            "files://relative",
+            "reftable://relative",
+            "Files",
+            "REFTABLE",
+            "files ",
+            "files\n",
+            "files,reftable",
+            "sqlite",
+          ].map((value) => [name, value] as const),
+        ),
+      )("%s takes no value but files or reftable: %j is refused", async (name, value) => {
+        await expectDenied("clone", [`${name}=${value}`], name);
+      });
+
+      it.each([
+        [" --ref-format=reftable", "--ref-format"],
+        ["--ref-format=reftable ", "--ref-format"],
+        ["\t--ref-storage-format=files", "--ref-storage-format"],
+        ["--ref-formats=files", "--ref-format"],
+        ["--ref-storage-format-x=reftable", "--ref-storage-format"],
+      ] as const)(
+        "an admitted value passes only in the option's own word, as sent: %j is refused naming %s",
+        async (arg, entry) => {
+          await expectDenied("clone", [arg], entry);
+        },
+      );
+
+      it.each([
+        ["--ref=files:///elsewhere", "--reference"],
+        ["--ref=reftable", "--reference"],
+        ["--re=files:///elsewhere", "--receive-pack"],
+        ["--r=reftable", "--receive-pack"],
+      ] as const)(
+        "the abbreviations git 2.98 calls ambiguous stay refused by the entries that held them: %s names %s",
+        async (arg, entry) => {
+          await expectDenied("clone", [arg], entry);
+        },
+      );
+
+      it.each(REF_SPELLINGS.flatMap((name) => [`${name}=files`, `${name}=reftable`]))(
+        "control: the two formats the gate serves pass, under any abbreviation: %s reaches the allowlist",
+        async (arg) => {
+          await expectAdmitted("clone", [arg]);
+        },
+      );
+
+      it.each(["files", "reftable", "", "files://", "files:///elsewhere", "reftable://x", "Files"])(
+        "a clone's ref storage %j passes the argument table exactly where the gate serves it in a repository",
+        async (value) => {
+          await expectVaultError(
+            () =>
+              injector.executeWithSecret(
+                gitAction({ args: [`--ref-storage-format=${value}`] }),
+                SECRET,
+                policy(),
+                undefined,
+              ),
+            servesRefStorage(`${value}\0`)
+              ? ErrorCode.COMMAND_NOT_ALLOWED
+              : ErrorCode.INVALID_GIT_CONFIG,
+          );
+        },
+      );
+
+      it.each([
+        "--no-ref-storage-format",
+        "--no-ref-format",
+        "--no-ref-s",
+        "--no-object-storage-format",
+        "--no-ob",
+        "--origin=upstream",
+        "--or=upstream",
+        "--orig=upstream",
+      ])(
+        "control: the negations, which take no value, and --origin beside --object-storage-format are kept: %s reaches the allowlist",
+        async (arg) => {
+          await expectAdmitted("clone", [arg]);
+        },
+      );
+    });
   });
 });
 

@@ -1,4 +1,4 @@
-import { isDecimalInteger, VaultError } from "@harpoc/shared";
+import { isDecimalInteger, MAX_DATE_MILLIS, VaultError } from "@harpoc/shared";
 
 /**
  * Parse and range-check a numeric command-line option.
@@ -30,4 +30,18 @@ export function parsePositiveInteger(value: string, message: string): number {
     throw VaultError.invalidInput(message);
   }
   return Number(value);
+}
+
+/** `--expires <minutes>` as the time it names; one past the latest time a `Date` holds is refused. */
+export function parseExpires(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  const at =
+    Date.now() +
+    parsePositiveInteger(value, "--expires must be a positive number of minutes") * 60_000;
+  if (at > MAX_DATE_MILLIS) {
+    throw VaultError.invalidInput(
+      "--expires reaches past the latest time a date can hold (275760-09-13)",
+    );
+  }
+  return at;
 }

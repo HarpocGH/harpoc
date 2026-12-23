@@ -272,7 +272,7 @@ import {
   assertHeldDir,
   assertOwnerOnlyDir,
   assertUnlinkedDir,
-  isHeldPath,
+  heldVerdict,
 } from "./session/path-trust.js";
 import { SessionManager, eraseFailureCode, readFailureCode } from "./session/session-manager.js";
 import type { SessionExpectation } from "./session/session-manager.js";
@@ -289,6 +289,7 @@ import {
   assertAuditLimitAndSecretId,
   assertAuditTimes,
   isTimeFilter,
+  windowsDropsNameEnd,
 } from "./storage/sqlite-store.js";
 import type { AgentRow, CertificateRow, OAuthTokenRow } from "./storage/sqlite-store.js";
 import { takeVaultCopy } from "./storage/vault-copy.js";
@@ -345,7 +346,8 @@ export interface AuditChainVerificationReport extends AuditChainVerification {
  * placement, so it is neither matched nor recorded. `pathPrefix`, where the
  * placeholder stands in a path segment, is what that segment holds before it
  * (`proxyPathPrefixSchema`'s strings): the placement is admitted only where it
- * is exactly the policy's `proxy_path_prefix`, and is never recorded.
+ * is exactly the policy's `proxy_path_prefix`, a target without one only where
+ * the policy names none, and it is never recorded.
  */
 export interface ProxyTarget {
   method: string;
@@ -694,7 +696,7 @@ class OpenSet<T extends object> extends Set<T> {
   }
 }
 
-/** Each value also as the URL parser writes a host: lower-cased, percent-decoded, IDNA-mapped. */
+/** Each value also as the URL parser writes a host: lower-cased and, where `domainToASCII` takes the value alone, percent-decoded and IDNA-mapped. */
 function hostForms(values: readonly string[]): string[] {
   return values.flatMap((value) => {
     const ascii = domainToASCII(value);
@@ -1042,21 +1044,24 @@ function httpsOriginUrl(origin: string): URL | null {
 /**
  * What the egress proxy's answers kept of one secret's response headers for one
  * principal: the stored value the requests were made with (`version`, the
- * ciphertext's IV) and, in the order of their last write, each name's last
+ * ciphertext's IV), the registration of the agent that made them (`agentId`,
+ * `keptRecordAgentId`) and, in the order of their last write, each name's last
  * value, or `null` where that value was too long to keep and the name stands as
  * omitted. A `Map`, so no header name can act as a prototype key.
  */
 interface KeptHeaderRecord {
   version: number;
   ctIv: string;
+  agentId: string | null;
   names: Map<string, KeptResponseHeader | null>;
 }
 
-/** What a lease's close needs to write its answer's headers: the record's key, the stored value it was resolved with, and the policy's entries as the engine loaded them. */
+/** What a lease's close needs to write its answer's headers: the record's key, the stored value and the agent's registration it was resolved with, and the policy's entries as the engine loaded them. */
 interface KeptHeaderDraw {
   key: string;
   version: number;
   ctIv: string;
+  agentId: string | null;
   entries: readonly string[];
 }
 
@@ -1065,18 +1070,41 @@ function keptRecordKey(secretId: string, caller: CallerContext): string {
   return JSON.stringify([secretId, caller.principal_type, caller.principal_id]);
 }
 
-/** The record under `key` where it was drawn with the stored value `version` and `ctIv` name; a record of another value is forgotten. */
+/**
+ * The registration a caller's record belongs to: an agent's registry id, made
+ * at each registration and kept through a deactivation, so an agent registered
+ * again under a deleted one's name is another; `null` for an agent the registry
+ * does not hold and for a `tool` or `user` caller, which has no registration —
+ * its name is its identity.
+ */
+function keptRecordAgentId(registry: AgentRegistry, caller: CallerContext): string | null {
+  if (caller.principal_type !== PrincipalType.AGENT) return null;
+  return registry.findByName(caller.principal_id)?.id ?? null;
+}
+
+/** The record under `key` where it was drawn with the stored value `version` and `ctIv` name and by the registration `agentId` names; a record of another value or registration is forgotten. */
 function currentKeptRecord(
   records: Map<string, KeptHeaderRecord>,
   key: string,
   version: number,
   ctIv: string,
+  agentId: string | null,
 ): KeptHeaderRecord | undefined {
   const record = records.get(key);
   if (record === undefined) return undefined;
-  if (record.version === version && record.ctIv === ctIv) return record;
+  if (record.version === version && record.ctIv === ctIv && record.agentId === agentId) {
+    return record;
+  }
   records.delete(key);
   return undefined;
+}
+
+/** Forget every record of the agent `name`, whatever the secret. */
+function forgetKeptRecordsOfAgent(records: Map<string, KeptHeaderRecord>, name: string): void {
+  for (const key of records.keys()) {
+    const [, type, id] = JSON.parse(key) as [string, string, string];
+    if (type === PrincipalType.AGENT && id === name) records.delete(key);
+  }
 }
 
 /** Whether a value is a plain object: no array, its prototype `Object.prototype` or none. */
@@ -1154,9 +1182,9 @@ function trimKeptRecord(names: Map<string, KeptResponseHeader | null>): void {
 
 /**
  * Write one answer's kept headers into the record its draw names, after the
- * lease's row: a record of another stored value forgotten first, then each
- * name, in the answer's order, moved to the end with its value, the answer's
- * time and status — or as omitted where its value passes
+ * lease's row: a record of another stored value or registration forgotten
+ * first, then each name, in the answer's order, moved to the end with its
+ * value, the answer's time and status — or as omitted where its value passes
  * `MAX_KEPT_RESPONSE_HEADER_VALUE_BYTES` —, the oldest entries out past the
  * bounds. A name whose entry alone passes `MAX_KEPT_RESPONSE_HEADER_BYTES` is
  * kept nowhere. An answer that keeps none changes nothing.
@@ -1169,9 +1197,9 @@ function keepAnswerHeaders(
   if (draw.entries.length === 0) return;
   const answer = keptAnswerOf(outcome, draw.entries);
   if (answer === null) return;
-  let record = currentKeptRecord(records, draw.key, draw.version, draw.ctIv);
+  let record = currentKeptRecord(records, draw.key, draw.version, draw.ctIv, draw.agentId);
   if (record === undefined) {
-    record = { version: draw.version, ctIv: draw.ctIv, names: new Map() };
+    record = { version: draw.version, ctIv: draw.ctIv, agentId: draw.agentId, names: new Map() };
     records.set(draw.key, record);
   }
   const at = Date.now();
@@ -1928,8 +1956,8 @@ export class VaultEngine {
   private expiredEraseInterval: ReturnType<typeof setInterval> | null = null;
   /** The memory-mode tick's erase is running; a tick meanwhile does nothing. */
   private expiredEraseRunning = false;
-  /** The memory-mode tick's last erase failed and was told: the next failure is not. */
-  private expiredEraseFailing = false;
+  /** The texts told in the memory-mode tick's current run of failing erases: the run tells none again. */
+  private readonly expiredEraseTold = new Set<string>();
   /** The session-file warnings of the memory-mode tick's running erase, held for its latch; null outside one. */
   private heldSessionWarnings: Error[] | null = null;
   /** The file-mode check's last read of the session file failed and was told: the next failure is not. */
@@ -1965,9 +1993,10 @@ export class VaultEngine {
   >();
   /**
    * The egress proxy's kept response headers, one record a secret and principal
-   * (`keptRecordKey`), each with the stored value its requests were made with:
-   * written by a lease's close after its row, judged against the store at every
-   * read (`keptResponseHeaders`). Memory only; cleared by `wipeKeys`.
+   * (`keptRecordKey`), each with the stored value and the agent's registration
+   * its requests were made with: written by a lease's close after its row,
+   * judged against the store at every read (`keptResponseHeaders`). Memory
+   * only; an agent's dropped by `deleteAgent`, all cleared by `wipeKeys`.
    */
   private readonly keptHeaderRecords = new Map<string, KeptHeaderRecord>();
   /** The bootstrap marks this engine's running calls hold: the claim by secret id. Cleared by `wipeKeys`. */
@@ -2953,6 +2982,7 @@ export class VaultEngine {
     const shapeRefusal = actionShapeRefusal(action);
     if (shapeRefusal !== undefined) throw VaultError.invalidInput(shapeRefusal);
     const { type } = action;
+    const faultRow = { handle, context: type };
     const bootstrap: SshBootstrapAction | undefined =
       type === "ssh" && action.operation === "bootstrap" ? action : undefined;
     const render: RenderRequest | undefined =
@@ -2971,6 +3001,7 @@ export class VaultEngine {
       try {
         secret = await s.secretManager.resolveHandle(handle);
       } catch (err) {
+        this.assertCallKeys(s);
         this.auditDenied(
           s,
           AuditEventType.SECRET_USE,
@@ -3014,7 +3045,9 @@ export class VaultEngine {
       // which interface", thesis §4.2.4) — per invocation, never injector state.
       attribution = attributionFromCaller(caller, this.sessionId);
 
-      policy = this.loadInjectionPolicy(s, secret.id);
+      policy = this.auditedLoad(s, secret.id, faultRow, attribution, () =>
+        this.loadInjectionPolicy(s, (secret as Secret).id),
+      );
 
       // Status before the architectural guards below: an expired, revoked
       // or pending secret reports its own status — and the lazy EXPIRED
@@ -3124,7 +3157,7 @@ export class VaultEngine {
       // SMTP STARTTLS × the mail TLS opt-out — the same pre-dispatch,
       // pre-credential placement: the opt-out cannot be honored on this leg, so
       // producing the credential for it is pure exposure.
-      this.assertSmtpUsageAllowed(s, action, secret, attribution);
+      this.assertSmtpUsageAllowed(s, handle, action, secret, attribution);
 
       // IMAP × (mail TLS opt-out | OAuth secret) — the same pre-dispatch,
       // pre-credential placement, for the same reason: both are architectural
@@ -3135,7 +3168,7 @@ export class VaultEngine {
       // decrypted for it. The loaded connection config is handed back so the
       // imap arm reads it once; every other action type returns without touching
       // the config store.
-      imapConnection = this.assertImapUsageAllowed(s, action, secret, attribution);
+      imapConnection = this.assertImapUsageAllowed(s, handle, action, secret, attribution);
 
       if (plan === undefined) {
         const judged: UseSecretAction =
@@ -3237,7 +3270,9 @@ export class VaultEngine {
           );
 
         case "mcp": {
-          const config = this.loadMcpServerConfig(s, secret.id, value);
+          const config = this.auditedLoad(s, secret.id, faultRow, attribution, () =>
+            this.loadMcpServerConfig(s, secret.id, value),
+          );
           if (!config) {
             await s.mcpRegistry.terminate(secret.id, "config_removed", attribution);
             this.auditUse(
@@ -3308,7 +3343,9 @@ export class VaultEngine {
           }
           const responseMode = action.response_mode ?? policyMode;
 
-          const config = this.loadConnectionConfig(s, secret.id, value);
+          const config = this.auditedLoad(s, secret.id, faultRow, attribution, () =>
+            this.loadConnectionConfig(s, secret.id, value),
+          );
           const response = await s.httpInjector.executeWithSecret(
             {
               method: action.method,
@@ -3333,7 +3370,9 @@ export class VaultEngine {
         }
 
         case "database": {
-          const config = this.loadConnectionConfig(s, secret.id, value);
+          const config = this.auditedLoad(s, secret.id, faultRow, attribution, () =>
+            this.loadConnectionConfig(s, secret.id, value),
+          );
           return await s.databaseInjector.executeWithSecret(
             action,
             value,
@@ -3346,7 +3385,9 @@ export class VaultEngine {
         }
 
         case "ssh": {
-          const config = this.loadConnectionConfig(s, secret.id, value);
+          const config = this.auditedLoad(s, secret.id, faultRow, attribution, () =>
+            this.loadConnectionConfig(s, secret.id, value),
+          );
           return await s.sshInjector.executeWithSecret(
             action as SshAction,
             value,
@@ -3359,7 +3400,9 @@ export class VaultEngine {
         }
 
         case "git": {
-          const config = this.loadConnectionConfig(s, secret.id, value);
+          const config = this.auditedLoad(s, secret.id, faultRow, attribution, () =>
+            this.loadConnectionConfig(s, secret.id, value),
+          );
           return await s.gitInjector.executeWithSecret(
             action,
             value,
@@ -3376,7 +3419,9 @@ export class VaultEngine {
         }
 
         case "smtp": {
-          const mail = this.loadConnectionConfig(s, secret.id, value)?.mail;
+          const mail = this.auditedLoad(s, secret.id, faultRow, attribution, () =>
+            this.loadConnectionConfig(s, secret.id, value),
+          )?.mail;
           // `tls: false` is the audited plaintext opt-out on the implicit-TLS
           // leg — the one mail case the vault honors, mirroring the database
           // `tls_mode: "disable"` opt-out (which is audited on the config-set
@@ -3536,7 +3581,9 @@ export class VaultEngine {
           if (action.operation === "render") {
             throw new Error("an sftp render returns before the decrypt and never reaches this arm");
           }
-          const config = this.loadConnectionConfig(s, secret.id, value);
+          const config = this.auditedLoad(s, secret.id, faultRow, attribution, () =>
+            this.loadConnectionConfig(s, secret.id, value),
+          );
           // Every SftpAuditDetails field the builder writes is request- or
           // policy-derived (host, operation, remote/local paths; the
           // policy's two isolation flags — no result-derived counter to zero on a
@@ -3754,8 +3801,9 @@ export class VaultEngine {
    * caller's `use` grant, the secret's status, each refusal the failed
    * `secret.use` row `use_secret` writes, `context: "proxy"` — then a render
    * entry, the bootstrap block, a bootstrap mark, the secret's `proxy` opt-in,
-   * for a placeholder in a path segment the path opt-in (its `pathPrefix` the
-   * policy's `proxy_path_prefix`), the judgement of the target's plain
+   * the path opt-in (a placeholder in a path segment only with its `pathPrefix`
+   * the policy's `proxy_path_prefix`, any other placement only under a policy
+   * that names none), the judgement of the target's plain
    * reading, and the URL allowlist over the origin and path of its TLS reading
    * where the plain one does not hold, all before the credential is decrypted
    * or an OAuth token refreshed (no credential can satisfy them: the docker,
@@ -3790,6 +3838,9 @@ export class VaultEngine {
       this.assertCallKeys(s);
       const { secret, policy, request, denied, plainHttp, caPem, pathPrefix } = admitted;
       let { attribution } = admitted;
+      // Read with the judgement, ahead of the waits below: behind them the name
+      // can be another registration's.
+      const agentId = keptRecordAgentId(s.agentRegistry, caller);
 
       const use = this.openUse(s, secret.id, { ...request }, attribution);
       attribution = use.attribution;
@@ -3824,6 +3875,7 @@ export class VaultEngine {
             key: keptRecordKey(secret.id, caller),
             version: secret.version,
             ctIv: Buffer.from(secret.ct_iv).toString("hex"),
+            agentId,
             entries: Object.freeze([...policy.kept_response_headers]),
           },
         );
@@ -3955,6 +4007,7 @@ export class VaultEngine {
     try {
       secret = await s.secretManager.resolveHandle(handle);
     } catch (err) {
+      this.assertCallKeys(s);
       this.auditDenied(s, eventType, err, denied, undefined, caller);
       const concealed = await this.concealHandleError(s, err, handle, caller);
       this.assertCallKeys(s);
@@ -3977,7 +4030,14 @@ export class VaultEngine {
       throw err;
     }
 
-    const policy = this.loadInjectionPolicy(s, secret.id, judged);
+    const policy = this.auditedLoad(
+      s,
+      secret.id,
+      request,
+      attribution,
+      () => this.loadInjectionPolicy(s, secret.id, judged),
+      eventType,
+    );
     try {
       if (isVaultManagedCertificate(s.store, secret)) {
         throw VaultError.certValueUnsupported(handle);
@@ -4021,7 +4081,11 @@ export class VaultEngine {
       );
       throw VaultError.proxyPlaceholderDenied(origin);
     }
-    if (pathPrefix !== undefined && pathPrefix !== policy.proxy_path_prefix) {
+    if (
+      pathPrefix !== undefined
+        ? pathPrefix !== policy.proxy_path_prefix
+        : policy.proxy_path_prefix !== null
+    ) {
       this.auditUse(
         s,
         secret.id,
@@ -4030,7 +4094,9 @@ export class VaultEngine {
         attribution,
         eventType,
       );
-      throw VaultError.proxyPathPlacementDenied(origin);
+      throw pathPrefix !== undefined
+        ? VaultError.proxyPathPlacementDenied(origin)
+        : VaultError.proxyPathOnlyDenied(origin);
     }
     const plainUrl = plainTargetUrl(read);
     const plainHttp =
@@ -4053,7 +4119,16 @@ export class VaultEngine {
       );
       throw VaultError.urlNotAllowed(origin);
     }
-    const caPem = plainHttp ? undefined : this.loadConnectionConfig(s, secret.id)?.http?.ca_pem;
+    const caPem = plainHttp
+      ? undefined
+      : this.auditedLoad(
+          s,
+          secret.id,
+          request,
+          attribution,
+          () => this.loadConnectionConfig(s, secret.id),
+          eventType,
+        )?.http?.ca_pem;
     return { secret, policy, request, denied, attribution, plainHttp, caPem, pathPrefix };
   }
 
@@ -4160,7 +4235,8 @@ export class VaultEngine {
    * own words and rows); then the handle is resolved,
    * concealed and the caller's `use` grant asked (`resolveForConfig`), a revoked
    * secret refused `SECRET_REVOKED` and its record forgotten, a record of
-   * another stored value forgotten, and the stored policy loaded: a name its
+   * another stored value or of an earlier registration of the agent's name
+   * forgotten, and the stored policy loaded: a name its
    * `kept_response_headers` no longer keep is forgotten before the answer. It
    * asks nothing else of the secret's status or policy, so it says nothing about
    * whether a use would pass. One `secret.read` row, `{ handle, kept:
@@ -4192,6 +4268,7 @@ export class VaultEngine {
         "use",
         AuditEventType.SECRET_READ,
         detail,
+        (found) => (secret = found),
       );
       this.assertCallKeys(s);
       const key = keptRecordKey(secret.id, caller);
@@ -4206,6 +4283,7 @@ export class VaultEngine {
         key,
         secret.version,
         Buffer.from(secret.ct_iv).toString("hex"),
+        keptRecordAgentId(s.agentRegistry, caller),
       );
       const policy = this.loadInjectionPolicy(s, secret.id);
       served = servedKeptHeaders(record, policy.kept_response_headers);
@@ -4410,7 +4488,9 @@ export class VaultEngine {
       const unbound = (reason: SshAgentUnboundReason): VaultError =>
         refuse(VaultError.sshAgentUnbound(reason), { reason });
 
-      const policy = this.loadInjectionPolicy(s, secret.id);
+      const policy = this.auditedLoad(s, secret.id, detail, attribution, () =>
+        this.loadInjectionPolicy(s, secret.id),
+      );
       if (policy.render.entries.length > 0) throw refuse(VaultError.renderOnlyKey());
       if (policy.ssh_bootstrap !== null) {
         throw refuse(VaultError.sshBootstrapNotAllowed("bootstrap_only"));
@@ -4446,7 +4526,9 @@ export class VaultEngine {
       ) {
         throw unbound("session_mismatch");
       }
-      const bound = this.agentSocketHost(s, secret.id, policy, boundHostKey);
+      const bound = this.auditedLoad(s, secret.id, detail, attribution, () =>
+        this.agentSocketHost(s, secret.id, policy, boundHostKey),
+      );
       if (bound === null) throw unbound("host_unpinned");
       const host = { host: bound.host, ...(bound.port !== undefined ? { port: bound.port } : {}) };
       if (!bound.allowed) throw refuse(VaultError.hostNotAllowed(bound.host), host);
@@ -4675,12 +4757,15 @@ export class VaultEngine {
    */
   private assertSmtpUsageAllowed(
     s: UnlockedState,
+    handle: string,
     action: UseSecretAction,
     secret: Secret,
     attribution: AuditAttribution | undefined,
   ): void {
     if (action.type !== "smtp" || smtpSecurityOf(action) !== "starttls") return;
-    const mail = this.loadConnectionConfig(s, secret.id)?.mail;
+    const mail = this.auditedLoad(s, secret.id, { handle, context: action.type }, attribution, () =>
+      this.loadConnectionConfig(s, secret.id),
+    )?.mail;
     if (mail?.tls !== false) return;
 
     const err = VaultError.invalidInput(
@@ -4736,13 +4821,20 @@ export class VaultEngine {
    */
   private assertImapUsageAllowed(
     s: UnlockedState,
+    handle: string,
     action: UseSecretAction,
     secret: Secret,
     attribution: AuditAttribution | undefined,
   ): ConnectionConfig | undefined {
     if (action.type !== "imap") return undefined;
 
-    const connection = this.loadConnectionConfig(s, secret.id);
+    const connection = this.auditedLoad(
+      s,
+      secret.id,
+      { handle, context: action.type },
+      attribution,
+      () => this.loadConnectionConfig(s, secret.id),
+    );
     const mail = connection?.mail;
 
     // A failed row's details describe the attempt with the result-derived
@@ -5501,6 +5593,25 @@ export class VaultEngine {
     s.auditLogger.log(withAttribution({ eventType, secretId, detail, success }, attribution));
   }
 
+  /** The nets take a `VaultError`'s row as written, so a load's fault on a use, a check or a signature gets its failed row here. */
+  private auditedLoad<T>(
+    s: UnlockedState,
+    secretId: string,
+    detail: Record<string, unknown>,
+    attribution: AuditAttribution | undefined,
+    load: () => T,
+    eventType: AuditEventType = AuditEventType.SECRET_USE,
+  ): T {
+    try {
+      return load();
+    } catch (err) {
+      if (isRecordedRefusal(err)) {
+        this.auditUse(s, secretId, { ...detail, error: err.code }, false, attribution, eventType);
+      }
+      throw err;
+    }
+  }
+
   /**
    * Load a secret's injection policy, decrypting the allowlists. Returns empty
    * allowlists when no policy is set — and every allowlist denies by default,
@@ -5830,19 +5941,33 @@ export class VaultEngine {
   /** Read a secret's injection policy (empty allowlists when unset). */
   async getInjectionPolicy(handle: string, caller?: CallerContext): Promise<InjectionPolicy> {
     const s = this.assertUnlocked();
-    const secret = await this.resolveForConfig(
-      s,
-      handle,
-      caller,
-      "read",
-      AuditEventType.SECRET_READ,
-      {
+    const detail = { handle, config: "injection" };
+    let secret: Secret | undefined;
+    let policy: InjectionPolicy;
+    try {
+      secret = await this.resolveForConfig(
+        s,
         handle,
-        config: "injection",
-      },
-    );
-    const policy = this.loadInjectionPolicy(s, secret.id);
-    this.auditConfigRead(s, secret.id, caller, { handle, config: "injection" });
+        caller,
+        "read",
+        AuditEventType.SECRET_READ,
+        detail,
+        (found) => (secret = found),
+      );
+      this.assertCallKeys(s);
+      policy = this.loadInjectionPolicy(s, secret.id);
+    } catch (err) {
+      throw this.netAnswer(
+        s,
+        err,
+        detail,
+        secret?.id,
+        caller,
+        vaultText`the injection policy read failed unexpectedly`,
+        AuditEventType.SECRET_READ,
+      );
+    }
+    this.auditConfigRead(s, secret.id, caller, detail);
     return policy;
   }
 
@@ -5988,19 +6113,33 @@ export class VaultEngine {
     caller?: CallerContext,
   ): Promise<McpServerConfig | undefined> {
     const s = this.assertUnlocked();
-    const secret = await this.resolveForConfig(
-      s,
-      handle,
-      caller,
-      "read",
-      AuditEventType.SECRET_READ,
-      {
+    const detail = { handle, config: "mcp_server" };
+    let secret: Secret | undefined;
+    let config: McpServerConfig | undefined;
+    try {
+      secret = await this.resolveForConfig(
+        s,
         handle,
-        config: "mcp_server",
-      },
-    );
-    const config = this.loadMcpServerConfig(s, secret.id);
-    this.auditConfigRead(s, secret.id, caller, { handle, config: "mcp_server" });
+        caller,
+        "read",
+        AuditEventType.SECRET_READ,
+        detail,
+        (found) => (secret = found),
+      );
+      this.assertCallKeys(s);
+      config = this.loadMcpServerConfig(s, secret.id);
+    } catch (err) {
+      throw this.netAnswer(
+        s,
+        err,
+        detail,
+        secret?.id,
+        caller,
+        vaultText`the MCP server config read failed unexpectedly`,
+        AuditEventType.SECRET_READ,
+      );
+    }
+    this.auditConfigRead(s, secret.id, caller, detail);
     return config;
   }
 
@@ -6170,16 +6309,33 @@ export class VaultEngine {
     options?: { forPermission?: Permission },
   ): Promise<ConnectionConfig | undefined> {
     const s = this.assertUnlocked();
-    const secret = await this.resolveForConfig(
-      s,
-      handle,
-      caller,
-      options?.forPermission ?? "read",
-      AuditEventType.SECRET_READ,
-      { handle, config: "connection" },
-    );
-    const config = this.loadConnectionConfig(s, secret.id);
-    this.auditConfigRead(s, secret.id, caller, { handle, config: "connection" });
+    const detail = { handle, config: "connection" };
+    let secret: Secret | undefined;
+    let config: ConnectionConfig | undefined;
+    try {
+      secret = await this.resolveForConfig(
+        s,
+        handle,
+        caller,
+        options?.forPermission ?? "read",
+        AuditEventType.SECRET_READ,
+        detail,
+        (found) => (secret = found),
+      );
+      this.assertCallKeys(s);
+      config = this.loadConnectionConfig(s, secret.id);
+    } catch (err) {
+      throw this.netAnswer(
+        s,
+        err,
+        detail,
+        secret?.id,
+        caller,
+        vaultText`the connection config read failed unexpectedly`,
+        AuditEventType.SECRET_READ,
+      );
+    }
+    this.auditConfigRead(s, secret.id, caller, detail);
     return config;
   }
 
@@ -7940,7 +8096,8 @@ export class VaultEngine {
    * drop the registry row — one transaction, so a partial deletion cannot
    * leave a nameless identity holding permissions. The issued-token rows
    * survive with a NULL `agent_id` (FK ON DELETE SET NULL): the token history
-   * is the audit trail's to keep, not the agent's.
+   * is the audit trail's to keep, not the agent's. Once it has committed, the
+   * kept response headers of that name go from this engine's memory.
    */
   deleteAgent(
     name: string,
@@ -7948,8 +8105,12 @@ export class VaultEngine {
   ): { revoked_tokens: number; removed_grants: number } {
     const s = this.assertUnlocked();
     this.assertUnscopedGovernanceCaller(caller, "deleteAgent");
+    let deleted: {
+      registered: string;
+      result: { revoked_tokens: number; removed_grants: number };
+    };
     try {
-      return s.store.transaction(() => {
+      deleted = s.store.transaction(() => {
         const row = s.agentRegistry.getByName(name);
         const revokedTokens = this.revokeLiveTokensForAgent(s, row.id, "agent_deleted", caller);
 
@@ -7982,13 +8143,18 @@ export class VaultEngine {
           sessionId: this.sessionId ?? undefined,
         });
 
-        return { revoked_tokens: revokedTokens, removed_grants: removed.length };
+        return {
+          registered: row.name,
+          result: { revoked_tokens: revokedTokens, removed_grants: removed.length },
+        };
       });
     } catch (err) {
       this.refuseAudited(s, AuditEventType.AGENT_DELETE, err, {}, caller, {
         codes: REGISTRY_REFUSALS,
       });
     }
+    forgetKeptRecordsOfAgent(this.keptHeaderRecords, deleted.registered);
+    return deleted.result;
   }
 
   /**
@@ -9128,11 +9294,11 @@ export class VaultEngine {
 
   /**
    * An attended copy of the vault to `file`, an absolute path whose name must
-   * not exist. Its directory, resolved through links, must be held from the
-   * root down (`isHeldPath`); on win32 it must also be no link itself
-   * (`assertUnlinkedDir`) and, judged after that walk, owner-only where its
-   * links lead (`assertOwnerOnlyDir`). The copy is written into the resolved
-   * directory and nothing is pruned.
+   * not exist and on win32 not end in a dot or a space. Its directory, resolved
+   * through links, must be held from the root down (`heldVerdict`); on win32 it
+   * must also be no link itself (`assertUnlinkedDir`) and, judged after that
+   * walk, owner-only where its links lead (`assertOwnerOnlyDir`). The copy is
+   * written into the resolved directory and nothing is pruned.
    */
   async backupToFile(
     file: string,
@@ -9163,6 +9329,11 @@ export class VaultEngine {
     }
     if (run.trigger === "command" && !isAbsolute(run.file)) {
       throw VaultError.invalidInput("backup: the target is not an absolute path");
+    }
+    if (run.trigger === "command" && windowsDropsNameEnd(run.file)) {
+      throw VaultError.invalidInput(
+        "backup: the target's name ends in a dot or a space, which Windows drops when the file is opened",
+      );
     }
     let final = run.trigger === "schedule" ? join(run.dir, backupFileName(at)) : run.file;
     if (run.trigger === "command") {
@@ -9206,9 +9377,14 @@ export class VaultEngine {
         const real = realpathSync(target);
         if (!lstatSync(real).isDirectory()) throw unwritten("ENOTDIR");
         final = join(real, basename(final));
-        const held = await isHeldPath(final);
+        const verdict = await heldVerdict(final);
         if (win32) assertOwnerOnlyDir(real, "backup");
-        if (!held) {
+        if (!verdict.held) {
+          if (verdict.unread !== undefined) {
+            throw VaultError.invalidInput(
+              `backup: the access list of a directory on the target's path cannot be read (${verdict.unread})`,
+            );
+          }
           throw VaultError.invalidInput(
             "backup: a directory on the target's path can be changed by another account",
           );
@@ -9658,7 +9834,7 @@ export class VaultEngine {
     err: unknown,
     detail: Record<string, unknown>,
     secretId: string | undefined,
-    caller: CallerContext,
+    caller: CallerContext | undefined,
     words: VaultText,
     eventType: AuditEventType = AuditEventType.SECRET_USE,
   ): VaultError {
@@ -9793,7 +9969,8 @@ export class VaultEngine {
    * eight secret-scoped configuration accessors, `keptResponseHeaders` and
    * `enforceCallerPolicy`, which adds only the caller-less short-circuit in
    * front of it; the regression net is the `SITES` and `CONCEAL_SITES` tables
-   * of vault-engine.handle-resolution.test.ts.
+   * of vault-engine.handle-resolution.test.ts. `resolved` is handed the secret
+   * before the gate runs, so a caller's net can name it where the gate throws.
    */
   private async resolveForConfig(
     s: UnlockedState,
@@ -9802,14 +9979,20 @@ export class VaultEngine {
     permission: Permission,
     eventType: AuditEventType,
     detail: Record<string, unknown>,
+    resolved?: (secret: Secret) => void,
   ): Promise<Secret> {
     let secret: Secret;
     try {
       secret = await s.secretManager.resolveHandle(handle);
     } catch (err) {
+      this.assertCallKeys(s);
       this.auditDenied(s, eventType, err, detail, undefined, caller);
-      throw await this.concealHandleError(s, err, handle, caller);
+      const concealed = await this.concealHandleError(s, err, handle, caller);
+      this.assertCallKeys(s);
+      throw concealed;
     }
+    this.assertCallKeys(s);
+    resolved?.(secret);
     this.checkResolvedCallerPolicy(s, secret.id, caller, permission, eventType, detail, handle);
     return secret;
   }
@@ -10161,9 +10344,11 @@ export class VaultEngine {
    * A memory-mode engine's monitor tick, outside the lifecycle queue: the erase of an expired
    * session file beside it, one at a time — a tick while one runs does nothing. An attempt fails
    * where it throws, or where it erases no file and a warning reaches the seam while it runs — the
-   * session manager's, or the public `eraseExpiredSession()`'s own —, and a file it cannot read is
-   * a failing attempt; a failure is told once, the warnings then the erase's own, until an attempt
-   * no longer fails. An attempt that erases a file tells its warnings.
+   * session manager's, or the public `eraseExpiredSession()`'s own —, so a file it cannot read
+   * makes a failing attempt. A failing attempt tells, the warnings then the erase's own, each line
+   * whose text its run of failing attempts has not told yet: the session manager tells some lines
+   * only once, so a line dropped here would never be told. An attempt that erases a file tells
+   * its warnings.
    */
   private async eraseExpiredSessionOnTick(): Promise<void> {
     if (this.expiredEraseRunning) return;
@@ -10187,13 +10372,14 @@ export class VaultEngine {
     const warnings = failure ? [...held, failure] : held;
     if (erased || warnings.length === 0) {
       for (const warning of warnings) this.tellSessionFileWarning(warning);
-      this.expiredEraseFailing = false;
+      this.expiredEraseTold.clear();
       return;
     }
-    if (!this.expiredEraseFailing) {
-      for (const warning of warnings) this.tellSessionFileWarning(warning);
+    const untold = warnings.filter((warning) => !this.expiredEraseTold.has(warning.message));
+    for (const warning of untold) {
+      this.expiredEraseTold.add(warning.message);
+      this.tellSessionFileWarning(warning);
     }
-    this.expiredEraseFailing = true;
   }
 
   /**

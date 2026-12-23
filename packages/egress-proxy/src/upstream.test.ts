@@ -1,5 +1,7 @@
+import { once } from "node:events";
 import { createServer } from "node:https";
 import type { Server } from "node:https";
+import { connect, createServer as createTcpServer } from "node:net";
 import type { AddressInfo } from "node:net";
 import { text } from "node:stream/consumers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -22,7 +24,12 @@ import { expectAbsent } from "@harpoc/test-utils";
 const needle = (text: string): Uint8Array => new Uint8Array(Buffer.from(text));
 const PLAIN_VALUE = "VALUE";
 const LONGER_VALUE = "VALUEX";
+/** A credential that holds `, `: split there across two lines of one field, neither line holds it. */
+const COMMA_VALUE = "pa55, w0rd-split-9f3c";
 const USERINFO_PASSWORD = "pw";
+
+/** A field's lines as a client that joins them with `, ` reads the field. */
+const asJoined = (value: string | string[] | undefined): string => [value ?? []].flat().join(", ");
 
 function target(requestUrl: string): ParsedTarget {
   const parsed = parseTarget(requestUrl);
@@ -292,6 +299,47 @@ describe("relayResponseHeaders", () => {
     ).toEqual({ headers: { location: "/other.example/cb?code=[REDACTED]" }, changed: true });
   });
 
+  it("brokered: a value holding `, ` split across two lines of one field leaves as one redacted line", () => {
+    const relayed = relayResponseHeaders(
+      {
+        "x-echo": `Bearer ${COMMA_VALUE}`.split(", "),
+        "x-three": ["a", ...COMMA_VALUE.split(", ")],
+      },
+      path,
+      [needle(COMMA_VALUE)],
+    );
+    expectAbsent(asJoined(relayed.headers["x-echo"]), COMMA_VALUE, "x-echo as a client joins it");
+    expectAbsent(asJoined(relayed.headers["x-three"]), COMMA_VALUE, "x-three as a client joins it");
+    expect(relayed).toEqual({
+      headers: { "x-echo": "Bearer [REDACTED]", "x-three": "a, [REDACTED]" },
+      changed: true,
+    });
+  });
+
+  it("brokered: lines whose join holds no needle stay apart, one redacted within itself included", () => {
+    const relayed = relayResponseHeaders(
+      {
+        "set-cookie": [`a=${PLAIN_VALUE}`, "b=2"],
+        "x-scope": ["core", "search"],
+        "x-one": [PLAIN_VALUE],
+      },
+      path,
+      [needle(PLAIN_VALUE)],
+    );
+    expectAbsent(JSON.stringify(relayed), PLAIN_VALUE);
+    expect(relayed).toEqual({
+      headers: {
+        "set-cookie": ["a=[REDACTED]", "b=2"],
+        "x-scope": ["core", "search"],
+        "x-one": ["[REDACTED]"],
+      },
+      changed: true,
+    });
+    expect(
+      relayResponseHeaders({ "x-scope": ["core", "search"] }, path, [needle(PLAIN_VALUE)]),
+    ).toEqual({ headers: { "x-scope": ["core", "search"] }, changed: false });
+  });
+
   it("pass-through: keeps Content-Length and every value as sent", () => {
     expect(relayResponseHeaders(upstreamHeaders, path, null)).toEqual({
       headers: {
@@ -369,6 +417,31 @@ describe("forwardUpstream", () => {
     expect(thrown).toMatchObject({ code: "ECONNREFUSED" });
     expect(dispatchers.size).toBe(0);
   });
+});
+
+describe("deadPort", () => {
+  it("refuses a connect ECONNREFUSED", async () => {
+    const client = connect(await deadPort(), "127.0.0.1");
+    try {
+      await expect(once(client, "connect")).rejects.toMatchObject({ code: "ECONNREFUSED" });
+    } finally {
+      client.destroy();
+    }
+  });
+
+  it.skipIf(process.platform === "darwin")(
+    "holds its port off macOS, whose bind gives a listener a port only a connected socket holds: a listen on every address of it is refused EADDRINUSE",
+    async () => {
+      const dead = await deadPort();
+      const taker = createTcpServer();
+      try {
+        taker.listen(dead, "0.0.0.0");
+        await expect(once(taker, "listening")).rejects.toMatchObject({ code: "EADDRINUSE" });
+      } finally {
+        taker.close();
+      }
+    },
+  );
 });
 
 describe("failureClass", () => {

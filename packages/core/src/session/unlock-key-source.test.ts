@@ -14,10 +14,10 @@ import {
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ErrorCode } from "@harpoc/shared";
+import { ErrorCode, vaultText } from "@harpoc/shared";
 import { system32Path } from "../win32-paths.js";
 import { dpapiBlobScope, dpapiProtect, dpapiUnprotect } from "./dpapi.js";
-import { listWindowsAcl, restrictWindowsAclToOwner } from "./owner-only.js";
+import { AclFailure, listWindowsAcl, restrictWindowsAclToOwner } from "./owner-only.js";
 import type { WindowsAcl } from "./owner-only.js";
 import {
   credentialModeVerdict,
@@ -188,10 +188,10 @@ describe("readUnlockKeyFile", () => {
     },
   );
 
-  it("refuses UNLOCK_KEY_SOURCE_UNSAFE acl_unverified when the win32 access list cannot be read, and the key is not in the message", async () => {
+  it("refuses UNLOCK_KEY_SOURCE_UNSAFE acl_unverified naming the listing's words when the win32 access list cannot be read, and the key is not in the message", async () => {
     const path = join(dir, "unlock.key");
     writeFileSync(path, KEY, { mode: 0o600 });
-    vi.mocked(listWindowsAcl).mockRejectedValueOnce(new Error("ACL listing failed (exit 1)"));
+    vi.mocked(listWindowsAcl).mockRejectedValueOnce(new AclFailure(vaultText`ACL listing failed`));
 
     const error = await withPlatform("win32", () =>
       expectVaultError(() => readUnlockKeyFile(path), ErrorCode.UNLOCK_KEY_SOURCE_UNSAFE),
@@ -199,7 +199,7 @@ describe("readUnlockKeyFile", () => {
     expect(error.details).toEqual({ reason: "acl_unverified" });
     expectNoKeyIn(error.message);
     expect(error.message).toBe(
-      `Unlock key source refused: ${path} has an access list that could not be read`,
+      `Unlock key source refused: ${path} has an access list that could not be read (ACL listing failed)`,
     );
   });
 

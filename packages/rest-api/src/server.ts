@@ -98,10 +98,16 @@ export async function startServer(options: ServerOptions): Promise<ReturnType<ty
   // Without this the process died on an unhandled EADDRINUSE — and the start
   // row had already been written for a listener that never came up.
   const boundPort = await new Promise<number>((resolve, reject) => {
-    const refuse = (err: Error): void => reject(listenRefusal(err, hostname, port));
+    const closed = (): void => reject(listenRefusal(undefined, hostname, port));
+    const refuse = (err: Error): void => {
+      server.removeListener("close", closed);
+      reject(listenRefusal(err, hostname, port));
+    };
     server.once("error", refuse);
+    server.once("close", closed);
     server.once("listening", () => {
       server.removeListener("error", refuse);
+      server.removeListener("close", closed);
       const bound = (server.address() as AddressInfo).port;
       server.on("error", (err: Error) => onListenerError?.(listenerFailure(err, hostname, bound)));
       resolve(bound);

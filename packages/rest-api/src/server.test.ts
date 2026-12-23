@@ -6,6 +6,7 @@ import { ErrorCode, VaultError, VaultState } from "@harpoc/shared";
 const { bind, createAppSpy, serveSpy } = vi.hoisted(() => {
   const bind = {
     failure: undefined as Error | undefined,
+    closedFirst: false,
     closes: 0,
     persistent: new Map<string, ((arg?: unknown) => void)[]>(),
   };
@@ -19,8 +20,9 @@ const { bind, createAppSpy, serveSpy } = vi.hoisted(() => {
      * `error` event on the server it has already returned. The fake keeps that
      * contract — one `once` slot per event, an `on` handler kept apart in
      * `bind.persistent`, and a microtask that fires either `listening` or
-     * `error` after the caller has registered both — so the order this file
-     * pins is the order the real listener imposes.
+     * `error` after the caller has registered both, or `close` alone where
+     * the server is closed first — so the order this file pins is the order
+     * the real listener imposes.
      */
     serveSpy: vi.fn((options: { port?: number; hostname?: string }) => {
       const handlers = new Map<string, (arg?: unknown) => void>();
@@ -45,6 +47,7 @@ const { bind, createAppSpy, serveSpy } = vi.hoisted(() => {
       };
       queueMicrotask(() => {
         if (bind.failure !== undefined) handlers.get("error")?.(bind.failure);
+        else if (bind.closedFirst) handlers.get("close")?.();
         else handlers.get("listening")?.();
       });
       return server;
@@ -71,6 +74,7 @@ function emitListenerError(err: Error): void {
 describe("startServer", () => {
   beforeEach(() => {
     bind.failure = undefined;
+    bind.closedFirst = false;
     bind.closes = 0;
     bind.persistent.clear();
   });
@@ -203,6 +207,20 @@ describe("startServer", () => {
     expect(err.message).toBe("REST API: cannot listen on 127.0.0.1:4100 (unknown error)");
     expect(err.details).toBeUndefined();
     expect(err.cause).toBeUndefined();
+  });
+
+  it("a server closed before it listens is INVALID_INPUT naming the address (unknown error), no details, and writes no start row", async () => {
+    bind.closedFirst = true;
+    const auditServerStart = vi.fn();
+    const engine = { getState: () => VaultState.UNLOCKED, auditServerStart } as never;
+
+    const err = await expectVaultError(
+      () => startServer({ engine, port: 4100 }),
+      ErrorCode.INVALID_INPUT,
+    );
+    expect(err.message).toBe("REST API: cannot listen on 127.0.0.1:4100 (unknown error)");
+    expect(err.details).toBeUndefined();
+    expect(auditServerStart).toHaveBeenCalledTimes(0);
   });
 
   it("an accept error after the bind is handed to onListenerError once, INTERNAL_ERROR naming the address the bind reported and the errno, never node's text, details.errno", async () => {

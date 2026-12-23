@@ -1,6 +1,6 @@
 import type { PrincipalType } from "@harpoc/shared";
 import { AAD_AUDIT_DETAIL_V2, AuditEventType, VaultError } from "@harpoc/shared";
-import { encrypt } from "../crypto/aes-gcm.js";
+import { encryptText } from "../crypto/plaintext.js";
 import { wipeBuffer } from "../crypto/random.js";
 import type { SqliteStore } from "../storage/sqlite-store.js";
 import {
@@ -73,10 +73,9 @@ export class AuditLogger {
       let detailTag: Uint8Array | null = null;
 
       if (detail) {
-        const plaintext = new Uint8Array(Buffer.from(JSON.stringify(detail), "utf8"));
-        const encrypted = encrypt(
+        const encrypted = encryptText(
           this.auditKey,
-          plaintext,
+          JSON.stringify(detail),
           AAD_AUDIT_DETAIL_V2(eventType, timestamp, secretId ?? null),
         );
         detailEncrypted = encrypted.ciphertext;

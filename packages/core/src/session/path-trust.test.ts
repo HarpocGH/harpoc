@@ -16,7 +16,12 @@ import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { system32Path } from "../win32-paths.js";
 import type { WindowsAclEntry, WindowsAclListing } from "./owner-only.js";
-import { AclFailure, foreignToVaultAccounts, listWindowsAclSync } from "./owner-only.js";
+import {
+  AclFailure,
+  foreignToVaultAccounts,
+  listWindowsAclChain,
+  listWindowsAclSync,
+} from "./owner-only.js";
 import {
   WIN32_PARENT_RIGHTS,
   WIN32_REPLACE_RIGHTS,
@@ -24,6 +29,7 @@ import {
   assertHeldDir,
   assertOwnerOnlyDir,
   assertUnlinkedDir,
+  heldVerdict,
   isHeldPath,
   isLinkPath,
   linkProbePath,
@@ -34,7 +40,11 @@ import {
 
 vi.mock("./owner-only.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./owner-only.js")>();
-  return { ...actual, listWindowsAclSync: vi.fn(actual.listWindowsAclSync) };
+  return {
+    ...actual,
+    listWindowsAclSync: vi.fn(actual.listWindowsAclSync),
+    listWindowsAclChain: vi.fn(actual.listWindowsAclChain),
+  };
 });
 
 const WIN32 = process.platform === "win32";
@@ -711,6 +721,60 @@ describe("on real directories", () => {
         expect(answers).toEqual([false, false, false, false]);
       },
     );
+  });
+
+  // Every leg: the platform is stood in and the listing answers through the mock.
+  describe("a win32 chain whose access lists cannot be listed", () => {
+    beforeEach(() => {
+      Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+      vi.mocked(listWindowsAclChain).mockClear();
+    });
+
+    afterEach(() => {
+      Object.defineProperty(process, "platform", { value: REAL_PLATFORM, configurable: true });
+      vi.mocked(listWindowsAclChain).mockReset();
+    });
+
+    it("heldVerdict answers the listing's own words, and isHeldPath false", async () => {
+      vi.mocked(listWindowsAclChain).mockRejectedValue(
+        new AclFailure(vaultText`ACL listing failed`),
+      );
+      const file = join(base, "transfer.bin");
+
+      expect(await heldVerdict(file)).toEqual({ held: false, unread: "ACL listing failed" });
+      expect(await isHeldPath(file)).toBe(false);
+      expect(listWindowsAclChain).toHaveBeenCalledTimes(2);
+    });
+
+    it("heldVerdict answers no words for a changeable directory, for a failure that is no access-list step's and for a directory that does not exist", async () => {
+      const file = join(base, "transfer.bin");
+      vi.mocked(listWindowsAclChain).mockResolvedValueOnce([
+        { user: ME, owner: NEIGHBOUR, rules: [] },
+      ]);
+      expect(await heldVerdict(file)).toStrictEqual({ held: false });
+
+      vi.mocked(listWindowsAclChain).mockRejectedValueOnce(new Error(MARKER));
+      expect(await heldVerdict(file)).toStrictEqual({ held: false });
+
+      expect(await heldVerdict(join(base, "missing", "transfer.bin"))).toStrictEqual({
+        held: false,
+      });
+      expect(listWindowsAclChain).toHaveBeenCalledTimes(2);
+    });
+
+    it("assertHeldDir refuses naming the listing's words and the path", async () => {
+      vi.mocked(listWindowsAclChain).mockRejectedValueOnce(
+        new AclFailure(vaultText`ACL listing: incomplete output`),
+      );
+
+      const error = await expectVaultError(
+        () => assertHeldDir(base, LABEL),
+        ErrorCode.INVALID_INPUT,
+      );
+      expect(error.message).toBe(
+        `${LABEL}: the access list of a directory on its path cannot be read (ACL listing: incomplete output): ${base}`,
+      );
+    });
   });
 
   describe("assertHeldDir", () => {

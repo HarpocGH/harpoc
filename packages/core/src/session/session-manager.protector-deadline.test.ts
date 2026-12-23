@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionFile } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
-import { allZero, expectVaultError } from "@harpoc/test-utils";
+import { allZero, expectVaultError, unhandledDuring } from "@harpoc/test-utils";
 import { deferred } from "../__fixtures__/render-suite.js";
 import type { SessionKeyProtector } from "./session-key-protector.js";
 import { SessionManager } from "./session-manager.js";
@@ -111,21 +111,6 @@ function refused(): Promise<Uint8Array> {
   return refusal;
 }
 
-async function unhandledRejectionsDuring(run: () => Promise<void>): Promise<number> {
-  let seen = 0;
-  const onRejection = (): void => {
-    seen += 1;
-  };
-  process.on("unhandledRejection", onRejection);
-  try {
-    await run();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-  } finally {
-    process.removeListener("unhandledRejection", onRejection);
-  }
-  return seen;
-}
-
 let dir: string;
 let sessionPath: string;
 let protector: HeldProtector;
@@ -163,7 +148,7 @@ describe("protect under the deadline", () => {
     const late = rejectedLater();
     protector.protectAnswer = late.promise;
 
-    const unhandled = await unhandledRejectionsDuring(async () => {
+    const unhandled = await unhandledDuring(async () => {
       await expectVaultError(
         () => manager.writeSession(session()),
         ErrorCode.SESSION_KEYSTORE_UNAVAILABLE,
@@ -171,7 +156,8 @@ describe("protect under the deadline", () => {
       late.reject(new Error("keystore helper gone"));
     });
 
-    expect(unhandled).toBe(0);
+    expect(unhandled.rejections.length).toBe(0);
+    expect(unhandled.exceptions.length).toBe(0);
   });
 });
 
@@ -205,13 +191,14 @@ describe("unprotect under the deadline", () => {
     const late = rejectedLater();
     protector.unprotectAnswer = late.promise;
 
-    const unhandled = await unhandledRejectionsDuring(async () => {
+    const unhandled = await unhandledDuring(async () => {
       await expect(manager.readSession()).resolves.toBeNull();
       late.reject(new Error("keystore helper gone"));
     });
 
     expect(protector.unprotectCalls).toBe(1);
-    expect(unhandled).toBe(0);
+    expect(unhandled.rejections.length).toBe(0);
+    expect(unhandled.exceptions.length).toBe(0);
   });
 });
 
@@ -252,7 +239,7 @@ describe("a protector outside its type, and the deadline's timer", () => {
       if (step === "protect") protector.protectAnswer = answer.promise;
       else protector.unprotectAnswer = answer.promise;
 
-      const unhandled = await unhandledRejectionsDuring(async () => {
+      const unhandled = await unhandledDuring(async () => {
         if (step === "protect") {
           await expectVaultError(
             () => manager.writeSession(session()),
@@ -264,7 +251,8 @@ describe("a protector outside its type, and the deadline's timer", () => {
         answer.resolve("a late answer" as unknown as Uint8Array);
       });
 
-      expect(unhandled).toBe(0);
+      expect(unhandled.rejections.length).toBe(0);
+      expect(unhandled.exceptions.length).toBe(0);
     },
   );
 

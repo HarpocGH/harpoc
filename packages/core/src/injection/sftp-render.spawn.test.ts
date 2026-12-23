@@ -21,6 +21,7 @@ import {
 } from "@harpoc/shared";
 import { allZero, expectAbsent } from "@harpoc/test-utils";
 import { agentSocketAccepts } from "./__fixtures__/agent-socket.js";
+import { OK_STEP } from "./__fixtures__/git-suite.js";
 import { serialized } from "./__fixtures__/serialized.js";
 import { ioError } from "../__fixtures__/files.js";
 import { HOST_KEY, KEY_B } from "./__fixtures__/ssh-public-keys.js";
@@ -72,16 +73,6 @@ const MARKER = "HARPOC-STREAM-MARKER";
 const ALLOWED = "HARPOC_TEST_RENDER_ALLOWED";
 const AMBIENT = "HARPOC_TEST_RENDER_AMBIENT";
 
-const BASE_RESULT: SpawnCapturedResult = {
-  exit_code: 0,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
 const KILLED: Partial<SpawnCapturedResult> = {
   timed_out: true,
   exit_code: null,
@@ -181,7 +172,7 @@ function fakeChild(
   const settle = (raw: Partial<SpawnCapturedResult>): void => {
     if (done) return;
     done = true;
-    resolveSettled({ ...BASE_RESULT, ...raw });
+    resolveSettled({ ...OK_STEP, ...raw });
   };
   return {
     session,

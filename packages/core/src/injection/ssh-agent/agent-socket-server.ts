@@ -139,10 +139,16 @@ export class AgentSocketServer {
     server.on("connection", (stream: Socket) => instance.accept(stream, provider, idleTimeoutMs));
 
     await new Promise<void>((resolve, reject) => {
-      const refuse = (err: Error): void => reject(bindRefusal(err, socketPath));
+      const closed = (): void => reject(bindRefusal(undefined, socketPath));
+      const refuse = (err: Error): void => {
+        server.removeListener("close", closed);
+        reject(bindRefusal(err, socketPath));
+      };
       server.once("error", refuse);
+      server.once("close", closed);
       server.listen(socketPath, () => {
         server.removeListener("error", refuse);
+        server.removeListener("close", closed);
         // No accept error reaches this listener today; it keeps a later one from ending
         // the process.
         server.on("error", () => undefined);

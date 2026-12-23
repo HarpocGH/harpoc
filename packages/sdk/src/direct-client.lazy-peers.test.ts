@@ -1,4 +1,4 @@
-import { afterEach, describe, it, expect, vi } from "vitest";
+import { afterEach, beforeAll, describe, it, expect, vi } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
 import { DirectClient } from "./direct-client.js";
 import {
@@ -7,6 +7,12 @@ import {
   createFakeCertManager,
   createMockEngine,
 } from "./__fixtures__/direct-client-fixtures.js";
+
+// The first import of the real peers takes the time of a cold module graph on a loaded runner.
+beforeAll(async () => {
+  await import("@harpoc/oauth-proxy");
+  await import("@harpoc/cert-manager");
+}, 120_000);
 
 afterEach(() => {
   vi.restoreAllMocks();

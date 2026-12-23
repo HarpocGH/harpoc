@@ -10,7 +10,7 @@ import {
   formatTimestamp,
 } from "../../utils/output.js";
 import { resolveTokenCallerForHandle, TOKEN_OPTION_DESCRIPTION } from "../../utils/token-caller.js";
-import { parsePositiveInteger } from "../../utils/options.js";
+import { parseExpires } from "../../utils/options.js";
 import { restModeOf, runRestMode } from "../../utils/rest-mode.js";
 
 interface PermissionsOptions {
@@ -88,15 +88,7 @@ export function registerAgentPermissionsCommand(agent: Command): void {
     .action(async (name: string, handle: string, options: PermissionsOptions, cmd: Command) => {
       const vaultDir = resolveVaultDir(cmd.optsWithGlobals().vaultDir);
       try {
-        const expiresMinutes =
-          options.expires !== undefined
-            ? parsePositiveInteger(
-                options.expires,
-                "--expires must be a positive number of minutes",
-              )
-            : undefined;
-        const expiresAt =
-          expiresMinutes !== undefined ? Date.now() + expiresMinutes * 60 * 1000 : undefined;
+        const expiresAt = parseExpires(options.expires);
 
         const rest = restModeOf(cmd);
         if (rest) {

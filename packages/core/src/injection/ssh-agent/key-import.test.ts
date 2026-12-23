@@ -5,17 +5,36 @@ import {
   sign as cryptoSign,
   verify as cryptoVerify,
 } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ErrorCode } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
-import { describe, expect, it } from "vitest";
-import { analyzeKeyMaterial, decryptKeyForImport } from "./key-import.js";
+import { describe, expect, it, vi } from "vitest";
+import {
+  armor,
+  container,
+  CURVES,
+  ecdsaContainer,
+  ecdsaParts,
+  NISTP256_POINT,
+  rsaContainer,
+  rsaParts,
+} from "../__fixtures__/openssh-containers.js";
+import { analyzeKeyMaterial, assertOpensshKeyLoads, decryptKeyForImport } from "./key-import.js";
 import { loadPrivateKey } from "./key-loader.js";
+import { writeMpint, writeString, writeUint32 } from "./ssh-wire.js";
+
+vi.mock("node:crypto", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:crypto")>();
+  return { ...actual, createPrivateKey: vi.fn(actual.createPrivateKey) };
+});
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "..", "__fixtures__", "ssh");
 const readFixture = (name: string): string => readFileSync(join(FIXTURES, name), "utf8");
+const UNENCRYPTED_FIXTURES = readdirSync(FIXTURES)
+  .filter((name) => !name.endsWith(".pub") && name !== "ed25519_enc")
+  .sort();
 
 const PASSPHRASE = "correct horse battery";
 const CHALLENGE = Buffer.from("harpoc key-import challenge");
@@ -154,6 +173,218 @@ describe("import classifier and use-time loader guard agree", () => {
       expect(analyzeKeyMaterial(pem)).toBe("unencrypted-key");
       expect(() => loadPrivateKey(pem)).not.toThrow();
     }
+  });
+});
+
+const MAGIC = Buffer.from("openssh-key-v1\0", "binary");
+const TRUNCATED = armor(MAGIC);
+const NO_BASE64_FRONTS = ["#", "!!!", "::"];
+const BASE64_FRONTS = [
+  { what: "a comment line of words", front: "# my key" },
+  { what: "a line of words", front: "deploy notes" },
+  { what: "a certificate block", front: FAKE_CERT.trimEnd() },
+];
+
+interface Specimen {
+  what: string;
+  pem: () => string;
+  /** The loader refuses it for its public copies, so node is handed no key. */
+  copies?: true;
+}
+
+const REFUSED_BY_THE_LOADER: Specimen[] = [
+  { what: "an armor around bytes that are no container", pem: () => armor(Buffer.from("junk")) },
+  { what: "a container cut behind its magic", pem: () => TRUNCATED },
+  { what: "an encrypted container", pem: () => readFixture("ed25519_enc") },
+  {
+    what: "a container of two identities",
+    pem: () =>
+      armor(
+        Buffer.concat([
+          MAGIC,
+          writeString("none"),
+          writeString("none"),
+          writeString(""),
+          writeUint32(2),
+          writeString(""),
+          writeString(""),
+        ]),
+      ),
+  },
+  { what: "an ssh-dss key", pem: () => container(writeString("ssh-dss")) },
+  { what: "a FIDO key", pem: () => container(writeString("sk-ssh-ed25519@openssh.com")) },
+  {
+    what: "an ECDSA key of a curve without support",
+    pem: () =>
+      container(
+        writeString("ecdsa-sha2-nistp256"),
+        writeString("secp256k1"),
+        writeString(NISTP256_POINT),
+        writeMpint(Buffer.from("2a", "hex")),
+      ),
+  },
+  {
+    what: "an RSA key whose public section names the modulus of another key",
+    pem: () => rsaContainer(rsaParts(), { publicSection: { n: rsaParts().n } }),
+    copies: true,
+  },
+  {
+    what: "an RSA key whose private section names the modulus of another key",
+    pem: () => rsaContainer(rsaParts(), { n: rsaParts().n }),
+    copies: true,
+  },
+  {
+    what: "an RSA key whose two copies name the modulus of another key",
+    pem: () => {
+      const n = rsaParts().n;
+      return rsaContainer(rsaParts(), { publicSection: { n }, n });
+    },
+    copies: true,
+  },
+  {
+    what: "an RSA key whose two copies name another exponent",
+    pem: () => {
+      const e = Buffer.from([3]);
+      return rsaContainer(rsaParts(), { publicSection: { e }, e });
+    },
+    copies: true,
+  },
+  ...CURVES.flatMap((curve): Specimen[] => [
+    {
+      what: `an ECDSA ${curve} key whose public section names another key's point`,
+      pem: () => ecdsaContainer(ecdsaParts(curve), { publicSection: ecdsaParts(curve).point }),
+      copies: true,
+    },
+    {
+      what: `an ECDSA ${curve} key whose private section names another key's point`,
+      pem: () => ecdsaContainer(ecdsaParts(curve), { point: ecdsaParts(curve).point }),
+      copies: true,
+    },
+    {
+      what: `an ECDSA ${curve} key whose two copies name another key's point`,
+      pem: () => {
+        const point = ecdsaParts(curve).point;
+        return ecdsaContainer(ecdsaParts(curve), { publicSection: point, point });
+      },
+      copies: true,
+    },
+  ]),
+];
+
+describe("assertOpensshKeyLoads — the import refuses what the use-time loader refuses", () => {
+  it.each(REFUSED_BY_THE_LOADER)("$what is refused as the loader refuses it", async (specimen) => {
+    const pem = specimen.pem();
+    const loader = await expectVaultError(() => loadPrivateKey(pem), ErrorCode.SSH_AGENT_FAILED);
+    vi.mocked(createPrivateKey).mockClear();
+
+    const err = await expectVaultError(
+      () => assertOpensshKeyLoads(pem),
+      ErrorCode.SSH_AGENT_FAILED,
+    );
+
+    expect(err.message).toBe(loader.message);
+    if (specimen.copies) expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(0);
+  });
+
+  it.each([
+    { what: "white space", lead: "\r\n \t" },
+    { what: "a byte order mark", lead: "\uFEFF" },
+  ])("$what in front of the armor is trimmed: the container is judged", async ({ lead }) => {
+    await expectVaultError(
+      () => assertOpensshKeyLoads(`${lead}${TRUNCATED}\n`),
+      ErrorCode.SSH_AGENT_FAILED,
+    );
+  });
+
+  it("every ssh-keygen fixture that is not encrypted, seven of them, passes: an OpenSSH container is loaded once, a PEM key is not judged", () => {
+    expect(UNENCRYPTED_FIXTURES).toHaveLength(7);
+    for (const name of UNENCRYPTED_FIXTURES) {
+      vi.mocked(createPrivateKey).mockClear();
+
+      expect(assertOpensshKeyLoads(readFixture(name)), name).toBeUndefined();
+
+      expect(vi.mocked(createPrivateKey).mock.calls.length, name).toBe(
+        name.endsWith("_openssh") ? 1 : 0,
+      );
+    }
+  });
+
+  it.each([
+    { what: "an RSA key", pem: () => rsaContainer(rsaParts()) },
+    ...CURVES.map((curve) => ({
+      what: `an ECDSA ${curve} key`,
+      pem: () => ecdsaContainer(ecdsaParts(curve)),
+    })),
+  ])("$what whose two copies are its private part's passes and hands nothing out", ({ pem }) => {
+    expect(assertOpensshKeyLoads(pem())).toBeUndefined();
+  });
+
+  it.each(NO_BASE64_FRONTS)(
+    "a container the loader refuses behind %s, which the classifier reads as an unencrypted OpenSSH key, is refused as the loader refuses it",
+    async (front) => {
+      const foreign = ecdsaContainer(ecdsaParts("nistp256"), {
+        publicSection: ecdsaParts("nistp256").point,
+      });
+      const text = `${front}\n${foreign}\n`;
+      expect(analyzeKeyMaterial(text)).toBe("unencrypted-key");
+      const loader = await expectVaultError(() => loadPrivateKey(text), ErrorCode.SSH_AGENT_FAILED);
+
+      const err = await expectVaultError(
+        () => assertOpensshKeyLoads(text),
+        ErrorCode.SSH_AGENT_FAILED,
+      );
+
+      expect(err.message).toBe(loader.message);
+    },
+  );
+
+  it.each(NO_BASE64_FRONTS)(
+    "a container the loader takes behind %s, which the classifier reads as an unencrypted OpenSSH key, passes: it is loaded once",
+    (front) => {
+      const text = `${front}\n${readFixture("ed25519_openssh")}`;
+      expect(analyzeKeyMaterial(text)).toBe("unencrypted-key");
+      vi.mocked(createPrivateKey).mockClear();
+
+      expect(assertOpensshKeyLoads(text)).toBeUndefined();
+
+      expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(BASE64_FRONTS)(
+    "a container the loader takes behind $what is a plain value to the classifier and is not judged, though the loader refuses that text",
+    async ({ front }) => {
+      const text = `${front}\n${readFixture("ed25519_openssh")}`;
+      expect(analyzeKeyMaterial(text)).toBe("not-a-key");
+      await expectVaultError(() => loadPrivateKey(text), ErrorCode.SSH_AGENT_FAILED);
+      vi.mocked(createPrivateKey).mockClear();
+
+      expect(assertOpensshKeyLoads(text)).toBeUndefined();
+
+      expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(0);
+    },
+  );
+
+  it.each([
+    {
+      what: "a value that names the armor behind other text",
+      text: () => `deploy notes\n${TRUNCATED}\n`,
+    },
+    {
+      what: "a container cut behind its magic behind a line that holds no base64 character",
+      text: () => `#\n${TRUNCATED}\n`,
+    },
+    { what: "an encrypted PKCS#8 key", text: () => encryptedPkcs8("ed25519").privateKey },
+    { what: "an encrypted legacy PEM key", text: () => encryptedLegacyPem().privateKey },
+    { what: "a value that is no key", text: () => "sk-abc123def456" },
+    { what: "an empty value", text: () => "" },
+  ])("$what is not judged: the loader is not run on it", ({ text }) => {
+    const value = text();
+    vi.mocked(createPrivateKey).mockClear();
+
+    expect(assertOpensshKeyLoads(value)).toBeUndefined();
+
+    expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(0);
   });
 });
 

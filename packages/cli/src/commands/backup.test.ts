@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -13,13 +14,13 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCode, VaultError } from "@harpoc/shared";
 
-const { mockEngine, mockAssertOwnerOnlyDir, mockIsHeldPath } = vi.hoisted(() => ({
+const { mockEngine, mockAssertOwnerOnlyDir, mockHeldVerdict } = vi.hoisted(() => ({
   mockEngine: {
     backupToFile: vi.fn(),
     destroy: vi.fn(),
   },
   mockAssertOwnerOnlyDir: vi.fn(),
-  mockIsHeldPath: vi.fn(),
+  mockHeldVerdict: vi.fn(),
 }));
 
 vi.mock("../utils/vault-loader.js", () => ({
@@ -31,7 +32,7 @@ vi.mock("@harpoc/core", async (importOriginal) => {
   return {
     ...actual,
     assertOwnerOnlyDir: mockAssertOwnerOnlyDir,
-    isHeldPath: mockIsHeldPath.mockImplementation(actual.isHeldPath),
+    heldVerdict: mockHeldVerdict.mockImplementation(actual.heldVerdict),
   };
 });
 
@@ -157,6 +158,41 @@ describe("harpoc backup <file>", () => {
     ]);
     expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
+
+  const TRIMMED_NAMES = [
+    { label: "a dot", name: "vault-copy.db." },
+    { label: "a space", name: "vault-copy.db " },
+    { label: "a space and a dot", name: "vault-copy.db ." },
+  ];
+
+  // Windows drops the dots and spaces that end a final name when the copy is opened; node's link keeps them.
+  it.runIf(WIN32).each(TRIMMED_NAMES)(
+    "a file whose name ends in $label is refused before the vault opens, nothing written (win32)",
+    async ({ name }) => {
+      await expect(run([join(dir, name)])).rejects.toThrow("process.exit");
+      expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+      expect(spies.errorSpy.mock.calls).toEqual([
+        [
+          "Error: [INVALID_INPUT] <file>: a name that ends in a dot or a space, which Windows drops when the file is opened",
+        ],
+      ]);
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+      expect(mockEngine.backupToFile).toHaveBeenCalledTimes(0);
+      expect(readdirSync(dir)).toEqual([]);
+    },
+  );
+
+  it.skipIf(WIN32).each(TRIMMED_NAMES)(
+    "a file whose name ends in $label is taken at that name (POSIX, where it is a name)",
+    async ({ name }) => {
+      await run([join(dir, name)]);
+
+      expect(mockEngine.backupToFile.mock.calls).toEqual([
+        [join(dir, name), { signal: expect.any(AbortSignal) }],
+      ]);
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+    },
+  );
 
   it("backup -- -name is the dash refusal", async () => {
     await expect(run(["--", "-name"])).rejects.toThrow("process.exit");
@@ -290,7 +326,7 @@ describe("harpoc backup <file>", () => {
       icacls(shared, "/grant", `*${USERS}:(OI)(CI)R`);
 
       await expect(run([join(shared, "vault-copy.db")])).rejects.toThrow("process.exit");
-      expect(mockIsHeldPath.mock.invocationCallOrder[0] as number).toBeLessThan(
+      expect(mockHeldVerdict.mock.invocationCallOrder[0] as number).toBeLessThan(
         mockAssertOwnerOnlyDir.mock.invocationCallOrder[0] as number,
       );
       expect(spies.exitSpy.mock.calls).toEqual([[1]]);
@@ -303,6 +339,22 @@ describe("harpoc backup <file>", () => {
       expect(existsSync(join(shared, "vault-copy.db"))).toBe(false);
     },
   );
+
+  // Every leg: the walk's verdict is stood in, since only win32 lists access lists.
+  it("a target whose directories' access lists cannot be listed is refused with the listing's words before the vault opens", async () => {
+    mockHeldVerdict.mockResolvedValueOnce({ held: false, unread: "ACL listing failed" });
+
+    await expect(run([target])).rejects.toThrow("process.exit");
+    expect(mockHeldVerdict.mock.calls).toEqual([[target]]);
+    expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+    expect(spies.errorSpy.mock.calls).toEqual([
+      [
+        "Error: [INVALID_INPUT] <file>: the access list of a directory on its path cannot be read (ACL listing failed)",
+      ],
+    ]);
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(existsSync(target)).toBe(false);
+  });
 
   // A junction needs no privilege, and only win32 refuses a link as the target's directory itself.
   it.runIf(WIN32)(
@@ -320,7 +372,7 @@ describe("harpoc backup <file>", () => {
           `Error: [INVALID_INPUT] <file>: the path is a symbolic link or junction, not a directory: ${link}`,
         ],
       ]);
-      expect(mockIsHeldPath).toHaveBeenCalledTimes(0);
+      expect(mockHeldVerdict).toHaveBeenCalledTimes(0);
       expect(mockAssertOwnerOnlyDir).toHaveBeenCalledTimes(0);
       expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     },
@@ -332,16 +384,16 @@ describe("harpoc backup <file>", () => {
     async () => {
       const actual = await vi.importActual<typeof import("@harpoc/core")>("@harpoc/core");
       mockAssertOwnerOnlyDir.mockImplementationOnce(actual.assertOwnerOnlyDir);
-      mockIsHeldPath.mockImplementationOnce(async (file: string) => {
-        const held = await actual.isHeldPath(file);
+      mockHeldVerdict.mockImplementationOnce(async (file: string) => {
+        const held = await actual.heldVerdict(file);
         icacls(dir, "/grant", `*${USERS}:(OI)(CI)R`);
         return held;
       });
 
       await expect(run([target])).rejects.toThrow("process.exit");
-      expect(mockIsHeldPath.mock.calls).toEqual([[target]]);
+      expect(mockHeldVerdict.mock.calls).toEqual([[target]]);
       expect(mockAssertOwnerOnlyDir.mock.calls).toEqual([[dir, "<file>"]]);
-      expect(mockIsHeldPath.mock.invocationCallOrder[0] as number).toBeLessThan(
+      expect(mockHeldVerdict.mock.invocationCallOrder[0] as number).toBeLessThan(
         mockAssertOwnerOnlyDir.mock.invocationCallOrder[0] as number,
       );
       expect(spies.exitSpy.mock.calls).toEqual([[1]]);

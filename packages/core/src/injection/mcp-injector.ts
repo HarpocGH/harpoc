@@ -30,6 +30,7 @@ import type { AuditLogger } from "../audit/audit-logger.js";
 import { isRecordedRefusal } from "../audit/unwritten-row.js";
 import { textOf } from "../crypto/plaintext.js";
 import { controlledPathDirs, matchesUrlAllowlist, resolveAndMatchCommand } from "./allowlist.js";
+import type { CappedOutput } from "./capped-output.js";
 import { buildCleanEnv } from "./clean-env.js";
 import { SIGNAL_WORDS, errnoToken } from "./error-words.js";
 import type { FsIsolationMechanism } from "./fs-isolation.js";
@@ -37,10 +38,15 @@ import { createPinnedLookup } from "./http-injector.js";
 import type { IsolationDimensions } from "./isolation.js";
 import { requireIsolation } from "./isolation.js";
 import type { McpConnectionEntry, McpConnectionRegistry } from "./mcp-registry.js";
-import { sanitizeDownstreamStderr } from "./mcp-registry.js";
+import { sanitizeWrapperFailureLine } from "./mcp-registry.js";
 import { StdioChildTransport } from "./mcp-stdio-transport.js";
 import type { NetworkIsolationMechanism } from "./network-isolation.js";
-import { mapStringLeavesTracked, outside, redactSecretEncodings } from "./output-sanitizer.js";
+import {
+  mapStringLeavesTracked,
+  outside,
+  redactSecretEncodings,
+  redactionReach,
+} from "./output-sanitizer.js";
 import type { ValidationSubject } from "./url-validator.js";
 import { validateUrl } from "./url-validator.js";
 import type { TreeKillMechanism } from "./win32-job-wrapper.js";
@@ -334,18 +340,12 @@ export class McpInjector {
       void client.close().catch(() => undefined);
       dispose?.();
       // The wrapper's own failure is a spawn that never ran:
-      // the ENOENT twin, not a crash — the transport recorded the marker line
-      // before onclose fired, so it is readable here.
-      const wrapperFailure = stdioTransport?.exitInfo?.wrapper_failure;
-      throw wrapperFailure !== undefined
+      // the ENOENT twin, not a crash — the transport recorded it before
+      // onclose fired, so it is readable here.
+      throw stdioTransport?.exitInfo?.wrapper_failure === true
         ? VaultError.mcpConnectFailed(
             outside(config.server_name, [valueStr]),
-            // The line is downstream stderr: a payload faking the marker pair
-            // chooses it. Bounded where it is built (the transport) and given
-            // the crash row's own treatment here — exact-value redaction plus
-            // the guard's pattern pass — because this message reaches the model
-            // as tool-result text and the REST client as an error body.
-            wrapperFailureDetail(wrapperFailure, valueStr),
+            wrapperFailureDetail(stdioTransport.stderrTail, valueStr),
           )
         : err;
     }
@@ -377,6 +377,7 @@ export class McpInjector {
         cwd: config.working_directory,
         ...(stdioLaunch.treeKill ? { treeKill: stdioLaunch.treeKill } : {}),
         strictTreeExit: stdioLaunch.strictTreeExit === true,
+        stderrSlack: redactionReach([valueStr]),
       });
       setStdioTransport(stdioTransport);
       const end = (): void => stdioTransport?.killSync();
@@ -631,12 +632,12 @@ export class McpInjector {
     if (err instanceof sdk.SdkError) {
       if (err.code === sdk.SdkErrorCode.ConnectionClosed) {
         if (entry.crashed) {
-          const exit = entry.stdioTransport?.exitInfo ?? null;
-          if (exit?.wrapper_failure !== undefined)
-            // Bounded at the transport, then the crash row's treatment.
+          const transport = entry.stdioTransport;
+          const exit = transport?.exitInfo ?? null;
+          if (transport !== undefined && exit?.wrapper_failure === true)
             return VaultError.mcpConnectFailed(
               server,
-              wrapperFailureDetail(exit.wrapper_failure, valueStr),
+              wrapperFailureDetail(transport.stderrTail, valueStr),
             );
           const signal = exit?.signal ?? null;
           return VaultError.mcpServerCrashed(
@@ -747,8 +748,8 @@ function connectFailure(err: unknown, valueStr: string): VaultText | TextPart | 
   return outside(err.message, [valueStr]);
 }
 
-function wrapperFailureDetail(line: string, valueStr: string): VaultText {
-  return vaultText`spawn failed: ${outside(sanitizeDownstreamStderr(line, valueStr), [valueStr])}`;
+function wrapperFailureDetail(ring: CappedOutput, valueStr: string): VaultText {
+  return vaultText`spawn failed: ${outside(sanitizeWrapperFailureLine(ring, valueStr), [valueStr])}`;
 }
 
 function sha256Hex(data: Uint8Array): string {

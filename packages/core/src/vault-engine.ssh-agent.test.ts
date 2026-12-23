@@ -26,9 +26,11 @@ import {
   registryOf,
   retainDecryptedValues,
   secretUseRows,
+  storeConfigBlob,
   storeInjectionPolicyBlob,
   storeOf,
 } from "./__fixtures__/engine-seams.js";
+import { internals } from "./__fixtures__/render-suite.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import { ENTRY } from "./injection/__fixtures__/render-entries.js";
 import { BLOCK } from "./injection/__fixtures__/ssh-public-keys.js";
@@ -178,7 +180,7 @@ async function copiesMadeDuring(
 }
 const store = (): SqliteStore => storeOf(engine);
 const agentRegistry = (): AgentRegistry =>
-  (engine as unknown as { agentRegistry: AgentRegistry }).agentRegistry;
+  internals<{ agentRegistry: AgentRegistry }>(engine).agentRegistry;
 
 // The engine-building hook ran past core's 30 s on the loaded windows-latest Node 24 leg (ci.yml
 // run 45594869586).
@@ -766,7 +768,7 @@ describe("signForAgentSocket — a bound, allowlisted signature", () => {
     await engine.listAgentSocketIdentities(caller(), null);
     const request = signRequest(ED_KEY, boundTo(HOST_A));
     const judged = Buffer.from(request.data);
-    const manager = (engine as unknown as { secretManager: SecretManager }).secretManager;
+    const manager = internals(engine).secretManager;
     const decrypt = manager.getSecretValue.bind(manager);
     manager.getSecretValue = async (...args: Parameters<SecretManager["getSecretValue"]>) => {
       const value = await decrypt(...args);
@@ -807,14 +809,14 @@ describe("signForAgentSocket — a bound, allowlisted signature", () => {
   it("a seal between the decrypt and the sign refuses VAULT_LOCKED: no signature, the key wiped, the seal's one row, no slide", async () => {
     await engine.listAgentSocketIdentities(caller(), null);
     const retained = retainDecryptedValues(engine);
-    const manager = (engine as unknown as { secretManager: SecretManager }).secretManager;
+    const manager = internals(engine).secretManager;
     const decrypt = manager.getSecretValue.bind(manager);
     manager.getSecretValue = async (...args: Parameters<SecretManager["getSecretValue"]>) => {
       const value = await decrypt(...args);
       await engine.lock();
       return value;
     };
-    const slide = vi.spyOn(engine as unknown as { touchSession: () => void }, "touchSession");
+    const slide = vi.spyOn(internals<{ touchSession: () => void }>(engine), "touchSession");
 
     await expectVaultError(
       () => engine.signForAgentSocket(caller(), signRequest(ED_KEY, boundTo(HOST_A))),
@@ -1228,6 +1230,55 @@ describe("signForAgentSocket — the secret refusals, in use_secret's order", ()
     expect(store().readBootstrapMark(id)).toBeUndefined();
   });
 
+  const FAULT_ROW = {
+    context: "ssh_agent",
+    key_type: "ssh-ed25519",
+    error: ErrorCode.VAULT_CORRUPTED,
+    interface: "ssh_agent",
+  };
+  const signRows = (): unknown[] =>
+    secretUseRows(engine).map((row) => [row.success, row.secret_id, row.principal_id, row.detail]);
+
+  it("a stored policy that stops parsing behind the signature's own listing step is VAULT_CORRUPTED after one failed row, nothing decrypted", async () => {
+    await engine.listAgentSocketIdentities(caller(), null);
+    const id = ids["deploy-ed"] as string;
+    const seams = internals<{
+      agentSocketKeys: (...args: unknown[]) => Promise<unknown>;
+    }>(engine);
+    const listed = seams.agentSocketKeys.bind(engine);
+    vi.spyOn(seams, "agentSocketKeys").mockImplementation(async (...args) => {
+      const keys = await listed(...args);
+      storeInjectionPolicyBlob(engine, id, null, { raw: "not json" });
+      return keys;
+    });
+    const retained = retainDecryptedValues(engine);
+
+    const err = await expectVaultError(
+      () => engine.signForAgentSocket(caller(), signRequest(ED_KEY, boundTo(HOST_A))),
+      ErrorCode.VAULT_CORRUPTED,
+    );
+
+    expect(err.message).toBe(`Vault corrupted: injection policy for secret ${id} is not JSON`);
+    expect(retained).toHaveLength(0);
+    expect(signRows()).toStrictEqual([[false, id, CONSUMER, FAULT_ROW]]);
+  });
+
+  it("a stored connection config that does not parse, read for the bound host behind the listing, is VAULT_CORRUPTED after one failed row, nothing decrypted", async () => {
+    await engine.listAgentSocketIdentities(caller(), null);
+    const id = ids["deploy-ed"] as string;
+    storeConfigBlob(engine, "connection", id, "not json");
+    const retained = retainDecryptedValues(engine);
+
+    const err = await expectVaultError(
+      () => engine.signForAgentSocket(caller(), signRequest(ED_KEY, boundTo(HOST_A))),
+      ErrorCode.VAULT_CORRUPTED,
+    );
+
+    expect(err.message).toBe(`Vault corrupted: Connection config for secret ${id} is not JSON`);
+    expect(retained).toHaveLength(0);
+    expect(signRows()).toStrictEqual([[false, id, CONSUMER, FAULT_ROW]]);
+  });
+
   it("a served key that expired is SECRET_EXPIRED ahead of the opt-in and the binding, with the lazy transition's row", async () => {
     await engine.listAgentSocketIdentities(caller(), null);
     await engine.setInjectionPolicy("secret://deploy-ed", { host_allowlist: ["github.test"] });
@@ -1295,7 +1346,7 @@ describe("signForAgentSocket — the secret refusals, in use_secret's order", ()
 
 describe("the agent socket's session slide and signature budget", () => {
   it("only a signature slides the session: listings and refused signs keep no session alive", async () => {
-    const slide = vi.spyOn(engine as unknown as { touchSession: () => void }, "touchSession");
+    const slide = vi.spyOn(internals<{ touchSession: () => void }>(engine), "touchSession");
 
     await engine.listAgentSocketIdentities(caller(), null);
     await engine.listAgentSocketIdentities(caller(), boundTo(HOST_A));
@@ -1549,7 +1600,7 @@ describe("signForAgentSocket — after the decrypt, an error leaves through the 
 
   /** The sign's decrypt answers `text`, as a stored value that stopped loading after the listing. */
   function decryptAs(text: string): void {
-    const manager = (engine as unknown as { secretManager: SecretManager }).secretManager;
+    const manager = internals(engine).secretManager;
     vi.spyOn(manager, "getSecretValue").mockImplementationOnce(async (_handle, onResolved) => {
       onResolved?.(ids["deploy-ed"] as string);
       return new Uint8Array(Buffer.from(text));

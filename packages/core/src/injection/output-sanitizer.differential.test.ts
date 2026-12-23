@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { redactSpans, redactValues } from "./output-sanitizer.js";
+import { needlesFor, redactSpans, redactValues, spansOf } from "./output-sanitizer.js";
 import { RESIDUALS, TABLE, permutations, randomCases } from "./__fixtures__/redact-cases.js";
 import {
   referenceFold,
@@ -11,7 +11,12 @@ import {
 const R = "[REDACTED]";
 const MASK = "";
 const MODEL_LIMIT = 6000;
-const CASES = [...TABLE, ...randomCases(20261126, 4000)];
+const CASES = [
+  ...TABLE,
+  ...randomCases(20261126, 4000),
+  ...randomCases(20261223, 4000, { lineEnds: true }),
+  ...randomCases(20261224, 3000, { completions: true }),
+];
 
 interface Applied {
   out: string;
@@ -19,14 +24,17 @@ interface Applied {
   origins: number[];
 }
 
-/** The applications `redactValues` makes, one `redactSpans` each, with the positions of `text` they removed. */
-function applications(text: string, values: readonly string[]): Applied {
-  const final = redactValues(text, values);
+/** `once` applied to its own output while `more` allows and it finds a span, with the positions of `text` removed. */
+function follow(
+  text: string,
+  once: (current: string) => ReturnType<typeof redactSpans>,
+  more: (current: string, round: number) => boolean,
+): Applied {
   const removed = new Uint8Array(text.length);
   let origins = Array.from({ length: text.length }, (_, i) => i);
   let current = text;
-  for (let round = 0; round <= values.length + 1 && current !== final; round++) {
-    const spans = redactSpans(current, values);
+  for (let round = 0; more(current, round); round++) {
+    const spans = once(current);
     if (spans.length === 0) break;
     const next: number[] = [];
     let out = "";
@@ -47,8 +55,43 @@ function applications(text: string, values: readonly string[]): Applied {
     current = out + current.slice(cursor);
     origins = next;
   }
-  if (current !== final) throw new Error("the applications do not reach redactValues' output");
   return { out: current, removed, origins };
+}
+
+/** The applications `redactValues` makes, one `redactSpans` each, with the positions of `text` they removed. */
+function applications(text: string, values: readonly string[]): Applied {
+  const final = redactValues(text, values);
+  const applied = follow(
+    text,
+    (current) => redactSpans(current, values),
+    (current, round) => round <= values.length + 1 && current !== final,
+  );
+  if (applied.out !== final) throw new Error("the applications do not reach redactValues' output");
+  return applied;
+}
+
+/** A value that a marker can complete: it holds the marker, ends with a piece of its start or begins with a piece of its end. */
+function completable(value: string): boolean {
+  if (value.includes(R)) return true;
+  for (let n = 1; n < R.length && n < value.length; n++) {
+    if (value.endsWith(R.slice(0, n)) || value.startsWith(R.slice(R.length - n))) return true;
+  }
+  return false;
+}
+
+/**
+ * The pass of the forms alone, with no line-end form sought: one application, and for a list
+ * with a value that a marker completes as many further ones as there are values, and one.
+ */
+function formsAlone(text: string, values: readonly string[]): Applied {
+  const distinct = [...new Set(values)].filter((value) => value.length > 0);
+  const alone = distinct.map((value) => ({ forms: needlesFor(value).forms, lineEnds: [] }));
+  const further = distinct.some(completable) ? distinct.length + 1 : 0;
+  return follow(
+    text,
+    (current) => spansOf(current, alone),
+    (_current, round) => round <= further,
+  );
 }
 
 function inputMarkers(text: string): Uint8Array {
@@ -97,6 +140,26 @@ describe("redactValues against the old fold", () => {
     expect(checked).toBeGreaterThan(10_000);
     expect(violations.length, violations.slice(0, 5).join("\n")).toBe(0);
   }, 120_000);
+
+  it("nothing that the pass of the forms alone removes survives, through all its applications", () => {
+    const lost: string[] = [];
+    let lined = 0;
+    let completed = 0;
+    for (const { text, values } of CASES) {
+      if (!values.some((value) => value.includes("\n"))) continue;
+      lined++;
+      if (values.some(completable)) completed++;
+      const { removed } = applications(text, values);
+      const alone = formsAlone(text, values).removed;
+      for (let p = 0; p < text.length; p++) {
+        if (alone[p] === 1 && removed[p] !== 1) lost.push(`${label(text, values)} at ${p}`);
+      }
+    }
+
+    expect(lined).toBeGreaterThan(4000);
+    expect(completed).toBeGreaterThan(1000);
+    expect(lost.length, lost.slice(0, 5).join("\n")).toBe(0);
+  });
 
   it("no marker is cut, no occurrence stays", () => {
     const cut: string[] = [];

@@ -11,6 +11,9 @@ import {
 const TCP_TABLE = "/proc/net/tcp";
 const TCP6_TABLE = "/proc/net/tcp6";
 
+/** `TCP_ESTABLISHED` (1) in the `st` column, which the kernel prints as two hex digits. */
+const ESTABLISHED = "01";
+
 /** The first three words of `::ffff:0:0/96` as the kernel prints them, each in host byte order. */
 const IPV4_MAPPED_PREFIX = {
   LE: "0000000000000000FFFF0000",
@@ -27,10 +30,16 @@ export interface TcpPair {
 
 export type PeerUidLookup = (socket: Socket) => Promise<number | undefined>;
 
+interface SocketLine {
+  uid: number;
+  inode: number;
+}
+
 interface Waiter {
   pair: TcpPair;
-  matches: number;
-  found: { uid: number; inode: number } | undefined;
+  found: SocketLine | undefined;
+  ambiguous: boolean;
+  unestablished: boolean;
   ended: boolean;
   release: () => void;
   resolve: (uid: number | undefined) => void;
@@ -74,6 +83,11 @@ export function clientSocketLine(
   return { uid: Number(uid), inode: Number(inode) };
 }
 
+/** Whether `later` lists the socket of `first` again: the kernel prints inode 0 for every socket no process holds, so two such lines are not shown to be one. */
+function sameSocket(first: SocketLine, later: SocketLine): boolean {
+  return later.inode !== 0 && later.uid === first.uid && later.inode === first.inode;
+}
+
 async function* fileLines(path: string, signal: AbortSignal): AsyncIterable<string> {
   let rest = "";
   for await (const chunk of createReadStream(path, { encoding: "latin1", signal })) {
@@ -97,10 +111,16 @@ function loopbackPair(socket: Socket): TcpPair | undefined {
 
 /**
  * The uid that owns the client end of an accepted IPv4 loopback connection, from
- * `/proc/net/tcp`, else `/proc/net/tcp6` in the IPv4-mapped spelling: exactly one
- * line over both, with an inode, of a connection that neither ended nor closed
- * while it was read. Reads run one at a time, each for every socket waiting when
- * it starts; one that fails or outlasts `timeoutMs` rejects them all
+ * `/proc/net/tcp` and `/proc/net/tcp6` in the IPv4-mapped spelling, both read for
+ * every lookup and their lines counted together: that of exactly one socket over
+ * both, in the established state (`st` `01`), with an inode, of a connection that
+ * neither ended nor closed while it was read. Beside connections that open and
+ * close the kernel can list a socket twice in one read and leave one out of it: a
+ * line with the uid and the inode of an earlier one counts once, any other second
+ * line and any line in another state name nobody, and a lookup no line was found
+ * for is scanned once more, never a third time. Reads run one at a time, each for
+ * every socket waiting when it starts, both scans under one `timeoutMs`; a scan
+ * that fails or outlasts it rejects every lookup not yet answered
  * `PROXY_PEER_LOOKUP_FAILED`.
  */
 export function createPeerUidLookup(
@@ -131,26 +151,37 @@ export function createPeerUidLookup(
       byColumns.set(columns, [...(byColumns.get(columns) ?? []), waiter]);
     }
     for await (const line of lines(path, signal)) {
-      const [, local, remote] = line.trim().split(/\s+/, 3);
+      const [, local, remote, state] = line.trim().split(/\s+/, 4);
       for (const waiter of byColumns.get(`${local} ${remote}`) ?? []) {
         const found = clientSocketLine(line, waiter.pair, order, mapped);
         if (found === undefined) continue;
-        waiter.matches++;
-        waiter.found = found;
+        if (state !== ESTABLISHED) waiter.unestablished = true;
+        if (waiter.found === undefined) waiter.found = found;
+        else if (!sameSocket(waiter.found, found)) waiter.ambiguous = true;
       }
     }
   }
 
   async function scan(batch: readonly Waiter[], signal: AbortSignal): Promise<void> {
     await readTable(TCP_TABLE, batch, false, signal);
-    const unlisted = batch.filter((waiter) => waiter.matches === 0);
-    if (unlisted.length === 0) return;
     try {
-      await readTable(TCP6_TABLE, unlisted, true, signal);
+      await readTable(TCP6_TABLE, batch, true, signal);
     } catch (err) {
       // A kernel booted with ipv6.disable=1 has no tcp6 table: no line there.
       if (errnoOf(err) !== "ENOENT") throw err;
     }
+  }
+
+  function settle(waiter: Waiter, completed: boolean): void {
+    waiter.release();
+    if (!completed) {
+      waiter.reject(VaultError.proxyPeerLookupFailed());
+      return;
+    }
+    const { ended, ambiguous, unestablished, found } = waiter;
+    const named =
+      !ended && !ambiguous && !unestablished && found !== undefined && found.inode !== 0;
+    waiter.resolve(named ? found.uid : undefined);
   }
 
   async function read(batch: readonly Waiter[]): Promise<void> {
@@ -162,23 +193,23 @@ export function createPeerUidLookup(
         reject(VaultError.proxyPeerLookupFailed());
       }, timeoutMs);
     });
-    let failed = false;
+    const scanned = (waiters: readonly Waiter[]): Promise<boolean> =>
+      Promise.race([scan(waiters, controller.signal), late]).then(
+        () => true,
+        () => false,
+      );
     try {
-      await Promise.race([scan(batch, controller.signal), late]);
-    } catch {
-      failed = true;
+      const first = await scanned(batch);
+      const unnamed: Waiter[] = [];
+      for (const waiter of batch) {
+        if (first && waiter.found === undefined && !waiter.ended) unnamed.push(waiter);
+        else settle(waiter, first);
+      }
+      if (unnamed.length === 0) return;
+      const second = await scanned(unnamed);
+      for (const waiter of unnamed) settle(waiter, second);
     } finally {
       clearTimeout(timer);
-    }
-    for (const waiter of batch) {
-      waiter.release();
-      if (failed) {
-        waiter.reject(VaultError.proxyPeerLookupFailed());
-        continue;
-      }
-      const { ended, matches, found } = waiter;
-      const named = !ended && matches === 1 && found !== undefined && found.inode !== 0;
-      waiter.resolve(named ? found.uid : undefined);
     }
   }
 
@@ -202,8 +233,9 @@ export function createPeerUidLookup(
     return new Promise((resolve, reject) => {
       const waiter: Waiter = {
         pair,
-        matches: 0,
         found: undefined,
+        ambiguous: false,
+        unestablished: false,
         ended: false,
         release: () => undefined,
         resolve,

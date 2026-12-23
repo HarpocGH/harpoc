@@ -6,7 +6,7 @@ import type { SessionFile } from "@harpoc/shared";
 import { DEFAULT_SESSION_TTL_MS, ErrorCode, MAX_SESSION_TTL_MS } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { KeychainWrappingKeyStore } from "./keychain-store.js";
-import { runKeystoreHelper } from "./keystore-helper.js";
+import { HELPER_NO_EXIT_CODE, runKeystoreHelper } from "./keystore-helper.js";
 import { SessionManager } from "./session-manager.js";
 import { KeystoreWrappedSessionKeyProtector } from "./wrapping-key-store.js";
 
@@ -119,6 +119,20 @@ describe("the Keychain store's failures name the exit status, never what securit
     expect(handed()).toEqual([
       { path: ABSENT_SECURITY, label: "Keychain read", command: READ_COMMAND },
     ]);
+  });
+
+  it("a Keychain read that a signal ended names its exit unknown", async () => {
+    vi.mocked(runKeystoreHelper).mockResolvedValueOnce({
+      ...READ_FAILURE,
+      exitCode: HELPER_NO_EXIT_CODE,
+    });
+
+    const err = await expectVaultError(
+      () => testStore().loadWrappingKey(),
+      ErrorCode.SESSION_FILE_ERROR,
+    );
+    expectAbsent(err.message, HELPER_TEXT);
+    expect(err.message).toBe("Session file error: Keychain read failed (exit unknown)");
   });
 
   it("a Keychain write failure names the exit status alone, nothing of security's line or the key it was handed", async () => {

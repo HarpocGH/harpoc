@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { VaultError } from "@harpoc/shared";
 import { wipeBuffer } from "../crypto/random.js";
-import { runKeystoreHelper } from "./keystore-helper.js";
+import { exitText, runKeystoreHelper } from "./keystore-helper.js";
 import type { KeystoreHelperResult } from "./keystore-helper.js";
 import type { WrappingKeyStore } from "./wrapping-key-store.js";
 
@@ -39,7 +39,7 @@ export function findLinuxKeystoreBinary(
 }
 
 function failure(label: string, result: KeystoreHelperResult): VaultError {
-  return VaultError.sessionFileError(`${label} failed (exit ${result.exitCode})`);
+  return VaultError.sessionFileError(`${label} failed (exit ${exitText(result.exitCode)})`);
 }
 
 export interface SecretServiceWrappingKeyStoreOptions {

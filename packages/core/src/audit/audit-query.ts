@@ -1,6 +1,6 @@
 import type { AuditEvent, AuditEventType, PrincipalType } from "@harpoc/shared";
 import { AAD_AUDIT_DETAIL_V2 } from "@harpoc/shared";
-import { decrypt } from "../crypto/aes-gcm.js";
+import { decryptText } from "../crypto/plaintext.js";
 import { wipeBuffer } from "../crypto/random.js";
 import type { AuditEventCount, AuditFilter, SqliteStore } from "../storage/sqlite-store.js";
 import { assertAuditLimitAndSecretId, assertAuditTimes } from "../storage/sqlite-store.js";
@@ -182,14 +182,14 @@ export class AuditQuery {
 
     if (event.detail_encrypted && event.detail_iv && event.detail_tag) {
       try {
-        const plaintext = decrypt(
+        const text = decryptText(
           this.auditKey,
           event.detail_encrypted,
           event.detail_iv,
           event.detail_tag,
           AAD_AUDIT_DETAIL_V2(event.event_type, event.timestamp, event.secret_id),
         );
-        detail = JSON.parse(Buffer.from(plaintext).toString("utf8")) as Record<string, unknown>;
+        detail = JSON.parse(text) as Record<string, unknown>;
       } catch {
         // No fallback: a blob that fails the row-bound AAD is tampered or
         // mis-bound. Degrade per row — never throw — so one bad row cannot

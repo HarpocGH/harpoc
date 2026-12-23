@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { IncomingMessage } from "node:http";
+import { Server } from "node:net";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import type { MockInstance } from "vitest";
 import { Client } from "@modelcontextprotocol/client";
@@ -310,6 +311,24 @@ describe("startValueCollector — concurrency ceiling", () => {
       for (const collector of open) await collector.close();
     }
   }, 20_000);
+
+  it("a collector closed before it listens rejects and gives its principal's place back", async () => {
+    const options = { subject: "k", operation: "create", principal: "agent:closed" } as const;
+    const listen = vi.spyOn(Server.prototype, "listen");
+    const open: ValueCollector[] = [];
+    try {
+      listen.mockImplementationOnce(function (this: Server) {
+        return this.close();
+      });
+      await expect(startValueCollector(options)).rejects.toThrow("Value collector closed");
+
+      open.push(await startValueCollector(options), await startValueCollector(options));
+      await expect(startValueCollector(options)).rejects.toThrow("for this caller");
+    } finally {
+      listen.mockRestore();
+      await Promise.all(open.map((collector) => collector.close()));
+    }
+  });
 
   it("a caller degrades gracefully when the ceiling is reached", async () => {
     const open: Awaited<ReturnType<typeof startValueCollector>>[] = [];

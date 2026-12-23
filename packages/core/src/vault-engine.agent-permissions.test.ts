@@ -15,6 +15,7 @@ import {
   nonReadAuditCount,
   storeOf,
 } from "./__fixtures__/engine-seams.js";
+import { agent } from "./__fixtures__/render-suite.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -23,10 +24,6 @@ vi.mock("./crypto/argon2.js", async (importOriginal) =>
 
 let tempDir: string;
 let engine: VaultEngine;
-
-function agent(name: string): CallerContext {
-  return { principal_type: "agent", principal_id: name, interface: "rest" };
-}
 
 function liveStore(): SqliteStore {
   return storeOf(engine);

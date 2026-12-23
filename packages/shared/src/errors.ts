@@ -1153,7 +1153,7 @@ export class VaultError extends Error {
     );
   }
 
-  static sftpOperationFailed(exitCode: number): VaultError {
+  static sftpOperationFailed(exitCode: number | null): VaultError {
     return new VaultError(
       ErrorCode.SFTP_OPERATION_FAILED,
       say`SFTP operation failed (exit code ${num(exitCode)})`,
@@ -1237,7 +1237,7 @@ export class VaultError extends Error {
     );
   }
 
-  static dockerOperationFailed(exitCode: number): VaultError {
+  static dockerOperationFailed(exitCode: number | null): VaultError {
     return new VaultError(
       ErrorCode.DOCKER_OPERATION_FAILED,
       say`Docker operation failed (exit code ${num(exitCode)})`,
@@ -1294,6 +1294,13 @@ export class VaultError extends Error {
     return new VaultError(
       ErrorCode.PROXY_PLACEHOLDER_DENIED,
       `Placeholder refused for ${origin}: the secret is not enabled for this position in the path (harpoc secret allow --proxy-path [prefix])`,
+    );
+  }
+
+  static proxyPathOnlyDenied(origin: string): VaultError {
+    return new VaultError(
+      ErrorCode.PROXY_PLACEHOLDER_DENIED,
+      `Placeholder refused for ${origin}: the secret is enabled for a position in the path alone (harpoc secret allow --no-proxy-path lifts it)`,
     );
   }
 

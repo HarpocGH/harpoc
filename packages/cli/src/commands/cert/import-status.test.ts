@@ -44,6 +44,7 @@ import { resolveSecretValue } from "../../utils/secret-value.js";
 import { readPemFile, registerCertImportCommand } from "./import.js";
 import { registerCertStatusCommand } from "./status.js";
 import { buildCli, spyCli, tokenFixture, type CliSpies } from "../../__fixtures__/cli-harness.js";
+import { OPENSSH_MAGIC, opensshArmor } from "../../__fixtures__/openssh-key.js";
 import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 const FIXTURES = fileURLToPath(new URL("../../__fixtures__/certs/", import.meta.url));
@@ -54,6 +55,8 @@ const KEY_PEM = readFileSync(KEY_PATH, "utf8");
 const CERT_PEM = readFileSync(CERT_PATH, "utf8");
 const EC_CERT_PEM = readFileSync(EC_CERT_PATH, "utf8");
 const KEY_PASSPHRASE = "testpass";
+const NOT_LOADED =
+  "The OpenSSH private key is not stored: the vault cannot load it (malformed or truncated, or of a kind the vault does not take), so no SSH use of it would work.";
 
 /** Fixture subject/SAN: CN=fixture.example.com, valid 2026-08-16 -> 2036-08-13. */
 const STATUS = {
@@ -243,6 +246,19 @@ describe("cert import", () => {
     ).rejects.toThrow("process.exit");
 
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("KEY_PASSPHRASE_INVALID"));
+    expect(mockEngine.importCertificate).toHaveBeenCalledTimes(0);
+    expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("an OpenSSH key the use-time loader refuses is INVALID_INPUT in the import's own words, which name no --no-decrypt, and nothing is imported", async () => {
+    const cutPath = writeTemp("id_cut", opensshArmor(OPENSSH_MAGIC));
+
+    await expect(run(["import", "web", "--key", cutPath, "--cert", CERT_PATH])).rejects.toThrow(
+      "process.exit",
+    );
+
+    expect(spies.errorSpy.mock.calls).toEqual([[`Error: [INVALID_INPUT] ${NOT_LOADED}`]]);
+    expect(mockPromptHidden).toHaveBeenCalledTimes(0);
     expect(mockEngine.importCertificate).toHaveBeenCalledTimes(0);
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
   });

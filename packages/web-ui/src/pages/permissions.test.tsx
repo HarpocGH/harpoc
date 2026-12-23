@@ -593,6 +593,36 @@ describe("PermissionsPage", () => {
     expect(cell("ci-bot", UNGATED.handle).textContent).toContain("use");
   });
 
+  it.each([8_640_000_000_000_001, 8_640_000_000_000_000])(
+    "opens a grant that expires at %d, whose local time no Date holds, with a blank expiry and saves it without one",
+    async (expiresAt) => {
+      vi.spyOn(Date.prototype, "getTimezoneOffset").mockImplementation(function (this: Date) {
+        return Number.isNaN(this.getTime()) ? NaN : -60;
+      });
+      const setAgentPermissions = vi
+        .fn()
+        .mockResolvedValue({ policy: null, gated_before: true, gated_after: true });
+      render(
+        <PermissionsPage
+          api={api({
+            listAgentPolicies: vi.fn().mockResolvedValue([policy({ expires_at: expiresAt })]),
+            setAgentPermissions,
+          })}
+        />,
+      );
+      await waitFor(() => expect(cell("ci-bot", GATED.handle).textContent).toContain("read"));
+      fireEvent.click(cell("ci-bot", GATED.handle));
+      expect((screen.getByLabelText("Expires") as HTMLInputElement).value).toBe("");
+      fireEvent.click(screen.getByText("Save"));
+      await waitFor(() =>
+        expect(setAgentPermissions).toHaveBeenCalledWith("ci-bot", GATED.handle, {
+          permissions: ["read", "use"],
+          expires_at: undefined,
+        }),
+      );
+    },
+  );
+
   it("reads the access policies of the preselected column only", async () => {
     window.location.hash = "#/permissions?secret=myproj%2Ftest-key";
     const getAccessPolicies = vi.fn((handle: string) => Promise.resolve(ACCESS[handle] ?? []));

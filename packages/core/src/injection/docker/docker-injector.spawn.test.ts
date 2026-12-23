@@ -11,23 +11,13 @@ import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DockerRegistryAction, InjectionPolicy } from "@harpoc/shared";
 import { VaultError, ErrorCode } from "@harpoc/shared";
+import { OK_STEP } from "../__fixtures__/git-suite.js";
 import { spawnCaptured } from "../spawn-captured.js";
-import type { SpawnCapturedOptions, SpawnCapturedResult } from "../spawn-captured.js";
+import type { SpawnCapturedOptions } from "../spawn-captured.js";
 import { executeDockerRegistryAction } from "./docker-injector.js";
 import { expectAbsent } from "@harpoc/test-utils";
 
 vi.mock("../spawn-captured.js", () => ({ spawnCaptured: vi.fn() }));
-
-const OK_RESULT: SpawnCapturedResult = {
-  exit_code: 0,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
 
 function policy(overrides: Partial<InjectionPolicy> = {}): InjectionPolicy {
   return {
@@ -70,7 +60,7 @@ let savedPath: string | undefined;
 
 beforeEach(() => {
   vi.mocked(spawnCaptured).mockReset();
-  vi.mocked(spawnCaptured).mockResolvedValue(OK_RESULT);
+  vi.mocked(spawnCaptured).mockResolvedValue(OK_STEP);
   // realpathSync, the allowlist.test.ts precedent: the resolver spawns the
   // resolved symlink-followed path by design, and on macOS tmpdir() sits
   // behind the /tmp -> /private/tmp symlink — an un-resolved expectation
@@ -202,7 +192,7 @@ describe("executeDockerRegistryAction spawn shape", () => {
     vi.mocked(spawnCaptured).mockImplementation((_cmd, _args, opts) => {
       raw = readFileSync(join(opts.env.DOCKER_CONFIG as string, "config.json"), "utf8");
       parsed = JSON.parse(raw) as Record<string, unknown>;
-      return Promise.resolve(OK_RESULT);
+      return Promise.resolve(OK_STEP);
     });
 
     await executeDockerRegistryAction(PULL_ACTION, SECRET, allowed());
@@ -220,7 +210,7 @@ describe("executeDockerRegistryAction spawn shape", () => {
     let raw = "";
     vi.mocked(spawnCaptured).mockImplementation((_cmd, _args, opts) => {
       raw = readFileSync(join(opts.env.DOCKER_CONFIG as string, "config.json"), "utf8");
-      return Promise.resolve(OK_RESULT);
+      return Promise.resolve(OK_STEP);
     });
 
     await executeDockerRegistryAction(
@@ -240,7 +230,7 @@ describe("executeDockerRegistryAction spawn shape", () => {
     let raw = "";
     vi.mocked(spawnCaptured).mockImplementation((_cmd, _args, opts) => {
       raw = readFileSync(join(opts.env.DOCKER_CONFIG as string, "config.json"), "utf8");
-      return Promise.resolve(OK_RESULT);
+      return Promise.resolve(OK_STEP);
     });
 
     await executeDockerRegistryAction(
@@ -278,7 +268,7 @@ describe("executeDockerRegistryAction spawn shape", () => {
       helperDir = helperDirFrom(opts.env);
       expect(existsSync(configDir)).toBe(true);
       expect(existsSync(helperDir)).toBe(true);
-      return Promise.resolve(OK_RESULT);
+      return Promise.resolve(OK_STEP);
     });
 
     await executeDockerRegistryAction(PULL_ACTION, SECRET, allowed());
@@ -312,7 +302,7 @@ describe("executeDockerRegistryAction spawn shape", () => {
     vi.mocked(spawnCaptured).mockImplementation((_cmd, _args, opts) => {
       configDir = opts.env.DOCKER_CONFIG as string;
       helperDir = helperDirFrom(opts.env);
-      return Promise.resolve({ ...OK_RESULT, exit_code: 7 });
+      return Promise.resolve({ ...OK_STEP, exit_code: 7 });
     });
 
     await expect(executeDockerRegistryAction(PULL_ACTION, SECRET, allowed())).rejects.toMatchObject(
@@ -349,7 +339,7 @@ describe("executeDockerRegistryAction spawn shape", () => {
       const launcherName =
         process.platform === "win32" ? "docker-credential-harpoc.cmd" : "docker-credential-harpoc";
       expect(existsSync(join(helperDir, launcherName))).toBe(true);
-      return Promise.resolve(OK_RESULT);
+      return Promise.resolve(OK_STEP);
     });
 
     await executeDockerRegistryAction(PULL_ACTION, SECRET, allowed());
@@ -359,7 +349,7 @@ describe("executeDockerRegistryAction spawn shape", () => {
 
 it("carries the descendant sweep's outcome on the envelope, never the wire result", async () => {
   vi.mocked(spawnCaptured).mockResolvedValue({
-    ...OK_RESULT,
+    ...OK_STEP,
     exit_code: null,
     timed_out: true,
     signal: "SIGKILL",
@@ -373,7 +363,7 @@ it("carries the descendant sweep's outcome on the envelope, never the wire resul
 });
 
 it("carries the spawn tier on the envelope as treeKill", async () => {
-  vi.mocked(spawnCaptured).mockResolvedValue({ ...OK_RESULT, tree_kill: "job" });
+  vi.mocked(spawnCaptured).mockResolvedValue({ ...OK_STEP, tree_kill: "job" });
 
   const result = await executeDockerRegistryAction(PULL_ACTION, SECRET, allowed());
 
@@ -383,7 +373,7 @@ it("carries the spawn tier on the envelope as treeKill", async () => {
 });
 
 it("leaves treeKill off the envelope when the result carries none (POSIX)", async () => {
-  vi.mocked(spawnCaptured).mockResolvedValue(OK_RESULT);
+  vi.mocked(spawnCaptured).mockResolvedValue(OK_STEP);
 
   const result = await executeDockerRegistryAction(PULL_ACTION, SECRET, allowed());
 
@@ -391,7 +381,7 @@ it("leaves treeKill off the envelope when the result carries none (POSIX)", asyn
 });
 
 it("threads the policy's strict tree exit into the seam and onto the envelope", async () => {
-  vi.mocked(spawnCaptured).mockResolvedValue({ ...OK_RESULT, strict_tree_exit: true });
+  vi.mocked(spawnCaptured).mockResolvedValue({ ...OK_STEP, strict_tree_exit: true });
 
   const result = await executeDockerRegistryAction(
     PULL_ACTION,
@@ -407,7 +397,7 @@ it("threads the policy's strict tree exit into the seam and onto the envelope", 
 });
 
 it("leaves strictTreeExit off the envelope when the result carries none", async () => {
-  vi.mocked(spawnCaptured).mockResolvedValue(OK_RESULT);
+  vi.mocked(spawnCaptured).mockResolvedValue(OK_STEP);
 
   const result = await executeDockerRegistryAction(PULL_ACTION, SECRET, allowed());
 

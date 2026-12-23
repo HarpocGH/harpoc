@@ -2,9 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProcessAction } from "@harpoc/shared";
 import { ErrorCode, VaultError } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
+import { OK_STEP } from "./__fixtures__/git-suite.js";
 import { ProcessInjector } from "./process-injector.js";
 import { spawnCaptured } from "./spawn-captured.js";
-import type { SpawnCapturedResult } from "./spawn-captured.js";
 
 vi.mock("./spawn-captured.js", () => ({ spawnCaptured: vi.fn() }));
 
@@ -20,17 +20,6 @@ vi.mock("./spawn-captured.js", () => ({ spawnCaptured: vi.fn() }));
 
 const NODE = process.execPath;
 const SECRET = "sk-supersecret-abcdef123456";
-
-const OK_RESULT: SpawnCapturedResult = {
-  exit_code: 0,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
 
 const ACTION: ProcessAction = {
   type: "process",
@@ -51,7 +40,7 @@ describe("ProcessInjector filesystem isolation (§4.5.3 layer 4)", () => {
   it("passes the policy flag into the spawn seam and audits mechanism + state", async () => {
     const log = vi.fn();
     const audited = new ProcessInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue({ ...OK_RESULT, fs_isolation_mechanism: "landlock" });
+    spawnMock.mockResolvedValue({ ...OK_STEP, fs_isolation_mechanism: "landlock" });
     await audited.executeWithSecret(
       ACTION,
       new Uint8Array(Buffer.from(SECRET, "utf8")),
@@ -98,7 +87,7 @@ describe("ProcessInjector filesystem isolation (§4.5.3 layer 4)", () => {
   it("defaults to an un-isolated spawn and audits fs_isolation: false", async () => {
     const log = vi.fn();
     const audited = new ProcessInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue(OK_RESULT);
+    spawnMock.mockResolvedValue(OK_STEP);
     await audited.executeWithSecret(
       ACTION,
       new Uint8Array(Buffer.from(SECRET, "utf8")),
@@ -130,7 +119,7 @@ describe("ProcessInjector output sanitization on the row", () => {
   it("marks the audited result row sanitized when the spawn seam redacted output", async () => {
     const log = vi.fn();
     const audited = new ProcessInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue({ ...OK_RESULT, redacted: true });
+    spawnMock.mockResolvedValue({ ...OK_STEP, redacted: true });
     await audited.executeWithSecret(
       ACTION,
       new Uint8Array(Buffer.from(SECRET, "utf8")),
@@ -144,7 +133,7 @@ describe("ProcessInjector output sanitization on the row", () => {
   it("leaves sanitized out of the row entirely when nothing was redacted", async () => {
     const log = vi.fn();
     const audited = new ProcessInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue(OK_RESULT);
+    spawnMock.mockResolvedValue(OK_STEP);
     await audited.executeWithSecret(
       ACTION,
       new Uint8Array(Buffer.from(SECRET, "utf8")),
@@ -159,7 +148,7 @@ describe("ProcessInjector output sanitization on the row", () => {
     const log = vi.fn();
     const audited = new ProcessInjector({ log } as unknown as AuditLogger);
     spawnMock.mockResolvedValue({
-      ...OK_RESULT,
+      ...OK_STEP,
       exit_code: null,
       timed_out: true,
       signal: "SIGKILL",
@@ -182,7 +171,7 @@ describe("ProcessInjector output sanitization on the row", () => {
   it("writes no descendant_sweep key when no sweep ran", async () => {
     const log = vi.fn();
     const audited = new ProcessInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue(OK_RESULT);
+    spawnMock.mockResolvedValue(OK_STEP);
     await audited.executeWithSecret(
       ACTION,
       new Uint8Array(Buffer.from(SECRET, "utf8")),
@@ -196,7 +185,7 @@ describe("ProcessInjector output sanitization on the row", () => {
   it("carries the spawn tier onto the row as tree_kill", async () => {
     const log = vi.fn();
     const audited = new ProcessInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue({ ...OK_RESULT, tree_kill: "job" });
+    spawnMock.mockResolvedValue({ ...OK_STEP, tree_kill: "job" });
     await audited.executeWithSecret(
       ACTION,
       new Uint8Array(Buffer.from(SECRET, "utf8")),
@@ -210,7 +199,7 @@ describe("ProcessInjector output sanitization on the row", () => {
   it("writes no tree_kill key when the result carries none (POSIX)", async () => {
     const log = vi.fn();
     const audited = new ProcessInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue(OK_RESULT);
+    spawnMock.mockResolvedValue(OK_STEP);
     await audited.executeWithSecret(
       ACTION,
       new Uint8Array(Buffer.from(SECRET, "utf8")),
@@ -224,7 +213,7 @@ describe("ProcessInjector output sanitization on the row", () => {
   it("threads the policy's strict_tree_exit into the spawn seam and onto the row", async () => {
     const log = vi.fn();
     const audited = new ProcessInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue({ ...OK_RESULT, tree_kill: "job", strict_tree_exit: true });
+    spawnMock.mockResolvedValue({ ...OK_STEP, tree_kill: "job", strict_tree_exit: true });
     await audited.executeWithSecret(
       ACTION,
       new Uint8Array(Buffer.from(SECRET, "utf8")),
@@ -243,7 +232,7 @@ describe("ProcessInjector output sanitization on the row", () => {
   it("writes no strict_tree_exit key when the result carries none", async () => {
     const log = vi.fn();
     const audited = new ProcessInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue(OK_RESULT);
+    spawnMock.mockResolvedValue(OK_STEP);
     await audited.executeWithSecret(
       ACTION,
       new Uint8Array(Buffer.from(SECRET, "utf8")),
@@ -266,7 +255,7 @@ describe("ProcessInjector output sanitization on the row", () => {
   it("the row's strict_tree_exit is copied from the result, never from the policy", async () => {
     const log = vi.fn();
     const audited = new ProcessInjector({ log } as unknown as AuditLogger);
-    spawnMock.mockResolvedValue(OK_RESULT);
+    spawnMock.mockResolvedValue(OK_STEP);
     await audited.executeWithSecret(
       ACTION,
       new Uint8Array(Buffer.from(SECRET, "utf8")),

@@ -93,6 +93,17 @@ export function readJsonl(path) {
   });
 }
 
+/** What `commitSha()` in src/evidence/record.ts stamps where git names no commit. */
+export const UNKNOWN_COMMIT = "unknown";
+
+/** Why a record names no clean commit, one text a reason; empty where it names one. */
+export function uncleanReasons(r) {
+  const why = [];
+  if (r.commit === UNKNOWN_COMMIT) why.push(`commit: ${JSON.stringify(r.commit)}`);
+  if (r.dirty !== undefined && r.dirty !== false) why.push(`dirty: ${JSON.stringify(r.dirty)}`);
+  return why;
+}
+
 /**
  * §6.2's subsections, in the chapter's own order, with the scenario ids that
  * belong to each. Several ids can share a group: the six targeted refusals are
@@ -235,11 +246,11 @@ export function checkGates(records, expectations, options = {}) {
   if (records.length === 0) problems.push("the record set is empty");
 
   if (!options.allowDirty) {
-    const dirty = records.filter((r) => r.dirty === true).length;
-    if (dirty > 0) {
+    const unclean = records.filter((r) => uncleanReasons(r).length > 0).length;
+    if (unclean > 0) {
       problems.push(
-        `${dirty} record(s) were produced against a modified working tree (dirty: true) — ` +
-          "the stamped commit does not contain the code that produced them",
+        `${unclean} record(s) name no clean commit (a dirty working tree, or a commit git could ` +
+          "not name) — the stamped commit does not contain the code that produced them",
       );
     }
   }
@@ -614,8 +625,8 @@ export function renderProvenance(records, expectations, options = {}) {
   if (options.allowDirty) {
     caveats.push(
       "generated with \\texttt{--allow-dirty}: at least one record was produced against a " +
-        "modified working tree, so the stamped commit does not necessarily contain the code " +
-        "that produced it",
+        "modified working tree or names no commit, so the stamped commit does not necessarily " +
+        "contain the code that produced it",
     );
   }
   if (options.allowDivergence) {

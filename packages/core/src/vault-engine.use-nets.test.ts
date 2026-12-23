@@ -3,7 +3,6 @@ import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CallerContext, UseSecretAction } from "@harpoc/shared";
 import {
   agentSocketCaller,
   AuditEventType,
@@ -15,7 +14,7 @@ import {
 import { expectVaultError } from "@harpoc/test-utils";
 import { registerAgents, registryOf, storeOf } from "./__fixtures__/engine-seams.js";
 import { proxyCaller } from "./__fixtures__/proxy-suite.js";
-import { internals as internalsOf } from "./__fixtures__/render-suite.js";
+import { agent, internals as internalsOf, unparsed } from "./__fixtures__/render-suite.js";
 import type { AgentRegistry } from "./access/agent-registry.js";
 import type { PolicyEngine } from "./access/policy-engine.js";
 import {
@@ -81,14 +80,6 @@ interface EngineInternals {
 }
 
 const internals = (): EngineInternals => internalsOf<EngineInternals>(engine);
-
-function unparsed(value: unknown): UseSecretAction {
-  return value as UseSecretAction;
-}
-
-function restCaller(id: string): CallerContext {
-  return { principal_type: "agent", principal_id: id, interface: "rest" };
-}
 
 function signRequest(keyBlob: Buffer): AgentSignRequest {
   const data = buildUserauthRequest({
@@ -238,6 +229,16 @@ describe("the nets of resolveForProxy and signForAgentSocket", () => {
       at: "resolveForProxy: the CA pin's read",
       inject: () => {
         vi.spyOn(internals(), "loadConnectionConfig").mockImplementation(throwBoom);
+      },
+      call: () => proxy(),
+      message: PROXY_FAILED,
+      on: "secret",
+      detail: PROXY_ROW,
+    },
+    {
+      at: "resolveForProxy: the registry's lookup",
+      inject: () => {
+        vi.spyOn(internals().agentRegistry, "findByName").mockImplementation(throwBoom);
       },
       call: () => proxy(),
       message: PROXY_FAILED,
@@ -474,13 +475,13 @@ describe("the nets of resolveForProxy and signForAgentSocket", () => {
 });
 
 describe("one refusal, one row: a terminate that fails after the refusal's row", () => {
-  const ALICE = restCaller("alice");
+  const ALICE = agent("alice");
 
   it.each([
     {
       site: "the use path's grant",
       arrange: () => undefined,
-      call: () => engine.useSecret(HANDLE, HTTP, restCaller("bob")),
+      call: () => engine.useSecret(HANDLE, HTTP, agent("bob")),
       on: "secret",
       reason: "use_denied",
       errors: [ErrorCode.ACCESS_DENIED],
@@ -734,7 +735,7 @@ describe.skipIf(SSH_ON_PATH === null)(
           .mockRejectedValue(new Error("boom"));
 
         const err = await expectVaultError(
-          () => engine.useSecret(HANDLE, BOOT, restCaller("alice")),
+          () => engine.useSecret(HANDLE, BOOT, agent("alice")),
           ErrorCode.INTERNAL_ERROR,
         );
 

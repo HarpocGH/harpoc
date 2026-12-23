@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { promises as dnsPromises } from "node:dns";
 import {
   chmodSync,
@@ -131,6 +132,20 @@ function closeAtNextBind(
         resolve({ closed: closing.close(), address, server: this });
         listening();
       });
+    });
+  });
+}
+
+/** The next bind is asked for, then `closing` is closed at once, before the listening tick, where node emits `close` and never `listening`. Settles with the close and the server. */
+function closeBeforeListening(
+  listen: MockInstance<Server["listen"]>,
+  closing: EgressProxy,
+): Promise<{ closed: Promise<void>; server: Server }> {
+  return new Promise((resolve) => {
+    listen.mockImplementationOnce(function (this: Server, ...args: unknown[]) {
+      REAL_LISTEN.call(this, ...args);
+      resolve({ closed: closing.close(), server: this });
+      return this;
     });
   });
 }
@@ -338,6 +353,22 @@ describe("listenTcp", () => {
 
       expect(err.message).toBe("Egress proxy: the proxy is closed: 127.0.0.1:0");
       expect((address as AddressInfo).port).toBeGreaterThan(0);
+      expect(server.listening).toBe(false);
+      expect(double.auditServerStart).toHaveBeenCalledTimes(0);
+    });
+
+    it("a close() after listen() and before its listening tick is refused INVALID_INPUT as closed, the port as asked: nothing listens, no row", async () => {
+      const beforeTick = closeBeforeListening(listen, proxy);
+
+      const err = await expectVaultError(
+        () => proxy.listenTcp(0, "127.0.0.1"),
+        ErrorCode.INVALID_INPUT,
+      );
+      const { closed, server } = await beforeTick;
+      await closed;
+
+      expect(err.message).toBe("Egress proxy: the proxy is closed: 127.0.0.1:0");
+      expect(err.details).toBeUndefined();
       expect(server.listening).toBe(false);
       expect(double.auditServerStart).toHaveBeenCalledTimes(0);
     });
@@ -995,8 +1026,70 @@ describe.skipIf(process.platform === "win32")("listenSocket (POSIX)", () => {
       expect(existsSync(path)).toBe(false);
       expect(double.auditServerStart).toHaveBeenCalledTimes(0);
     });
+
+    it.each<[string, (path: string) => Promise<void>]>([
+      ["listenSocket", (path) => proxy.listenSocket(path)],
+      ["listenTrustedSocket", (path) => proxy.listenTrustedSocket(path, "agent1", ["api-key"])],
+    ])(
+      "%s: a close() after listen() and before its listening tick is refused INVALID_INPUT as closed: no mode change, no file, nothing accepts, no row",
+      async (_method, listenOn) => {
+        const path = join(dir, "proxy.sock");
+        const beforeTick = closeBeforeListening(listen, proxy);
+
+        const err = await expectVaultError(() => listenOn(path), ErrorCode.INVALID_INPUT);
+        await (
+          await beforeTick
+        ).closed;
+
+        expect(err.message).toBe(`Egress proxy socket: the proxy is closed: ${path}`);
+        expect(chmodSync).toHaveBeenCalledTimes(0);
+        expect(existsSync(path)).toBe(false);
+        expect(await socketAccepts(path)).toBe(false);
+        expect(double.auditServerStart).toHaveBeenCalledTimes(0);
+      },
+    );
   });
 });
+
+// The Unix sockets' own rows above run on POSIX alone; a named pipe takes the same path there.
+describe.runIf(process.platform === "win32")(
+  "a path closed before its listening tick (a named pipe, the platform stubbed to linux)",
+  () => {
+    let listen: MockInstance<Server["listen"]>;
+
+    beforeEach(() => {
+      stubPlatform("linux");
+      listen = vi.spyOn(Server.prototype, "listen");
+      vi.mocked(chmodSync).mockClear();
+    });
+
+    afterEach(() => {
+      listen.mockRestore();
+      stubPlatform(REAL_PLATFORM);
+    });
+
+    it.each<[string, (path: string) => Promise<void>]>([
+      ["listenSocket", (path) => proxy.listenSocket(path)],
+      ["listenTrustedSocket", (path) => proxy.listenTrustedSocket(path, "agent1", ["api-key"])],
+    ])(
+      "%s is refused INVALID_INPUT as closed: no mode change, nothing accepts, no row",
+      async (_method, listenOn) => {
+        const path = `\\\\.\\pipe\\harpoc-proxy-listen-${randomBytes(8).toString("hex")}`;
+        const beforeTick = closeBeforeListening(listen, proxy);
+
+        const err = await expectVaultError(() => listenOn(path), ErrorCode.INVALID_INPUT);
+        const { closed, server } = await beforeTick;
+        await closed;
+
+        expect(err.message).toBe(`Egress proxy socket: the proxy is closed: ${path}`);
+        expect(server.listening).toBe(false);
+        expect(chmodSync).toHaveBeenCalledTimes(0);
+        expect(await socketAccepts(path)).toBe(false);
+        expect(double.auditServerStart).toHaveBeenCalledTimes(0);
+      },
+    );
+  },
+);
 
 describe("listenSocket on a closed proxy (the platform stubbed to linux)", () => {
   const path = "/run/harpoc/agent/proxy.sock";

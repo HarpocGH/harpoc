@@ -40,6 +40,7 @@ import { SmtpInjector } from "./injection/smtp-injector.js";
 import type { WebsocketExecution } from "./injection/websocket-injector.js";
 import type { TreeKillMechanism } from "./injection/win32-job-wrapper.js";
 import { storeOf, useOutcomes } from "./__fixtures__/engine-seams.js";
+import { internals as internalsOf } from "./__fixtures__/render-suite.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -182,7 +183,7 @@ interface SeamOutcomes {
  */
 function installSeams(e: VaultEngine, outcomes: SeamOutcomes): Seams {
   const calls: Seams = { smtp: [], imap: [], websocket: [], sftp: [], docker: [] };
-  const seams = e as unknown as EngineSeams;
+  const seams = internalsOf<EngineSeams>(e);
 
   seams.smtpInjector = {
     run: async (...args: unknown[]) => {
@@ -491,7 +492,7 @@ describe("useSecret (smtp) — engine dispatch", () => {
   it("refuses an allowlisted private target SSRF_BLOCKED in the real injector, unsent, and audits it", async () => {
     await engine.setInjectionPolicy("secret://mail", { host_allowlist: ["10.0.0.1"] });
     const sends: SmtpSendOptions[] = [];
-    (engine as unknown as { smtpInjector: SmtpRunner }).smtpInjector = new SmtpInjector({
+    internalsOf<{ smtpInjector: SmtpRunner }>(engine).smtpInjector = new SmtpInjector({
       sendSmtp: (opts) => {
         sends.push(opts);
         return Promise.resolve({ accepted: 1, messageId: null });
@@ -524,7 +525,7 @@ describe("useSecret (smtp) — engine dispatch", () => {
   it("refuses an allowlisted IPv6 literal host INVALID_INPUT in the real injector, unsent, with one failed row", async () => {
     await engine.setInjectionPolicy("secret://mail", { host_allowlist: ["[::1]"] });
     const sends: SmtpSendOptions[] = [];
-    (engine as unknown as { smtpInjector: SmtpRunner }).smtpInjector = new SmtpInjector({
+    internalsOf<{ smtpInjector: SmtpRunner }>(engine).smtpInjector = new SmtpInjector({
       sendSmtp: (opts) => {
         sends.push(opts);
         return Promise.resolve({ accepted: 1, messageId: null });
@@ -557,7 +558,7 @@ describe("useSecret (smtp) — engine dispatch", () => {
     await engine.setInjectionPolicy("secret://mail", { host_allowlist: ["127.0.0.1"] });
     await engine.setConnectionConfig("secret://mail", { mail: { tls: false } });
     const sends: SmtpSendOptions[] = [];
-    (engine as unknown as { smtpInjector: SmtpRunner }).smtpInjector = new SmtpInjector({
+    internalsOf<{ smtpInjector: SmtpRunner }>(engine).smtpInjector = new SmtpInjector({
       sendSmtp: (opts) => {
         sends.push(opts);
         return Promise.resolve({ accepted: 1, messageId: null });
@@ -623,7 +624,7 @@ describe("useSecret (smtp) — STARTTLS cannot honor the mail TLS opt-out", () =
   it("refuses before the injector and before the value decrypt", async () => {
     const calls = installSeams(engine, {});
     const getSecretValue = vi.spyOn(
-      (engine as unknown as EngineInternals).secretManager,
+      internalsOf<EngineInternals>(engine).secretManager,
       "getSecretValue",
     );
 
@@ -864,7 +865,7 @@ describe("useSecret (imap) — engine dispatch", () => {
   it("refuses an allowlisted private target SSRF_BLOCKED in the real injector, unconnected, and audits it", async () => {
     await engine.setInjectionPolicy("secret://inbox", { host_allowlist: ["10.0.0.1"] });
     const connects: ImapConnectOptions[] = [];
-    (engine as unknown as { imapInjector: ImapRunner }).imapInjector = new ImapInjector({
+    internalsOf<{ imapInjector: ImapRunner }>(engine).imapInjector = new ImapInjector({
       connectImap: (opts) => {
         connects.push(opts);
         return Promise.reject(new Error("connectImap must not be called"));
@@ -896,7 +897,7 @@ describe("useSecret (imap) — engine dispatch", () => {
   it("refuses an allowlisted IPv6 literal host INVALID_INPUT in the real injector, unconnected, with one failed row", async () => {
     await engine.setInjectionPolicy("secret://inbox", { host_allowlist: ["[::1]"] });
     const connects: ImapConnectOptions[] = [];
-    (engine as unknown as { imapInjector: ImapRunner }).imapInjector = new ImapInjector({
+    internalsOf<{ imapInjector: ImapRunner }>(engine).imapInjector = new ImapInjector({
       connectImap: (opts) => {
         connects.push(opts);
         return Promise.reject(new Error("connectImap must not be called"));
@@ -940,7 +941,7 @@ describe("useSecret (imap) — engine dispatch", () => {
       expunge: () => Promise.resolve(0),
       logout: () => Promise.resolve(),
     };
-    (engine as unknown as { imapInjector: ImapRunner }).imapInjector = new ImapInjector({
+    internalsOf<{ imapInjector: ImapRunner }>(engine).imapInjector = new ImapInjector({
       connectImap: () => Promise.resolve(client),
     });
 
@@ -1194,7 +1195,7 @@ describe("useSecret (imap) — both refusals run before the credential is produc
     await engine.setConnectionConfig("secret://inbox", { mail: { tls: false } });
     const calls = installSeams(engine, {});
     const getSecretValue = vi.spyOn(
-      (engine as unknown as EngineInternals).secretManager,
+      internalsOf<EngineInternals>(engine).secretManager,
       "getSecretValue",
     );
 
@@ -2343,10 +2344,10 @@ const DATABASE_ACTION: UseSecretAction = {
 
 function installDatabaseDouble(e: VaultEngine): MockAdapter {
   const mock = new MockAdapter({ rows: [] });
-  const internals = e as unknown as {
+  const internals = internalsOf<{
     auditLogger: AuditLogger;
     databaseInjector: DatabaseInjector;
-  };
+  }>(e);
   internals.databaseInjector = new DatabaseInjector(internals.auditLogger, { postgresql: mock });
   return mock;
 }
@@ -2442,7 +2443,7 @@ describe("useSecret (smtp) — a non-string host of an unparsed caller is refuse
     await initWithSecret("mail", "ops@example.com:mailpass");
     await engine.setInjectionPolicy("secret://mail", { host_allowlist: ["smtp.example.com"] });
     sends = [];
-    (engine as unknown as { smtpInjector: SmtpRunner }).smtpInjector = new SmtpInjector({
+    internalsOf<{ smtpInjector: SmtpRunner }>(engine).smtpInjector = new SmtpInjector({
       sendSmtp: (opts) => {
         sends.push(opts);
         return Promise.resolve({ accepted: 1, messageId: null });
@@ -2575,7 +2576,7 @@ describe("useSecret (imap) — a non-string host of an unparsed caller is refuse
     await initWithSecret("inbox", "ops@example.com:mailpass");
     await engine.setInjectionPolicy("secret://inbox", { host_allowlist: ["imap.example.com"] });
     connects = [];
-    (engine as unknown as { imapInjector: ImapRunner }).imapInjector = new ImapInjector({
+    internalsOf<{ imapInjector: ImapRunner }>(engine).imapInjector = new ImapInjector({
       connectImap: (opts) => {
         connects.push(opts);
         return Promise.reject(new Error("connectImap must not be called"));

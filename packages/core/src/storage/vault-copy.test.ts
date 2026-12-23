@@ -394,6 +394,64 @@ describe("takeVaultCopy", () => {
     },
   );
 
+  const win32 = process.platform === "win32";
+  // Windows drops the dots and spaces that end a final name at the driver's open; node keeps them.
+  const DROPPED = [
+    ["a dot", "."],
+    ["a space and a dot", " ."],
+  ] as const;
+
+  it.runIf(win32).each(DROPPED)(
+    "a temporary path that ends in %s, the empty temporary file at the name without it: DATABASE_ERROR (EINVAL) before any worker starts, both files left empty, nothing made (win32)",
+    async (_, end) => {
+      const named = `${tmpPath}${end}`;
+      closeSync(openSync(named, "wx", 0o600));
+      const entries = readdirSync(dir);
+      const workers = started.length;
+
+      const err = await expectVaultError(
+        () => takeVaultCopy({ dbPath, tmpPath: named, slotKeys: SLOT_KEYS }),
+        ErrorCode.DATABASE_ERROR,
+      );
+
+      expect(err.message).toBe("Database error: Failed to open database (EINVAL)");
+      expect(started.length).toBe(workers);
+      expect([statSync(named).size, statSync(tmpPath).size]).toEqual([0, 0]);
+      expect(readdirSync(dir)).toEqual(entries);
+    },
+  );
+
+  it.runIf(win32).each(DROPPED)(
+    "a source path that ends in %s: DATABASE_ERROR (EINVAL) before any worker starts, the temporary file left empty, nothing made (win32)",
+    async (_, end) => {
+      const entries = readdirSync(dir);
+      const workers = started.length;
+
+      const err = await expectVaultError(
+        () => takeVaultCopy({ dbPath: `${dbPath}${end}`, tmpPath, slotKeys: SLOT_KEYS }),
+        ErrorCode.DATABASE_ERROR,
+      );
+
+      expect(err.message).toBe("Database error: Failed to open database (EINVAL)");
+      expect(started.length).toBe(workers);
+      expect(statSync(tmpPath).size).toBe(0);
+      expect(readdirSync(dir)).toEqual(entries);
+    },
+  );
+
+  it.skipIf(win32)(
+    "a temporary path that ends in a dot is written at its own name, the file at the name without it left empty (POSIX, where it is a name)",
+    async () => {
+      const named = `${tmpPath}.`;
+      closeSync(openSync(named, "wx", 0o600));
+
+      await takeVaultCopy({ dbPath, tmpPath: named, slotKeys: SLOT_KEYS });
+
+      expect(readCopy(named, rowCount)).toBe(2_000);
+      expect(statSync(tmpPath).size).toBe(0);
+    },
+  );
+
   it.each([
     ["temporary path", (): { dbPath: string; tmpPath: string } => ({ dbPath, tmpPath: "" })],
     ["source path", (): { dbPath: string; tmpPath: string } => ({ dbPath: "", tmpPath })],

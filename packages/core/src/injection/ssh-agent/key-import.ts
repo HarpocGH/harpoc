@@ -9,13 +9,14 @@ import {
   PKCS8_ENCRYPTED_ARMOR,
   hasCompanionPemBlocks,
 } from "./key-detection.js";
-import { opensshKeyCipher } from "./key-loader.js";
+import { loadPrivateKey, opensshKeyCipher } from "./key-loader.js";
 
 /**
  * Import-side classification of incoming secret material (thesis §4.5.7,
  * decrypt-at-import). Purely armor/header-based — content behind valid armor
  * is not validated here; an unparseable OpenSSH container classifies as
- * "not-a-key" and passes through the generic import path untouched.
+ * "not-a-key". Whether an unencrypted OpenSSH container loads is
+ * {@link assertOpensshKeyLoads}'s to judge.
  */
 export type KeyMaterialKind =
   | "encrypted-pkcs8"
@@ -55,6 +56,24 @@ export function analyzeKeyMaterial(material: string): KeyMaterialKind {
   }
 
   return "not-a-key";
+}
+
+/**
+ * An import's check that an OpenSSH key would not fail at its first SSH use:
+ * it throws what the use-time loader throws. A plain value that mentions the
+ * armor must stay a plain value, so the loader is not run on every text that
+ * holds it: only on one that begins with it, and on one with other text in
+ * front that {@link analyzeKeyMaterial} still reads as an unencrypted OpenSSH
+ * key, which the loader would read at use as well.
+ */
+export function assertOpensshKeyLoads(material: string): void {
+  const trimmed = material.trim();
+  if (!trimmed.startsWith(OPENSSH_ARMOR) && !readsAsUnencryptedOpenssh(trimmed)) return;
+  loadPrivateKey(trimmed);
+}
+
+function readsAsUnencryptedOpenssh(trimmed: string): boolean {
+  return trimmed.includes(OPENSSH_ARMOR) && analyzeKeyMaterial(trimmed) === "unencrypted-key";
 }
 
 /**

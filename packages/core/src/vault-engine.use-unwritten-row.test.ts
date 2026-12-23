@@ -168,7 +168,7 @@ describe("the use path reads a row it could not write as a fault, as it read the
     async () => {
       const secretId = await makeSecret(PW);
       await engine.setInjectionPolicy(PW, { command_allowlist: ["ssh"], ssh_bootstrap: BLOCK });
-      (engine as unknown as { sshBootstrap: SshBootstrapSeam }).sshBootstrap = {
+      internals<{ sshBootstrap: SshBootstrapSeam }>(engine).sshBootstrap = {
         refuseVaultHost: () => undefined,
         refuseOldClient: () => Promise.resolve(),
         run: () => Promise.reject(new Error("the claim refuses before the run")),

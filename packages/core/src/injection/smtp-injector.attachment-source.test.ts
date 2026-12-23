@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { InjectionPolicy, SmtpAction } from "@harpoc/shared";
 import { ActionType, ErrorCode, injectionPolicyInputSchema } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
+import { gitDirectory, NO_PATHS } from "./__fixtures__/git-suite.js";
 import type { DaemonPaths } from "./local-path.js";
 import { namesDevice, namesNetworkShare } from "./local-path.js";
 import type { SmtpSendOptions } from "./mail/smtp-client.js";
@@ -489,16 +490,15 @@ describe("SmtpInjector — attachments come only from a directory the secret's p
     "with a daemon an attachment in a 0775 listed directory refuses with the list message, without one it sends (POSIX modes)",
     async () => {
       const given = join(listedDir, "report.txt");
-      const noPaths: DaemonPaths = { protectedDirs: [], protectedFiles: [] };
       chmodSync(listedDir, 0o775);
       const sent = counted();
       await vaultInjector(sent).run(action(given), SECRET, policy(listedDir), undefined, undefined);
       expect(sent.sends).toHaveLength(1);
       const c = counted();
-      await expectRejected(c, vaultInjector(c, noPaths), given, NOT_LISTED, policy(listedDir));
+      await expectRejected(c, vaultInjector(c, NO_PATHS), given, NOT_LISTED, policy(listedDir));
       chmodSync(listedDir, 0o755);
       const held = counted();
-      await vaultInjector(held, noPaths).run(
+      await vaultInjector(held, NO_PATHS).run(
         action(given),
         SECRET,
         policy(listedDir),
@@ -509,13 +509,6 @@ describe("SmtpInjector — attachments come only from a directory the secret's p
     },
   );
 });
-
-function gitDirectory(dir: string): void {
-  mkdirSync(join(dir, "objects"), { recursive: true });
-  mkdirSync(join(dir, "refs"));
-  writeFileSync(join(dir, "HEAD"), "ref: refs/heads/main\n");
-  writeFileSync(join(dir, "config"), "[core]\n");
-}
 
 describe("SmtpInjector — attachments never come from a git directory", () => {
   it.each([".git", ".GIT", ".git.", ".git::$INDEX_ALLOCATION", "git~1"])(

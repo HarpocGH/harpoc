@@ -3,7 +3,7 @@ import type { IncomingHttpHeaders, OutgoingHttpHeaders } from "node:http";
 import { connect } from "node:net";
 import type { Socket } from "node:net";
 
-/** Every request a suite sends has a socket deadline (testing.md: `rawGet` takes one). */
+/** Every request a suite sends has a socket deadline (`testing.md`). */
 export const PROXY_CLIENT_TIMEOUT_MS = 10_000;
 
 /** undici's fast timer ticks every 499 ms and dates a timer's start back to the tick before: its idle limit can fire up to a tick early, counted from the request's start. */

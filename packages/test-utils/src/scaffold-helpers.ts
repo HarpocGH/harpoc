@@ -117,6 +117,44 @@ export function resolveTripwireImportUrl(forbidden: readonly string[]): string {
 }
 
 /**
+ * A `node --import <url>` preload that gives the process the version of another
+ * node and, with `withoutZstd`, takes `createZstdDecompress` from `node:zlib`,
+ * which undici 8 binds as it loads and node 22.0 to 22.14 and 23.0 to 23.7 do
+ * not have. The syntax and every other API stay the running node's.
+ */
+export function nodeVersionImportUrl(
+  version: string,
+  options: { withoutZstd?: boolean } = {},
+): string {
+  const source =
+    'import zlib from "node:zlib";\n' +
+    (options.withoutZstd === true ? "delete zlib.createZstdDecompress;\n" : "") +
+    `Object.defineProperty(process, "version", { value: ${JSON.stringify(`v${version}`)} });\n` +
+    'Object.defineProperty(process, "versions", {\n' +
+    `  value: { ...process.versions, node: ${JSON.stringify(version)} },\n` +
+    "});\n";
+  return `data:text/javascript,${encodeURIComponent(source)}`;
+}
+
+/**
+ * A `node --import <url>` preload that puts `prelude` before the source of the
+ * ES module whose URL ends in `urlSuffix`, so that it runs as that module loads.
+ */
+export function modulePreludeImportUrl(urlSuffix: string, prelude: string): string {
+  const source =
+    'import { registerHooks } from "node:module";\n' +
+    "registerHooks({\n" +
+    "  load(url, context, nextLoad) {\n" +
+    "    const loaded = nextLoad(url, context);\n" +
+    `    if (!url.endsWith(${JSON.stringify(urlSuffix)})) return loaded;\n` +
+    `    const source = ${JSON.stringify(`${prelude}\n`)} + Buffer.from(loaded.source).toString("utf8");\n` +
+    "    return { ...loaded, source };\n" +
+    "  },\n" +
+    "});\n";
+  return `data:text/javascript,${encodeURIComponent(source)}`;
+}
+
+/**
  * Assert that importing `entryUrl` in a fresh Node process never resolves a
  * `forbidden` package (exact specifier or a subpath of it — dependency
  * confinement, thesis §5.2). A module-customization resolve hook acts as the

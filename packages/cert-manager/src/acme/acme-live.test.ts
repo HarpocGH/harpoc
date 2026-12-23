@@ -9,20 +9,13 @@ import { VaultEngine } from "@harpoc/core";
 import { CertManager } from "../cert-manager.js";
 import { startAcmeDouble } from "../__fixtures__/acme-double.js";
 import type { AcmeDouble } from "../__fixtures__/acme-double.js";
-import { expectAbsent } from "@harpoc/test-utils";
+import { expectAbsent, stubbedDerivations } from "@harpoc/test-utils";
 
 const PEM_ARMOR = "PRIVATE KEY";
 
-vi.mock("argon2", () => ({
-  hash: async (password: Buffer | string, opts: { salt: Buffer | Uint8Array }) => {
-    const { createHash } = await import("node:crypto");
-    const salt = opts.salt instanceof Uint8Array ? Buffer.from(opts.salt) : opts.salt;
-    return createHash("sha256")
-      .update(typeof password === "string" ? password : Buffer.from(password))
-      .update(salt)
-      .digest();
-  },
-}));
+vi.mock("../../../core/dist/crypto/argon2.js", async (importOriginal) =>
+  (await import("@harpoc/test-utils")).argon2DistStub(importOriginal),
+);
 
 /** A loopback port the OS just handed out (bound on 0, read back, released). */
 async function freePort(): Promise<number> {
@@ -77,6 +70,10 @@ describe("CertManager against a local ACME CA double", () => {
     email: "ops@example.com",
     httpPort,
     algorithm: "ec",
+  });
+
+  it("the Argon2 stub answers the engine's key derivations", () => {
+    expect(stubbedDerivations()).toBeGreaterThan(0);
   });
 
   it("issueWithAcme stores an active certificate the double's CA signed, with its ACME account", async () => {

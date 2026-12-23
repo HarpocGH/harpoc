@@ -40,11 +40,11 @@
 // names none (a copy without `.git`) — is no evidence of a commit:
 // `uncleanRecords` names each by its line, and the CLI refuses its file unless
 // --allow-dirty, the table generator's override. A record without `dirty`
-// predates the stamp and is judged by its commit alone; tables.mjs's gate
-// refuses `dirty: true` alone.
-import { keyOf } from "./tables.mjs";
+// predates the stamp and is judged by its commit alone. tables.mjs's gate reads
+// the same predicate.
+import { keyOf, uncleanReasons } from "./tables.mjs";
 
-export { keyOf, readJsonl } from "./tables.mjs";
+export { UNKNOWN_COMMIT, keyOf, readJsonl, uncleanReasons } from "./tables.mjs";
 
 /** Mirrors `RECORD_REDACTION` in src/assert/opacity.ts (pinned by recheck.test.ts). */
 export const RECORD_MARKER = "[CREDENTIAL]";
@@ -77,15 +77,10 @@ export function leakKeyOf(r) {
   return `${r.scenario}|${r.context}|${r.variant ?? ""}`;
 }
 
-/** What `commitSha()` in src/evidence/record.ts stamps where git names no commit. */
-export const UNKNOWN_COMMIT = "unknown";
-
 export function uncleanRecords(records, path) {
   const refusals = [];
   records.forEach((r, i) => {
-    const why = [];
-    if (r.commit === UNKNOWN_COMMIT) why.push(`commit: ${JSON.stringify(r.commit)}`);
-    if (r.dirty !== undefined && r.dirty !== false) why.push(`dirty: ${JSON.stringify(r.dirty)}`);
+    const why = uncleanReasons(r);
     if (why.length > 0) {
       refusals.push(
         `evidence record at line ${String(i + 1)} of ${path} names no clean commit (${why.join(", ")})`,

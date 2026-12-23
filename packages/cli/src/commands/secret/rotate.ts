@@ -19,7 +19,7 @@ export function registerSecretRotateCommand(secret: Command): void {
     .option("--from-file <path>", "Read the new secret value from a file instead of prompting")
     .option(
       "--no-decrypt",
-      "Store encrypted private-key material verbatim instead of decrypting at import",
+      "Store private-key material verbatim: no decrypt at import, no check that an OpenSSH key loads",
     )
     .option("--token <jwt>", TOKEN_OPTION_DESCRIPTION)
     .action(async (handle: string, options: SecretRotateOptions, cmd: Command) => {
@@ -31,6 +31,7 @@ export function registerSecretRotateCommand(secret: Command): void {
             const newValue = await resolveSecretValue({
               fromFile: options.fromFile,
               noDecrypt: options.decrypt === false,
+              hasImportFlags: true,
               promptMessage: "New secret value: ",
             });
             try {
@@ -57,6 +58,7 @@ export function registerSecretRotateCommand(secret: Command): void {
           const newValue = await resolveSecretValue({
             fromFile: options.fromFile,
             noDecrypt: options.decrypt === false,
+            hasImportFlags: true,
             promptMessage: "New secret value: ",
           });
           try {

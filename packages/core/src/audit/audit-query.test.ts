@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AuditEventType, ErrorCode } from "@harpoc/shared";
-import { allZero, expectVaultError } from "@harpoc/test-utils";
+import { AAD_AUDIT_DETAIL_V2, AuditEventType, ErrorCode } from "@harpoc/shared";
+import { allZero, copiesOf, expectVaultError } from "@harpoc/test-utils";
+import { decryptedFor, resetDecrypted } from "../__fixtures__/aes-gcm-recorder.js";
+import { encrypt } from "../crypto/aes-gcm.js";
 import { generateRandomBytes } from "../crypto/random.js";
 import { SqliteStore } from "../storage/sqlite-store.js";
 import { deriveAuditChainKey } from "./audit-chain.js";
@@ -16,6 +18,10 @@ vi.mock("./audit-chain.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./audit-chain.js")>();
   return { ...actual, deriveAuditChainKey: vi.fn(actual.deriveAuditChainKey) };
 });
+
+vi.mock("../crypto/aes-gcm.js", async (importOriginal) =>
+  (await import("../__fixtures__/aes-gcm-recorder.js")).aesGcmRecorder(importOriginal),
+);
 
 let store: SqliteStore;
 let auditKey: Uint8Array;
@@ -178,6 +184,81 @@ describe("AuditQuery", () => {
     expect(derive).toHaveBeenCalledOnce();
     const chainKey = derive.mock.results[0]?.value as Uint8Array;
     expect(allZero(chainKey)).toBe(true);
+  });
+});
+
+describe("AuditQuery.query: the buffer of a row's detail", () => {
+  const NOW = 1_790_000_000_000;
+  const DETAIL = { handle: "secret://p/n", host: "zq-detail-host.example" };
+  const AAD = AAD_AUDIT_DETAIL_V2(AuditEventType.SECRET_USE, NOW, "s1");
+
+  /** A `secret.use` row of `s1` at `NOW` whose detail seals `text` under the row's own AAD. */
+  function plantRow(text: string): void {
+    const sealed = encrypt(auditKey, new TextEncoder().encode(text), AAD);
+    store.insertAuditEvent(
+      {
+        timestamp: NOW,
+        event_type: AuditEventType.SECRET_USE,
+        secret_id: "s1",
+        principal_type: null,
+        principal_id: null,
+        detail_encrypted: sealed.ciphertext,
+        detail_iv: sealed.iv,
+        detail_tag: sealed.tag,
+        ip_address: null,
+        session_id: null,
+        success: true,
+      },
+      new Uint8Array(32),
+    );
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetDecrypted();
+  });
+
+  it("is one, returned by decrypt, and zeroed once the detail is read", () => {
+    const text = JSON.stringify(DETAIL);
+    plantRow(text);
+
+    const events = query.query();
+
+    const returned = decryptedFor(AAD);
+    expect(returned.map((bytes) => bytes.length)).toEqual([Buffer.byteLength(text)]);
+    expect(returned.map(allZero)).toEqual([true]);
+    expect(events.map((event) => [event.detail, event.detail_unreadable])).toEqual([
+      [DETAIL, false],
+    ]);
+  });
+
+  it("is zeroed where the plaintext is no JSON: that row alone reads unreadable", () => {
+    const text = "zq-no-json{{{";
+    plantRow(text);
+    logger.log({ eventType: AuditEventType.VAULT_UNLOCK, detail: { operation: "x" } });
+
+    const events = query.query();
+
+    const returned = decryptedFor(AAD);
+    expect(returned.map((bytes) => bytes.length)).toEqual([Buffer.byteLength(text)]);
+    expect(returned.map(allZero)).toEqual([true]);
+    expect(
+      events.map((event) => [event.event_type, event.detail, event.detail_unreadable]),
+    ).toEqual([
+      [AuditEventType.VAULT_UNLOCK, { operation: "x" }, false],
+      [AuditEventType.SECRET_USE, null, true],
+    ]);
+  });
+
+  it("has no second copy: no Buffer.from call is handed that buffer alone", () => {
+    plantRow(JSON.stringify(DETAIL));
+    const from = vi.spyOn(Buffer, "from");
+
+    query.query();
+
+    const returned = decryptedFor(AAD);
+    expect(returned.length).toBe(1);
+    expect(copiesOf(from, returned[0] as Uint8Array).length).toBe(0);
   });
 });
 

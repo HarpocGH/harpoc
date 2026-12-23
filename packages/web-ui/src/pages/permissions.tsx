@@ -99,10 +99,13 @@ function errorCode(err: unknown): string | null {
   return typeof code === "string" ? code : null;
 }
 
-/** Epoch ms → the local-time string a `datetime-local` input round-trips. */
+/**
+ * Epoch ms → the local-time string a `datetime-local` input round-trips; "" where
+ * no `Date` holds the local time, which the offset can push past a valid `ms`.
+ */
 function toLocalInput(ms: number): string {
   const local = new Date(ms - new Date(ms).getTimezoneOffset() * 60_000);
-  return local.toISOString().slice(0, 16);
+  return Number.isNaN(local.getTime()) ? "" : local.toISOString().slice(0, 16);
 }
 
 /**

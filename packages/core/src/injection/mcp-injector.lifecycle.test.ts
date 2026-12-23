@@ -7,13 +7,13 @@ import {
   AuditEventType,
   ErrorCode,
   MAX_MCP_CRASH_STDERR_TAIL_CHARS,
-  MAX_MCP_WRAPPER_FAILURE_CHARS,
+  MAX_MCP_STDERR_BYTES,
 } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
 import { unwrittenRow } from "../audit/unwritten-row.js";
 import { expectUnwritten } from "../__fixtures__/unwritten-row.js";
 import { McpInjector } from "./mcp-injector.js";
-import { McpConnectionRegistry, sanitizeDownstreamStderr } from "./mcp-registry.js";
+import { McpConnectionRegistry } from "./mcp-registry.js";
 import { expectAbsent } from "@harpoc/test-utils";
 import { isAlive } from "./__fixtures__/spawn-children.js";
 
@@ -208,28 +208,53 @@ rl.on("line", (line) => {
     expect(tail).toContain("TAIL_MARKER_AT_THE_END");
     expect(tail).not.toContain("HEAD_MARKER_ONLY_AT_THE_START");
   }, 20_000);
+
+  it("leaves one whole marker where the server wrote the credential across the stderr cap", async () => {
+    const { logger, events } = recordingLogger();
+    registry = new McpConnectionRegistry(logger);
+    const injector = new McpInjector(logger, registry);
+
+    const flooding: McpServerConfig = {
+      ...CONFIG,
+      args: [
+        "-e",
+        `
+const readline = require("node:readline");
+const rl = readline.createInterface({ input: process.stdin });
+function send(msg) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
+rl.on("line", (line) => {
+  let m; try { m = JSON.parse(line); } catch { return; }
+  if (m.method === "initialize") {
+    send({ jsonrpc: "2.0", id: m.id, result: {
+      protocolVersion: m.params.protocolVersion,
+      capabilities: { tools: {} },
+      serverInfo: { name: "flooding-downstream", version: "1.0.0" },
+    }});
+  } else if (m.method === "tools/call") {
+    const token = process.env.DOWNSTREAM_TOKEN || "";
+    process.stderr.write(".".repeat(${String(MAX_MCP_STDERR_BYTES - 5)}) + token + " behind", () => process.exit(7));
+  }
 });
+`,
+      ],
+    };
 
-// The wrapper's own failure line is bounded where it is built (the transport,
-// MAX_MCP_WRAPPER_FAILURE_CHARS) and then given the crash row's treatment on
-// its way into a VaultError message. That treatment slices the
-// TAIL at MAX_MCP_CRASH_STDERR_TAIL_CHARS, so the head-anchored marker survives
-// only while the line's cap stays at or under the tail's — the chain shared pins.
-describe("sanitizeDownstreamStderr — the wrapper-failure line at its cap survives whole", () => {
-  const MARKER = "harpoc-job: ";
+    await expect(
+      injector.executeWithSecret(
+        action("crash"),
+        new Uint8Array(Buffer.from(SECRET, "utf8")),
+        POLICY,
+        flooding,
+        "secret-flooding",
+      ),
+    ).rejects.toMatchObject({ code: ErrorCode.MCP_SERVER_CRASHED });
 
-  it("the tail slice is a no-op on a head-anchored line of exactly MAX_MCP_WRAPPER_FAILURE_CHARS code units", () => {
-    const line = MARKER + "x".repeat(MAX_MCP_WRAPPER_FAILURE_CHARS - MARKER.length);
-    expect(line).toHaveLength(MAX_MCP_WRAPPER_FAILURE_CHARS);
-    expect(sanitizeDownstreamStderr(line, undefined)).toBe(line);
-  });
+    const crash = events.find((e) => e.eventType === AuditEventType.MCP_CRASH);
+    const tail = String(crash?.detail?.stderr_tail ?? "");
 
-  it("control: a line longer than the crash tail loses its head", () => {
-    const line = MARKER + "x".repeat(MAX_MCP_CRASH_STDERR_TAIL_CHARS);
-    const out = sanitizeDownstreamStderr(line, undefined);
-    expect(out).toHaveLength(MAX_MCP_CRASH_STDERR_TAIL_CHARS);
-    expect(out.startsWith(MARKER)).toBe(false);
-  });
+    expectAbsent(tail, SECRET.slice(0, 5), "the stderr tail");
+    expect(tail).toBe(`${".".repeat(MAX_MCP_CRASH_STDERR_TAIL_CHARS - 10)}[REDACTED]`);
+  }, 20_000);
 });
 
 describe("McpConnectionRegistry — connect racing a seal", () => {

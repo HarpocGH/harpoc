@@ -19,3 +19,15 @@ export function nonReadAuditCount(engine: object): number {
     .get(AuditEventType.VAULT_READ) as { count: number };
   return row.count;
 }
+
+/** The `secret.use` rows of the secret `handle` names. */
+export async function handleUseRows<Row>(
+  engine: {
+    resolveSecretId(handle: string): Promise<string>;
+    queryAudit(options: { secretId: string; eventType: AuditEventType }): Row[];
+  },
+  handle: string,
+): Promise<Row[]> {
+  const secretId = await engine.resolveSecretId(handle);
+  return engine.queryAudit({ secretId, eventType: AuditEventType.SECRET_USE });
+}

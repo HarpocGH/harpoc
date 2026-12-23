@@ -73,6 +73,8 @@ const SESSION_KEY = Buffer.from("harpoc-permissions-row-session-key").toString("
 const PLANTED = "an entry the write did not make";
 const COPY_LINKED =
   "a temporary copy of the session file has more than one link: unlinked without its overwrite; another link keeps its bytes";
+const COPY_LINK_STAYS =
+  "a temporary copy of the session file has more than one link and could not be unlinked: it was not overwritten, and its bytes stay beside the session file";
 
 function codedError(code: string, message: string): NodeJS.ErrnoException {
   const err = new Error(message) as NodeJS.ErrnoException;
@@ -831,7 +833,7 @@ describe("a failed write's copy", () => {
     expect(told).toEqual([COPY_LINKED]);
   });
 
-  it("with a second link whose unlink fails is not told by the failed write, and the next write's sweep that unlinks it tells once: the link byte-identical", async () => {
+  it("with a second link whose unlink fails is told by the failed write as not overwritten and still there, and the next write's sweep that unlinks it tells its unlink once: the link byte-identical", async () => {
     const told: string[] = [];
     const manager = plainManager((err) => told.push(err.message));
     const link = join(sessionDir, "copy-link");
@@ -857,13 +859,38 @@ describe("a failed write's copy", () => {
     vi.mocked(unlinkSync).mockImplementation(actualFs.unlinkSync);
     await manager.writeSession(makeValidSession());
 
-    expect(toldAtFailure).toEqual([]);
+    expect(toldAtFailure).toEqual([COPY_LINK_STAYS]);
     expect(stayed).toBe(true);
-    expect(told).toEqual([COPY_LINKED]);
+    expect(told).toEqual([COPY_LINK_STAYS, COPY_LINKED]);
     expect(existsSync(copy)).toBe(false);
     expect(original.length).toBeGreaterThan(0);
     expect(readFileSync(link).equals(original)).toBe(true);
   });
+
+  it.each(["ENOENT", "ENOTDIR"])(
+    "with a second link whose unlink finds it gone (%s) is not told by the failed write",
+    async (code) => {
+      const told: string[] = [];
+      let copy = "";
+      vi.mocked(renameSync).mockImplementationOnce((from) => {
+        copy = String(from);
+        actualFs.linkSync(copy, join(sessionDir, "copy-link"));
+        throw codedError("EACCES", "EACCES: refused");
+      });
+      vi.mocked(unlinkSync).mockImplementation((path) => {
+        if (path === copy) throw codedError(code, `${code}: gone`);
+        actualFs.unlinkSync(path);
+      });
+
+      await expectVaultError(
+        () => plainManager((err) => told.push(err.message)).writeSession(makeValidSession()),
+        ErrorCode.SESSION_FILE_ERROR,
+      );
+
+      expect(vi.mocked(unlinkSync).mock.calls.filter(([path]) => path === copy)).toHaveLength(1);
+      expect(told).toEqual([]);
+    },
+  );
 
   /** A slide's manager whose stored session gains from a slide, its session file already gone. */
   function slidingManager(onWarning?: (err: Error) => void): SessionManager {

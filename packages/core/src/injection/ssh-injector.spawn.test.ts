@@ -18,6 +18,7 @@ import type { ConnectionConfig, InjectionPolicy, SshAction } from "@harpoc/share
 import { ErrorCode, maxUnixSocketPathBytes, VaultError } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
 import { agentSocketAccepts } from "./__fixtures__/agent-socket.js";
+import { OK_STEP } from "./__fixtures__/git-suite.js";
 import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { spawnCaptured } from "./spawn-captured.js";
 import type { SpawnCapturedResult } from "./spawn-captured.js";
@@ -47,16 +48,7 @@ const SSH = resolveNativeSshClient("ssh");
 // Skipped where no native ssh client resolves (an MSYS/Cygwin build reads as absent).
 const describeSsh = describe.skipIf(SSH === null);
 
-const OK_RESULT: SpawnCapturedResult = {
-  exit_code: 0,
-  stdout: "deploy",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
+const OK_RESULT: SpawnCapturedResult = { ...OK_STEP, stdout: "deploy" };
 
 function makeKeyPem(): string {
   const { privateKey } = generateKeyPairSync("rsa", {
@@ -160,7 +152,7 @@ describeSsh("SshInjector spawn hardening (ssh resolvable)", () => {
     expect(args[globalAt]).toMatch(/^GlobalKnownHostsFile="[^"]+global_known_hosts"$/);
     // The VALUE is double-quoted for ssh's readconf, which re-splits option
     // values on whitespace after argv: an unquoted path with a space (e.g. a
-    // "C:/Users/Stefan G/…" temp dir) reads as two known_hosts files and strict
+    // "C:/Users/a b/…" temp dir) reads as two known_hosts files and strict
     // checking refuses a correctly pinned host.
     const khArg = args.find((a) => a.startsWith("UserKnownHostsFile=")) as string;
     expect(khArg).toMatch(/^UserKnownHostsFile="[^"]+known_hosts"$/);

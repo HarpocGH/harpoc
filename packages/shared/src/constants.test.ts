@@ -537,7 +537,7 @@ describe("MCP stderr caps", () => {
     expect(MAX_MCP_WRAPPER_FAILURE_CHARS).toBe(512);
   });
 
-  it("chain: wrapper-failure line ≤ crash tail ≤ stderr ring — the tail slice is a no-op on the head-anchored marker line", () => {
+  it("chain: wrapper-failure line ≤ crash tail ≤ stderr ring — both are cut from the ring's text, the line the tightest", () => {
     expect(MAX_MCP_WRAPPER_FAILURE_CHARS).toBeLessThanOrEqual(MAX_MCP_CRASH_STDERR_TAIL_CHARS);
     expect(MAX_MCP_CRASH_STDERR_TAIL_CHARS).toBeLessThanOrEqual(MAX_MCP_STDERR_BYTES);
   });

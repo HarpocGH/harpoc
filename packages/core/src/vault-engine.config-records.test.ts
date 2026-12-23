@@ -13,9 +13,10 @@ import {
   liveKeys,
   nonReadAuditCount,
   registerAgents,
+  storeConfigBlob,
   storeOf,
 } from "./__fixtures__/engine-seams.js";
-import { decrypt, encrypt } from "./crypto/aes-gcm.js";
+import { decrypt } from "./crypto/aes-gcm.js";
 import {
   FIXTURE_CERT_PEM,
   FIXTURE_NAME,
@@ -128,23 +129,7 @@ describe("MCP server config", () => {
   });
 
   const writeStoredMcpConfig = async (handle: string, plaintext: string): Promise<void> => {
-    const secretId = await engine.resolveSecretId(handle);
-    const kek = liveKeys(engine)[0] as Uint8Array;
-    const store = storeOf(engine);
-    const enc = encrypt(
-      kek,
-      new Uint8Array(Buffer.from(plaintext, "utf8")),
-      AAD_MCP_SERVER_CONFIG(secretId),
-    );
-    const now = Date.now();
-    store.upsertMcpServer({
-      secret_id: secretId,
-      config_encrypted: enc.ciphertext,
-      config_iv: enc.iv,
-      config_tag: enc.tag,
-      created_at: now,
-      updated_at: now,
-    });
+    storeConfigBlob(engine, "mcp", await engine.resolveSecretId(handle), plaintext);
   };
 
   const rewriteStoredMcpConfig = async (
@@ -403,20 +388,7 @@ describe("connection config", () => {
         AAD_CONNECTION_CONFIG(secretId),
       ),
     ).toString("utf8");
-    const enc = encrypt(
-      kek,
-      new Uint8Array(Buffer.from(transform(plaintext), "utf8")),
-      AAD_CONNECTION_CONFIG(secretId),
-    );
-    const now = Date.now();
-    store.upsertConnectionConfig({
-      secret_id: secretId,
-      config_encrypted: enc.ciphertext,
-      config_iv: enc.iv,
-      config_tag: enc.tag,
-      created_at: now,
-      updated_at: now,
-    });
+    storeConfigBlob(engine, "connection", secretId, transform(plaintext));
   };
 
   it("refuses a connection config the schema refuses before writing, naming the path", async () => {

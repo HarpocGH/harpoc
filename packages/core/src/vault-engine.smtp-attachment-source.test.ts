@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SmtpAction } from "@harpoc/shared";
 import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
+import { gitDirectory } from "./injection/__fixtures__/git-suite.js";
 import { VaultEngine } from "./vault-engine.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -71,13 +72,6 @@ function send(path: string): SmtpAction {
     text: "attached",
     attachments: [{ path }],
   };
-}
-
-function gitDirectory(dir: string): void {
-  mkdirSync(join(dir, "objects"), { recursive: true });
-  mkdirSync(join(dir, "refs"));
-  writeFileSync(join(dir, "HEAD"), "ref: refs/heads/main\n");
-  writeFileSync(join(dir, "config"), "[core]\n");
 }
 
 function failedUseRows(vault: VaultEngine): (Record<string, unknown> | null)[] {

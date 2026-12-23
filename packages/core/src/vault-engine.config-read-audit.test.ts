@@ -5,8 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallerContext, Permission, PrincipalType } from "@harpoc/shared";
 import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import { VaultEngine } from "./vault-engine.js";
-import { makeSecretWith, registerAgents } from "./__fixtures__/engine-seams.js";
-import { expectVaultError } from "@harpoc/test-utils";
+import {
+  makeSecretWith,
+  registerAgents,
+  storeOf,
+  wipeDuring,
+} from "./__fixtures__/engine-seams.js";
+import { agent, internals } from "./__fixtures__/render-suite.js";
+import { expectVaultError, nonReadAuditCount } from "@harpoc/test-utils";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -16,6 +22,8 @@ let tempDir: string;
 let engine: VaultEngine;
 
 const VALUE = new Uint8Array(Buffer.from("lifecycle-secret", "utf8"));
+const CA_PEM = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+const STORE_FAULT = "SQLITE_IOERR: disk I/O error";
 
 beforeEach(async () => {
   tempDir = join(tmpdir(), `harpoc-ve-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -31,10 +39,6 @@ afterEach(async () => {
   await engine.destroy();
   rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
-
-function agent(id: string): CallerContext {
-  return { principal_type: "agent", principal_id: id, interface: "rest" };
-}
 
 function grant(secretId: string, principalId: string, permissions: Permission[]): void {
   registerAgents(engine, principalId);
@@ -252,6 +256,115 @@ describe("a granted configuration read is audited", () => {
         [id, "alice", { config, error: code, interface: "rest" }],
       ]);
       expect(readsFor(id).filter((r) => r.success)).toHaveLength(0);
+    },
+  );
+});
+
+describe("a configuration read that meets a fault or a lock", () => {
+  const HANDLE = "secret://cfg";
+  const GETTERS = [
+    {
+      name: "getInjectionPolicy",
+      config: "injection",
+      load: "getInjectionPolicy" as const,
+      words: "the injection policy read failed unexpectedly",
+      read: (c?: CallerContext): Promise<unknown> => engine.getInjectionPolicy(HANDLE, c),
+      store: () => engine.setInjectionPolicy(HANDLE, { url_allowlist: ["https://a.example/*"] }),
+    },
+    {
+      name: "getMcpServerConfig",
+      config: "mcp_server",
+      load: "getMcpServer" as const,
+      words: "the MCP server config read failed unexpectedly",
+      read: (c?: CallerContext): Promise<unknown> => engine.getMcpServerConfig(HANDLE, c),
+      store: () =>
+        engine.setMcpServerConfig(HANDLE, {
+          server_name: "test-mcp",
+          transport: "http",
+          url: "https://mcp.example/mcp",
+        }),
+    },
+    {
+      name: "getConnectionConfig",
+      config: "connection",
+      load: "getConnectionConfig" as const,
+      words: "the connection config read failed unexpectedly",
+      read: (c?: CallerContext): Promise<unknown> => engine.getConnectionConfig(HANDLE, c),
+      store: () => engine.setConnectionConfig(HANDLE, { http: { ca_pem: CA_PEM } }),
+    },
+  ];
+  const ALICE = agent("alice");
+  const FAULTS = GETTERS.flatMap((getter) => [
+    { ...getter, at: "the grant read", method: "listPoliciesByPrincipal" as const, caller: ALICE },
+    { ...getter, at: "its own store read", method: getter.load, caller: ALICE },
+    {
+      ...getter,
+      at: "its own store read, without a caller",
+      method: getter.load,
+      caller: undefined,
+    },
+  ]);
+
+  let id: string;
+
+  beforeEach(async () => {
+    id = await makeSecretWith(engine, VALUE, "cfg");
+    grant(id, "alice", ["read"]);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each(FAULTS)(
+    "$name: a raw store error at $at leaves as INTERNAL_ERROR in the read's words after one failed row on the secret's id",
+    async ({ config, words, read, method, caller }) => {
+      vi.spyOn(storeOf(engine), method).mockImplementation(() => {
+        throw Object.assign(new Error(STORE_FAULT), { code: "SQLITE_IOERR" });
+      });
+
+      const err = await expectVaultError(() => read(caller), ErrorCode.INTERNAL_ERROR);
+
+      expect(err.message).toBe(words);
+      vi.restoreAllMocks();
+      const rows = engine.queryAudit({ eventType: AuditEventType.SECRET_READ });
+      expect(rows.map((r) => [r.success, r.secret_id, r.principal_id, r.detail])).toEqual([
+        [
+          false,
+          id,
+          caller ? "alice" : null,
+          {
+            handle: HANDLE,
+            config,
+            error: ErrorCode.INTERNAL_ERROR,
+            ...(caller ? { interface: "rest" } : {}),
+          },
+        ],
+      ]);
+    },
+  );
+
+  it.each(
+    GETTERS.flatMap((getter) => [
+      { ...getter, wait: "the handle's resolution", method: "resolveHandle" },
+      { ...getter, wait: "the resolution's return", method: "resolveForConfig" },
+    ]),
+  )(
+    "$name: a lock during $wait answers VAULT_LOCKED and writes no row",
+    async ({ read, store, method }) => {
+      await store();
+      const target =
+        method === "resolveHandle"
+          ? internals<{ secretManager: object }>(engine).secretManager
+          : engine;
+      wipeDuring(target, method, () => engine.lock());
+      const count = nonReadAuditCount(engine);
+
+      await expectVaultError(() => read(ALICE), ErrorCode.VAULT_LOCKED);
+
+      await engine.unlock("password");
+      expect(nonReadAuditCount(engine)).toBe(count + 2);
+      expect(readsFor(id)).toHaveLength(0);
     },
   );
 });

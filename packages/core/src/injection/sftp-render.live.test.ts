@@ -45,7 +45,7 @@ import { hostAddress, startSftpSshServer } from "./__fixtures__/ssh2-sftp-server
 import type { SftpServer, SftpServerOptions } from "./__fixtures__/ssh2-sftp-server.js";
 import { renderEntryDigest } from "./render-entry-digest.js";
 import { resolveJobWrapper } from "./win32-job-wrapper.js";
-import { API, BOT, bytes, KEY, quiet } from "../__fixtures__/render-suite.js";
+import { API, BOT, bytes, KEY, quiet, RESULT } from "../__fixtures__/render-suite.js";
 import { privateKeyNeedles } from "./__fixtures__/private-key-needles.js";
 
 vi.mock("../crypto/argon2.js", async (importOriginal) =>
@@ -68,7 +68,6 @@ const SLOTS = [BOT, API, DB];
 const AGENT = "operator";
 const CALLER: CallerContext = { principal_type: "agent", principal_id: AGENT, interface: "mcp" };
 const RENDER = { type: "sftp", operation: "render", entry: ENTRY } as UseSecretAction;
-const WRITTEN = { type: "sftp_render", status: "written" };
 const ROW_TIMEOUT_MS = 60_000;
 const TEMPLATE = [
   "# app.env, rendered by harpoc",
@@ -408,7 +407,7 @@ describe.skipIf(SSH === null || HOST === null)(
           }
         }
 
-        expect(result).toStrictEqual(WRITTEN);
+        expect(result).toStrictEqual(RESULT);
         expect(readFileSync(rendered()).equals(content())).toBe(true);
         expect(server.permissions(REMOTE_PATH)).toBe(0o600);
         expect(readdirSync(appDir())).toStrictEqual(["app.env"]);
@@ -430,7 +429,7 @@ describe.skipIf(SSH === null || HOST === null)(
         const server = await start();
         await arrange(server);
 
-        await expect(engine.useSecret(KEY, RENDER, CALLER)).resolves.toStrictEqual(WRITTEN);
+        await expect(engine.useSecret(KEY, RENDER, CALLER)).resolves.toStrictEqual(RESULT);
 
         expect(statSync(rendered()).mode & 0o777).toBe(0o600);
       },
@@ -572,7 +571,7 @@ describe.skipIf(SSH === null || HOST === null)(
         const server = await start();
         await arrange(server);
 
-        await expect(engine.useSecret(KEY, RENDER, CALLER)).resolves.toStrictEqual(WRITTEN);
+        await expect(engine.useSecret(KEY, RENDER, CALLER)).resolves.toStrictEqual(RESULT);
 
         expect(isRenderTempName(stale, "app.env")).toBe(true);
         expect(Object.keys(kept).map((name) => isRenderTempName(name, "app.env"))).toStrictEqual([
@@ -631,7 +630,7 @@ describe.skipIf(SSH === null || HOST === null)(
         const server = await start({ stderr: "Host key verification failed.\r\n" });
         await arrange(server);
 
-        await expect(engine.useSecret(KEY, RENDER, CALLER)).resolves.toStrictEqual(WRITTEN);
+        await expect(engine.useSecret(KEY, RENDER, CALLER)).resolves.toStrictEqual(RESULT);
 
         expect(useRows()[0]?.detail).toStrictEqual(keyRow(server, { written: "yes", ...SPAWN }));
         expect(readFileSync(rendered()).equals(content())).toBe(true);
@@ -744,7 +743,7 @@ describe.skipIf(SSH === null || HOST === null)(
         const first = quiet(engine.useSecret(KEY, RENDER, CALLER));
         await Promise.race([held.reached, first]);
         await second.rotateSecret(API, bytes(secondApi));
-        await expect(second.useSecret(KEY, RENDER, CALLER)).resolves.toStrictEqual(WRITTEN);
+        await expect(second.useSecret(KEY, RENDER, CALLER)).resolves.toStrictEqual(RESULT);
         held.release();
         await expectVaultError(() => first, ErrorCode.RENDER_FAILED);
 
@@ -788,7 +787,7 @@ describe.skipIf(SSH === null || HOST === null)(
         expect(isRenderTempName(left[0] as string, "app.env")).toBe(true);
         expect(server.permissions(`/srv/app/${left[0] as string}`)).toBe(0o600);
 
-        await expect(engine.useSecret(KEY, RENDER, CALLER)).resolves.toStrictEqual(WRITTEN);
+        await expect(engine.useSecret(KEY, RENDER, CALLER)).resolves.toStrictEqual(RESULT);
         expect(readdirSync(appDir())).toStrictEqual(["app.env"]);
       },
       ROW_TIMEOUT_MS,

@@ -945,6 +945,23 @@ describe("startMcpHttpServer — a refused bind and a failed listener", () => {
     expect(engine.auditServerStart).toHaveBeenCalledTimes(0);
   });
 
+  it("a server closed before it listens is INVALID_INPUT naming the address (unknown error), no details, and writes no start row", async () => {
+    listen.mockImplementationOnce(function (this: Server) {
+      return this.close();
+    });
+    const engine = mockEngine();
+
+    const err = await expectVaultError(
+      () => startMcpHttpServer({ engine, port: 4100 }),
+      ErrorCode.INVALID_INPUT,
+    );
+    expect(err.message).toBe(
+      "MCP Streamable HTTP: cannot listen on 127.0.0.1:4100 (unknown error)",
+    );
+    expect(err.details).toBeUndefined();
+    expect(engine.auditServerStart).toHaveBeenCalledTimes(0);
+  });
+
   it("a bind refused with no errno is INVALID_INPUT naming the address (unknown error), never node's text, no details, and writes no start row", async () => {
     failNextBind(new Error("listen failed"));
     const engine = mockEngine();

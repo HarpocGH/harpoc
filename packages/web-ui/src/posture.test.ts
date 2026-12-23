@@ -61,4 +61,9 @@ describe("web-ui posture", () => {
       expect(/https?:\/\/(?!(?:127\.0\.0\.1|localhost)(?![\w.-]))/i.test(text), file).toBe(false);
     }
   });
+
+  it("names toISOString in time.ts and permissions.tsx alone (a page formats a time through timeText)", () => {
+    const named = sources.filter((file) => readFileSync(file, "utf-8").includes("toISOString"));
+    expect(named.sort()).toEqual([join(SRC, "pages", "permissions.tsx"), join(SRC, "time.ts")]);
+  });
 });

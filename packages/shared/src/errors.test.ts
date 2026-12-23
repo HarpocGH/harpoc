@@ -1032,6 +1032,15 @@ describe("factory methods", () => {
     expect(err.message).toContain("125");
   });
 
+  it("sftpOperationFailed() and dockerOperationFailed() name an exit code that is not known unknown", () => {
+    expect(VaultError.sftpOperationFailed(null).message).toBe(
+      "SFTP operation failed (exit code unknown)",
+    );
+    expect(VaultError.dockerOperationFailed(null).message).toBe(
+      "Docker operation failed (exit code unknown)",
+    );
+  });
+
   it("agentNotFound() names the agent and the register fix", () => {
     const err = VaultError.agentNotFound("claude-code");
     expect(err.code).toBe(ErrorCode.AGENT_NOT_FOUND);
@@ -1097,6 +1106,16 @@ describe("factory methods", () => {
     expect(err.message).toBe(
       "Placeholder refused for https://api.telegram.org: the secret is not enabled for this position in the path (harpoc secret allow --proxy-path [prefix])",
     );
+  });
+
+  it("proxyPathOnlyDenied() names the origin and the remedy that lifts the path opt-in, nothing else", () => {
+    const err = VaultError.proxyPathOnlyDenied("https://api.telegram.org");
+    expect(err.code).toBe(ErrorCode.PROXY_PLACEHOLDER_DENIED);
+    expect(err.statusCode).toBe(403);
+    expect(err.message).toBe(
+      "Placeholder refused for https://api.telegram.org: the secret is enabled for a position in the path alone (harpoc secret allow --no-proxy-path lifts it)",
+    );
+    expect(err.details).toBeUndefined();
   });
 
   it("proxyMultiplePlaceholders() names the origin and the one-placeholder rule", () => {

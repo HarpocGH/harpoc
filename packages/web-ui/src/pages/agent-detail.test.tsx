@@ -54,6 +54,15 @@ describe("AgentDetailPage", () => {
     expect(screen.getByText("use")).toBeTruthy();
   });
 
+  it("shows a grant's expiry that no Date holds as its number", async () => {
+    const listAgentPolicies = vi
+      .fn()
+      .mockResolvedValue([policy({ expires_at: 8_640_000_000_000_001 })]);
+    render(<AgentDetailPage api={api({ listAgentPolicies })} name="ci-bot" />);
+    await waitFor(() => expect(screen.getByText("8640000000000001")).toBeTruthy());
+    expect(href('a[href^="#/permissions"]')).toBe("#/permissions?secret=myproj%2Ftest-key");
+  });
+
   it("lists the agent's tokens, scoped to this agent and including its dead ones", async () => {
     const listTokens = vi.fn().mockResolvedValue([token()]);
     render(<AgentDetailPage api={api({ listTokens })} name="ci-bot" />);

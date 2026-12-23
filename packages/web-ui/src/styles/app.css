@@ -325,6 +325,7 @@ button:disabled:hover {
   nav.rail {
     width: 100%;
     flex-direction: row;
+    flex-wrap: wrap;
     border-right: none;
     border-bottom: 1px solid var(--hairline);
   }

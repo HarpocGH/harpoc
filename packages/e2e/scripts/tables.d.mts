@@ -67,6 +67,8 @@ export declare function keyOf(r: Partial<EvidenceRecord>): string;
 export declare function rowKeyOf(r: Partial<EvidenceRecord>): string;
 export declare const REQUIRED_FIELDS: readonly string[];
 export declare function readJsonl(path: string): EvidenceRecord[];
+export declare const UNKNOWN_COMMIT: string;
+export declare function uncleanReasons(r: { commit?: unknown; dirty?: unknown }): string[];
 export declare function classify(records: EvidenceRecord[]): Classification;
 export declare function checkGates(
   records: EvidenceRecord[],

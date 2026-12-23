@@ -44,6 +44,9 @@ const SECRET = "sk-live-abc123!";
 const ALPHA_SECRET = "alpha-one";
 const BETA_SECRET = "beta-two";
 const UNICODE_ESCAPE_CREDENTIAL = "\\u0041";
+const LINED_FIRST = "record-line-one-Zq7";
+const LINED_LAST = "record-line-two-k3y";
+const LINED_SECRET = `${LINED_FIRST}\r\n${LINED_LAST}\r\n`;
 
 describe("serializeError", () => {
   it("exposes the non-enumerable message and stack", () => {
@@ -150,6 +153,28 @@ describe("redactForRecord (the record-time marker behind EvidenceRecord.calls)",
     expectAbsent(out, BETA_SECRET);
     expect(out).toBe(`${RECORD_REDACTION} ${RECORD_REDACTION}`);
     expect(redactForRecord("clean", secret)).toBe("clean");
+  });
+
+  it("replaces a credential with a line end in the spellings a writer makes of its line ends, and without its final one", () => {
+    const text = [
+      `text mode ${LINED_FIRST}\r\r\n${LINED_LAST}\r\r\n`,
+      `line end LF ${LINED_FIRST}\n${LINED_LAST}\n`,
+      `stripped ${LINED_FIRST}\r\n${LINED_LAST}`,
+      `stripped, base64 ${Buffer.from(`${LINED_FIRST}\r\n${LINED_LAST}`).toString("base64")}`,
+      "end",
+    ].join("|");
+    const out = redactForRecord(text, LINED_SECRET);
+    expectAbsent(out, LINED_FIRST);
+    expectAbsent(out, LINED_LAST);
+    expect(out).toBe(
+      [
+        `text mode ${RECORD_REDACTION}`,
+        `line end LF ${RECORD_REDACTION}`,
+        `stripped ${RECORD_REDACTION}`,
+        `stripped, base64 ${RECORD_REDACTION}`,
+        "end",
+      ].join("|"),
+    );
   });
 });
 

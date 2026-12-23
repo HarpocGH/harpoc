@@ -13,7 +13,7 @@ import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
 import { expectVaultError, gitEnv } from "@harpoc/test-utils";
-import { HEAD_REF } from "./__fixtures__/git-suite.js";
+import { gitDirectoryAt, HEAD_REF, NO_PATHS } from "./__fixtures__/git-suite.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import type { LocalPathInput } from "./local-path.js";
@@ -47,12 +47,6 @@ function file(path: string, content = ""): void {
   writeFileSync(path, content);
 }
 
-function shape(dir: string): void {
-  mkdirSync(join(dir, "objects"), { recursive: true });
-  mkdirSync(join(dir, "refs"));
-  writeFileSync(join(dir, "HEAD"), HEAD_REF);
-}
-
 function link(target: string, path: string): void {
   symlinkSync(target, path, WIN32 ? "junction" : "dir");
 }
@@ -60,13 +54,13 @@ function link(target: string, path: string): void {
 beforeAll(() => {
   root = realpathSync.native(mkdtempSync(join(tmpdir(), "harpoc-local-path-git-")));
   listed = at("listed");
-  shape(at("listed", "wt", ".git"));
+  gitDirectoryAt(at("listed", "wt", ".git"));
   file(at("listed", "wt", ".git", "config"), "[core]\n");
   file(at("listed", "wt", "report.pdf"), "report");
-  shape(at("listed", "wt-shaped", ".git"));
-  shape(at("listed", "wt-shaped"));
+  gitDirectoryAt(at("listed", "wt-shaped", ".git"));
+  gitDirectoryAt(at("listed", "wt-shaped"));
   file(at("listed", "wt-shaped", "report.pdf"), "report");
-  shape(at("listed", "bare.git"));
+  gitDirectoryAt(at("listed", "bare.git"));
   file(at("listed", "bare.git", "config"), "[core]\n");
   mkdirSync(at("listed", "bare.git", "hooks"));
   file(at("listed", "linked", "HEAD"), HEAD_REF);
@@ -74,10 +68,10 @@ beforeAll(() => {
   file(at("outside", "report.pdf"), "report");
   file(at("odd", ".git", "projects", "report.pdf"), "report");
   file(at("upper", ".GIT", "f"), "f");
-  shape(at("bare-listed.git"));
+  gitDirectoryAt(at("bare-listed.git"));
   file(at("bare-listed.git", "config"), "[core]\n");
   file(at("bare-listed.git", "info", "exclude"));
-  shape(at("home"));
+  gitDirectoryAt(at("home"));
   file(at("home", "reports", "report.pdf"), "report");
   file(at("plain", "report.pdf"), "report");
   mkdirSync(at("dotgit-parent"));
@@ -287,7 +281,7 @@ describe("judgeLocalPath: a path inside a git directory is answered as one in no
     await expect(
       judgeLocalPath({
         ...judged(at("listed", "to-bare", "config")),
-        daemon: { protectedDirs: [], protectedFiles: [] },
+        daemon: NO_PATHS,
       }),
     ).resolves.toEqual(NOT_ALLOWED);
   });

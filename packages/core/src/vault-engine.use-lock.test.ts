@@ -7,7 +7,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock, MockInstance } from "vitest";
-import type { CallerContext, OAuthProviderConfig, UseSecretAction } from "@harpoc/shared";
+import type {
+  CallerContext,
+  McpServerConfigInput,
+  OAuthProviderConfig,
+  UseSecretAction,
+} from "@harpoc/shared";
 import {
   agentSocketCaller,
   AuditEventType,
@@ -29,6 +34,7 @@ import {
   retainDecryptedValues,
   seedLiveStdioEntry,
   storeOf,
+  wipeDuring,
 } from "./__fixtures__/engine-seams.js";
 import { nameIndex } from "./__fixtures__/name-index-stub.js";
 import { readRow, useOAuthEngine } from "./__fixtures__/oauth-engine.js";
@@ -95,6 +101,11 @@ const REFRESH_TOKEN = "S3CRET-TOKEN-refresh";
 const CLIENT_SECRET = "S3CRET-TOKEN-operator";
 const RENEWED = "S3CRET-TOKEN-renewed";
 const MCP = "secret://mcp";
+const MCP_CONFIG: McpServerConfigInput = {
+  server_name: "test-mcp",
+  transport: "http",
+  url: "https://mcp.example/mcp",
+};
 const CA_PEM = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
 /** Under MCP_INIT_TIMEOUT_MS: a child the wipe leaves in its handshake ends only at that bound. */
 const GONE_TIMEOUT_MS = 10_000;
@@ -114,25 +125,23 @@ interface EngineInternals {
 
 type Wipe = () => Promise<void>;
 
-/** `name` on `target` wrapped: the awaited call goes through, then `wipe` lands before its caller resumes. */
-function wipeDuring(target: object, name: string, wipe: Wipe): void {
-  const methods = target as Record<string, (...args: unknown[]) => Promise<unknown>>;
-  const original = (methods[name] as (...args: unknown[]) => Promise<unknown>).bind(target);
-  vi.spyOn(methods, name).mockImplementation(async (...args: unknown[]) => {
-    const answer = await original(...args);
-    await wipe();
-    return answer;
-  });
-}
-
 describe("a call acts under the state it began with", () => {
   let tempDir: string;
   let engine: VaultEngine;
   let secretId: string;
 
   const at = (): EngineInternals => internalsOf<EngineInternals>(engine);
-  /** The call logger's writes a check tries after the wipe of its row's `WAITS` entry. */
-  let checkRowTries: MockInstance | undefined;
+  /** The writes the call's own logger is asked for after the wipe of a `WAITS` entry that counts them. */
+  let rowTries: MockInstance | undefined;
+  const thenCountTries = (wipe: Wipe): Wipe => {
+    rowTries = undefined;
+    const logger = at().auditLogger;
+    return async () => {
+      await wipe();
+      rowTries = vi.spyOn(logger, "log");
+    };
+  };
+  const tries = (): number => rowTries?.mock.calls.length ?? -1;
 
   const WIPES = [
     { wipe: "lock()", run: (): Promise<void> => engine.lock(), lockRows: 1 },
@@ -213,7 +222,14 @@ describe("a call acts under the state it began with", () => {
     }
   });
 
-  const WAITS = [
+  const WAITS: {
+    path: string;
+    wait: string;
+    arrange: (wipe: Wipe) => Promise<void>;
+    call: () => Promise<unknown>;
+    rows: number;
+    tries?: () => number;
+  }[] = [
     {
       path: "a use",
       wait: "the handle's resolution",
@@ -276,17 +292,45 @@ describe("a call acts under the state it began with", () => {
     {
       path: "a check",
       wait: "its judgement's return",
-      arrange: async (wipe: Wipe) => {
-        checkRowTries = undefined;
-        const logger = at().auditLogger;
-        wipeDuring(engine, "judgeProxyRequest", async () => {
-          await wipe();
-          checkRowTries = vi.spyOn(logger, "log");
-        });
-      },
+      arrange: async (wipe: Wipe) => wipeDuring(engine, "judgeProxyRequest", thenCountTries(wipe)),
       call: () => engine.checkForProxy(HANDLE, PROXY_CALLER, TARGET),
       rows: 0,
-      tries: () => checkRowTries?.mock.calls.length ?? 0,
+      tries,
+    },
+    ...[
+      { path: "a use", call: () => use(UNKNOWN) },
+      { path: "a proxied resolve", call: () => proxy(UNKNOWN) },
+      { path: "a check", call: () => engine.checkForProxy(UNKNOWN, PROXY_CALLER, TARGET) },
+      { path: "a config read", call: () => engine.getInjectionPolicy(UNKNOWN, ALICE) },
+    ].map(({ path, call }) => ({
+      path,
+      wait: "a handle's resolution that finds none",
+      arrange: async (wipe: Wipe) =>
+        wipeDuring(at().secretManager, "findByHandle", thenCountTries(wipe)),
+      call,
+      rows: 0,
+      tries,
+    })),
+    {
+      path: "a config read",
+      wait: "concealHandleError",
+      arrange: async (wipe: Wipe) => wipeDuring(engine, "concealHandleError", wipe),
+      call: () => engine.getInjectionPolicy(UNKNOWN, ALICE),
+      rows: 1,
+    },
+    {
+      path: "an MCP server config's write over a stored one",
+      wait: "the handle's resolution",
+      arrange: async (wipe: Wipe) => {
+        await engine.setMcpServerConfig(HANDLE, MCP_CONFIG);
+        engine.grantPolicy(
+          { secretId, principalType: "agent", principalId: "alice", permissions: ["rotate"] },
+          "test-admin",
+        );
+        wipeDuring(at().secretManager, "resolveHandle", wipe);
+      },
+      call: () => engine.setMcpServerConfig(HANDLE, MCP_CONFIG, ALICE),
+      rows: 0,
     },
     {
       path: "a signature",
@@ -893,7 +937,7 @@ describe("a call acts under the state it began with", () => {
       const values = retainDecryptedValues(engine);
       wipeDuring(at().secretManager, "getSecretValue", async () => sealExpired());
       const lease = vi.spyOn(
-        engine as unknown as { openProxyLease: () => unknown },
+        internalsOf<{ openProxyLease: () => unknown }>(engine),
         "openProxyLease",
       );
 
@@ -1132,7 +1176,7 @@ describe("a call acts under the state it began with", () => {
       async function ticks(count: number): Promise<void> {
         for (let i = 0; i < count; i++) {
           vi.setSystemTime(Date.now() + SESSION_CLEANUP_INTERVAL_MS);
-          await (engine as unknown as { sessionMonitorTick(): Promise<void> }).sessionMonitorTick();
+          await internalsOf<{ sessionMonitorTick(): Promise<void> }>(engine).sessionMonitorTick();
         }
       }
 
@@ -1158,7 +1202,7 @@ describe("a call acts under the state it began with", () => {
       });
 
       it("a use held past the engine's own copy, whose own slide fails, beside a file another process keeps live is not cut", async () => {
-        const manager = (engine as unknown as { sessionManager: SessionManager }).sessionManager;
+        const manager = internalsOf<{ sessionManager: SessionManager }>(engine).sessionManager;
         vi.spyOn(manager, "extendSession").mockRejectedValue(
           VaultError.sessionFileError("Failed to write session: EPERM"),
         );
@@ -1505,7 +1549,7 @@ describe("an OAuth use under a wipe", () => {
   /** The engine's HTTP injector replaced: records the token each use hands it. */
   function stubHttpInjector(): string[] {
     const handed: string[] = [];
-    (ctx.engine as unknown as EngineInternals).httpInjector = {
+    internalsOf<EngineInternals>(ctx.engine).httpInjector = {
       executeWithSecret: (...args: unknown[]) => {
         handed.push(Buffer.from(args[1] as Uint8Array).toString("utf8"));
         return Promise.resolve({ type: "http", status: 200 });
@@ -1573,7 +1617,7 @@ describe("an OAuth use under a wipe", () => {
     {
       wipe: "sealExpired()",
       run: (): Promise<void> => {
-        (ctx.engine as unknown as EngineInternals).sealExpired();
+        internalsOf<EngineInternals>(ctx.engine).sealExpired();
         return Promise.resolve();
       },
     },

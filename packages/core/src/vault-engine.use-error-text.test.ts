@@ -24,8 +24,6 @@ import type {
   UseSecretAction,
 } from "@harpoc/shared";
 import {
-  AAD_CONNECTION_CONFIG,
-  AAD_MCP_SERVER_CONFIG,
   ErrorCode,
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENT_TOTAL_BYTES,
@@ -36,18 +34,18 @@ import {
 } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import {
-  liveKeys,
   registryOf,
   retainDecryptedValues,
-  storeOf,
+  storeConfigBlob,
   useOutcomes,
 } from "./__fixtures__/engine-seams.js";
+import { internals as internalsOf } from "./__fixtures__/render-suite.js";
 import type { AuditLogger } from "./audit/audit-logger.js";
-import { encrypt } from "./crypto/aes-gcm.js";
 import {
   MockAdapter,
   MockCommandAdapter,
 } from "./injection/__fixtures__/database-injector-doubles.js";
+import { OK_STEP } from "./injection/__fixtures__/git-suite.js";
 import { resolveSupportedGit } from "./injection/__fixtures__/supported-git.js";
 import { TEST_SERVER } from "./injection/__fixtures__/mcp-downstream.js";
 import { DatabaseInjector } from "./injection/database-injector.js";
@@ -169,10 +167,10 @@ async function storeSecret(name: string, value: string): Promise<string> {
 }
 
 function installPostgresAdapter(adapter: DbEngineAdapter): void {
-  const internals = engine as unknown as {
+  const internals = internalsOf<{
     auditLogger: AuditLogger;
     databaseInjector: DatabaseInjector;
-  };
+  }>(engine);
   internals.databaseInjector = new DatabaseInjector(internals.auditLogger, {
     postgresql: adapter,
   });
@@ -297,25 +295,6 @@ describe("the choke point writes a recorded error from the action as copied at t
   });
 });
 
-/** A stored configuration of `kind` holding `plaintext`, written past the engine's admin path (test seam — private fields). */
-function storeConfigBlob(kind: "mcp" | "connection", secretId: string, plaintext: string): void {
-  const kek = liveKeys(engine)[0] as Uint8Array;
-  const store = storeOf(engine);
-  const aad = kind === "mcp" ? AAD_MCP_SERVER_CONFIG(secretId) : AAD_CONNECTION_CONFIG(secretId);
-  const enc = encrypt(kek, new Uint8Array(Buffer.from(plaintext, "utf8")), aad);
-  const now = Date.now();
-  const row = {
-    secret_id: secretId,
-    config_encrypted: enc.ciphertext,
-    config_iv: enc.iv,
-    config_tag: enc.tag,
-    created_at: now,
-    updated_at: now,
-  };
-  if (kind === "mcp") store.upsertMcpServer(row);
-  else store.upsertConnectionConfig(row);
-}
-
 function httpAction(url: string, extra: Record<string, unknown> = {}): HttpAction {
   return {
     type: "http",
@@ -372,6 +351,7 @@ describe("the engine's own sites after the decrypt", () => {
     const handle = await storeSecret("srv", WORD_SERVER);
     const secretId = await engine.resolveSecretId(handle);
     storeConfigBlob(
+      engine,
       "mcp",
       secretId,
       JSON.stringify({ server_name: 5, transport: "http", url: "https://x.example/mcp" }),
@@ -390,7 +370,7 @@ describe("the engine's own sites after the decrypt", () => {
   it("a stored MCP server config that is not JSON: the words as they stand", async () => {
     const handle = await storeSecret("srv", WORD_SERVER);
     const secretId = await engine.resolveSecretId(handle);
-    storeConfigBlob("mcp", secretId, "not json");
+    storeConfigBlob(engine, "mcp", secretId, "not json");
 
     const err = await expectVaultError(
       () => engine.useSecret(handle, { type: "mcp", server: "github-mcp", tool: "echo" }),
@@ -406,7 +386,7 @@ describe("the engine's own sites after the decrypt", () => {
     const handle = await storeSecret("conn", PAIR_SE);
     const secretId = await engine.resolveSecretId(handle);
     await engine.setInjectionPolicy(handle, { url_allowlist: ["https://api.example.com/*"] });
-    storeConfigBlob("connection", secretId, JSON.stringify({ database: { tls_mode: 5 } }));
+    storeConfigBlob(engine, "connection", secretId, JSON.stringify({ database: { tls_mode: 5 } }));
 
     const err = await expectVaultError(
       () => engine.useSecret(handle, httpAction("https://api.example.com/x")),
@@ -421,7 +401,7 @@ describe("the engine's own sites after the decrypt", () => {
     const handle = await storeSecret("conn", WORD_CONFIG);
     const secretId = await engine.resolveSecretId(handle);
     await engine.setInjectionPolicy(handle, { url_allowlist: ["https://api.example.com/*"] });
-    storeConfigBlob("connection", secretId, "not json");
+    storeConfigBlob(engine, "connection", secretId, "not json");
 
     const err = await expectVaultError(
       () => engine.useSecret(handle, httpAction("https://api.example.com/x")),
@@ -436,7 +416,7 @@ describe("the engine's own sites after the decrypt", () => {
   it("a raw throw of an injector: the fixed words as they stand", async () => {
     const handle = await storeSecret("raw", WORD_CONTEXT);
     await engine.setInjectionPolicy(handle, { url_allowlist: ["https://api.example.com/*"] });
-    (engine as unknown as { httpInjector: unknown }).httpInjector = {
+    internalsOf<{ httpInjector: unknown }>(engine).httpInjector = {
       executeWithSecret: () => Promise.reject(new Error("the injector broke")),
     };
 
@@ -450,7 +430,7 @@ describe("the engine's own sites after the decrypt", () => {
 
   it("an attachment the smtp context cannot read: the fixed words as they stand", async () => {
     const handle = await storeSecret("mail", WORD_ATTACHMENT);
-    (engine as unknown as { smtpInjector: unknown }).smtpInjector = {
+    internalsOf<{ smtpInjector: unknown }>(engine).smtpInjector = {
       run: () => Promise.reject(Object.assign(new Error("ENOENT: injected"), { code: "ENOENT" })),
     };
     const action = {
@@ -568,17 +548,7 @@ function msysText(): string {
 }
 
 function spawned(over: Partial<SpawnCapturedResult> = {}): SpawnCapturedResult {
-  return {
-    exit_code: 0,
-    stdout: "",
-    stderr: "",
-    timed_out: false,
-    truncated: false,
-    signal: null,
-    spawn_failed: false,
-    redacted: false,
-    ...over,
-  };
+  return { ...OK_STEP, ...over };
 }
 
 async function refusedText(handle: string, action: unknown, code: ErrorCode): Promise<string> {
@@ -1828,10 +1798,10 @@ async function databaseText(
 }
 
 function installRedisAdapter(adapter: DbCommandAdapter): void {
-  const internals = engine as unknown as {
+  const internals = internalsOf<{
     auditLogger: AuditLogger;
     databaseInjector: DatabaseInjector;
-  };
+  }>(engine);
   internals.databaseInjector = new DatabaseInjector(internals.auditLogger, {}, { redis: adapter });
 }
 
@@ -2479,7 +2449,7 @@ describe("the smtp context's sites", () => {
   }
 
   function installSmtpStat(stat: NonNullable<SmtpInjectorDeps["stat"]>): void {
-    (engine as unknown as { smtpInjector: SmtpInjector }).smtpInjector = new SmtpInjector({ stat });
+    internalsOf<{ smtpInjector: SmtpInjector }>(engine).smtpInjector = new SmtpInjector({ stat });
   }
 
   /** `count` attachments in the work directory, each a file of one byte. */

@@ -157,6 +157,7 @@ const PRIVATE_NAMES = {
     "openUse",
     "sealUse",
     "auditUse",
+    "auditedLoad",
     "loadInjectionPolicy",
     "loadMcpServerConfig",
     "mcpLaunchChanged",

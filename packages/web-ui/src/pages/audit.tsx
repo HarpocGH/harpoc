@@ -2,6 +2,7 @@ import type { AuditEventType, PrincipalType } from "@harpoc/shared";
 import { useState } from "preact/hooks";
 import type { ApiClient, AuditVerifyReport } from "../api/client";
 import { useAsync } from "../hooks";
+import { timeText } from "../time";
 
 const PRINCIPAL_TYPES: PrincipalType[] = ["agent", "tool", "project", "user"];
 
@@ -162,7 +163,7 @@ export function AuditPage({ api }: { api: ApiClient }) {
           <tbody>
             {events.data.map((e) => (
               <tr key={e.id}>
-                <td>{new Date(e.timestamp).toISOString()}</td>
+                <td>{timeText(e.timestamp)}</td>
                 <td>{e.event_type}</td>
                 <td>{e.principal_id ?? "-"}</td>
                 <td>{e.ip_address ?? "-"}</td>

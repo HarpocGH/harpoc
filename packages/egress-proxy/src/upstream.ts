@@ -224,7 +224,10 @@ export function mapLocation(value: string, target: ParsedTarget): string {
  * change the body's length, so node frames the body itself), and `Location`
  * mapped back into the client's form — redacted before the mapping (whose URL
  * parser may re-encode a value) and again after it (whatever the resolution
- * against `target` composed).
+ * against `target` composed). Several lines of one field are redacted once
+ * more over their join with `, `, as a client reads them: a needle that holds
+ * `, ` can lie across two lines, neither of which holds it. Where that pass
+ * finds one the field leaves as the one redacted line, else as its lines.
  */
 export function relayResponseHeaders(
   headers: Record<string, string | string[] | undefined>,
@@ -247,7 +250,16 @@ export function relayResponseHeaders(
     const relayed = (Array.isArray(value) ? value : [value]).map((entry) =>
       name === "location" ? redact(mapLocation(redact(entry), target)) : redact(entry),
     );
-    out[name] = Array.isArray(value) ? relayed : (relayed[0] as string);
+    const joined =
+      needles !== null && relayed.length > 1
+        ? redactText(relayed.join(", "), needles, "latin1")
+        : undefined;
+    if (joined?.changed === true) {
+      changed = true;
+      out[name] = joined.text;
+    } else {
+      out[name] = Array.isArray(value) ? relayed : (relayed[0] as string);
+    }
   }
   return { headers: out, changed };
 }

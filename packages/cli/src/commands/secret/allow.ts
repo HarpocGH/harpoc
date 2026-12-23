@@ -228,6 +228,12 @@ function assertLocalDirs(dirs: string[] | undefined): void {
   }
 }
 
+function refuseFlagValues(flag: string, values: string[] | undefined, noun: string): void {
+  if (values?.some((value) => value.startsWith("-"))) {
+    throw VaultError.invalidInput(`${flag}: a flag, not ${noun}`);
+  }
+}
+
 function assertResponseHeaders(names: string[] | undefined): void {
   if (names?.some((name) => name.startsWith("-"))) {
     throw VaultError.invalidInput("--response-header: a flag, not a header name");
@@ -303,6 +309,15 @@ function noteProxyWithoutUrl(handle: string, options: AllowOptions, policy: Inje
   if (options.proxy === true && policy.url_allowlist.length === 0) {
     console.error(
       `Note: ${handle} is open to the egress proxy but allowlists no URL — the proxy brokers it to no origin until --url <pattern> adds one.`,
+    );
+  }
+}
+
+/** A path position alone brokers nothing: the engine asks the `proxy` opt-in before it. */
+function notePathPositionWithoutProxy(handle: string, policy: InjectionPolicy): void {
+  if (policy.proxy_path_prefix !== null && !policy.proxy) {
+    console.error(
+      `Note: ${handle} names a path position but is not open to the egress proxy — the proxy brokers it nowhere until --proxy opts it in.`,
     );
   }
 }
@@ -388,7 +403,7 @@ export function registerSecretAllowCommand(secret: Command): void {
     .option("--no-imap-read-only", "Remove a stored IMAP read-only requirement")
     .option(
       "--strict-tree-exit",
-      "Require that nothing a process-mediated child started outlives the call (process/git/ssh/sftp/docker and stdio MCP downstreams): Windows runs the child inside the vault's kill-on-close job in strict mode and refuses the use fail-closed where the wrapper is unavailable; POSIX kills the child's process group after it exits",
+      "Require that nothing a process-mediated child started outlives the call (process/git/ssh/sftp/docker and stdio MCP downstreams): Windows runs the child inside the vault's kill-on-close job in strict mode and refuses the use fail-closed where the wrapper is unavailable; POSIX kills the child's process group after it exits, which a descendant that called setsid and what sudo, doas or su runs under another account escape",
     )
     .option("--no-strict-tree-exit", "Remove a stored strict-tree-exit requirement")
     .option(
@@ -408,7 +423,7 @@ export function registerSecretAllowCommand(secret: Command): void {
     )
     .option(
       "--proxy-path [prefix]",
-      "Let the egress proxy write this secret into a URL path segment that reads <prefix>harpoc:<name> (bot for Telegram); without a prefix the segment is the placeholder alone",
+      "Let the egress proxy write this secret into a URL path segment that reads <prefix>harpoc:<name> (bot for Telegram) and in no other position; without a prefix the segment is the placeholder alone",
     )
     .option("--no-proxy-path", "Remove a stored path-position opt-in")
     .option(
@@ -458,6 +473,9 @@ export function registerSecretAllowCommand(secret: Command): void {
       const vaultDir = resolveVaultDir(cmd.optsWithGlobals().vaultDir);
       try {
         assertLocalDirs(options.localDir);
+        refuseFlagValues("--command", options.command, "a command");
+        refuseFlagValues("--url", options.url, "a URL pattern");
+        refuseFlagValues("--host", options.host, "a host");
         assertResponseHeaders(options.responseHeader);
         assertBootstrapFlags(options);
         assertProxyFieldFlags(options);
@@ -479,6 +497,7 @@ export function registerSecretAllowCommand(secret: Command): void {
               acknowledge_interpreters: options.acknowledgeInterpreter === true,
             });
             noteProxyWithoutUrl(handle, options, merged);
+            notePathPositionWithoutProxy(handle, merged);
             noteSshAgentSocketWithoutHost(handle, options, merged, connection);
             printSuccess(`Injection policy updated (${handle})`);
           });
@@ -529,6 +548,7 @@ export function registerSecretAllowCommand(secret: Command): void {
             resolved?.caller,
           );
           noteProxyWithoutUrl(handle, options, merged);
+          notePathPositionWithoutProxy(handle, merged);
           noteSshAgentSocketWithoutHost(handle, options, merged, connection);
           printSuccess(`Injection policy updated (${handle})`);
         } finally {

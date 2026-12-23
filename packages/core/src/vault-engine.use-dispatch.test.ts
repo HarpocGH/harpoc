@@ -13,6 +13,7 @@ import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import { forceNetworkIsolationUnavailableForTests } from "./injection/network-isolation.js";
 import { registryOf, sealAtNextCall } from "./__fixtures__/engine-seams.js";
+import { internals } from "./__fixtures__/render-suite.js";
 import { isAlive } from "./injection/__fixtures__/spawn-children.js";
 import { mcpTestServer } from "./injection/__fixtures__/mcp-downstream.js";
 
@@ -571,7 +572,7 @@ describe("useSecret (MCP proxy)", () => {
     session.expires_at = Date.now() - 1;
     writeFileSync(sessionPath, JSON.stringify(session));
 
-    await (engine as unknown as { sessionMonitorTick(): Promise<void> }).sessionMonitorTick();
+    await internals<{ sessionMonitorTick(): Promise<void> }>(engine).sessionMonitorTick();
 
     expect(engine.getState()).toBe(VaultState.SEALED);
     await vi.waitFor(() => expect(isAlive(pid)).toBe(false));

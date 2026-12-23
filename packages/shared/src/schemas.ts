@@ -1366,8 +1366,9 @@ export const injectionPolicyInputSchema = z.strictObject({
  * on the whole tree, and a host without the wrapper refuses the use
  * fail-closed (`STRICT_TREE_EXIT_UNAVAILABLE`); POSIX kills the child's
  * process group after its own exit (a descendant that called `setsid`
- * escapes, as on the timeout path). Request-mediated actions spawn no child
- * and are unaffected.
+ * escapes, and so does what an acknowledged `sudo`, `doas` or `su` runs
+ * under another account, as on the timeout path). Request-mediated actions
+ * spawn no child and are unaffected.
  * `proxy` (deployment model B, default `false`) is the secret's
  * opt-in to the egress credential proxy (`harpoc server start --proxy`):
  * set, a placeholder naming this secret in a request through the proxy is

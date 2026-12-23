@@ -110,11 +110,13 @@ export {
   assertHeldDir,
   assertOwnerOnlyDir,
   assertUnlinkedDir,
+  heldVerdict,
   isHeldPath,
   isLinkPath,
   posixHeld,
   win32Held,
 } from "./session/path-trust.js";
+export type { HeldVerdict } from "./session/path-trust.js";
 
 // Audit
 export { AuditLogger } from "./audit/audit-logger.js";
@@ -246,7 +248,11 @@ export type {
   AgentSocketServerOptions,
 } from "./injection/ssh-agent/agent-socket-server.js";
 export { prepareUnixSocketPath } from "./injection/ssh-agent/unix-socket.js";
-export { analyzeKeyMaterial, decryptKeyForImport } from "./injection/ssh-agent/key-import.js";
+export {
+  analyzeKeyMaterial,
+  assertOpensshKeyLoads,
+  decryptKeyForImport,
+} from "./injection/ssh-agent/key-import.js";
 export type { KeyMaterialKind } from "./injection/ssh-agent/key-import.js";
 export { GitInjector } from "./injection/git-injector.js";
 export {

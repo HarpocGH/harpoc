@@ -530,6 +530,14 @@ describe("PolicyEditor", () => {
     expect((put.mock.calls[0]?.[1] as Record<string, unknown>)["strict_tree_exit"]).toBe(true);
   });
 
+  it("the strict tree exit's label names what escapes it on POSIX", () => {
+    render(<PolicyEditor api={{} as ApiClient} handle="k1" initial={{}} onDone={vi.fn()} />);
+    const label = screen.getByLabelText(/Strict tree exit/).closest("label") as HTMLElement;
+    expect((label.textContent as string).replace(/\s+/g, " ").trim()).toMatch(
+      /; POSIX: the process group killed after the child exits, which a descendant that called setsid and what sudo, doas or su runs under another account escape\)$/,
+    );
+  });
+
   it("edits proxy as a checkbox from the stored value and sends it in the whole policy", async () => {
     const put = vi.fn().mockResolvedValue(undefined);
     render(

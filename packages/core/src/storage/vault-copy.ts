@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import { Worker } from "node:worker_threads";
 import { VaultError } from "@harpoc/shared";
-import { openFailure } from "./sqlite-store.js";
+import { openFailure, opensAsAnother } from "./sqlite-store.js";
 
 export const VAULT_COPY_WORKER_SOURCE = `"use strict";
 const { lstatSync } = require("node:fs");
@@ -43,9 +43,9 @@ parentPort.postMessage(step);
 
 const NOT_FINISHED = "backup did not finish";
 
-/** A path with white space around it, spaces alone included, which the driver would open trimmed. */
+/** A path the driver would open under another name (`opensAsAnother`), spaces alone included. */
 function padded(path: unknown): boolean {
-  return typeof path === "string" && path !== path.trim();
+  return typeof path === "string" && opensAsAnother(path);
 }
 
 /** Whether the request names a padded path; a request that cannot be read names none. */

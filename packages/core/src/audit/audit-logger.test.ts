@@ -1,9 +1,16 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { AuditEventType } from "@harpoc/shared";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AAD_AUDIT_DETAIL_V2, AuditEventType } from "@harpoc/shared";
+import { allZero } from "@harpoc/test-utils";
+import { encryptedFor, resetDecrypted } from "../__fixtures__/aes-gcm-recorder.js";
+import { expectUnwritten } from "../__fixtures__/unwritten-row.js";
 import { generateRandomBytes } from "../crypto/random.js";
 import { SqliteStore } from "../storage/sqlite-store.js";
 import { AuditLogger } from "./audit-logger.js";
 import { AuditQuery } from "./audit-query.js";
+
+vi.mock("../crypto/aes-gcm.js", async (importOriginal) =>
+  (await import("../__fixtures__/aes-gcm-recorder.js")).aesGcmRecorder(importOriginal),
+);
 
 let store: SqliteStore;
 let auditKey: Uint8Array;
@@ -16,6 +23,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
+  resetDecrypted();
   store.close();
 });
 
@@ -77,6 +86,51 @@ describe("AuditLogger", () => {
 
     const events = store.queryAuditLog();
     expect(events[0]?.success).toBe(true);
+  });
+});
+
+describe("AuditLogger.log: the buffer of a row's detail", () => {
+  const NOW = 1_790_000_000_000;
+  const DETAIL = { handle: "secret://p/n", host: "zq-detail-host.example" };
+  const TEXT = JSON.stringify(DETAIL);
+  const AAD = AAD_AUDIT_DETAIL_V2(AuditEventType.SECRET_USE, NOW, "s1");
+  const logDetail = (): number =>
+    logger.log({ eventType: AuditEventType.SECRET_USE, secretId: "s1", detail: DETAIL });
+
+  beforeEach(() => {
+    vi.spyOn(Date, "now").mockReturnValue(NOW);
+  });
+
+  it("is one, handed to encrypt, and zeroed once the row is written", () => {
+    logDetail();
+
+    const handed = encryptedFor(AAD);
+    expect(handed.map((bytes) => bytes.length)).toEqual([Buffer.byteLength(TEXT)]);
+    expect(handed.map(allZero)).toEqual([true]);
+    expect(new AuditQuery(store, auditKey).query()[0]?.detail).toEqual(DETAIL);
+  });
+
+  it("is zeroed where the insert throws", async () => {
+    const insert = vi.spyOn(store, "insertAuditEvent").mockImplementation(() => {
+      throw new Error("disk I/O error");
+    });
+
+    await expectUnwritten(logDetail);
+
+    expect(insert).toHaveBeenCalledOnce();
+    const handed = encryptedFor(AAD);
+    expect(handed.map((bytes) => bytes.length)).toEqual([Buffer.byteLength(TEXT)]);
+    expect(handed.map(allZero)).toEqual([true]);
+  });
+
+  it("has no second copy: no Buffer.from call is handed the detail's text", () => {
+    const from = vi.spyOn(Buffer, "from");
+
+    logDetail();
+
+    const texts = (from.mock.calls as unknown[][]).filter(([source]) => source === TEXT);
+    expect(from.mock.calls.length).toBeGreaterThan(0);
+    expect(texts.length).toBe(0);
   });
 });
 

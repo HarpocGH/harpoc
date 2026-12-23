@@ -34,6 +34,7 @@ import { expectAbsent, expectVaultError, gitEnv as gitTestEnv } from "@harpoc/te
  */
 
 const GIT = resolveSupportedGit();
+const REFTABLE_GIT = resolveSupportedGit([2, 45]);
 // Skipped where no supported git resolves.
 const describeGit = describe.skipIf(GIT === null);
 
@@ -288,6 +289,75 @@ describeGit("Git clone through the relay — today's clone semantics on real git
       expect(err.message).toBe(`disallowed git argument: ${option}`);
       expect(server.requests).toEqual(requests);
       expect(existsSync(dest)).toBe(false);
+    },
+  );
+
+  // From git 2.98 each of these values is `<format>://<path>` to git, which then writes the
+  // clone's refs or objects at that path; an older git ends on the option or on its value.
+  it.each([
+    [
+      "--ref-storage-format with a path",
+      (path: string) => [`--ref-storage-format=files://${path}`],
+      "--ref-storage-format",
+    ],
+    [
+      "--ref-format with a path",
+      (path: string) => [`--ref-format=files://${path}`],
+      "--ref-format",
+    ],
+    [
+      "--ref-, the shortest abbreviation git 2.98 takes, with a path",
+      (path: string) => [`--ref-=files://${path}`],
+      "--ref-storage-format",
+    ],
+    [
+      "--ref-storage-format, the path in a token of its own",
+      (path: string) => ["--ref-storage-format", `files://${path}`],
+      "--ref-storage-format",
+    ],
+    [
+      "--object-storage-format with a path",
+      (path: string) => [`--object-storage-format=files://${path}`],
+      "--object-storage-format",
+    ],
+    [
+      "--ob, the shortest abbreviation git 2.98 takes, the path in a token of its own",
+      (path: string) => ["--ob", `files://${path}`],
+      "--object-storage-format",
+    ],
+  ] as const)(
+    "a clone that names its storage — %s — is refused before git runs, and nothing is made at the path",
+    async (_label, args, entry) => {
+      const requests = [...server.requests];
+      const dest = join(out, "stored");
+      const elsewhere = join(out, "elsewhere");
+      mkdirSync(elsewhere);
+      const err = await expectVaultError(
+        () =>
+          clone("repo.git", {
+            args: args(elsewhere.replaceAll("\\", "/")),
+            working_directory: dest,
+          }),
+        ErrorCode.INVALID_GIT_CONFIG,
+      );
+      expect(err.message).toBe(`disallowed git argument: ${entry}`);
+      expect(server.requests).toEqual(requests);
+      expect(existsSync(dest)).toBe(false);
+      expect(readdirSync(elsewhere)).toEqual([]);
+    },
+  );
+
+  it.skipIf(REFTABLE_GIT === null)(
+    "a clone with --ref-format=reftable is a reftable clone (skipped below git 2.45, which knows no reftable)",
+    async () => {
+      const dest = join(out, "r");
+      const result = await clone("repo.git", {
+        args: ["--ref-format=reftable"],
+        working_directory: dest,
+      });
+      expect(result.exit_code, result.stderr).toBe(0);
+      expect(git(dest, "rev-parse", "--show-ref-format").trim()).toBe("reftable");
+      expect(git(dest, "branch", "--show-current").trim()).toBe("main");
     },
   );
 

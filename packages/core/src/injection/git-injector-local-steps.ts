@@ -79,7 +79,8 @@ export const LOCAL_PULL_SWITCHES = [
 
 /**
  * git's `local_repo_env` at v2.32.0 and v2.56.1, the names that name a
- * program or a file for git, and `GIT_REFERENCE_BACKEND`.
+ * program or a file for git, `GIT_REFERENCE_BACKEND`, and the five names git
+ * v2.98.0 reads as a ref or an object storage, a new repository's among them.
  */
 const REPOSITORY_VARIABLES = new Set([
   "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -107,6 +108,11 @@ const REPOSITORY_VARIABLES = new Set([
   "GIT_TEMPLATE_DIR",
   "GIT_ATTR_SOURCE",
   "GIT_REFERENCE_BACKEND",
+  "GIT_REF_STORAGE_FORMAT",
+  "GIT_OBJECT_STORAGE_FORMAT",
+  "GIT_DEFAULT_REF_STORAGE_FORMAT",
+  "GIT_DEFAULT_REF_FORMAT",
+  "GIT_DEFAULT_OBJECT_STORAGE_FORMAT",
 ]);
 
 const NUMBERED_CONFIG_PAIR = /^GIT_CONFIG_(KEY|VALUE)_[0-9]+$/;
@@ -151,13 +157,16 @@ export function refStorageArgs(): string[] {
   return ["config", "-z", "--get-all", "--end-of-options", "extensions.refStorage"];
 }
 
+/** The ref storages the vault serves in a repository and lets a clone ask for: a format's name, never one with a path. */
+export const SERVED_REF_STORAGES: readonly string[] = Object.freeze(["files", "reftable"]);
+
 /**
  * The read's answer (`-z`) judged: served where every value is exactly `files`
  * or `reftable`, a format without a path; no value at all is served too.
  */
 export function servesRefStorage(stdout: string): boolean {
   const values = stdout.split("\0");
-  return values.pop() === "" && values.every((value) => value === "files" || value === "reftable");
+  return values.pop() === "" && values.every((value) => SERVED_REF_STORAGES.includes(value));
 }
 
 const REMOTE_PROGRAM_VARIABLES = new Set(["uploadpack", "receivepack", "vcs", "proxy", "promisor"]);

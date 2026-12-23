@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCode, VaultState } from "@harpoc/shared";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectVaultError, watchUnhandled } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import type { VaultEngineOptions } from "./vault-engine.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
@@ -151,8 +151,7 @@ describe("initVault commits after its last test", () => {
   it.each(GIVE_WAYS)(
     "(b) held in %s, %s requested there: VAULT_LOCKED, no vault in the database, no session file, a fresh engine's initVault there succeeds, nothing unhandled",
     async (_, __, hold, request) => {
-      const unhandled = vi.fn();
-      process.on("unhandledRejection", unhandled);
+      const watched = watchUnhandled();
       try {
         const engine = openEngine();
         const held = hold(engine);
@@ -173,16 +172,16 @@ describe("initVault commits after its last test", () => {
         await fresh.initVault(PASSWORD);
         expect(fresh.getState()).toBe(VaultState.UNLOCKED);
         await new Promise<void>((resolve) => setImmediate(resolve));
-        expect(unhandled).toHaveBeenCalledTimes(0);
+        expect(watched.rejections.length).toBe(0);
+        expect(watched.exceptions.length).toBe(0);
       } finally {
-        process.off("unhandledRejection", unhandled);
+        watched.stop();
       }
     },
   );
 
   it("(c) two engines on one path, both held in their derivations and released together: one resolves, the other VAULT_ALREADY_EXISTS, and the vault opens with the winner's password alone, nothing unhandled", async () => {
-    const unhandled = vi.fn();
-    process.on("unhandledRejection", unhandled);
+    const watched = watchUnhandled();
     try {
       const first = derivation.hold();
       const firstInit = quiet(openEngine().initVault(PASSWORD));
@@ -209,9 +208,10 @@ describe("initVault commits after its last test", () => {
       await reader.unlock(firstWon ? PASSWORD : OTHER_PASSWORD);
       expect(reader.getState()).toBe(VaultState.UNLOCKED);
       await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(unhandled).toHaveBeenCalledTimes(0);
+      expect(watched.rejections.length).toBe(0);
+      expect(watched.exceptions.length).toBe(0);
     } finally {
-      process.off("unhandledRejection", unhandled);
+      watched.stop();
     }
   });
 });

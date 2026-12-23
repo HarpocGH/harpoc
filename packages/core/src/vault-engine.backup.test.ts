@@ -23,7 +23,7 @@ import { VaultEngine } from "./vault-engine.js";
 import { registerAgents, storeOf } from "./__fixtures__/engine-seams.js";
 import { ADMINISTRATORS_SID, SYSTEM_SID, listWindowsAclSync } from "./session/owner-only.js";
 import type { WindowsAclListing } from "./session/owner-only.js";
-import { assertHeldDir, assertOwnerOnlyDir, isHeldPath } from "./session/path-trust.js";
+import { assertHeldDir, assertOwnerOnlyDir, heldVerdict } from "./session/path-trust.js";
 import { isBackupTempName } from "./storage/backup-names.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
 import { takeVaultCopy } from "./storage/vault-copy.js";
@@ -53,7 +53,7 @@ vi.mock("./session/path-trust.js", async (importOriginal) => {
     ...actual,
     assertOwnerOnlyDir: vi.fn(actual.assertOwnerOnlyDir),
     assertHeldDir: vi.fn(actual.assertHeldDir),
-    isHeldPath: vi.fn(actual.isHeldPath),
+    heldVerdict: vi.fn(actual.heldVerdict),
   };
 });
 
@@ -120,7 +120,7 @@ afterEach(async () => {
   vi.mocked(realpathSync).mockReset();
   vi.mocked(assertOwnerOnlyDir).mockReset();
   vi.mocked(assertHeldDir).mockReset();
-  vi.mocked(isHeldPath).mockReset();
+  vi.mocked(heldVerdict).mockReset();
   vi.mocked(spawnSync).mockReset();
   vi.mocked(userInfo).mockReset();
   vi.restoreAllMocks();
@@ -997,7 +997,7 @@ describe("VaultEngine attended backups", () => {
       );
 
       expect(err.message).toBe(refusal);
-      expect(vi.mocked(isHeldPath).mock.invocationCallOrder[0] as number).toBeLessThan(
+      expect(vi.mocked(heldVerdict).mock.invocationCallOrder[0] as number).toBeLessThan(
         vi.mocked(assertOwnerOnlyDir).mock.invocationCallOrder[0] as number,
       );
       expect(backupRows(engine)).toEqual([failed(COMMAND, ErrorCode.INVALID_INPUT), done(COMMAND)]);
@@ -1005,6 +1005,25 @@ describe("VaultEngine attended backups", () => {
       expect(takeVaultCopy).toHaveBeenCalledTimes(0);
     },
   );
+
+  // Every leg: the walk's verdict is stood in, since only win32 lists access lists.
+  it("an attended backup whose directories' access lists cannot be listed is refused with the listing's words after the row", async () => {
+    const target = join(dir, "attended");
+    mkdirSync(target, { mode: 0o700 });
+    vi.mocked(heldVerdict).mockResolvedValueOnce({ held: false, unread: "ACL listing failed" });
+
+    const err = await expectVaultError(
+      () => engine.backupToFile(join(target, "vault-copy.db")),
+      ErrorCode.INVALID_INPUT,
+    );
+
+    expect(err.message).toBe(
+      "backup: the access list of a directory on the target's path cannot be read (ACL listing failed)",
+    );
+    expect(backupRows(engine)).toEqual([failed(COMMAND, ErrorCode.INVALID_INPUT), done(COMMAND)]);
+    expect(readdirSync(target)).toEqual([]);
+    expect(takeVaultCopy).toHaveBeenCalledTimes(0);
+  });
 
   // A junction needs no privilege, and only win32 refuses a link as the target's directory itself.
   it.runIf(win32)(
@@ -1023,7 +1042,7 @@ describe("VaultEngine attended backups", () => {
       expect(err.message).toBe(
         `backup: the path is a symbolic link or junction, not a directory: ${link}`,
       );
-      expect(isHeldPath).toHaveBeenCalledTimes(0);
+      expect(heldVerdict).toHaveBeenCalledTimes(0);
       expect(assertOwnerOnlyDir).toHaveBeenCalledTimes(0);
       expect(backupRows(engine)).toEqual([failed(COMMAND, ErrorCode.INVALID_INPUT), done(COMMAND)]);
       expect(readdirSync(real)).toEqual([]);
@@ -1062,8 +1081,8 @@ describe("VaultEngine attended backups", () => {
       const target = join(dir, "attended");
       mkdirSync(target);
       let refusal = "";
-      vi.mocked(isHeldPath).mockImplementationOnce(async (file) => {
-        const held = await realTrust.isHeldPath(file);
+      vi.mocked(heldVerdict).mockImplementationOnce(async (file) => {
+        const held = await realTrust.heldVerdict(file);
         refusal = unclose(target, "backup");
         return held;
       });
@@ -1075,7 +1094,7 @@ describe("VaultEngine attended backups", () => {
 
       expect(err.message).toBe(refusal);
       expect(vi.mocked(assertOwnerOnlyDir).mock.calls).toEqual([[target, "backup"]]);
-      expect(vi.mocked(isHeldPath).mock.invocationCallOrder[0] as number).toBeLessThan(
+      expect(vi.mocked(heldVerdict).mock.invocationCallOrder[0] as number).toBeLessThan(
         vi.mocked(assertOwnerOnlyDir).mock.invocationCallOrder[0] as number,
       );
       expect(backupRows(engine)).toEqual([failed(COMMAND, ErrorCode.INVALID_INPUT), done(COMMAND)]);
@@ -1194,6 +1213,48 @@ describe("VaultEngine attended backups", () => {
     expect(readFileSync(file, "utf8")).toBe("taken");
     expect(takeVaultCopy).toHaveBeenCalledTimes(0);
   });
+
+  // Windows drops the dots and spaces that end a final name at the driver's open; node's link keeps them.
+  it.runIf(win32).each([
+    ["a dot", "vault-copy.db."],
+    ["a space", "vault-copy.db "],
+    ["a space and a dot", "vault-copy.db ."],
+  ])(
+    "on win32 refuses a target whose name ends in %s, with no row and nothing written",
+    async (_, name) => {
+      const target = join(dir, "attended");
+      mkdirSync(target);
+
+      const err = await expectVaultError(
+        () => engine.backupToFile(join(target, name)),
+        ErrorCode.INVALID_INPUT,
+      );
+
+      expect(err.message).toBe(
+        "backup: the target's name ends in a dot or a space, which Windows drops when the file is opened",
+      );
+      expect(backupRows(engine)).toEqual([]);
+      expect(readdirSync(target)).toEqual([]);
+      expect(takeVaultCopy).toHaveBeenCalledTimes(0);
+    },
+  );
+
+  it.skipIf(win32).each([
+    ["a dot", "vault-copy.db."],
+    ["a space", "vault-copy.db "],
+  ])(
+    "writes a target whose name ends in %s at that name (POSIX, where it is a name)",
+    async (_, name) => {
+      const target = join(dir, "attended");
+      mkdirSync(target);
+      chmodSync(target, 0o755);
+      const file = join(target, name);
+
+      expect(await engine.backupToFile(file)).toEqual({ file });
+      expect(backupRows(engine)).toEqual([done({ trigger: "command", file: name })]);
+      expect(readdirSync(target)).toEqual([name]);
+    },
+  );
 
   // Off win32 a directory that does not exist keeps the file system's answer; the win32 arm is below.
   it.skipIf(win32)("a directory that does not exist fails after the row", async () => {

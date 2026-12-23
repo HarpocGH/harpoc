@@ -1,6 +1,6 @@
 import { VaultError } from "@harpoc/shared";
 import { wipeBuffer } from "../crypto/random.js";
-import { runKeystoreHelper } from "./keystore-helper.js";
+import { exitText, runKeystoreHelper } from "./keystore-helper.js";
 import type { WrappingKeyStore } from "./wrapping-key-store.js";
 
 const DEFAULT_SECURITY_PATH = "/usr/bin/security";
@@ -82,7 +82,7 @@ export class KeychainWrappingKeyStore implements WrappingKeyStore {
     if (ITEM_NOT_FOUND_PATTERN.test(result.stderr)) {
       return null;
     }
-    throw VaultError.sessionFileError(`Keychain read failed (exit ${result.exitCode})`);
+    throw VaultError.sessionFileError(`Keychain read failed (exit ${exitText(result.exitCode)})`);
   }
 
   async storeWrappingKey(key: Uint8Array): Promise<void> {

@@ -9,6 +9,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { Server } from "node:net";
 import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -228,6 +229,24 @@ describe("AgentSocketServer: the listener", () => {
     );
     expect([err.details, err.cause]).toEqual([undefined, undefined]);
     expect(await agentSocketAccepts(socketPath)).toBe(false);
+  });
+
+  it("a server closed before it listens is INVALID_INPUT naming the path (unknown error), and nothing is recorded", async () => {
+    const socketPath = socketPathFor("consumer");
+    const listen = vi.spyOn(Server.prototype, "listen").mockImplementationOnce(function (
+      this: Server,
+    ) {
+      return this.close();
+    });
+    try {
+      const err = await expectVaultError(() => start({ socketPath }), ErrorCode.INVALID_INPUT);
+
+      expect(err.message).toBe(`ssh-agent socket: cannot listen on ${socketPath} (unknown error)`);
+      expect([err.details, err.cause]).toEqual([undefined, undefined]);
+      expect(double.auditServerStart).toHaveBeenCalledTimes(0);
+    } finally {
+      listen.mockRestore();
+    }
   });
 
   it("refuses a path another agent socket listens on, writes no row, and leaves the first serving", async () => {

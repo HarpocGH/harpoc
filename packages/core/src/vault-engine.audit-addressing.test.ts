@@ -2,11 +2,11 @@ import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CallerContext } from "@harpoc/shared";
 import { AuditEventType, ErrorCode, SecretType } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import { makeProjectSecret, registerAgents } from "./__fixtures__/engine-seams.js";
+import { agent } from "./__fixtures__/render-suite.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -38,12 +38,6 @@ afterEach(async () => {
   await engine.destroy();
   rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
-
-function agent(id: string, project?: string): CallerContext {
-  const caller: CallerContext = { principal_type: "agent", principal_id: id, interface: "rest" };
-  if (project) caller.project = project;
-  return caller;
-}
 
 // ---------------------------------------------------------------------------
 // The six credential-lifecycle success rows carry secret_id

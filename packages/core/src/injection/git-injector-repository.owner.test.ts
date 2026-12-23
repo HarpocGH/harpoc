@@ -1,6 +1,7 @@
 import {
   chmodSync,
   chownSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -13,7 +14,7 @@ import {
 import type { Stats } from "node:fs";
 import { lstat, stat } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
-import { dirname, join, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
@@ -34,6 +35,7 @@ const actualFs = await vi.importActual<typeof import("node:fs/promises")>("node:
 const actualOs = await vi.importActual<typeof import("node:os")>("node:os");
 
 const WIN32 = process.platform === "win32";
+const DARWIN = process.platform === "darwin";
 const OWNER = "working_directory's repository belongs to another account";
 const CHANGEABLE = "working_directory's repository can be changed by another account";
 const NON_UTF8_NAMES = !WIN32 && takesNonUtf8Name("harpoc-git-owner-probe-");
@@ -779,6 +781,42 @@ describe.skipIf(WIN32)(
           refuseLstat(target, "EACCES");
           await expectRefusedInADaemonAlone(repo);
         });
+
+        /** The suite's repository, its `config` a link to `config` in a directory made in `/private/tmp`, spelled through `parent`. */
+        async function configLinkedThrough(
+          parent: "/tmp" | "/private/tmp",
+          judge: (judged: ServedRepository) => Promise<void>,
+        ): Promise<void> {
+          expect(lstatSync("/tmp").isSymbolicLink()).toBe(true);
+          expect(realpathSync("/tmp")).toBe("/private/tmp");
+          const made = mkdtempSync("/private/tmp/harpoc-git-owner-tmp-");
+          try {
+            written(join(made, "config"));
+            const config = join(repo.gitDir, "config");
+            unlinkSync(config);
+            symlinkSync(join(parent, basename(made), "config"), config);
+            await judge(repo);
+          } finally {
+            rmSync(made, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+          }
+        }
+
+        it.runIf(DARWIN)(
+          "config linked to a file under /private/tmp that the link spells /tmp/<directory>/config refuses in a daemon, outside one it is served (macOS only, where /tmp is a link to private/tmp)",
+          async () => {
+            await configLinkedThrough("/tmp", expectRefusedInADaemonAlone);
+          },
+        );
+
+        it.runIf(DARWIN)(
+          "config linked to the same file spelled /private/tmp/<directory>/config is served in a daemon and outside one (macOS only, where /tmp is a link to private/tmp)",
+          async () => {
+            await configLinkedThrough("/private/tmp", async (judged) => {
+              await expect(assertRepositoryOwned(judged, true)).resolves.toBeUndefined();
+              await expect(assertRepositoryOwned(judged, false)).resolves.toBeUndefined();
+            });
+          },
+        );
 
         it.skipIf(!NON_UTF8_NAMES)(
           "a target spelled in bytes that are no UTF-8 refuses in a daemon, outside one it is served, though its U+FFFD spelling is held too (skipped where the temporary directory's file system refuses a name that is no UTF-8)",

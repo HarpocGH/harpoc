@@ -45,11 +45,15 @@ const MAX_SESSION_FILE_BYTES = 65_536;
 const NO_KEYSTORE_WARNING =
   'the session file was written with key_protection "none": no key store was found on this host';
 const SESSION_FILE_CHANGED = "the session file changed before its overwrite";
-const SESSION_FILE_OVER_BOUND = "the session file is over 64 KiB: not read, kept";
+const SESSION_FILE_OVER_BOUND = "the session file is over 64 KiB: not read";
 const SESSION_FILE_LINKED =
   "the session file has more than one link: unlinked without its overwrite; another link keeps its bytes";
+const SESSION_FILE_LINK_STAYS =
+  "the session file has more than one link and could not be unlinked: it was not overwritten, and its bytes stay at the path";
 const COPY_LINKED =
   "a temporary copy of the session file has more than one link: unlinked without its overwrite; another link keeps its bytes";
+const COPY_LINK_STAYS =
+  "a temporary copy of the session file has more than one link and could not be unlinked: it was not overwritten, and its bytes stay beside the session file";
 const OVERWRITE_PIECE_BYTES = 65_536;
 const OVERWRITE_FLAGS =
   constants.O_RDWR | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
@@ -91,7 +95,8 @@ export interface SessionManagerOptions {
    * slide was skipped, rather than failing silently; also when an erase's
    * overwrite failed, or wrote nothing because the file it opened was not the
    * one it checked, when an erase, a sweep, a failed write or a slide's drop of
-   * its copy has unlinked a file of more than one link unwritten, when a
+   * its copy has unlinked a file of more than one link unwritten, or could not
+   * unlink it (a sweep tells a copy that stays once), when a
    * conditional erase kept the file, or left a write's temporary copy, because
    * the lock was not acquired, or kept a file it could not read under
    * `tellUnreadable`, when a reader met a file over `MAX_SESSION_FILE_BYTES` (once until
@@ -231,17 +236,18 @@ function overwriteCopy(path: string, seen: BigIntStats): Overwrite | "failed" {
 
 /**
  * A failed write's drop of a copy it made and has not renamed: overwritten, then unlinked; both
- * best effort. Answers whether it unlinked the copy unwritten for a second link.
+ * best effort. Answers what the warning seam is told of a copy left unwritten for a second link,
+ * unlinked or still there; null for any other, and where the unlink found it gone.
  */
-function discardCopy(path: string, seen: BigIntStats): boolean {
-  const overwrite = overwriteCopy(path, seen);
+function discardCopy(path: string, seen: BigIntStats): string | null {
+  const linked = overwriteCopy(path, seen) === "linked";
   try {
     unlinkSync(path);
-  } catch {
+  } catch (err) {
     /* the next holder of the lock sweeps it */
-    return false;
+    return linked && !isMissingFileError(err) ? COPY_LINK_STAYS : null;
   }
-  return overwrite === "linked";
+  return linked ? COPY_LINKED : null;
 }
 
 /**
@@ -331,6 +337,8 @@ export class SessionManager {
   private lastLockDirCode: string | undefined;
   /** A file over `MAX_SESSION_FILE_BYTES` has been told; a read within the bound clears it. */
   private overBoundTold = false;
+  /** The linked copies a sweep has told as not unlinked: the sweep runs at every acquisition of the lock. */
+  private readonly stayingCopiesTold = new Set<string>();
 
   constructor(
     private readonly sessionPath: string,
@@ -589,10 +597,9 @@ export class SessionManager {
    * temporary copy, a regular file, beside it is `"absent"` before the session
    * lock; under it (its acquisition sweeps the copies) a link is unlinked, a
    * regular file overwritten in place over its length, synced and unlinked — one
-   * of more than one link unlinked unwritten, the warning seam told once the
-   * unlink succeeded. Throws
-   * `SESSION_FILE_ERROR` (`eraseFailureCode` reads its errno code) where the
-   * unlink failed.
+   * of more than one link unlinked unwritten, the warning seam told so, or that
+   * the unlink failed and its bytes stay. Throws `SESSION_FILE_ERROR`
+   * (`eraseFailureCode` reads its errno code) where the unlink failed.
    */
   async eraseSession(): Promise<SessionEraseOutcome> {
     if (this.sessionPathMissing() && !this.hasTemporaryCopyFile()) return "absent";
@@ -690,7 +697,13 @@ export class SessionManager {
         new Error(`failed to overwrite the session file before its erase (${failureReason(err)})`),
       );
     }
-    const outcome = await this.unlinkSessionFile();
+    let outcome: SessionEraseOutcome;
+    try {
+      outcome = await this.unlinkSessionFile();
+    } catch (err) {
+      if (linked) this.report(new Error(SESSION_FILE_LINK_STAYS));
+      throw err;
+    }
     if (linked && outcome === "erased") this.report(new Error(SESSION_FILE_LINKED));
     return outcome;
   }
@@ -720,7 +733,7 @@ export class SessionManager {
    * to `BUSY_TRIES` times, `BUSY_RETRY_MS` apart, while it fails `EBUSY` or `EPERM`; on win32 the
    * access list is then restricted by path. Where the write fails, a copy it made and has not
    * renamed is dropped (`discardCopy`; one of more than one link is unlinked unwritten, the
-   * warning seam told once it is unlinked), and no other entry is touched. The temp name is
+   * warning seam told so, or that it could not be), and no other entry is touched. The temp name is
    * unique per write (pid + counter), so overlapping writers — a use-driven expiry slide racing a
    * session rewrite — never share a temp file; last rename wins.
    *
@@ -776,7 +789,8 @@ export class SessionManager {
       if (process.platform === "win32") this.restrictWindowsAcl();
       return true;
     } catch (err) {
-      if (copy && discardCopy(copy.path, copy.seen)) this.report(new Error(COPY_LINKED));
+      const told = copy && discardCopy(copy.path, copy.seen);
+      if (told) this.report(new Error(told));
       if (err instanceof VaultError) throw err;
       throw VaultError.sessionFileError(`Failed to write session: ${failureReason(err)}`);
     }
@@ -1034,7 +1048,8 @@ export class SessionManager {
   /**
    * Best effort, as `sweepStaleLocks`: overwrite and unlink every write's
    * temporary copy beside the session file; one of more than one link is
-   * unlinked unwritten, the warning seam told once it is unlinked. No holder of
+   * unlinked unwritten, the warning seam told so, or that it could not be: that
+   * once for a path until a sweep unlinks it. No holder of
    * the lock is between its temporary file and its rename, so a copy found here
    * is a dead write's, or that of a writer that went on without the lock, which
    * then fails.
@@ -1052,9 +1067,12 @@ export class SessionManager {
       }
       try {
         unlinkSync(path);
+        this.stayingCopiesTold.delete(path);
         if (linked) this.report(new Error(COPY_LINKED));
-      } catch {
-        /* best effort */
+      } catch (err) {
+        if (!linked || isMissingFileError(err) || this.stayingCopiesTold.has(path)) continue;
+        this.stayingCopiesTold.add(path);
+        this.report(new Error(COPY_LINK_STAYS));
       }
     }
   }

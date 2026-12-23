@@ -7,9 +7,9 @@ import { StatusChip } from "../components/status-chip";
 import { TokenStatusChip } from "../components/token-status-chip";
 import { useAsync } from "../hooks";
 import { navigate } from "../router";
+import { timeText } from "../time";
 
-const timestamp = (value: number | null): string =>
-  value === null ? "-" : new Date(value).toISOString();
+const timestamp = (value: number | null): string => (value === null ? "-" : timeText(value));
 
 const toError = (err: unknown): Error => (err instanceof Error ? err : new Error(String(err)));
 
@@ -288,7 +288,7 @@ export function AgentDetailPage({ api, name }: { api: ApiClient; name: string })
           <tbody>
             {activity.data.map((e) => (
               <tr key={e.id}>
-                <td>{new Date(e.timestamp).toISOString()}</td>
+                <td>{timeText(e.timestamp)}</td>
                 <td>{e.event_type}</td>
                 <td>
                   <span class="chip" data-tone={e.success ? "ok" : "bad"}>

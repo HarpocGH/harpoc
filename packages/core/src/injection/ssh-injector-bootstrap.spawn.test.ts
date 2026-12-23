@@ -20,6 +20,7 @@ import {
   VaultError,
 } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { OK_STEP } from "./__fixtures__/git-suite.js";
 import { serialized } from "./__fixtures__/serialized.js";
 import { ioError } from "../__fixtures__/files.js";
 import { HOST_KEY, KEY_A, KEY_B } from "./__fixtures__/ssh-public-keys.js";
@@ -133,16 +134,7 @@ function bootstrapCall(overrides: Partial<BootstrapCall> = {}): BootstrapCall {
   };
 }
 
-const BASE_RESULT: SpawnCapturedResult = {
-  exit_code: 255,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
+const BASE_RESULT: SpawnCapturedResult = { ...OK_STEP, exit_code: 255 };
 
 interface AtSpawn {
   command: string;

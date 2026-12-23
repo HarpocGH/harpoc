@@ -51,6 +51,7 @@ import {
   quiet,
   RESULT,
   SLOTS,
+  unparsed,
 } from "./__fixtures__/render-suite.js";
 import { overrideTempEnv, restoreTempEnv } from "./injection/__fixtures__/temp-env.js";
 
@@ -133,10 +134,6 @@ let engine: VaultEngine;
 let keyId: string;
 let ids: Record<string, string>;
 let values: Record<string, string>;
-
-function unparsed(value: unknown): UseSecretAction {
-  return value as UseSecretAction;
-}
 
 function render(fields: Record<string, unknown> = {}): UseSecretAction {
   return unparsed({ type: "sftp", operation: "render", entry: "env", ...fields });
@@ -413,7 +410,7 @@ describe("useSecret — a render's door and the handle's own ladder", () => {
         injectionPolicyInputSchema.parse({ ...keyPolicy([ENTRY]), ssh_bootstrap: BLOCK }),
       );
       const calls = installRenderSeam(engine);
-      (engine as unknown as { sshBootstrap: SshBootstrapSeam }).sshBootstrap = {
+      internals<{ sshBootstrap: SshBootstrapSeam }>(engine).sshBootstrap = {
         refuseVaultHost: () => undefined,
         refuseOldClient: () => Promise.resolve(),
         run: () => Promise.reject(VaultError.sshConnectFailed()),

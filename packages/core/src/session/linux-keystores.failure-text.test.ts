@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
-import { runKeystoreHelper } from "./keystore-helper.js";
+import { HELPER_NO_EXIT_CODE, runKeystoreHelper } from "./keystore-helper.js";
 import { KeyringWrappingKeyStore, SecretServiceWrappingKeyStore } from "./linux-keystores.js";
 
 vi.mock("./keystore-helper.js", async (importOriginal) => {
@@ -47,5 +47,30 @@ describe("the Linux stores' failures name the exit status, never what the helper
     );
     expectAbsent(err.message, HELPER_TEXT);
     expect(err.message).toBe("Session file error: Kernel keyring search failed (exit 1)");
+  });
+
+  it("a Secret Service read and a kernel keyring search that a signal ended name their exit unknown", async () => {
+    vi.mocked(runKeystoreHelper).mockResolvedValue({
+      stdout: "",
+      stderr: HELPER_TEXT,
+      exitCode: HELPER_NO_EXIT_CODE,
+    });
+
+    const messages: string[] = [];
+    for (const store of [
+      new SecretServiceWrappingKeyStore({ executablePath: "/usr/bin/secret-tool" }),
+      new KeyringWrappingKeyStore({ executablePath: "/usr/bin/keyctl" }),
+    ]) {
+      const err = await expectVaultError(
+        () => store.loadWrappingKey(),
+        ErrorCode.SESSION_FILE_ERROR,
+      );
+      messages.push(err.message);
+    }
+    for (const message of messages) expectAbsent(message, HELPER_TEXT);
+    expect(messages).toEqual([
+      "Session file error: Secret Service read failed (exit unknown)",
+      "Session file error: Kernel keyring search failed (exit unknown)",
+    ]);
   });
 });

@@ -127,14 +127,12 @@ function formatCell(value: unknown): string {
 }
 
 /**
- * Format a Unix timestamp (seconds or milliseconds) to a readable date string; a time a `Date`
- * cannot hold prints as its number.
+ * Format a time in milliseconds from 1970 to a readable date string; a time a `Date` cannot hold
+ * prints as its number.
  */
 export function formatTimestamp(ts: number | null): string {
   if (ts === null) return "-";
-  // If the timestamp looks like seconds (< 10 billion), convert to ms
-  const ms = ts < 1e10 ? ts * 1000 : ts;
-  const date = new Date(ms);
+  const date = new Date(ts);
   if (Number.isNaN(date.getTime())) return String(ts);
   return date
     .toISOString()

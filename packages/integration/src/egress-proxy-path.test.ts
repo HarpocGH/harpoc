@@ -26,8 +26,9 @@ import type { TlsServer } from "./helpers/tls-server.js";
  * it; the placeholder in the path served on the base-URL form, on the trusted socket's base-URL
  * form without a token off win32 and inside a tunnel the Harpoc CA intercepts; the long poll cut
  * under `--proxy-head-timeout 1` and served under `5`; a path that ends a segment in a
- * placeholder by chance; and the bot token, as written and encoded, in no row and no
- * `--proxy-log` line.
+ * placeholder by chance; a header placement of the opted-in secret refused under an allowlist
+ * entry broader than the placeholder's; and the bot token, as written and encoded, in no row and
+ * no `--proxy-log` line.
  */
 
 const PASSWORD = "egress-proxy-path-master-pw-1";
@@ -500,6 +501,39 @@ describe("the URL path as a credential position on the built CLI (server start -
         path: CHANCE_PATH,
         error: ErrorCode.SECRET_NOT_FOUND,
       });
+    }, 60_000);
+
+    it("a header placement of the secret opted into the path is refused 403 PROXY_PLACEHOLDER_DENIED under an allowlist entry that admits its URL, its refusal naming the origin alone, with its failed secret.use row, and nothing reaches the upstream", async () => {
+      const overPlaceholder = `${origin()}/botharpoc:tg-token/*`;
+      // Under the suite's own entry the allowlist would refuse this URL once the pin is gone, a 403
+      // as well: only an entry that admits it lets the row go red on the pin.
+      await cli(["secret", "allow", HANDLE, "--url", overPlaceholder, "--url", `${origin()}/*`]);
+      try {
+        const seen = upstream?.requests.length;
+        const answer = await proxyGet({ port: proxyPort }, `/${upstreamHost()}/getMe`, {
+          ...withToken(),
+          authorization: "Bearer harpoc:tg-token",
+        });
+        expect(upstream?.requests.length).toBe(seen);
+        expect(answer.status, answer.body).toBe(403);
+        expect(JSON.parse(answer.body)).toStrictEqual({
+          error: ErrorCode.PROXY_PLACEHOLDER_DENIED,
+          message: `Placeholder refused for ${origin()}: the secret is enabled for a position in the path alone (harpoc secret allow --no-proxy-path lifts it)`,
+        });
+
+        const row = (await proxyUseRows())[0];
+        expect([row?.success, row?.principal_id]).toEqual([false, AGENT]);
+        expect(row?.detail).toEqual({
+          context: "proxy",
+          method: "GET",
+          origin: origin(),
+          path: "/getMe",
+          error: ErrorCode.PROXY_PLACEHOLDER_DENIED,
+          interface: "proxy",
+        });
+      } finally {
+        await cli(["secret", "allow", HANDLE, "--url", overPlaceholder]);
+      }
     }, 60_000);
   });
 

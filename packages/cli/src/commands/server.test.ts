@@ -17,7 +17,7 @@ import { join, resolve } from "node:path";
 import { Command } from "commander";
 import type { Option } from "commander";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import type { Mock } from "vitest";
+import type { Mock, MockInstance } from "vitest";
 import { DEFAULT_HTTP_TIMEOUT_MS, ErrorCode, VaultError, assertBindAllowed } from "@harpoc/shared";
 import type { ProxyTrustedBy } from "@harpoc/shared";
 import type { ProxyReported, ProxyServed } from "@harpoc/egress-proxy";
@@ -67,6 +67,7 @@ const {
     close: vi.fn().mockResolvedValue(undefined),
   },
   mockRestServer: {
+    address: vi.fn(),
     close: vi.fn(),
   },
   mockRestOAuthManager: {
@@ -278,7 +279,7 @@ import {
   consumerSocketPaths,
   trustedProxySockets,
 } from "../utils/runtime-dir.js";
-import { allZero, expectAbsent } from "@harpoc/test-utils";
+import { allZero, expectAbsent, watchUnhandled } from "@harpoc/test-utils";
 
 const run = buildCli(registerServerCommand, ["server", "start"]);
 
@@ -1659,7 +1660,7 @@ describe("server start", () => {
       onSpy.mockRestore();
     });
 
-    it("SIGTERM while the proxy's bind is pending writes no proxy stop row and closes nothing", async () => {
+    it("SIGTERM while the proxy's bind is pending waits for it: no row, no close and no exit before the bind, then the proxy's SIGTERM row, its one close, destroy, exit 0, no start line", async () => {
       const onSpy = vi.spyOn(process, "on");
       spies.exitSpy.mockImplementation(() => undefined as never);
       let releaseBind: (bound: { port: number }) => void = () => undefined;
@@ -1672,12 +1673,300 @@ describe("server start", () => {
       await vi.waitFor(() => expect(mockEgressProxy.listenTcp).toHaveBeenCalledTimes(1));
       const sigtermCall = onSpy.mock.calls.find((call) => call[0] === "SIGTERM");
       (sigtermCall?.[1] as () => void)();
-      await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalledWith(0));
-      releaseBind({ port: 3128 });
-      await started;
-
+      await new Promise<void>((resolve) => setImmediate(resolve));
       expect(mockEngine.auditServerStop).toHaveBeenCalledTimes(0);
       expect(mockEgressProxy.close).toHaveBeenCalledTimes(0);
+      expect(mockEngine.destroy).toHaveBeenCalledTimes(0);
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+
+      releaseBind({ port: 3128 });
+      await started;
+      await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalled());
+
+      expect(spies.exitSpy.mock.calls).toEqual([[0]]);
+      expect(mockEngine.auditServerStop.mock.calls).toEqual([
+        [
+          {
+            transport: "proxy",
+            tokenless: false,
+            port: 3128,
+            uptimeMs: expect.any(Number),
+            trigger: "SIGTERM",
+          },
+        ],
+      ]);
+      expect(mockEgressProxy.close).toHaveBeenCalledTimes(1);
+      expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
+      const row = mockEngine.auditServerStop.mock.invocationCallOrder[0] as number;
+      const close = mockEgressProxy.close.mock.invocationCallOrder[0] as number;
+      const destroy = mockEngine.destroy.mock.invocationCallOrder[0] as number;
+      expect(row).toBeLessThan(close);
+      expect(close).toBeLessThan(destroy);
+      expect(spies.errorSpy.mock.calls).toEqual([[BUILD_LINE], [MEMORY_SESSION]]);
+
+      onSpy.mockRestore();
+    });
+
+    it("a second signal while the stop waits for the proxy's bind is ignored: every stop row the first signal's, one close, one destroy, one exit 0", async () => {
+      const onSpy = vi.spyOn(process, "on");
+      spies.exitSpy.mockImplementation(() => undefined as never);
+      let releaseBind: (bound: { port: number }) => void = () => undefined;
+      mockEgressProxy.listenTcp.mockReturnValueOnce(
+        new Promise<{ port: number }>((resolve) => {
+          releaseBind = resolve;
+        }),
+      );
+
+      const started = run(["--session", "memory", "--rest", "--proxy"]);
+      await vi.waitFor(() => expect(mockEgressProxy.listenTcp).toHaveBeenCalledTimes(1));
+      const handlerOf = (signal: string): (() => void) =>
+        onSpy.mock.calls.find((call) => call[0] === signal)?.[1] as () => void;
+      handlerOf("SIGTERM")();
+      handlerOf("SIGINT")();
+      handlerOf("SIGTERM")();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+
+      releaseBind({ port: 3128 });
+      await started;
+      await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalled());
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      expect(spies.exitSpy.mock.calls).toEqual([[0]]);
+      expect(mockEngine.auditServerStop.mock.calls).toEqual([
+        [expect.objectContaining({ transport: "rest", port: 3000, trigger: "SIGTERM" })],
+        [expect.objectContaining({ transport: "proxy", port: 3128, trigger: "SIGTERM" })],
+      ]);
+      expect(mockRestServer.close).toHaveBeenCalledTimes(1);
+      expect(mockEgressProxy.close).toHaveBeenCalledTimes(1);
+      expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
+
+      onSpy.mockRestore();
+    });
+
+    it.each([
+      ["--rest", "rest", 3000],
+      ["--mcp-http", "http", 3001],
+    ])(
+      "SIGTERM while %s's start is pending with --proxy behind it: its start row, then its SIGTERM stop row, its close, destroy, exit 0; createEgressProxy never called",
+      async (flag, transport, port) => {
+        const { startServer } = await import("@harpoc/rest-api");
+        const { startMcpHttpServer } = await import("@harpoc/mcp-server");
+        const { createEgressProxy } = await import("@harpoc/egress-proxy");
+        const [starts, listener] =
+          flag === "--rest"
+            ? [startServer as unknown as Mock, mockRestServer]
+            : [startMcpHttpServer as unknown as Mock, mockMcpHttpServer];
+        const onSpy = vi.spyOn(process, "on");
+        spies.exitSpy.mockImplementation(() => undefined as never);
+        const startRow = vi.fn();
+        let release: () => void = () => undefined;
+        starts.mockReturnValueOnce(
+          new Promise((resolveStart) => {
+            release = () => {
+              startRow();
+              resolveStart(listener);
+            };
+          }),
+        );
+
+        const started = run(["--session", "memory", flag, "--proxy"]);
+        await vi.waitFor(() => expect(starts).toHaveBeenCalledTimes(1));
+        const sigtermCall = onSpy.mock.calls.find((call) => call[0] === "SIGTERM");
+        (sigtermCall?.[1] as () => void)();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+
+        release();
+        await started;
+        await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalled());
+
+        expect(spies.exitSpy.mock.calls).toEqual([[0]]);
+        expect(mockEngine.auditServerStop.mock.calls).toEqual([
+          [
+            {
+              transport,
+              tokenless: false,
+              port,
+              uptimeMs: expect.any(Number),
+              trigger: "SIGTERM",
+            },
+          ],
+        ]);
+        expect(listener.close).toHaveBeenCalledTimes(1);
+        const [begun] = startRow.mock.invocationCallOrder;
+        const [ended] = mockEngine.auditServerStop.mock.invocationCallOrder;
+        const [close] = listener.close.mock.invocationCallOrder;
+        const [destroy] = mockEngine.destroy.mock.invocationCallOrder;
+        expect(begun as number).toBeLessThan(ended as number);
+        expect(ended as number).toBeLessThan(close as number);
+        expect(close as number).toBeLessThan(destroy as number);
+        expect(createEgressProxy).toHaveBeenCalledTimes(0);
+        expect(spies.errorSpy.mock.calls).toEqual([[BUILD_LINE], [MEMORY_SESSION]]);
+
+        onSpy.mockRestore();
+      },
+    );
+
+    describe("the cap on the stop's wait for the pending start", () => {
+      const CAP_MS = 20_000;
+      let onSpy: MockInstance<(event: string, listener: () => void) => unknown>;
+
+      /** SIGTERM under fake timers installed only now, with the start already pending: `vi.waitFor` would advance them. */
+      function stopUnderFakeTimers(): void {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        onSpy.mock.calls.find((call) => call[0] === "SIGTERM")?.[1]();
+      }
+
+      /** `startServer`'s next call, held until the row settles it. */
+      async function holdRest(): Promise<{
+        starts: Mock;
+        release: () => void;
+        refuse: () => void;
+      }> {
+        const { startServer } = await import("@harpoc/rest-api");
+        const starts = startServer as unknown as Mock;
+        let release: () => void = () => undefined;
+        let refuse: () => void = () => undefined;
+        starts.mockReturnValueOnce(
+          new Promise((resolveStart, rejectStart) => {
+            release = () => resolveStart(mockRestServer);
+            refuse = () => rejectStart(VaultError.vaultLocked());
+          }),
+        );
+        return { starts, release, refuse };
+      }
+
+      beforeEach(() => {
+        onSpy = vi.spyOn(process, "on") as unknown as typeof onSpy;
+        spies.exitSpy.mockImplementation(() => undefined as never);
+      });
+
+      afterEach(() => {
+        vi.useRealTimers();
+        onSpy.mockRestore();
+      });
+
+      it("REST's start never ends beside a serving --mcp-http: nothing at 19 999 ms, and at 20 000 ms MCP HTTP's SIGTERM row, its close, the OAuth flows cancelled, destroy, one exit 0; no REST row, no further line", async () => {
+        const { starts } = await holdRest();
+        void run(["--session", "memory", "--mcp-http", "--rest"]);
+        await vi.waitFor(() => expect(starts).toHaveBeenCalledTimes(1));
+        stopUnderFakeTimers();
+
+        await vi.advanceTimersByTimeAsync(CAP_MS - 1);
+        expect(mockEngine.auditServerStop).toHaveBeenCalledTimes(0);
+        expect(mockMcpHttpServer.close).toHaveBeenCalledTimes(0);
+        expect(mockEngine.destroy).toHaveBeenCalledTimes(0);
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(spies.exitSpy.mock.calls).toEqual([[0]]);
+        expect(mockEngine.auditServerStop.mock.calls).toEqual([
+          [
+            {
+              transport: "http",
+              tokenless: false,
+              port: 3001,
+              uptimeMs: expect.any(Number),
+              trigger: "SIGTERM",
+            },
+          ],
+        ]);
+        expect(mockMcpHttpServer.close).toHaveBeenCalledTimes(1);
+        expect(mockRestServer.close).toHaveBeenCalledTimes(0);
+        expect(mockRestOAuthManager.cancelPendingFlows).toHaveBeenCalledTimes(1);
+        expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
+        const row = mockEngine.auditServerStop.mock.invocationCallOrder[0] as number;
+        const close = mockMcpHttpServer.close.mock.invocationCallOrder[0] as number;
+        const cancel = mockRestOAuthManager.cancelPendingFlows.mock
+          .invocationCallOrder[0] as number;
+        const destroy = mockEngine.destroy.mock.invocationCallOrder[0] as number;
+        expect(row).toBeLessThan(close);
+        expect(close).toBeLessThan(cancel);
+        expect(cancel).toBeLessThan(destroy);
+        expect(spies.errorSpy.mock.calls).toEqual([
+          [BUILD_LINE],
+          [MEMORY_SESSION],
+          ["[harpoc] MCP server (Streamable HTTP) listening on http://127.0.0.1:3001/mcp"],
+        ]);
+      });
+
+      it("a start that ends inside the cap gets its row, its close, destroy and exit 0, and leaves no timer", async () => {
+        const { starts, release } = await holdRest();
+        const started = run(["--session", "memory", "--rest"]);
+        await vi.waitFor(() => expect(starts).toHaveBeenCalledTimes(1));
+        stopUnderFakeTimers();
+        await vi.advanceTimersByTimeAsync(CAP_MS / 2);
+        expect(vi.getTimerCount()).toBe(1);
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+
+        release();
+        await started;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+
+        expect(spies.exitSpy.mock.calls).toEqual([[0]]);
+        expect(mockEngine.auditServerStop.mock.calls).toEqual([
+          [expect.objectContaining({ transport: "rest", port: 3000, trigger: "SIGTERM" })],
+        ]);
+        const row = mockEngine.auditServerStop.mock.invocationCallOrder[0] as number;
+        const close = mockRestServer.close.mock.invocationCallOrder[0] as number;
+        const destroy = mockEngine.destroy.mock.invocationCallOrder[0] as number;
+        expect(row).toBeLessThan(close);
+        expect(close).toBeLessThan(destroy);
+        expect(vi.getTimerCount()).toBe(0);
+      });
+
+      it.each(["released", "refused"] as const)(
+        "REST's start %s after the cap, --ui given and --proxy behind it, changes nothing: createEgressProxy never called, no launch token, no line, no row, one destroy, one exit 0",
+        async (outcome) => {
+          const { createEgressProxy } = await import("@harpoc/egress-proxy");
+          const { starts, release, refuse } = await holdRest();
+          const started = run(["--session", "memory", "--rest", "--ui", "--proxy"]);
+          await vi.waitFor(() => expect(starts).toHaveBeenCalledTimes(1));
+          stopUnderFakeTimers();
+          await vi.advanceTimersByTimeAsync(CAP_MS);
+          expect(spies.exitSpy.mock.calls).toEqual([[0]]);
+
+          if (outcome === "released") release();
+          else refuse();
+          await started;
+          await new Promise<void>((resolve) => setImmediate(resolve));
+
+          expect(createEgressProxy).toHaveBeenCalledTimes(0);
+          expect(mockEngine.createToken).toHaveBeenCalledTimes(0);
+          expect(spies.errorSpy.mock.calls).toEqual([[BUILD_LINE], [MEMORY_SESSION]]);
+          expect(mockEngine.auditServerStop).toHaveBeenCalledTimes(0);
+          expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
+          expect(spies.exitSpy.mock.calls).toEqual([[0]]);
+        },
+      );
+    });
+
+    it("SIGTERM before the first listener, while the Harpoc CA loads, starts none: neither startServer nor createEgressProxy called, no stop row, one destroy, exit 0", async () => {
+      const { startServer } = await import("@harpoc/rest-api");
+      const { createEgressProxy } = await import("@harpoc/egress-proxy");
+      const onSpy = vi.spyOn(process, "on");
+      spies.exitSpy.mockImplementation(() => undefined as never);
+      let releaseCa: (ca: null) => void = () => undefined;
+      mockEngine.loadProxyCa.mockReturnValueOnce(
+        new Promise<null>((resolve) => {
+          releaseCa = resolve;
+        }),
+      );
+
+      const started = run(["--session", "memory", "--rest", "--proxy"]);
+      await vi.waitFor(() => expect(mockEngine.loadProxyCa).toHaveBeenCalledTimes(1));
+      const sigtermCall = onSpy.mock.calls.find((call) => call[0] === "SIGTERM");
+      (sigtermCall?.[1] as () => void)();
+      await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalled());
+      releaseCa(null);
+      await started;
+
+      expect(startServer).toHaveBeenCalledTimes(0);
+      expect(createEgressProxy).toHaveBeenCalledTimes(0);
+      expect(mockEngine.auditServerStop).toHaveBeenCalledTimes(0);
+      expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
+      expect(spies.exitSpy.mock.calls).toEqual([[0]]);
 
       onSpy.mockRestore();
     });
@@ -1704,8 +1993,7 @@ describe("server start", () => {
 
     it("the REST listener's onListenerError after the start stops the daemon: the three stop rows listener_failed in the shutdown's order, each before its close, destroy last, the listener's line alone, exit 1 from the teardown", async () => {
       const { startServer } = await import("@harpoc/rest-api");
-      const unhandled = vi.fn<(reason: unknown) => void>();
-      process.on("unhandledRejection", unhandled);
+      const watched = watchUnhandled();
       try {
         await run(["--session", "memory", "--mcp-http", "--rest", "--proxy"]);
         const onListenerError = vi.mocked(startServer).mock.calls[0]?.[0].onListenerError;
@@ -1718,9 +2006,11 @@ describe("server start", () => {
           ),
         );
         await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalled());
+        await new Promise<void>((resolve) => setImmediate(resolve));
 
         expect(spies.exitSpy.mock.calls).toEqual([[1]]);
-        expect(unhandled.mock.calls.map(([reason]) => reason)).toEqual([new Error("process.exit")]);
+        expect(watched.rejections).toEqual([new Error("process.exit")]);
+        expect(watched.exceptions.length).toBe(0);
         expect(spies.errorSpy.mock.calls).toEqual([
           [BUILD_LINE],
           [MEMORY_SESSION],
@@ -1774,15 +2064,14 @@ describe("server start", () => {
         expect(proxyRow as number).toBeLessThan(proxyClose);
         expect(proxyClose).toBeLessThan(destroy);
       } finally {
-        process.off("unhandledRejection", unhandled);
+        watched.stop();
       }
     });
 
     it("the REST listener's onListenerError with a destroy that fails in the teardown hides that failure: nothing of it on stderr, the listener's line alone, exit 1 from the teardown, the three stop rows listener_failed, the failing destroy run once", async () => {
       const marker = "teardown-destroy-failure-marker";
       const { startServer } = await import("@harpoc/rest-api");
-      const unhandled = vi.fn<(reason: unknown) => void>();
-      process.on("unhandledRejection", unhandled);
+      const watched = watchUnhandled();
       try {
         await run(["--session", "memory", "--mcp-http", "--rest", "--proxy"]);
         const onListenerError = vi.mocked(startServer).mock.calls[0]?.[0].onListenerError;
@@ -1796,6 +2085,7 @@ describe("server start", () => {
           ),
         );
         await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalled());
+        await new Promise<void>((resolve) => setImmediate(resolve));
 
         expectAbsent(spies.stderr(), marker);
         expect(spies.errorSpy.mock.calls).toEqual([
@@ -1806,7 +2096,8 @@ describe("server start", () => {
           ["Error: [INTERNAL_ERROR] REST API: the listener on 127.0.0.1:3000 failed (ENOBUFS)"],
         ]);
         expect(spies.exitSpy.mock.calls).toEqual([[1]]);
-        expect(unhandled.mock.calls.map(([reason]) => reason)).toEqual([new Error("process.exit")]);
+        expect(watched.rejections).toEqual([new Error("process.exit")]);
+        expect(watched.exceptions.length).toBe(0);
         expect(mockEngine.auditServerStop.mock.calls).toEqual([
           [expect.objectContaining({ transport: "http", trigger: "listener_failed" })],
           [expect.objectContaining({ transport: "rest", trigger: "listener_failed" })],
@@ -1814,7 +2105,7 @@ describe("server start", () => {
         ]);
         expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
       } finally {
-        process.off("unhandledRejection", unhandled);
+        watched.stop();
       }
     });
 
@@ -1924,8 +2215,7 @@ describe("server start", () => {
     it("the MCP listener's onListenerError during the REST listener's teardown, after its first stop row, is ignored: the first failure's line alone, each stop row once, one destroy, exit 1 from the teardown", async () => {
       const { startServer } = await import("@harpoc/rest-api");
       const { startMcpHttpServer } = await import("@harpoc/mcp-server");
-      const unhandled = vi.fn<(reason: unknown) => void>();
-      process.on("unhandledRejection", unhandled);
+      const watched = watchUnhandled();
       try {
         await run(["--session", "memory", "--mcp-http", "--rest", "--proxy"]);
         const restCallback = vi.mocked(startServer).mock.calls[0]?.[0].onListenerError;
@@ -1948,9 +2238,11 @@ describe("server start", () => {
           ),
         );
         await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalled());
+        await new Promise<void>((resolve) => setImmediate(resolve));
 
         expect(spies.exitSpy.mock.calls).toEqual([[1]]);
-        expect(unhandled.mock.calls.map(([reason]) => reason)).toEqual([new Error("process.exit")]);
+        expect(watched.rejections).toEqual([new Error("process.exit")]);
+        expect(watched.exceptions.length).toBe(0);
         expect(spies.errorSpy.mock.calls).toEqual([
           [BUILD_LINE],
           [MEMORY_SESSION],
@@ -1968,15 +2260,14 @@ describe("server start", () => {
         expect(mockEgressProxy.close).toHaveBeenCalledTimes(1);
         expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
       } finally {
-        process.off("unhandledRejection", unhandled);
+        watched.stop();
       }
     });
 
     it("SIGTERM during the teardown of the proxy listener's onListenerError, after its first stop row, is ignored: the rest and proxy rows listener_failed, the proxy's line alone, one destroy, exit 1 only", async () => {
       const { createEgressProxy } = await import("@harpoc/egress-proxy");
       const onSpy = vi.spyOn(process, "on");
-      const unhandled = vi.fn<(reason: unknown) => void>();
-      process.on("unhandledRejection", unhandled);
+      const watched = watchUnhandled();
       try {
         await run(["--session", "memory", "--rest", "--proxy"]);
         const onListenerError = vi.mocked(createEgressProxy).mock.calls[0]?.[0].onListenerError;
@@ -1992,9 +2283,11 @@ describe("server start", () => {
         const sigtermCall = onSpy.mock.calls.find((call) => call[0] === "SIGTERM");
         (sigtermCall?.[1] as () => void)();
         await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalled());
+        await new Promise<void>((resolve) => setImmediate(resolve));
 
         expect(spies.exitSpy.mock.calls).toEqual([[1]]);
-        expect(unhandled.mock.calls.map(([reason]) => reason)).toEqual([new Error("process.exit")]);
+        expect(watched.rejections).toEqual([new Error("process.exit")]);
+        expect(watched.exceptions.length).toBe(0);
         expect(spies.errorSpy.mock.calls).toEqual([
           [BUILD_LINE],
           [MEMORY_SESSION],
@@ -2007,7 +2300,7 @@ describe("server start", () => {
         ]);
         expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
       } finally {
-        process.off("unhandledRejection", unhandled);
+        watched.stop();
         onSpy.mockRestore();
       }
     });
@@ -2264,7 +2557,49 @@ describe("server start", () => {
         expect(close).toBeLessThan(destroy);
       });
 
-      it("SIGTERM while a trusted socket's start is pending writes no row for it: the proxy's row alone", async () => {
+      it("a trusted socket's start still pending at the stop's cap gets no row: at 20 000 ms the proxy's row alone, its one close, destroy, exit 0", async () => {
+        const onSpy = vi.spyOn(process, "on");
+        spies.exitSpy.mockImplementation(() => undefined as never);
+        stubConsumers("agent1");
+        mockEgressProxy.listenTrustedSocket.mockReturnValueOnce(new Promise<void>(() => undefined));
+
+        void start(SPEC);
+        await vi.waitFor(() =>
+          expect(mockEgressProxy.listenTrustedSocket).toHaveBeenCalledTimes(1),
+        );
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+          const sigtermCall = onSpy.mock.calls.find((call) => call[0] === "SIGTERM");
+          (sigtermCall?.[1] as () => void)();
+          await vi.advanceTimersByTimeAsync(19_999);
+          expect(mockEngine.auditServerStop).toHaveBeenCalledTimes(0);
+          await vi.advanceTimersByTimeAsync(1);
+
+          expect(spies.exitSpy.mock.calls).toEqual([[0]]);
+          expect(mockEngine.auditServerStop.mock.calls).toEqual([
+            [
+              {
+                transport: "proxy",
+                tokenless: false,
+                port: 3128,
+                uptimeMs: expect.any(Number),
+                trigger: "SIGTERM",
+              },
+            ],
+          ]);
+          expect(mockEgressProxy.close).toHaveBeenCalledTimes(1);
+          const row = mockEngine.auditServerStop.mock.invocationCallOrder[0] as number;
+          const close = mockEgressProxy.close.mock.invocationCallOrder[0] as number;
+          const destroy = mockEngine.destroy.mock.invocationCallOrder[0] as number;
+          expect(row).toBeLessThan(close);
+          expect(close).toBeLessThan(destroy);
+        } finally {
+          vi.useRealTimers();
+          onSpy.mockRestore();
+        }
+      });
+
+      it("SIGTERM while a trusted socket's start is pending waits for it: the proxy's row, then its tokenless row naming the consumer, both before the proxy's one close; destroy last, exit 0", async () => {
         const onSpy = vi.spyOn(process, "on");
         spies.exitSpy.mockImplementation(() => undefined as never);
         stubConsumers("agent1");
@@ -2281,10 +2616,16 @@ describe("server start", () => {
         );
         const sigtermCall = onSpy.mock.calls.find((call) => call[0] === "SIGTERM");
         (sigtermCall?.[1] as () => void)();
-        await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalledWith(0));
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(mockEngine.auditServerStop).toHaveBeenCalledTimes(0);
+        expect(mockEgressProxy.close).toHaveBeenCalledTimes(0);
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+
         release();
         await started;
+        await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalled());
 
+        expect(spies.exitSpy.mock.calls).toEqual([[0]]);
         expect(mockEngine.auditServerStop.mock.calls).toEqual([
           [
             {
@@ -2295,7 +2636,22 @@ describe("server start", () => {
               trigger: "SIGTERM",
             },
           ],
+          [
+            {
+              transport: "proxy",
+              tokenless: true,
+              consumer: "agent1",
+              uptimeMs: expect.any(Number),
+              trigger: "SIGTERM",
+            },
+          ],
         ]);
+        expect(mockEgressProxy.close).toHaveBeenCalledTimes(1);
+        const [, trustedRow] = mockEngine.auditServerStop.mock.invocationCallOrder as number[];
+        const close = mockEgressProxy.close.mock.invocationCallOrder[0] as number;
+        const destroy = mockEngine.destroy.mock.invocationCallOrder[0] as number;
+        expect(trustedRow as number).toBeLessThan(close);
+        expect(close).toBeLessThan(destroy);
 
         onSpy.mockRestore();
       });
@@ -2311,11 +2667,17 @@ describe("server start", () => {
       /**
        * What the host says of a uid, as server.ts reads it, so a row runs on every platform: the
        * daemon's effective uid (999 unless named), `/proc/sys/kernel/overflowuid` and `/etc/subuid`
-       * (missing where no text is given) and `/proc/net/tcp`, readable unless `table` names the
-       * errno code its open fails with.
+       * (missing where no text is given), `/proc/net/tcp` and `/proc/net/tcp6`, readable unless
+       * `table` and `table6` name the errno code their open fails with.
        */
       function stubHost(
-        host: { euid?: number; overflow?: string; subuid?: string; table?: string } = {},
+        host: {
+          euid?: number;
+          overflow?: string;
+          subuid?: string;
+          table?: string;
+          table6?: string;
+        } = {},
       ): void {
         Object.defineProperty(process, "geteuid", {
           value: () => host.euid ?? 999,
@@ -2334,10 +2696,9 @@ describe("server start", () => {
         });
         (
           vi.mocked(open) as unknown as Mock<(path: unknown) => Promise<FileHandle>>
-        ).mockImplementation(async () => {
-          if (host.table !== undefined) {
-            throw Object.assign(new Error(MARKER), { code: host.table });
-          }
+        ).mockImplementation(async (path) => {
+          const code = path === "/proc/net/tcp6" ? host.table6 : host.table;
+          if (code !== undefined) throw Object.assign(new Error(MARKER), { code });
           return {
             read: async () => ({ bytesRead: 1, buffer: Buffer.alloc(1) }),
             close: async () => undefined,
@@ -2391,8 +2752,11 @@ describe("server start", () => {
             .mock.calls.map(([path]) => path)
             .sort(),
         ).toEqual(["/etc/subuid", "/proc/sys/kernel/overflowuid"]);
-        expect(vi.mocked(open).mock.calls.map(([path]) => path)).toEqual(["/proc/net/tcp"]);
-        const [opened] = vi.mocked(open).mock.invocationCallOrder;
+        expect(vi.mocked(open).mock.calls.map(([path]) => path)).toEqual([
+          "/proc/net/tcp",
+          "/proc/net/tcp6",
+        ]);
+        const opened = vi.mocked(open).mock.invocationCallOrder.at(-1);
         const [loaded] = vi.mocked(loadUnlockedEngine).mock.invocationCallOrder;
         expect(opened as number).toBeLessThan(loaded as number);
         expect(spies.errorSpy.mock.calls).toEqual([
@@ -2514,6 +2878,18 @@ describe("server start", () => {
           expect(vi.mocked(open).mock.calls.map(([path]) => path)).toEqual(["/proc/net/tcp"]);
         },
       );
+
+      it("a /proc/net/tcp6 whose open fails EACCES is refused INVALID_INPUT naming it, before the vault opens; a missing one (ENOENT) starts", async () => {
+        stubHost({ table6: "EACCES" });
+        await refusedBeforeTheVault(
+          ["--session", "memory", "--proxy", "--proxy-trust-uid", SPEC],
+          "Error: [INVALID_INPUT] --proxy-trust-uid: /proc/net/tcp6 cannot be read (EACCES)",
+        );
+
+        stubHost({ table6: "ENOENT" });
+        await start(SPEC);
+        expect(mockEgressProxy.trustPeerUid.mock.calls).toEqual([[1001, "agent1", ["api-key"]]]);
+      });
 
       it("refuses the daemon's own uid, as geteuid names it, before the vault opens", async () => {
         stubHost({ euid: 1001 });
@@ -4010,7 +4386,7 @@ describe("server start", () => {
       onSpy.mockRestore();
     });
 
-    it("SIGTERM while a socket's start is pending stops only the sockets already serving", async () => {
+    it("SIGTERM while a socket's start is pending waits for it: the serving socket's row and stop(), then the pending one's, destroy last, exit 0", async () => {
       const onSpy = vi.spyOn(process, "on");
       spies.exitSpy.mockImplementation(() => undefined as never);
       stubConsumers("alice", "bob");
@@ -4037,15 +4413,46 @@ describe("server start", () => {
       await vi.waitFor(() => expect(mockAgentSocketServer.start).toHaveBeenCalledTimes(2));
       const sigtermCall = onSpy.mock.calls.find((call) => call[0] === "SIGTERM");
       (sigtermCall?.[1] as () => void)();
-      await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalledWith(0));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(mockEngine.auditServerStop).toHaveBeenCalledTimes(0);
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+
       releaseBob();
       await started;
+      await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalled());
 
+      expect(spies.exitSpy.mock.calls).toEqual([[0]]);
       expect(mockEngine.auditServerStop.mock.calls).toEqual([
-        [expect.objectContaining({ transport: "ssh-agent", consumer: "alice" })],
+        [
+          {
+            transport: "ssh-agent",
+            tokenless: true,
+            consumer: "alice",
+            uptimeMs: expect.any(Number),
+            trigger: "SIGTERM",
+          },
+        ],
+        [
+          {
+            transport: "ssh-agent",
+            tokenless: true,
+            consumer: "bob",
+            uptimeMs: expect.any(Number),
+            trigger: "SIGTERM",
+          },
+        ],
       ]);
-      expect(mockAgentSocketServer.started[0]?.stop).toHaveBeenCalledTimes(1);
-      expect(bobStop).toHaveBeenCalledTimes(0);
+      const aliceStop = mockAgentSocketServer.started[0]?.stop;
+      expect(aliceStop).toHaveBeenCalledTimes(1);
+      expect(bobStop).toHaveBeenCalledTimes(1);
+      const [aliceRow, bobRow] = mockEngine.auditServerStop.mock.invocationCallOrder as number[];
+      const aliceStopped = aliceStop?.mock.invocationCallOrder[0] as number;
+      const bobStopped = bobStop.mock.invocationCallOrder[0] as number;
+      const destroy = mockEngine.destroy.mock.invocationCallOrder[0] as number;
+      expect(aliceRow as number).toBeLessThan(aliceStopped);
+      expect(aliceStopped).toBeLessThan(bobRow as number);
+      expect(bobRow as number).toBeLessThan(bobStopped);
+      expect(bobStopped).toBeLessThan(destroy);
 
       onSpy.mockRestore();
     });
@@ -4232,9 +4639,11 @@ describe("server start", () => {
       await vi.waitFor(() => expect(mockAgentSocketServer.start).toHaveBeenCalledTimes(2));
       const sigtermCall = onSpy.mock.calls.find((call) => call[0] === "SIGTERM");
       (sigtermCall?.[1] as () => void)();
-      await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalledWith(0));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
       refuseBob();
       await started;
+      await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalled());
 
       expect(spies.exitSpy.mock.calls).toEqual([[0]]);
       expect(mockEngine.auditServerStop.mock.calls).toEqual([
@@ -4254,7 +4663,7 @@ describe("server start", () => {
       onSpy.mockRestore();
     });
 
-    it("a proxy socket refused for a closed proxy after SIGTERM's shutdown began ends as the stop does: the proxy's SIGTERM row alone, one close, no error line, one destroy, exit 0", async () => {
+    it("a proxy socket refused while SIGTERM's stop waits for it ends as the stop does: the proxy's SIGTERM row alone, one close, no error line, one destroy, exit 0", async () => {
       const onSpy = vi.spyOn(process, "on");
       spies.exitSpy.mockImplementation(() => undefined as never);
       stubConsumers("alice", "bob");
@@ -4263,7 +4672,11 @@ describe("server start", () => {
       mockEgressProxy.listenSocket.mockResolvedValueOnce(undefined).mockReturnValueOnce(
         new Promise<void>((_resolve, reject) => {
           refuseBob = () =>
-            reject(VaultError.invalidInput(`Egress proxy socket: the proxy is closed: ${refused}`));
+            reject(
+              VaultError.invalidInput(
+                `Egress proxy socket: another process is listening on ${refused}`,
+              ),
+            );
         }),
       );
 
@@ -4271,9 +4684,12 @@ describe("server start", () => {
       await vi.waitFor(() => expect(mockEgressProxy.listenSocket).toHaveBeenCalledTimes(2));
       const sigtermCall = onSpy.mock.calls.find((call) => call[0] === "SIGTERM");
       (sigtermCall?.[1] as () => void)();
-      await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalledWith(0));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(mockEgressProxy.close).toHaveBeenCalledTimes(0);
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
       refuseBob();
       await started;
+      await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalled());
 
       expect(spies.exitSpy.mock.calls).toEqual([[0]]);
       expect(spies.errorSpy.mock.calls).toEqual([[BUILD_LINE], [MEMORY_SESSION]]);
@@ -4321,7 +4737,8 @@ describe("server start", () => {
       await vi.waitFor(() => expect(mockAgentSocketServer.start).toHaveBeenCalledTimes(2));
       const sigtermCall = onSpy.mock.calls.find((call) => call[0] === "SIGTERM");
       (sigtermCall?.[1] as () => void)();
-      await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalledWith(0));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
       const onListenerError = vi.mocked(startMcpHttpServer).mock.calls[0]?.[0].onListenerError;
       expect(onListenerError).toBeTypeOf("function");
       onListenerError?.(
@@ -4333,6 +4750,7 @@ describe("server start", () => {
       );
       refuseBob();
       await started;
+      await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalled());
 
       expect(spies.exitSpy.mock.calls).toEqual([[0]]);
       expect(mockEngine.auditServerStop.mock.calls).toEqual([
@@ -6244,15 +6662,56 @@ describe("server start", () => {
       await vi.waitFor(() => expect(startServer).toHaveBeenCalledTimes(1));
       const sigtermCall = onSpy.mock.calls.find((call) => call[0] === "SIGTERM");
       (sigtermCall?.[1] as () => void)();
-      await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalledWith(0));
-      expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
       releaseListen(mockRestServer);
       await started;
+      await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalled());
 
+      expect(spies.exitSpy.mock.calls).toEqual([[0]]);
+      expect(mockEngine.auditServerStop.mock.calls).toEqual([
+        [expect.objectContaining({ transport: "rest", port: 3000, trigger: "SIGTERM" })],
+      ]);
+      expect(mockRestServer.close).toHaveBeenCalledTimes(1);
+      expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
       expect(BackupScheduler).toHaveBeenCalledTimes(0);
       expect(mockBackupScheduler.start).toHaveBeenCalledTimes(0);
 
       onSpy.mockRestore();
+    });
+
+    it("the MCP listener's onListenerError while REST's start is pending builds no backup scheduler: the http and rest rows listener_failed, the listener's line, exit 1", async () => {
+      const { startMcpHttpServer } = await import("@harpoc/mcp-server");
+      const { startServer } = await import("@harpoc/rest-api");
+      let releaseListen: (server: typeof mockRestServer) => void = () => undefined;
+      (startServer as unknown as Mock).mockReturnValueOnce(
+        new Promise<typeof mockRestServer>((resolveListen) => {
+          releaseListen = resolveListen;
+        }),
+      );
+
+      const started = run(["--session", "memory", "--mcp-http", "--rest", "--backup-dir", dir]);
+      await vi.waitFor(() => expect(startServer).toHaveBeenCalledTimes(1));
+      const onListenerError = vi.mocked(startMcpHttpServer).mock.calls[0]?.[0].onListenerError;
+      expect(onListenerError).toBeTypeOf("function");
+      onListenerError?.(
+        new VaultError(
+          ErrorCode.INTERNAL_ERROR,
+          "MCP Streamable HTTP: the listener on 127.0.0.1:3001 failed (ENOBUFS)",
+          { errno: "ENOBUFS" },
+        ),
+      );
+      releaseListen(mockRestServer);
+      await expect(started).rejects.toThrow("process.exit");
+
+      expect(BackupScheduler).toHaveBeenCalledTimes(0);
+      expect(mockBackupScheduler.start).toHaveBeenCalledTimes(0);
+      expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+      expect(mockEngine.auditServerStop.mock.calls).toEqual([
+        [expect.objectContaining({ transport: "http", trigger: "listener_failed" })],
+        [expect.objectContaining({ transport: "rest", trigger: "listener_failed" })],
+      ]);
+      expect(spies.errorSpy.mock.calls.at(-1)).toEqual([
+        "Error: [INTERNAL_ERROR] MCP Streamable HTTP: the listener on 127.0.0.1:3001 failed (ENOBUFS)",
+      ]);
     });
 
     it("the --session help names --backup-dir among the flags that need the memory session", () => {
@@ -6567,6 +7026,69 @@ describe("server start", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(
       "[harpoc] Web UI: http://127.0.0.1:3000/ui#token=mock-launch-jwt",
     );
+  });
+
+  it.each<{ host: string; allowed?: string; bound: string; origin: string }>([
+    { host: "localhost", bound: "127.0.0.1", origin: "http://127.0.0.1:3000" },
+    { host: "LOCALHOST", bound: "::1", origin: "http://[::1]:3000" },
+    { host: " localhost ", bound: "127.0.0.1", origin: "http://127.0.0.1:3000" },
+    { host: "::1", bound: "::1", origin: "http://[::1]:3000" },
+    { host: "[::1]", allowed: "::1", bound: "::1", origin: "http://[::1]:3000" },
+    {
+      host: "vault.example",
+      allowed: "vault.example",
+      bound: "192.0.2.10",
+      origin: "http://vault.example:3000",
+    },
+  ])(
+    "--rest --ui --host $host, bound to $bound, prints the launch link on $origin",
+    async ({ host, allowed, bound, origin }) => {
+      mockRestServer.address.mockReturnValue({ address: bound, port: 3000 });
+      try {
+        const allowedHost = allowed === undefined ? [] : ["--allowed-host", allowed];
+        await run(["--rest", "--ui", "--host", host, ...allowedHost]);
+        const minted = mockEngine.createToken.mock.results[0]?.value as string;
+        const printed = spies.errorSpy.mock.calls.map(([line]) =>
+          String(line).replaceAll(minted, "<token>"),
+        );
+        expect(printed).toEqual([
+          BUILD_LINE,
+          `[harpoc] Web UI: ${origin}/ui#token=<token>`,
+          "[harpoc] The link grants admin access until the token expires (24 h cap). Do not share it.",
+        ]);
+      } finally {
+        mockRestServer.address.mockReset();
+      }
+    },
+  );
+
+  it("SIGTERM while REST's start is pending under --ui mints no launch token and prints no link: REST's row, exit 0", async () => {
+    const { startServer } = await import("@harpoc/rest-api");
+    const onSpy = vi.spyOn(process, "on");
+    spies.exitSpy.mockImplementation(() => undefined as never);
+    let releaseListen: (server: typeof mockRestServer) => void = () => undefined;
+    (startServer as unknown as Mock).mockReturnValueOnce(
+      new Promise<typeof mockRestServer>((resolveListen) => {
+        releaseListen = resolveListen;
+      }),
+    );
+
+    const started = run(["--rest", "--ui"]);
+    await vi.waitFor(() => expect(startServer).toHaveBeenCalledTimes(1));
+    const sigtermCall = onSpy.mock.calls.find((call) => call[0] === "SIGTERM");
+    (sigtermCall?.[1] as () => void)();
+    releaseListen(mockRestServer);
+    await started;
+    await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalled());
+
+    expect(mockEngine.createToken).toHaveBeenCalledTimes(0);
+    expect(spies.errorSpy.mock.calls).toEqual([[BUILD_LINE]]);
+    expect(mockEngine.auditServerStop.mock.calls).toEqual([
+      [expect.objectContaining({ transport: "rest", port: 3000, trigger: "SIGTERM" })],
+    ]);
+    expect(spies.exitSpy.mock.calls).toEqual([[0]]);
+
+    onSpy.mockRestore();
   });
 
   it("--rest without --ui passes no uiDir and mints no token", async () => {
@@ -7162,6 +7684,42 @@ describe("server start", () => {
     expect(restRow).toBeLessThan(restClose);
     expect(restClose).toBeLessThan(destroy);
     expect(httpClose).toBeLessThan(destroy);
+
+    onSpy.mockRestore();
+  });
+
+  it("SIGTERM while the stdio server starts, --rest behind it: the stdio server's row, its close, destroy, exit 0; startServer never called", async () => {
+    const { createStdioServerFactory } = await import("@harpoc/mcp-server");
+    const { startServer } = await import("@harpoc/rest-api");
+    const onSpy = vi.spyOn(process, "on");
+    spies.exitSpy.mockImplementation(() => undefined as never);
+    vi.mocked(createStdioServerFactory).mockImplementationOnce(() => {
+      const sigtermCall = onSpy.mock.calls.find((call) => call[0] === "SIGTERM");
+      (sigtermCall?.[1] as () => void)();
+      return (() => mockMcpServer) as never;
+    });
+
+    await run(["--mcp", "--allow-tokenless", "--rest"]);
+    await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalled());
+
+    expect(spies.exitSpy.mock.calls).toEqual([[0]]);
+    expect(mockEngine.auditServerStop.mock.calls).toEqual([
+      [
+        {
+          transport: "stdio",
+          tokenless: true,
+          uptimeMs: expect.any(Number),
+          trigger: "SIGTERM",
+        },
+      ],
+    ]);
+    expect(mockHandle.close).toHaveBeenCalledTimes(1);
+    const row = mockEngine.auditServerStop.mock.invocationCallOrder[0] as number;
+    const close = mockHandle.close.mock.invocationCallOrder[0] as number;
+    const destroy = mockEngine.destroy.mock.invocationCallOrder[0] as number;
+    expect(row).toBeLessThan(close);
+    expect(close).toBeLessThan(destroy);
+    expect(startServer).toHaveBeenCalledTimes(0);
 
     onSpy.mockRestore();
   });

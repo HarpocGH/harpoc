@@ -19,6 +19,7 @@ import { SessionManager } from "./session-manager.js";
 import { NoneSessionKeyProtector } from "./session-key-protector.js";
 import type { SessionKeyProtector } from "./session-key-protector.js";
 import { ioError } from "../__fixtures__/files.js";
+import { internals } from "../__fixtures__/render-suite.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
 /**
@@ -281,7 +282,7 @@ describe("engine session monitor under a transient read failure", () => {
       });
 
       vi.mocked(open).mockRejectedValueOnce(ioError("EMFILE"));
-      await (engine as unknown as { sessionMonitorTick: () => Promise<void> }).sessionMonitorTick();
+      await internals<{ sessionMonitorTick: () => Promise<void> }>(engine).sessionMonitorTick();
 
       expect(engine.getState()).toBe(VaultState.UNLOCKED);
       // The KEK survived: the secret still decrypts.
@@ -298,7 +299,7 @@ describe("engine session monitor under a transient read failure", () => {
       await engine.initVault("password");
       rmSync(sessionPath, { force: true });
 
-      await (engine as unknown as { sessionMonitorTick: () => Promise<void> }).sessionMonitorTick();
+      await internals<{ sessionMonitorTick: () => Promise<void> }>(engine).sessionMonitorTick();
 
       expect(engine.getState()).toBe(VaultState.SEALED);
     } finally {
@@ -324,7 +325,7 @@ describe("engine session identity", () => {
       file["session_id"] = "01890000-0000-7000-8000-00000000ffff";
       writeFileSync(sessionPath, JSON.stringify(file), "utf8");
 
-      await (engine as unknown as { sessionMonitorTick: () => Promise<void> }).sessionMonitorTick();
+      await internals<{ sessionMonitorTick: () => Promise<void> }>(engine).sessionMonitorTick();
 
       expect(engine.getState()).toBe(VaultState.SEALED);
     } finally {
@@ -340,7 +341,7 @@ describe("engine session identity", () => {
       file["expires_at"] = (file["expires_at"] as number) + 60_000;
       writeFileSync(sessionPath, JSON.stringify(file), "utf8");
 
-      await (engine as unknown as { sessionMonitorTick: () => Promise<void> }).sessionMonitorTick();
+      await internals<{ sessionMonitorTick: () => Promise<void> }>(engine).sessionMonitorTick();
 
       expect(engine.getState()).toBe(VaultState.UNLOCKED);
     } finally {
@@ -415,7 +416,7 @@ describe("engine session identity", () => {
     try {
       await engine.initVault("password");
       const erase = vi.spyOn(
-        (engine as unknown as { sessionManager: SessionManager }).sessionManager,
+        internals<{ sessionManager: SessionManager }>(engine).sessionManager,
         "eraseSession",
       );
       protector.gated = true;

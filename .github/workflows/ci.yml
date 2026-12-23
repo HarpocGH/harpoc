@@ -199,7 +199,7 @@ jobs:
       - name: Test (macOS, keychain + sandbox-exec tiers required)
         if: runner.os == 'macOS'
         env:
-          HARPOC_REQUIRE_PLATFORM_TESTS: keychain,isolation,fs-isolation,ssh-live
+          HARPOC_REQUIRE_PLATFORM_TESTS: keychain,isolation,fs-isolation,ssh-live,system-localhost
         # No "--" before the flag: pnpm's arg separator would route it through
         # turbo's pass-through to vitest, which rejects it.
         run: pnpm test --concurrency=1
@@ -209,12 +209,12 @@ jobs:
         # (non-login processes lack the pam_keyinit link, so @u operations get
         # EACCES without it); gnome-keyring provides the Secret Service.
         env:
-          HARPOC_REQUIRE_PLATFORM_TESTS: secret-service,keyring,isolation,fs-isolation,ssh-live,two-uid,systemd-creds
+          HARPOC_REQUIRE_PLATFORM_TESTS: secret-service,keyring,isolation,fs-isolation,ssh-live,two-uid,systemd-creds,system-localhost
           HARPOC_RUN_README_UNLOCK_KEY_BLOCK: "1"
         run: dbus-run-session -- sh -c 'echo harpoc-ci | gnome-keyring-daemon --unlock; keyctl link @u @s || true; pnpm test'
       - run: pnpm format:check
-  # engines.node's two floors: install, build and load, and no suite - jsdom, which the web
-  # UI's tests run on, declares a floor above both.
+  # engines.node's two floors: install, build, load and one vault opened, and no suite - jsdom,
+  # which the web UI's tests run on, declares a floor above both.
   floor:
     runs-on: ubuntu-latest
     strategy:
@@ -237,6 +237,17 @@ jobs:
           for entry in shared/dist/index.js core/dist/index.js sdk/dist/index.js rest-api/dist/index.js mcp-server/dist/lib.js egress-proxy/dist/index.js oauth-proxy/dist/index.js cert-manager/dist/index.js; do
             node --input-type=module -e "await import('./packages/$entry'); console.log('imported packages/$entry')"
           done
+      - name: Open a vault with the CLI (init, lock, unlock, one secret, the audit chain)
+        env:
+          HARPOC_SESSION_KEYSTORE: "off"
+        run: |
+          harpoc() { node packages/cli/dist/index.js --vault-dir "$RUNNER_TEMP/floor-vault" "$@"; }
+          printf 'floor-smoke-pw\nfloor-smoke-pw\n' | harpoc init
+          harpoc lock
+          printf 'floor-smoke-pw\n' | harpoc unlock
+          printf 'floor-smoke-value\n' | harpoc secret set floor-smoke
+          harpoc secret list --json | grep -q '"secret://floor-smoke"'
+          harpoc audit verify
       - name: Compare shared's ERRNO_CODES with the running node's error map and dns codes
         run: |
           node --input-type=module -e '
@@ -256,4 +267,71 @@ jobs:
             console.log(`not in ERRNO_CODES: ${unlisted.join(" ") || "none"}; not in node: ${unknown.join(" ") || "none"}`);
             process.exit(1);
           }
+          '
+  # Two nodes outside engines.node, beside the floor job's two inside it: on the first undici
+  # does not load, so both binaries refuse in one line; on the second it loads, so they warn and run.
+  below-floor:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { node-version: 22.14.0, loads: false }
+          - { node-version: 22.18.0, loads: true }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Compare the exit code and both streams of the two binaries with the range's texts
+        env:
+          LOADS: ${{ matrix.loads }}
+        run: |
+          node --input-type=module -e '
+          import { deepStrictEqual, match } from "node:assert";
+          import { spawnSync } from "node:child_process";
+          import { mkdtempSync, writeFileSync } from "node:fs";
+          import { tmpdir } from "node:os";
+          import { join } from "node:path";
+          const dir = mkdtempSync(join(tmpdir(), "harpoc-below-floor-"));
+          const token = join(dir, "token");
+          writeFileSync(token, "a.b.c");
+          const run = (pkg, ...args) => {
+            const child = spawnSync(process.execPath, [`packages/${pkg}/dist/index.js`, ...args], {
+              encoding: "utf8",
+              input: "",
+              timeout: 60000,
+            });
+            const result = { code: child.status, stdout: child.stdout, stderr: child.stderr };
+            console.log(`${pkg} ${args.join(" ")}\n${JSON.stringify(result, null, 2)}`);
+            return result;
+          };
+          const need = "Harpoc needs Node.js 22.19 or later on the 22 line, or 24 or later; it";
+          const refused = {
+            code: 1,
+            stdout: "",
+            stderr: `Error: ${need} does not load on ${process.version}\n`,
+          };
+          const warning = `Warning: ${need} runs on ${process.version} unsupported\n`;
+          const locked = "Error: Vault is locked. Run `harpoc unlock` first.\n";
+          const cli = run("cli", "--version");
+          const mcp = run("mcp-server", "--vault-dir", dir);
+          const bridge = run("mcp-server", "--url", "http://127.0.0.1:1", "--token-file", token);
+          if (process.env.LOADS === "true") {
+            deepStrictEqual(cli, { code: 0, stdout: cli.stdout, stderr: warning });
+            match(cli.stdout, /^\d+\.\d+\.\d+\+\S+\n$/);
+            deepStrictEqual(mcp, { code: 1, stdout: "", stderr: warning + locked });
+          } else {
+            deepStrictEqual(cli, refused);
+            deepStrictEqual(mcp, refused);
+          }
+          deepStrictEqual(bridge, {
+            code: 0,
+            stdout: "",
+            stderr: `${warning}Harpoc MCP bridge \u2192 http://127.0.0.1:1 (stdio)\n`,
+          });
           '

@@ -18,6 +18,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 
 const NODE = process.execPath;
+const ACROSS = "needle-across-the-cap";
 
 /**
  * Minimal newline-delimited JSON-RPC MCP server: answers initialize (echoing
@@ -287,7 +288,7 @@ describe.runIf(process.platform !== "win32")(
 describe.runIf(process.platform === "win32")(
   "StdioChildTransport — the wrapper's own failure",
   () => {
-    it("under the job tier, a reserved code plus the marker is a null exit with the marker line", async () => {
+    it("under the job tier, a reserved code plus the marker is a null exit flagged as the wrapper's failure, with no text of the standard error", async () => {
       const transport = new StdioChildTransport({
         resolvedCommand: NODE,
         args: [
@@ -302,11 +303,9 @@ describe.runIf(process.platform === "win32")(
       });
       await transport.start();
       await closed;
-      expect(transport.exitInfo).toEqual({
-        code: null,
-        signal: null,
-        wrapper_failure: "harpoc-job: CreateProcess failed: 3",
-      });
+      expect(transport.exitInfo).toEqual({ code: null, signal: null, wrapper_failure: true });
+      expect(JSON.stringify(transport.exitInfo).includes("harpoc-job")).toBe(false);
+      expect(transport.stderrTail.toString()).toBe("harpoc-job: CreateProcess failed: 3\r\n");
     });
 
     it("on the taskkill tier the same exit is an ordinary 9009", async () => {
@@ -421,6 +420,30 @@ describe("StdioChildTransport — exit forensics", () => {
     const captured = transport.stderrTail.toString();
     expect(captured.length).toBeLessThanOrEqual(MAX_MCP_STDERR_BYTES);
     expect(transport.stderrTail.truncated).toBe(true);
+  });
+
+  it("keeps the slack it is handed behind the ring's cap, out of the ring's text", async () => {
+    const transport = new StdioChildTransport({
+      resolvedCommand: NODE,
+      args: [
+        "-e",
+        `process.stderr.write("y".repeat(${String(MAX_MCP_STDERR_BYTES - 2)}) + "${ACROSS} behind", () => process.exit(1))`,
+      ],
+      env: { PATH: process.env.PATH ?? "" },
+      stderrSlack: 64,
+    });
+    await transport.start();
+    await new Promise<void>((resolve) => {
+      transport.onclose = () => resolve();
+    });
+
+    const captured = transport.stderrTail.toString();
+    expect(captured.length).toBe(MAX_MCP_STDERR_BYTES);
+    expect(captured.endsWith(`yy${ACROSS.slice(0, 2)}`)).toBe(true);
+    expect(transport.stderrTail.truncated).toBe(true);
+    const redacted = transport.stderrTail.redacted([ACROSS]).text;
+    expect(redacted.length).toBe(MAX_MCP_STDERR_BYTES - 2 + "[REDACTED]".length);
+    expect(redacted.endsWith("yy[REDACTED]")).toBe(true);
   });
 });
 

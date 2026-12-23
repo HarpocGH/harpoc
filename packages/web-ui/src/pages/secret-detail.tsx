@@ -4,6 +4,7 @@ import { secretPath } from "../api/client";
 import { MetaTable } from "../components/meta-table";
 import { StatusChip } from "../components/status-chip";
 import { useAsync } from "../hooks";
+import { timeText } from "../time";
 import { DeleteForm, PolicyEditor, RotateForm } from "./secret-forms";
 
 /**
@@ -66,7 +67,7 @@ export function SecretDetailPage({ api, handle }: { api: ApiClient; handle: stri
       oauth.reload();
       return result.expires_at === null
         ? "Token refreshed."
-        : `Token refreshed — expires ${new Date(result.expires_at).toISOString()}`;
+        : `Token refreshed — expires ${timeText(result.expires_at)}`;
     });
 
   // A renewal is a live ACME order against the CA, not a local write: the

@@ -1,21 +1,11 @@
 import { randomInt } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { expectAbsent } from "@harpoc/test-utils";
+import { OK_STEP } from "./__fixtures__/git-suite.js";
 import type { SftpWriteOutcome } from "./sftp/sftp-writer.js";
 import { readRenderOutcome } from "./sftp-render.js";
 import { redactCaptured } from "./spawn-captured.js";
 import type { SpawnCapturedResult } from "./spawn-captured.js";
-
-const BASE_RESULT: SpawnCapturedResult = {
-  exit_code: 0,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
 
 const HOST_KEY_LINE = "Host key verification failed.";
 const HOST_KEY_FAILED = `${HOST_KEY_LINE}\r\n`;
@@ -123,9 +113,9 @@ const TABLE: Row[] = [
 
 describe("readRenderOutcome", () => {
   it.each(TABLE)("the table: %s", (_name, writer, seen, streamBegan, reading) => {
-    expect(
-      readRenderOutcome(writer, { ...BASE_RESULT, ...seen }, NO_REDACTION, streamBegan),
-    ).toEqual(reading);
+    expect(readRenderOutcome(writer, { ...OK_STEP, ...seen }, NO_REDACTION, streamBegan)).toEqual(
+      reading,
+    );
   });
 
   it("a slot value inside ssh's host-key line", () => {
@@ -142,7 +132,7 @@ describe("readRenderOutcome", () => {
     expect(
       readRenderOutcome(
         { written: "no", reason: "connect" },
-        { ...BASE_RESULT, exit_code: 255, stderr, redacted: true },
+        { ...OK_STEP, exit_code: 255, stderr, redacted: true },
         redact,
         false,
       ),
@@ -154,7 +144,7 @@ describe("readRenderOutcome", () => {
     for (const [, writer, seen, streamBegan] of TABLE) {
       const reading = readRenderOutcome(
         writer,
-        { ...BASE_RESULT, ...seen, stderr: `${MARKER}\r\n${seen.stderr ?? ""}${MARKER}\r\n` },
+        { ...OK_STEP, ...seen, stderr: `${MARKER}\r\n${seen.stderr ?? ""}${MARKER}\r\n` },
         NO_REDACTION,
         streamBegan,
       );

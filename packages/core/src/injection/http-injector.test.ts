@@ -3,11 +3,12 @@ import type { Server } from "node:http";
 import { createServer as createTcpServer } from "node:net";
 import type { AddressInfo, Socket } from "node:net";
 import { ErrorCode, MAX_HTTP_RESPONSE_BYTES, readBodyCapped } from "@harpoc/shared";
-import type { CappedBodyRead, ResponseMode } from "@harpoc/shared";
+import type { CappedBodyRead, HttpResult, ResponseMode } from "@harpoc/shared";
 import type { MockInstance } from "vitest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuditLogger } from "../audit/audit-logger.js";
 import { handedOut, resetHandedOut } from "../__fixtures__/plaintext-recorder.js";
+import { capForms } from "./__fixtures__/cap-walk.js";
 import { HttpInjector, applyInjectionConfig } from "./http-injector.js";
 import { validateUrl } from "./url-validator.js";
 import { allZero, copiesOf, expectAbsent, expectVaultError } from "@harpoc/test-utils";
@@ -53,6 +54,10 @@ const STRIP_CREDENTIAL = "sk-live-strip-4c8e1a90fb27d635";
 const CAP_TOKEN = "cap-tok";
 const QUERY_TOKEN = "query-val";
 const HEADER_NAME_TOKEN = "S3CRET-TOKEN-xyz";
+// Each form the redaction seeks of this value is a header-name token, and each but the upper-case hex stands HTTP's lower-casing.
+const NAME_ECHO_TOKEN = "rowso$winzi~joyvon";
+const NAME_FORMS = ["raw", "base64", "base64url", "hex", "upper-case hex", "percent"] as const;
+const MIXED_CASE_NAME_TOKEN = "Kd9xQ-mW2rT_vB7nLp4Z";
 const PUT_TOKEN = "put-key";
 const POST_TOKEN = "post-token";
 const BEARER_TOKEN = "my-token";
@@ -1530,6 +1535,121 @@ describe("HttpInjector", () => {
       );
       const last = rows.at(-1) as { detail: Record<string, unknown> };
       expect(last.detail).toMatchObject({ context: "http", status: 200, sanitized: true });
+    });
+  });
+
+  describe("a credential echoed as a response header's name", () => {
+    let upstream: Server;
+    let upstreamUrl: string;
+
+    beforeAll(async () => {
+      upstream = createServer((req, res) => {
+        const url = new URL(req.url ?? "/", "http://localhost");
+        const echoed = String(req.headers["authorization"] ?? "").replace(/^Bearer\s+/i, "");
+        const named: Record<string, string> = {};
+        for (const form of capForms(echoed)) {
+          if (!url.searchParams.getAll("name").includes(form.name)) continue;
+          named[form.text] = url.searchParams.get("echoed") === form.name ? echoed : form.name;
+        }
+        res.sendDate = false;
+        res.writeHead(200, { "Content-Type": "application/json", ...named });
+        res.end(JSON.stringify({ ok: true }));
+      });
+      await new Promise<void>((resolve) => {
+        upstream.listen(0, "127.0.0.1", () => resolve());
+      });
+      upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+    });
+
+    afterAll(() => {
+      upstream.close();
+    });
+
+    const echoNames = (
+      names: readonly string[],
+      responseMode: ResponseMode,
+      echoed?: string,
+      value = NAME_ECHO_TOKEN,
+    ) => {
+      const query = new URLSearchParams(names.map((name) => ["name", name]));
+      if (echoed !== undefined) query.set("echoed", echoed);
+      return new HttpInjector(logger).executeWithSecret(
+        { method: "GET", url: `${upstreamUrl}/?${query.toString()}`, responseMode },
+        new Uint8Array(Buffer.from(value)),
+        { type: "bearer" },
+        "any",
+        "secret-1",
+      );
+    };
+
+    // A place is an index, never a name: a name of the result may be the credential.
+    const stringsOf = (value: unknown, place: string): [string, string][] => {
+      if (typeof value === "string") return [[place, value]];
+      if (value === null || typeof value !== "object") return [];
+      return Object.entries(value).flatMap(([name, item], index): [string, string][] => [
+        [`${place}, name ${index}`, name],
+        ...stringsOf(item, `${place}, entry ${index}`),
+      ]);
+    };
+
+    const expectNoForm = (response: HttpResult): void => {
+      for (const [place, text] of stringsOf(response, "the result")) {
+        for (const form of capForms(NAME_ECHO_TOKEN)) {
+          expectAbsent(text, form.text, `${place}: the ${form.name} form`);
+        }
+      }
+    };
+
+    it.each(NAME_FORMS)(
+      "filtered mode redacts a credential echoed as a response header's name in its %s form and marks the row sanitized",
+      async (form) => {
+        const response = await echoNames([form], "filtered");
+
+        expectNoForm(response);
+        expect(response.status).toBe(200);
+        expect(response.headers?.["[REDACTED]"]).toBe(form);
+        const last = rows.at(-1) as { detail: Record<string, unknown> };
+        expect(last.detail).toMatchObject({ context: "http", status: 200, sanitized: true });
+      },
+    );
+
+    it("two names that read alike once redacted both stand, the later under a numbered name, each value redacted", async () => {
+      const response = await echoNames(["hex", "raw"], "filtered", "raw");
+
+      expectNoForm(response);
+      expect(response.headers?.["[REDACTED]"]).toBe("hex");
+      expect(response.headers?.["[REDACTED]_2"]).toBe("[REDACTED]");
+      const last = rows.at(-1) as { detail: Record<string, unknown> };
+      expect(last.detail).toMatchObject({ context: "http", status: 200, sanitized: true });
+    });
+
+    it("full mode returns a credential echoed as a response header's name raw and unmarked", async () => {
+      const response = await echoNames(["raw"], "full");
+
+      expect(response.headers?.[NAME_ECHO_TOKEN]).toBe("raw");
+      const last = rows.at(-1) as { detail: Record<string, unknown> };
+      expect("sanitized" in last.detail).toBe(false);
+    });
+
+    it("an answer that holds no credential is returned under filtered as under full, byte for byte, and unmarked", async () => {
+      const filtered = await echoNames([], "filtered");
+      const last = rows.at(-1) as { detail: Record<string, unknown> };
+      const full = await echoNames([], "full");
+
+      expect(filtered.headers?.["content-type"]).toBe("application/json");
+      expect(JSON.stringify(filtered)).toBe(JSON.stringify(full));
+      expect("sanitized" in last.detail).toBe(false);
+    });
+
+    it("the limit that stays: a credential with an upper-case letter echoed as a response header's name is returned lower-cased, unredacted and unmarked", async () => {
+      const response = await echoNames(["raw"], "filtered", undefined, MIXED_CASE_NAME_TOKEN);
+
+      const names = Object.keys(response.headers ?? {});
+      expect(names.includes(MIXED_CASE_NAME_TOKEN)).toBe(false);
+      expect(names.includes(MIXED_CASE_NAME_TOKEN.toLowerCase())).toBe(true);
+      expect(names.some((name) => name.includes("[REDACTED]"))).toBe(false);
+      const last = rows.at(-1) as { detail: Record<string, unknown> };
+      expect("sanitized" in last.detail).toBe(false);
     });
   });
 

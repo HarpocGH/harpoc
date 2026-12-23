@@ -8,12 +8,11 @@ import {
   Permission,
   PrincipalType,
   SecretType,
-  VaultError,
   VaultState,
 } from "@harpoc/shared";
 import { VaultEngine } from "@harpoc/core";
 import type { SecretInfo, DecryptedAuditEvent } from "@harpoc/core";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectVaultError, registerAgents } from "@harpoc/test-utils";
 import { resolveSecretId } from "../utils/vault-loader.js";
 
 /**
@@ -25,32 +24,25 @@ let tempDir: string;
 let dbPath: string;
 let sessionPath: string;
 let engine: VaultEngine;
+const opened: VaultEngine[] = [];
 const TEST_PASSWORD = "test-password-123";
+
+function openEngine(): VaultEngine {
+  const built = new VaultEngine({ dbPath, sessionPath });
+  opened.push(built);
+  return built;
+}
 
 beforeEach(async () => {
   tempDir = join(tmpdir(), `harpoc-cli-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   mkdirSync(tempDir, { recursive: true });
   dbPath = join(tempDir, "test.vault.db");
   sessionPath = join(tempDir, "session.json");
-  engine = new VaultEngine({ dbPath, sessionPath });
+  engine = openEngine();
 });
 
-/**
- * Register the agent identities this suite mints tokens or grants for — the
- * v1.4 registration gate refuses an unregistered agent-typed principal.
- */
-function registerAgents(...names: string[]): void {
-  for (const name of names) {
-    try {
-      engine.registerAgent({ name });
-    } catch (err) {
-      if (!(err instanceof VaultError) || err.code !== ErrorCode.AGENT_EXISTS) throw err;
-    }
-  }
-}
-
 afterEach(async () => {
-  await engine.destroy();
+  for (const built of opened.splice(0)) await built.destroy();
   rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
@@ -68,7 +60,7 @@ describe("VaultEngine.unlock and lock, the lockout included", () => {
     await engine.lock();
     expect(engine.getState()).toBe(VaultState.SEALED);
 
-    const engine2 = new VaultEngine({ dbPath, sessionPath });
+    const engine2 = openEngine();
     await engine2.unlock(TEST_PASSWORD);
     expect(engine2.getState()).toBe(VaultState.UNLOCKED);
     await engine2.lock();
@@ -80,7 +72,7 @@ describe("VaultEngine.unlock and lock, the lockout included", () => {
     await engine.initVault(TEST_PASSWORD);
     await engine.lock();
 
-    const engine2 = new VaultEngine({ dbPath, sessionPath });
+    const engine2 = openEngine();
     await expectVaultError(() => engine2.unlock("wrong-password"), ErrorCode.INVALID_PASSWORD);
     await engine2.destroy();
   });
@@ -91,7 +83,7 @@ describe("VaultEngine.unlock and lock, the lockout included", () => {
     await engine.lock();
 
     for (let i = 0; i < 5; i++) {
-      const eng = new VaultEngine({ dbPath, sessionPath });
+      const eng = openEngine();
       try {
         await eng.unlock("wrong-pass");
       } catch {
@@ -100,7 +92,7 @@ describe("VaultEngine.unlock and lock, the lockout included", () => {
       await eng.destroy();
     }
 
-    const eng = new VaultEngine({ dbPath, sessionPath });
+    const eng = openEngine();
     await expectVaultError(() => eng.unlock("wrong-pass"), ErrorCode.LOCKOUT_ACTIVE);
     await eng.destroy();
   }, 120_000);
@@ -111,7 +103,7 @@ describe("VaultEngine.loadSession", () => {
     await engine.initVault(TEST_PASSWORD);
     await engine.destroy();
 
-    const engine2 = new VaultEngine({ dbPath, sessionPath });
+    const engine2 = openEngine();
     const loaded = await engine2.loadSession();
     expect(loaded).toBe(true);
     expect(engine2.getState()).toBe(VaultState.UNLOCKED);
@@ -122,7 +114,7 @@ describe("VaultEngine.loadSession", () => {
     await engine.initVault(TEST_PASSWORD);
     await engine.lock();
 
-    const engine2 = new VaultEngine({ dbPath, sessionPath });
+    const engine2 = openEngine();
     const loaded = await engine2.loadSession();
     expect(loaded).toBe(false);
     await engine2.destroy();
@@ -333,7 +325,7 @@ describe("VaultEngine.queryAudit", () => {
 describe("VaultEngine.createToken, verifyToken and revokeToken", () => {
   beforeEach(async () => {
     await engine.initVault(TEST_PASSWORD);
-    registerAgents("test-agent", "my-bot", "revoke-test");
+    registerAgents(engine, "test-agent", "my-bot", "revoke-test");
   });
 
   it("creates a scoped JWT token", () => {
@@ -368,7 +360,7 @@ describe("VaultEngine.createToken, verifyToken and revokeToken", () => {
 describe("VaultEngine.grantPolicy, listPolicies and revokePolicy", () => {
   beforeEach(async () => {
     await engine.initVault(TEST_PASSWORD);
-    registerAgents("claude-agent");
+    registerAgents(engine, "claude-agent");
   });
 
   it("grants, lists, and revokes a policy", async () => {
@@ -403,6 +395,7 @@ describe("VaultEngine.grantPolicy, listPolicies and revokePolicy", () => {
 });
 
 describe("VaultEngine full lifecycle", () => {
+  // An init and an unlock on the real 2 GiB Argon2id, so the budget is 120 s.
   it("init → unlock → set → list → get → rotate → audit → lock", async () => {
     // 1. Init
     const { vaultId } = await engine.initVault(TEST_PASSWORD);
@@ -410,7 +403,7 @@ describe("VaultEngine full lifecycle", () => {
 
     // 2. Lock and re-unlock
     await engine.lock();
-    const engine2 = new VaultEngine({ dbPath, sessionPath });
+    const engine2 = openEngine();
     await engine2.unlock(TEST_PASSWORD);
 
     // 3. Set secret
@@ -458,5 +451,5 @@ describe("VaultEngine full lifecycle", () => {
     expect(engine2.getState()).toBe(VaultState.SEALED);
 
     await engine2.destroy();
-  });
+  }, 120_000);
 });

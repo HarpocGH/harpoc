@@ -165,13 +165,27 @@ if ($process.ExitCode -eq -1073741502) {
   Stop-WithError "the CLI could not start as $VaultUser (exit 0xC0000142: the process could not initialise): a launch as another account needs this session's desktop - run this script in an elevated PowerShell window on the machine's own desktop (the console or a Remote Desktop session), not from a scheduled task or a service; nothing sealed" 1
 }
 $lockLine = (@($entry, '--vault-dir', $vaultDir, 'lock') | ForEach-Object { ConvertTo-Argument $_ }) -join ' '
-$lockRun = Start-Process -FilePath $Node -ArgumentList $lockLine -Credential $credential -LoadUserProfile -WorkingDirectory (Split-Path -Parent $vaultDir) -Wait -PassThru
+$lockFailure = 'lock launch failed'
+try {
+  $lockRun = Start-Process -FilePath $Node -ArgumentList $lockLine -Credential $credential -LoadUserProfile -WorkingDirectory (Split-Path -Parent $vaultDir) -Wait -PassThru
+  $lockFailure = 'lock exit unread'
+  if ($null -ne $lockRun.ExitCode) {
+    $lockFailure = if ($lockRun.ExitCode -eq 0) { '' } else { "lock exit $($lockRun.ExitCode)" }
+  } elseif ($null -eq (Get-ExistingItem (Join-Path $vaultDir 'session.json'))) {
+    $lockFailure = ''
+  }
+} catch { }
 $sessionLeft = ''
-if ($lockRun.ExitCode -ne 0) {
-  $sessionLeft = "; the session the enrolment opened is not ended (lock exit $($lockRun.ExitCode)): in a console of $VaultUser (runas /user:$VaultUser powershell) run & '$Node' '$entry' --vault-dir '$vaultDir' lock"
+if ($lockFailure -ne '') {
+  $told = @($Node, $entry, $vaultDir) | ForEach-Object { "'" + [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($_) + "'" }
+  $sessionLeft = "; the session the enrolment opened is not ended ($lockFailure): in a console of $VaultUser (runas /user:$VaultUser powershell) run & $($told[0]) $($told[1]) --vault-dir $($told[2]) lock"
 }
-if ($process.ExitCode -ne 0) {
-  Stop-WithError "the enrolment as $VaultUser failed (exit $($process.ExitCode)); nothing sealed$sessionLeft" 1
+$enrolmentExit = $process.ExitCode
+if ($null -eq $enrolmentExit) {
+  $enrolmentExit = if (Test-Path -LiteralPath $Out -PathType Leaf) { 0 } else { 'unread' }
+}
+if ($enrolmentExit -ne 0) {
+  Stop-WithError "the enrolment as $VaultUser failed (exit $enrolmentExit); nothing sealed$sessionLeft" 1
 }
 if (-not (Test-Path -LiteralPath $Out -PathType Leaf)) {
   Stop-WithError "the enrolment as $VaultUser wrote no $Out$sessionLeft" 1

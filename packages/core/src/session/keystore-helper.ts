@@ -30,6 +30,11 @@ export interface KeystoreHelperResult {
 /** The `exitCode` of a helper that closed without an exit code (ended by a signal). */
 export const HELPER_NO_EXIT_CODE = -1;
 
+/** An `exitCode` as a failure's text names it. */
+export function exitText(exitCode: number): string {
+  return exitCode === HELPER_NO_EXIT_CODE ? "unknown" : String(exitCode);
+}
+
 /**
  * Run a platform keystore bridge process (thesis §4.6): OS-shipped binary from
  * a pinned absolute path, `shell:false`, key material crossing on stdin/stdout

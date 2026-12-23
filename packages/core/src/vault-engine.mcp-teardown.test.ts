@@ -2,7 +2,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CallerContext, Permission, PrincipalType, UseSecretAction } from "@harpoc/shared";
+import type { Permission, PrincipalType, UseSecretAction } from "@harpoc/shared";
 import { AuditEventType, ErrorCode, injectionPolicyInputSchema } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { ENTRY, keyPolicy } from "./injection/__fixtures__/render-entries.js";
@@ -16,6 +16,7 @@ import {
   seedLiveStdioEntry,
   storeInjectionPolicyBlob,
 } from "./__fixtures__/engine-seams.js";
+import { agent } from "./__fixtures__/render-suite.js";
 import { isAlive } from "./injection/__fixtures__/spawn-children.js";
 import { mcpTestServer } from "./injection/__fixtures__/mcp-downstream.js";
 
@@ -56,12 +57,6 @@ afterEach(async () => {
     rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
-
-function agent(id: string, project?: string): CallerContext {
-  const caller: CallerContext = { principal_type: "agent", principal_id: id, interface: "rest" };
-  if (project) caller.project = project;
-  return caller;
-}
 
 /** Configure `handle` as a downstream stdio MCP server and spawn it. */
 async function spawnDownstream(handle: string, serverName: string): Promise<void> {

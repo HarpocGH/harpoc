@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { ErrorCode, VaultError } from "@harpoc/shared";
 import { expectAbsent } from "@harpoc/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { OK_STEP } from "./__fixtures__/git-suite.js";
 import { serialized } from "./__fixtures__/serialized.js";
 import { redactCaptured, type SpawnCapturedResult } from "./spawn-captured.js";
 import {
@@ -116,17 +117,7 @@ function wordLine(word: string): string {
 }
 
 function ran(overrides: Partial<SpawnCapturedResult> = {}): SpawnCapturedResult {
-  return {
-    exit_code: 0,
-    stdout: "",
-    stderr: "",
-    timed_out: false,
-    truncated: false,
-    signal: null,
-    spawn_failed: false,
-    redacted: false,
-    ...overrides,
-  };
+  return { ...OK_STEP, ...overrides };
 }
 
 function expectedFor(word: string, overrides: Partial<BootstrapExpected> = {}): BootstrapExpected {

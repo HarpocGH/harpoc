@@ -2,9 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { AuditEventType, ErrorCode, PrincipalType } from "@harpoc/shared";
 import type { CallerContext, OAuthProviderConfig, Permission } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
-import type { PolicyEngine } from "./access/policy-engine.js";
 import { registerAgents } from "./__fixtures__/engine-seams.js";
 import { readRow, useOAuthEngine } from "./__fixtures__/oauth-engine.js";
+import { internals } from "./__fixtures__/render-suite.js";
 
 /**
  * Resuming a PENDING OAuth flow rewrites the
@@ -136,7 +136,7 @@ describe("createOAuthSecret — the resume of a PENDING flow is gated on rotate"
 
   it("a fault inside the resume gate answers INTERNAL_ERROR with the fixed text, not DUPLICATE_SECRET, and the outer catch writes its one failed oauth.authorize row for the secret", async () => {
     const { secretId } = await ctx.engine.createOAuthSecret("gh", operatorConfig());
-    const policy = (ctx.engine as unknown as { policyEngine: PolicyEngine }).policyEngine;
+    const policy = internals(ctx.engine).policyEngine;
     const spy = vi.spyOn(policy, "grantedPermissions").mockImplementationOnce(() => {
       throw new Error("policy store fault");
     });

@@ -179,16 +179,17 @@ export const MCP_IDLE_TTL_MS = 10 * 60 * 1_000; // a downstream child no use has
 export const MCP_IDLE_SWEEP_INTERVAL_MS = 30 * 1_000; // idle-sweep cadence
 export const MAX_MCP_RESULT_BYTES = 1_048_576; // 1 MiB serialized tool result
 export const MAX_MCP_STDERR_BYTES = 65_536; // capped downstream stderr ring (audit only)
-// Two slices of the ring's text, in UTF-16 code units (`String.prototype.slice`).
-// They chain — line ≤ tail ≤ ring — because the wrapper-failure line reaches a
-// VaultError message through the crash row's treatment, whose
-// tail slice must stay a no-op on that head-anchored line. The third link crosses
-// units (the ring is bytes), conservative: a string decoded from the ring has at
-// most as many code units as the ring has bytes. The line is the tightest of the
-// three because it reaches the model and the REST client as message text and
-// carries one head-anchored diagnostic line. Pinned in constants.test.ts.
+// Two cuts of the ring's text, in UTF-16 code units (`String.prototype.slice`),
+// each made behind the redaction and up to 9 units longer where a marker lies
+// across it: the crash row's tail, the last units of the redacted text, and the
+// wrapper-failure line, the first units of its first line. They chain — line ≤
+// tail ≤ ring. The third link crosses units (the ring is bytes), conservative: a
+// string decoded from the ring has at most as many code units as the ring has
+// bytes. The line is the tightest of the three because it reaches the model and
+// the REST client as message text and carries one head-anchored diagnostic
+// line. Pinned in constants.test.ts.
 export const MAX_MCP_CRASH_STDERR_TAIL_CHARS = 2_048; // the mcp.crash row's sanitized stderr tail
-export const MAX_MCP_WRAPPER_FAILURE_CHARS = 512; // the job wrapper's own failure line kept in exitInfo
+export const MAX_MCP_WRAPPER_FAILURE_CHARS = 512; // the job wrapper's own failure line in a connect's error text
 export const MAX_MCP_STDOUT_BUFFER_BYTES = 4_194_304; // 4 MiB unframed downstream stdout
 
 // -- Database / Git / SSH / use_secret defaults -------------------------------

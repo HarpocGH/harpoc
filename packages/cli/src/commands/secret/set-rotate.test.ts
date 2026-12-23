@@ -218,6 +218,21 @@ describe("secret set/rotate — --no-decrypt and --from-file Commander mapping",
     );
   });
 
+  it.each([
+    ["set", ["set", "k"]],
+    ["set --no-decrypt", ["set", "k", "--no-decrypt"]],
+    ["rotate", ["rotate", "secret://k"]],
+    ["rotate --no-decrypt", ["rotate", "secret://k", "--no-decrypt"]],
+  ])(
+    "%s tells resolveSecretValue that the command has --from-file and --no-decrypt",
+    async (_label, args) => {
+      await run(args);
+      expect(mockResolveSecretValue.mock.calls).toEqual([
+        [expect.objectContaining({ hasImportFlags: true })],
+      ]);
+    },
+  );
+
   it("both commands forward the --from-file path verbatim", async () => {
     await run(["set", "k", "--from-file", "C:/keys/id.pem"]);
     expect(mockResolveSecretValue).toHaveBeenCalledWith(

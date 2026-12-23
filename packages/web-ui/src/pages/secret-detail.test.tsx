@@ -199,6 +199,18 @@ describe("SecretDetailPage", () => {
     await screen.findByText(new RegExp(new Date(1_700_000_000_000).toISOString()));
   });
 
+  it("names a new expiry that no Date holds by its number in the refresh notice", async () => {
+    const stub = api({
+      getSecret: vi.fn().mockResolvedValue(secret({ type: "oauth_token" })),
+      refreshOAuth: vi
+        .fn()
+        .mockResolvedValue({ refreshed: true, expires_at: 8_640_000_000_000_001 }),
+    });
+    render(<SecretDetailPage api={stub} handle="secret://k1" />);
+    fireEvent.click(await screen.findByRole("button", { name: /refresh token/i }));
+    await screen.findByText("Token refreshed — expires 8640000000000001");
+  });
+
   it("surfaces a refusal from the refresh route inline", async () => {
     const stub = api({
       getSecret: vi.fn().mockResolvedValue(secret({ type: "oauth_token" })),

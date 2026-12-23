@@ -24,7 +24,7 @@ import type { VaultClient } from "./client.js";
  *
  * Deliberately plain `src/` source, not a `*.test.ts` file: every package's
  * `tsconfig.json` (this one included) excludes `*.test.ts` from
- * `tsc --noEmit`, and vitest's esbuild transform strips type annotations
+ * `tsc --noEmit`, and vitest's Oxc transform strips type annotations
  * without checking them — a pin written as a vitest test would compile away
  * its own assertions and enforce nothing. This file's only job is to sit in
  * the ordinary `include: ["src"]` program: `pnpm --filter @harpoc/sdk

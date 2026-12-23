@@ -10,6 +10,7 @@ import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import { validateUrl } from "./injection/url-validator.js";
 import { retainDecryptedValues } from "./__fixtures__/engine-seams.js";
+import { internals } from "./__fixtures__/render-suite.js";
 import { watchReads } from "./injection/__fixtures__/stream-reads.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -637,11 +638,9 @@ describe("useSecret wipes the decrypted plaintext when it settles", () => {
 
   it("after an injector throw", async () => {
     const handed: Uint8Array[] = [];
-    (
-      engine as unknown as {
-        httpInjector: { executeWithSecret: (...args: unknown[]) => Promise<unknown> };
-      }
-    ).httpInjector = {
+    internals<{
+      httpInjector: { executeWithSecret: (...args: unknown[]) => Promise<unknown> };
+    }>(engine).httpInjector = {
       executeWithSecret: (...args: unknown[]) => {
         handed.push(args[1] as Uint8Array);
         return Promise.reject(new Error("connect ECONNRESET (forced)"));

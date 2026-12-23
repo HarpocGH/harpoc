@@ -182,9 +182,16 @@ export async function startValueCollector(options: ValueCollectorOptions): Promi
 
     const server = createServer(handleRequest);
     await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
+      const closed = (): void => reject(new Error("Value collector closed"));
+      const refuse = (err: Error): void => {
+        server.removeListener("close", closed);
+        reject(err);
+      };
+      server.once("error", refuse);
+      server.once("close", closed);
       server.listen(0, "127.0.0.1", () => {
-        server.removeListener("error", reject);
+        server.removeListener("error", refuse);
+        server.removeListener("close", closed);
         resolve();
       });
     });

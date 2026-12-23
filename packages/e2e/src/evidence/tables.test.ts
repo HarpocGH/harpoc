@@ -218,6 +218,28 @@ describe("checkGates", () => {
     expect(checkGates(dirty, PAIR_EXPECTATIONS, { allowDirty: true })).toEqual([]);
   });
 
+  it.each(["true", null])("refuses a record whose dirty is %j, present and not false", (dirty) => {
+    const records = [{ ...PAIR[0], dirty } as unknown as EvidenceRecord, PAIR[1]];
+    expect(checkGates(records, PAIR_EXPECTATIONS)).toEqual([
+      expect.stringContaining("1 record(s) name no clean commit"),
+    ]);
+    expect(checkGates(records, PAIR_EXPECTATIONS, { allowDirty: true })).toEqual([]);
+  });
+
+  it("refuses records whose commit is unknown, a clean dirty beside it", () => {
+    const records = PAIR.map((r) => ({ ...r, commit: "unknown" }));
+    expect(checkGates(records, PAIR_EXPECTATIONS)).toEqual([
+      expect.stringContaining("2 record(s) name no clean commit"),
+    ]);
+    expect(checkGates(records, PAIR_EXPECTATIONS, { allowDirty: true })).toEqual([]);
+  });
+
+  it("passes a record without dirty, which predates the stamp", () => {
+    const early: Partial<EvidenceRecord> = { ...PAIR[0] };
+    delete early.dirty;
+    expect(checkGates([early as EvidenceRecord, PAIR[1]], PAIR_EXPECTATIONS)).toEqual([]);
+  });
+
   it("refuses an outcome that diverged from its pre-registration", () => {
     const diverged = [record({ observed: "BLOCKED", match: false }), PAIR[1]];
     expect(checkGates(diverged, PAIR_EXPECTATIONS).join("\n")).toContain("divergence");
@@ -581,6 +603,7 @@ describe("renderProvenance", () => {
     });
     expect(tex).toContain("\\textbf{Caveat.}");
     expect(tex).toContain("--allow-dirty");
+    expect(tex).toContain("or names no commit");
     expect(tex).toContain("--allow-divergence");
   });
 

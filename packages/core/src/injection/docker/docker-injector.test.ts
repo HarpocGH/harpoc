@@ -5,8 +5,8 @@ import type { MockInstance } from "vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DockerRegistryAction, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
+import { OK_STEP } from "../__fixtures__/git-suite.js";
 import { spawnCaptured } from "../spawn-captured.js";
-import type { SpawnCapturedResult } from "../spawn-captured.js";
 import {
   buildDockerAuditDetails,
   DOCKER_HUB_AUTH_KEY,
@@ -16,17 +16,6 @@ import {
 import { copiesOf, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 vi.mock("../spawn-captured.js", () => ({ spawnCaptured: vi.fn() }));
-
-const OK_RESULT: SpawnCapturedResult = {
-  exit_code: 0,
-  stdout: "",
-  stderr: "",
-  timed_out: false,
-  truncated: false,
-  signal: null,
-  spawn_failed: false,
-  redacted: false,
-};
 
 function policy(overrides: Partial<InjectionPolicy> = {}): InjectionPolicy {
   return {
@@ -68,7 +57,7 @@ let savedPath: string | undefined;
 
 beforeEach(() => {
   vi.mocked(spawnCaptured).mockReset();
-  vi.mocked(spawnCaptured).mockResolvedValue(OK_RESULT);
+  vi.mocked(spawnCaptured).mockResolvedValue(OK_STEP);
   binDir = mkdtempSync(join(tmpdir(), "harpoc-docker-bin-"));
   const name = process.platform === "win32" ? "docker.exe" : "docker";
   dockerPath = join(binDir, name);
@@ -198,7 +187,7 @@ describe("a non-string image of an unparsed caller is refused like a dash-led re
 describe("executeDockerRegistryAction result mapping", () => {
   it("returns a process-shaped success envelope on exit 0", async () => {
     vi.mocked(spawnCaptured).mockResolvedValue({
-      ...OK_RESULT,
+      ...OK_STEP,
       stdout: "Pulled\n",
     });
 
@@ -219,7 +208,7 @@ describe("executeDockerRegistryAction result mapping", () => {
   });
 
   it("reports sanitized when the spawn seam's redaction changed the captured output", async () => {
-    vi.mocked(spawnCaptured).mockResolvedValue({ ...OK_RESULT, redacted: true });
+    vi.mocked(spawnCaptured).mockResolvedValue({ ...OK_STEP, redacted: true });
 
     const result = await executeDockerRegistryAction(PULL_ACTION, SECRET, allowed());
 
@@ -230,7 +219,7 @@ describe("executeDockerRegistryAction result mapping", () => {
 
   it("maps a non-zero docker exit to DOCKER_OPERATION_FAILED", async () => {
     vi.mocked(spawnCaptured).mockResolvedValue({
-      ...OK_RESULT,
+      ...OK_STEP,
       exit_code: 1,
       stderr: "manifest unknown",
     });
@@ -242,7 +231,7 @@ describe("executeDockerRegistryAction result mapping", () => {
 
   it("maps a spawn failure to DOCKER_OPERATION_FAILED", async () => {
     vi.mocked(spawnCaptured).mockResolvedValue({
-      ...OK_RESULT,
+      ...OK_STEP,
       exit_code: null,
       spawn_failed: true,
     });
@@ -252,9 +241,22 @@ describe("executeDockerRegistryAction result mapping", () => {
     );
   });
 
+  it.each([
+    ["a client that did not start", { spawn_failed: true }],
+    ["a client that a signal ended", { signal: "SIGKILL" as const }],
+  ])("names the exit code of %s unknown", async (_title, outcome) => {
+    vi.mocked(spawnCaptured).mockResolvedValue({ ...OK_STEP, exit_code: null, ...outcome });
+
+    const err = await expectVaultError(
+      () => executeDockerRegistryAction(PULL_ACTION, SECRET, allowed()),
+      ErrorCode.DOCKER_OPERATION_FAILED,
+    );
+    expect(err.message).toBe("Docker operation failed (exit code unknown)");
+  });
+
   it("returns a graceful PROCESS_TIMEOUT result (not a throw) on timeout", async () => {
     vi.mocked(spawnCaptured).mockResolvedValue({
-      ...OK_RESULT,
+      ...OK_STEP,
       exit_code: null,
       timed_out: true,
       signal: "SIGKILL",

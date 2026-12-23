@@ -19,6 +19,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   auditChainAnchorSchema,
+  HARPOC_VERSION,
   MAX_HTTP_RESPONSE_BYTES,
   SESSION_FILE_NAME,
   VAULT_DB_NAME,
@@ -29,6 +30,8 @@ import {
   envProxyEnv,
   envProxySkipReason,
   expectAbsent,
+  modulePreludeImportUrl,
+  nodeVersionImportUrl,
   probeEnvProxy,
   startProxyRecorder,
   TOKENLESS_WARNING,
@@ -1593,6 +1596,77 @@ describe("compiled binary smoke: the last resort", () => {
       failures: ["Fatal: fatal \\x1b[2K\\u202e\\nC:\\x \u0430"],
       raw: false,
     });
+  }, 30_000);
+});
+
+/** Each node outside the range is the running one under a preload; a real one runs in ci.yml's `below-floor` job. */
+describe("compiled binary smoke: the node range", () => {
+  const MARKER = "zq-load-text-marker";
+  const NEED = "Harpoc needs Node.js 22.19 or later on the 22 line, or 24 or later";
+
+  /** `harpoc --version` under the preloads: its exit code and both streams whole, the build's name cut off the version. */
+  async function versionUnder(
+    ...preloads: string[]
+  ): Promise<{ code: number | null; version: string; stderr: string }> {
+    const result = await spawnNode(
+      [...preloads.flatMap((url) => ["--import", url]), CLI_PATH, "--version"],
+      "harpoc --version",
+      process.env,
+    );
+    return {
+      code: result.code,
+      version: result.stdout.replace(/\+[\w.]+\n$/, ""),
+      stderr: result.stderr,
+    };
+  }
+
+  it("a node outside the range on which the program does not load: the refusal alone, exit 1", async () => {
+    expect(await versionUnder(nodeVersionImportUrl("22.14.0", { withoutZstd: true }))).toEqual({
+      code: 1,
+      version: "",
+      stderr: `Error: ${NEED}; it does not load on v22.14.0\n`,
+    });
+  }, 30_000);
+
+  it("a node outside the range on which it loads: the warning on standard error, then the command", async () => {
+    expect(await versionUnder(nodeVersionImportUrl("22.18.0"))).toEqual({
+      code: 0,
+      version: HARPOC_VERSION,
+      stderr: `Warning: ${NEED}; it runs on v22.18.0 unsupported\n`,
+    });
+  }, 30_000);
+
+  it("the running node: the command with nothing on standard error", async () => {
+    expect(await versionUnder()).toEqual({ code: 0, version: HARPOC_VERSION, stderr: "" });
+  }, 30_000);
+
+  it.each([
+    {
+      label: "a module that throws",
+      prelude: `throw new Error(${JSON.stringify(MARKER)});`,
+      line: "Fatal: the program could not be loaded\n",
+    },
+    {
+      label: "a rejection nobody handles",
+      prelude: `Promise.reject(new Error(${JSON.stringify(MARKER)}));\nawait new Promise(() => {});`,
+      line: "Fatal: the process failed unexpectedly\n",
+    },
+  ])(
+    "in the range, $label while the program loads: one fixed line, exit 1",
+    async ({ prelude, line }) => {
+      const result = await versionUnder(modulePreludeImportUrl("/cli/dist/program.js", prelude));
+      expectAbsent(result.stderr, MARKER, "stderr");
+      expect(result).toEqual({ code: 1, version: "", stderr: line });
+    },
+    30_000,
+  );
+
+  it("in the range, a load that never settles: nothing printed, exit 1", async () => {
+    expect(
+      await versionUnder(
+        modulePreludeImportUrl("/cli/dist/program.js", "await new Promise(() => {});"),
+      ),
+    ).toEqual({ code: 1, version: "", stderr: "" });
   }, 30_000);
 });
 

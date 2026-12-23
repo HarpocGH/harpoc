@@ -337,7 +337,7 @@ describe("a password change and its session", () => {
 
   it("a session write that fails after the commit: INTERNAL_ERROR with the fixed text, sealed, the new password unlocks", async () => {
     await engine.initVault("password");
-    const manager = (engine as unknown as { sessionManager: SessionManager }).sessionManager;
+    const manager = internalsOf<{ sessionManager: SessionManager }>(engine).sessionManager;
     vi.spyOn(manager, "writeSession").mockRejectedValueOnce(new Error("disk full"));
 
     const err = await expectVaultError(

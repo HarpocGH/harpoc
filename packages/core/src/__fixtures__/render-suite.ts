@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { CallerContext, InjectionPolicy, RateLimiter } from "@harpoc/shared";
+import type { CallerContext, InjectionPolicy, RateLimiter, UseSecretAction } from "@harpoc/shared";
 import { PrincipalType } from "@harpoc/shared";
 import type { PolicyEngine } from "../access/policy-engine.js";
 import type { SecretManager } from "../secrets/secret-manager.js";
@@ -29,6 +29,11 @@ export interface EngineInternals {
 
 export function internals<T = EngineInternals>(engine: VaultEngine): T {
   return engine as unknown as T;
+}
+
+/** An action as an unparsed caller hands it to the engine: no schema has seen it. */
+export function unparsed(value: unknown): UseSecretAction {
+  return value as UseSecretAction;
 }
 
 export function agent(id: string, extra: Partial<CallerContext> = {}): CallerContext {

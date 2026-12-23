@@ -604,7 +604,7 @@ describeSsh("a raw throw inside a slot's judgement", () => {
     {
       at: "the block's refusal",
       inject: () => {
-        const at = engine as unknown as { refuseBootstrapOnly: (...args: unknown[]) => void };
+        const at = internals<{ refuseBootstrapOnly: (...args: unknown[]) => void }>(engine);
         const refuse = at.refuseBootstrapOnly.bind(engine);
         vi.spyOn(at, "refuseBootstrapOnly").mockImplementation((...args: unknown[]) => {
           if (args[1] === ids[BOT]) throw new Error("the store failed");

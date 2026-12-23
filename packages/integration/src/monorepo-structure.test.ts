@@ -4,7 +4,7 @@ import { builtinModules } from "node:module";
 import { basename, dirname, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { getSystemErrorMap } from "node:util";
-import { minVersion, subset } from "semver";
+import { minVersion, satisfies, subset } from "semver";
 import { beforeAll, describe, expect, it } from "vitest";
 import { ERRNO_CODES } from "@harpoc/shared";
 import { describeBuildOutput, getPkgRoot } from "@harpoc/test-utils";
@@ -30,6 +30,10 @@ const NOT_A_DIST_LIBRARY: Record<string, string> = {
 };
 /** Dist libraries whose `exports["."]` is not `dist/index` — the entry's basename, and why. */
 const LIBRARY_ENTRY: Record<string, { entry: string; reason: string }> = {
+  cli: {
+    entry: "lib",
+    reason: "dist/index.js is the harpoc binary: importing it runs the program",
+  },
   "mcp-server": {
     entry: "lib",
     reason: "dist/index.js is the harpoc-mcp binary, whose static graph must not load the engine",
@@ -315,6 +319,8 @@ const EXPECT_ABSENT_MESSAGE =
   "use expectAbsent from @harpoc/test-utils: a failing not.toContain prints both operands";
 const CALLED_TIMES_MESSAGE =
   "use toHaveBeenCalledTimes(0): a failing not.toHaveBeenCalled prints every call's arguments";
+const WATCH_UNHANDLED_MESSAGE =
+  "use watchUnhandled or unhandledDuring from @harpoc/test-utils, which hear both events, and check both lists";
 
 describe("shared", () => {
   describeBuildOutput(sharedDistDir);
@@ -387,6 +393,15 @@ describe("bin entries", () => {
     expect(pkgJson.bin).toBeDefined();
     const bin = pkgJson.bin as Record<string, string>;
     expect(bin["harpoc-mcp"]).toBe("./dist/index.js");
+  });
+
+  it("importing @harpoc/cli loads its library entry, the four helpers alone, and runs no program", async () => {
+    expect(Object.keys(await import("@harpoc/cli")).sort()).toEqual([
+      "createEngine",
+      "loadUnlockedEngine",
+      "resolveSecretId",
+      "resolveVaultDir",
+    ]);
   });
 
   it.each(["cli", "mcp-server"])("%s's build marks its bin executable", (pkg) => {
@@ -569,7 +584,7 @@ describe("the base lib is ES2022 without DOM", () => {
     expect(new Set(ERRNO_CODES)).toEqual(nodeCodes);
   });
 
-  it("eslint.config.js refuses, in test files, the .ts files under __fixtures__ and test-utils' source, .not.toContain(<name>) for every constant name the redaction sweep checks for absence, and .not.toHaveBeenCalled and .not.toBeCalled", async () => {
+  it("eslint.config.js refuses, in test files, the .ts files under __fixtures__ and test-utils' source, .not.toContain(<name>) for every constant name the redaction sweep checks for absence, .not.toHaveBeenCalled and .not.toBeCalled, and a process listener of unhandledRejection or uncaughtException", async () => {
     type FlatConfig = { files?: unknown; ignores?: unknown; rules?: Record<string, unknown> };
     const { default: configs } = (await import(
       pathToFileURL(resolve(monorepoRoot, "eslint.config.js")).href
@@ -596,6 +611,10 @@ describe("the base lib is ES2022 without DOM", () => {
           {
             selector: `MemberExpression[property.name=/^(?:toHaveBeenCalled|toBeCalled)$/][object.type="MemberExpression"][object.property.name="not"]`,
             message: CALLED_TIMES_MESSAGE,
+          },
+          {
+            selector: `CallExpression[callee.object.name="process"][callee.property.name=/^(?:on|once|addListener|prependListener|prependOnceListener)$/][arguments.0.value=/^(?:unhandledRejection|uncaughtException)$/]`,
+            message: WATCH_UNHANDLED_MESSAGE,
           },
         ],
       },
@@ -648,6 +667,36 @@ describe("the base lib is ES2022 without DOM", () => {
     ).toEqual(refused);
     expect(await lint("expect(spy).toHaveBeenCalledTimes(0);\n", ...testFile)).toEqual([]);
     expect(await lint("expect(spy).not.toHaveBeenCalledWith(x);\n", ...testFile)).toEqual([]);
+  });
+
+  it("the root config reports process.on, once, addListener, prependListener and prependOnceListener of unhandledRejection and uncaughtException in a test file, in a fixture and in test-utils' source, and passes them in product code, another event, process.off and watchUnhandled", async () => {
+    const { ESLint } = await import("eslint");
+    const linter = new ESLint({
+      cwd: monorepoRoot,
+      overrideConfigFile: resolve(monorepoRoot, "eslint.config.js"),
+    });
+    const lint = async (code: string, ...path: string[]) =>
+      (await linter.lintText(code, { filePath: resolve(monorepoRoot, "packages", ...path) }))
+        .flatMap((result) => result.messages)
+        .map(({ ruleId, severity, message }) => ({ ruleId, severity, message }));
+    const testFile = ["core", "src", "example.test.ts"];
+    const refused = [
+      { ruleId: "no-restricted-syntax", severity: 2, message: WATCH_UNHANDLED_MESSAGE },
+    ];
+    for (const method of ["on", "once", "addListener", "prependListener", "prependOnceListener"]) {
+      for (const event of ["unhandledRejection", "uncaughtException"]) {
+        const code = `process.${method}("${event}", heard);\n`;
+        expect(await lint(code, ...testFile)).toEqual(refused);
+        expect(await lint(code, "core", "src", "__fixtures__", "x.ts")).toEqual(refused);
+        expect(await lint(code, "test-utils", "src", "x.ts")).toEqual(refused);
+        expect(await lint(code, "core", "src", "example.ts")).toEqual([]);
+      }
+    }
+    expect(await lint('process.on("SIGTERM", heard);\n', ...testFile)).toEqual([]);
+    expect(await lint('process.off("unhandledRejection", heard);\n', ...testFile)).toEqual([]);
+    expect(await lint("const watched = watchUnhandled();\nwatched.stop();\n", ...testFile)).toEqual(
+      [],
+    );
   });
 });
 
@@ -1103,6 +1152,92 @@ describe("the node floor", () => {
   );
 });
 
+/** The two packages whose `dist/index.js` is a binary: a stub that loads the program behind its own last resort. */
+const BINARY_PACKAGES = ["cli", "mcp-server"] as const;
+/** Below NODE_RANGE, its two floors, the 23 line it leaves out, and above. */
+const NODE_VERSIONS = ["18.20.0", "22.14.0", "22.18.0", "22.19.0", "23.8.0", "24.0.0", "26.7.0"];
+const STATIC_IMPORT = /^\s*(?:(?:import|export)\b[^;(]*?\bfrom\s*|import\s*)"([^"]+)"/gm;
+/** Syntax a node far below the range does not parse: in a stub it would come before the refusal. A stub has no use for an `await`, so none is allowed, top-level or not. */
+const NEWER_THAN_THE_STUB: Array<[label: string, pattern: RegExp]> = [
+  ["await", /\bawait\b/],
+  ["?.", /\?\./],
+  ["??", /\?\?/],
+];
+
+function packageText(pkg: string, path: string): string {
+  return readFileSync(resolve(monorepoRoot, "packages", pkg, path), "utf8");
+}
+
+/** The `include:` legs of ci.yml's `below-floor` job and the arguments of each `run(…)` its step makes, read as text; both empty where the job is not where it stands. */
+function belowFloorJob(): { legs: Array<[version: string, loads: string]>; runs: string[] } {
+  const lines = readFileSync(
+    resolve(monorepoRoot, ".github", "workflows", "ci.yml"),
+    "utf-8",
+  ).split(/\r?\n/);
+  const jobAt = lines.indexOf("  below-floor:");
+  const legs: Array<[string, string]> = [];
+  const runs: string[] = [];
+  for (const line of jobAt < 0 ? [] : lines.slice(jobAt + 1)) {
+    if (/^ {0,2}\S/.test(line)) break;
+    const leg = /^\s+- \{ node-version: (\S+), loads: (\w+) \}\s*$/.exec(line);
+    if (leg) legs.push([leg[1] as string, leg[2] as string]);
+    const run = /^\s+const \w+ = run\((.*)\);\s*$/.exec(line);
+    if (run) runs.push(run[1] as string);
+  }
+  return { legs, runs };
+}
+
+describe("the binaries' node range", () => {
+  it("cli and mcp-server hold one node-range.ts, byte for byte", () => {
+    expect(packageText("mcp-server", "src/node-range.ts")).toBe(
+      packageText("cli", "src/node-range.ts"),
+    );
+  });
+
+  it.each(BINARY_PACKAGES)(
+    `%s's inNodeRange answers as semver does for ${NODE_RANGE}`,
+    async (pkg) => {
+      const { inNodeRange } = (await import(
+        pathToFileURL(resolve(monorepoRoot, "packages", pkg, "src", "node-range.ts")).href
+      )) as { inNodeRange: (version: string) => boolean };
+      expect(NODE_VERSIONS.map((version) => [version, inNodeRange(version)])).toEqual(
+        NODE_VERSIONS.map((version) => [version, satisfies(version, NODE_RANGE)]),
+      );
+    },
+  );
+
+  it.each(
+    BINARY_PACKAGES.flatMap((pkg) => [
+      [pkg, "src/index.ts", ["./node-range.js"]] as const,
+      [pkg, "dist/index.js", ["./node-range.js"]] as const,
+      [pkg, "src/node-range.ts", []] as const,
+      [pkg, "dist/node-range.js", []] as const,
+    ]),
+  )(
+    "%s's %s imports %j statically and holds no syntax a node far below the range does not parse",
+    (pkg, path, imports) => {
+      const { code, uncommented } = stripSource(packageText(pkg, path));
+      expect([...uncommented.matchAll(STATIC_IMPORT)].map((match) => match[1])).toEqual(imports);
+      expect(uncommented).not.toMatch(/["'`]node:/);
+      expect(NEWER_THAN_THE_STUB.filter(([, pattern]) => pattern.test(code))).toEqual([]);
+    },
+  );
+
+  it("ci.yml's below-floor job runs both binaries on a node they refuse and on one they warn on, both outside the range", () => {
+    const { legs, runs } = belowFloorJob();
+    expect(legs).toEqual([
+      ["22.14.0", "false"],
+      ["22.18.0", "true"],
+    ]);
+    expect(legs.filter(([version]) => satisfies(version, NODE_RANGE))).toEqual([]);
+    expect(runs).toEqual([
+      '"cli", "--version"',
+      '"mcp-server", "--vault-dir", dir',
+      '"mcp-server", "--url", "http://127.0.0.1:1", "--token-file", token',
+    ]);
+  });
+});
+
 function productSources(packages: readonly string[]): string[] {
   return packages.flatMap((pkg) => {
     const srcDir = resolve(monorepoRoot, "packages", pkg, "src");
@@ -1386,7 +1521,11 @@ const ERROR_TEXT_READS: Record<string, readonly string[]> = {
     "this.lastLockError = err instanceof Error ? err : new Error(String(err));",
     "this.lastLockError = err instanceof Error ? err : new Error(String(err));",
   ],
-  "packages/core/src/vault-engine.ts": ["new VaultError(ErrorCode.FILE_IO_ERROR, `${reason}`);"],
+  "packages/core/src/vault-engine.ts": [
+    "new VaultError(ErrorCode.FILE_IO_ERROR, `${reason}`);",
+    "const untold = warnings.filter((warning) => !this.expiredEraseTold.has(warning.message));",
+    "this.expiredEraseTold.add(warning.message);",
+  ],
   "packages/egress-proxy/src/connect-path.ts": [
     "return refused({ status: 400, error: VaultError.invalidInput(target.message) });",
   ],
@@ -1405,7 +1544,7 @@ const ERROR_TEXT_READS: Record<string, readonly string[]> = {
   "packages/mcp-server/src/handler-net.ts": [
     "if (err instanceof VaultError) return `${err.code}${err.message}`;",
   ],
-  "packages/mcp-server/src/index.ts": [
+  "packages/mcp-server/src/main.ts": [
     "process.stderr.write(tokenFileOption.message);",
     "process.stderr.write(allowTokenlessOption.message);",
     "process.stderr.write(vaultDirOption.message);",
@@ -1485,7 +1624,7 @@ const ERROR_TEXT_NOT_JUDGED_SAFE: Record<
     "packages/mcp-server/src/bridge.ts": [
       'throw new VaultError(ErrorCode.FILE_IO_ERROR, read.message.replace("", "").trim());',
     ],
-    "packages/mcp-server/src/index.ts": [
+    "packages/mcp-server/src/main.ts": [
       "process.stderr.write(tokenFileOption.message);",
       "process.stderr.write(allowTokenlessOption.message);",
       "process.stderr.write(vaultDirOption.message);",
@@ -1517,7 +1656,7 @@ const ERROR_TEXT_NOT_JUDGED_SAFE: Record<
       "this.lastLockError = err instanceof Error ? err : new Error(String(err));",
       "this.lastLockError = err instanceof Error ? err : new Error(String(err));",
     ],
-    "packages/mcp-server/src/index.ts": ["process.stderr.write(`${error.message}`);"],
+    "packages/mcp-server/src/main.ts": ["process.stderr.write(`${error.message}`);"],
   },
 };
 

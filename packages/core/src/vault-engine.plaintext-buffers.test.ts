@@ -34,7 +34,7 @@ import type {
   SmtpAction,
 } from "@harpoc/shared";
 import { allZero, copiesOf, expectVaultError } from "@harpoc/test-utils";
-import { decrypt, encrypt } from "./crypto/aes-gcm.js";
+import { decrypt } from "./crypto/aes-gcm.js";
 import type { SessionKeyProtector } from "./session/session-key-protector.js";
 import { SessionManager } from "./session/session-manager.js";
 import type { CertificateRow, OAuthTokenRow, SqliteStore } from "./storage/sqlite-store.js";
@@ -44,6 +44,7 @@ import { decryptedFor, encryptedFor, resetDecrypted } from "./__fixtures__/aes-g
 import {
   registerAgents,
   retainDecryptedValues,
+  storeConfigBlob,
   storeInjectionPolicyBlob,
   storeOf,
   useSessionManager,
@@ -164,25 +165,6 @@ async function createValueSecret(): Promise<string> {
   return ctx.engine.resolveSecretId(HANDLE);
 }
 
-/** Store `text` as a secret's MCP server or connection config past its setter. */
-function storeConfigText(kind: "mcp" | "connection", secretId: string, text: string): void {
-  const { kek } = internals(ctx.engine);
-  const store = storeOf(ctx.engine);
-  const aad = kind === "mcp" ? AAD_MCP_SERVER_CONFIG(secretId) : AAD_CONNECTION_CONFIG(secretId);
-  const enc = encrypt(kek as Uint8Array, new TextEncoder().encode(text), aad);
-  const now = Date.now();
-  const row = {
-    secret_id: secretId,
-    config_encrypted: enc.ciphertext,
-    config_iv: enc.iv,
-    config_tag: enc.tag,
-    created_at: now,
-    updated_at: now,
-  };
-  if (kind === "mcp") store.upsertMcpServer(row);
-  else store.upsertConnectionConfig(row);
-}
-
 function providerConfig(): OAuthProviderConfig {
   return {
     provider: "github",
@@ -251,7 +233,7 @@ const CONFIG_READERS: ConfigReader[] = [
     set: () => ctx.engine.setMcpServerConfig(HANDLE, MCP_CONFIG),
     read: () => ctx.engine.getMcpServerConfig(HANDLE),
     stored: MCP_CONFIG,
-    storeText: (secretId, text) => storeConfigText("mcp", secretId, text),
+    storeText: (secretId, text) => storeConfigBlob(ctx.engine, "mcp", secretId, text),
     name: "MCP server config",
   },
   {
@@ -260,7 +242,7 @@ const CONFIG_READERS: ConfigReader[] = [
     set: () => ctx.engine.setConnectionConfig(HANDLE, CONNECTION_CONFIG),
     read: () => ctx.engine.getConnectionConfig(HANDLE),
     stored: CONNECTION_CONFIG,
-    storeText: (secretId, text) => storeConfigText("connection", secretId, text),
+    storeText: (secretId, text) => storeConfigBlob(ctx.engine, "connection", secretId, text),
     name: "Connection config",
   },
 ];
@@ -679,7 +661,7 @@ function standIn(
       window.returned = from.mock.calls.length;
     }
   };
-  (ctx.engine as unknown as Record<string, unknown>)[field] =
+  internals<Record<string, unknown>>(ctx.engine)[field] =
     field === "httpInjector" ? { executeWithSecret: run } : { run };
   return window;
 }
@@ -810,7 +792,7 @@ describe("the use path decodes the value through a view: no copy in the engine's
 
   it("a use whose stored configuration is corrupted", async () => {
     const secretId = await createValueSecret();
-    storeConfigText("connection", secretId, NOT_JSON);
+    storeConfigBlob(ctx.engine, "connection", secretId, NOT_JSON);
     const retained = retainDecryptedValues(ctx.engine);
     const window = standIn("smtpInjector", () => SMTP_EXECUTION);
 

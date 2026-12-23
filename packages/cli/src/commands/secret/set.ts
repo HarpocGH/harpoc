@@ -49,7 +49,7 @@ export function registerSecretSetCommand(secret: Command): void {
     .option("--from-file <path>", "Read the secret value from a file instead of prompting")
     .option(
       "--no-decrypt",
-      "Store encrypted private-key material verbatim instead of decrypting at import",
+      "Store private-key material verbatim: no decrypt at import, no check that an OpenSSH key loads",
     )
     .option("--token <jwt>", TOKEN_OPTION_DESCRIPTION)
     .option("--json", "Output as JSON")
@@ -74,6 +74,7 @@ export function registerSecretSetCommand(secret: Command): void {
             const value = await resolveSecretValue({
               fromFile: options.fromFile,
               noDecrypt: options.decrypt === false,
+              hasImportFlags: true,
             });
             try {
               const result = await client.createSecret({
@@ -114,6 +115,7 @@ export function registerSecretSetCommand(secret: Command): void {
           const value = await resolveSecretValue({
             fromFile: options.fromFile,
             noDecrypt: options.decrypt === false,
+            hasImportFlags: true,
           });
           try {
             if (pendingEntry !== undefined) {

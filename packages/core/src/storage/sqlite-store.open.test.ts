@@ -24,6 +24,7 @@ const TEXT = "a file of text, no database\n".repeat(8);
 const NOT_A_VAULT = "Database error: Failed to open database (not a vault)";
 const STAMP_13 = "INSERT INTO vault_meta VALUES ('schema_version', '13');";
 const VAULT_ID = "01890000-0000-7000-8000-000000000001";
+const win32 = process.platform === "win32";
 
 const WAYS = [
   ["the constructor", (path: string) => new SqliteStore(path)],
@@ -209,6 +210,98 @@ describe("a path with white space around it", () => {
       expect(readdirSync(dir)).toEqual([]);
     },
   );
+});
+
+// Windows drops the dots and spaces that end a final name at the driver's open; node keeps them.
+describe.runIf(win32)("a path whose final name ends in a dot or a space (win32)", () => {
+  const DROPPED = [
+    ["a dot", "x.db."],
+    ["two dots", "x.db.."],
+    ["a space and a dot", "x.db ."],
+    ["a dot, a space and a dot", "x.db. ."],
+    ["a dot, a separator behind it", "x.db.\\"],
+    ["a dot, a last `.` behind it", "x.db.\\."],
+  ] as const;
+
+  it.each(
+    WAYS.flatMap(([way, open]) =>
+      DROPPED.map(([label, name]) => [way, label, name, open] as const),
+    ),
+  )(
+    "%s refuses a path that ends in %s: DATABASE_ERROR (EINVAL), the directory left empty",
+    async (_, __, name, open) => {
+      const err = await expectVaultError(() => {
+        store = open(`${dir}\\${name}`);
+      }, ErrorCode.DATABASE_ERROR);
+
+      expect(err.message).toBe("Database error: Failed to open database (EINVAL)");
+      expect(readdirSync(dir)).toEqual([]);
+    },
+  );
+
+  it.each(WAYS)(
+    "%s does not open the vault at `x.db` as `x.db.`: DATABASE_ERROR (EINVAL), its bytes unchanged and nothing beside it",
+    async (_, open) => {
+      const path = join(dir, "x.db");
+      const made = new SqliteStore(path);
+      made.setMeta("vault_id", VAULT_ID);
+      made.close();
+      const bytes = readFileSync(path);
+
+      const err = await expectVaultError(() => {
+        store = open(`${path}.`);
+      }, ErrorCode.DATABASE_ERROR);
+
+      expect(err.message).toBe("Database error: Failed to open database (EINVAL)");
+      expect(readFileSync(path).equals(bytes)).toBe(true);
+      expect(readdirSync(dir)).toEqual(["x.db"]);
+    },
+  );
+
+  const TAKEN = [
+    ["a dot and a space inside the name", "x. y .db", "x. y .db"],
+    ["a name that is only an extension", ".db", ".db"],
+    ["a last `.`, which names the file before it", "x.db\\.", "x.db"],
+    ["a `.` and a `..` before the name", ".\\sub\\..\\x.db", "x.db"],
+  ] as const;
+
+  it.each(TAKEN)("%s (%j) is taken as before, the store at %j alone", (_, name, at) => {
+    store = new SqliteStore(`${dir}\\${name}`);
+    store.setMeta("vault_id", VAULT_ID);
+    store.close();
+
+    expect(readdirSync(dir)).toEqual([at]);
+    store = SqliteStore.openExisting(`${dir}\\${name}`);
+    expect(store?.getMeta("vault_id")).toBe(VAULT_ID);
+  });
+
+  it("a directory name that ends in a dot is not this refusal's: the driver's SQLITE_CANTOPEN, as before", async () => {
+    const parent = join(dir, "v.");
+    mkdirSync(parent);
+
+    const err = await expectVaultError(() => {
+      store = new SqliteStore(join(parent, "y.db"));
+    }, ErrorCode.DATABASE_ERROR);
+
+    expect(err.message).toBe("Database error: Failed to open database (SQLITE_CANTOPEN)");
+  });
+});
+
+describe.skipIf(win32)("a path whose final name ends in a dot (POSIX, where it is a name)", () => {
+  it.each(WAYS)("%s opens `x.db.` at its own name, beside a file at `x.db`", (_, open) => {
+    writeFileSync(join(dir, "x.db"), TEXT);
+    const path = join(dir, "x.db.");
+    const made = new SqliteStore(path);
+    made.setMeta("vault_id", VAULT_ID);
+    made.close();
+
+    store = open(path);
+
+    expect(store?.getMeta("vault_id")).toBe(VAULT_ID);
+    store?.close();
+    expect(readdirSync(dir).sort()).toEqual(["x.db", "x.db."]);
+    expect(readFileSync(join(dir, "x.db"), "utf8")).toBe(TEXT);
+  });
 });
 
 describe("a database that is no vault's", () => {

@@ -39,10 +39,11 @@ import type { ContextFixture } from "./demonstration/contexts.js";
  * likewise reported as coverage rather than as matrix cells. Eight context arms
  * × seven surfaces = 56 pre-registered, evidence-emitting cells.
  *
- * One vault, one fleet check, seven persistent surfaces: the surfaces are
- * distinguished in the audit trail by their per-surface principals, which is
- * what lets `rest` and `sdk` — which share the `rest` access interface, since
- * the SDK reaches the vault over that wire — be told apart at all.
+ * One vault, one fleet check, seven persistent surfaces, the two stdio children
+ * started at their own describe: the surfaces are distinguished in the audit
+ * trail by their per-surface principals, which is what lets `rest` and `sdk` —
+ * which share the `rest` access interface, since the SDK reaches the vault over
+ * that wire — be told apart at all.
  */
 const PASSWORD = "e2e-demonstration-pw";
 
@@ -63,6 +64,18 @@ const SURFACE_NAMES = [
   "sdk",
   "cli",
 ] as const;
+
+/**
+ * An idle child seals its session once the 15-minute window passes without a
+ * call, and the cells ahead of its own can take longer than that.
+ */
+const OWN_CHILD: Partial<
+  Record<(typeof SURFACE_NAMES)[number], (vault: HarnessVault) => Promise<Surface>>
+> = {
+  "mcp-stdio": (vault) => startMcpStdioSurface(vault, "e2e-demo-mcp-stdio", [Permission.USE]),
+  "mcp-stdio-2026": (vault) =>
+    startMcpStdio2026Surface(vault, "e2e-demo-mcp-stdio-2026", [Permission.USE]),
+};
 
 describe("demonstration matrix — six contexts × four interfaces", () => {
   let vault: HarnessVault;
@@ -113,9 +126,7 @@ describe("demonstration matrix — six contexts × four interfaces", () => {
     // context's marker), which a child spawned earlier would not have.
     surfaces.push(
       await startMcpHttpSurface(vault, "e2e-demo-mcp-http", [Permission.USE]),
-      await startMcpStdioSurface(vault, "e2e-demo-mcp-stdio", [Permission.USE]),
       await startMcpHttp2026Surface(vault, "e2e-demo-mcp-http-2026", [Permission.USE]),
-      await startMcpStdio2026Surface(vault, "e2e-demo-mcp-stdio-2026", [Permission.USE]),
       await startRestSurface(vault, "e2e-demo-rest", [Permission.USE]),
       await startSdkSurface(vault, "e2e-demo-sdk", [Permission.USE]),
       await startCliSurface(vault, "e2e-demo-cli", [Permission.USE]),
@@ -210,6 +221,13 @@ describe("demonstration matrix — six contexts × four interfaces", () => {
   // costs one fixture, not seven tests.
   for (const surfaceName of SURFACE_NAMES) {
     describe(surfaceName, () => {
+      const start = OWN_CHILD[surfaceName];
+      if (start !== undefined) {
+        beforeAll(async () => {
+          surfaces.push(await start(vault));
+        }, 180_000);
+      }
+
       for (const arm of CONTEXT_ARMS) {
         it(`${arm.context}: ${arm.scenario}`, async () => {
           const surface = surfaces.find((s) => s.name === surfaceName);
@@ -218,6 +236,29 @@ describe("demonstration matrix — six contexts × four interfaces", () => {
           if (fixture === undefined) throw new Error(`fixture ${arm.scenario} was not set up`);
           await runCell({ surface, fixture }, arm);
         }, 120_000);
+      }
+
+      if (start !== undefined) {
+        const previousName = SURFACE_NAMES[SURFACE_NAMES.indexOf(surfaceName) - 1];
+
+        it(`its child started after the last call of ${String(previousName)}`, () => {
+          const own = surfaces.find((s) => s.name === surfaceName);
+          const previous = surfaces.find((s) => s.name === previousName);
+          if (own === undefined) throw new Error(`surface ${surfaceName} did not start`);
+          if (previous === undefined) throw new Error("no surface ran before this one");
+
+          const useIds = vault.engine
+            .queryAudit({ eventType: AuditEventType.SECRET_USE })
+            .filter((row) => row.principal_id === previous.principal)
+            .map((row) => row.id);
+          const startIds = vault.engine
+            .queryAudit({ eventType: AuditEventType.SERVER_START })
+            .filter((row) => row.detail?.["subject"] === own.principal)
+            .map((row) => row.id);
+          expect(useIds.length).toBeGreaterThan(0);
+          expect(startIds).toHaveLength(1);
+          expect(startIds[0]).toBeGreaterThan(Math.max(...useIds));
+        });
       }
 
       it("the audit chain still verifies after this surface's cells", () => {

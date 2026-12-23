@@ -108,6 +108,38 @@ interface AuditRow {
   detail: Record<string, unknown> | null;
 }
 
+async function systemdMissing(minimum: number): Promise<string | undefined> {
+  if (!existsSync("/run/systemd/system")) {
+    return "systemd is not PID 1 (no /run/systemd/system)";
+  }
+  const version = await runCommand("systemd-creds", ["--version"]);
+  const major = Number(/^systemd (\d+)/.exec(version.stdout)?.[1]);
+  if (version.code !== 0 || !(major >= minimum)) {
+    return `systemd-creds --version: exit ${String(version.code)}, "${version.stdout.split("\n")[0] ?? ""}" (systemd ${String(minimum)} or later needed)`;
+  }
+  const sudo = await runCommand("sudo", ["-n", "true"]);
+  if (sudo.code !== 0) return `sudo -n true: ${sudo.stderr.trim()}`;
+  return undefined;
+}
+
+async function awaitUnlocked(unit: string, port: number): Promise<void> {
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    const res = await fetch(`http://127.0.0.1:${String(port)}/api/v1/health`, {
+      signal: AbortSignal.timeout(2_000),
+    }).catch(() => undefined);
+    const state = res?.ok
+      ? ((await res.json()) as { data: { state: string } }).data.state
+      : undefined;
+    if (state === VaultState.UNLOCKED) return;
+    if (Date.now() > deadline) {
+      const journal = await runAs("root", ["journalctl", "--no-pager", "-o", "cat", "-u", unit]);
+      throw new Error(`${unit} did not serve an unlocked vault within 30 s:\n${journal.stdout}`);
+    }
+    await new Promise<void>((done) => setTimeout(done, 250));
+  }
+}
+
 describe.skipIf(process.platform !== "linux")(
   "the systemd credential on a real systemd (Linux only: systemd-creds, systemd-run, sudo -n)",
   () => {
@@ -153,18 +185,8 @@ describe.skipIf(process.platform !== "linux")(
     beforeAll(async () => {
       let probeError: unknown;
       try {
-        if (!existsSync("/run/systemd/system")) {
-          throw new Error("systemd is not PID 1 (no /run/systemd/system)");
-        }
-        const version = await runCommand("systemd-creds", ["--version"]);
-        const major = Number(/^systemd (\d+)/.exec(version.stdout)?.[1]);
-        if (version.code !== 0 || !(major >= MIN_SYSTEMD)) {
-          throw new Error(
-            `systemd-creds --version: exit ${String(version.code)}, "${version.stdout.split("\n")[0] ?? ""}" (systemd ${String(MIN_SYSTEMD)} or later needed)`,
-          );
-        }
-        const sudo = await runCommand("sudo", ["-n", "true"]);
-        if (sudo.code !== 0) throw new Error(`sudo -n true: ${sudo.stderr.trim()}`);
+        const missing = await systemdMissing(MIN_SYSTEMD);
+        if (missing !== undefined) throw new Error(missing);
         if (VAULT_USER === undefined) throw new Error("HARPOC_TWO_UID_VAULT_USER is not set");
         const probe = await runAs(VAULT_USER, [process.execPath, CLI_ENTRY, "--version"]);
         if (probe.code !== 0) {
@@ -291,29 +313,7 @@ describe.skipIf(process.platform !== "linux")(
       ]);
       expect(started.code, started.stderr).toBe(0);
 
-      const deadline = Date.now() + 30_000;
-      let state = "";
-      while (state !== VaultState.UNLOCKED) {
-        const res = await fetch(`http://127.0.0.1:${String(port)}/api/v1/health`, {
-          signal: AbortSignal.timeout(2_000),
-        }).catch(() => undefined);
-        if (res?.ok) state = ((await res.json()) as { data: { state: string } }).data.state;
-        if (state === VaultState.UNLOCKED) break;
-        if (Date.now() > deadline) {
-          const journal = await asRoot([
-            "journalctl",
-            "--no-pager",
-            "-o",
-            "cat",
-            "-u",
-            `${unit}.service`,
-          ]);
-          throw new Error(
-            `the unit did not serve an unlocked vault within 30 s:\n${journal.stdout}`,
-          );
-        }
-        await new Promise<void>((resolve) => setTimeout(resolve, 250));
-      }
+      await awaitUnlocked(`${unit}.service`, port);
 
       // The memory session writes no session file: the vault directory holds none while the
       // daemon serves, and the administrator unlocks for their own reads below.
@@ -334,7 +334,7 @@ describe.skipIf(process.platform !== "linux")(
       const rows = (JSON.parse(audit.stdout) as AuditRow[]).filter(
         (r) => r.detail?.["method"] === "credential",
       );
-      expect(rows).toHaveLength(1);
+      expect(rows, "the vault.unlock rows by credential, one a start of the unit").toHaveLength(1);
 
       const stopped = await asRoot(["systemctl", "stop", `${unit}.service`]);
       expect(stopped.code, stopped.stderr).toBe(0);
@@ -461,16 +461,8 @@ describe.skipIf(process.platform !== "linux" || process.env[README_BLOCK_OPT_IN]
 
     /** What keeps the row off this host, or undefined; it changes nothing. */
     async function hostRefusal(): Promise<string | undefined> {
-      if (!existsSync("/run/systemd/system")) {
-        return "systemd is not PID 1 (no /run/systemd/system)";
-      }
-      const version = await runCommand("systemd-creds", ["--version"]);
-      const major = Number(/^systemd (\d+)/.exec(version.stdout)?.[1]);
-      if (version.code !== 0 || !(major >= RECIPE_SYSTEMD)) {
-        return `systemd-creds --version: exit ${String(version.code)}, "${version.stdout.split("\n")[0] ?? ""}" (systemd ${String(RECIPE_SYSTEMD)} or later needed)`;
-      }
-      const sudo = await runCommand("sudo", ["-n", "true"]);
-      if (sudo.code !== 0) return `sudo -n true: ${sudo.stderr.trim()}`;
+      const missing = await systemdMissing(RECIPE_SYSTEMD);
+      if (missing !== undefined) return missing;
       for (const node of [process.execPath, realpathSync(process.execPath)]) {
         if (underHome(node)) {
           return `node lies at ${node}, under ${PROTECTED_HOMES.join(", ")}, which the unit's ProtectHome= hides`;
@@ -645,37 +637,36 @@ describe.skipIf(process.platform !== "linux" || process.env[README_BLOCK_OPT_IN]
       console.log("[readme-block] sealed: no session file, unlock-key status VAULT_LOCKED");
 
       // The administrator's lock leaves the unit the block enabled and started serving, unlocked
-      // from its credential with no person: on the port nothing held before the row, the unit
-      // active and enabled, so it comes back after a reboot.
-      const deadline = Date.now() + 30_000;
-      for (;;) {
-        const res = await fetch(`http://127.0.0.1:${String(RECIPE_PORT)}/api/v1/health`, {
-          signal: AbortSignal.timeout(2_000),
-        }).catch(() => undefined);
-        const state = res?.ok
-          ? ((await res.json()) as { data: { state: string } }).data.state
-          : undefined;
-        if (state === VaultState.UNLOCKED) break;
-        if (Date.now() > deadline) {
-          const journal = await asRoot([
-            "journalctl",
-            "--no-pager",
-            "-o",
-            "cat",
-            "-u",
-            RECIPE_UNIT,
-          ]);
-          throw new Error(
-            `${RECIPE_UNIT} did not serve an unlocked vault within 30 s:\n${journal.stdout}`,
-          );
-        }
-        await new Promise<void>((done) => setTimeout(done, 250));
-      }
-      for (const query of ["is-active", "is-enabled"]) {
-        const ran = await asRoot(["systemctl", query, "--", RECIPE_UNIT]);
-        expect(ran.code, `systemctl ${query} ${RECIPE_UNIT}: ${ran.stdout.trim()}`).toBe(0);
-      }
-      console.log(`[readme-block] ${RECIPE_UNIT} active, enabled and serving the vault unlocked`);
+      // from its credential with no person: on the port nothing held before the row, the trail
+      // naming the credential, the unit enabled, so it comes back after a reboot.
+      await awaitUnlocked(RECIPE_UNIT, RECIPE_PORT);
+
+      // The trail's read needs a session, and the block sealed the administrator's: this unlock
+      // comes after the sealed session was seen.
+      const unlocked = await runCliAs(RECIPE_USER, ["unlock"], {
+        vaultDir: RECIPE_VAULT,
+        stdin: `${PASSWORD}\n`,
+        timeoutMs: ARGON2_TIMEOUT_MS,
+      });
+      expectAbsent(unlocked.stdout, PASSWORD, "unlock's standard output");
+      expectAbsent(unlocked.stderr, PASSWORD, "unlock's standard error");
+      expect(unlocked.code, unlocked.stderr).toBe(0);
+      const audit = await runCliAs(
+        RECIPE_USER,
+        ["audit", "--event", AuditEventType.VAULT_UNLOCK, "--json"],
+        { vaultDir: RECIPE_VAULT },
+      );
+      expect(audit.code, audit.stderr).toBe(0);
+      const rows = (JSON.parse(audit.stdout) as AuditRow[]).filter(
+        (r) => r.detail?.["method"] === "credential",
+      );
+      expect(rows, "the vault.unlock rows by credential, one a start of the unit").toHaveLength(1);
+
+      const enabled = await asRoot(["systemctl", "is-enabled", "--", RECIPE_UNIT]);
+      expect(enabled.code, `systemctl is-enabled ${RECIPE_UNIT}: ${enabled.stdout.trim()}`).toBe(0);
+      console.log(
+        `[readme-block] ${RECIPE_UNIT} enabled and serving the vault unlocked from its credential`,
+      );
     }, 420_000);
   },
 );

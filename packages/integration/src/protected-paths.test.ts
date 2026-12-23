@@ -17,15 +17,9 @@ import { delimiter, dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MockInstance } from "vitest";
 import { VaultEngine, controlledPathDirs, resolveExecutable } from "@harpoc/core";
-import {
-  AuditEventType,
-  ErrorCode,
-  SESSION_FILE_NAME,
-  VAULT_DB_NAME,
-  VaultError,
-} from "@harpoc/shared";
+import { ErrorCode, SESSION_FILE_NAME, VAULT_DB_NAME, VaultError } from "@harpoc/shared";
 import type { UseSecretAction } from "@harpoc/shared";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectVaultError, handleUseRows } from "@harpoc/test-utils";
 import { FIXTURE_CA_PEM, startFakeSmtp } from "./helpers/fake-smtp-server.js";
 import type { FakeSmtp } from "./helpers/fake-smtp-server.js";
 import { tierRequired } from "./helpers/platform-tiers.js";
@@ -205,14 +199,6 @@ beforeEach(() => {
   connections = 0;
 });
 
-async function useRows(
-  engine: VaultEngine,
-  handle: string,
-): Promise<ReturnType<VaultEngine["queryAudit"]>> {
-  const secretId = await engine.resolveSecretId(handle);
-  return engine.queryAudit({ secretId, eventType: AuditEventType.SECRET_USE });
-}
-
 async function codeOf(
   engine: VaultEngine,
   handle: string,
@@ -302,7 +288,7 @@ async function sftpRefused(engine: VaultEngine, name: string, target: Target): P
     ErrorCode.LOCAL_PATH_NOT_ALLOWED,
   );
   expect(err.message).toBe(NOT_LISTED);
-  const rows = await useRows(engine, handle);
+  const rows = await handleUseRows(engine, handle);
   expect(rows).toHaveLength(1);
   expect(rows[0]?.success).toBe(false);
   expect(rows[0]?.detail).toMatchObject({
@@ -319,7 +305,7 @@ async function sftpNotRefused(engine: VaultEngine, name: string, target: Target)
   expect(code).toBeDefined();
   expect(code).not.toBe(ErrorCode.LOCAL_PATH_NOT_ALLOWED);
   expect(connections).toBeGreaterThan(0);
-  const rows = await useRows(engine, handle);
+  const rows = await handleUseRows(engine, handle);
   expect(rows).toHaveLength(1);
   expect(rows[0]?.detail).toMatchObject({ context: "sftp", operation: "upload", error: code });
 }
@@ -331,7 +317,7 @@ async function gitRefused(engine: VaultEngine, name: string, destination: string
     ErrorCode.LOCAL_PATH_NOT_ALLOWED,
   );
   expect(err.message).toBe(GIT_PROTECTED);
-  const rows = await useRows(engine, handle);
+  const rows = await handleUseRows(engine, handle);
   expect(rows).toHaveLength(1);
   expect(rows[0]?.success).toBe(false);
   expect(rows[0]?.detail).toEqual({
@@ -348,7 +334,7 @@ async function gitNotRefused(engine: VaultEngine, name: string, target: Target):
   const code = await codeOf(engine, handle, clone(join(target.dir(), "clone")));
   expect(code).not.toBe(ErrorCode.LOCAL_PATH_NOT_ALLOWED);
   expect(connections).toBeGreaterThan(0);
-  const rows = await useRows(engine, handle);
+  const rows = await handleUseRows(engine, handle);
   expect(rows).toHaveLength(1);
   expect(rows[0]?.detail?.["error"]).not.toBe(ErrorCode.LOCAL_PATH_NOT_ALLOWED);
 }
@@ -391,7 +377,7 @@ describe("smtp attachments", () => {
       ErrorCode.ATTACHMENT_REJECTED,
     );
     expect(err.message).toBe(MAIL_NOT_LISTED);
-    const rows = await useRows(engine, handle);
+    const rows = await handleUseRows(engine, handle);
     expect(rows.map(({ success, detail }) => ({ success, detail }))).toEqual([
       {
         success: false,
@@ -415,7 +401,7 @@ describe("smtp attachments", () => {
     const handle = await mailSecret(engine, name, smtp.port);
     const res = await engine.useSecret(handle, send(target.file()));
     expect(res).toMatchObject({ type: "smtp", accepted: 1 });
-    const rows = await useRows(engine, handle);
+    const rows = await handleUseRows(engine, handle);
     expect(rows.map(({ success, detail }) => ({ success, detail }))).toEqual([
       {
         success: true,
@@ -502,7 +488,7 @@ describe.skipIf(GIT === null)("git clones (skipped where no supported git resolv
             ErrorCode.INVALID_GIT_CONFIG,
           );
           expect(err.message).toBe("working_directory must not hold a .. segment");
-          const rows = await useRows(engine, handle);
+          const rows = await handleUseRows(engine, handle);
           expect(rows).toHaveLength(1);
           expect(rows[0]?.success).toBe(false);
           expect(rows[0]?.detail).toEqual({
@@ -561,7 +547,7 @@ describe.skipIf(GIT === null)("git clones (skipped where no supported git resolv
       );
 
       expect(err.message).toBe("working_directory is required for clone in a daemon");
-      const rows = await useRows(engine, handle);
+      const rows = await handleUseRows(engine, handle);
       expect(rows).toHaveLength(1);
       expect(rows[0]?.success).toBe(false);
       expect(rows[0]?.detail).toEqual({

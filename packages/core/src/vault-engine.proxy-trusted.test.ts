@@ -27,6 +27,7 @@ import {
   seedLiveStdioEntry,
   storeOf,
 } from "./__fixtures__/engine-seams.js";
+import { internals } from "./__fixtures__/render-suite.js";
 import type { SecretManager } from "./secrets/secret-manager.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -127,8 +128,7 @@ const ONE_CONDITION_FAILS: { label: string; caller: () => CallerContext }[] = [
 
 const NO_CALLER = [undefined, null] as unknown as CallerContext[];
 
-const secretManagerOf = (): SecretManager =>
-  (engine as unknown as { secretManager: SecretManager }).secretManager;
+const secretManagerOf = (): SecretManager => internals(engine).secretManager;
 
 beforeEach(async () => {
   tempDir = join(

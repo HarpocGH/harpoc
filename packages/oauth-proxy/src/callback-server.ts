@@ -71,8 +71,16 @@ export class CallbackServer {
 
     await new Promise<void>((resolve, reject) => {
       const srv = this.server as Server;
-      srv.on("error", reject);
+      const closed = (): void => {
+        reject(VaultError.oauthFlowFailed("Callback server was stopped before it listened"));
+      };
+      srv.on("error", (err) => {
+        srv.removeListener("close", closed);
+        reject(err);
+      });
+      srv.once("close", closed);
       srv.listen(this.requestedPort, "127.0.0.1", () => {
+        srv.removeListener("close", closed);
         const addr = srv.address() as { port: number };
         this.boundPort = addr.port;
         resolve();

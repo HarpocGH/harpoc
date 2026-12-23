@@ -680,7 +680,7 @@ describe("token permission map", () => {
   ];
 
   // Exhaustiveness over the shipped tree: buildProgram is program.ts's, the one
-  // index.ts parses, so a token-bearing command registered without a row fails
+  // main.ts parses, so a token-bearing command registered without a row fails
   // here instead of ageing silently into an unpinned scope.
   it("pins every --token-bearing command the program registers", () => {
     const unpinned = tokenCommandPaths(buildProgram()).filter(

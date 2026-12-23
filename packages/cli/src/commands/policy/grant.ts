@@ -4,7 +4,7 @@ import { AuditEventType, VaultError, permissionSchema, principalTypeSchema } fro
 import { resolveVaultDir, loadUnlockedEngine, resolveSecretId } from "../../utils/vault-loader.js";
 import { handleError, printSuccess, printJson, printRecord } from "../../utils/output.js";
 import { resolveTokenCallerForHandle, TOKEN_OPTION_DESCRIPTION } from "../../utils/token-caller.js";
-import { parsePositiveInteger } from "../../utils/options.js";
+import { parseExpires } from "../../utils/options.js";
 import { restModeOf, runRestMode } from "../../utils/rest-mode.js";
 
 interface GrantOptions {
@@ -77,15 +77,7 @@ export function registerPolicyGrantCommand(policy: Command): void {
     .action(async (handle: string, options: GrantOptions, cmd: Command) => {
       const vaultDir = resolveVaultDir(cmd.optsWithGlobals().vaultDir);
       try {
-        const expiresMinutes =
-          options.expires !== undefined
-            ? parsePositiveInteger(
-                options.expires,
-                "--expires must be a positive number of minutes",
-              )
-            : undefined;
-        const expiresAt =
-          expiresMinutes !== undefined ? Date.now() + expiresMinutes * 60 * 1000 : undefined;
+        const expiresAt = parseExpires(options.expires);
 
         const rest = restModeOf(cmd);
         if (rest) {

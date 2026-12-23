@@ -400,7 +400,8 @@ export function PolicyEditor({
         />
         Strict tree exit: nothing a process-mediated child started outlives the call (Windows: the
         job wrapper in strict mode, refused where unavailable; POSIX: the process group killed after
-        the child exits)
+        the child exits, which a descendant that called setsid and what sudo, doas or su runs under
+        another account escape)
       </label>
       <label for="policy-proxy">
         <input
