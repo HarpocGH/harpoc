@@ -207,6 +207,9 @@ class MysqlAdapter implements DbEngineAdapter {
               ca: opts.tls.ca,
               verifyIdentity: true,
             },
+      // From 3.26 the driver refuses to fetch the server's RSA key without TLS, which would fail a
+      // use under the audited opt-out wherever the server asks for full authentication.
+      allowPublicKeyRetrieval: opts.tls === false,
       connectTimeout: opts.timeoutMs,
       stream: () => {
         socket = dialPinned(opts);

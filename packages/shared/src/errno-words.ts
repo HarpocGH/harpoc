@@ -116,7 +116,7 @@ export const ERRNO_CODES: readonly string[] = Object.freeze([
 
 const LISTED: ReadonlySet<string> = new Set(ERRNO_CODES);
 
-/** The codes undici's `lib/core/errors.js` (8.12.4) gives its errors. */
+/** The codes undici's `lib/core/errors.js` (8.14.1) gives its errors. */
 export const UNDICI_ERROR_CODES: readonly string[] = Object.freeze([
   "UND_ERR_ABORT",
   "UND_ERR_ABORTED",

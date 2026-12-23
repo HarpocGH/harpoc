@@ -24,7 +24,7 @@
     "@harpoc/cert-manager": "workspace:*",
     "@harpoc/core": "workspace:*",
     "@harpoc/shared": "workspace:*",
-    "undici": "^8.12.4"
+    "undici": "^8.14.1"
   },
   "devDependencies": {
     "@harpoc/test-utils": "workspace:*",

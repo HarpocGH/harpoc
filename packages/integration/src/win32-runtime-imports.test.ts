@@ -68,6 +68,7 @@ function nativeBinaries(): Record<string, string> {
   const vite = packageDir(join(packageDir(rootManifest, "vitest"), "package.json"), "vite");
   const rolldown = entryOf(join(vite, "package.json"), "rolldown");
   const lightningcss = entryOf(join(vite, "package.json"), "lightningcss");
+  const processStartTime = entryOf(join(vite, "package.json"), "napi-windows-process-start-time");
   const argon2 = packageDir(coreManifest, "argon2");
   const nodeGypBuild = createRequire(join(argon2, "package.json"))("node-gyp-build") as {
     path: (dir: string) => string;
@@ -80,6 +81,12 @@ function nativeBinaries(): Record<string, string> {
     ),
     "rolldown-binding.win32-x64-msvc.node": entryOf(rolldown, "@rolldown/binding-win32-x64-msvc"),
     "lightningcss.win32-x64-msvc.node": entryOf(lightningcss, "lightningcss-win32-x64-msvc"),
+    "napi-windows-process-start-time's win32-x64 addon": join(
+      dirname(processStartTime),
+      "..",
+      "native",
+      "process-start-time.win32-x64.node",
+    ),
     "better-sqlite3 prebuilds/win32-x64.node": join(
       packageDir(coreManifest, "better-sqlite3"),
       "prebuilds",
@@ -107,6 +114,7 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
     it.each([
       "rolldown-binding.win32-x64-msvc.node",
       "lightningcss.win32-x64-msvc.node",
+      "napi-windows-process-start-time's win32-x64 addon",
       "better-sqlite3 prebuilds/win32-x64.node",
       "argon2's win32-x64 prebuild",
     ])(

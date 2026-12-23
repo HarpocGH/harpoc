@@ -57,6 +57,7 @@ interface PgConfig {
 interface MysqlConfig {
   host: string;
   ssl?: { rejectUnauthorized: boolean; ca?: string; verifyIdentity?: boolean };
+  allowPublicKeyRetrieval?: boolean;
   stream?: () => { setNoDelay: (v: boolean) => void };
 }
 
@@ -199,6 +200,16 @@ describe("MysqlAdapter connection config", () => {
     expect(typeof cfg.stream).toBe("function");
     (cfg.stream as () => unknown)();
     expect(netConnectCalls[0]).toEqual([{ port: 3306, host: "203.0.113.7", lookup: LOOKUP }]);
+  });
+
+  it("lets the driver fetch the server's public key exactly where it hands it no ssl", async () => {
+    for (const tls of [false, {}, { ca: "pinned" }] as const) {
+      mysqlConfigs.length = 0;
+      await adapterFor("mysql").connect(opts({ port: 3306, tls }));
+      const cfg = mysqlConfigs[0] as MysqlConfig;
+      expect(cfg.allowPublicKeyRetrieval).toBe(cfg.ssl === undefined);
+      expect(cfg.ssl === undefined).toBe(tls === false);
+    }
   });
 
   it("dials the name localhost through the handed lookup, with TLS and without", async () => {
