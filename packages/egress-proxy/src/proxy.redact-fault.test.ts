@@ -9,6 +9,7 @@ import { SECRET_VALUE, TOKENS, engineDouble } from "./__fixtures__/engine-double
 import type { EngineDouble } from "./__fixtures__/engine-double.js";
 import { proxyStream } from "./__fixtures__/proxy-client.js";
 import type { ProxyStreamReply } from "./__fixtures__/proxy-client.js";
+import { scanThrowsIn } from "./__fixtures__/scan-fault.js";
 import { holdResponse, startUpstream } from "./__fixtures__/upstream-server.js";
 import type { UpstreamFixture } from "./__fixtures__/upstream-server.js";
 
@@ -73,25 +74,6 @@ afterEach(async () => {
 type Fault = "callback" | "throw" | "flush" | "flush-throw";
 
 /**
- * A throw inside the real redactor's own scan: `Buffer.prototype.indexOf`
- * throws `error` where it is asked for the value in exactly `target`'s bytes
- * and answers every other call as node does.
- */
-function scanThrowsIn(target: string, error: Error): void {
-  const indexOf = Buffer.prototype.indexOf;
-  const value = Buffer.from(SECRET_VALUE);
-  const bytes = Buffer.from(target);
-  scanSeam = vi.spyOn(Buffer.prototype, "indexOf").mockImplementation(function (
-    this: Buffer,
-    ...args: unknown[]
-  ): number {
-    const [sought] = args;
-    if (Buffer.isBuffer(sought) && sought.equals(value) && this.equals(bytes)) throw error;
-    return Reflect.apply(indexOf, this, args) as number;
-  });
-}
-
-/**
  * The next request's redactor fails on `error`. By its callback: the real one
  * with its second chunk's `_transform` or its `_flush`, which runs once the
  * upstream has ended, replaced. By a throw: the real one unchanged, its own
@@ -99,7 +81,7 @@ function scanThrowsIn(target: string, error: Error): void {
  */
 function redactorFailing(fault: Fault, error: Error): void {
   if (fault === "throw" || fault === "flush-throw") {
-    scanThrowsIn(fault === "throw" ? SECOND_CHUNK : HELD_TAIL, error);
+    scanSeam = scanThrowsIn(SECRET_VALUE, fault === "throw" ? SECOND_CHUNK : HELD_TAIL, error);
     return;
   }
   vi.mocked(createRedactingTransform).mockImplementationOnce((values) => {

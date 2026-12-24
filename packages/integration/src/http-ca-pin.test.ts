@@ -69,37 +69,34 @@ describe("http.ca_pem pins a private CA for the HTTP context", () => {
     expect(lastUseRow()?.detail).toMatchObject({ context: "http", status: 200, ca_pinned: true });
   });
 
-  it.skipIf(typeof tls.setDefaultCACertificates !== "function")(
-    "pinned: a second CA the default store trusts is refused TLS_ERROR (tls.setDefaultCACertificates needs Node >= 22.19 / 24.5)",
-    async () => {
-      const saved = tls.getCACertificates("default");
-      tls.setDefaultCACertificates([...saved, SECOND_CA_CERT_PEM]);
-      const serverB = createServer(
-        { cert: SECOND_CA_CERT_PEM, key: SECOND_CA_KEY_PEM },
-        (_req, res) => {
-          res.setHeader("content-type", "application/json");
-          res.end('{"ok":true}');
-        },
-      );
-      try {
-        await new Promise<void>((resolve) => serverB.listen(0, "127.0.0.1", resolve));
-        const baseB = `https://${LOOPBACK_HOST}:${(serverB.address() as AddressInfo).port}`;
-        await vault.engine.setInjectionPolicy(handle, {
-          url_allowlist: [`${base}/*`, `${baseB}/*`],
-        });
-        await vault.engine.setConnectionConfig(handle, { http: { ca_pem: LOOPBACK_CERT_PEM } });
-        const result = await vault.engine.useSecret(handle, { ...action(), url: `${baseB}/` });
-        expect(result).toMatchObject({ type: "http", status: null, error: ErrorCode.TLS_ERROR });
-        expect(lastUseRow()?.success).toBe(false);
-        expect(lastUseRow()?.detail).toMatchObject({
-          context: "http",
-          error: ErrorCode.TLS_ERROR,
-          ca_pinned: true,
-        });
-      } finally {
-        tls.setDefaultCACertificates(saved);
-        await new Promise<void>((resolve) => serverB.close(() => resolve()));
-      }
-    },
-  );
+  it("pinned: a second CA the default store trusts is refused TLS_ERROR", async () => {
+    const saved = tls.getCACertificates("default");
+    tls.setDefaultCACertificates([...saved, SECOND_CA_CERT_PEM]);
+    const serverB = createServer(
+      { cert: SECOND_CA_CERT_PEM, key: SECOND_CA_KEY_PEM },
+      (_req, res) => {
+        res.setHeader("content-type", "application/json");
+        res.end('{"ok":true}');
+      },
+    );
+    try {
+      await new Promise<void>((resolve) => serverB.listen(0, "127.0.0.1", resolve));
+      const baseB = `https://${LOOPBACK_HOST}:${(serverB.address() as AddressInfo).port}`;
+      await vault.engine.setInjectionPolicy(handle, {
+        url_allowlist: [`${base}/*`, `${baseB}/*`],
+      });
+      await vault.engine.setConnectionConfig(handle, { http: { ca_pem: LOOPBACK_CERT_PEM } });
+      const result = await vault.engine.useSecret(handle, { ...action(), url: `${baseB}/` });
+      expect(result).toMatchObject({ type: "http", status: null, error: ErrorCode.TLS_ERROR });
+      expect(lastUseRow()?.success).toBe(false);
+      expect(lastUseRow()?.detail).toMatchObject({
+        context: "http",
+        error: ErrorCode.TLS_ERROR,
+        ca_pinned: true,
+      });
+    } finally {
+      tls.setDefaultCACertificates(saved);
+      await new Promise<void>((resolve) => serverB.close(() => resolve()));
+    }
+  });
 });

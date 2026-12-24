@@ -22,7 +22,6 @@ import {
   parseVaultDirOption,
   readLaunchTokenFile,
 } from "./cli-options.js";
-import { inNodeRange, loadRefusal, rangeWarning } from "./node-range.js";
 import { installSignalLatch } from "./signal-latch.js";
 import type { SignalLatch } from "./signal-latch.js";
 
@@ -35,11 +34,6 @@ function resolveVaultDir(vaultDirOption?: string): string {
   const cwdVault = join(process.cwd(), VAULT_DIR_NAME);
   if (existsSync(cwdVault)) return cwdVault;
   return join(homedir(), VAULT_DIR_NAME);
-}
-
-/** Not in the stub: below the range this graph loads where the engine's does not, and a warning there would come before a refusal. */
-function warnOutsideNodeRange(): void {
-  if (!inNodeRange(process.versions.node)) process.stderr.write(rangeWarning(process.version));
 }
 
 const settle = (step: () => unknown): Promise<unknown> =>
@@ -203,12 +197,7 @@ async function main(): Promise<void> {
   // bridge path, whose process must not resolve `@harpoc/core`.
   const [{ VaultEngine }, { startMcpHttpServer }, { createStdioServerFactory }] = await Promise.all(
     [import("@harpoc/core"), import("./http.js"), import("./server.js")],
-  ).catch((err: unknown) => {
-    if (inNodeRange(process.versions.node)) throw err;
-    process.stderr.write(loadRefusal(process.version));
-    process.exit(1);
-  });
-  warnOutsideNodeRange();
+  );
 
   // stdout is the transport; a session-file or job-wrapper warning goes where the banner goes.
   const engine = new VaultEngine({
@@ -336,7 +325,6 @@ async function main(): Promise<void> {
  * exit 0; the banner follows the arming, as above.
  */
 async function serveBridge(url: URL, tokenFile: string, latch: SignalLatch): Promise<void> {
-  warnOutsideNodeRange();
   const baseUrl = `${url.origin}${url.pathname}`.replace(/\/+$/, "");
   const client = restClientFromTokenFile(baseUrl, tokenFile);
   const bridge = serveStdio(() => createBridgeServer({ client, baseUrl }), {

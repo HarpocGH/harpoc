@@ -947,14 +947,18 @@ describe("ci.yml's Linux filesystem-isolation probe step (read as text)", () => 
   });
 });
 
-describe("ci.yml's two Linux user-namespace steps (their comments read as text)", () => {
-  it("the comments of the bwrap profile step and the node 24 network probe step claim no bwrap for BOTH dimensions, name no ubuntu release and cite no implementation plan of the docs repository", () => {
+describe("ci.yml's two Linux user-namespace steps (read as text)", () => {
+  it("the bwrap profile step runs on the apparmor legs and the network probe step on the sysctl legs, and their comments claim no bwrap for BOTH dimensions, name no ubuntu release and cite no implementation plan of the docs repository", () => {
     const steps = workflowJobSteps("ci.yml", "build-and-test");
     const named = [
-      "      - name: Grant bwrap user namespaces through a targeted AppArmor profile (node 22 leg - the operator's second route)",
-      "      - name: Probe network isolation (diagnostic; relaxes the userns restriction on the node 24 leg)",
+      "      - name: Grant bwrap user namespaces through a targeted AppArmor profile (the apparmor legs - the operator's second route)",
+      "      - name: Probe network isolation (diagnostic; relaxes the userns restriction on the sysctl legs)",
     ].map((name) => steps.filter((step) => step[0] === name));
     expect(named.map((found) => found.length)).toEqual([1, 1]);
+    expect(named.map((found) => found[0]?.[1])).toEqual([
+      "        if: runner.os == 'Linux' && matrix.userns == 'apparmor'",
+      "        if: runner.os == 'Linux' && matrix.userns == 'sysctl'",
+    ]);
     const comments = named.map((found) =>
       (found[0] ?? [])
         .filter((line) => line.startsWith("        # "))
@@ -968,13 +972,14 @@ describe("ci.yml's two Linux user-namespace steps (their comments read as text)"
   });
 });
 
-describe("ci.yml's floor job (its steps read as text)", () => {
+describe("ci.yml's vault smoke step on the floor legs (read as text)", () => {
   it("opens a vault with the built CLI in the runner's temporary directory, the key stores off: init, lock, unlock, one secret set and listed, audit verify, in this order (init leaves a session: without the lock before the unlock, the commands after it would pass on that one too)", () => {
-    const step = workflowJobSteps("ci.yml", "floor").find((lines) =>
+    const step = workflowJobSteps("ci.yml", "build-and-test").find((lines) =>
       (lines[0] ?? "").startsWith("      - name: Open a vault with the CLI "),
     );
     expect(step).toEqual([
       "      - name: Open a vault with the CLI (init, lock, unlock, one secret, the audit chain)",
+      "        if: matrix.floor",
       "        env:",
       '          HARPOC_SESSION_KEYSTORE: "off"',
       "        run: |",

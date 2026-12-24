@@ -1596,18 +1596,15 @@ describe("blind tunnels — their life", () => {
 
 describe("blind tunnels — a client that leaves while its floor or its upstream connection is pending", () => {
   it.each([
-    // On Linux, libuv before 1.52 (node 22's) reads a reset that arrives right behind the client's bytes as an end.
-    ["resets", "reset", ["close", "end"]],
-    ["half-closes", "end", ["end"]],
+    ["resets", "reset", "close"],
+    ["half-closes", "end", "end"],
   ] as const)(
     "a client that %s while the floor's lookup is pending gets no 200 and leaves no proxy.pass row: nothing dialled, nothing reported, no unhandled error; its slot is free",
     async (_title, ending, seen) => {
       const watched = watchUnhandled();
       try {
         await startTokenless();
-        const lookingUp = holdLookups(() =>
-          Promise.race(seen.map((event) => emitted(proxySide as Socket, event))),
-        );
+        const lookingUp = holdLookups(() => emitted(proxySide as Socket, seen));
 
         const answer = await rawProxyExchangeEnding(
           port,

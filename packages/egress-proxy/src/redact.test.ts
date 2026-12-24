@@ -1,15 +1,21 @@
 import { once } from "node:events";
+import { Readable, Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { setImmediate } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 import { redactSecretEncodings } from "@harpoc/core";
 import { REDACTION_MARKER, createRedactingTransform, redactBytes } from "./redact.js";
-import { expectAbsent } from "@harpoc/test-utils";
+import type { RedactingTransform } from "./redact.js";
+import { expectAbsent, unhandledDuring } from "@harpoc/test-utils";
+import { inTime } from "./__fixtures__/proxy-client.js";
+import { scanThrowsIn } from "./__fixtures__/scan-fault.js";
 
 const NEEDLE = "ghp_S3cr3tValue-xyz";
 const MARK = REDACTION_MARKER;
 const SECRET_TOKEN = "s3cr3t-token";
 const MULTIBYTE_NEEDLE = "pässwörd-🔑";
 const SSE_NEEDLE = "SECRET";
+const FAULTY = "data: faulty\n";
 const END = Symbol("end");
 
 async function redact(
@@ -493,6 +499,169 @@ describe("createRedactingTransform — exact-value redaction of a response strea
     expect(Buffer.concat(pieces).equals(Buffer.concat([Buffer.alloc(32), Buffer.from(MARK)]))).toBe(
       true,
     );
+  });
+});
+
+/**
+ * Node takes a chunk to a piped transform by more than one way. The row of
+ * `proxy.redact-fault.test.ts` takes one, a push into an idle pipe; the rows here take the others.
+ */
+describe("a throw of a chunk's scan, the transform fed through pipeline as the proxy feeds it", () => {
+  const LATER = "data: later\n";
+
+  const eventOf = (size: number): string => `${`data: ${NEEDLE} `.padEnd(size - 1, "x")}\n`;
+  const redacted = (body: string): string => body.replaceAll(NEEDLE, MARK);
+
+  /** Pipes `source` through a real transform whose scan throws over `FAULTY`, into a sink that ends no write before `released`. */
+  async function pipedOverFault(
+    source: Readable,
+    released: Promise<void>,
+    drive: (transform: RedactingTransform) => Promise<void>,
+  ): Promise<{
+    error: Error;
+    outcome: unknown;
+    errored: string[];
+    received: string;
+    transform: RedactingTransform;
+    unhandled: { rejections: unknown[]; exceptions: unknown[] };
+  }> {
+    const error = new Error("planted scan fault");
+    const transform = createRedactingTransform([Buffer.from(NEEDLE)]);
+    const pieces: Buffer[] = [];
+    const sink = new Writable({
+      highWaterMark: 1,
+      write(piece: Buffer, _encoding, callback) {
+        pieces.push(piece);
+        void released.then(() => callback());
+      },
+    });
+    const errored: string[] = [];
+    source.once("error", () => errored.push("source"));
+    transform.once("error", () => errored.push("transform"));
+    sink.once("error", () => errored.push("sink"));
+    let outcome: unknown;
+    const seam = scanThrowsIn(NEEDLE, FAULTY, error);
+    try {
+      const unhandled = await unhandledDuring(async () => {
+        const settled = inTime(
+          pipeline(source, transform, sink),
+          "the pipeline did not settle",
+        ).then(
+          () => "resolved",
+          (err: unknown) => err,
+        );
+        await drive(transform);
+        outcome = await settled;
+      });
+      const received = Buffer.concat(pieces).toString();
+      return { error, outcome, errored, received, transform, unhandled };
+    } finally {
+      seam.mockRestore();
+    }
+  }
+
+  function expectEndedByFault(
+    ended: Awaited<ReturnType<typeof pipedOverFault>>,
+    earlier: string,
+  ): void {
+    expectAbsent(ended.received, NEEDLE);
+    expect(ended.unhandled).toEqual({ rejections: [], exceptions: [] });
+    expect(ended.outcome).toBe(ended.error);
+    expect(ended.errored[0]).toBe("transform");
+    expect(ended.transform.destroyed).toBe(true);
+    expect(ended.received.length).toBeGreaterThan(0);
+    expect(redacted(earlier).startsWith(ended.received)).toBe(true);
+  }
+
+  it.each<[string, (full: number) => string[]]>([
+    ["several chunks", (full) => Array.from({ length: 8 }, () => eventOf(full / 4))],
+    [
+      "one chunk, which the carry of the chunk before it made larger than what was written",
+      (full) => [eventOf(64).slice(0, -1), eventOf(full - 1)],
+    ],
+  ])(
+    "the faulty chunk held in the transform's own write buffer behind a sink that ends no write, the readable side full of %s: once released the pipeline rejects with that error, the transform's error first and the transform destroyed; the sink holds of the earlier chunks alone, redacted; nothing unhandled",
+    async (_what, chunksOf) => {
+      let release = (): void => undefined;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const source = new Readable({ read: () => undefined });
+      let earlier = "";
+
+      const ended = await pipedOverFault(source, released, async (transform) => {
+        const full = transform.readableHighWaterMark;
+        for (const chunk of chunksOf(full)) {
+          if (transform.readableLength >= full) break;
+          source.push(Buffer.from(chunk));
+          earlier += chunk;
+          await setImmediate();
+        }
+        expect(transform.readableLength).toBeGreaterThanOrEqual(full);
+        const before = transform.writableLength;
+        source.push(Buffer.from(FAULTY));
+        source.push(Buffer.from(LATER));
+        source.push(null);
+        await setImmediate();
+        expect(transform.writableLength).toBeGreaterThan(before);
+        release();
+      });
+
+      expectEndedByFault(ended, earlier);
+    },
+  );
+
+  // Buffers, as undici's body pushes them: node 26 hands a string to the transform by its older way.
+  it("a source that pushes inside its read: the pipeline rejects with that error, the transform's error first and the transform destroyed; the sink holds of the earlier chunks alone, redacted; nothing unhandled", async () => {
+    const earlier = Array.from({ length: 3 }, () => eventOf(512));
+    const chunks = [...earlier, FAULTY, LATER].map((chunk) => Buffer.from(chunk));
+    const source = new Readable({
+      read(): void {
+        this.push(chunks.shift() ?? null);
+      },
+    });
+
+    const ended = await pipedOverFault(source, Promise.resolve(), async () => undefined);
+
+    expectEndedByFault(ended, earlier.join(""));
+  });
+});
+
+describe("a throw of a chunk's scan, the transform written to directly, with no pipe", () => {
+  it("`write` does not throw: the transform emits that error and is destroyed, nothing of the faulty chunk is readable, nothing unhandled", async () => {
+    const error = new Error("planted scan fault");
+    const transform = createRedactingTransform([Buffer.from(NEEDLE)]);
+    const pieces: Buffer[] = [];
+    const errors: unknown[] = [];
+    transform.on("data", (piece: Buffer) => pieces.push(piece));
+    transform.on("error", (err) => errors.push(err));
+    let thrown: unknown;
+    const seam = scanThrowsIn(NEEDLE, FAULTY, error);
+    try {
+      const unhandled = await unhandledDuring(async () => {
+        transform.write(Buffer.from(`data: ${NEEDLE}\n`));
+        await setImmediate();
+        try {
+          transform.write(Buffer.from(FAULTY));
+        } catch (err) {
+          thrown = err;
+        }
+        await setImmediate();
+      });
+      const received = Buffer.concat(pieces).toString();
+      expectAbsent(received, NEEDLE);
+      expect(thrown).toBeUndefined();
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toBe(error);
+      expect(transform.destroyed).toBe(true);
+      expect({ received, held: transform.readableLength }).toEqual({
+        received: `data: ${MARK}\n`,
+        held: 0,
+      });
+      expect(unhandled).toEqual({ rejections: [], exceptions: [] });
+    } finally {
+      seam.mockRestore();
+    }
   });
 });
 

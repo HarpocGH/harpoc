@@ -91,47 +91,40 @@ export function describeWorkspaceDeps(pkgRoot: string, deps: string[]): void {
 /** What the confinement resolve hook writes to fd 2, once per forbidden specifier it resolves. */
 export const FORBIDDEN_MODULE_MARKER = "FORBIDDEN_MODULE_RESOLVED";
 
-/** The resolve hook itself, as a `data:` module URL for `node:module`'s `register`. */
-function resolveTripwireHookUrl(forbidden: readonly string[]): string {
-  const hook =
-    'import { writeSync } from "node:fs";\n' +
-    `const FORBIDDEN = ${JSON.stringify(forbidden)};\n` +
-    "export async function resolve(specifier, context, nextResolve) {\n" +
-    '  if (FORBIDDEN.some((pattern) => specifier === pattern || specifier.startsWith(pattern + "/"))) {\n' +
-    `    writeSync(2, "${FORBIDDEN_MODULE_MARKER} " + specifier + "\\n");\n` +
-    "  }\n" +
-    "  return nextResolve(specifier, context);\n" +
-    "}\n";
-  return `data:text/javascript,${encodeURIComponent(hook)}`;
-}
-
 /**
- * The same tripwire as a `node --import <url>` preload, for a spawned binary
- * that must stay its own entry (`process.argv[1]` — `harpoc-mcp`'s direct-run
- * guard): every forbidden specifier the process resolves writes
- * {@link FORBIDDEN_MODULE_MARKER} to its stderr.
+ * A `node --import <url>` preload whose resolve hook writes
+ * {@link FORBIDDEN_MODULE_MARKER} to the process's stderr for every `forbidden`
+ * specifier it resolves (`writeSync`, so a fast exit cannot lose one). A
+ * spawned binary stays its own entry under it (`process.argv[1]` —
+ * `harpoc-mcp`'s direct-run guard).
  */
 export function resolveTripwireImportUrl(forbidden: readonly string[]): string {
-  const register = `import { register } from "node:module";\nregister(${JSON.stringify(resolveTripwireHookUrl(forbidden))});\n`;
-  return `data:text/javascript,${encodeURIComponent(register)}`;
+  const source =
+    'import { writeSync } from "node:fs";\n' +
+    'import { registerHooks } from "node:module";\n' +
+    `const FORBIDDEN = ${JSON.stringify(forbidden)};\n` +
+    "registerHooks({\n" +
+    "  resolve(specifier, context, nextResolve) {\n" +
+    '    if (FORBIDDEN.some((pattern) => specifier === pattern || specifier.startsWith(pattern + "/"))) {\n' +
+    `      writeSync(2, "${FORBIDDEN_MODULE_MARKER} " + specifier + "\\n");\n` +
+    "    }\n" +
+    "    return nextResolve(specifier, context);\n" +
+    "  },\n" +
+    "});\n";
+  return `data:text/javascript,${encodeURIComponent(source)}`;
 }
 
 /**
  * A `node --import <url>` preload that gives the process the version of another
- * node and, with `withoutZstd`, takes `createZstdDecompress` from `node:zlib`,
- * which undici 8 binds as it loads and node 22.0 to 22.14 and 23.0 to 23.7 do
- * not have. The syntax and every other API stay the running node's.
+ * node and, with `openssl`, that of its OpenSSL. The syntax and every API stay
+ * the running node's.
  */
-export function nodeVersionImportUrl(
-  version: string,
-  options: { withoutZstd?: boolean } = {},
-): string {
+export function nodeVersionImportUrl(version: string, options: { openssl?: string } = {}): string {
+  const versions = { node: version, openssl: options.openssl };
   const source =
-    'import zlib from "node:zlib";\n' +
-    (options.withoutZstd === true ? "delete zlib.createZstdDecompress;\n" : "") +
     `Object.defineProperty(process, "version", { value: ${JSON.stringify(`v${version}`)} });\n` +
     'Object.defineProperty(process, "versions", {\n' +
-    `  value: { ...process.versions, node: ${JSON.stringify(version)} },\n` +
+    `  value: { ...process.versions, ...${JSON.stringify(versions)} },\n` +
     "});\n";
   return `data:text/javascript,${encodeURIComponent(source)}`;
 }
@@ -157,10 +150,8 @@ export function modulePreludeImportUrl(urlSuffix: string, prelude: string): stri
 /**
  * Assert that importing `entryUrl` in a fresh Node process never resolves a
  * `forbidden` package (exact specifier or a subpath of it — dependency
- * confinement, thesis §5.2). A module-customization resolve hook acts as the
- * tripwire, writing markers straight to fd 2 (`writeSync`, so a fast exit
- * cannot lose them); a control case imports `control` to prove the tripwire
- * actually trips.
+ * confinement, thesis §5.2). The preload of {@link resolveTripwireImportUrl} is the
+ * tripwire; a control case imports `control` to prove it actually trips.
  */
 export function describeRuntimeDependencyConfinement(options: {
   entryUrl: string;
@@ -169,20 +160,19 @@ export function describeRuntimeDependencyConfinement(options: {
   control: string;
 }): void {
   const MARKER = FORBIDDEN_MODULE_MARKER;
-  const hookUrl = resolveTripwireHookUrl(options.forbidden);
+  const tripwire = resolveTripwireImportUrl(options.forbidden);
 
   function runWithTripwire(body: string): Promise<{ exitCode: number | null; stderr: string }> {
-    const script = [
-      'import { register } from "node:module";',
-      `register(${JSON.stringify(hookUrl)});`,
-      body,
-    ].join("\n");
     return new Promise((resolveRun, rejectRun) => {
-      const child = spawn(process.execPath, ["--input-type=module", "-e", script], {
-        cwd: options.cwd,
-        stdio: ["ignore", "ignore", "pipe"],
-        windowsHide: true,
-      });
+      const child = spawn(
+        process.execPath,
+        ["--import", tripwire, "--input-type=module", "-e", body],
+        {
+          cwd: options.cwd,
+          stdio: ["ignore", "ignore", "pipe"],
+          windowsHide: true,
+        },
+      );
       let stderr = "";
       child.stderr?.on("data", (chunk: Buffer) => {
         stderr += chunk.toString("utf8");

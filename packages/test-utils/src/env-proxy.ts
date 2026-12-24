@@ -156,10 +156,3 @@ export async function probeEnvProxy(): Promise<EnvProxyProbe> {
     await recorder.close();
   }
 }
-
-/** A row's skip reason where the probe found nothing node installs for the variable, else `undefined`. */
-export function envProxySkipReason(probe: EnvProxyProbe): string | undefined {
-  if (probe.installed) return undefined;
-  const [first, second] = probe.slots;
-  return `node ${process.version} sends neither fetch nor node:http's global agent to the proxy under NODE_USE_ENV_PROXY=1 (undici's dispatcher slots: ${first ?? "empty"}, ${second ?? "empty"})`;
-}

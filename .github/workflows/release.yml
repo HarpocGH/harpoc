@@ -1,7 +1,7 @@
 name: Release
 # A `v*` tag publishes the GitHub release for the commit it points at. The job
 # refuses a tag without a versioned notes file and a tag whose commit ci.yml has
-# not already proven green (the six-leg matrix is the gate; nothing is re-run
+# not already proven green (its eight-leg matrix is the gate; nothing is re-run
 # here on a stock runner that lacks the Linux keystore, userns and bubblewrap
 # setup ci.yml performs), builds the tagged tree once, and publishes the notes
 # file as the release body.
@@ -37,7 +37,7 @@ jobs:
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build

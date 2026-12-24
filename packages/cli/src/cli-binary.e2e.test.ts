@@ -28,7 +28,6 @@ import { SqliteStore } from "@harpoc/core";
 import type { AuditChainAnchor } from "@harpoc/shared";
 import {
   envProxyEnv,
-  envProxySkipReason,
   expectAbsent,
   modulePreludeImportUrl,
   nodeVersionImportUrl,
@@ -215,8 +214,6 @@ async function registerAgents(...names: string[]): Promise<void> {
 }
 
 beforeAll(async () => {
-  expect(existsSync(CLI_PATH)).toBe(true);
-
   tokenServer = createServer((req, res) => {
     tokenHandler(req, res);
   });
@@ -232,6 +229,7 @@ beforeAll(async () => {
 
   vaultDir = join(tmpdir(), `harpoc-smoke-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   mkdirSync(vaultDir, { recursive: true });
+  expect(existsSync(CLI_PATH)).toBe(true);
 
   // Real binary, real argon2, piped-stdin password prompts (init asks twice).
   const init = await runCli(["init"], {
@@ -712,17 +710,18 @@ describe("compiled binary smoke: the REST mode without a token", () => {
  */
 describe("compiled binary smoke: --url under NODE_USE_ENV_PROXY=1", () => {
   let recorder: ProxyRecorder;
-  let skipReason: string | undefined;
   let cwd: string;
   let tokenFile: string;
 
   beforeAll(async () => {
     recorder = await startProxyRecorder();
-    skipReason = envProxySkipReason(await probeEnvProxy());
     cwd = join(tmpdir(), `harpoc-envproxy-${Date.now()}-${Math.random().toString(36).slice(2)}`);
     mkdirSync(cwd);
     tokenFile = join(cwd, "token.jwt");
     writeFileSync(tokenFile, `${PROXY_ROW_TOKEN}\n`, { encoding: "utf8", mode: 0o600 });
+    const probe = await probeEnvProxy();
+    const slots = `undici's dispatcher slots: ${probe.slots.map(String).join(", ")}`;
+    expect(probe, slots).toMatchObject({ installed: true });
   }, 30_000);
 
   afterAll(async () => {
@@ -730,8 +729,7 @@ describe("compiled binary smoke: --url under NODE_USE_ENV_PROXY=1", () => {
     rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
-  it("an http: base URL's request reaches the server itself with the bearer, the proxy receiving nothing", async (ctx) => {
-    if (skipReason !== undefined) return ctx.skip(skipReason);
+  it("an http: base URL's request reaches the server itself with the bearer, the proxy receiving nothing", async () => {
     const received: Array<{ method?: string; url?: string; authorization?: string }> = [];
     const target = createServer((req, res) => {
       received.push({ method: req.method, url: req.url, authorization: req.headers.authorization });
@@ -1602,7 +1600,10 @@ describe("compiled binary smoke: the last resort", () => {
 /** Each node outside the range is the running one under a preload; a real one runs in ci.yml's `below-floor` job. */
 describe("compiled binary smoke: the node range", () => {
   const MARKER = "zq-load-text-marker";
-  const NEED = "Harpoc needs Node.js 22.19 or later on the 22 line, or 24 or later";
+  const LOADED = "zq-main-loaded\n";
+  const LIB_URL = pathToFileURL(resolve(dirname(CLI_PATH), "lib.js")).href;
+  const NEED =
+    "Harpoc needs Node.js 24.19 or later on the 24 line, or 26.15.1 or later, with OpenSSL 3.5 or later";
 
   /** `harpoc --version` under the preloads: its exit code and both streams whole, the build's name cut off the version. */
   async function versionUnder(
@@ -1620,20 +1621,44 @@ describe("compiled binary smoke: the node range", () => {
     };
   }
 
-  it("a node outside the range on which the program does not load: the refusal alone, exit 1", async () => {
-    expect(await versionUnder(nodeVersionImportUrl("22.14.0", { withoutZstd: true }))).toEqual({
-      code: 1,
-      version: "",
-      stderr: `Error: ${NEED}; it does not load on v22.14.0\n`,
-    });
-  }, 30_000);
+  it.each([
+    ["22.24.0", "3.0.17"],
+    ["24.18.0", "3.5.5"],
+    ["26.15.0", "3.5.5"],
+    ["24.19.0", "3.0.15"],
+  ])(
+    "node %s on OpenSSL %s: the refusal alone, exit 1, the program not loaded",
+    async (node, openssl) => {
+      expect(
+        await versionUnder(
+          nodeVersionImportUrl(node, { openssl }),
+          modulePreludeImportUrl(
+            "/cli/dist/main.js",
+            `process.stderr.write(${JSON.stringify(LOADED)});`,
+          ),
+        ),
+      ).toEqual({
+        code: 1,
+        version: "",
+        stderr: `Error: ${NEED}; this is v${node} with OpenSSL ${openssl}\n`,
+      });
+    },
+    30_000,
+  );
 
-  it("a node outside the range on which it loads: the warning on standard error, then the command", async () => {
-    expect(await versionUnder(nodeVersionImportUrl("22.18.0"))).toEqual({
-      code: 0,
-      version: HARPOC_VERSION,
-      stderr: `Warning: ${NEED}; it runs on v22.18.0 unsupported\n`,
-    });
+  it("importing the library on a node outside the range prints nothing and exits 0", async () => {
+    const { code, stdout, stderr } = await spawnNode(
+      [
+        "--import",
+        nodeVersionImportUrl("22.24.0", { openssl: "3.0.17" }),
+        "--input-type=module",
+        "-e",
+        `import ${JSON.stringify(LIB_URL)};`,
+      ],
+      "an import of the library",
+      process.env,
+    );
+    expect({ code, stdout, stderr }).toEqual({ code: 0, stdout: "", stderr: "" });
   }, 30_000);
 
   it("the running node: the command with nothing on standard error", async () => {

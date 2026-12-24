@@ -42,11 +42,7 @@ import {
   openEagerTunnel,
   openTunnel,
 } from "./__fixtures__/tunnel-client.js";
-import {
-  CAN_SET_DEFAULT_CA,
-  startUpstream,
-  trustFixtureCaByDefault,
-} from "./__fixtures__/upstream-server.js";
+import { startUpstream, trustFixtureCaByDefault } from "./__fixtures__/upstream-server.js";
 import type { UpstreamFixture } from "./__fixtures__/upstream-server.js";
 
 /** The `close()` row reads the proxy's own removal of the socket's file: node's own close of a Unix socket server unlinks it too. */
@@ -534,72 +530,69 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
       expect(upstream.seen).toHaveLength(0);
     });
 
-    describe.skipIf(!CAN_SET_DEFAULT_CA)(
-      "a pass-through it admits (the fixture CA trusted by default)",
-      () => {
-        let restore: () => void;
+    describe("a pass-through it admits (the fixture CA trusted by default)", () => {
+      let restore: () => void;
 
-        beforeAll(() => {
-          restore = trustFixtureCaByDefault();
+      beforeAll(() => {
+        restore = trustFixtureCaByDefault();
+      });
+
+      afterAll(() => {
+        restore();
+      });
+
+      it("is served after one gate call and then one proxy.pass row as the consumer, before the upstream records the request: no refusal row, no charge, nothing resolved, the upstream's answer relayed", async () => {
+        await listenTrusted();
+        const seenAtRow: number[] = [];
+        double.auditProxyPass.mockImplementation(() => {
+          seenAtRow.push(upstream.seen.length);
         });
 
-        afterAll(() => {
-          restore();
-        });
+        const reply = await send(
+          {},
+          { method: "GET", target: `/127.0.0.1:${upstream.port}/plain` },
+        );
 
-        it("is served after one gate call and then one proxy.pass row as the consumer, before the upstream records the request: no refusal row, no charge, nothing resolved, the upstream's answer relayed", async () => {
-          await listenTrusted();
-          const seenAtRow: number[] = [];
-          double.auditProxyPass.mockImplementation(() => {
-            seenAtRow.push(upstream.seen.length);
-          });
+        expect(reply.status).toBe(200);
+        expect(reply.body).toBe("ok");
+        expect(upstream.seen).toHaveLength(1);
+        expect(upstream.seen[0]?.url).toBe("/plain");
+        expect(double.assertProxyConsumer).toHaveBeenCalledTimes(1);
+        expect(double.assertProxyConsumer).toHaveBeenCalledWith(TRUSTED);
+        expect(double.auditProxyPass.mock.calls).toEqual([
+          [TRUSTED, `GET ${upstream.origin}`, undefined],
+        ]);
+        expect(double.assertProxyConsumer.mock.invocationCallOrder[0] as number).toBeLessThan(
+          double.auditProxyPass.mock.invocationCallOrder[0] as number,
+        );
+        expect(seenAtRow).toEqual([0]);
+        expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+        expect(double.auditScopeRefusal).toHaveBeenCalledTimes(0);
+        expect(charge).toHaveBeenCalledTimes(0);
+        expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
+      });
 
-          const reply = await send(
-            {},
-            { method: "GET", target: `/127.0.0.1:${upstream.port}/plain` },
-          );
+      it("a pass-through it admits is served as tokenless, its principal the consumer, the way it came in its socket, no handle", async () => {
+        await listenTrusted();
 
-          expect(reply.status).toBe(200);
-          expect(reply.body).toBe("ok");
-          expect(upstream.seen).toHaveLength(1);
-          expect(upstream.seen[0]?.url).toBe("/plain");
-          expect(double.assertProxyConsumer).toHaveBeenCalledTimes(1);
-          expect(double.assertProxyConsumer).toHaveBeenCalledWith(TRUSTED);
-          expect(double.auditProxyPass.mock.calls).toEqual([
-            [TRUSTED, `GET ${upstream.origin}`, undefined],
-          ]);
-          expect(double.assertProxyConsumer.mock.invocationCallOrder[0] as number).toBeLessThan(
-            double.auditProxyPass.mock.invocationCallOrder[0] as number,
-          );
-          expect(seenAtRow).toEqual([0]);
-          expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
-          expect(double.auditScopeRefusal).toHaveBeenCalledTimes(0);
-          expect(charge).toHaveBeenCalledTimes(0);
-          expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
-        });
+        const reply = await send(
+          {},
+          { method: "GET", target: `/127.0.0.1:${upstream.port}/plain` },
+        );
 
-        it("a pass-through it admits is served as tokenless, its principal the consumer, the way it came in its socket, no handle", async () => {
-          await listenTrusted();
-
-          const reply = await send(
-            {},
-            { method: "GET", target: `/127.0.0.1:${upstream.port}/plain` },
-          );
-
-          expect(reply.status).toBe(200);
-          expect(served).toStrictEqual([
-            {
-              method: "GET",
-              target: upstream.origin,
-              status: 200,
-              principal: CONSUMER,
-              tokenless: true,
-              trustedBy: "socket",
-            },
-          ]);
-        });
-      },
-    );
+        expect(reply.status).toBe(200);
+        expect(served).toStrictEqual([
+          {
+            method: "GET",
+            target: upstream.origin,
+            status: 200,
+            principal: CONSUMER,
+            tokenless: true,
+            trustedBy: "socket",
+          },
+        ]);
+      });
+    });
   });
 
   describe("the secret-name patterns", () => {

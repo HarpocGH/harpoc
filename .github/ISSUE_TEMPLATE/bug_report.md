@@ -27,7 +27,7 @@ What actually happened. Include error messages if applicable.
 ## Environment
 
 - **OS**: (e.g., Windows 11, macOS 15, Ubuntu 24.04)
-- **Node.js**: (e.g., 22.x)
+- **Node.js**: (e.g., 24.19.0)
 - **pnpm**: (e.g., 10.x)
 - **Harpoc version**: (e.g., 1.0.0)
 

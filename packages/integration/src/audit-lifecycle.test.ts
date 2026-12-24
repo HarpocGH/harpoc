@@ -122,18 +122,14 @@ export function serveStdio(factory, options) {
   };
 }
 `;
-const BRIDGE_CLOSE_HOOK = `export async function resolve(specifier, context, nextResolve) {
-  const resolved = await nextResolve(specifier, context);
-  if (specifier !== "@modelcontextprotocol/server/stdio") return resolved;
-  const wrapper = ${JSON.stringify(BRIDGE_CLOSE_WRAPPER)}.replaceAll("STDIO_URL", JSON.stringify(resolved.url));
-  return { url: "data:text/javascript," + encodeURIComponent(wrapper), shortCircuit: true };
-}
-`;
-const BRIDGE_CLOSE_ERROR_PRELOAD = `if (require("node:worker_threads").isMainThread) {
-  require("node:module").register(${JSON.stringify(
-    `data:text/javascript,${encodeURIComponent(BRIDGE_CLOSE_HOOK)}`,
-  )});
-}
+const BRIDGE_CLOSE_ERROR_PRELOAD = `require("node:module").registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const resolved = nextResolve(specifier, context);
+    if (specifier !== "@modelcontextprotocol/server/stdio") return resolved;
+    const wrapper = ${JSON.stringify(BRIDGE_CLOSE_WRAPPER)}.replaceAll("STDIO_URL", JSON.stringify(resolved.url));
+    return { url: "data:text/javascript," + encodeURIComponent(wrapper), shortCircuit: true };
+  },
+});
 `;
 const LISTENER_CLOSE_MARKER = "preload: the listener's close reported an error";
 const LISTENER_CLOSE_ERROR_PRELOAD = `const net = require("node:net");
@@ -819,11 +815,11 @@ describe("server lifecycle rows through the spawned harpoc-mcp binary", () => {
     } finally {
       await bridge.stop();
     }
-    const stderr = bridge.stderrSoFar();
-    expect(stderr).toContain(BRIDGE_CLOSE_MARKER);
-    expect({ code, failures: failureLines(stderr) }).toEqual({ code: 0, failures: [] });
-    expect(stderr).not.toContain("bridge close failed");
-    expect(bridge.stdoutSoFar()).toBe("");
+    expect({ code, stdout: bridge.stdoutSoFar(), stderr: bridge.stderrSoFar() }).toEqual({
+      code: 0,
+      stdout: "",
+      stderr: `Harpoc MCP bridge → http://127.0.0.1:2 (stdio)\n${BRIDGE_CLOSE_MARKER}\n`,
+    });
   }, 60_000);
 
   // win32 delivers no signal to a handler (the SIGTERM row above).

@@ -67,8 +67,9 @@ class RedactingStream extends Transform implements RedactingTransform {
       callback(null, chunk);
       return;
     }
-    // A throw of the scan errors this stream, as in `_flush`: out of `write` it would reach the
-    // upstream body's push on node 22, whose `pipe` catches none. A downstream throw stays outside.
+    // A throw of the scan errors this stream, as in `_flush`, whoever feeds it: out of `write` it
+    // would leave a direct caller with a stream neither errored nor destroyed and its needles not
+    // zeroed, and through a pipe its containment would be node's, not ours.
     let result: Scanned;
     try {
       const buf = this.carry.length === 0 ? chunk : Buffer.concat([this.carry, chunk]);

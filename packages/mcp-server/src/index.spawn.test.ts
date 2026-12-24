@@ -23,7 +23,6 @@ import { SESSION_FILE_NAME, VAULT_DB_NAME } from "@harpoc/shared";
 import type { SessionFile } from "@harpoc/shared";
 import {
   envProxyEnv,
-  envProxySkipReason,
   expectAbsent,
   FORBIDDEN_MODULE_MARKER,
   modulePreludeImportUrl,
@@ -84,18 +83,14 @@ interface McpResult {
 }
 
 /** The child is killed at the deadline (SIGKILL after the grace) and the promise rejects after its `close`. */
-function spawnMcp(
-  args: string[],
+function spawnNode(
+  argv: string[],
+  name: string,
   env: NodeJS.ProcessEnv,
   cwd?: string,
-  nodeArgs: string[] = [],
 ): Promise<McpResult> {
   return new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn(process.execPath, [...nodeArgs, MCP_ENTRY, ...args], {
-      env,
-      cwd,
-      windowsHide: true,
-    });
+    const child = spawn(process.execPath, argv, { env, cwd, windowsHide: true });
     let stdout = "";
     let stderr = "";
     let timedOut = false;
@@ -113,7 +108,7 @@ function spawnMcp(
             timers.push(
               setTimeout(() => {
                 rejectPromise(
-                  new Error(`harpoc-mcp (pid ${String(child.pid)}) did not close after SIGKILL`),
+                  new Error(`${name} (pid ${String(child.pid)}) did not close after SIGKILL`),
                 );
               }, KILL_GRACE_MS),
             );
@@ -136,7 +131,7 @@ function spawnMcp(
       if (timedOut) {
         rejectPromise(
           new Error(
-            `harpoc-mcp (pid ${String(child.pid)}) timed out after ${String(CHILD_TIMEOUT_MS)} ms and was killed (${String(child.signalCode)}); stderr so far:\n${stderr}`,
+            `${name} (pid ${String(child.pid)}) timed out after ${String(CHILD_TIMEOUT_MS)} ms and was killed (${String(child.signalCode)}); stderr so far:\n${stderr}`,
           ),
         );
         return;
@@ -145,6 +140,15 @@ function spawnMcp(
     });
     child.stdin.end();
   });
+}
+
+function spawnMcp(
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  cwd?: string,
+  nodeArgs: string[] = [],
+): Promise<McpResult> {
+  return spawnNode([...nodeArgs, MCP_ENTRY, ...args], "harpoc-mcp", env, cwd);
 }
 
 let vaultDir: string;
@@ -319,8 +323,7 @@ describe("harpoc-mcp --url holds no engine (spawned binary under the resolve-hoo
       ["--import", tripwire],
     );
     expectAbsent(result.stderr, BRIDGE_FILE_TOKEN);
-    expect(result.stderr).not.toContain(FORBIDDEN_MODULE_MARKER);
-    expect(result.stderr).toContain("Harpoc MCP bridge → http://127.0.0.1:2 (stdio)");
+    expect(result.stderr).toBe("Harpoc MCP bridge → http://127.0.0.1:2 (stdio)\n");
     expect(result.stdout).toBe("");
     expect(result.code).toBe(0);
     expect(readdirSync(vaultDir)).toEqual(["token.jwt"]);
@@ -359,12 +362,10 @@ describe("harpoc-mcp --url on an http: base URL under NODE_USE_ENV_PROXY=1 (spaw
   let recorder: ProxyRecorder;
   let target: Server;
   let targetBase: string;
-  let skipReason: string | undefined;
   const received: Array<{ method?: string; url?: string; authorization?: string }> = [];
 
   beforeAll(async () => {
     recorder = await startProxyRecorder();
-    skipReason = envProxySkipReason(await probeEnvProxy());
     target = createServer((req, res) => {
       received.push({ method: req.method, url: req.url, authorization: req.headers.authorization });
       res.writeHead(200, { "content-type": "application/json" });
@@ -374,6 +375,9 @@ describe("harpoc-mcp --url on an http: base URL under NODE_USE_ENV_PROXY=1 (spaw
       target.listen(0, "127.0.0.1", resolvePromise);
     });
     targetBase = `http://127.0.0.1:${String((target.address() as AddressInfo).port)}`;
+    const probe = await probeEnvProxy();
+    const slots = `undici's dispatcher slots: ${probe.slots.map(String).join(", ")}`;
+    expect(probe, slots).toMatchObject({ installed: true });
   }, 30_000);
 
   afterAll(async () => {
@@ -384,8 +388,7 @@ describe("harpoc-mcp --url on an http: base URL under NODE_USE_ENV_PROXY=1 (spaw
     });
   });
 
-  it("answers list_secrets from the server at --url, the bearer sent to it, the proxy receiving nothing", async (ctx) => {
-    if (skipReason !== undefined) return ctx.skip(skipReason);
+  it("answers list_secrets from the server at --url, the bearer sent to it, the proxy receiving nothing", async () => {
     const tokenFile = join(vaultDir, "token.jwt");
     writeFileSync(tokenFile, `${BRIDGE_PROXY_ROW_TOKEN}\n`, "utf8");
     const env = envProxyEnv(recorder.url, childEnv({ HOME: vaultDir, USERPROFILE: vaultDir }));
@@ -664,63 +667,80 @@ describe("harpoc-mcp's failed start and last resort (spawned binary)", () => {
 /**
  * Each node outside the range is the running one under a preload; a real one runs in ci.yml's
  * `below-floor` job. The binary loads twice: its own graph, then the engine's, which the bridge
- * never asks for — so the node that cannot load undici refuses a vault and still bridges.
+ * never asks for. The stub refuses before either, the bridge included.
  */
 describe("harpoc-mcp and the node range (spawned binary)", () => {
-  const NEED = "Harpoc needs Node.js 22.19 or later on the 22 line, or 24 or later";
+  const NEED =
+    "Harpoc needs Node.js 24.19 or later on the 24 line, or 26.15.1 or later, with OpenSSL 3.5 or later";
   const LOCKED = "Error: Vault is locked. Run `harpoc unlock` first.\n";
+  const LOADED = "zq-main-loaded\n";
 
-  function runUnder(preload: string | null, args: string[]): Promise<McpResult> {
+  function runUnder(preloads: string[], args: string[]): Promise<McpResult> {
     return spawnMcp(
       args,
       childEnv({ HARPOC_SESSION_KEYSTORE: "off", HOME: vaultDir, USERPROFILE: vaultDir }),
       vaultDir,
-      preload === null ? [] : ["--import", preload],
+      preloads.flatMap((url) => ["--import", url]),
     );
   }
 
-  it("a node outside the range on which the engine does not load: the refusal alone, exit 1", async () => {
-    const result = await runUnder(nodeVersionImportUrl("22.14.0", { withoutZstd: true }), [
-      "--vault-dir",
-      vaultDir,
-    ]);
-    expect(result).toEqual({
-      code: 1,
-      stdout: "",
-      stderr: `Error: ${NEED}; it does not load on v22.14.0\n`,
-    });
-    expect(readdirSync(vaultDir)).toEqual([]);
-  }, 30_000);
+  it.each(
+    (
+      [
+        ["22.24.0", "3.0.17"],
+        ["24.19.0", "3.0.15"],
+      ] as const
+    ).flatMap(([node, openssl]) =>
+      (["--vault-dir", "--url"] as const).map((start) => [node, openssl, start] as const),
+    ),
+  )(
+    "node %s on OpenSSL %s, %s: the refusal alone, exit 1",
+    async (node, openssl, start) => {
+      const bridge = start === "--url";
+      const tokenFile = join(vaultDir, "token");
+      if (bridge) writeFileSync(tokenFile, BRIDGE_FILE_TOKEN);
+      const result = await runUnder(
+        [
+          nodeVersionImportUrl(node, { openssl }),
+          modulePreludeImportUrl(
+            "/mcp-server/dist/main.js",
+            `process.stderr.write(${JSON.stringify(LOADED)});`,
+          ),
+        ],
+        bridge
+          ? ["--url", "http://127.0.0.1:1", "--token-file", tokenFile]
+          : ["--vault-dir", vaultDir],
+      );
+      expect(result).toEqual({
+        code: 1,
+        stdout: "",
+        stderr: `Error: ${NEED}; this is v${node} with OpenSSL ${openssl}\n`,
+      });
+      expect(readdirSync(vaultDir)).toEqual(bridge ? ["token"] : []);
+    },
+    30_000,
+  );
 
-  it("a node outside the range on which the engine loads: the warning on standard error, then the start", async () => {
-    expect(await runUnder(nodeVersionImportUrl("22.18.0"), ["--vault-dir", vaultDir])).toEqual({
-      code: 1,
-      stdout: "",
-      stderr: `Warning: ${NEED}; it runs on v22.18.0 unsupported\n${LOCKED}`,
-    });
-  }, 30_000);
-
-  it("the bridge on the node the engine does not load on: the warning, then its banner", async () => {
-    const tokenFile = join(vaultDir, "token");
-    writeFileSync(tokenFile, BRIDGE_FILE_TOKEN);
+  it("importing the library and the binary's entry on a node outside the range prints nothing and exits 0", async () => {
+    const entries = [resolve(dirname(MCP_ENTRY), "lib.js"), MCP_ENTRY];
     expect(
-      await runUnder(nodeVersionImportUrl("22.14.0", { withoutZstd: true }), [
-        "--url",
-        "http://127.0.0.1:1",
-        "--token-file",
-        tokenFile,
-      ]),
-    ).toEqual({
-      code: 0,
-      stdout: "",
-      stderr:
-        `Warning: ${NEED}; it runs on v22.14.0 unsupported\n` +
-        "Harpoc MCP bridge → http://127.0.0.1:1 (stdio)\n",
-    });
+      await spawnNode(
+        [
+          "--import",
+          nodeVersionImportUrl("22.24.0", { openssl: "3.0.17" }),
+          "--input-type=module",
+          "-e",
+          entries.map((path) => `import ${JSON.stringify(pathToFileURL(path).href)};`).join("\n"),
+        ],
+        "an import of the library and the entry",
+        childEnv(),
+        vaultDir,
+      ),
+    ).toEqual({ code: 0, stdout: "", stderr: "" });
   }, 30_000);
 
   it("the running node: the locked line alone on standard error", async () => {
-    expect(await runUnder(null, ["--vault-dir", vaultDir])).toEqual({
+    expect(await runUnder([], ["--vault-dir", vaultDir])).toEqual({
       code: 1,
       stdout: "",
       stderr: LOCKED,
@@ -749,10 +769,10 @@ describe("harpoc-mcp and the node range (spawned binary)", () => {
   ])(
     "in the range, $label: one fixed line, exit 1",
     async ({ module, prelude, line }) => {
-      const result = await runUnder(modulePreludeImportUrl(module, prelude), [
-        "--vault-dir",
-        vaultDir,
-      ]);
+      const result = await runUnder(
+        [modulePreludeImportUrl(module, prelude)],
+        ["--vault-dir", vaultDir],
+      );
       expectAbsent(result.stderr, MARKER, "stderr");
       expect(result).toEqual({ code: 1, stdout: "", stderr: line });
     },
@@ -762,7 +782,7 @@ describe("harpoc-mcp and the node range (spawned binary)", () => {
   it("in the range, a load of its own graph that never settles: nothing printed, exit 1", async () => {
     expect(
       await runUnder(
-        modulePreludeImportUrl("/mcp-server/dist/bridge.js", "await new Promise(() => {});"),
+        [modulePreludeImportUrl("/mcp-server/dist/bridge.js", "await new Promise(() => {});")],
         ["--vault-dir", vaultDir],
       ),
     ).toEqual({ code: 1, stdout: "", stderr: "" });
@@ -771,7 +791,7 @@ describe("harpoc-mcp and the node range (spawned binary)", () => {
   it("in the range, a load of the engine that never settles: nothing printed, exit 1", async () => {
     expect(
       await runUnder(
-        modulePreludeImportUrl("/core/dist/index.js", "await new Promise(() => {});"),
+        [modulePreludeImportUrl("/core/dist/index.js", "await new Promise(() => {});")],
         ["--vault-dir", vaultDir],
       ),
     ).toEqual({ code: 1, stdout: "", stderr: "" });

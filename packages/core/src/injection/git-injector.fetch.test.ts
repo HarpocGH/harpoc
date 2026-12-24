@@ -141,6 +141,39 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
     git(bare, "branch", "-D", "other");
   }
 
+  async function expectRemoteNamedByByteNotFound(): Promise<void> {
+    git(wd, "remote", "set-url", "origin", `${url("repo.git")}/`);
+    appendFileSync(
+      join(wd, ".git", "config"),
+      Buffer.concat([
+        Buffer.from('[remote "o'),
+        Buffer.from([0xff]),
+        Buffer.from(`"]\n\turl = ${url("repo.git")}\n`),
+      ]),
+    );
+    const before = refsOf();
+    const err = await withProcessEnv({ LC_ALL: "C.UTF-8" }, () =>
+      expectVaultError(
+        () =>
+          injector.executeWithSecret(
+            {
+              type: "git",
+              operation: "fetch",
+              repository: url("repo.git"),
+              working_directory: wd,
+            },
+            SECRET,
+            { ...policy(), env_allowlist: ["LC_ALL"] },
+            undefined,
+          ),
+        ErrorCode.INVALID_GIT_CONFIG,
+      ),
+    );
+    expect(err.code).toBe(ErrorCode.INVALID_GIT_CONFIG);
+    expect(err.message).toBe(`no remote of the working tree has the URL ${url("repo.git")}`);
+    expect(refsOf()).toEqual(before);
+  }
+
   beforeAll(() => {
     root = mkdtempSync(join(tmpdir(), "harpoc-git-fetch-"));
     const emptyConfig = join(root, "empty.gitconfig");
@@ -326,38 +359,14 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
   });
 
   it.runIf(process.platform === "linux")(
-    "a remote on the repository's URL whose name holds the byte 0xFF is not found by the lookup in the caller's UTF-8 locale: LC_ALL allowlisted and C.UTF-8 in the process, the fetch refused and the tree as it was (Linux only: glibc's regex leaves that key out under a UTF-8 locale; Git for Windows lists it under every locale, macOS's git is unmeasured)",
-    async () => {
-      git(wd, "remote", "set-url", "origin", `${url("repo.git")}/`);
-      appendFileSync(
-        join(wd, ".git", "config"),
-        Buffer.concat([
-          Buffer.from('[remote "o'),
-          Buffer.from([0xff]),
-          Buffer.from(`"]\n\turl = ${url("repo.git")}\n`),
-        ]),
-      );
-      const before = refsOf();
-      const err = await withProcessEnv({ LC_ALL: "C.UTF-8" }, () =>
-        expectVaultError(
-          () =>
-            injector.executeWithSecret(
-              {
-                type: "git",
-                operation: "fetch",
-                repository: url("repo.git"),
-                working_directory: wd,
-              },
-              SECRET,
-              { ...policy(), env_allowlist: ["LC_ALL"] },
-              undefined,
-            ),
-          ErrorCode.INVALID_GIT_CONFIG,
-        ),
-      );
-      expect(err.message).toBe(`no remote of the working tree has the URL ${url("repo.git")}`);
-      expect(refsOf()).toEqual(before);
-    },
+    "a remote on the repository's URL whose name holds the byte 0xFF is not found by the lookup in the caller's UTF-8 locale: LC_ALL allowlisted and C.UTF-8 in the process, the fetch refused and the tree as it was (Linux only: glibc's regex leaves that key out under a UTF-8 locale; macOS's gits leave it out there too, the next row; Git for Windows lists it under every locale)",
+    expectRemoteNamedByByteNotFound,
+  );
+
+  // Skipped off macOS: the refusal rests on its own gits, Homebrew's and Apple's, leaving the key out.
+  it.runIf(process.platform === "darwin")(
+    "a remote on the repository's URL whose name holds the byte 0xFF, on macOS: the fetch refused and the tree as it was",
+    expectRemoteNamedByByteNotFound,
   );
 
   it("no hook of the caller's tree runs during the fetch, while git's own fetch runs its reference-transaction hook", async () => {

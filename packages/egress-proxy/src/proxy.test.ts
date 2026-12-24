@@ -30,7 +30,6 @@ import {
 import type { ProxyReply } from "./__fixtures__/proxy-client.js";
 import { connectText, fields } from "./__fixtures__/tunnel-client.js";
 import {
-  CAN_SET_DEFAULT_CA,
   deadPort,
   startUpstream,
   trustFixtureCaByDefault,
@@ -239,9 +238,8 @@ describe("brokered requests — four of the five placements", () => {
   });
 });
 
-// No lease, no CA pin: these rows trust the fixture CA through the default store,
-// which tls.setDefaultCACertificates needs (Node >= 22.19 / 24.5).
-describe.skipIf(!CAN_SET_DEFAULT_CA)("pass-through — no placeholder", () => {
+// No lease, no CA pin: these rows trust the fixture CA through the default store.
+describe("pass-through — no placeholder", () => {
   let restore: () => void;
 
   beforeAll(() => {
@@ -1664,7 +1662,7 @@ describe("onServed — what the proxy served, for the daemon's journal", () => {
     expect(served.every((each) => each.tokenless === false)).toBe(true);
   });
 
-  describe.skipIf(!CAN_SET_DEFAULT_CA)("a pass-through (the fixture CA trusted by default)", () => {
+  describe("a pass-through (the fixture CA trusted by default)", () => {
     let restore: () => void;
 
     beforeAll(() => {

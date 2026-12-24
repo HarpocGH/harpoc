@@ -43,11 +43,7 @@ import {
   openEagerTunnel,
   openTunnel,
 } from "./__fixtures__/tunnel-client.js";
-import {
-  CAN_SET_DEFAULT_CA,
-  startUpstream,
-  trustFixtureCaByDefault,
-} from "./__fixtures__/upstream-server.js";
+import { startUpstream, trustFixtureCaByDefault } from "./__fixtures__/upstream-server.js";
 import type { UpstreamFixture } from "./__fixtures__/upstream-server.js";
 
 const CONSUMER = "agent1";
@@ -902,43 +898,40 @@ describe("the engine's gate on the uid's tunnel", () => {
     expect(upstream.seen).toHaveLength(0);
   });
 
-  describe.skipIf(!CAN_SET_DEFAULT_CA)(
-    "a pass-through inside it (the fixture CA trusted by default)",
-    () => {
-      let restore: () => void;
+  describe("a pass-through inside it (the fixture CA trusted by default)", () => {
+    let restore: () => void;
 
-      beforeAll(() => {
-        restore = trustFixtureCaByDefault();
+    beforeAll(() => {
+      restore = trustFixtureCaByDefault();
+    });
+
+    afterAll(() => {
+      restore();
+    });
+
+    it("meets the gate again and leaves one proxy.pass row as the tokenless consumer before the upstream records the request; nothing resolved", async () => {
+      await startProxy();
+      trust();
+      const seenAtRow: number[] = [];
+      double.auditProxyPass.mockImplementation(() => {
+        seenAtRow.push(upstream.seen.length);
       });
+      const tunnel = await headerless();
 
-      afterAll(() => {
-        restore();
-      });
+      const answer = await exchangeInTunnel(
+        tunnel.socket as TLSSocket,
+        `GET /plain HTTP/1.1\r\nHost: ${authority()}\r\nConnection: close\r\n\r\n`,
+      );
 
-      it("meets the gate again and leaves one proxy.pass row as the tokenless consumer before the upstream records the request; nothing resolved", async () => {
-        await startProxy();
-        trust();
-        const seenAtRow: number[] = [];
-        double.auditProxyPass.mockImplementation(() => {
-          seenAtRow.push(upstream.seen.length);
-        });
-        const tunnel = await headerless();
-
-        const answer = await exchangeInTunnel(
-          tunnel.socket as TLSSocket,
-          `GET /plain HTTP/1.1\r\nHost: ${authority()}\r\nConnection: close\r\n\r\n`,
-        );
-
-        expect(answer.startsWith("HTTP/1.1 200 ")).toBe(true);
-        expect(double.assertProxyConsumer.mock.calls).toEqual([[TRUSTED], [TRUSTED]]);
-        expect(double.auditProxyPass.mock.calls).toEqual([
-          [TRUSTED, `GET ${upstream.origin}`, undefined],
-        ]);
-        expect(seenAtRow).toEqual([0]);
-        expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
-      });
-    },
-  );
+      expect(answer.startsWith("HTTP/1.1 200 ")).toBe(true);
+      expect(double.assertProxyConsumer.mock.calls).toEqual([[TRUSTED], [TRUSTED]]);
+      expect(double.auditProxyPass.mock.calls).toEqual([
+        [TRUSTED, `GET ${upstream.origin}`, undefined],
+      ]);
+      expect(seenAtRow).toEqual([0]);
+      expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
+    });
+  });
 });
 
 describe("the client's bytes and its end while the lookup is held", () => {

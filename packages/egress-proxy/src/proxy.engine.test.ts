@@ -20,11 +20,7 @@ import type { EgressProxy, ProxyEngine, ProxyReported } from "./proxy.js";
 import { proxyRequest } from "./__fixtures__/proxy-client.js";
 import type { ProxyReply } from "./__fixtures__/proxy-client.js";
 import { openTunnel } from "./__fixtures__/tunnel-client.js";
-import {
-  CAN_SET_DEFAULT_CA,
-  startUpstream,
-  trustFixtureCaByDefault,
-} from "./__fixtures__/upstream-server.js";
+import { startUpstream, trustFixtureCaByDefault } from "./__fixtures__/upstream-server.js";
 import type { UpstreamFixture } from "./__fixtures__/upstream-server.js";
 
 vi.mock("../../core/dist/crypto/argon2.js", async (importOriginal) =>
@@ -108,9 +104,8 @@ function send(token: string, headers: Record<string, string> = {}): Promise<Prox
   });
 }
 
-// A pass-through has no CA pin: the fixture CA joins the default store, which
-// tls.setDefaultCACertificates needs (Node >= 22.19 / 24.5).
-describe.skipIf(!CAN_SET_DEFAULT_CA)("a pass-through against a real engine", () => {
+// A pass-through has no CA pin: the fixture CA joins the default store.
+describe("a pass-through against a real engine", () => {
   let restore: () => void;
 
   beforeAll(() => {

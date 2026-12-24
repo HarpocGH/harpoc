@@ -59,7 +59,7 @@ Storage     SQLite (WAL mode, encrypted payloads)
 
 ## Quick Start
 
-**Prerequisites:** Node.js 22.19 or later on the 22 line, or 24 or later; pnpm 10 or 11 (the repository pins `packageManager`); git 2.32 or later for the git context (2.37 for HTTPS to a host the vault resolves, and on Windows 2.37.1 for a pull, a push and a fetch); OpenSSH 8.4 or later for the SSH bootstrap, which a Windows vault host does not serve, and for the SFTP render; on Windows also the Microsoft Visual C++ Redistributable (x64), which `pnpm build` needs — a bare Windows Server image has none (`CONTRIBUTING.md`, "Prerequisites")
+**Prerequisites:** Node.js 24.19 or later on the 24 line, or 26.15.1 or later, with OpenSSL 3.5 or later; pnpm 10 or 11 (the repository pins `packageManager`); git 2.32 or later for the git context (2.37 for HTTPS to a host the vault resolves, and on Windows 2.37.1 for a pull, a push and a fetch); OpenSSH 8.4 or later for the SSH bootstrap, which a Windows vault host does not serve, and for the SFTP render; on Windows also the Microsoft Visual C++ Redistributable (x64), which `pnpm build` needs — a bare Windows Server image has none (`CONTRIBUTING.md`, "Prerequisites")
 
 ```bash
 git clone https://github.com/HarpocGH/harpoc.git

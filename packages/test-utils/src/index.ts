@@ -32,7 +32,7 @@ export { sqliteErrorCode } from "./sqlite-error-code.js";
 export { silenceAuditLines } from "./silence-audit-lines.js";
 export { silenceTokenlessWarning, TOKENLESS_WARNING } from "./silence-tokenless-warning.js";
 export { unhandledDuring, watchUnhandled } from "./watch-unhandled.js";
-export { envProxyEnv, envProxySkipReason, probeEnvProxy, startProxyRecorder } from "./env-proxy.js";
+export { envProxyEnv, probeEnvProxy, startProxyRecorder } from "./env-proxy.js";
 export type { EnvProxyProbe, ProxyRecorder } from "./env-proxy.js";
 export { argon2DistStub, stubbedDerivations } from "./argon2-dist-stub.js";
 export { answerLocalhost } from "./localhost-lookup.js";

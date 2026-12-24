@@ -1011,12 +1011,8 @@ describe("no third-party crypto library beside argon2", () => {
   });
 });
 
-/** The node range every manifest declares: undici 8's floor on the 22 line, and 24 on. */
-const NODE_RANGE = "^22.19.0 || >=24.0.0";
-/** devDependencies whose engines.node leaves part of the declared range out, and why each may. */
-const ENGINES_EXEMPT: Record<string, string> = {
-  jsdom: "the web UI's tests alone: CONTRIBUTING.md",
-};
+/** The node range every manifest declares: from the first 24 that names the TLS group of a hybrid key exchange, and from the first 26 without the `JSON.parse` flaw (CVE-2026-143945). */
+const NODE_RANGE = "^24.19.0 || >=26.15.1";
 
 type Manifest = {
   name: string;
@@ -1069,20 +1065,67 @@ function runtimeClosure(): { packages: Map<string, string | undefined>; missing:
   return { packages, missing };
 }
 
-/** The `node-version:` list of ci.yml's `floor` job, read as text; empty where the job or its list is not where it stands. */
-function floorJobNodeVersions(): string[] {
-  const lines = readFileSync(
-    resolve(monorepoRoot, ".github", "workflows", "ci.yml"),
-    "utf-8",
-  ).split(/\r?\n/);
-  const jobAt = lines.indexOf("  floor:");
+function workflowText(workflow: string): string {
+  return readFileSync(resolve(monorepoRoot, ".github", "workflows", workflow), "utf-8");
+}
+
+/** The lines of ci.yml's job `jobId`, read as text; empty where the job is not where it stands. */
+function ciJobLines(jobId: string): string[] {
+  const lines = workflowText("ci.yml").split(/\r?\n/);
+  const jobAt = lines.indexOf(`  ${jobId}:`);
   if (jobAt < 0) return [];
-  for (const line of lines.slice(jobAt + 1)) {
-    if (/^ {0,2}\S/.test(line)) break;
-    const list = /^\s+node-version: \[(.*)\]\s*$/.exec(line);
-    if (list) return (list[1] as string).split(",").map((version) => version.trim());
+  const rest = lines.slice(jobAt + 1);
+  const end = rest.findIndex((line) => /^ {0,2}\S/.test(line));
+  return end < 0 ? rest : rest.slice(0, end);
+}
+
+/** The first `<key>: [...]` among a job's lines; empty where there is none. */
+function inlineList(lines: string[], key: string): string[] {
+  for (const line of lines) {
+    const list = /^\s+([\w-]+): \[(.*)\]\s*$/.exec(line);
+    if (list?.[1] === key) return (list[2] as string).split(",").map((value) => value.trim());
   }
   return [];
+}
+
+/** The matrix of ci.yml's `build-and-test` job, read as text: its two lists, the `include:` legs, each by its attributes, and in `unread` every other line of it but a comment. */
+function buildMatrix(): {
+  systems: string[];
+  nodes: string[];
+  include: Array<Record<string, string>>;
+  unread: string[];
+} {
+  const job = ciJobLines("build-and-test");
+  const matrixAt = job.indexOf("      matrix:");
+  const rest = matrixAt < 0 ? [] : job.slice(matrixAt + 1);
+  const lines = rest.slice(
+    0,
+    rest.findIndex((line) => /^ {0,6}\S/.test(line)),
+  );
+  const include: Array<Record<string, string>> = [];
+  const unread: string[] = [];
+  for (const line of lines) {
+    const leg = /^ {10}- \{ (.*) \}$/.exec(line);
+    if (leg) {
+      const pairs = (leg[1] as string).split(", ").map((pair) => pair.split(": "));
+      include.push(Object.fromEntries(pairs) as Record<string, string>);
+    } else if (!/^ {8}(?:(?:os|node-version): \[.*\]|include:)$|^\s*#/.test(line)) {
+      unread.push(line);
+    }
+  }
+  return {
+    systems: inlineList(lines, "os"),
+    nodes: inlineList(lines, "node-version"),
+    include,
+    unread,
+  };
+}
+
+/** The value of every `node-version:` line of the workflow file `workflow`, read as text. */
+function workflowNodes(workflow: string): string[] {
+  return [...workflowText(workflow).matchAll(/^\s+node-version: (.+)$/gm)].map((match) =>
+    (match[1] as string).trim(),
+  );
 }
 
 const RUNTIME_CLOSURE = runtimeClosure();
@@ -1104,10 +1147,37 @@ describe("the node floor", () => {
     expect(manifestIn(dirname(resolve(monorepoRoot, path))).engines?.node).toBe(NODE_RANGE);
   });
 
-  it(`ci.yml's floor job runs the lowest version of each alternative of ${NODE_RANGE}`, () => {
-    expect(floorJobNodeVersions()).toEqual(
-      NODE_RANGE.split("||").map((alternative) => minVersion(alternative.trim())?.version),
+  it("ci.yml's build-and-test runs 24 and 26 on three systems and both floors of the range on ubuntu, and each ubuntu leg has one userns route", () => {
+    const { systems, nodes, include, unread } = buildMatrix();
+    expect(unread).toEqual([]);
+    expect(systems).toEqual(["ubuntu-latest", "windows-latest", "macos-latest"]);
+    expect(nodes).toEqual(["24", "26"]);
+    expect(include.map((leg) => [leg["os"], leg["node-version"], leg["userns"]])).toEqual([
+      ["ubuntu-latest", "24", "sysctl"],
+      ["ubuntu-latest", "26", "apparmor"],
+      ["ubuntu-latest", "24.19.0", "apparmor"],
+      ["ubuntu-latest", "26.15.1", "sysctl"],
+    ]);
+    expect(
+      include.filter((leg) => leg["floor"] === "true").map((leg) => leg["node-version"]),
+    ).toEqual(NODE_RANGE.split("||").map((alternative) => minVersion(alternative.trim())?.version));
+  });
+
+  it("ci.yml's build-and-test asks setup-node for the newest release of a major, not for the one the runner's image has cached", () => {
+    const lines = ciJobLines("build-and-test");
+    const stepAt = lines.findIndex((line) => line.startsWith("      - uses: actions/setup-node@"));
+    expect(stepAt).toBeGreaterThan(-1);
+    const rest = lines.slice(stepAt + 1);
+    const step = rest.slice(
+      0,
+      rest.findIndex((line) => line.startsWith("      - ")),
     );
+    expect(step).toContain("          check-latest: true");
+  });
+
+  it("e2e.yml and release.yml run node 24", () => {
+    expect(workflowNodes("e2e.yml")).toEqual(["24", "24", "24"]);
+    expect(workflowNodes("release.yml")).toEqual(["24"]);
   });
 
   it("finds undici among more than fifty installed runtime dependencies, and every required one installed", () => {
@@ -1127,35 +1197,50 @@ describe("the node floor", () => {
   );
 
   it.each(DEV_DEPENDENCIES)(
-    "%s's devDependency %s admits the root's range by its engines.node, or is exempted by name",
+    "%s's devDependency %s admits the root's range by its engines.node",
     (path, name) => {
       const engines = installedEngines(path, name);
       const range = declaredRange();
-      expect(
-        Object.hasOwn(ENGINES_EXEMPT, name) || engines === undefined || subset(range, engines),
-        `${name}: ${engines}`,
-      ).toBe(true);
-    },
-  );
-
-  it.each(Object.keys(ENGINES_EXEMPT))(
-    "the exemption of %s holds while a devDependency of that name leaves part of the root's range out",
-    (name) => {
-      const declaring = DEV_DEPENDENCIES.filter(([, dependency]) => dependency === name);
-      expect(declaring.length, `${name} is a devDependency`).toBeGreaterThan(0);
-      const range = declaredRange();
-      for (const [path] of declaring) {
-        const engines = installedEngines(path, name);
-        expect(engines !== undefined && !subset(range, engines), `${path}: ${engines}`).toBe(true);
-      }
+      expect(engines === undefined || subset(range, engines), `${name}: ${engines}`).toBe(true);
     },
   );
 });
 
 /** The two packages whose `dist/index.js` is a binary: a stub that loads the program behind its own last resort. */
 const BINARY_PACKAGES = ["cli", "mcp-server"] as const;
-/** Below NODE_RANGE, its two floors, the 23 line it leaves out, and above. */
-const NODE_VERSIONS = ["18.20.0", "22.14.0", "22.18.0", "22.19.0", "23.8.0", "24.0.0", "26.7.0"];
+/** Below each floor of NODE_RANGE, the floors, the 25 line it leaves out, above, and a prerelease of each, each with its answer. */
+const NODE_VERSIONS: Array<[version: string, inRange: boolean]> = [
+  ["18.20.0", false],
+  ["22.24.0", false],
+  ["24.18.0", false],
+  ["24.19.0-rc.1", false],
+  ["24.19.0", true],
+  ["24.24.0", true],
+  ["25.9.0", false],
+  ["26.0.0", false],
+  ["26.13.1", false],
+  ["26.15.0", false],
+  ["26.15.1-rc.1", false],
+  ["26.15.1", true],
+  ["26.16.0", true],
+  ["27.0.0-alpha.0.3.0", false],
+  ["27.0.0-nightly20261224a1b2c3d4e5", false],
+  ["27.0.0", true],
+];
+/** What `process.versions.openssl` can hold, each with whether it is OpenSSL 3.5 or later: nothing, a library that is no OpenSSL (node's `0.0.0`), a fork's suffix, and minors that sort before 5 as text. */
+const OPENSSL_VERSIONS: Array<[version: string | undefined, enough: boolean]> = [
+  [undefined, false],
+  ["0.0.0", false],
+  ["1.1.1w", false],
+  ["3.0.15+quic", false],
+  ["3.4.9", false],
+  ["3.5.0", true],
+  ["3.5.5", true],
+  ["3.10.1", true],
+  ["4.0.0", true],
+];
+const NEED =
+  "Harpoc needs Node.js 24.19 or later on the 24 line, or 26.15.1 or later, with OpenSSL 3.5 or later";
 const STATIC_IMPORT = /^\s*(?:(?:import|export)\b[^;(]*?\bfrom\s*|import\s*)"([^"]+)"/gm;
 /** Syntax a node far below the range does not parse: in a stub it would come before the refusal. A stub has no use for an `await`, so none is allowed, top-level or not. */
 const NEWER_THAN_THE_STUB: Array<[label: string, pattern: RegExp]> = [
@@ -1168,23 +1253,17 @@ function packageText(pkg: string, path: string): string {
   return readFileSync(resolve(monorepoRoot, "packages", pkg, path), "utf8");
 }
 
-/** The `include:` legs of ci.yml's `below-floor` job and the arguments of each `run(…)` its step makes, read as text; both empty where the job is not where it stands. */
-function belowFloorJob(): { legs: Array<[version: string, loads: string]>; runs: string[] } {
-  const lines = readFileSync(
-    resolve(monorepoRoot, ".github", "workflows", "ci.yml"),
-    "utf-8",
-  ).split(/\r?\n/);
-  const jobAt = lines.indexOf("  below-floor:");
-  const legs: Array<[string, string]> = [];
-  const runs: string[] = [];
-  for (const line of jobAt < 0 ? [] : lines.slice(jobAt + 1)) {
-    if (/^ {0,2}\S/.test(line)) break;
-    const leg = /^\s+- \{ node-version: (\S+), loads: (\w+) \}\s*$/.exec(line);
-    if (leg) legs.push([leg[1] as string, leg[2] as string]);
-    const run = /^\s+const \w+ = run\((.*)\);\s*$/.exec(line);
-    if (run) runs.push(run[1] as string);
-  }
-  return { legs, runs };
+/** The nodes of ci.yml's `below-floor` job, the arguments of each `run(…)` its step makes, the names it holds equal to `refused` and the job's lines; all empty where the job is not where it stands. */
+function belowFloorJob(): { nodes: string[]; runs: string[]; compared: string[]; lines: string[] } {
+  const lines = ciJobLines("below-floor");
+  const captures = (pattern: RegExp): string[] =>
+    lines.flatMap((line) => pattern.exec(line)?.[1] ?? []);
+  return {
+    nodes: inlineList(lines, "node-version"),
+    runs: captures(/^ {10}const \w+ = run\((.*)\);$/),
+    compared: captures(/^ {10}deepStrictEqual\((\w+), refused\);$/),
+    lines,
+  };
 }
 
 describe("the binaries' node range", () => {
@@ -1195,13 +1274,38 @@ describe("the binaries' node range", () => {
   });
 
   it.each(BINARY_PACKAGES)(
-    `%s's inNodeRange answers as semver does for ${NODE_RANGE}`,
+    `%s's inNodeRange answers by the table, and semver does for ${NODE_RANGE}`,
     async (pkg) => {
       const { inNodeRange } = (await import(
         pathToFileURL(resolve(monorepoRoot, "packages", pkg, "src", "node-range.ts")).href
       )) as { inNodeRange: (version: string) => boolean };
-      expect(NODE_VERSIONS.map((version) => [version, inNodeRange(version)])).toEqual(
-        NODE_VERSIONS.map((version) => [version, satisfies(version, NODE_RANGE)]),
+      expect(NODE_VERSIONS.map(([v]) => [v, inNodeRange(v)])).toEqual(NODE_VERSIONS);
+      expect(NODE_VERSIONS.map(([v]) => [v, satisfies(v, NODE_RANGE)])).toEqual(NODE_VERSIONS);
+    },
+  );
+
+  it.each(BINARY_PACKAGES)(
+    "%s's nodeRefusal asks for the range and for OpenSSL 3.5",
+    async (pkg) => {
+      const { hasOpenSsl35, nodeRefusal } = (await import(
+        pathToFileURL(resolve(monorepoRoot, "packages", pkg, "src", "node-range.ts")).href
+      )) as {
+        hasOpenSsl35: (version: string | undefined) => boolean;
+        nodeRefusal: (node: string, openssl: string | undefined) => string | null;
+      };
+      expect(OPENSSL_VERSIONS.map(([v]) => [v, hasOpenSsl35(v)])).toEqual(OPENSSL_VERSIONS);
+      expect(nodeRefusal("24.19.0", "3.5.0")).toBeNull();
+      expect(nodeRefusal("24.18.0", "3.5.5")).toBe(
+        `Error: ${NEED}; this is v24.18.0 with OpenSSL 3.5.5\n`,
+      );
+      expect(nodeRefusal("24.19.0", "3.0.15")).toBe(
+        `Error: ${NEED}; this is v24.19.0 with OpenSSL 3.0.15\n`,
+      );
+      expect(nodeRefusal("24.19.0", undefined)).toBe(
+        `Error: ${NEED}; this is v24.19.0 without OpenSSL\n`,
+      );
+      expect(nodeRefusal("27.0.0-alpha.0.3.0", "3.5.5")).toBe(
+        `Error: ${NEED}; this is v27.0.0-alpha.0.3.0 with OpenSSL 3.5.5\n`,
       );
     },
   );
@@ -1223,17 +1327,28 @@ describe("the binaries' node range", () => {
     },
   );
 
-  it("ci.yml's below-floor job runs both binaries on a node they refuse and on one they warn on, both outside the range", () => {
-    const { legs, runs } = belowFloorJob();
-    expect(legs).toEqual([
-      ["22.14.0", "false"],
-      ["22.18.0", "true"],
-    ]);
-    expect(legs.filter(([version]) => satisfies(version, NODE_RANGE))).toEqual([]);
+  it("ci.yml's below-floor job runs both binaries on two nodes outside the range and holds the refusal's words", async () => {
+    const { nodeRefusal } = (await import(
+      pathToFileURL(resolve(monorepoRoot, "packages", "cli", "src", "node-range.ts")).href
+    )) as { nodeRefusal: (node: string, openssl: string | undefined) => string | null };
+    const { nodes, runs, compared, lines } = belowFloorJob();
+    expect(nodes).toEqual(["22.14.0", "24.18.0"]);
+    expect(nodes.filter((version) => satisfies(version, NODE_RANGE))).toEqual([]);
     expect(runs).toEqual([
       '"cli", "--version"',
       '"mcp-server", "--vault-dir", dir',
       '"mcp-server", "--url", "http://127.0.0.1:1", "--token-file", token',
+    ]);
+    expect(compared).toEqual(["cli", "mcp", "bridge"]);
+    const need = (nodeRefusal("0.0.0", "0.0.0") as string).split(" v0.0.0")[0] as string;
+    expect(lines.includes(`          const need = "${need}";`)).toBe(true);
+    const refusedAt = lines.indexOf("          const refused = {");
+    expect(lines.slice(refusedAt, refusedAt + 5)).toEqual([
+      "          const refused = {",
+      "            code: 1,",
+      '            stdout: "",',
+      "            stderr: `${need} ${process.version} with OpenSSL ${process.versions.openssl}\\n`,",
+      "          };",
     ]);
   });
 });

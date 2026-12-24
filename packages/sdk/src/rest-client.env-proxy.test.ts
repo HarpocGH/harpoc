@@ -7,12 +7,7 @@ import type { AddressInfo, Server as TcpServer } from "node:net";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import {
-  envProxyEnv,
-  envProxySkipReason,
-  probeEnvProxy,
-  startProxyRecorder,
-} from "@harpoc/test-utils";
+import { envProxyEnv, probeEnvProxy, startProxyRecorder } from "@harpoc/test-utils";
 import type { ProxyRecorder } from "@harpoc/test-utils";
 
 const SDK_ENTRY = resolve(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
@@ -39,7 +34,6 @@ describe("RestClient under NODE_USE_ENV_PROXY=1 (a child node on the built SDK)"
   let targetBase: string;
   let tlsTarget: TcpServer;
   let tlsPort: number;
-  let skipReason: string | undefined;
   const received: Received[] = [];
   let tlsConnections = 0;
 
@@ -62,9 +56,7 @@ describe("RestClient under NODE_USE_ENV_PROXY=1 (a child node on the built SDK)"
   }
 
   beforeAll(async () => {
-    expect(existsSync(SDK_ENTRY)).toBe(true);
     recorder = await startProxyRecorder();
-    skipReason = envProxySkipReason(await probeEnvProxy());
     target = createServer((req, res) => {
       received.push({ method: req.method, url: req.url, authorization: req.headers.authorization });
       res.writeHead(200, { "content-type": "application/json" });
@@ -83,6 +75,10 @@ describe("RestClient under NODE_USE_ENV_PROXY=1 (a child node on the built SDK)"
       tlsTarget.listen(0, "127.0.0.1", resolvePromise);
     });
     tlsPort = (tlsTarget.address() as AddressInfo).port;
+    expect(existsSync(SDK_ENTRY)).toBe(true);
+    const probe = await probeEnvProxy();
+    const slots = `undici's dispatcher slots: ${probe.slots.map(String).join(", ")}`;
+    expect(probe, slots).toMatchObject({ installed: true });
   }, 30_000);
 
   beforeEach(() => {
@@ -100,8 +96,7 @@ describe("RestClient under NODE_USE_ENV_PROXY=1 (a child node on the built SDK)"
     });
   });
 
-  it("listSecrets on an http: base URL reaches the server itself with the bearer, and the proxy the environment names receives nothing", async (ctx) => {
-    if (skipReason !== undefined) return ctx.skip(skipReason);
+  it("listSecrets on an http: base URL reaches the server itself with the bearer, and the proxy the environment names receives nothing", async () => {
     const answer = await listSecretsInChild(targetBase);
 
     expect({ proxy: recorder.seen, answer }).toEqual({ proxy: [], answer: LISTED });
@@ -110,8 +105,7 @@ describe("RestClient under NODE_USE_ENV_PROXY=1 (a child node on the built SDK)"
     ]);
   }, 30_000);
 
-  it("listSecrets on an https: base URL goes through fetch to the proxy the environment names, a CONNECT to the server and a TLS hello inside, no bearer in the clear", async (ctx) => {
-    if (skipReason !== undefined) return ctx.skip(skipReason);
+  it("listSecrets on an https: base URL goes through fetch to the proxy the environment names, a CONNECT to the server and a TLS hello inside, no bearer in the clear", async () => {
     const answer = await listSecretsInChild(`https://127.0.0.1:${String(tlsPort)}`);
 
     expect({ proxy: recorder.seen, connections: tlsConnections }).toEqual({

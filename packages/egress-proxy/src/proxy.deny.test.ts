@@ -34,7 +34,6 @@ import {
 } from "./__fixtures__/tunnel-client.js";
 import type { TunnelOpen } from "./__fixtures__/tunnel-client.js";
 import {
-  CAN_SET_DEFAULT_CA,
   FIXTURE_CA_PEM,
   startUpstream,
   trustFixtureCaByDefault,
@@ -832,55 +831,52 @@ describe("the deny — inside an intercepted tunnel to the denied name", () => {
 
 // A pass-through carries no lease and so no CA pin: the fixture CA joins the default
 // store for these rows, so a request the deny let through would reach the upstream.
-describe.skipIf(!CAN_SET_DEFAULT_CA)(
-  "the deny — the upstream not reached, and reached where nothing is denied (the fixture CA trusted by default)",
-  () => {
-    let restore: () => void;
+describe("the deny — the upstream not reached, and reached where nothing is denied (the fixture CA trusted by default)", () => {
+  let restore: () => void;
 
-    beforeAll(() => {
-      restore = trustFixtureCaByDefault();
-    });
+  beforeAll(() => {
+    restore = trustFixtureCaByDefault();
+  });
 
-    afterAll(() => {
-      restore();
-    });
+  afterAll(() => {
+    restore();
+  });
 
-    it.each([
-      ["the path form", () => `/${LOOPBACK}:${upstream.port}/x`],
-      ["the absolute http:// form", () => `http://${LOOPBACK}:${upstream.port}/x`],
-      ["the absolute https:// form", () => `https://${LOOPBACK}:${upstream.port}/x`],
-    ] as const)(
-      "%s to a denied name the upstream answers is 403 PROXY_PASS_DENIED and never reaches it",
-      async (_title, target) => {
-        await startProxy();
-
-        const refused = await send(target());
-
-        expect(refused.status).toBe(FORBIDDEN);
-        expect(JSON.parse(refused.body)).toEqual(passDenied(`${LOOPBACK}:${upstream.port}`));
-        expect(upstream.seen).toEqual([]);
-        expect(double.auditProxyPass).toHaveBeenCalledTimes(0);
-      },
-    );
-
-    it("a tool subject of the agent's spelling meets no deny: its request without a placeholder is carried to the upstream", async () => {
+  it.each([
+    ["the path form", () => `/${LOOPBACK}:${upstream.port}/x`],
+    ["the absolute http:// form", () => `http://${LOOPBACK}:${upstream.port}/x`],
+    ["the absolute https:// form", () => `https://${LOOPBACK}:${upstream.port}/x`],
+  ] as const)(
+    "%s to a denied name the upstream answers is 403 PROXY_PASS_DENIED and never reaches it",
+    async (_title, target) => {
       await startProxy();
 
-      const carried = await send(`https://${LOOPBACK}:${upstream.port}/x`, fields(TOOL_TOKEN));
+      const refused = await send(target());
 
-      expect(carried.status).toBe("HTTP/1.1 200 OK");
-      expect(upstream.seen.map((seen) => seen.url)).toEqual(["/x"]);
-      expect(double.auditProxyPass.mock.calls).toEqual([
-        [
-          { ...TOKEN_CALLER, principal_type: TokenPrincipalType.TOOL },
-          `GET https://${LOOPBACK}:${upstream.port}`,
-          undefined,
-        ],
-      ]);
-      expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
-    });
-  },
-);
+      expect(refused.status).toBe(FORBIDDEN);
+      expect(JSON.parse(refused.body)).toEqual(passDenied(`${LOOPBACK}:${upstream.port}`));
+      expect(upstream.seen).toEqual([]);
+      expect(double.auditProxyPass).toHaveBeenCalledTimes(0);
+    },
+  );
+
+  it("a tool subject of the agent's spelling meets no deny: its request without a placeholder is carried to the upstream", async () => {
+    await startProxy();
+
+    const carried = await send(`https://${LOOPBACK}:${upstream.port}/x`, fields(TOOL_TOKEN));
+
+    expect(carried.status).toBe("HTTP/1.1 200 OK");
+    expect(upstream.seen.map((seen) => seen.url)).toEqual(["/x"]);
+    expect(double.auditProxyPass.mock.calls).toEqual([
+      [
+        { ...TOKEN_CALLER, principal_type: TokenPrincipalType.TOOL },
+        `GET https://${LOOPBACK}:${upstream.port}`,
+        undefined,
+      ],
+    ]);
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+  });
+});
 
 // A trusted socket exists on POSIX only: its directory's mode is the one factor,
 // and Windows has none to rely on — proxy.listen.test.ts holds its refusal.

@@ -26,7 +26,6 @@ import {
 } from "./__fixtures__/proxy-client.js";
 import type { ProxyReply } from "./__fixtures__/proxy-client.js";
 import {
-  CAN_SET_DEFAULT_CA,
   FIXTURE_CA_PEM,
   deadPort,
   holdResponse,
@@ -481,9 +480,8 @@ describe("a lease whose keptHeaders is no list of texts", () => {
   );
 });
 
-// No lease, no CA pin: the fixture CA joins the default store, which
-// tls.setDefaultCACertificates needs (Node >= 22.19 / 24.5).
-describe.skipIf(!CAN_SET_DEFAULT_CA)("a pass-through (the fixture CA trusted by default)", () => {
+// No lease, no CA pin: the fixture CA joins the default store.
+describe("a pass-through (the fixture CA trusted by default)", () => {
   let restore: () => void;
 
   beforeAll(() => {

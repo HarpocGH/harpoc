@@ -546,7 +546,6 @@ const USE_RESULT = { type: "http", status: 200, body: "ok" };
 const CORE_CERTS = new URL("../../core/src/__fixtures__/certs/", import.meta.url);
 const FIXTURE_CA_PEM = readFileSync(new URL("second-ca-cert.pem", CORE_CERTS), "utf8");
 const FIXTURE_KEY_PEM = readFileSync(new URL("second-ca-key.pem", CORE_CERTS), "utf8");
-const CAN_SET_DEFAULT_CA = typeof tls.setDefaultCACertificates === "function";
 
 interface SeenRequest {
   method: string | undefined;
@@ -2643,23 +2642,20 @@ describe("useSecret over node:http, and what leaves either transport", () => {
     }
   });
 
-  // tls.setDefaultCACertificates needs Node >= 22.19 / 24.5; RestClient takes no CA of its own.
-  it.skipIf(!CAN_SET_DEFAULT_CA)(
-    "a base URL with a path prefix and a trailing slash, http and https: https",
-    async () => {
-      const saved = tls.getCACertificates("default");
-      tls.setDefaultCACertificates([...saved, FIXTURE_CA_PEM]);
-      const server = await loopback(answerJson(200, { data: USE_RESULT }), "https");
-      try {
-        const prefixed = new RestClient({ baseUrl: `${server.base}/harpoc/`, token: TOKEN });
-        expect(await prefixed.useSecret(HANDLE, HTTP_ACTION)).toEqual(USE_RESULT);
-        expect(server.seen.map((seen) => seen.url)).toEqual([`/harpoc${USE_PATH}`]);
-      } finally {
-        tls.setDefaultCACertificates(saved);
-        await server.close();
-      }
-    },
-  );
+  // RestClient takes no CA of its own.
+  it("a base URL with a path prefix and a trailing slash, http and https: https", async () => {
+    const saved = tls.getCACertificates("default");
+    tls.setDefaultCACertificates([...saved, FIXTURE_CA_PEM]);
+    const server = await loopback(answerJson(200, { data: USE_RESULT }), "https");
+    try {
+      const prefixed = new RestClient({ baseUrl: `${server.base}/harpoc/`, token: TOKEN });
+      expect(await prefixed.useSecret(HANDLE, HTTP_ACTION)).toEqual(USE_RESULT);
+      expect(server.seen.map((seen) => seen.url)).toEqual([`/harpoc${USE_PATH}`]);
+    } finally {
+      tls.setDefaultCACertificates(saved);
+      await server.close();
+    }
+  });
 
   it.each([
     {

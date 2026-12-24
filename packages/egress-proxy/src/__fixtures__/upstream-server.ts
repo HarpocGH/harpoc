@@ -23,9 +23,6 @@ const FIXTURE_KEY_PEM = readFileSync(new URL("second-ca-key.pem", CORE_CERTS), "
 export const HOSTNAME_CERT_PEM = readFileSync(new URL("rsa-cert.pem", CORE_CERTS), "utf8");
 export const HOSTNAME_KEY_PEM = readFileSync(new URL("rsa-key.pem", CORE_CERTS), "utf8");
 
-/** `tls.setDefaultCACertificates` exists (Node >= 22.19 / 24.5) — the pass-through rows need it. */
-export const CAN_SET_DEFAULT_CA = typeof tls.setDefaultCACertificates === "function";
-
 /**
  * A pass-through carries no lease and so no CA pin: the fixture CA joins the
  * default store for those rows (http-injector.tls.test.ts's idiom). Returns

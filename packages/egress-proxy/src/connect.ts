@@ -194,12 +194,12 @@ export interface TunnelHost {
  * the tunnel is held longer than that, `tunnelTimeoutMs +
  * PROXY_TUNNEL_KEEP_ALIVE_MARGIN_MS`, so a client that comes back on the
  * second it was told finds it open. The raw socket's deadline is the one
- * timer: node's keep-alive timer, which runs the length its own header names
- * (a second more from node 22.9 and 24.0 on), is off (`keepAliveTimeout = 0`),
- * and the host writes the header itself, for an HTTP/1.1 request node will
- * keep alive — below 1.1 node decides only at the response's head, so none is
- * written. The deadline is suspended while a request is in flight, whose
- * upstream budgets bound it instead.
+ * timer: node's keep-alive timer, which runs a second longer than its own
+ * header names, is off (`keepAliveTimeout = 0`), and the host writes the
+ * header itself, for an HTTP/1.1 request node will keep alive — below 1.1 node
+ * decides only at the response's head, so none is written. The deadline is
+ * suspended while a request is in flight, whose upstream budgets bound it
+ * instead.
  */
 export function createTunnelHost(
   handler: (req: IncomingMessage, res: ServerResponse) => void,

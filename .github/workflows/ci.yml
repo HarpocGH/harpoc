@@ -9,18 +9,26 @@ permissions:
   contents: read
 jobs:
   build-and-test:
+    name: build-and-test (${{ matrix.os }}, ${{ matrix.node-version }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        node-version: [22, 24]
+        node-version: [24, 26]
+        include:
+          - { os: ubuntu-latest, node-version: 24, userns: sysctl }
+          - { os: ubuntu-latest, node-version: 26, userns: apparmor }
+          - { os: ubuntu-latest, node-version: 24.19.0, userns: apparmor, floor: true }
+          - { os: ubuntu-latest, node-version: 26.15.1, userns: sysctl, floor: true }
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node-version }}
+          # The node a runner image has cached for a major can be older than the floor.
+          check-latest: true
           cache: pnpm
       - name: Enable Linux keystore tiers and the bwrap isolation tier (keyutils + Secret Service + bubblewrap)
         if: runner.os == 'Linux'
@@ -55,16 +63,16 @@ jobs:
           echo 746573746b6579 | keyctl padd user harpoc-ci-probe @u || echo "::warning::kernel keyring probe failed"
           keyctl search @u user harpoc-ci-probe || true
           keyctl purge user harpoc-ci-probe || true
-      - name: Grant bwrap user namespaces through a targeted AppArmor profile (node 22 leg - the operator's second route)
-        if: runner.os == 'Linux' && matrix.node-version == 22
-        # The node 24 leg relaxes the global sysctl (next step) and so
-        # exercises `unshare` for the network tier; this leg grants `userns`
-        # to /usr/bin/bwrap alone, so `unshare -rn` keeps failing and the vault
-        # takes bwrap for the network tier and for the combined demand (the
-        # filesystem tier alone takes setpriv's Landlock where util-linux has
-        # it - the probe step below prints which) - the second tier's live
-        # proof, and the route getting-started.md documents for operators who
-        # will not relax the restriction host-wide.
+      - name: Grant bwrap user namespaces through a targeted AppArmor profile (the apparmor legs - the operator's second route)
+        if: runner.os == 'Linux' && matrix.userns == 'apparmor'
+        # The sysctl legs relax the global sysctl (next step) and so
+        # exercise `unshare` for the network tier; the apparmor legs grant
+        # `userns` to /usr/bin/bwrap alone, so `unshare -rn` keeps failing and
+        # the vault takes bwrap for the network tier and for the combined
+        # demand (the filesystem tier alone takes setpriv's Landlock where
+        # util-linux has it - the probe step below prints which) - the second
+        # tier's live proof, and the route getting-started.md documents for
+        # operators who will not relax the restriction host-wide.
         # ubuntu-latest moved to a newer ubuntu image and
         # the bare profile stopped working there (bwrap: loopback: Failed
         # RTM_NEWADDR: Operation not permitted - the loopback setup inside the
@@ -74,7 +82,7 @@ jobs:
         # distribution profile attached to /usr/bin/bwrap (it would shadow
         # ours), grants the profile the capabilities and netlink access the
         # namespace setup needs, re-probes, and - only if bwrap still fails -
-        # falls back to the node 24 leg's sysctl route with a warning, so the
+        # falls back to the sysctl legs' route with a warning, so the
         # leg stays green and the log says which route it took.
         run: |
           uname -r
@@ -100,15 +108,15 @@ jobs:
             bwrap --dev-bind / / --unshare-net --die-with-parent -- /bin/true && echo "bwrap --unshare-net OK after the sysctl" || echo "::warning::bwrap --unshare-net still failing after the sysctl"
             unshare -rn -- /bin/true && echo "unshare -rn OK after the sysctl" || echo "::warning::unshare -rn still failing after the sysctl"
           fi
-      - name: Probe network isolation (diagnostic; relaxes the userns restriction on the node 24 leg)
-        if: runner.os == 'Linux' && matrix.node-version == 24
+      - name: Probe network isolation (diagnostic; relaxes the userns restriction on the sysctl legs)
+        if: runner.os == 'Linux' && matrix.userns == 'sysctl'
         # The ubuntu image restricts unprivileged user namespaces via AppArmor
         # (apparmor_restrict_unprivileged_userns). The suite's live probe
         # skips gracefully either way; this step surfaces the real error so
         # a skipped leg is diagnosable from the log. If it reports denial,
         # relax the restriction for the runner:
         #   sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-        # The node 22 leg takes the targeted-profile route instead (previous step).
+        # The apparmor legs take the targeted-profile route instead (previous step).
         run: |
           sysctl kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || true
           unshare -rn -- /bin/true && echo "unshare -rn OK" || {
@@ -155,6 +163,18 @@ jobs:
           echo "HARPOC_TEST_KEYCHAIN=$HOME/Library/Keychains/harpoc-ci.keychain-db" >> "$GITHUB_ENV"
       - run: pnpm install
       - run: pnpm build
+      - name: Open a vault with the CLI (init, lock, unlock, one secret, the audit chain)
+        if: matrix.floor
+        env:
+          HARPOC_SESSION_KEYSTORE: "off"
+        run: |
+          harpoc() { node packages/cli/dist/index.js --vault-dir "$RUNNER_TEMP/floor-vault" "$@"; }
+          printf 'floor-smoke-pw\nfloor-smoke-pw\n' | harpoc init
+          harpoc lock
+          printf 'floor-smoke-pw\n' | harpoc unlock
+          printf 'floor-smoke-value\n' | harpoc secret set floor-smoke
+          harpoc secret list --json | grep -q '"secret://floor-smoke"'
+          harpoc audit verify
       - run: pnpm typecheck
       - run: pnpm lint
       # The leg's first DPAPI protect under the gate measured 5-36 s on every
@@ -213,71 +233,14 @@ jobs:
           HARPOC_RUN_README_UNLOCK_KEY_BLOCK: "1"
         run: dbus-run-session -- sh -c 'echo harpoc-ci | gnome-keyring-daemon --unlock; keyctl link @u @s || true; pnpm test'
       - run: pnpm format:check
-  # engines.node's two floors: install, build, load and one vault opened, and no suite - jsdom,
-  # which the web UI's tests run on, declares a floor above both.
-  floor:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        node-version: [22.19.0, 24.0.0]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version: ${{ matrix.node-version }}
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - name: Print the CLI's version
-        run: node packages/cli/dist/index.js --version
-      - name: Import every product library
-        run: |
-          for entry in shared/dist/index.js core/dist/index.js sdk/dist/index.js rest-api/dist/index.js mcp-server/dist/lib.js egress-proxy/dist/index.js oauth-proxy/dist/index.js cert-manager/dist/index.js; do
-            node --input-type=module -e "await import('./packages/$entry'); console.log('imported packages/$entry')"
-          done
-      - name: Open a vault with the CLI (init, lock, unlock, one secret, the audit chain)
-        env:
-          HARPOC_SESSION_KEYSTORE: "off"
-        run: |
-          harpoc() { node packages/cli/dist/index.js --vault-dir "$RUNNER_TEMP/floor-vault" "$@"; }
-          printf 'floor-smoke-pw\nfloor-smoke-pw\n' | harpoc init
-          harpoc lock
-          printf 'floor-smoke-pw\n' | harpoc unlock
-          printf 'floor-smoke-value\n' | harpoc secret set floor-smoke
-          harpoc secret list --json | grep -q '"secret://floor-smoke"'
-          harpoc audit verify
-      - name: Compare shared's ERRNO_CODES with the running node's error map and dns codes
-        run: |
-          node --input-type=module -e '
-          import * as dns from "node:dns";
-          import { getSystemErrorMap } from "node:util";
-          import { ERRNO_CODES } from "./packages/shared/dist/index.js";
-          const node = new Set([
-            ...[...getSystemErrorMap().values()].map(([name]) => name),
-            ...Object.values(dns).filter((value) => typeof value === "string"),
-            "UNKNOWN",
-          ]);
-          const listed = new Set(ERRNO_CODES);
-          const unlisted = [...node].filter((code) => !listed.has(code));
-          const unknown = [...listed].filter((code) => !node.has(code));
-          console.log(`node ${process.version}: ${node.size} codes, ERRNO_CODES ${listed.size}`);
-          if (unlisted.length > 0 || unknown.length > 0) {
-            console.log(`not in ERRNO_CODES: ${unlisted.join(" ") || "none"}; not in node: ${unknown.join(" ") || "none"}`);
-            process.exit(1);
-          }
-          '
-  # Two nodes outside engines.node, beside the floor job's two inside it: on the first undici
-  # does not load, so both binaries refuse in one line; on the second it loads, so they warn and run.
+  # Two nodes outside engines.node: undici does not load on the first and does on the second, and the
+  # refusal must not depend on that.
   below-floor:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { node-version: 22.14.0, loads: false }
-          - { node-version: 22.18.0, loads: true }
+        node-version: [22.14.0, 24.18.0]
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -287,12 +250,10 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - name: Compare the exit code and both streams of the two binaries with the range's texts
-        env:
-          LOADS: ${{ matrix.loads }}
+      - name: Compare the exit code and both streams of the two binaries with the refusal
         run: |
           node --input-type=module -e '
-          import { deepStrictEqual, match } from "node:assert";
+          import { deepStrictEqual } from "node:assert";
           import { spawnSync } from "node:child_process";
           import { mkdtempSync, writeFileSync } from "node:fs";
           import { tmpdir } from "node:os";
@@ -310,28 +271,16 @@ jobs:
             console.log(`${pkg} ${args.join(" ")}\n${JSON.stringify(result, null, 2)}`);
             return result;
           };
-          const need = "Harpoc needs Node.js 22.19 or later on the 22 line, or 24 or later; it";
+          const need = "Error: Harpoc needs Node.js 24.19 or later on the 24 line, or 26.15.1 or later, with OpenSSL 3.5 or later; this is";
           const refused = {
             code: 1,
             stdout: "",
-            stderr: `Error: ${need} does not load on ${process.version}\n`,
+            stderr: `${need} ${process.version} with OpenSSL ${process.versions.openssl}\n`,
           };
-          const warning = `Warning: ${need} runs on ${process.version} unsupported\n`;
-          const locked = "Error: Vault is locked. Run `harpoc unlock` first.\n";
           const cli = run("cli", "--version");
           const mcp = run("mcp-server", "--vault-dir", dir);
           const bridge = run("mcp-server", "--url", "http://127.0.0.1:1", "--token-file", token);
-          if (process.env.LOADS === "true") {
-            deepStrictEqual(cli, { code: 0, stdout: cli.stdout, stderr: warning });
-            match(cli.stdout, /^\d+\.\d+\.\d+\+\S+\n$/);
-            deepStrictEqual(mcp, { code: 1, stdout: "", stderr: warning + locked });
-          } else {
-            deepStrictEqual(cli, refused);
-            deepStrictEqual(mcp, refused);
-          }
-          deepStrictEqual(bridge, {
-            code: 0,
-            stdout: "",
-            stderr: `${warning}Harpoc MCP bridge \u2192 http://127.0.0.1:1 (stdio)\n`,
-          });
+          deepStrictEqual(cli, refused);
+          deepStrictEqual(mcp, refused);
+          deepStrictEqual(bridge, refused);
           '

@@ -15,7 +15,6 @@ import {
 import type { EngineDouble } from "./__fixtures__/engine-double.js";
 import { PROXY_CLIENT_TIMEOUT_MS, UNDICI_TICK_MS, inTime } from "./__fixtures__/proxy-client.js";
 import {
-  CAN_SET_DEFAULT_CA,
   holdResponse,
   startUpstream,
   trustFixtureCaByDefault,
@@ -213,40 +212,37 @@ describe("a brokered body the upstream cuts after its head", () => {
   );
 });
 
-describe.skipIf(!CAN_SET_DEFAULT_CA)(
-  "a pass-through body the upstream cuts after its head (the fixture CA trusted by default)",
-  () => {
-    let restore: () => void;
+describe("a pass-through body the upstream cuts after its head (the fixture CA trusted by default)", () => {
+  let restore: () => void;
 
-    beforeAll(() => {
-      restore = trustFixtureCaByDefault();
-    });
+  beforeAll(() => {
+    restore = trustFixtureCaByDefault();
+  });
 
-    afterAll(() => {
-      restore();
-    });
+  afterAll(() => {
+    restore();
+  });
 
-    it("onError hears of it once, naming the request and no handle; no lease, and the cut adds no row to the succeeded proxy.pass row written before it", async () => {
-      const upstreamSide = holdResponse(upstream, TEXT_PLAIN, () => FIRST_CHUNK);
+  it("onError hears of it once, naming the request and no handle; no lease, and the cut adds no row to the succeeded proxy.pass row written before it", async () => {
+    const upstreamSide = holdResponse(upstream, TEXT_PLAIN, () => FIRST_CHUNK);
 
-      const reply = await streamThroughProxy(PASS_THROUGH, () => upstreamSide.cut());
-      await proxy.close();
+    const reply = await streamThroughProxy(PASS_THROUGH, () => upstreamSide.cut());
+    await proxy.close();
 
-      expect(reply.status).toBe(200);
-      expect(reply.body).toBe(FIRST_CHUNK);
-      expect(reply.complete).toBe(false);
-      expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
-      expect(reportedAs()).toEqual([[ErrorCode.PROXY_UPSTREAM_FAILED, 502]]);
-      expect(named).toEqual([
-        { operation: `GET ${upstream.origin}`, principal: "agent-a", tokenless: false },
-      ]);
-      expect(double.auditProxyPass.mock.calls).toEqual([
-        [expect.objectContaining({ principal_id: "agent-a" }), `GET ${upstream.origin}`, undefined],
-      ]);
-      expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
-    });
-  },
-);
+    expect(reply.status).toBe(200);
+    expect(reply.body).toBe(FIRST_CHUNK);
+    expect(reply.complete).toBe(false);
+    expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
+    expect(reportedAs()).toEqual([[ErrorCode.PROXY_UPSTREAM_FAILED, 502]]);
+    expect(named).toEqual([
+      { operation: `GET ${upstream.origin}`, principal: "agent-a", tokenless: false },
+    ]);
+    expect(double.auditProxyPass.mock.calls).toEqual([
+      [expect.objectContaining({ principal_id: "agent-a" }), `GET ${upstream.origin}`, undefined],
+    ]);
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+  });
+});
 
 describe("a body the upstream does not cut keeps today's outcome", () => {
   it("the client hangs up mid-body: the lease completes { status: 200, sanitized: false }, onError is not called", async () => {

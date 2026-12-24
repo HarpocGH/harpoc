@@ -25,11 +25,7 @@ import { onPlatform } from "./__fixtures__/platform.js";
 import { proxyRequest } from "./__fixtures__/proxy-client.js";
 import type { ProxyReply } from "./__fixtures__/proxy-client.js";
 import { exchangeInTunnel, openTunnel } from "./__fixtures__/tunnel-client.js";
-import {
-  CAN_SET_DEFAULT_CA,
-  startUpstream,
-  trustFixtureCaByDefault,
-} from "./__fixtures__/upstream-server.js";
+import { startUpstream, trustFixtureCaByDefault } from "./__fixtures__/upstream-server.js";
 import type { UpstreamFixture } from "./__fixtures__/upstream-server.js";
 
 const HOSTS = ["127.0.0.1"];
@@ -775,66 +771,63 @@ describe.skipIf(process.platform === "win32")("on Unix sockets (POSIX)", () => {
 
 // A misrouted own request is a pass-through to the TLS upstream fixture, which
 // a pass-through reaches only with the fixture CA in the default store.
-describe.skipIf(!CAN_SET_DEFAULT_CA)(
-  "misrouted, an own request's line is an upstream request",
-  () => {
-    let restore: () => void;
+describe("misrouted, an own request's line is an upstream request", () => {
+  let restore: () => void;
 
-    beforeAll(() => {
-      restore = trustFixtureCaByDefault();
+  beforeAll(() => {
+    restore = trustFixtureCaByDefault();
+  });
+
+  afterAll(() => {
+    restore();
+  });
+
+  beforeEach(async () => {
+    await startProxy();
+  });
+
+  /** It went upstream as the client wrote it: no own answer, no lease, no credential, one pass row. */
+  function expectUpstream(line: string): void {
+    expect(upstream.seen).toHaveLength(1);
+    expect(upstream.seen[0]?.url).toBe(line);
+    expect(upstream.seen[0]?.headers.authorization).toBeUndefined();
+    expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
+    expect(double.keptResponseHeaders).toHaveBeenCalledTimes(0);
+    expect(double.checkForProxy).toHaveBeenCalledTimes(0);
+    expect(double.auditProxyPass).toHaveBeenCalledTimes(1);
+  }
+
+  it.each(REQUESTS)("%s behind a host prefix goes upstream", async (_title, line) => {
+    const reply = await own(`/127.0.0.1:${upstream.port}${line}`);
+
+    expect(reply.status).toBe(200);
+    expect(reply.body).toBe("ok");
+    expectUpstream(line);
+  });
+
+  it.each(REQUESTS)("%s in absolute form goes upstream", async (_title, line) => {
+    const reply = await own(`http://127.0.0.1:${upstream.port}${line}`);
+
+    expect(reply.status).toBe(200);
+    expect(reply.body).toBe("ok");
+    expectUpstream(line);
+  });
+
+  it.each(REQUESTS)("%s inside an intercepted tunnel goes upstream", async (_title, line) => {
+    const authority = `127.0.0.1:${upstream.port}`;
+    const tunnel = await openTunnel({
+      port,
+      authority,
+      fields: [`Proxy-Authorization: Bearer ${TOKENS.use}`],
+      ca: CA.rootPem,
     });
 
-    afterAll(() => {
-      restore();
-    });
+    const answer = await exchangeInTunnel(
+      tunnel.socket as NonNullable<typeof tunnel.socket>,
+      `GET ${line} HTTP/1.1\r\nHost: ${authority}\r\nConnection: close\r\n\r\n`,
+    );
 
-    beforeEach(async () => {
-      await startProxy();
-    });
-
-    /** It went upstream as the client wrote it: no own answer, no lease, no credential, one pass row. */
-    function expectUpstream(line: string): void {
-      expect(upstream.seen).toHaveLength(1);
-      expect(upstream.seen[0]?.url).toBe(line);
-      expect(upstream.seen[0]?.headers.authorization).toBeUndefined();
-      expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
-      expect(double.keptResponseHeaders).toHaveBeenCalledTimes(0);
-      expect(double.checkForProxy).toHaveBeenCalledTimes(0);
-      expect(double.auditProxyPass).toHaveBeenCalledTimes(1);
-    }
-
-    it.each(REQUESTS)("%s behind a host prefix goes upstream", async (_title, line) => {
-      const reply = await own(`/127.0.0.1:${upstream.port}${line}`);
-
-      expect(reply.status).toBe(200);
-      expect(reply.body).toBe("ok");
-      expectUpstream(line);
-    });
-
-    it.each(REQUESTS)("%s in absolute form goes upstream", async (_title, line) => {
-      const reply = await own(`http://127.0.0.1:${upstream.port}${line}`);
-
-      expect(reply.status).toBe(200);
-      expect(reply.body).toBe("ok");
-      expectUpstream(line);
-    });
-
-    it.each(REQUESTS)("%s inside an intercepted tunnel goes upstream", async (_title, line) => {
-      const authority = `127.0.0.1:${upstream.port}`;
-      const tunnel = await openTunnel({
-        port,
-        authority,
-        fields: [`Proxy-Authorization: Bearer ${TOKENS.use}`],
-        ca: CA.rootPem,
-      });
-
-      const answer = await exchangeInTunnel(
-        tunnel.socket as NonNullable<typeof tunnel.socket>,
-        `GET ${line} HTTP/1.1\r\nHost: ${authority}\r\nConnection: close\r\n\r\n`,
-      );
-
-      expect(answer.startsWith("HTTP/1.1 200 ")).toBe(true);
-      expectUpstream(line);
-    });
-  },
-);
+    expect(answer.startsWith("HTTP/1.1 200 ")).toBe(true);
+    expectUpstream(line);
+  });
+});

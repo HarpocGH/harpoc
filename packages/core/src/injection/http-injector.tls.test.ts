@@ -140,80 +140,74 @@ describe("HTTP private-CA pin (http.ca_pem)", () => {
     });
   });
 
-  describe.skipIf(typeof tls.setDefaultCACertificates !== "function")(
-    "the pin replaces the default store: a second CA the store trusts is refused (tls.setDefaultCACertificates needs Node >= 22.19 / 24.5)",
-    () => {
-      let serverB: Server;
-      let saved: string[];
+  describe("the pin replaces the default store: a second CA the store trusts is refused", () => {
+    let serverB: Server;
+    let saved: string[];
 
-      beforeAll(async () => {
-        saved = tls.getCACertificates("default");
-        tls.setDefaultCACertificates([...saved, SECOND_CA_CERT_PEM]);
-        serverB = createServer(
-          { cert: SECOND_CA_CERT_PEM, key: SECOND_CA_KEY_PEM },
-          (_req, res) => {
-            res.setHeader("content-type", "application/json");
-            res.end('{"ok":true}');
-          },
-        );
-        await new Promise<void>((resolve) => serverB.listen(0, "127.0.0.1", resolve));
-        baseB = `https://fixture.example.com:${(serverB.address() as AddressInfo).port}`;
+    beforeAll(async () => {
+      saved = tls.getCACertificates("default");
+      tls.setDefaultCACertificates([...saved, SECOND_CA_CERT_PEM]);
+      serverB = createServer({ cert: SECOND_CA_CERT_PEM, key: SECOND_CA_KEY_PEM }, (_req, res) => {
+        res.setHeader("content-type", "application/json");
+        res.end('{"ok":true}');
       });
+      await new Promise<void>((resolve) => serverB.listen(0, "127.0.0.1", resolve));
+      baseB = `https://fixture.example.com:${(serverB.address() as AddressInfo).port}`;
+    });
 
-      afterAll(async () => {
-        tls.setDefaultCACertificates(saved);
-        await new Promise<void>((resolve) => serverB.close(() => resolve()));
-      });
+    afterAll(async () => {
+      tls.setDefaultCACertificates(saved);
+      await new Promise<void>((resolve) => serverB.close(() => resolve()));
+    });
 
-      const toB = (caPem?: string) => ({
-        method: "GET" as const,
-        url: `${baseB}/`,
-        urlAllowlist: [`${baseB}/*`],
-        ...(caPem === undefined ? {} : { caPem }),
-      });
+    const toB = (caPem?: string) => ({
+      method: "GET" as const,
+      url: `${baseB}/`,
+      urlAllowlist: [`${baseB}/*`],
+      ...(caPem === undefined ? {} : { caPem }),
+    });
 
-      it("control: unpinned, the second CA's server is trusted through the default store and answers 200", async () => {
-        const result = await injector.executeWithSecret(
-          toB(),
-          SECRET,
-          { type: "bearer" },
-          "same-origin",
-          "sid-1",
-        );
-        expect(result).toMatchObject({ type: "http", status: 200 });
-      });
+    it("control: unpinned, the second CA's server is trusted through the default store and answers 200", async () => {
+      const result = await injector.executeWithSecret(
+        toB(),
+        SECRET,
+        { type: "bearer" },
+        "same-origin",
+        "sid-1",
+      );
+      expect(result).toMatchObject({ type: "http", status: 200 });
+    });
 
-      it("pinned to the fixture CA, the second CA's server is refused TLS_ERROR", async () => {
-        const result = await injector.executeWithSecret(
-          toB(CERT_PEM),
-          SECRET,
-          { type: "bearer" },
-          "same-origin",
-          "sid-1",
-        );
-        expect(result).toEqual({ type: "http", status: null, error: ErrorCode.TLS_ERROR });
-        expect(lastRow()).toMatchObject({
-          context: "http",
-          error: ErrorCode.TLS_ERROR,
-          ca_pinned: true,
-        });
+    it("pinned to the fixture CA, the second CA's server is refused TLS_ERROR", async () => {
+      const result = await injector.executeWithSecret(
+        toB(CERT_PEM),
+        SECRET,
+        { type: "bearer" },
+        "same-origin",
+        "sid-1",
+      );
+      expect(result).toEqual({ type: "http", status: null, error: ErrorCode.TLS_ERROR });
+      expect(lastRow()).toMatchObject({
+        context: "http",
+        error: ErrorCode.TLS_ERROR,
+        ca_pinned: true,
       });
+    });
 
-      it("pinned to the fixture CA, a redirect hop to the second CA's server is refused TLS_ERROR", async () => {
-        const result = await injector.executeWithSecret(
-          { ...request("/to-b", CERT_PEM), urlAllowlist: [`${base}/*`, `${baseB}/*`] },
-          SECRET,
-          { type: "bearer" },
-          "same-origin",
-          "sid-1",
-        );
-        expect(result).toEqual({ type: "http", status: null, error: ErrorCode.TLS_ERROR });
-        expect(lastRow()).toMatchObject({
-          context: "http",
-          error: ErrorCode.TLS_ERROR,
-          ca_pinned: true,
-        });
+    it("pinned to the fixture CA, a redirect hop to the second CA's server is refused TLS_ERROR", async () => {
+      const result = await injector.executeWithSecret(
+        { ...request("/to-b", CERT_PEM), urlAllowlist: [`${base}/*`, `${baseB}/*`] },
+        SECRET,
+        { type: "bearer" },
+        "same-origin",
+        "sid-1",
+      );
+      expect(result).toEqual({ type: "http", status: null, error: ErrorCode.TLS_ERROR });
+      expect(lastRow()).toMatchObject({
+        context: "http",
+        error: ErrorCode.TLS_ERROR,
+        ca_pinned: true,
       });
-    },
-  );
+    });
+  });
 });

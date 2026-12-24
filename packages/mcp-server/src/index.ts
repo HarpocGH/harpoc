@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { inNodeRange, loadRefusal } from "./node-range.js";
+import { nodeRefusal } from "./node-range.js";
 
 // The `harpoc-mcp` binary only; the library entry is `lib.ts`. This file and
 // `node-range.ts` are read before anything can be refused, so both keep to
@@ -11,6 +11,11 @@ const isDirectRun =
     script.endsWith("\\mcp-server\\dist\\index.js") ||
     script.endsWith("harpoc-mcp"));
 if (isDirectRun) {
+  const refusal = nodeRefusal(process.versions.node, process.versions.openssl);
+  if (refusal !== null) {
+    process.stderr.write(refusal);
+    process.exit(1);
+  }
   const lastResort = (): void => {
     process.stderr.write("Fatal: the process failed unexpectedly\n");
     process.exit(1);
@@ -30,11 +35,7 @@ if (isDirectRun) {
       run();
     },
     () => {
-      process.stderr.write(
-        inNodeRange(process.versions.node)
-          ? "Fatal: the program could not be loaded\n"
-          : loadRefusal(process.version),
-      );
+      process.stderr.write("Fatal: the program could not be loaded\n");
       process.exit(1);
     },
   );

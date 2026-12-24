@@ -30,11 +30,7 @@ import {
   refusedHeldOpen,
   refusedSides,
 } from "./__fixtures__/tunnel-client.js";
-import {
-  CAN_SET_DEFAULT_CA,
-  startUpstream,
-  trustFixtureCaByDefault,
-} from "./__fixtures__/upstream-server.js";
+import { startUpstream, trustFixtureCaByDefault } from "./__fixtures__/upstream-server.js";
 import type { UpstreamFixture } from "./__fixtures__/upstream-server.js";
 import { expectAbsent } from "@harpoc/test-utils";
 
@@ -498,51 +494,48 @@ describe("CONNECT — the tunnel", () => {
     ]);
   });
 
-  describe.skipIf(!CAN_SET_DEFAULT_CA)(
-    "pass-through inside the tunnel (the fixture CA trusted by default)",
-    () => {
-      let restore: () => void;
+  describe("pass-through inside the tunnel (the fixture CA trusted by default)", () => {
+    let restore: () => void;
 
-      beforeAll(() => {
-        restore = trustFixtureCaByDefault();
+    beforeAll(() => {
+      restore = trustFixtureCaByDefault();
+    });
+
+    afterAll(() => {
+      restore();
+    });
+
+    it("no placeholder: one proxy.pass row naming the tunnel's origin before the upstream records the request, no lease; a Proxy-Authorization sent inside the tunnel never goes upstream", async () => {
+      const seenAtRow: number[] = [];
+      double.auditProxyPass.mockImplementation(() => {
+        seenAtRow.push(upstream.seen.length);
       });
 
-      afterAll(() => {
-        restore();
-      });
+      const answer = await exchangeInTunnel(
+        await tunnelToUpstream(),
+        `GET /plain?q=1 HTTP/1.1\r\nHost: 127.0.0.1:${upstream.port}\r\nProxy-Authorization: Bearer ${TOKENS.use}\r\nX-Kept: 1\r\nConnection: close\r\n\r\n`,
+      );
 
-      it("no placeholder: one proxy.pass row naming the tunnel's origin before the upstream records the request, no lease; a Proxy-Authorization sent inside the tunnel never goes upstream", async () => {
-        const seenAtRow: number[] = [];
-        double.auditProxyPass.mockImplementation(() => {
-          seenAtRow.push(upstream.seen.length);
-        });
-
-        const answer = await exchangeInTunnel(
-          await tunnelToUpstream(),
-          `GET /plain?q=1 HTTP/1.1\r\nHost: 127.0.0.1:${upstream.port}\r\nProxy-Authorization: Bearer ${TOKENS.use}\r\nX-Kept: 1\r\nConnection: close\r\n\r\n`,
-        );
-
-        expect(answer.startsWith("HTTP/1.1 200 ")).toBe(true);
-        expect(upstream.seen[0]?.headers["proxy-authorization"]).toBeUndefined();
-        expect(upstream.seen[0]?.headers["x-kept"]).toBe("1");
-        expect(double.auditProxyPass.mock.calls).toEqual([
-          [
-            {
-              principal_type: "agent",
-              principal_id: "agent-a",
-              interface: "proxy",
-              remote_address: "127.0.0.1",
-            },
-            `GET ${upstream.origin}`,
-            undefined,
-          ],
-        ]);
-        expect(seenAtRow).toEqual([0]);
-        expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
-        expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
-      });
-    },
-  );
+      expect(answer.startsWith("HTTP/1.1 200 ")).toBe(true);
+      expect(upstream.seen[0]?.headers["proxy-authorization"]).toBeUndefined();
+      expect(upstream.seen[0]?.headers["x-kept"]).toBe("1");
+      expect(double.auditProxyPass.mock.calls).toEqual([
+        [
+          {
+            principal_type: "agent",
+            principal_id: "agent-a",
+            interface: "proxy",
+            remote_address: "127.0.0.1",
+          },
+          `GET ${upstream.origin}`,
+          undefined,
+        ],
+      ]);
+      expect(seenAtRow).toEqual([0]);
+      expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+      expect(double.resolveForProxy).toHaveBeenCalledTimes(0);
+    });
+  });
 });
 
 describe("CONNECT — refusals before the 200, each closing the connection, none reaching the engine's resolve", () => {
