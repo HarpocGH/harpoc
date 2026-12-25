@@ -6,7 +6,7 @@ export default defineConfig({
     name: "cert-manager",
     coverage: {
       provider: "v8",
-      include: ["src/**"],
+      include: ["src/**/*.ts"],
       exclude: ["src/**/*.test.ts"],
       reporter: ["text-summary"],
     },

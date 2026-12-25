@@ -1,10 +1,12 @@
 name: Release
 # A `v*` tag publishes the GitHub release for the commit it points at. The job
 # refuses a tag without a versioned notes file and a tag whose commit ci.yml has
-# not already proven green (its eight-leg matrix is the gate; nothing is re-run
-# here on a stock runner that lacks the Linux keystore, userns and bubblewrap
-# setup ci.yml performs), builds the tagged tree once, and publishes the notes
-# file as the release body.
+# not already proven green (its jobs are the gate, and for a commit that changes
+# release notes alone the green run can be one whose suites the notes-only path
+# skipped on the green run of the ref's earlier head; nothing is re-run here on
+# a stock runner that lacks the Linux keystore, userns and bubblewrap setup
+# ci.yml performs), builds the tagged tree once, and publishes the notes file as
+# the release body.
 on:
   push:
     tags: ["v*"]

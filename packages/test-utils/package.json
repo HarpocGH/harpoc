@@ -15,7 +15,9 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./dead-port": "./src/dead-port.ts",
+    "./wide-lane": "./src/wide-lane.ts"
   },
   "dependencies": {
     "@harpoc/shared": "workspace:*",

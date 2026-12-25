@@ -57,7 +57,7 @@ pnpm test
 - Mock Argon2 in unit tests for performance (see existing test suites for examples)
 - Run all tests: `pnpm test`
 - Cross-package test helpers — `expectVaultError`, `expectAbsent` and the `scaffold.test.ts` helpers —
-  come from `@harpoc/test-utils`, a private source-only package (`exports: "./src/index.ts"`, no build)
+  come from `@harpoc/test-utils`, a private source-only package (its `exports` name files of `src/`, no build)
   that every package with a test suite except `@harpoc/shared` lists under `devDependencies`, never
   `dependencies`
 - A test that asserts a fixture credential is absent calls `expectAbsent(text, SECRET)` from

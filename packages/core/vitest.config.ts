@@ -1,12 +1,36 @@
-import { defineConfig } from "vitest/config";
+import { availableParallelism, totalmem } from "node:os";
+import { configDefaults, defineConfig } from "vitest/config";
+
+// These files run the real Argon2id, 2 GiB a derivation under the RFC 9106
+// profile, and their lane is capped because at the default worker count the
+// 7 GB macOS runners swap and marginal suites blow even the 30 s ceiling; two
+// workers there still lost a single deriveKey to >30 s (run 31592644014).
+const ARGON2_FILES = [
+  "src/crypto/argon2.params.test.ts",
+  "src/crypto/argon2.test.ts",
+  "src/crypto/key-hierarchy.test.ts",
+  "src/secrets/secret-manager.test.ts",
+  "src/secrets/secret-manager.toctou.test.ts",
+  "src/secrets/secret-manager.wipe.test.ts",
+];
+
+const GIB = 2 ** 30;
+// From 30 GiB the six Argon2 workers are dealt across the three capped
+// packages, one of them to core.
+const ARGON2_LANE_WORKERS = { large: 1, standard: 2, small: 1 };
+const argon2LaneWorkers =
+  totalmem() >= 30 * GIB
+    ? ARGON2_LANE_WORKERS.large
+    : totalmem() >= 12 * GIB
+      ? ARGON2_LANE_WORKERS.standard
+      : ARGON2_LANE_WORKERS.small;
 
 export default defineConfig({
   tsconfig: "tsconfig.typecheck.json",
   test: {
-    name: "core",
     coverage: {
       provider: "v8",
-      include: ["src/**"],
+      include: ["src/**/*.ts", "src/**/*.mjs"],
       exclude: ["src/**/*.test.ts"],
       reporter: ["text-summary"],
     },
@@ -14,18 +38,38 @@ export default defineConfig({
     // Engine-building beforeEach fixtures sporadically blow the 10 s vitest
     // default on loaded CI runners — same ceiling as the tests themselves.
     hookTimeout: 30_000,
-    // A dozen suites call initVault/unlock/changePassword with the real
-    // Argon2id (2 GiB per derivation under the RFC 9106 profile); at the
-    // default worker count the 7 GB macOS runners swap and marginal suites
-    // blow even the 30 s ceiling. Two workers (4 GiB peak) still sat at the
-    // paging edge there — run 31592644014 lost a single deriveKey to >30 s —
-    // so darwin gets one. The 16 GB ubuntu/windows runners keep two.
-    maxWorkers: process.platform === "darwin" ? 1 : 2,
     env: {
       // Keystore session wrapping stays off in tests: on Windows every engine
       // session write/read would otherwise spawn a PowerShell DPAPI helper.
       // The protector suites opt back in with explicit instances.
       HARPOC_SESSION_KEYSTORE: "off",
     },
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: "core-wide",
+          exclude: [...configDefaults.exclude, ...ARGON2_FILES],
+          setupFiles: ["src/__fixtures__/wide-lane.ts"],
+          // At vitest's default, 23 workers on a 24-thread Windows host, the
+          // row "tags: followed into the fetched history" of
+          // git-injector.fetch.test.ts printed 29.8 s, hooks included, against
+          // its limit of 30 s. Vitest takes a number as it stands, so the
+          // minimum keeps the CI runners, 3 and 4 processors, on the default
+          // they have.
+          maxWorkers: Math.min(12, Math.max(availableParallelism() - 1, 1)),
+          sequence: { groupOrder: 0 },
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "core-argon2",
+          include: ARGON2_FILES,
+          maxWorkers: argon2LaneWorkers,
+          sequence: { groupOrder: 1 },
+        },
+      },
+    ],
   },
 });

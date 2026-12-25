@@ -1,8 +1,44 @@
-import { defineConfig } from "vitest/config";
+import { totalmem } from "node:os";
+import { configDefaults, defineConfig } from "vitest/config";
+
+// These files derive nothing. Every other file is capped, a new one until it is
+// listed here: the real Argon2id takes 2 GiB a derivation under the RFC 9106
+// profile, unbounded parallel files exhaust the host's memory, and two workers
+// still lost two hooks to the 30 s limit on the 7 GB macOS runners (run
+// 31592644014).
+const WIDE_FILES = [
+  "src/build-stamp.test.ts",
+  "src/cli-version.test.ts",
+  "src/deploy-scripts.test.ts",
+  "src/deploy-unit.test.ts",
+  "src/helpers/built-tree.test.ts",
+  "src/helpers/git-smart-http-plain.test.ts",
+  "src/helpers/git-smart-http.test.ts",
+  "src/helpers/platform-tiers.test.ts",
+  "src/helpers/readme-block.test.ts",
+  "src/helpers/wide-lane.test.ts",
+  "src/mcp-port-refusal.test.ts",
+  "src/monorepo-structure.test.ts",
+  "src/notes-only.test.ts",
+  "src/peer-uid.test.ts",
+  "src/scaffold.test.ts",
+  "src/spawn-other-account.test.ts",
+  "src/win32-runtime-imports.test.ts",
+];
+
+const GIB = 2 ** 30;
+// From 30 GiB the six Argon2 workers are dealt across the three capped
+// packages, three of them to integration.
+const ARGON2_LANE_WORKERS = { large: 3, standard: 2, small: 1 };
+const argon2LaneWorkers =
+  totalmem() >= 30 * GIB
+    ? ARGON2_LANE_WORKERS.large
+    : totalmem() >= 12 * GIB
+      ? ARGON2_LANE_WORKERS.standard
+      : ARGON2_LANE_WORKERS.small;
 
 export default defineConfig({
   test: {
-    name: "integration",
     coverage: {
       provider: "v8",
       include: ["src/**"],
@@ -15,16 +51,30 @@ export default defineConfig({
     // 34128203607 timed one out at 30 s under a load spike while
     // the sibling Windows leg ran the whole file in 3.5 s.
     hookTimeout: 60_000,
-    // Integration runs the real Argon2id (2 GiB per derivation under the
-    // RFC 9106 high-security profile); unbounded parallel files exhaust host
-    // memory. Two workers (4 GiB peak) still sat at the paging edge on the
-    // 7 GB macOS runners (run 31592644014: two 30 s hook timeouts), so darwin
-    // gets one. The 16 GB ubuntu/windows runners keep two.
-    maxWorkers: process.platform === "darwin" ? 1 : 2,
     env: {
       // Keystore session wrapping off in tests — the DPAPI path is exercised
       // explicitly by the Windows-gated session-sharing test.
       HARPOC_SESSION_KEYSTORE: "off",
     },
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: "integration-wide",
+          include: WIDE_FILES,
+          setupFiles: ["src/helpers/wide-lane.ts"],
+          sequence: { groupOrder: 0 },
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "integration-argon2",
+          exclude: [...configDefaults.exclude, ...WIDE_FILES],
+          maxWorkers: argon2LaneWorkers,
+          sequence: { groupOrder: 1 },
+        },
+      },
+    ],
   },
 });

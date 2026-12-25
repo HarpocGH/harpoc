@@ -1,11 +1,12 @@
 import * as dns from "node:dns";
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, globSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { builtinModules } from "node:module";
-import { basename, dirname, resolve, sep } from "node:path";
+import { basename, dirname, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { getSystemErrorMap } from "node:util";
 import { minVersion, satisfies, subset } from "semver";
 import { beforeAll, describe, expect, it } from "vitest";
+import { configDefaults } from "vitest/config";
 import { ERRNO_CODES } from "@harpoc/shared";
 import { describeBuildOutput, getPkgRoot } from "@harpoc/test-utils";
 
@@ -247,6 +248,7 @@ const CREDENTIAL_NEEDLE_NAMES = [
   "NEEDLE",
   "NON_ASCII_CREDENTIAL_PREFIX",
   "NON_ASCII_ESCAPE_FRAGMENT",
+  "NOTES_ONLY_TOKEN",
   "NO_USE_TOKEN",
   "OAUTH_CLIENT_SECRET",
   "OAUTH_TOKEN",
@@ -483,6 +485,171 @@ describe("ci.yml's triggers", () => {
       "  pull_request:",
       "    branches: [main]",
       "  workflow_dispatch:",
+    ]);
+  });
+});
+
+describe("ci.yml's static job", () => {
+  it("runs typecheck, lint and the format check behind a build, on Node 24 and 26", () => {
+    const lines = ciJobLines("static");
+    expect(lines).toContain("    runs-on: ubuntu-latest");
+    expect(inlineList(lines, "node-version")).toEqual(["24", "26"]);
+    expect(jobStepLines(lines)).toEqual([
+      "      - uses: actions/checkout",
+      "      - uses: pnpm/action-setup",
+      "      - uses: actions/setup-node",
+      "        with:",
+      "          node-version: ${{ matrix.node-version }}",
+      "          check-latest: true",
+      "          cache: pnpm",
+      "      - run: pnpm install",
+      "      - run: pnpm build",
+      "      - run: pnpm typecheck",
+      "      - run: pnpm lint",
+      "      - run: pnpm format:check",
+    ]);
+  });
+
+  it("build-and-test builds, and ends on the format check", () => {
+    const lines = ciJobLines("build-and-test");
+    expect(lines.filter((line) => line.startsWith("      - run: "))).toEqual([
+      "      - run: pnpm install",
+      "      - run: pnpm build",
+      "      - run: pnpm format:check",
+    ]);
+    expect(lines.filter((line) => /pnpm (?:typecheck|lint)\b/.test(line))).toEqual([]);
+    expect(lines.at(-1)).toBe("      - run: pnpm format:check");
+  });
+
+  it("build-and-test's three test steps have these lines and no other, comments aside, and below-floor's last step gains no line", () => {
+    const steps = (job: string): string[] =>
+      jobStepLines(ciJobLines(job))
+        .join("\n")
+        .trimEnd()
+        .split(/\n(?= {6}- )/);
+    const tests = steps("build-and-test")
+      .map((step) => step.split("\n").filter((line) => !/^\s*#/.test(line)))
+      .filter((step) => step.some((line) => /\bpnpm test\b/.test(line)));
+    expect(tests).toEqual([
+      [
+        "      - name: Test (Windows, native OpenSSH client required for the ssh-live tier)",
+        "        if: runner.os == 'Windows'",
+        "        env:",
+        "          HARPOC_REQUIRE_PLATFORM_TESTS: ssh-live,job-wrapper",
+        "          HARPOC_SERIES_FILE: ${{ runner.temp }}/harpoc-series.md",
+        "        run: pnpm test",
+      ],
+      [
+        "      - name: Test (macOS, keychain + sandbox-exec tiers required)",
+        "        if: runner.os == 'macOS'",
+        "        env:",
+        "          HARPOC_REQUIRE_PLATFORM_TESTS: keychain,isolation,fs-isolation,ssh-live,system-localhost",
+        "        run: pnpm test --concurrency=1",
+      ],
+      [
+        "      - name: Test (Linux, D-Bus session with unlocked keyring - required Secret Service/keyring/isolation/fs-isolation)",
+        "        if: runner.os == 'Linux'",
+        "        env:",
+        "          HARPOC_REQUIRE_PLATFORM_TESTS: secret-service,keyring,isolation,fs-isolation,ssh-live,two-uid,systemd-creds,system-localhost",
+        '          HARPOC_RUN_README_UNLOCK_KEY_BLOCK: "1"',
+        "        run: dbus-run-session -- sh -c 'echo harpoc-ci | gnome-keyring-daemon --unlock; keyctl link @u @s || true; pnpm test'",
+      ],
+    ]);
+    const last = steps("below-floor").at(-1)?.split("\n") ?? [];
+    expect(last.filter((line) => !line.startsWith("          "))).toEqual([
+      "      - name: Compare the exit code and both streams of the two binaries with the refusal",
+      "        run: |",
+    ]);
+    expect(last).toHaveLength(34);
+  });
+});
+
+const RELEASE_NOTES_DIR = /\.github\W+releases/;
+
+describe("ci.yml's notes-only path", () => {
+  it.each(["build-and-test", "below-floor"])(
+    "%s needs the deciding job and runs unless it answered skip",
+    (job) => {
+      const lines = ciJobLines(job);
+      expect(lines).toContain("    needs: scope");
+      expect(lines.filter((line) => /^ {4}if:/.test(line))).toEqual([
+        "    if: needs.scope.outputs.suites != 'skip'",
+      ]);
+    },
+  );
+
+  it("ci.yml has these top-level and job-level lines and no other, and no line names continue-on-error", () => {
+    const ci = workflowText("ci.yml");
+    const lines = ci.split(/\r?\n/);
+    expect(lines.filter((line) => line.includes("continue-on-error"))).toEqual([]);
+    expect(lines.filter((line) => /^[^\s#]/.test(line))).toEqual([
+      "name: CI",
+      "on:",
+      "permissions:",
+      "jobs:",
+    ]);
+    expect(yamlBlock(ci, "jobs").filter((line) => /^ {2,4}\S/.test(line))).toEqual([
+      "  scope:",
+      "    name: scope (a push of release notes alone runs no suite)",
+      "    runs-on: ubuntu-latest",
+      "    timeout-minutes: 10",
+      "    permissions:",
+      "    outputs:",
+      "    steps:",
+      "  static:",
+      "    name: static (${{ matrix.node-version }})",
+      "    runs-on: ubuntu-latest",
+      "    strategy:",
+      "    steps:",
+      "  build-and-test:",
+      "    needs: scope",
+      "    if: needs.scope.outputs.suites != 'skip'",
+      "    name: build-and-test (${{ matrix.os }}, ${{ matrix.node-version }})",
+      "    runs-on: ${{ matrix.os }}",
+      "    strategy:",
+      "    steps:",
+      "  below-floor:",
+      "    needs: scope",
+      "    if: needs.scope.outputs.suites != 'skip'",
+      "    runs-on: ubuntu-latest",
+      "    strategy:",
+      "    steps:",
+    ]);
+  });
+
+  it("the deciding job hands on the script's one output, and it alone may read runs", () => {
+    const lines = ciJobLines("scope");
+    expect(
+      lines.slice(lines.indexOf("    permissions:") + 1, lines.indexOf("    outputs:")),
+    ).toEqual(["      contents: read", "      actions: read"]);
+    expect(lines).toContain("      suites: ${{ steps.decide.outputs.suites }}");
+    expect(jobStepLines(lines)).toEqual([
+      "      - uses: actions/checkout",
+      "      - uses: actions/setup-node",
+      "        with:",
+      "          node-version: 24",
+      "      - name: Decide whether this push runs the suites",
+      "        id: decide",
+      "        env:",
+      "          GITHUB_TOKEN: ${{ github.token }}",
+      "        run: node .github/scripts/notes-only.mjs",
+    ]);
+    expect(yamlBlock(workflowText("ci.yml"), "permissions")).toEqual(["  contents: read"]);
+  });
+
+  it("no source, script, workflow or deploy file names the release notes' folder, whole or in adjacent pieces, but release.yml, the deciding script and its rows", () => {
+    const naming = [
+      ...WORKSPACE.flatMap((pkg) => [`packages/${pkg}/src`, `packages/${pkg}/scripts`]),
+      ".github/scripts",
+      ".github/workflows",
+      "deploy",
+    ]
+      .flatMap(filesUnder)
+      .filter((path) => RELEASE_NOTES_DIR.test(readFileSync(resolve(monorepoRoot, path), "utf8")));
+    expect(naming.sort()).toEqual([
+      ".github/scripts/notes-only.mjs",
+      ".github/workflows/release.yml",
+      "packages/integration/src/notes-only.test.ts",
     ]);
   });
 });
@@ -734,8 +901,185 @@ describe("vitest and vite transform each package's tests under its tsconfig.type
   });
 });
 
+const LANES = [
+  { pkg: "core", list: "ARGON2_FILES", setup: "src/__fixtures__/wide-lane.ts" },
+  { pkg: "cli", list: "ARGON2_FILES", setup: "src/__fixtures__/wide-lane.ts" },
+  { pkg: "integration", list: "WIDE_FILES", setup: "src/helpers/wide-lane.ts" },
+] as const;
+
+const BUILT_ARGON2 = String.raw`[^"\`]*/core/dist/crypto/argon2\.js`;
+
+/** `seam` is the specifier of the module the guard's set-up mocks, as a regular expression; the files in `replacesWhole` mock it themselves, with a stand-in that never derives. */
+const SEAMS: Record<(typeof LANES)[number]["pkg"], { seam: string; replacesWhole: string[] }> = {
+  core: { seam: "argon2", replacesWhole: ["src/storage/at-rest-opacity.test.ts"] },
+  cli: { seam: BUILT_ARGON2, replacesWhole: [] },
+  integration: { seam: BUILT_ARGON2, replacesWhole: [] },
+};
+
+const ARGON2_LANE_WIDTH = `const argon2LaneWorkers =
+  totalmem() >= 30 * GIB
+    ? ARGON2_LANE_WORKERS.large
+    : totalmem() >= 12 * GIB
+      ? ARGON2_LANE_WORKERS.standard
+      : ARGON2_LANE_WORKERS.small;
+`;
+
+/** The entries of `const <name> = [ … ];` in a package's vitest config, read as text; any other line is kept, so that the row on the listed paths reds on it instead of missing it. */
+function laneList(pkg: string, name: string): string[] {
+  const body = new RegExp(`^const ${name} = \\[\\n([\\s\\S]*?)\\n\\];$`, "m").exec(
+    packageText(pkg, "vitest.config.ts"),
+  );
+  const lines = body?.[1]?.split("\n") ?? [];
+  return lines.map((line) => /^ {2}"([^"]+)",$/.exec(line)?.[1] ?? line);
+}
+
+function filesUnder(dir: string): string[] {
+  const at = resolve(monorepoRoot, dir);
+  if (!existsSync(at)) return [];
+  return readdirSync(at, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => relative(monorepoRoot, resolve(entry.parentPath, entry.name)))
+    .map((path) => path.split(sep).join("/"));
+}
+
+function sourceFiles(pkg: string): string[] {
+  return filesUnder(`packages/${pkg}/src`)
+    .map((path) => path.slice(`packages/${pkg}/`.length))
+    .filter((file) => /\.tsx?$/.test(file));
+}
+
+function testFiles(pkg: string): string[] {
+  return globSync(configDefaults.include, {
+    cwd: resolve(monorepoRoot, "packages", pkg),
+    exclude: configDefaults.exclude,
+  }).map((file) => file.split(sep).join("/"));
+}
+
+/** A package's list names the smaller of its two lanes, which is the wide one in integration alone. */
+function wideFiles(pkg: string, list: "ARGON2_FILES" | "WIDE_FILES"): string[] {
+  const listed = laneList(pkg, list);
+  return testFiles(pkg).filter((file) => listed.includes(file) === (list === "WIDE_FILES"));
+}
+
+/** The three widths of `const ARGON2_LANE_WORKERS = { large: n, standard: n, small: n };`, read as text. */
+function laneWorkers(pkg: string): { large: number; standard: number; small: number } {
+  const found =
+    /^const ARGON2_LANE_WORKERS = \{ large: (\d), standard: (\d), small: (\d) \};$/m.exec(
+      packageText(pkg, "vitest.config.ts"),
+    );
+  return { large: Number(found?.[1]), standard: Number(found?.[2]), small: Number(found?.[3]) };
+}
+
+describe("the lanes of the capped packages", () => {
+  it.each(LANES)("$pkg's $list names test files that exist, each once", ({ pkg, list }) => {
+    const files = laneList(pkg, list);
+    expect(files.length).toBeGreaterThan(0);
+    expect(new Set(files).size).toBe(files.length);
+    expect(
+      files.filter(
+        (file) =>
+          !/^src\/.+\.test\.tsx?$/.test(file) ||
+          !existsSync(resolve(monorepoRoot, "packages", pkg, file)),
+      ),
+    ).toEqual([]);
+  });
+
+  it.each(LANES)(
+    "$pkg builds both lanes from $list alone, the wide one first and with the guard's set-up",
+    ({ pkg, list, setup }) => {
+      const config = packageText(pkg, "vitest.config.ts");
+      const once = (line: string): void => {
+        expect(config.split("\n").filter((l) => l.trim() === line)).toHaveLength(1);
+      };
+      expect(config.split("\n").filter((l) => l.trim() === "extends: true,")).toHaveLength(2);
+      once(`include: ${list},`);
+      once(`exclude: [...configDefaults.exclude, ...${list}],`);
+      once(`setupFiles: ["${setup}"],`);
+      once("maxWorkers: argon2LaneWorkers,");
+      once("sequence: { groupOrder: 0 },");
+      once("sequence: { groupOrder: 1 },");
+      once("const GIB = 2 ** 30;");
+      const at = (text: string): number => config.indexOf(text);
+      expect(at(`name: "${pkg}-wide"`)).toBeGreaterThan(-1);
+      expect(at(`setupFiles: ["${setup}"]`)).toBeGreaterThan(at(`name: "${pkg}-wide"`));
+      expect(at(`name: "${pkg}-argon2"`)).toBeGreaterThan(at(`setupFiles: ["${setup}"]`));
+      expect(at("maxWorkers: argon2LaneWorkers,")).toBeGreaterThan(at(`name: "${pkg}-argon2"`));
+      expect(at("sequence: { groupOrder: 0 },")).toBeGreaterThan(at(`name: "${pkg}-wide"`));
+      expect(at(`name: "${pkg}-argon2"`)).toBeGreaterThan(at("sequence: { groupOrder: 0 },"));
+      expect(at("sequence: { groupOrder: 1 },")).toBeGreaterThan(at(`name: "${pkg}-argon2"`));
+      expect(config).toContain(ARGON2_LANE_WIDTH);
+      const guard = stripSource(packageText(pkg, setup)).uncommented;
+      expect([...guard.matchAll(/\brefuseDerivation\(([^)]*)\)/g)].map((call) => call[1])).toEqual([
+        "refused",
+      ]);
+      expect(guard).toContain(
+        "\nafterAll(() => {\n  if (refused.count > 0) throw new Error(wideLaneViolation(REMEDY, refused.count));\n});\n",
+      );
+    },
+  );
+
+  it.each(LANES)(
+    "no wide test file of $pkg gets round the guard's mock with a mock of its own, an unmock or an importActual, save one whose stand-in never derives: the guard does not see a derivation behind them",
+    ({ pkg, list, setup }) => {
+      const { seam, replacesWhole } = SEAMS[pkg];
+      const callOnSeam = (names: string): RegExp =>
+        new RegExp(String.raw`\b(?:${names})(?:<[\s\S]*?>)?\(\s*(?:import\(\s*)?["\`]${seam}["\`]`);
+      expect(callOnSeam("mock").test(stripSource(packageText(pkg, setup)).uncommented)).toBe(true);
+      const getsRound = callOnSeam("mock|doMock|unmock|doUnmock|importActual");
+      const found = testFiles(pkg).filter((file) => getsRound.test(packageText(pkg, file)));
+      expect(replacesWhole.filter((file) => !found.includes(file))).toEqual([]);
+      const wide = wideFiles(pkg, list);
+      expect(wide).toContain(setup.replace(/\.ts$/, ".test.ts"));
+      expect(found.filter((file) => wide.includes(file) && !replacesWhole.includes(file))).toEqual(
+        [],
+      );
+    },
+  );
+
+  it("the Argon2 lanes hold six workers in all on a machine of each size, and one each on the smallest", () => {
+    const workers = LANES.map(({ pkg }) => laneWorkers(pkg));
+    expect(workers.map((w) => w.large)).toEqual([1, 2, 3]);
+    expect(workers.map((w) => w.standard)).toEqual([2, 2, 2]);
+    expect(workers.map((w) => w.small)).toEqual([1, 1, 1]);
+  });
+
+  it("core's wide lane is capped at 12 as the lesser of that and vitest's default, so a machine with fewer processors keeps its default width, and the cap is not in the Argon2 lane", () => {
+    const cap = "maxWorkers: Math.min(12, Math.max(availableParallelism() - 1, 1)),";
+    const config = stripSource(packageText("core", "vitest.config.ts")).uncommented;
+    const widths = (text: string): string[] =>
+      text
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line.includes("maxWorkers"));
+    const wide = config.slice(
+      config.indexOf('name: "core-wide"'),
+      config.indexOf('name: "core-argon2"'),
+    );
+    expect(widths(wide)).toEqual([cap]);
+    expect(widths(config)).toEqual([cap, "maxWorkers: argon2LaneWorkers,"]);
+  });
+
+  it("cli lists every source file that names the built binary", () => {
+    const namesBinary = /"dist",\s*"index\.js"|(?<!(?<![\w-])(?!cli\/)[\w-]+\/)dist\/index\.js/;
+    expect(
+      [
+        'resolve(pkgRoot, "dist", "index.js")',
+        'resolve(pkgRoot, "dist/index.js")',
+        'new URL("../dist/index.js", import.meta.url)',
+        "packages/cli/dist/index.js",
+        "packages/mcp-server/dist/index.js",
+        "../../core/dist/index.js",
+      ].map((line) => namesBinary.test(line)),
+    ).toEqual([true, true, true, true, false, false]);
+    const naming = sourceFiles("cli").filter((path) => namesBinary.test(packageText("cli", path)));
+    expect(naming).toContain("src/cli-binary.e2e.test.ts");
+    expect(naming.filter((path) => !laneList("cli", "ARGON2_FILES").includes(path))).toEqual([]);
+  });
+});
+
 const OUT_OF_PACKAGE_INPUTS = [
   "$TURBO_ROOT$/.github/workflows/*.yml",
+  "$TURBO_ROOT$/.github/scripts/**",
   "$TURBO_ROOT$/deploy/**",
   "$TURBO_ROOT$/README.md",
   "$TURBO_ROOT$/package.json",
@@ -743,9 +1087,12 @@ const OUT_OF_PACKAGE_INPUTS = [
   "$TURBO_ROOT$/pnpm-lock.yaml",
   "$TURBO_ROOT$/.prettierignore",
   "$TURBO_ROOT$/.gitignore",
+  "$TURBO_ROOT$/vitest.config.ts",
   "$TURBO_ROOT$/packages/*/package.json",
   "$TURBO_ROOT$/packages/*/src/**/*.ts",
   "$TURBO_ROOT$/packages/*/src/**/*.tsx",
+  "$TURBO_ROOT$/packages/*/src/**",
+  "$TURBO_ROOT$/packages/*/scripts/**",
   "$TURBO_ROOT$/packages/*/vitest.config.ts",
   "$TURBO_ROOT$/packages/*/vite.config.ts",
   "$TURBO_ROOT$/packages/*/tsconfig.typecheck.json",
@@ -798,6 +1145,23 @@ describe("the root test script and the lockfile's formatting", () => {
   it("the build ledger is outside prettier's scope", () => {
     const ignored = readFileSync(resolve(monorepoRoot, ".prettierignore"), "utf-8").split(/\r?\n/);
     expect(ignored).toContain(".superpowers/");
+  });
+
+  it("the root vitest config refuses to load: a package's suite runs from its own config", async () => {
+    const path = resolve(monorepoRoot, "vitest.config.ts");
+    await expect(import(pathToFileURL(path).href)).rejects.toThrow(
+      'No suite runs from the root: run "pnpm test", or "pnpm --filter <package> test" for one package.',
+    );
+    expect(stripSource(readFileSync(path, "utf-8")).code).not.toContain("projects");
+  });
+
+  it("test:coverage runs each package's own test script, so it never reaches the root config", () => {
+    const root = JSON.parse(readFileSync(resolve(monorepoRoot, "package.json"), "utf-8")) as {
+      scripts: Record<string, string>;
+    };
+    expect(root.scripts["test:coverage"]).toBe(
+      "pnpm -r --workspace-concurrency=1 --if-present test --coverage",
+    );
   });
 });
 
@@ -1079,6 +1443,13 @@ function ciJobLines(jobId: string): string[] {
   return end < 0 ? rest : rest.slice(0, end);
 }
 
+/** An action's bump is no test edit. */
+function jobStepLines(lines: string[]): string[] {
+  return lines
+    .slice(lines.indexOf("    steps:") + 1)
+    .map((line) => line.replace(/^( {6}- uses: [^@\s]+)@.*$/, "$1"));
+}
+
 /** The first `<key>: [...]` among a job's lines; empty where there is none. */
 function inlineList(lines: string[], key: string): string[] {
   for (const line of lines) {
@@ -1354,18 +1725,11 @@ describe("the binaries' node range", () => {
 });
 
 function productSources(packages: readonly string[]): string[] {
-  return packages.flatMap((pkg) => {
-    const srcDir = resolve(monorepoRoot, "packages", pkg, "src");
-    if (!existsSync(srcDir)) return [];
-    return readdirSync(srcDir, { recursive: true, encoding: "utf8" })
-      .map((path) => `packages/${pkg}/src/${path.split(sep).join("/")}`)
-      .filter(
-        (path) =>
-          /\.tsx?$/.test(path) &&
-          !/\.test\.tsx?$/.test(path) &&
-          !path.split("/").includes("__fixtures__"),
-      );
-  });
+  return packages.flatMap((pkg) =>
+    sourceFiles(pkg)
+      .filter((file) => !/\.test\.tsx?$/.test(file) && !file.split("/").includes("__fixtures__"))
+      .map((file) => `packages/${pkg}/${file}`),
+  );
 }
 
 const OUTSIDE_PART_SITES = [
