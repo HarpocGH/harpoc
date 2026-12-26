@@ -1541,6 +1541,7 @@ describe.skipIf(process.platform !== "win32")(
             "-Command",
             "$ErrorActionPreference='Stop';$t=$null;$e=$null;$a=[System.Management.Automation.Language.Parser]::ParseFile($env:HARPOC_PS1,[ref]$t,[ref]$e);" +
               "$s=$a.Find({param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$AccountRightsSource'},$true);" +
+              "$PSModuleAutoLoadingPreference='None';$m='Microsoft.PowerShell.Utility';Import-Module -Name ([System.IO.Directory]::GetFiles([System.IO.Path]::Combine($PSHOME,'Modules',$m),$m+'.psd1',[System.IO.SearchOption]::AllDirectories)[0]);" +
               "Add-Type -TypeDefinition $s.Right.Expression.Value;" +
               "foreach($sid in $env:HARPOC_SIDS -split ','){[Console]::Out.WriteLine($sid+' '+@([Harpoc.Deploy.AccountRights]::Enumerate($sid)).Count)}",
           ],

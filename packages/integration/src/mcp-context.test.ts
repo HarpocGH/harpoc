@@ -1,14 +1,21 @@
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { McpServer } from "@modelcontextprotocol/server";
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import { DirectClient } from "@harpoc/sdk";
 import { requireNetworkIsolation } from "@harpoc/core";
-import { createTestVault, destroyTestVault } from "./helpers/engine-factory.js";
+import { createTestVault } from "./helpers/engine-factory.js";
 import type { TestVault } from "./helpers/engine-factory.js";
+import {
+  destroyRowVault,
+  retireTemplate,
+  vaultCopy,
+  vaultTemplate,
+} from "./helpers/vault-template.js";
+import type { VaultTemplate } from "./helpers/vault-template.js";
 import { expectAbsent } from "@harpoc/test-utils";
 
 /**
@@ -74,13 +81,27 @@ function mcpAction(tool: string, args?: Record<string, unknown>) {
   return { type: "mcp" as const, server: "integ-mcp", tool, arguments: args };
 }
 
+let template: VaultTemplate;
+
+beforeAll(async () => {
+  template = await vaultTemplate(PASSWORD);
+}, 120_000);
+
+afterAll(() => {
+  retireTemplate(template);
+}, 60_000);
+
 describe("MCP proxy context — stdio transport (thesis §4.5.4)", () => {
   let vault: TestVault;
   let handle: string;
 
-  beforeEach(async () => {
-    vault = createTestVault();
-    await vault.engine.initVault(PASSWORD);
+  beforeEach(async ({ task }) => {
+    if (task.meta.ownVault) {
+      vault = createTestVault();
+      await vault.engine.initVault(PASSWORD);
+    } else {
+      vault = await vaultCopy(template);
+    }
     const created = await vault.engine.createSecret({
       name: "mcp-key",
       type: "api_key",
@@ -105,7 +126,7 @@ describe("MCP proxy context — stdio transport (thesis §4.5.4)", () => {
   });
 
   afterEach(async () => {
-    await destroyTestVault(vault);
+    await destroyRowVault(vault);
   });
 
   it("forwards a tool call end-to-end (multi-interface: DirectClient)", async () => {
@@ -169,34 +190,39 @@ describe("MCP proxy context — stdio transport (thesis §4.5.4)", () => {
     expect(JSON.stringify(leak)).toContain("[REDACTED]");
   });
 
-  it("lock() terminates the downstream child (mcp.terminate audited)", async () => {
-    await vault.engine.useSecret(handle, mcpAction("echo"));
-    const spawns = vault.engine.queryAudit({ eventType: AuditEventType.MCP_SPAWN });
-    const pid = spawns[0]?.detail?.pid as number;
-    expect(pid).toBeGreaterThan(0);
+  // Its subject is lock() and unlock(), so its vault is never a copy.
+  it(
+    "lock() terminates the downstream child (mcp.terminate audited)",
+    { meta: { ownVault: true } },
+    async () => {
+      await vault.engine.useSecret(handle, mcpAction("echo"));
+      const spawns = vault.engine.queryAudit({ eventType: AuditEventType.MCP_SPAWN });
+      const pid = spawns[0]?.detail?.pid as number;
+      expect(pid).toBeGreaterThan(0);
 
-    await vault.engine.lock();
+      await vault.engine.lock();
 
-    // The child must be gone after session end.
-    await expect
-      .poll(
-        () => {
-          try {
-            process.kill(pid, 0);
-            return "alive";
-          } catch {
-            return "dead";
-          }
-        },
-        { timeout: 5_000 },
-      )
-      .toBe("dead");
+      // The child must be gone after session end.
+      await expect
+        .poll(
+          () => {
+            try {
+              process.kill(pid, 0);
+              return "alive";
+            } catch {
+              return "dead";
+            }
+          },
+          { timeout: 5_000 },
+        )
+        .toBe("dead");
 
-    await vault.engine.unlock(PASSWORD);
-    const terminates = vault.engine.queryAudit({ eventType: AuditEventType.MCP_TERMINATE });
-    expect(terminates).toHaveLength(1);
-    expect(terminates[0]?.detail?.reason).toBe("vault_lock");
-  });
+      await vault.engine.unlock(PASSWORD);
+      const terminates = vault.engine.queryAudit({ eventType: AuditEventType.MCP_TERMINATE });
+      expect(terminates).toHaveLength(1);
+      expect(terminates[0]?.detail?.reason).toBe("vault_lock");
+    },
+  );
 
   it("enabling network_isolation terminates the live un-isolated child (mcp.terminate audited)", async () => {
     await vault.engine.useSecret(handle, mcpAction("echo"));
@@ -383,8 +409,7 @@ describe("MCP proxy context — Streamable HTTP transport (request-mediated)", (
     const addr = httpServer.address() as { port: number };
     baseUrl = `http://127.0.0.1:${addr.port}/mcp`;
 
-    vault = createTestVault();
-    await vault.engine.initVault(PASSWORD);
+    vault = await vaultCopy(template);
     const created = await vault.engine.createSecret({
       name: "mcp-http-key",
       type: "api_key",
@@ -403,8 +428,11 @@ describe("MCP proxy context — Streamable HTTP transport (request-mediated)", (
   });
 
   afterEach(async () => {
-    await destroyTestVault(vault);
-    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    try {
+      await destroyRowVault(vault);
+    } finally {
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
   });
 
   it("injects the bearer credential downstream and never returns it to the caller", async () => {

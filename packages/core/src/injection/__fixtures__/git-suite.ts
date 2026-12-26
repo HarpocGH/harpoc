@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, vi } from "vitest";
@@ -178,6 +186,16 @@ export async function inDirectory<T>(dir: string, run: () => Promise<T>): Promis
   } finally {
     process.chdir(saved);
   }
+}
+
+/**
+ * A private copy of `from` at `to`, which must not exist: win32 refuses a copy over git's read-only
+ * objects. `from` holds no link: a junction is none after the copy.
+ */
+export function copyOf(from: string, to: string): string {
+  if (existsSync(to)) throw new Error(`the copy's path exists: ${to}`);
+  cpSync(from, to, { recursive: true });
+  return to;
 }
 
 export function runGit(

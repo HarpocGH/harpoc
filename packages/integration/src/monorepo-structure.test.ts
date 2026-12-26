@@ -649,7 +649,9 @@ describe("ci.yml's notes-only path", () => {
     expect(naming.sort()).toEqual([
       ".github/scripts/notes-only.mjs",
       ".github/workflows/release.yml",
-      "packages/integration/src/notes-only.test.ts",
+      "packages/integration/src/helpers/notes-only.ts",
+      "packages/integration/src/notes-only.answer.test.ts",
+      "packages/integration/src/notes-only.diff.test.ts",
     ]);
   });
 });

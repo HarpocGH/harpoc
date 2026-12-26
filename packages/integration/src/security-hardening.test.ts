@@ -28,6 +28,13 @@ import {
 import { createTestVault, destroyTestVault, registerAgents } from "./helpers/engine-factory.js";
 import type { TestVault } from "./helpers/engine-factory.js";
 import { startTestServer, type TestServer } from "./helpers/rest-helpers.js";
+import {
+  destroyRowVault,
+  retireTemplate,
+  vaultCopy,
+  vaultTemplate,
+} from "./helpers/vault-template.js";
+import type { VaultTemplate } from "./helpers/vault-template.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = join(__filename, "..");
@@ -49,19 +56,36 @@ interface RawDb {
   prepare(sql: string): RawStatement;
 }
 
+// Built by the first row that takes a copy, not in a `beforeAll`, whose failure would skip the rows
+// that use no vault, the static audit among them.
+let template: VaultTemplate | undefined;
+
+async function privateCopy(): Promise<TestVault> {
+  template ??= await vaultTemplate(PASSWORD);
+  return vaultCopy(template);
+}
+
+afterAll(() => {
+  retireTemplate(template);
+}, 60_000);
+
 // ---------------------------------------------------------------------------
 // 1. Memory Wiping
 // ---------------------------------------------------------------------------
 describe("Memory Wiping", () => {
   let vault: TestVault;
 
-  beforeEach(async () => {
-    vault = createTestVault();
-    await vault.engine.initVault(PASSWORD);
+  beforeEach(async ({ task }) => {
+    if (task.meta.ownVault) {
+      vault = createTestVault();
+      await vault.engine.initVault(PASSWORD);
+    } else {
+      vault = await privateCopy();
+    }
   });
 
   afterEach(async () => {
-    await destroyTestVault(vault);
+    await destroyRowVault(vault);
   });
 
   it("wipeBuffer() zeroes every byte (thesis §4.6 memory hygiene)", () => {
@@ -71,11 +95,16 @@ describe("Memory Wiping", () => {
     expect(allZero(buf)).toBe(true);
   });
 
-  it("lock() makes vault inoperable (consequence of wipeKeys)", async () => {
-    await vault.engine.lock();
-    expect(vault.engine.getState()).toBe(VaultState.SEALED);
-    await expectVaultError(() => vault.engine.listSecrets(), ErrorCode.VAULT_LOCKED);
-  });
+  // Its subject is lock(), so its vault is never a copy.
+  it(
+    "lock() makes vault inoperable (consequence of wipeKeys)",
+    { meta: { ownVault: true } },
+    async () => {
+      await vault.engine.lock();
+      expect(vault.engine.getState()).toBe(VaultState.SEALED);
+      await expectVaultError(() => vault.engine.listSecrets(), ErrorCode.VAULT_LOCKED);
+    },
+  );
 
   it("useSecret() completes an HTTP bearer injection against a loopback echo server", async () => {
     // Create echo server
@@ -114,12 +143,17 @@ describe("Memory Wiping", () => {
     });
   });
 
-  it("lock() then unlock() returns the vault to UNLOCKED", async () => {
-    // The wipe itself is observed in session-erase.test.ts.
-    await vault.engine.lock();
-    await vault.engine.unlock(PASSWORD);
-    expect(vault.engine.getState()).toBe(VaultState.UNLOCKED);
-  });
+  // Its subject is lock() and unlock(), so its vault is never a copy.
+  it(
+    "lock() then unlock() returns the vault to UNLOCKED",
+    { meta: { ownVault: true } },
+    async () => {
+      // The wipe itself is observed in session-erase.test.ts.
+      await vault.engine.lock();
+      await vault.engine.unlock(PASSWORD);
+      expect(vault.engine.getState()).toBe(VaultState.UNLOCKED);
+    },
+  );
 
   it("computeNameHmac returns consistent results (key derived then wiped internally)", async () => {
     const { computeNameHmac } = await import("@harpoc/core");
@@ -328,11 +362,9 @@ describe("IV Uniqueness", () => {
   });
 
   it("creating multiple secrets via VaultEngine produces unique IVs in DB", async () => {
-    const vault = createTestVault();
+    const vault = await privateCopy();
     let store: SqliteStore | undefined;
     try {
-      await vault.engine.initVault(PASSWORD);
-
       for (let i = 0; i < 5; i++) {
         await vault.engine.createSecret({
           name: `iv-test-${i}`,
@@ -356,12 +388,10 @@ describe("IV Uniqueness", () => {
   });
 
   it("secret rotation produces new IV distinct from original", async () => {
-    const vault = createTestVault();
+    const vault = await privateCopy();
     let store: SqliteStore | undefined;
     let store2: SqliteStore | undefined;
     try {
-      await vault.engine.initVault(PASSWORD);
-
       const result = await vault.engine.createSecret({
         name: "rotation-iv-test",
         type: SecretType.API_KEY,
@@ -400,9 +430,8 @@ describe("Timing Attack Protection", () => {
     // signature mismatch (the case a timing-safe compare exists for) must be
     // rejected exactly like any other invalid signature — same error, no
     // detail distinguishing how close the guess was.
-    const vault = createTestVault();
+    const vault = await privateCopy();
     try {
-      await vault.engine.initVault(PASSWORD);
       registerAgents(vault.engine, "test-agent");
 
       const token = vault.engine.createToken("test-agent", ["admin"]);
@@ -432,9 +461,8 @@ describe("Timing Attack Protection", () => {
   });
 
   it("JWT with single-bit signature flip is rejected", async () => {
-    const vault = createTestVault();
+    const vault = await privateCopy();
     try {
-      await vault.engine.initVault(PASSWORD);
       registerAgents(vault.engine, "test-agent");
 
       const token = vault.engine.createToken("test-agent", ["admin"]);
@@ -454,9 +482,8 @@ describe("Timing Attack Protection", () => {
   });
 
   it("JWT with entirely different signature is rejected", async () => {
-    const vault = createTestVault();
+    const vault = await privateCopy();
     try {
-      await vault.engine.initVault(PASSWORD);
       registerAgents(vault.engine, "test-agent");
 
       const token = vault.engine.createToken("test-agent", ["admin"]);
@@ -472,10 +499,8 @@ describe("Timing Attack Protection", () => {
   });
 
   it("HMAC name lookup goes through an index (query plan, not wall clock)", async () => {
-    const vault = createTestVault();
+    const vault = await privateCopy();
     try {
-      await vault.engine.initVault(PASSWORD);
-
       await vault.engine.createSecret({
         name: "timing-a",
         type: SecretType.API_KEY,
@@ -1027,8 +1052,7 @@ describe("SSRF E2E via useSecret", () => {
   let echoUrl: string;
 
   beforeAll(async () => {
-    vault = createTestVault();
-    await vault.engine.initVault(PASSWORD);
+    vault = await privateCopy();
 
     const result = await vault.engine.createSecret({
       name: "ssrf-test-secret",
@@ -1140,16 +1164,15 @@ describe("Concurrent REST create", () => {
   let token: string;
 
   beforeAll(async () => {
-    vault = createTestVault();
-    await vault.engine.initVault(PASSWORD);
+    vault = await privateCopy();
     registerAgents(vault.engine, "race-agent");
     token = vault.engine.createToken("race-agent", ["create"]);
     server = startTestServer(vault.engine);
   });
 
   afterAll(async () => {
-    await server.close();
-    await destroyTestVault(vault);
+    await server?.close();
+    await destroyRowVault(vault);
   });
 
   it("two concurrent POST /api/v1/secrets with one name: one 201, one DUPLICATE_SECRET 409, one row", async () => {

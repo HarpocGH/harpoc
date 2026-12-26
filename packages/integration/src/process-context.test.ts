@@ -1,12 +1,18 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import { controlledPathDirs, resolveExecutable } from "@harpoc/core";
 import { DirectClient } from "@harpoc/sdk";
-import { createTestVault, destroyTestVault } from "./helpers/engine-factory.js";
 import type { TestVault } from "./helpers/engine-factory.js";
 import { tierRequired } from "./helpers/platform-tiers.js";
+import {
+  destroyRowVault,
+  retireTemplate,
+  vaultCopy,
+  vaultTemplate,
+} from "./helpers/vault-template.js";
+import type { VaultTemplate } from "./helpers/vault-template.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 /**
@@ -73,12 +79,20 @@ it("ssh-live tier: required legs fail instead of skipping when printenv or find 
 });
 
 describe("Process execution context (I2b / output-channel leakage)", () => {
+  let template: VaultTemplate;
   let vault: TestVault;
   let handle: string;
 
+  beforeAll(async () => {
+    template = await vaultTemplate(PASSWORD);
+  }, 120_000);
+
+  afterAll(() => {
+    retireTemplate(template);
+  }, 60_000);
+
   beforeEach(async () => {
-    vault = createTestVault();
-    await vault.engine.initVault(PASSWORD);
+    vault = await vaultCopy(template);
     const created = await vault.engine.createSecret({
       name: "proc-key",
       type: "api_key",
@@ -95,7 +109,7 @@ describe("Process execution context (I2b / output-channel leakage)", () => {
   });
 
   afterEach(async () => {
-    await destroyTestVault(vault);
+    await destroyRowVault(vault);
   });
 
   it("injects the credential and returns output (multi-interface: DirectClient)", async () => {

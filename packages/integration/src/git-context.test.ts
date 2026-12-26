@@ -1,11 +1,17 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import type { GitAction, GitOperation } from "@harpoc/shared";
 import { DirectClient } from "@harpoc/sdk";
-import { createTestVault, destroyTestVault } from "./helpers/engine-factory.js";
 import type { TestVault } from "./helpers/engine-factory.js";
 import { tierRequired } from "./helpers/platform-tiers.js";
 import { resolveSupportedGit } from "./helpers/supported-git.js";
+import {
+  destroyRowVault,
+  retireTemplate,
+  vaultCopy,
+  vaultTemplate,
+} from "./helpers/vault-template.js";
+import type { VaultTemplate } from "./helpers/vault-template.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 /**
@@ -39,13 +45,21 @@ it("ssh-live tier: required legs fail instead of skipping when git is unresolvab
 });
 
 describeGit("Git context (both mechanisms, §4.5.6)", () => {
+  let template: VaultTemplate;
   let vault: TestVault;
   let handle: string;
   let client: DirectClient;
 
+  beforeAll(async () => {
+    template = await vaultTemplate(PASSWORD);
+  }, 120_000);
+
+  afterAll(() => {
+    retireTemplate(template);
+  }, 60_000);
+
   beforeEach(async () => {
-    vault = createTestVault();
-    await vault.engine.initVault(PASSWORD);
+    vault = await vaultCopy(template);
     const created = await vault.engine.createSecret({
       name: "git-key",
       type: "api_key",
@@ -62,7 +76,7 @@ describeGit("Git context (both mechanisms, §4.5.6)", () => {
   });
 
   afterEach(async () => {
-    await destroyTestVault(vault);
+    await destroyRowVault(vault);
   });
 
   /** The refusal's code, and its one failed row carrying none of `refused` nor the token. */

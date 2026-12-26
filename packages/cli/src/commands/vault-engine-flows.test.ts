@@ -1,7 +1,7 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   AuditEventType,
   ErrorCode,
@@ -13,6 +13,8 @@ import {
 import { VaultEngine } from "@harpoc/core";
 import type { SecretInfo, DecryptedAuditEvent } from "@harpoc/core";
 import { expectVaultError, registerAgents } from "@harpoc/test-utils";
+import { retireTemplate, vaultCopy, vaultTemplate } from "../__fixtures__/vault-template.js";
+import type { VaultTemplate } from "../__fixtures__/vault-template.js";
 import { resolveSecretId } from "../utils/vault-loader.js";
 
 /**
@@ -27,11 +29,26 @@ let engine: VaultEngine;
 const opened: VaultEngine[] = [];
 const TEST_PASSWORD = "test-password-123";
 
+let template: VaultTemplate;
+
 function openEngine(): VaultEngine {
   const built = new VaultEngine({ dbPath, sessionPath });
   opened.push(built);
   return built;
 }
+
+async function openCopy(): Promise<void> {
+  ({ engine, dbPath, sessionPath } = await vaultCopy(template, join(tempDir, "copy")));
+  opened.push(engine);
+}
+
+beforeAll(async () => {
+  template = await vaultTemplate(TEST_PASSWORD);
+}, 120_000);
+
+afterAll(() => {
+  retireTemplate(template);
+}, 30_000);
 
 beforeEach(async () => {
   tempDir = join(tmpdir(), `harpoc-cli-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -123,7 +140,7 @@ describe("VaultEngine.loadSession", () => {
 
 describe("VaultEngine.createSecret, getSecretInfo, getSecretValue and listSecrets", () => {
   beforeEach(async () => {
-    await engine.initVault(TEST_PASSWORD);
+    await openCopy();
   });
 
   it("creates a secret with value", async () => {
@@ -215,7 +232,7 @@ describe("VaultEngine.createSecret, getSecretInfo, getSecretValue and listSecret
 
 describe("VaultEngine.rotateSecret", () => {
   beforeEach(async () => {
-    await engine.initVault(TEST_PASSWORD);
+    await openCopy();
   });
 
   it("rotates a secret value", async () => {
@@ -237,7 +254,7 @@ describe("VaultEngine.rotateSecret", () => {
 
 describe("VaultEngine.revokeSecret", () => {
   beforeEach(async () => {
-    await engine.initVault(TEST_PASSWORD);
+    await openCopy();
   });
 
   it("revokes a secret", async () => {
@@ -256,7 +273,7 @@ describe("VaultEngine.revokeSecret", () => {
 
 describe("VaultEngine MCP server config and an unconfigured mcp use", () => {
   beforeEach(async () => {
-    await engine.initVault(TEST_PASSWORD);
+    await openCopy();
     await engine.createSecret({
       name: "mcp-test",
       type: SecretType.API_KEY,
@@ -290,11 +307,13 @@ describe("VaultEngine MCP server config and an unconfigured mcp use", () => {
 });
 
 describe("VaultEngine.queryAudit", () => {
-  beforeEach(async () => {
-    await engine.initVault(TEST_PASSWORD);
+  beforeEach(async ({ task }) => {
+    if (task.meta.ownVault) await engine.initVault(TEST_PASSWORD);
+    else await openCopy();
   });
 
-  it("queries audit events", async () => {
+  // It asserts the vault.unlock row, which on a copy is the template's.
+  it("queries audit events", { meta: { ownVault: true } }, async () => {
     await engine.createSecret({
       name: "audit-test",
       type: SecretType.API_KEY,
@@ -324,7 +343,7 @@ describe("VaultEngine.queryAudit", () => {
 
 describe("VaultEngine.createToken, verifyToken and revokeToken", () => {
   beforeEach(async () => {
-    await engine.initVault(TEST_PASSWORD);
+    await openCopy();
     registerAgents(engine, "test-agent", "my-bot", "revoke-test");
   });
 
@@ -359,7 +378,7 @@ describe("VaultEngine.createToken, verifyToken and revokeToken", () => {
 
 describe("VaultEngine.grantPolicy, listPolicies and revokePolicy", () => {
   beforeEach(async () => {
-    await engine.initVault(TEST_PASSWORD);
+    await openCopy();
     registerAgents(engine, "claude-agent");
   });
 

@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { GitAction, InjectionPolicy } from "@harpoc/shared";
@@ -19,6 +19,7 @@ import { ErrorCode, VaultError } from "@harpoc/shared";
 import { startGitSmartHttp } from "./__fixtures__/git-smart-http.js";
 import type { Listener } from "./__fixtures__/git-smart-http.js";
 import {
+  copyOf,
   url as listenerUrl,
   quiet,
   oid as revParse,
@@ -58,22 +59,26 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
   const injector = new GitInjector(null);
   let root: string;
   let srv: string;
-  let seed: string;
+  let template: { seed: string; still: string; wd: string; remotes: ReturnType<typeof remoteAt>[] };
+  let run: string;
   let vaultTemp: string;
   let wd: string;
+  let remote: string;
   let server: Listener;
   let gitEnv: NodeJS.ProcessEnv;
   let saved: { TMPDIR?: string; TMP?: string; TEMP?: string } | undefined;
 
-  function git(cwd: string, ...args: string[]): string {
-    return execFileSync(GIT as string, args, {
-      cwd,
-      env: gitEnv,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      timeout: 20_000,
-    });
-  }
+  const gitIn =
+    (env: NodeJS.ProcessEnv) =>
+    (cwd: string, ...args: string[]): string =>
+      execFileSync(GIT as string, args, {
+        cwd,
+        env,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 20_000,
+      });
+  const git = (cwd: string, ...args: string[]): string => gitIn(gitEnv)(cwd, ...args);
 
   const url = (name: string) => listenerUrl(server.port, name);
 
@@ -107,7 +112,7 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
       {
         type: "git",
         operation: "fetch",
-        repository: url("repo.git"),
+        repository: url(remote),
         working_directory: wd,
         ...rest,
       },
@@ -117,28 +122,57 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
     );
   }
 
-  const refsOf = (...patterns: string[]) =>
-    git(wd, "for-each-ref", "--format=%(refname) %(objectname)", ...patterns)
+  const refsIn = (dir: string, ...patterns: string[]) =>
+    git(dir, "for-each-ref", "--format=%(refname) %(objectname)", ...patterns)
       .split("\n")
       .filter(Boolean);
+  const refsOf = (...patterns: string[]) => refsIn(wd, ...patterns);
   const oid = (dir: string, rev: string) => revParse(git, dir, rev);
+  const remoteAt = (dir: string) => ({
+    dir,
+    refs: refsIn(dir),
+    head: readFileSync(join(dir, "HEAD"), "latin1"),
+    config: readFileSync(join(dir, "config"), "latin1"),
+  });
 
   /** The remote moves: main gains a commit tagged v3, `new` appears, `other` is deleted, `side` is rewritten. */
-  function moveRemote(): void {
-    const bare = join(srv, "repo.git");
-    git(seed, "checkout", "-q", "side");
-    git(seed, "reset", "-q", "--hard", "main~2");
+  function moveRemote(templateGit: ReturnType<typeof gitIn>, seed: string, bare: string): void {
+    templateGit(seed, "checkout", "-q", "side");
+    templateGit(seed, "reset", "-q", "--hard", "main~2");
     writeFileSync(join(seed, "s.txt"), "rewritten\n");
-    git(seed, "add", "s.txt");
-    git(seed, "commit", "-q", "-m", "side2");
-    git(seed, "push", "-q", "-f", bare, "side");
-    git(seed, "checkout", "-q", "main");
+    templateGit(seed, "add", "s.txt");
+    templateGit(seed, "commit", "-q", "-m", "side2");
+    templateGit(seed, "push", "-q", "-f", bare, "side");
+    templateGit(seed, "checkout", "-q", "main");
     writeFileSync(join(seed, "f.txt"), "4\n");
-    git(seed, "commit", "-q", "-am", "c4");
-    git(seed, "tag", "v3");
-    git(seed, "push", "-q", bare, "main", "v3");
-    git(seed, "push", "-q", bare, "main~1:refs/heads/new");
-    git(bare, "branch", "-D", "other");
+    templateGit(seed, "commit", "-q", "-am", "c4");
+    templateGit(seed, "tag", "v3");
+    templateGit(seed, "push", "-q", bare, "main", "v3");
+    templateGit(seed, "push", "-q", bare, "main~1:refs/heads/new");
+    templateGit(bare, "branch", "-D", "other");
+  }
+
+  /**
+   * Throws where a branch of `moveRemote` stands on the remote as the tree knows it: the row that
+   * reads that branch would be served nothing, and an absence it asserts would prove nothing.
+   */
+  function assertMoved(served: string[], known: string[]): void {
+    const tip = (refs: string[], name: string) =>
+      refs.find((ref) => ref.startsWith(`${name} `))?.slice(name.length + 1);
+    const still = ["main", "side", "new", "other"].filter(
+      (branch) =>
+        tip(served, `refs/heads/${branch}`) === tip(known, `refs/remotes/origin/${branch}`),
+    );
+    if (still.length > 0)
+      throw new Error(`the template's remote has not moved on: ${still.join(", ")}`);
+  }
+
+  /** Puts the row's tree on a copy of the bare repository `from`, which the row may write to. */
+  function ownRemote(from: string): string {
+    remote = `${basename(run)}.git`;
+    const bare = copyOf(from, join(srv, remote));
+    git(wd, "remote", "set-url", "origin", url(remote));
+    return bare;
   }
 
   async function expectRemoteNamedByByteNotFound(): Promise<void> {
@@ -183,24 +217,7 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
     mkdirSync(srv);
   });
 
-  beforeEach(async () => {
-    const run = mkdtempSync(join(root, "run-"));
-    seed = join(run, "seed");
-    git(run, "init", "-q", "-b", "main", seed);
-    for (const n of ["1", "2", "3"]) {
-      writeFileSync(join(seed, "f.txt"), `${n}\n`);
-      git(seed, "add", "f.txt");
-      git(seed, "commit", "-q", "-m", `c${n}`);
-    }
-    git(seed, "tag", "v1", "HEAD~2");
-    git(seed, "branch", "other", "HEAD~1");
-    git(seed, "checkout", "-q", "-b", "side", "HEAD~2");
-    writeFileSync(join(seed, "s.txt"), "side\n");
-    git(seed, "add", "s.txt");
-    git(seed, "commit", "-q", "-m", "side");
-    git(seed, "checkout", "-q", "main");
-    rmSync(join(srv, "repo.git"), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    git(srv, "clone", "-q", "--bare", seed, "repo.git");
+  beforeAll(async () => {
     server = await startGitSmartHttp({
       git: GIT as string,
       projectRoot: srv,
@@ -208,34 +225,76 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
       token: TOKEN,
       env: gitEnv,
     });
-    wd = join(run, "wd");
-    git(run, "clone", "-q", join(srv, "repo.git"), wd);
-    git(wd, "remote", "set-url", "origin", url("repo.git"));
-    git(wd, "branch", "localonly", "main~1");
-    git(wd, "tag", "localtag", "main~1");
+    // Where git detaches its maintenance (seen on Linux), a commit and a push leave it running behind
+    // them, and a copy taken then can meet its lock file and fail `ENOENT`; a push hands its
+    // receiving side no `-c`, only this file.
+    const noMaintenance = join(root, "template.gitconfig");
+    writeFileSync(noMaintenance, "[maintenance]\n\tauto = false\n");
+    const templateGit = gitIn(gitTestEnv(noMaintenance));
+    const dir = join(root, "template");
+    mkdirSync(dir);
+    const seed = join(dir, "seed");
+    templateGit(dir, "init", "-q", "-b", "main", seed);
+    for (const n of ["1", "2", "3"]) {
+      writeFileSync(join(seed, "f.txt"), `${n}\n`);
+      templateGit(seed, "add", "f.txt");
+      templateGit(seed, "commit", "-q", "-m", `c${n}`);
+    }
+    templateGit(seed, "tag", "v1", "HEAD~2");
+    templateGit(seed, "branch", "other", "HEAD~1");
+    templateGit(seed, "checkout", "-q", "-b", "side", "HEAD~2");
+    writeFileSync(join(seed, "s.txt"), "side\n");
+    templateGit(seed, "add", "s.txt");
+    templateGit(seed, "commit", "-q", "-m", "side");
+    templateGit(seed, "checkout", "-q", "main");
+    const still = join(dir, "still.git");
+    templateGit(dir, "clone", "-q", "--bare", seed, still);
+    const tree = join(dir, "wd");
+    templateGit(dir, "clone", "-q", still, tree);
+    templateGit(tree, "remote", "set-url", "origin", url("repo.git"));
+    templateGit(tree, "branch", "localonly", "main~1");
+    templateGit(tree, "tag", "localtag", "main~1");
+    const moved = copyOf(still, join(srv, "repo.git"));
+    moveRemote(templateGit, copyOf(seed, join(dir, "moved-seed")), moved);
+    const served = remoteAt(moved);
+    assertMoved(served.refs, refsIn(tree, "refs/remotes/origin/"));
+    template = { seed, still, wd: tree, remotes: [remoteAt(still), served] };
+  }, 120_000);
+
+  beforeEach(() => {
+    run = mkdtempSync(join(root, "run-"));
+    remote = "repo.git";
+    wd = copyOf(template.wd, join(run, "wd"));
     vaultTemp = mkdtempSync(join(root, "vault-tmp-"));
     saved = overrideTempEnv(vaultTemp);
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     if (saved !== undefined) {
       restoreTempEnv(saved);
       saved = undefined;
     }
-    await server.close();
     expect(readdirSync(vaultTemp)).toEqual([]);
   });
 
-  afterAll(() => {
-    if (root !== undefined)
-      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  afterAll(async () => {
+    try {
+      if (server !== undefined) await server.close();
+      for (const was of template?.remotes ?? [])
+        expect(
+          remoteAt(was.dir),
+          "a row wrote to a shared remote: it takes its own, by ownRemote",
+        ).toEqual(was);
+    } finally {
+      if (root !== undefined)
+        rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   });
 
   it("a new branch lands under refs/remotes/origin/, a moved branch moves, a rewritten branch is taken under the +, and the local branches, the checked-out branch and the config stay", async () => {
     const config = readFileSync(join(wd, ".git", "config"));
     const localMain = oid(wd, "main");
     const localOnly = oid(wd, "localonly");
-    moveRemote();
     const result = await fetchThroughInjector({});
     expectAbsent(JSON.stringify(result), TOKEN, "the result");
     expect(result.exit_code, result.stderr).toBe(0);
@@ -256,7 +315,6 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
   });
 
   it("--prune removes a branch deleted on the remote; a refspec naming one branch prunes nothing else", async () => {
-    moveRemote();
     const one = await fetchThroughInjector({ args: ["--prune"], refspecs: ["refs/heads/main"] });
     expect(one.exit_code, one.stderr).toBe(0);
     expect(refsOf("refs/remotes/origin/other")).toHaveLength(1);
@@ -269,13 +327,13 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
   });
 
   it("tags: followed into the fetched history by default, none under --no-tags, every one under --tags", async () => {
-    moveRemote();
-    git(join(srv, "repo.git"), "tag", "far", "side");
+    const bare = ownRemote(join(srv, "repo.git"));
+    git(bare, "tag", "far", "side");
     const followed = await fetchThroughInjector({ refspecs: ["refs/heads/main"] });
     expect(followed.exit_code, followed.stderr).toBe(0);
     expect(refsOf("refs/tags/v3")).toHaveLength(1);
     expect(refsOf("refs/tags/far")).toEqual([]);
-    git(join(srv, "repo.git"), "tag", "nearer", "main");
+    git(bare, "tag", "nearer", "main");
     const none = await fetchThroughInjector({ args: ["--no-tags"], refspecs: ["refs/heads/main"] });
     expect(none.exit_code, none.stderr).toBe(0);
     expect(refsOf("refs/tags/nearer", "refs/tags/far")).toEqual([]);
@@ -286,7 +344,6 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
   });
 
   it("refspecs: a branch lands under refs/remotes/origin/, a tag pattern under refs/tags/, a negative refspec excludes", async () => {
-    moveRemote();
     const result = await fetchThroughInjector({
       args: ["--no-tags"],
       refspecs: ["+refs/heads/*", "^refs/heads/new", "refs/tags/v3"],
@@ -298,7 +355,6 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
   });
 
   it("without the +, a rewritten branch is refused by the local step as git's own fetch refuses it", async () => {
-    moveRemote();
     const before = oid(wd, "refs/remotes/origin/side");
     const result = await fetchThroughInjector({ refspecs: ["refs/heads/side"] });
     expect(result.exit_code).not.toBe(0);
@@ -306,7 +362,6 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
   });
 
   it("--depth=1 leaves a full tree shallow; --unshallow completes it", async () => {
-    moveRemote();
     const shallow = await fetchThroughInjector({ args: ["--depth=1"] });
     expect(shallow.exit_code, shallow.stderr).toBe(0);
     expect(git(wd, "rev-parse", "--is-shallow-repository").trim()).toBe("true");
@@ -318,7 +373,6 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
 
   it("the tree's remote for the repository names the destination (`up.stream/x`)", async () => {
     git(wd, "remote", "rename", "origin", "up.stream/x");
-    moveRemote();
     const result = await fetchThroughInjector({ refspecs: ["refs/heads/new"] });
     expect(result.exit_code, result.stderr).toBe(0);
     expect(oid(wd, "refs/remotes/up.stream/x/new")).toBe(oid(join(srv, "repo.git"), "new"));
@@ -329,7 +383,6 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
     git(wd, "checkout", "-q", "-b", "work");
     const localMain = oid(wd, "main");
     const branches = refsOf("refs/heads/");
-    moveRemote();
     const result = await fetchThroughInjector({});
     expect(result.exit_code, result.stderr).toBe(0);
     expect(oid(wd, "main")).toBe(localMain);
@@ -374,7 +427,6 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
     const hook = join(wd, ".git", "hooks", "reference-transaction");
     writeFileSync(hook, `#!/bin/sh\necho ran >> "${marker.replace(/\\/g, "/")}"\ncat >/dev/null\n`);
     chmodSync(hook, 0o755);
-    moveRemote();
     const result = await fetchThroughInjector({ args: ["--auto-maintenance"] });
     expect(result.exit_code, result.stderr).toBe(0);
     expect(existsSync(marker)).toBe(false);
@@ -383,11 +435,10 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
   });
 
   it("a repository URL carrying the credential's username is still found as the tree's remote", async () => {
-    moveRemote();
     quiet(() =>
       rmSync(join(srv, USER), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }),
     );
-    quiet(() => git(srv, "clone", "-q", "--bare", join(srv, "repo.git"), join(USER, "repo.git")));
+    quiet(() => copyOf(join(srv, "repo.git"), join(srv, USER, "repo.git")));
     const userUrl = url(`${USER}/repo.git`);
     quiet(() => git(wd, "remote", "set-url", "origin", userUrl));
     const outcome = await injector
@@ -408,7 +459,6 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
 
   it("a remote whose name carries the credential's username is found like any other", async () => {
     quiet(() => git(wd, "remote", "rename", "origin", `${USER}-fork`));
-    moveRemote();
     const result = await fetchThroughInjector({});
     expect(result.exit_code).toBe(0);
     const landed = quiet(() => oid(wd, `refs/remotes/${USER}-fork/new`));
@@ -418,6 +468,8 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
   });
 
   it("a submodule whose pointer the fetched commits move is left to the caller: the local fetch does not recurse", async () => {
+    const bare = ownRemote(template.still);
+    const seed = copyOf(template.seed, join(run, "seed"));
     const subSeed = join(root, `sub-seed-${String(Date.now())}`);
     git(root, "init", "-q", "-b", "main", subSeed);
     writeFileSync(join(subSeed, "a.txt"), "1\n");
@@ -428,8 +480,8 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
     const subUrl = pathToFileURL(join(srv, "sub.git")).href;
     git(seed, "-c", "protocol.file.allow=always", "submodule", "add", "-q", subUrl, "sub");
     git(seed, "commit", "-q", "-m", "add sub");
-    git(seed, "push", "-q", join(srv, "repo.git"), "main");
-    git(wd, "pull", "-q", "--no-rebase", join(srv, "repo.git"), "main");
+    git(seed, "push", "-q", bare, "main");
+    git(wd, "pull", "-q", "--no-rebase", bare, "main");
     git(wd, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init");
     git(join(wd, "sub"), "remote", "set-url", "origin", "https://127.0.0.1:9/sub.git");
     git(wd, "config", "submodule.sub.url", "https://127.0.0.1:9/sub.git");
@@ -439,10 +491,10 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
     git(join(seed, "sub"), "-c", "protocol.file.allow=always", "pull", "-q", "origin", "main");
     git(seed, "add", "sub");
     git(seed, "commit", "-q", "-m", "move sub");
-    git(seed, "push", "-q", join(srv, "repo.git"), "main");
+    git(seed, "push", "-q", bare, "main");
     const result = await fetchThroughInjector({});
     expect(result.exit_code, result.stderr).toBe(0);
     expect(result.stderr).not.toContain("not allowed");
-    expect(oid(wd, "refs/remotes/origin/main")).toBe(oid(join(srv, "repo.git"), "main"));
+    expect(oid(wd, "refs/remotes/origin/main")).toBe(oid(bare, "main"));
   });
 });

@@ -28,12 +28,19 @@ import {
 import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
+import type { readGitVersion } from "./git-injector-version.js";
 import { GitInjector } from "./git-injector.js";
 import { redactCaptured, spawnCaptured } from "./spawn-captured.js";
 import { sshHardeningArgs, writeIdentityFile } from "./ssh-common.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
 
+const readVersion = vi.hoisted(() => vi.fn<typeof readGitVersion>());
+
+vi.mock("./git-injector-version.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./git-injector-version.js")>();
+  return { ...actual, readGitVersion: readVersion };
+});
 vi.mock("./spawn-captured.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./spawn-captured.js")>();
   return { ...actual, spawnCaptured: vi.fn() };
@@ -45,6 +52,14 @@ vi.mock("./ssh-common.js", async (importOriginal) => {
 
 const { writeIdentityFile: realWriteIdentityFile } =
   await vi.importActual<typeof import("./ssh-common.js")>("./ssh-common.js");
+const { readGitVersion: realReadGitVersion } = await vi.importActual<
+  typeof import("./git-injector-version.js")
+>("./git-injector-version.js");
+
+beforeEach(() => {
+  readVersion.mockReset();
+  readVersion.mockResolvedValue({ major: 2, minor: 51, patch: 0 });
+});
 
 // On Windows the ephemeral agent listens on a named pipe, which only the native
 // Win32-OpenSSH client consumes through SSH_AUTH_SOCK; an MSYS build (the
@@ -87,8 +102,13 @@ const { spawnCaptured: realSpawnCaptured } =
 
 const NULL_GIT_CONFIG = process.platform === "win32" ? "NUL" : "/dev/null";
 
-/** An empty repository: a relayed pull's or push's working-tree steps run in it for real. */
+/**
+ * An empty repository for the working-tree steps of a relayed pull or push. With a real git behind
+ * them the version is read for real too: what the vault decides by it has to fit the git it then
+ * starts.
+ */
 function initRepo(): string {
+  readVersion.mockImplementation(realReadGitVersion);
   const wd = mkdtempSync(join(tmpdir(), "harpoc-git-wd-"));
   execFileSync(GIT as string, ["init", "-q", wd], {
     env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: NULL_GIT_CONFIG },

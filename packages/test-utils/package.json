@@ -17,6 +17,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./dead-port": "./src/dead-port.ts",
+    "./vault-template": "./src/vault-template.ts",
     "./wide-lane": "./src/wide-lane.ts"
   },
   "dependencies": {
