@@ -39,6 +39,10 @@ export interface ProxyEngine {
       tunnels?: number;
       rate?: number;
     }[];
+    proxyCa?: {
+      algorithm: string;
+      classical?: { algorithm: string; agents: readonly string[]; expired?: true };
+    };
   }): void;
   assertProxyConsumer(caller: CallerContext): void;
   /** Whether a secret the caller may use through the proxy is allowed for `origin`, an `https:` origin as the URL parser spells it. */

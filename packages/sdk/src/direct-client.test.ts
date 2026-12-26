@@ -1319,9 +1319,6 @@ describe("DirectClient", () => {
       });
     });
 
-    // A mismatched key parameter is refused, not ignored (product contract):
-    // EC generation drops modulusLength, so forwarding it would hand back a
-    // P-256 key while the caller believes they asked for RSA-4096.
     it("generateCsr refuses bits without algorithm rsa, without reaching the manager", async () => {
       const engine = createMockEngine();
       const certManager = createFakeCertManager();
@@ -1372,17 +1369,36 @@ describe("DirectClient", () => {
       );
     });
 
-    it("generateCsr defaults the algorithm to ec (REST-route parity)", async () => {
+    it("generateCsr: a request without an algorithm passes none on", async () => {
       const engine = createMockEngine();
       const certManager = createFakeCertManager();
       const client = new DirectClient(engine as never, { certManager: certManager as never });
 
-      await client.generateCsr("web", { subject: "web.example.com" });
+      await client.generateCsr("web", { subject: "web.example.com", curve: "P-256" });
 
-      expect(certManager.generateCsr).toHaveBeenCalledWith(
-        "web",
-        expect.objectContaining({ algorithm: "ec" }),
-      );
+      expect(certManager.generateCsr).toHaveBeenCalledTimes(1);
+      expect(certManager.generateCsr.mock.calls[0]?.[1]).toMatchObject({
+        algorithm: undefined,
+        namedCurve: "P-256",
+      });
+    });
+
+    it("generateCsr: parameter_set reaches the manager as parameterSet", async () => {
+      const engine = createMockEngine();
+      const certManager = createFakeCertManager();
+      const client = new DirectClient(engine as never, { certManager: certManager as never });
+
+      await client.generateCsr("web", {
+        subject: "web.example.com",
+        algorithm: "ml-dsa",
+        parameter_set: 87,
+      });
+
+      expect(certManager.generateCsr).toHaveBeenCalledWith("web", {
+        commonName: "web.example.com",
+        algorithm: "ml-dsa",
+        parameterSet: 87,
+      });
     });
 
     it("renewCertificate resolves the handle and calls the manager with the id alone", async () => {
@@ -1507,7 +1523,7 @@ describe("DirectClient", () => {
         client.generateCsr("web", { subject: "CN=web", algorithm: "dsa" } as never),
       ).rejects.toMatchObject({
         code: ErrorCode.SCHEMA_VALIDATION_ERROR,
-        message: "algorithm: must be one of rsa, ec",
+        message: "algorithm: must be one of rsa, ec, ml-dsa",
       });
     });
 

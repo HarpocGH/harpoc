@@ -382,6 +382,16 @@ const PROXY_CONNECT_DENIAL_TEXT: Record<ProxyConnectDenial, string> = {
   deny: "is not carried as a blind tunnel: the caller's --proxy-pass-connect spec denies it",
 };
 
+/**
+ * What a call on the classical Harpoc CA lacks, each text naming the commands that supply it in
+ * the order they run. `no-classical` stands for a stored one the vault does not serve too.
+ */
+const PROXY_CLASSICAL_CA_MISSING_TEXT = {
+  "no-primary": vaultText`A classical Harpoc CA stands beside a live ML-DSA-65 CA alone, and this vault holds no live CA (secret://harpoc-ca): run harpoc proxy ca init, then harpoc proxy ca init --classical`,
+  "primary-not-post-quantum": vaultText`A classical Harpoc CA stands beside a live ML-DSA-65 CA alone, and this vault's CA is of another algorithm (secret://harpoc-ca): run harpoc proxy ca init --force, then harpoc proxy ca init --classical`,
+  "no-classical": vaultText`This vault serves no classical Harpoc CA (secret://harpoc-ca-classical): run harpoc proxy ca init --classical, with --force where harpoc proxy ca status shows a classical CA that is not served`,
+};
+
 function bracketedHost(host: string): string {
   return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
 }
@@ -865,10 +875,14 @@ export class VaultError extends Error {
     return new VaultError(ErrorCode.CERT_EXPIRED, msg);
   }
 
-  static certPrivateKeyMismatch(): VaultError {
+  static certPrivateKeyMismatch(
+    what: "certificate" | "certificate request" = "certificate",
+  ): VaultError {
     return new VaultError(
       ErrorCode.CERT_PRIVATE_KEY_MISMATCH,
-      vaultText`Private key does not match certificate`,
+      what === "certificate request"
+        ? vaultText`Private key does not match certificate request`
+        : vaultText`Private key does not match certificate`,
     );
   }
 
@@ -1366,6 +1380,19 @@ export class VaultError extends Error {
       ErrorCode.CERT_EXPIRED,
       `The Harpoc CA (secret://harpoc-ca) expired at ${notAfter}; harpoc proxy ca init --force issues a new one`,
     );
+  }
+
+  static proxyClassicalCaExists(): VaultError {
+    return new VaultError(
+      ErrorCode.DUPLICATE_SECRET,
+      vaultText`The classical Harpoc CA already exists (secret://harpoc-ca-classical); harpoc proxy ca init --classical --force replaces it`,
+    );
+  }
+
+  static proxyClassicalCaNotConfigured(
+    reason: "no-primary" | "primary-not-post-quantum" | "no-classical",
+  ): VaultError {
+    return new VaultError(ErrorCode.CERT_NOT_CONFIGURED, PROXY_CLASSICAL_CA_MISSING_TEXT[reason]);
   }
 
   static sshAgentUnbound(reason: SshAgentUnboundReason): VaultError {

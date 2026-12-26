@@ -44,6 +44,8 @@ const STATUS: CertificateStatus = {
   not_after: 2_102_000_000_000,
   auto_renew: false,
   renewal_status: "ok",
+  key_algorithm: "RSA 2048",
+  key_class: "flagged",
 };
 
 const CALLER = { principal_type: "agent", principal_id: "agent-1", interface: "cli" };

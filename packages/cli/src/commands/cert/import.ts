@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import type { Command } from "commander";
 import { VaultError } from "@harpoc/shared";
 import { wipeBuffer } from "@harpoc/core";
@@ -10,6 +10,8 @@ import { MAX_RENEW_BEFORE_DAYS, MIN_RENEW_BEFORE_DAYS } from "../../utils/option
 import { MAX_SECRET_FILE_BYTES, resolveSecretValue } from "../../utils/secret-value.js";
 import { resolveTokenCaller, TOKEN_OPTION_DESCRIPTION } from "../../utils/token-caller.js";
 import { restModeOf, runRestMode } from "../../utils/rest-mode.js";
+
+const OPENSSH_ARMOR = "-----BEGIN OPENSSH PRIVATE KEY-----";
 
 interface CertImportOptions {
   key: string;
@@ -24,8 +26,7 @@ interface CertImportOptions {
 /**
  * Read public certificate material. Unlike the private key this is not secret,
  * so it takes the plain read path — but it is read *first*, so a mistyped
- * certificate path fails before the key file is touched and before an
- * encrypted key can prompt for its passphrase.
+ * certificate path fails before an encrypted key can prompt for its passphrase.
  */
 export function readPemFile(path: string, label: string): string {
   let size: number;
@@ -47,6 +48,39 @@ export function readPemFile(path: string, label: string): string {
   }
   if (pem.trim() === "") throw VaultError.invalidInput(`The ${label} file is empty: ${path}`);
   return pem;
+}
+
+/**
+ * False too for a file that cannot be read or is over the import's cap: a
+ * sealed vault and a token's refusal come before what the import says of it.
+ */
+function holdsOpensshKey(path: string): boolean {
+  try {
+    const stat = statSync(path);
+    if (!stat.isFile() || stat.size > MAX_SECRET_FILE_BYTES) return false;
+    const fd = openSync(path, "r");
+    const bytes = Buffer.alloc(stat.size);
+    try {
+      // Read from position 0, which moves no offset the import's own read
+      // relies on, whether or not an open of /dev/stdin shares the open file's
+      // (on macOS it does by fd(4), read and not run).
+      readSync(fd, bytes, 0, bytes.length, 0);
+      return bytes.includes(OPENSSH_ARMOR);
+    } finally {
+      wipeBuffer(bytes);
+      closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+function assertNoOpensshKeyFile(path: string): void {
+  if (holdsOpensshKey(path)) {
+    throw VaultError.invalidInput(
+      "cert import --key: the file holds an OpenSSH private key; give the certificate's key as PEM (PKCS#8, PKCS#1 or SEC1)",
+    );
+  }
 }
 
 export function registerCertImportCommand(cert: Command): void {
@@ -90,6 +124,7 @@ export function registerCertImportCommand(cert: Command): void {
           MIN_RENEW_BEFORE_DAYS,
           MAX_RENEW_BEFORE_DAYS,
         );
+        assertNoOpensshKeyFile(options.key);
 
         // The key is decrypted here as on the local path and sent as PEM in the import body:
         // the route refuses an encrypted key, and the operator holding it runs this CLI.

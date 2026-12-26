@@ -51,9 +51,10 @@ export function createCertificateRoutes(): Hono<HarpocEnv> {
     const r = await c.get("certManager").generateCsr(parsed.data.name, {
       commonName: parsed.data.subject,
       sans: parsed.data.sans,
-      algorithm: parsed.data.algorithm ?? "ec",
+      algorithm: parsed.data.algorithm,
       modulusLength: parsed.data.bits,
       namedCurve: parsed.data.curve,
+      parameterSet: parsed.data.parameter_set,
       project: parsed.data.project,
       caller: callerOf(c),
     });

@@ -16,7 +16,14 @@ export type { PeerUidLookup, TcpPair } from "./peer-uid.js";
 
 // CONNECT mode
 export { DEFAULT_LEAF_CACHE_SIZE, DEFAULT_LEAF_TTL_MS, createLeafCache } from "./ca.js";
-export type { LeafCache, LeafCacheOptions, LeafIssuer, ProxyCaOptions } from "./ca.js";
+export type {
+  CaChain,
+  LeafCache,
+  LeafCacheOptions,
+  LeafIssuer,
+  ProxyCaOptions,
+  ProxyClassicalOptions,
+} from "./ca.js";
 export { CONNECT_ESTABLISHED, parseConnectTarget } from "./connect.js";
 export type { ConnectTargetParse } from "./connect.js";
 

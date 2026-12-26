@@ -72,6 +72,23 @@ describe("SecretDetailPage", () => {
     expect(fake.getOAuthStatus).toHaveBeenCalledTimes(0);
   });
 
+  it("the certificate status panel shows the key's algorithm and class", async () => {
+    const fake = api({
+      getSecret: vi
+        .fn()
+        .mockResolvedValue(secret({ handle: "secret://c1", name: "c1", type: "certificate" })),
+      getCertificateStatus: vi
+        .fn()
+        .mockResolvedValue({ key_algorithm: "EC P-384", key_class: "classical" }),
+    });
+    render(<SecretDetailPage api={fake} handle="c1" />);
+    await waitFor(() => expect(screen.getByText("Certificate status")).toBeTruthy());
+    expect(screen.getByText("key_algorithm")).toBeTruthy();
+    expect(screen.getByText("EC P-384")).toBeTruthy();
+    expect(screen.getByText("key_class")).toBeTruthy();
+    expect(screen.getByText("classical")).toBeTruthy();
+  });
+
   it("fetches no OAuth/cert status for api_key secrets", async () => {
     const fake = api();
     render(<SecretDetailPage api={fake} handle="k1" />);

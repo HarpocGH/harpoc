@@ -172,6 +172,43 @@ describe("deploy scripts (deployment model B)", () => {
     expect(text.includes('"/%SystemDrive%/"')).toBe(false);
   });
 
+  it("dev-container/run.sh holds the image's Node against the root manifest's engines.node before any suite and names the cure", () => {
+    const text = readFileSync(RUN_SH, "utf8");
+    const start = text.indexOf("\nprepare='set -eu\n");
+    const end = text.indexOf("\npnpm build'\n", start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    expect(text.slice(start, end)).toContain(
+      [
+        "",
+        "cd /work",
+        "pnpm install --frozen-lockfile --store-dir /pnpm-store",
+        'node - <<"CHECK"',
+        'const { satisfies } = require("./packages/integration/node_modules/semver");',
+        'const range = require("./package.json").engines.node;',
+        "if (!satisfies(process.version, range)) {",
+        "  console.error(",
+        "    `run.sh: the image runs Node ${process.version}, outside engines.node of package.json (${range}): run docker pull node:24-bookworm, then run.sh again`,",
+        "  );",
+        "  process.exitCode = 75;",
+        "}",
+        "CHECK",
+      ].join("\n"),
+    );
+    expect(text.split('harpoc-dev bash -c "$prepare\n').length - 1).toBe(3);
+  });
+
+  it("dev-container/run.sh's usage text names docker pull node:24-bookworm as the remedy for an image whose Node is outside the root manifest's engines.node", () => {
+    const text = readFileSync(RUN_SH, "utf8");
+    const start = text.indexOf("cat <<USAGE\n");
+    const end = text.indexOf("\nUSAGE\n", start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    expect(text.slice(start, end)).toContain(
+      "\nEvery mode ends with exit 75, after the install and before any build or suite, when the\nimage's Node is outside engines.node of the root package.json, as on an image built from\nan old cached node:24-bookworm: run docker pull node:24-bookworm, then run.sh again.\n",
+    );
+  });
+
   it("dev-container/run.sh's usage text names docker rm harpoc-dev-run as the remedy for a container left stopped under that name", () => {
     const text = readFileSync(RUN_SH, "utf8");
     const start = text.indexOf("cat <<USAGE\n");

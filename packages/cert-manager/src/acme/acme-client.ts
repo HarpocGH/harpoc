@@ -1,8 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { contentLengthExceeds, readBodyCapped, VaultError } from "@harpoc/shared";
+import { contentLengthExceeds, ErrorCode, readBodyCapped, VaultError } from "@harpoc/shared";
 import { acmeProblemWord } from "./acme-words.js";
 import { validateAcmeUrl, validateDirectoryUrl } from "./directory.js";
-import { jwkThumbprint, jwsAlgForCurve, publicJwk, signJws } from "./jws.js";
+import { jwkThumbprint, jwsAlgOf, publicJwk, signJws } from "./jws.js";
 
 export interface AcmeClientOptions {
   directoryUrl: string;
@@ -14,7 +14,11 @@ export interface AcmeClientOptions {
 export interface AcmeChallenge {
   type: string;
   url: string;
-  token: string;
+  /**
+   * Absent where the server sent no non-empty string: RFC 8555 § 8 leaves this
+   * member to the challenge's type.
+   */
+  token?: string;
 }
 
 export interface AcmeAuthorization {
@@ -62,9 +66,22 @@ interface AcmeResponse {
   body: string;
 }
 
-interface AcmeProblem {
+interface AcmeProblem<Status = number | null> {
   type: string;
-  status: number | null;
+  status: Status;
+}
+
+/** The server's refusal of a signed request, `problem` its ACME error URN or `unknown problem`. */
+export class AcmeProblemError extends VaultError {
+  readonly problem: string;
+  readonly problemStatus: number;
+
+  constructor(problem: string, problemStatus: number, note = "") {
+    const refusal = refusalText("the request", { type: problem, status: problemStatus });
+    super(ErrorCode.CERT_ACME_FAILED, `ACME operation failed: ${refusal}${note}`);
+    this.problem = problem;
+    this.problemStatus = problemStatus;
+  }
 }
 
 export class AcmeClient {
@@ -89,7 +106,13 @@ export class AcmeClient {
       Math.max(0, options.maxRetryAfterMs ?? DEFAULT_MAX_RETRY_AFTER_MS),
     );
     this.accountJwk = publicJwk(options.accountKeyPem);
-    this.alg = algorithmFor(this.accountJwk);
+    const alg = jwsAlgOf(this.accountJwk);
+    if (alg === undefined) {
+      throw VaultError.certAcmeFailed(
+        `unsupported account key curve: ${this.accountJwk["crv"] ?? "(absent)"}`,
+      );
+    }
+    this.alg = alg;
     this.thumbprint = jwkThumbprint(this.accountJwk);
   }
 
@@ -269,7 +292,7 @@ export class AcmeClient {
       if (response.status < 400) return response;
       const problem = readProblem(response);
       if (problem.type === BAD_NONCE_TYPE && attempt < MAX_POST_ATTEMPTS) continue;
-      throw problemError(problem, "the request");
+      throw new AcmeProblemError(problem.type, problem.status);
     }
   }
 
@@ -335,16 +358,6 @@ export class AcmeClient {
   }
 }
 
-function algorithmFor(jwk: Record<string, string>): string {
-  if (jwk["kty"] === "RSA") return "RS256";
-  const curve = jwk["crv"] ?? "";
-  const alg = jwsAlgForCurve(curve);
-  if (alg === undefined) {
-    throw VaultError.certAcmeFailed(`unsupported account key curve: ${curve || "(absent)"}`);
-  }
-  return alg;
-}
-
 function parseRetryAfter(header: string): number {
   const trimmed = header.trim();
   if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1_000;
@@ -379,10 +392,11 @@ function challengesOf(body: Record<string, unknown>): AcmeChallenge[] {
   }
   return challenges.map((entry) => {
     if (!isRecord(entry)) throw VaultError.certAcmeFailed("challenge entry is not an object");
+    const token = entry["token"];
     return {
       type: stringMember(entry, "type", "challenge"),
       url: urlMember(entry, "url", "challenge"),
-      token: stringMember(entry, "token", "challenge"),
+      ...(typeof token === "string" && token !== "" ? { token } : {}),
     };
   });
 }
@@ -394,18 +408,18 @@ function challengeReason(body: Record<string, unknown>): string {
 
 function assertNoProblem(response: AcmeResponse, what: string): void {
   if (response.status < 400) return;
-  throw problemError(readProblem(response), what);
+  throw VaultError.certAcmeFailed(refusalText(what, readProblem(response)));
 }
 
-function problemError(problem: AcmeProblem, what: string): VaultError {
-  return VaultError.certAcmeFailed(`server rejected ${what}: ${describeProblem(problem)}`);
+function refusalText(what: string, problem: AcmeProblem): string {
+  return `server rejected ${what}: ${describeProblem(problem)}`;
 }
 
 function describeProblem(problem: AcmeProblem): string {
   return problem.status === null ? problem.type : `${problem.type} (status ${problem.status})`;
 }
 
-function readProblem(response: AcmeResponse): AcmeProblem {
+function readProblem(response: AcmeResponse): AcmeProblem<number> {
   let parsed: unknown;
   try {
     parsed = JSON.parse(response.body);
@@ -415,7 +429,10 @@ function readProblem(response: AcmeResponse): AcmeProblem {
   return problemOf(isRecord(parsed) ? parsed : {}, response.status);
 }
 
-function problemOf(source: Record<string, unknown>, fallbackStatus: number | null): AcmeProblem {
+function problemOf<Fallback extends number | null>(
+  source: Record<string, unknown>,
+  fallbackStatus: Fallback,
+): AcmeProblem<number | Fallback> {
   const status = source["status"];
   return {
     type: acmeProblemWord(source["type"]),

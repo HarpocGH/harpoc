@@ -28,6 +28,8 @@ export function registerCertStatusCommand(cert: Command): void {
                 "Not after": formatTimestamp(status.not_after),
                 "Auto renew": status.auto_renew ? "yes" : "no",
                 "Renewal status": status.renewal_status,
+                "Key algorithm": status.key_algorithm,
+                "Key class": status.key_class,
               });
             }
           });
@@ -55,6 +57,8 @@ export function registerCertStatusCommand(cert: Command): void {
               "Not after": formatTimestamp(status.not_after),
               "Auto renew": status.auto_renew ? "yes" : "no",
               "Renewal status": status.renewal_status,
+              "Key algorithm": status.key_algorithm,
+              "Key class": status.key_class,
             });
           }
         } finally {

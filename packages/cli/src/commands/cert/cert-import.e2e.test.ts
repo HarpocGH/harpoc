@@ -20,6 +20,10 @@ import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 const FIXTURES = fileURLToPath(new URL("../../__fixtures__/certs/", import.meta.url));
 const KEY_PATH = join(FIXTURES, "rsa-key.pem");
 const CERT_PATH = join(FIXTURES, "rsa-cert.pem");
+/** Core's certificate fixtures, read where they stand and never copied. */
+const CORE_CERTS = fileURLToPath(
+  new URL("../../../../core/src/__fixtures__/certs/", import.meta.url),
+);
 const TEST_PASSWORD = "test-password-123";
 const PEM_ARMOR = "PRIVATE KEY";
 
@@ -88,6 +92,37 @@ describe("cert import / cert status — end to end", () => {
 
     const written = [...spies.logSpy.mock.calls, ...spies.errorSpy.mock.calls].flat().join("\n");
     expectAbsent(written, PEM_ARMOR);
+  });
+
+  it("an ML-DSA pair imports and its status names ML-DSA-65; a mismatch is refused and leaves no secret behind", async () => {
+    const certPath = join(CORE_CERTS, "ml-dsa-65-cert.pem");
+    const keyPath = join(CORE_CERTS, "ml-dsa-65-key-both.pem");
+    const otherKeyPath = join(CORE_CERTS, "ml-dsa-65-other-key.pem");
+
+    await run(["import", "pq", "--key", keyPath, "--cert", certPath]);
+    spies.logSpy.mockClear();
+    await run(["status", "secret://pq", "--json"]);
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+    expect(JSON.parse(spies.logSpy.mock.calls[0]?.[0] as string)).toMatchObject({
+      subject: "CN=pq.example.com",
+      renewal_status: "ok",
+      key_algorithm: "ML-DSA-65",
+      key_class: "post-quantum",
+    });
+
+    await expect(
+      run(["import", "pq-other", "--key", otherKeyPath, "--cert", certPath]),
+    ).rejects.toThrow("process.exit");
+    expect(spies.errorSpy.mock.calls).toEqual([
+      ["Error: [CERT_PRIVATE_KEY_MISMATCH] Private key does not match certificate"],
+    ]);
+
+    const verify = await loadUnlockedEngine(vaultDir);
+    try {
+      expect(verify.listSecrets().map((secret) => secret.name)).toEqual(["pq"]);
+    } finally {
+      await verify.destroy();
+    }
   });
 
   it("a mismatched key/certificate pair is refused and leaves no secret behind", async () => {

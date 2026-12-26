@@ -184,6 +184,8 @@ const MARKED_CERTIFICATE: CertificateStatus = {
   not_after: 2_000,
   auto_renew: true,
   renewal_status: "ok",
+  key_algorithm: "EC P-384",
+  key_class: "classical",
 };
 
 const MARKED_NEARING: ExpiringCertificateInfo[] = [

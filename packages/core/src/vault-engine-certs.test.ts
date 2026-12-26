@@ -1,3 +1,4 @@
+import { createPublicKey, KeyObject } from "node:crypto";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
@@ -14,10 +15,12 @@ import {
   SecretType,
   VaultError,
 } from "@harpoc/shared";
-import type { Permission } from "@harpoc/shared";
+import type { Permission, Secret } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { encrypt } from "./crypto/aes-gcm.js";
+import type { SecretManager } from "./secrets/secret-manager.js";
 import { VaultEngine } from "./vault-engine.js";
+import { decryptedAads, resetDecrypted } from "./__fixtures__/aes-gcm-recorder.js";
 import { registerAgents, sealAtNextCall, storeOf } from "./__fixtures__/engine-seams.js";
 import { nameIndex } from "./__fixtures__/name-index-stub.js";
 import { internals, quiet } from "./__fixtures__/render-suite.js";
@@ -28,6 +31,9 @@ vi.mock("./crypto/argon2.js", async (importOriginal) =>
 );
 vi.mock("./crypto/key-hierarchy.js", async (importOriginal) =>
   (await import("./__fixtures__/name-index-stub.js")).nameIndexHeldStub(importOriginal),
+);
+vi.mock("./crypto/aes-gcm.js", async (importOriginal) =>
+  (await import("./__fixtures__/aes-gcm-recorder.js")).aesGcmRecorder(importOriginal),
 );
 
 /*
@@ -48,10 +54,52 @@ vi.mock("./crypto/key-hierarchy.js", async (importOriginal) =>
  * openssl req -x509 -key rsa-key.pem -out rsa-cert-renewed.pem -days 7300 \
  *   -subj "/CN=fixture.example.com" \
  *   -addext "subjectAltName=DNS:fixture.example.com,DNS:alt.example.com"
+ *
+ * openssl req -new -key other-key.pem -out other-request.pem -subj "/CN=other.example.com"
+ * openssl req -new -key expired-key.pem -out expired-request.pem -subj "/CN=expired.example.com"
+ *
+ * The no-subject files hold an empty subject and a critical subjectAltName, as a public CA's
+ * certificate without a common name does; second-ca signs them, since a self-signed one would have
+ * an empty issuer too:
+ *
+ * openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out no-subject-key.pem
+ * openssl req -new -key no-subject-key.pem -out no-subject-request.pem -subj "/" \
+ *   -addext "subjectAltName=critical,DNS:no-subject.example.com"
+ * openssl req -x509 -CA second-ca-cert.pem -CAkey second-ca-key.pem -key no-subject-key.pem \
+ *   -out no-subject-cert.pem -days 3650 -subj "/" -addext "basicConstraints=critical,CA:FALSE" \
+ *   -addext "subjectAltName=critical,DNS:no-subject.example.com"
+ *
+ * no-subject-cert-renewed.pem: the same with -days 7300.
+ *
+ * ml-dsa-65-key-seed.pem and ml-dsa-65-key-expanded.pem hold the key of ml-dsa-65-key-both.pem in
+ * the two other PKCS#8 forms, the seed alone and the expanded key alone:
+ *
+ * openssl pkey -in ml-dsa-65-key-both.pem -provparam ml-dsa.output_formats=seed-only \
+ *   -out ml-dsa-65-key-seed.pem
+ * openssl pkey -in ml-dsa-65-key-both.pem -provparam ml-dsa.output_formats=priv-only \
+ *   -out ml-dsa-65-key-expanded.pem
+ * openssl req -x509 -key ml-dsa-65-key-both.pem -out ml-dsa-65-cert.pem -days 3650 \
+ *   -subj "/CN=pq.example.com"
+ * openssl genpkey -algorithm ML-DSA-65 -out ml-dsa-65-other-key.pem
+ *
+ * The p384 files hold the names of rsa-cert.pem on another key, as a re-key does:
+ *
+ * openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out p384-key.pem
+ * openssl req -new -key p384-key.pem -out p384-request.pem -subj "/CN=fixture.example.com" \
+ *   -addext "subjectAltName=DNS:fixture.example.com,DNS:alt.example.com"
+ * openssl req -x509 -key p384-key.pem -out p384-cert.pem -days 3650 \
+ *   -subj "/CN=fixture.example.com" \
+ *   -addext "subjectAltName=DNS:fixture.example.com,DNS:alt.example.com"
+ *
+ * The other requests and ml-dsa-65-key-both.pem: crypto/request-key.test.ts.
  */
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "certs");
 const fx = (name: string): string => readFileSync(join(FIXTURES, name), "utf8");
 const PEM_ARMOR = "PRIVATE KEY";
+/** The DER length of each PKCS#8 form of an ML-DSA-65 key. */
+const ML_DSA_65_KEY_BYTES = { seed: 54, expanded: 4060, both: 4098 } as const;
+const publicHalf = (privateKeyPem: string): string =>
+  createPublicKey(privateKeyPem).export({ type: "spki", format: "der" }).toString("base64");
 
 interface StoredCertRow {
   secret_id: string;
@@ -226,6 +274,19 @@ function setNotAfter(secretId: string, notAfter: number): void {
   }
 }
 
+/** Replace a stored certificate or request text out-of-band, as {@link setNotAfter} moves the expiry. */
+function setPem(secretId: string, column: "certificate_pem" | "csr_pem", pem: string): void {
+  const db = new Database(dbPath);
+  try {
+    const { changes }: { changes: number } = db
+      .prepare(`UPDATE certificates SET ${column} = ? WHERE secret_id = ?`)
+      .run(pem, secretId);
+    expect(changes).toBe(1);
+  } finally {
+    db.close();
+  }
+}
+
 beforeEach(() => {
   tempDir = join(tmpdir(), `harpoc-certs-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   mkdirSync(tempDir, { recursive: true });
@@ -375,6 +436,61 @@ describe("importCertificate", () => {
     expect(storedCert(secretId)?.subject).toBe("CN=ec.example.com");
   });
 
+  it("a certificate without a subject is imported with an empty subject", async () => {
+    const { secretId } = await engine.importCertificate("bare", fx("no-subject-key.pem"), {
+      certificatePem: fx("no-subject-cert.pem"),
+    });
+
+    expect(engine.getCertificateStatus(secretId)).toMatchObject({
+      subject: "",
+      issuer: "CN=harpoc-second-ca",
+      renewal_status: "ok",
+    });
+    expect(engine.queryAudit({ eventType: AuditEventType.CERT_ISSUE })).toMatchObject([
+      {
+        secret_id: secretId,
+        success: true,
+        detail: { action: "import_certificate", subject: "" },
+      },
+    ]);
+    expect(publicHalf(await engine.getCertificatePrivateKey(secretId))).toBe(
+      publicHalf(fx("no-subject-key.pem")),
+    );
+  });
+
+  it.each(["seed", "expanded", "both"] as const)(
+    "each PKCS#8 form of an ML-DSA key imports with its certificate and is read back byte for byte: %s",
+    async (form) => {
+      const key = fx(`ml-dsa-65-key-${form}.pem`);
+      const der = Buffer.from(key.replace(/-----[^-]+-----/g, ""), "base64");
+      expect(der.length).toBe(ML_DSA_65_KEY_BYTES[form]);
+
+      const { secretId } = await engine.importCertificate("pq", key, {
+        certificatePem: fx("ml-dsa-65-cert.pem"),
+      });
+
+      expect(engine.getCertificateStatus(secretId)).toMatchObject({
+        subject: "CN=pq.example.com",
+        renewal_status: "ok",
+        key_algorithm: "ML-DSA-65",
+        key_class: "post-quantum",
+      });
+      const stored = await engine.getCertificatePrivateKey(secretId);
+      expect(stored === key).toBe(true);
+    },
+  );
+
+  it("another ML-DSA key is CERT_PRIVATE_KEY_MISMATCH", async () => {
+    await expectVaultError(
+      () =>
+        engine.importCertificate("pq", fx("ml-dsa-65-other-key.pem"), {
+          certificatePem: fx("ml-dsa-65-cert.pem"),
+        }),
+      ErrorCode.CERT_PRIVATE_KEY_MISMATCH,
+    );
+    expect(storedIds()).toEqual({ secrets: [], certificates: [] });
+  });
+
   it("imports an already-expired certificate with a past not_after", async () => {
     const { secretId } = await engine.importCertificate("old-cert", fx("expired-key.pem"), {
       certificatePem: fx("expired-cert.pem"),
@@ -461,13 +577,13 @@ describe("importCertificate", () => {
   it("refuses a csr without a subject", async () => {
     await expect(
       engine.importCertificate("csr-only", fx("rsa-key.pem"), {
-        csrPem: "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n",
+        csrPem: fx("rsa-request.pem"),
       }),
     ).rejects.toMatchObject({ code: ErrorCode.CERT_INVALID });
   });
 
   it("accepts csr+subject without a certificate and stays PENDING with no expires_at", async () => {
-    const csr = "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n";
+    const csr = fx("rsa-request.pem");
     const { secretId } = await engine.importCertificate("pending-csr", fx("rsa-key.pem"), {
       csrPem: csr,
       subject: "CN=pending.example.com",
@@ -485,6 +601,92 @@ describe("importCertificate", () => {
     expect(row.not_before).toBeNull();
     expect(row.not_after).toBeNull();
   });
+
+  it("a request for another key is refused before any write", async () => {
+    const err = await expectVaultError(
+      () =>
+        engine.importCertificate("r", fx("other-key.pem"), {
+          csrPem: fx("rsa-request.pem"),
+          subject: "CN=r",
+        }),
+      ErrorCode.CERT_PRIVATE_KEY_MISMATCH,
+    );
+    expect(err.message).toBe("Private key does not match certificate request");
+
+    expect(engine.listSecrets()).toHaveLength(0);
+    expect(storedIds()).toEqual({ secrets: [], certificates: [] });
+    const issues = engine.queryAudit({ eventType: AuditEventType.CERT_ISSUE });
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatchObject({
+      success: false,
+      secret_id: null,
+      detail: {
+        name: "r",
+        action: "import_certificate",
+        error: ErrorCode.CERT_PRIVATE_KEY_MISMATCH,
+      },
+    });
+  });
+
+  it.each([
+    [
+      "a pending import",
+      {
+        csrPem: "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n",
+        subject: "CN=r",
+      },
+    ],
+    ["an empty text beside a certificate", { csrPem: "", certificatePem: fx("rsa-cert.pem") }],
+  ])("a request that does not parse is CERT_INVALID: %s", async (_label, opts) => {
+    const err = await expectVaultError(
+      () => engine.importCertificate("r", fx("rsa-key.pem"), opts),
+      ErrorCode.CERT_INVALID,
+    );
+    expect(err.message).toBe("Certificate invalid: certificate request PEM is not parseable");
+    expect(storedIds()).toEqual({ secrets: [], certificates: [] });
+    expect(
+      engine
+        .queryAudit({ eventType: AuditEventType.CERT_ISSUE })
+        .map((row) => [row.success, row.secret_id, row.detail?.error]),
+    ).toEqual([[false, null, ErrorCode.CERT_INVALID]]);
+  });
+
+  it("a request beside a certificate is held as well", async () => {
+    const err = await expectVaultError(
+      () =>
+        engine.importCertificate("r", fx("rsa-key.pem"), {
+          certificatePem: fx("rsa-cert.pem"),
+          csrPem: fx("other-request.pem"),
+        }),
+      ErrorCode.CERT_PRIVATE_KEY_MISMATCH,
+    );
+    expect(err.message).toBe("Private key does not match certificate request");
+    expect(storedIds()).toEqual({ secrets: [], certificates: [] });
+  });
+
+  it.each(["ec-request.pem", "ml-dsa-65-request.pem"])(
+    "a request of another key type is refused, and the next import of a good pair succeeds: %s",
+    async (request) => {
+      const equals = vi.spyOn(KeyObject.prototype, "equals");
+      await expectVaultError(
+        () =>
+          engine.importCertificate("r", fx("rsa-key.pem"), {
+            csrPem: fx(request),
+            subject: "CN=r",
+          }),
+        ErrorCode.CERT_PRIVATE_KEY_MISMATCH,
+      );
+      // Between two key types it leaves an OpenSSL error queued that a later createPrivateKey can
+      // throw. The refusal's audit row clears the queue as it draws its IV, so the import below
+      // would not show it.
+      expect(equals).toHaveBeenCalledTimes(0);
+
+      const { secretId } = await engine.importCertificate("next", fx("rsa-key.pem"), {
+        certificatePem: fx("rsa-cert.pem"),
+      });
+      expect(storedIds()).toEqual({ secrets: [secretId], certificates: [secretId] });
+    },
+  );
 
   it("honours autoRenew, renewBeforeDays, chainPem and project", async () => {
     const { handle, secretId } = await engine.importCertificate(
@@ -532,7 +734,7 @@ describe("importCertificate", () => {
 
   it("writes a cert.issue row for a CSR-only import too", async () => {
     const { secretId } = await engine.importCertificate("csr-audit", fx("rsa-key.pem"), {
-      csrPem: "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n",
+      csrPem: fx("rsa-request.pem"),
       subject: "CN=csr.example.com",
     });
     const issue = engine
@@ -654,7 +856,7 @@ describe("importCertificate", () => {
       "attributed-csr",
       fx("rsa-key.pem"),
       {
-        csrPem: "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n",
+        csrPem: fx("rsa-request.pem"),
         subject: "CN=csr.example.com",
       },
       undefined,
@@ -751,7 +953,7 @@ describe("certificate secrets are refused on the generic value paths", () => {
 
   it("refuses a CSR-pending certificate secret with the certificate code", async () => {
     const { secretId } = await engine.importCertificate("csr-pending-use", fx("rsa-key.pem"), {
-      csrPem: "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n",
+      csrPem: fx("rsa-request.pem"),
       subject: "CN=csr-pending.example.com",
     });
 
@@ -996,7 +1198,7 @@ describe("certificate accessors", () => {
 
   it("renewal_status is no_certificate for a CSR-only import", async () => {
     const { secretId: csrId } = await engine.importCertificate("csr-status", fx("rsa-key.pem"), {
-      csrPem: "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n",
+      csrPem: fx("rsa-request.pem"),
       subject: "CN=pending.example.com",
     });
     const st = engine.getCertificateStatus(csrId);
@@ -1004,6 +1206,57 @@ describe("certificate accessors", () => {
     expect(st.not_after).toBeNull();
     expect(st.not_before).toBeNull();
     expect(st.issuer).toBeNull();
+  });
+
+  it("status names the key from the certificate, or from the request of a pending one, and decrypts nothing", async () => {
+    const { secretId: certId } = await engine.importCertificate("ec-status", fx("ec-key.pem"), {
+      certificatePem: fx("ec-cert.pem"),
+    });
+    const { secretId: pendingId } = await engine.importCertificate(
+      "pq-status",
+      fx("ml-dsa-65-key-both.pem"),
+      { csrPem: fx("ml-dsa-65-request.pem"), subject: "CN=pq.example.com" },
+    );
+    const keyOf = (id: string): (string | null)[] => {
+      const { key_algorithm, key_class } = engine.getCertificateStatus(id);
+      return [key_algorithm, key_class];
+    };
+    resetDecrypted();
+
+    expect(keyOf(certId)).toEqual(["EC P-256", "flagged"]);
+    expect(keyOf(pendingId)).toEqual(["ML-DSA-65", "post-quantum"]);
+    setPem(pendingId, "csr_pem", "not a request");
+    expect(keyOf(pendingId)).toEqual([null, null]);
+    setPem(pendingId, "csr_pem", fx("ml-dsa-65-request.pem"));
+    setPem(pendingId, "certificate_pem", "not a certificate");
+    expect(keyOf(pendingId)).toEqual([null, null]);
+
+    expect(decryptedAads()).toEqual([]);
+  });
+
+  it("every successful cert.issue row names the key's algorithm", async () => {
+    const { secretId: attachedId } = await engine.importCertificate("late", fx("rsa-key.pem"), {
+      csrPem: fx("rsa-request.pem"),
+      subject: "CN=fixture.example.com",
+    });
+    await engine.updateCertificate(attachedId, fx("rsa-cert.pem"));
+    await engine.updateCertificate(attachedId, fx("rsa-cert-renewed.pem"), undefined, {
+      renewed: true,
+    });
+    const rowsOf = (id: string, eventType: AuditEventType): (Record<string, unknown> | null)[] =>
+      engine
+        .queryAudit({ secretId: id, eventType })
+        .map((row) => row.detail)
+        .reverse();
+
+    const [imported] = rowsOf(secretId, AuditEventType.CERT_ISSUE);
+    expect(imported).toMatchObject({ action: "import_certificate", key_algorithm: "RSA 2048" });
+    const [pending, attached] = rowsOf(attachedId, AuditEventType.CERT_ISSUE);
+    expect(pending).toMatchObject({ action: "import_certificate", key_algorithm: "RSA 2048" });
+    expect(attached).toMatchObject({ action: "update_certificate", key_algorithm: "RSA 2048" });
+    const renewals = rowsOf(attachedId, AuditEventType.CERT_RENEW);
+    expect(renewals).toHaveLength(1);
+    expect("key_algorithm" in (renewals[0] as object)).toBe(false);
   });
 
   it("getCertificateStatus on the trusted (caller-less) path writes one NULL-principal secret.read row", () => {
@@ -1059,7 +1312,7 @@ describe("certificate accessors", () => {
   });
 
   it("getCertificatePem returns the stored chain and csr when present", async () => {
-    const csr = "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n";
+    const csr = fx("rsa-request.pem");
     const { secretId: fullId } = await engine.importCertificate("full-cert", fx("rsa-key.pem"), {
       certificatePem: fx("rsa-cert.pem"),
       chainPem: fx("ec-cert.pem"),
@@ -1272,7 +1525,7 @@ describe("certificate accessors", () => {
 
   it("getExpiringCertificates skips a CSR-only certificate", async () => {
     await engine.importCertificate("csr-expiring", fx("rsa-key.pem"), {
-      csrPem: "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n",
+      csrPem: fx("rsa-request.pem"),
       subject: "CN=csr-expiring.example.com",
     });
     const rows = engine.getExpiringCertificates(4000);
@@ -1306,15 +1559,13 @@ describe("certificate accessors", () => {
  * changed. A certificate is re-credentialed through `updateCertificate` only.
  */
 describe("certificate secrets are refused on the generic value-write path", () => {
-  const CSR = "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n";
-
   beforeEach(async () => {
     await engine.initVault("password");
   });
 
   it("refuses setSecretValue on a CSR-pending certificate and leaves it PENDING", async () => {
     const { secretId } = await engine.importCertificate("csr-set", fx("rsa-key.pem"), {
-      csrPem: CSR,
+      csrPem: fx("rsa-request.pem"),
       subject: "CN=pending.example.com",
     });
 
@@ -1395,7 +1646,10 @@ describe("certificate secrets are refused on the generic value-write path", () =
   });
 
   it("never leaks key material in the refusal message", async () => {
-    await engine.importCertificate("msg-set", fx("rsa-key.pem"), { csrPem: CSR, subject: "CN=m" });
+    await engine.importCertificate("msg-set", fx("rsa-key.pem"), {
+      csrPem: fx("rsa-request.pem"),
+      subject: "CN=m",
+    });
     const err = await engine
       .setSecretValue("secret://msg-set", new Uint8Array(Buffer.from("x", "utf8")))
       .catch((e: unknown) => e);
@@ -1423,8 +1677,6 @@ describe("certificate secrets are refused on the generic value-write path", () =
 // ---------------------------------------------------------------------------
 
 describe("updateCertificate", () => {
-  const CSR = "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n";
-
   beforeEach(async () => {
     await engine.initVault("password");
   });
@@ -1435,9 +1687,9 @@ describe("updateCertificate", () => {
    * subject, so "the parsed certificate overwrites the CSR's subject" is
    * observable rather than coincidentally equal.
    */
-  async function pending(name: string, keyFixture = "rsa-key.pem"): Promise<string> {
-    const { secretId } = await engine.importCertificate(name, fx(keyFixture), {
-      csrPem: CSR,
+  async function pending(name: string, key = "rsa"): Promise<string> {
+    const { secretId } = await engine.importCertificate(name, fx(`${key}-key.pem`), {
+      csrPem: fx(`${key}-request.pem`),
       subject: "CN=pending-other.example.com",
     });
     return secretId;
@@ -1463,7 +1715,7 @@ describe("updateCertificate", () => {
     expect(row.not_after).toBeGreaterThan(Date.now());
     expect(info?.expiresAt).toBe(row.not_after);
     // The CSR stays: renewal reuses it.
-    expect(row.csr_pem).toBe(CSR);
+    expect(row.csr_pem).toBe(fx("rsa-request.pem"));
   });
 
   it("bumps the secret's updated_at", async () => {
@@ -1474,7 +1726,7 @@ describe("updateCertificate", () => {
   });
 
   it("refuses a certificate that does not match the stored key and writes nothing", async () => {
-    const secretId = await pending("renew-mismatch", "other-key.pem");
+    const secretId = await pending("renew-mismatch", "other");
 
     await expect(engine.updateCertificate(secretId, fx("rsa-cert.pem"))).rejects.toMatchObject({
       code: ErrorCode.CERT_PRIVATE_KEY_MISMATCH,
@@ -1583,6 +1835,40 @@ describe("updateCertificate", () => {
     expect(renews[0]?.detail?.not_after).toBe(after.not_after);
   });
 
+  it("a certificate without a subject is attached to a pending record", async () => {
+    const secretId = await pending("late-bare", "no-subject");
+
+    await engine.updateCertificate(secretId, fx("no-subject-cert.pem"));
+
+    expect(engine.getCertificateStatus(secretId)).toMatchObject({
+      subject: "",
+      issuer: "CN=harpoc-second-ca",
+      renewal_status: "ok",
+    });
+    expect(storedSecretStatus(secretId)).toBe("active");
+    const [attached] = engine.queryAudit({ secretId, eventType: AuditEventType.CERT_ISSUE });
+    expect(attached).toMatchObject({
+      success: true,
+      detail: { action: "update_certificate", subject: "" },
+    });
+  });
+
+  it("a certificate without a subject replaces a certificate at a renewal", async () => {
+    const { secretId } = await engine.importCertificate("bare", fx("no-subject-key.pem"), {
+      certificatePem: fx("no-subject-cert.pem"),
+    });
+
+    await engine.updateCertificate(secretId, fx("no-subject-cert-renewed.pem"), undefined, {
+      renewed: true,
+    });
+
+    expect(engine.getCertificateStatus(secretId).subject).toBe("");
+    expect(storedCert(secretId)?.certificate_pem).toBe(fx("no-subject-cert-renewed.pem"));
+    expect(engine.queryAudit({ secretId, eventType: AuditEventType.CERT_RENEW })).toMatchObject([
+      { success: true, detail: { action: "update_certificate", subject: "" } },
+    ]);
+  });
+
   it("refuses an unparseable certificate before the private key is read", async () => {
     const secretId = await pending("renew-garbage");
 
@@ -1670,7 +1956,7 @@ describe("updateCertificate", () => {
   });
 
   it("an already-expired replacement stays inside the ordinary expiry machinery", async () => {
-    const secretId = await pending("stale-renewal", "expired-key.pem");
+    const secretId = await pending("stale-renewal", "expired");
     await engine.updateCertificate(secretId, fx("expired-cert.pem"), undefined, { renewed: true });
 
     expect(engine.listSecrets().find((x) => x.name === "stale-renewal")?.status).toBe("expired");
@@ -1783,6 +2069,389 @@ describe("updateCertificate", () => {
     expect(storedCert(secretId)?.certificate_pem).toBeNull();
     expect(engine.listSecrets().find((x) => x.name === "atomic-renewal")?.status).toBe("pending");
     expect(engine.queryAudit({ secretId, eventType: AuditEventType.CERT_ISSUE }).length).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// updateCertificate with a new key
+// ---------------------------------------------------------------------------
+
+describe("updateCertificate: a re-key", () => {
+  interface Rekey {
+    privateKeyPem: string;
+    csrPem: string;
+    acmeAccountJson: string;
+  }
+
+  const FIRST_ACCOUNT = JSON.stringify({ privateKeyPem: "k", accountUrl: "u/acct/1" });
+  const rekeyWith = (key: string, account = "u/acct/2"): Rekey => ({
+    privateKeyPem: fx(`${key}-key.pem`),
+    csrPem: fx(`${key}-request.pem`),
+    acmeAccountJson: JSON.stringify({ privateKeyPem: "k", accountUrl: account }),
+  });
+
+  let secretId: string;
+
+  beforeEach(async () => {
+    await engine.initVault("password");
+    ({ secretId } = await engine.importCertificate("web", fx("rsa-key.pem"), {
+      certificatePem: fx("rsa-cert.pem"),
+      chainPem: fx("second-ca-cert.pem"),
+      csrPem: fx("rsa-request.pem"),
+      acmeIssued: true,
+      acmeAccountJson: FIRST_ACCOUNT,
+      autoRenew: true,
+      renewBeforeDays: 14,
+    }));
+  });
+
+  function storedSecret(id = secretId): unknown {
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      return db.prepare("SELECT * FROM secrets WHERE id = ?").get(id);
+    } finally {
+      db.close();
+    }
+  }
+
+  const renewRows = (): { success: boolean; detail: Record<string, unknown> | null }[] =>
+    engine
+      .queryAudit({ secretId, eventType: AuditEventType.CERT_RENEW })
+      .map(({ success, detail }) => ({ success, detail }))
+      .reverse();
+
+  const refusedRow = (error: ErrorCode, detail: Record<string, unknown> = {}) => ({
+    success: false,
+    detail: { action: "update_certificate", ...detail, error },
+  });
+
+  let other: VaultEngine | undefined;
+
+  afterEach(async () => {
+    await other?.destroy();
+    other = undefined;
+  });
+
+  async function secondEngine(): Promise<VaultEngine> {
+    other = new VaultEngine({ dbPath, sessionPath });
+    await expect(other.loadSession()).resolves.toBe(true);
+    return other;
+  }
+
+  /** Run `step` between the next update's read of the stored key and its write (test seam — private method). */
+  function betweenReadAndWrite(step: () => Promise<unknown>): void {
+    const reader = internals<{
+      readCertificatePrivateKey: (...args: unknown[]) => Promise<unknown>;
+    }>(engine);
+    const read = reader.readCertificatePrivateKey.bind(engine);
+    vi.spyOn(reader, "readCertificatePrivateKey").mockImplementationOnce(async (...args) => {
+      const answer = await read(...args);
+      await step();
+      return answer;
+    });
+  }
+
+  it.each([
+    { label: "no chain", chainPem: undefined, storedChain: null },
+    { label: "a chain", chainPem: fx("ec-cert.pem"), storedChain: fx("ec-cert.pem") },
+  ])(
+    "replaces key, request, certificate, chain and account with one cert.renew row, the answer holding $label",
+    async ({ chainPem, storedChain }) => {
+      backdateSecret(secretId);
+      const rekey = rekeyWith("p384");
+
+      await engine.updateCertificate(secretId, fx("p384-cert.pem"), chainPem, {
+        renewed: true,
+        rekey,
+      });
+
+      const row = storedCert(secretId) as StoredCertRow;
+      expect(row).toMatchObject({
+        certificate_pem: fx("p384-cert.pem"),
+        chain_pem: storedChain,
+        csr_pem: fx("p384-request.pem"),
+        auto_renew: 1,
+        renew_before_days: 14,
+      });
+      expect(storedSecret()).toMatchObject({ status: "active", expires_at: row.not_after });
+      expect(storedSecretUpdatedAt(secretId)).toBeGreaterThan(0);
+      expect(renewRows()).toEqual([
+        {
+          success: true,
+          detail: {
+            action: "update_certificate",
+            rekey: true,
+            subject: "CN=fixture.example.com",
+            not_after: row.not_after,
+            key_algorithm: "EC P-384",
+          },
+        },
+      ]);
+      expect(engine.queryAudit({ secretId, eventType: AuditEventType.CERT_ISSUE })).toHaveLength(1);
+      expect(engine.queryAudit({ secretId, eventType: AuditEventType.SECRET_READ })).toEqual([]);
+      expectAbsent(row.private_key_encrypted.toString("latin1"), PEM_ARMOR);
+
+      const storedKey = await engine.getCertificatePrivateKey(secretId);
+      expect(Object.is(storedKey, rekey.privateKeyPem)).toBe(true);
+      expect(await engine.getAcmeAccount(secretId)).toBe(rekey.acmeAccountJson);
+    },
+  );
+
+  it("is a cert.renew without `renewed` too", async () => {
+    await engine.updateCertificate(secretId, fx("p384-cert.pem"), undefined, {
+      rekey: rekeyWith("p384"),
+    });
+
+    expect(renewRows()).toMatchObject([{ success: true, detail: { rekey: true } }]);
+    expect(engine.queryAudit({ secretId, eventType: AuditEventType.CERT_ISSUE })).toHaveLength(1);
+  });
+
+  it.each([
+    {
+      label: "a leaf of the stored key",
+      certificate: "rsa-cert-renewed.pem",
+      given: {},
+      code: ErrorCode.CERT_PRIVATE_KEY_MISMATCH,
+      message: "Private key does not match certificate",
+    },
+    {
+      label: "a request of the stored key",
+      certificate: "p384-cert.pem",
+      given: { csrPem: fx("rsa-request.pem") },
+      code: ErrorCode.CERT_PRIVATE_KEY_MISMATCH,
+      message: "Private key does not match certificate request",
+    },
+    {
+      label: "a request that does not parse",
+      certificate: "p384-cert.pem",
+      given: { csrPem: "not a request" },
+      code: ErrorCode.CERT_INVALID,
+      message: "Certificate invalid: certificate request PEM is not parseable",
+    },
+    {
+      label: "a key that does not parse",
+      certificate: "p384-cert.pem",
+      given: { privateKeyPem: "not a key" },
+      code: ErrorCode.CERT_INVALID,
+      message: "Certificate invalid: private key PEM is not parseable",
+    },
+  ])(
+    "$label is refused $code, every column as before",
+    async ({ certificate, given, code, message }) => {
+      const before = [storedCert(secretId), storedSecret()];
+
+      const err = await expectVaultError(
+        () =>
+          engine.updateCertificate(secretId, fx(certificate), undefined, {
+            renewed: true,
+            rekey: { ...rekeyWith("p384"), ...given },
+          }),
+        code,
+      );
+
+      expect(err.message).toBe(message);
+      expect([storedCert(secretId), storedSecret()]).toEqual(before);
+      expect(renewRows()).toEqual([refusedRow(code, { rekey: true })]);
+    },
+  );
+
+  it("a renewal that began before a re-key committed is refused", async () => {
+    await engine.updateCertificate(secretId, fx("p384-cert.pem"), undefined, {
+      renewed: true,
+      rekey: rekeyWith("p384"),
+    });
+    const rekeyed = [storedCert(secretId), storedSecret()];
+
+    await expectVaultError(
+      () =>
+        engine.updateCertificate(secretId, fx("rsa-cert-renewed.pem"), undefined, {
+          renewed: true,
+        }),
+      ErrorCode.CERT_PRIVATE_KEY_MISMATCH,
+    );
+
+    expect([storedCert(secretId), storedSecret()]).toEqual(rekeyed);
+    expect(renewRows()).toEqual([
+      expect.objectContaining({ success: true }),
+      refusedRow(ErrorCode.CERT_PRIVATE_KEY_MISMATCH),
+    ]);
+  });
+
+  it.each([
+    { from: "the same engine", engineOf: () => Promise.resolve(engine) },
+    { from: "a second engine on the same file", engineOf: secondEngine },
+  ])(
+    "a re-key that commits between an update's read and its write refuses the update: from $from",
+    async ({ engineOf }) => {
+      const rekeying = await engineOf();
+      const rekeyed: unknown[] = [];
+      betweenReadAndWrite(async () => {
+        await rekeying.updateCertificate(secretId, fx("p384-cert.pem"), undefined, {
+          renewed: true,
+          rekey: rekeyWith("p384"),
+        });
+        rekeyed.push(storedCert(secretId), storedSecret());
+      });
+
+      await expectVaultError(
+        () =>
+          engine.updateCertificate(secretId, fx("rsa-cert-renewed.pem"), fx("ec-cert.pem"), {
+            renewed: true,
+          }),
+        ErrorCode.CERT_PRIVATE_KEY_MISMATCH,
+      );
+
+      expect(rekeyed).toMatchObject([{ certificate_pem: fx("p384-cert.pem") }, {}]);
+      expect([storedCert(secretId), storedSecret()]).toEqual(rekeyed);
+      expect(renewRows()).toEqual([
+        expect.objectContaining({ success: true }),
+        refusedRow(ErrorCode.CERT_PRIVATE_KEY_MISMATCH),
+      ]);
+      expect(engine.verifyAuditChain().valid).toBe(true);
+    },
+  );
+
+  it("a re-key that commits between another re-key's read and its write refuses it", async () => {
+    const rekeying = await secondEngine();
+    const store = storeOf(engine);
+    const transaction = store.transaction.bind(store);
+    let first: Promise<void> | undefined;
+    vi.spyOn(store, "transaction").mockImplementationOnce((run) => {
+      // A re-key has no wait before its commit, so this one has committed when the call returns.
+      first = rekeying.updateCertificate(secretId, fx("ec-cert.pem"), undefined, {
+        renewed: true,
+        rekey: rekeyWith("ec", "u/acct/3"),
+      });
+      return transaction(run);
+    });
+
+    await expectVaultError(
+      () =>
+        engine.updateCertificate(secretId, fx("p384-cert.pem"), undefined, {
+          renewed: true,
+          rekey: rekeyWith("p384"),
+        }),
+      ErrorCode.CERT_PRIVATE_KEY_MISMATCH,
+    );
+
+    await first;
+    expect(storedCert(secretId)).toMatchObject({
+      certificate_pem: fx("ec-cert.pem"),
+      csr_pem: fx("ec-request.pem"),
+    });
+    expect(await engine.getAcmeAccount(secretId)).toBe(rekeyWith("ec", "u/acct/3").acmeAccountJson);
+    expect(renewRows()).toEqual([
+      expect.objectContaining({ success: true }),
+      refusedRow(ErrorCode.CERT_PRIVATE_KEY_MISMATCH, { rekey: true }),
+    ]);
+  });
+
+  it.each([
+    { update: "a renewal", from: "the same engine", renewed: true, second: false },
+    { update: "a renewal", from: "a second engine on the same file", renewed: true, second: true },
+    { update: "an attach", from: "the same engine", renewed: false, second: false },
+    { update: "an attach", from: "a second engine on the same file", renewed: false, second: true },
+  ])(
+    "a revoke that commits between the read and the write of $update refuses it: from $from",
+    async ({ renewed, second }) => {
+      const name = renewed ? "web" : "pending";
+      if (!renewed) {
+        await engine.importCertificate(name, fx("rsa-key.pem"), {
+          csrPem: fx("rsa-request.pem"),
+          subject: "CN=pending.example.com",
+        });
+      }
+      const id = await engine.resolveSecretId(`secret://${name}`);
+      const revoking = second ? await secondEngine() : engine;
+      const revoked: unknown[] = [];
+      betweenReadAndWrite(async () => {
+        await revoking.revokeSecret(`secret://${name}`);
+        revoked.push(storedCert(id), storedSecret(id));
+      });
+
+      const err = await expectVaultError(
+        () =>
+          engine.updateCertificate(id, fx("rsa-cert-renewed.pem"), fx("ec-cert.pem"), { renewed }),
+        ErrorCode.SECRET_REVOKED,
+      );
+
+      expect(err.message).toBe("Secret revoked");
+      expect(revoked).toMatchObject([{}, { status: "revoked" }]);
+      expect([storedCert(id), storedSecret(id)]).toEqual(revoked);
+      const eventType = renewed ? AuditEventType.CERT_RENEW : AuditEventType.CERT_ISSUE;
+      expect(
+        engine
+          .queryAudit({ secretId: id, eventType })
+          .filter(({ detail }) => detail?.action === "update_certificate")
+          .map(({ success, detail }) => ({ success, detail })),
+      ).toEqual([refusedRow(ErrorCode.SECRET_REVOKED)]);
+      expect(engine.verifyAuditChain().valid).toBe(true);
+    },
+  );
+
+  it("a revoke that commits between the read and the write of a re-key refuses it", async () => {
+    const revoking = internals<{ secretManager: SecretManager }>(await secondEngine());
+    const store = storeOf(engine);
+    const transaction = store.transaction.bind(store);
+    const revoked: unknown[] = [];
+    vi.spyOn(store, "transaction").mockImplementationOnce((run) => {
+      // A re-key has no wait before its transaction, so the revoke is the synchronous half of
+      // `revokeSecret`, through the second engine's own connection.
+      revoking.secretManager.revokeResolved(store.getSecret(secretId) as Secret);
+      revoked.push(storedCert(secretId), storedSecret());
+      return transaction(run);
+    });
+
+    const err = await expectVaultError(
+      () =>
+        engine.updateCertificate(secretId, fx("p384-cert.pem"), undefined, {
+          renewed: true,
+          rekey: rekeyWith("p384"),
+        }),
+      ErrorCode.SECRET_REVOKED,
+    );
+
+    expect(err.message).toBe("Secret revoked");
+    expect(revoked).toMatchObject([{}, { status: "revoked" }]);
+    expect([storedCert(secretId), storedSecret()]).toEqual(revoked);
+    expect(renewRows()).toEqual([refusedRow(ErrorCode.SECRET_REVOKED, { rekey: true })]);
+  });
+
+  it("a renewal without a chain keeps the chain another one committed between its read and its write", async () => {
+    const first = await secondEngine();
+    betweenReadAndWrite(() =>
+      first.updateCertificate(secretId, fx("rsa-cert.pem"), fx("ec-cert.pem"), { renewed: true }),
+    );
+
+    await engine.updateCertificate(secretId, fx("rsa-cert-renewed.pem"), undefined, {
+      renewed: true,
+    });
+
+    expect(storedCert(secretId)).toMatchObject({
+      certificate_pem: fx("rsa-cert-renewed.pem"),
+      chain_pem: fx("ec-cert.pem"),
+    });
+  });
+
+  it("asks the rotate grant, its refused row a re-key's", async () => {
+    const before = [storedCert(secretId), storedSecret()];
+
+    await expectVaultError(
+      () =>
+        engine.updateCertificate(
+          secretId,
+          fx("p384-cert.pem"),
+          undefined,
+          { renewed: true, rekey: rekeyWith("p384") },
+          { principal_type: PrincipalType.AGENT, principal_id: "other-agent", interface: "cli" },
+        ),
+      ErrorCode.SECRET_NOT_FOUND,
+    );
+
+    expect([storedCert(secretId), storedSecret()]).toEqual(before);
+    expect(renewRows()).toMatchObject([
+      { success: false, detail: { action: "update_certificate", rekey: true } },
+    ]);
   });
 });
 

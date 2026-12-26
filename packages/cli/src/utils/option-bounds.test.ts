@@ -5,6 +5,7 @@ import {
   DEFAULT_BACKUP_INTERVAL_MINUTES,
   DEFAULT_BACKUP_KEEP,
   DEFAULT_CA_DAYS,
+  DEFAULT_CLASSICAL_CA_DAYS,
   DEFAULT_PROXY_PORT,
   DEFAULT_UNCONSTRAINED_CA_DAYS,
   MAX_BACKUP_INTERVAL_MINUTES,
@@ -57,10 +58,11 @@ describe("option-bounds", () => {
     expect(DEFAULT_PROXY_PORT).toBe(3128);
   });
 
-  it("names the Harpoc CA's lifetime bounds: 1–3650 days, 3650 by default; the fallback 1–30, 7 by default", () => {
+  it("names the Harpoc CA's lifetime bounds: 1–3650 days, 3650 by default, the classical one 365; the fallback 1–30, 7 by default", () => {
     expect(MIN_CA_DAYS).toBe(1);
     expect(MAX_CA_DAYS).toBe(3650);
     expect(DEFAULT_CA_DAYS).toBe(3650);
+    expect(DEFAULT_CLASSICAL_CA_DAYS).toBe(365);
     expect(DEFAULT_UNCONSTRAINED_CA_DAYS).toBe(7);
     expect(MAX_UNCONSTRAINED_CA_DAYS).toBe(30);
   });
@@ -93,7 +95,7 @@ describe("option-bounds", () => {
 
   it("no command declares a bound of its own (tripwire)", () => {
     const declaration =
-      /^\s*(?:export )?const (?:MIN|MAX|DEFAULT)_(?:PORT|RENEW_BEFORE_DAYS|CA_DAYS|UNCONSTRAINED_CA_DAYS|BACKUP_INTERVAL_MINUTES|BACKUP_KEEP|PROXY_TIMEOUT_SECONDS|TRUST_UID|PASS_TUNNELS|PASS_RATE)\b/m;
+      /^\s*(?:export )?const (?:MIN|MAX|DEFAULT)_(?:PORT|RENEW_BEFORE_DAYS|CA_DAYS|CLASSICAL_CA_DAYS|UNCONSTRAINED_CA_DAYS|BACKUP_INTERVAL_MINUTES|BACKUP_KEEP|PROXY_TIMEOUT_SECONDS|TRUST_UID|PASS_TUNNELS|PASS_RATE)\b/m;
     const offenders = collectSources(new URL("../commands/", import.meta.url))
       .filter(({ url }) => declaration.test(readFileSync(url, "utf8")))
       .map(({ path }) => path)

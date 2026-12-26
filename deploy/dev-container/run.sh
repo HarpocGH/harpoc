@@ -17,6 +17,10 @@ The container runs under the name harpoc-dev-run; one left stopped under that na
 (a crash before --rm removed it) makes the next run.sh fail until you remove it with
 docker rm harpoc-dev-run.
 
+Every mode ends with exit 75, after the install and before any build or suite, when the
+image's Node is outside engines.node of the root package.json, as on an image built from
+an old cached node:24-bookworm: run docker pull node:24-bookworm, then run.sh again.
+
   HARPOC_DEV_TIERS   the tiers the run requires (default for test and shell:
                      secret-service,keyring,isolation,fs-isolation,ssh-live,two-uid;
                      for e2e-b: two-uid)
@@ -88,6 +92,16 @@ rsync -a --chmod=go-w --delete --exclude node_modules --exclude dist --exclude .
   --exclude "%SystemDrive%/" /src/ /work/
 cd /work
 pnpm install --frozen-lockfile --store-dir /pnpm-store
+node - <<"CHECK"
+const { satisfies } = require("./packages/integration/node_modules/semver");
+const range = require("./package.json").engines.node;
+if (!satisfies(process.version, range)) {
+  console.error(
+    `run.sh: the image runs Node ${process.version}, outside engines.node of package.json (${range}): run docker pull node:24-bookworm, then run.sh again`,
+  );
+  process.exitCode = 75;
+}
+CHECK
 pnpm build'
 
 suite='dbus-run-session -- sh -c '"'"'echo harpoc-ci | gnome-keyring-daemon --unlock; keyctl link @u @s || true; pnpm test --force --concurrency=1'"'"

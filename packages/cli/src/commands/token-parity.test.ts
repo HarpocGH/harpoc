@@ -10,6 +10,7 @@ const { mockEngine, mockManager, mockCertManager, mockResolveSecretValue, mockPr
       generateCsr: vi.fn(),
       issueWithAcme: vi.fn(),
       renewCertificate: vi.fn(),
+      rekeyCertificate: vi.fn(),
     };
     return {
       mockEngine: {
@@ -126,6 +127,8 @@ const CERT_STATUS: CertificateStatus = {
   not_after: 2_102_000_000_000,
   auto_renew: false,
   renewal_status: "ok",
+  key_algorithm: "RSA 2048",
+  key_class: "flagged",
 };
 
 const AGENT = {
@@ -371,6 +374,12 @@ const ROWS: Row[] = [
     call: "renewCertificate",
     resolve: AuditEventType.CERT_RENEW,
   },
+  {
+    argv: ["cert", "renew", "secret://k", "--rekey", "--email", "ops@example.com"],
+    permission: "rotate",
+    call: "rekeyCertificate",
+    resolve: AuditEventType.CERT_RENEW,
+  },
   // The attach step writes through the engine
   // directly — `rotate` on the handle, the cert.issue event type, the caller on
   // the write and on the status read.
@@ -571,8 +580,13 @@ describe("token permission map", () => {
       handle: "secret://k",
       secretId: "sid-1",
       status: CERT_STATUS,
+      accountKeyAlgorithm: "EC P-384",
     });
     mockManager.renewCertificate.mockResolvedValue(CERT_STATUS);
+    mockManager.rekeyCertificate.mockResolvedValue({
+      status: CERT_STATUS,
+      accountKeyAlgorithm: "EC P-384",
+    });
 
     mockResolveSecretValue.mockResolvedValue(new TextEncoder().encode("v"));
     mockPromptConfirm.mockReset();

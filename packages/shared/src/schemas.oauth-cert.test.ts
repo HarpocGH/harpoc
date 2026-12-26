@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { renderSchemaIssues } from "./schema-issues.js";
 import {
   attachCertificateRequestSchema,
   certificateImportSchema,
@@ -500,7 +501,54 @@ describe("generateCsrRequestSchema", () => {
       }).success,
     ).toBe(true);
   });
-  it("refuses bits outside 2048/4096 (1024)", () => {
+  it("a parameter set pairs with ml-dsa alone", () => {
+    const parse = (choice: Record<string, unknown>) =>
+      generateCsrRequestSchema.safeParse({ name: "web-cert", subject: "example.com", ...choice });
+    const refusals = (choice: Record<string, unknown>) =>
+      parse(choice).error?.issues.map((i) => [i.path, i.message]);
+
+    expect(parse({ algorithm: "ml-dsa" }).success).toBe(true);
+    expect(parse({ algorithm: "ml-dsa", parameter_set: 65 }).success).toBe(true);
+    expect(parse({ algorithm: "rsa", bits: 3072 }).success).toBe(true);
+    expect(refusals({ parameter_set: 65 })).toEqual([
+      [["parameter_set"], 'parameter_set applies only to algorithm "ml-dsa"'],
+    ]);
+    expect(refusals({ algorithm: "rsa", parameter_set: 65 })).toEqual([
+      [["parameter_set"], 'parameter_set applies only to algorithm "ml-dsa"'],
+    ]);
+    expect(refusals({ algorithm: "ml-dsa", bits: 3072, curve: "P-384" })).toEqual([
+      [["bits"], 'bits applies only to algorithm "rsa"'],
+      [["curve"], 'curve applies only to algorithm "ec"'],
+    ]);
+  });
+  it.each([
+    { choice: { algorithm: "dsa" }, text: "algorithm: must be one of rsa, ec, ml-dsa" },
+    { choice: { algorithm: "rsa", bits: 1024 }, text: "bits: must be one of 2048, 3072, 4096" },
+    { choice: { algorithm: "rsa", bits: "2048" }, text: "bits: must be one of 2048, 3072, 4096" },
+    { choice: { curve: "P-521" }, text: "curve: must be one of P-256, P-384" },
+    {
+      choice: { algorithm: "ml-dsa", parameter_set: 66 },
+      text: "parameter_set: must be one of 44, 65, 87",
+    },
+  ])("an unlisted key choice is refused with its list: $text", ({ choice, text }) => {
+    const r = generateCsrRequestSchema.safeParse({
+      name: "web-cert",
+      subject: "example.com",
+      ...choice,
+    });
+    expect(r.error && renderSchemaIssues(r.error)).toBe(text);
+  });
+  it("refuses a parameter set outside 44/65/87 (66)", () => {
+    const r = generateCsrRequestSchema.safeParse({
+      name: "web-cert",
+      subject: "example.com",
+      algorithm: "ml-dsa",
+      parameter_set: 66,
+    });
+    expect(r.success).toBe(false);
+    if (!r.success) expect(r.error.issues.map((i) => i.path)).toEqual([["parameter_set"]]);
+  });
+  it("refuses bits outside 2048/3072/4096 (1024)", () => {
     const r = generateCsrRequestSchema.safeParse({
       name: "web-cert",
       subject: "example.com",

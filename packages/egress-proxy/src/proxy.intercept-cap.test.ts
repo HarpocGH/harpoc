@@ -135,16 +135,16 @@ beforeEach(() => {
   lookupHold = async () => undefined;
   vi.mocked(createLeafCache).mockImplementation((options) => {
     const cache = realCa.createLeafCache(options);
-    contextFor = vi.fn((host: string) => cache.contextFor(host));
+    contextFor = vi.fn((host, chain) => cache.contextFor(host, chain));
     return { ...cache, contextFor };
   });
   vi.mocked(createTunnelHost).mockImplementation((handler, tunnelTimeoutMs) => {
     const host = realConnect.createTunnelHost(handler, tunnelTimeoutMs);
     return {
       ...host,
-      open(socket, head, tunnel, context) {
+      open(socket, ...rest) {
         tunnelSides.push(socket);
-        host.open(socket, head, tunnel, context);
+        host.open(socket, ...rest);
       },
     };
   });

@@ -38,12 +38,31 @@ const OID_ECDSA_WITH_SHA256 = "1.2.840.10045.4.3.2";
 const OID_BASIC_CONSTRAINTS = "2.5.29.19";
 const OID_SUBJECT_ALT_NAME = "2.5.29.17";
 const DAY_MS = 86_400_000;
+/** `null` where the account key signs the bytes themselves. */
+const JWS_HASHES = new Map<unknown, string | null>([
+  ["ES256", "sha256"],
+  ["ES384", "sha384"],
+  ["ML-DSA-44", null],
+]);
+/** By the hex of a request's own AlgorithmIdentifier, as a CA reads it. */
+const CSR_HASHES = new Map<string, string>([
+  ["300d06092a864886f70d01010b0500", "sha256"],
+  ["300d06092a864886f70d01010c0500", "sha384"],
+  ["300a06082a8648ce3d040302", "sha256"],
+  ["300a06082a8648ce3d040303", "sha384"],
+]);
 
 export interface AcmeDoubleRequest {
   method: string;
   path: string;
   protectedHeader: Record<string, unknown> | null;
   payload: unknown;
+}
+
+export interface AcmeDoubleOptions {
+  httpPort: number;
+  /** A newAccount signed with this `alg` is answered 400 with the ACME error `type`. */
+  refuseAccount?: { alg: string; type: string };
 }
 
 export interface AcmeDouble {
@@ -54,6 +73,8 @@ export interface AcmeDouble {
   requests: AcmeDoubleRequest[];
   /** The subjectPublicKeyInfo (DER) of every CSR the double signed. */
   csrPublicKeys: Buffer[];
+  /** The POSTs to a challenge without a token, each answered 400 `malformed`. */
+  readonly tokenlessPosts: number;
   close(): Promise<void>;
 }
 
@@ -72,7 +93,7 @@ interface Authorization {
   status: string;
 }
 
-export async function startAcmeDouble(options: { httpPort: number }): Promise<AcmeDouble> {
+export async function startAcmeDouble(options: AcmeDoubleOptions): Promise<AcmeDouble> {
   const ca = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const caName = nameOf(CA_NAME);
   const caSpki = ca.publicKey.export({ type: "spki", format: "der" });
@@ -83,6 +104,7 @@ export async function startAcmeDouble(options: { httpPort: number }): Promise<Ac
   const accounts = new Map<string, webcrypto.JsonWebKey>();
   const orders: Order[] = [];
   const authorizations: Authorization[] = [];
+  let tokenlessPosts = 0;
   let origin = "";
 
   const send = (res: ServerResponse, status: number, body: unknown, location?: string): void => {
@@ -119,6 +141,14 @@ export async function startAcmeDouble(options: { httpPort: number }): Promise<Ac
       ...(authz.status === "invalid" ? failed : {}),
     };
   };
+  /** The one Pebble 2.10.3 offers beside its own, member by member. */
+  const tokenlessChallengeBody = (id: number, account: string): Record<string, unknown> => ({
+    type: "dns-persist-01",
+    url: `${origin}/persist/${id}`,
+    status: "pending",
+    accounturi: account,
+    "issuer-domain-names": ["ca.example"],
+  });
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const path = req.url ?? "/";
@@ -146,9 +176,14 @@ export async function startAcmeDouble(options: { httpPort: number }): Promise<Ac
     if (typeof header.nonce !== "string" || !nonces.delete(header.nonce)) {
       return problem(res, 400, "badNonce");
     }
-    if (header.alg !== "ES256") return problem(res, 400, "badSignatureAlgorithm");
+    const hash = JWS_HASHES.get(header.alg);
+    if (hash === undefined) return problem(res, 400, "badSignatureAlgorithm");
     if (header.url !== `${origin}${path}`) return problem(res, 401, "unauthorized");
     const isNewAccount = path === "/new-account";
+    const refusal = options.refuseAccount;
+    if (isNewAccount && refusal !== undefined && header.alg === refusal.alg) {
+      return problem(res, 400, refusal.type);
+    }
     const jwk = isNewAccount
       ? (header.jwk as webcrypto.JsonWebKey)
       : accounts.get(String(header.kid));
@@ -156,7 +191,7 @@ export async function startAcmeDouble(options: { httpPort: number }): Promise<Ac
     const signingInput = Buffer.from(`${jws.protected}.${jws.payload}`);
     const key = createPublicKey({ key: jwk, format: "jwk" });
     const signature = Buffer.from(jws.signature, "base64url");
-    if (!verify("sha256", signingInput, { key, dsaEncoding: "ieee-p1363" }, signature)) {
+    if (!verify(hash, signingInput, { key, dsaEncoding: "ieee-p1363" }, signature)) {
       return problem(res, 401, "unauthorized");
     }
     if (isNewAccount) {
@@ -178,15 +213,20 @@ export async function startAcmeDouble(options: { httpPort: number }): Promise<Ac
       orders.push({ account, status: "pending", domains, authorizations: ids });
       return send(res, 201, orderBody(orderId), `${origin}/order/${orderId}`);
     }
-    const authz = kind === "authz" || kind === "chall" ? authorizations[id] : undefined;
+    const authz =
+      kind === "authz" || kind === "chall" || kind === "persist" ? authorizations[id] : undefined;
     const order = authz === undefined ? orders[id] : orders[authz.order];
     if (order === undefined || order.account !== account) return problem(res, 403, "unauthorized");
     if (kind === "authz" && authz !== undefined) {
       return send(res, 200, {
         identifier: { type: "dns", value: authz.domain },
         status: authz.status,
-        challenges: [challengeBody(id)],
+        challenges: [challengeBody(id), tokenlessChallengeBody(id, account)],
       });
+    }
+    if (kind === "persist" && authz !== undefined) {
+      tokenlessPosts += 1;
+      return problem(res, 400, "malformed");
     }
     if (kind === "chall" && authz !== undefined) {
       if (payload !== "" && authz.status === "pending") {
@@ -205,14 +245,19 @@ export async function startAcmeDouble(options: { httpPort: number }): Promise<Ac
     if (kind === "finalize") {
       if (order.status !== "ready") return problem(res, 403, "orderNotReady");
       const csr = Buffer.from((payload as { csr: string }).csr, "base64url");
-      const [info, , csrSignature] = children(csr);
+      const [info, csrAlgorithm, csrSignature] = children(csr);
       const [, subject, spki] = info === undefined ? [] : children(info);
       if (info === undefined || subject === undefined || spki === undefined) {
         return problem(res, 400, "badCSR");
       }
       const csrKey = createPublicKey({ key: spki, format: "der", type: "spki" });
       const possession = csrSignature?.subarray(tlvAt(csrSignature, 0).header + 1);
-      if (possession === undefined || !verify("sha256", info, csrKey, possession)) {
+      const csrHash = CSR_HASHES.get(csrAlgorithm?.toString("hex") ?? "");
+      if (
+        possession === undefined ||
+        csrHash === undefined ||
+        !verify(csrHash, info, csrKey, possession)
+      ) {
         return problem(res, 400, "badCSR");
       }
       csrPublicKeys.push(spki);
@@ -241,6 +286,9 @@ export async function startAcmeDouble(options: { httpPort: number }): Promise<Ac
     caPem,
     requests,
     csrPublicKeys,
+    get tokenlessPosts() {
+      return tokenlessPosts;
+    },
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => resolve());
@@ -322,7 +370,12 @@ function children(der: Buffer): Buffer[] {
 }
 
 function thumbprint(jwk: webcrypto.JsonWebKey): string {
-  const canonical = JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y });
+  const { pub } = jwk as { pub?: string };
+  const canonical = JSON.stringify(
+    jwk.kty === "AKP"
+      ? { alg: jwk.alg, kty: jwk.kty, pub }
+      : { crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y },
+  );
   return createHash("sha256").update(canonical).digest("base64url");
 }
 

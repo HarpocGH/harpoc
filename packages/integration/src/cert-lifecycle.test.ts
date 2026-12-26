@@ -16,7 +16,17 @@ import type { TestVault } from "./helpers/engine-factory.js";
 import { startTestServer } from "./helpers/rest-helpers.js";
 import type { TestServer } from "./helpers/rest-helpers.js";
 import { callTool } from "./helpers/mcp-helpers.js";
-import { KEY_PEM, CERT_PEM, OTHER_KEY_PEM, RENEWED_CERT_PEM } from "./helpers/cert-fixtures.js";
+import {
+  KEY_PEM,
+  CERT_PEM,
+  ML_DSA_CERT_PEM,
+  ML_DSA_KEY_PEM,
+  ML_DSA_OTHER_KEY_PEM,
+  OTHER_KEY_PEM,
+  OTHER_REQUEST_PEM,
+  RENEWED_CERT_PEM,
+  REQUEST_PEM,
+} from "./helpers/cert-fixtures.js";
 import {
   expectAbsent,
   expectVaultError,
@@ -34,7 +44,8 @@ silenceTokenlessWarning();
  * refusal on REST and in the SDK, then the attach step: a CSR-pending secret
  * completed through both SDK clients (DirectClient in process, RestClient over
  * the REST route), moving `pending` → `active` with its `cert.issue` row, and
- * the key-mismatch refusal on both legs. Every status response is asserted
+ * the key-mismatch refusal on both legs, then an ML-DSA pair imported over REST
+ * and by both SDK clients. Every status response is asserted
  * over its serialized form, because the invariant is about what reaches the
  * wire: a certificate secret holds a private key, and no status projection of
  * it may carry PEM material.
@@ -57,8 +68,6 @@ const ATTACH_MISMATCH_NAME = "attach-mismatch";
 const FIXTURE_SUBJECT = "CN=fixture.example.com";
 const FIXTURE_NOT_AFTER = new Date("2036-08-13T19:46:24Z").getTime();
 const RENEWED_NOT_AFTER = new Date("2046-08-11T21:30:27Z").getTime();
-const PLACEHOLDER_CSR =
-  "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n";
 const PEM_ARMOR = "-----BEGIN";
 const PRIVATE_KEY_ARMOR = "PRIVATE KEY";
 
@@ -100,9 +109,9 @@ function post(path: string, body: unknown): Promise<Response> {
  * CertManager.generateCsr takes with a key it generates), so a certificate
  * issued for that key can complete it.
  */
-async function pendingOver(name: string, keyPem: string): Promise<string> {
+async function pendingOver(name: string, keyPem: string, requestPem: string): Promise<string> {
   const { handle } = await vault.engine.importCertificate(name, keyPem, {
-    csrPem: PLACEHOLDER_CSR,
+    csrPem: requestPem,
     subject: `CN=${name}.example.com`,
   });
   await grantOn(vault.engine, handle, PRINCIPAL, ["read", "rotate"]);
@@ -173,6 +182,8 @@ describe("certificate lifecycle across REST, SDK and MCP", () => {
     expect(status.not_before).toBeLessThan(status.not_after as number);
     expect(status.auto_renew).toBe(false);
     expect(status.renewal_status).toBe("ok");
+    expect(status.key_algorithm).toBe("RSA 2048");
+    expect(status.key_class).toBe("flagged");
 
     const info = await vault.engine.getSecretInfo(created.data.handle);
     expect(info.type).toBe(SecretType.CERTIFICATE);
@@ -208,14 +219,16 @@ describe("certificate lifecycle across REST, SDK and MCP", () => {
     expectAbsent(created.data.csr_pem, PRIVATE_KEY_ARMOR);
     expect(created.data.csr_pem).toContain("-----END CERTIFICATE REQUEST-----");
 
-    // CSR-only: the subject comes from the request, and there is no validity
-    // window until an issued certificate arrives.
+    // CSR-only: the subject and the key come from the request, and there is no
+    // validity window until an issued certificate arrives.
     const status = await getStatus(CSR_NAME);
     expect(status.subject).toBe(`CN=${CSR_SUBJECT}`);
     expect(status.issuer).toBeNull();
     expect(status.not_before).toBeNull();
     expect(status.not_after).toBeNull();
     expect(status.renewal_status).toBe("no_certificate");
+    expect(status.key_algorithm).toBe("EC P-384");
+    expect(status.key_class).toBe("classical");
 
     const info = await vault.engine.getSecretInfo(`secret://${CSR_NAME}`);
     expect(info.type).toBe(SecretType.CERTIFICATE);
@@ -322,7 +335,7 @@ describe("certificate lifecycle across REST, SDK and MCP", () => {
   // RestClient over the served route with the `rotate`-scoped token), and the
   // key-mismatch refusal on both legs.
   it("7. DirectClient.attachCertificate moves a pending secret to active and writes cert.issue", async () => {
-    const handle = await pendingOver(ATTACH_DIRECT_NAME, KEY_PEM);
+    const handle = await pendingOver(ATTACH_DIRECT_NAME, KEY_PEM, REQUEST_PEM);
 
     const status = await new DirectClient(vault.engine).attachCertificate(handle, {
       certificate_pem: RENEWED_CERT_PEM,
@@ -345,7 +358,7 @@ describe("certificate lifecycle across REST, SDK and MCP", () => {
   });
 
   it("8. RestClient.attachCertificate does the same over the route, attributed to the token's principal", async () => {
-    const handle = await pendingOver(ATTACH_REST_NAME, KEY_PEM);
+    const handle = await pendingOver(ATTACH_REST_NAME, KEY_PEM, REQUEST_PEM);
 
     const status = await new RestClient({ baseUrl: rest.baseUrl, token }).attachCertificate(
       handle,
@@ -370,7 +383,7 @@ describe("certificate lifecycle across REST, SDK and MCP", () => {
   });
 
   it("9. a certificate for another key is refused on both legs and the secret stays pending", async () => {
-    const handle = await pendingOver(ATTACH_MISMATCH_NAME, OTHER_KEY_PEM);
+    const handle = await pendingOver(ATTACH_MISMATCH_NAME, OTHER_KEY_PEM, OTHER_REQUEST_PEM);
 
     await expectVaultError(
       () => new DirectClient(vault.engine).attachCertificate(handle, { certificate_pem: CERT_PEM }),
@@ -397,5 +410,47 @@ describe("certificate lifecycle across REST, SDK and MCP", () => {
       [false, null, null],
       [false, "agent", PRINCIPAL],
     ]);
+  });
+
+  it("10. an ML-DSA pair imports over REST and the SDK, status ML-DSA-65; a mismatch is refused on both and creates nothing", async () => {
+    const pair = { private_key_pem: ML_DSA_KEY_PEM, certificate_pem: ML_DSA_CERT_PEM };
+    const mismatch = { ...pair, private_key_pem: ML_DSA_OTHER_KEY_PEM };
+    const direct = new DirectClient(vault.engine);
+    const restClient = new RestClient({ baseUrl: rest.baseUrl, token });
+    const imports = {
+      "pq-rest": async (name: string) => {
+        const res = await post("/import", { name, ...pair });
+        expect(res.status).toBe(201);
+      },
+      "pq-direct": (name: string) => direct.importCertificate(name, pair),
+      "pq-rest-client": (name: string) => restClient.importCertificate(name, pair),
+    };
+
+    for (const [name, importPair] of Object.entries(imports)) {
+      await importPair(name);
+      await grantOn(vault.engine, `secret://${name}`, PRINCIPAL, ["read"]);
+      expect(await getStatus(name)).toMatchObject({
+        subject: "CN=pq.example.com",
+        renewal_status: "ok",
+        key_algorithm: "ML-DSA-65",
+        key_class: "post-quantum",
+      });
+    }
+
+    const names = (): string[] => vault.engine.listSecrets().map((secret) => secret.name);
+    const before = names();
+    expect(before).toEqual(expect.arrayContaining(Object.keys(imports)));
+    const res = await post("/import", { name: "pq-mismatch", ...mismatch });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBe(
+      ErrorCode.CERT_PRIVATE_KEY_MISMATCH,
+    );
+    for (const client of [direct, restClient]) {
+      await expectVaultError(
+        () => client.importCertificate("pq-mismatch", mismatch),
+        ErrorCode.CERT_PRIVATE_KEY_MISMATCH,
+      );
+    }
+    expect(names()).toEqual(before);
   });
 });

@@ -1,4 +1,7 @@
 import { X509Certificate } from "node:crypto";
+import { duplexPair } from "node:stream";
+import { TLSSocket, connect as tlsConnect } from "node:tls";
+import type { ConnectionOptions, SecureContext } from "node:tls";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import { createCa, issueLeaf } from "@harpoc/cert-manager";
@@ -9,11 +12,13 @@ import {
   createLeafCache,
   hostPermitted,
 } from "./ca.js";
-import type { LeafIssuer, ProxyCaOptions } from "./ca.js";
+import type { CaChain, LeafIssuer, ProxyCaOptions } from "./ca.js";
+import { p256Ca, p256Root } from "./__fixtures__/core-ca.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
 const HOSTS = ["localhost", "127.0.0.1", "::1", "api.github.com"];
 const CA = createCa({ permittedHosts: HOSTS, validityDays: 30 });
+const CLASSICAL = createCa({ permittedHosts: HOSTS, validityDays: 29, algorithm: "p-384" });
 const DAY_MS = 86_400_000;
 
 function cacheWith(extra: Partial<ProxyCaOptions> = {}): {
@@ -26,6 +31,69 @@ function cacheWith(extra: Partial<ProxyCaOptions> = {}): {
     issue,
   });
   return { cache, issue };
+}
+
+const NO_SUCH_CHAIN = "Egress proxy: the leaf cache holds no chain of that name";
+
+interface Handshake {
+  protocol: string | null;
+  type: string | undefined;
+  curve: string | undefined;
+  /** Whether the client's `session` was resumed. */
+  reused: boolean;
+  /** The last session the server's tickets gave the client. */
+  session: Buffer | undefined;
+}
+
+/** A cache on both CAs. */
+function bothChains(): ReturnType<typeof cacheWith> {
+  const issue = vi.fn<LeafIssuer>(issueLeaf);
+  const cache = createLeafCache({
+    ca: { certPem: CA.certPem, keyPem: CA.keyPem, hosts: HOSTS },
+    classical: { certPem: CLASSICAL.certPem, keyPem: CLASSICAL.keyPem },
+    issue,
+  });
+  return { cache, issue };
+}
+
+/** One TLS handshake in memory against `context`, as the proxy wraps a tunnel's socket: what the client was given. */
+function handshake(
+  context: SecureContext,
+  ca: string | string[],
+  client: ConnectionOptions = {},
+): Promise<Handshake> {
+  const [near, far] = duplexPair();
+  const server = new TLSSocket(far, { isServer: true, secureContext: context });
+  server.on("error", () => server.destroy());
+  server.once("secure", () => server.write("x"));
+  return new Promise((resolve, reject) => {
+    const tls = tlsConnect({ socket: near, ca, host: "127.0.0.1", ...client });
+    let session: Buffer | undefined;
+    let read = false;
+    // Node hands a first handshake's session out before the server's byte or after it, by its release.
+    const settle = (): void => {
+      if (!read || (session === undefined && client.session === undefined)) return;
+      const key = tls.getPeerX509Certificate()?.publicKey;
+      resolve({
+        protocol: tls.getProtocol(),
+        type: key?.asymmetricKeyType,
+        curve: key?.asymmetricKeyDetails?.namedCurve,
+        reused: tls.isSessionReused(),
+        session,
+      });
+      tls.destroy();
+      server.destroy();
+    };
+    tls.on("session", (given) => {
+      session = given;
+      settle();
+    });
+    tls.once("error", reject);
+    tls.once("data", () => {
+      read = true;
+      settle();
+    });
+  });
 }
 
 afterEach(() => {
@@ -140,10 +208,119 @@ describe("createLeafCache — per-host leaves under the proxy CA", () => {
     expect(issue).toHaveBeenCalledTimes(2);
   });
 
+  it.each<[string, ConnectionOptions, string]>([
+    ["a client on X25519 alone", { ecdhCurve: "X25519" }, "TLSv1.3"],
+    ["a client on TLS 1.2", { maxVersion: "TLSv1.2" }, "TLSv1.2"],
+  ])(
+    "a P-256 CA serves P-256 leaves on Node's default settings: %s",
+    async (_c, client, protocol) => {
+      const cache = createLeafCache({ ca: { ...p256Ca(), hosts: ["127.0.0.1"] } });
+
+      expect(cache.keyAlgorithms).toEqual({ primary: "EC P-256" });
+      expect(await handshake(cache.contextFor("127.0.0.1"), p256Root(), client)).toMatchObject({
+        protocol,
+        type: "ec",
+        curve: "prime256v1",
+      });
+    },
+  );
+
+  it("one host on two chains is two leaves, each issued once, under its own CA and named by its key", () => {
+    const { cache, issue } = bothChains();
+
+    const primary = cache.contextFor("localhost");
+    const classical = cache.contextFor("localhost", "classical");
+
+    expect(classical).not.toBe(primary);
+    expect(cache.contextFor("LOCALHOST", "primary")).toBe(primary);
+    expect(cache.contextFor("LOCALHOST", "classical")).toBe(classical);
+    expect(issue.mock.calls.map(([signer]) => signer.keyAlgorithm)).toEqual([
+      "ML-DSA-65",
+      "EC P-384",
+    ]);
+    expect(cache.keyAlgorithms).toEqual({ primary: "ML-DSA-65", classical: "EC P-384" });
+  });
+
+  it("Both chains share the capacity of 256: with 128 hosts on each the next leaf puts out the least recently used, whichever chain it is on", () => {
+    const { cache, issue } = bothChains();
+    const names = Array.from({ length: 128 }, (_, i) => `h${String(i)}.example`);
+    for (const name of names) {
+      cache.contextFor(name, "classical");
+      cache.contextFor(name, "primary");
+    }
+    expect(cache.hosts()).toEqual(names.flatMap((name) => [name, name]));
+
+    cache.contextFor("last.example", "primary");
+
+    expect(cache.hosts()).toHaveLength(DEFAULT_LEAF_CACHE_SIZE);
+    expect(cache.hosts().slice(0, 2)).toEqual(["h0.example", "h1.example"]);
+    const issued = issue.mock.calls.length;
+    cache.contextFor("h0.example", "primary");
+    expect(issue).toHaveBeenCalledTimes(issued);
+    cache.contextFor("h0.example", "classical");
+    expect(issue).toHaveBeenCalledTimes(issued + 1);
+  });
+
+  it("the classical chain asked of a cache without one is refused, never answered with the primary's leaf", async () => {
+    const { cache, issue } = cacheWith();
+
+    const err = await expectVaultError(
+      () => cache.contextFor("localhost", "classical"),
+      ErrorCode.INVALID_INPUT,
+    );
+
+    expect(err.message).toBe(NO_SUCH_CHAIN);
+    expect(issue).toHaveBeenCalledTimes(0);
+  });
+
+  it.each([null, "", "Primary", "CLASSICAL", 0, {}])(
+    "a chain that is neither word (%j) is refused by a cache that holds both, never answered with a leaf of either",
+    async (chain) => {
+      const { cache, issue } = bothChains();
+
+      const err = await expectVaultError(
+        () => cache.contextFor("localhost", chain as unknown as CaChain),
+        ErrorCode.INVALID_INPUT,
+      );
+
+      expect(err.message).toBe(NO_SUCH_CHAIN);
+      expect(issue).toHaveBeenCalledTimes(0);
+    },
+  );
+
+  it.each<[CaChain, CaChain, string]>([
+    ["classical", "primary", "ml-dsa-65"],
+    ["primary", "classical", "ec"],
+  ])(
+    "a TLS session of the %s chain is resumed on its own chain and not on the %s one, whose leaf the client is given",
+    async (from, to, type) => {
+      const { cache } = bothChains();
+      const roots = [CA.rootPem, CLASSICAL.rootPem];
+      const { session } = await handshake(cache.contextFor("127.0.0.1", from), roots);
+
+      const own = await handshake(cache.contextFor("127.0.0.1", from), roots, { session });
+      const other = await handshake(cache.contextFor("127.0.0.1", to), roots, { session });
+
+      expect(own.reused).toBe(true);
+      expect(other).toMatchObject({ reused: false, type });
+    },
+  );
+
   it("a key that is not the CA's is refused when the cache is built", async () => {
     const other = createCa({ permittedHosts: ["localhost"], validityDays: 1 });
     await expectVaultError(
       () => createLeafCache({ ca: { certPem: CA.certPem, keyPem: other.keyPem, hosts: HOSTS } }),
+      ErrorCode.CERT_PRIVATE_KEY_MISMATCH,
+    );
+  });
+
+  it("a classical key that is not the classical CA's is refused when the cache is built", async () => {
+    await expectVaultError(
+      () =>
+        createLeafCache({
+          ca: { certPem: CA.certPem, keyPem: CA.keyPem, hosts: HOSTS },
+          classical: { certPem: CLASSICAL.certPem, keyPem: CA.keyPem },
+        }),
       ErrorCode.CERT_PRIVATE_KEY_MISMATCH,
     );
   });

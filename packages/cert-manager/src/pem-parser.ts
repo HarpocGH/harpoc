@@ -1,5 +1,5 @@
 import { createPrivateKey, X509Certificate } from "node:crypto";
-import { VaultError } from "@harpoc/shared";
+import { certificateSubjectOf, VaultError } from "@harpoc/shared";
 
 export interface ParsedCertificate {
   subject: string;
@@ -25,7 +25,7 @@ export function parseCertificate(pem: string): ParsedCertificate {
     .filter((s) => s.startsWith("DNS:") || s.startsWith("IP Address:"))
     .map((s) => s.replace(/^DNS:|^IP Address:/, ""));
   return {
-    subject: cert.subject,
+    subject: certificateSubjectOf(cert),
     issuer: cert.issuer,
     serialNumber: cert.serialNumber,
     notBefore: new Date(cert.validFrom).getTime(),

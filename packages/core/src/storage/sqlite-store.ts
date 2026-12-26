@@ -1465,11 +1465,17 @@ export class SqliteStore {
         | "serial_number"
         | "not_before"
         | "not_after"
+        | "private_key_encrypted"
+        | "private_key_iv"
+        | "private_key_tag"
         | "certificate_pem"
         | "chain_pem"
         | "csr_pem"
         | "auto_renew"
         | "renew_before_days"
+        | "acme_account_encrypted"
+        | "acme_account_iv"
+        | "acme_account_tag"
       >
     >,
   ): void {
@@ -1479,11 +1485,17 @@ export class SqliteStore {
       "serial_number",
       "not_before",
       "not_after",
+      "private_key_encrypted",
+      "private_key_iv",
+      "private_key_tag",
       "certificate_pem",
       "chain_pem",
       "csr_pem",
       "auto_renew",
       "renew_before_days",
+      "acme_account_encrypted",
+      "acme_account_iv",
+      "acme_account_tag",
     ]);
 
     const setClauses: string[] = [];
@@ -1497,7 +1509,7 @@ export class SqliteStore {
       if (key === "auto_renew") {
         params.push(value ? 1 : 0);
       } else {
-        params.push(value);
+        params.push(value instanceof Uint8Array ? Buffer.from(value) : value);
       }
     }
 

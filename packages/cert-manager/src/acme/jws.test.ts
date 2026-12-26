@@ -1,8 +1,8 @@
-import { createHash, generateKeyPairSync, verify } from "node:crypto";
+import { createHash, createPrivateKey, generateKeyPairSync, verify } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
 import { generateCertKeyPair } from "../key-pair.js";
-import { jwkThumbprint, jwsAlgForCurve, publicJwk, signJws } from "./jws.js";
+import { jwkThumbprint, jwsAlgOf, publicJwk, signJws } from "./jws.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 /*
@@ -18,16 +18,51 @@ const RFC7638_JWK = {
 };
 const RFC7638_THUMBPRINT = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs";
 
+/*
+ * RFC 9964 Appendix A.1: the ML-DSA-44 example's private seed, 32 zero octets,
+ * here in the seed form of a PKCS#8 file (RFC 9881 section 6), and its `kid`,
+ * which is the key's thumbprint (RFC 9964 section 6).
+ */
+const RFC9964_SEED_PKCS8 = Buffer.from(
+  `3034020100300b060960864801650304031104228020${"00".repeat(32)}`,
+  "hex",
+);
+const RFC9964_THUMBPRINT = "T4xl70S7MT6Zeq6r9V9fPJGVn76wfnXJ21-gyo0Gu6o";
+
+const P256_GENERATOR_X = Buffer.from(
+  "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
+  "hex",
+);
+
+/** An EC key whose explicit parameters are no named curve's: P-256 with another generator. */
+function unnamedCurveKey(): string {
+  const { privateKey, publicKey } = generateKeyPairSync("ec", {
+    namedCurve: "P-256",
+    paramEncoding: "explicit",
+  });
+  const { x = "", y = "" } = publicKey.export({ format: "jwk" });
+  const der = privateKey.export({ type: "pkcs8", format: "der" });
+  const point = Buffer.concat([Buffer.from(x, "base64url"), Buffer.from(y, "base64url")]);
+  point.copy(der, der.indexOf(P256_GENERATOR_X));
+  const key = createPrivateKey({ key: der, format: "der", type: "pkcs8" });
+  return key.export({ type: "pkcs8", format: "pem" }).toString();
+}
+
 const acmeFailed = expect.objectContaining({ code: ErrorCode.CERT_ACME_FAILED });
 
 const signingInput = (jws: { protected: string; payload: string }): Buffer =>
   Buffer.from(`${jws.protected}.${jws.payload}`, "ascii");
 
+const sha256url = (text: string): string => createHash("sha256").update(text).digest("base64url");
+
 const decode = (part: string): unknown => JSON.parse(Buffer.from(part, "base64url").toString());
 
 describe("signJws", () => {
   it("signs ES256 as a raw 64-byte r||s pair, not as a DER SEQUENCE", () => {
-    const { privateKeyPem, publicKeyPem } = generateCertKeyPair({ algorithm: "ec" });
+    const { privateKeyPem, publicKeyPem } = generateCertKeyPair({
+      algorithm: "ec",
+      namedCurve: "P-256",
+    });
     const jws = signJws({
       payload: { termsOfServiceAgreed: true },
       protectedHeader: { alg: "ES256", nonce: "n1", url: "https://acme.example.com/new-acct" },
@@ -47,7 +82,10 @@ describe("signJws", () => {
   });
 
   it("signs RS256 with plain PKCS#1 v1.5 over the same signing input", () => {
-    const { privateKeyPem, publicKeyPem } = generateCertKeyPair({ algorithm: "rsa" });
+    const { privateKeyPem, publicKeyPem } = generateCertKeyPair({
+      algorithm: "rsa",
+      modulusLength: 2048,
+    });
     const jws = signJws({
       payload: { contact: ["mailto:ops@example.com"] },
       protectedHeader: { alg: "RS256", nonce: "n2" },
@@ -59,7 +97,7 @@ describe("signJws", () => {
   });
 
   it("emits flattened base64url members that decode back to the header and payload", () => {
-    const { privateKeyPem } = generateCertKeyPair({ algorithm: "ec" });
+    const { privateKeyPem } = generateCertKeyPair({ algorithm: "ec", namedCurve: "P-256" });
     const protectedHeader = { alg: "ES256", jwk: { kty: "EC" }, nonce: "n3" };
     const payload = { identifiers: [{ type: "dns", value: "a.example.com" }] };
     const jws = signJws({ payload, protectedHeader, privateKeyPem });
@@ -72,7 +110,10 @@ describe("signJws", () => {
   });
 
   it("leaves the payload empty for POST-as-GET rather than encoding a JSON string", () => {
-    const { privateKeyPem, publicKeyPem } = generateCertKeyPair({ algorithm: "ec" });
+    const { privateKeyPem, publicKeyPem } = generateCertKeyPair({
+      algorithm: "ec",
+      namedCurve: "P-256",
+    });
     const jws = signJws({ payload: "", protectedHeader: { alg: "ES256" }, privateKeyPem });
     expect(jws.payload).toBe("");
     expect(jws.payload).not.toBe(Buffer.from('""').toString("base64url"));
@@ -115,7 +156,7 @@ describe("signJws", () => {
   });
 
   it("refuses a protected header whose alg disagrees with the signing key", () => {
-    const ec = generateCertKeyPair({ algorithm: "ec" }).privateKeyPem;
+    const ec = generateCertKeyPair({ algorithm: "ec", namedCurve: "P-256" }).privateKeyPem;
     const rsa = generateCertKeyPair({ algorithm: "rsa" }).privateKeyPem;
     const p384 = generateCertKeyPair({ algorithm: "ec", namedCurve: "P-384" }).privateKeyPem;
     const mismatches: [string, string][] = [
@@ -153,7 +194,10 @@ describe("signJws", () => {
   });
 
   it("signs with the key's own algorithm when the header declares no alg", () => {
-    const { privateKeyPem, publicKeyPem } = generateCertKeyPair({ algorithm: "ec" });
+    const { privateKeyPem, publicKeyPem } = generateCertKeyPair({
+      algorithm: "ec",
+      namedCurve: "P-256",
+    });
     const jws = signJws({ payload: "", protectedHeader: { nonce: "n4" }, privateKeyPem });
     expect(
       verify(
@@ -176,15 +220,39 @@ describe("signJws", () => {
     );
   });
 
-  it("names the JOSE alg of each supported curve and none for an unlisted one", () => {
-    expect(jwsAlgForCurve("P-256")).toBe("ES256");
-    expect(jwsAlgForCurve("P-384")).toBe("ES384");
-    expect(jwsAlgForCurve("P-521")).toBe("ES512");
-    expect(jwsAlgForCurve("secp256k1")).toBeUndefined();
+  it("refuses an EC key whose curve has no JWK name, in words of its own, as publicJwk does", async () => {
+    const { privateKey: brainpool } = generateKeyPairSync("ec", {
+      namedCurve: "brainpoolP256r1",
+      privateKeyEncoding: { type: "pkcs8", format: "pem" },
+      publicKeyEncoding: { type: "spki", format: "pem" },
+    });
+    for (const privateKeyPem of [brainpool, unnamedCurveKey()]) {
+      const calls = [
+        () => publicJwk(privateKeyPem),
+        () => signJws({ payload: "", protectedHeader: {}, privateKeyPem }),
+      ];
+      for (const call of calls) {
+        const err = await expectVaultError(call, ErrorCode.CERT_ACME_FAILED);
+        expect(err.message).toBe("ACME operation failed: unsupported EC curve: it has no JWK name");
+        expect(err.cause).toBeUndefined();
+      }
+    }
+  });
+
+  it("names the JOSE alg of each supported key and none for an unlisted one", () => {
+    expect(jwsAlgOf({ kty: "EC", crv: "P-256" })).toBe("ES256");
+    expect(jwsAlgOf({ kty: "EC", crv: "P-384" })).toBe("ES384");
+    expect(jwsAlgOf({ kty: "EC", crv: "P-521" })).toBe("ES512");
+    expect(jwsAlgOf({ kty: "RSA" })).toBe("RS256");
+    expect(jwsAlgOf({ kty: "AKP", alg: "ML-DSA-44" })).toBe("ML-DSA-44");
+    expect(jwsAlgOf({ kty: "EC", crv: "secp256k1" })).toBeUndefined();
+    expect(jwsAlgOf({ kty: "AKP", alg: "ML-DSA-65" })).toBeUndefined();
+    expect(jwsAlgOf({ kty: "OKP", crv: "Ed25519" })).toBeUndefined();
+    expect(jwsAlgOf({})).toBeUndefined();
   });
 
   it("refuses a header or payload that will not serialize", () => {
-    const { privateKeyPem } = generateCertKeyPair({ algorithm: "ec" });
+    const { privateKeyPem } = generateCertKeyPair({ algorithm: "ec", namedCurve: "P-256" });
     const circular: Record<string, unknown> = {};
     circular["self"] = circular;
     expect(() =>
@@ -203,9 +271,53 @@ describe("signJws", () => {
   });
 });
 
+describe("ML-DSA account keys", () => {
+  it("an ML-DSA-44 key's JWK, its thumbprint and its signature", () => {
+    const { privateKeyPem, publicKeyPem } = generateCertKeyPair({
+      algorithm: "ml-dsa",
+      parameterSet: 44,
+    });
+    const jwk = publicJwk(privateKeyPem);
+    expect(jwk).toEqual({
+      alg: "ML-DSA-44",
+      kty: "AKP",
+      pub: expect.stringMatching(/^[A-Za-z0-9_-]{1750}$/),
+    });
+    expect(jwkThumbprint(jwk)).toBe(
+      sha256url(`{"alg":"ML-DSA-44","kty":"AKP","pub":"${jwk["pub"] ?? ""}"}`),
+    );
+    const jws = signJws({
+      payload: { termsOfServiceAgreed: true },
+      protectedHeader: { alg: "ML-DSA-44", jwk, nonce: "n5" },
+      privateKeyPem,
+    });
+    const signature = Buffer.from(jws.signature, "base64url");
+    expect(signature.length).toBe(2420);
+    expect(verify(null, signingInput(jws), publicKeyPem, signature)).toBe(true);
+  });
+
+  it("ML-DSA-65 and -87 are refused CERT_ACME_FAILED", async () => {
+    for (const parameterSet of [65, 87] as const) {
+      const { privateKeyPem } = generateCertKeyPair({ algorithm: "ml-dsa", parameterSet });
+      const calls = [
+        () => publicJwk(privateKeyPem),
+        () => signJws({ payload: "", protectedHeader: {}, privateKeyPem }),
+      ];
+      for (const call of calls) {
+        const err = await expectVaultError(call, ErrorCode.CERT_ACME_FAILED);
+        expect(err.message).toBe(
+          `ACME operation failed: unsupported key type: ml-dsa-${parameterSet}`,
+        );
+      }
+    }
+  });
+});
+
 describe("publicJwk", () => {
   it("orders EC members crv,kty,x,y and RSA members e,kty,n", () => {
-    const ec = publicJwk(generateCertKeyPair({ algorithm: "ec" }).privateKeyPem);
+    const ec = publicJwk(
+      generateCertKeyPair({ algorithm: "ec", namedCurve: "P-256" }).privateKeyPem,
+    );
     const rsa = publicJwk(generateCertKeyPair({ algorithm: "rsa" }).privateKeyPem);
     expect(Object.keys(ec)).toEqual(["crv", "kty", "x", "y"]);
     expect(Object.keys(rsa)).toEqual(["e", "kty", "n"]);
@@ -230,11 +342,30 @@ describe("publicJwk", () => {
     });
     expect(() => publicJwk(privateKey)).toThrow(acmeFailed);
   });
+
+  it("an SM2 key, which node gives no type name, is refused as another type", async () => {
+    const { privateKey } = generateKeyPairSync("ec", {
+      namedCurve: "SM2",
+      privateKeyEncoding: { type: "pkcs8", format: "pem" },
+      publicKeyEncoding: { type: "spki", format: "pem" },
+    });
+
+    const err = await expectVaultError(() => publicJwk(privateKey), ErrorCode.CERT_ACME_FAILED);
+
+    expect(err.message).toBe("ACME operation failed: unsupported key type: other");
+  });
 });
 
 describe("jwkThumbprint", () => {
   it("matches the RFC 7638 §3.1 RSA vector", () => {
     expect(jwkThumbprint(RFC7638_JWK)).toBe(RFC7638_THUMBPRINT);
+  });
+
+  it("matches the RFC 9964 Appendix A.1 ML-DSA-44 vector, from the private seed", () => {
+    const key = createPrivateKey({ key: RFC9964_SEED_PKCS8, format: "der", type: "pkcs8" });
+    const jwk = publicJwk(key.export({ type: "pkcs8", format: "pem" }).toString());
+    expect(jwkThumbprint(jwk)).toBe(RFC9964_THUMBPRINT);
+    expect(jwkThumbprint({ ...jwk, kid: "k1", use: "sig" })).toBe(RFC9964_THUMBPRINT);
   });
 
   it("hashes the required members only, whatever else the JWK carries", () => {

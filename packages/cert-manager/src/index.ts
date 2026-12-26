@@ -1,4 +1,4 @@
-export { AcmeClient } from "./acme/acme-client.js";
+export { AcmeClient, AcmeProblemError } from "./acme/acme-client.js";
 export type {
   AcmeAuthorization,
   AcmeChallenge,
@@ -35,6 +35,7 @@ export {
 } from "./der.js";
 export { CertManager } from "./cert-manager.js";
 export type {
+  AccountKeyChoice,
   CertificateEngine,
   CertificateRef,
   CertManagerOptions,
@@ -43,6 +44,8 @@ export type {
   ImportCertificateInput,
   IssuedCertificate,
   IssueOptions,
+  RekeyedCertificate,
+  RekeyOptions,
   RenewOptions,
 } from "./cert-manager.js";
 export { buildCsr } from "./csr-generator.js";
@@ -53,14 +56,8 @@ export { assertKeyMatchesCert, parseCertificate, splitChain } from "./pem-parser
 export type { ParsedCertificate } from "./pem-parser.js";
 export { RenewalScheduler } from "./renewal-scheduler.js";
 export type { RenewalErrorPhase, RenewalSchedulerOptions } from "./renewal-scheduler.js";
-export {
-  caSigner,
-  createCa,
-  hostPermitted,
-  issueLeaf,
-  MAX_UNCONSTRAINED_CA_DAYS,
-  normalizeHost,
-} from "./x509-issuer.js";
+export { caSigner, createCa, hostPermitted, issueLeaf, normalizeHost } from "./x509-issuer.js";
+export { MAX_UNCONSTRAINED_CA_DAYS } from "@harpoc/shared";
 export type {
   CaMaterial,
   CaSigner,

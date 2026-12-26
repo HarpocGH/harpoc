@@ -2810,6 +2810,7 @@ describe("server start", () => {
           rootPem: "-----BEGIN CERTIFICATE-----\nMIIBfixtureROOT\n-----END CERTIFICATE-----\n",
           hosts: ["api.github.com"],
           unconstrained: false,
+          keyAlgorithm: "ML-DSA-65",
           notAfter: Date.UTC(2036, 10, 6, 10, 33, 14),
           fingerprint256:
             "AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89",
@@ -2830,7 +2831,7 @@ describe("server start", () => {
         }
 
         expect(spies.errorSpy.mock.calls.at(-1)).toEqual([
-          `${PROXY_LINE} and 1 trusted uid (agent1) and blind tunnels for 1 agent (agent2) — CONNECT for 1 host(s) (Harpoc CA SHA-256 AB:CD:EF:01:23:45:67:89…)`,
+          `${PROXY_LINE} and 1 trusted uid (agent1) and blind tunnels for 1 agent (agent2) — CONNECT for 1 host(s) (Harpoc CA ML-DSA-65, SHA-256 AB:CD:EF:01:23:45:67:89…)`,
         ]);
         expect(spies.exitSpy).toHaveBeenCalledTimes(0);
       });
@@ -3605,12 +3606,13 @@ describe("server start", () => {
     const KEY_PEM =
       "-----BEGIN PRIVATE KEY-----\nMIGHfixturecaKEYbody\n-----END PRIVATE KEY-----\n";
     /** What `loadProxyCa` resolves: a fresh key buffer per start, so the wipe of one is observable. */
-    const loaded = (unconstrained = false) => ({
+    const loaded = (unconstrained = false, keyAlgorithm = "ML-DSA-65") => ({
       certPem: CERT_PEM,
       keyPem: Buffer.from(KEY_PEM, "utf8"),
       rootPem: ROOT_PEM,
       hosts: ["api.github.com", "127.0.0.1"],
       unconstrained,
+      keyAlgorithm,
       notAfter: Date.UTC(2036, 10, 6, 10, 33, 14),
       fingerprint256:
         "AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89",
@@ -3650,12 +3652,13 @@ describe("server start", () => {
         },
         onListenerError: expect.any(Function),
         onError: expect.any(Function),
+        onHandshakeFailed: expect.any(Function),
       });
       expect(spies.errorSpy.mock.calls).toContainEqual([
         "[harpoc] Harpoc CA: no consumer directory, no ca.pem written (harpoc proxy ca export prints the certificate)",
       ]);
       expect(spies.errorSpy.mock.calls).toContainEqual([
-        "[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: no --runtime-dir) — CONNECT for 2 host(s) (Harpoc CA SHA-256 AB:CD:EF:01:23:45:67:89…)",
+        "[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: no --runtime-dir) — CONNECT for 2 host(s) (Harpoc CA ML-DSA-65, SHA-256 AB:CD:EF:01:23:45:67:89…)",
       ]);
       expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     });
@@ -3682,6 +3685,7 @@ describe("server start", () => {
         },
         onListenerError: expect.any(Function),
         onError: expect.any(Function),
+        onHandshakeFailed: expect.any(Function),
         timeoutMs: 600_000,
         bodyIdleTimeoutMs: 300_000,
       });
@@ -3712,7 +3716,7 @@ describe("server start", () => {
         ca: { hosts: ["api.github.com", "127.0.0.1"] },
       });
       expect(spies.errorSpy.mock.calls).toContainEqual([
-        "[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: no --runtime-dir) — CONNECT for 2 host(s), certificates unconstrained (Harpoc CA SHA-256 AB:CD:EF:01:23:45:67:89…, until 2036-11-06T10:33:14.000Z)",
+        "[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: no --runtime-dir) — CONNECT for 2 host(s), certificates unconstrained (Harpoc CA ML-DSA-65, SHA-256 AB:CD:EF:01:23:45:67:89…, until 2036-11-06T10:33:14.000Z)",
       ]);
     });
 
@@ -3741,7 +3745,7 @@ describe("server start", () => {
         [join(dir, "alice", "proxy-trusted.sock"), "alice", ["api-key"]],
       ]);
       expect(spies.errorSpy.mock.calls).toContainEqual([
-        "[harpoc] egress proxy listening on http://127.0.0.1:3128 and 1 consumer socket (<consumer>/proxy.sock) and 1 trusted socket (<consumer>/proxy-trusted.sock) — CONNECT for 2 host(s) (Harpoc CA SHA-256 AB:CD:EF:01:23:45:67:89…)",
+        "[harpoc] egress proxy listening on http://127.0.0.1:3128 and 1 consumer socket (<consumer>/proxy.sock) and 1 trusted socket (<consumer>/proxy-trusted.sock) — CONNECT for 2 host(s) (Harpoc CA ML-DSA-65, SHA-256 AB:CD:EF:01:23:45:67:89…)",
       ]);
       expect(spies.exitSpy).toHaveBeenCalledTimes(0);
     });
@@ -3928,6 +3932,491 @@ describe("server start", () => {
       expect(mockEngine.destroy).toHaveBeenCalled();
     });
 
+    it("an EC P-256 CA serves as before and the start names what replaces it", async () => {
+      mockEngine.loadProxyCa.mockImplementation(async () => loaded(false, "EC P-256"));
+
+      await run(["--session", "memory", "--proxy"]);
+
+      expect(spies.errorSpy.mock.calls).toContainEqual([
+        "[harpoc] Harpoc CA uses EC P-256 — harpoc proxy ca init --force replaces it with ML-DSA-65",
+      ]);
+      expect(spies.errorSpy.mock.calls.at(-1)).toEqual([
+        "[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: no --runtime-dir) — CONNECT for 2 host(s) (Harpoc CA EC P-256, SHA-256 AB:CD:EF:01:23:45:67:89…)",
+      ]);
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+    });
+
+    describe("a failed handshake on the default chain", () => {
+      type Hook = (info: { agent: string; keyAlgorithm: string }) => void;
+
+      async function startedHook(): Promise<Hook> {
+        const { createEgressProxy } = await import("@harpoc/egress-proxy");
+        await run(["--session", "memory", "--proxy"]);
+        const [options] = vi.mocked(createEgressProxy).mock.calls[0] as [
+          { onHandshakeFailed?: Hook },
+        ];
+        spies.errorSpy.mockClear();
+        return options.onHandshakeFailed as Hook;
+      }
+
+      it("is one line: the agent, the chain's algorithm and the option that names the agent classical", async () => {
+        const onHandshakeFailed = await startedHook();
+
+        onHandshakeFailed({ agent: "alice", keyAlgorithm: "ML-DSA-65" });
+
+        expect(spies.errorSpy.mock.calls).toEqual([
+          [
+            "[harpoc] egress proxy: alice's TLS handshake failed on the ML-DSA-65 chain — a client that cannot use that chain is named with --proxy-classical agent=alice",
+          ],
+        ]);
+      });
+
+      it("prints nothing once the stop began", async () => {
+        const onSpy = vi.spyOn(process, "on");
+        spies.exitSpy.mockImplementation(() => undefined as never);
+        const onHandshakeFailed = await startedHook();
+        const sigtermCall = onSpy.mock.calls.find((call) => call[0] === "SIGTERM");
+        (sigtermCall?.[1] as () => void)();
+        await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalledWith(0));
+        spies.errorSpy.mockClear();
+
+        onHandshakeFailed({ agent: "alice", keyAlgorithm: "ML-DSA-65" });
+
+        expect(spies.errorSpy).toHaveBeenCalledTimes(0);
+        onSpy.mockRestore();
+      });
+
+      it.each([
+        { label: "without a CA", ca: () => null },
+        { label: "beside an EC P-256 CA", ca: () => loaded(false, "EC P-256") },
+      ])("no hook is handed over $label", async ({ ca }) => {
+        const { createEgressProxy } = await import("@harpoc/egress-proxy");
+        mockEngine.loadProxyCa.mockImplementation(async () => ca());
+
+        await run(["--session", "memory", "--proxy"]);
+
+        expect(createEgressProxy).toHaveBeenCalledTimes(1);
+        const [options] = vi.mocked(createEgressProxy).mock.calls[0] as [object];
+        expect("onHandshakeFailed" in options).toBe(false);
+      });
+    });
+
+    describe("--proxy-classical", () => {
+      const CLASSICAL_CERT_PEM =
+        "-----BEGIN CERTIFICATE-----\nMIIBfixtureCLASSICALINTERMEDIATE\n-----END CERTIFICATE-----\n";
+      const CLASSICAL_ROOT_PEM =
+        "-----BEGIN CERTIFICATE-----\nMIIBfixtureCLASSICALROOT\n-----END CERTIFICATE-----\n";
+      const CLASSICAL_KEY_BODY = "fixtureclassicalKEYbody";
+      const CLASSICAL_KEY_PEM = `-----BEGIN PRIVATE KEY-----\nMIGH${CLASSICAL_KEY_BODY}\n-----END PRIVATE KEY-----\n`;
+      const live = () => ({
+        state: "live" as const,
+        certPem: CLASSICAL_CERT_PEM,
+        keyPem: Buffer.from(CLASSICAL_KEY_PEM, "utf8"),
+        rootPem: CLASSICAL_ROOT_PEM,
+        keyAlgorithm: "EC P-384",
+        notAfter: Date.UTC(2036, 10, 6, 10, 33, 14),
+        fingerprint256:
+          "CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB",
+      });
+      const EXPIRED = {
+        state: "expired" as const,
+        keyAlgorithm: "EC P-384",
+        notAfter: Date.UTC(2026, 10, 1),
+      };
+      const NONE = { state: "none" as const };
+      const EXPIRED_LINE =
+        "[harpoc] classical Harpoc CA expired at 2026-11-01T00:00:00.000Z — CONNECT answers 501 to bob until harpoc proxy ca init --classical --force";
+      const FOR_BOB = ["--session", "memory", "--proxy", "--proxy-classical", "agent=bob"];
+
+      /** The runtime-directory ladder stubbed for one start, the directories real, as the platform hands them on. */
+      function stubConsumers(platform: "linux" | "win32", ...names: string[]): void {
+        stubPlatform(platform);
+        vi.mocked(assertRuntimeDir).mockImplementation(() => undefined);
+        if (platform === "win32") {
+          vi.mocked(consumerDirs).mockImplementation(() =>
+            names.map((name) => ({
+              consumer: name,
+              dir: join(dir, name),
+              sid: "S-1-5-21-1-2-3-1002",
+            })),
+          );
+        } else {
+          vi.mocked(consumerSocketPaths).mockImplementation((_runtimeDir, socketName) =>
+            names.map((name) => join(dir, name, socketName)),
+          );
+        }
+      }
+
+      beforeEach(() => {
+        mockEngine.loadProxyCa.mockImplementation(async () => ({ ...loaded(), classical: live() }));
+      });
+
+      afterEach(() => {
+        vi.mocked(assertRuntimeDir).mockReset();
+        vi.mocked(consumerDirs).mockReset();
+        vi.mocked(consumerSocketPaths).mockReset();
+      });
+
+      it("the option's help gives the spec's grammar and the command that makes its CA", () => {
+        expect(startOption("--proxy-classical")?.description).toContain(
+          "(repeatable; requires --proxy): agent=<name>",
+        );
+        expect(startOption("--proxy-classical")?.description).toContain(
+          "harpoc proxy ca init --classical",
+        );
+      });
+
+      it("without --proxy is refused INVALID_INPUT before the vault opens", async () => {
+        const { loadUnlockedEngine } = await import("../utils/vault-loader.js");
+
+        await expect(run(["--rest", "--proxy-classical", "agent=bob"])).rejects.toThrow(
+          "process.exit",
+        );
+
+        expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+        expect(spies.errorSpy.mock.calls).toEqual([
+          ["Error: [INVALID_INPUT] --proxy-classical requires --proxy"],
+        ]);
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+      });
+
+      it.each([
+        { label: "an unknown key", specs: ["secrets=x"], text: 'unknown key "secrets" (agent)' },
+        {
+          label: "one agent in two specs",
+          specs: ["agent=bob", "agent=bob"],
+          text: 'agent "bob" is named by two specs (one spec per agent)',
+        },
+      ])("refuses $label INVALID_INPUT before the vault opens", async ({ specs, text }) => {
+        const { loadUnlockedEngine } = await import("../utils/vault-loader.js");
+
+        await expect(
+          run([
+            "--session",
+            "memory",
+            "--proxy",
+            ...specs.flatMap((spec) => ["--proxy-classical", spec]),
+          ]),
+        ).rejects.toThrow("process.exit");
+
+        expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+        expect(spies.errorSpy.mock.calls).toEqual([
+          [`Error: [INVALID_INPUT] --proxy-classical: ${text}`],
+        ]);
+        expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+      });
+
+      it("hands the proxy both CAs, the agents in the specs' order beside the classical chain", async () => {
+        const { createEgressProxy } = await import("@harpoc/egress-proxy");
+
+        await run([...FOR_BOB, "--proxy-classical", "agent=alice"]);
+
+        expect(mockEngine.loadProxyCa.mock.calls).toEqual([[{ classical: true }]]);
+        expect(vi.mocked(createEgressProxy).mock.calls).toStrictEqual([
+          [
+            {
+              engine: mockEngine,
+              ca: {
+                certPem: CERT_PEM,
+                keyPem: expect.any(Buffer),
+                hosts: ["api.github.com", "127.0.0.1"],
+              },
+              classical: {
+                agents: ["bob", "alice"],
+                chain: { certPem: CLASSICAL_CERT_PEM, keyPem: expect.any(Buffer) },
+                keyAlgorithm: "EC P-384",
+              },
+              onListenerError: expect.any(Function),
+              onError: expect.any(Function),
+              onHandshakeFailed: expect.any(Function),
+            },
+          ],
+        ]);
+        expect(spies.errorSpy.mock.calls).toContainEqual([
+          "[harpoc] Harpoc CA: no consumer directory, no ca.pem written (harpoc proxy ca export prints the certificate, harpoc proxy ca export --classical the classical one, for bob, alice)",
+        ]);
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+      });
+
+      it.each([{ platform: "linux" }, { platform: "win32" }] as const)(
+        "each consumer directory gets the root of its agent's chain ($platform, the ladder stubbed)",
+        async ({ platform }) => {
+          stubConsumers(platform, "alice", "bob");
+          mkdirSync(join(dir, "alice"));
+          mkdirSync(join(dir, "bob"));
+
+          await run([...FOR_BOB, "--runtime-dir", dir]);
+
+          expect(readFileSync(join(dir, "alice", "ca.pem"), "utf8")).toBe(ROOT_PEM);
+          expect(readFileSync(join(dir, "bob", "ca.pem"), "utf8")).toBe(CLASSICAL_ROOT_PEM);
+          expect(spies.errorSpy.mock.calls).toContainEqual([
+            "[harpoc] Harpoc CA: the certificate written to 1 consumer directory and the classical one to 1 consumer directory (<consumer>/ca.pem)",
+          ]);
+          expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+        },
+      );
+
+      it.each([
+        {
+          label: "constrained certificates",
+          unconstrained: false,
+          clause:
+            " — CONNECT for 2 host(s) (Harpoc CA ML-DSA-65, SHA-256 AB:CD:EF:01:23:45:67:89…; classical EC P-384, SHA-256 CD:EF:01:23:45:67:89:AB…, for bob)",
+        },
+        {
+          label: "unconstrained certificates",
+          unconstrained: true,
+          clause:
+            " — CONNECT for 2 host(s), certificates unconstrained (Harpoc CA ML-DSA-65, SHA-256 AB:CD:EF:01:23:45:67:89…, until 2036-11-06T10:33:14.000Z; classical EC P-384, SHA-256 CD:EF:01:23:45:67:89:AB…, for bob)",
+        },
+      ])(
+        "the start line names both CAs and the classical agents: $label",
+        async ({ unconstrained, clause }) => {
+          mockEngine.loadProxyCa.mockImplementation(async () => ({
+            ...loaded(unconstrained),
+            classical: live(),
+          }));
+
+          await run(FOR_BOB);
+
+          expect(spies.errorSpy.mock.calls.at(-1)).toEqual([
+            `[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: no --runtime-dir)${clause}`,
+          ]);
+          expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+        },
+      );
+
+      it.each([
+        { reason: "no-primary", ca: () => null },
+        {
+          reason: "primary-not-post-quantum",
+          ca: () => ({ ...loaded(false, "EC P-256"), classical: NONE }),
+        },
+        { reason: "no-classical", ca: () => ({ ...loaded(), classical: NONE }) },
+      ] as const)(
+        "refused CERT_NOT_CONFIGURED before any listener where no classical CA is served: $reason",
+        async ({ reason, ca }) => {
+          const { startServer } = await import("@harpoc/rest-api");
+          const { createEgressProxy } = await import("@harpoc/egress-proxy");
+          const material = ca();
+          mockEngine.loadProxyCa.mockImplementation(async () => material);
+          stubConsumers("linux", "bob");
+          mkdirSync(join(dir, "bob"));
+
+          await expect(
+            run([...FOR_BOB, "--rest", "--proxy-port", "4000", "--runtime-dir", dir]),
+          ).rejects.toThrow("process.exit");
+
+          expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+          expect(spies.errorSpy.mock.calls).toEqual([
+            [BUILD_LINE],
+            [MEMORY_SESSION],
+            [
+              `Error: [CERT_NOT_CONFIGURED] ${VaultError.proxyClassicalCaNotConfigured(reason).message}`,
+            ],
+          ]);
+          expect(startServer).toHaveBeenCalledTimes(0);
+          expect(createEgressProxy).toHaveBeenCalledTimes(0);
+          expect(existsSync(join(dir, "bob", "ca.pem"))).toBe(false);
+          expect(material === null || allZero(material.keyPem)).toBe(true);
+          expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
+        },
+      );
+
+      it("an expired classical CA starts: the line, bob's ca.pem not written, the proxy given no chain", async () => {
+        const { createEgressProxy } = await import("@harpoc/egress-proxy");
+        mockEngine.loadProxyCa.mockImplementation(async () => ({
+          ...loaded(),
+          classical: EXPIRED,
+        }));
+        stubConsumers("linux", "alice", "bob");
+        mkdirSync(join(dir, "alice"));
+        mkdirSync(join(dir, "bob"));
+
+        await run([...FOR_BOB, "--runtime-dir", dir]);
+
+        expect(spies.errorSpy.mock.calls).toEqual([
+          [BUILD_LINE],
+          [MEMORY_SESSION],
+          [EXPIRED_LINE],
+          [
+            "[harpoc] Harpoc CA: the certificate written to 1 consumer directory (<consumer>/ca.pem)",
+          ],
+          [
+            "[harpoc] egress proxy listening on http://127.0.0.1:3128 and 2 consumer sockets (<consumer>/proxy.sock) — CONNECT for 2 host(s) (Harpoc CA ML-DSA-65, SHA-256 AB:CD:EF:01:23:45:67:89…)",
+          ],
+        ]);
+        expect(readFileSync(join(dir, "alice", "ca.pem"), "utf8")).toBe(ROOT_PEM);
+        expect(existsSync(join(dir, "bob", "ca.pem"))).toBe(false);
+        const [options] = vi.mocked(createEgressProxy).mock.calls[0] as [{ classical?: unknown }];
+        expect(options.classical).toStrictEqual({ agents: ["bob"], keyAlgorithm: "EC P-384" });
+        expect(mockEgressProxy.listenTcp).toHaveBeenCalledTimes(1);
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+      });
+
+      it.each<[string, string[], string]>([
+        ["a spec of another agent changes nothing", ["alice"], EXPIRED_LINE],
+        [
+          "carol has a spec of her own",
+          ["carol"],
+          `${EXPIRED_LINE}; for carol the blind tunnels of --proxy-pass-connect stay served and every other host is refused`,
+        ],
+        [
+          "both have one",
+          ["bob", "carol"],
+          "[harpoc] classical Harpoc CA expired at 2026-11-01T00:00:00.000Z — for bob, carol the blind tunnels of --proxy-pass-connect stay served and every other host is refused until harpoc proxy ca init --classical --force",
+        ],
+      ])(
+        "an expired classical CA beside --proxy-pass-connect: the line says of each named agent what it is served: %s",
+        async (_label, agents, line) => {
+          mockEngine.loadProxyCa.mockImplementation(async () => ({
+            ...loaded(),
+            classical: EXPIRED,
+          }));
+
+          await run([
+            ...FOR_BOB,
+            ...(agents.includes("carol") ? ["--proxy-classical", "agent=carol"] : []),
+            ...agents.flatMap((agent) => ["--proxy-pass-connect", `agent=${agent},hosts=*`]),
+          ]);
+
+          expect(spies.errorSpy.mock.calls).toContainEqual([line]);
+          expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+        },
+      );
+
+      it("an expired classical CA whose agents' are the only consumer directories: no ca.pem is written and no line on the files is printed", async () => {
+        mockEngine.loadProxyCa.mockImplementation(async () => ({
+          ...loaded(),
+          classical: EXPIRED,
+        }));
+        stubConsumers("linux", "bob");
+        mkdirSync(join(dir, "bob"));
+
+        await run([...FOR_BOB, "--runtime-dir", dir]);
+
+        expect(existsSync(join(dir, "bob", "ca.pem"))).toBe(false);
+        expect(spies.stderr().includes("[harpoc] Harpoc CA:")).toBe(false);
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+      });
+
+      it("an expired primary beside a classical agent keeps its line and starts: no ca, no classical chain, no hook", async () => {
+        const { createEgressProxy } = await import("@harpoc/egress-proxy");
+        mockEngine.loadProxyCa.mockRejectedValueOnce(
+          VaultError.proxyCaExpired("2026-11-01T00:00:00.000Z"),
+        );
+
+        await run(FOR_BOB);
+
+        expect(spies.errorSpy.mock.calls).toEqual([
+          [BUILD_LINE],
+          [MEMORY_SESSION],
+          [
+            "[harpoc] Harpoc CA expired at 2026-11-01T00:00:00.000Z — no host is intercepted until harpoc proxy ca init --force",
+          ],
+          ["[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: no --runtime-dir)"],
+        ]);
+        expect(vi.mocked(createEgressProxy).mock.calls).toStrictEqual([
+          [
+            {
+              engine: mockEngine,
+              onListenerError: expect.any(Function),
+              onError: expect.any(Function),
+            },
+          ],
+        ]);
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+      });
+
+      describe("both key buffers", () => {
+        /** One load's answer, held by the row, and whether the creation got both keys whole. */
+        async function watchedKeys() {
+          const { createEgressProxy } = await import("@harpoc/egress-proxy");
+          const material = { ...loaded(), classical: live() };
+          mockEngine.loadProxyCa.mockImplementation(async () => material);
+          const handedWhole: boolean[] = [];
+          const watch = (options: unknown): void => {
+            const { ca, classical } = options as {
+              ca: { keyPem: Buffer };
+              classical: { chain: { keyPem: Buffer } };
+            };
+            handedWhole.push(
+              ca.keyPem.equals(Buffer.from(KEY_PEM, "utf8")) &&
+                classical.chain.keyPem.equals(Buffer.from(CLASSICAL_KEY_PEM, "utf8")),
+            );
+          };
+          const wiped = (): boolean[] => [
+            allZero(material.keyPem),
+            allZero(material.classical.keyPem),
+          ];
+          return { createEgressProxy: vi.mocked(createEgressProxy), handedWhole, watch, wiped };
+        }
+
+        it("are zero-filled once the proxy is created, and neither key is printed", async () => {
+          const { createEgressProxy, handedWhole, watch, wiped } = await watchedKeys();
+          createEgressProxy.mockImplementationOnce((options) => {
+            watch(options);
+            return mockEgressProxy as unknown as ReturnType<typeof createEgressProxy>;
+          });
+
+          await run(FOR_BOB);
+
+          expect(handedWhole).toEqual([true]);
+          expect(wiped()).toEqual([true, true]);
+          const printed = `${spies.stdout()}\n${spies.stderr()}`;
+          expectAbsent(printed, CA_KEY_BODY);
+          expectAbsent(printed, CLASSICAL_KEY_BODY);
+        });
+
+        it("are zero-filled where the creation throws the signer's refusal of the classical chain, told as any failed creation, nothing listening", async () => {
+          const { createEgressProxy, handedWhole, watch, wiped } = await watchedKeys();
+          const refusal = VaultError.certPrivateKeyMismatch();
+          createEgressProxy.mockImplementationOnce((options) => {
+            watch(options);
+            throw refusal;
+          });
+
+          await expect(run(FOR_BOB)).rejects.toThrow("process.exit");
+
+          expect(handedWhole).toEqual([true]);
+          expect(wiped()).toEqual([true, true]);
+          expect(spies.errorSpy.mock.calls.at(-1)).toEqual([
+            `Error: [CERT_PRIVATE_KEY_MISMATCH] ${refusal.message}`,
+          ]);
+          expect(mockEgressProxy.listenTcp).toHaveBeenCalledTimes(0);
+          expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
+        });
+
+        it("are zero-filled where a listener fails between the load and the creation", async () => {
+          const { startServer } = await import("@harpoc/rest-api");
+          const { createEgressProxy, wiped } = await watchedKeys();
+          vi.mocked(startServer).mockRejectedValueOnce(
+            new Error("listen EADDRINUSE: address already in use 127.0.0.1:3000"),
+          );
+
+          await expect(run([...FOR_BOB, "--rest", "--proxy-port", "4000"])).rejects.toThrow(
+            "process.exit",
+          );
+
+          expect(wiped()).toEqual([true, true]);
+          expect(createEgressProxy).toHaveBeenCalledTimes(0);
+        });
+
+        it("are zero-filled where a consumer's ca.pem cannot be written, which refuses the start", async () => {
+          const { createEgressProxy, wiped } = await watchedKeys();
+          stubConsumers("linux", "bob");
+
+          await expect(run([...FOR_BOB, "--runtime-dir", dir])).rejects.toThrow("process.exit");
+
+          expect(spies.errorSpy.mock.calls.at(-1)?.[0]).toMatch(
+            /^Error: \[FILE_IO_ERROR\] could not write the CA certificate .*ca\.pem \(ENOENT\)$/,
+          );
+          expect(wiped()).toEqual([true, true]);
+          expect(createEgressProxy).toHaveBeenCalledTimes(0);
+        });
+      });
+    });
+
     // Model A untouched: without --proxy the CA is never read.
     it("--rest alone never loads the CA (negative control)", async () => {
       await run(["--rest"]);
@@ -3957,7 +4446,7 @@ describe("server start", () => {
           "[harpoc] Harpoc CA: the certificate written to 1 consumer directory (<consumer>/ca.pem)",
         ]);
         expect(spies.errorSpy.mock.calls).toContainEqual([
-          "[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: Windows serves no proxy.sock) — CONNECT for 2 host(s) (Harpoc CA SHA-256 AB:CD:EF:01:23:45:67:89…)",
+          "[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: Windows serves no proxy.sock) — CONNECT for 2 host(s) (Harpoc CA ML-DSA-65, SHA-256 AB:CD:EF:01:23:45:67:89…)",
         ]);
       });
     });

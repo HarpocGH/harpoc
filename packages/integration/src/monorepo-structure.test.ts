@@ -1769,6 +1769,67 @@ describe("an error text's outside part", () => {
   });
 });
 
+/** What a `.subject` is read from, in a source that names X509Certificate, where that is no certificate. */
+const SUBJECT_OF_NO_CERTIFICATE: Record<string, string> = {
+  o: "an import's options",
+  options: "a server start's options",
+  row: "a stored row, a certificate's or an issued token's",
+};
+const INDEXED_SUBJECT_READ = /(?:\?\.)?\[\s*(["'`])subject\1\s*\]/g;
+const SUBJECT_READ = /([\w$.?)\]]*?)\??\.subject(?![\w$])/g;
+const SUBJECT_DESTRUCTURED = /\{[^{}]*(?<![\w$.])subject(?![\w$])[^{}]*\}\s*=(?![=>])/g;
+
+/** The lines of a source that take a `subject` from anything but a name of `SUBJECT_OF_NO_CERTIFICATE`, by a member or a destructuring, trimmed, in order. */
+function certificateSubjectReads(source: string): string[] {
+  const { code } = stripSource(source.replace(INDEXED_SUBJECT_READ, ".subject"));
+  const reads = [...code.matchAll(SUBJECT_READ)].filter(
+    ([, from]) => !Object.hasOwn(SUBJECT_OF_NO_CERTIFICATE, from as string),
+  );
+  return linesAt(
+    code,
+    [...reads, ...code.matchAll(SUBJECT_DESTRUCTURED)].map((match) => match.index),
+  );
+}
+
+describe("a certificate's subject", () => {
+  it("a product source that names X509Certificate reads no .subject but through certificateSubjectOf, an import's options (o), a server start's options (options) and a stored row (row) aside", () => {
+    const sources = productSources(WORKSPACE)
+      .map((path): [string, string] => [path, readFileSync(resolve(monorepoRoot, path), "utf8")])
+      .filter(([, source]) => source.includes("X509Certificate"));
+    expect(sources.map(([path]) => path)).toContain("packages/core/src/vault-engine.ts");
+    const reads = sources.flatMap(([path, source]) =>
+      certificateSubjectReads(source).map((line) => `${path}: ${line}`),
+    );
+    expect(reads).toEqual([]);
+  });
+
+  it.each([
+    "const name = cert.subject;",
+    "const name = new X509Certificate(pem).subject;",
+    "const name = (row as X509Certificate).subject;",
+    "const name = certificateOf(row).subject;",
+    "const name = row.certificate.subject;",
+    "const name = cert?.subject ?? issuer;",
+    "const { subject, issuer } = cert;",
+    "const { subject: name } = new X509Certificate(pem);",
+  ])("a read planted in a copy of a source is listed: %s", (line) => {
+    expect(certificateSubjectReads(plantedSource(line))).toEqual([line]);
+  });
+
+  it("a certificate's subject by its index, planted in a copy of a source, is listed", () => {
+    expect(certificateSubjectReads(plantedSource('const name = cert["subject"];'))).toEqual([
+      "const name = cert.subject;",
+    ]);
+  });
+
+  it.each(["const name = o.subject ?? row.subject;", "const names = cert.subjectAltName;"])(
+    "a line planted in a copy of a source that reads none is not listed: %s",
+    (line) => {
+      expect(certificateSubjectReads(plantedSource(line))).toEqual([]);
+    },
+  );
+});
+
 const ERROR_TEXT_PACKAGES = [
   "shared",
   "core",

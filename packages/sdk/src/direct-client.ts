@@ -369,10 +369,8 @@ export class DirectClient implements VaultClient {
     name: string,
     input: Omit<GenerateCsrRequest, "name">,
   ): Promise<GeneratedCsrRef> {
-    // The key-parameter pairing rules live in the schema's superRefine, so
-    // validating here keeps one source for them: a mismatched bits/curve is
-    // refused rather than silently ignored by the generator, and the message
-    // matches what the REST route returns.
+    // Parsed like REST: the manager refuses a mismatched key parameter too, but
+    // as CERT_CSR_FAILED and in its own words, not in the route's.
     const parsed = generateCsrRequestSchema.safeParse({ name, ...input });
     if (!parsed.success) {
       throw VaultError.schemaValidation(renderSchemaIssues(parsed.error));
@@ -382,9 +380,10 @@ export class DirectClient implements VaultClient {
     const csr = await manager.generateCsr(parsed.data.name, {
       commonName: parsed.data.subject,
       sans: parsed.data.sans,
-      algorithm: parsed.data.algorithm ?? "ec",
+      algorithm: parsed.data.algorithm,
       modulusLength: parsed.data.bits,
       namedCurve: parsed.data.curve,
+      parameterSet: parsed.data.parameter_set,
       project: parsed.data.project,
     });
     return { handle: csr.handle, csrPem: csr.csrPem };

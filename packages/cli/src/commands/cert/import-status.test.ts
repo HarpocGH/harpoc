@@ -1,5 +1,5 @@
 import { createPrivateKey } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,7 +36,11 @@ vi.mock("../../utils/secret-value.js", async (importOriginal) => {
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
-  return { ...actual, readFileSync: vi.fn(actual.readFileSync) };
+  return {
+    ...actual,
+    readFileSync: vi.fn(actual.readFileSync),
+    readSync: vi.fn(actual.readSync),
+  };
 });
 
 import { loadUnlockedEngine } from "../../utils/vault-loader.js";
@@ -44,7 +48,7 @@ import { resolveSecretValue } from "../../utils/secret-value.js";
 import { readPemFile, registerCertImportCommand } from "./import.js";
 import { registerCertStatusCommand } from "./status.js";
 import { buildCli, spyCli, tokenFixture, type CliSpies } from "../../__fixtures__/cli-harness.js";
-import { OPENSSH_MAGIC, opensshArmor } from "../../__fixtures__/openssh-key.js";
+import { OPENSSH_MAGIC, opensshArmor, opensshEd25519Key } from "../../__fixtures__/openssh-key.js";
 import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 const FIXTURES = fileURLToPath(new URL("../../__fixtures__/certs/", import.meta.url));
@@ -55,8 +59,11 @@ const KEY_PEM = readFileSync(KEY_PATH, "utf8");
 const CERT_PEM = readFileSync(CERT_PATH, "utf8");
 const EC_CERT_PEM = readFileSync(EC_CERT_PATH, "utf8");
 const KEY_PASSPHRASE = "testpass";
-const NOT_LOADED =
-  "The OpenSSH private key is not stored: the vault cannot load it (malformed or truncated, or of a kind the vault does not take), so no SSH use of it would work.";
+/** The head of an encrypted `openssh-key-v1` container: its magic and its cipher's name. */
+const ENCRYPTED_CONTAINER_HEAD = Buffer.concat([
+  OPENSSH_MAGIC,
+  Buffer.from("\x00\x00\x00\x0aaes256-ctr", "latin1"),
+]);
 
 /** Fixture subject/SAN: CN=fixture.example.com, valid 2026-08-16 -> 2036-08-13. */
 const STATUS = {
@@ -67,6 +74,8 @@ const STATUS = {
   not_after: 2_102_000_000_000,
   auto_renew: true,
   renewal_status: "ok" as const,
+  key_algorithm: "RSA 2048",
+  key_class: "flagged" as const,
 };
 
 let tempDir: string;
@@ -92,6 +101,17 @@ async function resolvedKeyBuffer(): Promise<Buffer> {
 function writeTemp(name: string, contents: string): string {
   const path = join(tempDir, name);
   writeFileSync(path, contents);
+  return path;
+}
+
+/** A file that stats as a regular file and then fails each read; every other file is read. */
+function unreadable(name: string, contents: string): string {
+  const path = writeTemp(name, contents);
+  const read = vi.mocked(readFileSync).getMockImplementation() as typeof readFileSync;
+  vi.mocked(readFileSync).mockImplementation(((...args: Parameters<typeof readFileSync>) => {
+    if (args[0] === path) throw new Error("EACCES");
+    return read(...args);
+  }) as typeof readFileSync);
   return path;
 }
 
@@ -250,17 +270,97 @@ describe("cert import", () => {
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
   });
 
-  it("an OpenSSH key the use-time loader refuses is INVALID_INPUT in the import's own words, which name no --no-decrypt, and nothing is imported", async () => {
-    const cutPath = writeTemp("id_cut", opensshArmor(OPENSSH_MAGIC));
+  it.each<[string, () => string]>([
+    ["a container the key loader takes", () => opensshEd25519Key()],
+    ["a container cut behind its magic", () => opensshArmor(OPENSSH_MAGIC)],
+    ["an encrypted container", () => opensshArmor(ENCRYPTED_CONTAINER_HEAD)],
+    ["a container behind the certificate's own PEM key", () => `${KEY_PEM}${opensshEd25519Key()}`],
+    [
+      "a container in front of the certificate's own PEM key",
+      () => `${opensshEd25519Key()}${KEY_PEM}`,
+    ],
+  ])("an OpenSSH key file is refused once, before the vault opens: %s", async (_label, key) => {
+    const keyPath = writeTemp("id_key", key());
 
-    await expect(run(["import", "web", "--key", cutPath, "--cert", CERT_PATH])).rejects.toThrow(
+    await expect(run(["import", "web", "--key", keyPath, "--cert", CERT_PATH])).rejects.toThrow(
       "process.exit",
     );
 
-    expect(spies.errorSpy.mock.calls).toEqual([[`Error: [INVALID_INPUT] ${NOT_LOADED}`]]);
+    expect(spies.errorSpy.mock.calls).toEqual([
+      [
+        "Error: [INVALID_INPUT] cert import --key: the file holds an OpenSSH private key; give the certificate's key as PEM (PKCS#8, PKCS#1 or SEC1)",
+      ],
+    ]);
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     expect(mockPromptHidden).toHaveBeenCalledTimes(0);
     expect(mockEngine.importCertificate).toHaveBeenCalledTimes(0);
-    expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<{ what: string; file: () => string; refusal: string }>([
+    {
+      what: "a missing file",
+      file: () => join(tempDir, "missing_key"),
+      refusal: "Cannot read file",
+    },
+    { what: "a directory", file: () => tempDir, refusal: "Cannot read file" },
+    {
+      what: "a file that fails to read",
+      file: () => {
+        vi.mocked(readSync).mockImplementation(() => {
+          throw new Error("EIO");
+        });
+        return unreadable("id_key", KEY_PEM);
+      },
+      refusal: "Cannot read file",
+    },
+    {
+      what: "an OpenSSH key file over the 1 MiB cap",
+      file: () => writeTemp("id_big", `${opensshEd25519Key()}${"\n".repeat(1024 * 1024)}`),
+      refusal: "File exceeds the 1 MiB secret-value limit",
+    },
+  ])(
+    "the look before the vault says nothing of $what: a sealed vault and a token's refusal come first, the import's own refusal last",
+    async ({ file, refusal }) => {
+      const keyPath = file();
+      const argv = ["import", "web", "--key", keyPath, "--cert", CERT_PATH];
+
+      try {
+        vi.mocked(loadUnlockedEngine).mockRejectedValueOnce(VaultError.vaultLocked());
+        await expect(run(argv)).rejects.toThrow("process.exit");
+        mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["read"] }));
+        await expect(run([...argv, "--token", "jwt-value"])).rejects.toThrow("process.exit");
+        await expect(run(argv)).rejects.toThrow("process.exit");
+      } finally {
+        vi.mocked(loadUnlockedEngine).mockReset();
+        vi.mocked(readFileSync).mockReset();
+        vi.mocked(readSync).mockReset();
+      }
+
+      expect(spies.errorSpy.mock.calls).toEqual([
+        ["Error: Vault is locked. Run 'harpoc unlock' first."],
+        ["Error: [ACCESS_DENIED] Access denied: Token lacks permission: create"],
+        [`Error: [INVALID_INPUT] ${refusal}: ${keyPath}`],
+      ]);
+      expect(mockEngine.importCertificate).toHaveBeenCalledTimes(0);
+    },
+  );
+
+  it("the look before the vault zeroes the bytes it read, of a file it refuses and of one it passes on, and leaves the file's offset where it stands", async () => {
+    const container = opensshEd25519Key();
+    const openssh = writeTemp("id_key", container);
+
+    await expect(run(["import", "web", "--key", openssh, "--cert", CERT_PATH])).rejects.toThrow(
+      "process.exit",
+    );
+    await run(["import", "web", "--key", KEY_PATH, "--cert", CERT_PATH]);
+
+    const { calls, results } = vi.mocked(readSync).mock;
+    expect(results.map((result) => result.value as number)).toEqual([
+      container.length,
+      KEY_PEM.length,
+    ]);
+    expect(calls.map((call) => allZero(call[1] as Buffer))).toEqual([true, true]);
+    expect(calls.map((call) => (call as unknown[])[4])).toEqual([0, 0]);
   });
 
   it("an unencrypted key never prompts", async () => {
@@ -403,7 +503,7 @@ describe("cert import", () => {
     expect(resolveSecretValue).toHaveBeenCalledTimes(0);
   });
 
-  it("an unreadable certificate file fails before the key is read or prompted", async () => {
+  it("an unreadable certificate file fails before the key is imported or prompted", async () => {
     await expect(
       run(["import", "web", "--key", KEY_PATH, "--cert", join(tempDir, "missing.pem")]),
     ).rejects.toThrow("process.exit");
@@ -427,7 +527,7 @@ describe("cert import", () => {
     expect(mockEngine.importCertificate).toHaveBeenCalledTimes(0);
   });
 
-  it("a sealed vault fails before the key is read", async () => {
+  it("a sealed vault fails before the key is imported", async () => {
     vi.mocked(loadUnlockedEngine).mockRejectedValueOnce(VaultError.vaultLocked());
 
     await expect(run(["import", "web", "--key", KEY_PATH, "--cert", CERT_PATH])).rejects.toThrow(
@@ -438,7 +538,7 @@ describe("cert import", () => {
     expect(resolveSecretValue).toHaveBeenCalledTimes(0);
   });
 
-  it("a token without 'create' is refused before any file is read", async () => {
+  it("a token without 'create' is refused before any PEM is read", async () => {
     mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["read"] }));
 
     await expect(
@@ -489,11 +589,7 @@ describe("cert import", () => {
 
 /** A certificate file that stats as a regular file and then fails to read. */
 function unreadableCertificate(): string {
-  const path = writeTemp("unreadable.pem", CERT_PEM);
-  vi.mocked(readFileSync).mockImplementationOnce(() => {
-    throw new Error("EACCES");
-  });
-  return path;
+  return unreadable("unreadable.pem", CERT_PEM);
 }
 
 describe("cert import — the input refusals are INVALID_INPUT envelopes under --json", () => {
@@ -524,6 +620,14 @@ describe("cert import — the input refusals are INVALID_INPUT envelopes under -
       refusal: () => ({
         flags: ["--key", KEY_PATH, "--cert", CERT_PATH, "--chain", ""],
         message: "--chain requires a path to a chain PEM file, or omit it entirely.",
+      }),
+    },
+    {
+      label: "an OpenSSH key file",
+      refusal: () => ({
+        flags: ["--key", writeTemp("id_key", opensshEd25519Key()), "--cert", CERT_PATH],
+        message:
+          "cert import --key: the file holds an OpenSSH private key; give the certificate's key as PEM (PKCS#8, PKCS#1 or SEC1)",
       }),
     },
     {
@@ -706,6 +810,24 @@ describe("cert status", () => {
     expect(printed).toContain("Renewal status");
     expect(printed).toContain("ok");
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("the record shows Key algorithm and Key class", async () => {
+    await run(["status", "secret://web"]);
+    const printed = spies.logSpy.mock.calls.flat().join("\n");
+    expect(printed).toMatch(/^Key algorithm\s+RSA 2048$/m);
+    expect(printed).toMatch(/^Key class\s+flagged$/m);
+
+    spies.logSpy.mockClear();
+    mockEngine.getCertificateStatus.mockReturnValue({
+      ...STATUS,
+      key_algorithm: null,
+      key_class: null,
+    });
+    await run(["status", "secret://web"]);
+    const unread = spies.logSpy.mock.calls.flat().join("\n");
+    expect(unread).toMatch(/^Key algorithm\s+-$/m);
+    expect(unread).toMatch(/^Key class\s+-$/m);
   });
 
   it("renders the validity window as formatted timestamps, not epoch millis", async () => {

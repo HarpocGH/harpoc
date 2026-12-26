@@ -164,8 +164,6 @@ const CERT_PATH = fileURLToPath(new URL("rsa-cert.pem", FIXTURES));
 const CERT_PEM = readFileSync(CERT_PATH, "utf8");
 
 const BASE = "http://127.0.0.1:3000";
-const NOT_LOADED =
-  "The OpenSSH private key is not stored: the vault cannot load it (malformed or truncated, or of a kind the vault does not take), so no SSH use of it would work.";
 const NOT_LOADED_WAY_ROUND =
   "The OpenSSH private key is not stored: the vault cannot load it (malformed or truncated, or of a kind the vault does not take), so no SSH use of it would work. --no-decrypt stores it as it is.";
 const TOKEN = "rest-mode.jwt";
@@ -860,6 +858,21 @@ const REST_ROWS: RestRow[] = [
           },
         ],
       ],
+    },
+  },
+  {
+    argv: ["cert", "csr", "c", "--subject", "svc.example.com", "--curve", "P-256"],
+    calls: {
+      generateCsr: [["c", { subject: "svc.example.com", algorithm: "ec", curve: "P-256" }]],
+    },
+  },
+  {
+    argv: [
+      ...["cert", "csr", "c", "--subject", "svc.example.com"],
+      ...["--algorithm", "ml-dsa", "--parameter-set", "87"],
+    ],
+    calls: {
+      generateCsr: [["c", { subject: "svc.example.com", algorithm: "ml-dsa", parameter_set: 87 }]],
     },
   },
   { argv: ["cert", "renew", "secret://k"], calls: { renewCertificate: [["secret://k"]] } },
@@ -1621,7 +1634,7 @@ describe("the input refusals of the REST-capable commands under --url", () => {
       label: "cert csr with an invalid --algorithm",
       refusal: () => ({
         argv: ["cert", "csr", "c", "--subject", "svc.example.com", "--algorithm", "dsa", "--json"],
-        message: 'Invalid algorithm "dsa". Must be one of: rsa, ec.',
+        message: 'Invalid algorithm "dsa". Must be one of: rsa, ec, ml-dsa.',
       }),
     },
     {
@@ -1688,7 +1701,7 @@ describe("the key import under --url: an OpenSSH key the use-time loader refuses
     [
       "cert import --key",
       () => ["cert", "import", "c", "--key", cutFile, "--cert", CERT_PATH],
-      NOT_LOADED,
+      "cert import --key: the file holds an OpenSSH private key; give the certificate's key as PEM (PKCS#8, PKCS#1 or SEC1)",
     ],
     [
       "secret set of a refused container behind a line that holds no base64 character",
@@ -2507,6 +2520,16 @@ describe("REST_MODE_UNSUPPORTED: the commands without a REST mode", () => {
       json: false,
     },
     {
+      args: ["cert", "renew", "secret://k", "--rekey", "--email", "a@example.com", "--json"],
+      message: "cert renew --rekey has no REST mode; run it on the vault host",
+      json: true,
+    },
+    {
+      args: ["cert", "renew", "secret://k", "--rekey", "--http-port", "8080"],
+      message: "cert renew --rekey has no REST mode; run it on the vault host",
+      json: false,
+    },
+    {
       args: [
         "secret",
         "render",
@@ -2565,6 +2588,11 @@ describe("REST_MODE_UNSUPPORTED: the commands without a REST mode", () => {
       args: ["proxy", "ca", "export"],
       message: "proxy ca export has no REST mode; run it on the vault host",
       json: false,
+    },
+    {
+      args: ["proxy", "ca", "status", "--json"],
+      message: "proxy ca status has no REST mode; run it on the vault host",
+      json: true,
     },
   ];
 
@@ -2738,6 +2766,7 @@ describe("the REST mode's place in the command tree", () => {
     "oauth connect",
     "proxy ca export",
     "proxy ca init",
+    "proxy ca status",
     "server start",
     "unlock",
     "unlock-key enroll",

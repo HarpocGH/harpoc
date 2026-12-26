@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
 import type { ProxyReported, ProxyServed } from "@harpoc/egress-proxy";
 import { ESCAPED_CLASS } from "../__fixtures__/escaped-class.js";
-import { refusalLine, servedLine } from "./server.js";
+import { handshakeFailedLine, refusalLine, servedLine } from "./server.js";
 
 /** Text a client could send: ESC, a line feed, U+202E (right-to-left override), U+2028 (line separator). */
 const FOREIGN = "a\u001b[2Kb\nc\u202ed\u2028e";
@@ -187,5 +187,16 @@ describe("the egress proxy's served line", () => {
     } as unknown as ProxyServed;
 
     expect(servedLine(served)).toBe("[audit] proxy GET https://api.github.com → 200 principal=-");
+  });
+});
+
+describe("the egress proxy's line for a failed handshake", () => {
+  it("prints an agent that holds a control character, U+202E and U+2028 escaped, on one line", () => {
+    const line = handshakeFailedLine({ agent: FOREIGN, keyAlgorithm: "ML-DSA-65" });
+
+    expect(ESCAPED_CLASS.test(line)).toBe(false);
+    expect(line).toBe(
+      `[harpoc] egress proxy: ${FOREIGN_SHOWN}'s TLS handshake failed on the ML-DSA-65 chain — a client that cannot use that chain is named with --proxy-classical agent=${FOREIGN_SHOWN}`,
+    );
   });
 });

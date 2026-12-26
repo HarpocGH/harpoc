@@ -1,16 +1,16 @@
 import type { Command } from "commander";
 import { CertManager } from "@harpoc/cert-manager";
-import { VaultError } from "@harpoc/shared";
+import { CERT_KEY_ALGORITHMS, DEFAULT_CERT_KEY, VaultError } from "@harpoc/shared";
 import { resolveVaultDir, loadUnlockedEngine } from "../../utils/vault-loader.js";
 import { handleError, printJson, printSuccess } from "../../utils/output.js";
 import { resolveTokenCaller, TOKEN_OPTION_DESCRIPTION } from "../../utils/token-caller.js";
 import { restModeOf, runRestMode } from "../../utils/rest-mode.js";
 import {
-  assertAlgorithmPairing,
-  parseAlgorithm,
-  parseBits,
-  parseCurve,
-  DEFAULT_KEY_ALGORITHM,
+  BITS_OPTION,
+  CURVE_OPTION,
+  keyChoice,
+  PARAMETER_SET_OPTION,
+  warnFlaggedKey,
 } from "./key-algorithm-options.js";
 
 interface CertCsrOptions {
@@ -19,6 +19,7 @@ interface CertCsrOptions {
   algorithm: string;
   bits?: string;
   curve?: string;
+  parameterSet?: string;
   project?: string;
   json?: boolean;
   token?: string;
@@ -52,23 +53,23 @@ export function registerCertCsrCommand(cert: Command): void {
     .description("Generate a private key and a PKCS#10 certificate signing request")
     .requiredOption("--subject <cn>", "Common name for the certificate (a bare CN, not a DN)")
     .option("--sans <list>", "Comma-separated subject alternative names (DNS names or IPs)")
-    .option("--algorithm <rsa|ec>", "Key algorithm", DEFAULT_KEY_ALGORITHM)
-    .option("--bits <2048|4096>", "RSA key size (only with --algorithm rsa)")
-    .option("--curve <P-256|P-384>", "EC named curve (only with --algorithm ec)")
+    .option(
+      `--algorithm <${CERT_KEY_ALGORITHMS.join("|")}>`,
+      "Key algorithm",
+      DEFAULT_CERT_KEY.algorithm,
+    )
+    .option(...BITS_OPTION)
+    .option(...CURVE_OPTION)
+    .option(...PARAMETER_SET_OPTION)
     .option("--project <project>", "Project scope")
     .option("--json", "Output as JSON")
     .option("--token <jwt>", TOKEN_OPTION_DESCRIPTION)
     .action(async (name: string, options: CertCsrOptions, cmd: Command) => {
       const vaultDir = resolveVaultDir(cmd.optsWithGlobals().vaultDir);
       try {
-        // Parsed before the vault opens (the `secret set` lesson): an
-        // operator typo must not spend a key-pair generation or reach the
-        // engine.
-        const algorithm = parseAlgorithm(options.algorithm);
-        const modulusLength = parseBits(options.bits);
-        const namedCurve = parseCurve(options.curve);
-        assertAlgorithmPairing(algorithm, modulusLength, namedCurve);
+        const key = keyChoice(options);
         const sans = parseSans(options.sans);
+        warnFlaggedKey(key);
 
         const rest = restModeOf(cmd);
         if (rest) {
@@ -76,9 +77,10 @@ export function registerCertCsrCommand(cert: Command): void {
             const { handle, csrPem } = await client.generateCsr(name, {
               subject: options.subject,
               sans,
-              algorithm,
-              bits: modulusLength,
-              curve: namedCurve,
+              algorithm: key.algorithm,
+              bits: key.modulusLength,
+              curve: key.namedCurve,
+              parameter_set: key.parameterSet,
               project: options.project,
             });
             if (options.json) {
@@ -108,9 +110,7 @@ export function registerCertCsrCommand(cert: Command): void {
           const { handle, csrPem } = await manager.generateCsr(name, {
             commonName: options.subject,
             sans,
-            algorithm,
-            modulusLength,
-            namedCurve,
+            ...key,
             project: options.project,
             caller: resolved?.caller,
           });

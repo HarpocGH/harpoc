@@ -113,7 +113,10 @@ describe("createProxyCa — secret://harpoc-ca", () => {
       fingerprint256: INTERMEDIATE.fingerprint256,
       rootNotAfter: ROOT.validToDate.getTime(),
       rootFingerprint256: ROOT.fingerprint256,
+      keyAlgorithm: "EC P-256",
+      keyClass: "flagged",
       replaced: false,
+      classicalRevoked: false,
     });
     expect(await engine.getSecretInfo(PROXY_CA_HANDLE)).toMatchObject({
       name: "harpoc-ca",
@@ -146,6 +149,7 @@ describe("createProxyCa — secret://harpoc-ca", () => {
       action: "proxy_ca_init",
       subject: INTERMEDIATE.subject,
       not_after: INTERMEDIATE.validToDate.getTime(),
+      key_algorithm: "EC P-256",
       acme: false,
       acme_account: false,
       hosts: HOSTS,
@@ -414,6 +418,7 @@ describe("loadProxyCa — the daemon's one read", () => {
     expect(material?.fingerprint256).toBe(INTERMEDIATE.fingerprint256);
     expect(material?.hosts).toEqual(HOSTS);
     expect(material?.unconstrained).toBe(false);
+    expect(material?.keyAlgorithm).toBe("EC P-256");
     expect(vaultReads("proxy_ca")).toEqual([]);
     const reads = rows(AuditEventType.SECRET_READ, secretId);
     expect(reads).toHaveLength(1);

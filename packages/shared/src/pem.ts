@@ -18,3 +18,15 @@ export function isEncryptedPrivateKeyPem(pem: string): boolean {
  */
 export const ENCRYPTED_KEY_IMPORT_REFUSAL =
   "private_key_pem is passphrase-protected — decrypt it first or import via 'harpoc cert import', which prompts for the passphrase";
+
+/** The two labels of RFC 7468 § 7. */
+const REQUEST_PEM =
+  /-----BEGIN (NEW )?CERTIFICATE REQUEST-----([A-Za-z0-9+/=\s]+)-----END \1CERTIFICATE REQUEST-----/;
+
+/**
+ * The base64 text of the first PKCS#10 request in a PEM text, its line ends in it; `undefined`
+ * where the text holds none. What stands around the block is passed over (RFC 7468 § 2).
+ */
+export function requestPemBody(pem: string): string | undefined {
+  return REQUEST_PEM.exec(pem)?.[2];
+}

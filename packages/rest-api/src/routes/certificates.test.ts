@@ -49,6 +49,8 @@ const CERT_STATUS: CertificateStatus = {
   not_after: 1_800_000_000_000,
   auto_renew: false,
   renewal_status: "ok",
+  key_algorithm: "EC P-384",
+  key_class: "classical",
 };
 
 /**
@@ -273,17 +275,48 @@ describe("POST /api/v1/certificates/csr", () => {
     );
   });
 
-  it("defaults algorithm to ec when omitted, so an explicit curve is not silently dropped", async () => {
+  it("a request without an algorithm passes none on", async () => {
     await post("/api/v1/certificates/csr", {
       name: "my-csr",
       subject: "example.com",
-      curve: "P-384",
+      curve: "P-256",
     });
 
-    expect(certManager.generateCsr).toHaveBeenCalledWith(
-      "my-csr",
-      expect.objectContaining({ algorithm: "ec", namedCurve: "P-384" }),
-    );
+    expect(certManager.generateCsr).toHaveBeenCalledTimes(1);
+    expect(certManager.generateCsr.mock.calls[0]?.[1]).toMatchObject({
+      algorithm: undefined,
+      namedCurve: "P-256",
+    });
+  });
+
+  it("parameter_set reaches the manager as parameterSet", async () => {
+    await post("/api/v1/certificates/csr", {
+      name: "my-csr",
+      subject: "example.com",
+      algorithm: "ml-dsa",
+      parameter_set: 87,
+    });
+
+    expect(certManager.generateCsr).toHaveBeenCalledWith("my-csr", {
+      commonName: "example.com",
+      algorithm: "ml-dsa",
+      parameterSet: 87,
+      caller: EXPECTED_CALLER,
+    });
+  });
+
+  it("names the listed sizes to a request with another one (manager untouched)", async () => {
+    const res = await post("/api/v1/certificates/csr", {
+      ...CSR_BODY,
+      algorithm: "rsa",
+      bits: 1024,
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({
+      error: ErrorCode.SCHEMA_VALIDATION_ERROR,
+      message: "bits: must be one of 2048, 3072, 4096",
+    });
+    expect(certManager.generateCsr).toHaveBeenCalledTimes(0);
   });
 
   it("rejects bits paired without algorithm rsa (manager untouched)", async () => {

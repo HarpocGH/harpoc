@@ -8,6 +8,8 @@ import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "certs");
 const fx = (n: string): string => readFileSync(join(FIXTURES, n), "utf8");
+const CORE_CERTS = new URL("../../core/src/__fixtures__/certs/", import.meta.url);
+const NO_SUBJECT_CERT = readFileSync(new URL("no-subject-cert.pem", CORE_CERTS), "utf8");
 
 describe("parseCertificate", () => {
   it("extracts subject, dates and SANs", () => {
@@ -15,6 +17,13 @@ describe("parseCertificate", () => {
     expect(p.subject).toContain("fixture.example.com");
     expect(p.sans).toEqual(["fixture.example.com", "alt.example.com"]);
     expect(p.notAfter).toBeGreaterThan(p.notBefore);
+  });
+  it("reads a certificate without a subject", () => {
+    expect(parseCertificate(NO_SUBJECT_CERT)).toMatchObject({
+      subject: "",
+      issuer: "CN=harpoc-second-ca",
+      sans: ["no-subject.example.com"],
+    });
   });
   it("throws CERT_INVALID on malformed PEM", () => {
     expect(() => parseCertificate("not a pem")).toThrow(

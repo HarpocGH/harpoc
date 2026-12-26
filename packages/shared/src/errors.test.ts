@@ -733,6 +733,13 @@ describe("factory methods", () => {
     const err = VaultError.certPrivateKeyMismatch();
     expect(err.code).toBe(ErrorCode.CERT_PRIVATE_KEY_MISMATCH);
     expect(err.statusCode).toBe(400);
+    expect(err.message).toBe("Private key does not match certificate");
+  });
+
+  it("certPrivateKeyMismatch() of a certificate request", () => {
+    const err = VaultError.certPrivateKeyMismatch("certificate request");
+    expect(err.code).toBe(ErrorCode.CERT_PRIVATE_KEY_MISMATCH);
+    expect(err.message).toBe("Private key does not match certificate request");
   });
 
   it("certAcmeFailed() without detail", () => {
@@ -1348,6 +1355,39 @@ describe("factory methods", () => {
       "The Harpoc CA (secret://harpoc-ca) expired at 2026-11-16T10:00:00.000Z; harpoc proxy ca init --force issues a new one",
     );
   });
+
+  it("proxyClassicalCaExists() is DUPLICATE_SECRET (409) and names --classical --force", () => {
+    const err = VaultError.proxyClassicalCaExists();
+    expect(err.code).toBe(ErrorCode.DUPLICATE_SECRET);
+    expect(err.statusCode).toBe(409);
+    expect(err.message).toBe(
+      "The classical Harpoc CA already exists (secret://harpoc-ca-classical); harpoc proxy ca init --classical --force replaces it",
+    );
+  });
+
+  it.each([
+    [
+      "no-primary",
+      "A classical Harpoc CA stands beside a live ML-DSA-65 CA alone, and this vault holds no live CA (secret://harpoc-ca): run harpoc proxy ca init, then harpoc proxy ca init --classical",
+    ],
+    [
+      "primary-not-post-quantum",
+      "A classical Harpoc CA stands beside a live ML-DSA-65 CA alone, and this vault's CA is of another algorithm (secret://harpoc-ca): run harpoc proxy ca init --force, then harpoc proxy ca init --classical",
+    ],
+    [
+      "no-classical",
+      "This vault serves no classical Harpoc CA (secret://harpoc-ca-classical): run harpoc proxy ca init --classical, with --force where harpoc proxy ca status shows a classical CA that is not served",
+    ],
+  ] as const)(
+    "proxyClassicalCaNotConfigured(%s) is CERT_NOT_CONFIGURED (400) and names its commands in the order they run",
+    (reason, text) => {
+      const err = VaultError.proxyClassicalCaNotConfigured(reason);
+      expect(err.code).toBe(ErrorCode.CERT_NOT_CONFIGURED);
+      expect(err.statusCode).toBe(400);
+      expect(err.message).toBe(text);
+      expect(err.details).toBeUndefined();
+    },
+  );
 
   it("v1.3 context factory messages never contain the word 'password'", () => {
     const messages = [

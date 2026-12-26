@@ -1,26 +1,41 @@
+import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuditEventType, VaultError } from "@harpoc/shared";
 import type { CertificateStatus } from "@harpoc/shared";
-import type { IssueOptions, RenewOptions } from "@harpoc/cert-manager";
+import type {
+  IssuedCertificate,
+  IssueOptions,
+  RekeyedCertificate,
+  RekeyOptions,
+  RenewOptions,
+} from "@harpoc/cert-manager";
 
-const { mockEngine, mockCertManager, mockIssueWithAcme, mockRenewCertificate, mockPromptHidden } =
-  vi.hoisted(() => {
-    const issueWithAcme = vi.fn();
-    const renewCertificate = vi.fn();
-    return {
-      mockEngine: {
-        verifyToken: vi.fn(),
-        auditScopeRefusal: vi.fn(),
-        destroy: vi.fn().mockResolvedValue(undefined),
-      },
-      mockIssueWithAcme: issueWithAcme,
-      mockRenewCertificate: renewCertificate,
-      mockCertManager: vi.fn(function () {
-        return { issueWithAcme, renewCertificate };
-      }),
-      mockPromptHidden: vi.fn(),
-    };
-  });
+const {
+  mockEngine,
+  mockCertManager,
+  mockIssueWithAcme,
+  mockRenewCertificate,
+  mockRekeyCertificate,
+  mockPromptHidden,
+} = vi.hoisted(() => {
+  const issueWithAcme = vi.fn();
+  const renewCertificate = vi.fn();
+  const rekeyCertificate = vi.fn();
+  return {
+    mockEngine: {
+      verifyToken: vi.fn(),
+      auditScopeRefusal: vi.fn(),
+      destroy: vi.fn().mockResolvedValue(undefined),
+    },
+    mockIssueWithAcme: issueWithAcme,
+    mockRenewCertificate: renewCertificate,
+    mockRekeyCertificate: rekeyCertificate,
+    mockCertManager: vi.fn(function () {
+      return { issueWithAcme, renewCertificate, rekeyCertificate };
+    }),
+    mockPromptHidden: vi.fn(),
+  };
+});
 
 vi.mock("../../utils/vault-loader.js", () => ({
   resolveVaultDir: vi.fn().mockReturnValue("/mock/.harpoc"),
@@ -29,7 +44,7 @@ vi.mock("../../utils/vault-loader.js", () => ({
 }));
 
 // The manager is mocked at the module boundary here, unlike the import/csr
-// suites: `issueWithAcme` and `renewCertificate` talk to a live ACME CA and
+// suites: `issueWithAcme`, `renewCertificate` and `rekeyCertificate` talk to a live ACME CA and
 // bind a challenge responder to a port. What this suite pins is the command
 // wiring — option parsing, token scope, caller threading, output — not the
 // protocol, which cert-manager's own suite covers.
@@ -50,9 +65,18 @@ const STATUS: CertificateStatus = {
   not_after: 2_102_000_000_000,
   auto_renew: true,
   renewal_status: "ok",
+  key_algorithm: "EC P-384",
+  key_class: "classical",
 };
 
-const ISSUED = { handle: "secret://web", secretId: "secret-id-1", status: STATUS };
+const ISSUED: IssuedCertificate = {
+  handle: "secret://web",
+  secretId: "secret-id-1",
+  status: STATUS,
+  accountKeyAlgorithm: "EC P-384",
+};
+
+const REKEYED: RekeyedCertificate = { status: STATUS, accountKeyAlgorithm: "EC P-384" };
 
 let spies: CliSpies;
 
@@ -91,6 +115,11 @@ function renewOptions(): RenewOptions {
   return mockRenewCertificate.mock.calls[0]?.[1] as RenewOptions;
 }
 
+/** The RekeyOptions object the command handed the manager. */
+function rekeyOptions(): RekeyOptions {
+  return mockRekeyCertificate.mock.calls[0]?.[1] as RekeyOptions;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
 
@@ -98,6 +127,7 @@ beforeEach(() => {
   vi.mocked(resolveSecretId).mockResolvedValue("secret-id-1");
   mockIssueWithAcme.mockResolvedValue(ISSUED);
   mockRenewCertificate.mockResolvedValue(STATUS);
+  mockRekeyCertificate.mockResolvedValue(REKEYED);
   mockEngine.verifyToken.mockReturnValue(tokenFixture());
   mockPromptHidden.mockResolvedValue("");
 
@@ -145,10 +175,10 @@ describe("cert issue", () => {
     expect(opts.httpPort).toBeUndefined();
     expect(opts.dns01).toBeUndefined();
     expect(opts.project).toBeUndefined();
-    // EC P-256 is the default on both commands.
     expect(opts.algorithm).toBe("ec");
     expect(opts.modulusLength).toBeUndefined();
     expect(opts.namedCurve).toBeUndefined();
+    expect(opts.accountKey).toBe("p-384");
   });
 
   it("--algorithm ec forwards the EC selection", async () => {
@@ -243,6 +273,175 @@ describe("cert issue", () => {
     expect(opts.modulusLength).toBeUndefined();
   });
 
+  it.each([
+    {
+      label: "P-256",
+      flags: ["--curve", "P-256"],
+      warnings: [["Warning: EC P-256 is a flagged key type; the default is EC P-384."]],
+    },
+    {
+      label: "RSA 2048",
+      flags: ["--algorithm", "rsa", "--bits", "2048"],
+      warnings: [["Warning: RSA 2048 is a flagged key type; the default is RSA 3072."]],
+    },
+    { label: "none for the default", flags: [], warnings: [] },
+  ])(
+    "a flagged choice prints one warning, on stderr, and the certificate is issued: $label",
+    async ({ flags, warnings }) => {
+      await run([
+        "issue",
+        "web",
+        "--domains",
+        "example.com",
+        "--email",
+        "ops@example.com",
+        ...flags,
+      ]);
+
+      expect(spies.errorSpy.mock.calls).toEqual(warnings);
+      expect(mockIssueWithAcme).toHaveBeenCalledTimes(1);
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+    },
+  );
+
+  it.each(["p-384", "ml-dsa-44"])("--account-key takes %s", async (accountKey) => {
+    await run([
+      "issue",
+      "web",
+      "--domains",
+      "example.com",
+      "--email",
+      "ops@example.com",
+      "--account-key",
+      accountKey,
+    ]);
+
+    expect(issueOptions().accountKey).toBe(accountKey);
+    expect(issueOptions().algorithm).toBe("ec");
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+  });
+
+  it.each(["P-384", "p-256", "ml-dsa", "ml-dsa-65", "toString", ""])(
+    "--account-key %j is refused before the vault opens",
+    async (accountKey) => {
+      await expect(
+        run([
+          "issue",
+          "web",
+          "--domains",
+          "example.com",
+          "--email",
+          "ops@example.com",
+          "--curve",
+          "P-256",
+          "--account-key",
+          accountKey,
+        ]),
+      ).rejects.toThrow("process.exit");
+
+      expect(spies.errorSpy.mock.calls).toEqual([
+        [
+          `Error: [INVALID_INPUT] Invalid account key "${accountKey}". Must be one of: p-384, ml-dsa-44.`,
+        ],
+      ]);
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+      expect(mockIssueWithAcme).toHaveBeenCalledTimes(0);
+    },
+  );
+
+  it.each([
+    {
+      label: "one line where the account has another key than the one asked for",
+      flags: ["--account-key", "ml-dsa-44"],
+      got: "EC P-384",
+      warnings: [["Warning: the CA refused an ML-DSA-44 account key; the account uses EC P-384."]],
+    },
+    {
+      label: "none where the account has the ML-DSA-44 key",
+      flags: ["--account-key", "ml-dsa-44"],
+      got: "ML-DSA-44",
+      warnings: [],
+    },
+    { label: "none for the default", flags: [], got: "EC P-384", warnings: [] },
+  ])("a retry is told on stderr: $label", async ({ flags, got, warnings }) => {
+    const args = ["issue", "web", "--domains", "example.com", "--email", "ops@example.com"];
+    const issued = { ...ISSUED, accountKeyAlgorithm: got };
+    mockIssueWithAcme.mockResolvedValue(issued);
+
+    await run([...args, ...flags]);
+
+    expect(spies.errorSpy.mock.calls).toEqual(warnings);
+    const lines = spies.logSpy.mock.calls.map(([line]) => String(line));
+    expect(lines.map((line) => line.split("  ")[0])).toEqual([
+      "Handle",
+      "Subject",
+      "Not after",
+      "Renewal status",
+    ]);
+
+    spies.errorSpy.mockClear();
+    spies.logSpy.mockClear();
+    await run([...args, ...flags, "--json"]);
+
+    expect(spies.errorSpy.mock.calls).toEqual(warnings);
+    expect(spies.logSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(spies.logSpy.mock.calls[0]?.[0]))).toEqual(issued);
+  });
+
+  it("the help offers neither ml-dsa for the certificate's key nor --parameter-set", () => {
+    const cert = new Command("cert");
+    registerCertIssueCommand(cert);
+    const help = cert.commands.find((command) => command.name() === "issue")?.helpInformation();
+
+    expect(help).toContain("--algorithm <rsa|ec> ");
+    expect(help).toContain("--curve <P-256|P-384> ");
+    expect(help).toContain("--account-key <p-384|ml-dsa-44> ");
+    expect(help).not.toContain("--parameter-set");
+    expect(help).not.toMatch(/ml-dsa(?!-44)/);
+  });
+
+  it.each([
+    { label: "alone", flags: ["--algorithm", "ml-dsa"] },
+    {
+      label: "with a parameter set",
+      flags: ["--algorithm", "ml-dsa", "--parameter-set", "65"],
+    },
+    { label: "with --bits", flags: ["--algorithm", "ml-dsa", "--bits", "4096"] },
+    { label: "a parameter set alone", flags: ["--parameter-set", "65"] },
+    { label: "an unlisted parameter set", flags: ["--parameter-set", "66"] },
+    { label: "a parameter set for rsa", flags: ["--algorithm", "rsa", "--parameter-set", "65"] },
+    {
+      label: "a parameter set for an unknown algorithm",
+      flags: ["--algorithm", "nonsense", "--parameter-set", "65"],
+    },
+  ])("cert issue refuses ml-dsa before the vault opens: $label", async ({ flags }) => {
+    await expect(
+      run([
+        "issue",
+        "web",
+        "--domains",
+        "example.com",
+        "--email",
+        "ops@example.com",
+        ...flags,
+        "--json",
+      ]),
+    ).rejects.toThrow("process.exit");
+
+    expect(spies.errorSpy.mock.calls).toEqual([
+      [
+        JSON.stringify({
+          error: "INVALID_INPUT",
+          message:
+            "cert issue cannot use --algorithm ml-dsa: no public CA certifies such a key (cert csr makes a request for a private CA)",
+        }),
+      ],
+    ]);
+    expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockIssueWithAcme).toHaveBeenCalledTimes(0);
+  });
+
   it("an invalid --algorithm is refused before the vault opens", async () => {
     await expect(
       run([
@@ -257,9 +456,9 @@ describe("cert issue", () => {
       ]),
     ).rejects.toThrow("process.exit");
 
-    expect(spies.errorSpy).toHaveBeenCalledWith(
-      expect.stringContaining('Invalid algorithm "nonsense"'),
-    );
+    expect(spies.errorSpy.mock.calls).toEqual([
+      ['Error: [INVALID_INPUT] Invalid algorithm "nonsense". Must be one of: rsa, ec.'],
+    ]);
     expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     expect(mockIssueWithAcme).toHaveBeenCalledTimes(0);
   });
@@ -282,6 +481,32 @@ describe("cert issue", () => {
     expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
     expect(mockIssueWithAcme).toHaveBeenCalledTimes(0);
   });
+
+  it.each(["0x800", "0xC00", "3072.0", " 3072", "+3072", "3072e0"])(
+    "--bits %j is refused before the vault opens",
+    async (bits) => {
+      await expect(
+        run([
+          "issue",
+          "web",
+          "--domains",
+          "example.com",
+          "--email",
+          "ops@example.com",
+          "--algorithm",
+          "rsa",
+          "--bits",
+          bits,
+        ]),
+      ).rejects.toThrow("process.exit");
+
+      expect(spies.errorSpy.mock.calls).toEqual([
+        [`Error: [INVALID_INPUT] Invalid bits "${bits}". Must be one of: 2048, 3072, 4096.`],
+      ]);
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+      expect(mockIssueWithAcme).toHaveBeenCalledTimes(0);
+    },
+  );
 
   it("an invalid --curve is refused before the vault opens", async () => {
     await expect(
@@ -338,7 +563,7 @@ describe("cert issue", () => {
     expect(printed).not.toContain(String(STATUS.not_after));
   });
 
-  it("--json prints the exact issuance result", async () => {
+  it("--json prints the exact issuance result, accountKeyAlgorithm in it", async () => {
     await run(["issue", "web", "--domains", "example.com", "--email", "ops@example.com", "--json"]);
 
     const printed = JSON.parse(spies.logSpy.mock.calls[0]?.[0] as string) as Record<
@@ -802,5 +1027,214 @@ describe("cert renew", () => {
     >;
     expect(envelope.error).toBe("CERT_ACME_FAILED");
     expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("cert renew --rekey", () => {
+  const REKEY = ["renew", "secret://web", "--rekey", "--email", "ops@example.com"];
+
+  it("hands the manager the contact and the defaults, and prints the refreshed status", async () => {
+    await run(REKEY);
+
+    expect(resolveSecretId).toHaveBeenCalledWith(
+      mockEngine,
+      "secret://web",
+      undefined,
+      AuditEventType.CERT_RENEW,
+    );
+    expect(mockRekeyCertificate.mock.calls).toEqual([
+      [
+        "secret-id-1",
+        {
+          email: "ops@example.com",
+          httpPort: undefined,
+          dns01: undefined,
+          algorithm: "ec",
+          modulusLength: undefined,
+          namedCurve: undefined,
+          accountKey: "p-384",
+          caller: undefined,
+          handle: "secret://web",
+        },
+      ],
+    ]);
+    expect(mockRenewCertificate).toHaveBeenCalledTimes(0);
+    const lines = spies.logSpy.mock.calls.map(([line]) => String(line));
+    expect(lines.map((line) => line.split("  ")[0])).toEqual([
+      "Handle",
+      "Subject",
+      "Not after",
+      "Renewal status",
+    ]);
+    expect(spies.errorSpy).toHaveBeenCalledTimes(0);
+    expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("forwards the key's algorithm and size, the account key, the port and the trimmed email", async () => {
+    await run([
+      "renew",
+      "secret://web",
+      "--rekey",
+      "--email",
+      " ops@example.com ",
+      "--algorithm",
+      "rsa",
+      "--bits",
+      "4096",
+      "--account-key",
+      "ml-dsa-44",
+      "--http-port",
+      "8080",
+    ]);
+
+    expect(rekeyOptions()).toMatchObject({
+      email: "ops@example.com",
+      algorithm: "rsa",
+      modulusLength: 4096,
+      accountKey: "ml-dsa-44",
+      httpPort: 8080,
+      dns01: undefined,
+    });
+  });
+
+  it("--curve goes with the default algorithm, and a flagged one prints one warning", async () => {
+    await run([...REKEY, "--curve", "P-256"]);
+
+    expect(rekeyOptions()).toMatchObject({ algorithm: "ec", namedCurve: "P-256" });
+    expect(spies.errorSpy.mock.calls).toEqual([
+      ["Warning: EC P-256 is a flagged key type; the default is EC P-384."],
+    ]);
+  });
+
+  it("--dns supplies the callback of cert issue, which prints the TXT record and waits", async () => {
+    await run([...REKEY, "--dns"]);
+
+    await rekeyOptions().dns01?.("example.com", "txt-value");
+
+    expect(spies.errorSpy.mock.calls).toEqual([["_acme-challenge.example.com TXT txt-value"]]);
+    expect(mockPromptHidden).toHaveBeenCalledTimes(1);
+  });
+
+  it("--json prints the manager's result, and a retried account key is told on stderr", async () => {
+    mockRekeyCertificate.mockResolvedValue({ ...REKEYED, accountKeyAlgorithm: "EC P-384" });
+
+    await run([...REKEY, "--account-key", "ml-dsa-44", "--json"]);
+
+    expect(spies.errorSpy.mock.calls).toEqual([
+      ["Warning: the CA refused an ML-DSA-44 account key; the account uses EC P-384."],
+    ]);
+    expect(spies.logSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(spies.logSpy.mock.calls[0]?.[0]))).toEqual(REKEYED);
+  });
+
+  it("a token with 'rotate' re-keys and threads the caller into the manager", async () => {
+    mockEngine.verifyToken.mockReturnValue(tokenFixture({ scope: ["rotate"] }));
+
+    await run([...REKEY, "--token", "jwt-value"]);
+
+    expect(rekeyOptions()).toMatchObject({
+      caller: { principal_type: "agent", principal_id: "agent-1", interface: "cli" },
+      handle: "secret://web",
+    });
+  });
+
+  async function refusedBeforeTheVault(args: string[], message: string): Promise<void> {
+    await expect(run([...args, "--json"])).rejects.toThrow("process.exit");
+
+    expect(spies.errorSpy.mock.calls).toEqual([
+      [JSON.stringify({ error: "INVALID_INPUT", message })],
+    ]);
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockRekeyCertificate).toHaveBeenCalledTimes(0);
+    expect(mockRenewCertificate).toHaveBeenCalledTimes(0);
+  }
+
+  it.each([
+    ["--email", "ops@example.com"],
+    ["--dns"],
+    ["--algorithm", "ec"],
+    ["--bits", "3072"],
+    ["--curve", "P-384"],
+    ["--account-key", "p-384"],
+  ])("%s without --rekey is refused before the vault opens", async (...flags) => {
+    await refusedBeforeTheVault(
+      ["renew", "secret://web", ...flags],
+      `${flags[0]} only applies with --rekey.`,
+    );
+  });
+
+  it.each([
+    [
+      "no --email",
+      ["renew", "secret://web", "--rekey"],
+      "--rekey requires --email: it registers a new ACME account, which takes a contact address.",
+    ],
+    [
+      "a blank --email",
+      ["renew", "secret://web", "--rekey", "--email", " "],
+      "--email requires a contact email address for the ACME account.",
+    ],
+    [
+      "--algorithm ml-dsa",
+      [...REKEY, "--algorithm", "ml-dsa"],
+      "cert renew --rekey cannot use --algorithm ml-dsa: no public CA certifies such a key (cert csr makes a request for a private CA)",
+    ],
+    [
+      "an unknown --algorithm",
+      [...REKEY, "--algorithm", "nonsense"],
+      'Invalid algorithm "nonsense". Must be one of: rsa, ec.',
+    ],
+    [
+      "--bits under the default algorithm",
+      [...REKEY, "--bits", "4096"],
+      "--bits only applies with --algorithm rsa.",
+    ],
+    [
+      "an unknown --account-key",
+      [...REKEY, "--account-key", "p-256", "--curve", "P-256"],
+      'Invalid account key "p-256". Must be one of: p-384, ml-dsa-44.',
+    ],
+    [
+      "--dns with --http-port",
+      [...REKEY, "--dns", "--http-port", "8080"],
+      "--http-port only applies to the http-01 challenge; it has no effect with --dns.",
+    ],
+    [
+      "a --http-port that is none",
+      [...REKEY, "--http-port", "eighty"],
+      'Invalid http-port "eighty". Must be 1-65535.',
+    ],
+  ])("--rekey with %s is refused before the vault opens", async (_label, args, message) => {
+    await refusedBeforeTheVault(args, message);
+  });
+
+  it("--dns without a terminal is refused before the vault opens", async () => {
+    restoreTty();
+    restoreTty = stubStdinTty(undefined);
+
+    await refusedBeforeTheVault(
+      [...REKEY, "--dns"],
+      "--dns needs an interactive terminal: the dns-01 challenge waits for you to publish the TXT record, and a piped or closed stdin would answer that prompt at once and burn a validation against the CA's rate limit",
+    );
+  });
+
+  it("the help ties each new option to --rekey, names its default and offers no ml-dsa", () => {
+    const cert = new Command("cert");
+    registerCertRenewCommand(cert);
+    const renew = cert.commands.find((command) => command.name() === "renew");
+    const help = renew?.helpInformation().replace(/\s+/g, " ") ?? "";
+
+    expect(help).toContain("--algorithm <rsa|ec> With --rekey: ");
+    expect(help).toContain("(default: ec)");
+    expect(help).toContain("--account-key <p-384|ml-dsa-44> With --rekey: ");
+    expect(help).toContain("(default: p-384)");
+    expect(help).not.toMatch(/ml-dsa(?!-44)/);
+    const plain = ["--rekey", "--http-port", "--json", "--token"];
+    for (const option of renew?.options ?? []) {
+      expect([option.long, option.description.startsWith("With --rekey: ")]).toEqual([
+        option.long,
+        !plain.includes(option.long as string),
+      ]);
+    }
   });
 });

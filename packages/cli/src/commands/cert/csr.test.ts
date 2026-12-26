@@ -89,7 +89,9 @@ describe("cert csr", () => {
     await run(["csr", "web", "--subject", "example.com"]);
 
     const keyPem = mockEngine.importCertificate.mock.calls[0]?.[1] as string;
-    expect(createPrivateKey(keyPem).asymmetricKeyType).toBe("ec");
+    const key = createPrivateKey(keyPem);
+    expect(key.asymmetricKeyType).toBe("ec");
+    expect(key.asymmetricKeyDetails?.namedCurve).toBe("secp384r1");
   });
 
   it("--algorithm rsa generates an RSA key pair", async () => {
@@ -98,6 +100,45 @@ describe("cert csr", () => {
     const keyPem = mockEngine.importCertificate.mock.calls[0]?.[1] as string;
     expect(createPrivateKey(keyPem).asymmetricKeyType).toBe("rsa");
   });
+
+  it.each([
+    { label: "alone", flags: [], type: "ml-dsa-65" },
+    { label: "with --parameter-set 87", flags: ["--parameter-set", "87"], type: "ml-dsa-87" },
+  ])("--algorithm ml-dsa $label generates an $type key pair", async ({ flags, type }) => {
+    await run(["csr", "web", "--subject", "example.com", "--algorithm", "ml-dsa", ...flags]);
+
+    const keyPem = mockEngine.importCertificate.mock.calls[0]?.[1] as string;
+    expect(createPrivateKey(keyPem).asymmetricKeyType).toBe(type);
+  });
+
+  it.each([
+    {
+      label: "P-256",
+      flags: ["--curve", "P-256"],
+      warning: "Warning: EC P-256 is a flagged key type; the default is EC P-384.",
+    },
+    {
+      label: "RSA 2048",
+      flags: ["--algorithm", "rsa", "--bits", "2048"],
+      warning: "Warning: RSA 2048 is a flagged key type; the default is RSA 3072.",
+    },
+    { label: "none for the default", flags: [], warning: undefined },
+    { label: "none for rsa alone", flags: ["--algorithm", "rsa"], warning: undefined },
+    { label: "none for ml-dsa", flags: ["--algorithm", "ml-dsa"], warning: undefined },
+  ])(
+    "a flagged choice prints one warning, on stderr, and the request is made: $label",
+    async ({ flags, warning }) => {
+      await run(["csr", "web", "--subject", "example.com", ...flags]);
+
+      const success = "OK: CSR generated: secret://web (PENDING — awaiting the issued certificate)";
+      expect(spies.errorSpy.mock.calls).toEqual(
+        warning === undefined ? [[success]] : [[warning], [success]],
+      );
+      expect(mockEngine.importCertificate).toHaveBeenCalledTimes(1);
+      expect(spies.logSpy).toHaveBeenCalledTimes(0);
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+    },
+  );
 
   it("--bits maps onto the RSA modulus length", async () => {
     await run(["csr", "web", "--subject", "example.com", "--algorithm", "rsa", "--bits", "4096"]);
@@ -108,11 +149,11 @@ describe("cert csr", () => {
   });
 
   it("--curve maps onto the EC named curve", async () => {
-    await run(["csr", "web", "--subject", "example.com", "--curve", "P-384"]);
+    await run(["csr", "web", "--subject", "example.com", "--curve", "P-256"]);
 
     const keyPem = mockEngine.importCertificate.mock.calls[0]?.[1] as string;
     const key = createPrivateKey(keyPem);
-    expect(key.asymmetricKeyDetails?.namedCurve).toBe("secp384r1");
+    expect(key.asymmetricKeyDetails?.namedCurve).toBe("prime256v1");
   });
 
   it("--sans forwards the DNS names into the CSR", async () => {
@@ -178,6 +219,21 @@ describe("cert csr", () => {
     expect(spies.errorSpy).toHaveBeenCalledWith(expect.stringContaining("Invalid bits"));
     expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
+
+  it.each(["0x800", "0xC00", "3072.0", " 3072", "+3072", "3072e0"])(
+    "--bits %j is refused before the vault opens",
+    async (bits) => {
+      await expect(
+        run(["csr", "web", "--subject", "example.com", "--algorithm", "rsa", "--bits", bits]),
+      ).rejects.toThrow("process.exit");
+
+      expect(spies.errorSpy.mock.calls).toEqual([
+        [`Error: [INVALID_INPUT] Invalid bits "${bits}". Must be one of: 2048, 3072, 4096.`],
+      ]);
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+      expect(stdoutSpy).toHaveBeenCalledTimes(0);
+    },
+  );
 
   it("an invalid --curve is refused before the vault opens", async () => {
     await expect(
@@ -256,17 +312,27 @@ describe("cert csr", () => {
     {
       label: "an invalid --algorithm",
       flags: ["--algorithm", "dsa"],
-      message: 'Invalid algorithm "dsa". Must be one of: rsa, ec.',
+      message: 'Invalid algorithm "dsa". Must be one of: rsa, ec, ml-dsa.',
     },
     {
       label: "an invalid --bits",
       flags: ["--bits", "1024"],
-      message: 'Invalid bits "1024". Must be one of: 2048, 4096.',
+      message: 'Invalid bits "1024". Must be one of: 2048, 3072, 4096.',
     },
     {
       label: "an invalid --curve",
       flags: ["--curve", "P-512"],
       message: 'Invalid curve "P-512". Must be one of: P-256, P-384.',
+    },
+    {
+      label: "an invalid --parameter-set",
+      flags: ["--algorithm", "ml-dsa", "--parameter-set", "66"],
+      message: 'Invalid parameter set "66". Must be one of: 44, 65, 87.',
+    },
+    {
+      label: "--parameter-set under the default (ec) algorithm",
+      flags: ["--parameter-set", "65"],
+      message: "--parameter-set only applies with --algorithm ml-dsa.",
     },
     {
       label: "--bits under the default (ec) algorithm",
@@ -278,21 +344,18 @@ describe("cert csr", () => {
       flags: ["--algorithm", "rsa", "--curve", "P-384"],
       message: "--curve only applies with --algorithm ec.",
     },
-  ])(
-    "refuses $label as an INVALID_INPUT envelope under --json, its message unchanged",
-    async ({ flags, message }) => {
-      await expect(
-        run(["csr", "web", "--subject", "example.com", ...flags, "--json"]),
-      ).rejects.toThrow("process.exit");
+  ])("refuses $label as an INVALID_INPUT envelope under --json", async ({ flags, message }) => {
+    await expect(
+      run(["csr", "web", "--subject", "example.com", ...flags, "--json"]),
+    ).rejects.toThrow("process.exit");
 
-      expect(spies.errorSpy.mock.calls).toEqual([
-        [JSON.stringify({ error: "INVALID_INPUT", message })],
-      ]);
-      expect(spies.exitSpy.mock.calls).toEqual([[1]]);
-      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
-      expect(stdoutSpy).toHaveBeenCalledTimes(0);
-    },
-  );
+    expect(spies.errorSpy.mock.calls).toEqual([
+      [JSON.stringify({ error: "INVALID_INPUT", message })],
+    ]);
+    expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(stdoutSpy).toHaveBeenCalledTimes(0);
+  });
 
   it("a missing --subject is refused by commander", async () => {
     await expect(run(["csr", "web"])).rejects.toThrow(/required option '--subject/);

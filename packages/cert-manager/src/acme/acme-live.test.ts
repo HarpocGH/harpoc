@@ -1,15 +1,19 @@
-import { X509Certificate } from "node:crypto";
-import { mkdirSync, rmSync } from "node:fs";
+import { createPrivateKey, X509Certificate } from "node:crypto";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AuditEventType, SecretStatus } from "@harpoc/shared";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { AuditEventType, ErrorCode, SecretStatus } from "@harpoc/shared";
 import { VaultEngine } from "@harpoc/core";
 import { CertManager } from "../cert-manager.js";
+import { buildCsr } from "../csr-generator.js";
+import { generateCertKeyPair } from "../key-pair.js";
+import { AcmeClient, AcmeProblemError } from "./acme-client.js";
+import { publicJwk } from "./jws.js";
 import { startAcmeDouble } from "../__fixtures__/acme-double.js";
-import type { AcmeDouble } from "../__fixtures__/acme-double.js";
-import { expectAbsent, stubbedDerivations } from "@harpoc/test-utils";
+import type { AcmeDouble, AcmeDoubleOptions } from "../__fixtures__/acme-double.js";
+import { expectAbsent, expectVaultError, storeDbOf, stubbedDerivations } from "@harpoc/test-utils";
 
 const PEM_ARMOR = "PRIVATE KEY";
 
@@ -24,6 +28,17 @@ async function freePort(): Promise<number> {
   const { port } = probe.address() as { port: number };
   await new Promise<void>((resolve) => probe.close(() => resolve()));
   return port;
+}
+
+const fx = (name: string): string =>
+  readFileSync(join(import.meta.dirname, "..", "__fixtures__", "certs", name), "utf8");
+
+function algsOf(requests: AcmeDouble["requests"]): unknown[] {
+  return requests.filter((r) => r.protectedHeader !== null).map((r) => r.protectedHeader?.alg);
+}
+
+function newAccountsOf(requests: AcmeDouble["requests"]): AcmeDouble["requests"] {
+  return requests.filter((r) => r.path === "/new-account");
 }
 
 function spkiOf(pem: string): Buffer {
@@ -72,6 +87,21 @@ describe("CertManager against a local ACME CA double", () => {
     algorithm: "ec",
   });
 
+  async function refusingDouble(
+    refuseAccount: NonNullable<AcmeDoubleOptions["refuseAccount"]>,
+  ): Promise<AcmeDouble> {
+    const refusing = await startAcmeDouble({ httpPort, refuseAccount });
+    onTestFinished(refusing.close);
+    return refusing;
+  }
+
+  async function storedAccountKey(secretId: string): Promise<string> {
+    const account = JSON.parse((await engine.getAcmeAccount(secretId)) as string) as {
+      privateKeyPem: string;
+    };
+    return account.privateKeyPem;
+  }
+
   it("the Argon2 stub answers the engine's key derivations", () => {
     expect(stubbedDerivations()).toBeGreaterThan(0);
   });
@@ -90,6 +120,8 @@ describe("CertManager against a local ACME CA double", () => {
       "POST /order/:id",
       "POST /cert/:id",
     ]);
+    expect(algsOf(double.requests)).toEqual(Array.from({ length: 7 }, () => "ES384"));
+    expect(issued.accountKeyAlgorithm).toBe("EC P-384");
     expect((await engine.getSecretInfo(issued.handle)).status).toBe(SecretStatus.ACTIVE);
     const material = engine.getCertificatePem(issued.secretId);
     const leaf = new X509Certificate(material.certificatePem as string);
@@ -124,6 +156,22 @@ describe("CertManager against a local ACME CA double", () => {
     };
     expect(account.accountUrl).toBe(`${new URL(double.directoryUrl).origin}/acct/1`);
   });
+
+  it.each([
+    { key: "P-256", options: { algorithm: "ec", namedCurve: "P-256" } },
+    { key: "RSA 3072", options: { algorithm: "rsa", modulusLength: 3072 } },
+  ] as const)(
+    "the CA takes the request of a key named by the caller: $key",
+    async ({ options }) => {
+      const issued = await manager.issueWithAcme("acme-live", { ...issueOptions(), ...options });
+
+      const leaf = new X509Certificate(
+        engine.getCertificatePem(issued.secretId).certificatePem as string,
+      );
+      expect(leaf.verify(double.caCertificate.publicKey)).toBe(true);
+      expect(spkiOf(leaf.toString())).toEqual(double.csrPublicKeys[0]);
+    },
+  );
 
   it("renewCertificate re-orders on the stored account: a new serial, the same key, the cert.renew row", async () => {
     const issued = await manager.issueWithAcme("acme-live", issueOptions());
@@ -168,4 +216,256 @@ describe("CertManager against a local ACME CA double", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]?.success).toBe(true);
   });
+
+  it("a re-key replaces key, request, certificate and account, and the next renewal runs on them", async () => {
+    const issued = await manager.issueWithAcme("acme-live", {
+      ...issueOptions(),
+      namedCurve: "P-256",
+      autoRenew: true,
+      renewBeforeDays: 14,
+    });
+    expect(issued.status.key_algorithm).toBe("EC P-256");
+    const first = engine.getCertificatePem(issued.secretId);
+    const firstAccountKey = await storedAccountKey(issued.secretId);
+    const issuance = double.requests.length;
+
+    const rekeyed = await manager.rekeyCertificate(issued.secretId, {
+      email: "ops@example.com",
+      httpPort,
+      handle: issued.handle,
+    });
+
+    const { origin } = new URL(double.directoryUrl);
+    const [newAccount, ...signed] = double.requests
+      .slice(issuance)
+      .filter((r) => r.protectedHeader !== null);
+    expect(newAccount).toMatchObject({
+      path: "/new-account",
+      payload: { contact: ["mailto:ops@example.com"] },
+    });
+    expect(signed.map((r) => r.protectedHeader?.kid)).toEqual(
+      Array.from({ length: 6 }, () => `${origin}/acct/2`),
+    );
+    expect(rekeyed.accountKeyAlgorithm).toBe("EC P-384");
+    expect(rekeyed.status).toMatchObject({
+      subject: "CN=localhost",
+      key_algorithm: "EC P-384",
+      auto_renew: true,
+      renewal_status: "ok",
+    });
+    const second = engine.getCertificatePem(issued.secretId);
+    const leaf = new X509Certificate(second.certificatePem as string);
+    expect(leaf.verify(double.caCertificate.publicKey)).toBe(true);
+    expect(leaf.subjectAltName).toBe("DNS:localhost");
+    expect(spkiOf(leaf.toString())).toEqual(double.csrPublicKeys[1]);
+    expect(double.csrPublicKeys[1]?.equals(double.csrPublicKeys[0] as Buffer)).toBe(false);
+    expect(second.csrPem).not.toBe(first.csrPem);
+    const stored = await storedAccountKey(issued.secretId);
+    expect(Object.is(stored, firstAccountKey)).toBe(false);
+    expect(newAccount?.protectedHeader?.jwk).toEqual(publicJwk(stored));
+    const account = JSON.parse((await engine.getAcmeAccount(issued.secretId)) as string) as {
+      accountUrl: string;
+    };
+    expect(account.accountUrl).toBe(`${origin}/acct/2`);
+    expect(engine.listSecrets().map((secret) => secret.handle)).toEqual([issued.handle]);
+    const rekey = double.requests.length;
+
+    await manager.renewCertificate(issued.secretId, { httpPort });
+
+    const renewal = double.requests.slice(rekey).filter((r) => r.protectedHeader !== null);
+    expect(renewal.map((r) => r.protectedHeader?.kid)).toEqual(
+      Array.from({ length: 6 }, () => `${origin}/acct/2`),
+    );
+    const third = new X509Certificate(
+      engine.getCertificatePem(issued.secretId).certificatePem as string,
+    );
+    expect(third.serialNumber).not.toBe(leaf.serialNumber);
+    expect(spkiOf(third.toString())).toEqual(spkiOf(leaf.toString()));
+    const rows = engine.queryAudit({
+      secretId: issued.secretId,
+      eventType: AuditEventType.CERT_RENEW,
+    });
+    expect(rows.map((row) => [row.success, row.detail?.rekey, row.detail?.key_algorithm])).toEqual([
+      [true, undefined, undefined],
+      [true, true, "EC P-384"],
+    ]);
+  });
+
+  it("a renewal ordered before a re-key is refused when it lands after it", async () => {
+    const issued = await manager.issueWithAcme("acme-live", issueOptions());
+    const update = engine.updateCertificate.bind(engine);
+    let rekeyed: ReturnType<typeof engine.getCertificatePem> | undefined;
+    vi.spyOn(engine, "updateCertificate").mockImplementationOnce(async (...args) => {
+      await manager.rekeyCertificate(issued.secretId, { email: "ops@example.com", httpPort });
+      rekeyed = engine.getCertificatePem(issued.secretId);
+      return update(...args);
+    });
+
+    await expectVaultError(
+      () => manager.renewCertificate(issued.secretId, { httpPort }),
+      ErrorCode.CERT_PRIVATE_KEY_MISMATCH,
+    );
+
+    expect(rekeyed).toBeDefined();
+    expect(engine.getCertificatePem(issued.secretId)).toEqual(rekeyed);
+  });
+
+  it("an issuance and a renewal at a server that offers a challenge without a token beside its own", async () => {
+    const issued = await manager.issueWithAcme("acme-live", issueOptions());
+    await manager.renewCertificate(issued.secretId, { httpPort });
+
+    expect(double.tokenlessPosts).toBe(0);
+    const { origin } = new URL(double.directoryUrl);
+    const account = new AcmeClient({
+      directoryUrl: double.directoryUrl,
+      accountKeyPem: await storedAccountKey(issued.secretId),
+    });
+    account.accountUrl = `${origin}/acct/1`;
+    for (const id of [0, 1]) {
+      const { challenges } = await account.getAuthorization(`${origin}/authz/${id}`);
+      expect(challenges).toStrictEqual([
+        { type: "http-01", url: `${origin}/chall/${id}`, token: expect.any(String) },
+        { type: "dns-persist-01", url: `${origin}/persist/${id}` },
+      ]);
+    }
+    const err = await expectVaultError(
+      () => account.respondChallenge(`${origin}/persist/1`),
+      ErrorCode.CERT_ACME_FAILED,
+    );
+    expect(err).toMatchObject({
+      problem: "urn:ietf:params:acme:error:malformed",
+      problemStatus: 400,
+    });
+    expect(double.tokenlessPosts).toBe(1);
+  });
+
+  it("a renewal sends a stored request that stands behind an empty block, without armor", async () => {
+    const issued = await manager.issueWithAcme("acme-live", issueOptions());
+    const { csrPem } = engine.getCertificatePem(issued.secretId);
+    const [begin, ...rest] = (csrPem as string).trim().split("\n");
+    const base64 = rest.slice(0, -1).join("\n");
+    storeDbOf<{ prepare(sql: string): { run(...params: unknown[]): unknown } }>(engine)
+      .prepare("UPDATE certificates SET csr_pem = ? WHERE secret_id = ?")
+      .run(`${begin}\n${rest.at(-1)}\n${base64}\n`, issued.secretId);
+
+    await manager.renewCertificate(issued.secretId, { httpPort });
+
+    expect(double.csrPublicKeys).toHaveLength(2);
+    expect(double.csrPublicKeys[1]).toEqual(double.csrPublicKeys[0]);
+  });
+
+  it("renewCertificate signs with a stored P-256 account key, ES256 throughout", async () => {
+    const accountKeyPem = generateCertKeyPair({
+      algorithm: "ec",
+      namedCurve: "P-256",
+    }).privateKeyPem;
+    const client = new AcmeClient({ directoryUrl: double.directoryUrl, accountKeyPem });
+    const accountUrl = await client.ensureAccount("ops@example.com");
+    const privateKeyPem = fx("rsa-key.pem");
+    const { pem: csrPem } = buildCsr({
+      privateKeyPem,
+      commonName: "fixture.example.com",
+      sans: ["fixture.example.com", "alt.example.com"],
+    });
+    const { secretId } = await engine.importCertificate("p256-account", privateKeyPem, {
+      certificatePem: fx("rsa-cert.pem"),
+      csrPem,
+      acmeIssued: true,
+      acmeAccountJson: JSON.stringify({ privateKeyPem: accountKeyPem, accountUrl }),
+    });
+
+    await manager.renewCertificate(secretId, { httpPort });
+
+    const renewed = new X509Certificate(
+      engine.getCertificatePem(secretId).certificatePem as string,
+    );
+    expect(renewed.verify(double.caCertificate.publicKey)).toBe(true);
+    const algs = algsOf(double.requests);
+    expect(new Set(algs)).toEqual(new Set(["ES256"]));
+    expect(algs.length).toBeGreaterThan(1);
+  });
+
+  it("an issuance on an ML-DSA-44 account", async () => {
+    const issued = await manager.issueWithAcme("acme-live", {
+      ...issueOptions(),
+      accountKey: "ml-dsa-44",
+    });
+
+    expect(algsOf(double.requests)).toEqual(Array.from({ length: 7 }, () => "ML-DSA-44"));
+    expect(newAccountsOf(double.requests)).toHaveLength(1);
+    expect(issued.accountKeyAlgorithm).toBe("ML-DSA-44");
+    const accountKey = await storedAccountKey(issued.secretId);
+    expect(createPrivateKey(accountKey).asymmetricKeyType).toBe("ml-dsa-44");
+    expect(newAccountsOf(double.requests)[0]?.protectedHeader?.jwk).toEqual(publicJwk(accountKey));
+    const first = new X509Certificate(
+      engine.getCertificatePem(issued.secretId).certificatePem as string,
+    );
+    expect(first.verify(double.caCertificate.publicKey)).toBe(true);
+    expect(issued.status.key_algorithm).toBe("EC P-384");
+    const issuance = double.requests.length;
+
+    await manager.renewCertificate(issued.secretId, { httpPort });
+
+    const renewal = double.requests.slice(issuance);
+    expect(algsOf(renewal)).toEqual(Array.from({ length: 6 }, () => "ML-DSA-44"));
+    expect(newAccountsOf(renewal)).toEqual([]);
+    const second = new X509Certificate(
+      engine.getCertificatePem(issued.secretId).certificatePem as string,
+    );
+    expect(second.serialNumber).not.toBe(first.serialNumber);
+    expect(spkiOf(second.toString())).toEqual(spkiOf(first.toString()));
+  });
+
+  it.each(["badSignatureAlgorithm", "badPublicKey"])(
+    "%s at newAccount: one retry on P-384",
+    async (type) => {
+      const refusing = await refusingDouble({ alg: "ML-DSA-44", type });
+
+      const issued = await new CertManager(engine, {
+        directoryUrl: refusing.directoryUrl,
+      }).issueWithAcme("acme-live", { ...issueOptions(), accountKey: "ml-dsa-44" });
+
+      const accounts = newAccountsOf(refusing.requests);
+      expect(accounts.map((r) => r.protectedHeader?.alg)).toEqual(["ML-DSA-44", "ES384"]);
+      expect(new Set(algsOf(refusing.requests).slice(2))).toEqual(new Set(["ES384"]));
+      expect(issued.accountKeyAlgorithm).toBe("EC P-384");
+      const accountKey = await storedAccountKey(issued.secretId);
+      expect(createPrivateKey(accountKey).asymmetricKeyDetails).toMatchObject({
+        namedCurve: "secp384r1",
+      });
+      expect(accounts[1]?.protectedHeader?.jwk).toEqual(publicJwk(accountKey));
+      expect((await engine.getSecretInfo(issued.handle)).status).toBe(SecretStatus.ACTIVE);
+    },
+  );
+
+  it.each([
+    { accountKey: "ml-dsa-44", alg: "ML-DSA-44", type: "rateLimited" },
+    { accountKey: "ml-dsa-44", alg: "ML-DSA-44", type: "malformed" },
+    { accountKey: "ml-dsa-44", alg: "ML-DSA-44", type: "unauthorized" },
+    { accountKey: "p-384", alg: "ES384", type: "badPublicKey" },
+  ] as const)(
+    "any other refusal fails: $type for a $accountKey account",
+    async ({ accountKey, alg, type }) => {
+      const refusing = await refusingDouble({ alg, type });
+      const refused = new CertManager(engine, { directoryUrl: refusing.directoryUrl });
+
+      const err = await expectVaultError(
+        () => refused.issueWithAcme("acme-live", { ...issueOptions(), accountKey }),
+        ErrorCode.CERT_ACME_FAILED,
+      );
+
+      const urn = `urn:ietf:params:acme:error:${type}`;
+      const keyTold =
+        accountKey === "ml-dsa-44"
+          ? " — the account key was ML-DSA-44; the default is EC P-384"
+          : "";
+      expect(err.message).toBe(
+        `ACME operation failed: server rejected the request: ${urn} (status 400)${keyTold}`,
+      );
+      expect(err).toBeInstanceOf(AcmeProblemError);
+      expect((err as AcmeProblemError).problem).toBe(urn);
+      expect(newAccountsOf(refusing.requests).map((r) => r.protectedHeader?.alg)).toEqual([alg]);
+      expect(engine.listSecrets()).toEqual([]);
+    },
+  );
 });

@@ -4,13 +4,14 @@ import {
   ErrorCode,
   MAX_PROXY_INTERCEPT_TUNNELS,
   MAX_PROXY_PASS_TUNNELS,
+  TokenPrincipalType,
   VaultError,
   normalizeSocketPeer,
 } from "@harpoc/shared";
 import type { CallerContext, ProxyConnectDenial } from "@harpoc/shared";
 import type { Admission } from "./admission.js";
 import { hostPermitted } from "./ca.js";
-import type { LeafCache } from "./ca.js";
+import type { CaChain, LeafCache } from "./ca.js";
 import { connectOperation, parseConnectTarget } from "./connect.js";
 import type { HeldConnect, TrustedConsumer, Tunnel, TunnelHost } from "./connect.js";
 import type { ConnectSlots } from "./connect-slots.js";
@@ -19,6 +20,7 @@ import type { PassConnectSpec } from "./pass-connect.js";
 import { dialPass, passFloor } from "./pass-tunnel.js";
 import type { PassTunnels } from "./pass-tunnel.js";
 import {
+  PLAIN_HTTP_MODE,
   budgetExceeded,
   internalProxyError,
   limiterRefusal,
@@ -42,6 +44,8 @@ export interface ConnectPathState {
   admission: Admission;
   budget: RefusalBudget;
   passSpecs: readonly PassConnectSpec[];
+  /** The agents the classical chain is for, and whether it has expired: the proxy then holds none. */
+  classical: { agents: ReadonlySet<string>; expired: boolean } | undefined;
   passTunnels: PassTunnels;
   /** The places of the intercepted tunnels, `MAX_PROXY_INTERCEPT_TUNNELS` per principal: a count of their own, apart from the blind tunnels'. */
   interceptSlots: ConnectSlots;
@@ -60,6 +64,8 @@ export interface ConnectPathState {
   passRecorded: (pass: Pass, error?: ErrorCode) => Refusal | undefined;
   passRefused: (pass: Pass, refusal: Refusal) => Refusal;
   refuseConnect: (socket: Socket, refusal: Refusal, given?: ProxyReported) => void;
+  /** A handshake on the primary chain that failed, its caller's. */
+  handshakeFailed: (caller: CallerContext) => void;
   journal: (
     caller: CallerContext,
     served: Pick<ProxyServed, "method" | "target" | "status">,
@@ -84,6 +90,8 @@ function authorityUrl(authority: string): URL | undefined {
   }
 }
 
+const CLASSICAL_EXPIRED_MESSAGE = `CONNECT is not enabled for this agent: the classical proxy CA has expired (harpoc proxy ca init --classical --force, then restart server start --proxy); ${PLAIN_HTTP_MODE}`;
+
 function tunnelLimit(kind: "Intercepted" | "Blind", cap: number): VaultError {
   return new VaultError(
     ErrorCode.RATE_LIMIT_EXCEEDED,
@@ -93,11 +101,17 @@ function tunnelLimit(kind: "Intercepted" | "Blind", cap: number): VaultError {
 }
 
 export function createConnectPath(state: ConnectPathState): ConnectPath {
-  const { engine, budget, passSpecs, passTunnels, interceptSlots, tunnels, timeoutMs, closed } =
-    state;
+  const { engine, budget, passSpecs, classical, passTunnels, interceptSlots, tunnels } = state;
+  const { timeoutMs, closed } = state;
   const { admit, tunnelled, bounded } = state.admission;
   const { gate, hostRefused, passLimited, passRecorded, passRefused, refuseConnect, journal } =
     state;
+
+  /** The classical chain for an agent it is for — type `agent` and that id, as `passConnectSpec` reads a spec's —, by a token or without one; the primary one for every other principal. */
+  function chainOf(caller: CallerContext): CaChain {
+    if (caller.principal_type !== TokenPrincipalType.AGENT) return "primary";
+    return classical?.agents.has(caller.principal_id) === true ? "classical" : "primary";
+  }
 
   async function tunnelAdmitted(
     req: IncomingMessage,
@@ -138,10 +152,19 @@ export function createConnectPath(state: ConnectPathState): ConnectPath {
         peer: socket.remoteAddress ? normalizeSocketPeer(socket.remoteAddress) : undefined,
         ...(auth.token === undefined ? { trusted: auth.trusted } : { token: auth.raw }),
       };
-      if (listener.ca === undefined || !hostPermitted({ hosts: listener.ca.hosts }, target.host)) {
+      const chain = chainOf(auth.caller);
+      const chainExpired = chain === "classical" && classical?.expired === true;
+      const ca = chainExpired ? undefined : listener.ca;
+      if (ca === undefined || !hostPermitted({ hosts: ca.hosts }, target.host)) {
         const spec = passConnectSpec(passSpecs, auth.caller);
         if (spec === undefined) {
-          return denied(auth.caller, tunnel, listener.ca === undefined ? "no_ca" : "ca", refused);
+          if (chainExpired) {
+            return refused({
+              status: 501,
+              error: VaultError.invalidInput(CLASSICAL_EXPIRED_MESSAGE),
+            });
+          }
+          return denied(auth.caller, tunnel, ca === undefined ? "no_ca" : "ca", refused);
         }
         const url = authorityUrl(target.authority);
         if (url === undefined) return denied(auth.caller, tunnel, "spec", refused);
@@ -154,7 +177,7 @@ export function createConnectPath(state: ConnectPathState): ConnectPath {
         await blindTunnel(socket, held, refused, auth.caller, spec, tunnel, url);
         return;
       }
-      intercepted(socket, held, refused, key, tunnel, listener.ca.leaves);
+      intercepted(socket, held, refused, auth.caller, tunnel, ca.leaves, chain);
     } catch (err) {
       // An expired CA refuses every leaf: the admitted caller gets CERT_EXPIRED and its status.
       if (err instanceof VaultError) return refused({ status: statusOf(err), error: err });
@@ -166,9 +189,9 @@ export function createConnectPath(state: ConnectPathState): ConnectPath {
 
   /**
    * An intercepted tunnel to a host among the CA's names: a place under
-   * `MAX_PROXY_INTERCEPT_TUNNELS` open intercepted tunnels of the principal
-   * keyed `key` (else `429`, no row and no charge) → the host's leaf → `200`
-   * and the TLS tunnel. The place is taken before the leaf is chosen, so a
+   * `MAX_PROXY_INTERCEPT_TUNNELS` open intercepted tunnels of the caller's
+   * principal (else `429`, no row and no charge) → the host's leaf on `chain` →
+   * `200` and the TLS tunnel. The place is taken before the leaf is chosen, so a
    * CONNECT refused at the cap has asked for no leaf and holds no place; it is
    * given back when the raw socket closes, and by every way out before the
    * tunnel opens — a leaf that cannot be made, a client that half-closed.
@@ -177,11 +200,12 @@ export function createConnectPath(state: ConnectPathState): ConnectPath {
     socket: Socket,
     held: HeldConnect,
     refused: (refusal: Refusal) => void,
-    key: string,
+    caller: CallerContext,
     tunnel: Tunnel,
     leaves: LeafCache,
+    chain: CaChain,
   ): void {
-    const slot = interceptSlots.reserve(key, MAX_PROXY_INTERCEPT_TUNNELS);
+    const slot = interceptSlots.reserve(refusalBudgetKey(caller), MAX_PROXY_INTERCEPT_TUNNELS);
     if (slot === undefined) {
       return refused(
         limiterRefusal(tunnelLimit("Intercepted", MAX_PROXY_INTERCEPT_TUNNELS), "intercepted"),
@@ -189,13 +213,14 @@ export function createConnectPath(state: ConnectPathState): ConnectPath {
     }
     let opened = false;
     try {
-      const context = leaves.contextFor(tunnel.host);
+      const context = leaves.contextFor(tunnel.host, chain);
       if (socket.readableEnded) {
         socket.destroy();
         return;
       }
       socket.once("close", () => slot.free());
-      tunnels.open(socket, held.release(), tunnel, context);
+      const failed = chain === "primary" ? () => state.handshakeFailed(caller) : undefined;
+      tunnels.open(socket, held.release(), tunnel, context, failed);
       opened = true;
     } finally {
       if (!opened) slot.free();

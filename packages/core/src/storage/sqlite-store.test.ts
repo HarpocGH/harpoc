@@ -1559,6 +1559,31 @@ describe("certificates CRUD", () => {
     expect(retrieved?.auto_renew).toBe(true);
   });
 
+  it("the key and account columns update as bytes", () => {
+    const secret = makeSecret({ type: SecretType.CERTIFICATE });
+    store.insertSecret(secret);
+    store.insertCertificate(makeCertificate(secret.id));
+    const columns = {
+      private_key_encrypted: Uint8Array.of(0, 1, 2, 0xff).subarray(1),
+      private_key_iv: new Uint8Array(12).fill(21),
+      private_key_tag: new Uint8Array(16).fill(22),
+      acme_account_encrypted: Uint8Array.of(0, 0x80, 4).subarray(1),
+      acme_account_iv: new Uint8Array(12).fill(23),
+      acme_account_tag: new Uint8Array(16).fill(24),
+    };
+
+    store.updateCertificate(secret.id, columns);
+
+    expect(store.getCertificate(secret.id)).toEqual(makeCertificate(secret.id, columns));
+    const names = Object.keys(columns);
+    expect(
+      store.db
+        .prepare(`SELECT ${names.map((name) => `typeof(${name})`).join(", ")} FROM certificates`)
+        .raw()
+        .get(),
+    ).toEqual(names.map(() => "blob"));
+  });
+
   it("rejects update with invalid column name", () => {
     const secret = makeSecret({ type: SecretType.CERTIFICATE });
     store.insertSecret(secret);

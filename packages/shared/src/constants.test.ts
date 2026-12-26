@@ -25,7 +25,12 @@ import {
   ARGON2_TIME_COST,
   ARGON2_VERSION,
   AUDIT_DIR_NAME,
+  CERT_EC_CURVES,
+  CERT_KEY_ALGORITHMS,
+  CERT_ML_DSA_SETS,
+  CERT_RSA_BITS,
   CONFIG_FILE_NAME,
+  DEFAULT_CERT_KEY,
   DEFAULT_DB_TIMEOUT_MS,
   DEFAULT_GIT_TIMEOUT_MS,
   DEFAULT_HTTP_TIMEOUT_MS,
@@ -57,6 +62,9 @@ import {
   LOCKOUT_DURATIONS_MS,
   LOCKOUT_MAX_ATTEMPTS,
   MAX_SESSION_TTL_MS,
+  MAX_UNCONSTRAINED_CA_DAYS,
+  PQ_TLS_GROUPS,
+  PQ_TLS_MIN_VERSION,
   PROXY_CONNECT_HOLD_BYTES,
   PROXY_CREDENTIAL_REPORT_MS,
   PROXY_PASS_DIAL_STAGGER_MS,
@@ -524,6 +532,41 @@ describe("vault defaults", () => {
 describe("output sanitization constants", () => {
   it("MIN_REDACTABLE_FRAGMENT is 3", () => {
     expect(MIN_REDACTABLE_FRAGMENT).toBe(3);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Certificate keys and post-quantum TLS
+// ---------------------------------------------------------------------------
+
+describe("certificate key choices", () => {
+  it("the algorithms, sizes, curves and parameter sets offered", () => {
+    expect(CERT_KEY_ALGORITHMS).toEqual(["rsa", "ec", "ml-dsa"]);
+    expect(CERT_RSA_BITS).toEqual([2048, 3072, 4096]);
+    expect(CERT_EC_CURVES).toEqual(["P-256", "P-384"]);
+    expect(CERT_ML_DSA_SETS).toEqual([44, 65, 87]);
+  });
+
+  it("the default is EC P-384, with RSA 3072 and ML-DSA-65 where that algorithm is named", () => {
+    expect(DEFAULT_CERT_KEY).toEqual({
+      algorithm: "ec",
+      bits: 3072,
+      curve: "P-384",
+      parameterSet: 65,
+    });
+  });
+});
+
+describe("the Harpoc CA", () => {
+  it("one without name constraints lasts at most 30 days", () => {
+    expect(MAX_UNCONSTRAINED_CA_DAYS).toBe(30);
+  });
+});
+
+describe("post-quantum TLS", () => {
+  it("the post-quantum TLS pair", () => {
+    expect(PQ_TLS_GROUPS).toBe("X25519MLKEM768:SecP384r1MLKEM1024:SecP256r1MLKEM768");
+    expect(PQ_TLS_MIN_VERSION).toBe("TLSv1.3");
   });
 });
 

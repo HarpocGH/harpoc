@@ -59,6 +59,10 @@ export function internalProxyError(): VaultError {
 
 export const BUDGET_EXCEEDED = "Proxy refusal budget exceeded";
 
+/** What a proxy without CONNECT still serves, in both `501` texts. */
+export const PLAIN_HTTP_MODE =
+  "the plain-HTTP rewrite mode answers http://<proxy>/<host>/<path> and absolute http:// URIs";
+
 /** A refusal's `retry-after`, where its error carries `retry_after_ms`: whole seconds, rounded up, at least 1. */
 export function retryAfter(error: VaultError): Pick<Refusal, "headers"> {
   const seconds = retryAfterSeconds(error);

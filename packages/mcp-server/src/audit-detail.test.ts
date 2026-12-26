@@ -171,6 +171,7 @@ describe("modelAuditDetail", () => {
       url: `https://api.example.com/${MARKER}`,
       host: `${MARKER}.example.com`,
       subject: `CN=${MARKER}`,
+      key_algorithm: "ML-DSA-65",
       user: MARKER,
       error: ErrorCode.COMMAND_NOT_ALLOWED,
     };
@@ -338,6 +339,8 @@ describe("the certificate answers", () => {
       not_after: 2_000,
       auto_renew: true,
       renewal_status: "ok",
+      key_algorithm: "EC P-384",
+      key_class: "classical",
     };
     const answer = modelCertificateStatus({ ...status, extra: MARKER } as CertificateStatus);
     expectAbsent(JSON.stringify(answer), MARKER);

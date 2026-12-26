@@ -618,7 +618,7 @@ describe("fail-closed audit: tokens, OAuth flow, password change", () => {
 describe("fail-closed audit: every row a method writes outside the use path", () => {
   const CERTS = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "certs");
   const cert = (name: string): string => readFileSync(join(CERTS, name), "utf8");
-  const CSR = "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n";
+  const CSR = cert("rsa-request.pem");
   const HANDLE = "secret://row-key";
   const value = (text: string): Uint8Array => new Uint8Array(Buffer.from(text));
   const MCP_HTTP = {
@@ -633,6 +633,20 @@ describe("fail-closed audit: every row a method writes outside the use path", ()
     keyPem: cert("proxy-ca-intermediate-key.pem"),
     rootPem: cert("proxy-ca-root.pem"),
     hosts: ["api.github.com"],
+  };
+
+  const PQ_PROXY_CA = {
+    certPem: cert("proxy-ca-pq-intermediate.pem"),
+    keyPem: cert("proxy-ca-pq-intermediate-key.pem"),
+    rootPem: cert("proxy-ca-pq-root.pem"),
+    hosts: ["api.github.com"],
+  };
+  const CLASSICAL_PROXY_CA = {
+    certPem: cert("proxy-ca-classical-intermediate.pem"),
+    keyPem: cert("proxy-ca-classical-intermediate-key.pem"),
+    rootPem: cert("proxy-ca-classical-root.pem"),
+    hosts: ["api.github.com"],
+    classical: true,
   };
 
   let fresh: VaultEngine | undefined;
@@ -870,6 +884,22 @@ describe("fail-closed audit: every row a method writes outside the use path", ()
       },
     },
     {
+      method: "updateCertificate of a re-key",
+      tables: ["secrets", "certificates"],
+      arrange: async () => {
+        const secretId = await certificate();
+        return () =>
+          engine.updateCertificate(secretId, cert("p384-cert.pem"), undefined, {
+            renewed: true,
+            rekey: {
+              privateKeyPem: cert("p384-key.pem"),
+              csrPem: cert("p384-request.pem"),
+              acmeAccountJson: JSON.stringify({ privateKeyPem: "k", accountUrl: "u" }),
+            },
+          });
+      },
+    },
+    {
       method: "getCertificateStatus",
       arrange: async () => {
         const secretId = await certificate();
@@ -1060,6 +1090,14 @@ describe("fail-closed audit: every row a method writes outside the use path", ()
       arrange: () => () => engine.createProxyCa(PROXY_CA),
     },
     {
+      method: "createProxyCa of a classical CA",
+      tables: ["secrets", "certificates", "vault_meta"],
+      arrange: async () => {
+        await engine.createProxyCa(PQ_PROXY_CA);
+        return () => engine.createProxyCa(CLASSICAL_PROXY_CA);
+      },
+    },
+    {
       method: "loadProxyCa",
       arrange: async () => {
         await engine.createProxyCa(PROXY_CA);
@@ -1067,6 +1105,24 @@ describe("fail-closed audit: every row a method writes outside the use path", ()
       },
     },
     { method: "proxyCaCertificate", arrange: () => () => engine.proxyCaCertificate() },
+    {
+      method: "proxyCaStatus",
+      arrange: async () => {
+        await engine.createProxyCa(PROXY_CA);
+        return () => engine.proxyCaStatus();
+      },
+    },
+    {
+      method: "planClassicalProxyCa",
+      arrange: async () => {
+        await engine.createProxyCa(PQ_PROXY_CA);
+        return () => engine.planClassicalProxyCa();
+      },
+    },
+    {
+      method: "planClassicalProxyCa of a refusal",
+      arrange: () => () => engine.planClassicalProxyCa(),
+    },
   ];
 
   it.each(METHODS)(
@@ -1218,6 +1274,20 @@ describe("fail-closed audit: every row a method writes outside the use path", ()
       rows: 0,
       arrange: () => () => engine.proxyCaCertificate(),
     },
+    {
+      method: "proxyCaStatus",
+      text: PROXY_CA_READ,
+      statement: "getSecretsByNameHmac",
+      rows: 0,
+      arrange: () => () => engine.proxyCaStatus(),
+    },
+    {
+      method: "planClassicalProxyCa",
+      text: PROXY_CA_READ,
+      statement: "getSecretsByNameHmac",
+      rows: 1,
+      arrange: () => () => engine.planClassicalProxyCa(),
+    },
   ];
 
   it.each(NETS)(
@@ -1273,6 +1343,26 @@ describe("fail-closed audit: every row a method writes outside the use path", ()
       arrange: async () => {
         await engine.createProxyCa(PROXY_CA);
         return () => engine.loadProxyCa();
+      },
+    },
+    {
+      site: "proxyCaStatus's certificate read",
+      text: PROXY_CA_READ,
+      statement: "getCertificate",
+      rows: 0,
+      arrange: async () => {
+        await engine.createProxyCa(PROXY_CA);
+        return () => engine.proxyCaStatus();
+      },
+    },
+    {
+      site: "planClassicalProxyCa's certificate read",
+      text: PROXY_CA_READ,
+      statement: "getCertificate",
+      rows: 1,
+      arrange: async () => {
+        await engine.createProxyCa(PQ_PROXY_CA);
+        return () => engine.planClassicalProxyCa();
       },
     },
     {

@@ -1682,6 +1682,24 @@ describe("RestClient", () => {
       });
     });
 
+    it("generateCsr posts parameter_set as the caller named it", async () => {
+      mockFetchResponse({ handle: "secret://web", csr_pem: "csr-pem" }, 201);
+
+      await client.generateCsr("web", {
+        subject: "web.example.com",
+        algorithm: "ml-dsa",
+        parameter_set: 87,
+      });
+
+      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      expect(JSON.parse(call[1].body as string)).toEqual({
+        name: "web",
+        subject: "web.example.com",
+        algorithm: "ml-dsa",
+        parameter_set: 87,
+      });
+    });
+
     // The attach step of a `cert csr` secret —
     // the issued certificate and its chain posted to the attach route, the
     // route's status returned as the member's result.

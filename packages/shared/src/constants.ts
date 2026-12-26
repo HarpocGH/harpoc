@@ -29,6 +29,30 @@ export const AES_KEY_LENGTH = 32; // 256 bits
 export const AES_IV_LENGTH = 12; // 96 bits
 export const AES_TAG_LENGTH = 16; // 128 bits
 
+// -- Certificate keys --------------------------------------------------------
+
+export const CERT_KEY_ALGORITHMS = ["rsa", "ec", "ml-dsa"] as const;
+export const CERT_RSA_BITS = [2048, 3072, 4096] as const;
+export const CERT_EC_CURVES = ["P-256", "P-384"] as const;
+export const CERT_ML_DSA_SETS = [44, 65, 87] as const;
+export const DEFAULT_CERT_KEY = {
+  algorithm: "ec",
+  bits: 3072,
+  curve: "P-384",
+  parameterSet: 65,
+} as const;
+
+// -- The Harpoc CA -----------------------------------------------------------
+
+/** The lifetime cap of the fallback, a CA without name constraints (design decision 2: short-lived). */
+export const MAX_UNCONSTRAINED_CA_DAYS = 30;
+
+// -- Post-quantum TLS --------------------------------------------------------
+
+// Always set together: the group list alone still connects to a TLS 1.2 server.
+export const PQ_TLS_GROUPS = "X25519MLKEM768:SecP384r1MLKEM1024:SecP256r1MLKEM768";
+export const PQ_TLS_MIN_VERSION = "TLSv1.3";
+
 // -- AAD (Additional Authenticated Data) strings -----------------------------
 
 export const AAD_VAULT_KEK = "vault-kek";

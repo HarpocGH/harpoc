@@ -1,4 +1,4 @@
-import { X509Certificate } from "node:crypto";
+import { generateKeyPairSync, X509Certificate } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -29,15 +29,19 @@ import { canon, expectAbsent } from "@harpoc/test-utils";
  * tunnel's TLS with a leaf for 127.0.0.1 and the intermediate that issued it
  * under the name-constrained Harpoc root — the root is what the clients trust,
  * swaps the placeholder and re-encrypts upstream to the fixture's pinned
- * certificate. The CONNECT target is the literal 127.0.0.1 (no name resolves);
- * the host outside the constraints is the loopback name `localhost`, refused
- * before any resolution or contact. curl takes the token on stdin
- * (`--proxy-header @-`); git takes it as the Basic password of `http.proxy`
- * through `GIT_CONFIG_COUNT`, never argv. Before the CA, a daemon with a blind-tunnel spec for the
- * agent refuses a host that a secret the agent may use through the proxy is allowed for, and
- * carries it once that secret's `proxy` is switched off (design § 5.6), and one whose spec denies
- * a name refuses that name and records the spec in its start row. The plain-HTTP rows are
- * `egress-proxy.test.ts`'s; this file holds the CONNECT ones.
+ * certificate. curl and git run as an agent named with `--proxy-classical`, on
+ * the EC P-384 chain, since neither can use the ML-DSA-65 one on Schannel or on
+ * OpenSSL 3.0; Node's own client reads both chains. The CONNECT target is the
+ * literal 127.0.0.1 (no name resolves); the host outside the constraints is the
+ * loopback name `localhost`, refused before any resolution or contact. curl
+ * takes the token on stdin (`--proxy-header @-`); git takes it as the Basic
+ * password of `http.proxy` through `GIT_CONFIG_COUNT`, never argv. Before the
+ * CA, a daemon with a blind-tunnel spec for the agent refuses a host that a
+ * secret the agent may use through the proxy is allowed for, and carries it once
+ * that secret's `proxy` is switched off (design § 5.6), and one whose spec
+ * denies a name refuses that name and records the spec in its start row. The
+ * plain-HTTP rows are `egress-proxy.test.ts`'s; this file holds the CONNECT
+ * ones.
  */
 
 const GIT = resolveSupportedGit([2, 31]);
@@ -45,6 +49,8 @@ const CURL = resolveExecutable("curl", controlledPathDirs());
 const PASSWORD = "egress-connect-master-pw-1";
 const ARGON2_TIMEOUT_MS = 110_000;
 const AGENT = "agent-c";
+// The classical consumer, curl's and git's: --proxy-classical names it.
+const CLASSICAL_AGENT = "agent-l";
 const USER = "vaultuser";
 // The fixture password — a fixture literal, the credential the vault holds.
 const VALUE = "egress-connect-fixture-pw-3e9a";
@@ -103,12 +109,14 @@ const WIN32_GIT_TLS: Array<[string, string]> =
     : [];
 // Schannel checks revocation, and the Harpoc CA publishes no distribution point.
 const WIN32_CURL_TLS = process.platform === "win32" ? ["--ssl-revoke-best-effort"] : [];
-// Every P-256 private key the CLI or the proxy could leak, whatever its value: the armour marker,
-// the fixed head of its PKCS#8 and of its SEC1 DER in base64.
+// Every private key of either CA's algorithm that the CLI or the proxy could leak, whatever its
+// value: the armour marker, and the fixed head of its DER in base64.
 const PRIVATE_KEY_NEEDLES = [
   "PRIVATE KEY-----",
-  "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg",
-  "MHcCAQEEI",
+  "MIIP/gIBADALBglghkgBZQMEAxIEgg/qMIIP5gQg", // ML-DSA-65, seed and expanded
+  "MDQCAQAwCwYJYIZIAWUDBAMSBCKA", // ML-DSA-65, seed only
+  "MIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBD", // P-384, PKCS#8
+  "MIGkAgEBBD", // P-384, SEC1
 ];
 
 interface AuditRow {
@@ -236,6 +244,26 @@ function tunnelChain(
   });
 }
 
+function keyTypeOf({ publicKey }: X509Certificate): string | undefined {
+  return publicKey.asymmetricKeyDetails?.namedCurve ?? publicKey.asymmetricKeyType;
+}
+
+it("the needles name the keys this Node makes", () => {
+  const mlDsa = generateKeyPairSync("ml-dsa-65").privateKey;
+  const p384 = generateKeyPairSync("ec", { namedCurve: "P-384" }).privateKey;
+  const made = {
+    "ML-DSA-65, PKCS#8": mlDsa.export({ type: "pkcs8", format: "pem" }) as string,
+    "P-384, PKCS#8": p384.export({ type: "pkcs8", format: "pem" }) as string,
+    "P-384, SEC1": p384.export({ type: "sec1", format: "pem" }) as string,
+  };
+  for (const [form, pem] of Object.entries(made)) {
+    expect(
+      PRIVATE_KEY_NEEDLES.slice(1).some((n) => canon(pem).includes(n)),
+      form,
+    ).toBe(true);
+  }
+});
+
 // A leg that exports the ssh-live tier ships git as well: where no supported git resolves
 // on such a leg, this guard fails the file instead of letting the suite below skip silently.
 it("ssh-live tier: required legs fail instead of skipping when git is unresolvable", () => {
@@ -258,6 +286,7 @@ describe.skipIf(GIT === null)(
     let fixtureCaFile = "";
     let fixture: GitSmartHttps | undefined;
     let useToken = "";
+    let classicalToken = "";
     const outputs: string[] = [];
 
     const fixturePort = (): string => String(fixture?.port);
@@ -293,11 +322,11 @@ describe.skipIf(GIT === null)(
      * The consumer's git configuration, in the environment: the proxy with the token as its
      * Basic password (git answers the proxy's 407 Basic challenge with it), the placeholder as
      * the remote's password through `insteadOf` (the origin URL keeps no placeholder), and the
-     * Harpoc CA through `GIT_SSL_CAINFO`.
+     * classical Harpoc root through `GIT_SSL_CAINFO`.
      */
     function connectGitEnv(proxyPort: number, caFile: string): NodeJS.ProcessEnv {
       const pairs: Array<[string, string]> = [
-        ["http.proxy", `http://harpoc:${useToken}@127.0.0.1:${String(proxyPort)}`],
+        ["http.proxy", `http://harpoc:${classicalToken}@127.0.0.1:${String(proxyPort)}`],
         [
           `url.https://${USER}:${PLACEHOLDER}@${fixtureHost()}/.insteadOf`,
           `https://${fixtureHost()}/`,
@@ -346,6 +375,36 @@ describe.skipIf(GIT === null)(
       return run.stdout;
     }
 
+    async function enrollAgent(agent: string): Promise<string> {
+      await cli(["agent", "register", agent]);
+      await cli([
+        "policy",
+        "grant",
+        "secret://git-cred",
+        "--principal-type",
+        "agent",
+        "--principal-id",
+        agent,
+        "--permissions",
+        "use",
+      ]);
+      // Minted into a file as the deployment recipe does — the token never reaches a stdout.
+      const tokenFile = join(root, `${agent}.jwt`);
+      await cli([
+        "auth",
+        "token",
+        "--agent",
+        agent,
+        "--scope",
+        "use",
+        "--ttl",
+        "60",
+        "--out",
+        tokenFile,
+      ]);
+      return readFileSync(tokenFile, "utf8").trim();
+    }
+
     async function auditRows(event: string): Promise<AuditRow[]> {
       return JSON.parse(
         await cli(["audit", "--event", event, "--limit", "500", "--json"]),
@@ -383,11 +442,14 @@ describe.skipIf(GIT === null)(
       fixtureCaFile = join(root, "fixture-ca.pem");
       writeFileSync(fixtureCaFile, GIT_SMART_HTTPS_CA_PEM);
       if (process.platform !== "win32") {
-        // The consumer directory the daemon writes ca.pem into: 0750, the daemon's own.
+        // The consumer directories the daemon writes ca.pem into: 0750, the daemon's own.
         runtimeDir = join(root, "run");
-        mkdirSync(join(runtimeDir, AGENT), { recursive: true });
+        mkdirSync(runtimeDir);
         chmodSync(runtimeDir, 0o750);
-        chmodSync(join(runtimeDir, AGENT), 0o750);
+        for (const agent of [AGENT, CLASSICAL_AGENT]) {
+          mkdirSync(join(runtimeDir, agent));
+          chmodSync(join(runtimeDir, agent), 0o750);
+        }
       }
 
       const seed = join(root, "seed");
@@ -415,7 +477,6 @@ describe.skipIf(GIT === null)(
 
       // init leaves the vault unlocked with a session file; no unlock follows.
       await cli(["init"], `${PASSWORD}\n${PASSWORD}\n`, ARGON2_TIMEOUT_MS);
-      await cli(["agent", "register", AGENT]);
       await cli(["secret", "set", "git-cred"], `${VALUE}\n`);
       await cli([
         "secret",
@@ -426,32 +487,8 @@ describe.skipIf(GIT === null)(
         "--proxy",
       ]);
       await cli(["secret", "connection", "secret://git-cred", "--http-ca", fixtureCaFile]);
-      await cli([
-        "policy",
-        "grant",
-        "secret://git-cred",
-        "--principal-type",
-        "agent",
-        "--principal-id",
-        AGENT,
-        "--permissions",
-        "use",
-      ]);
-      // Minted into a file as the deployment recipe does — the token never reaches a stdout.
-      const tokenFile = join(root, "token.jwt");
-      await cli([
-        "auth",
-        "token",
-        "--agent",
-        AGENT,
-        "--scope",
-        "use",
-        "--ttl",
-        "60",
-        "--out",
-        tokenFile,
-      ]);
-      useToken = readFileSync(tokenFile, "utf8").trim();
+      useToken = await enrollAgent(AGENT);
+      classicalToken = await enrollAgent(CLASSICAL_AGENT);
     }, 180_000);
 
     afterAll(async () => {
@@ -664,22 +701,51 @@ describe.skipIf(GIT === null)(
     describe("with the Harpoc CA enrolled for 127.0.0.1", () => {
       let daemon: CliServer | undefined;
       let proxyPort = 0;
-      let caFile = "";
       let caPem = "";
-      let initOutput = { stdout: "", stderr: "" };
+      let classicalCaFile = "";
+      let classicalCaPem = "";
+      const initOutputs: Array<{ stdout: string; stderr: string }> = [];
       let lastStartBefore = 0;
       let lastStopBefore = 0;
 
+      const proxyStarts = async (): Promise<AuditRow[]> =>
+        (await auditRows(AuditEventType.SERVER_START)).filter(
+          (r) =>
+            r.id > lastStartBefore &&
+            r.detail?.["transport"] === "proxy" &&
+            r.detail?.["port"] === proxyPort,
+        );
+
+      async function expectChain(token: string, caRoot: string, keyType: string): Promise<void> {
+        const anchor = new X509Certificate(caRoot);
+        const { leaf, issuer } = await tunnelChain(proxyPort, fixtureHost(), token, caRoot);
+        expect([leaf, issuer, anchor].map(keyTypeOf)).toEqual([keyType, keyType, keyType]);
+        expect(leaf.ca).toBe(false);
+        expect(leaf.checkIssued(issuer)).toBe(true);
+        expect(leaf.verify(issuer.publicKey)).toBe(true);
+        expect(issuer.ca).toBe(true);
+        expect(issuer.checkIssued(anchor)).toBe(true);
+        expect(issuer.verify(anchor.publicKey)).toBe(true);
+        expect(issuer.fingerprint256 === anchor.fingerprint256).toBe(false);
+        expect(leaf.checkIP(CA_HOST)).toBe(CA_HOST);
+        expect(Date.parse(leaf.validTo) <= Date.parse(anchor.validTo)).toBe(true);
+        // The tunnel was opened and closed without a request: the fixture saw nothing.
+        expect(brokered()).toHaveLength(0);
+      }
+
       beforeAll(async () => {
-        const init = await runCli(["proxy", "ca", "init", "--name-constraints", CA_HOST], {
-          vaultDir,
-        });
-        outputs.push(init.stdout, init.stderr);
-        expect(init.code, init.stderr).toBe(0);
-        initOutput = { stdout: init.stdout, stderr: init.stderr };
-        caFile = join(root, "harpoc-root.pem");
+        for (const args of [["--name-constraints", CA_HOST], ["--classical"]]) {
+          const init = await runCli(["proxy", "ca", "init", ...args], { vaultDir });
+          outputs.push(init.stdout, init.stderr);
+          expect(init.code, init.stderr).toBe(0);
+          initOutputs.push({ stdout: init.stdout, stderr: init.stderr });
+        }
+        const caFile = join(root, "harpoc-root.pem");
         await cli(["proxy", "ca", "export", "--out", caFile]);
         caPem = readFileSync(caFile, "utf8");
+        classicalCaFile = join(root, "harpoc-classical-root.pem");
+        await cli(["proxy", "ca", "export", "--classical", "--out", classicalCaFile]);
+        classicalCaPem = readFileSync(classicalCaFile, "utf8");
         lastStartBefore = Math.max(
           0,
           ...(await auditRows(AuditEventType.SERVER_START)).map((r) => r.id),
@@ -688,8 +754,11 @@ describe.skipIf(GIT === null)(
           0,
           ...(await auditRows(AuditEventType.SERVER_STOP)).map((r) => r.id),
         );
-        // The CA is loaded once at the start: the daemon is started after init (no hot reload).
-        const started = await startDaemon(process.platform !== "win32", CONNECT_READY);
+        // The CAs are loaded once at the start: the daemon is started after init (no hot reload).
+        const started = await startDaemon(process.platform !== "win32", CONNECT_READY, [
+          "--proxy-classical",
+          `agent=${CLASSICAL_AGENT}`,
+        ]);
         daemon = started.server;
         proxyPort = started.port;
       }, 60_000);
@@ -698,34 +767,48 @@ describe.skipIf(GIT === null)(
         await daemon?.stop();
       });
 
-      it("proxy ca init names the constrained host and prints no key; export writes the root certificate", () => {
+      it("proxy ca init names the constrained host and prints no key; export writes the root certificate, for the classical CA too", () => {
         for (const needle of PRIVATE_KEY_NEEDLES) {
-          expectAbsent(canon(caPem), needle, "the exported certificate");
-          expectAbsent(canon(initOutput.stdout), needle, "init's stdout");
+          for (const pem of [caPem, classicalCaPem])
+            expectAbsent(canon(pem), needle, "an exported certificate");
+          for (const { stdout } of initOutputs)
+            expectAbsent(canon(stdout), needle, "init's stdout");
         }
-        expect(initOutput.stdout).toContain(CA_HOST);
-        expect(initOutput.stderr.includes("Note:")).toBe(false);
-        const ca = new X509Certificate(caPem);
-        expect(ca.ca).toBe(true);
-        expect(ca.checkIssued(ca)).toBe(true);
-        expect(caPem.trimStart().startsWith("-----BEGIN CERTIFICATE-----")).toBe(true);
+        expect(initOutputs).toHaveLength(2);
+        for (const { stdout, stderr } of initOutputs) {
+          expect(stdout).toContain(CA_HOST);
+          expect(stderr.includes("Note:")).toBe(false);
+        }
+        for (const [pem, keyType] of [
+          [caPem, "ml-dsa-65"],
+          [classicalCaPem, "secp384r1"],
+        ] as const) {
+          const ca = new X509Certificate(pem);
+          expect(keyTypeOf(ca)).toBe(keyType);
+          expect(ca.ca).toBe(true);
+          expect(ca.checkIssued(ca)).toBe(true);
+          expect(pem.trimStart().startsWith("-----BEGIN CERTIFICATE-----")).toBe(true);
+        }
       });
 
-      it("the tunnel for 127.0.0.1 presents a leaf and the intermediate that issued it under the exported root, the chain verified by Node's TLS", async () => {
-        const root = new X509Certificate(caPem);
-        const { leaf, issuer } = await tunnelChain(proxyPort, fixtureHost(), useToken, caPem);
-        expect(leaf.ca).toBe(false);
-        expect(leaf.checkIssued(issuer)).toBe(true);
-        expect(leaf.verify(issuer.publicKey)).toBe(true);
-        expect(issuer.ca).toBe(true);
-        expect(issuer.checkIssued(root)).toBe(true);
-        expect(issuer.verify(root.publicKey)).toBe(true);
-        expect(issuer.fingerprint256 === root.fingerprint256).toBe(false);
-        expect(leaf.checkIP(CA_HOST)).toBe(CA_HOST);
-        expect(Date.parse(leaf.validTo) <= Date.parse(root.validTo)).toBe(true);
-        // The tunnel was opened and closed without a request: the fixture saw nothing.
-        expect(brokered()).toHaveLength(0);
+      it("the tunnel of an agent named in no spec presents the ML-DSA-65 chain under the exported root: a leaf for 127.0.0.1 and the intermediate that issued it, the chain verified by Node's TLS", async () => {
+        await expectChain(useToken, caPem, "ml-dsa-65");
       }, 60_000);
+
+      it("the named agent's tunnel presents the P-384 chain under proxy ca export --classical's root: a leaf for 127.0.0.1 and the intermediate that issued it, the chain verified by Node's TLS", async () => {
+        await expectChain(classicalToken, classicalCaPem, "secp384r1");
+      }, 60_000);
+
+      // A win32 consumer directory must be named for a local account: the daemon runs without one there.
+      it.skipIf(process.platform === "win32")(
+        "each consumer directory's ca.pem is the root of its agent's chain (POSIX)",
+        () => {
+          const written = [AGENT, CLASSICAL_AGENT].map((agent) =>
+            readFileSync(join(runtimeDir, agent, "ca.pem"), "utf8"),
+          );
+          expect(written).toEqual([caPem, classicalCaPem]);
+        },
+      );
 
       it.skipIf(CURL === null)(
         "curl --proxy with the token on stdin and --cacert: the placeholder as the Basic password is brokered inside the tunnel and the value in the response redacted (skipped where curl does not resolve)",
@@ -737,12 +820,12 @@ describe.skipIf(GIT === null)(
               "--proxy-header",
               "@-",
               "--cacert",
-              caFile,
+              classicalCaFile,
               "-u",
               `${USER}:${PLACEHOLDER}`,
               `https://${fixtureHost()}/leaky.git/info/refs?service=git-upload-pack`,
             ],
-            { stdin: `Proxy-Authorization: Bearer ${useToken}\n` },
+            { stdin: `Proxy-Authorization: Bearer ${classicalToken}\n` },
           );
           expect(run.code).toBe(0);
           expect([run.httpCode, run.connectCode]).toEqual(["200", "200"]);
@@ -762,7 +845,7 @@ describe.skipIf(GIT === null)(
         await git(
           root,
           ["clone", "-q", `https://${fixtureHost()}/repo.git`, checkout],
-          connectGitEnv(proxyPort, caFile),
+          connectGitEnv(proxyPort, classicalCaFile),
         );
         // The proxy redaction's blind spot, pinned: the value inside git's zlib-compressed
         // pack is no literal byte run the redactor can match, so the checkout holds it.
@@ -776,7 +859,7 @@ describe.skipIf(GIT === null)(
           const sent = JSON.stringify(r.headers);
           expect(r.headers["proxy-authorization"] === undefined).toBe(true);
           expect(sent.includes("harpoc:")).toBe(false);
-          expectAbsent(sent, useToken, "a request's headers");
+          expectAbsent(sent, classicalToken, "a request's headers");
           expect([undefined, realBasic].includes(r.headers.authorization)).toBe(true);
         }
         // git's discovery request carries no credential — a pass-through inside the tunnel.
@@ -796,7 +879,11 @@ describe.skipIf(GIT === null)(
         writeFileSync(join(checkout, "pushed.txt"), "pushed through the tunnel\n");
         await git(checkout, ["add", "pushed.txt"]);
         await git(checkout, ["commit", "-q", "-m", "through the tunnel"]);
-        await git(checkout, ["push", "-q", "origin", "main"], connectGitEnv(proxyPort, caFile));
+        await git(
+          checkout,
+          ["push", "-q", "origin", "main"],
+          connectGitEnv(proxyPort, classicalCaFile),
+        );
         const tip = await git(join(srv, "repo.git"), ["log", "-1", "--format=%s", "main"]);
         expect(tip.trim()).toBe("through the tunnel");
         expect(
@@ -810,12 +897,13 @@ describe.skipIf(GIT === null)(
         const rows = (await auditRows(AuditEventType.SECRET_USE)).filter(
           (r) => r.detail?.["context"] === "proxy" && r.success,
         );
+        expect(rows.length).toBeGreaterThan(0);
         const describeRow = (r: AuditRow): string =>
           `${String(r.detail?.["method"])} ${String(r.detail?.["path"])}`;
         const describeSeen = (r: SeenRequest): string => `${r.method} ${r.url.split("?")[0]}`;
         expect(rows.map(describeRow).sort()).toEqual(brokered().map(describeSeen).sort());
         for (const row of rows) {
-          expect(row.principal_id).toBe(AGENT);
+          expect(row.principal_id).toBe(CLASSICAL_AGENT);
           expect(row.ip_address).toBe("127.0.0.1");
           expect(row.detail).toMatchObject({
             origin: `https://${fixtureHost()}`,
@@ -843,7 +931,7 @@ describe.skipIf(GIT === null)(
         for (const row of rows) {
           expect(row).toMatchObject({
             secret_id: null,
-            principal_id: AGENT,
+            principal_id: CLASSICAL_AGENT,
             ip_address: "127.0.0.1",
             success: true,
           });
@@ -903,10 +991,10 @@ describe.skipIf(GIT === null)(
               "--proxy-header",
               "@-",
               "--cacert",
-              caFile,
+              classicalCaFile,
               `https://${OUTSIDE_HOST}:${fixturePort()}/repo.git/info/refs`,
             ],
-            { stdin: `Proxy-Authorization: Bearer ${useToken}\n` },
+            { stdin: `Proxy-Authorization: Bearer ${classicalToken}\n` },
           );
           // curl's code for a refused tunnel differs by version (8.16.0: 56; 8.21.0: 7).
           expect(run.code === 0).toBe(false);
@@ -945,12 +1033,12 @@ describe.skipIf(GIT === null)(
               "--proxy-header",
               "@-",
               "--cacert",
-              caFile,
+              classicalCaFile,
               "-u",
               `${USER}:${PLACEHOLDER}`,
               `https://${CA_HOST}:1/repo.git/info/refs`,
             ],
-            { stdin: `Proxy-Authorization: Bearer ${useToken}\n` },
+            { stdin: `Proxy-Authorization: Bearer ${classicalToken}\n` },
           );
           expect([run.httpCode, run.connectCode]).toEqual(["403", "200"]);
           expect((JSON.parse(run.body) as { error: string }).error).toBe(ErrorCode.URL_NOT_ALLOWED);
@@ -977,7 +1065,7 @@ describe.skipIf(GIT === null)(
               `${USER}:${PLACEHOLDER}`,
               `http://127.0.0.1:${String(proxyPort)}/${fixtureHost()}/leaky.git/info/refs?service=git-upload-pack`,
             ],
-            { stdin: `Proxy-Authorization: Bearer ${useToken}\n` },
+            { stdin: `Proxy-Authorization: Bearer ${classicalToken}\n` },
           );
           expect(run.code).toBe(0);
           expect(run.body.includes("refs/heads/[REDACTED]")).toBe(true);
@@ -990,17 +1078,17 @@ describe.skipIf(GIT === null)(
       // no CA from the environment (curl's manual: CURL_CA_BUNDLE only "if the TLS backend is not
       // Schannel") — the consumer-directory row runs off win32.
       it.skipIf(process.platform === "win32" || CURL === null)(
-        "the consumer directory holds the CA as ca.pem, proxy env names it, and curl trusts it from the environment with the token in HTTPS_PROXY (POSIX; skipped where curl does not resolve)",
+        "the classical agent's directory holds its CA as ca.pem, proxy env names it, and curl trusts it from the environment with the token in HTTPS_PROXY (POSIX; skipped where curl does not resolve)",
         async () => {
-          const caInDir = join(runtimeDir, AGENT, "ca.pem");
+          const caInDir = join(runtimeDir, CLASSICAL_AGENT, "ca.pem");
           expect(new X509Certificate(readFileSync(caInDir, "utf8")).fingerprint256).toBe(
-            new X509Certificate(caPem).fingerprint256,
+            new X509Certificate(classicalCaPem).fingerprint256,
           );
           const printed = JSON.parse(
             await cli([
               "proxy",
               "env",
-              AGENT,
+              CLASSICAL_AGENT,
               "secret://git-cred",
               "--runtime-dir",
               runtimeDir,
@@ -1028,7 +1116,7 @@ describe.skipIf(GIT === null)(
             {
               env: {
                 ...inherited(),
-                HTTPS_PROXY: `http://harpoc:${useToken}@127.0.0.1:${String(proxyPort)}`,
+                HTTPS_PROXY: `http://harpoc:${classicalToken}@127.0.0.1:${String(proxyPort)}`,
                 CURL_CA_BUNDLE: printed["CURL_CA_BUNDLE"],
               },
             },
@@ -1040,12 +1128,14 @@ describe.skipIf(GIT === null)(
         60_000,
       );
 
-      it("the CA's private key, the value and the token reach no output: the daemon's, the clients', the CLI's, the exported and the distributed CA, the audit trail", async () => {
+      it("the CAs' private keys, the value and the tokens reach no output: the daemon's, the clients', the CLI's, the exported and the distributed CAs, the audit trail", async () => {
         expect(PRIVATE_KEY_NEEDLES.length).toBeGreaterThan(0);
         const trail = await cli(["audit", "--limit", "500", "--json"]);
-        const files = [caPem];
-        if (process.platform !== "win32")
-          files.push(readFileSync(join(runtimeDir, AGENT, "ca.pem"), "utf8"));
+        const files = [caPem, classicalCaPem];
+        if (process.platform !== "win32") {
+          for (const agent of [AGENT, CLASSICAL_AGENT])
+            files.push(readFileSync(join(runtimeDir, agent, "ca.pem"), "utf8"));
+        }
         const swept = [
           daemon?.stdoutSoFar() ?? "",
           daemon?.stderrSoFar() ?? "",
@@ -1057,31 +1147,37 @@ describe.skipIf(GIT === null)(
           expectAbsent(text, VALUE, "a swept output");
           expectAbsent(text, BROKERED_VALUE, "a swept output");
           expectAbsent(text, useToken, "a swept output");
+          expectAbsent(text, classicalToken, "a swept output");
           for (const needle of PRIVATE_KEY_NEEDLES)
             expectAbsent(canon(text), needle, "a swept output");
         }
       }, 60_000);
 
-      it("the listener writes its server.start row with the bound port, and the CA is read once at the start", async () => {
-        const rows = (await auditRows(AuditEventType.SERVER_START)).filter(
-          (r) =>
-            r.id > lastStartBefore &&
-            r.detail?.["transport"] === "proxy" &&
-            r.detail?.["port"] === proxyPort,
-        );
+      it("the listener writes its server.start row with the bound port; two proxy_ca_init rows stand, the second with classical: true, and each CA's key is read once at the start", async () => {
+        const rows = await proxyStarts();
         expect(rows).toHaveLength(1);
         expect(rows[0]?.success).toBe(true);
         expect(rows[0]?.detail).toMatchObject({ port: proxyPort, host: "127.0.0.1" });
-        const caIssued = (await auditRows(AuditEventType.CERT_ISSUE)).filter(
-          (r) => r.detail?.["action"] === "proxy_ca_init" && r.success,
-        );
-        expect(caIssued).toHaveLength(1);
+        const caIssued = (await auditRows(AuditEventType.CERT_ISSUE))
+          .filter((r) => r.detail?.["action"] === "proxy_ca_init" && r.success)
+          .sort((a, b) => a.id - b.id);
+        expect(caIssued.map((r) => r.detail?.["classical"])).toEqual([undefined, true]);
         const caReads = (await auditRows(AuditEventType.SECRET_READ)).filter(
           (r) => r.detail?.["config"] === "certificate_private_key",
         );
-        expect(caReads).toHaveLength(1);
-        expect(caReads[0]?.success).toBe(true);
-        expect(caReads[0]?.secret_id).toBe(caIssued[0]?.secret_id);
+        expect(caReads.map((r) => r.secret_id).sort()).toEqual(
+          caIssued.map((r) => r.secret_id).sort(),
+        );
+        expect(caReads.every((r) => r.success)).toBe(true);
+      }, 60_000);
+
+      it("the start row names both: the ML-DSA-65 CA, and the P-384 one with its agent", async () => {
+        const rows = await proxyStarts();
+        expect(rows).toHaveLength(1);
+        expect(rows[0]?.detail?.["proxy_ca"]).toEqual({
+          key_algorithm: "ML-DSA-65",
+          classical: { key_algorithm: "EC P-384", agents: [CLASSICAL_AGENT] },
+        });
       }, 60_000);
 
       // Windows has no SIGTERM: child.kill() terminates the process without running

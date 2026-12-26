@@ -169,9 +169,22 @@ export function holdConnect(socket: Socket, head: Buffer): HeldConnect {
   };
 }
 
+/** The codes the TLS layer answers a client's first bytes with where they are an HTTP request, a proxy request or a record of no TLS version; a handshake that ends unfinished with any other code, or with none, is a failed one. */
+const NO_TLS_CODES: ReadonlySet<string | undefined> = new Set([
+  "ERR_SSL_HTTP_REQUEST",
+  "ERR_SSL_HTTPS_PROXY_REQUEST",
+  "ERR_SSL_WRONG_VERSION_NUMBER",
+]);
+
 export interface TunnelHost {
-  /** Answer the CONNECT 200, wrap the socket in TLS with `context` and serve its requests; `head` is every byte the client sent behind the CONNECT, in order. */
-  open(socket: Socket, head: Buffer, tunnel: Tunnel, context: SecureContext): void;
+  /** Answer the CONNECT 200, wrap the socket in TLS with `context` and serve its requests; `head` is every byte the client sent behind the CONNECT, in order. `handshakeFailed` hears, once the socket has closed, a TLS handshake that ended unfinished after the client's first byte behind the CONNECT, whichever side ended it, `close()` aside; not a client whose first record is none (`NO_TLS_CODES`). */
+  open(
+    socket: Socket,
+    head: Buffer,
+    tunnel: Tunnel,
+    context: SecureContext,
+    handshakeFailed?: () => void,
+  ): void;
   /** The tunnel a request arrived on (keyed on `req.socket`, the TLS socket). */
   tunnelOf(req: IncomingMessage): Tunnel | undefined;
   /** Make `res` end its tunnel: not kept alive, and without the `Keep-Alive` header the host set. */
@@ -228,7 +241,7 @@ export function createTunnelHost(
   let closed = false;
 
   return {
-    open(socket, head, tunnel, context) {
+    open(socket, head, tunnel, context, handshakeFailed) {
       if (closed) {
         socket.destroy();
         return;
@@ -238,6 +251,14 @@ export function createTunnelHost(
       socket.setTimeout(tunnelTimeoutMs);
       socket.on("timeout", () => socket.destroy());
       if (head.length > 0) socket.unshift(head);
+      // The TLS wrap reads the socket's handle: no `data` event tells the client's first byte.
+      const connectBytes = socket.bytesRead - socket.readableLength;
+      let secured = false;
+      let spokeNoTls = false;
+      socket.once("close", () => {
+        if (secured || spokeNoTls || closed) return;
+        if (socket.bytesRead > connectBytes) handshakeFailed?.();
+      });
       socket.write(CONNECT_ESTABLISHED);
       const tlsSocket = new TLSSocket(socket, {
         isServer: true,
@@ -245,7 +266,13 @@ export function createTunnelHost(
         ALPNProtocols: ["http/1.1"],
       });
       // A client that rejects the leaf or resets mid-handshake ends its own tunnel only.
-      tlsSocket.on("error", () => tlsSocket.destroy());
+      tlsSocket.on("error", (err: NodeJS.ErrnoException) => {
+        if (NO_TLS_CODES.has(err.code)) spokeNoTls = true;
+        tlsSocket.destroy();
+      });
+      tlsSocket.once("secure", () => {
+        secured = true;
+      });
       tunnels.set(tlsSocket, tunnel);
       raws.set(tlsSocket, { raw: socket, inFlight: 0 });
       open.add(tlsSocket);

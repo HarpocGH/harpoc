@@ -1,85 +1,173 @@
-/**
- * The `--algorithm` / `--bits` / `--curve` option triple, shared by `cert csr`
- * and `cert issue` — one default (`DEFAULT_KEY_ALGORITHM`, EC P-256), one
- * value table, one pairing rule, so the two commands cannot drift.
- */
-import { VaultError } from "@harpoc/shared";
+import {
+  CERT_EC_CURVES,
+  CERT_KEY_ALGORITHMS,
+  CERT_ML_DSA_SETS,
+  CERT_RSA_BITS,
+  DEFAULT_CERT_KEY,
+  keyAlgorithmLabel,
+  keyClassOf,
+  VaultError,
+} from "@harpoc/shared";
+import type { PublicKeyDescriptor } from "@harpoc/shared";
+import type { AccountKeyChoice, KeyPairOptions } from "@harpoc/cert-manager";
 
-const ALGORITHMS = ["rsa", "ec"] as const;
-export type KeyAlgorithm = (typeof ALGORITHMS)[number];
+type KeyAlgorithm = (typeof CERT_KEY_ALGORITHMS)[number];
+type RsaKeySize = (typeof CERT_RSA_BITS)[number];
+type EcCurve = (typeof CERT_EC_CURVES)[number];
+type MlDsaParameterSet = (typeof CERT_ML_DSA_SETS)[number];
 
-export const DEFAULT_KEY_ALGORITHM: KeyAlgorithm = "ec";
-
-const RSA_KEY_SIZES = [2048, 4096] as const;
-export type RsaKeySize = (typeof RSA_KEY_SIZES)[number];
-
-const EC_CURVES = ["P-256", "P-384"] as const;
-export type EcCurve = (typeof EC_CURVES)[number];
-
-function isAlgorithm(value: string): value is KeyAlgorithm {
-  return (ALGORITHMS as readonly string[]).includes(value);
+interface KeyOptions {
+  algorithm: string;
+  bits?: string;
+  curve?: string;
+  parameterSet?: string;
 }
 
-function isRsaKeySize(value: number): value is RsaKeySize {
-  return (RSA_KEY_SIZES as readonly number[]).includes(value);
+const ISSUABLE_ALGORITHMS = CERT_KEY_ALGORITHMS.filter((algorithm) => algorithm !== "ml-dsa");
+
+export const ISSUABLE_ALGORITHM_OPTION = [
+  `--algorithm <${ISSUABLE_ALGORITHMS.join("|")}>`,
+  "Certificate key algorithm",
+  DEFAULT_CERT_KEY.algorithm,
+] as const;
+export const BITS_OPTION = [
+  `--bits <${CERT_RSA_BITS.join("|")}>`,
+  `RSA key size (only with --algorithm rsa; default ${DEFAULT_CERT_KEY.bits})`,
+] as const;
+export const CURVE_OPTION = [
+  `--curve <${CERT_EC_CURVES.join("|")}>`,
+  `EC named curve (only with --algorithm ec; default ${DEFAULT_CERT_KEY.curve})`,
+] as const;
+export const PARAMETER_SET_OPTION = [
+  `--parameter-set <${CERT_ML_DSA_SETS.join("|")}>`,
+  `ML-DSA parameter set (only with --algorithm ml-dsa; default ${DEFAULT_CERT_KEY.parameterSet})`,
+] as const;
+
+const ACCOUNT_KEYS: Readonly<Record<AccountKeyChoice, PublicKeyDescriptor>> = {
+  "p-384": { type: "ec", curve: "P-384" },
+  "ml-dsa-44": { type: "ml-dsa-44" },
+};
+const ACCOUNT_KEY_CHOICES = Object.keys(ACCOUNT_KEYS) as AccountKeyChoice[];
+
+export const ACCOUNT_KEY_OPTION = [
+  `--account-key <${ACCOUNT_KEY_CHOICES.join("|")}>`,
+  "ACME account key; an ml-dsa-44 key is replaced by a p-384 one where the CA answers that it does not take the key",
+  "p-384",
+] as const;
+
+const PARAMETER_OWNERS = [
+  ["modulusLength", "--bits", "rsa"],
+  ["namedCurve", "--curve", "ec"],
+  ["parameterSet", "--parameter-set", "ml-dsa"],
+] as const satisfies readonly (readonly [keyof KeyPairOptions, string, KeyAlgorithm])[];
+
+function notListed(name: string, value: string, listed: readonly unknown[]): VaultError {
+  return VaultError.invalidInput(
+    `Invalid ${name} "${value}". Must be one of: ${listed.join(", ")}.`,
+  );
 }
 
-function isEcCurve(value: string): value is EcCurve {
-  return (EC_CURVES as readonly string[]).includes(value);
-}
-
-/**
- * Range-checked at parse time; the callers run these before the vault opens
- * (the `secret set` lesson, also applied to `cert import`'s
- * --renew-before-days) so an operator typo spends no key-pair generation and
- * never reaches the engine.
- */
-export function parseAlgorithm(value: string): KeyAlgorithm {
-  if (!isAlgorithm(value)) {
-    throw VaultError.invalidInput(
-      `Invalid algorithm "${value}". Must be one of: ${ALGORITHMS.join(", ")}.`,
-    );
-  }
-  return value;
+export function parseAlgorithm(
+  value: string,
+  algorithms: readonly KeyAlgorithm[] = CERT_KEY_ALGORITHMS,
+): KeyAlgorithm {
+  const algorithm = algorithms.find((listed) => listed === value);
+  if (algorithm === undefined) throw notListed("algorithm", value, algorithms);
+  return algorithm;
 }
 
 export function parseBits(value: string | undefined): RsaKeySize | undefined {
   if (value === undefined) return undefined;
-  const parsed = Number(value);
-  if (!Number.isInteger(parsed) || !isRsaKeySize(parsed)) {
-    throw VaultError.invalidInput(
-      `Invalid bits "${value}". Must be one of: ${RSA_KEY_SIZES.join(", ")}.`,
-    );
-  }
-  return parsed;
+  const bits = CERT_RSA_BITS.find((listed) => String(listed) === value);
+  if (bits === undefined) throw notListed("bits", value, CERT_RSA_BITS);
+  return bits;
 }
 
 export function parseCurve(value: string | undefined): EcCurve | undefined {
   if (value === undefined) return undefined;
-  if (!isEcCurve(value)) {
-    throw VaultError.invalidInput(
-      `Invalid curve "${value}". Must be one of: ${EC_CURVES.join(", ")}.`,
-    );
-  }
-  return value;
+  const curve = CERT_EC_CURVES.find((listed) => listed === value);
+  if (curve === undefined) throw notListed("curve", value, CERT_EC_CURVES);
+  return curve;
+}
+
+export function parseParameterSet(value: string | undefined): MlDsaParameterSet | undefined {
+  if (value === undefined) return undefined;
+  const parameterSet = CERT_ML_DSA_SETS.find((listed) => String(listed) === value);
+  if (parameterSet === undefined) throw notListed("parameter set", value, CERT_ML_DSA_SETS);
+  return parameterSet;
+}
+
+export function parseAccountKey(value: string): AccountKeyChoice {
+  const choice = ACCOUNT_KEY_CHOICES.find((listed) => listed === value);
+  if (choice === undefined) throw notListed("account key", value, ACCOUNT_KEY_CHOICES);
+  return choice;
 }
 
 /**
- * Callers refuse a mismatched flag rather than silently drop it: an operator's
- * explicit strength request (--bits/--curve) must not be ignored just because
- * it doesn't pair with the resolved algorithm — including a defaulted one, so
- * a bare `--bits` on either command is refused rather than quietly producing
- * a P-256 key.
+ * Called before the vault opens, so that a mistyped or mismatched option spends no key pair and
+ * reaches no engine and no server. A parameter beside an algorithm it does not belong to, the
+ * defaulted one included, is refused: an operator's explicit strength request is not dropped
+ * without a word.
  */
-export function assertAlgorithmPairing(
-  algorithm: KeyAlgorithm,
-  modulusLength: RsaKeySize | undefined,
-  namedCurve: EcCurve | undefined,
-): void {
-  if (algorithm === "ec" && modulusLength !== undefined) {
-    throw VaultError.invalidInput("--bits only applies with --algorithm rsa.");
+export function keyChoice(options: KeyOptions): KeyPairOptions;
+export function keyChoice<A extends KeyAlgorithm>(
+  options: KeyOptions,
+  algorithms: readonly A[],
+): KeyPairOptions & { algorithm: A };
+export function keyChoice(
+  options: KeyOptions,
+  algorithms: readonly KeyAlgorithm[] = CERT_KEY_ALGORITHMS,
+): KeyPairOptions {
+  const choice: KeyPairOptions = {
+    algorithm: parseAlgorithm(options.algorithm, algorithms),
+    modulusLength: parseBits(options.bits),
+    namedCurve: parseCurve(options.curve),
+    parameterSet: parseParameterSet(options.parameterSet),
+  };
+  for (const [parameter, flag, owner] of PARAMETER_OWNERS) {
+    if (choice[parameter] !== undefined && choice.algorithm !== owner) {
+      throw VaultError.invalidInput(`${flag} only applies with --algorithm ${owner}.`);
+    }
   }
-  if (algorithm === "rsa" && namedCurve !== undefined) {
-    throw VaultError.invalidInput("--curve only applies with --algorithm ec.");
+  return choice;
+}
+
+/** {@link keyChoice} for a certificate that a public CA issues; `what` names the command in the refusal. */
+export function issuableKeyChoice(
+  what: string,
+  options: KeyOptions,
+): KeyPairOptions & { algorithm: (typeof ISSUABLE_ALGORITHMS)[number] } {
+  if (options.algorithm === "ml-dsa" || options.parameterSet !== undefined) {
+    throw VaultError.invalidInput(
+      `${what} cannot use --algorithm ml-dsa: no public CA certifies such a key (cert csr makes a request for a private CA)`,
+    );
   }
+  return keyChoice(options, ISSUABLE_ALGORITHMS);
+}
+
+function descriptorOf(choice: KeyPairOptions): PublicKeyDescriptor {
+  const { algorithm = DEFAULT_CERT_KEY.algorithm } = choice;
+  switch (algorithm) {
+    case "rsa":
+      return { type: "rsa", bits: choice.modulusLength ?? DEFAULT_CERT_KEY.bits };
+    case "ec":
+      return { type: "ec", curve: choice.namedCurve ?? DEFAULT_CERT_KEY.curve };
+    case "ml-dsa":
+      return { type: `ml-dsa-${choice.parameterSet ?? DEFAULT_CERT_KEY.parameterSet}` };
+  }
+}
+
+export function warnFlaggedKey(choice: KeyPairOptions): void {
+  const chosen = descriptorOf(choice);
+  if (keyClassOf(chosen) !== "flagged") return;
+  const byDefault = descriptorOf({ algorithm: choice.algorithm });
+  console.error(
+    `Warning: ${keyAlgorithmLabel(chosen)} is a flagged key type; the default is ${keyAlgorithmLabel(byDefault)}.`,
+  );
+}
+
+export function warnAccountKey(asked: AccountKeyChoice, got: string): void {
+  const label = keyAlgorithmLabel(ACCOUNT_KEYS[asked]);
+  if (got === label) return;
+  console.error(`Warning: the CA refused an ${label} account key; the account uses ${got}.`);
 }

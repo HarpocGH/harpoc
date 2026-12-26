@@ -1,18 +1,16 @@
-import { createHash, createPrivateKey, X509Certificate } from "node:crypto";
+import { createHash, createPrivateKey, generateKeyPairSync, X509Certificate } from "node:crypto";
+import type { KeyObject } from "node:crypto";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { connect, createServer } from "node:tls";
 import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
-import { ErrorCode } from "@harpoc/shared";
-import {
-  caSigner,
-  createCa,
-  hostPermitted,
-  issueLeaf,
-  MAX_UNCONSTRAINED_CA_DAYS,
-  normalizeHost,
-} from "./x509-issuer.js";
-import type { CaMaterial, LeafCertificate } from "./x509-issuer.js";
+import { derChildren, ErrorCode, MAX_UNCONSTRAINED_CA_DAYS } from "@harpoc/shared";
+import type { DerTlv } from "@harpoc/shared";
+import { derSequence } from "./der.js";
+import { caSigner, createCa, hostPermitted, issueLeaf, normalizeHost } from "./x509-issuer.js";
+import * as packageEntry from "./index.js";
+import type { CaMaterial, CreateCaOptions, LeafCertificate } from "./x509-issuer.js";
 import { expectVaultError } from "@harpoc/test-utils";
 
 const DAY_MS = 86_400_000;
@@ -24,11 +22,76 @@ const validFrom = (cert: X509Certificate) => new Date(cert.validFrom).getTime();
 const validTo = (cert: X509Certificate) => new Date(cert.validTo).getTime();
 const LOCALHOST_HEX = Buffer.from("localhost").toString("hex");
 
-/** SHA-1 of a P-256 SPKI's uncompressed point -- RFC 5280 4.2.1.2 method 1. */
+/** What `createCa` makes a CA of. */
+const CHOICES = ["ml-dsa-65", "p-384"] as const;
+
+const ECDSA_WITH_SHA256 = "06082a8648ce3d040302";
+const ECDSA_WITH_SHA384 = "06082a8648ce3d040303";
+const ML_DSA_65 = "0609608648016503040312";
+
+const CORE_CERTS = new URL("../../core/src/__fixtures__/certs/", import.meta.url);
+/** Core's fixture CA, made when every key of a Harpoc CA was P-256. */
+const P256_CA: CaMaterial = {
+  certPem: readFileSync(new URL("proxy-ca-intermediate.pem", CORE_CERTS), "utf8"),
+  keyPem: readFileSync(new URL("proxy-ca-intermediate-key.pem", CORE_CERTS), "utf8"),
+  rootPem: readFileSync(new URL("proxy-ca-root.pem", CORE_CERTS), "utf8"),
+};
+
+/** By a key's curve, else its type: an uncompressed point's bytes, or an ML-DSA key's (RFC 9881 4). */
+const KEY_BYTES: ReadonlyMap<string | undefined, number> = new Map([
+  ["prime256v1", 65],
+  ["secp384r1", 97],
+  ["ml-dsa-65", 1952],
+]);
+
+/**
+ * SHA-1 of the SPKI's BIT STRING value -- RFC 5280 4.2.1.2 method 1. The value
+ * is cut by its known size: read with the product's reader, a wrong offset
+ * there would confirm itself.
+ */
 function keyIdentifierHex(pem: string): string {
+  const { type, curve } = publicKeyOf(pem);
   const spki = new X509Certificate(pem).publicKey.export({ type: "spki", format: "der" });
-  return createHash("sha1").update(spki.subarray(-65)).digest("hex");
+  const size = KEY_BYTES.get(curve ?? type) as number;
+  return createHash("sha1").update(spki.subarray(-size)).digest("hex");
 }
+
+function publicKeyOf(pem: string): { type?: string; curve?: string } {
+  const { asymmetricKeyType: type, asymmetricKeyDetails } = new X509Certificate(pem).publicKey;
+  return { type, curve: asymmetricKeyDetails?.namedCurve };
+}
+
+/**
+ * The certificate with the TBSCertificate's field `at` in BER's indefinite
+ * length, and that field as hex; the certificate's signature no longer holds.
+ */
+function withIndefiniteField(pem: string, at: number): { certPem: string; fieldHex: string } {
+  const der = new Uint8Array(new X509Certificate(pem).raw);
+  const childrenAt = (start: number) => derChildren(der, start) as DerTlv[];
+  const bytesOf = (element: DerTlv) => der.slice(element.start, element.end);
+  const [tbs, ...rest] = childrenAt(0) as [DerTlv, DerTlv, DerTlv];
+  const fields = childrenAt(tbs.start);
+  const { start, contentStart, end } = fields[at] as DerTlv;
+  const field = Uint8Array.from([
+    der[start] as number,
+    0x80,
+    ...der.subarray(contentStart, end),
+    0,
+    0,
+  ]);
+  const rewritten = fields.map(bytesOf);
+  rewritten[at] = field;
+  const body = Buffer.from(derSequence([derSequence(rewritten), ...rest.map(bytesOf)]))
+    .toString("base64")
+    .replace(/(.{64})/g, "$1\n")
+    .trimEnd();
+  return {
+    certPem: `-----BEGIN CERTIFICATE-----\n${body}\n-----END CERTIFICATE-----\n`,
+    fieldHex: hex(field),
+  };
+}
+
+const timesIn = (pem: string, part: string) => derHex(pem).split(part).length - 1;
 
 /**
  * A TLS handshake against `leaf` (served with the intermediate unless told
@@ -159,6 +222,29 @@ describe("createCa", () => {
     expect(derHex(late.certPem)).toContain(`170d${Buffer.from("450531235500Z").toString("hex")}`);
   });
 
+  it("makes an ML-DSA-65 CA unless told otherwise", () => {
+    expect(caSigner(material).keyAlgorithm).toBe("ML-DSA-65");
+    for (const pem of [material.rootPem, material.certPem]) {
+      expect(publicKeyOf(pem).type).toBe("ml-dsa-65");
+    }
+  });
+
+  it("`latest` caps both tiers", () => {
+    const latest = new Date(NOW.getTime() + 10 * DAY_MS);
+    const capped = createCa({ permittedHosts: ["localhost"], validityDays: 365, latest, now: NOW });
+    for (const pem of [capped.rootPem, capped.certPem]) {
+      expect(validTo(new X509Certificate(pem))).toBe(latest.getTime());
+    }
+  });
+
+  it("ends both tiers by validityDays where `latest` lies later", () => {
+    const latest = new Date(NOW.getTime() + 365 * DAY_MS);
+    const capped = createCa({ permittedHosts: ["localhost"], validityDays: 10, latest, now: NOW });
+    for (const pem of [capped.rootPem, capped.certPem]) {
+      expect(validTo(new X509Certificate(pem))).toBe(NOW.getTime() + 10 * DAY_MS);
+    }
+  });
+
   it("takes a commonName when given", () => {
     const named = createCa({
       permittedHosts: ["localhost"],
@@ -175,6 +261,10 @@ describe("createCa", () => {
     expect(cert.checkIssued(new X509Certificate(fallback.rootPem))).toBe(true);
     expect(derHex(fallback.certPem)).not.toContain("0603551d1e");
     expect(derHex(fallback.rootPem)).not.toContain("0603551d1e");
+  });
+
+  it("the package's entry exports the cap of a CA without name constraints, 30 days", () => {
+    expect(packageEntry.MAX_UNCONSTRAINED_CA_DAYS).toBe(30);
   });
 
   it("refuses inputs that cannot make a CA", async () => {
@@ -199,6 +289,20 @@ describe("createCa", () => {
         }),
       ErrorCode.INVALID_INPUT,
     );
+    for (const algorithm of ["p-256", "ML-DSA-65", "toString", null]) {
+      const err = await expectVaultError(
+        () => createCa({ ...base, algorithm: algorithm as CreateCaOptions["algorithm"] }),
+        ErrorCode.INVALID_INPUT,
+      );
+      expect(err.message).toBe("CA algorithm must be one of ml-dsa-65, p-384");
+    }
+    for (const latest of [NOW, new Date(Number.NaN)]) {
+      const err = await expectVaultError(
+        () => createCa({ ...base, latest, now: NOW }),
+        ErrorCode.INVALID_INPUT,
+      );
+      expect(err.message).toBe("a CA's latest end must be a time after now");
+    }
     for (const host of [
       "",
       "exa mple.com",
@@ -219,6 +323,72 @@ describe("createCa", () => {
         ErrorCode.INVALID_INPUT,
       );
     }
+  });
+});
+
+describe("the algorithm of a CA and its leaves", () => {
+  it.each([
+    {
+      algorithm: "ml-dsa-65",
+      key: { type: "ml-dsa-65", curve: undefined },
+      label: "ML-DSA-65",
+      // The signature's two places and the key's own identifier.
+      identifier: { der: `300b${ML_DSA_65}`, times: 3 },
+      never: [ECDSA_WITH_SHA256, ECDSA_WITH_SHA384],
+    },
+    {
+      algorithm: "p-384",
+      key: { type: "ec", curve: "secp384r1" },
+      label: "EC P-384",
+      identifier: { der: `300a${ECDSA_WITH_SHA384}`, times: 2 },
+      never: [ECDSA_WITH_SHA256],
+    },
+  ] as const)(
+    "root, intermediate and leaf carry the CA's algorithm: $algorithm",
+    ({ algorithm, key, label, identifier, never }) => {
+      const { certPem, keyPem, rootPem } = createCa({
+        permittedHosts: ["localhost"],
+        validityDays: 30,
+        algorithm,
+      });
+      const signer = caSigner({ certPem, keyPem });
+      const leaf = issueLeaf(signer, { host: "localhost", validityMs: DAY_MS });
+      expect(signer.keyAlgorithm).toBe(label);
+      for (const [pem, issuerPem] of [
+        [rootPem, rootPem],
+        [certPem, rootPem],
+        [leaf.certPem, certPem],
+      ] as const) {
+        const issuer = new X509Certificate(issuerPem);
+        const cert = new X509Certificate(pem);
+        expect(publicKeyOf(pem)).toEqual(key);
+        expect(cert.checkIssued(issuer)).toBe(true);
+        expect(cert.verify(issuer.publicKey)).toBe(true);
+        expect(timesIn(pem, identifier.der)).toBe(identifier.times);
+        for (const other of never) expect(derHex(pem)).not.toContain(other);
+      }
+      expect(derHex(certPem)).toContain(`301d0603551d0e04160414${keyIdentifierHex(certPem)}`);
+      expect(derHex(leaf.certPem)).toContain(
+        `301f0603551d23041830168014${keyIdentifierHex(certPem)}`,
+      );
+    },
+  );
+
+  it("an existing P-256 CA still signs P-256 leaves with SHA-256", () => {
+    const signer = caSigner(P256_CA);
+    const leaf = issueLeaf(signer, { host: "localhost", validityMs: DAY_MS });
+    const issuer = new X509Certificate(P256_CA.certPem);
+    const cert = new X509Certificate(leaf.certPem);
+    expect(signer.keyAlgorithm).toBe("EC P-256");
+    expect(publicKeyOf(leaf.certPem)).toEqual({ type: "ec", curve: "prime256v1" });
+    expect(cert.checkPrivateKey(createPrivateKey(leaf.keyPem))).toBe(true);
+    expect(cert.checkIssued(issuer)).toBe(true);
+    expect(cert.verify(issuer.publicKey)).toBe(true);
+    expect(timesIn(leaf.certPem, `300a${ECDSA_WITH_SHA256}`)).toBe(2);
+    expect(derHex(leaf.certPem)).not.toContain(ECDSA_WITH_SHA384);
+    expect(derHex(leaf.certPem)).toContain(
+      `301f0603551d23041830168014${keyIdentifierHex(P256_CA.certPem)}`,
+    );
   });
 });
 
@@ -335,12 +505,44 @@ describe("caSigner", () => {
       ErrorCode.CERT_INVALID,
     );
   });
+
+  it.each<{ key: string; make: () => { privateKey: KeyObject } }>([
+    { key: "RSA 3072", make: () => generateKeyPairSync("rsa", { modulusLength: 3072 }) },
+    { key: "P-521", make: () => generateKeyPairSync("ec", { namedCurve: "secp521r1" }) },
+    { key: "Ed25519", make: () => generateKeyPairSync("ed25519") },
+    { key: "ML-DSA-44", make: () => generateKeyPairSync("ml-dsa-44") },
+  ])("caSigner takes no other key: $key", async ({ make }) => {
+    const keyPem = make().privateKey.export({ type: "pkcs8", format: "pem" }) as string;
+    const err = await expectVaultError(
+      () => caSigner({ certPem: material.certPem, keyPem }),
+      ErrorCode.CERT_INVALID,
+    );
+    expect(err.message).toBe(
+      "Certificate invalid: CA key is not an EC P-256, EC P-384 or ML-DSA-65 key",
+    );
+  });
+
+  it.each([
+    { field: "subject", at: 5 },
+    { field: "extensions", at: 7 },
+  ])("refuses a foreign CA with an indefinite length in its $field", async ({ at }) => {
+    const { certPem, fieldHex } = withIndefiniteField(P256_CA.certPem, at);
+    const foreign = new X509Certificate(certPem);
+    expect(foreign.ca).toBe(true);
+    expect(foreign.subject).toBe(new X509Certificate(P256_CA.certPem).subject);
+    expect(derHex(certPem)).toContain(fieldHex);
+    const err = await expectVaultError(
+      () => caSigner({ certPem, keyPem: P256_CA.keyPem }),
+      ErrorCode.CERT_INVALID,
+    );
+    expect(err.message).toBe("Certificate invalid: truncated DER");
+  });
 });
 
-describe("the constraints as Node's TLS client enforces them", () => {
-  const dnsCa = createCa({ permittedHosts: ["localhost"], validityDays: 3650 });
+describe.each(CHOICES)("the constraints as Node's TLS client enforces them: %s", (algorithm) => {
+  const dnsCa = createCa({ permittedHosts: ["localhost"], validityDays: 3650, algorithm });
   const dnsSigner = caSigner(dnsCa);
-  const ipCa = createCa({ permittedHosts: ["127.0.0.1"], validityDays: 3650 });
+  const ipCa = createCa({ permittedHosts: ["127.0.0.1"], validityDays: 3650, algorithm });
   const ipSigner = caSigner(ipCa);
   const week = 7 * DAY_MS;
 
@@ -383,7 +585,12 @@ describe("the constraints as Node's TLS client enforces them", () => {
   });
 
   it("accepts any host under the unconstrained fallback", async () => {
-    const fallback = createCa({ permittedHosts: [], unconstrained: true, validityDays: 7 });
+    const fallback = createCa({
+      permittedHosts: [],
+      unconstrained: true,
+      validityDays: 7,
+      algorithm,
+    });
     const leaf = issueLeaf(caSigner(fallback), { host: "evil.example", validityMs: week });
     expect(await handshake(fallback, leaf, "evil.example")).toBe("OK");
   });

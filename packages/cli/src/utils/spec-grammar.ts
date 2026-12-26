@@ -10,15 +10,15 @@ export function specRefusal(flag: string, text: string): VaultError {
 /**
  * The parts of one `key=value[,key=value…]` spec of a repeatable `server start` option: the spec
  * splits on `,` and each part on its first `=`; every key is one of `keys`, given once, with a
- * value that is not empty, and every `required` key — two or more — is present. Nothing is
+ * value that is not empty, and every `required` key — one or more — is present. Nothing is
  * trimmed. Every refusal is `INVALID_INPUT` under `flag`, the unknown key's naming `keys`
- * (`a, b, c`) and the missing key's naming `required` (`a, b and c are required`).
+ * (`a, b, c`) and the missing key's naming `required` (`a is required`, `a, b and c are required`).
  */
 export function parseSpecParts(
   flag: string,
   spec: string,
   keys: readonly string[],
-  required: readonly [string, string, ...string[]],
+  required: readonly [string, ...string[]],
 ): Map<string, string> {
   const known: ReadonlySet<string> = new Set(keys);
   const values = new Map<string, string>();
@@ -34,10 +34,13 @@ export function parseSpecParts(
     if (value === "") throw specRefusal(flag, `${key} is empty`);
     values.set(key, value);
   }
-  const requiredList = `${required.slice(0, -1).join(", ")} and ${required[required.length - 1] as string}`;
+  const requiredText =
+    required.length === 1
+      ? `${required[0]} is required`
+      : `${required.slice(0, -1).join(", ")} and ${required[required.length - 1] as string} are required`;
   for (const key of required) {
     if (!values.has(key)) {
-      throw specRefusal(flag, `${key} is missing (${requiredList} are required)`);
+      throw specRefusal(flag, `${key} is missing (${requiredText})`);
     }
   }
   return values;

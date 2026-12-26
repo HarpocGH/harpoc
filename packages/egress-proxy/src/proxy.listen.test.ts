@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { X509Certificate, randomBytes } from "node:crypto";
 import { promises as dnsPromises } from "node:dns";
 import {
   chmodSync,
@@ -18,11 +18,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MockInstance } from "vitest";
+import { createCa } from "@harpoc/cert-manager";
 import { prepareUnixSocketPath } from "@harpoc/core";
 import { ErrorCode, VaultError, maxUnixSocketPathBytes } from "@harpoc/shared";
+import type { ProxyCaOptions, ProxyClassicalOptions } from "./ca.js";
 import type { PassConnectSpec } from "./pass-connect.js";
 import { createEgressProxy } from "./proxy.js";
 import type { EgressProxy, ProxyEngine } from "./proxy.js";
+import { p256Ca } from "./__fixtures__/core-ca.js";
 import { SECRET_VALUE, TOKENS, engineDouble } from "./__fixtures__/engine-double.js";
 import type { EngineDouble } from "./__fixtures__/engine-double.js";
 import { onPlatform, stubPlatform } from "./__fixtures__/platform.js";
@@ -72,7 +75,7 @@ const RECORDED = {
 
 let double: EngineDouble;
 let proxy: EgressProxy;
-/** The proxies a row made with `withSpecs`. */
+/** The proxies a row made with `withSpecs` or `withCa`. */
 const specProxies: EgressProxy[] = [];
 
 beforeEach(() => {
@@ -90,6 +93,39 @@ function withSpecs(
   engine: ProxyEngine = double.engine,
 ): EgressProxy {
   const created = createEgressProxy({ engine, passConnect });
+  specProxies.push(created);
+  return created;
+}
+
+const CA_HOSTS = ["ca.example"];
+const PRIMARY = createCa({ permittedHosts: CA_HOSTS, validityDays: 30, algorithm: "ml-dsa-65" });
+const CLASSICAL = createCa({ permittedHosts: CA_HOSTS, validityDays: 29, algorithm: "p-384" });
+const CA_OPTIONS: ProxyCaOptions = {
+  certPem: PRIMARY.certPem,
+  keyPem: PRIMARY.keyPem,
+  hosts: CA_HOSTS,
+};
+const CLASSICAL_OPTIONS: ProxyClassicalOptions = {
+  agents: ["agent-b", "agent-c"],
+  chain: { certPem: CLASSICAL.certPem, keyPem: CLASSICAL.keyPem },
+  keyAlgorithm: "EC P-384",
+};
+
+const endOf = (certPem: string): Date => new Date(new X509Certificate(certPem).validTo);
+const PRIMARY_END = endOf(PRIMARY.certPem);
+
+/** A classical chain that ends at `end`. */
+function classicalEnding(end: Date): { certPem: string; keyPem: string } {
+  return createCa({
+    permittedHosts: CA_HOSTS,
+    validityDays: 60,
+    algorithm: "p-384",
+    latest: end,
+  });
+}
+
+function withCa(ca: ProxyCaOptions | undefined, classical?: ProxyClassicalOptions): EgressProxy {
+  const created = createEgressProxy({ engine: double.engine, ca, classical });
   specProxies.push(created);
   return created;
 }
@@ -745,6 +781,171 @@ describe("the TCP listener's start row and the blind-tunnel specs", () => {
       [{ transport: "proxy", tokenless: false, port, host: "127.0.0.1", passConnect: [RECORDED] }],
       [{ transport: "proxy", tokenless: true, consumer: "a", uid: 1001, port, host: "127.0.0.1" }],
     ]);
+  });
+});
+
+describe("the TCP listener's start row and the proxy's CAs", () => {
+  it.each<[string, ProxyCaOptions, ProxyClassicalOptions | undefined, object]>([
+    ["a primary CA alone", CA_OPTIONS, undefined, { algorithm: "ML-DSA-65" }],
+    [
+      "a primary CA on EC P-256",
+      { ...p256Ca(), hosts: CA_HOSTS },
+      undefined,
+      { algorithm: "EC P-256" },
+    ],
+    [
+      "both chains",
+      CA_OPTIONS,
+      CLASSICAL_OPTIONS,
+      {
+        algorithm: "ML-DSA-65",
+        classical: { algorithm: "EC P-384", agents: ["agent-b", "agent-c"] },
+      },
+    ],
+    [
+      "a classical CA that has expired",
+      CA_OPTIONS,
+      { agents: ["agent-b"], keyAlgorithm: "EC P-384" },
+      {
+        algorithm: "ML-DSA-65",
+        classical: { algorithm: "EC P-384", agents: ["agent-b"], expired: true },
+      },
+    ],
+  ])("the TCP start row carries `proxyCa`: %s", async (_case, ca, classical, proxyCa) => {
+    const { port } = await withCa(ca, classical).listenTcp(0, "127.0.0.1");
+
+    expect(double.auditServerStart.mock.calls).toStrictEqual([
+      [{ transport: "proxy", tokenless: false, port, host: "127.0.0.1", proxyCa }],
+    ]);
+  });
+
+  it("names the classical chain's algorithm by its own key where the option names another", async () => {
+    await withCa(CA_OPTIONS, { ...CLASSICAL_OPTIONS, keyAlgorithm: "ML-DSA-65" }).listenTcp(
+      0,
+      "127.0.0.1",
+    );
+
+    expect(double.auditServerStart.mock.calls[0]?.[0].proxyCa?.classical?.algorithm).toBe(
+      "EC P-384",
+    );
+  });
+
+  it("records the agents handed at the creation, whatever becomes of their caller's list", async () => {
+    const agents = ["agent-b"];
+    const created = withCa(CA_OPTIONS, { ...CLASSICAL_OPTIONS, agents });
+    agents.push("agent-c");
+    await created.listenTcp(0, "127.0.0.1");
+
+    expect(double.auditServerStart.mock.calls[0]?.[0].proxyCa?.classical?.agents).toEqual([
+      "agent-b",
+    ]);
+  });
+
+  it("a trusted uid's start row beside both chains is today's, with no proxyCa key (the platform stubbed to linux)", async () => {
+    const created = withCa(CA_OPTIONS, CLASSICAL_OPTIONS);
+    const { port } = await created.listenTcp(0, "127.0.0.1");
+
+    onPlatform("linux", () => created.trustPeerUid(1001, "a", ["api-key"]));
+
+    expect(double.auditServerStart.mock.calls[1]).toStrictEqual([
+      { transport: "proxy", tokenless: true, consumer: "a", uid: 1001, port, host: "127.0.0.1" },
+    ]);
+  });
+});
+
+describe("createEgressProxy and the classical chain it is handed", () => {
+  it.each<[string, ProxyCaOptions | undefined, ProxyClassicalOptions, string]>([
+    [
+      "classical without a CA",
+      undefined,
+      CLASSICAL_OPTIONS,
+      "Egress proxy: classical agents need a proxy CA, and none is given",
+    ],
+    [
+      "beside a primary that is no ML-DSA-65 CA",
+      { ...p256Ca(), hosts: CA_HOSTS },
+      CLASSICAL_OPTIONS,
+      "Egress proxy: a classical chain stands beside an ML-DSA-65 CA alone, not beside one on EC P-256",
+    ],
+    [
+      "an expired one beside a primary that is no ML-DSA-65 CA",
+      { ...p256Ca(), hosts: CA_HOSTS },
+      { agents: ["agent-b"], keyAlgorithm: "EC P-384" },
+      "Egress proxy: a classical chain stands beside an ML-DSA-65 CA alone, not beside one on EC P-256",
+    ],
+    [
+      "no agent",
+      CA_OPTIONS,
+      { ...CLASSICAL_OPTIONS, agents: [] },
+      "Egress proxy: the classical chain names no agent",
+    ],
+    [
+      "one agent twice",
+      CA_OPTIONS,
+      { ...CLASSICAL_OPTIONS, agents: ["agent-b", "agent-c", "agent-b"] },
+      'Egress proxy: agent "agent-b" is named twice for the classical chain',
+    ],
+    [
+      "a classical chain on EC P-256",
+      CA_OPTIONS,
+      { ...CLASSICAL_OPTIONS, chain: p256Ca() },
+      "Egress proxy: a classical chain is an EC P-384 CA's, not one's on EC P-256",
+    ],
+    [
+      "a classical chain on ML-DSA-65",
+      CA_OPTIONS,
+      { ...CLASSICAL_OPTIONS, chain: { certPem: PRIMARY.certPem, keyPem: PRIMARY.keyPem } },
+      "Egress proxy: a classical chain is an EC P-384 CA's, not one's on ML-DSA-65",
+    ],
+    [
+      "a classical chain that ends after its primary",
+      CA_OPTIONS,
+      { ...CLASSICAL_OPTIONS, chain: classicalEnding(new Date(PRIMARY_END.getTime() + 1_000)) },
+      "Egress proxy: the classical CA ends after the CA it stands beside",
+    ],
+  ])("refused `INVALID_INPUT` at creation: %s", async (_case, ca, classical, message) => {
+    const listen = vi.spyOn(Server.prototype, "listen");
+    try {
+      const err = await expectVaultError(
+        () => withCa(ca, classical).listenTcp(0, "127.0.0.1"),
+        ErrorCode.INVALID_INPUT,
+      );
+
+      expect(err.message).toBe(message);
+      expect(listen).toHaveBeenCalledTimes(0);
+      expect(double.auditServerStart).toHaveBeenCalledTimes(0);
+    } finally {
+      listen.mockRestore();
+    }
+  });
+
+  it("a classical chain that ends with its primary is taken", async () => {
+    const chain = classicalEnding(PRIMARY_END);
+    expect(endOf(chain.certPem)).toEqual(PRIMARY_END);
+
+    await withCa(CA_OPTIONS, { ...CLASSICAL_OPTIONS, chain }).listenTcp(0, "127.0.0.1");
+
+    expect(double.auditServerStart).toHaveBeenCalledTimes(1);
+  });
+
+  it("a classical chain whose key is another certificate's fails the creation with the signer's own error: nothing listens, no row", async () => {
+    const other = createCa({ permittedHosts: CA_HOSTS, validityDays: 1, algorithm: "p-384" });
+    const listen = vi.spyOn(Server.prototype, "listen");
+    try {
+      await expectVaultError(
+        () =>
+          withCa(CA_OPTIONS, {
+            ...CLASSICAL_OPTIONS,
+            chain: { certPem: CLASSICAL.certPem, keyPem: other.keyPem },
+          }).listenTcp(0, "127.0.0.1"),
+        ErrorCode.CERT_PRIVATE_KEY_MISMATCH,
+      );
+
+      expect(listen).toHaveBeenCalledTimes(0);
+      expect(double.auditServerStart).toHaveBeenCalledTimes(0);
+    } finally {
+      listen.mockRestore();
+    }
   });
 });
 

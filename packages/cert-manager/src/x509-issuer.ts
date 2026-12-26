@@ -1,14 +1,20 @@
 import {
   createHash,
   createPrivateKey,
-  createSign,
   generateKeyPairSync,
   randomBytes,
   X509Certificate,
 } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import { isIP } from "node:net";
-import { VaultError } from "@harpoc/shared";
+import {
+  derChildren,
+  keyAlgorithmLabel,
+  MAX_UNCONSTRAINED_CA_DAYS,
+  publicKeyDescriptorOf,
+  VaultError,
+} from "@harpoc/shared";
+import type { DerTlv } from "@harpoc/shared";
 import {
   derBitString,
   derBoolean,
@@ -23,16 +29,17 @@ import {
   derTime,
   derUtf8String,
 } from "./der.js";
+import { mlDsaKeyPair } from "./key-pair.js";
+import { signatureAlgorithmFor, signWith } from "./signature-algorithms.js";
 
 /*
  * Production X.509 issuance for the egress proxy's CONNECT mode: a two-tier CA
  * name-constrained to the allowlisted hosts (RFC 5280 4.2.1.10) -- a root whose
  * key is discarded once it has signed one intermediate, which signs the
- * per-host server leaves -- ECDSA P-256 keys and ecdsa-with-SHA256 signatures
- * (no algorithm parameters, RFC 5758 3.2). Both CA certificates carry the
- * constraints: Java's PKIX validator ignores a trust anchor's own
- * constraints and enforces an intermediate's. A permittedSubtrees entry
- * restricts only its own name form, so a host list without an IP literal
+ * per-host server leaves, each on a key of its issuer's type. Both CA
+ * certificates carry the constraints: Java's PKIX validator ignores a trust
+ * anchor's own constraints and enforces an intermediate's. A permittedSubtrees
+ * entry restricts only its own name form, so a host list without an IP literal
  * also excludes every IPv4 and IPv6 address, and one without a DNS name
  * excludes every DNS name through the zero-length dNSName -- otherwise a leaked
  * CA would still sign for any address (or any name) a client dials. An IP
@@ -43,7 +50,6 @@ import {
 
 const OID_COMMON_NAME = "2.5.4.3";
 const OID_ORGANIZATION_NAME = "2.5.4.10";
-const OID_ECDSA_WITH_SHA256 = "1.2.840.10045.4.3.2";
 const OID_SUBJECT_KEY_IDENTIFIER = "2.5.29.14";
 const OID_KEY_USAGE = "2.5.29.15";
 const OID_SUBJECT_ALT_NAME = "2.5.29.17";
@@ -70,15 +76,16 @@ const IPV6_GROUPS = 8;
 const LEAF_ORGANIZATION = "Harpoc Egress Proxy";
 const ENCODER = new TextEncoder();
 
-/** The fallback CA's lifetime cap (design decision 2: short-lived). */
-export const MAX_UNCONSTRAINED_CA_DAYS = 30;
-
 export interface CreateCaOptions {
   /** DNS names and IPv4/IPv6 literals; a DNS entry permits itself and every subdomain. */
   permittedHosts: readonly string[];
   /** The fallback CA: no nameConstraints extension, `permittedHosts` empty. */
   unconstrained?: boolean;
   validityDays: number;
+  /** Of the root, the intermediate and every leaf; `ml-dsa-65` by default. */
+  algorithm?: "ml-dsa-65" | "p-384";
+  /** The CA ends here where `validityDays` would end it later. */
+  latest?: Date;
   /** The intermediate's; defaults to `Harpoc Egress Proxy CA <the first 8 hex digits of its key identifier>`. */
   commonName?: string;
   now?: Date;
@@ -98,6 +105,8 @@ export interface CaSigner {
   readonly certPem: string;
   readonly notAfter: Date;
   readonly key: KeyObject;
+  /** The key's label (`EC P-256`, `EC P-384`, `ML-DSA-65`); its leaves' keys are of the same type. */
+  readonly keyAlgorithm: string;
   readonly issuerName: Uint8Array;
   readonly keyIdentifier: Uint8Array;
 }
@@ -120,6 +129,30 @@ export interface LeafCertificate {
   keyPem: string;
   notAfter: Date;
 }
+
+interface KeyPair {
+  privateKey: KeyObject;
+  publicKey: KeyObject;
+}
+
+const p256Pair = (): KeyPair => generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+const p384Pair = (): KeyPair => generateKeyPairSync("ec", { namedCurve: "secp384r1" });
+const mlDsa65Pair = (): KeyPair => mlDsaKeyPair(65);
+
+const KEY_PAIR_BY_CA_ALGORITHM: ReadonlyMap<
+  NonNullable<CreateCaOptions["algorithm"]>,
+  () => KeyPair
+> = new Map([
+  ["ml-dsa-65", mlDsa65Pair],
+  ["p-384", p384Pair],
+]);
+
+/** By the label of the CA's key; P-256 for the CAs made before `createCa` took an algorithm. */
+const LEAF_KEY_PAIR_BY_CA_KEY: ReadonlyMap<string, () => KeyPair> = new Map([
+  ["EC P-256", p256Pair],
+  ["EC P-384", p384Pair],
+  ["ML-DSA-65", mlDsa65Pair],
+]);
 
 type HostName = { kind: "dns"; value: string } | { kind: "ip"; value: string; bytes: Uint8Array };
 
@@ -146,13 +179,24 @@ export function createCa(options: CreateCaOptions): CaMaterial {
   ) {
     throw VaultError.invalidInput(`CA common name must be 1-${MAX_COMMON_NAME_LENGTH} characters`);
   }
+  const { algorithm = "ml-dsa-65", latest } = options;
+  const keyPair = KEY_PAIR_BY_CA_ALGORITHM.get(algorithm);
+  if (keyPair === undefined) {
+    const listed = [...KEY_PAIR_BY_CA_ALGORITHM.keys()].join(", ");
+    throw VaultError.invalidInput(`CA algorithm must be one of ${listed}`);
+  }
+  if (latest !== undefined && !(latest.getTime() > now.getTime())) {
+    throw VaultError.invalidInput("a CA's latest end must be a time after now");
+  }
   const constraints = unconstrained
     ? null
     : nameConstraints(dedupe(options.permittedHosts.map(parseHost)));
   const notBefore = new Date(now.getTime() - BACKDATE_MS);
-  const notAfter = new Date(now.getTime() + options.validityDays * DAY_MS);
+  const notAfter = new Date(
+    Math.min(now.getTime() + options.validityDays * DAY_MS, latest?.getTime() ?? Infinity),
+  );
 
-  const root = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const root = keyPair();
   const rootSpki = new Uint8Array(root.publicKey.export({ type: "spki", format: "der" }));
   const rootId = keyIdentifierOf(rootSpki);
   const rootName = nameOf(`Harpoc Egress Proxy Root ${shortId(rootId)}`);
@@ -166,7 +210,7 @@ export function createCa(options: CreateCaOptions): CaMaterial {
     key: root.privateKey,
   });
 
-  const intermediate = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const intermediate = keyPair();
   const spki = new Uint8Array(intermediate.publicKey.export({ type: "spki", format: "der" }));
   const keyIdentifier = keyIdentifierOf(spki);
   const certPem = signCertificate({
@@ -237,16 +281,26 @@ export function caSigner(material: { certPem: string; keyPem: string | Buffer })
     throw VaultError.certInvalid("CA private key PEM is not parseable");
   }
   if (!cert.ca) throw VaultError.certInvalid("certificate is not a CA");
-  if (key.asymmetricKeyType !== "ec") throw VaultError.certInvalid("CA key is not an EC key");
+  const { label: keyAlgorithm } = caKeyKind(key);
   if (!cert.checkPrivateKey(key)) throw VaultError.certPrivateKeyMismatch();
   const spki = new Uint8Array(cert.publicKey.export({ type: "spki", format: "der" }));
   return {
     certPem: cert.toString(),
     notAfter: new Date(cert.validTo),
     key,
+    keyAlgorithm,
     issuerName: subjectNameOf(new Uint8Array(cert.raw)),
     keyIdentifier: keyIdentifierOf(spki),
   };
+}
+
+function caKeyKind(key: KeyObject): { label: string; makePair: () => KeyPair } {
+  const label = keyAlgorithmLabel(publicKeyDescriptorOf(key));
+  const makePair = LEAF_KEY_PAIR_BY_CA_KEY.get(label);
+  if (makePair === undefined) {
+    throw VaultError.certInvalid("CA key is not an EC P-256, EC P-384 or ML-DSA-65 key");
+  }
+  return { label, makePair };
 }
 
 export function issueLeaf(ca: CaSigner, options: LeafOptions): LeafCertificate {
@@ -260,7 +314,7 @@ export function issueLeaf(ca: CaSigner, options: LeafOptions): LeafCertificate {
   const host = parseHost(options.host);
   const notAfter = new Date(Math.min(now.getTime() + options.validityMs, ca.notAfter.getTime()));
 
-  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const { privateKey, publicKey } = caKeyKind(ca.key).makePair();
   const spki = new Uint8Array(publicKey.export({ type: "spki", format: "der" }));
   const extensions = [
     extension(OID_BASIC_CONSTRAINTS, true, derSequence([])),
@@ -403,21 +457,24 @@ function signCertificate(fields: {
   extensions: Uint8Array[];
   key: KeyObject;
 }): string {
-  const algorithm = derSequence([derOid(OID_ECDSA_WITH_SHA256)]);
+  const algorithm = signatureAlgorithmFor(fields.key);
+  if (algorithm === undefined) {
+    throw VaultError.certInvalid("no signature algorithm is paired with the CA's key");
+  }
   const serial = randomBytes(SERIAL_BYTES);
   serial[0] = ((serial[0] ?? 0) & 0x7f) | 0x40;
   const tbs = derSequence([
     derContext(0, true, derInteger(2)),
     derIntegerFromBytes(serial),
-    algorithm,
+    algorithm.identifier,
     fields.issuerName,
     derSequence([derTime(fields.notBefore), derTime(fields.notAfter)]),
     fields.subjectName,
     fields.spki,
     derContext(3, true, derSequence(fields.extensions)),
   ]);
-  const signature = createSign("sha256").update(tbs).sign(fields.key);
-  const der = derSequence([tbs, algorithm, derBitString(new Uint8Array(signature))]);
+  const signature = signWith(fields.key, algorithm, tbs);
+  const der = derSequence([tbs, algorithm.identifier, derBitString(signature)]);
   const body = Buffer.from(der)
     .toString("base64")
     .replace(/(.{64})/g, "$1\n")
@@ -444,33 +501,10 @@ function subjectNameOf(certificate: Uint8Array): Uint8Array {
   return certificate.slice(subject.start, subject.end);
 }
 
-interface Tlv {
-  start: number;
-  contentStart: number;
-  end: number;
-}
-
-function tlvAt(der: Uint8Array, start: number): Tlv {
-  const first = der[start + 1] ?? 0;
-  if (first < 0x80) return { start, contentStart: start + 2, end: start + 2 + first };
-  const count = first & 0x7f;
-  let length = 0;
-  for (let i = 0; i < count; i += 1) length = length * 256 + (der[start + 2 + i] ?? 0);
-  const contentStart = start + 2 + count;
-  return { start, contentStart, end: contentStart + length };
-}
-
-function childrenOf(der: Uint8Array, start: number): Tlv[] {
-  const parent = tlvAt(der, start);
-  if (parent.end > der.length) throw VaultError.certInvalid("truncated DER");
-  const out: Tlv[] = [];
-  for (let offset = parent.contentStart; offset < parent.end;) {
-    const child = tlvAt(der, offset);
-    if (child.end > parent.end) throw VaultError.certInvalid("truncated DER");
-    out.push(child);
-    offset = child.end;
-  }
-  return out;
+function childrenOf(der: Uint8Array, start: number): DerTlv[] {
+  const children = derChildren(der, start);
+  if (children === undefined) throw VaultError.certInvalid("truncated DER");
+  return children;
 }
 
 function concatBytes(parts: Uint8Array[]): Uint8Array {

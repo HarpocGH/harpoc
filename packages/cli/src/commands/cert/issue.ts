@@ -1,4 +1,4 @@
-import type { Command } from "commander";
+import { Option, type Command } from "commander";
 import { CertManager } from "@harpoc/cert-manager";
 import { VaultError } from "@harpoc/shared";
 import { resolveVaultDir, loadUnlockedEngine } from "../../utils/vault-loader.js";
@@ -13,11 +13,15 @@ import {
 import { promptHidden } from "../../utils/prompt.js";
 import { resolveTokenCaller, TOKEN_OPTION_DESCRIPTION } from "../../utils/token-caller.js";
 import {
-  assertAlgorithmPairing,
-  parseAlgorithm,
-  parseBits,
-  parseCurve,
-  DEFAULT_KEY_ALGORITHM,
+  ACCOUNT_KEY_OPTION,
+  BITS_OPTION,
+  CURVE_OPTION,
+  ISSUABLE_ALGORITHM_OPTION,
+  issuableKeyChoice,
+  PARAMETER_SET_OPTION,
+  parseAccountKey,
+  warnAccountKey,
+  warnFlaggedKey,
 } from "./key-algorithm-options.js";
 
 interface CertIssueOptions {
@@ -29,6 +33,8 @@ interface CertIssueOptions {
   algorithm: string;
   bits?: string;
   curve?: string;
+  parameterSet?: string;
+  accountKey: string;
   autoRenew?: boolean;
   renewBeforeDays: string;
   project?: string;
@@ -58,9 +64,36 @@ function parseDomains(value: string): string[] {
  * on a non-TTY stdin before any ACME request, because a piped or
  * closed stdin would answer the prompt at once and burn a validation.
  */
-async function publishDnsRecord(domain: string, txtValue: string): Promise<void> {
+export async function publishDnsRecord(domain: string, txtValue: string): Promise<void> {
   console.error(`_acme-challenge.${domain} TXT ${txtValue}`);
   await promptHidden("Press Enter once the record is published and visible: ");
+}
+
+/** The checks of `--dns` that must come before the vault opens. */
+export function assertDnsOption(options: { dns?: boolean; httpPort?: string }): void {
+  if (options.dns !== true) return;
+  // dns-01 never starts the http-01 responder, so a port supplied
+  // alongside --dns would be dead configuration. Refused rather than
+  // silently dropped — the same rule `cert csr` applies to a --bits that
+  // doesn't pair with the resolved algorithm.
+  if (options.httpPort !== undefined) {
+    throw VaultError.invalidInput(
+      "--http-port only applies to the http-01 challenge; it has no effect with --dns.",
+    );
+  }
+  if (process.stdin.isTTY !== true) {
+    throw VaultError.invalidInput(
+      "--dns needs an interactive terminal: the dns-01 challenge waits for you to publish the TXT record, and a piped or closed stdin would answer that prompt at once and burn a validation against the CA's rate limit",
+    );
+  }
+}
+
+export function parseContactEmail(value: string): string {
+  const email = value.trim();
+  if (email === "") {
+    throw VaultError.invalidInput("--email requires a contact email address for the ACME account.");
+  }
+  return email;
 }
 
 export function registerCertIssueCommand(cert: Command): void {
@@ -72,9 +105,13 @@ export function registerCertIssueCommand(cert: Command): void {
     .option("--staging", "Use the Let's Encrypt staging directory")
     .option("--http-port <port>", "Port for the http-01 challenge responder (default: 80)")
     .option("--dns", "Solve dns-01 interactively instead of http-01")
-    .option("--algorithm <rsa|ec>", "Certificate key algorithm", DEFAULT_KEY_ALGORITHM)
-    .option("--bits <2048|4096>", "RSA key size (only with --algorithm rsa)")
-    .option("--curve <P-256|P-384>", "EC named curve (only with --algorithm ec)")
+    .option(...ISSUABLE_ALGORITHM_OPTION)
+    .option(...BITS_OPTION)
+    .option(...CURVE_OPTION)
+    // Taken so that a `cert csr` line typed for `cert issue` meets the refusal of ml-dsa below, not
+    // Commander's unknown option.
+    .addOption(new Option(...PARAMETER_SET_OPTION).hideHelp())
+    .option(...ACCOUNT_KEY_OPTION)
     .option(
       "--auto-renew",
       "Renew automatically under `harpoc server start --cert-renew`, inside the renew-before window",
@@ -91,26 +128,8 @@ export function registerCertIssueCommand(cert: Command): void {
         // typo must not cost a key-pair generation, an ACME account or a
         // rate-limited order.
         const domains = parseDomains(options.domains);
-        const email = options.email.trim();
-        if (email === "") {
-          throw VaultError.invalidInput(
-            "--email requires a contact email address for the ACME account.",
-          );
-        }
-        // dns-01 never starts the http-01 responder, so a port supplied
-        // alongside --dns would be dead configuration. Refused rather than
-        // silently dropped — the same rule `cert csr` applies to a --bits that
-        // doesn't pair with the resolved algorithm.
-        if (options.dns === true && options.httpPort !== undefined) {
-          throw VaultError.invalidInput(
-            "--http-port only applies to the http-01 challenge; it has no effect with --dns.",
-          );
-        }
-        if (options.dns === true && process.stdin.isTTY !== true) {
-          throw VaultError.invalidInput(
-            "--dns needs an interactive terminal: the dns-01 challenge waits for you to publish the TXT record, and a piped or closed stdin would answer that prompt at once and burn a validation against the CA's rate limit",
-          );
-        }
+        const email = parseContactEmail(options.email);
+        assertDnsOption(options);
         // The manager range-checks the port too; parsing here only turns a
         // non-numeric argument into a message naming the option.
         const httpPort =
@@ -123,10 +142,9 @@ export function registerCertIssueCommand(cert: Command): void {
           MIN_RENEW_BEFORE_DAYS,
           MAX_RENEW_BEFORE_DAYS,
         );
-        const algorithm = parseAlgorithm(options.algorithm);
-        const modulusLength = parseBits(options.bits);
-        const namedCurve = parseCurve(options.curve);
-        assertAlgorithmPairing(algorithm, modulusLength, namedCurve);
+        const key = issuableKeyChoice("cert issue", options);
+        const accountKey = parseAccountKey(options.accountKey);
+        warnFlaggedKey(key);
 
         const engine = await loadUnlockedEngine(vaultDir);
         try {
@@ -148,14 +166,16 @@ export function registerCertIssueCommand(cert: Command): void {
             staging: options.staging ?? false,
             httpPort,
             dns01: options.dns === true ? publishDnsRecord : undefined,
-            algorithm,
-            modulusLength,
-            namedCurve,
+            algorithm: key.algorithm,
+            modulusLength: key.modulusLength,
+            namedCurve: key.namedCurve,
+            accountKey,
             project: options.project,
             autoRenew: options.autoRenew ?? false,
             renewBeforeDays,
             caller: resolved?.caller,
           });
+          warnAccountKey(accountKey, issued.accountKeyAlgorithm);
 
           if (options.json) {
             printJson(issued);

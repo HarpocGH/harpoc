@@ -1,4 +1,5 @@
 import type { ErrorCode } from "./errors.js";
+import type { KeyClass } from "./key-class.js";
 
 // ---------------------------------------------------------------------------
 // Domain enums (as const objects — idiomatic with Zod, works with verbatimModuleSyntax)
@@ -766,6 +767,12 @@ export interface CertificateStatus {
   not_after: number | null;
   auto_renew: boolean;
   renewal_status: "ok" | "expiring_soon" | "expired" | "no_certificate";
+  /**
+   * The key's label and class, read at each call from the stored certificate or, on a pending
+   * record, from its request; `null` where that text does not parse.
+   */
+  key_algorithm: string | null;
+  key_class: KeyClass | null;
 }
 
 /** start_oauth_flow response. */

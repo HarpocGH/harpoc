@@ -13,9 +13,11 @@ export interface FlattenedJws {
   signature: string;
 }
 
-/* RFC 7638 §3.2: the thumbprint covers these members and nothing else — any
- * alg/kid/use the JWK also carries must be stripped before hashing. */
+/* RFC 7638 §3.2, and RFC 9964 §6 for AKP: the thumbprint covers these members
+ * and nothing else — whatever more the JWK carries (a kid, a use, the alg of an
+ * EC or RSA key) must be stripped before hashing. */
 const CANONICAL_JWK_MEMBERS = new Map<string, readonly string[]>([
+  ["AKP", ["alg", "kty", "pub"]],
   ["EC", ["crv", "kty", "x", "y"]],
   ["RSA", ["e", "kty", "n"]],
 ]);
@@ -28,9 +30,16 @@ const EC_ALGORITHMS = new Map<string, JwsAlgorithm>([
 
 const RSA_ALGORITHM: JwsAlgorithm = { alg: "RS256", hash: "sha256" };
 
+const AKP_ALGORITHMS = new Map<string, JwsAlgorithm>([
+  ["ML-DSA-44", { alg: "ML-DSA-44", hash: null }],
+]);
+
+const SIGNING_KEY_TYPES: ReadonlySet<string> = new Set(["ec", "rsa", "ml-dsa-44"]);
+
 interface JwsAlgorithm {
   alg: string;
-  hash: string;
+  /** `null` where the key signs the bytes themselves. */
+  hash: string | null;
 }
 
 export function signJws(options: JwsOptions): FlattenedJws {
@@ -46,9 +55,9 @@ export function signJws(options: JwsOptions): FlattenedJws {
   const payloadPart =
     options.payload === "" ? "" : base64url(serialize(options.payload, "payload"));
   const signingInput = Buffer.from(`${protectedPart}.${payloadPart}`, "ascii");
-  /* JWS carries an ECDSA signature as the raw r||s pair (RFC 7515 §3.4), not as
+  /* JWS carries an ECDSA signature as the raw r||s pair (RFC 7518 §3.4), not as
    * the DER SEQUENCE node emits by default — the opposite of the PKCS#10
-   * signature in ../csr-generator.ts, which must stay DER. */
+   * signature signWith makes in ../signature-algorithms.ts, which must stay DER. */
   const signature =
     key.asymmetricKeyType === "ec"
       ? sign(hash, signingInput, { key, dsaEncoding: "ieee-p1363" })
@@ -61,8 +70,7 @@ export function signJws(options: JwsOptions): FlattenedJws {
 }
 
 export function publicJwk(privateKeyPem: string): Record<string, string> {
-  const exported = createPublicKey(loadKey(privateKeyPem)).export({ format: "jwk" });
-  return canonicalJwk(exported as Record<string, unknown>);
+  return canonicalJwk(exportJwk(loadKey(privateKeyPem)));
 }
 
 export function jwkThumbprint(jwk: Record<string, string>): string {
@@ -94,18 +102,33 @@ function ownString(source: Record<string, unknown>, member: string): string | un
 }
 
 function keyAlgorithm(key: KeyObject): JwsAlgorithm {
-  if (key.asymmetricKeyType === "rsa") return RSA_ALGORITHM;
-  const curve = createPublicKey(key).export({ format: "jwk" }).crv;
-  const algorithm = EC_ALGORITHMS.get(curve ?? "");
+  const jwk = exportJwk(key);
+  const algorithm = jwkAlgorithm(jwk);
   if (!algorithm) {
-    throw VaultError.certAcmeFailed(`unsupported EC curve: ${curve ?? "(absent)"}`);
+    throw VaultError.certAcmeFailed(`unsupported EC curve: ${ownString(jwk, "crv") ?? "(absent)"}`);
   }
   return algorithm;
 }
 
-/** The JOSE `alg` of an EC curve, or undefined for one `signJws` cannot sign with — the one table. */
-export function jwsAlgForCurve(curve: string): string | undefined {
-  return EC_ALGORITHMS.get(curve)?.alg;
+function exportJwk(key: KeyObject): Record<string, unknown> {
+  try {
+    return createPublicKey(key).export({ format: "jwk" }) as Record<string, unknown>;
+  } catch {
+    throw VaultError.certAcmeFailed("unsupported EC curve: it has no JWK name");
+  }
+}
+
+function jwkAlgorithm(jwk: Record<string, unknown>): JwsAlgorithm | undefined {
+  const kty = ownString(jwk, "kty");
+  if (kty === "RSA") return RSA_ALGORITHM;
+  if (kty === "EC") return EC_ALGORITHMS.get(ownString(jwk, "crv") ?? "");
+  if (kty === "AKP") return AKP_ALGORITHMS.get(ownString(jwk, "alg") ?? "");
+  return undefined;
+}
+
+/** The JOSE `alg` of a public JWK, or undefined for one `signJws` cannot sign with — the one table. */
+export function jwsAlgOf(jwk: Record<string, string>): string | undefined {
+  return jwkAlgorithm(jwk)?.alg;
 }
 
 function loadKey(privateKeyPem: string): KeyObject {
@@ -115,8 +138,8 @@ function loadKey(privateKeyPem: string): KeyObject {
   } catch {
     throw VaultError.certAcmeFailed("private key PEM is not parseable");
   }
-  if (key.asymmetricKeyType !== "ec" && key.asymmetricKeyType !== "rsa") {
-    throw VaultError.certAcmeFailed(`unsupported key type: ${String(key.asymmetricKeyType)}`);
+  if (!SIGNING_KEY_TYPES.has(key.asymmetricKeyType ?? "")) {
+    throw VaultError.certAcmeFailed(`unsupported key type: ${key.asymmetricKeyType ?? "other"}`);
   }
   return key;
 }

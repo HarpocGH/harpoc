@@ -317,6 +317,74 @@ describe("auditServerStart with the egress proxy's blind-tunnel specs", () => {
   });
 });
 
+describe("auditServerStart with the egress proxy's CAs", () => {
+  const LISTENER = {
+    transport: "proxy",
+    tokenless: false,
+    port: 8080,
+    host: "127.0.0.1",
+  } as const;
+  const DETAIL = {
+    transport: "proxy",
+    tokenless: false,
+    tty_prompt: false,
+    port: 8080,
+    host: "127.0.0.1",
+  };
+
+  it.each([
+    ["the primary CA alone", { algorithm: "ML-DSA-65" }, { key_algorithm: "ML-DSA-65" }],
+    [
+      "a classical CA beside it and its agents",
+      {
+        algorithm: "ML-DSA-65",
+        classical: { algorithm: "EC P-384", agents: ["ci-bot", "deploy-bot"] },
+      },
+      {
+        key_algorithm: "ML-DSA-65",
+        classical: { key_algorithm: "EC P-384", agents: ["ci-bot", "deploy-bot"] },
+      },
+    ],
+    [
+      "a classical CA that has expired",
+      {
+        algorithm: "ML-DSA-65",
+        classical: { algorithm: "EC P-384", agents: ["ci-bot"], expired: true as const },
+      },
+      {
+        key_algorithm: "ML-DSA-65",
+        classical: { key_algorithm: "EC P-384", agents: ["ci-bot"], expired: true },
+      },
+    ],
+  ])("a TCP listener's start with proxyCa writes proxy_ca: %s", (_case, proxyCa, proxy_ca) => {
+    engine.auditServerStart({ ...LISTENER, proxyCa });
+
+    const [row] = engine.queryAudit({ eventType: AuditEventType.SERVER_START });
+    expect(row?.detail).toEqual({ ...DETAIL, proxy_ca });
+  });
+
+  it("a proxyCa handed with a key beyond those it names is written without it", () => {
+    const classical = { algorithm: "EC P-384", agents: ["ci-bot"], keyPem: "handed" };
+    const proxyCa = { algorithm: "ML-DSA-65", certPem: "handed", classical };
+
+    engine.auditServerStart({ ...LISTENER, proxyCa });
+
+    const [row] = engine.queryAudit({ eventType: AuditEventType.SERVER_START });
+    expect(row?.detail?.proxy_ca).toEqual({
+      key_algorithm: "ML-DSA-65",
+      classical: { key_algorithm: "EC P-384", agents: ["ci-bot"] },
+    });
+  });
+
+  it("a TCP listener's start without the option writes no proxy_ca", () => {
+    engine.auditServerStart(LISTENER);
+
+    const [row] = engine.queryAudit({ eventType: AuditEventType.SERVER_START });
+    expect("proxy_ca" in (row?.detail as object)).toBe(false);
+    expect(row?.detail).toEqual(DETAIL);
+  });
+});
+
 describe("auditServerStop", () => {
   it("writes an unattributed server.stop row after the start, chain intact", () => {
     engine.auditServerStart({

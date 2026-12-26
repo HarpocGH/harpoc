@@ -236,7 +236,15 @@ describe("trustPeerUid", () => {
     trust();
 
     expect(double.auditServerStart.mock.calls).toEqual([
-      [{ transport: "proxy", tokenless: false, port, host: "127.0.0.1" }],
+      [
+        {
+          transport: "proxy",
+          tokenless: false,
+          port,
+          host: "127.0.0.1",
+          proxyCa: { algorithm: "ML-DSA-65" },
+        },
+      ],
       [
         {
           transport: "proxy",

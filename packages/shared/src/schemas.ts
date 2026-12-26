@@ -3,6 +3,11 @@ import { z } from "zod";
 import {
   AGENT_DESCRIPTION_MAX_LENGTH,
   AGENT_OWNER_MAX_LENGTH,
+  CERT_EC_CURVES,
+  CERT_KEY_ALGORITHMS,
+  CERT_ML_DSA_SETS,
+  CERT_RSA_BITS,
+  DEFAULT_CERT_KEY,
   DEFAULT_DOCKER_TIMEOUT_MS,
   DEFAULT_IMAP_MAILBOX,
   DEFAULT_SMTP_SECURITY,
@@ -1878,13 +1883,14 @@ export const generateCsrRequestSchema = z
     name: namePattern,
     subject: z.string().min(1),
     sans: z.array(z.string().min(1)).optional(),
-    algorithm: z.enum(["rsa", "ec"]).optional(),
-    bits: z.union([z.literal(2048), z.literal(4096)]).optional(),
-    curve: z.enum(["P-256", "P-384"]).optional(),
+    algorithm: z.enum(CERT_KEY_ALGORITHMS).optional(),
+    bits: z.literal(CERT_RSA_BITS).optional(),
+    curve: z.enum(CERT_EC_CURVES).optional(),
+    parameter_set: z.literal(CERT_ML_DSA_SETS).optional(),
     project: namePattern.optional(),
   })
   .superRefine((data, ctx) => {
-    const algorithm = data.algorithm ?? "ec"; // the CLI's default: EC P-256
+    const algorithm = data.algorithm ?? DEFAULT_CERT_KEY.algorithm;
     if (data.bits !== undefined && algorithm !== "rsa") {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -1897,6 +1903,13 @@ export const generateCsrRequestSchema = z
         code: z.ZodIssueCode.custom,
         message: 'curve applies only to algorithm "ec"',
         path: ["curve"],
+      });
+    }
+    if (data.parameter_set !== undefined && algorithm !== "ml-dsa") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'parameter_set applies only to algorithm "ml-dsa"',
+        path: ["parameter_set"],
       });
     }
   });

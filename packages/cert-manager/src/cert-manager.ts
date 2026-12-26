@@ -1,9 +1,15 @@
-import { VaultError } from "@harpoc/shared";
+import { createPrivateKey } from "node:crypto";
+import {
+  keyAlgorithmLabel,
+  publicKeyDescriptorOf,
+  requestPemBody,
+  VaultError,
+} from "@harpoc/shared";
 /* CallerContext lives in @harpoc/shared; @harpoc/core neither defines nor
  * re-exports it, and the engine imports it from there too. */
 import type { CallerContext, CertificateStatus } from "@harpoc/shared";
 import type { VaultEngine } from "@harpoc/core";
-import { AcmeClient } from "./acme/acme-client.js";
+import { AcmeClient, AcmeProblemError } from "./acme/acme-client.js";
 import type { AcmeAuthorization, AcmeChallenge } from "./acme/acme-client.js";
 import { acmeOrderStatusWord } from "./acme/acme-words.js";
 import { dns01TxtValue, Http01Solver } from "./acme/challenge-solver.js";
@@ -15,7 +21,9 @@ import {
 } from "./acme/directory.js";
 import { buildCsr } from "./csr-generator.js";
 import { generateCertKeyPair } from "./key-pair.js";
+import type { KeyPairOptions } from "./key-pair.js";
 import { parseCertificate, splitChain } from "./pem-parser.js";
+import type { ParsedCertificate } from "./pem-parser.js";
 
 const MAX_COMMON_NAME_CHARS = 64; // X.520 ub-common-name
 const DEFAULT_HTTP_PORT = 80;
@@ -26,6 +34,21 @@ const AUTHORIZATION_VALID = "valid";
 const WILDCARD_PREFIX = "*.";
 const BASE64_BODY = /^[A-Za-z0-9+/]+={0,2}$/;
 const PEM_ARMOR = /-----(?:BEGIN|END)[^-]*-----/g;
+
+const ACCOUNT_KEYS: Readonly<Record<AccountKeyChoice, KeyPairOptions>> = {
+  "p-384": { algorithm: "ec", namedCurve: "P-384" },
+  "ml-dsa-44": { algorithm: "ml-dsa", parameterSet: 44 },
+};
+
+/** What a CA answers to the key of a new account that it does not take (RFC 8555 § 6.2). */
+const ACCOUNT_KEY_REFUSALS: ReadonlySet<string> = new Set([
+  "urn:ietf:params:acme:error:badPublicKey",
+  "urn:ietf:params:acme:error:badSignatureAlgorithm",
+]);
+
+const ML_DSA_ACCOUNT_KEY = " — the account key was ML-DSA-44; the default is EC P-384";
+const P384_AFTER_ML_DSA =
+  " — the CA refused the ML-DSA-44 account key first; this is its answer to the EC P-384 one";
 
 /** The only directories an account URL alone identifies. */
 const DIRECTORY_BY_ACCOUNT_ORIGIN = new Map<string, string>([
@@ -73,14 +96,15 @@ export interface ImportCertificateInput {
 export interface GenerateCsrInput {
   commonName: string;
   sans?: string[];
-  algorithm?: "rsa" | "ec";
-  /** RSA key size; ignored when `algorithm` is `ec`. */
-  modulusLength?: 2048 | 4096;
-  /** EC named curve; ignored when `algorithm` is `rsa`. */
-  namedCurve?: "P-256" | "P-384";
+  algorithm?: KeyPairOptions["algorithm"];
+  modulusLength?: KeyPairOptions["modulusLength"];
+  namedCurve?: KeyPairOptions["namedCurve"];
+  parameterSet?: KeyPairOptions["parameterSet"];
   project?: string;
   caller?: CallerContext;
 }
+
+export type AccountKeyChoice = "p-384" | "ml-dsa-44";
 
 export interface IssueOptions {
   domains: string[];
@@ -93,10 +117,13 @@ export interface IssueOptions {
   autoRenew?: boolean;
   renewBeforeDays?: number;
   algorithm?: "rsa" | "ec";
-  /** RSA modulus length for the certificate key; only meaningful with algorithm "rsa". Default 2048. */
-  modulusLength?: 2048 | 4096;
-  /** EC named curve for the certificate key; only meaningful with algorithm "ec". Default "P-256". */
-  namedCurve?: "P-256" | "P-384";
+  modulusLength?: KeyPairOptions["modulusLength"];
+  namedCurve?: KeyPairOptions["namedCurve"];
+  /**
+   * Default `p-384`, which the account also gets where the CA answers that it does not take an
+   * `ml-dsa-44` key; any other refusal of that key fails the issuance.
+   */
+  accountKey?: AccountKeyChoice;
   caller?: CallerContext;
 }
 
@@ -116,6 +143,18 @@ export interface RenewOptions {
   handle?: string;
 }
 
+/** What an issuance on a new account takes, whichever record it ends in. */
+type NewAccountOptions = Pick<
+  IssueOptions,
+  "email" | "httpPort" | "dns01" | "algorithm" | "modulusLength" | "namedCurve" | "accountKey"
+>;
+
+export type RekeyOptions = RenewOptions &
+  Pick<IssueOptions, "dns01" | "algorithm" | "modulusLength" | "namedCurve" | "accountKey"> & {
+    /** The new account's contact; the stored account keeps none. */
+    email: string;
+  };
+
 export interface CertificateRef {
   handle: string;
   secretId: string;
@@ -127,6 +166,23 @@ export interface GeneratedCsr extends CertificateRef {
 
 export interface IssuedCertificate extends CertificateRef {
   status: CertificateStatus;
+  /** The label of the key the account has, `EC P-384` where the CA refused an ML-DSA-44 one. */
+  accountKeyAlgorithm: string;
+}
+
+export type RekeyedCertificate = Pick<IssuedCertificate, "status" | "accountKeyAlgorithm">;
+
+interface NewIssuance {
+  privateKeyPem: string;
+  csrPem: string;
+  certificatePem: string;
+  chainPem: string | undefined;
+  acmeAccountJson: string;
+  accountKeyAlgorithm: string;
+}
+
+interface TokenChallenge extends AcmeChallenge {
+  token: string;
 }
 
 export class CertManager {
@@ -173,9 +229,10 @@ export class CertManager {
     assertSans(input.sans ?? []);
 
     const { privateKeyPem } = generateCertKeyPair({
-      algorithm: input.algorithm ?? "rsa",
+      algorithm: input.algorithm,
       modulusLength: input.modulusLength,
       namedCurve: input.namedCurve,
+      parameterSet: input.parameterSet,
     });
     const { pem } = buildCsr({ privateKeyPem, commonName: input.commonName, sans: input.sans });
     const { handle, secretId } = await this.engine.importCertificate(
@@ -214,59 +271,23 @@ export class CertManager {
     }
     assertCommonName(commonName);
     assertSans(options.domains);
-    if (options.email.trim() === "") {
-      throw VaultError.certAcmeFailed("an ACME account needs a contact email");
-    }
-    assertHttpPort(options.httpPort);
+    assertNewAccountOptions(options);
 
-    const { privateKeyPem } = generateCertKeyPair({
-      algorithm: options.algorithm ?? "rsa",
-      modulusLength: options.modulusLength,
-      namedCurve: options.namedCurve,
-    });
-    const csr = buildCsr({ privateKeyPem, commonName, sans: options.domains });
-    // The account key is the manager's own protocol material and stays a fresh
-    // P-256 key regardless of what the subscriber certificate was asked for.
-    const accountKeyPem = generateCertKeyPair({ algorithm: "ec" }).privateKeyPem;
-
-    const client = new AcmeClient({
-      directoryUrl:
-        this.directoryUrl ??
+    const { privateKeyPem, accountKeyAlgorithm, ...issued } = await this.issueOnNewAccount(
+      this.directoryUrl ??
         (options.staging === true ? LETS_ENCRYPT_STAGING : LETS_ENCRYPT_PRODUCTION),
-      accountKeyPem,
-      fetchImpl: this.fetchImpl,
-    });
-    const accountUrl = await client.ensureAccount(options.email);
-
-    const order = await client.newOrder(options.domains);
-    for (const authorizationUrl of order.authorizationUrls) {
-      const authorization = askedAuthorization(
-        await client.getAuthorization(authorizationUrl),
-        options.domains,
-      );
-      if (authorization.status === AUTHORIZATION_VALID) continue;
-      if (options.dns01 === undefined) {
-        await solveHttp01(client, challengeOfType(authorization, HTTP_01), options.httpPort);
-      } else {
-        const challenge = challengeOfType(authorization, DNS_01);
-        const txtValue = dns01TxtValue(client.keyAuthorization(challenge.token));
-        await options.dns01(authorization.domain, txtValue);
-        await client.respondChallenge(challenge.url);
-      }
-    }
-
-    const { leaf, chain } = splitChain(await finalizeAndDownload(client, order, csr.der));
+      commonName,
+      options.domains,
+      options,
+    );
     const { handle, secretId } = await this.engine.importCertificate(
       name,
       privateKeyPem,
       {
-        certificatePem: leaf,
-        chainPem: chain ?? undefined,
-        csrPem: csr.pem,
+        ...issued,
         autoRenew: options.autoRenew,
         renewBeforeDays: options.renewBeforeDays,
         acmeIssued: true,
-        acmeAccountJson: JSON.stringify({ privateKeyPem: accountKeyPem, accountUrl }),
       },
       options.project,
       options.caller,
@@ -276,7 +297,12 @@ export class CertManager {
     // getCertificateStatus is a policy *gate*, not attribution, and gating the
     // issuer out of the status of the certificate it just created would be a
     // behaviour change, not the attribution fix.
-    return { handle, secretId, status: this.engine.getCertificateStatus(secretId) };
+    return {
+      handle,
+      secretId,
+      status: this.engine.getCertificateStatus(secretId),
+      accountKeyAlgorithm,
+    };
   }
 
   /**
@@ -295,21 +321,11 @@ export class CertManager {
     const caller = options?.caller;
     const handle = options?.handle;
 
-    const stored = await this.engine.getAcmeAccount(secretId, caller, handle);
-    if (stored === null) {
-      throw VaultError.certAcmeFailed("no ACME account for this certificate");
-    }
-    const account = parseAcmeAccount(stored);
+    const account = await this.storedAccount(secretId, caller, handle);
 
     const material = this.engine.getCertificatePem(secretId, caller, handle);
     if (material.csrPem === null) throw VaultError.certCsrFailed("no stored CSR");
-    if (material.certificatePem === null) {
-      throw VaultError.certInvalid("no stored certificate to renew");
-    }
-    const domains = parseCertificate(material.certificatePem).sans;
-    if (domains.length === 0) {
-      throw VaultError.certInvalid("stored certificate carries no subject alternative name");
-    }
+    const domains = certificateToRenew(material.certificatePem).sans;
     const csrDer = pemToDer(material.csrPem);
 
     const client = new AcmeClient({
@@ -326,10 +342,11 @@ export class CertManager {
         domains,
       );
       if (authorization.status === AUTHORIZATION_VALID) continue;
-      const challenge = authorization.challenges.find((entry) => entry.type === HTTP_01);
-      if (challenge === undefined) {
-        throw VaultError.certAcmeFailed("dns-01 renewal requires interactive issuance");
-      }
+      const challenge = challengeOfType(
+        authorization,
+        HTTP_01,
+        "dns-01 renewal requires interactive issuance",
+      );
       await solveHttp01(client, challenge, options?.httpPort);
     }
 
@@ -345,14 +362,144 @@ export class CertManager {
     return this.engine.getCertificateStatus(secretId, caller, handle);
   }
 
+  /**
+   * Renew an ACME-issued certificate on a new key: a new request for the names
+   * the stored certificate holds and a new account at the stored account's CA,
+   * the four replaced in the engine's one transaction. The new account holds no
+   * authorization, so every name is validated again, over http-01 or, with
+   * `dns01`, over dns-01. Never the scheduler's: it needs a contact address and
+   * the operator's word.
+   *
+   * The certificate and the account it replaces stay valid at the CA, which is
+   * told of neither.
+   */
+  async rekeyCertificate(secretId: string, options: RekeyOptions): Promise<RekeyedCertificate> {
+    assertNewAccountOptions(options);
+    const { caller, handle } = options;
+
+    const { accountUrl } = await this.storedAccount(secretId, caller, handle);
+    const { certificatePem: replaced } = this.engine.getCertificatePem(secretId, caller, handle);
+    const { subject, sans } = certificateToRenew(replaced);
+    const commonName = commonNameAmong(sans, subject);
+    assertCommonName(commonName);
+
+    const { privateKeyPem, csrPem, acmeAccountJson, ...issued } = await this.issueOnNewAccount(
+      this.directoryUrl ?? directoryForAccount(accountUrl),
+      commonName,
+      sans,
+      options,
+    );
+    await this.engine.updateCertificate(
+      secretId,
+      issued.certificatePem,
+      issued.chainPem,
+      { renewed: true, handle, rekey: { privateKeyPem, csrPem, acmeAccountJson } },
+      caller,
+    );
+
+    return {
+      status: this.engine.getCertificateStatus(secretId, caller, handle),
+      accountKeyAlgorithm: issued.accountKeyAlgorithm,
+    };
+  }
+
   getCertificateInfo(secretId: string, caller?: CallerContext): CertificateStatus {
     return this.engine.getCertificateStatus(secretId, caller);
+  }
+
+  private async storedAccount(
+    secretId: string,
+    caller: CallerContext | undefined,
+    handle: string | undefined,
+  ): Promise<{ privateKeyPem: string; accountUrl: string }> {
+    const stored = await this.engine.getAcmeAccount(secretId, caller, handle);
+    if (stored === null) {
+      throw VaultError.certAcmeFailed("no ACME account for this certificate");
+    }
+    return parseAcmeAccount(stored);
+  }
+
+  private async issueOnNewAccount(
+    directoryUrl: string,
+    commonName: string,
+    domains: string[],
+    options: NewAccountOptions,
+  ): Promise<NewIssuance> {
+    const { privateKeyPem } = generateCertKeyPair({
+      algorithm: options.algorithm,
+      modulusLength: options.modulusLength,
+      namedCurve: options.namedCurve,
+    });
+    const csr = buildCsr({ privateKeyPem, commonName, sans: domains });
+    const { client, accountKeyPem, accountUrl } = await this.registeredClient(
+      directoryUrl,
+      options.email,
+      options.accountKey ?? "p-384",
+    );
+
+    const order = await client.newOrder(domains);
+    for (const authorizationUrl of order.authorizationUrls) {
+      const authorization = askedAuthorization(
+        await client.getAuthorization(authorizationUrl),
+        domains,
+      );
+      if (authorization.status === AUTHORIZATION_VALID) continue;
+      if (options.dns01 === undefined) {
+        await solveHttp01(client, challengeOfType(authorization, HTTP_01), options.httpPort);
+      } else {
+        const challenge = challengeOfType(authorization, DNS_01);
+        const txtValue = dns01TxtValue(client.keyAuthorization(challenge.token));
+        await options.dns01(authorization.domain, txtValue);
+        await client.respondChallenge(challenge.url);
+      }
+    }
+
+    const { leaf, chain } = splitChain(await finalizeAndDownload(client, order, csr.der));
+    return {
+      privateKeyPem,
+      csrPem: csr.pem,
+      certificatePem: leaf,
+      chainPem: chain ?? undefined,
+      acmeAccountJson: JSON.stringify({ privateKeyPem: accountKeyPem, accountUrl }),
+      accountKeyAlgorithm: keyAlgorithmLabel(
+        publicKeyDescriptorOf(createPrivateKey(accountKeyPem)),
+      ),
+    };
+  }
+
+  private async registeredClient(
+    directoryUrl: string,
+    email: string,
+    choice: AccountKeyChoice,
+  ): Promise<{ client: AcmeClient; accountKeyPem: string; accountUrl: string }> {
+    const asked = this.accountClient(directoryUrl, choice);
+    try {
+      return { ...asked, accountUrl: await asked.client.ensureAccount(email) };
+    } catch (err) {
+      if (choice === "p-384" || !(err instanceof AcmeProblemError)) throw err;
+      if (!ACCOUNT_KEY_REFUSALS.has(err.problem)) throw withNote(err, ML_DSA_ACCOUNT_KEY);
+    }
+    const fallback = this.accountClient(directoryUrl, "p-384");
+    try {
+      return { ...fallback, accountUrl: await fallback.client.ensureAccount(email) };
+    } catch (err) {
+      throw err instanceof AcmeProblemError ? withNote(err, P384_AFTER_ML_DSA) : err;
+    }
+  }
+
+  private accountClient(
+    directoryUrl: string,
+    choice: AccountKeyChoice,
+  ): { client: AcmeClient; accountKeyPem: string } {
+    const accountKeyPem = generateCertKeyPair(ACCOUNT_KEYS[choice]).privateKeyPem;
+    const client = new AcmeClient({ directoryUrl, accountKeyPem, fetchImpl: this.fetchImpl });
+    return { client, accountKeyPem };
   }
 }
 
 async function solveHttp01(
   client: AcmeClient,
-  challenge: AcmeChallenge,
+  challenge: TokenChallenge,
   httpPort: number | undefined,
 ): Promise<void> {
   const solver = new Http01Solver();
@@ -410,12 +557,18 @@ function asciiLowerCase(value: string): string {
   return value.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 }
 
-function challengeOfType(authorization: AcmeAuthorization, type: string): AcmeChallenge {
+function challengeOfType(
+  authorization: AcmeAuthorization,
+  type: string,
+  noneOffered = `${authorization.domain} offers no ${type} challenge`,
+): TokenChallenge {
   const challenge = authorization.challenges.find((entry) => entry.type === type);
-  if (challenge === undefined) {
-    throw VaultError.certAcmeFailed(`${authorization.domain} offers no ${type} challenge`);
+  if (challenge === undefined) throw VaultError.certAcmeFailed(noneOffered);
+  const { token } = challenge;
+  if (token === undefined || token === "") {
+    throw VaultError.certAcmeFailed("challenge response is missing the token member");
   }
-  return challenge;
+  return { ...challenge, token };
 }
 
 function assertCommonName(commonName: string): void {
@@ -438,6 +591,49 @@ function assertHttpPort(httpPort: number | undefined): void {
   if (httpPort === undefined) return;
   if (!Number.isInteger(httpPort) || httpPort < 1 || httpPort > MAX_PORT) {
     throw VaultError.certAcmeFailed(`http-01 port must be an integer between 1 and ${MAX_PORT}`);
+  }
+}
+
+function assertNewAccountOptions(options: NewAccountOptions): void {
+  if (options.email.trim() === "") {
+    throw VaultError.certAcmeFailed("an ACME account needs a contact email");
+  }
+  assertHttpPort(options.httpPort);
+  if (options.accountKey !== undefined) assertAccountKey(options.accountKey);
+}
+
+function certificateToRenew(certificatePem: string | null): ParsedCertificate {
+  if (certificatePem === null) throw VaultError.certInvalid("no stored certificate to renew");
+  const certificate = parseCertificate(certificatePem);
+  if (certificate.sans.length === 0) {
+    throw VaultError.certInvalid("stored certificate carries no subject alternative name");
+  }
+  return certificate;
+}
+
+/**
+ * The subject's own common name, which a CA may list behind other names; a
+ * certificate without one gets the first name that fits. RFC 8555 § 7.4 has
+ * the request hold no name the order lacks.
+ */
+function commonNameAmong(names: string[], subject: string): string {
+  const attributes = subject.split("\n");
+  return (
+    names.find((name) => attributes.includes(`CN=${name}`)) ??
+    names.find((name) => name.length <= MAX_COMMON_NAME_CHARS) ??
+    (names[0] as string)
+  );
+}
+
+function withNote(refusal: AcmeProblemError, note: string): AcmeProblemError {
+  return new AcmeProblemError(refusal.problem, refusal.problemStatus, note);
+}
+
+function assertAccountKey(choice: unknown): void {
+  if (typeof choice !== "string" || !Object.hasOwn(ACCOUNT_KEYS, choice)) {
+    throw VaultError.certAcmeFailed(
+      `accountKey must be one of ${Object.keys(ACCOUNT_KEYS).join(", ")}`,
+    );
   }
 }
 
@@ -483,8 +679,14 @@ function directoryForAccount(accountUrl: string): string {
   return directory;
 }
 
+/**
+ * A text without a request's block, or whose first one is empty, is read whole, its armor left
+ * out: an embedder could store one before an import judged the request, and its renewal is not
+ * refused for it.
+ */
 function pemToDer(pem: string): Uint8Array {
-  const body = pem.replace(PEM_ARMOR, "").replace(/\s+/g, "");
+  const base64 = (text: string): string => text.replace(/\s+/g, "");
+  const body = base64(requestPemBody(pem) ?? "") || base64(pem.replace(PEM_ARMOR, ""));
   if (body === "" || !BASE64_BODY.test(body)) {
     throw VaultError.certCsrFailed("the stored CSR is not valid PEM");
   }

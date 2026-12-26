@@ -13,6 +13,7 @@ import {
   RATE_LIMIT_PROXY_REFUSALS,
   RATE_LIMIT_PROXY_REFUSAL_WINDOW_MS,
   RateLimiter,
+  TokenPrincipalType,
   VaultError,
   checkTokenScope,
   errnoOf,
@@ -25,8 +26,8 @@ import type { CallerContext, ScopeRefusalReason } from "@harpoc/shared";
 import type { Agent } from "undici";
 import { createAdmission } from "./admission.js";
 import type { Authenticated } from "./admission.js";
-import { createLeafCache } from "./ca.js";
-import type { LeafCache, ProxyCaOptions } from "./ca.js";
+import { assertClassicalAgents, assertClassicalPrimary, createLeafCache } from "./ca.js";
+import type { LeafCache, ProxyCaOptions, ProxyClassicalOptions } from "./ca.js";
 import {
   connectReply,
   createTunnelHost,
@@ -55,6 +56,7 @@ import type { PlaceholderMatch } from "./placeholder.js";
 import { OWN_OPERATION, checkTarget, isOwnRequestLine, parseOwnRequest } from "./proxy-own.js";
 import {
   BUDGET_EXCEEDED,
+  PLAIN_HTTP_MODE,
   agentPrincipal,
   budgetExceeded,
   internalProxyError,
@@ -134,6 +136,18 @@ export interface EgressProxyOptions {
   /** The CA a CONNECT tunnel's TLS is terminated with (`secret://harpoc-ca`); without one, and without `passConnect`, CONNECT answers 501. */
   ca?: ProxyCaOptions;
   /**
+   * The agents whose tunnels present a classical chain in `ca`'s place, on
+   * node's own TLS settings; every other principal's present `ca`'s, held to
+   * TLS 1.3 and the hybrid groups where that CA's key is post-quantum. Without
+   * a `ca`, beside one that is no ML-DSA-65 CA, with a chain that is no EC
+   * P-384 CA's or ends after `ca`, with no agent and with one agent named
+   * twice the creation is refused `INVALID_INPUT`; a chain the signer does
+   * not take refuses it with the signer's own error.
+   */
+  classical?: ProxyClassicalOptions;
+  /** An agent's first TLS handshake on `ca`'s chain that failed after the client's first byte behind its CONNECT, whichever side ended it: once an agent for this proxy, with the agent's name and the label of the CA's key alone. Never a client whose first bytes there the TLS layer answers with `ERR_SSL_HTTP_REQUEST`, `ERR_SSL_HTTPS_PROXY_REQUEST` or `ERR_SSL_WRONG_VERSION_NUMBER` (an HTTP request, a proxy request, a record of no TLS version), though one that left before its bytes drew a code is told; never a handshake that completed, though the client rejects the certificate after it; never an agent's of `classical`, nor a `tool`'s or a `user`'s, which cannot be named there. A hook that throws, or returns a promise that rejects, changes no answer. */
+  onHandshakeFailed?: (info: { agent: string; keyAlgorithm: string }) => void;
+  /**
    * One spec per agent: the hosts outside the CA's names its agent's CONNECT
    * may reach, as blind TCP tunnels — recorded, bounded by the spec's
    * `tunnels` and `rate`, refused where a secret the caller may use through
@@ -166,8 +180,7 @@ export interface EgressProxy {
   close(): Promise<void>;
 }
 
-const NO_CA_MESSAGE =
-  "CONNECT is not enabled: no proxy CA is enrolled (harpoc proxy ca init, then restart server start --proxy); the plain-HTTP rewrite mode answers http://<proxy>/<host>/<path> and absolute http:// URIs";
+const NO_CA_MESSAGE = `CONNECT is not enabled: no proxy CA is enrolled (harpoc proxy ca init, then restart server start --proxy); ${PLAIN_HTTP_MODE}`;
 
 const BUDGET_OPERATION = "proxy refusal budget";
 const PASS_LIMITED = "Rate limit exceeded for traffic without a secret";
@@ -324,7 +337,7 @@ function closeServer(server: Server): Promise<void> {
 }
 
 export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
-  const { engine, onError, onServed, onListenerError } = options;
+  const { engine, onError, onServed, onListenerError, onHandshakeFailed } = options;
   /** The specs as handed, copied: what is checked and recorded here is what is enforced, whatever their caller does with its objects afterwards. */
   const passSpecs: readonly PassConnectSpec[] = (options.passConnect ?? []).map((spec) => ({
     ...spec,
@@ -336,6 +349,12 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
     assertPassConnectDeny(spec);
   }
   assertOneSpecPerAgent(passSpecs);
+  /** The classical agents as handed, copied: who is recorded here is who is served the classical chain. */
+  const classical: ProxyClassicalOptions | undefined =
+    options.classical === undefined
+      ? undefined
+      : { ...options.classical, agents: [...options.classical.agents] };
+  if (classical !== undefined) assertClassicalAgents(classical, options.ca);
   const limiter = options.rateLimiter ?? new RateLimiter();
   /** The pass bucket of each spec that gives `rate`: a limiter of its own, under the key the handles' limiter would use. */
   const passLimiters = new Map(
@@ -367,7 +386,30 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
   const inFlight = new Set<Promise<void>>();
   const caHosts = options.ca?.hosts;
   const leaves: LeafCache | null =
-    options.ca === undefined ? null : createLeafCache({ ca: options.ca });
+    options.ca === undefined
+      ? null
+      : createLeafCache({ ca: options.ca, classical: classical?.chain });
+  if (classical !== undefined && leaves !== null) {
+    assertClassicalPrimary(leaves.keyAlgorithms.primary);
+  }
+  /** The CAs as the TCP listener's start row records them (`proxyCa`). */
+  const recordedCa =
+    leaves === null
+      ? undefined
+      : {
+          algorithm: leaves.keyAlgorithms.primary,
+          ...(classical === undefined
+            ? {}
+            : {
+                classical: {
+                  algorithm: leaves.keyAlgorithms.classical ?? classical.keyAlgorithm,
+                  agents: classical.agents,
+                  ...(classical.chain === undefined ? { expired: true as const } : {}),
+                },
+              }),
+        };
+  /** The agents `onHandshakeFailed` has been told of. */
+  const toldHandshakes = new Set<string>();
   const tunnels = createTunnelHost((req, res) => track(req, res), tunnelTimeoutMs);
   const passTunnels = createPassTunnels();
   const interceptSlots = createConnectSlots();
@@ -388,6 +430,10 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
     admission,
     budget,
     passSpecs,
+    classical:
+      classical === undefined
+        ? undefined
+        : { agents: new Set(classical.agents), expired: classical.chain === undefined },
     passTunnels,
     interceptSlots,
     tunnels,
@@ -399,6 +445,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
     passRecorded,
     passRefused,
     refuseConnect,
+    handshakeFailed,
     journal,
   });
 
@@ -422,6 +469,23 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
         principal: agentPrincipal(caller),
         ...reportedWay(caller),
       });
+    } catch {
+      /* a throwing hook changes no answer */
+    }
+  }
+
+  function handshakeFailed(caller: CallerContext): void {
+    if (onHandshakeFailed === undefined || leaves === null) return;
+    if (caller.principal_type !== TokenPrincipalType.AGENT) return;
+    const agent = agentPrincipal(caller);
+    if (agent === undefined || toldHandshakes.has(agent)) return;
+    toldHandshakes.add(agent);
+    try {
+      const returned: unknown = onHandshakeFailed({
+        agent,
+        keyAlgorithm: leaves.keyAlgorithms.primary,
+      });
+      Promise.resolve(returned).catch(() => undefined);
     } catch {
       /* a throwing hook changes no answer */
     }
@@ -1052,18 +1116,20 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
    * CONNECT without `Proxy-Authorization` by its peer's trusted uid) → the
    * refusal budget → the target → for a tokenless caller the engine's gate →
    * the CA's hosts → a place under `MAX_PROXY_INTERCEPT_TUNNELS` open
-   * intercepted tunnels per principal (`429` at the cap) → the host's leaf →
-   * `200` and the TLS tunnel, whose requests the ladder serves with the
-   * target fixed to the tunnel's origin; a host outside the CA's names that
-   * the caller's spec admits and does not deny is a blind tunnel instead
-   * (`blindTunnel`). Without a CA and without a spec CONNECT answers 501
-   * before authentication. While it is admitted the client's bytes are held
-   * (`holdConnect`) and handed to the tunnel first; a client that reset or
-   * half-closed meanwhile gets no tunnel, and one that sent the hold's mark
-   * is closed there unanswered. Every refusal precedes the 200 and ends the
-   * proxy's side of the connection; one whose client keeps its own end open
-   * is destroyed `PROXY_REFUSED_CONNECT_LINGER_MS` after its refusal, or by
-   * `close()` before.
+   * intercepted tunnels per principal (`429` at the cap) → the host's leaf on
+   * the chain of the caller's principal → `200` and the TLS tunnel, whose
+   * requests the ladder serves with the target fixed to the tunnel's origin; a
+   * host outside the CA's names that the caller's spec admits and does not
+   * deny is a blind tunnel instead (`blindTunnel`). Without a CA and without a
+   * spec CONNECT answers 501 before authentication; an agent whose classical
+   * chain has expired is answered as without a CA, its 501 behind its gate.
+   * While it is admitted the client's bytes are held (`holdConnect`) and
+   * handed to the tunnel first; a client that reset or half-closed meanwhile
+   * gets no tunnel, and one that sent the hold's mark is closed there
+   * unanswered. Every refusal precedes the 200 and ends the proxy's side of
+   * the connection; one whose client keeps its own end open is destroyed
+   * `PROXY_REFUSED_CONNECT_LINGER_MS` after its refusal, or by `close()`
+   * before.
    */
   function onConnect(
     req: IncomingMessage,
@@ -1176,6 +1242,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
           port: boundPort,
           host: target.host,
           ...(recordedSpecs.length === 0 ? {} : { passConnect: recordedSpecs }),
+          ...(recordedCa === undefined ? {} : { proxyCa: recordedCa }),
         },
         `${TCP_LABEL}: the start on ${tcpAddress(target.host, boundPort)}`,
       );

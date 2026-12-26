@@ -4,8 +4,8 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
 import { generateCertKeyPair } from "../key-pair.js";
 import { jwkThumbprint, publicJwk } from "./jws.js";
-import { AcmeClient } from "./acme-client.js";
-import type { AcmeClientOptions } from "./acme-client.js";
+import { AcmeClient, AcmeProblemError } from "./acme-client.js";
+import type { AcmeAuthorization, AcmeClientOptions } from "./acme-client.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 const delays = vi.hoisted(() => [] as number[]);
@@ -25,6 +25,7 @@ const ORDER_URL = "https://acme.example.com/acme/order/1";
 const AUTHZ_URL = "https://acme.example.com/acme/authz/1";
 const HTTP01_URL = "https://acme.example.com/acme/chall/1";
 const DNS01_URL = "https://acme.example.com/acme/chall/2";
+const PERSIST_URL = "https://acme.example.com/acme/chall/3";
 const FINALIZE_URL = "https://acme.example.com/acme/order/1/finalize";
 const CERTIFICATE_URL = "https://acme.example.com/acme/cert/1";
 
@@ -51,7 +52,7 @@ const UNLISTED_PROBLEM_TYPES = [
 const MARKER_CERTIFICATE_URL = `https://${MARKER}.example/acme/cert/1`;
 const OPERATOR_DIRECTORY_URL = "https://acme.operator.example/directory";
 
-const accountKeyPem = generateCertKeyPair({ algorithm: "ec" }).privateKeyPem;
+const accountKeyPem = generateCertKeyPair({ algorithm: "ec", namedCurve: "P-256" }).privateKeyPem;
 const accountJwk = publicJwk(accountKeyPem);
 
 const acmeFailed = expect.objectContaining({ code: ErrorCode.CERT_ACME_FAILED });
@@ -190,7 +191,7 @@ describe("AcmeClient happy path", () => {
   const csrDer = new Uint8Array([0x30, 0x82, 0x01, 0x0a, 0xff, 0xfe, 0x00, 0x7f]);
   let calls: Call[];
   let order: { orderUrl: string; authorizationUrls: string[]; finalizeUrl: string };
-  let authorization: { domain: string; challenges: { type: string; url: string; token: string }[] };
+  let authorization: AcmeAuthorization;
   let polled: { status: string; certificateUrl?: string };
   let chain: string;
 
@@ -474,6 +475,64 @@ describe("AcmeClient account handling", () => {
     const message = await messageOf(() => registeredClient(ca).getAuthorization(AUTHZ_URL));
     expect(message).toContain("status");
   });
+
+  it.each([
+    {
+      what: "beside http-01",
+      status: "pending",
+      own: [{ type: "http-01", url: HTTP01_URL, token: "tok-http", status: "pending" }],
+      read: [{ type: "http-01", url: HTTP01_URL, token: "tok-http" }],
+    },
+    { what: "alone in a valid one", status: "valid", own: [], read: [] },
+  ])(
+    "an authorization is read with a challenge that has no token: $what",
+    async ({ status, own, read }) => {
+      const persist = {
+        type: "dns-persist-01",
+        url: PERSIST_URL,
+        status: "pending",
+        accounturi: ACCOUNT_URL,
+        "issuer-domain-names": ["ca.example"],
+      };
+      const ca = caWith(
+        nonce("n1"),
+        json({
+          identifier: { type: "dns", value: "a.example.com" },
+          status,
+          challenges: [...own, persist],
+        }),
+      );
+
+      const authorization = await registeredClient(ca).getAuthorization(AUTHZ_URL);
+
+      expect(authorization).toStrictEqual({
+        domain: "a.example.com",
+        status,
+        challenges: [...read, { type: "dns-persist-01", url: PERSIST_URL }],
+      });
+    },
+  );
+
+  it.each([
+    { what: "the empty string", token: "" },
+    { what: "a number", token: 7 },
+    { what: "null", token: null },
+    { what: "an array of one string", token: ["tok-http"] },
+    { what: "an object", token: { value: "tok-http" } },
+  ])("a token that is no non-empty string is left out: $what", async ({ token }) => {
+    const ca = caWith(
+      nonce("n1"),
+      json({
+        identifier: { type: "dns", value: "a.example.com" },
+        status: "pending",
+        challenges: [{ type: "http-01", url: HTTP01_URL, token, status: "pending" }],
+      }),
+    );
+
+    const { challenges } = await registeredClient(ca).getAuthorization(AUTHZ_URL);
+
+    expect(challenges).toStrictEqual([{ type: "http-01", url: HTTP01_URL }]);
+  });
 });
 
 describe("AcmeClient key authorization and account key algorithm", () => {
@@ -485,7 +544,7 @@ describe("AcmeClient key authorization and account key algorithm", () => {
 
   it("derives the protected-header alg from the account key, matching signJws", async () => {
     const keys: [string, string][] = [
-      [generateCertKeyPair({ algorithm: "ec" }).privateKeyPem, "ES256"],
+      [generateCertKeyPair({ algorithm: "ec", namedCurve: "P-256" }).privateKeyPem, "ES256"],
       [generateCertKeyPair({ algorithm: "ec", namedCurve: "P-384" }).privateKeyPem, "ES384"],
       [
         generateKeyPairSync("ec", {
@@ -496,6 +555,7 @@ describe("AcmeClient key authorization and account key algorithm", () => {
         "ES512",
       ],
       [generateCertKeyPair({ algorithm: "rsa" }).privateKeyPem, "RS256"],
+      [generateCertKeyPair({ algorithm: "ml-dsa", parameterSet: 44 }).privateKeyPem, "ML-DSA-44"],
     ];
     for (const [privateKeyPem, alg] of keys) {
       const ca = caWith(
@@ -507,24 +567,35 @@ describe("AcmeClient key authorization and account key algorithm", () => {
     }
   });
 
-  it("refuses an account key signJws could never sign with", () => {
-    const { privateKey } = generateKeyPairSync("ec", {
-      namedCurve: "secp256k1",
-      privateKeyEncoding: { type: "pkcs8", format: "pem" },
-      publicKeyEncoding: { type: "spki", format: "pem" },
-    });
-    expect(
-      () => new AcmeClient({ directoryUrl: DIRECTORY_URL, accountKeyPem: privateKey }),
-    ).toThrow(acmeFailed);
+  it("refuses an account key signJws could never sign with", async () => {
+    const refusals = [
+      ["secp256k1", "unsupported account key curve: secp256k1"],
+      ["brainpoolP256r1", "unsupported EC curve: it has no JWK name"],
+    ] as const;
+    for (const [namedCurve, reason] of refusals) {
+      const { privateKey } = generateKeyPairSync("ec", {
+        namedCurve,
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+        publicKeyEncoding: { type: "spki", format: "pem" },
+      });
+      const err = await expectVaultError(
+        () => new AcmeClient({ directoryUrl: DIRECTORY_URL, accountKeyPem: privateKey }),
+        ErrorCode.CERT_ACME_FAILED,
+      );
+      expect(err.message).toBe(`ACME operation failed: ${reason}`);
+      expect(err.cause).toBeUndefined();
+    }
     expect(
       () => new AcmeClient({ directoryUrl: DIRECTORY_URL, accountKeyPem: "not a pem" }),
     ).toThrow(acmeFailed);
   });
 
-  it("carries no curve table of its own — the alg comes from jws.ts (tripwire)", () => {
+  it("carries no algorithm table of its own — the alg comes from jws.ts (tripwire)", () => {
     const source = readFileSync(new URL("./acme-client.ts", import.meta.url), "utf8");
     expect(source).not.toMatch(/"P-(256|384|521)"/);
-    expect(source).toContain("jwsAlgForCurve(");
+    expect(source).not.toMatch(/"(RS256|ES(256|384|512))"/);
+    expect(source).not.toContain('"ML-DSA');
+    expect(source).toContain("jwsAlgOf(");
   });
 });
 
@@ -702,6 +773,51 @@ describe("AcmeClient problem documents", () => {
     expect(source.includes("safeProblemType")).toBe(false);
     expect(source).toContain("acmeProblemWord(");
   });
+
+  it.each([
+    { what: "a listed type", type: "urn:ietf:params:acme:error:badPublicKey" },
+    { what: "a type that is none", type: MARKER, told: "unknown problem" },
+  ])(
+    "a refused request's error is an AcmeProblemError that keeps the type — $what",
+    async ({ type, told = type }) => {
+      const ca = caWith(nonce("n1"), problem(400, type, "detail"));
+
+      const err = await expectVaultError(
+        () => makeClient(ca).ensureAccount("ops@example.com"),
+        ErrorCode.CERT_ACME_FAILED,
+      );
+
+      expect(err).toBeInstanceOf(AcmeProblemError);
+      const { problem: kept, problemStatus } = err as AcmeProblemError;
+      expect([kept, problemStatus]).toEqual([told, 400]);
+      expect(err.message).toBe(
+        `ACME operation failed: server rejected the request: ${told} (status 400)`,
+      );
+      expect(ca.posts()).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    { what: "directory", answers: [], request: "the directory request" },
+    { what: "newNonce", answers: [json(DIRECTORY_BODY)], request: "the newNonce request" },
+  ])(
+    "a problem that answers no signed request is no AcmeProblemError — $what",
+    async ({ answers, request }) => {
+      const type = "urn:ietf:params:acme:error:badPublicKey";
+      const ca = new FakeCa().enqueue(...answers, problem(400, type, "detail"));
+
+      const err = await expectVaultError(
+        () => makeClient(ca).ensureAccount("ops@example.com"),
+        ErrorCode.CERT_ACME_FAILED,
+      );
+
+      expect(err).not.toBeInstanceOf(AcmeProblemError);
+      expect(err.message).toBe(
+        `ACME operation failed: server rejected ${request}: ${type} (status 400)`,
+      );
+      expect(ca.posts()).toHaveLength(0);
+    },
+  );
 
   it("refuses a directory response that is not a JSON object", async () => {
     const ca = new FakeCa().enqueue(new Response("not json", { status: 200 }));

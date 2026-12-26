@@ -10,17 +10,19 @@ import {
   LETS_ENCRYPT_PRODUCTION as PRODUCTION,
   LETS_ENCRYPT_STAGING as STAGING,
 } from "./acme/directory.js";
+import { AcmeProblemError } from "./acme/acme-client.js";
 import { CertManager } from "./cert-manager.js";
 import type { CertificateEngine } from "./cert-manager.js";
 import { generateCertKeyPair } from "./key-pair.js";
 import type { KeyPairOptions } from "./key-pair.js";
+import { parseCertificate } from "./pem-parser.js";
 import { RenewalScheduler } from "./renewal-scheduler.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
 interface ScriptedChallenge {
   type: string;
   url: string;
-  token: string;
+  token?: string;
 }
 
 interface ScriptedAuthorization {
@@ -52,6 +54,8 @@ interface AcmeStub {
 const scenario = vi.hoisted(() => ({
   instances: [] as AcmeStub[],
   accountUrl: "",
+  accountErrors: [] as unknown[],
+  orderError: null as unknown,
   order: { orderUrl: "", authorizationUrls: [] as string[], finalizeUrl: "" },
   authorizations: {} as Record<string, ScriptedAuthorization>,
   respondChallengeError: null as unknown,
@@ -62,7 +66,8 @@ const scenario = vi.hoisted(() => ({
   sequence: [] as string[],
 }));
 
-vi.mock("./acme/acme-client.js", () => {
+vi.mock("./acme/acme-client.js", async (importOriginal) => {
+  const { AcmeProblemError } = await importOriginal<typeof import("./acme/acme-client.js")>();
   class AcmeClient {
     accountUrl: string | null = null;
     directoryUrl: string;
@@ -80,10 +85,15 @@ vi.mock("./acme/acme-client.js", () => {
       this.directoryUrl = options.directoryUrl;
       this.accountKeyPem = options.accountKeyPem;
       this.ensureAccount = vi.fn(async () => {
+        const refusal = scenario.accountErrors.shift();
+        if (refusal !== undefined) throw refusal;
         this.accountUrl = scenario.accountUrl;
         return scenario.accountUrl;
       });
-      this.newOrder = vi.fn(async () => scenario.order);
+      this.newOrder = vi.fn(async () => {
+        if (scenario.orderError !== null) throw scenario.orderError;
+        return scenario.order;
+      });
       this.getAuthorization = vi.fn(async (url: string) => {
         const authorization = scenario.authorizations[url];
         if (authorization === undefined) throw new Error(`unscripted authorization ${url}`);
@@ -100,7 +110,7 @@ vi.mock("./acme/acme-client.js", () => {
       scenario.instances.push(this);
     }
   }
-  return { AcmeClient };
+  return { AcmeClient, AcmeProblemError };
 });
 
 vi.mock("./acme/challenge-solver.js", async (importOriginal) => {
@@ -124,6 +134,11 @@ vi.mock("./key-pair.js", async (importOriginal) => {
   return { generateCertKeyPair: vi.fn(actual.generateCertKeyPair) };
 });
 
+vi.mock("./pem-parser.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./pem-parser.js")>();
+  return { ...actual, parseCertificate: vi.fn(actual.parseCertificate) };
+});
+
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "certs");
 const fx = (name: string): string => readFileSync(join(FIXTURES, name), "utf8");
 
@@ -134,6 +149,7 @@ const BUNDLE = `${LEAF}\n${INTERMEDIATE}\n`;
 const RENEWED_BUNDLE = `${RENEWED_LEAF}\n${INTERMEDIATE}\n`;
 const KEY = fx("rsa-key.pem");
 const CSR_PEM = fx("csr-fixture.pem");
+const EMPTY_REQUEST = "-----BEGIN CERTIFICATE REQUEST-----\n-----END CERTIFICATE REQUEST-----\n";
 
 const ACCOUNT_URL = "https://acme-v02.api.letsencrypt.org/acme/acct/1";
 const STAGING_ACCOUNT_URL = "https://acme-staging-v02.api.letsencrypt.org/acme/acct/1";
@@ -152,6 +168,8 @@ const STATUS: CertificateStatus = {
   not_after: 1_800_000_000_000,
   auto_renew: true,
   renewal_status: "ok",
+  key_algorithm: "RSA 2048",
+  key_class: "flagged",
 };
 
 const CALLER: CallerContext = {
@@ -159,6 +177,9 @@ const CALLER: CallerContext = {
   principal_id: "agent-1",
   interface: "cli",
 };
+
+const BAD_SIGNATURE_ALGORITHM = "urn:ietf:params:acme:error:badSignatureAlgorithm";
+const BAD_PUBLIC_KEY = "urn:ietf:params:acme:error:badPublicKey";
 
 const acmeFailed = expect.objectContaining({ code: ErrorCode.CERT_ACME_FAILED });
 const csrFailed = expect.objectContaining({ code: ErrorCode.CERT_CSR_FAILED });
@@ -175,6 +196,7 @@ const NO_DIRECTORY_FOR_ACCOUNT =
   "ACME operation failed: no ACME directory is known for the stored account's origin — set CertManagerOptions.directoryUrl";
 const NOT_ASKED_FOR =
   "ACME operation failed: the server answered an authorization for a domain that was not asked for";
+const TOKEN_MISSING = "ACME operation failed: challenge response is missing the token member";
 
 const KEY_MARKER = "MARKER-6b1f0e9a3c5d2874";
 const MARKED_KEY_PEM = `-----BEGIN PRIVATE KEY-----\n${KEY_MARKER}\n-----END PRIVATE KEY-----\n`;
@@ -196,12 +218,12 @@ function httpAuthorization(domain: string, status = "pending"): ScriptedAuthoriz
       {
         type: "dns-01",
         url: `https://acme-v02.api.letsencrypt.org/c/${domain}/dns`,
-        token: `t-${domain}`,
+        token: `t-dns-${domain}`,
       },
       {
         type: "http-01",
         url: `https://acme-v02.api.letsencrypt.org/c/${domain}/http`,
-        token: `t-${domain}`,
+        token: `t-http-${domain}`,
       },
     ],
   };
@@ -215,7 +237,7 @@ function dnsOnlyAuthorization(domain: string, status = "pending"): ScriptedAutho
       {
         type: "dns-01",
         url: `https://acme-v02.api.letsencrypt.org/c/${domain}/dns`,
-        token: `t-${domain}`,
+        token: `t-dns-${domain}`,
       },
     ],
   };
@@ -229,10 +251,33 @@ function httpOnlyAuthorization(domain: string): ScriptedAuthorization {
       {
         type: "http-01",
         url: `https://acme-v02.api.letsencrypt.org/c/${domain}/http`,
-        token: `t-${domain}`,
+        token: `t-http-${domain}`,
       },
     ],
   };
+}
+
+function withToken(
+  authorization: ScriptedAuthorization,
+  sent: { token?: string },
+  type?: string,
+): ScriptedAuthorization {
+  return {
+    ...authorization,
+    challenges: authorization.challenges.map((challenge) =>
+      type === undefined || challenge.type === type
+        ? { type: challenge.type, url: challenge.url, ...sent }
+        : challenge,
+    ),
+  };
+}
+
+function besidePersist(authorization: ScriptedAuthorization): ScriptedAuthorization {
+  const persist = {
+    type: "dns-persist-01",
+    url: `https://acme-v02.api.letsencrypt.org/c/${authorization.domain}/persist`,
+  };
+  return { ...authorization, challenges: [persist, ...authorization.challenges] };
 }
 
 interface ImportOptions {
@@ -244,6 +289,12 @@ interface ImportOptions {
   renewBeforeDays?: number;
   acmeIssued?: boolean;
   acmeAccountJson?: string;
+}
+
+interface Rekey {
+  privateKeyPem: string;
+  csrPem: string;
+  acmeAccountJson: string;
 }
 
 interface CertificateMaterial {
@@ -268,7 +319,7 @@ function makeEngine() {
         secretId: string,
         certificatePem: string,
         chainPem?: string,
-        opts?: { renewed?: boolean; handle?: string },
+        opts?: { renewed?: boolean; handle?: string; rekey?: Rekey },
         caller?: CallerContext,
       ) => Promise<void>
     >(async () => undefined),
@@ -305,9 +356,9 @@ function storedAccount(engine: EngineMock): { privateKeyPem: string; accountUrl:
 /**
  * The generateCertKeyPair arguments in call order. `issueWithAcme` generates
  * the certificate key first and the ACME account key second, so index 0 is the
- * key the operator's flags govern and index 1 the one they must never reach.
+ * key the certificate's options govern and index 1 the one they must never reach.
  */
-function keyPairCalls(): KeyPairOptions[] {
+function keyPairCalls(): (KeyPairOptions | undefined)[] {
   return vi.mocked(generateCertKeyPair).mock.calls.map((call) => call[0]);
 }
 
@@ -325,6 +376,8 @@ describe("CertManager", () => {
     vi.clearAllMocks();
     scenario.instances.length = 0;
     scenario.accountUrl = ACCOUNT_URL;
+    scenario.accountErrors = [];
+    scenario.orderError = null;
     scenario.order = {
       orderUrl: ORDER_URL,
       authorizationUrls: [AUTHZ_URL],
@@ -471,10 +524,15 @@ describe("CertManager", () => {
       );
     });
 
-    it("defaults to an RSA key pair", async () => {
-      await manager.generateCsr("api", { commonName: "api.example.com" });
+    it("threads parameterSet through to the ML-DSA key pair", async () => {
+      vi.mocked(generateCertKeyPair).mockReturnValueOnce({ privateKeyPem: KEY, publicKeyPem: "" });
+      await manager.generateCsr("api", {
+        commonName: "api.example.com",
+        algorithm: "ml-dsa",
+        parameterSet: 87,
+      });
 
-      expect(vi.mocked(generateCertKeyPair)).toHaveBeenCalledWith({ algorithm: "rsa" });
+      expect(keyPairCalls()).toEqual([{ algorithm: "ml-dsa", parameterSet: 87 }]);
     });
 
     it("threads modulusLength through to the RSA key pair", async () => {
@@ -553,13 +611,33 @@ describe("CertManager", () => {
     });
   });
 
+  it("generateCsr and issueWithAcme pass no algorithm on where none is given", async () => {
+    await manager.generateCsr("api", { commonName: "api.example.com" });
+    expect(keyPairCalls()).toEqual([{ algorithm: undefined }]);
+
+    vi.mocked(generateCertKeyPair).mockClear();
+    await manager.issueWithAcme("web", {
+      domains: ["fixture.example.com"],
+      email: "ops@example.com",
+    });
+    expect(keyPairCalls()).toEqual([
+      { algorithm: undefined },
+      { algorithm: "ec", namedCurve: "P-384" },
+    ]);
+  });
+
   describe("issueWithAcme", () => {
     const issueOptions = { domains: ["fixture.example.com"], email: "ops@example.com" };
 
     it("issues over http-01 and stores the certificate as ACME-issued", async () => {
       const result = await manager.issueWithAcme("web", { ...issueOptions, algorithm: "ec" });
 
-      expect(result).toEqual({ handle: HANDLE, secretId: SECRET_ID, status: STATUS });
+      expect(result).toEqual({
+        handle: HANDLE,
+        secretId: SECRET_ID,
+        status: STATUS,
+        accountKeyAlgorithm: "EC P-384",
+      });
       expect(engine.importCertificate).toHaveBeenCalledWith(
         "web",
         expect.stringContaining("-----BEGIN PRIVATE KEY-----"),
@@ -619,7 +697,10 @@ describe("CertManager", () => {
     it("uses a freshly generated EC account key", async () => {
       await manager.issueWithAcme("web", { ...issueOptions, algorithm: "rsa" });
 
-      expect(vi.mocked(generateCertKeyPair)).toHaveBeenCalledWith({ algorithm: "ec" });
+      expect(vi.mocked(generateCertKeyPair)).toHaveBeenCalledWith({
+        algorithm: "ec",
+        namedCurve: "P-384",
+      });
       expect(storedAccount(engine).privateKeyPem).toContain("-----BEGIN PRIVATE KEY-----");
     });
 
@@ -633,26 +714,20 @@ describe("CertManager", () => {
       const [certificateKey, accountKey] = keyPairCalls();
       expect(certificateKey).toEqual({ algorithm: "rsa", modulusLength: 4096 });
       // The account key is the manager's own material, not the subscriber's:
-      // an operator's key-strength request must not follow it (P-256 stays).
-      expect(accountKey).toEqual({ algorithm: "ec" });
+      // an operator's key-strength request must not follow it (P-384 stays).
+      expect(accountKey).toEqual({ algorithm: "ec", namedCurve: "P-384" });
     });
 
     it("threads namedCurve through to the certificate key pair", async () => {
       await manager.issueWithAcme("web", {
         ...issueOptions,
         algorithm: "ec",
-        namedCurve: "P-384",
+        namedCurve: "P-256",
       });
 
       const [certificateKey, accountKey] = keyPairCalls();
-      expect(certificateKey).toEqual({ algorithm: "ec", namedCurve: "P-384" });
-      expect(accountKey).toEqual({ algorithm: "ec" });
-    });
-
-    it("defaults the certificate key to RSA with no size or curve override", async () => {
-      await manager.issueWithAcme("web", issueOptions);
-
-      expect(keyPairCalls()[0]).toEqual({ algorithm: "rsa" });
+      expect(certificateKey).toEqual({ algorithm: "ec", namedCurve: "P-256" });
+      expect(accountKey).toEqual({ algorithm: "ec", namedCurve: "P-384" });
     });
 
     it("registers the account exactly once", async () => {
@@ -688,8 +763,8 @@ describe("CertManager", () => {
 
       expect(scenario.solverStarts).toEqual([
         {
-          token: "t-fixture.example.com",
-          keyAuthorization: "t-fixture.example.com.thumbprint",
+          token: "t-http-fixture.example.com",
+          keyAuthorization: "t-http-fixture.example.com.thumbprint",
           port: 8080,
         },
       ]);
@@ -734,8 +809,8 @@ describe("CertManager", () => {
       });
 
       expect(scenario.solverStarts.map((s) => s.token)).toEqual([
-        "t-fixture.example.com",
-        "t-alt.example.com",
+        "t-http-fixture.example.com",
+        "t-http-alt.example.com",
       ]);
       expect(scenario.solverStops).toBe(2);
     });
@@ -748,7 +823,7 @@ describe("CertManager", () => {
       await manager.issueWithAcme("web", { ...issueOptions, dns01, algorithm: "ec" });
 
       const expected = createHash("sha256")
-        .update("t-fixture.example.com.thumbprint")
+        .update("t-dns-fixture.example.com.thumbprint")
         .digest("base64url");
       expect(dns01).toHaveBeenCalledWith("fixture.example.com", expected);
       expect(scenario.solverStarts).toHaveLength(0);
@@ -977,6 +1052,88 @@ describe("CertManager", () => {
       expect(second).toBe(issued().accountKeyPem);
     });
 
+    it("the retry on P-384 is the only one: its own refusal fails", async () => {
+      scenario.accountErrors = [
+        new AcmeProblemError(BAD_SIGNATURE_ALGORITHM, 400),
+        new AcmeProblemError(BAD_PUBLIC_KEY, 400),
+      ];
+
+      const err = await expectVaultError(
+        () => manager.issueWithAcme("web", { ...issueOptions, accountKey: "ml-dsa-44" }),
+        ErrorCode.CERT_ACME_FAILED,
+      );
+
+      expect(err.message).toBe(
+        `ACME operation failed: server rejected the request: ${BAD_PUBLIC_KEY} (status 400) — the CA refused the ML-DSA-44 account key first; this is its answer to the EC P-384 one`,
+      );
+      expect(err).toMatchObject({ problem: BAD_PUBLIC_KEY, problemStatus: 400 });
+      expect(keyPairCalls().slice(1)).toEqual([
+        { algorithm: "ml-dsa", parameterSet: 44 },
+        { algorithm: "ec", namedCurve: "P-384" },
+      ]);
+      expect(scenario.instances).toHaveLength(2);
+      expect(engine.importCertificate).toHaveBeenCalledTimes(0);
+    });
+
+    it.each([BAD_SIGNATURE_ALGORITHM, BAD_PUBLIC_KEY])(
+      "nothing after newAccount falls back: %s at newOrder fails",
+      async (type) => {
+        const refusal = new AcmeProblemError(type, 400);
+        scenario.orderError = refusal;
+
+        const err = await expectVaultError(
+          () => manager.issueWithAcme("web", { ...issueOptions, accountKey: "ml-dsa-44" }),
+          ErrorCode.CERT_ACME_FAILED,
+        );
+
+        expect(err).toBe(refusal);
+        expect(scenario.instances).toHaveLength(1);
+        expect(engine.importCertificate).toHaveBeenCalledTimes(0);
+      },
+    );
+
+    it.each([
+      { attempt: "the first attempt", refusals: [] },
+      {
+        attempt: "the retry",
+        refusals: [new AcmeProblemError(BAD_SIGNATURE_ALGORITHM, 400)],
+      },
+    ])(
+      "a failure that is no answer to newAccount is passed on as thrown: $attempt",
+      async ({ refusals }) => {
+        const failure = VaultError.certAcmeFailed(
+          `server rejected the newNonce request: ${BAD_PUBLIC_KEY} (status 400)`,
+        );
+        scenario.accountErrors = [...refusals, failure];
+
+        const err = await expectVaultError(
+          () => manager.issueWithAcme("web", { ...issueOptions, accountKey: "ml-dsa-44" }),
+          ErrorCode.CERT_ACME_FAILED,
+        );
+
+        expect(err).toBe(failure);
+        expect(scenario.instances).toHaveLength(refusals.length + 1);
+      },
+    );
+
+    it.each([
+      { accountKey: "p-521" },
+      { accountKey: "ML-DSA-44" },
+      { accountKey: "toString" },
+      { accountKey: "" },
+      { accountKey: null },
+      { accountKey: ["p-384"] },
+      { accountKey: ["ml-dsa-44"] },
+    ])("refuses the account key $accountKey before any network call", async ({ accountKey }) => {
+      const err = await expectVaultError(
+        () => manager.issueWithAcme("web", { ...issueOptions, accountKey: accountKey as never }),
+        ErrorCode.CERT_ACME_FAILED,
+      );
+
+      expect(err.message).toBe("ACME operation failed: accountKey must be one of p-384, ml-dsa-44");
+      expect(scenario.instances).toHaveLength(0);
+    });
+
     it("refuses an out-of-range http port before any network call", async () => {
       for (const httpPort of [70_000, 0, -1, 8080.5, Number.NaN]) {
         engine = makeEngine();
@@ -1010,22 +1167,128 @@ describe("CertManager", () => {
     });
   });
 
-  describe("renewCertificate", () => {
-    function primeRenewal(accountUrl = ACCOUNT_URL): void {
-      engine.getAcmeAccount.mockResolvedValue(
-        JSON.stringify({
-          privateKeyPem: generateCertKeyPair({ algorithm: "ec" }).privateKeyPem,
-          accountUrl,
-        }),
-      );
-      engine.getCertificatePem.mockReturnValue({
-        certificatePem: LEAF,
-        chainPem: INTERMEDIATE,
-        csrPem: CSR_PEM,
+  function primeRenewal(accountUrl = ACCOUNT_URL): void {
+    engine.getAcmeAccount.mockResolvedValue(
+      JSON.stringify({
+        privateKeyPem: generateCertKeyPair({ algorithm: "ec" }).privateKeyPem,
+        accountUrl,
+      }),
+    );
+    engine.getCertificatePem.mockReturnValue({
+      certificatePem: LEAF,
+      chainPem: INTERMEDIATE,
+      csrPem: CSR_PEM,
+    });
+    scenario.chainPem = RENEWED_BUNDLE;
+  }
+
+  describe("the challenge an authorization is answered with", () => {
+    const DOMAIN = "fixture.example.com";
+    const SECOND_DOMAIN = "alt.example.com";
+    const SECOND_AUTHZ_URL = "https://acme-v02.api.letsencrypt.org/acme/authz/2";
+    const PATHS = [
+      { path: "an http-01 issuance", type: "http-01", segment: "http" },
+      { path: "a dns-01 issuance", type: "dns-01", segment: "dns" },
+      { path: "a renewal", type: "http-01", segment: "http" },
+      { path: "an http-01 re-key", type: "http-01", segment: "http" },
+      { path: "a dns-01 re-key", type: "dns-01", segment: "dns" },
+    ] as const;
+
+    let dns01: Mock<(domain: string, txtValue: string) => Promise<void>>;
+
+    beforeEach(() => {
+      dns01 = vi.fn(async () => undefined);
+    });
+
+    async function run(path: (typeof PATHS)[number]["path"]): Promise<void> {
+      if (path === "a renewal") {
+        primeRenewal();
+        await manager.renewCertificate(SECRET_ID);
+        return;
+      }
+      if (path === "an http-01 re-key" || path === "a dns-01 re-key") {
+        primeRenewal();
+        await manager.rekeyCertificate(SECRET_ID, {
+          email: "ops@example.com",
+          dns01: path === "a dns-01 re-key" ? dns01 : undefined,
+        });
+        return;
+      }
+      await manager.issueWithAcme("web", {
+        domains: [DOMAIN, SECOND_DOMAIN],
+        email: "ops@example.com",
+        algorithm: "ec",
+        dns01: path === "a dns-01 issuance" ? dns01 : undefined,
       });
-      scenario.chainPem = RENEWED_BUNDLE;
     }
 
+    function stored(): number {
+      return (
+        engine.importCertificate.mock.calls.length + engine.updateCertificate.mock.calls.length
+      );
+    }
+
+    it.each([
+      ...PATHS.map((entry) => ({ ...entry, what: "none", sent: {} })),
+      { ...PATHS[0], what: "an empty one", sent: { token: "" } },
+    ])(
+      "the challenge that is answered needs its token, before anything is formed or sent: $path, $what",
+      async ({ path, type, sent }) => {
+        scenario.authorizations = { [AUTHZ_URL]: withToken(httpAuthorization(DOMAIN), sent, type) };
+
+        const err = await expectVaultError(() => run(path), ErrorCode.CERT_ACME_FAILED);
+
+        expect(err.message).toBe(TOKEN_MISSING);
+        expect([err.details, err.cause]).toEqual([undefined, undefined]);
+        expect(issued().keyAuthorization).toHaveBeenCalledTimes(0);
+        expect(scenario.solverStarts).toHaveLength(0);
+        expect(dns01).toHaveBeenCalledTimes(0);
+        expect(issued().respondChallenge).toHaveBeenCalledTimes(0);
+        expect(stored()).toBe(0);
+      },
+    );
+
+    it.each(PATHS)(
+      "a challenge of another type without a token is passed by: $path",
+      async ({ path, segment }) => {
+        scenario.authorizations = { [AUTHZ_URL]: besidePersist(httpAuthorization(DOMAIN)) };
+
+        await run(path);
+
+        expect(issued().respondChallenge.mock.calls).toEqual([
+          [`https://acme-v02.api.letsencrypt.org/c/${DOMAIN}/${segment}`],
+        ]);
+        expect(issued().keyAuthorization.mock.calls).toEqual([[`t-${segment}-${DOMAIN}`]]);
+        expect(stored()).toBe(1);
+      },
+    );
+
+    it.each(PATHS)(
+      "an authorization that is valid is skipped, a token or none: $path",
+      async ({ path }) => {
+        scenario.order = {
+          orderUrl: ORDER_URL,
+          authorizationUrls: [AUTHZ_URL, SECOND_AUTHZ_URL],
+          finalizeUrl: FINALIZE_URL,
+        };
+        scenario.authorizations = {
+          [AUTHZ_URL]: httpAuthorization(DOMAIN, "valid"),
+          [SECOND_AUTHZ_URL]: withToken(httpAuthorization(SECOND_DOMAIN, "valid"), {}),
+        };
+
+        await run(path);
+
+        expect(issued().getAuthorization).toHaveBeenCalledTimes(2);
+        expect(issued().keyAuthorization).toHaveBeenCalledTimes(0);
+        expect(scenario.solverStarts).toHaveLength(0);
+        expect(dns01).toHaveBeenCalledTimes(0);
+        expect(issued().respondChallenge).toHaveBeenCalledTimes(0);
+        expect(stored()).toBe(1);
+      },
+    );
+  });
+
+  describe("renewCertificate", () => {
     it("refuses a certificate with no stored ACME account", async () => {
       await expect(manager.renewCertificate(SECRET_ID)).rejects.toThrow(
         expect.objectContaining({
@@ -1339,6 +1602,29 @@ describe("CertManager", () => {
       expect(issued().finalize).toHaveBeenCalledWith(FINALIZE_URL, expected);
     });
 
+    it.each([
+      ["text before and behind it", `Certificate Request:\n    Data:\n${CSR_PEM}\nend\n`],
+      ["another request behind it", `${CSR_PEM}${CSR_PEM}`],
+      ["a certificate before it", `${LEAF}\n${CSR_PEM}`],
+      ["the label NEW CERTIFICATE REQUEST", CSR_PEM.replaceAll("CERTIFICATE", "NEW CERTIFICATE")],
+      ["no armor", CSR_PEM.replace(/-----[^-]+-----/g, "")],
+      ["an empty request block before it", `${EMPTY_REQUEST}${CSR_PEM}`],
+      [
+        "an empty request block before it, without armor",
+        `${EMPTY_REQUEST}${CSR_PEM.replace(/-----[^-]+-----/g, "")}`,
+      ],
+    ])("finalizes with the first request of the stored text: %s", async (_label, csrPem) => {
+      primeRenewal();
+      engine.getCertificatePem.mockReturnValue({ certificatePem: LEAF, chainPem: null, csrPem });
+
+      await manager.renewCertificate(SECRET_ID);
+
+      const expected = new Uint8Array(
+        Buffer.from(CSR_PEM.replace(/-----[^-]+-----/g, "").replace(/\s+/g, ""), "base64"),
+      );
+      expect(issued().finalize).toHaveBeenCalledWith(FINALIZE_URL, expected);
+    });
+
     it("refuses a stored CSR that is not valid PEM", async () => {
       primeRenewal();
       engine.getCertificatePem.mockReturnValue({
@@ -1385,6 +1671,291 @@ describe("CertManager", () => {
     });
   });
 
+  describe("rekeyCertificate", () => {
+    const rekeyOptions = { email: "ops@example.com" };
+
+    function rekeyed(): { args: unknown[]; rekey: Rekey } {
+      const [call] = engine.updateCertificate.mock.calls;
+      const rekey = call?.[3]?.rekey;
+      if (call === undefined || rekey === undefined) throw new Error("no re-key was written");
+      return { args: call, rekey };
+    }
+
+    const requestDerOf = (csrPem: string): Uint8Array =>
+      new Uint8Array(
+        Buffer.from(csrPem.replace(/-----[^-]+-----/g, "").replace(/\s+/g, ""), "base64"),
+      );
+    const requestTextOf = (csrPem: string): string =>
+      Buffer.from(requestDerOf(csrPem)).toString("latin1");
+
+    it("hands the engine the certificate with its new key, request and account, and answers its status", async () => {
+      primeRenewal();
+      scenario.accountUrl = "https://acme-v02.api.letsencrypt.org/acme/acct/2";
+
+      const result = await manager.rekeyCertificate(SECRET_ID, rekeyOptions);
+
+      expect(result).toEqual({ status: STATUS, accountKeyAlgorithm: "EC P-384" });
+      expect(engine.updateCertificate).toHaveBeenCalledTimes(1);
+      const { args, rekey } = rekeyed();
+      expect([args[0], args[1], args[2], args[4]]).toEqual([
+        SECRET_ID,
+        RENEWED_LEAF,
+        INTERMEDIATE,
+        undefined,
+      ]);
+      expect(args[3]).toEqual({ renewed: true, handle: undefined, rekey });
+      expect(issued().finalize).toHaveBeenCalledWith(FINALIZE_URL, requestDerOf(rekey.csrPem));
+      const account = JSON.parse(rekey.acmeAccountJson) as {
+        privateKeyPem: string;
+        accountUrl: string;
+      };
+      expect(account.accountUrl).toBe("https://acme-v02.api.letsencrypt.org/acme/acct/2");
+      expect(Object.is(account.privateKeyPem, issued().accountKeyPem)).toBe(true);
+      expect(Object.is(rekey.privateKeyPem, account.privateKeyPem)).toBe(false);
+      expect(issued().ensureAccount).toHaveBeenCalledWith("ops@example.com");
+      expect(engine.importCertificate).toHaveBeenCalledTimes(0);
+    });
+
+    it("hands the engine no chain where the answer holds none", async () => {
+      primeRenewal();
+      scenario.chainPem = RENEWED_LEAF;
+
+      await manager.rekeyCertificate(SECRET_ID, rekeyOptions);
+
+      expect(rekeyed().args.slice(1, 3)).toEqual([RENEWED_LEAF, undefined]);
+    });
+
+    it("orders and requests the stored certificate's names, never the stored request's", async () => {
+      primeRenewal();
+      engine.getCertificatePem.mockReturnValue({
+        certificatePem: LEAF,
+        chainPem: null,
+        csrPem: null,
+      });
+
+      await manager.rekeyCertificate(SECRET_ID, rekeyOptions);
+
+      expect(issued().newOrder).toHaveBeenCalledWith(["fixture.example.com", "alt.example.com"]);
+      const request = requestTextOf(rekeyed().rekey.csrPem);
+      expect(request).toContain("fixture.example.com");
+      expect(request).toContain("alt.example.com");
+    });
+
+    it.each([
+      {
+        label: "the subject's own, listed behind another name",
+        certificate: {
+          subject: "O=Example\nCN=www.example.com",
+          sans: ["api.example.com", "www.example.com"],
+        },
+        commonName: "www.example.com",
+      },
+      {
+        label: "the first name that fits where the subject is empty",
+        certificate: { subject: "", sans: [`${"a".repeat(60)}.example.com`, "api.example.com"] },
+        commonName: "api.example.com",
+      },
+      {
+        label: "the first name where the subject's is no name of the certificate",
+        certificate: { subject: "CN=Example", sans: ["api.example.com", "www.example.com"] },
+        commonName: "api.example.com",
+      },
+    ])("the request's common name: $label", async ({ certificate, commonName }) => {
+      primeRenewal();
+      scenario.authorizations = {
+        [AUTHZ_URL]: httpAuthorization(certificate.sans[0] as string, "valid"),
+      };
+      vi.mocked(parseCertificate).mockReturnValueOnce({
+        ...parseCertificate(LEAF),
+        ...certificate,
+      });
+
+      await manager.rekeyCertificate(SECRET_ID, rekeyOptions);
+
+      const utf8String = String.fromCharCode(0x0c, commonName.length);
+      expect(requestTextOf(rekeyed().rekey.csrPem)).toContain(`${utf8String}${commonName}`);
+      expect(issued().newOrder).toHaveBeenCalledWith(certificate.sans);
+    });
+
+    it("refuses a certificate none of whose names fits a common name, before any network call", async () => {
+      primeRenewal();
+      vi.mocked(parseCertificate).mockReturnValueOnce({
+        ...parseCertificate(LEAF),
+        subject: "",
+        sans: [`${"a".repeat(60)}.example.com`],
+      });
+
+      await expect(manager.rekeyCertificate(SECRET_ID, rekeyOptions)).rejects.toThrow(csrFailed);
+      expect(scenario.instances).toHaveLength(0);
+    });
+
+    it("makes the named certificate key first and the account key second, neither reaching the other", async () => {
+      primeRenewal();
+      vi.mocked(generateCertKeyPair).mockClear();
+
+      const result = await manager.rekeyCertificate(SECRET_ID, {
+        ...rekeyOptions,
+        algorithm: "rsa",
+        modulusLength: 2048,
+        accountKey: "ml-dsa-44",
+      });
+
+      expect(keyPairCalls()).toEqual([
+        { algorithm: "rsa", modulusLength: 2048, namedCurve: undefined },
+        { algorithm: "ml-dsa", parameterSet: 44 },
+      ]);
+      expect(result.accountKeyAlgorithm).toBe("ML-DSA-44");
+    });
+
+    it("registers once more on P-384 where the CA does not take the ML-DSA-44 key", async () => {
+      primeRenewal();
+      scenario.accountErrors = [new AcmeProblemError(BAD_PUBLIC_KEY, 400)];
+
+      const result = await manager.rekeyCertificate(SECRET_ID, {
+        ...rekeyOptions,
+        accountKey: "ml-dsa-44",
+      });
+
+      expect(result.accountKeyAlgorithm).toBe("EC P-384");
+      expect(scenario.instances).toHaveLength(2);
+    });
+
+    it.each([
+      { account: STAGING_ACCOUNT_URL, directory: STAGING },
+      { account: ACCOUNT_URL, directory: PRODUCTION },
+    ])(
+      "takes the directory from the stored account: $directory",
+      async ({ account, directory }) => {
+        primeRenewal(account);
+
+        await manager.rekeyCertificate(SECRET_ID, rekeyOptions);
+
+        expect(issued().directoryUrl).toBe(directory);
+      },
+    );
+
+    it("publishes the TXT record under dns01 and binds no port", async () => {
+      primeRenewal();
+      const dns01 = vi.fn(async () => undefined);
+
+      await manager.rekeyCertificate(SECRET_ID, { ...rekeyOptions, dns01 });
+
+      const txtValue = createHash("sha256")
+        .update("t-dns-fixture.example.com.thumbprint")
+        .digest("base64url");
+      expect(dns01.mock.calls).toEqual([["fixture.example.com", txtValue]]);
+      expect(scenario.solverStarts).toHaveLength(0);
+    });
+
+    it("serves the http-01 challenge on the requested port", async () => {
+      primeRenewal();
+
+      await manager.rekeyCertificate(SECRET_ID, { ...rekeyOptions, httpPort: 8080 });
+
+      expect(scenario.solverStarts[0]?.port).toBe(8080);
+      expect(scenario.sequence).toEqual(["start", "respond", "stop"]);
+    });
+
+    it("threads the caller and the handle into every engine read and the write", async () => {
+      primeRenewal();
+      const handle = "secret://web";
+
+      await manager.rekeyCertificate(SECRET_ID, { ...rekeyOptions, caller: CALLER, handle });
+
+      expect(engine.getAcmeAccount).toHaveBeenCalledWith(SECRET_ID, CALLER, handle);
+      expect(engine.getCertificatePem).toHaveBeenCalledWith(SECRET_ID, CALLER, handle);
+      const { args } = rekeyed();
+      expect(args[3]).toMatchObject({ renewed: true, handle });
+      expect(args[4]).toBe(CALLER);
+      expect(engine.getCertificateStatus).toHaveBeenCalledWith(SECRET_ID, CALLER, handle);
+    });
+
+    it.each([
+      {
+        label: "a blank email",
+        given: { email: " " },
+        message: "ACME operation failed: an ACME account needs a contact email",
+      },
+      {
+        label: "an out-of-range port",
+        given: { httpPort: 70_000 },
+        message: "ACME operation failed: http-01 port must be an integer between 1 and 65535",
+      },
+      {
+        label: "an account key that is not listed",
+        given: { accountKey: "p-256" as never },
+        message: "ACME operation failed: accountKey must be one of p-384, ml-dsa-44",
+      },
+    ])("refuses $label before it reads anything of the engine", async ({ given, message }) => {
+      primeRenewal();
+
+      const err = await expectVaultError(
+        () => manager.rekeyCertificate(SECRET_ID, { ...rekeyOptions, ...given }),
+        ErrorCode.CERT_ACME_FAILED,
+      );
+
+      expect(err.message).toBe(message);
+      expect(engine.getAcmeAccount).toHaveBeenCalledTimes(0);
+      expect(scenario.instances).toHaveLength(0);
+    });
+
+    it.each([
+      {
+        label: "no stored account",
+        prime: () => engine.getAcmeAccount.mockResolvedValue(null),
+        message: "ACME operation failed: no ACME account for this certificate",
+      },
+      {
+        label: "an account at an unknown CA",
+        prime: () => primeRenewal("https://acme.other-ca.example.com/acme/acct/9"),
+        message: NO_DIRECTORY_FOR_ACCOUNT,
+      },
+      {
+        label: "no stored certificate",
+        prime: () =>
+          engine.getCertificatePem.mockReturnValue({
+            certificatePem: null,
+            chainPem: null,
+            csrPem: CSR_PEM,
+          }),
+        message: "Certificate invalid: no stored certificate to renew",
+      },
+      {
+        label: "a certificate without a subject alternative name",
+        prime: () =>
+          engine.getCertificatePem.mockReturnValue({
+            certificatePem: fx("ec-cert.pem").trim(),
+            chainPem: null,
+            csrPem: CSR_PEM,
+          }),
+        message: "Certificate invalid: stored certificate carries no subject alternative name",
+      },
+    ])("refuses $label before any network call", async ({ prime, message }) => {
+      primeRenewal();
+      prime();
+
+      let thrown: unknown;
+      try {
+        await manager.rekeyCertificate(SECRET_ID, rekeyOptions);
+      } catch (err) {
+        thrown = err;
+      }
+
+      expect(thrown).toBeInstanceOf(VaultError);
+      expect((thrown as VaultError).message).toBe(message);
+      expect(scenario.instances).toHaveLength(0);
+      expect(engine.updateCertificate).toHaveBeenCalledTimes(0);
+    });
+
+    it("writes nothing where the order fails", async () => {
+      primeRenewal();
+      scenario.orderStatus = { status: "invalid", certificateUrl: CERTIFICATE_URL };
+
+      await expect(manager.rekeyCertificate(SECRET_ID, rekeyOptions)).rejects.toThrow(acmeFailed);
+      expect(engine.updateCertificate).toHaveBeenCalledTimes(0);
+    });
+  });
+
   describe("getCertificateInfo", () => {
     it("returns the engine's certificate status", () => {
       expect(manager.getCertificateInfo(SECRET_ID)).toEqual(STATUS);
@@ -1405,6 +1976,7 @@ describe("CertManager", () => {
         "CertManager",
         "RenewalScheduler",
         "AcmeClient",
+        "AcmeProblemError",
         "Http01Solver",
         "buildCsr",
         "generateCertKeyPair",

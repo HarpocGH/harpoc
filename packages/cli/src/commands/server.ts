@@ -18,7 +18,7 @@ import {
   isProxyTrustedBy,
 } from "@harpoc/shared";
 import type { ServerStopTrigger, ServerTransport } from "@harpoc/shared";
-import type { ProxyReported, ProxyServed } from "@harpoc/egress-proxy";
+import type { EgressProxyOptions, ProxyReported, ProxyServed } from "@harpoc/egress-proxy";
 import { resolveVaultDir, loadUnlockedEngine, unlockEngineWithKey } from "../utils/vault-loader.js";
 import { ONE_LINE, handleError } from "../utils/output.js";
 import { escapeForTerminal } from "../utils/terminal-escape.js";
@@ -46,12 +46,16 @@ import {
   trustedProxySockets,
 } from "../utils/runtime-dir.js";
 import { assertIssueTokenFile, parseIssueTokenSpecs } from "../utils/issue-token-spec.js";
+import { parseProxyClassicalSpecs } from "../utils/proxy-classical-spec.js";
 import { parseProxyTrustSpecs } from "../utils/proxy-trust-spec.js";
 import { parseProxyTrustUidSpecs, type ProxyTrustUidSpec } from "../utils/proxy-trust-uid-spec.js";
 import { SPEC_DECIMAL, specRefusal } from "../utils/spec-grammar.js";
 import {
+  caFilesLine,
   connectSummary,
+  consumerCaFiles,
   loadProxyCaWiring,
+  wipeCaKeys,
   writeConsumerCaFiles,
   type ProxyCaWiring,
 } from "../utils/proxy-ca.js";
@@ -116,6 +120,20 @@ export function servedLine(served: ProxyServed): string {
   const secret = served.handle === undefined ? "" : ` secret=${shown(served.handle)}`;
   const tokenless = served.tokenless ? ` ${tokenlessPart(served.trustedBy)}` : "";
   return `[audit] proxy ${shown(served.method)} ${shown(served.target)} → ${String(served.status)} principal=${shown(served.principal ?? "-")}${secret}${tokenless}`;
+}
+
+type HandshakeFailedHook = NonNullable<EgressProxyOptions["onHandshakeFailed"]>;
+
+/**
+ * The journal's line for an agent's failed TLS handshake on the default chain, the agent through
+ * `shown`: that it failed, not why, since the proxy does not see the client's reason.
+ */
+export function handshakeFailedLine({
+  agent,
+  keyAlgorithm,
+}: Parameters<HandshakeFailedHook>[0]): string {
+  const name = shown(agent);
+  return `[harpoc] egress proxy: ${name}'s TLS handshake failed on the ${keyAlgorithm} chain — a client that cannot use that chain is named with --proxy-classical agent=${name}`;
 }
 
 /** `start`'s end, or `PENDING_START_STOP_CAP_MS` where it has not ended by then: a name lookup has no deadline of its own. */
@@ -329,6 +347,12 @@ export function registerServerCommand(program: Command): void {
       [],
     )
     .option(
+      "--proxy-classical <spec>",
+      "Serve the agent's CONNECT tunnels to the Harpoc CA's hosts on the classical CA beside it (EC P-384, made by harpoc proxy ca init --classical), for a client that cannot use the ML-DSA-65 chain, and write that CA's root as its <consumer>/ca.pem (repeatable; requires --proxy): agent=<name>",
+      collect,
+      [],
+    )
+    .option(
       "--ssh-agent",
       "Serve one ssh-agent.sock per consumer directory under --runtime-dir (default $RUNTIME_DIRECTORY): signatures with the keys each consumer is granted, host-bound by session-bind",
     )
@@ -396,6 +420,7 @@ export function registerServerCommand(program: Command): void {
           proxyTrustSocket: string[];
           proxyTrustUid: string[];
           proxyPassConnect: string[];
+          proxyClassical: string[];
           sshAgent?: boolean;
           unlockKeyFile?: string;
           unlockCredential?: string;
@@ -523,6 +548,7 @@ export function registerServerCommand(program: Command): void {
               : (await import("../utils/proxy-pass-connect-spec.js")).parseProxyPassConnectSpecs(
                   opts.proxyPassConnect,
                 );
+          const classicalAgents = parseProxyClassicalSpecs(opts.proxyClassical);
           const trustUidSpecs = await parseTrustUidOption(opts.proxyTrustUid, opts.proxy === true);
           const win32 = process.platform === "win32";
           // An ambient $RUNTIME_DIRECTORY is the default only for a
@@ -604,6 +630,9 @@ export function registerServerCommand(program: Command): void {
           }
           if (passSpecs.length > 0 && !opts.proxy) {
             throw VaultError.invalidInput("--proxy-pass-connect requires --proxy");
+          }
+          if (classicalAgents.length > 0 && !opts.proxy) {
+            throw VaultError.invalidInput("--proxy-classical requires --proxy");
           }
           if (trustSpecs.length > 0) {
             if (!opts.proxy) throw VaultError.invalidInput("--proxy-trust-socket requires --proxy");
@@ -1059,24 +1088,29 @@ export function registerServerCommand(program: Command): void {
             );
           }
 
-          // The Harpoc CA: loaded once, after the vault opens and before the first listener,
-          // and its certificate written into every consumer directory — a write that fails refuses
-          // the start before any listener's row. Without a CA, or with an expired one (a
-          // line on stderr), no host is intercepted: CONNECT answers 501, or beside a
-          // --proxy-pass-connect spec is a blind tunnel where the caller's spec admits it and no
-          // secret is brokered for it, else 403 PROXY_CONNECT_DENIED.
+          // The Harpoc CA, and the classical one beside it where an agent is named for it: loaded
+          // once, after the vault opens and before the first listener, and the root of its agent's
+          // chain written into every consumer directory — a write that fails refuses the start
+          // before any listener's row, and so does a classical CA that is not served. Without a
+          // CA, or with an expired one (a line on stderr), no host is intercepted: CONNECT answers
+          // 501, or beside a --proxy-pass-connect spec is a blind tunnel where the caller's spec
+          // admits it and no secret is brokered for it, else 403 PROXY_CONNECT_DENIED.
           if (opts.proxy) {
-            proxyCa = await loadProxyCaWiring(engine, passSpecs.length > 0);
+            proxyCa = await loadProxyCaWiring(engine, {
+              classicalAgents,
+              passConnectAgents: passSpecs.map(({ agent }) => agent),
+            });
             if (proxyCa !== undefined) {
-              const caDirs = win32
-                ? windowsConsumers.map(({ dir }) => dir)
-                : proxySockets.map((socketPath) => dirname(socketPath));
-              const written = writeConsumerCaFiles(caDirs, proxyCa.rootPem).length;
-              console.error(
-                written === 0
-                  ? "[harpoc] Harpoc CA: no consumer directory, no ca.pem written (harpoc proxy ca export prints the certificate)"
-                  : `[harpoc] Harpoc CA: the certificate written to ${String(written)} consumer director${written === 1 ? "y" : "ies"} (<consumer>/ca.pem)`,
-              );
+              const consumers = win32
+                ? windowsConsumers
+                : proxySockets.map((socketPath) => {
+                    const dir = dirname(socketPath);
+                    return { consumer: basename(dir), dir };
+                  });
+              const files = consumerCaFiles(proxyCa, consumers);
+              writeConsumerCaFiles(files);
+              const line = caFilesLine(proxyCa, consumers.length, files);
+              if (line !== undefined) console.error(line);
             }
           }
 
@@ -1218,24 +1252,32 @@ export function registerServerCommand(program: Command): void {
               if (shuttingDown) return;
               console.error(servedLine(served));
             };
+            const onHandshakeFailed: HandshakeFailedHook = (info) => {
+              if (shuttingDown) return;
+              console.error(handshakeFailedLine(info));
+            };
             const { proxy, boundPort } = await bringUp(
               async () => {
                 const { createEgressProxy } = await import("@harpoc/egress-proxy");
-                // The proxy parses the key when it is created (caSigner) and keeps no reference to
-                // the bytes: they are zero-filled here, whether the creation succeeds or throws.
+                // The proxy parses each CA's key when it is created (caSigner) and reads the bytes
+                // no more: they are zero-filled here, whether the creation succeeds or throws.
                 let created: ReturnType<typeof createEgressProxy>;
                 try {
                   created = createEgressProxy({
                     engine: unlocked,
                     ...(proxyCa === undefined ? {} : { ca: proxyCa.options }),
+                    ...(proxyCa?.classical === undefined
+                      ? {}
+                      : { classical: proxyCa.classical.options }),
                     ...(passSpecs.length === 0 ? {} : { passConnect: passSpecs }),
                     onListenerError: failStop,
                     onError,
                     ...(opts.proxyLog ? { onServed } : {}),
+                    ...(proxyCa?.postQuantum ? { onHandshakeFailed } : {}),
                     ...proxyLimits,
                   });
                 } finally {
-                  proxyCa?.options.keyPem.fill(0);
+                  wipeCaKeys(proxyCa);
                 }
                 const bound = await created.listenTcp(proxyPort, "127.0.0.1");
                 return { proxy: created, boundPort: bound.port };
@@ -1381,7 +1423,7 @@ export function registerServerCommand(program: Command): void {
           starting = false;
           if (listenerFailure !== undefined) throw listenerFailure;
         } catch (err: unknown) {
-          proxyCa?.options.keyPem.fill(0);
+          wipeCaKeys(proxyCa);
           if (shuttingDown && listenerFailure === undefined) return;
           shuttingDown = true;
           await stopStarted?.(listenerFailure === undefined ? "start_failed" : "listener_failed");

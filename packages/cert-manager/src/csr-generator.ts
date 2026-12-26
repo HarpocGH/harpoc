@@ -1,31 +1,27 @@
-import { createPrivateKey, createPublicKey, createSign } from "node:crypto";
+import { createPrivateKey, createPublicKey } from "node:crypto";
 import { isIP } from "node:net";
 import { VaultError } from "@harpoc/shared";
 import {
   derBitString,
   derContext,
   derInteger,
-  derNull,
   derOctetString,
   derOid,
   derSequence,
   derSet,
   derUtf8String,
 } from "./der.js";
+import { signatureAlgorithmFor, signWith } from "./signature-algorithms.js";
 
 /*
- * PKCS#10 (RFC 2986) CertificationRequest over the der.ts writer. Two spec
- * details the shape below encodes deliberately: the attributes field is an
- * IMPLICIT [0] SET OF Attribute, so the context tag replaces the SET tag rather
- * than wrapping one; and ecdsa-with-SHA256 takes NO algorithm parameters at all
- * (RFC 5758 §3.2), unlike sha256WithRSAEncryption which takes an explicit NULL.
+ * PKCS#10 (RFC 2986) CertificationRequest over the der.ts writer. The
+ * attributes field is an IMPLICIT [0] SET OF Attribute, so the context tag
+ * replaces the SET tag rather than wrapping one.
  */
 
 const OID_COMMON_NAME = "2.5.4.3";
 const OID_EXTENSION_REQUEST = "1.2.840.113549.1.9.14";
 const OID_SUBJECT_ALT_NAME = "2.5.29.17";
-const OID_SHA256_WITH_RSA = "1.2.840.113549.1.1.11";
-const OID_ECDSA_WITH_SHA256 = "1.2.840.10045.4.3.2";
 
 const GENERAL_NAME_DNS = 2;
 const GENERAL_NAME_IP = 7;
@@ -46,9 +42,13 @@ export function buildCsr(options: CsrOptions): { pem: string; der: Uint8Array } 
   } catch {
     throw VaultError.certCsrFailed("private key PEM is not parseable");
   }
-  const isRsa = key.asymmetricKeyType === "rsa";
-  if (!isRsa && key.asymmetricKeyType !== "ec") {
-    throw VaultError.certCsrFailed(`unsupported key type: ${String(key.asymmetricKeyType)}`);
+  const algorithm = signatureAlgorithmFor(key);
+  if (algorithm === undefined) {
+    throw VaultError.certCsrFailed(
+      key.asymmetricKeyType === "ec"
+        ? "an EC key must be on P-256, P-384 or P-521"
+        : `unsupported key type: ${String(key.asymmetricKeyType)}`,
+    );
   }
 
   const spki = new Uint8Array(createPublicKey(key).export({ type: "spki", format: "der" }));
@@ -77,13 +77,8 @@ export function buildCsr(options: CsrOptions): { pem: string; der: Uint8Array } 
   }
 
   const tbs = derSequence([derInteger(0), subject, spki, attributes]);
-
-  const algId = isRsa
-    ? derSequence([derOid(OID_SHA256_WITH_RSA), derNull()])
-    : derSequence([derOid(OID_ECDSA_WITH_SHA256)]);
-
-  const signature = new Uint8Array(createSign("sha256").update(tbs).sign(key));
-  const der = derSequence([tbs, algId, derBitString(signature)]);
+  const signature = signWith(key, algorithm, tbs);
+  const der = derSequence([tbs, algorithm.identifier, derBitString(signature)]);
   const body = Buffer.from(der)
     .toString("base64")
     .replace(/(.{64})/g, "$1\n")

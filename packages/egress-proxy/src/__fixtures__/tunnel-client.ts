@@ -2,7 +2,7 @@ import { connect } from "node:net";
 import type { Socket } from "node:net";
 import { Duplex } from "node:stream";
 import { connect as tlsConnect } from "node:tls";
-import type { ConnectionOptions, TLSSocket } from "node:tls";
+import type { ConnectionOptions, SecureVersion, TLSSocket } from "node:tls";
 import type { MockInstance } from "vitest";
 import { TOKENS } from "./engine-double.js";
 import { PROXY_CLIENT_TIMEOUT_MS } from "./proxy-client.js";
@@ -28,6 +28,10 @@ export type TunnelCall = {
   ca: string;
   /** The ALPN protocols the client offers; none by default. */
   alpn?: string[];
+  /** The key-exchange groups the client offers; node's default list unless given. */
+  ecdhCurve?: string;
+  /** The newest TLS version the client speaks; node's default unless given. */
+  maxVersion?: SecureVersion;
 } & (
   | { port: number }
   | { /** The proxy's Unix socket, in place of its TCP port. */ socketPath: string }
@@ -86,6 +90,8 @@ function tlsOptions(call: TunnelCall, socket: Duplex): ConnectionOptions {
     ...(/^[\d.]+$|:/.test(host) ? {} : { servername: host }),
     host,
     ...(call.alpn === undefined ? {} : { ALPNProtocols: call.alpn }),
+    ...(call.ecdhCurve === undefined ? {} : { ecdhCurve: call.ecdhCurve }),
+    ...(call.maxVersion === undefined ? {} : { maxVersion: call.maxVersion }),
   };
 }
 

@@ -1,4 +1,5 @@
 import { createHmac, createPrivateKey, timingSafeEqual, X509Certificate } from "node:crypto";
+import type { KeyObject } from "node:crypto";
 import {
   closeSync,
   fchmodSync,
@@ -30,6 +31,7 @@ import type {
   IssuedTokenStatusFilter,
   KeptResponseHeader,
   KeptResponseHeaders,
+  KeyClass,
   McpServerConfig,
   McpServerConfigInput,
   OAuthProviderConfig,
@@ -81,6 +83,7 @@ import {
   AES_KEY_LENGTH,
   AgentStatus,
   AuditEventType,
+  certificateSubjectOf,
   connectionConfigSchema,
   DEFAULT_SESSION_TTL_MS,
   DEFAULT_SSH_TIMEOUT_MS,
@@ -105,6 +108,8 @@ import {
   execWrapperName,
   keepsResponseHeader,
   keptEntryNamesOnlyNeverKept,
+  keyAlgorithmLabel,
+  keyClassOf,
   knownInterpreterName,
   LOCKOUT_DURATIONS_MS,
   LOCKOUT_MAX_ATTEMPTS,
@@ -117,6 +122,7 @@ import {
   MAX_RENDER_VALUE_BYTES,
   MAX_SESSION_TTL_MS,
   MAX_TOKEN_TTL_MS,
+  MAX_UNCONSTRAINED_CA_DAYS,
   mcpServerConfigSchema,
   meetsVaultVersionFloor,
   MIN_PASSWORD_LENGTH,
@@ -128,6 +134,7 @@ import {
   parseRenderTemplate,
   PrincipalType,
   proxyPathPrefixSchema,
+  publicKeyDescriptorOf,
   RATE_LIMIT_GLOBAL,
   RATE_LIMIT_PER_SECRET,
   RateLimiter,
@@ -186,6 +193,7 @@ import {
 import { decryptText, encryptText, textOf } from "./crypto/plaintext.js";
 import { assertNever } from "./assert-never.js";
 import { generateRandomBytes, generateUUIDv7, wipeBuffer } from "./crypto/random.js";
+import { assertRequestOfKey, requestPublicKey } from "./crypto/request-key.js";
 import {
   actionShapeRefusal,
   imapOperationRefusal,
@@ -390,8 +398,14 @@ export interface ProxyLease {
   complete(outcome: ProxyOutcome): void;
 }
 
-/** The Harpoc CA's one handle (deployment model B, M4(ii)): a project-less vault-managed certificate. */
+/** The primary Harpoc CA's handle (deployment model B, M4(ii)): a project-less vault-managed certificate. */
 export const PROXY_CA_HANDLE = "secret://harpoc-ca";
+
+/**
+ * The classical Harpoc CA's handle: at most one EC P-384 CA beside an ML-DSA-65 primary, for a
+ * consumer whose client cannot validate the primary's chain.
+ */
+export const PROXY_CA_CLASSICAL_HANDLE = "secret://harpoc-ca-classical";
 
 /**
  * `createProxyCa`'s input, as `cert-manager`'s `createCa` returns it (two-tier): the
@@ -409,7 +423,15 @@ export interface CreateProxyCaInput {
   hosts: readonly string[];
   /** The certificates carry no `nameConstraints` (the fallback); the host list still bounds the proxy. */
   unconstrained?: boolean;
-  /** Replace a CA already stored: the old secret is revoked, then the new one imported. */
+  /**
+   * The classical CA beside the stored primary: EC P-384, of the primary's `hosts` and
+   * `unconstrained`, ending no later than it. The primary itself otherwise.
+   */
+  classical?: boolean;
+  /**
+   * Replace a CA already stored: the old secret is revoked, then the new one imported. A
+   * replaced primary takes the classical CA with it; a replaced classical CA goes alone.
+   */
   force?: boolean;
 }
 
@@ -422,13 +444,35 @@ export interface ProxyCaCreated {
   fingerprint256: string;
   rootNotAfter: number;
   rootFingerprint256: string;
+  keyAlgorithm: string;
+  keyClass: KeyClass;
   replaced: boolean;
+  /** The creation of a primary revoked a stored classical CA with it. */
+  classicalRevoked: boolean;
 }
 
 /**
+ * The classical CA as `loadProxyCa({ classical: true })` finds it: `none` where none is stored
+ * and where the stored one is not the loaded primary's or does not parse, `expired` where its own
+ * end has passed.
+ */
+export type ProxyClassicalCa =
+  | {
+      state: "live";
+      certPem: string;
+      keyPem: Buffer;
+      rootPem: string;
+      keyAlgorithm: string;
+      notAfter: number;
+      fingerprint256: string;
+    }
+  | { state: "expired"; keyAlgorithm: string; notAfter: number }
+  | { state: "none" };
+
+/**
  * The CA the daemon hands the egress proxy (`loadProxyCa`): the intermediate, its key as the
- * PEM's bytes — the caller zero-fills them once `caSigner` has parsed them — and the root.
- * In-process only, never serialized.
+ * PEM's bytes — the caller zero-fills them once `caSigner` has parsed them, a live classical
+ * CA's too — and the root. In-process only, never serialized.
  */
 export interface ProxyCaMaterial {
   certPem: string;
@@ -436,8 +480,11 @@ export interface ProxyCaMaterial {
   rootPem: string;
   hosts: string[];
   unconstrained: boolean;
+  keyAlgorithm: string;
   notAfter: number;
   fingerprint256: string;
+  /** Only where the load asked for it. */
+  classical?: ProxyClassicalCa;
 }
 
 /** The trust anchor (`proxyCaCertificate`) — the root — for `harpoc proxy ca export`. */
@@ -449,23 +496,88 @@ export interface ProxyCaCertificate {
   fingerprint256: string;
 }
 
-const PROXY_CA_NAME = "harpoc-ca";
-const PROXY_CA_ACTION = "proxy_ca_init";
+/**
+ * One stored CA as `proxyCaStatus` reads it, from public material alone. `not-served` is a
+ * classical CA that `loadProxyCa` would not hand out beside the CA stored as the primary.
+ */
+export interface ProxyCaStatus {
+  handle: string;
+  role: "primary" | "classical";
+  state: "live" | "expired" | "not-served";
+  keyAlgorithm: string;
+  keyClass: KeyClass;
+  hosts: string[];
+  unconstrained: boolean;
+  notBefore: number;
+  notAfter: number;
+  fingerprint256: string;
+  rootNotAfter: number;
+  rootFingerprint256: string;
+}
 
 /**
- * The `vault_meta` row holding the CA's host list beside its certificate row:
- * `{ secret_id, hosts, unconstrained }` as JSON, written in the certificate row's transaction and
- * replaced by the next `--force`. Additive, as M1's rows: an older binary ignores it.
+ * What a new classical CA takes from the stored primary (`planClassicalProxyCa`): its hosts and
+ * its constraint mode as they are, and an end it may reach but not pass.
  */
-const PROXY_CA_META = "proxy_ca";
+export interface ProxyClassicalCaPlan {
+  hosts: string[];
+  unconstrained: boolean;
+  primaryNotAfter: number;
+}
 
-interface ProxyCaMeta {
-  secret_id: string;
+const PROXY_CA_ACTION = "proxy_ca_init";
+
+interface ProxyCaKind {
+  readonly role: ProxyCaStatus["role"];
+  readonly handle: string;
+  readonly name: string;
+  readonly words: string;
+  /** The refusal of a creation without a host. */
+  readonly needsHosts: string;
+  /**
+   * The `vault_meta` row holding the CA's host list beside its certificate row:
+   * `{ secret_id, hosts, unconstrained }` as JSON, a classical CA's with `primary_id`, written in
+   * the certificate row's transaction and replaced by the next `--force`. Additive, as M1's rows:
+   * an older binary ignores it. The `vault.read` row of a read that finds no such CA has the same word as its `operation`.
+   */
+  readonly key: string;
+}
+
+const PRIMARY_CA: ProxyCaKind = {
+  role: "primary",
+  handle: PROXY_CA_HANDLE,
+  name: "harpoc-ca",
+  words: "the Harpoc CA",
+  needsHosts:
+    "the Harpoc CA needs at least one host (harpoc proxy ca init --name-constraints <host>)",
+  key: "proxy_ca",
+};
+
+const CLASSICAL_CA: ProxyCaKind = {
+  role: "classical",
+  handle: PROXY_CA_CLASSICAL_HANDLE,
+  name: "harpoc-ca-classical",
+  words: "the classical Harpoc CA",
+  needsHosts: `the classical Harpoc CA needs at least one host: it takes the hosts of ${PROXY_CA_HANDLE}`,
+  key: "proxy_ca_classical",
+};
+
+const CLASSICAL_CA_ALGORITHM = "EC P-384";
+/** The one algorithm of a primary that a classical CA stands beside. */
+const CLASSICAL_CA_PRIMARY_ALGORITHM = "ML-DSA-65";
+
+interface ProxyCaNames {
   hosts: string[];
   unconstrained: boolean;
 }
 
-function parseProxyCaMeta(raw: string | undefined, secretId: string): ProxyCaMeta | undefined {
+interface ProxyCaMeta extends ProxyCaNames {
+  secret_id: string;
+  /** The primary a classical CA was made beside, the only one it is served beside. */
+  primary_id?: string;
+}
+
+function readProxyCaMeta(raw: string | undefined): Partial<ProxyCaMeta> | undefined {
   if (raw === undefined) return undefined;
   let parsed: unknown;
   try {
@@ -473,10 +585,13 @@ function parseProxyCaMeta(raw: string | undefined, secretId: string): ProxyCaMet
   } catch {
     return undefined;
   }
-  const meta = parsed as Partial<ProxyCaMeta> | null;
+  return parsed === null || typeof parsed !== "object" ? undefined : parsed;
+}
+
+function parseProxyCaMeta(raw: string | undefined, secretId: string): ProxyCaMeta | undefined {
+  const meta = readProxyCaMeta(raw);
   if (
-    meta === null ||
-    typeof meta !== "object" ||
+    meta === undefined ||
     meta.secret_id !== secretId ||
     !Array.isArray(meta.hosts) ||
     meta.hosts.length === 0 ||
@@ -485,21 +600,208 @@ function parseProxyCaMeta(raw: string | undefined, secretId: string): ProxyCaMet
   ) {
     return undefined;
   }
-  return { secret_id: meta.secret_id, hosts: [...meta.hosts], unconstrained: meta.unconstrained };
+  return {
+    secret_id: meta.secret_id,
+    hosts: [...meta.hosts],
+    unconstrained: meta.unconstrained,
+    primary_id: typeof meta.primary_id === "string" ? meta.primary_id : undefined,
+  };
 }
 
-function parseCaCertificate(pem: string, what: string): X509Certificate {
+const isLiveSecret = (secret: Secret | undefined): secret is Secret =>
+  secret !== undefined && secret.status !== SecretStatus.REVOKED;
+
+function liveSecretNamedBy(store: SqliteStore, ca: ProxyCaKind): Secret | undefined {
+  const id = readProxyCaMeta(store.getMeta(ca.key))?.secret_id;
+  const secret = typeof id === "string" ? store.getSecret(id) : undefined;
+  return isLiveSecret(secret) ? secret : undefined;
+}
+
+const isPrimaryCa = (store: SqliteStore, secretId: string): boolean =>
+  readProxyCaMeta(store.getMeta(PRIMARY_CA.key))?.secret_id === secretId;
+
+const proxyCaRowOf = (store: SqliteStore, secret: Secret): CertificateRow | undefined =>
+  isVaultManagedCertificate(store, secret) ? store.getCertificate(secret.id) : undefined;
+
+/**
+ * The live classical CA's secret, named by its `vault_meta` row and never by its name, which a
+ * secret of the user's own can hold; a row that names the primary or a secret without a
+ * certificate row names none.
+ */
+function classicalCaSecret(store: SqliteStore): Secret | undefined {
+  const secret = liveSecretNamedBy(store, CLASSICAL_CA);
+  if (secret === undefined || isPrimaryCa(store, secret.id)) return undefined;
+  return proxyCaRowOf(store, secret) === undefined ? undefined : secret;
+}
+
+interface ProxyCaRecord extends ProxyCaMeta {
+  row: CertificateRow;
+  certPem: string;
+  rootPem: string;
+}
+
+/** A stored CA read and parsed without its key; its end is its row's, the certificate's where that holds none. */
+interface StoredProxyCa extends ProxyCaRecord {
+  cert: X509Certificate;
+  keyAlgorithm: string;
+  notAfter: number;
+}
+
+function proxyCaRecordOf(
+  ca: ProxyCaKind,
+  secretId: string,
+  row: CertificateRow | undefined,
+  rawMeta: string | undefined,
+): ProxyCaRecord {
+  const meta = parseProxyCaMeta(rawMeta, secretId);
+  if (
+    row === undefined ||
+    row.certificate_pem === null ||
+    row.chain_pem === null ||
+    meta === undefined
+  ) {
+    throw VaultError.certNotConfigured(ca.handle);
+  }
+  return { ...meta, row, certPem: row.certificate_pem, rootPem: row.chain_pem };
+}
+
+function parseStoredCa(ca: ProxyCaKind, pem: string, what: string): X509Certificate {
+  try {
+    return new X509Certificate(pem);
+  } catch {
+    throw VaultError.certInvalid(`${ca.words}'s stored ${what} is not parseable`);
+  }
+}
+
+const caKeyAlgorithm = (cert: X509Certificate): string =>
+  keyAlgorithmLabel(publicKeyDescriptorOf(cert.publicKey));
+
+function storedProxyCa(ca: ProxyCaKind, record: ProxyCaRecord): StoredProxyCa {
+  const cert = parseStoredCa(ca, record.certPem, "certificate");
+  return {
+    ...record,
+    cert,
+    keyAlgorithm: caKeyAlgorithm(cert),
+    notAfter: record.row.not_after ?? cert.validToDate.getTime(),
+  };
+}
+
+function livePrimaryCa(
+  secretId: string,
+  row: CertificateRow | undefined,
+  rawMeta: string | undefined,
+): StoredProxyCa {
+  const record = proxyCaRecordOf(PRIMARY_CA, secretId, row, rawMeta);
+  const end = record.row.not_after;
+  if (end !== null && end <= Date.now()) {
+    throw VaultError.proxyCaExpired(new Date(end).toISOString());
+  }
+  return storedProxyCa(PRIMARY_CA, record);
+}
+
+function hasNamesOf(ca: ProxyCaNames, primary: ProxyCaNames): boolean {
+  return (
+    ca.unconstrained === primary.unconstrained &&
+    ca.hosts.length === primary.hosts.length &&
+    ca.hosts.every((host, index) => host === primary.hosts[index])
+  );
+}
+
+/**
+ * The one judgement of a stored classical CA, the load's and the status's. Its end is held against
+ * the primary's here too: `updateCertificate` can give either CA another one after the creation.
+ */
+function classicalCaState(
+  classical: StoredProxyCa,
+  primary: StoredProxyCa | undefined,
+): ProxyCaStatus["state"] {
+  if (
+    primary?.keyAlgorithm !== CLASSICAL_CA_PRIMARY_ALGORITHM ||
+    classical.primary_id !== primary.secret_id ||
+    classical.keyAlgorithm !== CLASSICAL_CA_ALGORITHM ||
+    !hasNamesOf(classical, primary) ||
+    classical.notAfter > primary.notAfter
+  ) {
+    return "not-served";
+  }
+  return classical.notAfter <= Date.now() ? "expired" : "live";
+}
+
+function assertPrimaryTakesClassicalCa(primary: StoredProxyCa): void {
+  if (primary.keyAlgorithm !== CLASSICAL_CA_PRIMARY_ALGORITHM) {
+    throw VaultError.invalidInput(
+      `a classical Harpoc CA stands beside an ML-DSA-65 CA alone, and ${PROXY_CA_HANDLE} is of another algorithm; harpoc proxy ca init --force replaces it`,
+    );
+  }
+}
+
+const endsAfterPrimaryText = (primary: StoredProxyCa): string =>
+  `the classical Harpoc CA cannot end after ${PROXY_CA_HANDLE}, which ends at ${new Date(primary.notAfter).toISOString()}`;
+
+/** The lifetime a classical CA is asked for, a whole number of days, against what the primary leaves room for. */
+function assertClassicalCaDays(days: number, primary: StoredProxyCa): void {
+  if (primary.unconstrained && days > MAX_UNCONSTRAINED_CA_DAYS) {
+    throw VaultError.invalidInput(
+      `--days ${days}: the classical Harpoc CA is unconstrained as ${PROXY_CA_HANDLE} is, and an unconstrained CA lasts at most ${MAX_UNCONSTRAINED_CA_DAYS} days`,
+    );
+  }
+  if (Date.now() + days * DAY_MS > primary.notAfter) {
+    throw VaultError.invalidInput(`--days ${days}: ${endsAfterPrimaryText(primary)}`);
+  }
+}
+
+/** A new classical CA's refusals beyond a CA's own (`proxyCaCertificatesOf`), before anything is revoked or stored. */
+function assertClassicalCaBeside(
+  ca: ProxyCaNames & { cert: X509Certificate },
+  primary: StoredProxyCa,
+): void {
+  assertPrimaryTakesClassicalCa(primary);
+  if (caKeyAlgorithm(ca.cert) !== CLASSICAL_CA_ALGORITHM) {
+    throw VaultError.certInvalid("the classical Harpoc CA's key is not an EC P-384 key");
+  }
+  if (!hasNamesOf(ca, primary)) {
+    throw VaultError.invalidInput(
+      `the classical Harpoc CA takes the hosts of ${PROXY_CA_HANDLE}, in their order, and its constraint mode`,
+    );
+  }
+  if (ca.cert.validToDate.getTime() > primary.notAfter) {
+    throw VaultError.invalidInput(endsAfterPrimaryText(primary));
+  }
+}
+
+function proxyCaStatusOf(
+  ca: ProxyCaKind,
+  { stored, root }: { stored: StoredProxyCa; root: X509Certificate },
+  state: ProxyCaStatus["state"],
+): ProxyCaStatus {
+  return {
+    handle: ca.handle,
+    role: ca.role,
+    state,
+    keyAlgorithm: stored.keyAlgorithm,
+    keyClass: keyClassOf(publicKeyDescriptorOf(stored.cert.publicKey)),
+    hosts: stored.hosts,
+    unconstrained: stored.unconstrained,
+    notBefore: stored.cert.validFromDate.getTime(),
+    notAfter: stored.notAfter,
+    fingerprint256: stored.cert.fingerprint256,
+    rootNotAfter: root.validToDate.getTime(),
+    rootFingerprint256: root.fingerprint256,
+  };
+}
+
+function parseCaCertificate(ca: ProxyCaKind, pem: string, what: string): X509Certificate {
   let cert: X509Certificate;
   try {
     cert = new X509Certificate(pem);
   } catch {
-    throw VaultError.certInvalid(`the Harpoc CA's ${what} PEM is not parseable`);
+    throw VaultError.certInvalid(`${ca.words}'s ${what} PEM is not parseable`);
   }
   if (!cert.ca) {
-    throw VaultError.certInvalid(`the Harpoc CA's ${what} is not a CA (basicConstraints CA:TRUE)`);
+    throw VaultError.certInvalid(`${ca.words}'s ${what} is not a CA (basicConstraints CA:TRUE)`);
   }
   if (cert.validToDate.getTime() <= Date.now()) {
-    throw VaultError.certExpired(`the Harpoc CA's ${what}`);
+    throw VaultError.certExpired(`${ca.words}'s ${what}`);
   }
   return cert;
 }
@@ -509,17 +811,20 @@ function parseCaCertificate(pem: string, what: string): X509Certificate {
  * are CAs and are unexpired; the root is self-signed and signed the intermediate; the key is the
  * intermediate's. Refusals name no key material.
  */
-function proxyCaCertificatesOf(input: CreateProxyCaInput): {
+function proxyCaCertificatesOf(
+  ca: ProxyCaKind,
+  input: CreateProxyCaInput,
+): {
   cert: X509Certificate;
   root: X509Certificate;
 } {
-  const root = parseCaCertificate(input.rootPem, "root");
+  const root = parseCaCertificate(ca, input.rootPem, "root");
   if (!root.checkIssued(root) || !root.verify(root.publicKey)) {
-    throw VaultError.certInvalid("the Harpoc CA's root is not self-signed");
+    throw VaultError.certInvalid(`${ca.words}'s root is not self-signed`);
   }
-  const cert = parseCaCertificate(input.certPem, "certificate");
+  const cert = parseCaCertificate(ca, input.certPem, "certificate");
   if (!cert.checkIssued(root) || !cert.verify(root.publicKey)) {
-    throw VaultError.certInvalid("the Harpoc CA's certificate is not issued by its root");
+    throw VaultError.certInvalid(`${ca.words}'s certificate is not issued by its root`);
   }
   let key: ReturnType<typeof createPrivateKey>;
   try {
@@ -1853,6 +2158,61 @@ function computeCertificateRenewalStatus(row: CertificateRow): CertificateStatus
   return "ok";
 }
 
+/** The stored certificate's public key, a pending record's from its request; undefined where the text does not parse. */
+function certificatePublicKey(row: CertificateRow): KeyObject | undefined {
+  if (!row.certificate_pem) return requestPublicKey(row.csr_pem ?? "");
+  try {
+    return new X509Certificate(row.certificate_pem).publicKey;
+  } catch {
+    return undefined;
+  }
+}
+
+function certificateKeyStatus(
+  row: CertificateRow,
+): Pick<CertificateStatus, "key_algorithm" | "key_class"> {
+  const key = certificatePublicKey(row);
+  if (key === undefined) return { key_algorithm: null, key_class: null };
+  const descriptor = publicKeyDescriptorOf(key);
+  return { key_algorithm: keyAlgorithmLabel(descriptor), key_class: keyClassOf(descriptor) };
+}
+
+/** What a re-key stores beside the new certificate, each in place of what the record held. */
+interface CertificateRekey {
+  privateKeyPem: string;
+  csrPem: string;
+  acmeAccountJson: string;
+}
+
+const CERTIFICATE_KEY_COLUMNS = [
+  "private_key_encrypted",
+  "private_key_iv",
+  "private_key_tag",
+] as const satisfies readonly (keyof CertificateRow)[];
+
+/** By the stored bytes: each encryption draws its IV, so a key stored anew never reads as an earlier one. */
+function holdSameKey(a: CertificateRow, b: CertificateRow): boolean {
+  return CERTIFICATE_KEY_COLUMNS.every((column) => Buffer.compare(a[column], b[column]) === 0);
+}
+
+function rekeyedColumns(
+  kek: Uint8Array,
+  secretId: string,
+  rekey: CertificateRekey,
+): Parameters<SqliteStore["updateCertificate"]>[1] {
+  const key = encryptText(kek, rekey.privateKeyPem, AAD_CERT_PRIVATE_KEY(secretId));
+  const account = encryptText(kek, rekey.acmeAccountJson, AAD_CERT_ACME_ACCOUNT(secretId));
+  return {
+    csr_pem: rekey.csrPem,
+    private_key_encrypted: key.ciphertext,
+    private_key_iv: key.iv,
+    private_key_tag: key.tag,
+    acme_account_encrypted: account.ciphertext,
+    acme_account_iv: account.iv,
+    acme_account_tag: account.tag,
+  };
+}
+
 const AUDIT_EVENT_TYPES: ReadonlySet<string> = new Set(Object.values(AuditEventType));
 const PRINCIPAL_TYPES: ReadonlySet<string> = new Set(Object.values(PrincipalType));
 const AGENT_STATUS_FILTERS: ReadonlySet<string> = new Set([...Object.values(AgentStatus), "all"]);
@@ -2872,6 +3232,11 @@ export class VaultEngine {
   }
 
   async revokeSecret(handle: string, caller?: CallerContext): Promise<void> {
+    await this.revokeWithClassicalCa(handle, caller);
+  }
+
+  /** `revokeSecret`; whether the secret was the primary CA and took a classical one with it. */
+  private async revokeWithClassicalCa(handle: string, caller?: CallerContext): Promise<boolean> {
     const s = this.assertUnlocked();
     const resolved = await this.enforceCallerPolicy(
       s,
@@ -2883,6 +3248,7 @@ export class VaultEngine {
     );
     let resolvedId: string | undefined;
     let revokedId: string | undefined;
+    let classicalRevoked = false;
     try {
       const secret = resolved ?? (await s.secretManager.resolveHandle(handle));
       resolvedId = secret.id;
@@ -2890,6 +3256,9 @@ export class VaultEngine {
         handle,
         (secretId) => {
           revokedId = secretId;
+          if (isPrimaryCa(s.store, secretId)) {
+            classicalRevoked = this.revokeClassicalCa(s, caller, { reason: "primary_revoked" });
+          }
           this.auditRevocation(s, secretId, handle, caller);
           s.store.clearBootstrapMark(secretId);
         },
@@ -2908,6 +3277,7 @@ export class VaultEngine {
     if (revokedId) {
       await this.endRevokedChild(s, revokedId, caller);
     }
+    return classicalRevoked;
   }
 
   private auditRevocation(
@@ -2923,6 +3293,25 @@ export class VaultEngine {
       ...callerColumns(caller),
       detail: { handle, ...extra, ...callerInterfaceDetail(caller) },
       sessionId: this.sessionId ?? undefined,
+    });
+  }
+
+  /**
+   * Revoke the stored classical CA where one is live, with its row; whether one was. Read inside
+   * the transaction, so one that another process has just revoked gets no second row.
+   */
+  private revokeClassicalCa(
+    s: UnlockedState,
+    caller?: CallerContext,
+    extra?: Record<string, unknown>,
+  ): boolean {
+    return s.store.transaction(() => {
+      const classical = classicalCaSecret(s.store);
+      if (classical === undefined) return false;
+      s.secretManager.revokeResolved(classical, (id) => {
+        this.auditRevocation(s, id, PROXY_CA_CLASSICAL_HANDLE, caller, extra);
+      });
+      return true;
     });
   }
 
@@ -7285,6 +7674,7 @@ export class VaultEngine {
       throw VaultError.certInvalid("private key PEM is not parseable");
     }
 
+    const csrPem = o.csrPem ?? null;
     let subject: string;
     let issuer: string | null = null;
     let serial: string | null = null;
@@ -7299,16 +7689,17 @@ export class VaultEngine {
         throw VaultError.certInvalid("certificate PEM is not parseable");
       }
       if (!cert.checkPrivateKey(keyObj)) throw VaultError.certPrivateKeyMismatch();
-      subject = cert.subject;
+      subject = certificateSubjectOf(cert);
       issuer = cert.issuer;
       serial = cert.serialNumber;
       notBefore = new Date(cert.validFrom).getTime();
       notAfter = new Date(cert.validTo).getTime();
-    } else if (o.csrPem && o.subject) {
+    } else if (csrPem && o.subject) {
       subject = o.subject;
     } else {
       throw VaultError.certInvalid("either certificatePem or csrPem+subject is required");
     }
+    if (csrPem !== null) assertRequestOfKey(csrPem, keyObj);
 
     // The secret and its secret.create row, the certificate row with the ACME
     // account an issuance carries, the ACTIVE transition and the cert.issue row
@@ -7354,7 +7745,7 @@ export class VaultEngine {
           private_key_tag: keyEnc.tag,
           certificate_pem: o.certificatePem ?? null,
           chain_pem: o.chainPem ?? null,
-          csr_pem: o.csrPem ?? null,
+          csr_pem: csrPem,
           auto_renew: o.autoRenew ?? false,
           renew_before_days: o.renewBeforeDays ?? 30,
           acme_account_encrypted: accountEnc?.ciphertext ?? null,
@@ -7374,6 +7765,7 @@ export class VaultEngine {
             action: extra?.action ?? "import_certificate",
             subject,
             not_after: notAfter,
+            key_algorithm: keyAlgorithmLabel(publicKeyDescriptorOf(keyObj)),
             acme: o.acmeIssued === true,
             acme_account: accountEnc !== null,
             ...extra?.detail,
@@ -7391,14 +7783,23 @@ export class VaultEngine {
    * Attach a newly issued certificate to a secret that already holds the
    * matching private key — the completion half of both flows: a CSR-pending
    * import receiving its first leaf, and a renewal replacing an existing one.
-   * The key never moves and is never re-supplied: the new leaf is verified
-   * against the stored key before anything is written, so a certificate issued
-   * for someone else's key cannot land on this row. The secret's `expires_at`
-   * follows the new `not_after`, keeping renewed certificates inside the
-   * ordinary expiry machinery.
+   * The new leaf is verified against the stored key before anything is
+   * written, so a certificate issued for someone else's key cannot land on
+   * this row. The secret's `expires_at` follows the new `not_after`, keeping
+   * renewed certificates inside the ordinary expiry machinery.
+   *
+   * `opts.rekey` alone supplies a key: with its request and its ACME account
+   * it replaces what the record held, the leaf and the request are verified
+   * against it instead, and the chain is the new answer's or none. A
+   * `cert.renew` whatever `opts.renewed` says.
+   *
+   * Every update holds the stored key once more inside its transaction: one
+   * that began before a re-key committed, here or in another process, is
+   * refused instead of leaving a leaf of the old key beside the new one.
    *
    * A revoked secret is not revivable — renewal completion must not resurrect
-   * a credential an administrator retired.
+   * a credential an administrator retired, so the status is read again in that
+   * transaction too: it sets the secret active.
    *
    * Gated like its OAuth counterpart `refreshOAuthToken`: replacing the
    * material a secret presents is a `rotate`-class change, refused before the
@@ -7415,27 +7816,42 @@ export class VaultEngine {
     secretId: string,
     certificatePem: string,
     chainPem?: string,
-    opts?: { renewed?: boolean; handle?: string },
+    opts?: { renewed?: boolean; handle?: string; rekey?: CertificateRekey },
     caller?: CallerContext,
   ): Promise<void> {
     try {
       const s = this.assertUnlocked();
+      const rekey = opts?.rekey;
       const eventType =
-        opts?.renewed === true ? AuditEventType.CERT_RENEW : AuditEventType.CERT_ISSUE;
+        opts?.renewed === true || rekey !== undefined
+          ? AuditEventType.CERT_RENEW
+          : AuditEventType.CERT_ISSUE;
+      const detail = {
+        action: "update_certificate",
+        ...(rekey === undefined ? {} : { rekey: true }),
+      };
       this.checkResolvedCallerPolicy(
         s,
         secretId,
         caller,
         "rotate",
         eventType,
-        { action: "update_certificate" },
+        detail,
         opts?.handle,
       );
 
       try {
-        await this.doUpdateCertificate(s, secretId, certificatePem, eventType, chainPem, caller);
+        await this.doUpdateCertificate(
+          s,
+          secretId,
+          certificatePem,
+          { eventType, detail },
+          chainPem,
+          rekey,
+          caller,
+        );
       } catch (err) {
-        this.auditDenied(s, eventType, err, { action: "update_certificate" }, secretId, caller);
+        this.auditDenied(s, eventType, err, detail, secretId, caller);
         throw err;
       }
     } catch (err) {
@@ -7448,8 +7864,9 @@ export class VaultEngine {
     s: UnlockedState,
     secretId: string,
     certificatePem: string,
-    eventType: AuditEventType,
+    audit: { eventType: AuditEventType; detail: Record<string, unknown> },
     chainPem?: string,
+    rekey?: CertificateRekey,
     caller?: CallerContext,
   ): Promise<void> {
     const row = s.store.getCertificate(secretId);
@@ -7466,31 +7883,47 @@ export class VaultEngine {
       throw VaultError.certInvalid("certificate PEM is not parseable");
     }
 
-    const keyPem = await this.readCertificatePrivateKey(s, secretId);
-    let key: ReturnType<typeof createPrivateKey>;
-    try {
-      key = createPrivateKey(keyPem);
-    } catch {
-      throw VaultError.vaultCorrupted("the stored certificate key does not parse");
+    let key: KeyObject;
+    if (rekey === undefined) {
+      const keyPem = await this.readCertificatePrivateKey(s, secretId);
+      try {
+        key = createPrivateKey(keyPem);
+      } catch {
+        throw VaultError.vaultCorrupted("the stored certificate key does not parse");
+      }
+    } else {
+      try {
+        key = createPrivateKey(rekey.privateKeyPem);
+      } catch {
+        throw VaultError.certInvalid("private key PEM is not parseable");
+      }
     }
-    if (!cert.checkPrivateKey(key)) {
-      throw VaultError.certPrivateKeyMismatch();
-    }
+    if (!cert.checkPrivateKey(key)) throw VaultError.certPrivateKeyMismatch();
+    if (rekey !== undefined) assertRequestOfKey(rekey.csrPem, key);
+    const subject = certificateSubjectOf(cert);
     const notAfter = new Date(cert.validTo).getTime();
 
     // Certificate row, secret expiry/status and the audit row commit together:
     // a crash between them would leave a secret claiming a validity
-    // window its stored certificate does not have. The CSR is kept — renewal
-    // reuses it.
+    // window its stored certificate does not have. Only a re-key replaces the
+    // CSR — renewal reuses it.
     s.store.transaction(() => {
+      if (s.store.getSecret(secretId)?.status === SecretStatus.REVOKED) {
+        throw VaultError.secretRevoked();
+      }
+      const stored = s.store.getCertificate(secretId);
+      if (stored === undefined || !holdSameKey(stored, row)) {
+        throw VaultError.certPrivateKeyMismatch();
+      }
       s.store.updateCertificate(secretId, {
-        subject: cert.subject,
+        subject,
         issuer: cert.issuer,
         serial_number: cert.serialNumber,
         not_before: new Date(cert.validFrom).getTime(),
         not_after: notAfter,
         certificate_pem: certificatePem,
-        chain_pem: chainPem ?? row.chain_pem,
+        chain_pem: chainPem ?? (rekey === undefined ? stored.chain_pem : null),
+        ...(rekey === undefined ? {} : rekeyedColumns(s.kek, secretId, rekey)),
       });
       s.store.updateSecret(secretId, {
         status: SecretStatus.ACTIVE,
@@ -7498,13 +7931,16 @@ export class VaultEngine {
         updated_at: Date.now(),
       });
       s.auditLogger.log({
-        eventType,
+        eventType: audit.eventType,
         secretId,
         ...callerColumns(caller),
         detail: {
-          action: "update_certificate",
-          subject: cert.subject,
+          ...audit.detail,
+          subject,
           not_after: notAfter,
+          ...(audit.eventType === AuditEventType.CERT_ISSUE || rekey !== undefined
+            ? { key_algorithm: keyAlgorithmLabel(publicKeyDescriptorOf(key)) }
+            : {}),
           ...callerInterfaceDetail(caller),
         },
         sessionId: this.sessionId ?? undefined,
@@ -7516,7 +7952,8 @@ export class VaultEngine {
   /**
    * Certificate metadata for health checks and UI. The renewal state is derived
    * from the stored validity window against the per-certificate
-   * `renew_before_days`, so a status read never touches the private key — the
+   * `renew_before_days`, and the key's label and class from the stored
+   * certificate or request, so a status read never touches the private key — the
    * `secret.read` gate still applies, because subject/issuer/validity are the
    * metadata a policy-gated caller is being gated on.
    *
@@ -7560,6 +7997,7 @@ export class VaultEngine {
       not_after: row.not_after,
       auto_renew: row.auto_renew,
       renewal_status: computeCertificateRenewalStatus(row),
+      ...certificateKeyStatus(row),
     };
     this.auditConfigRead(s, secretId, caller, { config: "certificate_status" });
     return status;
@@ -8580,7 +9018,10 @@ export class VaultEngine {
    * `uid` and the TCP listener's `port` and `host` (both `tokenless: true`).
    * The TCP listener's row also records the blind-tunnel specs the proxy holds
    * as `pass_connect`, one `{ agent, hosts, deny?, tunnels?, rate? }` per spec
-   * in their order, where it is handed a list that is not empty.
+   * in their order, where it is handed a list that is not empty, and as
+   * `proxy_ca` the algorithm of the CA it intercepts with and, where agents
+   * are served a classical one, that CA's, their names and whether it has
+   * expired.
    *
    * Deliberately unattributed (NULL principal columns, `vault.unlock` shape):
    * a server start is a process-level event, not a requesting principal's
@@ -8609,10 +9050,16 @@ export class VaultEngine {
       tunnels?: number;
       rate?: number;
     }[];
+    proxyCa?: {
+      algorithm: string;
+      classical?: { algorithm: string; agents: readonly string[]; expired?: true };
+    };
     success?: false;
     error?: ErrorCode;
   }): void {
     const s = this.assertUnlocked();
+    const { proxyCa } = options;
+    const classicalCa = proxyCa?.classical;
     s.auditLogger.log({
       eventType: AuditEventType.SERVER_START,
       detail: {
@@ -8633,6 +9080,22 @@ export class VaultEngine {
                 ...(spec.tunnels !== undefined ? { tunnels: spec.tunnels } : {}),
                 ...(spec.rate !== undefined ? { rate: spec.rate } : {}),
               })),
+            }
+          : {}),
+        ...(proxyCa !== undefined
+          ? {
+              proxy_ca: {
+                key_algorithm: proxyCa.algorithm,
+                ...(classicalCa !== undefined
+                  ? {
+                      classical: {
+                        key_algorithm: classicalCa.algorithm,
+                        agents: classicalCa.agents,
+                        ...(classicalCa.expired === true ? { expired: true } : {}),
+                      },
+                    }
+                  : {}),
+              },
             }
           : {}),
         ...(options.error ? { error: options.error } : {}),
@@ -9459,58 +9922,107 @@ export class VaultEngine {
   // ---------------------------------------------------------------------------
 
   /**
-   * Store the egress proxy's CA as the project-less vault-managed certificate
-   * `secret://harpoc-ca` through `importCertificate`'s one transaction (the
-   * secret and its `secret.create` row, the certificate row, the ACTIVE
-   * transition and the `cert.issue` row, `action: "proxy_ca_init"`): the
-   * intermediate's key KEK-encrypted, the intermediate as `certificate_pem`, the
-   * root as `chain_pem`, never auto-renewed. The three are checked before
-   * anything changes. A CA already stored refuses `DUPLICATE_SECRET` unless
-   * `force`, which revokes it (its `secret.revoke` row) before the new one is
-   * imported — one CA at a time, so a failed import leaves none; the call's keys
-   * are tested before the revoke, so a seal that has landed revokes nothing.
-   * Every refusal is a failed `cert.issue` row. The host list — the proxy's
-   * CONNECT set in both modes — is the `proxy_ca` meta row, written in the
-   * certificate row's transaction and named in the `cert.issue` row (`hosts`,
-   * `unconstrained`).
+   * Store a CA of the egress proxy as a project-less vault-managed certificate —
+   * the primary as `secret://harpoc-ca`, with `classical` the classical one beside
+   * it as `secret://harpoc-ca-classical` — through `importCertificate`'s one
+   * transaction (the secret and its `secret.create` row, the certificate row, the
+   * ACTIVE transition and the `cert.issue` row, `action: "proxy_ca_init"`, a
+   * classical CA's with `classical: true`): the intermediate's key KEK-encrypted,
+   * the intermediate as `certificate_pem`, the root as `chain_pem`, never
+   * auto-renewed. The three are checked before anything changes, a classical CA's
+   * against the stored primary too. A CA of its kind already stored refuses
+   * `DUPLICATE_SECRET` unless `force`, which revokes it (its `secret.revoke` row)
+   * before the new one is imported, so a failed import leaves none; the call's keys
+   * are tested before the revoke, so a seal that has landed revokes nothing. The
+   * revoke of a primary takes the classical CA with it (`revokeSecret`); a classical
+   * CA whose primary is already gone meets no such revoke and is revoked here. A
+   * secret that holds the classical CA's name and is none refuses `DUPLICATE_SECRET`,
+   * `force` or not: a creation never revokes it.
+   * Every refusal is a failed `cert.issue` row. The host list — the proxy's CONNECT
+   * set in both modes — is the CA's `vault_meta` row, written in the certificate
+   * row's transaction and named in the `cert.issue` row (`hosts`, `unconstrained`).
    */
   async createProxyCa(input: CreateProxyCaInput): Promise<ProxyCaCreated> {
     try {
       const s = this.assertUnlocked();
+      const ca = input.classical === true ? CLASSICAL_CA : PRIMARY_CA;
+      const kindDetail = ca === CLASSICAL_CA ? { classical: true } : {};
       let secretId: string | undefined;
       try {
-        const { cert, root } = proxyCaCertificatesOf(input);
+        const { cert, root } = proxyCaCertificatesOf(ca, input);
         const hosts = [...input.hosts];
         if (hosts.length === 0 || !hosts.every((host) => typeof host === "string" && host !== "")) {
-          throw VaultError.invalidInput(
-            "the Harpoc CA needs at least one host (harpoc proxy ca init --name-constraints <host>)",
-          );
+          throw VaultError.invalidInput(ca.needsHosts);
         }
         const unconstrained = input.unconstrained === true;
-        const existing = await this.findProxyCaSecret(s);
+        const primary = await this.findProxyCaSecret(s);
+        const nameHeld =
+          ca === CLASSICAL_CA && (await s.secretManager.hasActiveSecret(CLASSICAL_CA.name));
         this.assertCallKeys(s);
+        let besideId: string | undefined;
+        if (ca === CLASSICAL_CA) {
+          if (primary === undefined) throw VaultError.proxyClassicalCaNotConfigured("no-primary");
+          const row = proxyCaRowOf(s.store, primary);
+          const beside = livePrimaryCa(primary.id, row, s.store.getMeta(PRIMARY_CA.key));
+          assertClassicalCaBeside({ cert, hosts, unconstrained }, beside);
+          besideId = primary.id;
+        }
+        const existing = ca === CLASSICAL_CA ? classicalCaSecret(s.store) : primary;
         if (existing !== undefined) {
           secretId = existing.id;
-          if (input.force !== true) throw VaultError.proxyCaExists();
-          await this.revokeSecret(PROXY_CA_HANDLE);
-          secretId = undefined;
+          if (input.force !== true) {
+            throw ca === CLASSICAL_CA
+              ? VaultError.proxyClassicalCaExists()
+              : VaultError.proxyCaExists();
+          }
+        } else if (nameHeld) {
+          throw new VaultError(
+            ErrorCode.DUPLICATE_SECRET,
+            vaultText`A secret that is no Harpoc CA holds the name harpoc-ca-classical; harpoc secret delete secret://harpoc-ca-classical frees it, --force does not`,
+          );
         }
+        let replaced = existing !== undefined;
+        let classicalRevoked = false;
+        if (ca === CLASSICAL_CA) {
+          replaced &&= this.revokeClassicalCa(s);
+        } else {
+          classicalRevoked = s.store.transaction(
+            () =>
+              liveSecretNamedBy(s.store, PRIMARY_CA) === undefined &&
+              this.revokeClassicalCa(s, undefined, { reason: "primary_revoked" }),
+          );
+          if (primary !== undefined && (await this.revokeWithClassicalCa(PROXY_CA_HANDLE))) {
+            classicalRevoked = true;
+          }
+        }
+        secretId = undefined;
         const { handle } = await this.doImportCertificate(
           s,
-          PROXY_CA_NAME,
+          ca.name,
           input.keyPem,
           { certificatePem: input.certPem, chainPem: input.rootPem, autoRenew: false },
           undefined,
           undefined,
           {
             action: PROXY_CA_ACTION,
-            detail: { hosts, unconstrained },
+            detail: { hosts, unconstrained, ...kindDetail },
             onCommit: (id) => {
-              const meta: ProxyCaMeta = { secret_id: id, hosts, unconstrained };
-              s.store.setMeta(PROXY_CA_META, JSON.stringify(meta));
+              // A primary revoked while the import waited took no classical CA with it: this
+              // one was not stored yet.
+              if (besideId !== undefined && !isLiveSecret(s.store.getSecret(besideId))) {
+                throw VaultError.proxyClassicalCaNotConfigured("no-primary");
+              }
+              const meta: ProxyCaMeta = {
+                secret_id: id,
+                hosts,
+                unconstrained,
+                primary_id: besideId,
+              };
+              s.store.setMeta(ca.key, JSON.stringify(meta));
             },
           },
         );
+        const descriptor = publicKeyDescriptorOf(cert.publicKey);
         return {
           handle,
           hosts,
@@ -9519,14 +10031,17 @@ export class VaultEngine {
           fingerprint256: cert.fingerprint256,
           rootNotAfter: root.validToDate.getTime(),
           rootFingerprint256: root.fingerprint256,
-          replaced: existing !== undefined,
+          keyAlgorithm: keyAlgorithmLabel(descriptor),
+          keyClass: keyClassOf(descriptor),
+          replaced,
+          classicalRevoked,
         };
       } catch (err) {
         this.auditDenied(
           s,
           AuditEventType.CERT_ISSUE,
           err,
-          { handle: PROXY_CA_HANDLE, action: PROXY_CA_ACTION },
+          { handle: ca.handle, action: PROXY_CA_ACTION, ...kindDetail },
           secretId,
         );
         throw err;
@@ -9534,6 +10049,50 @@ export class VaultEngine {
     } catch (err) {
       if (err instanceof VaultError) throw err;
       throw VaultError.internalError(vaultText`the proxy CA creation failed unexpectedly`);
+    }
+  }
+
+  /**
+   * What `harpoc proxy ca init --classical` asks before it makes a CA: the hosts,
+   * the constraint mode and the end of the stored primary, with one `secret.read`
+   * row (`config: "certificate_pem"`). A primary that takes no classical CA — none,
+   * an ended one, one that is not ML-DSA-65, one that `proxyCaStatus` refuses — and
+   * `days` it does not leave room for refuse here, each with the failed
+   * `cert.issue` row of a classical creation that `createProxyCa` refuses, since no
+   * creation follows; `days` that are no whole number of at least 1 refuse before
+   * any state is read, in `createCa`'s words and with no row. The classical CA is
+   * never read: one that does not parse must not stop its own replacement.
+   */
+  async planClassicalProxyCa(input?: { days?: number }): Promise<ProxyClassicalCaPlan> {
+    try {
+      const days = input?.days;
+      if (days !== undefined && (!Number.isInteger(days) || days < 1)) {
+        throw VaultError.invalidInput("CA validity must be a whole number of days, at least 1");
+      }
+      const s = this.assertUnlocked();
+      let primary: StoredProxyCa;
+      try {
+        const secret = await this.findProxyCaSecret(s);
+        if (secret === undefined) throw VaultError.proxyClassicalCaNotConfigured("no-primary");
+        const row = proxyCaRowOf(s.store, secret);
+        primary = livePrimaryCa(secret.id, row, s.store.getMeta(PRIMARY_CA.key));
+        parseStoredCa(PRIMARY_CA, primary.rootPem, "root certificate");
+        assertPrimaryTakesClassicalCa(primary);
+        if (days !== undefined) assertClassicalCaDays(days, primary);
+      } catch (err) {
+        this.auditDenied(s, AuditEventType.CERT_ISSUE, err, {
+          handle: CLASSICAL_CA.handle,
+          action: PROXY_CA_ACTION,
+          classical: true,
+        });
+        throw err;
+      }
+      this.auditConfigRead(s, primary.secret_id, undefined, { config: "certificate_pem" });
+      const { hosts, unconstrained, notAfter } = primary;
+      return { hosts, unconstrained, primaryNotAfter: notAfter };
+    } catch (err) {
+      if (err instanceof VaultError) throw err;
+      throw VaultError.internalError(vaultText`the proxy CA read failed unexpectedly`);
     }
   }
 
@@ -9549,43 +10108,23 @@ export class VaultEngine {
    * `CERT_NOT_CONFIGURED`, an expired one `CERT_EXPIRED`, a stored certificate
    * that does not parse `CERT_INVALID`, each with a failed row before the key is
    * decrypted. The key never reaches a log line, a row or a reply.
+   *
+   * With `classical` the served primary carries the classical CA too, read
+   * behind it with a row of its own (`loadClassicalCa`): one that is absent, not
+   * the primary's or ended is a state beside the served primary, no refusal.
    */
-  async loadProxyCa(): Promise<ProxyCaMaterial | null> {
+  async loadProxyCa(options?: { classical?: boolean }): Promise<ProxyCaMaterial | null> {
     try {
       const s = this.assertUnlocked();
       const secret = await this.findProxyCaSecret(s);
       if (secret === undefined) {
-        this.auditVaultRead(s, undefined, { operation: "proxy_ca", found: false });
+        this.auditVaultRead(s, undefined, { operation: PRIMARY_CA.key, found: false });
         return null;
       }
-      const row = isVaultManagedCertificate(s.store, secret)
-        ? s.store.getCertificate(secret.id)
-        : undefined;
-      let certPem: string;
-      let rootPem: string;
-      let meta: ProxyCaMeta;
-      let cert: X509Certificate;
+      const row = proxyCaRowOf(s.store, secret);
+      let primary: StoredProxyCa;
       try {
-        const stored = parseProxyCaMeta(s.store.getMeta(PROXY_CA_META), secret.id);
-        if (
-          row === undefined ||
-          row.certificate_pem === null ||
-          row.chain_pem === null ||
-          stored === undefined
-        ) {
-          throw VaultError.certNotConfigured(PROXY_CA_HANDLE);
-        }
-        meta = stored;
-        if (row.not_after !== null && row.not_after <= Date.now()) {
-          throw VaultError.proxyCaExpired(new Date(row.not_after).toISOString());
-        }
-        certPem = row.certificate_pem;
-        rootPem = row.chain_pem;
-        try {
-          cert = new X509Certificate(certPem);
-        } catch {
-          throw VaultError.certInvalid("the Harpoc CA's stored certificate is not parseable");
-        }
+        primary = livePrimaryCa(secret.id, row, s.store.getMeta(PRIMARY_CA.key));
       } catch (err) {
         this.auditDenied(
           s,
@@ -9596,70 +10135,120 @@ export class VaultEngine {
         );
         throw err;
       }
-      const key = decrypt(
-        s.kek,
-        row.private_key_encrypted,
-        row.private_key_iv,
-        row.private_key_tag,
-        AAD_CERT_PRIVATE_KEY(secret.id),
-      );
+      const keyPem = this.readProxyCaKey(s, primary);
       try {
-        s.auditLogger.log({
-          eventType: AuditEventType.SECRET_READ,
-          secretId: secret.id,
-          detail: { config: "certificate_private_key" },
-          sessionId: this.sessionId ?? undefined,
-          success: true,
-        });
+        return {
+          certPem: primary.certPem,
+          keyPem,
+          rootPem: primary.rootPem,
+          hosts: primary.hosts,
+          unconstrained: primary.unconstrained,
+          keyAlgorithm: primary.keyAlgorithm,
+          notAfter: primary.notAfter,
+          fingerprint256: primary.cert.fingerprint256,
+          ...(options?.classical === true ? { classical: this.loadClassicalCa(s, primary) } : {}),
+        };
       } catch (err) {
-        wipeBuffer(key);
+        wipeBuffer(keyPem);
         throw err;
       }
-      return {
-        certPem,
-        keyPem: Buffer.from(key.buffer, key.byteOffset, key.byteLength),
-        rootPem,
-        hosts: meta.hosts,
-        unconstrained: meta.unconstrained,
-        notAfter: cert.validToDate.getTime(),
-        fingerprint256: cert.fingerprint256,
-      };
     } catch (err) {
       if (err instanceof VaultError) throw err;
       throw VaultError.internalError(vaultText`the proxy CA read failed unexpectedly`);
     }
   }
 
+  private readProxyCaKey(s: UnlockedState, stored: StoredProxyCa): Buffer {
+    const key = decrypt(
+      s.kek,
+      stored.row.private_key_encrypted,
+      stored.row.private_key_iv,
+      stored.row.private_key_tag,
+      AAD_CERT_PRIVATE_KEY(stored.secret_id),
+    );
+    try {
+      this.auditConfigRead(s, stored.secret_id, undefined, { config: "certificate_private_key" });
+    } catch (err) {
+      wipeBuffer(key);
+      throw err;
+    }
+    return Buffer.from(key.buffer, key.byteOffset, key.byteLength);
+  }
+
+  /**
+   * The classical CA beside a primary that is live and has passed the load's judgement. One that
+   * is stored and not that primary's (one that another process has stored since the primary was
+   * read among them), or does not parse, is `none` as an absent one is — one
+   * `vault.read` row, `found: false`, its key left sealed; an ended one writes the failed
+   * `CERT_EXPIRED` row of its read.
+   */
+  private loadClassicalCa(s: UnlockedState, primary: StoredProxyCa): ProxyClassicalCa {
+    const none = (): ProxyClassicalCa => {
+      this.auditVaultRead(s, undefined, { operation: CLASSICAL_CA.key, found: false });
+      return { state: "none" };
+    };
+    const secret = classicalCaSecret(s.store);
+    if (secret === undefined) return none();
+    const row = proxyCaRowOf(s.store, secret);
+    const rawMeta = s.store.getMeta(CLASSICAL_CA.key);
+    let stored: StoredProxyCa;
+    try {
+      stored = storedProxyCa(CLASSICAL_CA, proxyCaRecordOf(CLASSICAL_CA, secret.id, row, rawMeta));
+      parseStoredCa(CLASSICAL_CA, stored.rootPem, "root certificate");
+    } catch {
+      return none();
+    }
+    const { keyAlgorithm, notAfter } = stored;
+    const state = classicalCaState(stored, primary);
+    if (state === "not-served") return none();
+    if (state === "expired") {
+      this.auditDenied(
+        s,
+        AuditEventType.SECRET_READ,
+        VaultError.certExpired(),
+        { config: "certificate_private_key" },
+        secret.id,
+      );
+      return { state, keyAlgorithm, notAfter };
+    }
+    return {
+      state,
+      certPem: stored.certPem,
+      keyPem: this.readProxyCaKey(s, stored),
+      rootPem: stored.rootPem,
+      keyAlgorithm,
+      notAfter,
+      fingerprint256: stored.cert.fingerprint256,
+    };
+  }
+
   /**
    * The trust anchor for `harpoc proxy ca export` — the root, stored as the
-   * certificate's chain — or null when the vault holds no CA (one `vault.read`
+   * certificate's chain, the primary's or with `classical` the classical CA's —
+   * or null when the vault holds no such CA (one `vault.read`
    * row, `found: false`): a read of the stored chain with one `secret.read`
    * row (`config: "certificate_pem"`, `getCertificatePem`'s shape); a
    * `harpoc-ca` that is no vault-managed CA or holds no root refuses
    * `CERT_NOT_CONFIGURED`, a stored root that does not parse `CERT_INVALID`,
    * each with its one failed row.
    */
-  async proxyCaCertificate(): Promise<ProxyCaCertificate | null> {
+  async proxyCaCertificate(options?: { classical?: boolean }): Promise<ProxyCaCertificate | null> {
     try {
       const s = this.assertUnlocked();
-      const secret = await this.findProxyCaSecret(s);
+      const ca = options?.classical === true ? CLASSICAL_CA : PRIMARY_CA;
+      const secret =
+        ca === CLASSICAL_CA ? classicalCaSecret(s.store) : await this.findProxyCaSecret(s);
       if (secret === undefined) {
-        this.auditVaultRead(s, undefined, { operation: "proxy_ca", found: false });
+        this.auditVaultRead(s, undefined, { operation: ca.key, found: false });
         return null;
       }
       let rootPem: string;
       let root: X509Certificate;
       try {
-        const pem = isVaultManagedCertificate(s.store, secret)
-          ? (s.store.getCertificate(secret.id)?.chain_pem ?? null)
-          : null;
-        if (pem === null) throw VaultError.certNotConfigured(PROXY_CA_HANDLE);
+        const pem = proxyCaRowOf(s.store, secret)?.chain_pem ?? null;
+        if (pem === null) throw VaultError.certNotConfigured(ca.handle);
         rootPem = pem;
-        try {
-          root = new X509Certificate(rootPem);
-        } catch {
-          throw VaultError.certInvalid("the Harpoc CA's stored root certificate is not parseable");
-        }
+        root = parseStoredCa(ca, rootPem, "root certificate");
       } catch (err) {
         this.auditDenied(
           s,
@@ -9672,7 +10261,7 @@ export class VaultEngine {
       }
       this.auditConfigRead(s, secret.id, undefined, { config: "certificate_pem" });
       return {
-        handle: PROXY_CA_HANDLE,
+        handle: ca.handle,
         certPem: rootPem,
         notBefore: root.validFromDate.getTime(),
         notAfter: root.validToDate.getTime(),
@@ -9684,10 +10273,72 @@ export class VaultEngine {
     }
   }
 
+  /**
+   * Every stored CA for `harpoc proxy ca status`, the primary first, from public
+   * material alone: one `secret.read` row a CA (`config: "certificate_pem"`), or
+   * one `vault.read` row (`found: false`) and no entry where none is stored. An
+   * ended CA is a state; a stored one that a load refuses for another reason
+   * (`CERT_NOT_CONFIGURED`, `CERT_INVALID`), a classical one that does not parse
+   * and a root that does not refuse the read with that CA's one failed row.
+   */
+  async proxyCaStatus(): Promise<ProxyCaStatus[]> {
+    try {
+      const s = this.assertUnlocked();
+      const primarySecret = await this.findProxyCaSecret(s);
+      const classicalSecret = classicalCaSecret(s.store);
+      const primary = primarySecret && this.readStoredProxyCa(s, PRIMARY_CA, primarySecret);
+      const classical = classicalSecret && this.readStoredProxyCa(s, CLASSICAL_CA, classicalSecret);
+      if (primary === undefined && classical === undefined) {
+        this.auditVaultRead(s, undefined, { operation: "proxy_ca_status", found: false });
+        return [];
+      }
+      const statuses: ProxyCaStatus[] = [];
+      if (primary !== undefined) {
+        const state = primary.stored.notAfter <= Date.now() ? "expired" : "live";
+        statuses.push(proxyCaStatusOf(PRIMARY_CA, primary, state));
+      }
+      if (classical !== undefined) {
+        const state = classicalCaState(classical.stored, primary?.stored);
+        statuses.push(proxyCaStatusOf(CLASSICAL_CA, classical, state));
+      }
+      for (const secret of [primarySecret, classicalSecret]) {
+        if (secret !== undefined) {
+          this.auditConfigRead(s, secret.id, undefined, { config: "certificate_pem" });
+        }
+      }
+      return statuses;
+    } catch (err) {
+      if (err instanceof VaultError) throw err;
+      throw VaultError.internalError(vaultText`the proxy CA read failed unexpectedly`);
+    }
+  }
+
+  private readStoredProxyCa(
+    s: UnlockedState,
+    ca: ProxyCaKind,
+    secret: Secret,
+  ): { stored: StoredProxyCa; root: X509Certificate } {
+    const row = proxyCaRowOf(s.store, secret);
+    try {
+      const record = proxyCaRecordOf(ca, secret.id, row, s.store.getMeta(ca.key));
+      const stored = storedProxyCa(ca, record);
+      return { stored, root: parseStoredCa(ca, stored.rootPem, "root certificate") };
+    } catch (err) {
+      this.auditDenied(
+        s,
+        AuditEventType.SECRET_READ,
+        err,
+        { config: "certificate_pem" },
+        secret.id,
+      );
+      throw err;
+    }
+  }
+
   /** The live `harpoc-ca` secret, or undefined: a revoked one is no CA. */
   private async findProxyCaSecret(s: UnlockedState): Promise<Secret | undefined> {
     const matches = await s.secretManager.findByHandle(PROXY_CA_HANDLE);
-    return matches.find((secret) => secret.status !== SecretStatus.REVOKED);
+    return matches.find(isLiveSecret);
   }
 
   /**

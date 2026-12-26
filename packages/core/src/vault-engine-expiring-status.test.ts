@@ -381,7 +381,7 @@ describe("getExpiringCertificateStatuses", () => {
 
   it("ignores a CSR-only row that has no validity window yet", async () => {
     await engine.importCertificate("pending", fx("rsa-key.pem"), {
-      csrPem: "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n",
+      csrPem: fx("rsa-request.pem"),
       subject: "CN=pending.example.com",
       renewBeforeDays: 365,
     });
