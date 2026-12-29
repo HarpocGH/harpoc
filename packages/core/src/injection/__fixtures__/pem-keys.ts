@@ -532,6 +532,19 @@ export function rsa16384Parts(): RsaParts {
   return rsaPartsOfPrimes(modp8192, ffdhe8192, 65537n);
 }
 
+/**
+ * An RSA key whose d has its top bit set: its primes are those of the 6144-bit and the 2048-bit group
+ * of RFC 3526 § 6 and § 3, so the key is nobody's secret and its d the same at each run. Of the keys
+ * node makes one in forty has such a d, since OpenSSL takes it below lcm(p − 1, q − 1): a search for
+ * one can outlast a row's limit.
+ */
+export function rsaPartsOfTopBit(): RsaParts {
+  const [p, q] = ["modp17", "modp14"].map((group) =>
+    BigInt(`0x${createDiffieHellmanGroup(group).getPrime("hex")}`),
+  ) as [bigint, bigint];
+  return rsaPartsOfPrimes(p, q, 65537n);
+}
+
 /** `identifier`, an OBJECT IDENTIFIER of a one-byte length, with that length in two bytes. */
 export function longLength(identifier: Buffer): Buffer {
   return Buffer.concat([identifier.subarray(0, 1), Buffer.from([0x81]), identifier.subarray(1)]);

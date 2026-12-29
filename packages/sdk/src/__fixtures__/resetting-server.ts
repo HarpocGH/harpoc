@@ -1,7 +1,13 @@
 import { fork } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-const SERVER_DEADLINE_MS = 25_000;
+/**
+ * The server's deadline, and the limit of a row that uses it, so that the server never ends under a
+ * row still in its time. A loaded CI runner needs over 25 s. Not to be raised: on crowded processors
+ * a row of an estimated 78 s meets the client's own connect bound (`REST_CONNECT_TIMEOUT_MS`), which
+ * reads as unreachable.
+ */
+export const RESETTING_SERVER_LIMIT_MS = 75_000;
 
 export interface ResettingServer {
   base: string;
@@ -22,7 +28,7 @@ export async function startResettingServer(
     { execArgv: [] },
   );
   const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
-  const deadline = setTimeout(() => child.kill("SIGKILL"), SERVER_DEADLINE_MS);
+  const deadline = setTimeout(() => child.kill("SIGKILL"), RESETTING_SERVER_LIMIT_MS);
   const said = <T>(): Promise<T> =>
     Promise.race([
       new Promise<T>((resolve) => child.once("message", (message) => resolve(message as T))),
@@ -35,7 +41,8 @@ export async function startResettingServer(
     base: `${scheme}://127.0.0.1:${String(port)}`,
     whole: async () => {
       const answer = said<{ whole: number }>();
-      child.send("whole");
+      // Without a callback node emits a send that fails, the child gone, as an uncaught `error`.
+      child.send("whole", () => undefined);
       return (await answer).whole;
     },
     close: async () => {

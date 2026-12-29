@@ -42,7 +42,10 @@ import {
 import type { HttpTransport, StoodInAnswer, StoodInRequest } from "@harpoc/test-utils";
 import { RestClient } from "./rest-client.js";
 import type { VaultClient } from "./client.js";
-import { startResettingServer } from "./__fixtures__/resetting-server.js";
+import {
+  RESETTING_SERVER_LIMIT_MS,
+  startResettingServer,
+} from "./__fixtures__/resetting-server.js";
 
 const useTransport = vi.hoisted(() => ({ current: undefined as HttpTransport | undefined }));
 const httpsTransport = vi.hoisted(() => ({ current: undefined as HttpTransport | undefined }));
@@ -2347,7 +2350,8 @@ describe("useSecret over node:http, and what leaves either transport", () => {
     async (scheme) => {
       httpsTransport.current = undefined;
       const saved = tls.getCACertificates("default");
-      tls.setDefaultCACertificates([...saved, FIXTURE_CA_PEM]);
+      // An `http` row that timed out reaches its `finally` during the `https` row, whose CA it must leave.
+      if (scheme === "https") tls.setDefaultCACertificates([...saved, FIXTURE_CA_PEM]);
       const server = await startResettingServer(
         scheme,
         new URL("second-ca-cert.pem", CORE_CERTS),
@@ -2375,10 +2379,11 @@ describe("useSecret over node:http, and what leaves either transport", () => {
           unreachable: unreachable.length,
         }).toEqual({ whole: 240, answers: 240, unreachable: 0 });
       } finally {
-        tls.setDefaultCACertificates(saved);
+        if (scheme === "https") tls.setDefaultCACertificates(saved);
         await server.close();
       }
     },
+    RESETTING_SERVER_LIMIT_MS,
   );
 
   it.each([

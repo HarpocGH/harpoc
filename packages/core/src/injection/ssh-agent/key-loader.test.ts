@@ -69,6 +69,7 @@ import {
   openEcPkcs8,
   RSA_PKCS8_LABELS,
   rsa16384Parts,
+  rsaPartsOfTopBit,
   rsaPemWithOuterPart,
   shortOrderParameters,
   UNREAD_KEY_PEM,
@@ -1129,8 +1130,7 @@ function rsaContainerWithD(own: RsaParts, d: Buffer): string {
 }
 
 function rsaKeyOfTopBit(): TopBitKey {
-  let own = rsaParts();
-  while (!hasTopBit(own.d)) own = rsaParts();
+  const own = rsaPartsOfTopBit();
   return {
     positive: rsaContainerWithD(own, Buffer.concat([Buffer.alloc(1), own.d])),
     negative: rsaContainerWithD(own, own.d),
