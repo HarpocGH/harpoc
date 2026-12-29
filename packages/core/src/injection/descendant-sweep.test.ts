@@ -246,15 +246,15 @@ describe("untilEmpty — the live cases' poll", () => {
   });
 });
 
-describe.runIf(process.platform === "win32")("win32SweepDeps — live helpers", () => {
-  it("killPid tolerates a process that is already gone (taskkill exit 128)", async () => {
-    const child = spawn(process.execPath, ["-e", "process.exit(0)"], {
-      stdio: "ignore",
-      windowsHide: true,
-    });
-    await exitOf(child);
+/**
+ * Far above the last id Windows can hand out. Never the id of a child that has
+ * ended: Windows may have given it away, and `taskkill` ends its new holder.
+ */
+const NO_PROCESS_ID = 4_294_967_292;
 
-    await expect(win32SweepDeps().killPid(child.pid as number)).resolves.toBeUndefined();
+describe.runIf(process.platform === "win32")("win32SweepDeps — live helpers", () => {
+  it("killPid tolerates an id that names no process (taskkill exit 128)", async () => {
+    await expect(win32SweepDeps().killPid(NO_PROCESS_ID)).resolves.toBeUndefined();
   }, 30_000);
 
   it("killPid terminates a live process (taskkill exit 0)", async () => {

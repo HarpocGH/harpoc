@@ -1253,7 +1253,9 @@ describe("MCP Tools", () => {
 
     beforeEach(() => {
       Object.assign(engine, {
-        createOAuthSecret: vi.fn().mockResolvedValue({ handle: "secret://gh", secretId: "uuid-1" }),
+        createOAuthSecret: vi
+          .fn()
+          .mockResolvedValue({ handle: "secret://gh", secretId: "uuid-1", flowMark: "mark-1" }),
       });
       registerStartOauthFlow(
         server,

@@ -3,6 +3,7 @@ import { VaultError } from "@harpoc/shared";
 import type { MongoClient } from "mongodb";
 import type { DbCommandAdapter, DbConnectOptions, DbQueryResult } from "./db-adapters.js";
 import { DB_CLOSE_GRACE_MS, identityCheckerFor } from "./db-adapters.js";
+import { pqSecureContext } from "./pq-tls.js";
 
 /**
  * Mongo command adapter (request-mediated injection, thesis §4.5.5 extension).
@@ -102,7 +103,10 @@ export class MongoAdapter implements DbCommandAdapter {
             rejectUnauthorized: true,
             tlsAllowInvalidCertificates: false,
             tlsAllowInvalidHostnames: false,
-            ca: opts.tls.ca,
+            // The driver refuses `minVersion`, so the pair travels in a context.
+            ...(opts.pqKeyExchange
+              ? { secureContext: pqSecureContext(opts.tls.ca) }
+              : { ca: opts.tls.ca }),
             checkServerIdentity: identityCheckerFor(opts.servername ?? opts.host),
             ...(servername === undefined ? {} : { servername }),
           }),

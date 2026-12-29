@@ -2373,13 +2373,13 @@ async function oauthMailSecret(
   mail: MailConnectionConfig,
   policy: InjectionPolicyInput = {},
 ): Promise<string> {
-  const { handle, secretId } = await engine.createOAuthSecret("mailbox", {
+  const { handle, secretId, flowMark } = await engine.createOAuthSecret("mailbox", {
     provider: "google",
     grant_type: "client_credentials",
     token_endpoint: "https://oauth.example.com/token",
     client_id: "cid",
   });
-  await engine.completeOAuthFlow(secretId, token);
+  await engine.completeOAuthFlow(secretId, token, undefined, undefined, flowMark);
   await engine.setInjectionPolicy(handle, { host_allowlist: [MAIL_HOST], ...policy });
   await engine.setConnectionConfig(handle, { mail });
   return handle;

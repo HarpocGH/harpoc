@@ -169,7 +169,7 @@ export function holdConnect(socket: Socket, head: Buffer): HeldConnect {
   };
 }
 
-/** The codes the TLS layer answers a client's first bytes with where they are an HTTP request, a proxy request or a record of no TLS version; a handshake that ends unfinished with any other code, or with none, is a failed one. */
+/** The codes the TLS layer answers a client with whose first bytes are an HTTP or a proxy request, or one of whose records, the first or a later one, behind a real hello too, it refuses for the version in the record's header; a handshake that ends unfinished with any other code, or with none, is a failed one. */
 const NO_TLS_CODES: ReadonlySet<string | undefined> = new Set([
   "ERR_SSL_HTTP_REQUEST",
   "ERR_SSL_HTTPS_PROXY_REQUEST",
@@ -177,7 +177,7 @@ const NO_TLS_CODES: ReadonlySet<string | undefined> = new Set([
 ]);
 
 export interface TunnelHost {
-  /** Answer the CONNECT 200, wrap the socket in TLS with `context` and serve its requests; `head` is every byte the client sent behind the CONNECT, in order. `handshakeFailed` hears, once the socket has closed, a TLS handshake that ended unfinished after the client's first byte behind the CONNECT, whichever side ended it, `close()` aside; not a client whose first record is none (`NO_TLS_CODES`). */
+  /** Answer the CONNECT 200, wrap the socket in TLS with `context` and serve its requests; `head` is every byte the client sent behind the CONNECT, in order. `handshakeFailed` hears, once the socket has closed, a TLS handshake that ended unfinished after the client's first byte behind the CONNECT, whichever side ended it, `close()` aside; not one whose client's bytes, first or later, behind a real hello too, the TLS layer answered with a code of `NO_TLS_CODES`. */
   open(
     socket: Socket,
     head: Buffer,

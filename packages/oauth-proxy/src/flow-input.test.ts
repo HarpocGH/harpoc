@@ -46,6 +46,11 @@ describe("providerConfigFromFlowInput", () => {
     expect(config.token_endpoint_auth_method).toBe("client_secret_basic");
   });
 
+  it.each([true, false, undefined])("hands pq_key_exchange on: %s", (asked) => {
+    const { config } = providerConfigFromFlowInput(baseInput({ pq_key_exchange: asked }));
+    expect(config.pq_key_exchange).toBe(asked);
+  });
+
   it("lets explicit endpoints win over the preset", () => {
     const { config } = providerConfigFromFlowInput(
       baseInput({

@@ -44,6 +44,10 @@
  *  - `system-localhost` — macOS and Linux (the ubuntu legs): no probe; the tier alone
  *    lets core's `url-validator.localhost-system` row run, which reads the image's own
  *    answer for the name `localhost`.
+ *  - `openssh-pq` — one ubuntu leg (`openssh: pq` in the matrix) and the dev container:
+ *    HARPOC_OPENSSH_PQ_DIR names the prefix of the OpenSSH that the dev container's
+ *    Dockerfile builds from pinned source, against whose `sshd` and client core's
+ *    `openssh-pq.live` suite runs the ssh uses with the hybrid key exchange and key type.
  */
 export function tierRequired(tier: string): boolean {
   return (process.env["HARPOC_REQUIRE_PLATFORM_TESTS"] ?? "")

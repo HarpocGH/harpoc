@@ -1,13 +1,21 @@
-/** The key types a bootstrap block admits for a host key: the default HostKey types the 8.4 floor and the current release share. */
+/**
+ * The key types a bootstrap block and a render entry admit for a host key: the default HostKey types
+ * the 8.4 floor and the current release share, and the hybrid type, which is one from OpenSSH 10.6 on.
+ */
 export const SSH_HOST_KEY_TYPES = [
   "ssh-ed25519",
   "ecdsa-sha2-nistp256",
   "ecdsa-sha2-nistp384",
   "ecdsa-sha2-nistp521",
   "ssh-rsa",
+  "ssh-mldsa44-ed25519",
 ] as const;
 
-/** The key types a bootstrap may install: what sshd accepts by default at 8.4 and at the current release, no certificate. */
+/**
+ * The key types a bootstrap may install: what sshd accepts by default at 8.4 and at the current
+ * release, no certificate, and the hybrid type, which an older sshd does not know and the bootstrap's
+ * script installs only where the host's own `ssh -Q key` lists it.
+ */
 export const SSH_INSTALL_KEY_TYPES = [
   ...SSH_HOST_KEY_TYPES,
   "sk-ssh-ed25519@openssh.com",

@@ -255,7 +255,8 @@ describe("auditServerStart with the egress proxy's blind-tunnel specs", () => {
     deny: ["downloads.claude.ai", "*.x.example:8443"],
     tunnels: 8,
     rate: 30,
-  };
+    pq: "require",
+  } as const;
 
   it("a TCP listener's start with passConnect of one spec writes pass_connect equal to it", () => {
     engine.auditServerStart({ ...LISTENER, passConnect: [SPEC] });
@@ -271,7 +272,7 @@ describe("auditServerStart with the egress proxy's blind-tunnel specs", () => {
     });
   });
 
-  it("a spec handed with a key beyond the five is written without it: agent and hosts, and deny, tunnels and rate where given", () => {
+  it("a spec handed with a key beyond the six is written without it: agent and hosts, and deny, tunnels, rate and pq where given", () => {
     const whole = { ...SPEC, entries: [{ host: "*", port: 443 }] };
     const least = { agent: "b", hosts: ["a.example:443"], note: "handed" };
 

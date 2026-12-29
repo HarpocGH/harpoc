@@ -18,7 +18,8 @@ import {
 } from "./__fixtures__/engine-seams.js";
 import { agent } from "./__fixtures__/render-suite.js";
 import { isAlive } from "./injection/__fixtures__/spawn-children.js";
-import { mcpTestServer } from "./injection/__fixtures__/mcp-downstream.js";
+import { fakeEntry, mcpTestServer } from "./injection/__fixtures__/mcp-downstream.js";
+import type { McpConnectionEntry } from "./injection/mcp-registry.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -211,6 +212,51 @@ describe("a denied use ends the secret's live downstream child", () => {
       ErrorCode.SECRET_NOT_FOUND,
     );
     expect(terminatesFor(id)).toHaveLength(0);
+  });
+});
+
+describe("a policy write that sets pq_key_exchange", () => {
+  const HANDLE = "secret://mcp-pq";
+  const PQ = { pq_key_exchange: true };
+
+  async function connected(
+    id: string,
+    transportKind: McpConnectionEntry["transportKind"],
+  ): Promise<McpConnectionEntry> {
+    const entry = { ...fakeEntry("docs", id, () => Promise.resolve()), transportKind };
+    return registryOf(engine).acquire(id, () => Promise.resolve(entry));
+  }
+
+  it.each(["http", "stdio"] as const)(
+    "over %s: the write that sets the field ends the connection; a later write that keeps it does not",
+    async (transportKind) => {
+      const id = await makeProjectSecret(engine, VALUE, "mcp-pq");
+      const ended = { secretId: id, reason: "pq_key_exchange_enabled" };
+      await connected(id, transportKind);
+
+      await engine.setInjectionPolicy(HANDLE, PQ);
+      expect(registryOf(engine).get(id)).toBeUndefined();
+      expect(terminateRows()).toEqual([ended]);
+
+      const later = await connected(id, transportKind);
+      await engine.setInjectionPolicy(HANDLE, { ...PQ, url_allowlist: ["https://a.example/*"] });
+      await engine.setInjectionPolicy(HANDLE, {});
+      expect(registryOf(engine).get(id)).toBe(later);
+      expect(terminateRows()).toEqual([ended]);
+
+      await engine.setInjectionPolicy(HANDLE, PQ);
+      expect(registryOf(engine).get(id)).toBeUndefined();
+      expect(terminateRows()).toEqual([ended, ended]);
+    },
+  );
+
+  it("a write that also demands strict_tree_exit ends it once, for strict_tree_exit", async () => {
+    const id = await makeProjectSecret(engine, VALUE, "mcp-pq");
+    await connected(id, "stdio");
+
+    await engine.setInjectionPolicy(HANDLE, { ...PQ, strict_tree_exit: true });
+
+    expect(terminateRows()).toEqual([{ secretId: id, reason: "strict_tree_exit_enabled" }]);
   });
 });
 

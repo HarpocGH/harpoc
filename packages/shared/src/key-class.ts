@@ -18,6 +18,7 @@ const KEYS_BY_TYPE: ReadonlyMap<string, NamedKey> = new Map([
   ["ml-dsa-65", { label: "ML-DSA-65", keyClass: "post-quantum" }],
   ["ml-dsa-87", { label: "ML-DSA-87", keyClass: "post-quantum" }],
   ["ssh-mldsa44-ed25519", { label: "ML-DSA-44 + Ed25519", keyClass: "post-quantum" }],
+  ["ssh-mldsa87-p384", { label: "ML-DSA-87 + EC P-384", keyClass: "post-quantum" }],
   ["ed25519", { label: "Ed25519", keyClass: "flagged" }],
 ]);
 

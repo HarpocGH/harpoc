@@ -65,6 +65,8 @@ const KEY_CASES: ReadonlyArray<{
   { key: "required_policy", passes: "ssh_agent_socket", fails: "ssh agent socket" },
   { key: "response_mode", passes: "status_only", fails: "status only" },
   { key: "signal", passes: "SIGTERM", fails: "SIG TERM" },
+  { key: "tls_group", passes: "X25519MLKEM768", fails: "X25519 MLKEM768" },
+  { key: "tls_version", passes: "TLSv1.3", fails: "TLSv1.1" },
   { key: "transport", passes: "stdio", fails: "std io" },
   { key: "tree_kill", passes: "job", fails: "j ob" },
   { key: "trigger", passes: "schedule", fails: "sche dule" },
@@ -112,6 +114,7 @@ const KEY_CASES: ReadonlyArray<{
   { key: "is_error", passes: false, fails: "false" },
   { key: "network_isolation", passes: true, fails: 1 },
   { key: "plain_http", passes: true, fails: "true" },
+  { key: "pq_key_exchange", passes: true, fails: "true" },
   { key: "proxy", passes: true, fails: "true" },
   { key: "replaced", passes: true, fails: "true" },
   { key: "resumed", passes: true, fails: "true" },
@@ -212,6 +215,30 @@ describe("modelAuditDetail", () => {
       expect(outside).toEqual({});
     },
   );
+
+  it("a use's row keeps tls_version of the two versions and tls_group of its pattern, and drops another text", () => {
+    for (const tls_version of ["TLSv1.2", "TLSv1.3"]) {
+      for (const tls_group of [
+        "X25519",
+        "prime256v1",
+        "SecP256r1_MLKEM-768",
+        "9",
+        "g".repeat(64),
+      ]) {
+        const facts = { tls_version, tls_group };
+        expect(modelAuditDetail(useRow({ context: "http", ...facts }))).toEqual({
+          context: "http",
+          ...facts,
+        });
+      }
+    }
+    for (const text of ["", `${MARKER} now`, "TLSv1.3 ", "X25519\n", "g".repeat(65), 25519, null]) {
+      const read = modelAuditDetail(useRow({ tls_version: text, tls_group: text }));
+      expectAbsent(JSON.stringify(read), MARKER);
+      expect(read).toEqual({});
+    }
+    expect(modelAuditDetail(useRow({ tls_version: MARKER }))).toEqual({});
+  });
 
   it("keeps a token of 64 characters and drops one of 65", () => {
     expect(LONGEST_TOKEN).toHaveLength(64);

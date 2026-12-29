@@ -16,7 +16,7 @@ import type {
 } from "@harpoc/shared";
 import type { DecryptedAuditEvent } from "./audit/audit-query.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
-import { VaultEngine } from "./vault-engine.js";
+import { PROXY_CA_HANDLE, VaultEngine } from "./vault-engine.js";
 import { nonReadAuditCount, registerAgents, storeOf } from "./__fixtures__/engine-seams.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import { expectAbsent } from "@harpoc/test-utils";
@@ -122,19 +122,20 @@ function setAccessTokenExpiry(secretId: string, expiresAt: number): void {
 /**
  * Fixture surgery: every checked-in certificate is either long expired or valid
  * for a decade, so none of them lands strictly inside the scheduler's wide net
- * with its own renewal window still ahead. Moving `not_after` out-of-band is the
- * only way to exercise the per-row window filter.
+ * with its own renewal window still ahead. Moving its validity out-of-band is the
+ * only way to exercise the per-row window filter. Both ends move: the window is held against the
+ * certificate's lifetime, which beside a fixture's fixed `not_before` would grow with the calendar.
  *
  * The row count is asserted: an UPDATE matching nothing is silent, and the
  * caller would go on asserting about the fixture's own imported validity window
  * while believing it had moved it.
  */
-function setNotAfter(secretId: string, notAfter: number): void {
+function setValidity(secretId: string, notBefore: number, notAfter: number): void {
   const db = new Database(dbPath);
   try {
     const { changes }: { changes: number } = db
-      .prepare("UPDATE certificates SET not_after = ? WHERE secret_id = ?")
-      .run(notAfter, secretId);
+      .prepare("UPDATE certificates SET not_before = ?, not_after = ? WHERE secret_id = ?")
+      .run(notBefore, notAfter, secretId);
     expect(changes).toBe(1);
   } finally {
     db.close();
@@ -147,8 +148,8 @@ function setNotAfter(secretId: string, notAfter: number): void {
 
 describe("getExpiringOAuthTokenStatuses", () => {
   it("projects expiring OAuth tokens to metadata only", async () => {
-    const { secretId } = await engine.createOAuthSecret("gh", oauthConfig());
-    await engine.completeOAuthFlow(secretId, "at-1", "rt-1", Date.now() + 30 * MINUTE_MS);
+    const { secretId, flowMark } = await engine.createOAuthSecret("gh", oauthConfig());
+    await engine.completeOAuthFlow(secretId, "at-1", "rt-1", Date.now() + 30 * MINUTE_MS, flowMark);
 
     const items = engine.getExpiringOAuthTokenStatuses(HOUR_MS);
 
@@ -174,8 +175,8 @@ describe("getExpiringOAuthTokenStatuses", () => {
   });
 
   it("carries neither the encrypted columns nor the token values", async () => {
-    const { secretId } = await engine.createOAuthSecret("gh", oauthConfig());
-    await engine.completeOAuthFlow(secretId, "at-1", "rt-1", Date.now() + 30 * MINUTE_MS);
+    const { secretId, flowMark } = await engine.createOAuthSecret("gh", oauthConfig());
+    await engine.completeOAuthFlow(secretId, "at-1", "rt-1", Date.now() + 30 * MINUTE_MS, flowMark);
 
     const serialized = JSON.stringify(engine.getExpiringOAuthTokenStatuses(HOUR_MS));
     expectAbsent(serialized, ACCESS_TOKEN_VALUE);
@@ -187,8 +188,8 @@ describe("getExpiringOAuthTokenStatuses", () => {
   });
 
   it("carries the project on a project-scoped secret", async () => {
-    const { secretId } = await engine.createOAuthSecret("gh", oauthConfig(), "api");
-    await engine.completeOAuthFlow(secretId, "at-1", "rt-1", Date.now() + 30 * MINUTE_MS);
+    const { secretId, flowMark } = await engine.createOAuthSecret("gh", oauthConfig(), "api");
+    await engine.completeOAuthFlow(secretId, "at-1", "rt-1", Date.now() + 30 * MINUTE_MS, flowMark);
 
     expect(engine.getExpiringOAuthTokenStatuses(HOUR_MS)[0]).toMatchObject({
       handle: "secret://api/gh",
@@ -198,16 +199,16 @@ describe("getExpiringOAuthTokenStatuses", () => {
   });
 
   it("excludes a token expiring beyond the window", async () => {
-    const { secretId } = await engine.createOAuthSecret("later", oauthConfig());
-    await engine.completeOAuthFlow(secretId, "at-1", "rt-1", Date.now() + 4 * HOUR_MS);
+    const { secretId, flowMark } = await engine.createOAuthSecret("later", oauthConfig());
+    await engine.completeOAuthFlow(secretId, "at-1", "rt-1", Date.now() + 4 * HOUR_MS, flowMark);
 
     expect(engine.getExpiringOAuthTokenStatuses(HOUR_MS)).toEqual([]);
     expect(engine.getExpiringOAuthTokenStatuses(5 * HOUR_MS)).toHaveLength(1);
   });
 
   it("excludes a token with no recorded expiry", async () => {
-    const { secretId } = await engine.createOAuthSecret("no-expiry", oauthConfig());
-    await engine.completeOAuthFlow(secretId, "at-1", "rt-1");
+    const { secretId, flowMark } = await engine.createOAuthSecret("no-expiry", oauthConfig());
+    await engine.completeOAuthFlow(secretId, "at-1", "rt-1", undefined, flowMark);
 
     expect(engine.getExpiringOAuthTokenStatuses(365 * DAY_MS)).toEqual([]);
   });
@@ -226,8 +227,8 @@ describe("getExpiringOAuthTokenStatuses", () => {
     ];
 
     for (const c of cases) {
-      const { secretId } = await engine.createOAuthSecret(c.name, oauthConfig());
-      await engine.completeOAuthFlow(secretId, "at", c.refresh, c.expiresAt);
+      const { secretId, flowMark } = await engine.createOAuthSecret(c.name, oauthConfig());
+      await engine.completeOAuthFlow(secretId, "at", c.refresh, c.expiresAt, flowMark);
 
       const projected = engine
         .getExpiringOAuthTokenStatuses(2 * HOUR_MS)
@@ -239,9 +240,21 @@ describe("getExpiringOAuthTokenStatuses", () => {
 
   it("keeps the store's soonest-first order", async () => {
     const later = await engine.createOAuthSecret("later", oauthConfig());
-    await engine.completeOAuthFlow(later.secretId, "at", "rt", Date.now() + 50 * MINUTE_MS);
+    await engine.completeOAuthFlow(
+      later.secretId,
+      "at",
+      "rt",
+      Date.now() + 50 * MINUTE_MS,
+      later.flowMark,
+    );
     const sooner = await engine.createOAuthSecret("sooner", oauthConfig());
-    await engine.completeOAuthFlow(sooner.secretId, "at", "rt", Date.now() + 10 * MINUTE_MS);
+    await engine.completeOAuthFlow(
+      sooner.secretId,
+      "at",
+      "rt",
+      Date.now() + 10 * MINUTE_MS,
+      sooner.flowMark,
+    );
 
     expect(engine.getExpiringOAuthTokenStatuses(2 * HOUR_MS).map((i) => i.name)).toEqual([
       "sooner",
@@ -250,8 +263,8 @@ describe("getExpiringOAuthTokenStatuses", () => {
   });
 
   it("drops policy-gated secrets for a token-derived caller: one vault.read row a read, the dropped row counted as withheld, and no other row", async () => {
-    const { secretId } = await engine.createOAuthSecret("gated", oauthConfig());
-    await engine.completeOAuthFlow(secretId, "at-1", "rt-1", Date.now() + 30 * MINUTE_MS);
+    const { secretId, flowMark } = await engine.createOAuthSecret("gated", oauthConfig());
+    await engine.completeOAuthFlow(secretId, "at-1", "rt-1", Date.now() + 30 * MINUTE_MS, flowMark);
     grant(secretId, "agent", "alice", ["use"]);
 
     const before = nonReadAuditCount(engine);
@@ -267,8 +280,8 @@ describe("getExpiringOAuthTokenStatuses", () => {
   });
 
   it("a `list` grant restores the row for its principal only", async () => {
-    const { secretId } = await engine.createOAuthSecret("gated", oauthConfig());
-    await engine.completeOAuthFlow(secretId, "at-1", "rt-1", Date.now() + 30 * MINUTE_MS);
+    const { secretId, flowMark } = await engine.createOAuthSecret("gated", oauthConfig());
+    await engine.completeOAuthFlow(secretId, "at-1", "rt-1", Date.now() + 30 * MINUTE_MS, flowMark);
     grant(secretId, "agent", "alice", ["list"]);
 
     expect(engine.getExpiringOAuthTokenStatuses(HOUR_MS, agent("alice"))).toHaveLength(1);
@@ -276,8 +289,8 @@ describe("getExpiringOAuthTokenStatuses", () => {
   });
 
   it("derives the project principal like every other enumeration surface", async () => {
-    const { secretId } = await engine.createOAuthSecret("gated", oauthConfig(), "api");
-    await engine.completeOAuthFlow(secretId, "at-1", "rt-1", Date.now() + 30 * MINUTE_MS);
+    const { secretId, flowMark } = await engine.createOAuthSecret("gated", oauthConfig(), "api");
+    await engine.completeOAuthFlow(secretId, "at-1", "rt-1", Date.now() + 30 * MINUTE_MS, flowMark);
     grant(secretId, "project", "api", ["list"]);
 
     expect(engine.getExpiringOAuthTokenStatuses(HOUR_MS, agent("any", "api"))).toHaveLength(1);
@@ -285,8 +298,8 @@ describe("getExpiringOAuthTokenStatuses", () => {
   });
 
   it("a secret with no grant is invisible to a token-derived caller", async () => {
-    const { secretId } = await engine.createOAuthSecret("open", oauthConfig());
-    await engine.completeOAuthFlow(secretId, "at-1", "rt-1", Date.now() + 30 * MINUTE_MS);
+    const { secretId, flowMark } = await engine.createOAuthSecret("open", oauthConfig());
+    await engine.completeOAuthFlow(secretId, "at-1", "rt-1", Date.now() + 30 * MINUTE_MS, flowMark);
 
     expect(engine.getExpiringOAuthTokenStatuses(HOUR_MS, agent("anyone"))).toHaveLength(0);
   });
@@ -361,9 +374,9 @@ describe("getExpiringCertificateStatuses", () => {
     });
     // Both rows land 100 days out — inside the scheduler's wide net, so only the
     // per-row window can separate them.
-    const notAfter = Date.now() + 100 * DAY_MS;
-    setNotAfter(narrow.secretId, notAfter);
-    setNotAfter(wide.secretId, notAfter);
+    const now = Date.now();
+    setValidity(narrow.secretId, now - 265 * DAY_MS, now + 100 * DAY_MS);
+    setValidity(wide.secretId, now - 265 * DAY_MS, now + 100 * DAY_MS);
 
     const items = engine.getExpiringCertificateStatuses();
     expect(items.map((i) => i.name)).toEqual(["wide"]);
@@ -476,9 +489,9 @@ describe("inclusive window and status edges", () => {
   });
 
   it("includes an OAuth token expiring exactly at the caller's window edge", async () => {
-    const { secretId } = await engine.createOAuthSecret("edge", oauthConfig());
+    const { secretId, flowMark } = await engine.createOAuthSecret("edge", oauthConfig());
 
-    await engine.completeOAuthFlow(secretId, "at", "rt", Date.now() + HOUR_MS);
+    await engine.completeOAuthFlow(secretId, "at", "rt", Date.now() + HOUR_MS, flowMark);
     expect(engine.getExpiringOAuthTokenStatuses(HOUR_MS)).toHaveLength(1);
 
     setAccessTokenExpiry(secretId, Date.now() + HOUR_MS + 1);
@@ -486,9 +499,9 @@ describe("inclusive window and status edges", () => {
   });
 
   it("reports expiring_soon exactly at the 5 min refresh buffer", async () => {
-    const { secretId } = await engine.createOAuthSecret("buffer", oauthConfig());
+    const { secretId, flowMark } = await engine.createOAuthSecret("buffer", oauthConfig());
 
-    await engine.completeOAuthFlow(secretId, "at", "rt", Date.now() + 5 * MINUTE_MS);
+    await engine.completeOAuthFlow(secretId, "at", "rt", Date.now() + 5 * MINUTE_MS, flowMark);
     expect(engine.getExpiringOAuthTokenStatuses(HOUR_MS)[0]?.refresh_status).toBe("expiring_soon");
 
     setAccessTokenExpiry(secretId, Date.now() + 5 * MINUTE_MS + 1);
@@ -501,10 +514,11 @@ describe("inclusive window and status edges", () => {
       renewBeforeDays: 30,
     });
 
-    setNotAfter(secretId, Date.now() + 30 * DAY_MS);
+    const issued = Date.now() - 60 * DAY_MS;
+    setValidity(secretId, issued, Date.now() + 30 * DAY_MS);
     expect(engine.getExpiringCertificateStatuses().map((i) => i.name)).toEqual(["edge"]);
 
-    setNotAfter(secretId, Date.now() + 30 * DAY_MS + 1);
+    setValidity(secretId, issued, Date.now() + 30 * DAY_MS + 1);
     expect(engine.getExpiringCertificateStatuses()).toEqual([]);
   });
 
@@ -514,12 +528,99 @@ describe("inclusive window and status edges", () => {
       renewBeforeDays: 30,
     });
 
-    setNotAfter(secretId, Date.now());
+    const issued = Date.now() - 90 * DAY_MS;
+    setValidity(secretId, issued, Date.now());
     expect(engine.getExpiringCertificateStatuses()[0]?.renewal_status).toBe("expired");
 
-    setNotAfter(secretId, Date.now() + 1);
+    setValidity(secretId, issued, Date.now() + 1);
     expect(engine.getExpiringCertificateStatuses()[0]?.renewal_status).toBe("expiring_soon");
   });
+
+  const issued = async (renewBeforeDays?: number): Promise<string> => {
+    const { secretId } = await engine.importCertificate("short", fx("rsa-key.pem"), {
+      certificatePem: fx("rsa-cert.pem"),
+      autoRenew: true,
+      acmeIssued: true,
+      renewBeforeDays,
+    });
+    return secretId;
+  };
+  const unconstrainedCa = async (): Promise<string> => {
+    await engine.createProxyCa({
+      certPem: fx("proxy-ca-pq-intermediate.pem"),
+      keyPem: fx("proxy-ca-pq-intermediate-key.pem"),
+      rootPem: fx("proxy-ca-pq-root.pem"),
+      hosts: ["api.github.com"],
+      unconstrained: true,
+    });
+    return engine.resolveSecretId(PROXY_CA_HANDLE);
+  };
+
+  // `ageMs` is the age at the creation: cert-manager's `createCa` dates a CA back five minutes.
+  it.each<{
+    kind: string;
+    store: () => Promise<string>;
+    lifetimeMs: number;
+    ageMs: number;
+    countsMs: number;
+    shownDays: number;
+  }>([
+    {
+      kind: "160 hours",
+      store: issued,
+      lifetimeMs: 160 * HOUR_MS,
+      ageMs: 0,
+      countsMs: 80 * HOUR_MS,
+      shownDays: 30,
+    },
+    {
+      kind: "90 days, 45 chosen",
+      store: () => issued(45),
+      lifetimeMs: 90 * DAY_MS,
+      ageMs: 0,
+      countsMs: 30 * DAY_MS,
+      shownDays: 45,
+    },
+    {
+      kind: "a Harpoc CA of 7 days",
+      store: unconstrainedCa,
+      lifetimeMs: 7 * DAY_MS + 5 * MINUTE_MS,
+      ageMs: 5 * MINUTE_MS,
+      countsMs: (7 * DAY_MS + 5 * MINUTE_MS) / 2,
+      shownDays: 30,
+    },
+    {
+      kind: "a Harpoc CA of 30 days",
+      store: unconstrainedCa,
+      lifetimeMs: 30 * DAY_MS + 5 * MINUTE_MS,
+      ageMs: 5 * MINUTE_MS,
+      countsMs: (30 * DAY_MS + 5 * MINUTE_MS) / 3,
+      shownDays: 30,
+    },
+  ])(
+    "status and listing agree on a certificate whose window is wider than its share, and show the stored days: $kind",
+    async ({ store, lifetimeMs, ageMs, countsMs, shownDays }) => {
+      const secretId = await store();
+      const readAt = (age: number): unknown => {
+        const start = Date.now() - age;
+        setValidity(secretId, start, start + lifetimeMs);
+        return {
+          status: engine.getCertificateStatus(secretId).renewal_status,
+          listed: engine
+            .getExpiringCertificateStatuses()
+            .map((i) => [i.renewal_status, i.renew_before_days]),
+        };
+      };
+
+      const fresh = { status: "ok", listed: [] };
+      const due = { status: "expiring_soon", listed: [["expiring_soon", shownDays]] };
+      expect(readAt(ageMs)).toEqual(fresh);
+      expect(readAt(lifetimeMs - countsMs - 1)).toEqual(fresh);
+      expect(readAt(lifetimeMs - countsMs)).toEqual(due);
+      expect(readAt(lifetimeMs - 1)).toEqual(due);
+      expect(readAt(lifetimeMs)).toEqual({ status: "expired", listed: [["expired", shownDays]] });
+    },
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -528,8 +629,8 @@ describe("inclusive window and status edges", () => {
 
 describe("projection/accessor agreement", () => {
   it("the OAuth projection covers exactly the rows the scheduler accessor returns", async () => {
-    const { secretId } = await engine.createOAuthSecret("gh", oauthConfig());
-    await engine.completeOAuthFlow(secretId, "at-1", "rt-1", Date.now() + 30 * MINUTE_MS);
+    const { secretId, flowMark } = await engine.createOAuthSecret("gh", oauthConfig());
+    await engine.completeOAuthFlow(secretId, "at-1", "rt-1", Date.now() + 30 * MINUTE_MS, flowMark);
 
     const rows = engine.getExpiringOAuthTokens(HOUR_MS);
     const projected: ExpiringOAuthTokenInfo[] = engine.getExpiringOAuthTokenStatuses(HOUR_MS);
@@ -553,8 +654,14 @@ describe("the expiring reads' vault.read rows", () => {
 
   async function expiringPair(): Promise<void> {
     for (const name of ["ledger-oauth", "payroll-oauth"]) {
-      const { secretId } = await engine.createOAuthSecret(name, oauthConfig());
-      await engine.completeOAuthFlow(secretId, "at-1", "rt-1", Date.now() + 30 * MINUTE_MS);
+      const { secretId, flowMark } = await engine.createOAuthSecret(name, oauthConfig());
+      await engine.completeOAuthFlow(
+        secretId,
+        "at-1",
+        "rt-1",
+        Date.now() + 30 * MINUTE_MS,
+        flowMark,
+      );
       if (name === "ledger-oauth") grant(secretId, "agent", "alice", ["list"]);
     }
     for (const name of ["ledger-cert", "payroll-cert"]) {

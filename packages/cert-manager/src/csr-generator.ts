@@ -1,5 +1,6 @@
-import { createPrivateKey, createPublicKey } from "node:crypto";
+import { createPublicKey } from "node:crypto";
 import { isIP } from "node:net";
+import { privateKeyFromPem } from "@harpoc/core";
 import { VaultError } from "@harpoc/shared";
 import {
   derBitString,
@@ -36,12 +37,8 @@ export interface CsrOptions {
 }
 
 export function buildCsr(options: CsrOptions): { pem: string; der: Uint8Array } {
-  let key: ReturnType<typeof createPrivateKey>;
-  try {
-    key = createPrivateKey(options.privateKeyPem);
-  } catch {
-    throw VaultError.certCsrFailed("private key PEM is not parseable");
-  }
+  const key = privateKeyFromPem(options.privateKeyPem);
+  if (key === undefined) throw VaultError.certCsrFailed("private key PEM is not parseable");
   const algorithm = signatureAlgorithmFor(key);
   if (algorithm === undefined) {
     throw VaultError.certCsrFailed(
@@ -77,7 +74,12 @@ export function buildCsr(options: CsrOptions): { pem: string; der: Uint8Array } 
   }
 
   const tbs = derSequence([derInteger(0), subject, spki, attributes]);
-  const signature = signWith(key, algorithm, tbs);
+  let signature: Uint8Array;
+  try {
+    signature = signWith(key, algorithm, tbs);
+  } catch {
+    throw VaultError.certCsrFailed("the private key cannot sign");
+  }
   const der = derSequence([tbs, algorithm.identifier, derBitString(signature)]);
   const body = Buffer.from(der)
     .toString("base64")

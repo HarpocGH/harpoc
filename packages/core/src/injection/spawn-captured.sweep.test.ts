@@ -39,17 +39,17 @@ const NOOP_TASKKILL = "";
 /** A taskkill stand-in that exits 1 and kills nothing: the helper ran and failed. */
 const FAILING_TASKKILL = "process.exit(1);";
 
-/** Routes every taskkill.exe spawn to `node -e <script>`; every other spawn stays real. */
+/** Routes every taskkill.exe spawn to `node -e <script>`; every other spawn stays real, its child the cleanup's. */
 function replaceTaskkill(script: string): void {
   spawnMock.mockImplementation((command: string, args: readonly string[], options: SpawnOptions) =>
     command.toLowerCase().endsWith("taskkill.exe")
       ? realSpawn(NODE, ["-e", script], options)
-      : realSpawn(command, args, options),
+      : (leftAlive = realSpawn(command, args, options)),
   );
 }
 
-/** The child a backstop case leaves alive on a red run: its pid, recorded by the sweep mock. */
-let leftAlive: number | undefined;
+/** The child a case can leave alive. */
+let leftAlive: ChildProcess | undefined;
 
 beforeEach(() => {
   forceJobWrapperUnavailableForTests(vaultText`test: the taskkill tier`);
@@ -63,14 +63,8 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   forceJobWrapperUnavailableForTests(null);
-  if (leftAlive !== undefined) {
-    try {
-      process.kill(leftAlive, "SIGKILL");
-    } catch {
-      // Already gone.
-    }
-    leftAlive = undefined;
-  }
+  if (leftAlive?.exitCode === null && leftAlive.signalCode === null) leftAlive.kill("SIGKILL");
+  leftAlive = undefined;
 });
 
 describe("spawnCaptured → descendant sweep wiring", () => {
@@ -170,10 +164,7 @@ describe("spawnCaptured → descendant sweep wiring", () => {
     "a kill whose exit never lands is swept from the settle backstop and reads unconfirmed",
     async () => {
       replaceTaskkill(NOOP_TASKKILL);
-      sweepMock.mockImplementation((pid: number) => {
-        leftAlive = pid;
-        return Promise.resolve({ killed: 2, failed: false });
-      });
+      sweepMock.mockResolvedValue({ killed: 2, failed: false });
 
       const result = await spawnCaptured(NODE, ["-e", HANG], {
         env: {},
@@ -224,10 +215,7 @@ describe("spawnCaptured → descendant sweep wiring", () => {
     "a taskkill that exits non-zero falls back to a direct kill, and the exit path sweeps",
     async () => {
       replaceTaskkill(FAILING_TASKKILL);
-      sweepMock.mockImplementation((pid: number) => {
-        leftAlive = pid;
-        return Promise.resolve({ killed: 0, failed: false });
-      });
+      sweepMock.mockResolvedValue({ killed: 0, failed: false });
 
       const result = await spawnCaptured(NODE, ["-e", HANG], {
         env: {},
@@ -262,7 +250,7 @@ describe("spawnCaptured → descendant sweep wiring", () => {
             return helper as unknown as ChildProcess;
           }
           const child = realSpawn(command, args, options);
-          leftAlive = child.pid;
+          leftAlive = child;
           childStarted = true;
           childSpawned();
           return child;

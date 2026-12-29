@@ -11,6 +11,7 @@ export interface OAuthConnectFlags {
   deviceEndpoint?: string;
   redirectUri?: string;
   authMethod?: string;
+  pqKeyExchange?: boolean;
   project?: string;
 }
 
@@ -51,6 +52,7 @@ export function buildOAuthProviderConfig(
     auth_endpoint: flags.authEndpoint,
     token_endpoint: flags.tokenEndpoint,
     device_authorization_endpoint: flags.deviceEndpoint,
+    pq_key_exchange: flags.pqKeyExchange,
   });
   if (!parsedInput.success) {
     throw VaultError.schemaValidation(renderSchemaIssues(parsedInput.error));

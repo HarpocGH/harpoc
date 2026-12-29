@@ -25,6 +25,7 @@ function optsFor(srv: FakeImap, overrides: Partial<ImapConnectOptions> = {}): Im
     auth: { kind: "password", username: "u", password: "hunter2secret" },
     timeoutMs: 5_000,
     tls: { ca: getFixtureCaPem() },
+    pqKeyExchange: false,
     ...overrides,
   };
 }

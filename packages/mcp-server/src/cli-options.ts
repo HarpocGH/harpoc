@@ -157,6 +157,88 @@ export function parseUrlOption(raw: unknown): OptionParse<URL | undefined> {
   return { ok: false, message: URL_REFUSALS[parsed.reason] };
 }
 
+const PQ_KEY_EXCHANGE = "pq-key-exchange";
+/** Any kind of dash, since a text copied from a page can hold a typographic one. */
+const BEGINS_PQ = /^\p{Dash}+pq/iu;
+
+/** A token of `parseArgs`. */
+interface ArgumentToken {
+  kind: string;
+  index: number;
+  name?: string;
+}
+
+/**
+ * A client hands on its list of arguments through no shell, which would take off the blanks and
+ * the quotes that a slip leaves around one; a byte-order mark is white space to `trim`.
+ */
+function withoutBlanksAndQuotes(arg: string): string {
+  return arg
+    .trim()
+    .replace(/^(["'])(.*)\1$/su, "$2")
+    .trim();
+}
+
+/**
+ * Judged on the arguments as they were given, not on what node read of them: `strict: false` drops
+ * a misspelt option, one taken as another option's value and one behind a group such as
+ * `-no-color`, whose inner dash ends the options, and a requirement dropped in silence fails open.
+ * Behind such a group node counts the rest of it too, so an index there names no argument for sure:
+ * the literal `--` is told by the argument, and an option has none behind it.
+ */
+function lostPqKeyExchange(
+  args: readonly string[],
+  tokens: readonly ArgumentToken[],
+): string | undefined {
+  const end = tokens.find(({ kind, index }) => kind !== "option" && args[index] === "--")?.index;
+  for (const [at, given] of args.slice(0, end).entries()) {
+    const arg = withoutBlanksAndQuotes(given);
+    if (!BEGINS_PQ.test(arg)) continue;
+    if (arg.split("=", 1)[0] !== `--${PQ_KEY_EXCHANGE}`) {
+      return "Error: an option that begins with --pq is not known. The one harpoc-mcp takes is --pq-key-exchange.\n";
+    }
+    const read = tokens.some(
+      ({ kind, index, name }) => kind === "option" && index === at && name === PQ_KEY_EXCHANGE,
+    );
+    if (!read) {
+      return "Error: --pq-key-exchange is not read as an option where it stands. Give it ahead of any option typed with one dash, and not as another option's value.\n";
+    }
+  }
+  return undefined;
+}
+
+/**
+ * `--pq-key-exchange` is the bridge's requirement of its connection to `--url`. Refused with a
+ * value, as `--allow-tokenless` is, and without `--url`: `strict: false` would swallow it there,
+ * and a requirement nothing takes fails open. Over plain `http:` the client would refuse every call.
+ */
+export function parsePqKeyExchangeOption(
+  raw: unknown,
+  args: readonly string[],
+  tokens: readonly ArgumentToken[],
+  url: URL | undefined,
+): OptionParse<boolean> {
+  const lost = lostPqKeyExchange(args, tokens);
+  if (lost !== undefined) return { ok: false, message: lost };
+  if (raw === undefined || raw === false) return { ok: true, value: false };
+  if (raw !== true) return { ok: false, message: "Error: --pq-key-exchange takes no value.\n" };
+  if (url === undefined) {
+    return {
+      ok: false,
+      message:
+        "Error: --pq-key-exchange requires --url <base>. It governs the bridge's connection to that REST server and nothing else.\n",
+    };
+  }
+  if (url.protocol !== "https:") {
+    return {
+      ok: false,
+      message:
+        "Error: --pq-key-exchange requires an https: --url. A connection over plain http: has no key exchange.\n",
+    };
+  }
+  return { ok: true, value: true };
+}
+
 export type AllowedHostsParse = { ok: true; hosts: string[] } | { ok: false; message: string };
 
 /**

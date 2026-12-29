@@ -41,6 +41,7 @@ const FULL_POLICY = {
   render: { entries: [], approvals: [] },
   kept_response_headers: [],
   proxy_path_prefix: null,
+  pq_key_exchange: false,
 };
 
 // The public key lines of core's injection/__fixtures__/ssh-public-keys.ts (ssh-keygen 10.0p2).

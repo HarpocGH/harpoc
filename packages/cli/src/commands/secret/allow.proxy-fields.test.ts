@@ -43,6 +43,7 @@ const STORED: InjectionPolicy = {
   render: { entries: [], approvals: [] },
   kept_response_headers: ["x-old-*"],
   proxy_path_prefix: "bot",
+  pq_key_exchange: false,
 };
 
 const KEPT_TEXT =

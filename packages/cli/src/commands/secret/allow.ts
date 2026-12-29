@@ -62,6 +62,8 @@ export interface AllowOptions {
   proxy?: boolean;
   /** Tri-state: true (--ssh-agent-socket), false (--no-ssh-agent-socket), undefined (keep stored). */
   sshAgentSocket?: boolean;
+  /** Tri-state: true (--pq-key-exchange), false (--no-pq-key-exchange), undefined (keep stored). */
+  pqKeyExchange?: boolean;
   /** The entries replace the stored list, `emptied` empties it, undefined keeps it. */
   keepResponseHeader?: KeptHeaderFlags;
   /** The prefix (--proxy-path <prefix>), true (--proxy-path alone: ""), false (--no-proxy-path: null), undefined (keep stored). */
@@ -101,6 +103,7 @@ const EMPTY_POLICY: InjectionPolicy = {
   render: { entries: [], approvals: [] },
   kept_response_headers: [],
   proxy_path_prefix: null,
+  pq_key_exchange: false,
 };
 
 type MergedPolicy = Omit<InjectionPolicy, "ssh_bootstrap"> & {
@@ -188,6 +191,7 @@ export function mergePolicy(current: InjectionPolicy, options: AllowOptions): Me
     render: base.render,
     kept_response_headers: mergeKeptHeaders(base.kept_response_headers, options.keepResponseHeader),
     proxy_path_prefix: mergeProxyPathPrefix(base.proxy_path_prefix, options.proxyPath),
+    pq_key_exchange: options.pqKeyExchange ?? base.pq_key_exchange,
   };
 }
 
@@ -207,6 +211,7 @@ function countSetFlags(options: AllowOptions): number {
     (options.strictTreeExit !== undefined ? 1 : 0) +
     (options.proxy !== undefined ? 1 : 0) +
     (options.sshAgentSocket !== undefined ? 1 : 0) +
+    (options.pqKeyExchange !== undefined ? 1 : 0) +
     (options.keepResponseHeader !== undefined ? 1 : 0) +
     (options.proxyPath !== undefined ? 1 : 0) +
     (options.localDir?.length ?? 0) +
@@ -431,6 +436,11 @@ export function registerSecretAllowCommand(secret: Command): void {
       "Allow the ssh-agent socket (server start --ssh-agent) to sign with this secret's SSH key for a consumer granted use, for a host that secret connection --known-host pins and the --host allowlist admits (session-bind@openssh.com)",
     )
     .option("--no-ssh-agent-socket", "Remove a stored ssh-agent-socket opt-in")
+    .option(
+      "--pq-key-exchange",
+      "Require a post-quantum (hybrid) key exchange at every connection the vault itself opens to a target for this secret (TLS 1.3 with an ML-KEM hybrid group, ssh with mlkem768x25519-sha256 from OpenSSH 9.9 on); a use that cannot have one is refused (cannot stand beside --ssh-agent-socket)",
+    )
+    .option("--no-pq-key-exchange", "Remove a stored post-quantum key-exchange requirement")
     .option(
       "--local-dir <dir>",
       "Absolute local directory in which this secret's sftp transfers and mail attachments may read and write files (repeatable)",

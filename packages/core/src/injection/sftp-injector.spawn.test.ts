@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import {
   existsSync,
@@ -11,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, delimiter, dirname, join, sep } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionConfig, InjectionPolicy, SftpAction } from "@harpoc/shared";
 import { ErrorCode, VaultError } from "@harpoc/shared";
@@ -20,11 +21,27 @@ import { agentSocketAccepts } from "./__fixtures__/agent-socket.js";
 import { OK_STEP } from "./__fixtures__/git-suite.js";
 import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
+import {
+  answerSshList,
+  askAgent,
+  CLASSICAL_LIST,
+  KEX_NAME_UNKNOWN,
+  KEX_NOT_AGREED,
+  KEX_OPTION,
+  PQ_LIST,
+  sshListCalls,
+} from "./__fixtures__/ssh-kex.js";
 import { executeSftpAction } from "./sftp-injector.js";
 import { spawnCaptured } from "./spawn-captured.js";
+import type { SpawnCapturedResult } from "./spawn-captured.js";
+import { baseSshEnv } from "./ssh-common.js";
 import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
 
 vi.mock("./spawn-captured.js", () => ({ spawnCaptured: vi.fn() }));
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, execFile: vi.fn(actual.execFile) };
+});
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return { ...actual, mkdtempSync: vi.fn(actual.mkdtempSync) };
@@ -79,6 +96,7 @@ function policy(overrides: Partial<InjectionPolicy> = {}): InjectionPolicy {
     render: { entries: [], approvals: [] },
     kept_response_headers: [],
     proxy_path_prefix: null,
+    pq_key_exchange: false,
     ...overrides,
   };
 }
@@ -1169,3 +1187,149 @@ describe.runIf(process.platform === "win32")(
     });
   },
 );
+
+// Stand-ins for the binaries: the resolver asks for a file, and both seams that would run one are mocked.
+describe("executeSftpAction under pq_key_exchange", () => {
+  const spawnMock = vi.mocked(spawnCaptured);
+  const listMock = vi.mocked(execFile);
+  const EXE = process.platform === "win32" ? ".exe" : "";
+  const savedPath = process.env.PATH;
+  let root: string;
+  let sftp: string;
+  let ssh: string;
+
+  beforeEach(() => {
+    spawnMock.mockReset();
+    spawnMock.mockResolvedValue(OK_STEP);
+    listMock.mockReset();
+    listMock.mockImplementation(answerSshList(PQ_LIST));
+    vi.stubEnv("HARPOC_TEST_KEX_ALLOWED", "allowed");
+    vi.stubEnv("HARPOC_TEST_KEX_AMBIENT", "ambient");
+    root = realpathSync(mkdtempSync(join(tmpdir(), "harpoc-sftp-pq-")));
+    for (const dir of ["other", "client"]) mkdirSync(join(root, dir));
+    writeFileSync(join(root, "other", `ssh${EXE}`), "");
+    sftp = join(root, "client", `sftp${EXE}`);
+    ssh = join(root, "client", `ssh${EXE}`);
+    writeFileSync(sftp, "");
+    writeFileSync(ssh, "");
+    process.env.PATH = [join(root, "other"), join(root, "client")].join(delimiter);
+  });
+
+  afterEach(() => {
+    process.env.PATH = savedPath;
+    listMock.mockReset();
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  const use = (overrides: Partial<InjectionPolicy> = {}) =>
+    executeSftpAction(
+      LIST_ACTION,
+      new Uint8Array(Buffer.from(makeKeyPem())),
+      allowedPolicy({ command_allowlist: [sftp], pq_key_exchange: true, ...overrides }),
+      SFTP_CONFIG,
+    );
+
+  it("asks the server for the exchange alone, of the ssh beside the sftp it runs, not of the PATH's first", async () => {
+    await use({ env_allowlist: ["HARPOC_TEST_KEX_ALLOWED"] });
+
+    const [command, args] = spawnMock.mock.calls[0] as [string, string[], unknown];
+    expect(command).toBe(sftp);
+    expect(args.slice(0, 4)).toEqual(["-F", "none", ...KEX_OPTION]);
+    expect(sshListCalls(listMock)).toEqual([
+      {
+        file: ssh,
+        args: ["-Q", "kex"],
+        env: [...Object.keys(baseSshEnv([])), "HARPOC_TEST_KEX_ALLOWED"].sort(),
+        shell: false,
+        timeout: 10_000,
+      },
+    ]);
+  });
+
+  it("without the field no option names an exchange and no client is asked", async () => {
+    await use({ pq_key_exchange: false });
+
+    const [, args] = spawnMock.mock.calls[0] as [string, string[], unknown];
+    expect(args.filter((word) => /kex/i.test(word))).toEqual([]);
+    expect(listMock).toHaveBeenCalledTimes(0);
+  });
+
+  it("where no ssh stands beside it, the option alone decides", async () => {
+    rmSync(ssh);
+    listMock.mockImplementation(answerSshList(CLASSICAL_LIST));
+    spawnMock.mockResolvedValue({ ...OK_STEP, exit_code: 255, stderr: KEX_NAME_UNKNOWN });
+
+    const err = await expectVaultError(use, ErrorCode.PQ_KEY_EXCHANGE_REQUIRED);
+
+    expect(err.message).toBe(VaultError.pqKeyExchangeRequired("ssh-client").message);
+    expect(listMock).toHaveBeenCalledTimes(0);
+    const [, args] = spawnMock.mock.calls[0] as [string, string[], unknown];
+    expect(args.slice(2, 4)).toEqual(KEX_OPTION);
+  });
+
+  it("a client without the name: no spawn", async () => {
+    listMock.mockImplementation(answerSshList(CLASSICAL_LIST));
+
+    const err = await expectVaultError(use, ErrorCode.PQ_KEY_EXCHANGE_REQUIRED);
+
+    expect(err.message).toBe(VaultError.pqKeyExchangeRequired("ssh-client").message);
+    expect(spawnMock).toHaveBeenCalledTimes(0);
+  });
+
+  it("exit 255 with ssh's own line throws reason refused, nothing of the line in the error", async () => {
+    spawnMock.mockResolvedValue({
+      ...OK_STEP,
+      exit_code: 255,
+      stderr: `${KEX_NOT_AGREED}Connection closed\r\n`,
+    });
+
+    const err = await expectVaultError(use, ErrorCode.PQ_KEY_EXCHANGE_REQUIRED);
+
+    expect(err.message).toBe(VaultError.pqKeyExchangeRequired("refused").message);
+    expect(err.details).toBeUndefined();
+  });
+
+  it("the same words at exit 0 stay a result", async () => {
+    spawnMock.mockResolvedValue({ ...OK_STEP, stderr: KEX_NOT_AGREED });
+
+    const { result } = await use();
+
+    expect(result).toMatchObject({ exit_code: 0, stderr: KEX_NOT_AGREED });
+    expect(result.error).toBeUndefined();
+  });
+
+  it.each<[string, Partial<InjectionPolicy>, Partial<SpawnCapturedResult>, ErrorCode]>([
+    [
+      "without the field",
+      { pq_key_exchange: false },
+      { exit_code: 255 },
+      ErrorCode.SSH_CONNECT_FAILED,
+    ],
+    ["at an exit of 1", {}, { exit_code: 1 }, ErrorCode.SFTP_OPERATION_FAILED],
+  ])("the same words %s keep the use's own code", async (_when, overrides, spawned, code) => {
+    spawnMock.mockResolvedValue({ ...OK_STEP, stderr: KEX_NOT_AGREED, ...spawned });
+
+    await expectVaultError(() => use(overrides), code);
+  });
+
+  it("the same words in a run the time limit ended keep PROCESS_TIMEOUT", async () => {
+    spawnMock.mockResolvedValue({
+      ...OK_STEP,
+      exit_code: 255,
+      timed_out: true,
+      stderr: KEX_NOT_AGREED,
+    });
+
+    expect((await use()).result.error).toBe(ErrorCode.PROCESS_TIMEOUT);
+  });
+
+  it("the same words written by the far side, at exit 255, keep SSH_CONNECT_FAILED: the agent was asked", async () => {
+    spawnMock.mockImplementation(async (_command, _args, opts) => {
+      await askAgent(opts.env.SSH_AUTH_SOCK as string);
+      return { ...OK_STEP, exit_code: 255, stderr: KEX_NOT_AGREED };
+    });
+
+    await expectVaultError(use, ErrorCode.SSH_CONNECT_FAILED);
+  });
+});

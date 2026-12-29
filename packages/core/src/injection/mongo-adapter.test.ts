@@ -4,6 +4,7 @@ import { ErrorCode } from "@harpoc/shared";
 import { expectVaultError, watchUnhandled } from "@harpoc/test-utils";
 import type { DbConnectOptions } from "./db-adapters.js";
 import { createPinnedLookup } from "./http-injector.js";
+import { FIXTURE_CERT_PEM } from "./__fixtures__/db-tls-servers.js";
 import { MongoAdapter } from "./mongo-adapter.js";
 
 const LOOKUP = createPinnedLookup(new Map([["localhost", ["::1", "127.0.0.1"]]]));
@@ -61,6 +62,7 @@ interface MongoClientOptionsShape {
   tlsAllowInvalidCertificates?: boolean;
   tlsAllowInvalidHostnames?: boolean;
   ca?: string;
+  secureContext?: unknown;
   servername?: string;
   checkServerIdentity?: (host: string, cert: unknown) => Error | undefined;
 }
@@ -256,6 +258,20 @@ describe("MongoAdapter connection config (SSRF pinning)", () => {
   it("forwards a pinned CA alongside certificate verification", async () => {
     await new MongoAdapter().execute(opts({ tls: { ca: "CA-PEM" } }), { ping: 1 });
     expect(mongoClientCalls[0]?.options.ca).toBe("CA-PEM");
+  });
+
+  it("under pqKeyExchange a secureContext stands in place of the CA, the verification and the identity beside it", async () => {
+    const tls = { ca: FIXTURE_CERT_PEM };
+    await new MongoAdapter().execute(opts({ tls }), { ping: 1 });
+    await new MongoAdapter().execute(opts({ tls, pqKeyExchange: true }), { ping: 1 });
+    const [plain, required] = mongoClientCalls.map(({ options }) => options);
+    const { ca, ...beside } = plain as MongoClientOptionsShape;
+    expect(ca).toBe(FIXTURE_CERT_PEM);
+    expect(required).toEqual({
+      ...beside,
+      checkServerIdentity: expect.any(Function),
+      secureContext: expect.objectContaining({ context: expect.anything() }),
+    });
   });
 
   it("forwards username/password from the split credential via the auth option", async () => {

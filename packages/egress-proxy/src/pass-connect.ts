@@ -25,6 +25,8 @@ export interface PassConnectSpec {
   tunnels?: number;
   /** The agent's whole pass bucket, blind tunnels and requests without a placeholder: it holds `rate` and refills at `rate` a minute; the handles' limiter where not given. */
   rate?: number;
+  /** The upstream connection of each of the agent's requests without a placeholder must have a post-quantum key exchange, else the request is refused `PQ_KEY_EXCHANGE_REQUIRED`; its blind tunnels are not judged. */
+  pq?: "require";
 }
 
 /** A spec's `tunnels` and `rate`, where given, are whole numbers of at least 1 (`INVALID_INPUT`); their upper bounds are the CLI's. */
@@ -38,6 +40,14 @@ export function assertPassConnectLimits(spec: PassConnectSpec): void {
       `Egress proxy: the blind-tunnel spec of agent ${JSON.stringify(spec.agent)} has ${key} ${String(value)}, not a whole number of at least 1`,
     );
   }
+}
+
+/** A spec's `pq`, where given, is `require` (`INVALID_INPUT`): any other value would be a requirement nothing enforces. */
+export function assertPassConnectPq(spec: PassConnectSpec): void {
+  if (spec.pq === undefined || spec.pq === "require") return;
+  throw VaultError.invalidInput(
+    `Egress proxy: the blind-tunnel spec of agent ${JSON.stringify(spec.agent)} has a pq that is not "require"`,
+  );
 }
 
 /** No two specs name one agent (`INVALID_INPUT`): a second spec's hosts and limits would go unread. */

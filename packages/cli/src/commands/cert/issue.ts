@@ -9,6 +9,7 @@ import {
   MAX_RENEW_BEFORE_DAYS,
   MIN_PORT,
   MIN_RENEW_BEFORE_DAYS,
+  RENEW_BEFORE_DAYS_DESCRIPTION,
 } from "../../utils/option-bounds.js";
 import { promptHidden } from "../../utils/prompt.js";
 import { resolveTokenCaller, TOKEN_OPTION_DESCRIPTION } from "../../utils/token-caller.js";
@@ -37,6 +38,7 @@ interface CertIssueOptions {
   accountKey: string;
   autoRenew?: boolean;
   renewBeforeDays: string;
+  pqKeyExchange?: boolean;
   project?: string;
   json?: boolean;
   token?: string;
@@ -116,7 +118,11 @@ export function registerCertIssueCommand(cert: Command): void {
       "--auto-renew",
       "Renew automatically under `harpoc server start --cert-renew`, inside the renew-before window",
     )
-    .option("--renew-before-days <n>", "Renewal window in days", "30")
+    .option("--renew-before-days <n>", RENEW_BEFORE_DAYS_DESCRIPTION, "30")
+    .option(
+      "--pq-key-exchange",
+      "Require a post-quantum key exchange at every connection the vault opens to the CA, and store that in the secret's policy, which holds each renewal and re-key to it",
+    )
     .option("--project <project>", "Project scope")
     .option("--json", "Output as JSON")
     .option("--token <jwt>", TOKEN_OPTION_DESCRIPTION)
@@ -173,6 +179,7 @@ export function registerCertIssueCommand(cert: Command): void {
             project: options.project,
             autoRenew: options.autoRenew ?? false,
             renewBeforeDays,
+            pqKeyExchange: options.pqKeyExchange ?? false,
             caller: resolved?.caller,
           });
           warnAccountKey(accountKey, issued.accountKeyAlgorithm);

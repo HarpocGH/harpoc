@@ -20,6 +20,7 @@ import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import { loadPrivateKey } from "./injection/ssh-agent/key-loader.js";
 import type { AgentBinding, AgentSignRequest } from "./injection/ssh-agent/agent-connection.js";
+import { verifyComposite } from "./injection/ssh-agent/composite-key.js";
 import {
   nonReadAuditCount,
   registerAgents,
@@ -69,6 +70,7 @@ const knownHost = (hosts: string, name: string): string => fixtureKnownHostsLine
 const CONSUMER = "ci-bot";
 const ED_KEY = fixturePublicBlob("ed25519_openssh");
 const EC_KEY = fixturePublicBlob("ecdsa256_openssh");
+const HYBRID_KEY = fixturePublicBlob("mldsa44_ed25519_openssh");
 const OPTOUT_KEY = fixturePublicBlob("ecdsa256_pem");
 const OTHER_KEY = fixturePublicBlob("rsa_openssh");
 const UNKNOWN_KEY = fixturePublicBlob("ed25519_enc");
@@ -85,6 +87,11 @@ const BOOTSTRAP_BESIDE_SOCKET = injectionPolicyInputSchema.parse({
   host_allowlist: ["github.test"],
   ssh_agent_socket: true,
   ssh_bootstrap: BLOCK,
+});
+const PQ_BESIDE_SOCKET = injectionPolicyInputSchema.parse({
+  host_allowlist: ["github.test"],
+  ssh_agent_socket: true,
+  pq_key_exchange: true,
 });
 const GITHUB_ENTRY = { ...ENTRY, host: "github.test" };
 const RENDER_BESIDE_SOCKET = injectionPolicyInputSchema.parse({
@@ -308,6 +315,19 @@ describe("listAgentSocketIdentities — the keys a consumer's socket lists", () 
     expect(listed).toEqual([{ publicKeyBlob: EC_KEY, comment: "secret://deploy-ec" }]);
     expect(secretUseRows(engine)).toHaveLength(0);
     expect(listingRows().map((row) => row.detail?.["count"])).toEqual([1]);
+  });
+
+  it("a stored policy with both pq_key_exchange and ssh_agent_socket is not listed: bound to the host key that secret pins, nothing, its key not derived", async () => {
+    storeInjectionPolicyBlob(engine, ids["deploy-ed"] as string, PQ_BESIDE_SOCKET);
+    for (const name of ["deploy-ec", "api-token"]) {
+      await engine.setInjectionPolicy(`secret://${name}`, {});
+    }
+    const retained = retainDecryptedValues(engine);
+
+    expect(await engine.listAgentSocketIdentities(caller(), boundTo(HOST_A))).toEqual([]);
+    expect(retained).toHaveLength(0);
+    expect(secretUseRows(engine)).toHaveLength(0);
+    expect(listingRows().map((row) => row.detail?.["count"])).toEqual([0]);
   });
 
   it("a listing skips a secret with a mark and ends nothing", async () => {
@@ -665,6 +685,35 @@ describe("signForAgentSocket — a bound, allowlisted signature", () => {
       port: 2222,
       interface: "ssh_agent",
     });
+  });
+
+  it("lists and signs with a hybrid key, its row naming the key's type", async () => {
+    await addSecret("deploy-hybrid", readFixture("mldsa44_ed25519_openssh"), {
+      host_allowlist: ["github.test"],
+      ssh_agent_socket: true,
+    });
+
+    expect(await engine.listAgentSocketIdentities(caller(), boundTo(HOST_A))).toContainEqual({
+      publicKeyBlob: HYBRID_KEY,
+      comment: "secret://deploy-hybrid",
+    });
+    const request = signRequest(HYBRID_KEY, boundTo(HOST_A));
+    const signature = new SshReader(await engine.signForAgentSocket(caller(), request));
+
+    expect(signature.readCString()).toBe("ssh-mldsa44-ed25519");
+    const key = new SshReader(HYBRID_KEY);
+    key.readString();
+    expect(
+      verifyComposite(key.readString(), signature.readString(), Buffer.from(request.data)),
+    ).toBe(true);
+    expect(secretUseRows(engine, ids["deploy-hybrid"]).map((row) => row.detail)).toEqual([
+      {
+        context: "ssh_agent",
+        key_type: "ssh-mldsa44-ed25519",
+        host: "github.test",
+        interface: "ssh_agent",
+      },
+    ]);
   });
 
   it("accepts the hostbound userauth method when its host key is the bound one", async () => {
@@ -1168,6 +1217,92 @@ describe("signForAgentSocket — the secret refusals, in use_secret's order", ()
     expect(retained).toHaveLength(0);
     expect(secretUseRows(engine, ids["deploy-ed"]).map((row) => row.detail)).toEqual([
       RENDER_ONLY_ROW,
+    ]);
+  });
+
+  it("a stored policy with both pq_key_exchange and ssh_agent_socket is not signed for: a served key is PQ_KEY_EXCHANGE_REQUIRED ahead of the binding, one failed row a request", async () => {
+    await engine.listAgentSocketIdentities(caller(), null);
+    storeInjectionPolicyBlob(engine, ids["deploy-ed"] as string, PQ_BESIDE_SOCKET);
+    const retained = retainDecryptedValues(engine);
+
+    const row = {
+      context: "ssh_agent",
+      key_type: "ssh-ed25519",
+      error: ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+      interface: "ssh_agent",
+      pq_key_exchange: true,
+    };
+    const expected: unknown[] = [];
+    for (const binding of [boundTo(HOST_A), null]) {
+      const err = await expectVaultError(
+        () => engine.signForAgentSocket(caller(), signRequest(ED_KEY, binding)),
+        ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+      );
+      expect(err.message).toBe(
+        "A post-quantum key exchange is required, which this context or a connection without TLS cannot give",
+      );
+      expected.push(row);
+      expect(secretUseRows(engine, ids["deploy-ed"]).map((used) => used.detail)).toEqual(expected);
+    }
+    expect(secretUseRows(engine).map((used) => used.success)).toEqual([false, false]);
+    expect(retained).toHaveLength(0);
+  });
+
+  it("a derived key whose policy holds pq_key_exchange without the opt-in keeps the opt-in's ACCESS_DENIED", async () => {
+    await engine.listAgentSocketIdentities(caller(), null);
+    await engine.setInjectionPolicy("secret://deploy-ed", {
+      host_allowlist: ["github.test"],
+      pq_key_exchange: true,
+    });
+
+    const err = await expectVaultError(
+      () => engine.signForAgentSocket(caller(), signRequest(ED_KEY, boundTo(HOST_A))),
+      ErrorCode.ACCESS_DENIED,
+    );
+    expect(err.message).toBe(
+      "Access denied: the secret is not enabled for the agent socket (harpoc secret allow --ssh-agent-socket)",
+    );
+    expect(secretUseRows(engine, ids["deploy-ed"]).map((used) => used.detail)).toEqual([
+      {
+        context: "ssh_agent",
+        key_type: "ssh-ed25519",
+        required_policy: "ssh_agent_socket",
+        error: ErrorCode.ACCESS_DENIED,
+        interface: "ssh_agent",
+        pq_key_exchange: true,
+      },
+    ]);
+  });
+
+  it("a fault behind the read of a policy that holds pq_key_exchange leaves the net's one row with the flag", async () => {
+    await engine.listAgentSocketIdentities(caller(), null);
+    storeInjectionPolicyBlob(engine, ids["deploy-ed"] as string, PQ_BESIDE_SOCKET);
+    const live = store();
+    const read = live.readBootstrapMark.bind(live);
+    // The listing step reads the mark of each key first; the signature's own read of this one throws.
+    let reads = 0;
+    vi.spyOn(live, "readBootstrapMark").mockImplementation((secretId) => {
+      if (secretId === ids["deploy-ed"] && ++reads === 2) throw new Error("boom");
+      return read(secretId);
+    });
+
+    try {
+      await expectVaultError(
+        () => engine.signForAgentSocket(caller(), signRequest(ED_KEY, boundTo(HOST_A))),
+        ErrorCode.INTERNAL_ERROR,
+      );
+    } finally {
+      vi.mocked(live.readBootstrapMark).mockRestore();
+    }
+
+    expect(secretUseRows(engine, ids["deploy-ed"]).map((used) => used.detail)).toEqual([
+      {
+        context: "ssh_agent",
+        key_type: "ssh-ed25519",
+        error: ErrorCode.INTERNAL_ERROR,
+        interface: "ssh_agent",
+        pq_key_exchange: true,
+      },
     ]);
   });
 

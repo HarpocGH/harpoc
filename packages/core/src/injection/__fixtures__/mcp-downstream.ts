@@ -30,6 +30,14 @@ rl.on("line", (line) => {
 `;
 }
 
+export function notingCalls(server: string, file: string): string {
+  const noting = `rl.on("line", (line) => {
+    if (JSON.parse(line).method === "tools/call")
+      require("node:fs").appendFileSync(${JSON.stringify(file)}, process.pid + "\\n");
+  });`;
+  return server.replace("rl.on(", () => `${noting} rl.on(`);
+}
+
 export function fakeEntry(
   serverName: string,
   secretId: string,
@@ -46,6 +54,7 @@ export function fakeEntry(
     configFingerprint: "g",
     isolation: { network: false, fs: false },
     strictTreeExit: false,
+    pqKeyExchange: false,
     spawnedAt: Date.now(),
     lastUsedAt: Date.now(),
   };
@@ -218,6 +227,7 @@ export const POLICY: InjectionPolicy = {
   render: { entries: [], approvals: [] },
   kept_response_headers: [],
   proxy_path_prefix: null,
+  pq_key_exchange: false,
 };
 
 export function mcpAction(tool: string, overrides: Partial<McpAction> = {}): McpAction {

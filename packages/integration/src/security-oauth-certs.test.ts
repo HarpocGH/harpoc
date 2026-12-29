@@ -101,7 +101,7 @@ const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 86_400_000;
 
 /**
- * The `start_oauth_flow` input contract: ten keys, all of
+ * The `start_oauth_flow` input contract: eleven keys, all of
  * them public metadata. `client_secret` is absent by construction — a
  * confidential client's secret is collected out-of-band — while the REST
  * authorize schema does accept one, because REST is the trusted admin path.
@@ -112,6 +112,7 @@ const START_OAUTH_FLOW_KEYS = [
   "device_authorization_endpoint",
   "grant_type",
   "name",
+  "pq_key_exchange",
   "project",
   "provider",
   "scopes",
@@ -158,7 +159,7 @@ function windowDaysCovering(certPem: string): number {
  * and the store casts a 366-day net before that filter — so a decade-out
  * fixture can never land in it, whatever `renew_before_days` says. The
  * already-expired pair sits inside every window by construction, so it covers
- * that state without the `setNotAfter` surgery the live-window row further
+ * that state without the `setValidity` surgery the live-window row further
  * down this file does need.
  */
 const EXPIRING_WINDOW_DAYS = windowDaysCovering(EXPIRED_CERT_PEM);
@@ -210,8 +211,9 @@ interface SqliteHandle {
 /**
  * Fixture surgery, the idiom of core's `vault-engine-expiring-status.test.ts`:
  * every checked-in certificate is either long expired or valid for a decade, so
- * only moving `not_after` out-of-band puts a *live* row inside its own renewal
- * window. The engine's own connection is borrowed the way
+ * only moving its validity out-of-band puts a *live* row inside its own renewal
+ * window: both ends, since the window is held against the certificate's
+ * lifetime. The engine's own connection is borrowed the way
  * `security-hardening.test.ts` borrows it — no second handle on the file, and
  * `better-sqlite3` stays out of this package's dependencies.
  *
@@ -219,12 +221,12 @@ interface SqliteHandle {
  * renamed column or a moved secret id would leave the projection tests below
  * asserting against an untouched fixture.
  */
-function setNotAfter(secretId: string, notAfter: number): void {
+function setValidity(secretId: string, notBefore: number, notAfter: number): void {
   const db = storeDbOf<SqliteHandle>(vault.engine);
   const { changes } = db
-    .prepare("UPDATE certificates SET not_after = ? WHERE secret_id = ?")
-    .run(notAfter, secretId);
-  expect(changes, "setNotAfter matched no certificate row").toBe(1);
+    .prepare("UPDATE certificates SET not_before = ?, not_after = ? WHERE secret_id = ?")
+    .run(notBefore, notAfter, secretId);
+  expect(changes, "setValidity matched no certificate row").toBe(1);
 }
 
 function authHeaders(): Record<string, string> {
@@ -302,7 +304,7 @@ afterAll(async () => {
 });
 
 describe("OAuth and certificate security posture across the wired surfaces", () => {
-  it("1. no MCP tool takes a client secret — start_oauth_flow advertises the public ten", async () => {
+  it("1. no MCP tool takes a client secret — start_oauth_flow advertises the public eleven", async () => {
     const tools = await listTools(mcp);
     const flow = tools.find((t) => t.name === "start_oauth_flow");
 
@@ -376,6 +378,7 @@ describe("OAuth and certificate security posture across the wired surfaces", () 
       AC_ACCESS_TOKEN,
       AC_REFRESH_TOKEN,
       Date.now() + 30 * 60 * 1000,
+      seeded.flowMark,
     );
     await grantOn(vault.engine, `secret://${AC_NAME}`, PRINCIPAL, ["read", "rotate", "list"]);
 
@@ -434,7 +437,7 @@ describe("OAuth and certificate security posture across the wired surfaces", () 
     // live certificate whose own window has opened. Its secret stays ACTIVE
     // (the surgery touches the certificate row, not `secrets.expires_at`),
     // which the store's projection query requires.
-    setNotAfter(importedSecretId, Date.now() + 10 * DAY_MS);
+    setValidity(importedSecretId, Date.now() - 80 * DAY_MS, Date.now() + 10 * DAY_MS);
 
     const certStatus = await restCall(
       "rest GET /certificates/:handle/status",

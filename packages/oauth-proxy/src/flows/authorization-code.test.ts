@@ -3,7 +3,7 @@ import type { Server } from "node:http";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { pinnedPost } from "@harpoc/core";
 import type { OAuthProviderConfig } from "@harpoc/shared";
-import { ErrorCode } from "@harpoc/shared";
+import { ErrorCode, VaultError } from "@harpoc/shared";
 import { AuthorizationCodeFlow } from "./authorization-code.js";
 import { generateCodeChallenge } from "../pkce.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
@@ -210,6 +210,23 @@ describe("AuthorizationCodeFlow.handleCallback — a token endpoint it cannot us
 
   afterEach(() => {
     vi.mocked(pinnedPost).mockReset();
+  });
+
+  it("the POST carries the configuration's pq_key_exchange, its refusal left as itself", async () => {
+    vi.mocked(pinnedPost).mockClear();
+    tokenHandler = jsonTextHandler(JSON.stringify({ access_token: ANSWER_ACCESS_TOKEN }));
+
+    await flow.handleCallback("code", makeConfig(), redirectUri, "v");
+    const refusal = await expectVaultError(
+      () => flow.handleCallback("code", makeConfig({ pq_key_exchange: true }), redirectUri, "v"),
+      ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+    );
+
+    expect(refusal.message).toBe(VaultError.pqKeyExchangeRequired("context").message);
+    expect(vi.mocked(pinnedPost).mock.calls.map((call) => call[3])).toStrictEqual([
+      { pqKeyExchange: false },
+      { pqKeyExchange: true },
+    ]);
   });
 
   it("a token endpoint that closes the socket reads its code", async () => {

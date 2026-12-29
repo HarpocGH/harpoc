@@ -1,4 +1,10 @@
-import { createPublicKey, KeyObject } from "node:crypto";
+import {
+  createDiffieHellmanGroup,
+  createPublicKey,
+  generateKeyPairSync,
+  KeyObject,
+  X509Certificate,
+} from "node:crypto";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
@@ -14,17 +20,38 @@ import {
   PrincipalType,
   SecretType,
   VaultError,
+  injectionPolicyInputSchema,
 } from "@harpoc/shared";
 import type { Permission, Secret } from "@harpoc/shared";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import {
+  atInfinity,
+  expectAbsent,
+  expectVaultError,
+  longScalarKey,
+  overPublicKey,
+  watchKeyDetails,
+} from "@harpoc/test-utils";
 import { encrypt } from "./crypto/aes-gcm.js";
 import type { SecretManager } from "./secrets/secret-manager.js";
 import { VaultEngine } from "./vault-engine.js";
 import { decryptedAads, resetDecrypted } from "./__fixtures__/aes-gcm-recorder.js";
-import { registerAgents, sealAtNextCall, storeOf } from "./__fixtures__/engine-seams.js";
+import {
+  registerAgents,
+  sealAtNextCall,
+  storeInjectionPolicyBlob,
+  storeOf,
+} from "./__fixtures__/engine-seams.js";
 import { nameIndex } from "./__fixtures__/name-index-stub.js";
 import { internals, quiet } from "./__fixtures__/render-suite.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
+import { ecdsaParts } from "./injection/__fixtures__/openssh-containers.js";
+import {
+  dsaPair,
+  ECDSA_PEM_FORMS,
+  pem as pemOf,
+  pkcs8OfLength,
+  UNREAD_KEY_PEM,
+} from "./injection/__fixtures__/pem-keys.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -257,24 +284,24 @@ function replaceStoredKey(secretId: string, pem: string): void {
 }
 
 /**
- * Shrink a stored certificate's expiry out-of-band (idiom:
+ * Move a stored certificate's validity out-of-band (idiom:
  * vault-engine-expiring-status.test.ts). The row count is asserted: an UPDATE
  * matching nothing is silent, and the caller would go on asserting about the
  * fixture's own imported validity window while believing it had moved it.
  */
-function setNotAfter(secretId: string, notAfter: number): void {
+function setValidity(secretId: string, notBefore: number, notAfter: number): void {
   const db = new Database(dbPath);
   try {
     const { changes }: { changes: number } = db
-      .prepare("UPDATE certificates SET not_after = ? WHERE secret_id = ?")
-      .run(notAfter, secretId);
+      .prepare("UPDATE certificates SET not_before = ?, not_after = ? WHERE secret_id = ?")
+      .run(notBefore, notAfter, secretId);
     expect(changes).toBe(1);
   } finally {
     db.close();
   }
 }
 
-/** Replace a stored certificate or request text out-of-band, as {@link setNotAfter} moves the expiry. */
+/** Replace a stored certificate or request text out-of-band, as {@link setValidity} moves the validity. */
 function setPem(secretId: string, column: "certificate_pem" | "csr_pem", pem: string): void {
   const db = new Database(dbPath);
   try {
@@ -428,6 +455,104 @@ describe("importCertificate", () => {
     });
     expect((storedCert(secretId) as StoredCertRow).auto_renew).toBe(1);
   });
+
+  it("pqKeyExchange is written with the certificate: the empty policy with pq_key_exchange, one policy.grant row beside secret.create and cert.issue", async () => {
+    const { handle, secretId } = await engine.importCertificate(
+      "acme-pq",
+      fx("rsa-key.pem"),
+      { certificatePem: fx("rsa-cert.pem"), acmeIssued: true, pqKeyExchange: true },
+      undefined,
+      { principal_type: PrincipalType.AGENT, principal_id: "acme-bot", interface: "cli" },
+    );
+
+    const rows = engine.queryAudit({ secretId }).reverse();
+    expect(rows.map((row) => [row.event_type, row.success, row.principal_id])).toEqual([
+      [AuditEventType.SECRET_CREATE, true, "acme-bot"],
+      [AuditEventType.CERT_ISSUE, true, "acme-bot"],
+      [AuditEventType.POLICY_GRANT, true, "acme-bot"],
+    ]);
+    expect(rows[2]?.detail).toMatchObject({
+      policy: "injection",
+      url_count: 0,
+      host_count: 0,
+      pq_key_exchange: true,
+      interface: "cli",
+    });
+    expect(await engine.getInjectionPolicy(handle)).toStrictEqual({
+      ...injectionPolicyInputSchema.parse({}),
+      pq_key_exchange: true,
+    });
+    expect(engine.getCertificatePem(secretId).pqKeyExchange).toBe(true);
+    expect(engine.verifyAuditChain().valid).toBe(true);
+  });
+
+  it("a policy.grant row that is not written leaves no secret, no certificate and no policy", async () => {
+    // Passes 1 and 2 = the secret.create and the cert.issue row of the same transaction.
+    failAuditInsertAfter(2);
+
+    await expectUnwritten(() =>
+      engine.importCertificate("acme-pq", fx("rsa-key.pem"), {
+        certificatePem: fx("rsa-cert.pem"),
+        acmeIssued: true,
+        pqKeyExchange: true,
+      }),
+    );
+
+    vi.restoreAllMocks();
+    expect(storedIds()).toEqual({ secrets: [], certificates: [] });
+    const db = new Database(dbPath, { readonly: true });
+    const policies = db.prepare("SELECT count(*) FROM injection_policies").pluck().get();
+    db.close();
+    expect(policies).toBe(0);
+  });
+
+  it.each([{ asks: undefined }, { asks: false }])(
+    "an ACME-issued import with pqKeyExchange $asks writes no policy",
+    async ({ asks }) => {
+      const { secretId } = await engine.importCertificate("acme-plain", fx("rsa-key.pem"), {
+        certificatePem: fx("rsa-cert.pem"),
+        acmeIssued: true,
+        pqKeyExchange: asks,
+      });
+
+      expect(storeOf(engine).getInjectionPolicy(secretId)).toBeUndefined();
+      expect(engine.queryAudit({ eventType: AuditEventType.POLICY_GRANT })).toEqual([]);
+      expect(engine.getCertificatePem(secretId).pqKeyExchange).toBe(false);
+    },
+  );
+
+  it.each([{ acmeIssued: undefined }, { acmeIssued: false }])(
+    "pqKeyExchange on an import that is no ACME issuance ($acmeIssued) is refused INVALID_INPUT, nothing stored",
+    async ({ acmeIssued }) => {
+      const refusal = await expectVaultError(
+        () =>
+          engine.importCertificate("manual-pq", fx("rsa-key.pem"), {
+            certificatePem: fx("rsa-cert.pem"),
+            pqKeyExchange: true,
+            acmeIssued,
+          }),
+        ErrorCode.INVALID_INPUT,
+      );
+
+      expect(refusal.message).toBe("pqKeyExchange requires acmeIssued (an ACME issuance)");
+      expect(storedIds()).toEqual({ secrets: [], certificates: [] });
+      expect(
+        engine
+          .queryAudit({ eventType: AuditEventType.CERT_ISSUE })
+          .map(({ success, secret_id, detail }) => ({ success, secret_id, detail })),
+      ).toEqual([
+        {
+          success: false,
+          secret_id: null,
+          detail: {
+            name: "manual-pq",
+            action: "import_certificate",
+            error: ErrorCode.INVALID_INPUT,
+          },
+        },
+      ]);
+    },
+  );
 
   it("accepts an EC key/cert pair", async () => {
     const { secretId } = await engine.importCertificate("ec-cert", fx("ec-key.pem"), {
@@ -643,6 +768,190 @@ describe("importCertificate", () => {
       ErrorCode.CERT_INVALID,
     );
     expect(err.message).toBe("Certificate invalid: certificate request PEM is not parseable");
+    expect(storedIds()).toEqual({ secrets: [], certificates: [] });
+    expect(
+      engine
+        .queryAudit({ eventType: AuditEventType.CERT_ISSUE })
+        .map((row) => [row.success, row.secret_id, row.detail?.error]),
+    ).toEqual([[false, null, ErrorCode.CERT_INVALID]]);
+  });
+
+  it.each([
+    {
+      label: "SEC1, beside its certificate",
+      key: longScalarKey(fx("ec-key.pem"), "SEC1"),
+      opts: { certificatePem: fx("ec-cert.pem") },
+    },
+    {
+      label: "PKCS#8, beside its certificate",
+      key: longScalarKey(fx("p384-key.pem")),
+      opts: { certificatePem: fx("p384-cert.pem") },
+    },
+    {
+      label: "PKCS#8, beside its request alone",
+      key: longScalarKey(fx("p384-key.pem")),
+      opts: { csrPem: fx("p384-request.pem"), subject: "CN=fixture.example.com" },
+    },
+  ])(
+    "a key whose scalar is longer than its curve is refused as one that does not parse, nothing stored: $label",
+    async ({ key, opts }) => {
+      const err = await expectVaultError(
+        () => engine.importCertificate("r", key, opts),
+        ErrorCode.CERT_INVALID,
+      );
+
+      expect(err.message).toBe("Certificate invalid: private key PEM is not parseable");
+      expect(storedIds()).toEqual({ secrets: [], certificates: [] });
+      expectOneFailedImport("r");
+    },
+  );
+
+  /** One failed `cert.issue` row of `CERT_INVALID`, and no secret made. */
+  function expectOneFailedImport(name: string): void {
+    expect(engine.queryAudit({ eventType: AuditEventType.SECRET_CREATE })).toEqual([]);
+    expect(
+      engine
+        .queryAudit({ eventType: AuditEventType.CERT_ISSUE })
+        .map((row) => [row.success, row.secret_id, row.detail]),
+    ).toEqual([
+      [false, null, { name, action: "import_certificate", error: ErrorCode.CERT_INVALID }],
+    ]);
+  }
+
+  it("a key of a scalar of zero whose text names no point is refused as one that does not parse, nothing stored and node asked for no details of it", async () => {
+    const own = ecdsaParts("nistp384");
+    const key = ECDSA_PEM_FORMS["PKCS#8"]({ ...own, d: Buffer.alloc(own.d.length) }, null);
+    const details = watchKeyDetails();
+    try {
+      const err = await expectVaultError(
+        () => engine.importCertificate("r", key, { certificatePem: fx("p384-cert.pem") }),
+        ErrorCode.CERT_INVALID,
+      );
+
+      expect(err.message).toBe("Certificate invalid: private key PEM is not parseable");
+      expect(details).toHaveBeenCalledTimes(0);
+      expect(storedIds()).toEqual({ secrets: [], certificates: [] });
+      expectOneFailedImport("r");
+    } finally {
+      details.mockRestore();
+    }
+  });
+
+  it("a key whose curve's parameters stand in full is refused as one that does not parse beside its own certificate, nothing stored", async () => {
+    const { privateKey, publicKey } = generateKeyPairSync("ec", {
+      namedCurve: "P-384",
+      paramEncoding: "explicit",
+    });
+    const certificatePem = overPublicKey(
+      fx("p384-cert.pem"),
+      publicKey.export({ type: "spki", format: "der" }),
+    );
+    const key = privateKey.export({ type: "pkcs8", format: "pem" }) as string;
+    expect(new X509Certificate(certificatePem).checkPrivateKey(privateKey)).toBe(true);
+
+    const err = await expectVaultError(
+      () => engine.importCertificate("r", key, { certificatePem }),
+      ErrorCode.CERT_INVALID,
+    );
+
+    expect(err.message).toBe("Certificate invalid: private key PEM is not parseable");
+    expect(storedIds()).toEqual({ secrets: [], certificates: [] });
+    expectOneFailedImport("r");
+  });
+
+  it.each([
+    { type: "DSA 3072", make: () => dsaPair(3072) },
+    {
+      type: "Diffie-Hellman 8192",
+      make: () =>
+        generateKeyPairSync("dh", { prime: createDiffieHellmanGroup("modp18").getPrime() }),
+    },
+  ])(
+    "a certificate on a key of $type is imported, and takes an attach and a renewal",
+    async ({ make }) => {
+      const { privateKey, publicKey } = make();
+      const keyPem = privateKey.export({ type: "pkcs8", format: "pem" }) as string;
+      const certificate = overPublicKey(
+        fx("rsa-cert.pem"),
+        publicKey.export({ type: "spki", format: "der" }),
+      );
+
+      const { secretId } = await engine.importCertificate("r", keyPem, {
+        certificatePem: certificate,
+      });
+      await engine.updateCertificate(secretId, certificate);
+      await engine.updateCertificate(secretId, certificate, undefined, { renewed: true });
+
+      expect(storedSecretStatus(secretId)).toBe("active");
+    },
+  );
+
+  it("an RSA key's import and attach name its size, and ask node for no details of it", async () => {
+    const details = watchKeyDetails();
+    try {
+      const { secretId } = await engine.importCertificate("r", fx("rsa-key.pem"), {
+        certificatePem: fx("rsa-cert.pem"),
+      });
+      await engine.updateCertificate(secretId, fx("rsa-cert-renewed.pem"));
+      expect(engine.getCertificateStatus(secretId).key_algorithm).toBe("RSA 2048");
+      expect(details).toHaveBeenCalledTimes(0);
+
+      expect(
+        engine
+          .queryAudit({ secretId, eventType: AuditEventType.CERT_ISSUE })
+          .map((row) => row.detail?.key_algorithm),
+      ).toEqual(["RSA 2048", "RSA 2048"]);
+    } finally {
+      details.mockRestore();
+    }
+  });
+
+  it.each([
+    {
+      what: "a costly key under a label that node's older reader alone takes",
+      front: () =>
+        pemOf(
+          "dsa PRIVATE KEY",
+          pkcs8OfLength(dsaPair(1024).privateKey.export({ type: "pkcs8", format: "der" }), 1153),
+        ),
+    },
+    {
+      what: "a block with the shape of a key of which node makes none",
+      front: () => UNREAD_KEY_PEM,
+    },
+  ])(
+    "$what in front of the certificate's own key is refused as a key that does not parse, nothing stored",
+    async ({ front }) => {
+      const err = await expectVaultError(
+        () =>
+          engine.importCertificate("r", front() + fx("p384-key.pem"), {
+            certificatePem: fx("p384-cert.pem"),
+          }),
+        ErrorCode.CERT_INVALID,
+      );
+
+      expect(err.message).toBe("Certificate invalid: private key PEM is not parseable");
+      expect(storedIds()).toEqual({ secrets: [], certificates: [] });
+      expectOneFailedImport("r");
+    },
+  );
+
+  it("a DSA key whose reading would hold the process is refused as one that does not parse, nothing stored", async () => {
+    const { privateKey, publicKey } = dsaPair(1024);
+    const long = pkcs8OfLength(privateKey.export({ type: "pkcs8", format: "der" }), 1153);
+
+    const err = await expectVaultError(
+      () =>
+        engine.importCertificate("r", pemOf("PRIVATE KEY", long), {
+          certificatePem: overPublicKey(
+            fx("rsa-cert.pem"),
+            publicKey.export({ type: "spki", format: "der" }),
+          ),
+        }),
+      ErrorCode.CERT_INVALID,
+    );
+
+    expect(err.message).toBe("Certificate invalid: private key PEM is not parseable");
     expect(storedIds()).toEqual({ secrets: [], certificates: [] });
     expect(
       engine
@@ -1185,7 +1494,7 @@ describe("certificate accessors", () => {
       certificatePem: fx("rsa-cert.pem"),
       renewBeforeDays: 30,
     });
-    setNotAfter(soonId, Date.now() + 10 * 86_400_000);
+    setValidity(soonId, Date.now() - 80 * 86_400_000, Date.now() + 10 * 86_400_000);
     expect(engine.getCertificateStatus(soonId).renewal_status).toBe("expiring_soon");
   });
 
@@ -1232,6 +1541,35 @@ describe("certificate accessors", () => {
     expect(keyOf(pendingId)).toEqual([null, null]);
 
     expect(decryptedAads()).toEqual([]);
+  });
+
+  it("status names no key whose point is the one at infinity, a certificate's or a request's, and asks node for no details of it", async () => {
+    const { secretId: id } = await engine.importCertificate("odd", fx("p384-key.pem"), {
+      certificatePem: fx("p384-cert.pem"),
+      csrPem: fx("p384-request.pem"),
+    });
+    const odd = atInfinity(
+      createPublicKey(fx("p384-key.pem")).export({ type: "spki", format: "der" }),
+    );
+    const details = watchKeyDetails();
+    try {
+      setPem(id, "certificate_pem", overPublicKey(fx("p384-cert.pem"), odd));
+      expect(engine.getCertificateStatus(id)).toMatchObject({
+        subject: "CN=fixture.example.com",
+        renewal_status: "ok",
+        key_algorithm: null,
+        key_class: null,
+      });
+      setPem(id, "certificate_pem", "");
+      setPem(id, "csr_pem", overPublicKey(fx("p384-request.pem"), odd));
+      expect(engine.getCertificateStatus(id)).toMatchObject({
+        key_algorithm: null,
+        key_class: null,
+      });
+      expect(details).toHaveBeenCalledTimes(0);
+    } finally {
+      details.mockRestore();
+    }
   });
 
   it("every successful cert.issue row names the key's algorithm", async () => {
@@ -1321,6 +1659,31 @@ describe("certificate accessors", () => {
     const pems = engine.getCertificatePem(fullId);
     expect(pems.chainPem).toBe(fx("ec-cert.pem"));
     expect(pems.csrPem).toBe(csr);
+  });
+
+  it("getCertificatePem answers pqKeyExchange from the stored policy, as each write leaves it", async () => {
+    expect(engine.getCertificatePem(secretId).pqKeyExchange).toBe(false);
+    await engine.setInjectionPolicy("secret://acc-cert", { pq_key_exchange: true });
+    expect(engine.getCertificatePem(secretId).pqKeyExchange).toBe(true);
+    await engine.setInjectionPolicy("secret://acc-cert", { pq_key_exchange: false });
+    expect(engine.getCertificatePem(secretId).pqKeyExchange).toBe(false);
+  });
+
+  it("getCertificatePem refuses a record whose policy does not load, with one failed secret.read row", async () => {
+    storeInjectionPolicyBlob(engine, secretId, {}, { raw: "{" });
+
+    await expectVaultError(() => engine.getCertificatePem(secretId), ErrorCode.VAULT_CORRUPTED);
+
+    expect(
+      engine
+        .queryAudit({ eventType: AuditEventType.SECRET_READ, secretId })
+        .map(({ success, detail }) => ({ success, detail })),
+    ).toEqual([
+      {
+        success: false,
+        detail: { config: "certificate_pem", error: ErrorCode.VAULT_CORRUPTED },
+      },
+    ]);
   });
 
   it("getCertificateStatus on a non-certificate secret throws CERT_NOT_CONFIGURED", async () => {
@@ -1763,6 +2126,32 @@ describe("updateCertificate", () => {
         .map((e) => e.detail?.error),
     ).toEqual([ErrorCode.VAULT_CORRUPTED]);
   });
+
+  it.each([
+    { what: "an attach", renewed: false, eventType: AuditEventType.CERT_ISSUE },
+    { what: "a renewal", renewed: true, eventType: AuditEventType.CERT_RENEW },
+  ])(
+    "a stored key whose scalar is longer than its curve answers as one that does not parse, at $what",
+    async ({ renewed, eventType }) => {
+      const secretId = await pending("long-key", "ec");
+      replaceStoredKey(secretId, longScalarKey(fx("ec-key.pem")));
+      const before = storedCert(secretId);
+
+      const err = await expectVaultError(
+        () => engine.updateCertificate(secretId, fx("ec-cert.pem"), undefined, { renewed }),
+        ErrorCode.VAULT_CORRUPTED,
+      );
+
+      expect(err.message).toBe("Vault corrupted: the stored certificate key does not parse");
+      expect(storedCert(secretId)).toEqual(before);
+      expect(storedSecretStatus(secretId)).toBe("pending");
+      expect(
+        engine
+          .queryAudit({ secretId, eventType, success: false })
+          .map((e) => [e.detail?.action, e.detail?.error]),
+      ).toEqual([["update_certificate", ErrorCode.VAULT_CORRUPTED]]);
+    },
+  );
 
   it("audits every pre-write refusal", async () => {
     const csrId = await pending("audited-refusals");
@@ -2232,6 +2621,13 @@ describe("updateCertificate: a re-key", () => {
       label: "a key that does not parse",
       certificate: "p384-cert.pem",
       given: { privateKeyPem: "not a key" },
+      code: ErrorCode.CERT_INVALID,
+      message: "Certificate invalid: private key PEM is not parseable",
+    },
+    {
+      label: "a key whose scalar is longer than its curve",
+      certificate: "p384-cert.pem",
+      given: { privateKeyPem: longScalarKey(fx("p384-key.pem")) },
       code: ErrorCode.CERT_INVALID,
       message: "Certificate invalid: private key PEM is not parseable",
     },

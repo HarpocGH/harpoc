@@ -24,6 +24,8 @@ const SECURE_CONTEXT = createSecureContext({ key: LOOPBACK_KEY_PEM, cert: LOOPBA
 export const FIXTURE_CA_PEM = LOOPBACK_CERT_PEM;
 /** The logical host the fixture certificate is valid for. */
 export const FIXTURE_HOST = "localhost";
+/** What a use's row names of its connection to this fake or the IMAP one: both sides on node's defaults. */
+export const FAKE_TLS_FACTS = { tls_version: "TLSv1.3", tls_group: "X25519MLKEM768" };
 
 export interface SmtpScript {
   /** Advertise STARTTLS and honor the upgrade. */

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RenewalScheduler } from "./renewal-scheduler.js";
 
+const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 
 /**
@@ -13,15 +14,23 @@ const RETRY_DRIVE_MS = 10_000;
 interface StubRow {
   secret_id: string;
   auto_renew: boolean;
+  not_before: number | null;
   not_after: number | null;
   renew_before_days: number;
 }
 
-function row(secretId: string, overrides: Partial<Omit<StubRow, "secret_id">> = {}): StubRow {
+/** A row of a certificate that lives `lifetimeMs`, 90 days unless given, up to its `not_after`. */
+function row(
+  secretId: string,
+  overrides: Partial<Omit<StubRow, "secret_id" | "not_before">> & { lifetimeMs?: number } = {},
+): StubRow {
+  const notAfter =
+    overrides.not_after === undefined ? Date.now() + 10 * DAY_MS : overrides.not_after;
   return {
     secret_id: secretId,
     auto_renew: overrides.auto_renew ?? true,
-    not_after: overrides.not_after === undefined ? Date.now() + 10 * DAY_MS : overrides.not_after,
+    not_before: notAfter === null ? null : notAfter - (overrides.lifetimeMs ?? 90 * DAY_MS),
+    not_after: notAfter,
     renew_before_days: overrides.renew_before_days ?? 30,
   };
 }
@@ -95,15 +104,76 @@ describe("RenewalScheduler", () => {
   it("tick renews only auto_renew rows inside their per-row window", async () => {
     const engine = engineWith([
       row("due", { not_after: Date.now() + 10 * DAY_MS, renew_before_days: 30 }),
-      row("not-yet", { not_after: Date.now() + 100 * DAY_MS, renew_before_days: 30 }),
+      row("not-yet", {
+        not_after: Date.now() + 100 * DAY_MS,
+        renew_before_days: 30,
+        lifetimeMs: 365 * DAY_MS,
+      }),
       row("manual", { auto_renew: false, not_after: Date.now() + 1 * DAY_MS }),
-      row("wide-window", { not_after: Date.now() + 100 * DAY_MS, renew_before_days: 120 }),
+      row("wide-window", {
+        not_after: Date.now() + 100 * DAY_MS,
+        renew_before_days: 120,
+        lifetimeMs: 365 * DAY_MS,
+      }),
     ]);
     const renewer = okRenewer();
     scheduler = new RenewalScheduler(engine as never, renewer);
     await scheduler.tick();
 
     expect(renewer.renewCertificate.mock.calls.map((c) => c[0])).toEqual(["due", "wide-window"]);
+  });
+
+  /** Whether a tick renews the row at each of these times after its certificate's start. */
+  async function dueAt(cert: StubRow, agesMs: number[]): Promise<boolean[]> {
+    const due: boolean[] = [];
+    for (const ageMs of agesMs) {
+      vi.setSystemTime((cert.not_before as number) + ageMs);
+      const renewer = okRenewer();
+      scheduler = new RenewalScheduler(engineWith([cert]) as never, renewer);
+      await scheduler.tick();
+      due.push(renewer.renewCertificate.mock.calls.length === 1);
+    }
+    return due;
+  }
+
+  it("a six-day certificate is not due at its issue and is once half its life is left", async () => {
+    const sixDays = row("six-days", { lifetimeMs: 160 * HOUR_MS });
+
+    expect(await dueAt(sixDays, [0, HOUR_MS, 80 * HOUR_MS - 1, 80 * HOUR_MS])).toEqual([
+      false,
+      false,
+      false,
+      true,
+    ]);
+  });
+
+  it("one that lives an hour longer than its stored window is not due at its issue and is once a third of its life is left", async () => {
+    const lifetimeMs = 30 * DAY_MS + HOUR_MS;
+    const justLonger = row("just-longer", { lifetimeMs });
+    const third = lifetimeMs / 3;
+
+    expect(
+      await dueAt(justLonger, [0, HOUR_MS, lifetimeMs - third - 1, lifetimeMs - third]),
+    ).toEqual([false, false, false, true]);
+  });
+
+  it("a 90-day one with the default is due at 30 days, as before", async () => {
+    const ninetyDays = row("ninety-days", { lifetimeMs: 90 * DAY_MS });
+
+    expect(await dueAt(ninetyDays, [0, 60 * DAY_MS - 1, 60 * DAY_MS])).toEqual([
+      false,
+      false,
+      true,
+    ]);
+  });
+
+  it("a certificate without a stored start is due inside its stored window, as before", async () => {
+    const noStart = { ...row("no-start"), not_before: null, not_after: Date.now() + 30 * DAY_MS };
+    const renewer = okRenewer();
+    scheduler = new RenewalScheduler(engineWith([noStart]) as never, renewer);
+    await scheduler.tick();
+
+    expect(renewer.renewCertificate).toHaveBeenCalledExactlyOnceWith("no-start");
   });
 
   it("tick skips a row without a not_after (CSR pending, nothing issued yet)", async () => {

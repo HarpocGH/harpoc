@@ -125,8 +125,8 @@ describe("proxyBrokersAuthority — whose grants count", () => {
   });
 
   it("is true for an OAuth token's secret, which the proxy brokers", async () => {
-    const { secretId } = await engine.createOAuthSecret("oauth", oauthConfig());
-    await engine.completeOAuthFlow(secretId, "at-1", "rt-1", Date.now() + 30 * 60_000);
+    const { secretId, flowMark } = await engine.createOAuthSecret("oauth", oauthConfig());
+    await engine.completeOAuthFlow(secretId, "at-1", "rt-1", Date.now() + 30 * 60_000, flowMark);
     await engine.setInjectionPolicy("secret://oauth", { url_allowlist: [API_ENTRY], proxy: true });
     grant(secretId, "alice", ["use"]);
 
@@ -270,8 +270,8 @@ describe("proxyBrokersAuthority — what it leaves", () => {
   /** A `use` secret, one with the proxy off and an OAuth token's, each granted `use`; their ids. */
   async function grantedEverywhere(): Promise<string[]> {
     const ids = [await secretFor("gh", [API_ENTRY]), await secretFor("off", [API_ENTRY], false)];
-    const { secretId } = await engine.createOAuthSecret("oauth", oauthConfig());
-    await engine.completeOAuthFlow(secretId, "at-1", "rt-1", Date.now() + 30 * 60_000);
+    const { secretId, flowMark } = await engine.createOAuthSecret("oauth", oauthConfig());
+    await engine.completeOAuthFlow(secretId, "at-1", "rt-1", Date.now() + 30 * 60_000, flowMark);
     await engine.setInjectionPolicy("secret://oauth", { url_allowlist: [API_ENTRY], proxy: true });
     ids.push(secretId);
     for (const id of ids) grant(id, "alice", ["use"]);

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Permission } from "@harpoc/shared";
-import { ErrorCode, SecretType, VaultError } from "@harpoc/shared";
+import { AuditEventType, ErrorCode, SecretType, VaultError } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
 import type { ProxyTarget } from "./vault-engine.js";
@@ -11,6 +11,7 @@ import {
   registerAgents,
   retainDecryptedValues,
   secretUseRows,
+  storeOf,
 } from "./__fixtures__/engine-seams.js";
 import { proxyCaller } from "./__fixtures__/proxy-suite.js";
 import { internals } from "./__fixtures__/render-suite.js";
@@ -433,5 +434,106 @@ describe("resolveForProxy — the opt-in refusal precedes the plain judgement", 
       error: ErrorCode.PROXY_PLACEHOLDER_DENIED,
       interface: "proxy",
     });
+  });
+});
+
+describe("the plain reading under pq_key_exchange", () => {
+  const PQ_ROW = { ...PLAIN_ROW, pq_key_exchange: true };
+  const PLAIN_ENTRY = "http://127.0.0.1:9000/*";
+  const CONTEXT_TEXT = VaultError.pqKeyExchangeRequired("context").message;
+
+  const requirePq = (urlAllowlist: string[], pqKeyExchange = true): Promise<void> =>
+    engine.setInjectionPolicy(HANDLE, {
+      url_allowlist: urlAllowlist,
+      proxy: true,
+      pq_key_exchange: pqKeyExchange,
+    });
+
+  it("the plain reading is refused under the field: reason context, one failed row on the http origin, no decrypt", async () => {
+    await requirePq([PLAIN_ENTRY]);
+    const retained = retainDecryptedValues(engine);
+
+    const refusal = await expectVaultError(
+      () => engine.resolveForProxy(HANDLE, proxyCaller("alice"), PLAIN),
+      ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+    );
+
+    expect(refusal.message).toBe(CONTEXT_TEXT);
+    expect(retained).toHaveLength(0);
+    expect(
+      secretUseRows(engine).map((row) => [
+        row.success,
+        row.secret_id,
+        row.principal_id,
+        row.detail,
+      ]),
+    ).toStrictEqual([
+      [false, secretId, "alice", { ...PQ_ROW, error: ErrorCode.PQ_KEY_EXCHANGE_REQUIRED }],
+    ]);
+  });
+
+  it("checkForProxy answers the refusal as its verdict, with the policy's time and one failed secret.check row", async () => {
+    await requirePq([PLAIN_ENTRY]);
+    const updatedAt = storeOf(engine).getInjectionPolicy(secretId)?.updated_at;
+
+    const verdict = await engine.checkForProxy(HANDLE, proxyCaller("alice"), PLAIN);
+
+    expect(verdict).toStrictEqual({
+      allowed: false,
+      error: ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+      policy_updated_at: updatedAt,
+    });
+    expect(updatedAt).toEqual(expect.any(Number));
+    expect(secretUseRows(engine)).toHaveLength(0);
+    expect(
+      engine
+        .queryAudit({ eventType: AuditEventType.SECRET_CHECK })
+        .map((row) => [row.success, row.secret_id, row.detail]),
+    ).toStrictEqual([[false, secretId, { ...PQ_ROW, error: ErrorCode.PQ_KEY_EXCHANGE_REQUIRED }]]);
+  });
+
+  it.each([
+    ["no entry names it", ["https://api.github.com/*"]],
+    ["the entry names another path", ["http://127.0.0.1:9000/api/*"]],
+  ])(
+    "a plain reading the allowlist does not admit keeps URL_NOT_ALLOWED: %s",
+    async (_why, urlAllowlist) => {
+      await requirePq(urlAllowlist);
+
+      await expectVaultError(
+        () => engine.resolveForProxy(HANDLE, proxyCaller("alice"), PLAIN),
+        ErrorCode.URL_NOT_ALLOWED,
+      );
+
+      expect(secretUseRows(engine).map((row) => row.detail)).toStrictEqual([
+        {
+          context: "proxy",
+          method: "GET",
+          origin: "https://127.0.0.1:9000",
+          path: "/x",
+          pq_key_exchange: true,
+          error: ErrorCode.URL_NOT_ALLOWED,
+          interface: "proxy",
+        },
+      ]);
+    },
+  );
+
+  it("a request the allowlist keeps on its TLS reading is leased, the lease naming the requirement", async () => {
+    await requirePq([PLAIN_ENTRY, "https://127.0.0.1:9000/*"]);
+
+    const lease = await engine.resolveForProxy(HANDLE, proxyCaller("alice"), PLAIN);
+
+    expect("plainHttp" in lease).toBe(false);
+    expect(lease.pqKeyExchange).toBe(true);
+  });
+
+  it("without the field the plain reading is served, the lease naming no requirement", async () => {
+    await requirePq([PLAIN_ENTRY], false);
+
+    const lease = await engine.resolveForProxy(HANDLE, proxyCaller("alice"), PLAIN);
+
+    expect(lease.plainHttp).toBe(true);
+    expect("pqKeyExchange" in lease).toBe(false);
   });
 });

@@ -161,6 +161,32 @@ describe("oauth connect", () => {
     expect(config.redirect_uri).toBe("http://127.0.0.1:8765/callback");
   });
 
+  it.each([
+    { flow: [], start: "startAuthorizationCode" },
+    { flow: ["--client-credentials"], start: "startClientCredentials" },
+    { flow: ["--device"], start: "startDeviceCode" },
+  ] as const)(
+    "--pq-key-exchange reaches the configuration of $start, absent without it",
+    async ({ flow, start }) => {
+      process.env.HARPOC_OAUTH_CLIENT_SECRET = "cc-secret";
+      mockManager.startDeviceCode.mockResolvedValue({
+        handle: "secret://gh-token",
+        auth_url: "https://github.com/login/device",
+        user_code: "ABCD-1234",
+        completion: Promise.resolve(),
+      });
+      const line = ["gh-token", "--provider", "github", "--client-id", "client-1", ...flow];
+
+      await run([...line, "--pq-key-exchange"]);
+      await run(line);
+
+      const configs = mockManager[start].mock.calls.map(
+        (call) => call[1] as { pq_key_exchange?: boolean },
+      );
+      expect(configs.map((config) => config.pq_key_exchange)).toEqual([true, undefined]);
+    },
+  );
+
   it("--client-credentials runs the client-credentials flow", async () => {
     process.env.HARPOC_OAUTH_CLIENT_SECRET = "cc-secret";
 

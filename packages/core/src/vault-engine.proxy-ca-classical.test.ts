@@ -4,23 +4,31 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CallerContext } from "@harpoc/shared";
+import type { CallerContext, Permission, TokenPrincipalType } from "@harpoc/shared";
 import {
   AAD_CERT_PRIVATE_KEY,
   AuditEventType,
+  callerFromToken,
   ErrorCode,
   SecretStatus,
   SecretType,
+  tokenScopeRefusal,
   VaultError,
 } from "@harpoc/shared";
-import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import {
+  allZero,
+  atInfinity,
+  expectAbsent,
+  expectVaultError,
+  overPublicKey,
+} from "@harpoc/test-utils";
 import { PROXY_CA_CLASSICAL_HANDLE, PROXY_CA_HANDLE, VaultEngine } from "./vault-engine.js";
 import type { CreateProxyCaInput } from "./vault-engine.js";
 import type { DecryptedAuditEvent } from "./audit/audit-query.js";
 import { decryptedAads, decryptedFor, resetDecrypted } from "./__fixtures__/aes-gcm-recorder.js";
-import { registerAgents, storeOf } from "./__fixtures__/engine-seams.js";
+import { nonReadAuditCount, registerAgents, storeOf } from "./__fixtures__/engine-seams.js";
 import { nameIndex } from "./__fixtures__/name-index-stub.js";
-import { quiet } from "./__fixtures__/render-suite.js";
+import { agent, quiet } from "./__fixtures__/render-suite.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
@@ -60,6 +68,13 @@ const LATER = fx("proxy-ca-classical-later.pem");
 const NO_CA = fx("no-subject-cert.pem");
 const EXPIRED = fx("expired-cert.pem");
 const UNPARSEABLE = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+/** On a key that node reads and cannot write: what names it is asked nowhere. */
+const AT_INFINITY = overPublicKey(
+  CLASSICAL.certPem,
+  atInfinity(
+    new X509Certificate(CLASSICAL.certPem).publicKey.export({ type: "spki", format: "der" }),
+  ),
+);
 const CLASSICAL_KEY_BODY = CLASSICAL.keyPem.replace(/-----[^-]+-----/g, "").replace(/\s+/g, "");
 
 let tempDir: string;
@@ -194,6 +209,9 @@ function endAt(secretId: string, notAfter: number): void {
 /** The answer to a classical creation where a secret that is no classical CA holds its name. */
 const NAME_HELD =
   "A secret that is no Harpoc CA holds the name harpoc-ca-classical; harpoc secret delete secret://harpoc-ca-classical frees it, --force does not";
+/** The answer to a primary's creation where a secret that the `proxy_ca` row does not name holds its name. */
+const PRIMARY_NAME_HELD =
+  "A secret that is no Harpoc CA holds the name harpoc-ca; harpoc secret delete secret://harpoc-ca frees it, --force does not";
 
 async function ownSecret(name: string): Promise<void> {
   await engine.createSecret({
@@ -271,7 +289,11 @@ const UNSERVED: {
     label: "a certificate attached later that ends after the primary",
     arrange: async () => {
       const ids = await createBoth();
-      await engine.updateCertificate(ids.classical, LATER, LATER);
+      storeOf(engine).updateCertificate(ids.classical, {
+        certificate_pem: LATER,
+        chain_pem: LATER,
+        not_after: new X509Certificate(LATER).validToDate.getTime(),
+      });
       return ids;
     },
     parses: true,
@@ -303,6 +325,15 @@ const UNSERVED: {
     arrange: async () => {
       const ids = await createBoth();
       storeOf(engine).updateCertificate(ids.classical, { certificate_pem: UNPARSEABLE });
+      return ids;
+    },
+    parses: false,
+  },
+  {
+    label: "a certificate that names the point at infinity",
+    arrange: async () => {
+      const ids = await createBoth();
+      storeOf(engine).updateCertificate(ids.classical, { certificate_pem: AT_INFINITY });
       return ids;
     },
     parses: false,
@@ -838,6 +869,15 @@ describe("planClassicalProxyCa", () => {
         text: "Certificate invalid: the Harpoc CA's stored certificate is not parseable",
       },
       {
+        label: "beside a primary whose certificate names the point at infinity",
+        arrange: async () => {
+          await engine.createProxyCa(PRIMARY);
+          storeOf(engine).updateCertificate(await primaryId(), { certificate_pem: AT_INFINITY });
+        },
+        code: ErrorCode.CERT_INVALID,
+        text: "Certificate invalid: the Harpoc CA's stored certificate is not parseable",
+      },
+      {
         label: "beside a primary whose root does not parse",
         arrange: () => primaryWithoutRoot(PRIMARY),
         code: ErrorCode.CERT_INVALID,
@@ -1025,18 +1065,23 @@ describe("createProxyCa — a primary beside a classical CA", () => {
     expect(statusOf(classical)).toBe(SecretStatus.REVOKED);
   });
 
-  it("a live classical CA beside a harpoc-ca without its host row, with force: revoked first", async () => {
+  it("a live classical CA beside a harpoc-ca without its host row, with force: refused, both live", async () => {
     const { primary, classical } = await createBoth();
     storeOf(engine).deleteMeta("proxy_ca");
+    const before = stored();
 
-    const created = await engine.createProxyCa({ ...PRIMARY, force: true });
+    const err = await expectVaultError(
+      () => engine.createProxyCa({ ...PRIMARY, force: true }),
+      ErrorCode.DUPLICATE_SECRET,
+    );
 
-    expect(created).toMatchObject({ replaced: true, classicalRevoked: true });
-    expect(changes().slice(2)).toEqual([
-      [AuditEventType.SECRET_REVOKE, classical, "primary_revoked", true],
-      [AuditEventType.SECRET_REVOKE, primary, undefined, true],
-      [AuditEventType.CERT_ISSUE, await primaryId(), undefined, true],
+    expect(err.message).toBe(PRIMARY_NAME_HELD);
+    expect([statusOf(classical), statusOf(primary)]).toEqual([
+      SecretStatus.ACTIVE,
+      SecretStatus.ACTIVE,
     ]);
+    expect(stored()).toEqual(before);
+    expect(changes().slice(2)).toEqual([[AuditEventType.CERT_ISSUE, null, undefined, false]]);
   });
 });
 
@@ -1187,6 +1232,68 @@ describe("revokeSecret — the two CAs", () => {
     ]);
   });
 
+  const HARPOC_CA_ALONE: {
+    label: string;
+    principalType: TokenPrincipalType;
+    id: string;
+    scope: Permission[];
+    granted: Permission[];
+  }[] = [
+    {
+      label: "an agent granted revoke on the primary",
+      principalType: "agent",
+      id: "alice",
+      scope: ["revoke"],
+      granted: ["revoke"],
+    },
+    {
+      label: "a user with admin scope and no grant",
+      principalType: "user",
+      id: "operator",
+      scope: ["admin"],
+      granted: [],
+    },
+  ];
+
+  it.each(titled(HARPOC_CA_ALONE))(
+    "a caller whose name scope covers harpoc-ca alone ends the classical CA, which stands outside it: %s",
+    async (_label, { principalType, id, scope, granted }) => {
+      const { primary, classical } = await createBoth();
+      if (principalType === "agent") registerAgents(engine, id);
+      if (granted.length > 0) {
+        engine.grantPolicy(
+          { secretId: primary, principalType, principalId: id, permissions: granted },
+          "test-admin",
+        );
+      }
+      const token = engine.verifyToken(
+        engine.createToken(id, scope, 60_000, { principalType, secrets: ["harpoc-ca"] }),
+      );
+      expect(
+        ["harpoc-ca", "harpoc-ca-classical"].map((name) =>
+          tokenScopeRefusal(token, undefined, name),
+        ),
+      ).toEqual([undefined, "secret"]);
+
+      await engine.revokeSecret(PROXY_CA_HANDLE, callerFromToken(token, "rest"));
+
+      expect([statusOf(classical), statusOf(primary)]).toEqual([
+        SecretStatus.REVOKED,
+        SecretStatus.REVOKED,
+      ]);
+      const byCaller = { principal_type: principalType, principal_id: id, success: true };
+      const revoked = rows(AuditEventType.SECRET_REVOKE).reverse();
+      expect(revoked).toMatchObject([
+        { ...byCaller, secret_id: classical },
+        { ...byCaller, secret_id: primary },
+      ]);
+      expect(revoked.map((row) => row.detail)).toEqual([
+        { handle: PROXY_CA_CLASSICAL_HANDLE, reason: "primary_revoked", interface: "rest" },
+        { handle: PROXY_CA_HANDLE, interface: "rest" },
+      ]);
+    },
+  );
+
   it.each(
     titled([
       { label: "the classical CA's", nth: 1 },
@@ -1250,6 +1357,187 @@ describe("revokeSecret — the two CAs", () => {
         .map((row) => row.secret_id),
     ).toEqual([classical, primary]);
   });
+});
+
+describe("updateCertificate — the secret of a Harpoc CA", () => {
+  const OWN_CERT = fx("p384-cert.pem");
+  const OWN_KEY = fx("p384-key.pem");
+
+  /** Each CA with a certificate of its stored key, which any other secret takes with whatever chain comes with it. */
+  const CAS = [
+    {
+      ca: "primary",
+      words: "the primary",
+      certPem: PRIMARY.certPem,
+      text: "The Harpoc CA (secret://harpoc-ca) takes no certificate update; harpoc proxy ca init --force replaces the CA",
+    },
+    {
+      ca: "classical",
+      words: "the classical CA",
+      certPem: LATER,
+      text: "The classical Harpoc CA (secret://harpoc-ca-classical) takes no certificate update; harpoc proxy ca init --classical --force replaces the CA",
+    },
+  ] as const;
+
+  const UPDATES = [
+    { by: "an attach", eventType: AuditEventType.CERT_ISSUE },
+    { by: "a renewal", renewed: true, eventType: AuditEventType.CERT_RENEW },
+    {
+      by: "a re-key",
+      rekey: { privateKeyPem: OWN_KEY, csrPem: fx("p384-request.pem"), acmeAccountJson: "{}" },
+      eventType: AuditEventType.CERT_RENEW,
+    },
+  ];
+
+  it.each(
+    titled(
+      CAS.flatMap((of) =>
+        UPDATES.map((update) => ({ ...of, ...update, label: `${of.words}, by ${update.by}` })),
+      ),
+    ),
+  )(
+    "of %s: refused INVALID_INPUT, one failed row, its certificate, key and chain as before, the key not decrypted",
+    async (_label, { ca: of, certPem, text, renewed, rekey, eventType }) => {
+      const id = (await createBoth())[of];
+      const record = () => [storeOf(engine).getCertificate(id), storeOf(engine).getSecret(id)];
+      const before = record();
+      const written = nonReadAuditCount(engine);
+      resetDecrypted();
+
+      const refusal = await expectVaultError(
+        () =>
+          engine.updateCertificate(id, rekey === undefined ? certPem : OWN_CERT, NO_CA, {
+            renewed,
+            rekey,
+          }),
+        ErrorCode.INVALID_INPUT,
+      );
+
+      expect(decryptedAads()).toEqual([]);
+      expect(refusal.message).toBe(text);
+      expect(record()).toEqual(before);
+      expect(nonReadAuditCount(engine) - written).toBe(1);
+      expect(failed(eventType).map((row) => [row.secret_id, row.detail])).toEqual([
+        [
+          id,
+          {
+            action: "update_certificate",
+            ...(rekey === undefined ? {} : { rekey: true }),
+            error: ErrorCode.INVALID_INPUT,
+          },
+        ],
+      ]);
+      expect(await engine.loadProxyCa({ classical: true })).toMatchObject({
+        certPem: PRIMARY.certPem,
+        rootPem: PRIMARY.rootPem,
+        classical: { state: "live", certPem: CLASSICAL.certPem, rootPem: CLASSICAL.rootPem },
+      });
+    },
+  );
+
+  it.each(
+    titled([
+      { label: "no grant", permissions: [], code: ErrorCode.SECRET_NOT_FOUND },
+      { label: "read alone", permissions: ["read" as const], code: ErrorCode.ACCESS_DENIED },
+    ]),
+  )(
+    "a caller without rotate is told what it is told of any secret, holding %s",
+    async (_label, { permissions, code }) => {
+      const { primary, classical } = await createBoth();
+      const { secretId: own } = await engine.importCertificate("web", OWN_KEY, {
+        certificatePem: OWN_CERT,
+      });
+      registerAgents(engine, "alice");
+      const told: string[] = [];
+      for (const [secretId, handle] of [
+        [own, "secret://web"],
+        [primary, PROXY_CA_HANDLE],
+        [classical, PROXY_CA_CLASSICAL_HANDLE],
+      ] as const) {
+        if (permissions.length > 0) {
+          engine.grantPolicy(
+            { secretId, principalType: "agent", principalId: "alice", permissions },
+            "test-admin",
+          );
+        }
+        const refusal = await expectVaultError(
+          () => engine.updateCertificate(secretId, OWN_CERT, undefined, { handle }, agent("alice")),
+          code,
+        );
+        told.push(refusal.message.replace(handle, "<handle>"));
+      }
+
+      expect(told).toEqual([told[0], told[0], told[0]]);
+      const refused = failed(AuditEventType.CERT_ISSUE).reverse();
+      expect(refused.map((row) => row.secret_id)).toEqual([own, primary, classical]);
+      expect(refused.map((row) => row.detail?.error)).toEqual([
+        ErrorCode.ACCESS_DENIED,
+        ErrorCode.ACCESS_DENIED,
+        ErrorCode.ACCESS_DENIED,
+      ]);
+    },
+  );
+
+  it("of a CA whose row holds its secret_id alone: refused all the same", async () => {
+    const ids = await createBoth();
+    storeOf(engine).setMeta("proxy_ca", JSON.stringify({ secret_id: ids.primary }));
+    storeOf(engine).setMeta("proxy_ca_classical", JSON.stringify({ secret_id: ids.classical }));
+
+    for (const { ca: of, certPem, text } of CAS) {
+      const refusal = await expectVaultError(
+        () => engine.updateCertificate(ids[of], certPem, NO_CA),
+        ErrorCode.INVALID_INPUT,
+      );
+      expect(refusal.message).toBe(text);
+    }
+  });
+
+  it("of a revoked CA: SECRET_REVOKED, as of any revoked secret, though the row names it still", async () => {
+    const ids = await createBoth();
+    await engine.revokeSecret(PROXY_CA_HANDLE);
+
+    for (const { ca: of, certPem } of CAS) {
+      await expectVaultError(
+        () => engine.updateCertificate(ids[of], certPem),
+        ErrorCode.SECRET_REVOKED,
+      );
+    }
+  });
+
+  it.each(
+    titled([
+      { label: "harpoc-ca", name: "harpoc-ca", arrange: async () => undefined },
+      {
+        label: "harpoc-ca beside the row of a revoked CA",
+        name: "harpoc-ca",
+        arrange: async () => {
+          await createBoth();
+          await engine.revokeSecret(PROXY_CA_HANDLE);
+        },
+      },
+      {
+        label: "harpoc-ca-classical beside a primary",
+        name: "harpoc-ca-classical",
+        arrange: () => engine.createProxyCa(PRIMARY),
+      },
+    ]),
+  )(
+    "a certificate named %s, which no row names, takes the attach",
+    async (_label, { name, arrange }) => {
+      await arrange();
+      const { secretId } = await engine.importCertificate(name, OWN_KEY, {
+        certificatePem: OWN_CERT,
+      });
+
+      await engine.updateCertificate(secretId, OWN_CERT, NO_CA);
+
+      expect(storeOf(engine).getCertificate(secretId)?.chain_pem).toBe(NO_CA);
+      expect(rows(AuditEventType.CERT_ISSUE, secretId)[0]).toMatchObject({
+        success: true,
+        detail: { action: "update_certificate" },
+      });
+    },
+  );
 });
 
 describe("loadProxyCa({ classical: true })", () => {
@@ -1644,6 +1932,14 @@ describe("proxyCaStatus", () => {
         arrange: async () => {
           const { primary } = await createBoth();
           storeOf(engine).updateCertificate(primary, { certificate_pem: UNPARSEABLE });
+        },
+        code: ErrorCode.CERT_INVALID,
+      },
+      {
+        label: "a primary whose certificate names the point at infinity",
+        arrange: async () => {
+          const { primary } = await createBoth();
+          storeOf(engine).updateCertificate(primary, { certificate_pem: AT_INFINITY });
         },
         code: ErrorCode.CERT_INVALID,
       },

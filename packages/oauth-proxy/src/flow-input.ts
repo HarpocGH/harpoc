@@ -29,6 +29,7 @@ export function providerConfigFromFlowInput(
     token_endpoint_auth_method: input.token_endpoint_auth_method,
     scopes: input.scopes,
     redirect_uri: extras?.redirect_uri,
+    pq_key_exchange: input.pq_key_exchange,
   });
   if (!parsed.success) throw VaultError.schemaValidation(renderSchemaIssues(parsed.error));
   return { config: parsed.data, project: input.project };

@@ -93,6 +93,7 @@ import {
   buildSshEnv,
   isHostKeyFailure,
   isSshName,
+  kexRefusalOf,
   SSH_NAME,
   sshHardeningArgs,
   writeIdentityFile,
@@ -100,6 +101,7 @@ import {
   writeTempSshFile,
 } from "./ssh-common.js";
 import type { KnownHostsFiles, TempSshFile } from "./ssh-common.js";
+import { refuseClientWithoutKeyType, refuseClientWithoutPqKex } from "./ssh-common-version.js";
 import { validateUrl } from "./url-validator.js";
 
 /** git args that turn data into an instruction vehicle (config/hook/transport execution).
@@ -644,6 +646,12 @@ export class GitInjector {
       this.audit(action, secretId, { error: "URL_NOT_ALLOWED" }, false, attribution);
       throw VaultError.urlNotAllowed(echoField(action, "repository"));
     }
+    // The engine refuses such a use before the decrypt; a caller of the injector alone meets it here.
+    if (policy.pq_key_exchange) {
+      const refusal = VaultError.pqKeyExchangeRequired("context");
+      this.audit(action, secretId, { error: refusal.code }, false, attribution);
+      throw refusal;
+    }
     if (resolvedAddresses && !pinAdmitsAskedIpVersions(action, resolvedAddresses)) {
       this.audit(action, secretId, { error: "INVALID_GIT_CONFIG" }, false, attribution);
       throw VaultError.invalidGitConfig(
@@ -859,8 +867,10 @@ export class GitInjector {
       throw VaultError.invalidGitConfig(vaultText`ssh binary not found on the controlled PATH`);
     }
     const keyPem = textOf(secretValue);
+    const pqKeyExchange = policy.pq_key_exchange;
     try {
       assertNativeWin32SshClient(sshPath, [keyPem]);
+      if (pqKeyExchange) await refuseClientWithoutPqKex(sshPath, policy.env_allowlist);
     } catch (err) {
       if (err instanceof VaultError)
         this.audit(action, secretId, { host, error: err.code }, false, attribution);
@@ -922,6 +932,13 @@ export class GitInjector {
     let identity: TempSshFile | null = null;
     try {
       try {
+        await refuseClientWithoutKeyType(sshPath, policy.env_allowlist, agent.keyType);
+      } catch (err) {
+        if (err instanceof VaultError)
+          this.audit(action, secretId, { host, error: err.code }, false, attribution);
+        throw err;
+      }
+      try {
         identity = writeIdentityFile(agent.publicKeyOpenssh);
       } catch {
         const failure = tempFileUnprepared();
@@ -934,7 +951,12 @@ export class GitInjector {
         "-o",
         `HostName=${dialHost}`,
         ...(address.user !== null ? ["-o", `User=${address.user}`] : []),
-        ...sshHardeningArgs(kh, identity.file, Math.max(1, Math.ceil(timeoutMs / 1000))),
+        ...sshHardeningArgs(
+          kh,
+          identity.file,
+          Math.max(1, Math.ceil(timeoutMs / 1000)),
+          pqKeyExchange,
+        ),
       ]);
       env.GIT_TERMINAL_PROMPT = "0";
       const networkIsolation = policy.network_isolation === true;
@@ -990,6 +1012,27 @@ export class GitInjector {
           attribution,
         );
         throw VaultError.sshHostKeyMismatch(echoField(action, "repository"));
+      }
+
+      const kexRefusal =
+        pqKeyExchange && r.exit_code !== 0 && !r.timed_out && !r.spawn_failed && !agent.asked
+          ? kexRefusalOf(r.stderr)
+          : undefined;
+      if (kexRefusal !== undefined) {
+        this.audit(
+          action,
+          secretId,
+          {
+            transport: "ssh",
+            host,
+            error: ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+            network_isolation: networkIsolation,
+            fs_isolation: fsIsolation,
+          },
+          false,
+          attribution,
+        );
+        throw VaultError.pqKeyExchangeRequired(kexRefusal);
       }
 
       const result = toGitResult(action, r);
@@ -1119,7 +1162,7 @@ function hostLeadsWithSign(repository: string): boolean {
   }
 }
 
-function detectTransport(repo: string): "https" | "ssh" | null {
+export function detectTransport(repo: string): "https" | "ssh" | null {
   if (FORBIDDEN_REPO_PREFIXES.some((p) => repo.toLowerCase().startsWith(p))) return null;
   if (/^https?:\/\//i.test(repo)) return "https";
   if (/^ssh:\/\//i.test(repo)) return "ssh";

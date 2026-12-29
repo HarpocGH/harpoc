@@ -30,6 +30,7 @@ import {
 import type { ProxyReply } from "./__fixtures__/proxy-client.js";
 import { connectText, fields } from "./__fixtures__/tunnel-client.js";
 import {
+  UPSTREAM_TLS,
   deadPort,
   startUpstream,
   trustFixtureCaByDefault,
@@ -167,7 +168,11 @@ describe("brokered requests — four of the five placements", () => {
     );
     const lease = double.leases[0];
     expect(lease?.complete).toHaveBeenCalledTimes(1);
-    expect(lease?.complete).toHaveBeenCalledWith({ status: 200, sanitized: true });
+    expect(lease?.complete).toHaveBeenCalledWith({
+      status: 200,
+      sanitized: true,
+      tls: UPSTREAM_TLS,
+    });
     expect(lease !== undefined && allZero(lease.value)).toBe(true);
   });
 
@@ -180,7 +185,11 @@ describe("brokered requests — four of the five placements", () => {
     expectAbsent(reply.raw, sent.slice("Basic ".length));
     expectAbsent(reply.raw, SECRET_VALUE);
     expect(reply.headers["x-echo"]).toBe(`Basic ${MARKER}`);
-    expect(double.leases[0]?.complete).toHaveBeenCalledWith({ status: 200, sanitized: true });
+    expect(double.leases[0]?.complete).toHaveBeenCalledWith({
+      status: 200,
+      sanitized: true,
+      tls: UPSTREAM_TLS,
+    });
   });
 
   it("a whole-value header placeholder is swapped by name and resolves its project handle", async () => {
@@ -189,7 +198,11 @@ describe("brokered requests — four of the five placements", () => {
     expect(reply.status).toBe(200);
     expect(upstream.seen[0]?.headers["x-api-key"]).toBe(SECRET_VALUE);
     expect(double.resolveForProxy.mock.calls[0]?.[0]).toBe("secret://team/api-key");
-    expect(double.leases[0]?.complete).toHaveBeenCalledWith({ status: 200, sanitized: false });
+    expect(double.leases[0]?.complete).toHaveBeenCalledWith({
+      status: 200,
+      sanitized: false,
+      tls: UPSTREAM_TLS,
+    });
   });
 
   it("a query placeholder is swapped in place; the judged path carries no query", async () => {
@@ -959,6 +972,7 @@ describe("the upstream leg", () => {
     expect(message).not.toMatch(/ECONNREFUSED|UND_ERR_|self-signed|DEPTH_ZERO/);
     expect(double.leases[0]?.complete).toHaveBeenCalledWith({
       error: ErrorCode.PROXY_UPSTREAM_FAILED,
+      tls: UPSTREAM_TLS,
     });
   });
 
@@ -973,7 +987,11 @@ describe("the upstream leg", () => {
     expectAbsent(reply.raw, SECRET_VALUE);
     expect(reply.headers.location).toBe(`/objects.example:8443/cb?code=${MARKER}`);
     expect(upstream.seen).toHaveLength(1);
-    expect(double.leases[0]?.complete).toHaveBeenCalledWith({ status: 302, sanitized: true });
+    expect(double.leases[0]?.complete).toHaveBeenCalledWith({
+      status: 302,
+      sanitized: true,
+      tls: UPSTREAM_TLS,
+    });
   });
 
   it("a cross-origin 3xx on an absolute-form request keeps its Location as sent, the value redacted", async () => {
@@ -1007,7 +1025,11 @@ describe("the upstream leg", () => {
     expectAbsent(reply.raw, SECRET_VALUE);
     expect(reply.headers.location).toBe(`/127.0.0.1:${upstream.port}/q?token=harpoc:gh-pat&x=1`);
     expect(upstream.seen[0]?.url).toBe(`/q?token=${SECRET_VALUE}&x=1`);
-    expect(double.leases[0]?.complete).toHaveBeenCalledWith({ status: 302, sanitized: false });
+    expect(double.leases[0]?.complete).toHaveBeenCalledWith({
+      status: 302,
+      sanitized: false,
+      tls: UPSTREAM_TLS,
+    });
   });
 
   it("an upstream error body is relayed with the value redacted", async () => {
@@ -1020,7 +1042,11 @@ describe("the upstream leg", () => {
     expect(reply.status).toBe(401);
     expectAbsent(reply.raw, SECRET_VALUE);
     expect(JSON.parse(reply.body)).toEqual({ message: `bad credentials ${MARKER}` });
-    expect(double.leases[0]?.complete).toHaveBeenCalledWith({ status: 401, sanitized: true });
+    expect(double.leases[0]?.complete).toHaveBeenCalledWith({
+      status: 401,
+      sanitized: true,
+      tls: UPSTREAM_TLS,
+    });
   });
 
   it("the response head reaches the client before the redactor releases a byte", async () => {
@@ -1091,7 +1117,11 @@ describe("the upstream leg", () => {
 
     await vi.waitFor(() => expect(double.leases[0]?.complete).toHaveBeenCalled());
     expect(double.leases[0]?.complete).toHaveBeenCalledTimes(1);
-    expect(double.leases[0]?.complete).toHaveBeenCalledWith({ status: 200, sanitized: false });
+    expect(double.leases[0]?.complete).toHaveBeenCalledWith({
+      status: 200,
+      sanitized: false,
+      tls: UPSTREAM_TLS,
+    });
   });
 
   it("close() ends an in-flight brokered request; its lease completes before close() resolves", async () => {
@@ -1124,7 +1154,11 @@ describe("the upstream leg", () => {
     await proxy.close();
 
     expect(double.leases[0]?.complete).toHaveBeenCalledTimes(1);
-    expect(double.leases[0]?.complete).toHaveBeenCalledWith({ status: 200, sanitized: false });
+    expect(double.leases[0]?.complete).toHaveBeenCalledWith({
+      status: 200,
+      sanitized: false,
+      tls: UPSTREAM_TLS,
+    });
   });
 
   it("a request still resolving when close() starts never reaches upstream; its lease completes with the failure", async () => {
@@ -1494,7 +1528,9 @@ describe("the upstream leg", () => {
 
     await send("/user", { authorization: "Bearer harpoc:gh-pat" }).catch(() => undefined);
 
-    expect(lease.complete.mock.calls).toEqual([[{ status: 407, sanitized: false }]]);
+    expect(lease.complete.mock.calls).toEqual([
+      [{ status: 407, sanitized: false, tls: UPSTREAM_TLS }],
+    ]);
     expect(seen).toEqual([
       [
         ErrorCode.VAULT_LOCKED,
@@ -1714,7 +1750,11 @@ describe("onServed — what the proxy served, for the daemon's journal", () => {
       expect([passed.status, passed.body]).toEqual([200, "ok"]);
       expect([brokered.status, brokered.body]).toEqual([200, "ok"]);
       await vi.waitFor(() => expect(double.leases[0]?.complete).toHaveBeenCalledTimes(1));
-      expect(double.leases[0]?.complete).toHaveBeenCalledWith({ status: 200, sanitized: false });
+      expect(double.leases[0]?.complete).toHaveBeenCalledWith({
+        status: 200,
+        sanitized: false,
+        tls: UPSTREAM_TLS,
+      });
       expect(errors).toEqual([]);
     });
   });

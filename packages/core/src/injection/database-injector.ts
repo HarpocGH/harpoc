@@ -43,6 +43,7 @@ import {
 } from "./host-port.js";
 import { pinnedHostLookup } from "./http-injector.js";
 import { mapStringLeavesTracked, outside, redactValues } from "./output-sanitizer.js";
+import { pqRefusalIn } from "./pq-tls.js";
 import type { ValidatedHostPort } from "./url-validator.js";
 import { validateHostPort } from "./url-validator.js";
 
@@ -172,10 +173,15 @@ export class DatabaseInjector {
       const dbConfig = config?.database;
       const tlsMode = dbConfig?.tls_mode ?? "require";
       const tls: DbTlsOptions = tlsMode === "disable" ? false : { ca: dbConfig?.ca_pem };
-      // The opt-out is stamped on every row written past this point: the config
-      // records the operator's choice, the use row records that the credential
-      // actually crossed a plaintext leg. The pre-connect refusals above are
-      // deliberately excluded — they resolve no connection config.
+      // The engine refuses such a use before the decrypt; a caller of the injector alone meets it here.
+      if (policy.pq_key_exchange && tls === false) {
+        const refusal = VaultError.pqKeyExchangeRequired("context");
+        this.audit(action, secretId, { error: refusal.code }, false, attribution);
+        throw refusal;
+      }
+      // Stamped on every row written past this point, a failed use's too: it says that the use ran
+      // with TLS off, not that the credential was sent. The refusals above are deliberately
+      // excluded: they come before the opt-out takes effect.
       const tlsOptOut = tlsMode === "disable" ? { tls_opt_out: true } : {};
 
       let credential: { user: string; password: string };
@@ -201,6 +207,7 @@ export class DatabaseInjector {
         password,
         database: action.database,
         tls,
+        pqKeyExchange: policy.pq_key_exchange,
         timeoutMs,
         ...(signal === undefined ? {} : { signal }),
       };
@@ -210,7 +217,7 @@ export class DatabaseInjector {
         // split — `execute` owns its own connection lifecycle end to end — so a
         // failure anywhere inside it (connect or command) surfaces as one
         // DB_QUERY_FAILED, the same code an equivalent SQL query error maps to;
-        // a VAULT_LOCKED keeps its own code.
+        // what `refusalIn` names keeps its own code.
         try {
           const res = await resolved.adapter.execute(connectOpts, action.command);
           const { result, truncated, sanitized } = this.toDatabaseResult(res, redactCredential);
@@ -228,9 +235,10 @@ export class DatabaseInjector {
           );
           return result;
         } catch (err) {
-          if (err instanceof VaultError && err.code === ErrorCode.VAULT_LOCKED) {
-            this.audit(action, secretId, { error: err.code, ...tlsOptOut }, false, attribution);
-            throw err;
+          const kept = refusalIn(err, connectOpts);
+          if (kept !== undefined) {
+            this.audit(action, secretId, { error: kept.code, ...tlsOptOut }, false, attribution);
+            throw kept;
           }
           const detail = outside(errMessage(err), outsideValues);
           this.audit(
@@ -250,9 +258,10 @@ export class DatabaseInjector {
       try {
         connection = await sqlAdapter.connect(connectOpts);
       } catch (err) {
-        if (err instanceof VaultError && err.code === ErrorCode.VAULT_LOCKED) {
-          this.audit(action, secretId, { error: err.code, ...tlsOptOut }, false, attribution);
-          throw err;
+        const kept = refusalIn(err, connectOpts);
+        if (kept !== undefined) {
+          this.audit(action, secretId, { error: kept.code, ...tlsOptOut }, false, attribution);
+          throw kept;
         }
         const detail = outside(errMessage(err), outsideValues);
         this.audit(
@@ -481,6 +490,16 @@ function capRows(rows: unknown[]): { rows: unknown[]; truncated: boolean } {
     truncated = true;
   }
   return { rows: capped, truncated };
+}
+
+/**
+ * Never asked of a failed SQL query: its `connect` has resolved, so the server had agreed to the
+ * exchange, and an alert it sends later is no refusal of one.
+ */
+function refusalIn(err: unknown, use: { pqKeyExchange: boolean }): VaultError | undefined {
+  const refused = pqRefusalIn(err, use);
+  if (refused !== undefined) return refused;
+  return err instanceof VaultError && err.code === ErrorCode.VAULT_LOCKED ? err : undefined;
 }
 
 function errMessage(err: unknown): string {

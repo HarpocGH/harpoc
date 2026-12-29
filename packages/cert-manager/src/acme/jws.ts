@@ -1,5 +1,7 @@
-import { createHash, createPrivateKey, createPublicKey, sign, type KeyObject } from "node:crypto";
+import { createHash, createPublicKey, sign, type KeyObject } from "node:crypto";
+import { privateKeyFromPem } from "@harpoc/core";
 import { VaultError } from "@harpoc/shared";
+import { rsaPublicIntegersOf } from "../rsa-public-integers.js";
 
 export interface JwsOptions {
   payload: object | "";
@@ -58,10 +60,15 @@ export function signJws(options: JwsOptions): FlattenedJws {
   /* JWS carries an ECDSA signature as the raw r||s pair (RFC 7518 §3.4), not as
    * the DER SEQUENCE node emits by default — the opposite of the PKCS#10
    * signature signWith makes in ../signature-algorithms.ts, which must stay DER. */
-  const signature =
-    key.asymmetricKeyType === "ec"
-      ? sign(hash, signingInput, { key, dsaEncoding: "ieee-p1363" })
-      : sign(hash, signingInput, key);
+  let signature: Buffer;
+  try {
+    signature =
+      key.asymmetricKeyType === "ec"
+        ? sign(hash, signingInput, { key, dsaEncoding: "ieee-p1363" })
+        : sign(hash, signingInput, key);
+  } catch {
+    throw VaultError.certAcmeFailed("the private key cannot sign");
+  }
   return {
     protected: protectedPart,
     payload: payloadPart,
@@ -111,11 +118,18 @@ function keyAlgorithm(key: KeyObject): JwsAlgorithm {
 }
 
 function exportJwk(key: KeyObject): Record<string, unknown> {
+  if (key.asymmetricKeyType === "rsa") return rsaJwk(key);
+  const publicKey = createPublicKey(key);
   try {
-    return createPublicKey(key).export({ format: "jwk" }) as Record<string, unknown>;
+    return publicKey.export({ format: "jwk" }) as Record<string, unknown>;
   } catch {
     throw VaultError.certAcmeFailed("unsupported EC curve: it has no JWK name");
   }
+}
+
+function rsaJwk(key: KeyObject): Record<string, unknown> {
+  const { n, e } = rsaPublicIntegersOf(key);
+  return { kty: "RSA", n: n.toString("base64url"), e: e.toString("base64url") };
 }
 
 function jwkAlgorithm(jwk: Record<string, unknown>): JwsAlgorithm | undefined {
@@ -132,12 +146,8 @@ export function jwsAlgOf(jwk: Record<string, string>): string | undefined {
 }
 
 function loadKey(privateKeyPem: string): KeyObject {
-  let key: KeyObject;
-  try {
-    key = createPrivateKey(privateKeyPem);
-  } catch {
-    throw VaultError.certAcmeFailed("private key PEM is not parseable");
-  }
+  const key = privateKeyFromPem(privateKeyPem);
+  if (key === undefined) throw VaultError.certAcmeFailed("private key PEM is not parseable");
   if (!SIGNING_KEY_TYPES.has(key.asymmetricKeyType ?? "")) {
     throw VaultError.certAcmeFailed(`unsupported key type: ${key.asymmetricKeyType ?? "other"}`);
   }

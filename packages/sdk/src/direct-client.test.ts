@@ -1022,6 +1022,34 @@ describe("DirectClient", () => {
       expect(call[3]).toBeUndefined();
     });
 
+    it.each([
+      ["authorization_code", "startAuthorizationCodeDeferred"],
+      ["device_code", "startDeviceCode"],
+      ["client_credentials", "startClientCredentials"],
+    ] as const)(
+      "startOAuthFlow %s hands pq_key_exchange to the manager",
+      async (grant_type, start) => {
+        const oauthManager = createFakeOAuthManager();
+        const client = new DirectClient(createMockEngine() as never, {
+          oauthManager: oauthManager as never,
+        });
+
+        await client.startOAuthFlow({
+          name: "gh",
+          provider: "github",
+          grant_type,
+          client_id: "cid",
+          client_secret: "csec",
+          pq_key_exchange: true,
+        });
+
+        expect(oauthManager[start]).toHaveBeenCalledTimes(1);
+        expect((oauthManager[start].mock.calls[0] as unknown[])[1]).toMatchObject({
+          pq_key_exchange: true,
+        });
+      },
+    );
+
     it("getOAuthStatus resolves the handle and passes no caller", async () => {
       const engine = createMockEngine();
       const client = new DirectClient(engine as never);
@@ -1083,7 +1111,7 @@ describe("DirectClient", () => {
       const engine = createMockEngine();
       (engine as { createOAuthSecret?: unknown }).createOAuthSecret = vi
         .fn()
-        .mockResolvedValue({ handle: "secret://gh", secretId: "uuid-gh" });
+        .mockResolvedValue({ handle: "secret://gh", secretId: "uuid-gh", flowMark: "mark-1" });
       const client = new DirectClient(engine as never, {
         onBackgroundFlowError: (secretId: string, err: unknown) => events.push({ secretId, err }),
       });

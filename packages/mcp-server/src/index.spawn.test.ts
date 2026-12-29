@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
+import { createServer as createTcpServer } from "node:net";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -25,10 +26,12 @@ import {
   envProxyEnv,
   expectAbsent,
   FORBIDDEN_MODULE_MARKER,
+  listenOnLoopback,
   modulePreludeImportUrl,
   nodeVersionImportUrl,
   probeEnvProxy,
   resolveTripwireImportUrl,
+  startPqHttpsServer,
   startProxyRecorder,
   TOKENLESS_WARNING,
 } from "@harpoc/test-utils";
@@ -190,6 +193,7 @@ const BRIDGE_AMBIENT_TOKEN = "bridge.ambient.launch-token";
 const BRIDGE_FILE_TOKEN = "bridge.file.token";
 const BRIDGE_CONTROL_TOKEN = "bridge.control.token";
 const BRIDGE_PROXY_ROW_TOKEN = "bridge.env-proxy.token";
+const BRIDGE_PQ_ROW_TOKEN = "bridge.pq-row.token";
 
 describe("harpoc-mcp --allow-tokenless conflicts (spawned binary)", () => {
   it("refuses --allow-tokenless with --http before any vault is opened", async () => {
@@ -303,6 +307,189 @@ describe("harpoc-mcp --url refusals (spawned binary)", () => {
   );
 });
 
+describe("harpoc-mcp --pq-key-exchange (spawned binary)", () => {
+  const CORE_CERTS = new URL("../../core/src/__fixtures__/certs/", import.meta.url);
+  const CA_FILE = fileURLToPath(new URL("second-ca-cert.pem", CORE_CERTS));
+
+  it("harpoc-mcp --pq-key-exchange without --url, or with a value, is refused before any vault is opened", async () => {
+    const tokenFile = join(vaultDir, "no-such-token");
+    const requires =
+      "Error: --pq-key-exchange requires --url <base>. It governs the bridge's connection to that REST server and nothing else.\n";
+    const outcomes: unknown[] = [];
+    for (const args of [
+      ["--pq-key-exchange"],
+      ["--pq-key-exchange", "--http"],
+      ["--pq-key-exchange=x", "--url", "https://127.0.0.1:2", "--token-file", tokenFile],
+    ]) {
+      const env = childEnv({ HOME: vaultDir, USERPROFILE: vaultDir });
+      const { code, stdout, stderr } = await spawnMcp(args, env, vaultDir);
+      outcomes.push({ code, stdout, stderr });
+    }
+    expect(outcomes).toEqual([
+      { code: 1, stdout: "", stderr: requires },
+      { code: 1, stdout: "", stderr: requires },
+      { code: 1, stdout: "", stderr: "Error: --pq-key-exchange takes no value.\n" },
+    ]);
+    expect(readdirSync(vaultDir)).toEqual([]);
+  }, 60_000);
+
+  it("harpoc-mcp --pq-key-exchange with an http: --url is refused before the token file is read or any vault is opened", async () => {
+    const tokenFile = join(vaultDir, "no-such-token");
+    const { code, stdout, stderr } = await spawnMcp(
+      ["--url", "http://127.0.0.1:2", "--token-file", tokenFile, "--pq-key-exchange"],
+      childEnv({ HOME: vaultDir, USERPROFILE: vaultDir }),
+      vaultDir,
+    );
+    expect({ code, stdout, stderr }).toEqual({
+      code: 1,
+      stdout: "",
+      stderr:
+        "Error: --pq-key-exchange requires an https: --url. A connection over plain http: has no key exchange.\n",
+    });
+    expect(readdirSync(vaultDir)).toEqual([]);
+  }, 30_000);
+
+  it("harpoc-mcp refuses a misspelt --pq-key-exchange beside --url and a token file, and serves nothing", async () => {
+    const tokenFile = join(vaultDir, "token.jwt");
+    writeFileSync(tokenFile, `${BRIDGE_PQ_ROW_TOKEN}\n`, "utf8");
+    const outcomes: unknown[] = [];
+    for (const misspelt of ["--pq-keyexchange", "-PQ-key-exchange"]) {
+      const { code, stdout, stderr } = await spawnMcp(
+        ["--url", "https://127.0.0.1:2", "--token-file", tokenFile, misspelt],
+        childEnv({ HOME: vaultDir, USERPROFILE: vaultDir }),
+        vaultDir,
+      );
+      outcomes.push({ code, stdout, stderr });
+    }
+    const refused = {
+      code: 1,
+      stdout: "",
+      stderr:
+        "Error: an option that begins with --pq is not known. The one harpoc-mcp takes is --pq-key-exchange.\n",
+    };
+    expect(outcomes).toEqual([refused, refused]);
+  }, 30_000);
+
+  it("harpoc-mcp refuses --pq-key-exchange where node does not read it as an option, beside --url and a token file and without them, and serves nothing", async () => {
+    const tokenFile = join(vaultDir, "token.jwt");
+    writeFileSync(tokenFile, `${BRIDGE_PQ_ROW_TOKEN}\n`, "utf8");
+    const bridge = ["--url", "https://127.0.0.1:2", "--token-file", tokenFile];
+    const outcomes: unknown[] = [];
+    for (const args of [
+      [...bridge, "-no-color", "--pq-key-exchange"],
+      [...bridge, "--host", "--pq-key-exchange"],
+      ["-no-color", "--pq-key-exchange"],
+      [...bridge, "---pq-key-exchange"],
+    ]) {
+      const { code, stdout, stderr } = await spawnMcp(
+        args,
+        childEnv({ HOME: vaultDir, USERPROFILE: vaultDir }),
+        vaultDir,
+      );
+      outcomes.push({ code, stdout, stderr });
+    }
+    const unread = {
+      code: 1,
+      stdout: "",
+      stderr:
+        "Error: --pq-key-exchange is not read as an option where it stands. Give it ahead of any option typed with one dash, and not as another option's value.\n",
+    };
+    expect(outcomes).toEqual([
+      unread,
+      unread,
+      unread,
+      {
+        code: 1,
+        stdout: "",
+        stderr:
+          "Error: an option that begins with --pq is not known. The one harpoc-mcp takes is --pq-key-exchange.\n",
+      },
+    ]);
+    expect(readdirSync(vaultDir)).toEqual(["token.jwt"]);
+  }, 60_000);
+
+  it("harpoc-mcp refuses --pq-key-exchange with a blank or a byte-order mark ahead of it or inside its quotes, beside --url and a token file and without them, and serves nothing", async () => {
+    const tokenFile = join(vaultDir, "token.jwt");
+    writeFileSync(tokenFile, `${BRIDGE_PQ_ROW_TOKEN}\n`, "utf8");
+    const bridge = ["--url", "https://127.0.0.1:2", "--token-file", tokenFile];
+    const outcomes: unknown[] = [];
+    for (const args of [
+      [...bridge, " --pq-key-exchange"],
+      [...bridge, "\ufeff--pq-key-exchange"],
+      [...bridge, '"--pq-key-exchange"'],
+      ["'--pq-key-exchange'"],
+    ]) {
+      const { code, stdout, stderr } = await spawnMcp(
+        args,
+        childEnv({ HOME: vaultDir, USERPROFILE: vaultDir }),
+        vaultDir,
+      );
+      outcomes.push({ code, stdout, stderr });
+    }
+    const unread = {
+      code: 1,
+      stdout: "",
+      stderr:
+        "Error: --pq-key-exchange is not read as an option where it stands. Give it ahead of any option typed with one dash, and not as another option's value.\n",
+    };
+    expect(outcomes).toEqual([unread, unread, unread, unread]);
+    expect(readdirSync(vaultDir)).toEqual(["token.jwt"]);
+  }, 60_000);
+
+  it("beside --url every call is refused at a server that offers a classical group alone, which the bridge without it is served by", async () => {
+    const tokenFile = join(vaultDir, "token.jwt");
+    writeFileSync(tokenFile, `${BRIDGE_PQ_ROW_TOKEN}\n`, "utf8");
+    const server = await startPqHttpsServer("classical-tls13", {
+      cert: readFileSync(CA_FILE, "utf8"),
+      key: readFileSync(new URL("second-ca-key.pem", CORE_CERTS), "utf8"),
+    });
+    const revokeTwice = async (...flags: string[]): Promise<unknown> => {
+      const url = `https://127.0.0.1:${String(server.port)}`;
+      const client = new Client({ name: "harpoc-pq-row", version: "1.0.0" });
+      await client.connect(
+        new StdioClientTransport({
+          command: process.execPath,
+          args: [MCP_ENTRY, "--url", url, "--token-file", tokenFile, ...flags],
+          env: childEnv({
+            HOME: vaultDir,
+            USERPROFILE: vaultDir,
+            NODE_EXTRA_CA_CERTS: CA_FILE,
+          }) as Record<string, string>,
+          cwd: vaultDir,
+          stderr: "pipe",
+        }),
+      );
+      try {
+        const texts: (string | undefined)[] = [];
+        for (const handle of ["secret://pq-row", "secret://pq-row"]) {
+          const result = await client.callTool({ name: "revoke_secret", arguments: { handle } });
+          const content = result.content as Array<{ type: string; text?: string }>;
+          texts.push(result.isError === true ? content[0]?.text : "served");
+        }
+        return { texts, requests: server.requests, agreed: server.agreed };
+      } finally {
+        await client.close();
+      }
+    };
+    const refused =
+      "[PQ_KEY_EXCHANGE_REQUIRED] A post-quantum key exchange is required, and the server did not agree to one";
+    try {
+      expect(await revokeTwice("--pq-key-exchange")).toEqual({
+        texts: [refused, refused],
+        requests: 0,
+        agreed: 0,
+      });
+      expect(await revokeTwice()).toEqual({
+        texts: ["served", "served"],
+        requests: 2,
+        agreed: 2,
+      });
+    } finally {
+      await server.close();
+    }
+  }, 30_000);
+});
+
 /**
  * The bridge process never resolves `@harpoc/core` — the confinement
  * test's resolve hook (`@harpoc/test-utils`), preloaded with `--import` so
@@ -344,10 +531,10 @@ describe("harpoc-mcp --url holds no engine (spawned binary under the resolve-hoo
 
 /**
  * The bridge loads the SDK and no `@harpoc/core`, so node's own dispatcher for
- * `NODE_USE_ENV_PROXY` stands in it: the row drives `list_secrets` through an MCP client over
+ * `NODE_USE_ENV_PROXY` stands in it: the rows drive `list_secrets` through an MCP client over
  * the binary's standard input, both proxy variables at a recorder.
  */
-describe("harpoc-mcp --url on an http: base URL under NODE_USE_ENV_PROXY=1 (spawned binary)", () => {
+describe("harpoc-mcp --url under NODE_USE_ENV_PROXY=1 (spawned binary)", () => {
   const SECRET = {
     handle: "secret://env-proxy-row",
     name: "env-proxy-row",
@@ -388,19 +575,46 @@ describe("harpoc-mcp --url on an http: base URL under NODE_USE_ENV_PROXY=1 (spaw
     });
   });
 
-  it("answers list_secrets from the server at --url, the bearer sent to it, the proxy receiving nothing", async () => {
+  async function bridgeTo(base: string): Promise<Client> {
     const tokenFile = join(vaultDir, "token.jwt");
     writeFileSync(tokenFile, `${BRIDGE_PROXY_ROW_TOKEN}\n`, "utf8");
     const env = envProxyEnv(recorder.url, childEnv({ HOME: vaultDir, USERPROFILE: vaultDir }));
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: [MCP_ENTRY, "--url", targetBase, "--token-file", tokenFile],
+      args: [MCP_ENTRY, "--url", base, "--token-file", tokenFile],
       env,
       cwd: vaultDir,
       stderr: "pipe",
     });
     const client = new Client({ name: "harpoc-env-proxy-row", version: "1.0.0" });
     await client.connect(transport);
+    return client;
+  }
+
+  it("list_secrets on an https: base URL goes to the server itself, and the proxy receives nothing", async () => {
+    let connections = 0;
+    const tlsTarget = await listenOnLoopback(
+      createTcpServer((socket) => {
+        connections += 1;
+        socket.destroy();
+      }),
+    );
+    recorder.seen.length = 0;
+    const client = await bridgeTo(`https://127.0.0.1:${String(tlsTarget.port)}`);
+    try {
+      const result = await client.callTool({ name: "list_secrets", arguments: {} });
+
+      expect({ proxy: recorder.seen, connections }).toEqual({ proxy: [], connections: 1 });
+      expect(result.isError).toBe(true);
+    } finally {
+      await client.close();
+      await tlsTarget.close();
+    }
+  }, 30_000);
+
+  it("answers list_secrets from the server at --url, the bearer sent to it, the proxy receiving nothing", async () => {
+    recorder.seen.length = 0;
+    const client = await bridgeTo(targetBase);
     try {
       const result = await client.callTool({ name: "list_secrets", arguments: {} });
       const content = result.content as Array<{ type: string; text?: string }>;

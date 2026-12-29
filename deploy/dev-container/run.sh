@@ -22,7 +22,7 @@ image's Node is outside engines.node of the root package.json, as on an image bu
 an old cached node:24-bookworm: run docker pull node:24-bookworm, then run.sh again.
 
   HARPOC_DEV_TIERS   the tiers the run requires (default for test and shell:
-                     secret-service,keyring,isolation,fs-isolation,ssh-live,two-uid;
+                     secret-service,keyring,isolation,fs-isolation,ssh-live,two-uid,openssh-pq;
                      for e2e-b: two-uid)
   HARPOC_DEV_MIN_AVAILABLE_MB
                      the host's available memory in MB below which run.sh refuses
@@ -47,7 +47,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 case "$mode" in
   e2e-b) default_tiers=two-uid ;;
-  *) default_tiers=secret-service,keyring,isolation,fs-isolation,ssh-live,two-uid ;;
+  *) default_tiers=secret-service,keyring,isolation,fs-isolation,ssh-live,two-uid,openssh-pq ;;
 esac
 tiers="${HARPOC_DEV_TIERS:-$default_tiers}"
 min_available_mb="${HARPOC_DEV_MIN_AVAILABLE_MB:-8192}"
@@ -123,6 +123,7 @@ run_args=(
   --env "HARPOC_REQUIRE_PLATFORM_TESTS=$tiers"
   --env HARPOC_TWO_UID_VAULT_USER=harpoc
   --env HARPOC_TWO_UID_AGENT_USER=agent
+  --env HARPOC_OPENSSH_PQ_DIR=/opt/openssh-10.6p2
 )
 
 running="$(docker ps -q --filter volume=harpoc-dev-work)"

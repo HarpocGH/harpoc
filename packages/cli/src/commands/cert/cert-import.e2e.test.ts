@@ -1,4 +1,5 @@
-import { mkdirSync, rmSync } from "node:fs";
+import { createPublicKey } from "node:crypto";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,7 +10,14 @@ import { createEngine, loadUnlockedEngine } from "../../utils/vault-loader.js";
 import { registerCertImportCommand } from "./import.js";
 import { registerCertStatusCommand } from "./status.js";
 import { buildCli, spyCli, type CliSpies } from "../../__fixtures__/cli-harness.js";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import {
+  atInfinity,
+  expectAbsent,
+  expectVaultError,
+  longScalarKey,
+  overPublicKey,
+  storeDbOf,
+} from "@harpoc/test-utils";
 
 /**
  * `cert import` / `cert status` against a real vault: the mocked-engine suite
@@ -123,6 +131,56 @@ describe("cert import / cert status — end to end", () => {
     } finally {
       await verify.destroy();
     }
+  });
+
+  it("a key whose scalar is longer than its curve is refused beside its own certificate and leaves no secret behind", async () => {
+    const keyPath = join(vaultDir, "long.pem");
+    writeFileSync(keyPath, longScalarKey(readFileSync(join(CORE_CERTS, "p384-key.pem"), "utf8")));
+
+    await expect(
+      run(["import", "web", "--key", keyPath, "--cert", join(CORE_CERTS, "p384-cert.pem")]),
+    ).rejects.toThrow("process.exit");
+    expect(spies.errorSpy.mock.calls).toEqual([
+      ["Error: [CERT_INVALID] Certificate invalid: private key PEM is not parseable"],
+    ]);
+
+    const verify = await loadUnlockedEngine(vaultDir);
+    try {
+      expect(verify.listSecrets()).toEqual([]);
+    } finally {
+      await verify.destroy();
+    }
+  });
+
+  it("cert status of a stored certificate whose key names the point at infinity renders it without a label", async () => {
+    const fx = (name: string): string => readFileSync(join(CORE_CERTS, name), "utf8");
+    await run([
+      "import",
+      "odd",
+      "--key",
+      join(CORE_CERTS, "p384-key.pem"),
+      "--cert",
+      join(CORE_CERTS, "p384-cert.pem"),
+    ]);
+    const own = createPublicKey(fx("p384-key.pem")).export({ type: "spki", format: "der" });
+    const engine = await loadUnlockedEngine(vaultDir);
+    try {
+      storeDbOf<{ prepare(sql: string): { run(pem: string): unknown } }>(engine)
+        .prepare("UPDATE certificates SET certificate_pem = ?")
+        .run(overPublicKey(fx("p384-cert.pem"), atInfinity(own)));
+    } finally {
+      await engine.destroy();
+    }
+    spies.logSpy.mockClear();
+
+    await run(["status", "secret://odd", "--json"]);
+
+    expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+    expect(JSON.parse(spies.logSpy.mock.calls[0]?.[0] as string)).toMatchObject({
+      subject: "CN=fixture.example.com",
+      key_algorithm: null,
+      key_class: null,
+    });
   });
 
   it("a mismatched key/certificate pair is refused and leaves no secret behind", async () => {

@@ -4,7 +4,7 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { loopbackBindAddress, prepareUnixSocketPath, validateUrl } from "@harpoc/core";
+import { TlsWitness, loopbackBindAddress, prepareUnixSocketPath, validateUrl } from "@harpoc/core";
 import type { LoopbackBind, ProxyLease, ProxyOutcome } from "@harpoc/core";
 import {
   DEFAULT_HTTP_TIMEOUT_MS,
@@ -42,6 +42,7 @@ import {
   assertOneSpecPerAgent,
   assertPassConnectDeny,
   assertPassConnectLimits,
+  assertPassConnectPq,
   passConnectDenies,
   passConnectEntryText,
   passConnectSpec,
@@ -145,7 +146,7 @@ export interface EgressProxyOptions {
    * not take refuses it with the signer's own error.
    */
   classical?: ProxyClassicalOptions;
-  /** An agent's first TLS handshake on `ca`'s chain that failed after the client's first byte behind its CONNECT, whichever side ended it: once an agent for this proxy, with the agent's name and the label of the CA's key alone. Never a client whose first bytes there the TLS layer answers with `ERR_SSL_HTTP_REQUEST`, `ERR_SSL_HTTPS_PROXY_REQUEST` or `ERR_SSL_WRONG_VERSION_NUMBER` (an HTTP request, a proxy request, a record of no TLS version), though one that left before its bytes drew a code is told; never a handshake that completed, though the client rejects the certificate after it; never an agent's of `classical`, nor a `tool`'s or a `user`'s, which cannot be named there. A hook that throws, or returns a promise that rejects, changes no answer. */
+  /** An agent's first TLS handshake on `ca`'s chain that failed after the client's first byte behind its CONNECT, whichever side ended it: once an agent for this proxy, with the agent's name and the label of the CA's key alone. Never a handshake whose client's bytes, first or later, behind a real hello too, the TLS layer answers with `ERR_SSL_HTTP_REQUEST`, `ERR_SSL_HTTPS_PROXY_REQUEST` or `ERR_SSL_WRONG_VERSION_NUMBER` (an HTTP or a proxy request as the first bytes, a record refused for the version in its header), though that of a client that left before its bytes drew a code is told; never a handshake that completed, though the client rejects the certificate after it; never an agent's of `classical`, nor a `tool`'s or a `user`'s, which cannot be named there. A hook that throws, or returns a promise that rejects, changes no answer. */
   onHandshakeFailed?: (info: { agent: string; keyAlgorithm: string }) => void;
   /**
    * One spec per agent: the hosts outside the CA's names its agent's CONNECT
@@ -157,10 +158,14 @@ export interface EgressProxyOptions {
    * `deny` covers is carried for the agent neither as a blind tunnel nor as a
    * request without a placeholder, outside a tunnel or inside an intercepted
    * one: `403` on the host refusal's path (`hostRefused`), before the cap, the
-   * bucket and the engine's question. A `tunnels` or `rate` that is no whole
-   * number of at least 1, a deny entry its reader would not have given, a
-   * `hosts` entry its deny leaves nothing of, and a second spec for one agent
-   * refuse the creation `INVALID_INPUT`.
+   * bucket and the engine's question. Its `pq: "require"` holds the upstream
+   * connection of each of the agent's requests without a placeholder, wherever
+   * it comes in, to a post-quantum key exchange, else `502`
+   * `PQ_KEY_EXCHANGE_REQUIRED`, and judges no blind tunnel. A `tunnels` or
+   * `rate` that is no whole number of at least 1, a deny entry its reader would
+   * not have given, a `hosts` entry its deny leaves nothing of, a `pq` that is
+   * not `require`, and a second spec for one agent refuse the creation
+   * `INVALID_INPUT`.
    */
   passConnect?: readonly PassConnectSpec[];
   /** The uid owning a TCP client's end of its connection, asked only for a CONNECT without `Proxy-Authorization` once a uid is trusted (`trustPeerUid`) — a test's seam; `createPeerUidLookup()` by default. */
@@ -338,15 +343,26 @@ function closeServer(server: Server): Promise<void> {
 
 export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
   const { engine, onError, onServed, onListenerError, onHandshakeFailed } = options;
-  /** The specs as handed, copied: what is checked and recorded here is what is enforced, whatever their caller does with its objects afterwards. */
-  const passSpecs: readonly PassConnectSpec[] = (options.passConnect ?? []).map((spec) => ({
-    ...spec,
-    entries: spec.entries.map((entry) => ({ ...entry })),
-    ...(spec.deny === undefined ? {} : { deny: spec.deny.map((entry) => ({ ...entry })) }),
-  }));
+  /**
+   * The specs as handed, copied: what is checked and recorded here is what is enforced, whatever
+   * their caller does with its objects afterwards. Each field is read by name, once, those of its
+   * entries too: a spread leaves out an accessor of an object's class, and a requirement so lost
+   * would fail open.
+   */
+  const passSpecs: readonly PassConnectSpec[] = (options.passConnect ?? []).map(
+    ({ agent, entries, deny, tunnels, rate, pq }) => ({
+      agent,
+      entries: entries.map(({ host, port }) => ({ host, port })),
+      ...(deny === undefined ? {} : { deny: deny.map(({ host, port }) => ({ host, port })) }),
+      tunnels,
+      rate,
+      pq,
+    }),
+  );
   for (const spec of passSpecs) {
     assertPassConnectLimits(spec);
     assertPassConnectDeny(spec);
+    assertPassConnectPq(spec);
   }
   assertOneSpecPerAgent(passSpecs);
   /** The classical agents as handed, copied: who is recorded here is who is served the classical chain. */
@@ -373,6 +389,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
       : { deny: spec.deny.map((entry) => passConnectEntryText(entry)) }),
     ...(spec.tunnels === undefined ? {} : { tunnels: spec.tunnels }),
     ...(spec.rate === undefined ? {} : { rate: spec.rate }),
+    ...(spec.pq === undefined ? {} : { pq: spec.pq }),
   }));
   const budget =
     options.refusalBudget ??
@@ -676,8 +693,10 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
 
   /** The `proxy.pass` row, failed with `error`; a row that cannot be written answers in its place. */
   function passRecorded(pass: Pass, error?: ErrorCode): Refusal | undefined {
+    const { caller, operation, pqKeyExchange } = pass;
     try {
-      engine.auditProxyPass(pass.caller, pass.operation, error);
+      if (pqKeyExchange === undefined) engine.auditProxyPass(caller, operation, error);
+      else engine.auditProxyPass(caller, operation, error, { pqKeyExchange });
     } catch (err) {
       if (!(err instanceof VaultError)) throw err;
       return { status: statusOf(err), error: err };
@@ -736,7 +755,9 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
    * upstream call, a refused validation is answered through `passRefused`, and
    * its response's head is served to `onServed`. Once `close()` began nothing
    * goes upstream and a pass writes no row; a brokered request's refused
-   * validation keeps its code for the lease's row. A body the upstream cuts after
+   * validation keeps its code for the lease's row, and so does an upstream that
+   * cannot meet the `pqKeyExchange` of the lease, or of the pass, answered in the
+   * vault's fixed text, unscanned. A body the upstream cuts after
    * the head (`watchCut`) is reported once, a 502 `PROXY_UPSTREAM_FAILED`, and
    * its outcome carries that code beside the relayed status; a redactor fault
    * after it, its flush's included, is reported once, `INTERNAL_ERROR` with 500,
@@ -747,7 +768,13 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
     res: ServerResponse,
     target: ParsedTarget,
     headers: ProxyHeaders,
-    brokered: { url: URL; caPem?: string; needles: Uint8Array[] } | null,
+    brokered: {
+      url: URL;
+      caPem?: string;
+      pqKeyExchange?: boolean;
+      witness: TlsWitness;
+      needles: Uint8Array[];
+    } | null,
     pass?: Pass,
   ): Promise<Exchanged> {
     const needles = brokered?.needles ?? null;
@@ -780,6 +807,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
       return { outcome: { error: unrecorded.error.code } };
     }
 
+    const witness = brokered?.witness ?? new TlsWitness();
     let upstream: Awaited<ReturnType<typeof forwardUpstream>>;
     try {
       upstream = await forwardUpstream({
@@ -789,11 +817,20 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
         body: hasBody(req) ? req : null,
         ...(resolvedAddresses === undefined ? {} : { resolvedAddresses }),
         ...(brokered?.caPem === undefined ? {} : { caPem: brokered.caPem }),
+        pqKeyExchange: (brokered === null ? pass : brokered)?.pqKeyExchange ?? false,
+        witness,
         timeoutMs,
         bodyIdleTimeoutMs,
         dispatchers,
       });
     } catch (err) {
+      // The connector has judged every handshake and told the witness: an alert can also come
+      // over an agreed exchange, so the shape of `err` tells no refusal.
+      const refused = witness.refusal() ?? err;
+      if (refused instanceof VaultError && refused.code === ErrorCode.PQ_KEY_EXCHANGE_REQUIRED) {
+        refuse(res, { status: statusOf(refused), error: refused });
+        return { outcome: { error: refused.code } };
+      }
       // undici's own text never leaves: the factory names the origin and a fixed
       // class keyed on the error's code.
       const failure = VaultError.proxyUpstreamFailed(target.url.origin, failureClass(err));
@@ -874,11 +911,13 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
       return;
     }
 
+    const witness = new TlsWitness();
     let completed = false;
     const complete = (outcome: ProxyOutcome): void => {
       if (completed) return;
       completed = true;
-      lease.complete(outcome);
+      const tls = witness.facts();
+      lease.complete(tls.tls_version === undefined ? outcome : { ...outcome, tls });
     };
     let needles: Uint8Array[] = [];
     try {
@@ -919,6 +958,8 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
       const exchanged = await exchange(req, res, served, headers, {
         url: swapped.url,
         ...(lease.caPem === undefined ? {} : { caPem: lease.caPem }),
+        pqKeyExchange: lease.pqKeyExchange,
+        witness,
         needles,
       });
       const outcome = withKeptHeaders(exchanged.outcome, keptHeaders, exchanged.relayed, needles);
@@ -1064,14 +1105,17 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
     if (scan.outcome === "none") {
       // No placeholder: pass-through — no lease, the client's own
       // Accept-Encoding, the deny of the caller's spec, the principal's pass
-      // bucket, the SSRF floor still underneath, then its one row.
+      // bucket, the SSRF floor still underneath, then its one row; the spec's
+      // `pq` holds its upstream connection.
       const denied = passDenied(auth.caller, method, parsed.target.url);
       if (denied !== undefined) return refuse(res, denied);
       const limited = passLimited(auth.caller);
       if (limited !== undefined) return refuse(res, limited);
+      const required = passConnectSpec(passSpecs, auth.caller)?.pq === "require";
       await exchange(req, res, parsed.target, upstreamRequestHeaders(req.headers), null, {
         caller: auth.caller,
         operation,
+        ...(required ? { pqKeyExchange: true } : {}),
       });
       return;
     }

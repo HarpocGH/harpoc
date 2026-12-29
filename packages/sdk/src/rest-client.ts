@@ -1,14 +1,12 @@
 import dns from "node:dns";
 import type { LookupAddress } from "node:dns";
-import { request as httpRequest } from "node:http";
-import type {
-  ClientRequest,
-  IncomingMessage,
-  OutgoingHttpHeaders,
-  RequestOptions,
-} from "node:http";
-import { request as httpsRequest } from "node:https";
-import type { LookupFunction } from "node:net";
+import { Agent as HttpAgent, request as httpRequest } from "node:http";
+import type { ClientRequest, IncomingMessage, OutgoingHttpHeaders } from "node:http";
+import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
+import type { RequestOptions } from "node:https";
+import type { LookupFunction, Socket } from "node:net";
+import { createSecureContext } from "node:tls";
+import type { TLSSocket } from "node:tls";
 import { urlToHttpOptions } from "node:url";
 import type {
   AccessPolicy,
@@ -38,12 +36,16 @@ import type {
 } from "@harpoc/shared";
 import {
   ErrorCode,
+  PQ_TLS_GROUPS,
+  PQ_TLS_MIN_VERSION,
   REST_CONNECT_TIMEOUT_MS,
   REST_USE_CLIENT_TIMEOUT_MS,
   VaultError,
   isErrorCode,
   isLoopbackAddress,
   isLoopbackName,
+  isPqHandshakeRefusal,
+  isPqTlsGroup,
   remoteCodeOf,
 } from "@harpoc/shared";
 import type { AuditQueryOptions, DecryptedAuditEvent, SecretInfo } from "@harpoc/core";
@@ -67,18 +69,34 @@ export interface RestClientOptions {
    * `REST_USE_CLIENT_TIMEOUT_MS` and every other request 30 000.
    */
   timeoutMs?: number;
+  /**
+   * With `true` every request requires a post-quantum key exchange, a hybrid group on TLS 1.3, and
+   * is refused `PQ_KEY_EXCHANGE_REQUIRED` before the token is sent where the server agrees to none,
+   * the base URL is `http:` or this Node.js offers none.
+   */
+  pqKeyExchange?: boolean;
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
 type Send = (options: RequestOptions, answer: (res: IncomingMessage) => void) => ClientRequest;
 
-const SENDERS: ReadonlyMap<string, Send> = new Map<string, Send>([
-  ["http:", httpRequest],
-  ["https:", httpsRequest],
+interface Transport {
+  send: Send;
+  /** One for each request. `agent: false` would build the class that a program put at `globalAgent`. */
+  agent: () => HttpAgent;
+}
+
+const TRANSPORTS: ReadonlyMap<string, Transport> = new Map<string, Transport>([
+  ["http:", { send: httpRequest, agent: () => new HttpAgent({ keepAlive: false }) }],
+  ["https:", { send: httpsRequest, agent: () => new HttpsAgent({ keepAlive: false }) }],
 ]);
 
-const CONNECT_BOUND_PASSED = Object.freeze({ code: "UND_ERR_CONNECT_TIMEOUT" });
+interface Target extends Transport {
+  url: URL;
+}
+
+const CONNECT_BOUND_PASSED = Symbol("connect bound passed");
 
 interface Envelope<T> {
   data?: T;
@@ -101,39 +119,23 @@ function originOf(baseUrl: string): string {
   return origin === "null" ? "the configured address" : origin;
 }
 
-function hasOrigin(url: string, origin: string): boolean {
-  try {
-    return new URL(url).origin === origin;
-  } catch {
-    return false;
-  }
-}
-
-function isPlainHttp(baseUrl: string): boolean {
-  try {
-    return new URL(baseUrl).protocol === "http:";
-  } catch {
-    return false;
-  }
-}
-
-function targetOf(url: string, origin: string): { url: URL; send: Send } | undefined {
+function targetOf(url: string, origin: string): Target | undefined {
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
     return undefined;
   }
-  const send = SENDERS.get(parsed.protocol);
+  const transport = TRANSPORTS.get(parsed.protocol);
   if (
-    send === undefined ||
+    transport === undefined ||
     parsed.origin !== origin ||
     parsed.username !== "" ||
     parsed.password !== ""
   ) {
     return undefined;
   }
-  return { url: parsed, send };
+  return { url: parsed, ...transport };
 }
 
 function unreachable(origin: string, code?: string): VaultError {
@@ -146,16 +148,23 @@ function unreachable(origin: string, code?: string): VaultError {
 }
 
 function unreachedCode(failure: unknown): string | undefined {
-  const code = remoteCodeOf(failure);
-  return code === "UND_ERR_CONNECT_TIMEOUT" ? "timeout" : code;
+  return failure === CONNECT_BOUND_PASSED ? "timeout" : remoteCodeOf(failure);
 }
 
-function endedBeforeAnswer(origin: string, code?: string): VaultError {
+/** `health` is the one request the server writes no audit row for. */
+type RequestKind = "use" | "request" | "health";
+
+const OUTCOME: Readonly<Record<Exclude<RequestKind, "health">, string>> = {
+  use: "the server may have carried the use out, and the audit trail shows whether it did",
+  request: "the server may have carried the request out, and the audit trail shows whether it did",
+};
+
+function endedBeforeAnswer(origin: string, outcome: string, code?: string): VaultError {
   return new VaultError(
     ErrorCode.CONNECTION_REFUSED,
     code === undefined
-      ? `The connection to the harpoc server at ${origin} ended before its answer; the use's outcome is in the audit trail`
-      : `The connection to the harpoc server at ${origin} ended before its answer (${code}); the use's outcome is in the audit trail`,
+      ? `The connection to the harpoc server at ${origin} ended before its answer; ${outcome}`
+      : `The connection to the harpoc server at ${origin} ended before its answer (${code}); ${outcome}`,
   );
 }
 
@@ -198,17 +207,55 @@ const loopbackLookup: LookupFunction = (hostname, options, callback) => {
   });
 };
 
+type PqTlsPair = Pick<RequestOptions, "ecdhCurve" | "minVersion">;
+
+/**
+ * Judged before the dial: over `http:` the token would leave without a key exchange, and a Node
+ * that cannot build the pair would leave `tls.connect` with OpenSSL's text. The SDK's own, as it
+ * imports no value of core (hard rule 8).
+ */
+function pqTlsPair(target: URL): PqTlsPair {
+  if (target.protocol !== "https:") throw VaultError.pqKeyExchangeRequired("context");
+  const pair = { ecdhCurve: PQ_TLS_GROUPS, minVersion: PQ_TLS_MIN_VERSION } as const;
+  try {
+    createSecureContext({ ...pair, ca: [] });
+  } catch {
+    throw VaultError.pqKeyExchangeRequired("node");
+  }
+  return pair;
+}
+
+function agreedPqGroup(socket: Socket): boolean {
+  try {
+    const tls = socket as TLSSocket;
+    const { name } = tls.getEphemeralKeyInfo() as { name?: unknown };
+    return tls.getProtocol() === PQ_TLS_MIN_VERSION && isPqTlsGroup(name);
+  } catch {
+    return false;
+  }
+}
+
 function requestOptions(
-  target: URL,
+  { url, agent }: Target,
   method: string,
   headers: OutgoingHttpHeaders,
   signal: AbortSignal,
   lookup?: RequestOptions["lookup"],
+  pqTls?: PqTlsPair,
 ): RequestOptions {
-  const { hostname, port, path } = urlToHttpOptions(target);
-  const options: RequestOptions = { hostname, port, path, method, headers, agent: false, signal };
+  const { protocol, hostname, port, path } = urlToHttpOptions(url);
+  const options: RequestOptions = {
+    protocol,
+    hostname,
+    port,
+    path,
+    method,
+    headers,
+    agent: agent(),
+    signal,
+  };
   if (lookup !== undefined) options.lookup = lookup;
-  return options;
+  return { ...options, ...pqTls };
 }
 
 function deadlinePassed(ms: number, method: string, path: string): VaultError {
@@ -291,7 +338,7 @@ export class RestClient implements VaultClient {
   private readonly token: string;
   private readonly timeoutMs: number | undefined;
   private readonly origin: string;
-  private readonly direct: boolean;
+  private readonly pqKeyExchange: boolean;
 
   constructor(options: RestClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
@@ -301,7 +348,8 @@ export class RestClient implements VaultClient {
         : options.token;
     this.timeoutMs = options.timeoutMs;
     this.origin = originOf(this.baseUrl);
-    this.direct = isPlainHttp(this.baseUrl);
+    // Any truthy value of an untyped caller: read more strictly, the requirement would fail open.
+    this.pqKeyExchange = Boolean(options.pqKeyExchange);
   }
 
   async listSecrets(project?: string): Promise<SecretInfo[]> {
@@ -384,6 +432,7 @@ export class RestClient implements VaultClient {
         render: policy.render,
         kept_response_headers: policy.kept_response_headers,
         proxy_path_prefix: policy.proxy_path_prefix,
+        pq_key_exchange: policy.pq_key_exchange,
         acknowledge_interpreters: options?.acknowledge_interpreters ?? false,
       },
     );
@@ -567,7 +616,7 @@ export class RestClient implements VaultClient {
   }
 
   async getHealth(): Promise<HealthResponse> {
-    return this.request<HealthResponse>("GET", "/api/v1/health");
+    return this.send<HealthResponse>("health", "GET", "/api/v1/health");
   }
 
   async getExpiringReport(days?: number): Promise<ExpiringReport> {
@@ -650,33 +699,11 @@ export class RestClient implements VaultClient {
   }
 
   private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
-    if (this.direct) return this.send<T>("request", method, path, body);
-    const url = `${this.baseUrl}${path}`;
-    if (!hasOrigin(url, this.origin)) throw unreachable(this.origin);
-    const timeoutMs = this.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
-
-    let response: Response;
-    try {
-      const headers: Record<string, string> = { authorization: bearer(this.token) };
-      const init: RequestInit = { method, headers, signal: deadline(timeoutMs) };
-      if (body !== undefined) {
-        headers["content-type"] = "application/json";
-        init.body = serialized(body);
-      }
-      response = await fetch(url, init);
-    } catch (err) {
-      if (err instanceof VaultError) throw err;
-      if (err instanceof Error && err.name === "TimeoutError") {
-        throw deadlinePassed(timeoutMs, method, path);
-      }
-      throw unreachable(this.origin, unreachedCode(err));
-    }
-
-    return readAnswer<T>(response.status, response.ok, () => response.json());
+    return this.send<T>("request", method, path, body);
   }
 
   private async send<T>(
-    kind: "use" | "request",
+    kind: RequestKind,
     method: string,
     path: string,
     body?: unknown,
@@ -685,6 +712,7 @@ export class RestClient implements VaultClient {
       this.timeoutMs ?? (kind === "use" ? REST_USE_CLIENT_TIMEOUT_MS : DEFAULT_REQUEST_TIMEOUT_MS);
     const target = targetOf(`${this.baseUrl}${path}`, this.origin);
     if (target === undefined) throw unreachable(this.origin);
+    const pqTls = this.pqKeyExchange ? pqTlsPair(target.url) : undefined;
     const headers: OutgoingHttpHeaders = { authorization: bearer(this.token) };
     const signal = deadline(timeoutMs);
     const payload = body === undefined ? undefined : serialized(body);
@@ -696,8 +724,8 @@ export class RestClient implements VaultClient {
       let req: ClientRequest | undefined;
       let connectTimer: ReturnType<typeof setTimeout> | undefined;
       let status: number | undefined;
-      let written = false;
       let settled = false;
+      let connecting = true;
       const chunks: Buffer[] = [];
       const fail = (failure?: unknown): void => {
         if (settled) return;
@@ -705,15 +733,22 @@ export class RestClient implements VaultClient {
         clearTimeout(connectTimer);
         req?.destroy();
         zeroAll(chunks);
+        if (failure instanceof VaultError) {
+          reject(failure);
+          return;
+        }
         if (failure instanceof NotLoopback) {
           reject(notLoopback(this.origin));
           return;
         }
         const code = unreachedCode(failure);
         if (signal.aborted) reject(deadlinePassed(timeoutMs, method, path));
-        else if (kind === "request" && status !== undefined) reject(notJson(status));
-        else if (kind === "use" && written) reject(endedBeforeAnswer(this.origin, code));
-        else reject(unreachable(this.origin, code));
+        else if (kind !== "use" && status !== undefined) reject(notJson(status));
+        else if (kind !== "health" && !connecting) {
+          // Whether the server has the request is not known here: its reset can come ahead of node's
+          // `finish`, or as a failed write, though it has read the request whole.
+          reject(endedBeforeAnswer(this.origin, OUTCOME[kind], code));
+        } else reject(unreachable(this.origin, code));
       };
       const answer = (res: IncomingMessage): void => {
         const answered = res.statusCode ?? 0;
@@ -753,28 +788,39 @@ export class RestClient implements VaultClient {
           target.url.protocol === "http:" && isLoopbackName(target.url.hostname)
             ? loopbackLookup
             : undefined;
-        req = target.send(requestOptions(target.url, method, headers, signal, judged), answer);
+        const sent = target.send(
+          requestOptions(target, method, headers, signal, judged, pqTls),
+          answer,
+        );
+        req = sent;
+        const write = (): void => {
+          if (payload === undefined) sent.end();
+          else sent.end(payload);
+        };
         connectTimer = setTimeout(() => {
           fail(CONNECT_BOUND_PASSED);
         }, REST_CONNECT_TIMEOUT_MS);
         const connected = target.url.protocol === "https:" ? "secureConnect" : "connect";
-        req.on("socket", (socket) => {
+        sent.on("socket", (socket) => {
           socket.once(connected, () => {
             clearTimeout(connectTimer);
+            connecting = false;
+            if (pqTls === undefined) return;
+            if (agreedPqGroup(socket)) write();
+            else fail(VaultError.pqKeyExchangeRequired("refused"));
           });
         });
-        req.setSocketKeepAlive(true, 60_000);
-        req.on("error", (err) => {
-          fail(err);
+        sent.setSocketKeepAlive(true, 60_000);
+        sent.on("error", (err) => {
+          const refused = pqTls !== undefined && connecting && isPqHandshakeRefusal(err);
+          fail(refused ? VaultError.pqKeyExchangeRequired("refused") : err);
         });
-        req.on("finish", () => {
-          written = true;
-        });
-        req.on("close", () => {
+        sent.on("close", () => {
           if (status === undefined) fail();
         });
-        if (payload === undefined) req.end();
-        else req.end(payload);
+        // Under the requirement the token waits for the judged group, so that nothing of it rests
+        // on what node holds back while a handshake runs.
+        if (pqTls === undefined) write();
       } catch (err) {
         fail(err);
       }

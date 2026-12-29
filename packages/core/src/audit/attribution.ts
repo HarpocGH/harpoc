@@ -1,5 +1,11 @@
-import type { AccessInterface, CallerContext, PrincipalType, ProxyTrustedBy } from "@harpoc/shared";
-import { ErrorCode, isProxyTrustedBy, VaultError } from "@harpoc/shared";
+import type {
+  AccessInterface,
+  CallerContext,
+  InjectionPolicy,
+  PrincipalType,
+  ProxyTrustedBy,
+} from "@harpoc/shared";
+import { AuditEventType, ErrorCode, isProxyTrustedBy, VaultError } from "@harpoc/shared";
 import type { AuditLogOptions } from "./audit-logger.js";
 
 export interface UseMark {
@@ -26,6 +32,8 @@ export interface AuditAttribution {
   tokenless?: true;
   /** Beside `tokenless` only: the way the caller came in, written right after the mark. */
   trusted_by?: ProxyTrustedBy;
+  /** The policy the use has read requires a post-quantum key exchange; on its `secret.use` rows alone. */
+  pq_key_exchange?: true;
   use?: UseMark;
 }
 
@@ -53,6 +61,17 @@ export function attributionFromCaller(
   }
   if (sessionId) attribution.session_id = sessionId;
   return attribution;
+}
+
+/**
+ * The attribution of a use from its policy's read on. Every later row of the use takes it, so the
+ * policy's mark reaches a row no step names it for.
+ */
+export function attributionUnderPolicy(
+  attribution: AuditAttribution | undefined,
+  policy: Pick<InjectionPolicy, "pq_key_exchange">,
+): AuditAttribution | undefined {
+  return policy.pq_key_exchange ? { ...attribution, pq_key_exchange: true } : attribution;
 }
 
 /**
@@ -93,8 +112,9 @@ export function callerColumns(
 /**
  * Merge an attribution into an audit entry: principal, session and peer land
  * in the plaintext columns (covered by the row-chain HMAC), the interface, the
- * tokenless mark and the caller's way in the encrypted detail — ch4 §4.2.4
- * keeps the plaintext envelope minimal.
+ * tokenless mark, the caller's way in and, on a `secret.use` row, the policy's
+ * `pq_key_exchange` in the encrypted detail — ch4 §4.2.4 keeps the plaintext
+ * envelope minimal.
  */
 export function withAttribution(
   options: AuditLogOptions,
@@ -120,6 +140,9 @@ export function withAttribution(
       tokenless: true,
       ...(isProxyTrustedBy(by) ? { trusted_by: by } : {}),
     };
+  }
+  if (attribution.pq_key_exchange && options.eventType === AuditEventType.SECRET_USE) {
+    merged.detail = { ...(merged.detail ?? {}), pq_key_exchange: true };
   }
   return merged;
 }

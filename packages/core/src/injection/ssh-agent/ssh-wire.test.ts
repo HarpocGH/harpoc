@@ -44,6 +44,21 @@ describe("ssh-wire primitives", () => {
     expect(new SshReader(encoded).readMpint()).toEqual(lowBit);
   });
 
+  it("refuses an mpint whose high bit is set without a sign byte in front: it is a negative number", () => {
+    const negative = writeString(Buffer.from([0x80, 0x01]));
+    expect(() => new SshReader(negative).readMpint()).toThrow(/negative/);
+  });
+
+  it("reads an mpint of 16384 bits and refuses a longer one, zero bytes in front counted but for the first", () => {
+    const widest = Buffer.alloc(2048, 0xff);
+    expect(new SshReader(writeMpint(widest)).readMpint()).toEqual(widest);
+    expect(new SshReader(writeString(Buffer.alloc(2049))).readMpint()).toEqual(Buffer.alloc(1));
+
+    for (const longer of [Buffer.alloc(2049, 0x01), Buffer.alloc(2050)]) {
+      expect(() => new SshReader(writeString(longer)).readMpint()).toThrow(/cap/);
+    }
+  });
+
   it("throws on a truncated string rather than reading past the buffer", () => {
     const claimsFive = Buffer.concat([writeUint32(5), Buffer.from("hi")]);
     expect(() => new SshReader(claimsFive).readString()).toThrow(/truncated/);

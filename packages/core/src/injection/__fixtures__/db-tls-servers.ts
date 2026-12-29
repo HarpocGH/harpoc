@@ -1,25 +1,30 @@
 import { readFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import type { AddressInfo, Server, Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { Duplex } from "node:stream";
 import { createSecureContext, TLSSocket } from "node:tls";
 import { fileURLToPath } from "node:url";
+import { onKeyExchange, pqPeerOptions } from "@harpoc/test-utils";
+import type { PqPeer } from "@harpoc/test-utils";
 
 /**
  * Loopback TLS listeners that speak just enough of each database protocol for
  * the real driver to start TLS: postgresql answers the SSLRequest with `S`,
  * mysql sends a HandshakeV10 advertising CLIENT_SSL and upgrades after the
  * SSLRequest packet, redis and mongodb open with TLS (redis then answers each
- * command `+OK`, PING `+PONG`, so the action completes). The server presents the
- * fixture leaf (`fixture.example.com`), records the SNI name each client sent,
- * and counts a client as having accepted the certificate only once it writes
- * application data over the secured socket — a client that refused the
- * server's identity tears the socket down before writing anything.
+ * command `+OK`, PING `+PONG`, so the action completes). The server presents
+ * `pair`, by default the fixture leaf (`fixture.example.com`), records the SNI
+ * name each client sent, and counts a client as having accepted the certificate
+ * only once it writes application data over the secured socket — a client that
+ * refused the server's identity tears the socket down before writing anything.
+ * With `peer` the server negotiates as that peer does; without it, with node's
+ * defaults. With `behind`, the port of a server without TLS, it hands the
+ * secured bytes on to that server in place of its own answers.
  */
 const CERTS = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "__fixtures__", "certs");
 export const FIXTURE_CERT_PEM = readFileSync(join(CERTS, "rsa-cert.pem"), "utf8");
-const FIXTURE_KEY_PEM = readFileSync(join(CERTS, "rsa-key.pem"), "utf8");
+export const FIXTURE_KEY_PEM = readFileSync(join(CERTS, "rsa-key.pem"), "utf8");
 export const FIXTURE_NAME = "fixture.example.com";
 
 export type DbTlsEngine = "postgresql" | "mysql" | "redis" | "mongodb";
@@ -30,6 +35,8 @@ export interface DbTlsServer {
   sni: (string | false)[];
   /** Secured connections on which the client went on to write application data. */
   accepted: number;
+  /** Connections whose key exchange the server agreed to, a client's that then left among them. */
+  agreed: number;
   close(): Promise<void>;
 }
 
@@ -71,13 +78,32 @@ function respReplies(chunk: Buffer): string {
   return out;
 }
 
-export async function startDbTlsServer(engine: DbTlsEngine): Promise<DbTlsServer> {
-  const secureContext = createSecureContext({ cert: FIXTURE_CERT_PEM, key: FIXTURE_KEY_PEM });
+function handedOn(secured: TLSSocket, port: number): Socket {
+  const upstream = connect(port, "127.0.0.1");
+  upstream.on("data", (chunk) => secured.write(chunk));
+  upstream.on("error", () => undefined);
+  upstream.on("close", () => secured.destroy());
+  secured.on("close", () => upstream.destroy());
+  return upstream;
+}
+
+export async function startDbTlsServer(
+  engine: DbTlsEngine,
+  peer?: PqPeer,
+  { pair, behind }: { pair?: { cert: string; key: string }; behind?: number } = {},
+): Promise<DbTlsServer> {
+  const secureContext = createSecureContext({
+    cert: FIXTURE_CERT_PEM,
+    key: FIXTURE_KEY_PEM,
+    ...pair,
+    ...(peer === undefined ? {} : pqPeerOptions(peer)),
+  });
   const sockets = new Set<Socket>();
   const state: DbTlsServer = {
     port: 0,
     sni: [],
     accepted: 0,
+    agreed: 0,
     close: () =>
       new Promise<void>((resolve) => {
         for (const s of sockets) s.destroy();
@@ -101,6 +127,7 @@ export async function startDbTlsServer(engine: DbTlsEngine): Promise<DbTlsServer
     raw.on("close", () => bridge.destroy());
     const tlsSocket = new TLSSocket(bridge, { isServer: true, secureContext });
     sockets.add(tlsSocket);
+    onKeyExchange(tlsSocket, () => (state.agreed += 1));
     tlsSocket.on("error", () => undefined);
     tlsSocket.on("close", () => raw.destroy());
     tlsSocket.on("secure", () => {
@@ -108,12 +135,16 @@ export async function startDbTlsServer(engine: DbTlsEngine): Promise<DbTlsServer
       state.sni.push(typeof name === "string" && name.length > 0 ? name : false);
     });
     let spoke = false;
+    let upstream: Socket | undefined;
     tlsSocket.on("data", (chunk: Buffer) => {
       if (!spoke) {
         spoke = true;
         state.accepted += 1;
       }
-      if (engine === "redis") {
+      if (behind !== undefined) {
+        upstream ??= handedOn(tlsSocket, behind);
+        upstream.write(chunk);
+      } else if (engine === "redis") {
         tlsSocket.write(respReplies(chunk));
       } else {
         tlsSocket.destroy();

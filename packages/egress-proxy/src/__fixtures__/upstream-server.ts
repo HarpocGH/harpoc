@@ -8,6 +8,7 @@ import type {
 import { createServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import * as tls from "node:tls";
+import type { TlsFacts } from "@harpoc/core";
 
 export { deadPort } from "@harpoc/test-utils/dead-port";
 
@@ -19,7 +20,7 @@ export { deadPort } from "@harpoc/test-utils/dead-port";
  */
 const CORE_CERTS = new URL("../../../core/src/__fixtures__/certs/", import.meta.url);
 export const FIXTURE_CA_PEM = readFileSync(new URL("second-ca-cert.pem", CORE_CERTS), "utf8");
-const FIXTURE_KEY_PEM = readFileSync(new URL("second-ca-key.pem", CORE_CERTS), "utf8");
+export const FIXTURE_KEY_PEM = readFileSync(new URL("second-ca-key.pem", CORE_CERTS), "utf8");
 /** `rsa-cert.pem` names `fixture.example.com` only — a hostname target reaches it only through a pin. */
 export const HOSTNAME_CERT_PEM = readFileSync(new URL("rsa-cert.pem", CORE_CERTS), "utf8");
 export const HOSTNAME_KEY_PEM = readFileSync(new URL("rsa-key.pem", CORE_CERTS), "utf8");
@@ -34,6 +35,9 @@ export function trustFixtureCaByDefault(): () => void {
   tls.setDefaultCACertificates([...saved, FIXTURE_CA_PEM]);
   return () => tls.setDefaultCACertificates(saved);
 }
+
+/** What a request to `startUpstream`'s server negotiates, both ends on node's default TLS settings. */
+export const UPSTREAM_TLS: TlsFacts = { tls_version: "TLSv1.3", tls_group: "X25519MLKEM768" };
 
 export interface SeenRequest {
   method: string;

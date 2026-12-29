@@ -24,6 +24,7 @@ import {
 } from "./ssh-common.js";
 import type { KnownHostsFiles, TempSshFile } from "./ssh-common.js";
 import { parseSshPublicKeys } from "./ssh-common-keys.js";
+import { refuseClientWithoutKeyType } from "./ssh-common-version.js";
 import { hostKeyFailureSeen, spawnAuditFields } from "./ssh-injector-bootstrap.js";
 import type { SpawnAuditFields } from "./ssh-injector-bootstrap.js";
 
@@ -38,8 +39,8 @@ export interface RenderControl {
 
 /**
  * A judged render: the resolved client, the entry, the key, the content, the list of every
- * value for the error stream's redaction, the budget, and the key's policy with `fs_isolation`
- * and `strict_tree_exit` already combined over the key and the slots.
+ * value for the error stream's redaction, the budget, and the key's policy with `fs_isolation`,
+ * `strict_tree_exit` and `pq_key_exchange` already combined over the key and the slots.
  */
 export interface RenderPlan {
   sshPath: string;
@@ -131,6 +132,12 @@ export async function runRender(plan: RenderPlan, control: RenderControl): Promi
       return notSpawned(err);
     }
     try {
+      await refuseClientWithoutKeyType(plan.sshPath, policy.env_allowlist, agent.keyType);
+    } catch (err) {
+      if (!(err instanceof VaultError)) throw err;
+      return notSpawned(err);
+    }
+    try {
       identity = writeIdentityFile(agent.publicKeyOpenssh);
     } catch (err) {
       return notSpawned(err instanceof VaultError ? err : tempFileUnprepared());
@@ -144,7 +151,12 @@ export async function runRender(plan: RenderPlan, control: RenderControl): Promi
       child = await spawnDuplex(
         plan.sshPath,
         [
-          ...sshSftpSubsystemArgs(knownHosts, identity.file, RENDER_CONNECT_TIMEOUT_SEC),
+          ...sshSftpSubsystemArgs(
+            knownHosts,
+            identity.file,
+            RENDER_CONNECT_TIMEOUT_SEC,
+            policy.pq_key_exchange,
+          ),
           "-p",
           String(entry.port),
           "-s",

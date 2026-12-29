@@ -3,8 +3,9 @@ import { createServer } from "node:net";
 import type { AddressInfo, Server, Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { createSecureContext, TLSSocket } from "node:tls";
-import type { SecureContext } from "node:tls";
+import type { SecureContext, SecureContextOptions } from "node:tls";
 import { fileURLToPath } from "node:url";
+import { onKeyExchange } from "@harpoc/test-utils";
 
 /**
  * Scripted fake SMTP server for the in-house client's wire-level tests.
@@ -25,24 +26,15 @@ const CERT_DIR = join(
   "__fixtures__",
   "certs",
 );
-// This file is not a `.test.ts`, so it compiles into `dist`; a top-level
-// `readFileSync`/`createSecureContext` would run the fs read on import. Both are
-// deferred to first use and memoized, keeping module load side-effect-free — the
-// fixture is only ever touched from a test's `startFakeSmtp` (or the pinned CA).
-let fixtureCache: { cert: string; context: SecureContext } | undefined;
+let fixtureCache: { cert: string; key: string } | undefined;
 
-function loadFixture(): { cert: string; context: SecureContext } {
+function loadFixture(): { cert: string; key: string } {
   if (!fixtureCache) {
     const key = readFileSync(join(CERT_DIR, "rsa-key.pem"), "utf8");
     const cert = readFileSync(join(CERT_DIR, "rsa-cert.pem"), "utf8");
-    fixtureCache = { cert, context: createSecureContext({ key, cert }) };
+    fixtureCache = { cert, key };
   }
   return fixtureCache;
-}
-
-/** The server-side TLS context, built (and cached) on first use. */
-function getSecureContext(): SecureContext {
-  return loadFixture().context;
 }
 
 /** The self-signed fixture certificate, usable as a pinned CA by the client. */
@@ -69,6 +61,8 @@ export interface SmtpScript {
   banner?: "normal" | "flood" | "silent";
   /** Reset the connection on the first bytes of the message after `354`, reading no more of it. */
   resetInData?: boolean;
+  /** Called at AUTH, in place of its answer. */
+  atLogin?: () => void;
 }
 
 export interface RecordedWire {
@@ -79,6 +73,8 @@ export interface RecordedWire {
 export interface FakeSmtp {
   port: number;
   wire(): RecordedWire;
+  /** Connections whose key exchange the server agreed to, a client's that then left among them. */
+  agreed(): number;
   close(): Promise<void>;
 }
 
@@ -95,6 +91,8 @@ class Connection {
   constructor(
     private readonly raw: Socket,
     private readonly script: SmtpScript,
+    private readonly secureContext: SecureContext,
+    private readonly onAgreed: () => void,
   ) {
     this.stream = raw;
     raw.on("error", () => undefined);
@@ -188,6 +186,10 @@ class Connection {
   }
 
   private handleAuth(line: string): void {
+    if (this.script.atLogin !== undefined) {
+      this.script.atLogin();
+      return;
+    }
     const mech = (line.split(" ")[1] ?? "").toUpperCase();
     if (mech === "PLAIN" || mech === "XOAUTH2") {
       // Credentials arrive inline (base64) — the fake never inspects them.
@@ -243,7 +245,8 @@ class Connection {
     this.raw.removeListener("data", this.dataHandler);
     this.lineBuf = "";
     this.secure = true;
-    const tls = new TLSSocket(this.raw, { isServer: true, secureContext: getSecureContext() });
+    const tls = new TLSSocket(this.raw, { isServer: true, secureContext: this.secureContext });
+    onKeyExchange(tls, this.onAgreed);
     tls.on("error", () => undefined);
     tls.on("data", this.dataHandler);
     this.stream = tls;
@@ -257,10 +260,16 @@ class Connection {
   }
 }
 
-export async function startFakeSmtp(script: SmtpScript): Promise<FakeSmtp> {
+/** `tls` is laid over the fixture pair: another pair, or what a `PqPeer` negotiates (`pqPeerOptions`). */
+export async function startFakeSmtp(
+  script: SmtpScript,
+  tls: SecureContextOptions = {},
+): Promise<FakeSmtp> {
+  const secureContext = createSecureContext({ ...loadFixture(), ...tls });
+  let agreed = 0;
   let latest: Connection | null = null;
   const server: Server = createServer((raw: Socket) => {
-    latest = new Connection(raw, script);
+    latest = new Connection(raw, script, secureContext, () => (agreed += 1));
   });
   server.on("error", () => undefined);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
@@ -268,6 +277,7 @@ export async function startFakeSmtp(script: SmtpScript): Promise<FakeSmtp> {
   return {
     port,
     wire: () => (latest ? latest.wire() : { plaintext: Buffer.alloc(0), postTls: Buffer.alloc(0) }),
+    agreed: () => agreed,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 }

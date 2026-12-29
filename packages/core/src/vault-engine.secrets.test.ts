@@ -857,8 +857,14 @@ describe("setSecretValue refuses a pending secret an OAuth flow owns", () => {
   });
 
   it("an OAuth secret whose flow completed keeps the not-pending answer, still active with its ciphertext unchanged, one failed secret.create set_value row", async () => {
-    const { secretId } = await engine.createOAuthSecret("oauth-done", OAUTH_CONFIG);
-    await engine.completeOAuthFlow(secretId, "fixture-access-token");
+    const { secretId, flowMark } = await engine.createOAuthSecret("oauth-done", OAUTH_CONFIG);
+    await engine.completeOAuthFlow(
+      secretId,
+      "fixture-access-token",
+      undefined,
+      undefined,
+      flowMark,
+    );
     const before = storedValueColumns(secretId);
 
     const err = await expectVaultError(

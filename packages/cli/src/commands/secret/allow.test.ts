@@ -60,6 +60,7 @@ const STORED_POLICY: InjectionPolicy = {
   render: { entries: [], approvals: [] },
   kept_response_headers: [],
   proxy_path_prefix: null,
+  pq_key_exchange: false,
 };
 
 const current: InjectionPolicy = {
@@ -81,6 +82,7 @@ const current: InjectionPolicy = {
   render: { entries: [], approvals: [] },
   kept_response_headers: [],
   proxy_path_prefix: null,
+  pq_key_exchange: false,
 };
 
 // The public key lines of core's injection/__fixtures__/ssh-public-keys.ts (ssh-keygen 10.0p2).
@@ -112,9 +114,9 @@ const RENDER: RenderPolicy = {
   approvals: [],
 };
 const HOST_KEY_TEXT =
-  "Invalid host key: one of ssh-ed25519, ecdsa-sha2-nistp256, ecdsa-sha2-nistp384, ecdsa-sha2-nistp521, ssh-rsa, one space and its base64 key, nothing else";
+  "Invalid host key: one of ssh-ed25519, ecdsa-sha2-nistp256, ecdsa-sha2-nistp384, ecdsa-sha2-nistp521, ssh-rsa, ssh-mldsa44-ed25519, one space and its base64 key, nothing else";
 const PUBLIC_KEY_TEXT =
-  "Invalid public key: one of ssh-ed25519, ecdsa-sha2-nistp256, ecdsa-sha2-nistp384, ecdsa-sha2-nistp521, ssh-rsa, sk-ssh-ed25519@openssh.com, sk-ecdsa-sha2-nistp256@openssh.com, one space and its base64 key, nothing else";
+  "Invalid public key: one of ssh-ed25519, ecdsa-sha2-nistp256, ecdsa-sha2-nistp384, ecdsa-sha2-nistp521, ssh-rsa, ssh-mldsa44-ed25519, sk-ssh-ed25519@openssh.com, sk-ecdsa-sha2-nistp256@openssh.com, one space and its base64 key, nothing else";
 
 describe("mergePolicy", () => {
   it("preserves omitted groups — a --url update cannot reset the response mode", () => {
@@ -203,6 +205,7 @@ describe("mergePolicy", () => {
       render: { entries: [], approvals: [] },
       kept_response_headers: [],
       proxy_path_prefix: null,
+      pq_key_exchange: false,
     });
   });
 
@@ -546,6 +549,77 @@ describe("secret allow command — strict tree exit flag", () => {
     expect(mockEngine.setInjectionPolicy).toHaveBeenCalledTimes(0);
     expect(spies.logSpy).toHaveBeenCalledWith(
       JSON.stringify({ ...STORED_POLICY, strict_tree_exit: true }, null, 2),
+    );
+  });
+});
+
+describe("secret allow command — post-quantum key exchange flag", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockEngine.getInjectionPolicy.mockResolvedValue({ ...STORED_POLICY, pq_key_exchange: true });
+  });
+
+  it("--pq-key-exchange alone is a set (not a show): the whole policy lands with pq_key_exchange: true", async () => {
+    mockEngine.getInjectionPolicy.mockResolvedValue({ ...STORED_POLICY });
+    await run(["secret://k", "--pq-key-exchange"]);
+    expect(mockEngine.setInjectionPolicy.mock.calls).toEqual([
+      [
+        "secret://k",
+        { ...STORED_POLICY, pq_key_exchange: true },
+        { acknowledge_interpreters: false },
+        undefined,
+      ],
+    ]);
+    expect(spies.errorSpy.mock.calls).toEqual([["OK: Injection policy updated (secret://k)"]]);
+  });
+
+  it("--no-pq-key-exchange alone clears the stored requirement", async () => {
+    await run(["secret://k", "--no-pq-key-exchange"]);
+    expect(mockEngine.setInjectionPolicy.mock.calls).toEqual([
+      [
+        "secret://k",
+        { ...STORED_POLICY, pq_key_exchange: false },
+        { acknowledge_interpreters: false },
+        undefined,
+      ],
+    ]);
+  });
+
+  it("keeps the stored true when neither spelling is passed (commander tri-state pin)", async () => {
+    await run(["secret://k", "--url", "https://api.example.com/*"]);
+    expect(mockEngine.setInjectionPolicy.mock.calls).toEqual([
+      [
+        "secret://k",
+        {
+          ...STORED_POLICY,
+          url_allowlist: ["https://api.example.com/*"],
+          pq_key_exchange: true,
+        },
+        { acknowledge_interpreters: false },
+        undefined,
+      ],
+    ]);
+  });
+
+  it("mergePolicy: --clear resets it to false unless the flag re-asserts it", () => {
+    expect(
+      mergePolicy({ ...STORED_POLICY, pq_key_exchange: true }, { clear: true }).pq_key_exchange,
+    ).toBe(false);
+    expect(
+      mergePolicy({ ...STORED_POLICY }, { clear: true, pqKeyExchange: true }).pq_key_exchange,
+    ).toBe(true);
+  });
+
+  it("the pair's help says what is required, what a use without it answers and what it cannot stand beside", () => {
+    const secret = new Command().command("secret");
+    registerSecretAllowCommand(secret);
+    const allow = secret.commands.find((c) => c.name() === "allow");
+    const help = (flag: string) => allow?.options.find((o) => o.long === flag)?.description;
+    expect(help("--pq-key-exchange")).toBe(
+      "Require a post-quantum (hybrid) key exchange at every connection the vault itself opens to a target for this secret (TLS 1.3 with an ML-KEM hybrid group, ssh with mlkem768x25519-sha256 from OpenSSH 9.9 on); a use that cannot have one is refused (cannot stand beside --ssh-agent-socket)",
+    );
+    expect(help("--no-pq-key-exchange")).toBe(
+      "Remove a stored post-quantum key-exchange requirement",
     );
   });
 });
@@ -1139,7 +1213,7 @@ describe("secret allow command — the ssh bootstrap block", () => {
   );
 });
 
-describe("secret allow command — each of the 18 flag groups alone is a set", () => {
+describe("secret allow command — each of the 19 flag groups alone is a set", () => {
   const STORED: InjectionPolicy = { ...STORED_POLICY, imap_read_only: false };
 
   beforeEach(() => {
@@ -1182,6 +1256,7 @@ describe("secret allow command — each of the 18 flag groups alone is a set", (
     { flag: "--strict-tree-exit", args: ["--strict-tree-exit"], set: { strict_tree_exit: true } },
     { flag: "--proxy", args: ["--proxy"], set: { proxy: true } },
     { flag: "--ssh-agent-socket", args: ["--ssh-agent-socket"], set: { ssh_agent_socket: true } },
+    { flag: "--pq-key-exchange", args: ["--pq-key-exchange"], set: { pq_key_exchange: true } },
     {
       flag: "--keep-response-header",
       args: ["--keep-response-header", "X-RateLimit-Remaining"],

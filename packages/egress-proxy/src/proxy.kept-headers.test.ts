@@ -27,6 +27,7 @@ import {
 import type { ProxyReply } from "./__fixtures__/proxy-client.js";
 import {
   FIXTURE_CA_PEM,
+  UPSTREAM_TLS,
   deadPort,
   holdResponse,
   startUpstream,
@@ -207,7 +208,9 @@ describe("a brokered answer's named headers reach the lease's outcome as the cli
       expectAbsent(reply.headers["x-echo"], SECRET_VALUE, "the client's x-echo");
       expect(upstream.seen[0]?.headers.authorization).toBe(`Bearer ${SECRET_VALUE}`);
       expect(reply.status).toBe(200);
-      expect(outcomes(lease)).toEqual([{ status: 200, sanitized: true, headers: KEPT }]);
+      expect(outcomes(lease)).toEqual([
+        { status: 200, sanitized: true, tls: UPSTREAM_TLS, headers: KEPT },
+      ]);
       expect(asRead(reply, KEPT)).toEqual(KEPT);
       expect(reply.headers["x-other"]).toBe("unnamed");
     },
@@ -227,7 +230,9 @@ describe("a brokered answer's named headers reach the lease's outcome as the cli
     expectAbsent(keptOf(lease)?.["x-echo"], SECRET_VALUE, "the kept x-echo");
     const kept = { ...fields, "x-echo": `Bearer ${MARKER}` };
     expect(reply.status).toBe(status);
-    expect(outcomes(lease)).toEqual([{ status, sanitized: true, headers: kept }]);
+    expect(outcomes(lease)).toEqual([
+      { status, sanitized: true, tls: UPSTREAM_TLS, headers: kept },
+    ]);
     expect(asRead(reply, kept)).toEqual(kept);
   });
 
@@ -251,7 +256,13 @@ describe("a brokered answer's named headers reach the lease's outcome as the cli
     expect(reply.complete).toBe(false);
     expect(reply.headers["x-ratelimit-hop"]).toBeUndefined();
     expect(outcomes(lease)).toEqual([
-      { status: 200, error: ErrorCode.PROXY_UPSTREAM_FAILED, sanitized: true, headers: KEPT },
+      {
+        status: 200,
+        error: ErrorCode.PROXY_UPSTREAM_FAILED,
+        sanitized: true,
+        tls: UPSTREAM_TLS,
+        headers: KEPT,
+      },
     ]);
     expect(asRead(reply, KEPT)).toEqual(KEPT);
   });
@@ -276,7 +287,13 @@ describe("a brokered answer's named headers reach the lease's outcome as the cli
     expect(reply.complete).toBe(false);
     expect(reply.headers["x-ratelimit-hop"]).toBeUndefined();
     expect(outcomes(lease)).toEqual([
-      { status: 200, error: ErrorCode.INTERNAL_ERROR, sanitized: true, headers: KEPT },
+      {
+        status: 200,
+        error: ErrorCode.INTERNAL_ERROR,
+        sanitized: true,
+        tls: UPSTREAM_TLS,
+        headers: KEPT,
+      },
     ]);
     expect(asRead(reply, KEPT)).toEqual(KEPT);
   });
@@ -312,7 +329,12 @@ describe("a brokered answer's named headers reach the lease's outcome as the cli
       `x-echo: Bearer ${MARKER}`,
     ]);
     expect(outcomes(lease)).toEqual([
-      { status: 200, sanitized: true, headers: { "x-echo": `Bearer ${MARKER}` } },
+      {
+        status: 200,
+        sanitized: true,
+        tls: UPSTREAM_TLS,
+        headers: { "x-echo": `Bearer ${MARKER}` },
+      },
     ]);
   });
 
@@ -336,7 +358,7 @@ describe("a brokered answer's named headers reach the lease's outcome as the cli
     expect(reply.body).toBe("ok");
     expect(joins).toBe(2);
     const [outcome] = outcomes(lease);
-    expect(outcomes(lease)).toEqual([{ status: 200, sanitized: true }]);
+    expect(outcomes(lease)).toEqual([{ status: 200, sanitized: true, tls: UPSTREAM_TLS }]);
     expect("headers" in (outcome as object)).toBe(false);
     expect(served).toEqual([
       {
@@ -368,7 +390,9 @@ describe("a brokered answer's named headers reach the lease's outcome as the cli
 
     expect(reply.headers["set-cookie"]).toEqual(["session=abc"]);
     expect(reply.headers.location).toBe(`/127.0.0.1:${upstream.port}/next`);
-    expect(outcomes(lease)).toEqual([{ status: 200, sanitized: false, headers: RATE_HEADERS }]);
+    expect(outcomes(lease)).toEqual([
+      { status: 200, sanitized: false, tls: UPSTREAM_TLS, headers: RATE_HEADERS },
+    ]);
   });
 
   it.each([
@@ -396,7 +420,9 @@ describe("a brokered answer's named headers reach the lease's outcome as the cli
 
     expect(reply.status).toBe(200);
     expect(reply.headers["x-hop"]).toBeUndefined();
-    expect(outcomes(lease)).toEqual([{ status: 200, sanitized: false, headers: RATE_HEADERS }]);
+    expect(outcomes(lease)).toEqual([
+      { status: 200, sanitized: false, tls: UPSTREAM_TLS, headers: RATE_HEADERS },
+    ]);
   });
 });
 
@@ -410,7 +436,7 @@ describe("an outcome that keeps nothing carries no headers key", () => {
 
     expect("keptHeaders" in lease).toBe(false);
     const [outcome] = outcomes(lease);
-    expect(outcomes(lease)).toEqual([{ status: 200, sanitized: true }]);
+    expect(outcomes(lease)).toEqual([{ status: 200, sanitized: true, tls: UPSTREAM_TLS }]);
     expect("headers" in (outcome as object)).toBe(false);
   });
 
@@ -425,7 +451,7 @@ describe("an outcome that keeps nothing carries no headers key", () => {
     await inTime(completed, "the lease was not completed");
 
     const [outcome] = outcomes(lease);
-    expect(outcomes(lease)).toEqual([{ status: 200, sanitized: false }]);
+    expect(outcomes(lease)).toEqual([{ status: 200, sanitized: false, tls: UPSTREAM_TLS }]);
     expect("headers" in (outcome as object)).toBe(false);
   });
 

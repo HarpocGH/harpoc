@@ -24,6 +24,7 @@ import { agentSocketAccepts } from "./__fixtures__/agent-socket.js";
 import { OK_STEP } from "./__fixtures__/git-suite.js";
 import { serialized } from "./__fixtures__/serialized.js";
 import { ioError } from "../__fixtures__/files.js";
+import { KEX_OPTION } from "./__fixtures__/ssh-kex.js";
 import { HOST_KEY, KEY_B } from "./__fixtures__/ssh-public-keys.js";
 import { createSftpPeer, sftpFrame } from "./sftp/__fixtures__/sftp-peer.js";
 import type { SftpPeer, SftpPeerSession } from "./sftp/__fixtures__/sftp-peer.js";
@@ -109,6 +110,7 @@ function policy(overrides: Partial<InjectionPolicy> = {}): InjectionPolicy {
     render: { entries: [], approvals: [] },
     kept_response_headers: [],
     proxy_path_prefix: null,
+    pq_key_exchange: false,
     ...overrides,
   };
 }
@@ -372,11 +374,31 @@ describe("runRender", () => {
         { file: first.knownHostsFile, globalFile: first.globalFile },
         first.identityFile,
         RENDER_CONNECT_TIMEOUT_SEC,
+        false,
       ),
     );
     expect(first.argv.slice(33)).toEqual(["-p", "2222", "-s", "--", "deploy@host.example", "sftp"]);
     expect(second.argv.length).toBe(39);
     expect(second.argv.slice(33)).toEqual(["-p", "22", "-s", "--", "deploy@host.example", "sftp"]);
+  });
+
+  it("under pq_key_exchange the argv asks the server for the exchange alone, right behind -F none", async () => {
+    const spawns = scriptSeam(writtenChild());
+    await runRender(
+      renderPlan({ policy: policy({ pq_key_exchange: true }) }),
+      newControl().control,
+    );
+    const [at] = spawns as [AtSpawn];
+    expect(at.argv.length).toBe(41);
+    expect(at.argv.slice(0, 4)).toEqual(["-F", "none", ...KEX_OPTION]);
+    expect(at.argv.slice(0, 35)).toEqual(
+      sshSftpSubsystemArgs(
+        { file: at.knownHostsFile, globalFile: at.globalFile },
+        at.identityFile,
+        RENDER_CONNECT_TIMEOUT_SEC,
+        true,
+      ),
+    );
   });
 
   it("the host is lower-cased once, for the argv and the pin", async () => {

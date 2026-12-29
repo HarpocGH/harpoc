@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../utils/vault-loader.js", () => ({
@@ -30,11 +31,15 @@ const run = buildCli(
 // `ssh-keygen -lf` (C:\Windows\System32\OpenSSH, OpenSSH_for_Windows_9.5p2) printed for them.
 const ED25519 = {
   keyType: "ssh-ed25519",
+  keyAlgorithm: "Ed25519",
+  keyClass: "flagged" as const,
   blob: "AAAAC3NzaC1lZDI1NTE5AAAAIOCrwIj6+onGT6amn11WaE7DBDJU/Zcim3GZknGAAwyw",
   fingerprint: "SHA256:vKqyAVTrbMF3MHOKboGKqIW51KxwLjApBtP/N48OLeo",
 };
 const ECDSA256 = {
   keyType: "ecdsa-sha2-nistp256",
+  keyAlgorithm: "EC P-256",
+  keyClass: "flagged" as const,
   blob: "AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBJ/QFP3G4F4xZlD/T+Aj459FydBO+OMsgSEEE9ej/ZvkUP4KagQHcySSRBY2bJFIRP4uL6ijgcG2OIZHow14hxc=",
   fingerprint: "SHA256:7dcaydo930fNrjtVUaiof/9VYG5XTSIZsm5+Q+F96ag",
 };
@@ -42,6 +47,8 @@ const ECDSA256 = {
 function listed(key: typeof ED25519, comment: string) {
   return {
     keyType: key.keyType,
+    keyAlgorithm: key.keyAlgorithm,
+    keyClass: key.keyClass,
     fingerprint: key.fingerprint,
     comment,
     publicKey: `${key.keyType} ${key.blob} ${comment}`,
@@ -85,7 +92,15 @@ function consumers(answers: Record<string, Awaited<ReturnType<typeof probeAgentS
 }
 
 describe("ssh-agent status — each consumer's socket, as ssh-add -l reads it", () => {
-  it("lists each consumer's identities: key type, SHA256 fingerprint, the handle; opens no vault", async () => {
+  it("its help names what an identity's line holds", () => {
+    const sshAgent = new Command("ssh-agent");
+    registerSshAgentStatusCommand(sshAgent);
+    expect(sshAgent.commands[0]?.description()).toContain(
+      "key type, SHA256 fingerprint, the secret's handle, the key's algorithm and class",
+    );
+  });
+
+  it("lists each consumer's identities: key type, SHA256 fingerprint, the handle, the key's algorithm and class; opens no vault", async () => {
     consumers({
       bob: { listening: false, reason: "no_socket" },
       alice: {
@@ -99,8 +114,8 @@ describe("ssh-agent status — each consumer's socket, as ssh-add -l reads it", 
     expect(spies.stdout()).toBe(
       [
         `consumer alice: listening — 2 identities (${join(dir, "alice", "ssh-agent.sock")})`,
-        `  ssh-ed25519 ${ED25519.fingerprint} secret://deploy-key`,
-        `  ecdsa-sha2-nistp256 ${ECDSA256.fingerprint} secret://ci/build`,
+        `  ssh-ed25519 ${ED25519.fingerprint} secret://deploy-key (Ed25519, flagged)`,
+        `  ecdsa-sha2-nistp256 ${ECDSA256.fingerprint} secret://ci/build (EC P-256, flagged)`,
         `consumer bob: not listening — no socket (${join(dir, "bob", "ssh-agent.sock")})`,
       ].join("\n"),
     );
@@ -186,6 +201,8 @@ describe("ssh-agent status — each consumer's socket, as ssh-add -l reads it", 
         identities: [
           {
             keyType: "ssh-ed25519\u0007",
+            keyAlgorithm: null,
+            keyClass: null,
             fingerprint: ED25519.fingerprint,
             comment: "secret://k\u001b[31m\u009b0m\u007f",
             publicKey: `ssh-ed25519 ${ED25519.blob} secret://k`,
@@ -212,6 +229,30 @@ describe("ssh-agent status — each consumer's socket, as ssh-add -l reads it", 
     expect(controls).toEqual([]);
   });
 
+  it("a key of a type the vault gives no class has none on its line, and null under --json", async () => {
+    const identity = {
+      keyType: "sk-ssh-ed25519@openssh.com",
+      keyAlgorithm: null,
+      keyClass: null,
+      fingerprint: ED25519.fingerprint,
+      comment: "a token",
+      publicKey: "sk-ssh-ed25519@openssh.com AAAA a token",
+    };
+    consumers({ alice: { listening: true, identities: [identity] } });
+
+    await run(["--runtime-dir", dir]);
+    expect(spies.stdout().split("\n")[1]).toBe(
+      `  sk-ssh-ed25519@openssh.com ${ED25519.fingerprint} a token`,
+    );
+
+    spies.logSpy.mockClear();
+    await run(["--runtime-dir", dir, "--json"]);
+    const { consumers: report } = JSON.parse(spies.stdout()) as {
+      consumers: { identities: unknown[] }[];
+    };
+    expect(report[0]?.identities).toEqual([identity]);
+  });
+
   it("a comment's line feed, bidi character and backslash stay on one line", async () => {
     consumers({ alice: { listening: true, identities: [listed(ED25519, "a\nb\u202ec\\d")] } });
 
@@ -219,7 +260,7 @@ describe("ssh-agent status — each consumer's socket, as ssh-add -l reads it", 
 
     expect(spies.stdout().split("\n")).toEqual([
       `consumer alice: listening — 1 identity (${join(dir, "alice", "ssh-agent.sock")})`,
-      `  ssh-ed25519 ${ED25519.fingerprint} a\\nb\\u202ec\\\\d`,
+      `  ssh-ed25519 ${ED25519.fingerprint} a\\nb\\u202ec\\\\d (Ed25519, flagged)`,
     ]);
   });
 
@@ -403,7 +444,7 @@ describe.skipIf(process.platform === "win32")(
       expect(spies.stdout()).toBe(
         [
           `consumer alice: listening — 1 identity (${socketPath})`,
-          `  ssh-ed25519 ${ED25519.fingerprint} secret://deploy-key`,
+          `  ssh-ed25519 ${ED25519.fingerprint} secret://deploy-key (Ed25519, flagged)`,
         ].join("\n"),
       );
     });

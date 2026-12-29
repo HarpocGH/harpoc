@@ -205,9 +205,16 @@ export interface FakeEngine {
   completeOAuthFlow: Mock;
 }
 
-export function makeFakeEngine(): FakeEngine {
+/** `pqKeyExchange` is what the engine answers, whatever the configuration of a start asks. */
+export function makeFakeEngine({ pqKeyExchange = false } = {}): FakeEngine {
+  let starts = 0;
   return {
-    createOAuthSecret: vi.fn(async () => ({ handle: "secret://gh", secretId: "sid-1" })),
+    createOAuthSecret: vi.fn(async () => ({
+      handle: "secret://gh",
+      secretId: "sid-1",
+      flowMark: `mark-${String(++starts)}`,
+      pqKeyExchange,
+    })),
     completeOAuthFlow: vi.fn(async () => undefined),
   };
 }
@@ -222,6 +229,8 @@ export function makePerNameFakeEngine(): FakeEngine {
     createOAuthSecret: vi.fn(async (name: string) => ({
       handle: `secret://${name}`,
       secretId: `sid-${name}`,
+      flowMark: `mark-${name}`,
+      pqKeyExchange: false,
     })),
     completeOAuthFlow: vi.fn(async () => undefined),
   };

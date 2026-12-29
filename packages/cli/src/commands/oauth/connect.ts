@@ -28,6 +28,10 @@ export function registerOAuthConnectCommand(oauth: Command): void {
       "--auth-method <method>",
       "Token endpoint auth (client_secret_post | client_secret_basic)",
     )
+    .option(
+      "--pq-key-exchange",
+      "Require a post-quantum key exchange at every connection the vault opens to the provider, and store that in the secret's policy, which holds each refresh and use to it (the browser's own connection is not held)",
+    )
     .option("-p, --project <project>", "Project scope for the new secret")
     .option(
       "--callback-port <port>",
@@ -54,6 +58,7 @@ export function registerOAuthConnectCommand(oauth: Command): void {
           deviceEndpoint?: string;
           redirectUri?: string;
           authMethod?: string;
+          pqKeyExchange?: boolean;
           project?: string;
           callbackPort: string;
           timeout: string;

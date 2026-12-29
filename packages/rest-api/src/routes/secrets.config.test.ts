@@ -346,6 +346,29 @@ describe("secret routes", () => {
       ]);
     });
 
+    it("PUT forwards pq_key_exchange: true to the engine in the whole policy and GET returns it", async () => {
+      const put = await app.request("/api/v1/secrets/test-key/injection-policy", {
+        method: "PUT",
+        headers: { ...AUTH, "content-type": "application/json" },
+        body: JSON.stringify({ ...FULL_POLICY, pq_key_exchange: true }),
+      });
+      expect(put.status).toBe(200);
+      const call = engine.setInjectionPolicy.mock.calls[0] as unknown[];
+      expect(call.slice(0, 3)).toEqual([
+        "secret://test-key",
+        { ...FULL_POLICY, pq_key_exchange: true },
+        { acknowledge_interpreters: false },
+      ]);
+      engine.getInjectionPolicy.mockResolvedValueOnce(call[1]);
+      const get = await app.request("/api/v1/secrets/test-key/injection-policy", {
+        method: "GET",
+        headers: AUTH,
+      });
+      expect(get.status).toBe(200);
+      const body = (await get.json()) as { data: { pq_key_exchange: boolean } };
+      expect(body.data.pq_key_exchange).toBe(true);
+    });
+
     it("the round trip returns the local_dirs list", async () => {
       const dirs = ["/srv/out", "C:\\data"];
       const put = await app.request("/api/v1/secrets/test-key/injection-policy", {

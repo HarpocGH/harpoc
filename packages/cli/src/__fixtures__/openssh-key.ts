@@ -10,6 +10,7 @@ export const KEYGEN_FIXTURES = [
   "ecdsa384_openssh",
   "ecdsa521_openssh",
   "ed25519_openssh",
+  "mldsa44_ed25519_openssh",
   "rsa_openssh",
   "rsa_pem",
 ] as const;
@@ -49,6 +50,12 @@ export function opensshArmor(body: Buffer): string {
   return `-----BEGIN OPENSSH PRIVATE KEY-----\n${body.toString("base64")}\n-----END OPENSSH PRIVATE KEY-----\n`;
 }
 
+/** `section` filled to a block of 8 bytes as `ssh-keygen` fills it: each byte its own position, from 1. */
+function padded(section: Buffer): Buffer {
+  const missing = (8 - (section.length % 8)) % 8;
+  return Buffer.concat([section, Buffer.from([1, 2, 3, 4, 5, 6, 7].slice(0, missing))]);
+}
+
 /**
  * An unencrypted one-key `openssh-key-v1` file of an ed25519 key made at run time, written field by
  * field; with `foreignPublicSection` its public section names another key's public key.
@@ -72,7 +79,7 @@ export function opensshEd25519Key(options: { foreignPublicSection?: boolean } = 
       field(""),
       uint32(1),
       field(Buffer.concat([field("ssh-ed25519"), field(named)])),
-      field(privateSection),
+      field(padded(privateSection)),
     ]),
   );
 }

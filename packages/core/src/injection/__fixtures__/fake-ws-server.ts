@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
-import type { IncomingHttpHeaders, Server } from "node:http";
-import type { AddressInfo, Socket } from "node:net";
+import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
+import { createSecureServer } from "node:http2";
+import { createServer as createHttpsServer } from "node:https";
+import type { AddressInfo, Server, Socket } from "node:net";
+import type { TLSSocket } from "node:tls";
+import { onKeyExchange, pqPeerOptions } from "@harpoc/test-utils";
+import type { PqPeer } from "@harpoc/test-utils";
 
 /**
  * Scripted fake WebSocket server for the injector's handshake/collect/close
@@ -36,6 +41,9 @@ export interface FakeWsScript {
   binary?: boolean;
   /** When set, the 101 response selects this subprotocol (`Sec-WebSocket-Protocol`). */
   subprotocol?: string;
+  /** When set, the server speaks TLS as this peer does (`wss:`). With `h2` it picks HTTP/2 wherever
+   * a client offers it and speaks WebSocket over HTTP/1.1 alone. */
+  tls?: { peer: PqPeer; cert: string; key: string; h2?: boolean };
 }
 
 /** One request the fake server received — the upgrade request's headers and
@@ -55,6 +63,10 @@ export interface FakeWsServer {
   port: number;
   requests(): FakeWsRequest[];
   clientFrames(): FakeWsFrame[];
+  /** Connections whose key exchange the server agreed to (0 without `tls`). */
+  agreed(): number;
+  /** The application protocol of each secured connection, `false` where the client offered none. */
+  picked(): (string | false | null)[];
   close(): Promise<void>;
 }
 
@@ -108,6 +120,22 @@ function tryDecodeClientFrame(
   return { frame: { opcode, payload }, next: pos };
 }
 
+function listenerFor(tls: FakeWsScript["tls"]): Server {
+  if (tls === undefined) {
+    return createServer((_req, res) => {
+      res.statusCode = 404;
+      res.end();
+    });
+  }
+  const { peer, cert, key, h2 } = tls;
+  const options = { cert, key, ...pqPeerOptions(peer) };
+  if (h2) return createSecureServer({ ...options, allowHTTP1: true });
+  return createHttpsServer(options, (_req, res) => {
+    res.statusCode = 404;
+    res.end();
+  });
+}
+
 export async function startFakeWsServer(script: FakeWsScript): Promise<FakeWsServer> {
   const requests: FakeWsRequest[] = [];
   const clientFrames: FakeWsFrame[] = [];
@@ -118,16 +146,20 @@ export async function startFakeWsServer(script: FakeWsScript): Promise<FakeWsSer
   // design, which would otherwise hang every test's cleanup.
   const openSockets = new Set<Socket>();
 
-  const server: Server = createServer((_req, res) => {
-    res.statusCode = 404;
-    res.end();
-  });
+  const server = listenerFor(script.tls);
   server.on("error", () => undefined);
-
-  server.on("upgrade", (req, socket: Socket) => {
+  let agreed = 0;
+  onKeyExchange(server, () => (agreed += 1));
+  const picked: (string | false | null)[] = [];
+  server.on("secureConnection", (socket: TLSSocket) => picked.push(socket.alpnProtocol));
+  server.on("connection", (socket: Socket) => {
     socket.on("error", () => undefined);
     openSockets.add(socket);
     socket.on("close", () => openSockets.delete(socket));
+  });
+
+  server.on("upgrade", (req: IncomingMessage, socket: Socket) => {
+    socket.on("error", () => undefined);
     requests.push({ headers: req.headers, url: req.url });
 
     if (script.respondStatus !== undefined && script.respondStatus !== 101) {
@@ -223,6 +255,8 @@ export async function startFakeWsServer(script: FakeWsScript): Promise<FakeWsSer
     // it routinely. Control frames are connection machinery, never a message
     // the injector authored from action input.
     clientFrames: () => clientFrames.filter((f) => f.opcode <= 0x2),
+    agreed: () => agreed,
+    picked: () => picked,
     close: () =>
       new Promise<void>((resolve) => {
         // A `neverAckClose` script deliberately leaves a connection open

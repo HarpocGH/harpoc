@@ -30,6 +30,7 @@ const EXPECTED_INPUT_PROPERTIES = [
   "device_authorization_endpoint",
   "grant_type",
   "name",
+  "pq_key_exchange",
   "project",
   "provider",
   "scopes",
@@ -42,6 +43,8 @@ const EXPECTED_CALLER = {
   principal_id: "agent",
   interface: "mcp",
 };
+
+const FLOW_MARK = "mark-of-the-start";
 
 function token(scope: string[]): Record<string, unknown> {
   return {
@@ -63,7 +66,11 @@ function mockEngine(overrides: Record<string, unknown> = {}): VaultEngine {
     createSecret: vi
       .fn()
       .mockResolvedValue({ handle: "secret://x", status: "pending", message: "" }),
-    createOAuthSecret: vi.fn().mockResolvedValue({ handle: "secret://gh-app", secretId: "uuid-1" }),
+    createOAuthSecret: vi.fn().mockResolvedValue({
+      handle: "secret://gh-app",
+      secretId: "uuid-1",
+      flowMark: FLOW_MARK,
+    }),
     rotateSecret: vi.fn().mockResolvedValue(undefined),
     revokeSecret: vi.fn().mockResolvedValue(undefined),
     resolveSecretId: vi.fn().mockResolvedValue("uuid-123"),
@@ -202,7 +209,9 @@ describe("start_oauth_flow", () => {
     );
     expect(oauthConfigOf(engine).client_secret).toBeUndefined();
 
+    expectAbsent((result.content[0] as { text: string }).text, FLOW_MARK);
     const data = toolData(result);
+    expect(Object.keys(data).sort()).toEqual(["handle", "message", "status"]);
     expect(data.handle).toBe("secret://gh-app");
     expect(data.status).toBe("pending_authorization");
     expect(data.message).toContain("harpoc oauth connect");
@@ -327,6 +336,67 @@ describe("start_oauth_flow", () => {
     expectAbsent((result.content[0] as { text: string }).text, secret);
     const data = toolData(result);
     expect(Object.keys(data).sort()).toEqual(["handle", "message", "status"]);
+  });
+
+  it("authorization_code hands pq_key_exchange to the engine, and the printed command asks it again", async () => {
+    const { server, engine } = harness();
+
+    const result = await callTool(server, "start_oauth_flow", {
+      name: "gh-app",
+      provider: "github",
+      grant_type: "authorization_code",
+      client_id: "client-123",
+      pq_key_exchange: true,
+    });
+
+    expect(oauthConfigOf(engine).pq_key_exchange).toBe(true);
+    expect(toolData(result).message).toBe(
+      "OAuth secret created (PENDING). Complete the browser authorization with: harpoc oauth connect gh-app --provider github --client-id client-123 --pq-key-exchange",
+    );
+  });
+
+  it("device_code hands pq_key_exchange to the manager", async () => {
+    const startDeviceCode = vi.fn().mockResolvedValue({
+      handle: "secret://gh-dev",
+      status: "pending_authorization",
+      auth_url: "https://github.com/login/device",
+      user_code: "WDJB-MJHT",
+      message: "",
+      completion: Promise.resolve(),
+    });
+    const { server } = harness({ oauthOverrides: { startDeviceCode } });
+
+    await callTool(server, "start_oauth_flow", {
+      name: "gh-dev",
+      provider: "github",
+      grant_type: "device_code",
+      client_id: "client-123",
+      pq_key_exchange: true,
+    });
+
+    expect(startDeviceCode).toHaveBeenCalledTimes(1);
+    expect(startDeviceCode.mock.calls[0]?.[1]).toMatchObject({ pq_key_exchange: true });
+  });
+
+  it("client_credentials hands pq_key_exchange to the manager", async () => {
+    vi.mocked(collectValueViaUrlElicitation).mockResolvedValueOnce(
+      new TextEncoder().encode("cc-collected-secret"),
+    );
+    const startClientCredentials = vi
+      .fn()
+      .mockResolvedValue({ handle: "secret://gh", status: "authorized", message: "ok" });
+    const { server } = harness({ oauthOverrides: { startClientCredentials } });
+
+    await callTool(server, "start_oauth_flow", {
+      name: "gh-m2m",
+      provider: "github",
+      grant_type: "client_credentials",
+      client_id: "client-123",
+      pq_key_exchange: true,
+    });
+
+    expect(startClientCredentials).toHaveBeenCalledTimes(1);
+    expect(startClientCredentials.mock.calls[0]?.[1].pq_key_exchange).toBe(true);
   });
 
   it("denies a token without the create scope", async () => {

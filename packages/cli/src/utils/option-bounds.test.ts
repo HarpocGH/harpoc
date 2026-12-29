@@ -1,6 +1,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import type { Command } from "commander";
 import { describe, expect, it } from "vitest";
+import { buildProgram } from "../program.js";
 import {
   DEFAULT_BACKUP_INTERVAL_MINUTES,
   DEFAULT_BACKUP_KEEP,
@@ -52,6 +54,24 @@ describe("option-bounds", () => {
     expect(MAX_PORT).toBe(65535);
     expect(MIN_RENEW_BEFORE_DAYS).toBe(1);
     expect(MAX_RENEW_BEFORE_DAYS).toBe(365);
+  });
+
+  it("the help of --renew-before-days says how much of the window counts, on each command that has it", () => {
+    const helps = new Map<string, string>();
+    const visit = (command: Command, path: string): void => {
+      if (command.options.some((option) => option.long === "--renew-before-days")) {
+        helps.set(path, command.helpInformation().replace(/\s+/g, " "));
+      }
+      for (const child of command.commands) visit(child, `${path} ${child.name()}`);
+    };
+    visit(buildProgram(), "harpoc");
+
+    expect([...helps.keys()].sort()).toEqual(["harpoc cert import", "harpoc cert issue"]);
+    for (const help of helps.values()) {
+      expect(help).toContain(
+        '--renew-before-days <n> Renewal window in days; at most a third of the certificate\'s lifetime counts, half if it lives under ten days (default: "30")',
+      );
+    }
   });
 
   it("names the egress proxy's default port", () => {

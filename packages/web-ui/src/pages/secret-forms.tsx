@@ -280,6 +280,7 @@ export function PolicyEditor({
   const [strictTreeExit, setStrictTreeExit] = useState(initial.strict_tree_exit ?? false);
   const [proxy, setProxy] = useState(initial.proxy ?? false);
   const [sshAgentSocket, setSshAgentSocket] = useState(initial.ssh_agent_socket ?? false);
+  const [pqKeyExchange, setPqKeyExchange] = useState(initial.pq_key_exchange ?? false);
   const [ack, setAck] = useState(false);
 
   const { error, busy, onSubmit } = useSubmit(async () => {
@@ -307,6 +308,7 @@ export function PolicyEditor({
       strict_tree_exit: strictTreeExit,
       proxy,
       ssh_agent_socket: sshAgentSocket,
+      pq_key_exchange: pqKeyExchange,
       ...(ack ? { acknowledge_interpreters: true } : {}),
     };
     await api.putInjectionPolicy(handle, body);
@@ -422,6 +424,17 @@ export function PolicyEditor({
         />
         Agent socket: the ssh-agent socket may sign with this key for a host the allowlist admits
         and the connection config pins
+      </label>
+      <label for="policy-pq-key-exchange">
+        <input
+          id="policy-pq-key-exchange"
+          type="checkbox"
+          checked={pqKeyExchange}
+          onChange={(e) => setPqKeyExchange(e.currentTarget.checked)}
+        />
+        Post-quantum key exchange: required at every connection the vault itself opens to a target
+        for this secret, and a use that cannot have one is refused; it cannot stand beside the
+        ssh-agent socket
       </label>
       <label for="ack">
         <input

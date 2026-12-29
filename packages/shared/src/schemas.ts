@@ -1277,22 +1277,23 @@ export type RenderPolicyInput = z.input<typeof renderPolicyInputSchema>;
 
 /**
  * Per-secret injection policy as stored and loaded: every field present, no
- * defaults, no unknown keys. The vault always writes all eighteen fields, so a
+ * defaults, no unknown keys. The vault always writes all nineteen fields, so a
  * decrypted blob that fails this schema is corruption, not a policy
- * from before a field existed — no such vault opens under v1.5. The eight
+ * from before a field existed — no such vault opens under v1.5. The nine
  * exceptions are read-side and live in core: the post-baseline fields
  * `strict_tree_exit`, `proxy` and `ssh_agent_socket` are defaulted to
  * `false`, `local_dirs` (read from `sftp_local_dirs` where only that key is
  * stored) to `[]`, `ssh_bootstrap` to `null`, `render` to
- * `{ entries: [], approvals: [] }`, `kept_response_headers` to `[]` and
- * `proxy_path_prefix` to `null` by
+ * `{ entries: [], approvals: [] }`, `kept_response_headers` to `[]`,
+ * `proxy_path_prefix` to `null` and `pq_key_exchange` to `false` by
  * `loadInjectionPolicy` before this parse, because blobs written by the
  * prepared v1.5.0 tree carry the baseline ten, blobs written before
  * deployment model B's egress proxy carry eleven, blobs written before its
  * agent socket carry twelve, blobs written before the local directories
  * carry thirteen, blobs written before the bootstrap block carry fourteen,
- * blobs written before the render field carry fifteen, and blobs written
- * before the kept response headers and the path prefix carry sixteen.
+ * blobs written before the render field carry fifteen, blobs written
+ * before the kept response headers and the path prefix carry sixteen, and
+ * blobs written before the post-quantum requirement carry eighteen.
  */
 export const injectionPolicySchema = z.strictObject({
   url_allowlist: urlAllowlistSchema,
@@ -1313,6 +1314,7 @@ export const injectionPolicySchema = z.strictObject({
   render: renderPolicySchema,
   kept_response_headers: keptResponseHeadersSchema,
   proxy_path_prefix: proxyPathPrefixSchema,
+  pq_key_exchange: z.boolean(),
 });
 
 /** Per-secret injection policy input (URL + host + command + env allowlists + HTTP response mode); every field defaults, an unknown key is refused. */
@@ -1335,6 +1337,7 @@ export const injectionPolicyInputSchema = z.strictObject({
   render: renderPolicyInputSchema.optional().default(() => ({ entries: [], approvals: [] })),
   kept_response_headers: keptResponseHeadersSchema.optional().default([]),
   proxy_path_prefix: proxyPathPrefixSchema.optional().default(null),
+  pq_key_exchange: z.boolean().optional().default(false),
 });
 
 /**
@@ -1420,6 +1423,13 @@ export const injectionPolicyInputSchema = z.strictObject({
  * `proxy_path_prefix` (default `null`) is the secret's opt-in to a path
  * position in the egress proxy: what a path segment holds before
  * `harpoc:<name>` (`proxyPathPrefixSchema`); `null` opts out.
+ * `pq_key_exchange` (default `false`) is a tighten-only knob: set, every
+ * connection the vault itself opens to a target for this secret needs a
+ * post-quantum (hybrid) key exchange, and a use that cannot have one is
+ * refused (`PQ_KEY_EXCHANGE_REQUIRED`). It governs no connection a consumer
+ * opens: beside `ssh_agent_socket`, where the consumer's own `ssh` picks the
+ * exchange, it is refused by the engine (`INVALID_INPUT`, a failed
+ * `policy.grant` row), not by this schema.
  * The shape the vault stores, loads and returns: every field
  * present, no defaults — defaults apply at `injectionPolicyInputSchema`, never
  * on the stored blob.
@@ -1804,6 +1814,8 @@ export const oauthProviderConfigSchema = z
     scopes: z.array(z.string().min(1)).optional(),
     redirect_uri: z.url().optional(),
     pkce_method: z.literal("S256").optional(),
+    // Never stored with the rest: the secret's injection policy is the requirement's one home.
+    pq_key_exchange: z.boolean().optional(),
   })
   .superRefine((data, ctx) => {
     if (data.grant_type === OAuthGrantType.AUTHORIZATION_CODE && !data.auth_endpoint) {
@@ -1837,6 +1849,7 @@ export const startOAuthFlowInputSchema = z.strictObject({
   auth_endpoint: oauthEndpointUrlSchema.optional(),
   token_endpoint: oauthEndpointUrlSchema.optional(),
   device_authorization_endpoint: oauthEndpointUrlSchema.optional(),
+  pq_key_exchange: z.boolean().optional(),
 });
 
 export type StartOAuthFlowInput = z.infer<typeof startOAuthFlowInputSchema>;

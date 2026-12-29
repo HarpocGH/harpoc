@@ -79,6 +79,7 @@ const POLICY: InjectionPolicy = {
   render: { entries: [], approvals: [] },
   kept_response_headers: [],
   proxy_path_prefix: null,
+  pq_key_exchange: false,
 };
 
 function action(tool: string): McpAction {
@@ -283,6 +284,7 @@ describe("McpConnectionRegistry — connect racing a seal", () => {
         configFingerprint: "g",
         isolation: { network: false, fs: false },
         strictTreeExit: false,
+        pqKeyExchange: false,
         spawnedAt: Date.now(),
         lastUsedAt: Date.now(),
       };
@@ -316,6 +318,7 @@ describe("McpConnectionRegistry — connect racing a seal", () => {
         configFingerprint: "g",
         isolation: { network: false, fs: false },
         strictTreeExit: false,
+        pqKeyExchange: false,
         spawnedAt: Date.now(),
         lastUsedAt: Date.now(),
       }),

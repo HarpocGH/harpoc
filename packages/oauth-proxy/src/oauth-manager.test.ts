@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { createServer } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MockInstance } from "vitest";
-import { ErrorCode } from "@harpoc/shared";
-import type { CallerContext } from "@harpoc/shared";
+import { AuditEventType, ErrorCode, VaultError } from "@harpoc/shared";
+import type { CallerContext, OAuthProviderConfig } from "@harpoc/shared";
 import { VaultEngine } from "@harpoc/core";
 import { CallbackServer } from "./callback-server.js";
 import { DeviceCodeFlow } from "./flows/device-code.js";
@@ -29,6 +29,7 @@ import type { Handler } from "./__fixtures__/oauth-manager-fixtures.js";
 import {
   expectAbsent,
   expectVaultError,
+  storeDbOf,
   stubbedDerivations,
   watchUnhandled,
 } from "@harpoc/test-utils";
@@ -574,6 +575,7 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
       "mgr-access-token",
       "mgr-refresh-token",
       expect.any(Number),
+      "mark-1",
     );
   });
 
@@ -894,6 +896,281 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
     } finally {
       watched.stop();
     }
+  });
+});
+
+describe("OAuthManager — a flow restarted through another manager on the same engine", () => {
+  useRealEngine();
+  useImmediatePolls();
+
+  const NAME = "two-managers";
+
+  interface Statements {
+    prepare(sql: string): { get(...params: unknown[]): unknown };
+  }
+
+  const restartConfig = (): OAuthProviderConfig => ({
+    ...makeAuthCodeConfig(),
+    token_endpoint: `${endpoints.tokenUrl()}/restart`,
+    client_id: "restart-client",
+  });
+
+  function holdFirstExchange(): { held: () => boolean; release: () => void } {
+    let release: (() => void) | undefined;
+    tokenHandler = (req, res) => {
+      if (req.url === "/restart") {
+        jsonTextHandler(`{"access_token":"restart-access-token","expires_in":3600}`)(req, res);
+        return;
+      }
+      release = () => {
+        defaultTokenHandler(req, res);
+      };
+    };
+    deviceHandler = deviceAnswerHandler({ interval: IMMEDIATE_POLL_INTERVAL });
+    return { held: () => release !== undefined, release: () => release?.() };
+  }
+
+  async function redirect(authUrl: string): Promise<void> {
+    const { searchParams } = new URL(authUrl);
+    const callback = new URL(searchParams.get("redirect_uri") as string);
+    callback.searchParams.set("code", AUTHORIZATION_CODE);
+    callback.searchParams.set("state", searchParams.get("state") as string);
+    expect((await fetch(callback)).status).toBe(200);
+  }
+
+  it.each<{
+    grant: string;
+    start: (manager: OAuthManager) => Promise<{ completion: Promise<unknown> }>;
+    reported: number;
+  }>([
+    {
+      grant: "authorization_code",
+      start: async (manager) => {
+        const flow = await manager.startAuthorizationCodeDeferred(NAME, makeAuthCodeConfig());
+        await redirect(flow.authUrl);
+        return flow;
+      },
+      reported: 1,
+    },
+    {
+      grant: "device_code",
+      start: (manager) => manager.startDeviceCode(NAME, makeDeviceCodeConfig()),
+      reported: 1,
+    },
+    {
+      grant: "client_credentials",
+      start: async (manager) => {
+        const completion = manager.startClientCredentials(NAME, makeClientCredentialsConfig());
+        completion.catch(() => undefined);
+        return { completion };
+      },
+      reported: 0,
+    },
+  ])(
+    "two managers on one engine: the first manager's completion after the second's restart is refused ($grant)",
+    async ({ start, reported }) => {
+      const exchange = holdFirstExchange();
+      const errors: unknown[] = [];
+      const first = new OAuthManager(engine, {
+        callbackPort: 0,
+        onBackgroundFlowError: (_secretId, err) => {
+          errors.push(err);
+        },
+      });
+      const second = new OAuthManager(engine, { callbackPort: 0 });
+      const { completion } = await start(first);
+      await vi.waitFor(() => expect(exchange.held()).toBe(true));
+
+      const restart = await second.startAuthorizationCodeDeferred(NAME, restartConfig());
+      const storedFlow = (): unknown =>
+        storeDbOf<Statements>(engine)
+          .prepare(
+            `SELECT s.status, o.token_endpoint, o.access_token_encrypted, o.refresh_token_encrypted
+               FROM secrets s JOIN oauth_tokens o ON o.secret_id = s.id WHERE s.id = ?`,
+          )
+          .get(restart.secretId);
+      const callbacks = (): unknown[] =>
+        engine
+          .queryAudit({ secretId: restart.secretId, eventType: AuditEventType.OAUTH_CALLBACK })
+          .map(({ success, detail }) => ({ success, detail }));
+      exchange.release();
+
+      const err = await expectVaultError(() => completion, ErrorCode.OAUTH_FLOW_FAILED);
+      expect(err.message).toBe("OAuth flow failed: OAuth flow superseded");
+      const refused = {
+        success: false,
+        detail: { status: "pending", error: ErrorCode.OAUTH_FLOW_FAILED },
+      };
+      expect(callbacks()).toEqual([refused]);
+      expect(storedFlow()).toEqual({
+        status: "pending",
+        token_endpoint: restartConfig().token_endpoint,
+        access_token_encrypted: null,
+        refresh_token_encrypted: null,
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(errors).toHaveLength(reported);
+
+      await redirect(restart.authUrl);
+      await restart.completion;
+      expect(storedFlow()).toMatchObject({
+        status: "active",
+        token_endpoint: restartConfig().token_endpoint,
+      });
+      expect(await engine["getOAuthAccessToken"](restart.secretId)).toBe("restart-access-token");
+      expect(callbacks()).toEqual([expect.objectContaining({ success: true }), refused]);
+    },
+  );
+});
+
+/** The endpoints are plain `http:`, so a POST under the requirement is refused before a dial. */
+describe("OAuthManager — a flow runs under the requirement that the engine answers to its start", () => {
+  const REFUSAL = VaultError.pqKeyExchangeRequired("context").message;
+  let posts: number;
+
+  beforeEach(() => {
+    posts = 0;
+    tokenHandler = (req, res) => {
+      posts += 1;
+      defaultTokenHandler(req, res);
+    };
+    deviceHandler = (req, res) => {
+      posts += 1;
+      deviceAnswerHandler()(req, res);
+    };
+  });
+
+  const STARTS: {
+    post: string;
+    start: (manager: OAuthManager, asks?: Partial<OAuthProviderConfig>) => Promise<unknown>;
+  }[] = [
+    {
+      post: "the client-credentials exchange",
+      start: (manager, asks) =>
+        manager.startClientCredentials("gh", { ...makeClientCredentialsConfig(), ...asks }),
+    },
+    {
+      post: "the device authorization",
+      start: (manager, asks) =>
+        manager.startDeviceCode("gh", { ...makeDeviceCodeConfig(), ...asks }),
+    },
+    {
+      post: "a device poll",
+      start: async (manager, asks) => {
+        const started = vi.spyOn(DeviceCodeFlow.prototype, "startFlow").mockResolvedValueOnce({
+          device_code: "dc-1",
+          user_code: "USER-1",
+          verification_uri: "https://example.com/device",
+          interval: IMMEDIATE_POLL_INTERVAL,
+          expires_in: 600,
+        });
+        const polls = immediatePolls();
+        try {
+          await (
+            await manager.startDeviceCode("gh", { ...makeDeviceCodeConfig(), ...asks })
+          ).completion;
+        } finally {
+          polls.mockRestore();
+          started.mockRestore();
+        }
+      },
+    },
+    {
+      post: "the code exchange",
+      start: async (manager, asks) => {
+        const { authUrl, completion } = await manager.startAuthorizationCodeDeferred("gh", {
+          ...makeAuthCodeConfig(),
+          ...asks,
+        });
+        const params = new URL(authUrl).searchParams;
+        const redirectUri = params.get("redirect_uri") as string;
+        await fetch(
+          `${redirectUri}?code=${AUTHORIZATION_CODE}&state=${params.get("state") as string}`,
+        );
+        await completion;
+      },
+    },
+  ];
+
+  it.each(STARTS)(
+    "$post requires the exchange where the answer does and the configuration does not ask it",
+    async ({ start }) => {
+      const fake = makeFakeEngine({ pqKeyExchange: true });
+
+      const refusal = await expectVaultError(
+        () => start(fakeEngineManager(fake, { callbackPort: 0 })),
+        ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+      );
+
+      expect(refusal.message).toBe(REFUSAL);
+      expect(posts).toBe(0);
+      expect(fake.createOAuthSecret).toHaveBeenCalledTimes(1);
+      expect(fake.completeOAuthFlow).toHaveBeenCalledTimes(0);
+    },
+  );
+
+  it.each(
+    STARTS.flatMap((entry) =>
+      [
+        { what: "true", asked: true },
+        { what: "a truthy value of an untyped caller", asked: 1 as unknown as boolean },
+      ].map((asks) => ({ ...entry, ...asks })),
+    ),
+  )(
+    "$post requires the exchange where the start asks it ($what) and the answer lacks the member",
+    async ({ start, asked }) => {
+      const fake = makeFakeEngine();
+      fake.createOAuthSecret.mockResolvedValue({
+        handle: "secret://gh",
+        secretId: "sid-1",
+        flowMark: "mark-1",
+      });
+
+      await expectVaultError(
+        () => start(fakeEngineManager(fake, { callbackPort: 0 }), { pq_key_exchange: asked }),
+        ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+      );
+
+      expect(posts).toBe(0);
+      expect(fake.completeOAuthFlow).toHaveBeenCalledTimes(0);
+    },
+  );
+
+  it.each(STARTS)(
+    "$post is sent where the answer is without the requirement",
+    async ({ start }) => {
+      const fake = makeFakeEngine();
+      const manager = fakeEngineManager(fake, { callbackPort: 0 });
+
+      await start(manager);
+      manager.cancelPendingFlows();
+
+      expect(posts).toBeGreaterThan(0);
+    },
+  );
+
+  describe("against a real engine", () => {
+    useRealEngine();
+
+    it("a start that asks it writes it into the secret's policy, and a restart that does not ask it is still held to it", async () => {
+      const manager = new OAuthManager(engine);
+      const required = async (config: OAuthProviderConfig): Promise<void> => {
+        await expectVaultError(
+          () => manager.startClientCredentials("gh", config),
+          ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+        );
+        expect((await engine.getInjectionPolicy("secret://gh")).pq_key_exchange).toBe(true);
+      };
+
+      await required({ ...makeClientCredentialsConfig(), pq_key_exchange: true });
+      await required(makeClientCredentialsConfig());
+
+      expect(posts).toBe(0);
+      expect((await engine.getSecretInfo("secret://gh")).status).toBe("pending");
+      await engine.setInjectionPolicy("secret://gh", {});
+      await manager.startClientCredentials("gh", makeClientCredentialsConfig());
+      expect(posts).toBe(1);
+    });
   });
 });
 

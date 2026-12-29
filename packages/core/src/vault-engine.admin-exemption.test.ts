@@ -140,7 +140,13 @@ describe("admin-user exemption", () => {
 
   it("the expiring-OAuth projection keeps a gated secret for the exempt caller only", async () => {
     const oauth = await engine.createOAuthSecret("gated-oauth", oauthConfig());
-    await engine.completeOAuthFlow(oauth.secretId, "at-1", "rt-1", Date.now() + 30 * 60_000);
+    await engine.completeOAuthFlow(
+      oauth.secretId,
+      "at-1",
+      "rt-1",
+      Date.now() + 30 * 60_000,
+      oauth.flowMark,
+    );
     engine.setAgentPermissions("cell-agent", oauth.secretId, ["read"], undefined, "test");
 
     const exempt = callerFor("web-ui", ["admin"], "user");

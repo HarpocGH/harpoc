@@ -861,6 +861,24 @@ describe("blind tunnels — the steps after the spec's match: the cap, the bucke
     },
   );
 
+  it.each([["yes"], ["REQUIRE"], [""], [true], [false], [null]])(
+    "createEgressProxy refuses a pq that is not require, %j: INVALID_INPUT",
+    async (pq) => {
+      const error = await expectVaultError(
+        () =>
+          createEgressProxy({
+            engine: engineDouble().engine,
+            passConnect: [{ ...spec([[NAME, 443]]), pq: pq as "require" }],
+          }),
+        ErrorCode.INVALID_INPUT,
+      );
+
+      expect(error.message).toBe(
+        `Egress proxy: the blind-tunnel spec of agent "${AGENT}" has a pq that is not "require"`,
+      );
+    },
+  );
+
   it("createEgressProxy refuses two specs that name one agent, the second with hosts and limits of its own: INVALID_INPUT", async () => {
     const error = await expectVaultError(
       () =>

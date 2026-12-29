@@ -9,6 +9,8 @@ export const MIN_PORT = 1;
 export const MAX_PORT = 65_535;
 export const MIN_RENEW_BEFORE_DAYS = 1;
 export const MAX_RENEW_BEFORE_DAYS = 365;
+export const RENEW_BEFORE_DAYS_DESCRIPTION =
+  "Renewal window in days; at most a third of the certificate's lifetime counts, half if it lives under ten days";
 export const DEFAULT_PROXY_PORT = 3128;
 
 /**

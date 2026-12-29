@@ -9,7 +9,7 @@ import { SECRET_VALUE, TOKENS, engineDouble } from "./__fixtures__/engine-double
 import type { EngineDouble } from "./__fixtures__/engine-double.js";
 import { UNDICI_TICK_MS, proxyStream } from "./__fixtures__/proxy-client.js";
 import type { ProxyStreamReply } from "./__fixtures__/proxy-client.js";
-import { holdResponse, startUpstream } from "./__fixtures__/upstream-server.js";
+import { UPSTREAM_TLS, holdResponse, startUpstream } from "./__fixtures__/upstream-server.js";
 import type { HeldResponse, UpstreamFixture } from "./__fixtures__/upstream-server.js";
 
 const IDLE_LIMIT_MS = 1_500;
@@ -128,7 +128,9 @@ describe("a text/event-stream response through a brokered request", () => {
     expect(reply.events).toEqual(EVENTS);
     expect(reply.body).toBe(EVENTS.join(""));
     expect(reply.complete).toBe(true);
-    expect(double.leases[0]?.complete.mock.calls).toEqual([[{ status: 200, sanitized: false }]]);
+    expect(double.leases[0]?.complete.mock.calls).toEqual([
+      [{ status: 200, sanitized: false, tls: UPSTREAM_TLS }],
+    ]);
     expect(reported).toEqual([]);
   });
 
@@ -143,7 +145,9 @@ describe("a text/event-stream response through a brokered request", () => {
     expect(reply.events).toEqual([REDACTED_ECHO]);
     expect(reply.body).toBe(REDACTED_ECHO);
     expect(reply.complete).toBe(true);
-    expect(double.leases[0]?.complete.mock.calls).toEqual([[{ status: 200, sanitized: true }]]);
+    expect(double.leases[0]?.complete.mock.calls).toEqual([
+      [{ status: 200, sanitized: true, tls: UPSTREAM_TLS }],
+    ]);
     expect(reported).toEqual([]);
   });
 
@@ -167,7 +171,9 @@ describe("a text/event-stream response through a brokered request", () => {
     expect(reply.events).toEqual([EVENTS[0], REDACTED_ECHO]);
     expect(reply.body).toBe(`${EVENTS[0]}${REDACTED_ECHO}`);
     expect(reply.complete).toBe(true);
-    expect(double.leases[0]?.complete.mock.calls).toEqual([[{ status: 200, sanitized: true }]]);
+    expect(double.leases[0]?.complete.mock.calls).toEqual([
+      [{ status: 200, sanitized: true, tls: UPSTREAM_TLS }],
+    ]);
     expect(reported).toEqual([]);
   });
 });
@@ -189,7 +195,9 @@ describe("the idle limit on a brokered event stream (bodyIdleTimeoutMs: 1_500)",
     expect(reply.events).toEqual([EVENTS[0], EVENTS[1]]);
     expect(reply.complete).toBe(true);
     expect(reply.elapsedMs).toBeGreaterThanOrEqual(SHORT_SILENCE_MS);
-    expect(double.leases[0]?.complete.mock.calls).toEqual([[{ status: 200, sanitized: false }]]);
+    expect(double.leases[0]?.complete.mock.calls).toEqual([
+      [{ status: 200, sanitized: false, tls: UPSTREAM_TLS }],
+    ]);
     expect(reported).toEqual([]);
   });
 
@@ -205,7 +213,9 @@ describe("the idle limit on a brokered event stream (bodyIdleTimeoutMs: 1_500)",
     expect(reply.events).toEqual(EVENTS.slice(0, 5));
     expect(reply.complete).toBe(true);
     expect(reply.elapsedMs).toBeGreaterThanOrEqual(IDLE_LIMIT_MS + UNDICI_TICK_MS);
-    expect(double.leases[0]?.complete.mock.calls).toEqual([[{ status: 200, sanitized: false }]]);
+    expect(double.leases[0]?.complete.mock.calls).toEqual([
+      [{ status: 200, sanitized: false, tls: UPSTREAM_TLS }],
+    ]);
     expect(reported).toEqual([]);
   });
 
@@ -227,7 +237,14 @@ describe("the idle limit on a brokered event stream (bodyIdleTimeoutMs: 1_500)",
       UNDICI_TICK_MS * (Math.ceil(IDLE_LIMIT_MS / UNDICI_TICK_MS) - 1),
     );
     expect(double.leases[0]?.complete.mock.calls).toEqual([
-      [{ status: 200, error: ErrorCode.PROXY_UPSTREAM_FAILED, sanitized: false }],
+      [
+        {
+          status: 200,
+          error: ErrorCode.PROXY_UPSTREAM_FAILED,
+          sanitized: false,
+          tls: UPSTREAM_TLS,
+        },
+      ],
     ]);
     expect(reported.map(([err, status]) => [err.code, err.message, status])).toEqual([
       [

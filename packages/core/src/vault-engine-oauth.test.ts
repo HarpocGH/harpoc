@@ -1,10 +1,23 @@
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
-import { mkdirSync, rmSync } from "node:fs";
+import { createServer as createHttpsServer } from "node:https";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   AAD_OAUTH_ACCESS_TOKEN,
   AAD_OAUTH_CLIENT_ID,
@@ -13,15 +26,22 @@ import {
   AuditEventType,
   ErrorCode,
   PrincipalType,
+  VaultError,
   proxySocketCaller,
 } from "@harpoc/shared";
-import type { CallerContext, OAuthProviderConfig, Permission } from "@harpoc/shared";
+import type {
+  CallerContext,
+  InjectionPolicy,
+  OAuthProviderConfig,
+  Permission,
+} from "@harpoc/shared";
 import {
   allZero,
   copiesOf,
   dropOAuthAuthMethodConstraint,
   expectAbsent,
   expectVaultError,
+  pqPeerOptions,
   sqliteErrorCode,
 } from "@harpoc/test-utils";
 import { VaultEngine } from "./vault-engine.js";
@@ -33,8 +53,12 @@ import {
   dateMillisRefusal,
   registerAgents,
   registryOf,
+  storeInjectionPolicyBlob,
+  storeOf,
+  useOutcomes,
 } from "./__fixtures__/engine-seams.js";
-import { internals, quiet } from "./__fixtures__/render-suite.js";
+import { deferred, internals, quiet } from "./__fixtures__/render-suite.js";
+import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 
 const BEARER_ACCESS_TOKEN = "bearer-token-value";
 const REFRESHED_ACCESS_TOKEN = "refreshed-access-token";
@@ -262,15 +286,30 @@ describe("createOAuthSecret", () => {
   it("the resumed flow completes against the reused secretId", async () => {
     await engine.createOAuthSecret("resume-complete", defaultProviderConfig());
     const second = await engine.createOAuthSecret("resume-complete", defaultProviderConfig());
-    await engine.completeOAuthFlow(second.secretId, "resumed-access-token");
+    await engine.completeOAuthFlow(
+      second.secretId,
+      "resumed-access-token",
+      undefined,
+      undefined,
+      second.flowMark,
+    );
 
     const info = await engine.getSecretInfo("secret://resume-complete");
     expect(info.status).toBe("active");
   });
 
   it("completeOAuthFlow stores and audits before its first yield — the supersede guard's invariant", async () => {
-    const { secretId } = await engine.createOAuthSecret("sync-complete", defaultProviderConfig());
-    const completion = engine.completeOAuthFlow(secretId, "access-tok");
+    const { secretId, flowMark } = await engine.createOAuthSecret(
+      "sync-complete",
+      defaultProviderConfig(),
+    );
+    const completion = engine.completeOAuthFlow(
+      secretId,
+      "access-tok",
+      undefined,
+      undefined,
+      flowMark,
+    );
     expect(
       engine
         .queryAudit({ eventType: AuditEventType.OAUTH_CALLBACK })
@@ -280,8 +319,11 @@ describe("createOAuthSecret", () => {
   });
 
   it("an ACTIVE OAuth secret of the same name still collides (negative control)", async () => {
-    const { secretId } = await engine.createOAuthSecret("active-col", defaultProviderConfig());
-    await engine.completeOAuthFlow(secretId, "access-tok");
+    const { secretId, flowMark } = await engine.createOAuthSecret(
+      "active-col",
+      defaultProviderConfig(),
+    );
+    await engine.completeOAuthFlow(secretId, "access-tok", undefined, undefined, flowMark);
 
     await expect(
       engine.createOAuthSecret("active-col", defaultProviderConfig()),
@@ -323,6 +365,405 @@ describe("createOAuthSecret", () => {
     await expect(
       engine.createOAuthSecret("api-col", defaultProviderConfig()),
     ).rejects.toMatchObject({ code: ErrorCode.DUPLICATE_SECRET });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// createOAuthSecret — the requirement of a post-quantum key exchange
+// ---------------------------------------------------------------------------
+
+describe("createOAuthSecret — pq_key_exchange is written into the secret's policy", () => {
+  const NAME = "asks";
+  const HANDLE = "secret://asks";
+  const REQUIRED_ALONE: InjectionPolicy = {
+    url_allowlist: [],
+    command_allowlist: [],
+    env_allowlist: [],
+    host_allowlist: [],
+    response_mode: "filtered",
+    response_header_allowlist: [],
+    network_isolation: false,
+    fs_isolation: false,
+    smtp_recipient_allowlist: [],
+    imap_read_only: false,
+    strict_tree_exit: false,
+    proxy: false,
+    ssh_agent_socket: false,
+    local_dirs: [],
+    ssh_bootstrap: null,
+    render: { entries: [], approvals: [] },
+    kept_response_headers: [],
+    proxy_path_prefix: null,
+    pq_key_exchange: true,
+  };
+  const STORED: InjectionPolicy = {
+    ...REQUIRED_ALONE,
+    url_allowlist: ["https://api.example.test/*"],
+    host_allowlist: ["api.example.test:443"],
+    response_mode: "status_only",
+    response_header_allowlist: ["x-request-id"],
+    network_isolation: true,
+    proxy: true,
+    kept_response_headers: ["x-session"],
+    pq_key_exchange: false,
+  };
+  const caller: CallerContext = {
+    principal_type: PrincipalType.AGENT,
+    principal_id: "tok-sub",
+    interface: "rest",
+  };
+
+  beforeEach(async () => {
+    await engine.initVault("password");
+  });
+
+  const asking = (overrides?: Partial<OAuthProviderConfig>): OAuthProviderConfig =>
+    defaultProviderConfig({ pq_key_exchange: true, ...overrides });
+
+  const NO_WRITES: readonly string[] = [
+    AuditEventType.VAULT_UNLOCK,
+    AuditEventType.VAULT_READ,
+    AuditEventType.SECRET_READ,
+  ];
+
+  /** Every row of a write, a refused one's included, oldest first. */
+  function rows() {
+    return engine
+      .queryAudit()
+      .filter(({ event_type }) => !NO_WRITES.includes(event_type))
+      .reverse()
+      .map(({ event_type, success, secret_id }) => ({ event_type, success, secret_id }));
+  }
+
+  function grants() {
+    return engine.queryAudit({ eventType: AuditEventType.POLICY_GRANT });
+  }
+
+  function policyRow(secretId: string) {
+    return storeOf(engine).getInjectionPolicy(secretId);
+  }
+
+  function storedCounts() {
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      return db
+        .prepare(
+          "SELECT (SELECT count(*) FROM secrets) AS secrets, (SELECT count(*) FROM oauth_tokens) AS flows, (SELECT count(*) FROM injection_policies) AS policies",
+        )
+        .get();
+    } finally {
+      db.close();
+    }
+  }
+
+  /** The `nth` audit row of what follows is not written, every other one is. */
+  function failAuditInsert(nth: number): void {
+    const store = storeOf(engine);
+    const insert = store.insertAuditEvent.bind(store);
+    let seen = 0;
+    const spy = vi.spyOn(store, "insertAuditEvent").mockImplementation((event, rowHmac) => {
+      seen += 1;
+      if (seen === nth) throw new Error("audit unavailable");
+      return insert(event, rowHmac);
+    });
+    onTestFinished(() => spy.mockRestore());
+  }
+
+  it("the field is written with the secret: the empty policy with pq_key_exchange, one policy.grant row beside oauth.authorize, both under the caller", async () => {
+    const created = await engine.createOAuthSecret(NAME, asking(), undefined, caller);
+
+    expect(created).toStrictEqual({
+      handle: HANDLE,
+      secretId: expect.any(String),
+      flowMark: expect.any(String),
+      pqKeyExchange: true,
+    });
+    const { secretId } = created;
+    expect(rows()).toStrictEqual([
+      { event_type: AuditEventType.OAUTH_AUTHORIZE, success: true, secret_id: secretId },
+      { event_type: AuditEventType.POLICY_GRANT, success: true, secret_id: secretId },
+    ]);
+    const [grant] = grants();
+    expect([grant?.principal_type, grant?.principal_id]).toEqual([PrincipalType.AGENT, "tok-sub"]);
+    expect(grant?.detail).toStrictEqual({
+      policy: "injection",
+      url_count: 0,
+      command_count: 0,
+      env_count: 0,
+      host_count: 0,
+      response_mode: "filtered",
+      response_header_count: 0,
+      network_isolation: false,
+      fs_isolation: false,
+      recipient_count: 0,
+      imap_read_only: false,
+      strict_tree_exit: false,
+      proxy: false,
+      ssh_agent_socket: false,
+      local_dir_count: 0,
+      ssh_bootstrap: null,
+      render: { entries: [], approvals: [] },
+      kept_response_header_count: 0,
+      proxy_path_prefix: null,
+      pq_key_exchange: true,
+      interface: "rest",
+    });
+    expect(await engine.getInjectionPolicy(HANDLE)).toStrictEqual(REQUIRED_ALONE);
+    expect(engine.verifyAuditChain().valid).toBe(true);
+  });
+
+  it.each([
+    { row: "oauth.authorize", nth: 1 },
+    { row: "policy.grant", nth: 2 },
+  ])(
+    "a failed $row row write leaves no secret, no flow and no policy, one failed oauth.authorize row",
+    async ({ nth }) => {
+      failAuditInsert(nth);
+
+      await expectUnwritten(() => engine.createOAuthSecret(NAME, asking()));
+
+      expect(storedCounts()).toEqual({ secrets: 0, flows: 0, policies: 0 });
+      expect(rows()).toStrictEqual([
+        { event_type: AuditEventType.OAUTH_AUTHORIZE, success: false, secret_id: null },
+      ]);
+    },
+  );
+
+  it.each([{ asks: undefined }, { asks: false }])(
+    "a start whose configuration has pq_key_exchange $asks writes no policy and answers false",
+    async ({ asks }) => {
+      const { secretId, pqKeyExchange } = await engine.createOAuthSecret(
+        NAME,
+        asking({ pq_key_exchange: asks }),
+      );
+
+      expect(pqKeyExchange).toBe(false);
+      expect(policyRow(secretId)).toBeUndefined();
+      expect(rows()).toStrictEqual([
+        { event_type: AuditEventType.OAUTH_AUTHORIZE, success: true, secret_id: secretId },
+      ]);
+    },
+  );
+
+  it("the first refresh of a secret so created requires the exchange", async () => {
+    const { secretId, flowMark } = await engine.createOAuthSecret(NAME, asking());
+    await engine.completeOAuthFlow(
+      secretId,
+      EXPIRED_ACCESS_TOKEN,
+      EXPIRED_REFRESH_TOKEN,
+      Date.now() - 1000,
+      flowMark,
+    );
+
+    await expectVaultError(
+      () => engine.refreshOAuthToken(secretId),
+      ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+    );
+
+    expect(vi.mocked(pinnedPost)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(pinnedPost).mock.calls[0]?.[3]).toMatchObject({ pqKeyExchange: true });
+  });
+
+  describe("a restart of a PENDING flow", () => {
+    let secretId: string;
+
+    beforeEach(async () => {
+      ({ secretId } = await engine.createOAuthSecret(NAME, defaultProviderConfig()));
+    });
+
+    function provider(): string {
+      return engine.getOAuthTokenStatus(secretId).provider;
+    }
+
+    it.each([{ asks: undefined }, { asks: false }])(
+      "without the option ($asks) keeps a stored requirement and answers pqKeyExchange: true",
+      async ({ asks }) => {
+        await engine.setInjectionPolicy(HANDLE, { ...STORED, pq_key_exchange: true });
+        const before = policyRow(secretId);
+
+        const restarted = await engine.createOAuthSecret(NAME, asking({ pq_key_exchange: asks }));
+
+        expect([restarted.secretId, restarted.pqKeyExchange]).toEqual([secretId, true]);
+        expect(policyRow(secretId)).toStrictEqual(before);
+        expect(grants()).toHaveLength(1);
+        expect(await engine.getInjectionPolicy(HANDLE)).toStrictEqual({
+          ...STORED,
+          pq_key_exchange: true,
+        });
+      },
+    );
+
+    it("without the option answers false where the stored policy does not hold it", async () => {
+      await engine.setInjectionPolicy(HANDLE, STORED);
+
+      const restarted = await engine.createOAuthSecret(NAME, defaultProviderConfig());
+
+      expect(restarted.pqKeyExchange).toBe(false);
+      expect(await engine.getInjectionPolicy(HANDLE)).toStrictEqual(STORED);
+    });
+
+    it("with it sets the field in the stored policy and changes nothing else, one policy.grant row beside its oauth.authorize", async () => {
+      await engine.setInjectionPolicy(HANDLE, STORED);
+      const begun = rows().length;
+
+      const restarted = await engine.createOAuthSecret(NAME, asking());
+
+      expect([restarted.secretId, restarted.pqKeyExchange]).toEqual([secretId, true]);
+      expect(rows().slice(begun)).toStrictEqual([
+        { event_type: AuditEventType.OAUTH_AUTHORIZE, success: true, secret_id: secretId },
+        { event_type: AuditEventType.POLICY_GRANT, success: true, secret_id: secretId },
+      ]);
+      expect(grants()[0]?.detail).toMatchObject({
+        url_count: 1,
+        network_isolation: true,
+        proxy: true,
+        pq_key_exchange: true,
+      });
+      expect(await engine.getInjectionPolicy(HANDLE)).toStrictEqual({
+        ...STORED,
+        pq_key_exchange: true,
+      });
+    });
+
+    it("with it on a policy that holds the field writes no policy", async () => {
+      await engine.setInjectionPolicy(HANDLE, { ...STORED, pq_key_exchange: true });
+      const before = policyRow(secretId);
+
+      const restarted = await engine.createOAuthSecret(NAME, asking());
+
+      expect(restarted.pqKeyExchange).toBe(true);
+      expect(policyRow(secretId)).toStrictEqual(before);
+      expect(grants()).toHaveLength(1);
+    });
+
+    it("with it merges into the policy as its own transaction finds it", async () => {
+      await engine.setInjectionPolicy(HANDLE, { ...STORED, network_isolation: false });
+      const store = storeOf(engine);
+      const transaction = store.transaction.bind(store);
+      const spy = vi
+        .spyOn(store, "transaction")
+        .mockImplementationOnce(transaction)
+        .mockImplementationOnce((run) => {
+          storeInjectionPolicyBlob(engine, secretId, STORED);
+          return transaction(run);
+        });
+      onTestFinished(() => spy.mockRestore());
+
+      await engine.createOAuthSecret(NAME, asking());
+
+      expect(await engine.getInjectionPolicy(HANDLE)).toStrictEqual({
+        ...STORED,
+        pq_key_exchange: true,
+      });
+    });
+
+    it.each([
+      { row: "oauth.authorize", nth: 1 },
+      { row: "policy.grant", nth: 2 },
+    ])(
+      "with it, where the $row row is not written, leaves the policy and the flow as they were",
+      async ({ nth }) => {
+        await engine.setInjectionPolicy(HANDLE, STORED);
+        const before = policyRow(secretId);
+        failAuditInsert(nth);
+
+        await expectUnwritten(() => engine.createOAuthSecret(NAME, asking({ provider: "google" })));
+
+        expect(policyRow(secretId)).toStrictEqual(before);
+        expect(provider()).toBe("github");
+        expect(rows().at(-1)).toStrictEqual({
+          event_type: AuditEventType.OAUTH_AUTHORIZE,
+          success: false,
+          secret_id: secretId,
+        });
+      },
+    );
+
+    it("with it beside a stored ssh_agent_socket is refused as the policy's setter refuses the pair, nothing changed", async () => {
+      await engine.setInjectionPolicy(HANDLE, { ssh_agent_socket: true });
+      const before = policyRow(secretId);
+
+      const refusal = await expectVaultError(
+        () => engine.createOAuthSecret(NAME, asking({ provider: "google" })),
+        ErrorCode.INVALID_INPUT,
+      );
+
+      expect(refusal.message).toBe("pq_key_exchange cannot stand beside ssh_agent_socket");
+      expect(policyRow(secretId)).toStrictEqual(before);
+      expect(provider()).toBe("github");
+      const [denied] = engine.queryAudit({ eventType: AuditEventType.OAUTH_AUTHORIZE });
+      expect([denied?.success, denied?.secret_id, denied?.detail]).toStrictEqual([
+        false,
+        secretId,
+        {
+          name: NAME,
+          provider: "google",
+          grant_type: "authorization_code",
+          error: ErrorCode.INVALID_INPUT,
+        },
+      ]);
+    });
+
+    it("over a stored policy that does not load is refused, asked or not, the flow as it was", async () => {
+      storeInjectionPolicyBlob(engine, secretId, {}, { raw: "{" });
+
+      for (const asks of [undefined, true]) {
+        await expectVaultError(
+          () =>
+            engine.createOAuthSecret(NAME, asking({ provider: "google", pq_key_exchange: asks })),
+          ErrorCode.VAULT_CORRUPTED,
+        );
+      }
+
+      expect(provider()).toBe("github");
+      expect(
+        engine
+          .queryAudit({ eventType: AuditEventType.OAUTH_AUTHORIZE })
+          .map(({ success, detail }) => [success, detail?.error]),
+      ).toEqual([
+        [false, ErrorCode.VAULT_CORRUPTED],
+        [false, ErrorCode.VAULT_CORRUPTED],
+        [true, undefined],
+      ]);
+    });
+
+    it("that a caller without rotate asks for writes nothing into the policy", async () => {
+      await engine.setInjectionPolicy(HANDLE, STORED);
+      const before = policyRow(secretId);
+      registerAgents(engine, "tok-sub");
+
+      await expectVaultError(
+        () => engine.createOAuthSecret(NAME, asking(), undefined, caller),
+        ErrorCode.DUPLICATE_SECRET,
+      );
+
+      expect(policyRow(secretId)).toStrictEqual(before);
+      expect(grants()).toHaveLength(1);
+    });
+
+    it("that a caller with rotate alone asks for sets the field, and names him on the policy.grant row", async () => {
+      registerAgents(engine, "tok-sub");
+      engine.grantPolicy(
+        {
+          secretId,
+          principalType: PrincipalType.AGENT,
+          principalId: "tok-sub",
+          permissions: ["rotate"],
+        },
+        "test-setup",
+      );
+
+      const restarted = await engine.createOAuthSecret(NAME, asking(), undefined, caller);
+
+      expect(restarted.pqKeyExchange).toBe(true);
+      const [grant] = grants();
+      expect([grant?.principal_id, grant?.detail?.interface, grant?.secret_id]).toEqual([
+        "tok-sub",
+        "rest",
+        secretId,
+      ]);
+      expect(await engine.getInjectionPolicy(HANDLE)).toStrictEqual(REQUIRED_ALONE);
+    });
   });
 });
 
@@ -396,8 +837,11 @@ describe("createOAuthSecret — caller attribution", () => {
   });
 
   it("audits the refusal under the caller when the name collides with an ACTIVE secret", async () => {
-    const { secretId } = await engine.createOAuthSecret("denied-col", defaultProviderConfig());
-    await engine.completeOAuthFlow(secretId, "access-tok");
+    const { secretId, flowMark } = await engine.createOAuthSecret(
+      "denied-col",
+      defaultProviderConfig(),
+    );
+    await engine.completeOAuthFlow(secretId, "access-tok", undefined, undefined, flowMark);
 
     await expect(
       engine.createOAuthSecret("denied-col", defaultProviderConfig(), undefined, caller),
@@ -430,16 +874,24 @@ describe("createOAuthSecret — caller attribution", () => {
 
 describe("completeOAuthFlow", () => {
   let secretId: string;
+  let flowMark: string;
 
   beforeEach(async () => {
     await engine.initVault("password");
     const result = await engine.createOAuthSecret("flow-test", defaultProviderConfig());
     secretId = result.secretId;
+    flowMark = result.flowMark;
   });
 
   it("transitions secret to ACTIVE and stores encrypted tokens", async () => {
     const expiresAt = Date.now() + 3600_000;
-    await engine.completeOAuthFlow(secretId, "access-tok-123", "refresh-tok-456", expiresAt);
+    await engine.completeOAuthFlow(
+      secretId,
+      "access-tok-123",
+      "refresh-tok-456",
+      expiresAt,
+      flowMark,
+    );
 
     const info = await engine.getSecretInfo("secret://flow-test");
     expect(info.status).toBe("active");
@@ -455,7 +907,7 @@ describe("completeOAuthFlow", () => {
   });
 
   it("works without refresh token", async () => {
-    await engine.completeOAuthFlow(secretId, "access-only");
+    await engine.completeOAuthFlow(secretId, "access-only", undefined, undefined, flowMark);
 
     const token = await engine["getOAuthAccessToken"](secretId);
     expect(token).toBe("access-only");
@@ -467,7 +919,9 @@ describe("completeOAuthFlow", () => {
   });
 
   it("rejects non-existent secrets", async () => {
-    await expect(engine.completeOAuthFlow("non-existent-id", "token")).rejects.toMatchObject({
+    await expect(
+      engine.completeOAuthFlow("non-existent-id", "token", undefined, undefined, flowMark),
+    ).rejects.toMatchObject({
       code: ErrorCode.SECRET_NOT_FOUND,
     });
   });
@@ -480,13 +934,15 @@ describe("completeOAuthFlow", () => {
     });
     const apiKeyId = await engine.resolveSecretId("secret://api-key");
 
-    await expect(engine.completeOAuthFlow(apiKeyId, "token")).rejects.toMatchObject({
+    await expect(
+      engine.completeOAuthFlow(apiKeyId, "token", undefined, undefined, flowMark),
+    ).rejects.toMatchObject({
       code: ErrorCode.OAUTH_NOT_CONFIGURED,
     });
   });
 
   it("logs OAUTH_CALLBACK audit event", async () => {
-    await engine.completeOAuthFlow(secretId, "tok", "refresh");
+    await engine.completeOAuthFlow(secretId, "tok", "refresh", undefined, flowMark);
 
     const events = engine.queryAudit({ eventType: AuditEventType.OAUTH_CALLBACK });
     expect(events.length).toBe(1);
@@ -498,7 +954,13 @@ describe("completeOAuthFlow", () => {
     async (_kind, expiresAt) => {
       const err = await expectVaultError(
         () =>
-          engine.completeOAuthFlow(secretId, BEARER_ACCESS_TOKEN, undefined, expiresAt as number),
+          engine.completeOAuthFlow(
+            secretId,
+            BEARER_ACCESS_TOKEN,
+            undefined,
+            expiresAt as number,
+            flowMark,
+          ),
         ErrorCode.INVALID_INPUT,
       );
       expect(err.message).toBe(dateMillisRefusal("expiresAt"));
@@ -519,15 +981,23 @@ describe("completeOAuthFlow", () => {
 
 describe("refreshOAuthToken", () => {
   let secretId: string;
+  let flowMark: string;
 
   beforeEach(async () => {
     await engine.initVault("password");
     const result = await engine.createOAuthSecret("refresh-test", defaultProviderConfig());
     secretId = result.secretId;
+    flowMark = result.flowMark;
   });
 
   it("refreshes token via token endpoint", async () => {
-    await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", Date.now() - 1000);
+    await engine.completeOAuthFlow(
+      secretId,
+      "old-access",
+      "old-refresh",
+      Date.now() - 1000,
+      flowMark,
+    );
 
     const newExpiry = await engine.refreshOAuthToken(secretId);
     expect(newExpiry).toBeGreaterThan(Date.now());
@@ -537,7 +1007,13 @@ describe("refreshOAuthToken", () => {
   });
 
   it("stores new refresh token if returned by endpoint", async () => {
-    await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", Date.now() - 1000);
+    await engine.completeOAuthFlow(
+      secretId,
+      "old-access",
+      "old-refresh",
+      Date.now() - 1000,
+      flowMark,
+    );
     await engine.refreshOAuthToken(secretId);
 
     const status = engine.getOAuthTokenStatus(secretId);
@@ -545,7 +1021,7 @@ describe("refreshOAuthToken", () => {
   });
 
   it("rejects when no refresh token is available", async () => {
-    await engine.completeOAuthFlow(secretId, "access-only");
+    await engine.completeOAuthFlow(secretId, "access-only", undefined, undefined, flowMark);
 
     await expect(engine.refreshOAuthToken(secretId)).rejects.toMatchObject({
       code: ErrorCode.OAUTH_REFRESH_FAILED,
@@ -558,7 +1034,13 @@ describe("refreshOAuthToken", () => {
       res.end(JSON.stringify({ error: "invalid_grant" }));
     };
 
-    await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", Date.now() - 1000);
+    await engine.completeOAuthFlow(
+      secretId,
+      "old-access",
+      "old-refresh",
+      Date.now() - 1000,
+      flowMark,
+    );
 
     await expect(engine.refreshOAuthToken(secretId)).rejects.toMatchObject({
       code: ErrorCode.OAUTH_REFRESH_FAILED,
@@ -566,7 +1048,13 @@ describe("refreshOAuthToken", () => {
   });
 
   it("logs OAUTH_REFRESH audit event", async () => {
-    await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", Date.now() - 1000);
+    await engine.completeOAuthFlow(
+      secretId,
+      "old-access",
+      "old-refresh",
+      Date.now() - 1000,
+      flowMark,
+    );
     await engine.refreshOAuthToken(secretId);
 
     const events = engine.queryAudit({ eventType: AuditEventType.OAUTH_REFRESH });
@@ -580,7 +1068,13 @@ describe("refreshOAuthToken", () => {
       res.end(JSON.stringify({ error: "invalid_grant" }));
     };
 
-    await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", Date.now() - 1000);
+    await engine.completeOAuthFlow(
+      secretId,
+      "old-access",
+      "old-refresh",
+      Date.now() - 1000,
+      flowMark,
+    );
     await expect(engine.refreshOAuthToken(secretId)).rejects.toMatchObject({
       code: ErrorCode.OAUTH_REFRESH_FAILED,
     });
@@ -596,7 +1090,13 @@ describe("refreshOAuthToken", () => {
   });
 
   it("a successful refresh logs no success=false OAUTH_REFRESH event", async () => {
-    await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", Date.now() - 1000);
+    await engine.completeOAuthFlow(
+      secretId,
+      "old-access",
+      "old-refresh",
+      Date.now() - 1000,
+      flowMark,
+    );
     await engine.refreshOAuthToken(secretId);
 
     const events = engine.queryAudit({ eventType: AuditEventType.OAUTH_REFRESH });
@@ -604,7 +1104,13 @@ describe("refreshOAuthToken", () => {
   });
 
   it("coalesces concurrent refreshes onto a single token-endpoint POST", async () => {
-    await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", Date.now() - 1000);
+    await engine.completeOAuthFlow(
+      secretId,
+      "old-access",
+      "old-refresh",
+      Date.now() - 1000,
+      flowMark,
+    );
 
     let hits = 0;
     let release: () => void = () => {};
@@ -635,7 +1141,13 @@ describe("refreshOAuthToken", () => {
   });
 
   it("coalesces an on-use auto-refresh with an explicit refresh", async () => {
-    await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", Date.now() - 1000);
+    await engine.completeOAuthFlow(
+      secretId,
+      "old-access",
+      "old-refresh",
+      Date.now() - 1000,
+      flowMark,
+    );
 
     let hits = 0;
     let release: () => void = () => {};
@@ -666,7 +1178,13 @@ describe("refreshOAuthToken", () => {
   });
 
   it("starts a fresh refresh once a prior one has settled", async () => {
-    await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", Date.now() - 1000);
+    await engine.completeOAuthFlow(
+      secretId,
+      "old-access",
+      "old-refresh",
+      Date.now() - 1000,
+      flowMark,
+    );
 
     let hits = 0;
     const defaultHandler = tokenEndpointHandler;
@@ -682,7 +1200,13 @@ describe("refreshOAuthToken", () => {
   });
 
   it("a refresh that settles after a lock and a re-unlock leaves its successor in flight for a third caller to join", async () => {
-    await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", Date.now() - 1000);
+    await engine.completeOAuthFlow(
+      secretId,
+      "old-access",
+      "old-refresh",
+      Date.now() - 1000,
+      flowMark,
+    );
 
     let hits = 0;
     const held: ServerResponse[] = [];
@@ -740,7 +1264,13 @@ describe("refreshOAuthToken", () => {
     { what: "client id", aad: AAD_OAUTH_CLIENT_ID },
     { what: "client secret", aad: AAD_OAUTH_CLIENT_SECRET },
   ])("a refresh zeroes the $what it decrypted and copies none of it", async ({ aad }) => {
-    await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", Date.now() - 1000);
+    await engine.completeOAuthFlow(
+      secretId,
+      "old-access",
+      "old-refresh",
+      Date.now() - 1000,
+      flowMark,
+    );
     const from = vi.spyOn(Buffer, "from");
     try {
       await engine.refreshOAuthToken(secretId);
@@ -796,8 +1326,17 @@ describe("refreshOAuthToken token-endpoint auth methods", () => {
     name: string,
     overrides?: Partial<OAuthProviderConfig>,
   ): Promise<string> {
-    const { secretId } = await engine.createOAuthSecret(name, defaultProviderConfig(overrides));
-    await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", Date.now() - 1000);
+    const { secretId, flowMark } = await engine.createOAuthSecret(
+      name,
+      defaultProviderConfig(overrides),
+    );
+    await engine.completeOAuthFlow(
+      secretId,
+      "old-access",
+      "old-refresh",
+      Date.now() - 1000,
+      flowMark,
+    );
     return secretId;
   }
 
@@ -974,16 +1513,18 @@ describe("refreshOAuthToken token-endpoint auth methods", () => {
 
 describe("getOAuthTokenStatus", () => {
   let secretId: string;
+  let flowMark: string;
 
   beforeEach(async () => {
     await engine.initVault("password");
     const result = await engine.createOAuthSecret("status-test", defaultProviderConfig());
     secretId = result.secretId;
+    flowMark = result.flowMark;
   });
 
   it("returns expiring_soon when token expires within 5 minutes", async () => {
     const expiresAt = Date.now() + 2 * 60 * 1000; // 2 minutes
-    await engine.completeOAuthFlow(secretId, "tok", "refresh", expiresAt);
+    await engine.completeOAuthFlow(secretId, "tok", "refresh", expiresAt, flowMark);
 
     const status = engine.getOAuthTokenStatus(secretId);
     expect(status.refresh_status).toBe("expiring_soon");
@@ -1012,7 +1553,7 @@ describe("getOAuthTokenStatus", () => {
   });
 
   it("returns expired when token has expired", async () => {
-    await engine.completeOAuthFlow(secretId, "tok", "refresh", Date.now() - 1000);
+    await engine.completeOAuthFlow(secretId, "tok", "refresh", Date.now() - 1000, flowMark);
 
     const status = engine.getOAuthTokenStatus(secretId);
     expect(status.refresh_status).toBe("expired");
@@ -1020,7 +1561,7 @@ describe("getOAuthTokenStatus", () => {
 
   it("returns ok when token is valid and not expiring soon", async () => {
     const expiresAt = Date.now() + 60 * 60 * 1000; // 1 hour
-    await engine.completeOAuthFlow(secretId, "tok", "refresh", expiresAt);
+    await engine.completeOAuthFlow(secretId, "tok", "refresh", expiresAt, flowMark);
 
     const status = engine.getOAuthTokenStatus(secretId);
     expect(status.refresh_status).toBe("ok");
@@ -1033,29 +1574,49 @@ describe("getOAuthTokenStatus", () => {
 
 describe("getOAuthAccessToken", () => {
   let secretId: string;
+  let flowMark: string;
 
   beforeEach(async () => {
     await engine.initVault("password");
     const result = await engine.createOAuthSecret("access-test", defaultProviderConfig());
     secretId = result.secretId;
+    flowMark = result.flowMark;
   });
 
   it("returns decrypted access token", async () => {
-    await engine.completeOAuthFlow(secretId, "my-secret-token", "refresh", Date.now() + 3600_000);
+    await engine.completeOAuthFlow(
+      secretId,
+      "my-secret-token",
+      "refresh",
+      Date.now() + 3600_000,
+      flowMark,
+    );
 
     const token = await engine["getOAuthAccessToken"](secretId);
     expect(token).toBe("my-secret-token");
   });
 
   it("auto-refreshes when token is expired", async () => {
-    await engine.completeOAuthFlow(secretId, "expired-token", "refresh-tok", Date.now() - 5000);
+    await engine.completeOAuthFlow(
+      secretId,
+      "expired-token",
+      "refresh-tok",
+      Date.now() - 5000,
+      flowMark,
+    );
 
     const token = await engine["getOAuthAccessToken"](secretId);
     expect(token).toBe(REFRESHED_ACCESS_TOKEN);
   });
 
   it("a read of a stored token zeroes the access token it decrypted and copies none of it", async () => {
-    await engine.completeOAuthFlow(secretId, BEARER_ACCESS_TOKEN, "refresh", Date.now() + 3600_000);
+    await engine.completeOAuthFlow(
+      secretId,
+      BEARER_ACCESS_TOKEN,
+      "refresh",
+      Date.now() + 3600_000,
+      flowMark,
+    );
     const from = vi.spyOn(Buffer, "from");
     try {
       const token = await engine["getOAuthAccessToken"](secretId);
@@ -1071,7 +1632,13 @@ describe("getOAuthAccessToken", () => {
   });
 
   it("a read after an auto-refresh zeroes the refreshed access token it decrypted and copies none of it", async () => {
-    await engine.completeOAuthFlow(secretId, "expired-token", "refresh-tok", Date.now() - 5000);
+    await engine.completeOAuthFlow(
+      secretId,
+      "expired-token",
+      "refresh-tok",
+      Date.now() - 5000,
+      flowMark,
+    );
     const from = vi.spyOn(Buffer, "from");
     try {
       const token = await engine["getOAuthAccessToken"](secretId);
@@ -1087,7 +1654,13 @@ describe("getOAuthAccessToken", () => {
   });
 
   it("an auto-refresh attributes its oauth.refresh row to the caller whose use triggered it", async () => {
-    await engine.completeOAuthFlow(secretId, "expired-token", "refresh-tok", Date.now() - 5000);
+    await engine.completeOAuthFlow(
+      secretId,
+      "expired-token",
+      "refresh-tok",
+      Date.now() - 5000,
+      flowMark,
+    );
 
     const token = await engine["getOAuthAccessToken"](secretId, undefined, {
       principal_type: PrincipalType.AGENT,
@@ -1106,7 +1679,13 @@ describe("getOAuthAccessToken", () => {
   });
 
   it("a proxied use's auto-refresh for a caller served without a token marks its oauth.refresh row tokenless, the way it came in right after the mark", async () => {
-    await engine.completeOAuthFlow(secretId, "expired-token", "refresh-tok", Date.now() - 5000);
+    await engine.completeOAuthFlow(
+      secretId,
+      "expired-token",
+      "refresh-tok",
+      Date.now() - 5000,
+      flowMark,
+    );
     await engine.setInjectionPolicy("secret://access-test", {
       url_allowlist: ["https://api.example.test/*"],
       proxy: true,
@@ -1147,7 +1726,13 @@ describe("getOAuthAccessToken", () => {
       res.writeHead(500, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: "server_error" }));
     };
-    await engine.completeOAuthFlow(secretId, "expired-token", "refresh-tok", Date.now() - 5000);
+    await engine.completeOAuthFlow(
+      secretId,
+      "expired-token",
+      "refresh-tok",
+      Date.now() - 5000,
+      flowMark,
+    );
 
     await expectVaultError(
       () =>
@@ -1168,7 +1753,13 @@ describe("getOAuthAccessToken", () => {
   });
 
   it("control: a caller without rotate still auto-refreshes through the private read", async () => {
-    await engine.completeOAuthFlow(secretId, "expired-token", "refresh-tok", Date.now() - 5000);
+    await engine.completeOAuthFlow(
+      secretId,
+      "expired-token",
+      "refresh-tok",
+      Date.now() - 5000,
+      flowMark,
+    );
 
     const token = await engine["getOAuthAccessToken"](secretId, undefined, {
       principal_type: PrincipalType.AGENT,
@@ -1184,6 +1775,7 @@ describe("getOAuthAccessToken", () => {
       "almost-expired",
       "refresh-tok",
       Date.now() + 30_000, // 30s — within 60s buffer
+      flowMark,
     );
 
     const token = await engine["getOAuthAccessToken"](secretId);
@@ -1191,7 +1783,7 @@ describe("getOAuthAccessToken", () => {
   });
 
   it("throws when token is expired and no refresh token", async () => {
-    await engine.completeOAuthFlow(secretId, "expired-tok", undefined, Date.now() - 5000);
+    await engine.completeOAuthFlow(secretId, "expired-tok", undefined, Date.now() - 5000, flowMark);
 
     await expect(engine["getOAuthAccessToken"](secretId)).rejects.toMatchObject({
       code: ErrorCode.OAUTH_REFRESH_FAILED,
@@ -1223,7 +1815,7 @@ describe("getOAuthAccessToken", () => {
   // downstream child kept an expired credential and `audit --secret` showed an
   // expire row that named nothing.
   it("a lazy expiry writes the handle into the expire row and ends the downstream child", async () => {
-    await engine.completeOAuthFlow(secretId, "tok", "refresh", Date.now() + 3600_000);
+    await engine.completeOAuthFlow(secretId, "tok", "refresh", Date.now() + 3600_000, flowMark);
     expireSecret(secretId);
     const terminate = vi.spyOn(registryOf(engine), "terminate");
 
@@ -1243,7 +1835,7 @@ describe("getOAuthAccessToken", () => {
   });
 
   it("uses the handle the caller passed instead of rebuilding one", async () => {
-    await engine.completeOAuthFlow(secretId, "tok", "refresh", Date.now() + 3600_000);
+    await engine.completeOAuthFlow(secretId, "tok", "refresh", Date.now() + 3600_000, flowMark);
     expireSecret(secretId);
 
     const err = await expectVaultError(
@@ -1257,7 +1849,7 @@ describe("getOAuthAccessToken", () => {
   });
 
   it("a revoked secret refuses with the handle in the message", async () => {
-    await engine.completeOAuthFlow(secretId, "tok", "refresh", Date.now() + 3600_000);
+    await engine.completeOAuthFlow(secretId, "tok", "refresh", Date.now() + 3600_000, flowMark);
     await engine.revokeSecret("secret://access-test");
 
     const err = await expectVaultError(
@@ -1274,18 +1866,26 @@ describe("getOAuthAccessToken", () => {
 
 describe("useSecret with OAuth", () => {
   let secretId: string;
+  let flowMark: string;
 
   beforeEach(async () => {
     await engine.initVault("password");
     const result = await engine.createOAuthSecret("use-test", defaultProviderConfig());
     secretId = result.secretId;
+    flowMark = result.flowMark;
     await engine.setInjectionPolicy("secret://use-test", {
       url_allowlist: [`${targetServerUrl}/*`],
     });
   });
 
   it("uses OAuth access token for HTTP injection (bearer)", async () => {
-    await engine.completeOAuthFlow(secretId, BEARER_ACCESS_TOKEN, "refresh", Date.now() + 3600_000);
+    await engine.completeOAuthFlow(
+      secretId,
+      BEARER_ACCESS_TOKEN,
+      "refresh",
+      Date.now() + 3600_000,
+      flowMark,
+    );
 
     const response = await engine.useSecret("secret://use-test", {
       type: "http",
@@ -1342,6 +1942,7 @@ describe("useSecret with OAuth", () => {
       "deferred-access-token",
       "refresh",
       Date.now() + 3600_000,
+      flowMark,
     );
     const response = await engine.useSecret("secret://use-test", {
       type: "http",
@@ -1362,7 +1963,13 @@ describe("useSecret with OAuth", () => {
   });
 
   it("auto-refreshes expired OAuth token before HTTP injection", async () => {
-    await engine.completeOAuthFlow(secretId, "old-token", "refresh-tok", Date.now() - 5000);
+    await engine.completeOAuthFlow(
+      secretId,
+      "old-token",
+      "refresh-tok",
+      Date.now() - 5000,
+      flowMark,
+    );
 
     const response = await engine.useSecret("secret://use-test", {
       type: "http",
@@ -1404,14 +2011,14 @@ describe("refreshOAuthToken — the SSRF floor on the token endpoint", () => {
   }
 
   async function activePrivateSecret(endpoint: string, expiresAt: number): Promise<string> {
-    const { secretId } = await engine.createOAuthSecret(
+    const { secretId, flowMark } = await engine.createOAuthSecret(
       "private-endpoint",
       defaultProviderConfig({ token_endpoint: endpoint }),
     );
     await engine.setInjectionPolicy("secret://private-endpoint", {
       url_allowlist: [`${targetServerUrl}/*`],
     });
-    await engine.completeOAuthFlow(secretId, "current-access", "refresh-tok", expiresAt);
+    await engine.completeOAuthFlow(secretId, "current-access", "refresh-tok", expiresAt, flowMark);
     return secretId;
   }
 
@@ -1494,8 +2101,15 @@ describe("refreshOAuthToken — a POST that fails names a code", () => {
 
   beforeEach(async () => {
     await engine.initVault("password");
-    ({ secretId } = await engine.createOAuthSecret("unreachable", defaultProviderConfig()));
-    await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", Date.now() - 1000);
+    const start = await engine.createOAuthSecret("unreachable", defaultProviderConfig());
+    secretId = start.secretId;
+    await engine.completeOAuthFlow(
+      secretId,
+      "old-access",
+      "old-refresh",
+      Date.now() - 1000,
+      start.flowMark,
+    );
   });
 
   it.each([
@@ -1542,6 +2156,362 @@ describe("refreshOAuthToken — a POST that fails names a code", () => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// The policy's pq_key_exchange: the refresh and a use's own refresh
+// ---------------------------------------------------------------------------
+
+describe("refreshOAuthToken under the policy's pq_key_exchange", () => {
+  const HANDLE = "secret://required";
+  // The stand-in token endpoint speaks plain HTTP, which the requirement refuses before a dial.
+  const REFUSAL = VaultError.pqKeyExchangeRequired("context").message;
+
+  let posts: number;
+
+  beforeEach(async () => {
+    await engine.initVault("password");
+    posts = 0;
+    const answer = tokenEndpointHandler;
+    tokenEndpointHandler = (req, res) => {
+      posts += 1;
+      answer(req, res);
+    };
+  });
+
+  async function activeSecret(
+    pqKeyExchange: boolean,
+    expiresAt: number,
+    config = defaultProviderConfig(),
+  ): Promise<string> {
+    const { secretId, flowMark } = await engine.createOAuthSecret("required", config);
+    await engine.completeOAuthFlow(
+      secretId,
+      EXPIRED_ACCESS_TOKEN,
+      config.grant_type === "client_credentials" ? undefined : EXPIRED_REFRESH_TOKEN,
+      expiresAt,
+      flowMark,
+    );
+    await engine.setInjectionPolicy(HANDLE, { pq_key_exchange: pqKeyExchange });
+    return secretId;
+  }
+
+  function storedTokens(secretId: string): string {
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      const row = db
+        .prepare(
+          "SELECT hex(access_token_encrypted) AS a, hex(refresh_token_encrypted) AS r, access_token_expires_at AS e FROM oauth_tokens WHERE secret_id = ?",
+        )
+        .get(secretId);
+      return JSON.stringify(row);
+    } finally {
+      db.close();
+    }
+  }
+
+  function refreshRows(secretId: string) {
+    return engine
+      .queryAudit({ secretId, eventType: AuditEventType.OAUTH_REFRESH })
+      .map(({ success, detail }) => ({ success, detail }));
+  }
+
+  const REFUSED_ROW = {
+    success: false,
+    detail: {
+      action: "refresh",
+      error: ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+      pq_key_exchange: true,
+    },
+  };
+
+  it("a refresh reads the stored policy: with the field the POST requires the exchange, its refusal leaves as itself and stores nothing", async () => {
+    const secretId = await activeSecret(true, Date.now() - 1000);
+    const before = storedTokens(secretId);
+
+    const refusal = await expectVaultError(
+      () => engine.refreshOAuthToken(secretId),
+      ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+    );
+
+    expect(refusal.message).toBe(REFUSAL);
+    expect(vi.mocked(pinnedPost)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(pinnedPost).mock.calls[0]?.[3]).toMatchObject({ pqKeyExchange: true });
+    expect(posts).toBe(0);
+    expect(storedTokens(secretId)).toBe(before);
+    expect(refreshRows(secretId)).toStrictEqual([REFUSED_ROW]);
+  });
+
+  it("a client-credentials refresh reads the stored policy too: its POST requires the exchange", async () => {
+    const secretId = await activeSecret(
+      true,
+      Date.now() - 1000,
+      defaultProviderConfig({ grant_type: "client_credentials" }),
+    );
+    const before = storedTokens(secretId);
+
+    await expectVaultError(
+      () => engine.refreshOAuthToken(secretId),
+      ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+    );
+
+    expect(vi.mocked(pinnedPost)).toHaveBeenCalledTimes(1);
+    const form = new URLSearchParams(vi.mocked(pinnedPost).mock.calls[0]?.[1].body);
+    expect(form.get("grant_type")).toBe("client_credentials");
+    expect(vi.mocked(pinnedPost).mock.calls[0]?.[3]).toMatchObject({ pqKeyExchange: true });
+    expect(posts).toBe(0);
+    expect(storedTokens(secretId)).toBe(before);
+    expect(refreshRows(secretId)).toStrictEqual([REFUSED_ROW]);
+  });
+
+  it("a refresh a brokered request starts reads the stored policy too: its POST requires the exchange", async () => {
+    const secretId = await activeSecret(true, Date.now() - 1000);
+    const before = storedTokens(secretId);
+    await engine.setInjectionPolicy(HANDLE, {
+      url_allowlist: ["https://api.example.test/*"],
+      proxy: true,
+      pq_key_exchange: true,
+    });
+    registerAgents(engine, "reader-1");
+    engine.grantPolicy(
+      { secretId, principalType: "agent", principalId: "reader-1", permissions: ["use"] },
+      "test-admin",
+    );
+
+    const refusal = await expectVaultError(
+      () =>
+        engine.resolveForProxy(HANDLE, proxySocketCaller("reader-1", ["required"], "uid"), {
+          method: "GET",
+          origin: "https://api.example.test",
+          path: "/user",
+        }),
+      ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+    );
+
+    expect(refusal.message).toBe(REFUSAL);
+    expect(vi.mocked(pinnedPost)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(pinnedPost).mock.calls[0]?.[3]).toMatchObject({ pqKeyExchange: true });
+    expect(posts).toBe(0);
+    expect(storedTokens(secretId)).toBe(before);
+    expect(refreshRows(secretId)).toStrictEqual([
+      {
+        success: false,
+        detail: {
+          ...REFUSED_ROW.detail,
+          interface: "proxy",
+          tokenless: true,
+          trusted_by: "uid",
+        },
+      },
+    ]);
+  });
+
+  it("without the field the POST requires nothing and the row has no flag", async () => {
+    const secretId = await activeSecret(false, Date.now() - 1000);
+
+    const newExpiresAt = await engine.refreshOAuthToken(secretId);
+
+    expect(vi.mocked(pinnedPost).mock.calls[0]?.[3]).toMatchObject({ pqKeyExchange: false });
+    expect(posts).toBe(1);
+    expect(refreshRows(secretId)).toStrictEqual([
+      { success: true, detail: { new_expires_at: newExpiresAt } },
+    ]);
+  });
+
+  it("a policy that does not load refuses the refresh: one failed row, no token decrypted, nothing posted", async () => {
+    const secretId = await activeSecret(true, Date.now() - 1000);
+    storeInjectionPolicyBlob(engine, secretId, undefined, { raw: "{not json" });
+    resetDecrypted();
+
+    await expectVaultError(() => engine.refreshOAuthToken(secretId), ErrorCode.VAULT_CORRUPTED);
+
+    expect(decryptedFor(AAD_OAUTH_REFRESH_TOKEN(secretId))).toHaveLength(0);
+    expect(vi.mocked(pinnedPost)).toHaveBeenCalledTimes(0);
+    expect(refreshRows(secretId)).toStrictEqual([
+      { success: false, detail: { action: "refresh", error: ErrorCode.VAULT_CORRUPTED } },
+    ]);
+  });
+
+  it("a revoked secret keeps SECRET_REVOKED, judged ahead of the policy's read: its row has no flag", async () => {
+    const secretId = await activeSecret(true, Date.now() - 1000);
+    await engine.revokeSecret(HANDLE);
+
+    await expectVaultError(() => engine.refreshOAuthToken(secretId), ErrorCode.SECRET_REVOKED);
+
+    expect(refreshRows(secretId)).toStrictEqual([
+      { success: false, detail: { action: "refresh", error: ErrorCode.SECRET_REVOKED } },
+    ]);
+  });
+
+  describe("a use's own refresh", () => {
+    const CERTS = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "certs");
+    const CERT = readFileSync(join(CERTS, "second-ca-cert.pem"), "utf8");
+    const KEY = readFileSync(join(CERTS, "second-ca-key.pem"), "utf8");
+    const HYBRID = { tls_version: "TLSv1.3", tls_group: "X25519MLKEM768" };
+
+    let target: Server;
+    let url: string;
+    const tokensCame: string[] = [];
+
+    beforeAll(async () => {
+      target = createHttpsServer(
+        { cert: CERT, key: KEY, ...pqPeerOptions("hybrid-only") },
+        (req, res) => {
+          const bearer = req.headers.authorization;
+          tokensCame.push(
+            bearer === `Bearer ${EXPIRED_ACCESS_TOKEN}`
+              ? "old"
+              : bearer === `Bearer ${REFRESHED_ACCESS_TOKEN}`
+                ? "refreshed"
+                : "another",
+          );
+          res.end("{}");
+        },
+      );
+      await new Promise<void>((resolve) => target.listen(0, "127.0.0.1", resolve));
+      url = `https://127.0.0.1:${(target.address() as AddressInfo).port}/`;
+    });
+
+    afterAll(async () => {
+      target.closeAllConnections();
+      await new Promise<void>((resolve) => target.close(() => resolve()));
+    });
+
+    beforeEach(() => {
+      tokensCame.length = 0;
+    });
+
+    const useOnTarget = (): Promise<unknown> =>
+      engine.useSecret(HANDLE, {
+        type: "http",
+        method: "GET",
+        url,
+        injection: { type: "bearer" },
+      });
+
+    async function use(secretId: string): Promise<unknown> {
+      await engine.setInjectionPolicy(HANDLE, {
+        url_allowlist: [`${url}*`],
+        pq_key_exchange: true,
+      });
+      await engine.setConnectionConfig(HANDLE, { http: { ca_pem: CERT } });
+      expect(refreshRows(secretId)).toHaveLength(0);
+      return useOnTarget();
+    }
+
+    it("a use whose own refresh is refused inside the last minute of a live token runs on that token", async () => {
+      const secretId = await activeSecret(true, Date.now() + 30_000);
+
+      const result = await use(secretId);
+
+      expect(result).toMatchObject({ type: "http", status: 200 });
+      expect(tokensCame).toStrictEqual(["old"]);
+      expect(posts).toBe(0);
+      expect(refreshRows(secretId)).toStrictEqual([REFUSED_ROW]);
+      expect(useOutcomes(engine)).toMatchObject([
+        { success: true, detail: { status: 200, ...HYBRID, pq_key_exchange: true } },
+      ]);
+    });
+
+    it.each([
+      ["looks its endpoint up", "lookup"],
+      ["waits for its POST's answer", "post"],
+    ])(
+      "the field set while a refresh begun without it %s: the POST is the one it began with, and a use under the field joins it and is served",
+      async (_what, heldAt) => {
+        const secretId = await activeSecret(
+          false,
+          Date.now() - 1000,
+          defaultProviderConfig({ token_endpoint: "https://idp.example.test/token" }),
+        );
+        await engine.setConnectionConfig(HANDLE, { http: { ca_pem: CERT } });
+        const reached = deferred<undefined>();
+        const gate = deferred<undefined>();
+        const passes = async (step: string): Promise<void> => {
+          if (step !== heldAt) return;
+          reached.resolve(undefined);
+          await gate.promise;
+        };
+        lookupMock.mockImplementationOnce(async () => {
+          await passes("lookup");
+          return [{ address: "93.184.216.34", family: 4 }];
+        });
+        const required: unknown[] = [];
+        vi.mocked(pinnedPost).mockImplementationOnce(async (_validated, _request, _ms, tls) => {
+          required.push(tls?.pqKeyExchange);
+          await passes("post");
+          return {
+            status: 200,
+            text: JSON.stringify({ access_token: REFRESHED_ACCESS_TOKEN, expires_in: 3600 }),
+          };
+        });
+        const seam = internals<{
+          joinOrStartRefresh(...args: unknown[]): Promise<number | null>;
+        }>(engine);
+        const joinOrStart = seam.joinOrStartRefresh.bind(engine);
+        const joined = deferred<undefined>();
+        const asked = vi.spyOn(seam, "joinOrStartRefresh").mockImplementation((...args) => {
+          const answer = joinOrStart(...args);
+          if (asked.mock.calls.length === 2) joined.resolve(undefined);
+          return answer;
+        });
+
+        const refresh = quiet(engine.refreshOAuthToken(secretId));
+        await reached.promise;
+        const other = new VaultEngine({
+          dbPath,
+          sessionPath: join(tempDir, "other-session.json"),
+        });
+        try {
+          await other.unlock("password");
+          await other.setInjectionPolicy(HANDLE, {
+            url_allowlist: [`${url}*`],
+            pq_key_exchange: true,
+          });
+        } finally {
+          await other.destroy();
+        }
+        const used = quiet(useOnTarget());
+        await Promise.race([joined.promise, used]);
+        gate.resolve(undefined);
+
+        expect(await used).toMatchObject({ type: "http", status: 200 });
+        expect(required).toStrictEqual([false]);
+        expect(tokensCame).toStrictEqual(["refreshed"]);
+        expect(refreshRows(secretId)).toStrictEqual([
+          { success: true, detail: { new_expires_at: await refresh } },
+        ]);
+        expect(useOutcomes(engine)).toMatchObject([
+          { success: true, detail: { status: 200, ...HYBRID, pq_key_exchange: true } },
+        ]);
+      },
+    );
+
+    it("a use whose own refresh is refused behind the token's expiry leaves with the refusal", async () => {
+      const secretId = await activeSecret(true, Date.now() - 1000);
+
+      const refusal = await expectVaultError(
+        () => use(secretId),
+        ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+      );
+
+      expect(refusal.message).toBe(REFUSAL);
+      expect(tokensCame).toStrictEqual([]);
+      expect(posts).toBe(0);
+      expect(refreshRows(secretId)).toStrictEqual([REFUSED_ROW]);
+      expect(useOutcomes(engine)).toStrictEqual([
+        {
+          success: false,
+          detail: {
+            handle: HANDLE,
+            context: "http",
+            error: ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+            pq_key_exchange: true,
+          },
+        },
+      ]);
+    });
+  });
+});
+
 describe("refreshOAuthToken — a stored or answered value that does not parse has a code of its own", () => {
   beforeEach(async () => {
     await engine.initVault("password");
@@ -1554,11 +2524,11 @@ describe("refreshOAuthToken — a stored or answered value that does not parse h
   }
 
   it("a stored scope list that does not parse answers VAULT_CORRUPTED, its failed oauth.refresh row the same", async () => {
-    const { secretId } = await engine.createOAuthSecret(
+    const { secretId, flowMark } = await engine.createOAuthSecret(
       "bad-scopes",
       defaultProviderConfig({ grant_type: "client_credentials" }),
     );
-    await engine.completeOAuthFlow(secretId, "old-access", undefined, Date.now() - 1000);
+    await engine.completeOAuthFlow(secretId, "old-access", undefined, Date.now() - 1000, flowMark);
     const db = new Database(dbPath);
     try {
       db.prepare("UPDATE oauth_tokens SET scopes = ? WHERE secret_id = ?").run(
@@ -1581,11 +2551,17 @@ describe("refreshOAuthToken — a stored or answered value that does not parse h
   it.each(["null", '"x"', '{"length":1}', "[7]"])(
     "a stored scope list that parses to no list of strings (%s) answers VAULT_CORRUPTED, its failed oauth.refresh row the same",
     async (stored) => {
-      const { secretId } = await engine.createOAuthSecret(
+      const { secretId, flowMark } = await engine.createOAuthSecret(
         "odd-scopes",
         defaultProviderConfig({ grant_type: "client_credentials" }),
       );
-      await engine.completeOAuthFlow(secretId, "old-access", undefined, Date.now() - 1000);
+      await engine.completeOAuthFlow(
+        secretId,
+        "old-access",
+        undefined,
+        Date.now() - 1000,
+        flowMark,
+      );
       const db = new Database(dbPath);
       try {
         db.prepare("UPDATE oauth_tokens SET scopes = ? WHERE secret_id = ?").run(stored, secretId);
@@ -1613,8 +2589,17 @@ describe("refreshOAuthToken — a stored or answered value that does not parse h
     "$what answers OAUTH_REFRESH_FAILED, its failed oauth.refresh row the same",
     async ({ answer }) => {
       answerWith(answer);
-      const { secretId } = await engine.createOAuthSecret("bad-answer", defaultProviderConfig());
-      await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", Date.now() - 1000);
+      const { secretId, flowMark } = await engine.createOAuthSecret(
+        "bad-answer",
+        defaultProviderConfig(),
+      );
+      await engine.completeOAuthFlow(
+        secretId,
+        "old-access",
+        "old-refresh",
+        Date.now() - 1000,
+        flowMark,
+      );
 
       const err = await expectVaultError(
         () => engine.refreshOAuthToken(secretId),
@@ -1632,8 +2617,17 @@ describe("refreshOAuthToken — a stored or answered value that does not parse h
     "a token answer of %s, which is no JSON object, answers OAUTH_REFRESH_FAILED Invalid JSON response from token endpoint, its failed oauth.refresh row the same",
     async (answer) => {
       answerWith(answer);
-      const { secretId } = await engine.createOAuthSecret("no-object", defaultProviderConfig());
-      await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", Date.now() - 1000);
+      const { secretId, flowMark } = await engine.createOAuthSecret(
+        "no-object",
+        defaultProviderConfig(),
+      );
+      await engine.completeOAuthFlow(
+        secretId,
+        "old-access",
+        "old-refresh",
+        Date.now() - 1000,
+        flowMark,
+      );
 
       const err = await expectVaultError(
         () => engine.refreshOAuthToken(secretId),
@@ -1649,11 +2643,20 @@ describe("refreshOAuthToken — a stored or answered value that does not parse h
 
   it("a use whose token is past its expiry and whose refresh answers null leaves the same failed oauth.refresh row", async () => {
     answerWith("null");
-    const { secretId } = await engine.createOAuthSecret("no-object", defaultProviderConfig());
+    const { secretId, flowMark } = await engine.createOAuthSecret(
+      "no-object",
+      defaultProviderConfig(),
+    );
     await engine.setInjectionPolicy("secret://no-object", {
       url_allowlist: [`${targetServerUrl}/*`],
     });
-    await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", Date.now() - 1000);
+    await engine.completeOAuthFlow(
+      secretId,
+      "old-access",
+      "old-refresh",
+      Date.now() - 1000,
+      flowMark,
+    );
 
     await expectVaultError(
       () =>
@@ -1677,12 +2680,16 @@ describe("refreshOAuthToken — the answer's expires_in", () => {
 
   async function expiredSecretAnswering(raw: string): Promise<string> {
     answerWith(`{"access_token":"${REFRESHED_ACCESS_TOKEN}","expires_in":${raw}}`);
-    const { secretId } = await engine.createOAuthSecret("expiry", defaultProviderConfig());
+    const { secretId, flowMark } = await engine.createOAuthSecret(
+      "expiry",
+      defaultProviderConfig(),
+    );
     await engine.completeOAuthFlow(
       secretId,
       EXPIRED_ACCESS_TOKEN,
       EXPIRED_REFRESH_TOKEN,
       Date.now() - 1000,
+      flowMark,
     );
     return secretId;
   }
@@ -1774,7 +2781,7 @@ describe.each(["refreshOAuthToken", "a use whose token has expired", "resolveFor
         authMethod?: string;
       } = {},
     ): Promise<void> {
-      const { secretId } = await engine.createOAuthSecret(
+      const { secretId, flowMark } = await engine.createOAuthSecret(
         "leg",
         defaultProviderConfig({ client_secret: setup.clientSecret ?? "my-client-secret" }),
       );
@@ -1783,6 +2790,7 @@ describe.each(["refreshOAuthToken", "a use whose token has expired", "resolveFor
         "old-access",
         setup.refreshToken ?? "old-refresh",
         Date.now() - 1000,
+        flowMark,
       );
       await engine.setInjectionPolicy(HANDLE, {
         url_allowlist: [`${targetServerUrl}/*`, "https://api.example.test/*"],
@@ -1952,12 +2960,20 @@ describe.each(["refreshOAuthToken", "a use whose token has expired", "resolveFor
 
 describe("OAuth entry points — caller policy enforcement (token-cli-parity)", () => {
   let secretId: string;
+  let flowMark: string;
 
   beforeEach(async () => {
     await engine.initVault("password");
     const result = await engine.createOAuthSecret("refresh-policy", defaultProviderConfig());
     secretId = result.secretId;
-    await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", Date.now() - 1000);
+    flowMark = result.flowMark;
+    await engine.completeOAuthFlow(
+      secretId,
+      "old-access",
+      "old-refresh",
+      Date.now() - 1000,
+      flowMark,
+    );
     // Presence-gates the secret: any caller now needs a matching grant.
     registerAgents(engine, "deploy-bot", "auditor");
     engine.grantPolicy(

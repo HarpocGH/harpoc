@@ -6,9 +6,10 @@ import { handleError } from "./output.js";
 /**
  * The CLI's REST mode (model B, design M3 § Consumers): `harpoc --url <base> --token-file <path>
  * <command>` sends the command to a running `harpoc server start --rest` through the SDK's
- * RestClient instead of opening a local vault. Both options are read before the command path
- * only: Commander binds a root option wherever it appears, and after the command path `--url` is
- * `secret use` / `allow` / `mcp-server`'s own flag and `--token-file` is `server start`'s.
+ * RestClient instead of opening a local vault. The two options and `--pq-key-exchange` are read
+ * before the command path only: Commander binds a root option wherever it appears, and after the
+ * command path `--url` is `secret use` / `allow` / `mcp-server`'s own flag, `--token-file` is
+ * `server start`'s and `--pq-key-exchange` is that of `secret allow`, `cert issue` or `oauth connect`.
  */
 export interface RestMode {
   client: RestClient;
@@ -17,21 +18,25 @@ export interface RestMode {
 interface RestModeRootOptions {
   restUrl?: string;
   restTokenFile?: string;
+  /** `true` for the bare flag, the text of one given a value, which is refused. */
+  restPqKeyExchange?: true | string;
   vaultDir?: string;
 }
 
-/** The root keys the two options land under — no command declares an option of that name. */
+/** The root keys the options land under — no command declares an option of that name. */
 const REST_MODE_FLAGS: ReadonlyMap<string, "restUrl" | "restTokenFile"> = new Map([
   ["--url", "restUrl"],
   ["--token-file", "restTokenFile"],
 ]);
+const REST_MODE_PQ_FLAG = "--pq-key-exchange";
 
-/** The help text the root prints after its option list (the two options are not Commander's). */
+/** The help text the root prints after its option list (the options are not Commander's). */
 export const REST_MODE_HELP = `
-REST mode (both before the command):
+REST mode (all before the command):
   --url <base>         send the command to a running harpoc REST server instead of opening a local
                        vault (https, or http on loopback)
-  --token-file <path>  the bearer token for --url, read from this file`;
+  --token-file <path>  the bearer token for --url, read from this file
+  --pq-key-exchange    require a post-quantum key exchange of the connection to --url (https)`;
 
 /**
  * Every command that runs over REST — the route its RestClient member reaches, or, for
@@ -100,11 +105,11 @@ export function commandPath(command: Command): string {
 }
 
 /**
- * The root program's option parse calls this first: a leading run of `--url <base>` /
- * `--token-file <path>` (and their `=` forms) before the command path is taken off the argument
- * list and stored on the root; `--vault-dir` in that run stays where it is; the first other
- * token ends the run. With neither option in it the list comes back unchanged, so every model A
- * argument list reaches Commander as it is.
+ * The root program's option parse calls this first: a leading run of `--url <base>`,
+ * `--token-file <path>` (and their `=` forms) and `--pq-key-exchange` before the command path is
+ * taken off the argument list and stored on the root; `--vault-dir` in that run stays where it
+ * is; the first other token ends the run. With none of them in it the list comes back unchanged,
+ * so every model A argument list reaches Commander as it is.
  */
 export function extractRestModeOptions(program: Command, args: readonly string[]): string[] {
   const kept: string[] = [];
@@ -124,6 +129,13 @@ export function extractRestModeOptions(program: Command, args: readonly string[]
       }
       program.setOptionValueWithSource(key, value, "cli");
       i += eq === -1 ? 2 : 1;
+    } else if (flag === REST_MODE_PQ_FLAG) {
+      program.setOptionValueWithSource(
+        "restPqKeyExchange",
+        eq === -1 ? true : arg.slice(eq + 1),
+        "cli",
+      );
+      i += 1;
     } else if (flag === "--vault-dir") {
       const width = eq === -1 ? 2 : 1;
       kept.push(...args.slice(i, i + width));
@@ -164,12 +176,19 @@ async function resolveRestMode(
   options: RestModeRootOptions,
   actionCommand: Command,
 ): Promise<RestMode> {
+  const pqKeyExchange = options.restPqKeyExchange;
+  if (typeof pqKeyExchange === "string") {
+    throw VaultError.invalidInput("--pq-key-exchange takes no value");
+  }
   if (options.restUrl === undefined) {
     throw VaultError.invalidInput(
-      "--token-file before the command is the bearer of --url and requires it (server start's own --token-file goes after the command)",
+      options.restTokenFile === undefined
+        ? "--pq-key-exchange before the command governs the connection to --url and requires it (a command's own --pq-key-exchange goes after the command)"
+        : "--token-file before the command is the bearer of --url and requires it (server start's own --token-file goes after the command)",
     );
   }
   const url = parseRestUrl(options.restUrl);
+  if (pqKeyExchange && url.protocol !== "https:") throw VaultError.pqKeyExchangeRequired("context");
   if (options.vaultDir !== undefined) {
     throw VaultError.invalidInput(
       "--url and --vault-dir exclude each other: --url sends the command to a server, --vault-dir opens a local vault",
@@ -210,18 +229,24 @@ async function resolveRestMode(
   }
   const { RestClient } = await import("@harpoc/sdk");
   const baseUrl = `${url.origin}${url.pathname}`;
-  return { client: new RestClient({ baseUrl, token: read.token }) };
+  return { client: new RestClient({ baseUrl, token: read.token, pqKeyExchange }) };
 }
 
 /**
- * The root program's second preAction hook (after refuseEmptyVaultDir): with neither REST-mode
+ * The root program's second preAction hook (after refuseEmptyVaultDir): with no REST-mode
  * option given it does nothing; otherwise every refusal — the option checks, a command without a
  * REST mode, the token channel — happens here, before any prompt or vault, through the --json
  * envelope where the command declares --json; then the RestClient is built for restModeOf.
  */
 export async function prepareRestMode(program: Command, actionCommand: Command): Promise<void> {
   const options = program.opts<RestModeRootOptions>();
-  if (options.restUrl === undefined && options.restTokenFile === undefined) return;
+  if (
+    options.restUrl === undefined &&
+    options.restTokenFile === undefined &&
+    options.restPqKeyExchange === undefined
+  ) {
+    return;
+  }
   try {
     restModes.set(program, await resolveRestMode(options, actionCommand));
   } catch (err) {

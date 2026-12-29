@@ -11,6 +11,7 @@ import { baseSshEnv } from "./ssh-common.js";
 import {
   formatSshVersion,
   parseSshVersion,
+  readSshList,
   readSshVersion,
   refuseUnsupportedSshClient,
   SSH_PASSWORD_LOGIN_MIN_VERSION,
@@ -93,6 +94,28 @@ describe("readSshVersion on the host's own client", () => {
         windowsHide: true,
       });
       expect(read).toEqual(parseSshVersion(direct.stderr));
+    },
+  );
+});
+
+describe("readSshList on the host's own client", () => {
+  it.skipIf(SSH === null)(
+    "reads both lists of the host's own client (skipped where no native ssh client resolves)",
+    async () => {
+      const env = baseSshEnv([]);
+
+      expect((await readSshList(SSH as string, "kex", env))?.has("curve25519-sha256")).toBe(true);
+      expect((await readSshList(SSH as string, "key", env))?.has("ssh-ed25519")).toBe(true);
+    },
+  );
+
+  it.skipIf(SSH === null || process.platform !== "win32")(
+    "a Windows client without ProgramData answers nothing, which reads as null (win32 only)",
+    async () => {
+      const env = baseSshEnv([]);
+      delete env.ProgramData;
+
+      expect(await readSshList(SSH as string, "kex", env)).toBeNull();
     },
   );
 });

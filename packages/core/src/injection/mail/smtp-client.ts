@@ -7,6 +7,8 @@ import { VaultError } from "@harpoc/shared";
 import { ownBytes, withOwnBytes } from "../../crypto/plaintext.js";
 import { wipeBuffer } from "../../crypto/random.js";
 import { identityCheckerFor } from "../db-adapters.js";
+import { assertPqGroup, pqRefusalIn, pqTlsOptions } from "../pq-tls.js";
+import type { TlsWitness } from "../pq-tls.js";
 
 /**
  * In-house SMTP submission client (node:net / node:tls only — no third-party
@@ -41,6 +43,10 @@ export interface SmtpSendOptions {
   timeoutMs: number;
   /** `false` is an audited plaintext opt-out for implicit-TLS mode only. */
   tls?: { ca?: string } | false;
+  /** The policy's `pq_key_exchange`: the TLS leg needs TLS 1.3 with a hybrid post-quantum key exchange. */
+  pqKeyExchange: boolean;
+  /** Told what the TLS leg negotiated. */
+  witness?: TlsWitness;
 }
 
 // Capped-output discipline (see injection/capped-output.ts): bound what a
@@ -231,15 +237,16 @@ function tlsOptions(opts: SmtpSendOptions): ConnectionOptions {
     checkServerIdentity: identityCheckerFor(opts.host),
     rejectUnauthorized: true,
     ...(ca !== undefined ? { ca } : {}),
+    ...(opts.pqKeyExchange ? pqTlsOptions() : {}),
   };
 }
 
-function openImplicitTls(opts: SmtpSendOptions): TLSSocket {
+function openImplicitTls(opts: SmtpSendOptions, tls: ConnectionOptions): TLSSocket {
   const socket = tlsConnect({
     host: opts.address,
     port: opts.port,
     lookup: opts.lookup,
-    ...tlsOptions(opts),
+    ...tls,
   });
   socket.setNoDelay(true);
   return socket;
@@ -255,8 +262,8 @@ function openPlain(opts: SmtpSendOptions): Socket {
   return socket;
 }
 
-function upgradeTls(base: Socket, opts: SmtpSendOptions): TLSSocket {
-  return tlsConnect({ socket: base, ...tlsOptions(opts) });
+function upgradeTls(base: Socket, tls: ConnectionOptions): TLSSocket {
+  return tlsConnect({ socket: base, ...tls });
 }
 
 function awaitEvent(
@@ -264,6 +271,7 @@ function awaitEvent(
   event: string,
   timeoutMs: number,
   origin: Origin,
+  refusalIn?: (err: unknown) => VaultError | undefined,
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     socket.setTimeout(timeoutMs);
@@ -276,9 +284,9 @@ function awaitEvent(
       cleanup();
       resolve();
     };
-    const onErr = (): void => {
+    const onErr = (err: unknown): void => {
       cleanup();
-      reject(VaultError.smtpDeliveryFailed(origin));
+      reject(refusalIn?.(err) ?? VaultError.smtpDeliveryFailed(origin));
     };
     const onTimeout = (): void => {
       cleanup();
@@ -289,6 +297,23 @@ function awaitEvent(
     socket.once("error", onErr);
     socket.once("timeout", onTimeout);
   });
+}
+
+/**
+ * An error's shape tells a refused exchange here alone: the same alert behind `secureConnect` ends
+ * an agreed one, and stays a failed delivery.
+ */
+async function awaitSecure(
+  socket: TLSSocket,
+  opts: SmtpSendOptions,
+  origin: Origin,
+): Promise<void> {
+  const { pqKeyExchange } = opts;
+  await awaitEvent(socket, "secureConnect", opts.timeoutMs, origin, (err) =>
+    pqRefusalIn(err, { pqKeyExchange }),
+  );
+  opts.witness?.note(socket);
+  if (pqKeyExchange) assertPqGroup(socket);
 }
 
 async function expectCode(
@@ -416,15 +441,18 @@ export async function sendSmtp(
   opts: SmtpSendOptions,
 ): Promise<{ accepted: number; messageId: null }> {
   const origin: Origin = opts.origin ?? `${opts.host}:${opts.port}`;
+  if (opts.pqKeyExchange && opts.tls === false) throw VaultError.pqKeyExchangeRequired("context");
   const allowPlaintext = opts.security === "tls" && opts.tls === false;
   const channel = new SmtpChannel(origin, opts.timeoutMs);
   let rawSocket: Socket | null = null;
   let tlsSocket: TLSSocket | null = null;
 
   try {
+    // Built ahead of either dial: a Node without the groups refuses here, with no plain leg opened.
+    const tls = tlsOptions(opts);
     if (opts.security === "tls" && opts.tls !== false) {
-      tlsSocket = openImplicitTls(opts);
-      await awaitEvent(tlsSocket, "secureConnect", opts.timeoutMs, origin);
+      tlsSocket = openImplicitTls(opts, tls);
+      await awaitSecure(tlsSocket, opts, origin);
       channel.bind(tlsSocket, true);
     } else {
       rawSocket = openPlain(opts);
@@ -447,8 +475,8 @@ export async function sendSmtp(
         throw VaultError.smtpDeliveryFailed(origin);
       }
       channel.unbind();
-      tlsSocket = upgradeTls(base, opts);
-      await awaitEvent(tlsSocket, "secureConnect", opts.timeoutMs, origin);
+      tlsSocket = upgradeTls(base, tls);
+      await awaitSecure(tlsSocket, opts, origin);
       channel.bind(tlsSocket, true);
       caps = await ehlo(channel, origin);
     }

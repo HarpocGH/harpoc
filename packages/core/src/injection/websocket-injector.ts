@@ -20,6 +20,7 @@ import { matchesUrlAllowlist } from "./allowlist.js";
 import { passError } from "./error-pass.js";
 import { applyInjectionConfig, createPinnedLookup } from "./http-injector.js";
 import { redactSecretEncodings } from "./output-sanitizer.js";
+import { TlsWitness, vaultConnector } from "./pq-tls.js";
 import { isResponseModeAllowed } from "./response-mode.js";
 import { WS_SCHEMES, validateUrl } from "./url-validator.js";
 
@@ -299,12 +300,16 @@ async function dialAndCollect(
  * never follows a redirect; see `waitForOpen`'s doc comment) surfaces as
  * `websocketConnectFailed`, quoting the URL as the action sent it, never the
  * dialled one, which can carry the injected query credential.
+ *
+ * `witness` tells the caller, which writes the use's row, what the connection
+ * negotiated, on a throw too.
  */
 export async function executeWebsocketAction(
   action: WebsocketAction,
   secretValue: Uint8Array,
   policy: InjectionPolicy,
   signal?: AbortSignal,
+  witness: TlsWitness = new TlsWitness(),
 ): Promise<WebsocketExecution> {
   const responseMode = resolveResponseMode(action, policy);
   const named = echoField(action, "url");
@@ -327,21 +332,25 @@ export async function executeWebsocketAction(
   if (validated.resolvedAddresses) {
     pins.set(url.hostname.toLowerCase(), validated.resolvedAddresses);
   }
-  // `connect.timeout`: `waitForOpen`'s timer and `ws.close()` cannot reach an
+  // `timeout`: `waitForOpen`'s timer and `ws.close()` cannot reach an
   // in-flight connect, so undici's connector keeps a half-open socket until
   // its own timer fires (10 s by default); bound to the budget it releases the
   // socket at `timeout_ms` (the HTTP injector's form).
   const dispatcher = new Agent({
-    connect: {
-      lookup: createPinnedLookup(pins),
-      timeout: action.timeout_ms ?? DEFAULT_HTTP_TIMEOUT_MS,
-    },
+    connect: vaultConnector(
+      {
+        lookup: createPinnedLookup(pins),
+        timeout: action.timeout_ms ?? DEFAULT_HTTP_TIMEOUT_MS,
+      },
+      { pqKeyExchange: policy.pq_key_exchange, witness },
+    ),
   });
 
   try {
     return await dialAndCollect(finalUrl, headers, dispatcher, action, responseMode, valueStr);
   } catch (rawErr) {
-    const err = passError(rawErr, [valueStr]);
+    // undici's `error` event names no cause: why the connection was refused stands in the witness.
+    const err = passError(witness.refusal() ?? rawErr, [valueStr]);
     if (err instanceof VaultError) throw err;
     throw VaultError.websocketConnectFailed(named);
   } finally {

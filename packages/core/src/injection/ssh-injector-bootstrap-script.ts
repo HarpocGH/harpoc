@@ -36,10 +36,22 @@ const MAIN: readonly string[] = [
   "exec </dev/null;",
   "t=${k%% *};",
   "b=${k#* };",
-  "case $t in ssh-ed25519|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|ssh-rsa|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com) ;; *) k= ;; esac;",
+  "case $t in ssh-ed25519|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|ssh-rsa|ssh-mldsa44-ed25519|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com) ;; *) k= ;; esac;",
   'case $b in ""|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=]*) k= ;; esac;',
   'case $k in "$t $b") ;; *) k= ;; esac;',
   'case $k in "") p=; say "$c" not_attempted not_attempted ;; esac;',
+  'case $k in "ssh-mldsa44-ed25519 "*)',
+  "  h=;",
+  "  l=;",
+  "  v=$(command -v ssh) || v=;",
+  '  case $v in /*) case $("$v" -V 2>&1) in OpenSSH_*) l=$("$v" -Q key) || l= ;; esac ;; esac;',
+  "  set -f;",
+  "  for q in $l; do",
+  '    case $q in "$t") h=1 ;; esac;',
+  "  done;",
+  "  set +f;",
+  '  case $h in "") p=; say "$c" not_attempted unsupported ;; esac',
+  ";; esac;",
   "d=not_asked;",
   "case $m in sudoers)",
   '  case $p in "") say "$c" not_attempted not_attempted ;; esac;',
@@ -105,7 +117,7 @@ const ROOT: readonly string[] = [
 export const BOOTSTRAP_REMOTE_COMMAND = `/bin/sh -c '${MAIN.join(" ")}' harpoc-bootstrap '${ROOT.join(" ")}'`;
 
 type BootstrapDropInStatus = "written" | "present" | "not_asked" | "not_attempted" | "refused";
-type BootstrapKeyStatus = "installed" | "present" | "not_attempted" | "failed";
+type BootstrapKeyStatus = "installed" | "present" | "not_attempted" | "unsupported" | "failed";
 
 /** The two words of the script's status line: what became of the sudoers drop-in and of the key. */
 export interface BootstrapStatus {
@@ -125,6 +137,7 @@ const STATUS_PAIRS: readonly BootstrapStatus[] = [
   { dropIn: "present", key: "present" },
   { dropIn: "present", key: "failed" },
   { dropIn: "not_attempted", key: "not_attempted" },
+  { dropIn: "not_attempted", key: "unsupported" },
   { dropIn: "refused", key: "not_attempted" },
 ];
 
@@ -161,7 +174,7 @@ export function redactedLines(line: string, redact: (text: string) => string): s
 
 /**
  * The pair of the status line the output ends with, compared after the call's own redaction;
- * `null` for anything but exactly one of the twelve pairs of the fixed set.
+ * `null` for anything but exactly one of the thirteen pairs of the fixed set.
  */
 export function readBootstrapStatus(
   stdout: string,

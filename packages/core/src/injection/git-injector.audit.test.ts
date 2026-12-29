@@ -67,6 +67,7 @@ function policy(overrides: Partial<InjectionPolicy> = {}): InjectionPolicy {
     render: { entries: [], approvals: [] },
     kept_response_headers: [],
     proxy_path_prefix: null,
+    pq_key_exchange: false,
     ...overrides,
   };
 }
@@ -378,6 +379,50 @@ describeGit("a working-tree refusal writes one failed row in its function's form
     ]);
   });
 });
+
+// Of the engine's own uses its guard refuses these before the decrypt: vault-engine.pq-context.test.ts.
+describeGit(
+  "an HTTPS repository under pq_key_exchange, the injector used without the engine",
+  () => {
+    const spawnMock = vi.mocked(spawnCaptured);
+
+    beforeEach(() => {
+      spawnMock.mockReset();
+    });
+
+    it.each(OPERATIONS)(
+      "%s is refused behind the URL's allowlist: one row, nothing spawned",
+      async (operation) => {
+        for (const { url_allowlist, code } of [
+          { url_allowlist: ["https://8.8.8.8/*"], code: ErrorCode.PQ_KEY_EXCHANGE_REQUIRED },
+          { url_allowlist: [], code: ErrorCode.URL_NOT_ALLOWED },
+        ]) {
+          const { log, injector } = recorder();
+          const err = await expectVaultError(
+            () =>
+              injector.executeWithSecret(
+                unparsed(operation),
+                SECRET,
+                policy({
+                  command_allowlist: [GIT as string],
+                  url_allowlist,
+                  pq_key_exchange: true,
+                }),
+                undefined,
+                "secret-1",
+              ),
+            code,
+          );
+          if (code === ErrorCode.PQ_KEY_EXCHANGE_REQUIRED) {
+            expect(err.message).toBe(VaultError.pqKeyExchangeRequired("context").message);
+          }
+          expect(log.mock.calls).toEqual([[failedGitRow({ operation, error: code })]]);
+          expect(spawnMock).toHaveBeenCalledTimes(0);
+        }
+      },
+    );
+  },
+);
 
 describeGitSsh("an SSH working-tree refusal carries the host like its neighbours", () => {
   const spawnMock = vi.mocked(spawnCaptured);

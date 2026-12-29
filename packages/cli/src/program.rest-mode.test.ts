@@ -155,8 +155,14 @@ vi.mock("@modelcontextprotocol/server/stdio", () => ({ serveStdio: vi.fn() }));
 import { readLaunchTokenFile } from "@harpoc/mcp-server";
 import { loadUnlockedEngine } from "./utils/vault-loader.js";
 import { buildProgram } from "./program.js";
+import { extractRestModeOptions } from "./utils/rest-mode.js";
 import { spyCli, type CliSpies } from "./__fixtures__/cli-harness.js";
-import { OPENSSH_MAGIC, opensshArmor, opensshEd25519Key } from "./__fixtures__/openssh-key.js";
+import {
+  OPENSSH_MAGIC,
+  coreSshFixturePath,
+  opensshArmor,
+  opensshEd25519Key,
+} from "./__fixtures__/openssh-key.js";
 
 const FIXTURES = new URL("./__fixtures__/certs/", import.meta.url);
 const KEY_PATH = fileURLToPath(new URL("rsa-key.pem", FIXTURES));
@@ -164,6 +170,7 @@ const CERT_PATH = fileURLToPath(new URL("rsa-cert.pem", FIXTURES));
 const CERT_PEM = readFileSync(CERT_PATH, "utf8");
 
 const BASE = "http://127.0.0.1:3000";
+const SECURE_BASE = "https://vault.example:3000";
 const NOT_LOADED_WAY_ROUND =
   "The OpenSSH private key is not stored: the vault cannot load it (malformed or truncated, or of a kind the vault does not take), so no SSH use of it would work. --no-decrypt stores it as it is.";
 const TOKEN = "rest-mode.jwt";
@@ -176,6 +183,7 @@ let dir: string;
 let tokenFile: string;
 let valueFile: string;
 let rest: string[];
+let secureRest: string[];
 
 beforeAll(() => {
   dir = mkdtempSync(join(tmpdir(), "harpoc-rest-mode-"));
@@ -184,6 +192,7 @@ beforeAll(() => {
   writeFileSync(tokenFile, `${TOKEN}\n`);
   writeFileSync(valueFile, "v");
   rest = ["--url", BASE, "--token-file", tokenFile];
+  secureRest = ["--url", SECURE_BASE, "--token-file", tokenFile];
 });
 
 afterAll(() => {
@@ -222,6 +231,7 @@ const STORED_POLICY = {
   render: { entries: [], approvals: [] },
   kept_response_headers: [],
   proxy_path_prefix: null,
+  pq_key_exchange: false,
 };
 // The public key lines of core's injection/__fixtures__/ssh-public-keys.ts (ssh-keygen 10.0p2).
 const HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICn+7qKS67vacwftKjgcrwUlmC2TZ6j0dyFpyO5UDiVx";
@@ -1091,6 +1101,21 @@ describe("the REST mode of every REST-capable command (--url / --token-file)", (
     expect(MockRestClient.mock.calls).toEqual([[{ baseUrl: `${BASE}/harpoc/`, token: TOKEN }]]);
   });
 
+  it.each([
+    ["before them", (): string[] => ["--pq-key-exchange", ...secureRest]],
+    ["behind them", (): string[] => [...secureRest, "--pq-key-exchange"]],
+  ])(
+    "--pq-key-exchange beside the two options, %s, is the client's pqKeyExchange",
+    async (_where, lead) => {
+      await run([...lead(), "secret", "list"]);
+      expect(MockRestClient.mock.calls).toEqual([
+        [{ baseUrl: `${SECURE_BASE}/`, token: TOKEN, pqKeyExchange: true }],
+      ]);
+      expect(clientCalls()).toEqual({ listSecrets: [[undefined]] });
+      expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    },
+  );
+
   it("renders a refusal of the server like the in-process path (the --json envelope)", async () => {
     mockClient.getSecretInfo.mockRejectedValueOnce(
       new VaultError(ErrorCode.ACCESS_DENIED, "Access denied: Token lacks permission: read"),
@@ -1739,6 +1764,76 @@ describe("the key import under --url: an OpenSSH key the use-time loader refuses
   });
 });
 
+describe("the key import under --url: a key's algorithm and class", () => {
+  beforeEach(async () => {
+    const actual =
+      await vi.importActual<typeof import("./utils/secret-value.js")>("./utils/secret-value.js");
+    mockResolveSecretValue.mockImplementation(actual.resolveSecretValue);
+  });
+
+  const COMMANDS = [
+    {
+      command: "secret set",
+      argv: ["secret", "set", "k"],
+      ok: "OK: Secret 'k' created (secret://k)",
+      request: {
+        createSecret: [
+          [{ name: "k", type: "api_key", project: undefined, value: expect.any(Uint8Array) }],
+        ],
+      },
+    },
+    {
+      command: "secret rotate",
+      argv: ["secret", "rotate", "secret://k"],
+      ok: "OK: Secret rotated (secret://k)",
+      request: { rotateSecret: [["secret://k", expect.any(Uint8Array)]] },
+    },
+  ];
+
+  it.each(
+    COMMANDS.flatMap((command) => [
+      { ...command, key: "ecdsa384_openssh" as const, line: "Key: EC P-384 (classical)" },
+      { ...command, key: "rsa_pem" as const, line: "Key: RSA 2048 (flagged)" },
+    ]),
+  )(
+    "$command prints one line for $key before its request, which carries the file's bytes and nothing new",
+    async ({ argv, ok, request, key, line }) => {
+      const file = coreSshFixturePath(key);
+      await run([...rest, ...argv, "--from-file", file]);
+
+      expect(spies.errorSpy.mock.calls).toEqual([[line], [ok]]);
+      expect(spies.stdout()).toBe("");
+      expect(sentValues.map((sent) => sent === readFileSync(file, "utf8"))).toEqual([true]);
+      expect(clientCalls()).toEqual(request);
+      const sentAt = [mockClient.createSecret, mockClient.rotateSecret].flatMap(
+        (call) => call.mock.invocationCallOrder,
+      );
+      expect(spies.errorSpy.mock.invocationCallOrder[0]).toBeLessThan(sentAt[0] as number);
+    },
+  );
+
+  it.each(COMMANDS)(
+    "$command prints no such line under --no-decrypt, nor for a value that is no key",
+    async ({ argv, ok }) => {
+      const file = coreSshFixturePath("ecdsa384_openssh");
+      await run([...rest, ...argv, "--from-file", file, "--no-decrypt"]);
+      await run([...rest, ...argv, "--from-file", valueFile]);
+
+      expect(spies.errorSpy.mock.calls).toEqual([[ok], [ok]]);
+    },
+  );
+
+  it("secret set --json prints the line on standard error, and on standard output the server's answer as it was", async () => {
+    await run([
+      ...rest,
+      ...["secret", "set", "k", "--from-file", coreSshFixturePath("rsa_pem"), "--json"],
+    ]);
+
+    expect(spies.stdout()).toBe(JSON.stringify(CREATED, null, 2));
+    expect(spies.errorSpy.mock.calls).toEqual([["Key: RSA 2048 (flagged)"]]);
+  });
+});
+
 describe("audit's filters under --url are judged before any request", () => {
   it.each([
     {
@@ -1855,7 +1950,7 @@ describe("audit's filters under --url are judged before any request", () => {
   });
 });
 
-describe("secret allow under --url: each of the 18 flag groups alone is a set", () => {
+describe("secret allow under --url: each of the 19 flag groups alone is a set", () => {
   it.each<{ flag: string; args: string[]; set: Record<string, unknown> }>([
     { flag: "--command", args: ["--command", "git"], set: { command_allowlist: ["git"] } },
     {
@@ -1890,6 +1985,7 @@ describe("secret allow under --url: each of the 18 flag groups alone is a set", 
     { flag: "--strict-tree-exit", args: ["--strict-tree-exit"], set: { strict_tree_exit: true } },
     { flag: "--proxy", args: ["--proxy"], set: { proxy: true } },
     { flag: "--ssh-agent-socket", args: ["--ssh-agent-socket"], set: { ssh_agent_socket: true } },
+    { flag: "--pq-key-exchange", args: ["--pq-key-exchange"], set: { pq_key_exchange: true } },
     {
       flag: "--keep-response-header",
       args: ["--keep-response-header", "X-RateLimit-Remaining"],
@@ -1918,6 +2014,22 @@ describe("secret allow under --url: each of the 18 flag groups alone is a set", 
     await run([...rest, "secret", "allow", "secret://k", "--acknowledge-interpreter"]);
     expect(clientCalls()).toEqual({ getInjectionPolicy: [["secret://k"]] });
     expect(spies.stdout()).toBe(JSON.stringify(STORED_POLICY, null, 2));
+  });
+});
+
+describe("secret allow under --url: a stored pq_key_exchange", () => {
+  it("the pair omitted: the PUT carries the stored true unchanged beside another flag", async () => {
+    const stored = { ...STORED_POLICY, pq_key_exchange: true };
+    mockClient.getInjectionPolicy.mockResolvedValue({ ...stored });
+    await run([...rest, "secret", "allow", "secret://k", "--url", "https://api.example.com/*"]);
+    expect(mockClient.setInjectionPolicy.mock.calls).toEqual([
+      [
+        "secret://k",
+        { ...stored, url_allowlist: ["https://api.example.com/*"] },
+        { acknowledge_interpreters: false },
+      ],
+    ]);
+    expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -2378,6 +2490,28 @@ describe("the REST-mode refusals (the root preAction hook), before any prompt, v
       args: () => [...rest, "secret", "get", "k"],
       line: "Error: [INVALID_HANDLE] Invalid handle: k",
     },
+    {
+      label: "--pq-key-exchange without --url",
+      args: () => ["--pq-key-exchange", "secret", "set", "k"],
+      line: "Error: [INVALID_INPUT] --pq-key-exchange before the command governs the connection to --url and requires it (a command's own --pq-key-exchange goes after the command)",
+    },
+    ...["--pq-key-exchange=x", "--pq-key-exchange=", "--pq-key-exchange=false"].flatMap((flag) => [
+      {
+        label: `${flag}, a value, under --url`,
+        args: () => [...secureRest, flag, "secret", "set", "k"],
+        line: "Error: [INVALID_INPUT] --pq-key-exchange takes no value",
+      },
+      {
+        label: `${flag}, a value, without --url`,
+        args: () => [flag, "secret", "set", "k"],
+        line: "Error: [INVALID_INPUT] --pq-key-exchange takes no value",
+      },
+    ]),
+    {
+      label: "--pq-key-exchange with an http: --url",
+      args: () => [...rest, "--pq-key-exchange", "secret", "set", "k"],
+      line: "Error: [PQ_KEY_EXCHANGE_REQUIRED] A post-quantum key exchange is required, which this context or a connection without TLS cannot give",
+    },
   ];
 
   it.each(refusals)("refuses $label", async ({ args, line }) => {
@@ -2386,6 +2520,7 @@ describe("the REST-mode refusals (the root preAction hook), before any prompt, v
     expect(spies.errorSpy.mock.calls).toEqual([[line]]);
     expect(MockRestClient).toHaveBeenCalledTimes(0);
     expect(loadUnlockedEngine).toHaveBeenCalledTimes(0);
+    expect(mockResolveSecretValue).toHaveBeenCalledTimes(0);
   });
 
   it("refuses an ambient HARPOC_TOKEN under --url (the bearer comes from --token-file only)", async () => {
@@ -2622,7 +2757,7 @@ describe("REST_MODE_UNSUPPORTED: the commands without a REST mode", () => {
   });
 });
 
-describe("the commands' own --url and --token-file after the command stay theirs", () => {
+describe("the commands' own --url, --token-file and --pq-key-exchange after the command stay theirs", () => {
   const missingLaunchToken = (): string => join(dir, "no-launch-token");
 
   it("server start --mcp --token-file <file> reads the launch-token file itself (model A)", async () => {
@@ -2680,6 +2815,43 @@ describe("the commands' own --url and --token-file after the command stay theirs
       ["secret://k", MCP_PARSED, undefined],
     ]);
     expect(MockRestClient).toHaveBeenCalledTimes(0);
+  });
+
+  it("secret allow … --pq-key-exchange is the policy's field, in-process and under --url, and no requirement of the client", async () => {
+    await run(["secret", "allow", "secret://k", "--pq-key-exchange"]);
+    expect(mockEngine.setInjectionPolicy.mock.calls).toEqual([
+      [
+        "secret://k",
+        { ...STORED_POLICY, pq_key_exchange: true },
+        { acknowledge_interpreters: false },
+        undefined,
+      ],
+    ]);
+    expect(MockRestClient).toHaveBeenCalledTimes(0);
+
+    await run([...rest, "secret", "allow", "secret://k", "--pq-key-exchange"]);
+    expect(MockRestClient.mock.calls).toEqual([[CONSTRUCTED]]);
+    expect(mockClient.setInjectionPolicy.mock.calls).toEqual([
+      [
+        "secret://k",
+        { ...STORED_POLICY, pq_key_exchange: true },
+        { acknowledge_interpreters: false },
+      ],
+    ]);
+  });
+
+  it("--pq-key-exchange before secret allow is the client's and leaves the policy's field to the command's own flag", async () => {
+    mockClient.getInjectionPolicy.mockResolvedValue({ ...STORED_POLICY, pq_key_exchange: true });
+    await run([
+      ...secureRest,
+      ...["--pq-key-exchange", "secret", "allow", "secret://k", "--no-pq-key-exchange"],
+    ]);
+    expect(MockRestClient.mock.calls).toEqual([
+      [{ baseUrl: `${SECURE_BASE}/`, token: TOKEN, pqKeyExchange: true }],
+    ]);
+    expect(mockClient.setInjectionPolicy.mock.calls).toEqual([
+      ["secret://k", STORED_POLICY, { acknowledge_interpreters: false }],
+    ]);
   });
 
   it("a --url after a command that has none is Commander's unknown option", async () => {
@@ -2787,17 +2959,32 @@ describe("the REST mode's place in the command tree", () => {
     );
   });
 
+  it("no command declares an option under a key the root stores its three REST-mode options under", () => {
+    const program = buildProgram();
+    const lead = ["--url", BASE, "--token-file", tokenFile, "--pq-key-exchange"];
+    expect(extractRestModeOptions(program, lead)).toEqual([]);
+    const stored = Object.keys(program.opts());
+    expect(stored).toHaveLength(3);
+    const declared = (command: Command): string[] => [
+      ...command.options.map((option) => option.attributeName()),
+      ...command.commands.flatMap(declared),
+    ];
+    const taken = new Set(declared(program));
+    expect(stored.filter((key) => taken.has(key))).toEqual([]);
+  });
+
   it("every REST-capable command has a REST_ROWS row", () => {
     const rowOf = (path: string): RestRow | undefined =>
       REST_ROWS.find((row) => row.argv.slice(0, path.split(" ").length).join(" ") === path);
     expect(REST_CAPABLE.filter((path) => rowOf(path) === undefined)).toEqual([]);
   });
 
-  it("names both options in the root help", async () => {
+  it("names the three options in the root help", async () => {
     await expect(run(["--help"])).rejects.toMatchObject({ code: "commander.helpDisplayed" });
     const help = stdoutWrite.mock.calls.map((call) => String(call[0])).join("");
-    expect(help).toContain("REST mode (both before the command):");
+    expect(help).toContain("REST mode (all before the command):");
     expect(help).toContain("--url <base>");
     expect(help).toContain("--token-file <path>");
+    expect(help).toContain("--pq-key-exchange");
   });
 });

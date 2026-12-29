@@ -1,5 +1,12 @@
-import { createHash, createPrivateKey, generateKeyPairSync, sign as cryptoSign } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  sign as cryptoSign,
+  verify as cryptoVerify,
+} from "node:crypto";
+import { describe, expect, it, vi } from "vitest";
 import {
   fixtureKey,
   fixturePublicBlob,
@@ -9,9 +16,21 @@ import {
 } from "../__fixtures__/agent-client.js";
 import type { SessionBindFields } from "../__fixtures__/agent-client.js";
 import {
+  EXAMPLE_PUBLIC_BLOB,
+  EXAMPLE_SIGNATURE_BLOB,
+  EXAMPLE_TEXT,
+} from "../__fixtures__/composite-vectors.js";
+import {
+  compositeContainer,
+  compositeParts,
+  rsaContainer,
+} from "../__fixtures__/openssh-containers.js";
+import { rsa16384Parts } from "../__fixtures__/pem-keys.js";
+import {
   CAPTURED_HOST_KEY_FIXTURE,
   CAPTURED_SESSION_BIND,
 } from "../__fixtures__/ssh-agent-capture.js";
+import { loadPrivateKey } from "./key-loader.js";
 import { MAX_SESSION_ID_BYTES, parseSessionBind, verifyHostKeySignature } from "./session-bind.js";
 import {
   SshReader,
@@ -20,6 +39,15 @@ import {
   writeByte,
   writeString,
 } from "./ssh-wire.js";
+
+vi.mock("node:crypto", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:crypto")>();
+  return {
+    ...actual,
+    createPublicKey: vi.fn(actual.createPublicKey),
+    verify: vi.fn(actual.verify),
+  };
+});
 
 const SID = createHash("sha256").update("lane P session identifier").digest();
 
@@ -38,6 +66,19 @@ const signatureBody = (blob: Buffer): Buffer => {
   r.readCString();
   return r.readString();
 };
+
+/** The verdict, and how often node was asked for a key and for a verification on the way to it. */
+function judged(hostKeyBlob: Buffer, signature: Buffer, sessionId = SID) {
+  vi.mocked(createPublicKey).mockClear();
+  vi.mocked(cryptoVerify).mockClear();
+  const verdict = verifyHostKeySignature(hostKeyBlob, signature, sessionId);
+  return {
+    verdict,
+    keys: vi.mocked(createPublicKey).mock.calls.length,
+    verifications: vi.mocked(cryptoVerify).mock.calls.length,
+  };
+}
+const REFUSED_UNASKED = { verdict: false, keys: 0, verifications: 0 };
 
 const flipLastByte = (buf: Buffer): Buffer => {
   const copy = Buffer.from(buf);
@@ -100,6 +141,7 @@ describe("verifyHostKeySignature — the host key's signature over the session i
     ["rsa_openssh", 4, "rsa-sha2-512"],
     ["rsa_openssh", 2, "rsa-sha2-256"],
     ["rsa_pem", 2, "rsa-sha2-256"],
+    ["mldsa44_ed25519_openssh", 0, "ssh-mldsa44-ed25519"],
   ])("verifies %s signing with flags %i (%s)", (fixture, flags, algorithm) => {
     const bind = hostKeyBinding(fixture, SID, flags);
     expect(new SshReader(bind.signature).readCString()).toBe(algorithm);
@@ -121,6 +163,7 @@ describe("verifyHostKeySignature — the host key's signature over the session i
     "ecdsa384_openssh",
     "ecdsa521_openssh",
     "rsa_openssh",
+    "mldsa44_ed25519_openssh",
   ])("refuses %s's signature over another session identifier (one bit flipped)", (fixture) => {
     const bind = hostKeyBinding(fixture, SID);
     expect(verifyHostKeySignature(bind.hostKeyBlob, bind.signature, flipLastByte(SID))).toBe(false);
@@ -184,10 +227,51 @@ describe("verifyHostKeySignature — the host key's signature over the session i
     expect(verifyHostKeySignature(blob, signature, SID)).toBe(false);
   });
 
-  it("refuses an RSA host key past OpenSSH's 16384-bit bignum bound (SSHBUF_MAX_BIGNUM)", () => {
-    const blob = rsaPublicKeyBlob(Buffer.from([1, 0, 1]), Buffer.alloc(2049, 0xff));
-    const signature = encodeSignature("rsa-sha2-256", Buffer.alloc(2049, 1));
-    expect(verifyHostKeySignature(blob, signature, SID)).toBe(false);
+  const F4 = Buffer.from([1, 0, 1]);
+  const ONES_2048_BITS = Buffer.alloc(256, 0xff);
+  it.each([
+    ["an exponent of 2049 bytes", Buffer.alloc(2049, 0x7f), ONES_2048_BITS],
+    [
+      "an exponent of 250 000 bytes, which the socket's message holds",
+      Buffer.alloc(250_000, 0x7f),
+      ONES_2048_BITS,
+    ],
+    ["a modulus of 2049 bytes", F4, Buffer.alloc(2049, 0x7f)],
+    ["a modulus of 250 000 bytes", F4, Buffer.alloc(250_000, 0x7f)],
+    ["a modulus of 1023 bits", F4, Buffer.concat([Buffer.from([0x7f]), Buffer.alloc(127, 0xff)])],
+  ])(
+    "refuses an RSA host key outside OpenSSH's bounds, 1024 to 16384 bits of modulus and 16384 of exponent, node asked nothing: %s",
+    (_label, e, n) => {
+      const signature = encodeSignature("rsa-sha2-256", Buffer.alloc(256, 1));
+      expect(judged(rsaPublicKeyBlob(e, n), signature)).toEqual(REFUSED_UNASKED);
+    },
+  );
+
+  it.each([
+    ["an exponent of 16384 bits", Buffer.alloc(2048, 0xff), ONES_2048_BITS],
+    ["a modulus of 16384 bits", F4, Buffer.alloc(2048, 0xff)],
+    ["a modulus of 1024 bits", F4, Buffer.alloc(128, 0xff)],
+  ])("asks node about an RSA host key at the bound: %s", (_label, e, n) => {
+    const signature = encodeSignature("rsa-sha2-256", Buffer.alloc(n.length, 1));
+    expect(judged(rsaPublicKeyBlob(e, n), signature)).toEqual({
+      verdict: false,
+      keys: 1,
+      verifications: 1,
+    });
+  });
+
+  it.each([
+    [
+      "1024 bits",
+      () =>
+        generateKeyPairSync("rsa", { modulusLength: 1024 })
+          .privateKey.export({ type: "pkcs8", format: "pem" })
+          .toString(),
+    ],
+    ["16384 bits", () => rsaContainer(rsa16384Parts())],
+  ])("verifies the signature of an RSA host key of %s", (_label, pem) => {
+    const key = loadPrivateKey(pem());
+    expect(verifyHostKeySignature(key.publicKeyBlob, key.sign(SID, 4), SID)).toBe(true);
   });
 
   const ed = hostKeyBinding("ed25519_openssh", SID);
@@ -263,5 +347,110 @@ describe("verifyHostKeySignature — the host key's signature over the session i
     ["an empty signature blob", ed.hostKeyBlob, Buffer.alloc(0)],
   ])("refuses %s, without throwing", (_label, hostKeyBlob, signature) => {
     expect(verifyHostKeySignature(hostKeyBlob, signature, SID)).toBe(false);
+  });
+});
+
+describe("a hybrid host key, ssh-mldsa44-ed25519", () => {
+  const TYPE = "ssh-mldsa44-ed25519";
+  const ML_DSA_PUBLIC_BYTES = 1312;
+  const ML_DSA_SIGNATURE_BYTES = 2420;
+
+  const bindOf = (): { publicPart: Buffer; body: Buffer } => {
+    const parts = compositeParts();
+    const signature = loadPrivateKey(compositeContainer(parts)).sign(SID, 0);
+    return { publicPart: parts.publicPart, body: signatureBody(signature) };
+  };
+  const hostKey = (publicPart: Buffer): Buffer =>
+    Buffer.concat([writeString(TYPE), writeString(publicPart)]);
+  /** `first` up to `at` and `second` from there on. */
+  const joined = (first: Buffer, second: Buffer, at: number): Buffer =>
+    Buffer.concat([first.subarray(0, at), second.subarray(at)]);
+
+  const own = bindOf();
+  const other = bindOf();
+
+  it("verifies the draft's example signature under the draft's example key", () => {
+    expect(verifyHostKeySignature(EXAMPLE_PUBLIC_BLOB, EXAMPLE_SIGNATURE_BLOB, EXAMPLE_TEXT)).toBe(
+      true,
+    );
+  });
+
+  it("verifies its own signature, both halves asked of node", () => {
+    expect(judged(hostKey(own.publicPart), encodeSignature(TYPE, own.body))).toEqual({
+      verdict: true,
+      keys: 2,
+      verifications: 2,
+    });
+  });
+
+  it.each([
+    "ssh-ed25519",
+    "rsa-sha2-512",
+    `${TYPE}@openssh.com`,
+    `${TYPE}-cert`,
+    `${TYPE}\0`,
+    "ssh-mldsa87-p384",
+  ])("refuses its signature named %j, node asked nothing", (name) => {
+    expect(judged(hostKey(own.publicPart), encodeSignature(name, own.body))).toEqual(
+      REFUSED_UNASKED,
+    );
+  });
+
+  it.each([
+    ["empty", Buffer.alloc(0)],
+    ["its ML-DSA-44 half alone", own.body.subarray(0, ML_DSA_SIGNATURE_BYTES)],
+    [
+      "2483 bytes, its ML-DSA-44 half a byte short",
+      Buffer.concat([
+        own.body.subarray(0, ML_DSA_SIGNATURE_BYTES - 1),
+        own.body.subarray(ML_DSA_SIGNATURE_BYTES),
+      ]),
+    ],
+    ["2483 bytes, its last cut off", own.body.subarray(0, own.body.length - 1)],
+    ["2485 bytes", Buffer.concat([own.body, writeByte(0)])],
+  ])("refuses a signature of another length, node asked nothing: %s", (_label, body) => {
+    expect(judged(hostKey(own.publicPart), encodeSignature(TYPE, body))).toEqual(REFUSED_UNASKED);
+  });
+
+  it.each([
+    ["empty", hostKey(Buffer.alloc(0))],
+    ["a byte short", hostKey(own.publicPart.subarray(1))],
+    ["a byte long", hostKey(Buffer.concat([own.publicPart, writeByte(0)]))],
+    ["with a byte behind its public part", Buffer.concat([hostKey(own.publicPart), writeByte(0)])],
+  ])("refuses a host key in another frame, node asked nothing: %s", (_label, blob) => {
+    expect(judged(blob, encodeSignature(TYPE, own.body))).toEqual(REFUSED_UNASKED);
+  });
+
+  it("refuses the type's experimental name, which OpenSSH 10.4 and 10.5 give key and signature, node asked nothing", () => {
+    const name = `${TYPE}@openssh.com`;
+    const blob = Buffer.concat([writeString(name), writeString(own.publicPart)]);
+    expect(judged(blob, encodeSignature(name, own.body))).toEqual(REFUSED_UNASKED);
+  });
+
+  it.each([
+    [
+      "a signature whose ML-DSA-44 half is another key's",
+      own.publicPart,
+      joined(other.body, own.body, ML_DSA_SIGNATURE_BYTES),
+    ],
+    [
+      "a signature whose Ed25519 half is another key's",
+      own.publicPart,
+      joined(own.body, other.body, ML_DSA_SIGNATURE_BYTES),
+    ],
+    [
+      "a host key whose ML-DSA-44 half is another key's",
+      joined(other.publicPart, own.publicPart, ML_DSA_PUBLIC_BYTES),
+      own.body,
+    ],
+    [
+      "a host key whose Ed25519 half is another key's",
+      joined(own.publicPart, other.publicPart, ML_DSA_PUBLIC_BYTES),
+      own.body,
+    ],
+  ])("refuses %s", (_label, publicPart, body) => {
+    expect(verifyHostKeySignature(hostKey(publicPart), encodeSignature(TYPE, body), SID)).toBe(
+      false,
+    );
   });
 });

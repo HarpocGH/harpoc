@@ -185,6 +185,7 @@ describeLive("live: the vault's ssh reaches the judged host, whatever git reads"
     render: { entries: [], approvals: [] },
     kept_response_headers: [],
     proxy_path_prefix: null,
+    pq_key_exchange: false,
   });
 
   it.each(ADDRESSES)(

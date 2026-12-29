@@ -9,7 +9,7 @@ import { RedisAdapter } from "./redis-adapter.js";
 const LOOKUP = createPinnedLookup(new Map([["localhost", ["::1", "127.0.0.1"]]]));
 
 // node-redis's TLS socket options are spread straight into `tls.connect()`
-// (verified against @redis/client@6.2.1's compiled socket.js — no field
+// (verified in @redis/client's compiled socket.js — no field
 // remapping happens in between), so a fake `createClient` that just records
 // the option object it was called with is enough to assert on the exact
 // wire shape without a live server.

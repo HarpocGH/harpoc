@@ -143,6 +143,7 @@ describe("injection policy", () => {
       render: { entries: [], approvals: [] },
       kept_response_headers: [],
       proxy_path_prefix: null,
+      pq_key_exchange: false,
     });
   });
 
@@ -283,6 +284,19 @@ describe("injection policy", () => {
     expect((await engine.getInjectionPolicy("secret://pol")).ssh_agent_socket).toBe(false);
     expect(
       engine.queryAudit({ eventType: AuditEventType.POLICY_GRANT })[0]?.detail?.ssh_agent_socket,
+    ).toBe(false);
+  });
+
+  it("round-trips pq_key_exchange, defaults it to false when omitted, and audits it in the POLICY_GRANT detail", async () => {
+    await engine.setInjectionPolicy("secret://pol", { pq_key_exchange: true });
+    expect((await engine.getInjectionPolicy("secret://pol")).pq_key_exchange).toBe(true);
+    expect(
+      engine.queryAudit({ eventType: AuditEventType.POLICY_GRANT })[0]?.detail?.pq_key_exchange,
+    ).toBe(true);
+    await engine.setInjectionPolicy("secret://pol", { url_allowlist: [] });
+    expect((await engine.getInjectionPolicy("secret://pol")).pq_key_exchange).toBe(false);
+    expect(
+      engine.queryAudit({ eventType: AuditEventType.POLICY_GRANT })[0]?.detail?.pq_key_exchange,
     ).toBe(false);
   });
 
@@ -461,6 +475,56 @@ describe("injection policy", () => {
         .queryAudit({ eventType: AuditEventType.POLICY_GRANT })
         .map((row) => row.detail?.reason),
     ).toEqual(["kept_header_never_kept", "render_host_not_allowed"]);
+  });
+
+  it("beside ssh_agent_socket it is refused: pq_key_exchange with a fixed text and a failed policy.grant row, the stored policy unchanged", async () => {
+    await engine.setInjectionPolicy("secret://pol", { ssh_agent_socket: true });
+    const first = await engine.getInjectionPolicy("secret://pol");
+    const secretId = await engine.resolveSecretId("secret://pol");
+
+    const err = await expectVaultError(
+      () =>
+        engine.setInjectionPolicy("secret://pol", {
+          pq_key_exchange: true,
+          ssh_agent_socket: true,
+        }),
+      ErrorCode.INVALID_INPUT,
+    );
+    expect(err.message).toBe("pq_key_exchange cannot stand beside ssh_agent_socket");
+    const grants = engine.queryAudit({ eventType: AuditEventType.POLICY_GRANT });
+    expect(grants.map((row) => row.success)).toEqual([false, true]);
+    expect(grants[0]?.secret_id).toBe(secretId);
+    expect(grants[0]?.detail).toEqual({
+      policy: "injection",
+      handle: "secret://pol",
+      error: ErrorCode.INVALID_INPUT,
+      reason: "pq_key_exchange_with_ssh_agent_socket",
+    });
+    expect(await engine.getInjectionPolicy("secret://pol")).toEqual(first);
+  });
+
+  it("answers the pair's refusal behind the kept entry's and ahead of the interpreter gate", async () => {
+    const pair = { pq_key_exchange: true, ssh_agent_socket: true };
+    const behindKept = await expectVaultError(
+      () =>
+        engine.setInjectionPolicy("secret://pol", {
+          ...pair,
+          kept_response_headers: ["set-cookie"],
+        }),
+      ErrorCode.INVALID_INPUT,
+    );
+    expect(behindKept.message).toBe("kept_response_headers names a header that is never kept");
+    const aheadOfGate = await expectVaultError(
+      () => engine.setInjectionPolicy("secret://pol", { ...pair, command_allowlist: ["python3"] }),
+      ErrorCode.INVALID_INPUT,
+    );
+    expect(aheadOfGate.message).toBe("pq_key_exchange cannot stand beside ssh_agent_socket");
+    expect(engine.queryAudit({ eventType: AuditEventType.POLICY_INTERPRETER_REFUSED })).toEqual([]);
+    expect(
+      engine
+        .queryAudit({ eventType: AuditEventType.POLICY_GRANT })
+        .map((row) => row.detail?.reason),
+    ).toEqual(["pq_key_exchange_with_ssh_agent_socket", "kept_header_never_kept"]);
   });
 
   it.each(["oauth_token", "certificate"] as const)(
@@ -994,9 +1058,42 @@ describe("injection policy", () => {
     expect(keptOnly.proxy_path_prefix).toBeNull();
   });
 
+  it("loads an eighteen-field blob written before pq_key_exchange existed as false — the ninth post-baseline read default", async () => {
+    const secretId = await engine.resolveSecretId("secret://pol");
+    const store = storeOf(engine);
+    const eighteenFields = {
+      url_allowlist: ["https://api.telegram.org/*"],
+      command_allowlist: [],
+      env_allowlist: [],
+      host_allowlist: [],
+      response_mode: "filtered",
+      response_header_allowlist: [],
+      network_isolation: false,
+      fs_isolation: false,
+      smtp_recipient_allowlist: [],
+      imap_read_only: false,
+      strict_tree_exit: false,
+      proxy: true,
+      ssh_agent_socket: false,
+      local_dirs: [],
+      ssh_bootstrap: null,
+      render: { entries: [], approvals: [] },
+      kept_response_headers: ["x-ratelimit-*"],
+      proxy_path_prefix: "bot",
+    };
+    const now = storeInjectionPolicyBlob(engine, secretId, eighteenFields);
+    expect(await engine.getInjectionPolicy("secret://pol")).toEqual({
+      ...eighteenFields,
+      pq_key_exchange: false,
+    });
+    // No rewrite on read: the blob is the eighteen-field one until the next set.
+    expect(store.getInjectionPolicy(secretId)?.updated_at).toBe(now);
+  });
+
   it.each([
     ["kept_response_headers", null],
     ["proxy_path_prefix", 5],
+    ["pq_key_exchange", null],
   ])(
     "a blob holding %s as %j is VAULT_CORRUPTED naming the field — a present value takes no read-side default",
     async (field, value) => {

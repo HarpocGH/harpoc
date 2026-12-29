@@ -139,8 +139,8 @@ describe("the use path reads a row it could not write as a fault, as it read the
       client_id: "client-id",
       client_secret: "client-secret",
     };
-    const { handle, secretId } = await engine.createOAuthSecret("oauth", provider);
-    await engine.completeOAuthFlow(secretId, "a1", "r1", Date.now() - 1000);
+    const { handle, secretId, flowMark } = await engine.createOAuthSecret("oauth", provider);
+    await engine.completeOAuthFlow(secretId, "a1", "r1", Date.now() - 1000, flowMark);
     failFirstRowOf(AuditEventType.OAUTH_REFRESH);
 
     await expectVaultError(() => engine.useSecret(handle, HTTP), ErrorCode.OAUTH_REFRESH_FAILED);
@@ -171,6 +171,8 @@ describe("the use path reads a row it could not write as a fault, as it read the
       internals<{ sshBootstrap: SshBootstrapSeam }>(engine).sshBootstrap = {
         refuseVaultHost: () => undefined,
         refuseOldClient: () => Promise.resolve(),
+        refuseClassicalClient: () => Promise.resolve(),
+        refuseClientWithoutKeyType: () => Promise.resolve(),
         run: () => Promise.reject(new Error("the claim refuses before the run")),
       };
       const manager = internals(engine).secretManager;

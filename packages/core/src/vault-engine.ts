@@ -1,4 +1,4 @@
-import { createHmac, createPrivateKey, timingSafeEqual, X509Certificate } from "node:crypto";
+import { createHmac, timingSafeEqual, X509Certificate } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import {
   closeSync,
@@ -38,6 +38,7 @@ import type {
   OAuthTokenStatus,
   Permission,
   ProxyUseCheck,
+  PublicKeyDescriptor,
   RegisterAgentInput,
   RenderApproval,
   RenderEntry,
@@ -134,13 +135,13 @@ import {
   parseRenderTemplate,
   PrincipalType,
   proxyPathPrefixSchema,
-  publicKeyDescriptorOf,
   RATE_LIMIT_GLOBAL,
   RATE_LIMIT_PER_SECRET,
   RateLimiter,
   RENDER_MIXED_VALUE_REGEX,
   RENDER_SLOT_LIMIT_PER_MINUTE,
   renderSchemaIssues,
+  renewalWindowMs,
   ResponseMode,
   SecretStatus,
   SecretType,
@@ -150,6 +151,7 @@ import {
   SSH_BOOTSTRAP_TIMEOUT_MS,
   SSH_HOST_KEY_TYPES,
   SSH_INSTALL_KEY_TYPES,
+  TLS_GROUP_NAME_PATTERN,
   TOKEN_LABEL_MAX_LENGTH,
   token,
   tokenScopeRefusal,
@@ -165,6 +167,7 @@ import type { GrantPolicyInput, PolicyPrincipal } from "./access/policy-engine.j
 import type { AuditAttribution, UseMark } from "./audit/attribution.js";
 import {
   attributionFromCaller,
+  attributionUnderPolicy,
   callerColumns,
   callerInterfaceDetail,
   errorCodeOf,
@@ -191,6 +194,8 @@ import {
   wrapKekWithUnlockKey,
 } from "./crypto/key-hierarchy.js";
 import { decryptText, encryptText, textOf } from "./crypto/plaintext.js";
+import { privateKeyFromPem } from "./crypto/private-key.js";
+import { describePublicKey } from "./crypto/public-key.js";
 import { assertNever } from "./assert-never.js";
 import { generateRandomBytes, generateUUIDv7, wipeBuffer } from "./crypto/random.js";
 import { assertRequestOfKey, requestPublicKey } from "./crypto/request-key.js";
@@ -228,6 +233,10 @@ import { McpConnectionRegistry } from "./injection/mcp-registry.js";
 import { outside } from "./injection/output-sanitizer.js";
 import type { PinnedAnswer } from "./injection/pinned-post.js";
 import { answerObject, answerSeconds, pinnedPost } from "./injection/pinned-post.js";
+import type { PqStoredConfig } from "./injection/pq-context.js";
+import { PQ_JUDGED_CONFIG, assertPqKeyExchange } from "./injection/pq-context.js";
+import { TlsWitness, pqTlsOptions } from "./injection/pq-tls.js";
+import type { TlsFacts } from "./injection/pq-tls.js";
 import { ProcessInjector } from "./injection/process-injector.js";
 import type { RenderEntryDetail } from "./injection/render-entry-digest.js";
 import { renderEntryDetail, renderEntryDigest } from "./injection/render-entry-digest.js";
@@ -259,7 +268,11 @@ import {
   sameSshKey,
   sshKeyFingerprint,
 } from "./injection/ssh-common-keys.js";
-import { refuseUnsupportedSshClient } from "./injection/ssh-common-version.js";
+import {
+  refuseClientWithoutKeyType,
+  refuseClientWithoutPqKex,
+  refuseUnsupportedSshClient,
+} from "./injection/ssh-common-version.js";
 import type { BootstrapOutcome, SpawnAuditFields } from "./injection/ssh-injector-bootstrap.js";
 import { refuseWindowsVaultHost, runBootstrap } from "./injection/ssh-injector-bootstrap.js";
 import { SshInjector } from "./injection/ssh-injector.js";
@@ -368,31 +381,41 @@ export interface ProxyTarget {
 /**
  * How a brokered request ended: the upstream status and whether the redaction changed the response, the code that ended it, or both with the code beside the status — a response whose body the upstream cut, or the proxy's redactor failed on, after its head was relayed.
  * A shape with a status may carry `headers`, the relayed response headers the lease's `keptHeaders` keep, each name in lower case; the engine filters them again by the policy it loaded.
+ * Each shape may carry `tls`, what the upstream connection negotiated (`TlsWitness.facts()`), where one was made over TLS; facts that are no `TlsFacts` are left off the row.
  */
 export type ProxyOutcome =
-  | { status: number; sanitized: boolean; headers?: Readonly<Record<string, string>> }
-  | { error: ErrorCode }
+  | {
+      status: number;
+      sanitized: boolean;
+      headers?: Readonly<Record<string, string>>;
+      tls?: TlsFacts;
+    }
+  | { error: ErrorCode; tls?: TlsFacts }
   | {
       status: number;
       error: ErrorCode;
       sanitized: boolean;
       headers?: Readonly<Record<string, string>>;
+      tls?: TlsFacts;
     };
 
 /**
  * The credential `resolveForProxy` hands the egress proxy for one request: a
  * copy of the value the proxy owns and zero-fills after the swap, the handle's
  * pinned HTTP CA when one is stored, `plainHttp` when the request is served on
- * its plain reading, `keptHeaders`, the policy's `kept_response_headers` where
- * it names any, `pathPrefix`, the path placement's prefix it approved, only
- * for a target that carried one, and `complete`, which writes the request's
- * one `secret.use` row once the upstream exchange has ended — on the first
- * call only; a later call, or one after the vault sealed, does nothing.
+ * its plain reading, `pqKeyExchange` where the policy's `pq_key_exchange` holds
+ * its upstream connection to TLS 1.3 with a hybrid post-quantum key exchange,
+ * `keptHeaders`, the policy's `kept_response_headers` where it names any,
+ * `pathPrefix`, the path placement's prefix it approved, only for a target that
+ * carried one, and `complete`, which writes the request's one `secret.use` row
+ * once the upstream exchange has ended — on the first call only; a later call,
+ * or one after the vault sealed, does nothing.
  */
 export interface ProxyLease {
   readonly value: Uint8Array;
   readonly caPem?: string;
   readonly plainHttp?: true;
+  readonly pqKeyExchange?: true;
   readonly keptHeaders?: readonly string[];
   readonly pathPrefix?: string;
   complete(outcome: ProxyOutcome): void;
@@ -534,6 +557,10 @@ interface ProxyCaKind {
   readonly words: string;
   /** The refusal of a creation without a host. */
   readonly needsHosts: string;
+  /** The refusal of a creation where a live secret that is no CA of this kind holds the CA's name. */
+  readonly nameHeld: VaultText;
+  /** The refusal of a certificate update of its secret. */
+  readonly noUpdate: VaultText;
   /**
    * The `vault_meta` row holding the CA's host list beside its certificate row:
    * `{ secret_id, hosts, unconstrained }` as JSON, a classical CA's with `primary_id`, written in
@@ -550,6 +577,8 @@ const PRIMARY_CA: ProxyCaKind = {
   words: "the Harpoc CA",
   needsHosts:
     "the Harpoc CA needs at least one host (harpoc proxy ca init --name-constraints <host>)",
+  nameHeld: vaultText`A secret that is no Harpoc CA holds the name harpoc-ca; harpoc secret delete secret://harpoc-ca frees it, --force does not`,
+  noUpdate: vaultText`The Harpoc CA (secret://harpoc-ca) takes no certificate update; harpoc proxy ca init --force replaces the CA`,
   key: "proxy_ca",
 };
 
@@ -559,6 +588,8 @@ const CLASSICAL_CA: ProxyCaKind = {
   name: "harpoc-ca-classical",
   words: "the classical Harpoc CA",
   needsHosts: `the classical Harpoc CA needs at least one host: it takes the hosts of ${PROXY_CA_HANDLE}`,
+  nameHeld: vaultText`A secret that is no Harpoc CA holds the name harpoc-ca-classical; harpoc secret delete secret://harpoc-ca-classical frees it, --force does not`,
+  noUpdate: vaultText`The classical Harpoc CA (secret://harpoc-ca-classical) takes no certificate update; harpoc proxy ca init --classical --force replaces the CA`,
   key: "proxy_ca_classical",
 };
 
@@ -617,8 +648,11 @@ function liveSecretNamedBy(store: SqliteStore, ca: ProxyCaKind): Secret | undefi
   return isLiveSecret(secret) ? secret : undefined;
 }
 
+const isCaOfKind = (store: SqliteStore, ca: ProxyCaKind, secretId: string): boolean =>
+  readProxyCaMeta(store.getMeta(ca.key))?.secret_id === secretId;
+
 const isPrimaryCa = (store: SqliteStore, secretId: string): boolean =>
-  readProxyCaMeta(store.getMeta(PRIMARY_CA.key))?.secret_id === secretId;
+  isCaOfKind(store, PRIMARY_CA, secretId);
 
 const proxyCaRowOf = (store: SqliteStore, secret: Secret): CertificateRow | undefined =>
   isVaultManagedCertificate(store, secret) ? store.getCertificate(secret.id) : undefined;
@@ -644,6 +678,7 @@ interface ProxyCaRecord extends ProxyCaMeta {
 interface StoredProxyCa extends ProxyCaRecord {
   cert: X509Certificate;
   keyAlgorithm: string;
+  keyClass: KeyClass;
   notAfter: number;
 }
 
@@ -665,23 +700,26 @@ function proxyCaRecordOf(
   return { ...meta, row, certPem: row.certificate_pem, rootPem: row.chain_pem };
 }
 
+const storedCaUnread = (ca: ProxyCaKind, what: string): VaultError =>
+  VaultError.certInvalid(`${ca.words}'s stored ${what} is not parseable`);
+
 function parseStoredCa(ca: ProxyCaKind, pem: string, what: string): X509Certificate {
   try {
     return new X509Certificate(pem);
   } catch {
-    throw VaultError.certInvalid(`${ca.words}'s stored ${what} is not parseable`);
+    throw storedCaUnread(ca, what);
   }
 }
 
-const caKeyAlgorithm = (cert: X509Certificate): string =>
-  keyAlgorithmLabel(publicKeyDescriptorOf(cert.publicKey));
-
 function storedProxyCa(ca: ProxyCaKind, record: ProxyCaRecord): StoredProxyCa {
   const cert = parseStoredCa(ca, record.certPem, "certificate");
+  const key = describePublicKey(cert);
+  if (key === null) throw storedCaUnread(ca, "certificate");
   return {
     ...record,
     cert,
-    keyAlgorithm: caKeyAlgorithm(cert),
+    keyAlgorithm: keyAlgorithmLabel(key),
+    keyClass: keyClassOf(key),
     notAfter: record.row.not_after ?? cert.validToDate.getTime(),
   };
 }
@@ -709,7 +747,8 @@ function hasNamesOf(ca: ProxyCaNames, primary: ProxyCaNames): boolean {
 
 /**
  * The one judgement of a stored classical CA, the load's and the status's. Its end is held against
- * the primary's here too: `updateCertificate` can give either CA another one after the creation.
+ * the primary's here too: a vault can hold a certificate that `updateCertificate` gave either CA
+ * after the creation, before it refused them.
  */
 function classicalCaState(
   classical: StoredProxyCa,
@@ -752,11 +791,11 @@ function assertClassicalCaDays(days: number, primary: StoredProxyCa): void {
 
 /** A new classical CA's refusals beyond a CA's own (`proxyCaCertificatesOf`), before anything is revoked or stored. */
 function assertClassicalCaBeside(
-  ca: ProxyCaNames & { cert: X509Certificate },
+  ca: ProxyCaNames & { cert: X509Certificate; keyAlgorithm: string },
   primary: StoredProxyCa,
 ): void {
   assertPrimaryTakesClassicalCa(primary);
-  if (caKeyAlgorithm(ca.cert) !== CLASSICAL_CA_ALGORITHM) {
+  if (ca.keyAlgorithm !== CLASSICAL_CA_ALGORITHM) {
     throw VaultError.certInvalid("the classical Harpoc CA's key is not an EC P-384 key");
   }
   if (!hasNamesOf(ca, primary)) {
@@ -779,7 +818,7 @@ function proxyCaStatusOf(
     role: ca.role,
     state,
     keyAlgorithm: stored.keyAlgorithm,
-    keyClass: keyClassOf(publicKeyDescriptorOf(stored.cert.publicKey)),
+    keyClass: stored.keyClass,
     hosts: stored.hosts,
     unconstrained: stored.unconstrained,
     notBefore: stored.cert.validFromDate.getTime(),
@@ -817,6 +856,8 @@ function proxyCaCertificatesOf(
 ): {
   cert: X509Certificate;
   root: X509Certificate;
+  keyAlgorithm: string;
+  keyClass: KeyClass;
 } {
   const root = parseCaCertificate(ca, input.rootPem, "root");
   if (!root.checkIssued(root) || !root.verify(root.publicKey)) {
@@ -826,14 +867,14 @@ function proxyCaCertificatesOf(
   if (!cert.checkIssued(root) || !cert.verify(root.publicKey)) {
     throw VaultError.certInvalid(`${ca.words}'s certificate is not issued by its root`);
   }
-  let key: ReturnType<typeof createPrivateKey>;
-  try {
-    key = createPrivateKey(input.keyPem);
-  } catch {
-    throw VaultError.certInvalid("private key PEM is not parseable");
+  const named = describePublicKey(cert);
+  if (named === null) {
+    throw VaultError.certInvalid(`${ca.words}'s certificate PEM is not parseable`);
   }
+  const key = privateKeyFromPem(input.keyPem);
+  if (key === undefined) throw givenKeyUnread();
   if (!cert.checkPrivateKey(key)) throw VaultError.certPrivateKeyMismatch();
-  return { cert, root };
+  return { cert, root, keyAlgorithm: keyAlgorithmLabel(named), keyClass: keyClassOf(named) };
 }
 
 /** A key a consumer's socket may serve: the secret, its handle, its policy and the derived public half. */
@@ -858,16 +899,19 @@ export type WebsocketExecutor = typeof executeWebsocketAction;
 export type SftpExecutor = typeof executeSftpAction;
 export type DockerExecutor = typeof executeDockerRegistryAction;
 
-/** The ssh bootstrap's injector, as the engine reaches it: the Windows refusal, the client's version, the one spawn. */
+/** The ssh bootstrap's injector, as the engine reaches it: the Windows refusal, the client's version, its key exchanges, its key types, the one spawn. */
 export interface SshBootstrapSeam {
   refuseVaultHost: typeof refuseWindowsVaultHost;
   refuseOldClient: typeof refuseUnsupportedSshClient;
+  refuseClassicalClient: typeof refuseClientWithoutPqKex;
+  refuseClientWithoutKeyType: typeof refuseClientWithoutKeyType;
   run: typeof runBootstrap;
 }
 
-/** The sftp render's injector, as the engine reaches it: the client's version read, the one spawn. */
+/** The sftp render's injector, as the engine reaches it: the client's version read, its key exchanges, the one spawn. */
 export interface SftpRenderSeam {
   refuseOldClient: (sshPath: string, envAllowlist: readonly string[]) => Promise<void>;
+  refuseClassicalClient: typeof refuseClientWithoutPqKex;
   run: typeof runRender;
 }
 
@@ -1238,6 +1282,7 @@ const PROXY_JUDGEMENT_REFUSALS: ReadonlySet<ErrorCode> = new Set<ErrorCode>([
   ErrorCode.SSH_BOOTSTRAP_UNCONFIRMED,
   ErrorCode.PROXY_PLACEHOLDER_DENIED,
   ErrorCode.URL_NOT_ALLOWED,
+  ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
 ]);
 
 /**
@@ -1445,6 +1490,27 @@ function keptAnswerOf(
   }
 }
 
+/**
+ * What an outcome says its upstream connection negotiated: the two members of
+ * `TlsFacts` alone, and neither where one of them is not what that type holds,
+ * the group has no version beside it or a read throws, so that the row is
+ * written whatever the proxy handed over.
+ */
+function outcomeTlsFacts(outcome: ProxyOutcome): TlsFacts {
+  try {
+    const { tls_version: version, tls_group: group } = (outcome.tls ?? {}) as Record<
+      keyof TlsFacts,
+      unknown
+    >;
+    if (version !== "TLSv1.2" && version !== "TLSv1.3") return {};
+    if (group === undefined) return { tls_version: version };
+    if (typeof group !== "string" || !TLS_GROUP_NAME_PATTERN.test(group)) return {};
+    return { tls_version: version, tls_group: group };
+  } catch {
+    return {};
+  }
+}
+
 /** The UTF-8 bytes an entry counts against `MAX_KEPT_RESPONSE_HEADER_BYTES`: its name, and its value where kept. */
 function keptEntryBytes(name: string, header: KeptResponseHeader | null): number {
   return (
@@ -1588,7 +1654,10 @@ const POLICY_READ_DEFAULTS: ReadonlyArray<readonly [keyof InjectionPolicy, () =>
   ["render", () => ({ entries: [], approvals: [] })],
   ["kept_response_headers", () => []],
   ["proxy_path_prefix", () => null],
+  ["pq_key_exchange", () => false],
 ];
+
+const PQ_KEY_EXCHANGE_WITH_AGENT_SOCKET = "pq_key_exchange cannot stand beside ssh_agent_socket";
 
 const SSH_BOOTSTRAP_PASSWORD_MAX_BYTES = 1023;
 
@@ -1699,12 +1768,13 @@ interface JudgedEntry {
   row: Record<string, unknown>;
 }
 
-/** A judged slot: its handle, the id the judgement found, and the two flags its policy hands the child. */
+/** A judged slot: its handle, the id the judgement found, and the three flags its policy hands the call. */
 interface JudgedSlot {
   handle: string;
   id: string;
   fsIsolation: boolean;
   strictTreeExit: boolean;
+  pqKeyExchange: boolean;
 }
 
 /** What a render's rows record: `K`'s fields and, where one slot failed or a seal ended the call, the code on the slots' rows. */
@@ -1779,6 +1849,15 @@ function renderContent(
   return content;
 }
 
+/**
+ * A render's attribution: the call's own, marked at each slot's policy the render reads that holds
+ * `pq_key_exchange`. The use path keeps it, so that its net's row behind such a read has the mark too.
+ */
+interface RenderAttribution {
+  current: () => AuditAttribution | undefined;
+  underPolicy: (policy: InjectionPolicy) => void;
+}
+
 /** What an sftp render's call reaches of its engine: the call's arguments, the engine's holds and registered renders, and its private steps bound to the call. */
 interface RenderEngine {
   readonly s: UnlockedState;
@@ -1786,7 +1865,7 @@ interface RenderEngine {
   readonly request: RenderRequest;
   readonly secret: Secret;
   readonly policy: InjectionPolicy;
-  readonly attribution: AuditAttribution | undefined;
+  readonly attribution: RenderAttribution;
   readonly renderHolds: Set<string>;
   readonly openRenders: Set<() => void>;
   readonly holdsCallKeys: () => boolean;
@@ -1864,6 +1943,7 @@ class RenderCall {
       ...policy,
       fs_isolation: policy.fs_isolation || slots.some((slot) => slot.fsIsolation),
       strict_tree_exit: policy.strict_tree_exit || slots.some((slot) => slot.strictTreeExit),
+      pq_key_exchange: policy.pq_key_exchange || slots.some((slot) => slot.pqKeyExchange),
     };
     this.flags = {
       network_isolation: this.handed.network_isolation,
@@ -1985,6 +2065,22 @@ class RenderCall {
     return value;
   }
 
+  /** Under a requirement of the key's policy or a slot's, the client's own list, before anything is decrypted for it. */
+  async judgeClient(): Promise<void> {
+    if (!this.handed.pq_key_exchange) return;
+    const { s, secret, judged, policy } = this.held;
+    try {
+      await s.sftpRender.refuseClassicalClient(judged.sshPath, policy.env_allowlist);
+    } catch (err) {
+      if (!this.held.holdsCallKeys()) throw VaultError.vaultLocked();
+      if (err instanceof VaultError) {
+        this.held.auditUse(secret.id, { ...judged.row, error: err.code }, false);
+      }
+      throw err;
+    }
+    if (!this.held.holdsCallKeys()) throw VaultError.vaultLocked();
+  }
+
   register(): void {
     const seal = (): void => {
       this.sealRender();
@@ -2002,7 +2098,7 @@ class RenderCall {
       const refused = toUseError(err);
       this.record({ written: this.control.written, flags: this.flags, error: refused.code });
       this.answer = refused;
-      await s.mcpRegistry.terminate(secret.id, "secret_unusable", attribution);
+      await s.mcpRegistry.terminate(secret.id, "secret_unusable", attribution.current());
       throw refused;
     }
   }
@@ -2025,7 +2121,7 @@ class RenderCall {
           },
           VaultError.renderSlotRefused(),
         );
-        await s.mcpRegistry.terminate(slot.id, "secret_unusable", attribution);
+        await s.mcpRegistry.terminate(slot.id, "secret_unusable", attribution.current());
         throw refused;
       }
     }
@@ -2154,15 +2250,28 @@ class RenderCall {
 function computeCertificateRenewalStatus(row: CertificateRow): CertificateStatus["renewal_status"] {
   if (!row.certificate_pem || row.not_after === null) return "no_certificate";
   if (row.not_after <= Date.now()) return "expired";
-  if (row.not_after <= Date.now() + row.renew_before_days * DAY_MS) return "expiring_soon";
+  if (row.not_after <= Date.now() + renewalWindowMs(row)) return "expiring_soon";
   return "ok";
 }
 
-/** The stored certificate's public key, a pending record's from its request; undefined where the text does not parse. */
-function certificatePublicKey(row: CertificateRow): KeyObject | undefined {
+const givenKeyUnread = (): VaultError => VaultError.certInvalid("private key PEM is not parseable");
+
+/** A certificate's private key and what names it; `unread` makes the refusal of a text that gives none. */
+function namedKeyOf(
+  pem: string,
+  unread: () => VaultError,
+): { key: KeyObject; descriptor: PublicKeyDescriptor } {
+  const key = privateKeyFromPem(pem);
+  const descriptor = key && describePublicKey(key);
+  if (!key || !descriptor) throw unread();
+  return { key, descriptor };
+}
+
+/** The stored certificate, a pending record's request's key in its place; undefined where the text does not parse. */
+function certificateOrRequestKey(row: CertificateRow): X509Certificate | KeyObject | undefined {
   if (!row.certificate_pem) return requestPublicKey(row.csr_pem ?? "");
   try {
-    return new X509Certificate(row.certificate_pem).publicKey;
+    return new X509Certificate(row.certificate_pem);
   } catch {
     return undefined;
   }
@@ -2171,9 +2280,9 @@ function certificatePublicKey(row: CertificateRow): KeyObject | undefined {
 function certificateKeyStatus(
   row: CertificateRow,
 ): Pick<CertificateStatus, "key_algorithm" | "key_class"> {
-  const key = certificatePublicKey(row);
-  if (key === undefined) return { key_algorithm: null, key_class: null };
-  const descriptor = publicKeyDescriptorOf(key);
+  const named = certificateOrRequestKey(row);
+  const descriptor = named === undefined ? null : describePublicKey(named);
+  if (descriptor === null) return { key_algorithm: null, key_class: null };
   return { key_algorithm: keyAlgorithmLabel(descriptor), key_class: keyClassOf(descriptor) };
 }
 
@@ -2193,6 +2302,54 @@ const CERTIFICATE_KEY_COLUMNS = [
 /** By the stored bytes: each encryption draws its IV, so a key stored anew never reads as an earlier one. */
 function holdSameKey(a: CertificateRow, b: CertificateRow): boolean {
   return CERTIFICATE_KEY_COLUMNS.every((column) => Buffer.compare(a[column], b[column]) === 0);
+}
+
+function holdsPendingFlow(secret: Secret | undefined): boolean {
+  return secret?.type === SecretType.OAUTH_TOKEN && secret.status === SecretStatus.PENDING;
+}
+
+function pendingFlowRow(store: SqliteStore, secretId: string): OAuthTokenRow {
+  const secret = store.getSecret(secretId);
+  if (!secret) throw VaultError.secretNotFound();
+  if (secret.type !== SecretType.OAUTH_TOKEN) throw VaultError.oauthNotConfigured();
+  if (secret.status === SecretStatus.REVOKED) throw VaultError.secretRevoked();
+  if (secret.status !== SecretStatus.PENDING) {
+    throw VaultError.oauthFlowFailed("the secret is no longer pending");
+  }
+  const row = store.getOAuthToken(secretId);
+  if (!row) throw VaultError.oauthNotConfigured();
+  return row;
+}
+
+/** Made before the policy is read, so that the failed row says what the refresh had read when it threw. */
+interface RefreshTls {
+  pqKeyExchange: boolean;
+  witness: TlsWitness;
+}
+
+function refreshTlsDetail({ pqKeyExchange, witness }: RefreshTls): Record<string, unknown> {
+  return { ...(pqKeyExchange ? { pq_key_exchange: true } : {}), ...witness.facts() };
+}
+
+/** What `createOAuthSecret` answers, whether it created the secret or restarted its flow. */
+interface OAuthSecretStart {
+  handle: string;
+  secretId: string;
+  flowMark: string;
+  pqKeyExchange: boolean;
+}
+
+/** The client id's IV, which every start of a flow draws anew: a restart's row never has the mark of the one before it. */
+function flowMarkOf(clientIdIv: Uint8Array): string {
+  return Buffer.from(clientIdIv).toString("base64url");
+}
+
+/** `flowMark` is unknown: a caller without the types can leave it out, and that must read as another start's. */
+function isMarkOf(row: OAuthTokenRow, flowMark: unknown): boolean {
+  if (typeof flowMark !== "string") return false;
+  const stored = Buffer.from(flowMarkOf(row.client_id_iv));
+  const presented = Buffer.from(flowMark);
+  return stored.length === presented.length && timingSafeEqual(stored, presented);
 }
 
 function rekeyedColumns(
@@ -2298,11 +2455,14 @@ export class VaultEngine {
   private sshBootstrap: SshBootstrapSeam = {
     refuseVaultHost: refuseWindowsVaultHost,
     refuseOldClient: refuseUnsupportedSshClient,
+    refuseClassicalClient: refuseClientWithoutPqKex,
+    refuseClientWithoutKeyType,
     run: runBootstrap,
   };
   private sftpRender: SftpRenderSeam = {
     refuseOldClient: (sshPath, envAllowlist) =>
       refuseUnsupportedSshClient(sshPath, envAllowlist, "render"),
+    refuseClassicalClient: refuseClientWithoutPqKex,
     run: runRender,
   };
   private daemonPaths: DaemonPaths | undefined;
@@ -3235,8 +3395,16 @@ export class VaultEngine {
     await this.revokeWithClassicalCa(handle, caller);
   }
 
-  /** `revokeSecret`; whether the secret was the primary CA and took a classical one with it. */
-  private async revokeWithClassicalCa(handle: string, caller?: CallerContext): Promise<boolean> {
+  /**
+   * `revokeSecret`; whether the secret was the primary CA and took a classical one with it.
+   * `primaryOnly` is `createProxyCa`'s: another secret can have taken the CA's name since the
+   * creation judged its holder, and is refused here as it is there.
+   */
+  private async revokeWithClassicalCa(
+    handle: string,
+    caller?: CallerContext,
+    primaryOnly = false,
+  ): Promise<boolean> {
     const s = this.assertUnlocked();
     const resolved = await this.enforceCallerPolicy(
       s,
@@ -3258,6 +3426,8 @@ export class VaultEngine {
           revokedId = secretId;
           if (isPrimaryCa(s.store, secretId)) {
             classicalRevoked = this.revokeClassicalCa(s, caller, { reason: "primary_revoked" });
+          } else if (primaryOnly) {
+            throw new VaultError(ErrorCode.DUPLICATE_SECRET, PRIMARY_CA.nameHeld);
           }
           this.auditRevocation(s, secretId, handle, caller);
           s.store.clearBootstrapMark(secretId);
@@ -3333,9 +3503,10 @@ export class VaultEngine {
     secretId: string,
     reason: string,
     attribution: AuditAttribution | undefined,
+    end: "terminate" | "terminateStdio" = "terminate",
   ): Promise<void> {
     try {
-      await s.mcpRegistry.terminate(secretId, reason, attribution);
+      await s.mcpRegistry[end](secretId, reason, attribution);
     } catch (err) {
       throw toUseError(err);
     }
@@ -3437,6 +3608,7 @@ export class VaultEngine {
       policy = this.auditedLoad(s, secret.id, faultRow, attribution, () =>
         this.loadInjectionPolicy(s, (secret as Secret).id),
       );
+      attribution = attributionUnderPolicy(attribution, policy);
 
       // Status before the architectural guards below: an expired, revoked
       // or pending secret reports its own status — and the lazy EXPIRED
@@ -3466,6 +3638,7 @@ export class VaultEngine {
           { handle, context: action.type },
           secret.id,
           caller,
+          attribution,
         );
         await this.terminateAfterRow(s, secret.id, "secret_unusable", attribution);
         throw toUseError(err);
@@ -3541,7 +3714,7 @@ export class VaultEngine {
       // terminate reason there too — though the composer answers with the
       // filesystem code when both flags are demanded; here the network code
       // keeps precedence, matching that terminate reason.
-      this.assertDockerIsolationAllowed(s, action, policy, secret.id, caller);
+      this.assertDockerIsolationAllowed(s, action, policy, secret.id, caller, attribution);
 
       // SMTP STARTTLS × the mail TLS opt-out — the same pre-dispatch,
       // pre-credential placement: the opt-out cannot be honored on this leg, so
@@ -3559,6 +3732,21 @@ export class VaultEngine {
       // the config store.
       imapConnection = this.assertImapUsageAllowed(s, handle, action, secret, attribution);
 
+      // Not asked of a bootstrap or a render, which connect by ssh alone.
+      if (policy.pq_key_exchange && plan === undefined && render === undefined) {
+        const { id } = secret;
+        const judged = PQ_JUDGED_CONFIG[action.type];
+        const stored = this.auditedLoad(s, id, faultRow, attribution, () => ({
+          mcp: judged === "mcp" ? this.loadMcpServerConfig(s, id) : undefined,
+          connection:
+            judged === "connection"
+              ? (imapConnection ?? this.loadConnectionConfig(s, id))
+              : undefined,
+        }));
+        await this.assertPqKeyExchangeAllowed(s, action, stored, id, faultRow, attribution);
+        this.assertCallKeys(s);
+      }
+
       if (plan === undefined) {
         const judged: UseSecretAction =
           render === undefined
@@ -3573,7 +3761,12 @@ export class VaultEngine {
       }
 
       if (render !== undefined) {
-        return await this.runSftpRender(s, handle, render, secret, policy, caller, attribution);
+        return await this.runSftpRender(s, handle, render, secret, policy, caller, {
+          current: () => attribution,
+          underPolicy: (read) => {
+            attribution = attributionUnderPolicy(attribution, read);
+          },
+        });
       }
 
       if (plan === undefined) {
@@ -3596,7 +3789,7 @@ export class VaultEngine {
           plan !== undefined ? plan.detail : { handle, context: action.type },
           secret.id,
           caller,
-          use,
+          attribution,
         );
         // Backstop for the out-of-process case: a CLI `secret revoke`, or a
         // lazy expiry detected in another process, cannot reach this process's
@@ -3620,6 +3813,7 @@ export class VaultEngine {
             { handle, context: action.type },
             secret?.id,
             caller,
+            attribution,
           );
         } catch (auditErr) {
           throw auditErr instanceof VaultError
@@ -3662,6 +3856,19 @@ export class VaultEngine {
           const config = this.auditedLoad(s, secret.id, faultRow, attribution, () =>
             this.loadMcpServerConfig(s, secret.id, value),
           );
+          // Judged again, as in every arm that loads what the guard judged: a write can land during
+          // the decrypt.
+          if (policy.pq_key_exchange) {
+            const stored = { mcp: config };
+            await this.assertPqKeyExchangeAllowed(
+              s,
+              action,
+              stored,
+              secret.id,
+              faultRow,
+              attribution,
+            );
+          }
           if (!config) {
             await s.mcpRegistry.terminate(secret.id, "config_removed", attribution);
             this.auditUse(
@@ -3687,20 +3894,13 @@ export class VaultEngine {
         case "http": {
           // Request-mediated (HTTP): enforce the per-secret URL allowlist before injection.
           if (!matchesUrlAllowlist(action.url, policy.url_allowlist)) {
-            s.auditLogger.log({
-              eventType: AuditEventType.SECRET_USE,
-              secretId: secret.id,
-              ...callerColumns(caller),
-              detail: {
-                context: "http",
-                url: action.url,
-                error: ErrorCode.URL_NOT_ALLOWED,
-                ...callerInterfaceDetail(caller),
-              },
-              success: false,
-              sessionId: this.sessionId ?? undefined,
-              use,
-            });
+            this.auditUse(
+              s,
+              secret.id,
+              { context: "http", url: action.url, error: ErrorCode.URL_NOT_ALLOWED },
+              false,
+              attribution,
+            );
             throw VaultError.urlNotAllowed(echoField(action, "url"));
           }
 
@@ -3709,22 +3909,19 @@ export class VaultEngine {
           // request executes.
           const policyMode = policy.response_mode;
           if (action.response_mode && !isResponseModeAllowed(policyMode, action.response_mode)) {
-            s.auditLogger.log({
-              eventType: AuditEventType.SECRET_USE,
-              secretId: secret.id,
-              ...callerColumns(caller),
-              detail: {
+            this.auditUse(
+              s,
+              secret.id,
+              {
                 context: "http",
                 url: action.url,
                 requested_mode: action.response_mode,
                 policy_mode: policyMode,
                 error: ErrorCode.RESPONSE_MODE_NOT_ALLOWED,
-                ...callerInterfaceDetail(caller),
               },
-              success: false,
-              sessionId: this.sessionId ?? undefined,
-              use,
-            });
+              false,
+              attribution,
+            );
             throw VaultError.responseModeNotAllowed(
               echoField(action, "response_mode"),
               token(policyMode, Object.values(ResponseMode)),
@@ -3746,6 +3943,7 @@ export class VaultEngine {
               responseHeaderAllowlist: policy.response_header_allowlist,
               urlAllowlist: policy.url_allowlist,
               caPem: config?.http?.ca_pem,
+              pqKeyExchange: policy.pq_key_exchange,
             },
             value,
             action.injection,
@@ -3762,6 +3960,17 @@ export class VaultEngine {
           const config = this.auditedLoad(s, secret.id, faultRow, attribution, () =>
             this.loadConnectionConfig(s, secret.id, value),
           );
+          if (policy.pq_key_exchange) {
+            const stored = { connection: config };
+            await this.assertPqKeyExchangeAllowed(
+              s,
+              action,
+              stored,
+              secret.id,
+              faultRow,
+              attribution,
+            );
+          }
           return await s.databaseInjector.executeWithSecret(
             action,
             value,
@@ -3808,9 +4017,21 @@ export class VaultEngine {
         }
 
         case "smtp": {
-          const mail = this.auditedLoad(s, secret.id, faultRow, attribution, () =>
+          const connection = this.auditedLoad(s, secret.id, faultRow, attribution, () =>
             this.loadConnectionConfig(s, secret.id, value),
-          )?.mail;
+          );
+          if (policy.pq_key_exchange) {
+            const stored = { connection };
+            await this.assertPqKeyExchangeAllowed(
+              s,
+              action,
+              stored,
+              secret.id,
+              faultRow,
+              attribution,
+            );
+          }
+          const mail = connection?.mail;
           // `tls: false` is the audited plaintext opt-out on the implicit-TLS
           // leg — the one mail case the vault honors, mirroring the database
           // `tls_mode: "disable"` opt-out (which is audited on the config-set
@@ -3827,6 +4048,7 @@ export class VaultEngine {
                 { accessToken: secretValue, username: action.from }
               : undefined;
 
+          const witness = new TlsWitness();
           let execution: SmtpExecution;
           try {
             execution = await s.smtpInjector.run(
@@ -3836,6 +4058,7 @@ export class VaultEngine {
               mail,
               oauth,
               use?.abort.signal,
+              witness,
             );
           } catch (err) {
             const mapped = mapSmtpThrow(err);
@@ -3845,6 +4068,7 @@ export class VaultEngine {
               {
                 context: "smtp",
                 ...buildSmtpAuditDetails(action, attemptedAttachments(action)),
+                ...witness.facts(),
                 ...(tlsOptOut ? { tls_opt_out: true } : {}),
                 error: mapped.code,
               },
@@ -3860,6 +4084,7 @@ export class VaultEngine {
             {
               context: "smtp",
               ...execution.auditDetails,
+              ...witness.facts(),
               ...(tlsOptOut ? { tls_opt_out: true } : {}),
             },
             true,
@@ -3891,6 +4116,7 @@ export class VaultEngine {
                 { accessToken: imapSecretValue, username: action.account as string }
               : undefined;
 
+          const witness = new TlsWitness();
           let execution: ImapExecution;
           try {
             execution = await s.imapInjector.run(
@@ -3900,13 +4126,14 @@ export class VaultEngine {
               mail,
               imapOAuth,
               use?.abort.signal,
+              witness,
             );
           } catch (err) {
             const mapped = toVaultError(err);
             this.auditUse(
               s,
               secret.id,
-              { ...failedDetail, error: mapped.code },
+              { ...failedDetail, ...witness.facts(), error: mapped.code },
               false,
               attribution,
             );
@@ -3919,6 +4146,7 @@ export class VaultEngine {
             {
               context: "imap",
               ...execution.auditDetails,
+              ...witness.facts(),
               ...(execution.sanitized ? { sanitized: true } : {}),
             },
             true,
@@ -3936,15 +4164,22 @@ export class VaultEngine {
             ...buildWsAuditDetails(action, { messages: [], close_code: null }),
           };
 
+          const witness = new TlsWitness();
           let execution: WebsocketExecution;
           try {
-            execution = await s.websocketExecutor(action, value, policy, use?.abort.signal);
+            execution = await s.websocketExecutor(
+              action,
+              value,
+              policy,
+              use?.abort.signal,
+              witness,
+            );
           } catch (err) {
             const mapped = toVaultError(err);
             this.auditUse(
               s,
               secret.id,
-              { ...failedDetail, error: mapped.code },
+              { ...failedDetail, ...witness.facts(), error: mapped.code },
               false,
               attribution,
             );
@@ -3958,6 +4193,7 @@ export class VaultEngine {
             {
               context: "websocket",
               ...buildWsAuditDetails(action, result),
+              ...witness.facts(),
               ...(execution.sanitized ? { sanitized: true } : {}),
             },
             true,
@@ -4193,8 +4429,11 @@ export class VaultEngine {
    * the path opt-in (a placeholder in a path segment only with its `pathPrefix`
    * the policy's `proxy_path_prefix`, any other placement only under a policy
    * that names none), the judgement of the target's plain
-   * reading, and the URL allowlist over the origin and path of its TLS reading
-   * where the plain one does not hold, all before the credential is decrypted
+   * reading, the URL allowlist over the origin and path of its TLS reading
+   * where the plain one does not hold, and the policy's `pq_key_exchange`,
+   * which neither a plain reading nor a Node without the groups can meet and
+   * whose refusal ends the secret's stdio MCP child, as `use_secret`'s guard
+   * does, all before the credential is decrypted
    * or an OAuth token refreshed (no credential can satisfy them: the docker,
    * SMTP and IMAP guards' placement); the two opt-ins and the allowlist are
    * each refused with a failed row and a message naming the TLS reading's
@@ -4204,7 +4443,8 @@ export class VaultEngine {
    * TLS reading, names the TLS one. The lease carries a copy of the value — the
    * engine wipes its own before returning, the proxy wipes the copy after the
    * swap and `complete` wipes it again — the handle's `http.ca_pem` pin on the
-   * TLS reading, `plainHttp` on the plain one, and `pathPrefix` where the
+   * TLS reading, `plainHttp` on the plain one, `pqKeyExchange` where the policy
+   * holds the field, and `pathPrefix` where the
    * target's path placement was admitted. The request's one success or
    * failure row is `complete`'s, written after the upstream exchange as the
    * HTTP injector writes its row after the response; a lease still open when
@@ -4212,8 +4452,9 @@ export class VaultEngine {
    * marked `tokenless` must be a trusted socket's (`INVALID_INPUT` without a
    * row) and its agent registered and active, checked before the handle is
    * resolved: `AGENT_NOT_FOUND` or `AGENT_INACTIVE` with one failed
-   * `secret.use` row and no secret id. Everything up to the allowlist is the
-   * judgement `checkForProxy` runs too (`judgeProxyRequest`).
+   * `secret.use` row and no secret id. The judgement, from the caller's test to
+   * the read of the CA pin, is the one `checkForProxy` runs too
+   * (`judgeProxyRequest`), where it stamps, ends and terminates nothing.
    */
   async resolveForProxy(
     handle: string,
@@ -4242,7 +4483,15 @@ export class VaultEngine {
             value = await this.decryptJudged(s, handle, secret.id);
           }
         } catch (err) {
-          this.auditDenied(s, AuditEventType.SECRET_USE, err, denied, secret.id, caller, use);
+          this.auditDenied(
+            s,
+            AuditEventType.SECRET_USE,
+            err,
+            denied,
+            secret.id,
+            caller,
+            attribution,
+          );
           await this.terminateAfterRow(s, secret.id, "secret_unusable", attribution);
           throw toVaultError(err);
         }
@@ -4259,6 +4508,7 @@ export class VaultEngine {
           request,
           attribution,
           plainHttp,
+          policy.pq_key_exchange,
           pathPrefix,
           {
             key: keptRecordKey(secret.id, caller),
@@ -4359,12 +4609,13 @@ export class VaultEngine {
   }
 
   /**
-   * The judgement of one brokered request, from the caller's test to the
-   * allowlist, that `resolveForProxy` acts on and `checkForProxy` records:
+   * The judgement of one brokered request, from the caller's test to the read
+   * of the CA pin, that `resolveForProxy` acts on and `checkForProxy` records:
    * the trusted socket's caller (`assertProxyCaller`), the handle and its
    * concealment, the `use` grant, the vault-managed certificate, the status, a
    * render entry, the bootstrap block and mark, the `proxy` opt-in, the path
-   * opt-in, the plain reading and the URL allowlist, in that order, then the
+   * opt-in, the plain reading, the URL allowlist and the policy's
+   * `pq_key_exchange` against the reading and this Node, in that order, then the
    * TLS reading's CA pin read, whose fault the use would meet. Each refusal
    * writes its failed row under `judging`'s event type and throws; `judging`
    * alone decides whether the steps act — a lazy expiry stamped, a secret
@@ -4427,6 +4678,11 @@ export class VaultEngine {
       () => this.loadInjectionPolicy(s, secret.id, judged),
       eventType,
     );
+    if (policy.pq_key_exchange) {
+      request = { ...request, pq_key_exchange: true };
+      judged.request = request;
+      denied = { handle, ...request };
+    }
     try {
       if (isVaultManagedCertificate(s.store, secret)) {
         throw VaultError.certValueUnsupported(handle);
@@ -4508,6 +4764,25 @@ export class VaultEngine {
       );
       throw VaultError.urlNotAllowed(origin);
     }
+    if (policy.pq_key_exchange) {
+      try {
+        if (plainHttp) throw VaultError.pqKeyExchangeRequired("context");
+        pqTlsOptions();
+      } catch (err) {
+        if (!isRecordedRefusal(err)) throw err;
+        this.auditUse(s, secret.id, { ...request, error: err.code }, false, attribution, eventType);
+        if (judging.acts) {
+          await this.terminateAfterRow(
+            s,
+            secret.id,
+            "pq_key_exchange_enabled",
+            attribution,
+            "terminateStdio",
+          );
+        }
+        throw err;
+      }
+    }
     const caPem = plainHttp
       ? undefined
       : this.auditedLoad(
@@ -4569,6 +4844,7 @@ export class VaultEngine {
     request: Record<string, unknown>,
     attribution: AuditAttribution | undefined,
     plainHttp: boolean,
+    pqKeyExchange: boolean,
     pathPrefix: string | undefined,
     kept: KeptHeaderDraw,
   ): ProxyLease {
@@ -4576,6 +4852,7 @@ export class VaultEngine {
     const close = (outcome: ProxyOutcome): boolean => {
       if (!this.openProxyLeases.delete(close)) return false;
       wipeBuffer(value);
+      const facts = outcomeTlsFacts(outcome);
       const detail =
         "status" in outcome
           ? {
@@ -4583,9 +4860,10 @@ export class VaultEngine {
               status: outcome.status,
               ...("error" in outcome ? { error: outcome.error } : {}),
               ...pinned,
+              ...facts,
               ...(outcome.sanitized ? { sanitized: true } : {}),
             }
-          : { ...request, error: outcome.error, ...pinned };
+          : { ...request, error: outcome.error, ...pinned, ...facts };
       (this.auditLogger as AuditLogger).log(
         withAttribution(
           {
@@ -4605,6 +4883,7 @@ export class VaultEngine {
       value,
       ...(caPem === undefined ? {} : { caPem }),
       ...(plainHttp ? { plainHttp: true as const } : {}),
+      ...(pqKeyExchange ? { pqKeyExchange: true as const } : {}),
       ...(kept.entries.length > 0 ? { keptHeaders: Object.freeze([...kept.entries]) } : {}),
       ...(pathPrefix === undefined ? {} : { pathPrefix }),
       complete: (outcome) => {
@@ -4698,14 +4977,14 @@ export class VaultEngine {
    * The identities a consumer's ssh-agent socket lists (deployment model B,
    * M5): the public half of every SSH key on which the consumer holds `use`
    * (or `admin`), whose policy opts into the socket (`ssh_agent_socket`) and
-   * holds no render entry and no bootstrap block, which carries no bootstrap
-   * mark and which is active, each under its handle — and on a bound connection
-   * only those whose pinned `ssh.known_hosts` holds the bound host key (the
-   * pin alone — `host_allowlist` is judged at the signature, so ssh
-   * offers the key and a refusal is recorded). It draws on the consumer's
-   * listing bucket, then writes one `vault.read` row; a deactivated or
-   * unregistered consumer is served nothing (a failed row), a value that is no
-   * loadable private key is skipped. Only these keys are ever decrypted, each
+   * holds no render entry, no bootstrap block and no `pq_key_exchange`, which
+   * carries no bootstrap mark and which is active, each under its handle — and
+   * on a bound connection only those whose pinned `ssh.known_hosts` holds the
+   * bound host key (the pin alone — `host_allowlist` is judged at the
+   * signature, so ssh offers the key and a refusal is recorded). It draws on the
+   * consumer's listing bucket, then writes one `vault.read` row; a deactivated
+   * or unregistered consumer is served nothing (a failed row), a value that is
+   * no loadable private key is skipped. Only these keys are ever decrypted, each
    * once per stored value, and wiped. It fails closed: a key whose ciphertext
    * does not decrypt (`VAULT_CORRUPTED`) fails the consumer's listing and
    * signatures until that secret is revoked or rotated, and one whose expiry
@@ -4773,9 +5052,11 @@ export class VaultEngine {
    * M5). `use_secret`'s ladder for the consumer: the registry gate (the
    * socket has no token to revoke, so a deactivation takes effect here), the
    * key blob to the secret holding it, the `use` grant, the status, a render
-   * entry, the bootstrap block, a bootstrap mark, the `ssh_agent_socket` opt-in
-   * — then the binding, on the engine's own parse of the bytes it signs
-   * (the responder parses nothing): not refused for forwarding, bound
+   * entry, the bootstrap block, a bootstrap mark, the `ssh_agent_socket` opt-in,
+   * `pq_key_exchange` beside it (the setter refuses the pair; a stored one is
+   * not signed for, since the consumer's own ssh picks the exchange) — then the
+   * binding, on the engine's own parse of the bytes it signs (the responder
+   * parses nothing): not refused for forwarding, bound
    * (`session-bind@openssh.com`), the data a userauth request (`not_userauth`
    * else) for this key of the bound session — its session identifier, its key
    * and a hostbound host key the bound ones (`session_mismatch` else) — and the
@@ -4798,9 +5079,11 @@ export class VaultEngine {
     // Only the signature slides the session (below); a refusal keeps none alive.
     const s = this.assertUnlockedWithoutSlide();
     this.agentSocketLimiter.checkSecret(`sign:${caller.principal_id}`, true);
-    let failed: { detail: Record<string, unknown>; secretId?: string } = {
-      detail: { context: "ssh_agent" },
-    };
+    let failed: {
+      detail: Record<string, unknown>;
+      secretId?: string;
+      attribution?: AuditAttribution;
+    } = { detail: { context: "ssh_agent" } };
     let handle: string | undefined;
     let value: Uint8Array | undefined;
     try {
@@ -4880,6 +5163,8 @@ export class VaultEngine {
       const policy = this.auditedLoad(s, secret.id, detail, attribution, () =>
         this.loadInjectionPolicy(s, secret.id),
       );
+      attribution = attributionUnderPolicy(attribution, policy);
+      failed = { detail, secretId: secret.id, attribution };
       if (policy.render.entries.length > 0) throw refuse(VaultError.renderOnlyKey());
       if (policy.ssh_bootstrap !== null) {
         throw refuse(VaultError.sshBootstrapNotAllowed("bootstrap_only"));
@@ -4902,6 +5187,7 @@ export class VaultEngine {
           { required_policy: "ssh_agent_socket" },
         );
       }
+      if (policy.pq_key_exchange) throw refuse(VaultError.pqKeyExchangeRequired("context"));
       if (forwarding) throw unbound("forwarding");
       if (binding === null) throw unbound("unbound");
       const { sessionId: boundSessionId, hostKeyBlob: boundHostKey } = binding;
@@ -4929,7 +5215,15 @@ export class VaultEngine {
         try {
           value = await this.decryptJudged(s, handle, secret.id);
         } catch (err) {
-          this.auditDenied(s, AuditEventType.SECRET_USE, err, denied, secret.id, caller, use);
+          this.auditDenied(
+            s,
+            AuditEventType.SECRET_USE,
+            err,
+            denied,
+            secret.id,
+            caller,
+            attribution,
+          );
           throw toVaultError(err);
         }
         if (use.sealed) throw VaultError.vaultLocked();
@@ -4962,6 +5256,8 @@ export class VaultEngine {
           failed.secretId,
           caller,
           vaultText`the signature failed unexpectedly`,
+          AuditEventType.SECRET_USE,
+          failed.attribution,
         ),
         value,
         handle,
@@ -4987,6 +5283,7 @@ export class VaultEngine {
       if (policy.ssh_bootstrap !== null) continue;
       if (s.store.readBootstrapMark(secretId) !== undefined) continue;
       if (!policy.ssh_agent_socket) continue;
+      if (policy.pq_key_exchange) continue;
       const handle = this.handleOf(s, secret);
       const publicKeyBlob = await this.agentSocketPublicKey(s, secret, handle);
       if (publicKeyBlob !== null) keys.push({ secret, handle, policy, publicKeyBlob });
@@ -5090,7 +5387,8 @@ export class VaultEngine {
     action: UseSecretAction,
     policy: InjectionPolicy,
     secretId: string,
-    caller?: CallerContext,
+    caller: CallerContext | undefined,
+    attribution: AuditAttribution | undefined,
   ): void {
     if (action.type !== "docker_registry") return;
     const wantsNetwork = policy.network_isolation === true;
@@ -5120,6 +5418,7 @@ export class VaultEngine {
       },
       secretId,
       caller,
+      attribution,
     );
     throw err;
   }
@@ -5286,6 +5585,39 @@ export class VaultEngine {
     return connection;
   }
 
+  /**
+   * Hold a use to its policy's `pq_key_exchange`: one the requirement cannot reach by the
+   * configuration `stored`, and one over TLS on a Node without the groups, leaves its one failed
+   * row and ends the secret's stdio child, which no exchange can reach whoever started it. A
+   * connection over HTTP stays: it may have been made with one, and another caller may be using it.
+   * But a refused `mcp` use ends it: that refusal rests on the stored configuration and the Node
+   * alone, so no later use can have the connection either, and none reaches the comparison in
+   * `McpInjector` that would end it. Asked before the decrypt and, by the arms that load `stored` again, after it.
+   */
+  private async assertPqKeyExchangeAllowed(
+    s: UnlockedState,
+    action: UseSecretAction,
+    stored: PqStoredConfig,
+    secretId: string,
+    row: Record<string, unknown>,
+    attribution: AuditAttribution | undefined,
+  ): Promise<void> {
+    try {
+      assertPqKeyExchange(action, stored);
+    } catch (err) {
+      if (!isRecordedRefusal(err)) throw err;
+      this.auditUse(s, secretId, { ...row, error: err.code }, false, attribution);
+      await this.terminateAfterRow(
+        s,
+        secretId,
+        "pq_key_exchange_enabled",
+        attribution,
+        action.type === "mcp" ? "terminate" : "terminateStdio",
+      );
+      throw err;
+    }
+  }
+
   private assertTimeoutAllowed(
     s: UnlockedState,
     handle: string,
@@ -5426,8 +5758,10 @@ export class VaultEngine {
 
   /**
    * Judges an ssh bootstrap, before the decrypt and in its order: the block's four tests, the
-   * mark, the Windows vault host, `ssh` on `command_allowlist`, the client's version. Each refusal
-   * is a failed `secret.use` row of the bootstrap's form `B`, the block's four with a `reason`.
+   * mark, the Windows vault host, `ssh` on `command_allowlist`, the client's version, under
+   * `pq_key_exchange` its key exchanges and, for a hybrid key, its key types: a client that cannot
+   * use the key later must not spend the password on installing it. Each refusal is a failed
+   * `secret.use` row of the bootstrap's form `B`, the block's four with a `reason`.
    * The plan carries the block's parsed keys: the action's line only selects one of them.
    */
   private async judgeBootstrapAction(
@@ -5485,6 +5819,14 @@ export class VaultEngine {
       s.sshBootstrap.refuseVaultHost();
       sshPath = resolveAndMatchCommand("ssh", policy.command_allowlist, controlledPathDirs());
       await s.sshBootstrap.refuseOldClient(sshPath, policy.env_allowlist);
+      if (policy.pq_key_exchange) {
+        await s.sshBootstrap.refuseClassicalClient(sshPath, policy.env_allowlist);
+      }
+      await s.sshBootstrap.refuseClientWithoutKeyType(
+        sshPath,
+        policy.env_allowlist,
+        installKey.type,
+      );
     } catch (err) {
       if (!this.holdsCallKeys(s)) throw VaultError.vaultLocked();
       if (err instanceof VaultError) {
@@ -5737,8 +6079,9 @@ export class VaultEngine {
     slotHandle: string,
     key: { id: string; handle: string; entry: string; digest: string },
     caller: CallerContext | undefined,
-    attribution: AuditAttribution | undefined,
+    by: RenderAttribution,
   ): Promise<JudgedSlot> {
+    let attribution = by.current();
     const row = {
       handle: slotHandle,
       context: "sftp",
@@ -5749,7 +6092,7 @@ export class VaultEngine {
     let slotId: string | undefined;
     let recorded = false;
     const refuse = async (err: unknown, ends?: string): Promise<never> => {
-      this.auditDenied(s, AuditEventType.SECRET_USE, err, row, slotId, caller);
+      this.auditDenied(s, AuditEventType.SECRET_USE, err, row, slotId, caller, attribution);
       recorded = true;
       if (ends !== undefined) await s.mcpRegistry.terminate(slotId as string, ends, attribution);
       throw err;
@@ -5774,6 +6117,7 @@ export class VaultEngine {
           AuditEventType.SECRET_USE,
           row,
           slotHandle,
+          attribution,
         );
       } catch (err) {
         if (!isRecordedRefusal(err)) throw err;
@@ -5793,6 +6137,8 @@ export class VaultEngine {
       }
 
       const slotPolicy = this.loadInjectionPolicy(s, slot.id);
+      by.underPolicy(slotPolicy);
+      attribution = by.current();
       try {
         this.refuseBootstrapOnly(s, slot.id, slotPolicy, row, attribution);
       } catch (err) {
@@ -5837,6 +6183,7 @@ export class VaultEngine {
         id: slot.id,
         fsIsolation: slotPolicy.fs_isolation,
         strictTreeExit: slotPolicy.strict_tree_exit,
+        pqKeyExchange: slotPolicy.pq_key_exchange,
       };
     } catch (err) {
       if (!this.holdsCallKeys(s)) throw VaultError.vaultLocked();
@@ -5846,7 +6193,9 @@ export class VaultEngine {
       ) {
         throw err;
       }
-      if (!recorded) this.auditDenied(s, AuditEventType.SECRET_USE, err, row, slotId, caller);
+      if (!recorded) {
+        this.auditDenied(s, AuditEventType.SECRET_USE, err, row, slotId, caller, attribution);
+      }
       throw VaultError.renderSlotRefused();
     }
   }
@@ -5854,7 +6203,8 @@ export class VaultEngine {
   /**
    * An sftp render after the handle's own ladder (steps 2 to 7): the entry's
    * judgement; the hold on its host, port and path; every slot judged before anything is
-   * decrypted; the registration; the key's decrypt and each slot's, bound to the judged ids;
+   * decrypted; the client's key exchanges, where the key's or a slot's policy requires the
+   * post-quantum one; the registration; the key's decrypt and each slot's, bound to the judged ids;
    * each value's shape and the content in one buffer; the one spawn; then `K` and every `S` in
    * one transaction. From the registration on exactly one of the call, the call's own seal and
    * `wipeKeys`' seal writes those rows; after a seal every way out answers `VAULT_LOCKED`. From
@@ -5871,9 +6221,9 @@ export class VaultEngine {
     secret: Secret,
     policy: InjectionPolicy,
     caller: CallerContext | undefined,
-    attribution: AuditAttribution | undefined,
+    attribution: RenderAttribution,
   ): Promise<SftpRenderResult> {
-    const judged = await this.judgeRenderAction(s, request, secret, policy, attribution);
+    const judged = await this.judgeRenderAction(s, request, secret, policy, attribution.current());
     if (!this.holdsCallKeys(s)) throw VaultError.vaultLocked();
     const held = RenderCall.hold(
       {
@@ -5887,7 +6237,7 @@ export class VaultEngine {
         openRenders: this.openRenders,
         holdsCallKeys: () => this.holdsCallKeys(s),
         auditUse: (secretId, detail, success) =>
-          this.auditUse(s, secretId, detail, success, attribution),
+          this.auditUse(s, secretId, detail, success, attribution.current()),
         judgeSlot: (slotHandle, key) =>
           this.judgeRenderSlot(s, slotHandle, key, caller, attribution),
       },
@@ -5897,6 +6247,7 @@ export class VaultEngine {
       const slots = await RenderCall.judgeSlots(held);
       if (!this.holdsCallKeys(s)) throw VaultError.vaultLocked();
       const render = new RenderCall(held, slots);
+      await render.judgeClient();
       render.register();
       try {
         const keyValue = await render.decryptKey();
@@ -6006,13 +6357,14 @@ export class VaultEngine {
    * allowlists when no policy is set — and every allowlist denies by default,
    * so an unconfigured secret is usable in no target context
    * until an administrator writes its policy. A stored blob is parsed strictly:
-   * the writer always emits all eighteen fields, so a miss (other
+   * the writer always emits all nineteen fields, so a miss (other
    * than the post-baseline `strict_tree_exit`, `proxy`, `ssh_agent_socket`,
-   * `local_dirs`, `ssh_bootstrap`, `render`, `kept_response_headers` and
-   * `proxy_path_prefix`, defaulted below) or an extra key (other
-   * than `local_dirs`'s first name `sftp_local_dirs` standing alone, moved
-   * below) is corruption. Where `timed` is given, it takes the `updated_at` of
-   * the row a policy was read from (the proxy's check: `policy_updated_at`).
+   * `local_dirs`, `ssh_bootstrap`, `render`, `kept_response_headers`,
+   * `proxy_path_prefix` and `pq_key_exchange`, defaulted below) or an extra
+   * key (other than `local_dirs`'s first name `sftp_local_dirs` standing
+   * alone, moved below) is corruption. Where `timed` is given, it takes the
+   * `updated_at` of the row a policy was read from (the proxy's check:
+   * `policy_updated_at`).
    */
   private loadInjectionPolicy(
     s: UnlockedState,
@@ -6040,6 +6392,7 @@ export class VaultEngine {
         render: { entries: [], approvals: [] },
         kept_response_headers: [],
         proxy_path_prefix: null,
+        pq_key_exchange: false,
       };
     }
     const text = decryptText(
@@ -6061,10 +6414,11 @@ export class VaultEngine {
     // written before the local directories thirteen, blobs written before the
     // bootstrap block fourteen, blobs written before the render field fifteen,
     // blobs written before the kept response headers and the path prefix
-    // sixteen, so these eight fields — and only these — default on read; no
-    // rewrite (policy writes are POLICY_GRANT events). The writer writes all
-    // eighteen; any other miss stays corruption. `local_dirs`'s first name
-    // `sftp_local_dirs`, standing alone, moves first.
+    // sixteen, blobs written before the post-quantum requirement eighteen, so
+    // these nine fields — and only these — default on read; no rewrite (policy
+    // writes are POLICY_GRANT events). The writer writes all nineteen; any
+    // other miss stays corruption. `local_dirs`'s first name `sftp_local_dirs`,
+    // standing alone, moves first.
     if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
       const blob = raw as Record<string, unknown>;
       if (Object.hasOwn(blob, "sftp_local_dirs") && !Object.hasOwn(blob, "local_dirs")) {
@@ -6194,6 +6548,9 @@ export class VaultEngine {
     if (input.kept_response_headers.some((entry) => keptEntryNamesOnlyNeverKept(entry))) {
       refuse("kept_response_headers names a header that is never kept", "kept_header_never_kept");
     }
+    if (input.pq_key_exchange && input.ssh_agent_socket) {
+      refuse(PQ_KEY_EXCHANGE_WITH_AGENT_SOCKET, "pq_key_exchange_with_ssh_agent_socket");
+    }
 
     const before = this.loadInjectionPolicy(s, secret.id);
     const stored = new Set(before.command_allowlist);
@@ -6230,48 +6587,10 @@ export class VaultEngine {
       throw VaultError.interpreterNotAcknowledged(addedInterpreters, addedWrappers);
     }
 
-    const enc = encryptText(s.kek, JSON.stringify(input), AAD_INJECTION_POLICY(secret.id));
-    const now = Date.now();
     // Policy write + audit row(s) in one transaction: the acknowledged-
     // interpreter row commits with the grant it acknowledges.
     s.store.transaction(() => {
-      s.store.upsertInjectionPolicy({
-        secret_id: secret.id,
-        policy_encrypted: enc.ciphertext,
-        policy_iv: enc.iv,
-        policy_tag: enc.tag,
-        created_at: now,
-        updated_at: now,
-      });
-
-      s.auditLogger.log({
-        eventType: AuditEventType.POLICY_GRANT,
-        secretId: secret.id,
-        ...callerColumns(caller),
-        detail: {
-          policy: "injection",
-          url_count: input.url_allowlist.length,
-          command_count: input.command_allowlist.length,
-          env_count: input.env_allowlist.length,
-          host_count: input.host_allowlist.length,
-          response_mode: input.response_mode,
-          response_header_count: input.response_header_allowlist.length,
-          network_isolation: input.network_isolation,
-          fs_isolation: input.fs_isolation,
-          recipient_count: input.smtp_recipient_allowlist.length,
-          imap_read_only: input.imap_read_only,
-          strict_tree_exit: input.strict_tree_exit,
-          proxy: input.proxy,
-          ssh_agent_socket: input.ssh_agent_socket,
-          local_dir_count: input.local_dirs.length,
-          ssh_bootstrap: bootstrapBlockDetail(input.ssh_bootstrap),
-          render: renderPolicyDetail(input.render),
-          kept_response_header_count: input.kept_response_headers.length,
-          proxy_path_prefix: input.proxy_path_prefix,
-          ...callerInterfaceDetail(caller),
-        },
-        sessionId: this.sessionId ?? undefined,
-      });
+      this.writeInjectionPolicy(s, secret.id, input, caller);
 
       if (gated) {
         s.auditLogger.log({
@@ -6301,15 +6620,20 @@ export class VaultEngine {
     // registry; the bootstrap block's is the use path's refusal. A first
     // render entry is the fifth demand: the key serves the render alone, and
     // its backstop is likewise the use path's refusal of any other action
-    // (`refuseRenderOnly`). One terminate covers every demand; the bootstrap
-    // block, a first render entry, network, fs, strict is the precedence.
+    // (`refuseRenderOnly`). The post-quantum key exchange is the sixth, and the one an HTTP
+    // connection meets too: it was dialled without the requirement. Only the write that sets the
+    // field ends it, since a later connection has been made under it; its backstop is McpInjector's
+    // comparison. One terminate covers every demand; the bootstrap block, a first render entry,
+    // network, fs, strict, the key exchange is the precedence.
     const firstRenderEntry = before.render.entries.length === 0 && input.render.entries.length > 0;
+    const pqKeyExchangeSet = input.pq_key_exchange && !before.pq_key_exchange;
     if (
       input.ssh_bootstrap !== null ||
       firstRenderEntry ||
       input.network_isolation ||
       input.fs_isolation ||
-      input.strict_tree_exit
+      input.strict_tree_exit ||
+      pqKeyExchangeSet
     ) {
       await s.mcpRegistry.terminate(
         secret.id,
@@ -6321,10 +6645,80 @@ export class VaultEngine {
               ? "network_isolation_enabled"
               : input.fs_isolation
                 ? "fs_isolation_enabled"
-                : "strict_tree_exit_enabled",
+                : input.strict_tree_exit
+                  ? "strict_tree_exit_enabled"
+                  : "pq_key_exchange_enabled",
         attributionFromCaller(caller, this.sessionId),
       );
     }
+  }
+
+  /** The policy and its `policy.grant` row, inside the caller's transaction. */
+  private writeInjectionPolicy(
+    s: UnlockedState,
+    secretId: string,
+    policy: InjectionPolicy,
+    caller: CallerContext | undefined,
+  ): void {
+    const enc = encryptText(s.kek, JSON.stringify(policy), AAD_INJECTION_POLICY(secretId));
+    const now = Date.now();
+    s.store.upsertInjectionPolicy({
+      secret_id: secretId,
+      policy_encrypted: enc.ciphertext,
+      policy_iv: enc.iv,
+      policy_tag: enc.tag,
+      created_at: now,
+      updated_at: now,
+    });
+
+    s.auditLogger.log({
+      eventType: AuditEventType.POLICY_GRANT,
+      secretId,
+      ...callerColumns(caller),
+      detail: {
+        policy: "injection",
+        url_count: policy.url_allowlist.length,
+        command_count: policy.command_allowlist.length,
+        env_count: policy.env_allowlist.length,
+        host_count: policy.host_allowlist.length,
+        response_mode: policy.response_mode,
+        response_header_count: policy.response_header_allowlist.length,
+        network_isolation: policy.network_isolation,
+        fs_isolation: policy.fs_isolation,
+        recipient_count: policy.smtp_recipient_allowlist.length,
+        imap_read_only: policy.imap_read_only,
+        strict_tree_exit: policy.strict_tree_exit,
+        proxy: policy.proxy,
+        ssh_agent_socket: policy.ssh_agent_socket,
+        local_dir_count: policy.local_dirs.length,
+        ssh_bootstrap: bootstrapBlockDetail(policy.ssh_bootstrap),
+        render: renderPolicyDetail(policy.render),
+        kept_response_header_count: policy.kept_response_headers.length,
+        proxy_path_prefix: policy.proxy_path_prefix,
+        pq_key_exchange: policy.pq_key_exchange,
+        ...callerInterfaceDetail(caller),
+      },
+      sessionId: this.sessionId ?? undefined,
+    });
+  }
+
+  /**
+   * Whether the secret is under `pq_key_exchange`, which is written into its policy first where
+   * `asked` and lacking. Inside the caller's transaction. No `admin` is asked here, so the field
+   * is set on the policy as this transaction reads it, nothing else is changed and a stored
+   * requirement is never cleared.
+   */
+  private withPqKeyExchange(
+    s: UnlockedState,
+    secretId: string,
+    asked: boolean | undefined,
+    caller: CallerContext | undefined,
+  ): boolean {
+    const stored = this.loadInjectionPolicy(s, secretId);
+    if (stored.pq_key_exchange || !asked) return stored.pq_key_exchange;
+    if (stored.ssh_agent_socket) throw VaultError.invalidInput(PQ_KEY_EXCHANGE_WITH_AGENT_SOCKET);
+    this.writeInjectionPolicy(s, secretId, { ...stored, pq_key_exchange: true }, caller);
+    return true;
   }
 
   /** Read a secret's injection policy (empty allowlists when unset). */
@@ -6786,13 +7180,23 @@ export class VaultEngine {
    * operation's own row and carries the attribution on both paths; every other
    * refusal is audited as a failed `oauth.authorize`, like `refreshOAuthToken`
    * audits its own.
+   *
+   * `flowMark` names this start, opaque and no secret: `completeOAuthFlow`
+   * takes it back, since a resume keeps the `secretId` and replaces the
+   * provider configuration the flow's tokens belong to.
+   *
+   * `pq_key_exchange: true` in the configuration goes into the secret's
+   * injection policy, in the transaction that creates the secret or resumes
+   * it, and not into the provider's row. `pqKeyExchange` is the requirement in
+   * force, a stored one that a resume did not ask for included: a flow's own
+   * requests are under it where this answer or the configuration holds it.
    */
   async createOAuthSecret(
     name: string,
     providerConfig: OAuthProviderConfig,
     project?: string,
     caller?: CallerContext,
-  ): Promise<{ handle: string; secretId: string }> {
+  ): Promise<OAuthSecretStart> {
     try {
       const s = this.assertUnlocked();
       let secretId: string | undefined;
@@ -6834,15 +7238,20 @@ export class VaultEngine {
     onDenialAudited: () => void,
     project?: string,
     caller?: CallerContext,
-  ): Promise<{ handle: string; secretId: string }> {
-    // On the fresh path the base row, OAuth row and the `oauth.authorize`
-    // row commit together — a crash cannot leave a PENDING secret
-    // without its provider row; on the resume path the base row already
-    // exists, and the old OAuth row's delete, its replacement and the
-    // `oauth.authorize` row commit together. Runs inside the caller's
-    // transaction: `createSecret`'s own on the fresh path, the replace
+  ): Promise<OAuthSecretStart> {
+    // On the fresh path the base row, OAuth row, the `oauth.authorize` row and
+    // the policy a requirement is written into commit together — a crash cannot
+    // leave a PENDING secret without its provider row, nor one whose refreshes
+    // would not know the requirement; on the resume path the base row already
+    // exists, and the old OAuth row's delete, its replacement, the
+    // `oauth.authorize` row and that policy commit together. Runs inside the
+    // caller's transaction: `createSecret`'s own on the fresh path, the replace
     // transaction on the resume path.
-    const commitOAuthRow = (secretId: string, handle: string, resumed: boolean): void => {
+    const commitOAuthRow = (
+      secretId: string,
+      handle: string,
+      resumed: boolean,
+    ): Omit<OAuthSecretStart, "handle"> => {
       const clientIdEnc = encryptText(
         s.kek,
         providerConfig.client_id,
@@ -6898,18 +7307,22 @@ export class VaultEngine {
         },
         sessionId: this.sessionId ?? undefined,
       });
+      return {
+        secretId,
+        flowMark: flowMarkOf(clientIdEnc.iv),
+        pqKeyExchange: this.withPqKeyExchange(s, secretId, providerConfig.pq_key_exchange, caller),
+      };
     };
 
-    let createdId = "";
+    let created = { secretId: "", flowMark: "", pqKeyExchange: false };
     try {
       const result = await s.secretManager.createSecret(
         { name, type: SecretType.OAUTH_TOKEN, project },
         (response, id) => {
-          createdId = id;
-          commitOAuthRow(id, response.handle, false);
+          created = commitOAuthRow(id, response.handle, false);
         },
       );
-      return { handle: result.handle, secretId: createdId };
+      return { handle: result.handle, ...created };
     } catch (createErr) {
       if (!(createErr instanceof VaultError) || createErr.code !== ErrorCode.DUPLICATE_SECRET) {
         throw createErr;
@@ -6921,16 +7334,14 @@ export class VaultEngine {
       } catch {
         throw createErr;
       }
-      if (existing.type !== SecretType.OAUTH_TOKEN || existing.status !== SecretStatus.PENDING) {
-        throw createErr;
-      }
+      if (!holdsPendingFlow(existing)) throw createErr;
 
       // Only the resume path has a secret that outlives a rollback, so it is
       // the only one that can attribute a denial row to a secret id. Nothing
-      // below yields: the OAuth manager marks the predecessor superseded in
-      // the microtask drain this return settles in, and an `await` added here
-      // would reopen the supersede window, in which a superseded flow completes
-      // into the restarted row.
+      // below yields: the OAuth manager notes its predecessor superseded in
+      // the microtask drain this return settles in and drops it in silence. An
+      // `await` added here would let that flow reach `completeOAuthFlow`
+      // first, which refuses its mark, but as a failed flow with a row.
       const existingId = existing.id;
       onResolved(existingId);
       try {
@@ -6953,11 +7364,13 @@ export class VaultEngine {
         }
         throw gateErr;
       }
-      s.store.transaction(() => {
+      const restarted = s.store.transaction(() => {
+        // Another process can commit a completion or a revoke since the test above.
+        if (!holdsPendingFlow(s.store.getSecret(existingId))) throw createErr;
         s.store.deleteOAuthToken(existingId);
-        commitOAuthRow(existingId, handle, true);
+        return commitOAuthRow(existingId, handle, true);
       });
-      return { handle, secretId: existingId };
+      return { handle, ...restarted };
     }
   }
 
@@ -6965,22 +7378,32 @@ export class VaultEngine {
    * Complete an OAuth flow: encrypt and store tokens, transition secret to ACTIVE.
    * Completes only a PENDING secret — a REVOKED one is refused `SECRET_REVOKED`,
    * an ACTIVE or EXPIRED one `OAUTH_FLOW_FAILED`; every refusal is one failed
-   * `oauth.callback` row.
+   * `oauth.callback` row. The secret and the flow's row are judged again inside
+   * the transaction, which sets the one active and fills the other: another
+   * process can commit a revoke or a completion between those reads and the
+   * write lock.
+   * `flowMark` is what `createOAuthSecret` answered to the start that these
+   * tokens belong to. It is held against the row inside the transaction alone,
+   * where no restart can come between the comparison and the write: once a flow
+   * was restarted, by whomever, a completion of the start before it is
+   * `OAUTH_FLOW_FAILED` and stores nothing.
    * Synchronous from entry through the transaction — no `await` precedes the
    * store write — so the manager's supersede check immediately before this call
    * cannot be split from the write; an `await` added above the transaction
-   * reopens the supersede window (pinned in vault-engine-oauth.test.ts).
+   * would make a flow superseded in it a failed one with a row (pinned in
+   * vault-engine-oauth.test.ts).
    */
   async completeOAuthFlow(
     secretId: string,
     accessToken: string,
-    refreshToken?: string,
-    expiresAt?: number,
+    refreshToken: string | undefined,
+    expiresAt: number | undefined,
+    flowMark: string,
   ): Promise<void> {
     try {
       const s = this.assertUnlocked();
       try {
-        this.doCompleteOAuthFlow(s, secretId, accessToken, refreshToken, expiresAt);
+        this.doCompleteOAuthFlow(s, secretId, accessToken, refreshToken, expiresAt, flowMark);
       } catch (err) {
         const status = s.store.getSecret(secretId)?.status;
         this.auditDenied(
@@ -7004,19 +7427,9 @@ export class VaultEngine {
     accessToken: string,
     refreshToken: string | undefined,
     expiresAt: number | undefined,
+    flowMark: string,
   ): void {
-    const secret = s.store.getSecret(secretId);
-    if (!secret) throw VaultError.secretNotFound();
-    if (secret.type !== SecretType.OAUTH_TOKEN) {
-      throw VaultError.oauthNotConfigured();
-    }
-    if (secret.status === SecretStatus.REVOKED) throw VaultError.secretRevoked();
-    if (secret.status !== SecretStatus.PENDING) {
-      throw VaultError.oauthFlowFailed("the secret is no longer pending");
-    }
-
-    const oauthRow = s.store.getOAuthToken(secretId);
-    if (!oauthRow) throw VaultError.oauthNotConfigured();
+    pendingFlowRow(s.store, secretId);
     assertExpiresAt(expiresAt);
 
     // Encrypt access token with KEK
@@ -7043,6 +7456,9 @@ export class VaultEngine {
     // Token write, ACTIVE transition and audit row in one transaction —
     // previously a crash between them could leave tokens on a PENDING secret.
     s.store.transaction(() => {
+      if (!isMarkOf(pendingFlowRow(s.store, secretId), flowMark)) {
+        throw VaultError.oauthFlowFailed("OAuth flow superseded");
+      }
       s.store.updateOAuthToken(secretId, tokenUpdate);
 
       s.store.updateSecret(secretId, {
@@ -7150,14 +7566,15 @@ export class VaultEngine {
     caller?: CallerContext,
     s: UnlockedState = this.assertUnlocked(),
   ): Promise<number | null> {
+    const tls: RefreshTls = { pqKeyExchange: false, witness: new TlsWitness() };
     try {
-      return await this.doRefreshOAuthTokenInner(s, secretId, caller);
+      return await this.doRefreshOAuthTokenInner(s, secretId, tls, caller);
     } catch (err) {
       this.auditDenied(
         s,
         AuditEventType.OAUTH_REFRESH,
         err,
-        { action: "refresh" },
+        { action: "refresh", ...refreshTlsDetail(tls) },
         secretId,
         caller,
       );
@@ -7168,6 +7585,7 @@ export class VaultEngine {
   private async doRefreshOAuthTokenInner(
     s: UnlockedState,
     secretId: string,
+    tls: RefreshTls,
     caller?: CallerContext,
   ): Promise<number | null> {
     const oauthRow = s.store.getOAuthToken(secretId);
@@ -7182,6 +7600,7 @@ export class VaultEngine {
     s.secretManager.assertUsable(secret, handle, {
       pending: () => VaultError.oauthRefreshFailed("No refresh token available"),
     });
+    tls.pqKeyExchange = this.loadInjectionPolicy(s, secretId).pq_key_exchange;
 
     const clientCredentials = oauthRow.grant_type === OAuthGrantType.CLIENT_CREDENTIALS;
     let params: URLSearchParams;
@@ -7288,8 +7707,9 @@ export class VaultEngine {
 
     let answer: PinnedAnswer;
     try {
-      answer = await pinnedPost(validated, { headers, body: params.toString() }, 30_000);
+      answer = await pinnedPost(validated, { headers, body: params.toString() }, 30_000, tls);
     } catch (err) {
+      if (err instanceof VaultError) throw err;
       throw VaultError.oauthRefreshFailed(unreachedEndpoint("token endpoint", err));
     }
 
@@ -7361,7 +7781,11 @@ export class VaultEngine {
         eventType: AuditEventType.OAUTH_REFRESH,
         secretId,
         ...callerColumns(caller),
-        detail: { new_expires_at: newExpiresAt, ...callerInterfaceDetail(caller) },
+        detail: {
+          new_expires_at: newExpiresAt,
+          ...refreshTlsDetail(tls),
+          ...callerInterfaceDetail(caller),
+        },
         sessionId: this.sessionId ?? undefined,
         success: true,
       });
@@ -7667,12 +8091,11 @@ export class VaultEngine {
       throw VaultError.invalidInput("acmeAccountJson requires acmeIssued (an ACME issuance)");
     }
 
-    let keyObj: ReturnType<typeof createPrivateKey>;
-    try {
-      keyObj = createPrivateKey(privateKeyPem);
-    } catch {
-      throw VaultError.certInvalid("private key PEM is not parseable");
+    if (o.pqKeyExchange && o.acmeIssued !== true) {
+      throw VaultError.invalidInput("pqKeyExchange requires acmeIssued (an ACME issuance)");
     }
+
+    const { key: keyObj, descriptor } = namedKeyOf(privateKeyPem, givenKeyUnread);
 
     const csrPem = o.csrPem ?? null;
     let subject: string;
@@ -7702,9 +8125,11 @@ export class VaultEngine {
     if (csrPem !== null) assertRequestOfKey(csrPem, keyObj);
 
     // The secret and its secret.create row, the certificate row with the ACME
-    // account an issuance carries, the ACTIVE transition and the cert.issue row
-    // commit in createSecret's one transaction, with no wait between them: a
-    // seal or a failed write leaves no PENDING secret without its certificate.
+    // account an issuance carries, the ACTIVE transition, the cert.issue row and
+    // the policy a requirement is written into commit in createSecret's one
+    // transaction, with no wait between them: a seal or a failed write leaves no
+    // PENDING secret without its certificate, and no certificate whose renewals
+    // would not know the requirement.
     let secretId = "";
     const { handle } = await s.secretManager.createSecret(
       {
@@ -7765,7 +8190,7 @@ export class VaultEngine {
             action: extra?.action ?? "import_certificate",
             subject,
             not_after: notAfter,
-            key_algorithm: keyAlgorithmLabel(publicKeyDescriptorOf(keyObj)),
+            key_algorithm: keyAlgorithmLabel(descriptor),
             acme: o.acmeIssued === true,
             acme_account: accountEnc !== null,
             ...extra?.detail,
@@ -7773,6 +8198,7 @@ export class VaultEngine {
           },
           sessionId: this.sessionId ?? undefined,
         });
+        this.withPqKeyExchange(s, id, o.pqKeyExchange, caller);
       },
     );
 
@@ -7800,6 +8226,11 @@ export class VaultEngine {
    * A revoked secret is not revivable — renewal completion must not resurrect
    * a credential an administrator retired, so the status is read again in that
    * transaction too: it sets the secret active.
+   *
+   * The secret of a Harpoc CA, which its `proxy_ca` or `proxy_ca_classical` row names, takes no
+   * update of any kind, and is refused before the stored key is read: a holder of `rotate` could
+   * give the CA a chain of his own. `createProxyCa` alone replaces a CA. A secret's CA row is
+   * written with the secret, so one test ahead of the transaction holds.
    *
    * Gated like its OAuth counterpart `refreshOAuthToken`: replacing the
    * material a secret presents is a `rotate`-class change, refused before the
@@ -7875,6 +8306,9 @@ export class VaultEngine {
     const secret = s.store.getSecret(secretId);
     if (!secret) throw VaultError.secretNotFound();
     if (secret.status === SecretStatus.REVOKED) throw VaultError.secretRevoked();
+    for (const ca of [PRIMARY_CA, CLASSICAL_CA]) {
+      if (isCaOfKind(s.store, ca, secretId)) throw VaultError.invalidInput(ca.noUpdate);
+    }
 
     let cert: X509Certificate;
     try {
@@ -7883,21 +8317,12 @@ export class VaultEngine {
       throw VaultError.certInvalid("certificate PEM is not parseable");
     }
 
-    let key: KeyObject;
-    if (rekey === undefined) {
-      const keyPem = await this.readCertificatePrivateKey(s, secretId);
-      try {
-        key = createPrivateKey(keyPem);
-      } catch {
-        throw VaultError.vaultCorrupted("the stored certificate key does not parse");
-      }
-    } else {
-      try {
-        key = createPrivateKey(rekey.privateKeyPem);
-      } catch {
-        throw VaultError.certInvalid("private key PEM is not parseable");
-      }
-    }
+    const { key, descriptor } =
+      rekey === undefined
+        ? namedKeyOf(await this.readCertificatePrivateKey(s, secretId), () =>
+            VaultError.vaultCorrupted("the stored certificate key does not parse"),
+          )
+        : namedKeyOf(rekey.privateKeyPem, givenKeyUnread);
     if (!cert.checkPrivateKey(key)) throw VaultError.certPrivateKeyMismatch();
     if (rekey !== undefined) assertRequestOfKey(rekey.csrPem, key);
     const subject = certificateSubjectOf(cert);
@@ -7939,7 +8364,7 @@ export class VaultEngine {
           subject,
           not_after: notAfter,
           ...(audit.eventType === AuditEventType.CERT_ISSUE || rekey !== undefined
-            ? { key_algorithm: keyAlgorithmLabel(publicKeyDescriptorOf(key)) }
+            ? { key_algorithm: keyAlgorithmLabel(descriptor) }
             : {}),
           ...callerInterfaceDetail(caller),
         },
@@ -8012,6 +8437,10 @@ export class VaultEngine {
    * gated secret cannot have its material read out by an interface that
    * happens to reach this method, and the refusal is audited like every other.
    *
+   * `pqKeyExchange` is the injection policy's `pq_key_exchange`, for the
+   * renewal or re-key that asks the CA with this material; a policy that does
+   * not load refuses the read, since its requirement is then not known.
+   *
    * `handle` is the string the interface resolved the id from — it lets a
    * concealed refusal read exactly like an unknown handle; absent, the
    * refusal reads "Secret not found".
@@ -8024,6 +8453,7 @@ export class VaultEngine {
     certificatePem: string | null;
     chainPem: string | null;
     csrPem: string | null;
+    pqKeyExchange: boolean;
   } {
     const s = this.assertUnlocked();
     this.checkResolvedCallerPolicy(
@@ -8047,10 +8477,24 @@ export class VaultEngine {
         { secretId },
       );
     }
+    let pqKeyExchange: boolean;
+    try {
+      pqKeyExchange = this.loadInjectionPolicy(s, secretId).pq_key_exchange;
+    } catch (err) {
+      this.refuseAudited(
+        s,
+        AuditEventType.SECRET_READ,
+        err,
+        { config: "certificate_pem" },
+        caller,
+        { secretId },
+      );
+    }
     const pems = {
       certificatePem: row.certificate_pem,
       chainPem: row.chain_pem,
       csrPem: row.csr_pem,
+      pqKeyExchange,
     };
     this.auditConfigRead(s, secretId, caller, { config: "certificate_pem" });
     return pems;
@@ -8148,8 +8592,8 @@ export class VaultEngine {
    * policy-filtered the same silent way.
    *
    * There is no window argument: the query casts the scheduler's wide net and
-   * each row is then judged against its own `renew_before_days`, so a census
-   * cannot report a certificate as expiring under a window its owner never set.
+   * each row is then judged against its own window (`renewalWindowMs`), so a
+   * census cannot report a certificate as expiring earlier than its owner set.
    */
   getExpiringCertificateStatuses(caller?: CallerContext): ExpiringCertificateInfo[] {
     const s = this.assertUnlocked();
@@ -8161,9 +8605,7 @@ export class VaultEngine {
     // vault.
     const rows = s.store
       .getExpiringCertificates(EXPIRING_CERT_QUERY_DAYS)
-      .filter(
-        (row) => row.not_after !== null && row.not_after <= now + row.renew_before_days * DAY_MS,
-      );
+      .filter((row) => row.not_after !== null && row.not_after <= now + renewalWindowMs(row));
     const infoById =
       rows.length === 0 ? new Map<string, SecretInfo>() : this.secretInfoById(s, caller);
     const out: ExpiringCertificateInfo[] = [];
@@ -8340,12 +8782,19 @@ export class VaultEngine {
 
   /**
    * The `proxy.pass` row of what the egress proxy lets leave without a secret:
-   * failed where `error` is given. A sealed engine throws `VAULT_LOCKED` from
-   * here instead.
+   * failed where `error` is given, with `pq_key_exchange: true` where the proxy
+   * holds the request's upstream connection to a post-quantum key exchange. A
+   * sealed engine throws `VAULT_LOCKED` from here instead.
    */
-  auditProxyPass(caller: CallerContext | undefined, operation: string, error?: ErrorCode): void {
+  auditProxyPass(
+    caller: CallerContext | undefined,
+    operation: string,
+    error?: ErrorCode,
+    options?: { pqKeyExchange?: true },
+  ): void {
     this.auditProxyRow(AuditEventType.PROXY_PASS, caller, operation, error === undefined, {
       ...callerInterfaceDetail(caller),
+      ...(options?.pqKeyExchange ? { pq_key_exchange: true } : {}),
       ...(error === undefined ? {} : { error }),
     });
   }
@@ -9017,8 +9466,8 @@ export class VaultEngine {
    * socket, with its `consumer`, and per trusted uid, with its `consumer`, the
    * `uid` and the TCP listener's `port` and `host` (both `tokenless: true`).
    * The TCP listener's row also records the blind-tunnel specs the proxy holds
-   * as `pass_connect`, one `{ agent, hosts, deny?, tunnels?, rate? }` per spec
-   * in their order, where it is handed a list that is not empty, and as
+   * as `pass_connect`, one `{ agent, hosts, deny?, tunnels?, rate?, pq? }` per
+   * spec in their order, where it is handed a list that is not empty, and as
    * `proxy_ca` the algorithm of the CA it intercepts with and, where agents
    * are served a classical one, that CA's, their names and whether it has
    * expired.
@@ -9049,6 +9498,7 @@ export class VaultEngine {
       deny?: readonly string[];
       tunnels?: number;
       rate?: number;
+      pq?: "require";
     }[];
     proxyCa?: {
       algorithm: string;
@@ -9079,6 +9529,7 @@ export class VaultEngine {
                 ...(spec.deny !== undefined ? { deny: spec.deny } : {}),
                 ...(spec.tunnels !== undefined ? { tunnels: spec.tunnels } : {}),
                 ...(spec.rate !== undefined ? { rate: spec.rate } : {}),
+                ...(spec.pq !== undefined ? { pq: spec.pq } : {}),
               })),
             }
           : {}),
@@ -9936,8 +10387,9 @@ export class VaultEngine {
    * are tested before the revoke, so a seal that has landed revokes nothing. The
    * revoke of a primary takes the classical CA with it (`revokeSecret`); a classical
    * CA whose primary is already gone meets no such revoke and is revoked here. A
-   * secret that holds the classical CA's name and is none refuses `DUPLICATE_SECRET`,
-   * `force` or not: a creation never revokes it.
+   * secret that holds the name of the CA and is none — for the primary's name one that
+   * the `proxy_ca` row does not name, a CA whose row is lost among them — refuses
+   * `DUPLICATE_SECRET`, `force` or not: a creation never revokes it.
    * Every refusal is a failed `cert.issue` row. The host list — the proxy's CONNECT
    * set in both modes — is the CA's `vault_meta` row, written in the certificate
    * row's transaction and named in the `cert.issue` row (`hosts`, `unconstrained`).
@@ -9949,7 +10401,7 @@ export class VaultEngine {
       const kindDetail = ca === CLASSICAL_CA ? { classical: true } : {};
       let secretId: string | undefined;
       try {
-        const { cert, root } = proxyCaCertificatesOf(ca, input);
+        const { cert, root, keyAlgorithm, keyClass } = proxyCaCertificatesOf(ca, input);
         const hosts = [...input.hosts];
         if (hosts.length === 0 || !hosts.every((host) => typeof host === "string" && host !== "")) {
           throw VaultError.invalidInput(ca.needsHosts);
@@ -9957,17 +10409,21 @@ export class VaultEngine {
         const unconstrained = input.unconstrained === true;
         const primary = await this.findProxyCaSecret(s);
         const nameHeld =
-          ca === CLASSICAL_CA && (await s.secretManager.hasActiveSecret(CLASSICAL_CA.name));
+          ca === CLASSICAL_CA
+            ? await s.secretManager.hasActiveSecret(CLASSICAL_CA.name)
+            : primary !== undefined;
         this.assertCallKeys(s);
         let besideId: string | undefined;
         if (ca === CLASSICAL_CA) {
           if (primary === undefined) throw VaultError.proxyClassicalCaNotConfigured("no-primary");
           const row = proxyCaRowOf(s.store, primary);
           const beside = livePrimaryCa(primary.id, row, s.store.getMeta(PRIMARY_CA.key));
-          assertClassicalCaBeside({ cert, hosts, unconstrained }, beside);
+          assertClassicalCaBeside({ cert, keyAlgorithm, hosts, unconstrained }, beside);
           besideId = primary.id;
         }
-        const existing = ca === CLASSICAL_CA ? classicalCaSecret(s.store) : primary;
+        let existing: Secret | undefined;
+        if (ca === CLASSICAL_CA) existing = classicalCaSecret(s.store);
+        else if (primary !== undefined && isPrimaryCa(s.store, primary.id)) existing = primary;
         if (existing !== undefined) {
           secretId = existing.id;
           if (input.force !== true) {
@@ -9976,10 +10432,7 @@ export class VaultEngine {
               : VaultError.proxyCaExists();
           }
         } else if (nameHeld) {
-          throw new VaultError(
-            ErrorCode.DUPLICATE_SECRET,
-            vaultText`A secret that is no Harpoc CA holds the name harpoc-ca-classical; harpoc secret delete secret://harpoc-ca-classical frees it, --force does not`,
-          );
+          throw new VaultError(ErrorCode.DUPLICATE_SECRET, ca.nameHeld);
         }
         let replaced = existing !== undefined;
         let classicalRevoked = false;
@@ -9991,7 +10444,10 @@ export class VaultEngine {
               liveSecretNamedBy(s.store, PRIMARY_CA) === undefined &&
               this.revokeClassicalCa(s, undefined, { reason: "primary_revoked" }),
           );
-          if (primary !== undefined && (await this.revokeWithClassicalCa(PROXY_CA_HANDLE))) {
+          if (
+            existing !== undefined &&
+            (await this.revokeWithClassicalCa(PROXY_CA_HANDLE, undefined, true))
+          ) {
             classicalRevoked = true;
           }
         }
@@ -10022,7 +10478,6 @@ export class VaultEngine {
             },
           },
         );
-        const descriptor = publicKeyDescriptorOf(cert.publicKey);
         return {
           handle,
           hosts,
@@ -10031,8 +10486,8 @@ export class VaultEngine {
           fingerprint256: cert.fingerprint256,
           rootNotAfter: root.validToDate.getTime(),
           rootFingerprint256: root.fingerprint256,
-          keyAlgorithm: keyAlgorithmLabel(descriptor),
-          keyClass: keyClassOf(descriptor),
+          keyAlgorithm,
+          keyClass,
           replaced,
           classicalRevoked,
         };
@@ -10228,9 +10683,10 @@ export class VaultEngine {
    * or null when the vault holds no such CA (one `vault.read`
    * row, `found: false`): a read of the stored chain with one `secret.read`
    * row (`config: "certificate_pem"`, `getCertificatePem`'s shape); a
-   * `harpoc-ca` that is no vault-managed CA or holds no root refuses
-   * `CERT_NOT_CONFIGURED`, a stored root that does not parse `CERT_INVALID`,
-   * each with its one failed row.
+   * `harpoc-ca` that the `proxy_ca` row does not name or that holds no root
+   * refuses `CERT_NOT_CONFIGURED`, a stored root that does not parse
+   * `CERT_INVALID`, each with its one failed row. A secret the row does not
+   * name takes certificate updates, so its chain is no root to trust.
    */
   async proxyCaCertificate(options?: { classical?: boolean }): Promise<ProxyCaCertificate | null> {
     try {
@@ -10246,7 +10702,9 @@ export class VaultEngine {
       let root: X509Certificate;
       try {
         const pem = proxyCaRowOf(s.store, secret)?.chain_pem ?? null;
-        if (pem === null) throw VaultError.certNotConfigured(ca.handle);
+        if (pem === null || !isCaOfKind(s.store, ca, secret.id)) {
+          throw VaultError.certNotConfigured(ca.handle);
+        }
         rootPem = pem;
         root = parseStoredCa(ca, rootPem, "root certificate");
       } catch (err) {
@@ -10443,7 +10901,9 @@ export class VaultEngine {
    * Audit a denied operation (`success: false`, error code in detail) without
    * altering the thrown error. Denied access must be as visible in the trail
    * as granted access — a scoped token probing revoked/expired secrets is
-   * exactly what the audit trail exists to catch.
+   * exactly what the audit trail exists to catch. A use hands its attribution
+   * from its policy's read on, which names the same caller and adds the use's
+   * mark and the policy's `pq_key_exchange`.
    */
   private auditDenied(
     s: UnlockedState,
@@ -10452,18 +10912,22 @@ export class VaultEngine {
     detail: Record<string, unknown>,
     secretId?: string,
     caller?: CallerContext,
-    use?: UseMark,
+    attribution?: AuditAttribution,
   ): void {
     const code = errorCodeOf(err);
-    s.auditLogger.log({
-      eventType,
-      secretId,
-      ...callerColumns(caller),
-      detail: { ...detail, error: code, ...callerInterfaceDetail(caller) },
-      success: false,
-      sessionId: this.sessionId ?? undefined,
-      use,
-    });
+    s.auditLogger.log(
+      withAttribution(
+        {
+          eventType,
+          secretId,
+          ...callerColumns(caller),
+          detail: { ...detail, error: code, ...callerInterfaceDetail(caller) },
+          success: false,
+          sessionId: this.sessionId ?? undefined,
+        },
+        attribution,
+      ),
+    );
   }
 
   private refuseAudited(
@@ -10488,10 +10952,11 @@ export class VaultEngine {
     caller: CallerContext | undefined,
     words: VaultText,
     eventType: AuditEventType = AuditEventType.SECRET_USE,
+    attribution?: AuditAttribution,
   ): VaultError {
     if (isRecordedRefusal(err)) return err;
     try {
-      this.auditDenied(s, eventType, err, detail, secretId, caller);
+      this.auditDenied(s, eventType, err, detail, secretId, caller, attribution);
       return VaultError.internalError(words);
     } catch (auditErr) {
       return auditErr instanceof VaultError
@@ -10582,6 +11047,7 @@ export class VaultEngine {
     eventType: AuditEventType,
     detail: Record<string, unknown>,
     handle: string | undefined,
+    attribution?: AuditAttribution,
   ): void {
     if (!caller) return;
     // Since v1.4.1 an admin-scoped user-type token is the operator's proxy —
@@ -10591,19 +11057,24 @@ export class VaultEngine {
     const held = s.policyEngine.grantedPermissions(secretId, this.callerPrincipals(caller));
     if (held.has("admin") || held.has(permission)) return;
 
-    s.auditLogger.log({
-      eventType,
-      secretId,
-      ...callerColumns(caller),
-      detail: {
-        ...detail,
-        required_permission: permission,
-        error: ErrorCode.ACCESS_DENIED,
-        ...callerInterfaceDetail(caller),
-      },
-      success: false,
-      sessionId: this.sessionId ?? undefined,
-    });
+    s.auditLogger.log(
+      withAttribution(
+        {
+          eventType,
+          secretId,
+          ...callerColumns(caller),
+          detail: {
+            ...detail,
+            required_permission: permission,
+            error: ErrorCode.ACCESS_DENIED,
+            ...callerInterfaceDetail(caller),
+          },
+          success: false,
+          sessionId: this.sessionId ?? undefined,
+        },
+        attribution,
+      ),
+    );
 
     if (permission !== "admin" && !held.has("read") && !held.has("list")) {
       throw VaultError.secretNotFound(handle);

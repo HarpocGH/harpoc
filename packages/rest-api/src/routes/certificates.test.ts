@@ -1,6 +1,11 @@
-import { generateKeyPairSync } from "node:crypto";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { createPublicKey, generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Hono } from "hono";
+import { createCa } from "@harpoc/cert-manager";
+import { PROXY_CA_HANDLE, VaultEngine } from "@harpoc/core";
 import {
   AuditEventType,
   ENCRYPTED_KEY_IMPORT_REFUSAL,
@@ -14,9 +19,25 @@ import { RateLimiter } from "../middleware/rate-limit.js";
 import { createApp } from "../app.js";
 import { createCertificateRoutes } from "./certificates.js";
 import type { HarpocEnv } from "../types.js";
-import { silenceAuditLines } from "@harpoc/test-utils";
+import {
+  atInfinity,
+  longScalarKey,
+  overPublicKey,
+  silenceAuditLines,
+  storeDbOf,
+  stubbedDerivations,
+  watchKeyDetails,
+} from "@harpoc/test-utils";
+
+vi.mock("../../../core/dist/crypto/argon2.js", async (importOriginal) =>
+  (await import("@harpoc/test-utils")).argon2DistStub(importOriginal),
+);
 
 type DataBody = { data: unknown };
+
+/** Core's certificate fixtures, read where they stand and never copied. */
+const CORE_CERTS = new URL("../../../core/src/__fixtures__/certs/", import.meta.url);
+const coreCert = (name: string): string => readFileSync(new URL(name, CORE_CERTS), "utf8");
 
 const MOCK_TOKEN: VaultApiToken = {
   sub: "test-agent",
@@ -594,6 +615,171 @@ describe("POST /api/v1/certificates/:handle/attach", () => {
       expect(engine.updateCertificate).toHaveBeenCalledTimes(0);
     },
   );
+});
+
+describe("POST /api/v1/certificates/:handle/attach against a real engine", () => {
+  silenceAuditLines();
+
+  let dir: string;
+  let vault: VaultEngine;
+
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), "harpoc-rest-attach-"));
+    vault = new VaultEngine({
+      dbPath: join(dir, "test.vault.db"),
+      sessionPath: join(dir, "session.json"),
+    });
+    await vault.initVault("password");
+  });
+
+  afterEach(async () => {
+    try {
+      await vault.destroy();
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  it("the engine derives on the stand-in", () => {
+    expect(stubbedDerivations()).toBeGreaterThan(0);
+  });
+
+  it("answers 400 INVALID_INPUT for the Harpoc CA's secret to a holder of rotate and read, its stored chain as before", async () => {
+    const hosts = ["127.0.0.1"];
+    const ca = createCa({ permittedHosts: hosts, validityDays: 30 });
+    await vault.createProxyCa({
+      certPem: ca.certPem,
+      keyPem: ca.keyPem,
+      rootPem: ca.rootPem,
+      hosts,
+    });
+    const secretId = await vault.resolveSecretId(PROXY_CA_HANDLE);
+    vault.registerAgent({ name: "rotator" });
+    vault.grantPolicy(
+      {
+        secretId,
+        principalType: "agent",
+        principalId: "rotator",
+        permissions: ["rotate", "read"],
+      },
+      "test-admin",
+    );
+    const token = vault.createToken("rotator", ["rotate", "read"]);
+    const served = createApp(vault, { oauthManager: {} as never, certManager: {} as never });
+
+    const res = await served.request("/api/v1/certificates/harpoc-ca/attach", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        host: "localhost",
+      },
+      body: JSON.stringify({ certificate_pem: ca.certPem, chain_pem: ca.certPem }),
+    });
+
+    expect([res.status, await res.json()]).toEqual([
+      400,
+      {
+        error: ErrorCode.INVALID_INPUT,
+        message:
+          "The Harpoc CA (secret://harpoc-ca) takes no certificate update; harpoc proxy ca init --force replaces the CA",
+      },
+    ]);
+    expect(vault.getCertificatePem(secretId).chainPem).toBe(ca.rootPem);
+  });
+});
+
+describe("an import and a status against a real engine, of a key no certificate path can name", () => {
+  silenceAuditLines();
+
+  let dir: string;
+  let vault: VaultEngine;
+
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), "harpoc-rest-import-"));
+    vault = new VaultEngine({
+      dbPath: join(dir, "test.vault.db"),
+      sessionPath: join(dir, "session.json"),
+    });
+    await vault.initVault("password");
+  });
+
+  afterEach(async () => {
+    try {
+      await vault.destroy();
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  it("answers 400 CERT_INVALID for a key whose scalar is longer than its curve, nothing stored, and takes the next one", async () => {
+    vault.registerAgent({ name: "importer" });
+    const token = vault.createToken("importer", ["create"]);
+    const served = createApp(vault, { oauthManager: {} as never });
+    const importOf = (name: string, privateKeyPem: string): Response | Promise<Response> =>
+      served.request("/api/v1/certificates/import", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          host: "localhost",
+        },
+        body: JSON.stringify({
+          name,
+          private_key_pem: privateKeyPem,
+          certificate_pem: coreCert("p384-cert.pem"),
+        }),
+      });
+
+    const res = await importOf("long", longScalarKey(coreCert("p384-key.pem")));
+
+    expect([res.status, await res.json()]).toEqual([
+      400,
+      {
+        error: ErrorCode.CERT_INVALID,
+        message: "Certificate invalid: private key PEM is not parseable",
+      },
+    ]);
+    expect(vault.listSecrets()).toEqual([]);
+    expect(
+      vault
+        .queryAudit({ eventType: AuditEventType.CERT_ISSUE })
+        .map(({ success, principal_id, detail }) => [success, principal_id, detail?.error]),
+    ).toEqual([[false, "importer", ErrorCode.CERT_INVALID]]);
+    expect((await importOf("sound", coreCert("p384-key.pem"))).status).toBe(201);
+  });
+
+  it("GET :handle/status answers 200 without a label for a stored certificate whose key names the point at infinity, node asked for no details of it", async () => {
+    const { secretId } = await vault.importCertificate("odd", coreCert("p384-key.pem"), {
+      certificatePem: coreCert("p384-cert.pem"),
+    });
+    const own = createPublicKey(coreCert("p384-key.pem")).export({ type: "spki", format: "der" });
+    storeDbOf<{ prepare(sql: string): { run(...values: string[]): unknown } }>(vault)
+      .prepare("UPDATE certificates SET certificate_pem = ? WHERE secret_id = ?")
+      .run(overPublicKey(coreCert("p384-cert.pem"), atInfinity(own)), secretId);
+    vault.registerAgent({ name: "reader" });
+    vault.grantPolicy(
+      { secretId, principalType: "agent", principalId: "reader", permissions: ["read"] },
+      "test-admin",
+    );
+    const token = vault.createToken("reader", ["read"]);
+    const served = createApp(vault, { oauthManager: {} as never });
+    const details = watchKeyDetails();
+
+    try {
+      const res = await served.request("/api/v1/certificates/odd/status", {
+        headers: { authorization: `Bearer ${token}`, host: "localhost" },
+      });
+
+      expect([res.status, await res.json()]).toMatchObject([
+        200,
+        { data: { subject: "CN=fixture.example.com", key_algorithm: null, key_class: null } },
+      ]);
+      expect(details).toHaveBeenCalledTimes(0);
+    } finally {
+      details.mockRestore();
+    }
+  });
 });
 
 describe("createApp certificate wiring", () => {

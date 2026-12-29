@@ -377,12 +377,16 @@ export function createBridgeServer(options: CreateBridgeServerOptions): McpServe
  * sent; a file that can no longer be read refuses the call by path, never by
  * content.
  */
-export function restClientFromTokenFile(baseUrl: string, tokenFile: string): () => VaultClient {
+export function restClientFromTokenFile(
+  baseUrl: string,
+  tokenFile: string,
+  options?: { pqKeyExchange?: boolean },
+): () => VaultClient {
   return () => {
     const read = readLaunchTokenFile(tokenFile);
     if (!read.ok) {
       throw new VaultError(ErrorCode.FILE_IO_ERROR, read.message.replace(/^Error: /, "").trim());
     }
-    return new RestClient({ baseUrl, token: read.token });
+    return new RestClient({ baseUrl, token: read.token, pqKeyExchange: options?.pqKeyExchange });
   };
 }

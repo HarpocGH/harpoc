@@ -29,6 +29,7 @@ export type {
 } from "./crypto/key-hierarchy.js";
 export { generateRandomBytes, generateUUIDv7, wipeBuffer } from "./crypto/random.js";
 export { ownBytes, withOwnBytes } from "./crypto/plaintext.js";
+export { privateKeyFromPem } from "./crypto/private-key.js";
 
 // Storage
 export { SqliteStore } from "./storage/sqlite-store.js";
@@ -167,6 +168,9 @@ export { createPinnedLookup } from "./injection/http-injector.js";
 export type { HttpInjectorRequest } from "./injection/http-injector.js";
 export { answerObject, answerSeconds, pinnedPost } from "./injection/pinned-post.js";
 export type { PinnedAnswer } from "./injection/pinned-post.js";
+export { TlsWitness, pqRefusalIn, vaultConnector } from "./injection/pq-tls.js";
+export type { TlsFacts } from "./injection/pq-tls.js";
+export { vaultFetch } from "./injection/vault-fetch.js";
 export { InjectionGuard } from "./injection/injection-guard.js";
 export { ProcessInjector } from "./injection/process-injector.js";
 export { spawnCaptured } from "./injection/spawn-captured.js";
@@ -254,6 +258,10 @@ export {
   decryptKeyForImport,
 } from "./injection/ssh-agent/key-import.js";
 export type { KeyMaterialKind } from "./injection/ssh-agent/key-import.js";
+export {
+  sshPrivateKeyDescriptor,
+  sshPublicKeyDescriptor,
+} from "./injection/ssh-agent/key-descriptor.js";
 export { GitInjector } from "./injection/git-injector.js";
 export {
   parseGitVersion,

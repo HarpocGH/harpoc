@@ -30,6 +30,7 @@ import type { MimeAttachment } from "./mail/mime.js";
 import { assembleMessage } from "./mail/mime.js";
 import type { SmtpAuth, SmtpSendOptions } from "./mail/smtp-client.js";
 import { sendSmtp as realSendSmtp } from "./mail/smtp-client.js";
+import type { TlsWitness } from "./pq-tls.js";
 import { validateHostPort } from "./url-validator.js";
 
 /**
@@ -180,12 +181,13 @@ export class SmtpInjector {
     connection: MailTlsConfig | undefined,
     oauth: SmtpOAuth | undefined,
     signal?: AbortSignal,
+    witness?: TlsWitness,
   ): Promise<SmtpExecution> {
     // Redaction material captured up front so it is available on every throw
     // path (SMTP joins the HTTP rule: origin-only, credential stripped).
     const material = redactionMaterial(secretValue, oauth);
     try {
-      return await this.execute(action, secretValue, policy, connection, oauth, signal);
+      return await this.execute(action, secretValue, policy, connection, oauth, signal, witness);
     } catch (err) {
       throw passError(err, material);
     }
@@ -198,6 +200,7 @@ export class SmtpInjector {
     connection: MailTlsConfig | undefined,
     oauth: SmtpOAuth | undefined,
     signal: AbortSignal | undefined,
+    witness: TlsWitness | undefined,
   ): Promise<SmtpExecution> {
     const split = resolveHostPort(action);
     const { host, port, target } = split;
@@ -205,6 +208,11 @@ export class SmtpInjector {
     // 1. Host allowlist (deny-by-default, atop the mandatory SSRF floor).
     if (!matchesHostPortAllowlist(split, policy.host_allowlist)) {
       throw VaultError.hostNotAllowed(target);
+    }
+
+    // The engine refuses such a use before the decrypt; a caller of the injector alone meets it here.
+    if (policy.pq_key_exchange && connection?.tls === false) {
+      throw VaultError.pqKeyExchangeRequired("context");
     }
 
     // 2. Recipient rules (the exfiltration coupling).
@@ -340,6 +348,8 @@ export class SmtpInjector {
       message: assembled.message,
       timeoutMs,
       tls,
+      pqKeyExchange: policy.pq_key_exchange,
+      witness,
     });
 
     return {

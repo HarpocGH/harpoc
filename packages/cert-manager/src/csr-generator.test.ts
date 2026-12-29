@@ -2,14 +2,27 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createPublicKey, generateKeyPairSync, verify } from "node:crypto";
-import type { KeyObject } from "node:crypto";
+import {
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  randomBytes,
+  verify,
+} from "node:crypto";
+import { privateKeyFromPem } from "@harpoc/core";
 import { ErrorCode } from "@harpoc/shared";
 import { buildCsr } from "./csr-generator.js";
+import { derInteger, derIntegerFromBytes, derSequence } from "./der.js";
 import { generateCertKeyPair } from "./key-pair.js";
 import type { KeyPairOptions } from "./key-pair.js";
 import { signatureAlgorithmFor } from "./signature-algorithms.js";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import {
+  expectAbsent,
+  expectVaultError,
+  longScalarKey,
+  rsaKeyThatCannotSign,
+  watchKeyDetails,
+} from "@harpoc/test-utils";
 
 /*
  * The golden fixtures were produced once with OpenSSL 3.5.3 and are committed:
@@ -49,6 +62,26 @@ function topLevelChildren(der: Uint8Array): Uint8Array[] {
     i = start + hl + cl;
   }
   return children;
+}
+
+/** An RSA key that is sound but for its public exponent, a random one of `length` bytes. */
+function rsaKeyOfLongExponent(length: number): string {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const jwk = privateKey.export({ format: "jwk" });
+  const exponent = randomBytes(length);
+  exponent[0] = 0x40;
+  exponent[length - 1] = 0x01;
+  const member = (name: "n" | "d" | "p" | "q" | "dp" | "dq" | "qi"): Uint8Array =>
+    derIntegerFromBytes(Buffer.from(jwk[name] as string, "base64url"));
+  const der = derSequence([
+    derInteger(0),
+    member("n"),
+    derIntegerFromBytes(exponent),
+    ...(["d", "p", "q", "dp", "dq", "qi"] as const).map(member),
+  ]);
+  return createPrivateKey({ key: Buffer.from(der), format: "der", type: "pkcs1" })
+    .export({ type: "pkcs1", format: "pem" })
+    .toString();
 }
 
 const PEM_ENCODINGS = {
@@ -181,10 +214,37 @@ describe("buildCsr", () => {
     expect(err.message).toBe("CSR generation failed: an EC key must be on P-256, P-384 or P-521");
   });
 
-  it("an RSA key of unknown size gets no algorithm", () => {
-    const key = { asymmetricKeyType: "rsa", asymmetricKeyDetails: {} } as KeyObject;
-    expect(signatureAlgorithmFor(key)).toBeUndefined();
+  it.each([
+    { bits: 2048, hash: "sha256" },
+    { bits: 2050, hash: "sha384" },
+  ])("an RSA key of $bits bits signs on $hash, and node is asked for no details of it", (row) => {
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: row.bits });
+    const details = watchKeyDetails();
+    try {
+      expect(signatureAlgorithmFor(privateKey)?.hash).toBe(row.hash);
+      expect(details).toHaveBeenCalledTimes(0);
+    } finally {
+      details.mockRestore();
+    }
   });
+
+  it.each([
+    { what: "a DNS name of non-ASCII", san: "schön.example.com" },
+    { what: "an address with a zone id", san: "fe80::1%eth0" },
+  ])(
+    "$what refused for an RSA key with an exponent of 8192 bytes leaves the next key, a sound one, to be read",
+    async ({ san }) => {
+      const sound = generateCertKeyPair({ algorithm: "ec" }).privateKeyPem;
+      const privateKeyPem = rsaKeyOfLongExponent(8192);
+
+      await expectVaultError(
+        () => buildCsr({ privateKeyPem, commonName: "x.example.com", sans: [san] }),
+        ErrorCode.CERT_CSR_FAILED,
+      );
+
+      expect(privateKeyFromPem(sound)?.asymmetricKeyType).toBe("ec");
+    },
+  );
 
   it("encodes IPv6 SANs as 16-byte iPAddress entries, compressed forms included", () => {
     const { privateKeyPem } = generateCertKeyPair({ algorithm: "ec" });
@@ -229,6 +289,27 @@ describe("buildCsr", () => {
     expect(() =>
       buildCsr({ privateKeyPem, commonName: "x.example.com", sans: ["schön.example.com"] }),
     ).toThrow(csrFailed);
+  });
+
+  it.each(["P-256", "P-384", "P-521"])(
+    "a key whose scalar is longer than its curve is refused as one that does not parse: %s",
+    async (namedCurve) => {
+      const { privateKey } = generateKeyPairSync("ec", { namedCurve, ...PEM_ENCODINGS });
+      const err = await expectVaultError(
+        () => buildCsr({ privateKeyPem: longScalarKey(privateKey), commonName: "x.example.com" }),
+        ErrorCode.CERT_CSR_FAILED,
+      );
+      expect(err.message).toContain("private key PEM is not parseable");
+    },
+  );
+
+  it("a key that node reads and that cannot sign is refused in a fixed text, node's error dropped", async () => {
+    const err = await expectVaultError(
+      () => buildCsr({ privateKeyPem: rsaKeyThatCannotSign(), commonName: "x.example.com" }),
+      ErrorCode.CERT_CSR_FAILED,
+    );
+    expect(err.message).toBe("CSR generation failed: the private key cannot sign");
+    expect([err.cause, err.details]).toEqual([undefined, undefined]);
   });
 
   it("keeps an unparseable private key out of the refusal", async () => {

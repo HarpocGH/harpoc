@@ -157,6 +157,9 @@ export enum ErrorCode {
   // Listener host allowlist
   MISDIRECTED_REQUEST = "MISDIRECTED_REQUEST",
 
+  // Post-quantum key exchange
+  PQ_KEY_EXCHANGE_REQUIRED = "PQ_KEY_EXCHANGE_REQUIRED",
+
   // Deployment model B
   REST_MODE_UNSUPPORTED = "REST_MODE_UNSUPPORTED",
   SESSION_MODE_CONFLICT = "SESSION_MODE_CONFLICT",
@@ -333,6 +336,9 @@ const STATUS_MAP: Record<ErrorCode, number> = {
   // Listener host allowlist
   [ErrorCode.MISDIRECTED_REQUEST]: 421,
 
+  // Post-quantum key exchange
+  [ErrorCode.PQ_KEY_EXCHANGE_REQUIRED]: 502,
+
   // Deployment model B
   [ErrorCode.REST_MODE_UNSUPPORTED]: 501,
   [ErrorCode.SESSION_MODE_CONFLICT]: 400,
@@ -439,6 +445,15 @@ const SSH_BOOTSTRAP_NOT_ALLOWED_TEXT: Record<SshBootstrapRefusalReason, string> 
   sudoers: "SSH bootstrap not allowed: the bootstrap block does not allow the sudoers rule",
   bootstrap_only:
     "Use refused: the secret holds an ssh bootstrap block and serves the ssh bootstrap alone",
+};
+
+export type PqKeyExchangeRefusal = "context" | "ssh-client" | "node" | "refused";
+
+const PQ_KEY_EXCHANGE_REQUIRED_TEXT: Record<PqKeyExchangeRefusal, VaultText> = {
+  context: vaultText`A post-quantum key exchange is required, which this context or a connection without TLS cannot give`,
+  "ssh-client": vaultText`A post-quantum key exchange is required, and the ssh client offers none (mlkem768x25519-sha256, OpenSSH 9.9 or later)`,
+  node: vaultText`A post-quantum key exchange is required, and this Node.js offers none (it needs OpenSSL 3.5 or later)`,
+  refused: vaultText`A post-quantum key exchange is required, and the server did not agree to one`,
 };
 
 /** What an ssh client is resolved for: the ssh bootstrap's password login or the sftp render. */
@@ -1020,7 +1035,7 @@ export class VaultError extends Error {
 
   static sshBootstrapStepFailed(
     dropIn: SshBootstrapDropInWord | TextPart,
-    key: "not_attempted" | "failed" | TextPart,
+    key: "not_attempted" | "unsupported" | "failed" | TextPart,
   ): VaultError {
     return new VaultError(
       ErrorCode.SSH_BOOTSTRAP_STEP_FAILED,
@@ -1063,6 +1078,22 @@ export class VaultError extends Error {
     );
   }
 
+  static sshClientLacksKeyType(list: "read" | "unread"): VaultError {
+    return new VaultError(
+      ErrorCode.SSH_CLIENT_UNSUPPORTED,
+      list === "read"
+        ? vaultText`Unsupported ssh client: it does not know the key type ssh-mldsa44-ed25519, which needs OpenSSH 10.6 or later`
+        : vaultText`Unsupported ssh client: its key types could not be read; the key type ssh-mldsa44-ed25519 needs OpenSSH 10.6 or later`,
+    );
+  }
+
+  static pqKeyExchangeRequired(reason: PqKeyExchangeRefusal): VaultError {
+    return new VaultError(
+      ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+      PQ_KEY_EXCHANGE_REQUIRED_TEXT[reason],
+    );
+  }
+
   static gitOperationFailed(detail?: Quoted): VaultError {
     const msg = shows(detail)
       ? say`Git operation failed: ${detail}`
@@ -1092,7 +1123,7 @@ export class VaultError extends Error {
     return new VaultError(
       ErrorCode.ENCRYPTED_KEY_UNSUPPORTED,
       message ??
-        vaultText`Encrypted OpenSSH-format keys are not supported (bcrypt-pbkdf is outside node:crypto). RSA/ECDSA: convert in place with \`ssh-keygen -p -f <keyfile> -m PKCS8\` (the passphrase is kept), then re-import — the vault decrypts at import. Ed25519: ssh-keygen cannot write PKCS#8 — strip the passphrase with \`ssh-keygen -p -f <keyfile> -N ''\` and re-import (the vault stores the key under its own encryption either way)`,
+        vaultText`Encrypted OpenSSH-format keys are not supported (bcrypt-pbkdf is outside node:crypto). RSA/ECDSA: convert in place with \`ssh-keygen -p -f <keyfile> -m PKCS8\` (the passphrase is kept), then re-import — the vault decrypts at import. Ed25519 and ssh-mldsa44-ed25519: strip the passphrase with \`ssh-keygen -p -f <keyfile> -N ''\` and re-import (the vault stores the key under its own encryption either way)`,
     );
   }
 

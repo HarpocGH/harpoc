@@ -113,15 +113,56 @@ describe("probeAgentSocket — one identities request, the answer read as ssh-ad
       identities: [
         {
           keyType: "ssh-ed25519",
+          keyAlgorithm: "Ed25519",
+          keyClass: "flagged",
           fingerprint: ED25519.fingerprint,
           comment: "secret://deploy-key",
           publicKey: `ssh-ed25519 ${ED25519.blob} secret://deploy-key`,
         },
         {
           keyType: "ecdsa-sha2-nistp256",
+          keyAlgorithm: "EC P-256",
+          keyClass: "flagged",
           fingerprint: ECDSA256.fingerprint,
           comment: "secret://ci/build-key",
           publicKey: `ecdsa-sha2-nistp256 ${ECDSA256.blob} secret://ci/build-key`,
+        },
+      ],
+    });
+  });
+
+  it("a key of a type without a class, and one whose blob ends behind its type, is listed without an algorithm and a class", async () => {
+    const sk = Buffer.concat([
+      sshString("sk-ssh-ed25519@openssh.com"),
+      sshString(Buffer.alloc(32, 7)),
+      sshString("ssh:"),
+    ]);
+    const cut = sshString("ssh-ed25519");
+    const agent = await fakeAgent(() =>
+      identitiesAnswer([
+        { blob: sk.toString("base64"), comment: "a token" },
+        { blob: cut.toString("base64"), comment: "" },
+      ]),
+    );
+
+    await expect(probeAgentSocket(agent.path, TIMEOUT_MS)).resolves.toEqual({
+      listening: true,
+      identities: [
+        {
+          keyType: "sk-ssh-ed25519@openssh.com",
+          keyAlgorithm: null,
+          keyClass: null,
+          fingerprint: sshKeyFingerprint(sk),
+          comment: "a token",
+          publicKey: `sk-ssh-ed25519@openssh.com ${sk.toString("base64")} a token`,
+        },
+        {
+          keyType: "ssh-ed25519",
+          keyAlgorithm: null,
+          keyClass: null,
+          fingerprint: sshKeyFingerprint(cut),
+          comment: "",
+          publicKey: `ssh-ed25519 ${cut.toString("base64")}`,
         },
       ],
     });
@@ -148,6 +189,8 @@ describe("probeAgentSocket — one identities request, the answer read as ssh-ad
         identities: [
           {
             keyType: "ssh-ed25519",
+            keyAlgorithm: "Ed25519",
+            keyClass: "flagged",
             fingerprint: sshKeyFingerprint(blob),
             comment: "harpoc-ephemeral",
             publicKey: ephemeral.publicKeyOpenssh,

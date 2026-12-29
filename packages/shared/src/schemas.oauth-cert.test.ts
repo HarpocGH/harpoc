@@ -186,6 +186,29 @@ describe("oauthProviderConfigSchema", () => {
   });
 });
 
+describe("oauthProviderConfigSchema's pq_key_exchange", () => {
+  const config = {
+    provider: "custom",
+    grant_type: "client_credentials",
+    token_endpoint: "https://idp.example/token",
+    client_id: "id",
+  };
+
+  it("takes a boolean and is absent where it is not given", () => {
+    for (const value of [true, false]) {
+      expect(
+        oauthProviderConfigSchema.parse({ ...config, pq_key_exchange: value }).pq_key_exchange,
+      ).toBe(value);
+    }
+    expect("pq_key_exchange" in oauthProviderConfigSchema.parse(config)).toBe(false);
+  });
+
+  it.each(["true", 1, null, {}])("refuses %j, which is no boolean", (value) => {
+    const result = oauthProviderConfigSchema.safeParse({ ...config, pq_key_exchange: value });
+    expect(result.error?.issues.map(({ path }) => path)).toStrictEqual([["pq_key_exchange"]]);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // startOAuthFlowInputSchema
 // ---------------------------------------------------------------------------
@@ -216,6 +239,25 @@ describe("startOAuthFlowInputSchema", () => {
     });
     expect(result.project).toBe("my-project");
     expect(result.scopes).toEqual(["repo"]);
+  });
+
+  it("takes pq_key_exchange as a boolean and is without it where it is not given", () => {
+    const input = {
+      name: "token",
+      provider: "github",
+      grant_type: "authorization_code",
+      client_id: "client-123",
+    };
+    for (const value of [true, false]) {
+      expect(
+        startOAuthFlowInputSchema.parse({ ...input, pq_key_exchange: value }).pq_key_exchange,
+      ).toBe(value);
+    }
+    expect("pq_key_exchange" in startOAuthFlowInputSchema.parse(input)).toBe(false);
+    for (const value of ["true", 1, null]) {
+      const result = startOAuthFlowInputSchema.safeParse({ ...input, pq_key_exchange: value });
+      expect(result.error?.issues.map(({ path }) => path)).toStrictEqual([["pq_key_exchange"]]);
+    }
   });
 
   it("rejects invalid name format", () => {

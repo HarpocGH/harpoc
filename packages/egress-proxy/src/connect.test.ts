@@ -30,7 +30,11 @@ import {
   refusedHeldOpen,
   refusedSides,
 } from "./__fixtures__/tunnel-client.js";
-import { startUpstream, trustFixtureCaByDefault } from "./__fixtures__/upstream-server.js";
+import {
+  UPSTREAM_TLS,
+  startUpstream,
+  trustFixtureCaByDefault,
+} from "./__fixtures__/upstream-server.js";
 import type { UpstreamFixture } from "./__fixtures__/upstream-server.js";
 import { expectAbsent } from "@harpoc/test-utils";
 
@@ -292,7 +296,11 @@ describe("CONNECT — the tunnel", () => {
     );
     await vi.waitFor(() => expect(double.leases[0]?.complete).toHaveBeenCalled());
     expect(double.leases[0]?.complete).toHaveBeenCalledTimes(1);
-    expect(double.leases[0]?.complete).toHaveBeenCalledWith({ status: 200, sanitized: true });
+    expect(double.leases[0]?.complete).toHaveBeenCalledWith({
+      status: 200,
+      sanitized: true,
+      tls: UPSTREAM_TLS,
+    });
   });
 
   it("Proxy-Authorization: Basic base64(<user>:<token>) — a proxy URL's userinfo — authenticates the CONNECT; the user is ignored", async () => {
@@ -1007,7 +1015,11 @@ describe("CONNECT — the TLS side and the lifecycle", () => {
 
     expect(res.statusCode).toBe(200);
     expect(double.leases[0]?.complete).toHaveBeenCalledTimes(1);
-    expect(double.leases[0]?.complete).toHaveBeenCalledWith({ status: 200, sanitized: false });
+    expect(double.leases[0]?.complete).toHaveBeenCalledWith({
+      status: 200,
+      sanitized: false,
+      tls: UPSTREAM_TLS,
+    });
   });
 
   it("an idle tunnel does not hold close(): it is destroyed and close() resolves", async () => {

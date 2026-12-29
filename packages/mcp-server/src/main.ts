@@ -17,6 +17,7 @@ import {
   parseAllowedHostsOption,
   parseAllowTokenlessOption,
   parseHttpPortOption,
+  parsePqKeyExchangeOption,
   parseTokenFileOption,
   parseUrlOption,
   parseVaultDirOption,
@@ -45,19 +46,23 @@ async function main(): Promise<void> {
   // First, before argv: a stop that lands anywhere in the start-up meets a
   // handler, never the signal's default disposition.
   const latch = installSignalLatch();
-  const { values } = parseArgs({
+  const args = process.argv.slice(2);
+  const { values, tokens } = parseArgs({
+    args,
     options: {
       token: { type: "string" },
       "token-file": { type: "string" },
       "allow-tokenless": { type: "boolean" },
       "vault-dir": { type: "string" },
       url: { type: "string" },
+      "pq-key-exchange": { type: "boolean" },
       http: { type: "boolean" },
       port: { type: "string" },
       host: { type: "string" },
       "allowed-host": { type: "string", multiple: true },
     },
     strict: false,
+    tokens: true,
   });
 
   // `--token` is declared only to be refused: under `strict: false` an
@@ -97,6 +102,16 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   const url = urlOption.value;
+  const pqKeyExchangeOption = parsePqKeyExchangeOption(
+    values["pq-key-exchange"],
+    args,
+    tokens,
+    url,
+  );
+  if (!pqKeyExchangeOption.ok) {
+    process.stderr.write(pqKeyExchangeOption.message);
+    process.exit(1);
+  }
   if (url !== undefined && values.http) {
     process.stderr.write(
       "Error: --url is not supported with --http. The bridge serves stdio only; the Streamable HTTP listener runs in the vault's own process.\n",
@@ -185,7 +200,7 @@ async function main(): Promise<void> {
   }
 
   if (url !== undefined && tokenFile !== undefined) {
-    await serveBridge(url, tokenFile, latch);
+    await serveBridge(url, tokenFile, pqKeyExchangeOption.value, latch);
     return;
   }
 
@@ -324,9 +339,14 @@ async function main(): Promise<void> {
  * forwards. The stop is the stdio server's: stdin EOF or a stop signal, then
  * exit 0; the banner follows the arming, as above.
  */
-async function serveBridge(url: URL, tokenFile: string, latch: SignalLatch): Promise<void> {
+async function serveBridge(
+  url: URL,
+  tokenFile: string,
+  pqKeyExchange: boolean,
+  latch: SignalLatch,
+): Promise<void> {
   const baseUrl = `${url.origin}${url.pathname}`.replace(/\/+$/, "");
-  const client = restClientFromTokenFile(baseUrl, tokenFile);
+  const client = restClientFromTokenFile(baseUrl, tokenFile, { pqKeyExchange });
   const bridge = serveStdio(() => createBridgeServer({ client, baseUrl }), {
     onerror: (error) =>
       process.stderr.write(

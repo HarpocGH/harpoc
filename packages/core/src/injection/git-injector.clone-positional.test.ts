@@ -56,6 +56,7 @@ describePosixGit("Git clone — a positional in args never becomes the remote", 
       render: { entries: [], approvals: [] },
       kept_response_headers: [],
       proxy_path_prefix: null,
+      pq_key_exchange: false,
     };
   }
 

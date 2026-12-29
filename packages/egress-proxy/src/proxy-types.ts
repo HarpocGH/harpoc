@@ -24,7 +24,13 @@ export interface ProxyEngine {
     reason: ScopeRefusalReason,
   ): void;
   auditProxyRefusal(caller: CallerContext | undefined, operation: string, code: ErrorCode): void;
-  auditProxyPass(caller: CallerContext | undefined, operation: string, error?: ErrorCode): void;
+  /** The `proxy.pass` row; `options.pqKeyExchange` where the request is held to its agent's `pq=require`. */
+  auditProxyPass(
+    caller: CallerContext | undefined,
+    operation: string,
+    error?: ErrorCode,
+    options?: { pqKeyExchange?: true },
+  ): void;
   auditServerStart(options: {
     transport: ServerTransport;
     tokenless: boolean;
@@ -38,6 +44,7 @@ export interface ProxyEngine {
       deny?: readonly string[];
       tunnels?: number;
       rate?: number;
+      pq?: "require";
     }[];
     proxyCa?: {
       algorithm: string;
@@ -105,4 +112,6 @@ export interface ProxyReported {
 export interface Pass {
   caller: CallerContext;
   operation: string;
+  /** The caller's spec has `pq: "require"`: set for a request, never for a blind tunnel. */
+  pqKeyExchange?: true;
 }

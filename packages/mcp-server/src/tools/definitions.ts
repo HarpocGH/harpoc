@@ -122,6 +122,7 @@ export function oauthConnectCommand(
     | "auth_endpoint"
     | "token_endpoint"
     | "device_authorization_endpoint"
+    | "pq_key_exchange"
   >,
 ): string {
   const grantFlag =
@@ -141,6 +142,7 @@ export function oauthConnectCommand(
     optionFlag("--auth-endpoint", flow.auth_endpoint, "<auth-endpoint>") +
     optionFlag("--token-endpoint", flow.token_endpoint, "<token-endpoint>") +
     optionFlag("--device-endpoint", flow.device_authorization_endpoint, "<device-endpoint>") +
+    (flow.pq_key_exchange ? " --pq-key-exchange" : "") +
     (flow.project === undefined ? "" : ` --project ${hintWord(flow.project)}`);
   return flow.name.startsWith("-")
     ? `harpoc oauth connect${flags} "--" ${hintWord(flow.name)}`
@@ -199,6 +201,9 @@ export const START_OAUTH_FLOW_TOOL = {
       auth_endpoint: startOAuthFlowInputSchema.shape.auth_endpoint,
       token_endpoint: startOAuthFlowInputSchema.shape.token_endpoint,
       device_authorization_endpoint: startOAuthFlowInputSchema.shape.device_authorization_endpoint,
+      pq_key_exchange: startOAuthFlowInputSchema.shape.pq_key_exchange.describe(
+        "Require a post-quantum key exchange at every connection the vault opens for this secret, the flow's own included (stored in its policy)",
+      ),
     }),
   },
 };

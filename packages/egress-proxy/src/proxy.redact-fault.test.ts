@@ -10,7 +10,7 @@ import type { EngineDouble } from "./__fixtures__/engine-double.js";
 import { proxyStream } from "./__fixtures__/proxy-client.js";
 import type { ProxyStreamReply } from "./__fixtures__/proxy-client.js";
 import { scanThrowsIn } from "./__fixtures__/scan-fault.js";
-import { holdResponse, startUpstream } from "./__fixtures__/upstream-server.js";
+import { UPSTREAM_TLS, holdResponse, startUpstream } from "./__fixtures__/upstream-server.js";
 import type { UpstreamFixture } from "./__fixtures__/upstream-server.js";
 
 /** The proxy's redactor: the real one unless a row hands its own for one request. */
@@ -145,7 +145,7 @@ describe("a brokered response whose redactor fails after its head", () => {
       expect(reply.body).toBe(FIRST_CHUNK);
       expect(reply.complete).toBe(false);
       expect(double.leases[0]?.complete.mock.calls).toEqual([
-        [{ status: 200, error: ErrorCode.INTERNAL_ERROR, sanitized: false }],
+        [{ status: 200, error: ErrorCode.INTERNAL_ERROR, sanitized: false, tls: UPSTREAM_TLS }],
       ]);
       expect(onError).toHaveBeenCalledTimes(1);
       expect(
@@ -187,7 +187,7 @@ describe("a brokered response whose redactor fails after its head", () => {
     expect(reply.body).toBe(`Bearer ${MARKER}\n`);
     expect(reply.complete).toBe(false);
     expect(double.leases[0]?.complete.mock.calls).toEqual([
-      [{ status: 200, error: ErrorCode.INTERNAL_ERROR, sanitized: true }],
+      [{ status: 200, error: ErrorCode.INTERNAL_ERROR, sanitized: true, tls: UPSTREAM_TLS }],
     ]);
     expect(onError.mock.calls.map(([err, status]) => [err.code, status])).toEqual([
       [ErrorCode.INTERNAL_ERROR, 500],

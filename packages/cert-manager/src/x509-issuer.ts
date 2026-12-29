@@ -1,12 +1,7 @@
-import {
-  createHash,
-  createPrivateKey,
-  generateKeyPairSync,
-  randomBytes,
-  X509Certificate,
-} from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, X509Certificate } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import { isIP } from "node:net";
+import { privateKeyFromPem } from "@harpoc/core";
 import {
   derChildren,
   keyAlgorithmLabel,
@@ -154,6 +149,9 @@ const LEAF_KEY_PAIR_BY_CA_KEY: ReadonlyMap<string, () => KeyPair> = new Map([
   ["ML-DSA-65", mlDsa65Pair],
 ]);
 
+/** The types of those keys, by node's name. */
+const CA_KEY_TYPES: ReadonlySet<string> = new Set(["ec", "ml-dsa-65"]);
+
 type HostName = { kind: "dns"; value: string } | { kind: "ip"; value: string; bytes: Uint8Array };
 
 export function createCa(options: CreateCaOptions): CaMaterial {
@@ -274,12 +272,8 @@ export function caSigner(material: { certPem: string; keyPem: string | Buffer })
   } catch {
     throw VaultError.certInvalid("CA certificate PEM is not parseable");
   }
-  let key: KeyObject;
-  try {
-    key = createPrivateKey(material.keyPem);
-  } catch {
-    throw VaultError.certInvalid("CA private key PEM is not parseable");
-  }
+  const key = privateKeyFromPem(material.keyPem);
+  if (key === undefined) throw VaultError.certInvalid("CA private key PEM is not parseable");
   if (!cert.ca) throw VaultError.certInvalid("certificate is not a CA");
   const { label: keyAlgorithm } = caKeyKind(key);
   if (!cert.checkPrivateKey(key)) throw VaultError.certPrivateKeyMismatch();
@@ -295,7 +289,10 @@ export function caSigner(material: { certPem: string; keyPem: string | Buffer })
 }
 
 function caKeyKind(key: KeyObject): { label: string; makePair: () => KeyPair } {
-  const label = keyAlgorithmLabel(publicKeyDescriptorOf(key));
+  // An RSA key, of which none is taken, is not asked: on Node 24.22.3 its details can leave an
+  // OpenSSL error behind, for which the import of the next key, a sound one, is refused.
+  const isTaken = CA_KEY_TYPES.has(key.asymmetricKeyType ?? "");
+  const label = isTaken ? keyAlgorithmLabel(publicKeyDescriptorOf(key)) : "";
   const makePair = LEAF_KEY_PAIR_BY_CA_KEY.get(label);
   if (makePair === undefined) {
     throw VaultError.certInvalid("CA key is not an EC P-256, EC P-384 or ML-DSA-65 key");

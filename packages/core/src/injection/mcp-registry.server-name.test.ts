@@ -19,6 +19,7 @@ function entryWithoutRedact(secretId: string): McpConnectionEntry {
     configFingerprint: "g",
     isolation: { network: false, fs: false },
     strictTreeExit: false,
+    pqKeyExchange: false,
     spawnedAt: Date.now(),
     lastUsedAt: Date.now(),
   };

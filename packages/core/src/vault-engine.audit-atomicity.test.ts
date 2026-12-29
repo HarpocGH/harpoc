@@ -527,11 +527,17 @@ describe("fail-closed audit: tokens, OAuth flow, password change", () => {
   });
 
   it("completeOAuthFlow rolls back tokens and ACTIVE transition when the audit write fails", async () => {
-    const { secretId } = await engine.createOAuthSecret("oauth-flow", providerConfig());
+    const { secretId, flowMark } = await engine.createOAuthSecret("oauth-flow", providerConfig());
     failNextAuditInsert();
 
     await expectUnwritten(() =>
-      engine.completeOAuthFlow(secretId, "access-token", "refresh-token", Date.now() + 3600_000),
+      engine.completeOAuthFlow(
+        secretId,
+        "access-token",
+        "refresh-token",
+        Date.now() + 3600_000,
+        flowMark,
+      ),
     );
 
     expect(rawStatus(secretId)).toBe(SecretStatus.PENDING);
@@ -539,17 +545,17 @@ describe("fail-closed audit: tokens, OAuth flow, password change", () => {
     expect(auditCount(AuditEventType.OAUTH_CALLBACK, true)).toBe(0);
     expect(auditCount(AuditEventType.OAUTH_CALLBACK, false)).toBe(1);
 
-    await engine.completeOAuthFlow(secretId, "access-token", "refresh-token");
+    await engine.completeOAuthFlow(secretId, "access-token", "refresh-token", undefined, flowMark);
     expect(rawStatus(secretId)).toBe(SecretStatus.ACTIVE);
     expect(auditCount(AuditEventType.OAUTH_CALLBACK, true)).toBe(1);
   });
 
   it("refreshOAuthToken rolls back the rotated tokens when the audit write fails", async () => {
-    const { secretId } = await engine.createOAuthSecret(
+    const { secretId, flowMark } = await engine.createOAuthSecret(
       "oauth-refresh",
       providerConfig({ token_endpoint: tokenServerUrl }),
     );
-    await engine.completeOAuthFlow(secretId, "old-access", "old-refresh");
+    await engine.completeOAuthFlow(secretId, "old-access", "old-refresh", undefined, flowMark);
     const before = liveStore().getOAuthToken(secretId);
     failNextAuditInsert();
 
@@ -667,8 +673,12 @@ describe("fail-closed audit: every row a method writes outside the use path", ()
     return engine.resolveSecretId(HANDLE);
   }
 
+  function oauthStart(): ReturnType<VaultEngine["createOAuthSecret"]> {
+    return engine.createOAuthSecret("row-oauth", providerConfig());
+  }
+
   async function oauthSecret(): Promise<string> {
-    return (await engine.createOAuthSecret("row-oauth", providerConfig())).secretId;
+    return (await oauthStart()).secretId;
   }
 
   async function certificate(): Promise<string> {
@@ -849,8 +859,8 @@ describe("fail-closed audit: every row a method writes outside the use path", ()
       method: "completeOAuthFlow",
       tables: ["secrets", "oauth_tokens"],
       arrange: async () => {
-        const secretId = await oauthSecret();
-        return () => engine.completeOAuthFlow(secretId, "access", "refresh");
+        const { secretId, flowMark } = await oauthStart();
+        return () => engine.completeOAuthFlow(secretId, "access", "refresh", undefined, flowMark);
       },
     },
     {
@@ -1196,8 +1206,8 @@ describe("fail-closed audit: every row a method writes outside the use path", ()
       statement: "getSecret",
       rows: 1,
       arrange: async () => {
-        const secretId = await oauthSecret();
-        return () => engine.completeOAuthFlow(secretId, "access", "refresh");
+        const { secretId, flowMark } = await oauthStart();
+        return () => engine.completeOAuthFlow(secretId, "access", "refresh", undefined, flowMark);
       },
     },
     {

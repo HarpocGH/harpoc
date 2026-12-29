@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ErrorCode } from "@harpoc/shared";
 import { assertKeyMatchesCert, parseCertificate, splitChain } from "./pem-parser.js";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { expectAbsent, expectVaultError, longScalarKey } from "@harpoc/test-utils";
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "certs");
 const fx = (n: string): string => readFileSync(join(FIXTURES, n), "utf8");
@@ -65,6 +65,13 @@ describe("assertKeyMatchesCert", () => {
     expect(() => assertKeyMatchesCert(fx("rsa-key.pem"), "not a pem")).toThrow(
       expect.objectContaining({ code: ErrorCode.CERT_INVALID }),
     );
+  });
+  it("a key whose scalar is longer than its curve is refused as one that does not parse, beside its own certificate", async () => {
+    const err = await expectVaultError(
+      () => assertKeyMatchesCert(longScalarKey(fx("ec-key.pem")), fx("ec-cert.pem")),
+      ErrorCode.CERT_INVALID,
+    );
+    expect(err.message).toBe("Certificate invalid: private key PEM is not parseable");
   });
   it("keeps an unparseable private key out of the refusal", async () => {
     const marker = "MARKER-4a8d0c3f6e1b9275";

@@ -74,7 +74,8 @@ beforeEach(async () => {
       engine.auditScopeRefusal(caller, operation, reason),
     auditProxyRefusal: (caller, operation, code) =>
       engine.auditProxyRefusal(caller, operation, code),
-    auditProxyPass: (caller, operation, error) => engine.auditProxyPass(caller, operation, error),
+    auditProxyPass: (caller, operation, error, options) =>
+      engine.auditProxyPass(caller, operation, error, options),
     auditServerStart: (options) => engine.auditServerStart(options),
     assertProxyConsumer: (caller) => engine.assertProxyConsumer(caller),
     proxyBrokersAuthority: (caller, origin) => engine.proxyBrokersAuthority(caller, origin),
@@ -133,6 +134,28 @@ describe("a pass-through against a real engine", () => {
       success: true,
     });
     expect(rows[0]?.detail).toEqual({ operation: `GET ${upstream.origin}`, interface: "proxy" });
+  });
+
+  it("under the agent's pq=require its row carries the flag, and the listener's start row the spec's pq", async () => {
+    await proxy.close();
+    proxy = createEgressProxy({
+      engine: proxyEngine,
+      onError,
+      passConnect: [{ agent: "agent-a", entries: [{ host: "*", port: 443 }], pq: "require" }],
+    });
+    port = (await proxy.listenTcp(0, "127.0.0.1")).port;
+
+    expect((await send(engine.createToken("agent-a", ["use"]))).status).toBe(200);
+
+    expect(
+      engine.queryAudit({ eventType: AuditEventType.PROXY_PASS }).map((row) => row.detail),
+    ).toStrictEqual([
+      { operation: `GET ${upstream.origin}`, interface: "proxy", pq_key_exchange: true },
+    ]);
+    const [start] = engine.queryAudit({ eventType: AuditEventType.SERVER_START });
+    expect(start?.detail?.pass_connect).toStrictEqual([
+      { agent: "agent-a", hosts: ["*:443"], pq: "require" },
+    ]);
   });
 
   it("a name-scoped reader's trail query does not hold the proxy.pass row", async () => {

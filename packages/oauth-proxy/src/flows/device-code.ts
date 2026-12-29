@@ -76,8 +76,10 @@ export class DeviceCodeFlow {
           body: params.toString(),
         },
         30_000,
+        { pqKeyExchange: config.pq_key_exchange ?? false },
       );
     } catch (err) {
+      if (err instanceof VaultError) throw err;
       throw VaultError.oauthFlowFailed(
         renderVaultText(unreachedEndpoint("device authorization endpoint", err)),
       );
@@ -165,8 +167,11 @@ export class DeviceCodeFlow {
 
       let answer: PinnedAnswer;
       try {
-        answer = await pinnedPost(validated, { headers, body: params.toString() }, 30_000);
+        answer = await pinnedPost(validated, { headers, body: params.toString() }, 30_000, {
+          pqKeyExchange: config.pq_key_exchange ?? false,
+        });
       } catch (err) {
+        if (err instanceof VaultError) throw err;
         throw VaultError.oauthFlowFailed(renderVaultText(unreachedEndpoint("token endpoint", err)));
       }
 

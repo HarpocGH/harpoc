@@ -5,6 +5,7 @@ import type { PeerCertificate } from "node:tls";
 import type { DatabaseEngine } from "@harpoc/shared";
 import { VaultError } from "@harpoc/shared";
 import { MongoAdapter } from "./mongo-adapter.js";
+import { pqTlsOptions } from "./pq-tls.js";
 import { RedisAdapter } from "./redis-adapter.js";
 
 /**
@@ -48,6 +49,11 @@ export interface DbConnectOptions {
   password: string;
   database: string;
   tls: DbTlsOptions;
+  /**
+   * Requires a post-quantum key exchange of the TLS connection. Never set beside `tls: false`,
+   * which `DatabaseInjector` refuses, so an adapter need not.
+   */
+  pqKeyExchange?: boolean;
   timeoutMs: number;
   signal?: AbortSignal;
 }
@@ -154,6 +160,7 @@ class PostgresAdapter implements DbEngineAdapter {
               ca: opts.tls.ca,
               checkServerIdentity: identityCheckerFor(opts.servername ?? opts.host),
               ...(servername === undefined ? {} : { servername }),
+              ...(opts.pqKeyExchange ? pqTlsOptions() : {}),
             },
       connectionTimeoutMillis: opts.timeoutMs,
       statement_timeout: opts.timeoutMs,
@@ -206,6 +213,7 @@ class MysqlAdapter implements DbEngineAdapter {
               rejectUnauthorized: true,
               ca: opts.tls.ca,
               verifyIdentity: true,
+              ...(opts.pqKeyExchange ? pqTlsOptions() : {}),
             },
       // From 3.26 the driver refuses to fetch the server's RSA key without TLS, which would fail a
       // use under the audited opt-out wherever the server asks for full authentication.

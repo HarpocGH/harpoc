@@ -1,11 +1,13 @@
 import { connect } from "node:net";
+import type { Socket } from "node:net";
 import { createPublicKey, verify as cryptoVerify } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ErrorCode } from "@harpoc/shared";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { verifyComposite } from "./composite-key.js";
 import { EphemeralSshAgent } from "./index.js";
 import { SshReader, writeByte, writeString, writeUint32 } from "./ssh-wire.js";
 import { expectVaultError } from "@harpoc/test-utils";
@@ -135,6 +137,38 @@ describe("EphemeralSshAgent", () => {
     }
   });
 
+  it("serves a hybrid identity too, its line and its signature under the type's name", async () => {
+    const agent = await EphemeralSshAgent.start(readFixture("mldsa44_ed25519_openssh"));
+    try {
+      const blob = await listIdentities(agent.authSock);
+      const [type, base64] = readFixture("mldsa44_ed25519_openssh.pub").split(" ");
+      expect(blob.toString("base64")).toBe(base64);
+      expect(agent.publicKeyOpenssh).toBe(`${type as string} ${base64 as string} harpoc-ephemeral`);
+
+      const sig = new SshReader(await signWith(agent.authSock, blob, CHALLENGE, 0));
+      expect(sig.readCString()).toBe("ssh-mldsa44-ed25519");
+      const key = new SshReader(blob);
+      expect(key.readCString()).toBe("ssh-mldsa44-ed25519");
+      expect(verifyComposite(key.readString(), sig.readString(), CHALLENGE)).toBe(true);
+    } finally {
+      agent.dispose();
+    }
+  });
+
+  it.each([
+    ["ed25519_openssh", "ssh-ed25519"],
+    ["ecdsa256_pem", "ecdsa-sha2-nistp256"],
+    ["rsa_openssh", "ssh-rsa"],
+    ["mldsa44_ed25519_openssh", "ssh-mldsa44-ed25519"],
+  ])("names the type of the key it serves: %s", async (fixture, type) => {
+    const agent = await EphemeralSshAgent.start(readFixture(fixture));
+    try {
+      expect(agent.keyType).toBe(type);
+    } finally {
+      agent.dispose();
+    }
+  });
+
   it("rejects an invalid private key", async () => {
     await expect(EphemeralSshAgent.start("not a private key")).rejects.toMatchObject({
       code: ErrorCode.SSH_AGENT_FAILED,
@@ -154,6 +188,24 @@ describe("EphemeralSshAgent", () => {
     await expect(EphemeralSshAgent.start(readFixture("ed25519_enc"))).rejects.toMatchObject({
       code: ErrorCode.SSH_AGENT_FAILED,
     });
+  });
+
+  it("was asked once a client has sent something, not at a connection alone", async () => {
+    const agent = await EphemeralSshAgent.start(readFixture("ed25519_openssh"));
+    try {
+      const { sockets } = agent as unknown as { sockets: Set<Socket> };
+      const silent = connect(agent.authSock);
+      silent.on("error", () => undefined);
+      await vi.waitFor(() => expect(sockets.size).toBe(1));
+      expect(agent.asked).toBe(false);
+      silent.destroy();
+
+      await listIdentities(agent.authSock);
+
+      expect(agent.asked).toBe(true);
+    } finally {
+      agent.dispose();
+    }
   });
 
   it("stops serving the moment it is disposed", async () => {

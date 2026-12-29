@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { ErrorCode, VaultError, isErrorCode } from "./errors.js";
+import { ErrorCode, VaultError, isErrorCode, recordOf } from "./errors.js";
+import type { PqKeyExchangeRefusal } from "./errors.js";
 import { ENCRYPTED_KEY_IMPORT_REFUSAL } from "./pem.js";
 
 describe("VaultError", () => {
@@ -166,6 +167,8 @@ const STATUS_CASES = [
   [ErrorCode.RATE_LIMIT_EXCEEDED, 429],
   // Listener host allowlist
   [ErrorCode.MISDIRECTED_REQUEST, 421],
+  // Post-quantum key exchange
+  [ErrorCode.PQ_KEY_EXCHANGE_REQUIRED, 502],
   // Deployment model B
   [ErrorCode.REST_MODE_UNSUPPORTED, 501],
   [ErrorCode.SESSION_MODE_CONFLICT, 400],
@@ -479,15 +482,21 @@ describe("factory methods", () => {
     );
   });
 
-  it("sshBootstrapStepFailed(dropIn, key) names the two words and nothing else", () => {
-    const err = VaultError.sshBootstrapStepFailed("refused", "not_attempted");
-    expect(err.code).toBe(ErrorCode.SSH_BOOTSTRAP_STEP_FAILED);
-    expect(err.statusCode).toBe(502);
-    expect(err.message).toBe(
-      "SSH bootstrap failed: no key was installed (sudoers: refused, key: not_attempted)",
-    );
-    expect(err.details).toBeUndefined();
-  });
+  it.each([
+    ["refused", "not_attempted"],
+    ["not_attempted", "unsupported"],
+  ] as const)(
+    "sshBootstrapStepFailed(dropIn, key) names the two words and nothing else: %s, %s",
+    (dropIn, key) => {
+      const err = VaultError.sshBootstrapStepFailed(dropIn, key);
+      expect(err.code).toBe(ErrorCode.SSH_BOOTSTRAP_STEP_FAILED);
+      expect(err.statusCode).toBe(502);
+      expect(err.message).toBe(
+        `SSH bootstrap failed: no key was installed (sudoers: ${dropIn}, key: ${key})`,
+      );
+      expect(err.details).toBeUndefined();
+    },
+  );
 
   it("sshBootstrapUnconfirmed() maps to 502 and says a key and a sudoers drop-in may be installed", () => {
     const err = VaultError.sshBootstrapUnconfirmed();
@@ -548,6 +557,47 @@ describe("factory methods", () => {
       "Unsupported ssh client: OpenSSH 8.0 is older than 8.4, which an sftp render needs",
     );
     expect(older.details).toBeUndefined();
+  });
+
+  it.each([
+    [
+      "read",
+      "Unsupported ssh client: it does not know the key type ssh-mldsa44-ed25519, which needs OpenSSH 10.6 or later",
+    ],
+    [
+      "unread",
+      "Unsupported ssh client: its key types could not be read; the key type ssh-mldsa44-ed25519 needs OpenSSH 10.6 or later",
+    ],
+  ] as const)(
+    "sshClientLacksKeyType(%j) is SSH_CLIENT_UNSUPPORTED (501) with a fixed text of its own, recorded",
+    (list, text) => {
+      const err = VaultError.sshClientLacksKeyType(list);
+      expect(err.code).toBe(ErrorCode.SSH_CLIENT_UNSUPPORTED);
+      expect(err.statusCode).toBe(501);
+      expect(err.message).toBe(text);
+      expect(err.details).toBeUndefined();
+      expect(recordOf(err)).toBeDefined();
+    },
+  );
+
+  it("pqKeyExchangeRequired: one code, 502, a fixed text a reason", () => {
+    const TEXT: Record<PqKeyExchangeRefusal, string> = {
+      context:
+        "A post-quantum key exchange is required, which this context or a connection without TLS cannot give",
+      "ssh-client":
+        "A post-quantum key exchange is required, and the ssh client offers none (mlkem768x25519-sha256, OpenSSH 9.9 or later)",
+      node: "A post-quantum key exchange is required, and this Node.js offers none (it needs OpenSSL 3.5 or later)",
+      refused: "A post-quantum key exchange is required, and the server did not agree to one",
+    };
+    for (const reason of Object.keys(TEXT) as PqKeyExchangeRefusal[]) {
+      const err = VaultError.pqKeyExchangeRequired(reason);
+      expect([err.code, err.statusCode, err.message]).toEqual([
+        "PQ_KEY_EXCHANGE_REQUIRED",
+        502,
+        TEXT[reason],
+      ]);
+      expect(recordOf(err)).toBeDefined();
+    }
   });
 
   it.each([
@@ -949,6 +999,9 @@ describe("factory methods", () => {
     expect(err.statusCode).toBe(400);
     expect(err.message).toContain("ssh-keygen -p -f <keyfile> -m PKCS8");
     expect(err.message).toContain("decrypts at import");
+    expect(err.message).toContain(
+      "Ed25519 and ssh-mldsa44-ed25519: strip the passphrase with `ssh-keygen -p -f <keyfile> -N ''`",
+    );
   });
 
   it("encryptedKeyUnsupported(message) keeps the code and status with an overridden message", () => {

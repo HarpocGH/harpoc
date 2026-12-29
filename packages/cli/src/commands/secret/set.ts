@@ -14,6 +14,7 @@ import { resolveSecretValue } from "../../utils/secret-value.js";
 import { handleError, printSuccess, printJson } from "../../utils/output.js";
 import { resolveTokenCaller, TOKEN_OPTION_DESCRIPTION } from "../../utils/token-caller.js";
 import { restModeOf, runRestMode } from "../../utils/rest-mode.js";
+import { printKeyLine } from "./key-line.js";
 
 interface SecretSetOptions {
   type?: string;
@@ -77,6 +78,7 @@ export function registerSecretSetCommand(secret: Command): void {
               hasImportFlags: true,
             });
             try {
+              printKeyLine(value, options);
               const result = await client.createSecret({
                 name,
                 type: secretType,
@@ -118,6 +120,7 @@ export function registerSecretSetCommand(secret: Command): void {
             hasImportFlags: true,
           });
           try {
+            printKeyLine(value, options);
             if (pendingEntry !== undefined) {
               await engine.setSecretValue(pendingEntry.handle, value, resolved?.caller);
               if (json) {

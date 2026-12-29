@@ -3,6 +3,7 @@ import { Agent, fetch as undiciFetch } from "undici";
 import type { Response as UndiciResponse } from "undici";
 import { wipeBuffer } from "../crypto/random.js";
 import { createPinnedLookup } from "./http-injector.js";
+import { TlsWitness, vaultConnector } from "./pq-tls.js";
 import type { ValidatedUrl } from "./url-validator.js";
 
 export interface PinnedAnswer {
@@ -12,20 +13,26 @@ export interface PinnedAnswer {
 
 /**
  * One POST that connects only to the addresses `validateUrl` approved. It
- * rejects, with the failure as undici threw it, only where no answer's head
- * arrived; a `3xx`'s body is cancelled unread, and a body whose read fails or
- * passes `MAX_HTTP_RESPONSE_BYTES` answers `text: undefined`.
+ * rejects only where no answer's head arrived: with a `VaultError`, always
+ * `PQ_KEY_EXCHANGE_REQUIRED`, where `tls.pqKeyExchange` could not be met, else
+ * with the failure as undici threw it. A `3xx`'s body is cancelled unread, and
+ * a body whose read fails or passes `MAX_HTTP_RESPONSE_BYTES` answers
+ * `text: undefined`.
  */
 export async function pinnedPost(
   validated: ValidatedUrl,
   request: { headers: Record<string, string>; body: string },
   timeoutMs: number,
+  tls: { pqKeyExchange: boolean; witness?: TlsWitness } = { pqKeyExchange: false },
 ): Promise<PinnedAnswer> {
   const pins = new Map<string, string[]>();
   if (validated.resolvedAddresses) {
     pins.set(validated.url.hostname.toLowerCase(), validated.resolvedAddresses);
   }
-  const dispatcher = new Agent({ connect: { lookup: createPinnedLookup(pins) } });
+  const { pqKeyExchange, witness = new TlsWitness() } = tls;
+  const dispatcher = new Agent({
+    connect: vaultConnector({ lookup: createPinnedLookup(pins) }, { pqKeyExchange, witness }),
+  });
   try {
     const response = await undiciFetch(validated.url, {
       method: "POST",
@@ -40,6 +47,9 @@ export async function pinnedPost(
       return { status: response.status, text: undefined };
     }
     return { status: response.status, text: await bodyText(response) };
+  } catch (err) {
+    // The connector has judged the handshake: an alert that comes later is no refusal of the exchange.
+    throw witness.refusal() ?? err;
   } finally {
     // Only after the read: a dispatcher destroyed during it fails the read
     // with `UND_ERR_DESTROYED`.

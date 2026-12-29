@@ -39,6 +39,7 @@ describe("injectionPolicyInputSchema", () => {
       render: { entries: [], approvals: [] },
       kept_response_headers: [],
       proxy_path_prefix: null,
+      pq_key_exchange: false,
     });
   });
 
@@ -71,6 +72,17 @@ describe("injectionPolicyInputSchema", () => {
     expect(injectionPolicyInputSchema.parse(JSON.parse(JSON.stringify(enabled))).proxy).toBe(true);
     expect(injectionPolicyInputSchema.safeParse({ proxy: "yes" }).success).toBe(false);
     expect(injectionPolicyInputSchema.safeParse({ proxy: 1 }).success).toBe(false);
+  });
+
+  it("pq_key_exchange defaults to false, round-trips true and refuses a non-boolean", () => {
+    expect(injectionPolicyInputSchema.parse({}).pq_key_exchange).toBe(false);
+    const enabled = injectionPolicyInputSchema.parse({ pq_key_exchange: true });
+    expect(enabled.pq_key_exchange).toBe(true);
+    expect(
+      injectionPolicyInputSchema.parse(JSON.parse(JSON.stringify(enabled))).pq_key_exchange,
+    ).toBe(true);
+    expect(injectionPolicyInputSchema.safeParse({ pq_key_exchange: "yes" }).success).toBe(false);
+    expect(injectionPolicyInputSchema.safeParse({ pq_key_exchange: 1 }).success).toBe(false);
   });
 
   it("round-trips network_isolation true", () => {
@@ -201,6 +213,7 @@ describe("injectionPolicySchema (the stored-blob shape)", () => {
     render: { entries: [], approvals: [] },
     kept_response_headers: [],
     proxy_path_prefix: null,
+    pq_key_exchange: false,
   };
 
   it("accepts a complete policy unchanged", () => {
@@ -257,6 +270,16 @@ describe("injectionPolicySchema (the stored-blob shape)", () => {
     }
   });
 
+  it("refuses a missing pq_key_exchange, naming it — the read-side default lives in core, never here", () => {
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const { pq_key_exchange: _dropped, ...partial } = complete;
+    const result = injectionPolicySchema.safeParse(partial);
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues.map((i) => i.path.join("."))).toEqual(["pq_key_exchange"]);
+    }
+  });
+
   it("refuses an unknown key (strict)", () => {
     expect(injectionPolicySchema.safeParse({ ...complete, extra: 1 }).success).toBe(false);
   });
@@ -268,10 +291,10 @@ describe("injectionPolicySchema (the stored-blob shape)", () => {
     );
   });
 
-  it("applies no defaults — an empty object is eighteen misses", () => {
+  it("applies no defaults — an empty object is nineteen misses", () => {
     const result = injectionPolicySchema.safeParse({});
     expect(result.success).toBe(false);
-    if (!result.success) expect(result.error.issues).toHaveLength(18);
+    if (!result.success) expect(result.error.issues).toHaveLength(19);
   });
 
   it.each(["/srv/out", "/", "C:\\data", "c:/data/out"])("accepts the local directory %j", (dir) => {
@@ -353,6 +376,7 @@ describe("setInjectionPolicyRequestSchema", () => {
     render: { entries: [], approvals: [] },
     kept_response_headers: [],
     proxy_path_prefix: null,
+    pq_key_exchange: false,
   };
 
   it("is the stored policy shape plus the acknowledgement flag (key-set pin)", () => {
@@ -413,12 +437,12 @@ describe("setInjectionPolicyRequestSchema", () => {
     }
   });
 
-  it.each(["kept_response_headers", "proxy_path_prefix"])(
+  it.each(["kept_response_headers", "proxy_path_prefix", "pq_key_exchange"])(
     "requires %s on the wire — a body without it is refused naming it alone",
     (field) => {
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      const { [field]: _omitted, ...seventeenFields } = complete as Record<string, unknown>;
-      const wire = setInjectionPolicyRequestSchema.safeParse(seventeenFields);
+      const { [field]: _omitted, ...eighteenFields } = complete as Record<string, unknown>;
+      const wire = setInjectionPolicyRequestSchema.safeParse(eighteenFields);
       expect(wire.success).toBe(false);
       if (!wire.success) expect(wire.error.issues.map((i) => i.path.join("."))).toEqual([field]);
     },

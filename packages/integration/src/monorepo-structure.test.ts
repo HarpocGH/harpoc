@@ -447,10 +447,10 @@ describe("manifest dependency blocks are sorted", () => {
 // provisioned macOS keychain, two at the RED, the series file the Windows legs
 // upload joining them later — never reached a vitest worker under `pnpm test`;
 // the gate was inert and the keychain suites ran against the runner's login
-// keychain. The two-UID suite's users and the opt-in of the README block's row
-// (systemd-credential.test.ts) ride the same list.
+// keychain. The two-UID suite's users, the opt-in of the README block's row
+// (systemd-credential.test.ts) and the prefix of the pinned OpenSSH ride the same list.
 describe("turbo env pass-through", () => {
-  it("the test task names the six variables ci.yml sets for it", () => {
+  it("the test task names the seven variables ci.yml sets for it", () => {
     const raw = readFileSync(resolve(monorepoRoot, "turbo.json"), "utf-8");
     const turbo = JSON.parse(raw) as {
       tasks: Record<string, { env?: string[] }>;
@@ -462,6 +462,7 @@ describe("turbo env pass-through", () => {
       "HARPOC_TWO_UID_VAULT_USER",
       "HARPOC_TWO_UID_AGENT_USER",
       "HARPOC_RUN_README_UNLOCK_KEY_BLOCK",
+      "HARPOC_OPENSSH_PQ_DIR",
     ]);
   });
 
@@ -550,7 +551,7 @@ describe("ci.yml's static job", () => {
         "      - name: Test (Linux, D-Bus session with unlocked keyring - required Secret Service/keyring/isolation/fs-isolation)",
         "        if: runner.os == 'Linux'",
         "        env:",
-        "          HARPOC_REQUIRE_PLATFORM_TESTS: secret-service,keyring,isolation,fs-isolation,ssh-live,two-uid,systemd-creds,system-localhost",
+        "          HARPOC_REQUIRE_PLATFORM_TESTS: secret-service,keyring,isolation,fs-isolation,ssh-live,two-uid,systemd-creds,system-localhost${{ matrix.openssh == 'pq' && ',openssh-pq' || '' }}",
         '          HARPOC_RUN_README_UNLOCK_KEY_BLOCK: "1"',
         "        run: dbus-run-session -- sh -c 'echo harpoc-ci | gnome-keyring-daemon --unlock; keyctl link @u @s || true; pnpm test'",
       ],
@@ -1536,6 +1537,14 @@ describe("the node floor", () => {
     ).toEqual(NODE_RANGE.split("||").map((alternative) => minVersion(alternative.trim())?.version));
   });
 
+  it("one leg of ci.yml's build-and-test, ubuntu on node 24, carries openssh: pq, which gives it the pinned OpenSSH and the openssh-pq tier; no other leg has the attribute", () => {
+    expect(
+      buildMatrix().include.flatMap((leg) =>
+        leg["openssh"] === undefined ? [] : [[leg["os"], leg["node-version"], leg["openssh"]]],
+      ),
+    ).toEqual([["ubuntu-latest", "24", "pq"]]);
+  });
+
   it("ci.yml's build-and-test asks setup-node for the newest release of a major, not for the one the runner's image has cached", () => {
     const lines = ciJobLines("build-and-test");
     const stepAt = lines.findIndex((line) => line.startsWith("      - uses: actions/setup-node@"));
@@ -1740,7 +1749,7 @@ const OUTSIDE_PART_SITES = [
 ];
 const OUTSIDE_PART_NAME = /(?<![\w$])outsidePart(?![\w$])/;
 
-/** The source a line is planted in: it names no outsidePart, reads no caught error's text and puts no code into a text. */
+/** The source a line is planted in: it names no outsidePart, reads no caught error's text, puts no code into a text, takes no global fetch, makes no Agent and imports no dial. */
 const PLANT_HOST = "packages/cli/src/commands/lock.ts";
 
 /** The host's text with `line` appended on its own line. */
@@ -1766,6 +1775,178 @@ describe("an error text's outside part", () => {
         stripSource(plantedSource("const text = parts.outsidePart(raw);")).code,
       ),
     ).toBe(true);
+  });
+});
+
+/**
+ * Where a product source asks node what names a key, by file: its details, itself or through
+ * `publicKeyDescriptorOf`, or its JWK; and where it asks for a signature in the raw form, or holds one
+ * so written against a key. On Node 24.19.0 the process ends where an EC key that node cannot write is
+ * asked for any of them, on 24.20.0 at a JWK, so each key comes there behind one of core's two guards,
+ * `privateKeyFromPem` and `describePublicKey`, or is one the vault has made itself.
+ */
+const KEY_NAMED_AT: Record<string, string[]> = {
+  // The account key `accountClient` made in the same issuance.
+  "packages/cert-manager/src/cert-manager.ts": [
+    "publicKeyDescriptorOf(createPrivateKey(accountKeyPem)),",
+  ],
+  // `loadKey`'s, through `privateKeyFromPem`: the signature of an EC key, and the JWK of no RSA key.
+  "packages/cert-manager/src/acme/jws.ts": [
+    '? sign(hash, signingInput, { key, dsaEncoding: "ieee-p1363" })',
+    'return publicKey.export({ format: "jwk" }) as Record<string, unknown>;',
+  ],
+  // `buildCsr`'s and `caSigner`'s, through `privateKeyFromPem`, or a pair made in `createCa`; no RSA key's.
+  "packages/cert-manager/src/signature-algorithms.ts": [
+    'if (type === "ec") return ECDSA_BY_CURVE.get(key.asymmetricKeyDetails?.namedCurve ?? "");',
+  ],
+  // `caSigner`'s, through `privateKeyFromPem`, of an EC or an ML-DSA type alone.
+  "packages/cert-manager/src/x509-issuer.ts": [
+    'const label = isTaken ? keyAlgorithmLabel(publicKeyDescriptorOf(key)) : "";',
+  ],
+  // The key `caSigner` answers, of one of its three kinds.
+  "packages/egress-proxy/src/ca.ts": [
+    'const postQuantum = keyClassOf(publicKeyDescriptorOf(signer.key)) === "post-quantum";',
+  ],
+  // The guard itself: an EC key behind `ecPublicKeyOf`, and a type neither EC nor RSA.
+  "packages/core/src/crypto/public-key.ts": [
+    'if (type === "ec") return publicKeyDescriptorOf(ecPublicKeyOf(key));',
+    "return publicKeyDescriptorOf(key);",
+  ],
+  // A PEM's key behind `withPkcs8`; a container's, whose point is derived from its scalar. The
+  // signature is that of a key so loaded.
+  "packages/core/src/injection/ssh-agent/key-loader.ts": [
+    'return createPublicKey(key).export({ format: "jwk" }) as Record<string, string>;',
+    "? unsupportedCurve(key.asymmetricKeyDetails?.namedCurve)",
+    'const rs = cryptoSign(ec.hash, data, { key, dsaEncoding: "ieee-p1363" });',
+    'const named = key.asymmetricKeyDetails?.namedCurve ?? "";',
+  ],
+  // A host key made of a JWK of the two coordinates its blob names, which can name no point at
+  // infinity.
+  "packages/core/src/injection/ssh-agent/session-bind.ts": [
+    'rs !== null && cryptoVerify(curve.hash, data, { key, dsaEncoding: "ieee-p1363" }, rs)',
+  ],
+  // The definition, which reads what it is handed.
+  "packages/shared/src/key-class.ts": [
+    "export function publicKeyDescriptorOf(key: {",
+    "asymmetricKeyDetails?: { namedCurve?: string; modulusLength?: number };",
+    "curve: key.asymmetricKeyDetails?.namedCurve,",
+    "bits: key.asymmetricKeyDetails?.modulusLength,",
+  ],
+};
+const KEY_NAMING =
+  /(?<![\w$])asymmetricKeyDetails(?![\w$])|(?<![\w$])publicKeyDescriptorOf(?![\w$])|\.export\(\s*\{[^{}]*(["'`])jwk\1|(?<![\w$])dsaEncoding(?![\w$])/g;
+/**
+ * Where a product source hands node a private key to read, by file. A text that a caller gives or
+ * the store holds is read by `privateKeyFromPem` or the SSH key loader alone, which tell a PEM key's
+ * type and length before node: a new line is judged, then stands here with its reason. The row sees
+ * the name `createPrivateKey` alone: not the function imported under another name, nor a key's text
+ * handed to `createPublicKey`, `sign` or a TLS context, which node reads too.
+ */
+const PRIVATE_KEY_READ_AT: Record<string, string[]> = {
+  // The account key `accountClient` made in the same issuance: no caller's text and none of the store.
+  "packages/cert-manager/src/cert-manager.ts": [
+    "publicKeyDescriptorOf(createPrivateKey(accountKeyPem)),",
+  ],
+  // `takePemKey`'s two, which both readers share: the DER of a block whose type and length were
+  // told, and once its key is judged a text of the reader's own, the caller's up to that block behind
+  // a block of no key.
+  "packages/core/src/crypto/pem-key.ts": [
+    'return createPrivateKey({ key: der, format: "der", type });',
+    'const key = createPrivateKey({ key: text, format: "pem" });',
+  ],
+  // An encrypted text of the operator's own, at the CLI; the key is asked for its DER alone.
+  "packages/core/src/injection/ssh-agent/key-import.ts": [
+    "return withPkcs8(createPrivateKey({ key: material, passphrase }), derToPkcs8Pem);",
+  ],
+  // An OpenSSH container's Ed25519 seed or a hybrid key's two, each of its fixed length behind a
+  // fixed head: no key text.
+  "packages/core/src/injection/ssh-agent/composite-key.ts": [
+    'return createPrivateKey({ key: der, format: "der", type: "pkcs8" });',
+  ],
+  // An OpenSSH container's RSA or EC key, as a JWK of fields whose lengths and range the loader
+  // holds first.
+  "packages/core/src/injection/ssh-agent/key-loader.ts": ["return createPrivateKey({"],
+};
+const PRIVATE_KEY_READING = /(?<![\w$])createPrivateKey(?![\w$])/g;
+const NAMED_IMPORT_LINE =
+  /^(?:import\s*\{[^}]*\}\s*from[^;]*|import\s[^;]*|export\s*\{[^}]*\}[^;]*);$/gm;
+
+/** The lines of a source that hold what the pattern finds, trimmed, in order; an import of the name is none. */
+function linesWith(pattern: RegExp, source: string): string[] {
+  const { uncommented } = stripSource(source);
+  const code = uncommented.replace(NAMED_IMPORT_LINE, (line) => line.replace(/[^\n]/g, " "));
+  return linesAt(
+    code,
+    [...code.matchAll(pattern)].map((match) => match.index),
+  );
+}
+
+/** The lines that ask what names a key, or hand on what asks it. */
+const keyNamings = (source: string): string[] => linesWith(KEY_NAMING, source);
+
+/** The lines that hand node a private key to read, or hand on what does. */
+const privateKeyReadings = (source: string): string[] => linesWith(PRIVATE_KEY_READING, source);
+
+/** What a reading finds in the product sources, by file. */
+function foundInProduct(linesOf: (source: string) => string[]): Record<string, string[]> {
+  return Object.fromEntries(
+    productSources(PACKAGES)
+      .map((path): [string, string[]] => [
+        path,
+        linesOf(readFileSync(resolve(monorepoRoot, path), "utf8")),
+      ])
+      .filter(([, lines]) => lines.length > 0),
+  );
+}
+
+describe("what names a key", () => {
+  it("only the listed lines of a product source ask node for a key's details, a JWK or a signature in the raw form, each behind the guard its entry names", () => {
+    expect(foundInProduct(keyNamings)).toEqual(KEY_NAMED_AT);
+  });
+
+  it.each([
+    "const curve = certificate.publicKey.asymmetricKeyDetails?.namedCurve;",
+    "const { asymmetricKeyDetails } = certificate.publicKey;",
+    'const details = key["asymmetricKeyDetails"];',
+    "const named = publicKeyDescriptorOf(certificate.publicKey);",
+    "const describe = publicKeyDescriptorOf;",
+    'const jwk = key.export({ format: "jwk" });',
+    'const rs = sign("sha256", data, { key, dsaEncoding: "ieee-p1363" });',
+    'const holds = verify("sha256", data, { key: host, dsaEncoding }, rs);',
+  ])("a line planted in a copy of a source that asks what names a key is listed: %s", (line) => {
+    expect(keyNamings(plantedSource(line))).toEqual([line]);
+  });
+
+  it.each([
+    'import { publicKeyDescriptorOf } from "@harpoc/shared";',
+    'const der = key.export({ type: "spki", format: "der" });',
+    "const type = key.asymmetricKeyType;",
+    'const key = createPublicKey({ key: jwk, format: "jwk" });',
+    'const der = sign("sha256", data, key);',
+  ])("a line planted in a copy of a source that asks no such thing is not listed: %s", (line) => {
+    expect(keyNamings(plantedSource(line))).toEqual([]);
+  });
+});
+
+describe("what hands node a private key", () => {
+  it("only the listed lines of a product source hand node a private key to read through createPrivateKey, the one call the row sees, each of what its entry says", () => {
+    expect(foundInProduct(privateKeyReadings)).toEqual(PRIVATE_KEY_READ_AT);
+  });
+
+  it.each([
+    "const key = createPrivateKey(options.privateKeyPem);",
+    "const key = crypto.createPrivateKey({ key: pem });",
+    "const make = createPrivateKey;",
+  ])("a line planted in a copy of a source that hands node a private key is listed: %s", (line) => {
+    expect(privateKeyReadings(plantedSource(line))).toEqual([line]);
+  });
+
+  it.each([
+    'import { createPrivateKey } from "node:crypto";',
+    "const key = privateKeyFromPem(options.privateKeyPem);",
+    "const key = createPublicKey(certificate.publicKey);",
+  ])("a line planted in a copy of a source that hands it none is not listed: %s", (line) => {
+    expect(privateKeyReadings(plantedSource(line))).toEqual([]);
   });
 });
 
@@ -1828,6 +2009,387 @@ describe("a certificate's subject", () => {
       expect(certificateSubjectReads(plantedSource(line))).toEqual([]);
     },
   );
+});
+
+const INDEXED_FETCH = /(?:\?\.)?\[\s*(["'`])fetch\1\s*\]/g;
+/** The bare name `fetch` but as a type, an object's key and undici's own import under another name; and the global object's member. */
+const GLOBAL_FETCH =
+  /(?<![\w$.]|(?<![\w$.])typeof\s+)fetch(?![\w$:]|\s+as\s+undiciFetch(?![\w$]))|(?<![\w$.])(?:globalThis|global|self|window)\s*\??\.\s*fetch(?![\w$])/g;
+const NEW_AGENT = /(?<![\w$.])new\s+(?:[\w$]+\s*\.\s*)?Agent\s*\(/g;
+const TAKES_VAULT_CONNECTOR = /(?<![\w$.])vaultConnector\(/;
+const UNDICI_IMPORT = /(?<![\w$.])import\s*\{([^{}]*)\}\s*from\s*["']undici["']/g;
+const UNDICI_REQUEST_IMPORT = /^\s*(fetch|request|WebSocket)(?:\s+as\s+([\w$]+))?\s*$/;
+/** The package's name anywhere but behind `import {…} from` or `import type {…} from` without a `default`, and a path into it everywhere. */
+const UNDICI_OTHERWISE_IMPORTED =
+  /(?<!(?<![\w$.])import\s*(?:type\s*)?\{(?![^{}]*(?<![\w$])default(?![\w$]))[^{}]*\}\s*from\s*)["'`]undici["'`]|["'`]undici\/[^"'`]*["'`]/g;
+/** A static import of names in a stripped source, where every string is empty. */
+const NAMED_IMPORT = /(?<![\w$.])import\s*(?:type\s*)?\{[^{}]*\}\s*from\s*""/g;
+const HANDED_A_DISPATCHER = /(?<![\w$.])dispatcher(?![\w$])/;
+
+/** Where a member named `fetch` is declared: a `:` or a body stands right behind its parameters, never behind a call's arguments. */
+function declaredFetches(code: string): Set<number> {
+  const heads = [...code.matchAll(/(?<![\w$.])fetch\s*\(/g)];
+  const closed = enclosed(code, /(?<![\w$.])fetch\s*\(/g);
+  return new Set(
+    heads
+      .filter((_, index) => /^\)(?::| \{)/.test(code.slice(closed[index]?.[1])))
+      .map((head) => head.index),
+  );
+}
+
+/** The lines of a source that take the global `fetch`, called, named or handed on, trimmed, in order. */
+function globalFetchReads(source: string): string[] {
+  const { code } = stripSource(source.replace(INDEXED_FETCH, ".fetch"));
+  const declared = declaredFetches(code);
+  return linesAt(
+    code,
+    [...code.matchAll(GLOBAL_FETCH)]
+      .map((match) => match.index)
+      .filter((index) => !declared.has(index)),
+  );
+}
+
+/** For each `new Agent(` of a source, in order, whether its arguments hold a call of `vaultConnector`. */
+function agentsOnVaultConnector(source: string): boolean[] {
+  const { code } = stripSource(source);
+  return enclosed(code, NEW_AGENT).map(([from, to]) =>
+    TAKES_VAULT_CONNECTOR.test(code.slice(from, to)),
+  );
+}
+
+/**
+ * For each call of undici's `fetch`, `request` or `WebSocket` in a source, in order, whether its
+ * arguments name a `dispatcher`; one without goes through undici's global dispatcher and takes the
+ * environment's proxy. The names are those the source imports from undici, `undici.…`, and
+ * `undiciFetch` and `WebSocket` in every source, since node has a global `WebSocket` of its own.
+ * Behind them a `false` for each use whose arguments cannot be read here: undici's `fetch` or
+ * `request` that is no plain call, a `new WebSocket` without parentheses, and an import of undici
+ * that is no static one of names. A `WebSocket` handed on as a value is not told from its type.
+ */
+function undiciCallsWithDispatcher(source: string): boolean[] {
+  const { code, uncommented } = stripSource(source);
+  const functions = ["undiciFetch"];
+  const sockets = ["WebSocket"];
+  for (const [, names] of uncommented.matchAll(UNDICI_IMPORT)) {
+    for (const name of (names as string).split(",")) {
+      const [, exported, local = exported] = UNDICI_REQUEST_IMPORT.exec(name) ?? [];
+      if (local !== undefined) (exported === "WebSocket" ? sockets : functions).push(local);
+    }
+  }
+  const oneOf = (names: string[]): string =>
+    `(?:${names.map((name) => name.replaceAll("$", "\\$")).join("|")})(?![\\w$])`;
+  const call = new RegExp(
+    `(?<![\\w$.])(?:undici\\s*\\.\\s*(?:fetch|request|WebSocket)|${oneOf([...functions, ...sockets])})\\s*\\(`,
+    "g",
+  );
+  const uncalled = new RegExp(
+    `(?<![\\w$.])(?:${oneOf(functions)}|new\\s+${oneOf(sockets)})(?!\\s*\\()`,
+    "g",
+  );
+  const calls = enclosed(code, call).map(([from, to]) =>
+    HANDED_A_DISPATCHER.test(code.slice(from, to)),
+  );
+  const unread = [
+    ...code.replace(NAMED_IMPORT, "").matchAll(uncalled),
+    ...uncommented.matchAll(UNDICI_OTHERWISE_IMPORTED),
+  ];
+  return [...calls, ...unread.map(() => false)];
+}
+
+describe("the vault's own outbound HTTP clients", () => {
+  it("no product source outside `web-ui` calls the global `fetch(` or names `globalThis.fetch`, and every `new Agent(` takes `vaultConnector(`", () => {
+    const sources = productSources(PACKAGES).map((path): [string, string] => [
+      path,
+      readFileSync(resolve(monorepoRoot, path), "utf8"),
+    ]);
+    const fetches = sources.flatMap(([path, source]) =>
+      globalFetchReads(source).map((line) => `${path}: ${line}`),
+    );
+    expect(fetches).toEqual([]);
+
+    const agents = sources.flatMap(([path, source]) =>
+      agentsOnVaultConnector(source).map((taken): [string, boolean] => [path, taken]),
+    );
+    expect(agents).toEqual([
+      ["packages/core/src/injection/http-injector.ts", true],
+      ["packages/core/src/injection/mcp-injector.ts", true],
+      ["packages/core/src/injection/pinned-post.ts", true],
+      ["packages/core/src/injection/vault-fetch.ts", true],
+      ["packages/core/src/injection/websocket-injector.ts", true],
+      ["packages/egress-proxy/src/upstream.ts", true],
+    ]);
+  });
+
+  it("every call of undici's `fetch`, `request` and `new WebSocket(` in a product source outside `web-ui` holds a `dispatcher`", () => {
+    const calls = productSources(PACKAGES).flatMap((path) =>
+      undiciCallsWithDispatcher(readFileSync(resolve(monorepoRoot, path), "utf8")).map(
+        (handed): [string, boolean] => [path, handed],
+      ),
+    );
+    expect(calls).toEqual([
+      ["packages/core/src/injection/http-injector.ts", true],
+      ["packages/core/src/injection/mcp-injector.ts", true],
+      ["packages/core/src/injection/pinned-post.ts", true],
+      ["packages/core/src/injection/vault-fetch.ts", true],
+      ["packages/core/src/injection/websocket-injector.ts", true],
+      ["packages/egress-proxy/src/upstream.ts", true],
+    ]);
+  });
+
+  it.each([
+    ["const answer = await fetch(url, init);"],
+    ["fetch(url);"],
+    ["const answer = quick ? fetch(url) : undefined;"],
+    ["const send = options.fetchImpl ?? fetch;"],
+    ["const send = fetch as typeof fetch;"],
+    ["const { fetch } = globalThis;"],
+    ["const send = globalThis.fetch;"],
+    ["const send = globalThis?.fetch.bind(globalThis);"],
+    ['const send = globalThis["fetch"];', "const send = globalThis.fetch;"],
+  ])(
+    "a line planted in a copy of a source that takes the global fetch is listed: %s",
+    (line, as = line) => {
+      expect(globalFetchReads(plantedSource(line))).toEqual([as]);
+    },
+  );
+
+  it.each([
+    "const messages = await client.fetch(uids, parts);",
+    "const answer = await undiciFetch(url, { dispatcher });",
+    "class Client { async fetch(uids: number[]): Promise<void> {} }",
+    "interface Client { fetch(uids: number[]): Promise<void>; }",
+    "const server = serve({ fetch: app.fetch, port });",
+    'import { Agent, fetch as undiciFetch } from "undici";',
+    "type Send = typeof fetch;",
+  ])(
+    "a line planted in a copy of a source that takes no global fetch is not listed: %s",
+    (line) => {
+      expect(globalFetchReads(plantedSource(line))).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["const dispatcher = new Agent({ connect: vaultConnector({ lookup }, tls) });", true],
+    ["const dispatcher = new Agent();", false],
+    ["const dispatcher = new Agent({ connect: { lookup } });", false],
+    ["const dispatcher = new Agent({ connect }); vaultConnector({}, tls);", false],
+    ["const dispatcher = new undici.Agent({ connect });", false],
+  ])("an Agent planted in a copy of a source: %s takes vaultConnector: %s", (line, taken) => {
+    expect(agentsOnVaultConnector(plantedSource(line))).toEqual([taken]);
+  });
+
+  it.each([
+    ["await undiciFetch(url, { ...init, dispatcher });", [true]],
+    ["await undiciFetch(url, init);", [false]],
+    ['import { Agent, request } from "undici"; await request(url, { method });', [false]],
+    [
+      'import { request as ask } from "undici"; await ask(url); await ask(url, { dispatcher });',
+      [false, true],
+    ],
+    ["await undici.request(url);", [false]],
+    ["const ws = new WebSocket(url, { headers });", [false]],
+    ["const ws = new WebSocket(url, { dispatcher: agent });", [true]],
+    ["await this.request(url); await request(url);", []],
+    ["const send = options.fetchImpl ?? undiciFetch;", [false]],
+    ["await undiciFetch?.(url, { dispatcher });", [false]],
+    ['import * as u from "undici"; await u.request(url);', [false]],
+    ['import undici from "undici"; await undici["fetch"](url);', [false]],
+    ['const { request } = await import("undici");', [false]],
+    ['import u, { Agent } from "undici"; await u.fetch(url);', [false]],
+    ['import undici, { Agent } from "undici"; await undici["fetch"](url);', [false]],
+    ['import { default as u } from "undici"; await u.request(url);', [false]],
+    ['import { request } from "undici/index.js"; await request(url);', [false]],
+    ['import { request } from "undici"; const send = options.send ?? request;', [false]],
+    ['import { request } from "undici"; await request?.(url, { dispatcher });', [false]],
+    ["const ws = new WebSocket;", [false]],
+    ['import { Agent, fetch as undiciFetch } from "undici";', []],
+    ['import type { Agent } from "undici";', []],
+    ["function wait(ws: WebSocket) { return ws.readyState === WebSocket.OPEN; }", []],
+  ])("an undici call planted in a copy of a source: %s holds a dispatcher: %s", (line, handed) => {
+    expect(undiciCallsWithDispatcher(plantedSource(line))).toEqual(handed);
+  });
+});
+
+/** The exports of a module that open a connection, or make what does. */
+const DIALLING: Readonly<Record<string, readonly string[]>> = {
+  net: ["connect", "createConnection", "Socket"],
+  tls: ["connect", "TLSSocket"],
+  http: ["request", "get", "Agent", "ClientRequest"],
+  https: ["request", "get", "Agent"],
+  http2: ["connect"],
+};
+/** What is left out of undici's names: those whose sites the rows above hold, `Agent` under its own name alone, since they know no other; two that open nothing; and a type. */
+const UNDICI_NOT_LISTED =
+  /^(?:Agent|(?:fetch|request|WebSocket|FormData|Request)(?:\s+as\s+[\w$]+)?|type\s.+)$/s;
+/** A static import or re-export, a dynamic import or a `require` of a module that dials: its clause, its `node:` and its name. */
+const DIALLING_IMPORT =
+  /(?:(?<![\w$.])(?:import|export)\s*(?<clause>[^"'`;()]*?)\s*from\s*|(?<![\w$.])import\s*\(?\s*|(?<![\w$])(?:require|getBuiltinModule)\s*\(\s*)(?<quote>["'`])(?:node:)?(?<module>net|tls|https?|http2|undici|pg|mysql2(?:\/promise)?|redis|@redis\/client|mongodb)\k<quote>/g;
+
+/**
+ * What a source imports that can dial, sorted: a name of `DIALLING`, of undici every name but
+ * `UNDICI_NOT_LISTED`, `*` where the import is none of names, and a database driver by itself. An
+ * import of types alone is left out, and one of undici that is none of names, which a row above
+ * refuses.
+ */
+function dialImports(source: string): string[] {
+  const { uncommented } = stripSource(source);
+  const found = [...uncommented.matchAll(DIALLING_IMPORT)].flatMap(({ groups }) => {
+    const { clause = "", module } = groups as { clause?: string; module: string };
+    if (/^type(?![\w$])/.test(clause)) return [];
+    const undici = module === "undici";
+    const dialling = DIALLING[module];
+    if (dialling === undefined && !undici) return [module];
+    const names = /^\{([^{}]*)\}$/.exec(clause)?.[1];
+    if (names === undefined) return undici ? [] : [`${module} *`];
+    return names
+      .split(",")
+      .map((name) => name.trim())
+      .filter((name) => name !== "" && !(undici && UNDICI_NOT_LISTED.test(name)))
+      .map((name) => name.split(/\s+as\s+/, 1)[0] as string)
+      .filter((name) => undici || dialling?.includes(name))
+      .map((name) => `${module} ${name}`);
+  });
+  return [...new Set(found)].sort();
+}
+
+/**
+ * The product sources outside `web-ui` that dial past undici's `Agent`, and what holds
+ * `pq_key_exchange` at each: the suite that runs `pqPeerRows` for it, or why the field does not
+ * reach it.
+ */
+const DIALS: ReadonlyArray<
+  { path: string; imports: string[] } & ({ rows: string } | { outside: string })
+> = [
+  {
+    path: "packages/cli/src/utils/agent-probe.ts",
+    imports: ["net connect"],
+    outside: "the daemon's own agent socket on this host: no target and no secret",
+  },
+  {
+    path: "packages/core/src/injection/db-adapters.ts",
+    imports: ["mysql2/promise", "net Socket", "net createConnection", "pg"],
+    rows: "packages/core/src/injection/database-injector.pq.test.ts",
+  },
+  {
+    path: "packages/core/src/injection/mail/imap-client.ts",
+    imports: ["tls connect"],
+    rows: "packages/core/src/injection/mail/mail-clients.pq.test.ts",
+  },
+  {
+    path: "packages/core/src/injection/mail/smtp-client.ts",
+    imports: ["net connect", "tls connect"],
+    rows: "packages/core/src/injection/mail/mail-clients.pq.test.ts",
+  },
+  {
+    path: "packages/core/src/injection/mongo-adapter.ts",
+    imports: ["mongodb"],
+    rows: "packages/core/src/injection/database-injector.pq.test.ts",
+  },
+  {
+    path: "packages/core/src/injection/pq-tls.ts",
+    imports: ["undici buildConnector"],
+    rows: "packages/core/src/injection/pq-tls.test.ts",
+  },
+  {
+    path: "packages/core/src/injection/redis-adapter.ts",
+    imports: ["redis"],
+    rows: "packages/core/src/injection/database-injector.pq.test.ts",
+  },
+  {
+    path: "packages/core/src/injection/ssh-agent/unix-socket.ts",
+    imports: ["net connect"],
+    outside: "a Unix socket of this host, asked whether it is live: no target and no secret",
+  },
+  {
+    path: "packages/egress-proxy/src/connect.ts",
+    imports: ["tls TLSSocket"],
+    outside: "the server's side of an intercepted tunnel: the consumer dials, not the vault",
+  },
+  {
+    path: "packages/egress-proxy/src/pass-tunnel.ts",
+    imports: ["net createConnection"],
+    outside: "a blind tunnel, which the vault does not read (docs/reference/egress-proxy-pass.md)",
+  },
+  {
+    path: "packages/sdk/src/rest-client.ts",
+    imports: ["http Agent", "http request", "https Agent", "https request"],
+    rows: "packages/sdk/src/rest-client.pq.test.ts",
+  },
+];
+
+describe("every dial of a product source past undici's Agent stands in a closed list", () => {
+  it("each source that imports a connect of node:net or node:tls, a request of node:http or node:https, a name of undici whose sites no row above holds or a database driver, with the suite of its three peers or what puts it outside", () => {
+    const dials = productSources(PACKAGES)
+      .map((path) => ({
+        path,
+        imports: dialImports(readFileSync(resolve(monorepoRoot, path), "utf8")),
+      }))
+      .filter(({ imports }) => imports.length > 0)
+      .sort((a, b) => (a.path < b.path ? -1 : 1));
+    expect(dials).toEqual(DIALS.map(({ path, imports }) => ({ path, imports })));
+
+    const suites = [...new Set(DIALS.flatMap((dial) => ("rows" in dial ? [dial.rows] : [])))];
+    const withoutRows = suites.filter(
+      (suite) =>
+        !/(?<![\w$.])pqPeerRows\(/.test(
+          stripSource(readFileSync(resolve(monorepoRoot, suite), "utf8")).code,
+        ),
+    );
+    expect(suites.length).toBeGreaterThan(0);
+    expect(withoutRows).toEqual([]);
+  });
+
+  it.each([
+    ['import { connect } from "node:tls";', ["tls connect"]],
+    ['import { isIP, createConnection as dial } from "node:net";', ["net createConnection"]],
+    ['import { get, request } from "node:https";', ["https get", "https request"]],
+    ['import { type Socket, connect } from "net";', ["net connect"]],
+    ['import {\n  Agent,\n  createServer,\n} from "node:http";', ["http Agent"]],
+    ['import tls from "node:tls";', ["tls *"]],
+    ['import * as https from "node:https";', ["https *"]],
+    ['import net, { isIP } from "node:net";', ["net *"]],
+    ['const { request } = await import("node:https");', ["https *"]],
+    ['const tls = require("node:tls");', ["tls *"]],
+    ['const net = process.getBuiltinModule("node:net");', ["net *"]],
+    ['export { connect } from "node:tls";', ["tls connect"]],
+    ['export * from "node:http2";', ["http2 *"]],
+    ['const { default: pg } = await import("pg");', ["pg"]],
+    ['import { createClient } from "@redis/client";', ["@redis/client"]],
+    ['import { createPool } from "mysql2";', ["mysql2"]],
+    ['import { buildConnector } from "undici";', ["undici buildConnector"]],
+    ['import { Pool } from "undici";', ["undici Pool"]],
+    ['import { Agent, Client as Direct, request } from "undici";', ["undici Client"]],
+    [
+      'import {\n  EnvHttpProxyAgent,\n  ProxyAgent,\n  type Dispatcher,\n} from "undici";',
+      ["undici EnvHttpProxyAgent", "undici ProxyAgent"],
+    ],
+    [
+      'import { connect, setGlobalDispatcher } from "undici";',
+      ["undici connect", "undici setGlobalDispatcher"],
+    ],
+    ['import { EventSource, stream } from "undici";', ["undici EventSource", "undici stream"]],
+    ['import { Agent as Dialler } from "undici";', ["undici Agent"]],
+    ['export { RetryAgent } from "undici";', ["undici RetryAgent"]],
+  ])("an import planted in a copy of a source is listed: %s", (line, listed) => {
+    expect(dialImports(plantedSource(line))).toEqual(listed);
+  });
+
+  it.each([
+    'import { createServer, STATUS_CODES } from "node:http";',
+    'import { isIP } from "node:net";',
+    'import type { Socket } from "node:net";',
+    'import type { MongoClient } from "mongodb";',
+    'import { type Socket, isIP } from "node:net";',
+    'import { createSecureContext } from "node:tls";',
+    'import { Agent, request } from "undici";',
+    'import { Agent, FormData, Request as Asked, fetch as undiciFetch } from "undici";',
+    'import { type Pool, WebSocket as Socket } from "undici";',
+    'import type { Client } from "undici";',
+    '// import { connect } from "node:tls";',
+    'const context = { type: "http", engine: "redis" };',
+  ])("a line planted in a copy of a source that imports no dial is not listed: %s", (line) => {
+    expect(dialImports(plantedSource(line))).toEqual([]);
+  });
 });
 
 const ERROR_TEXT_PACKAGES = [
@@ -2091,6 +2653,7 @@ const ERROR_TEXT_READS: Record<string, readonly string[]> = {
     "process.stderr.write(allowTokenlessOption.message);",
     "process.stderr.write(vaultDirOption.message);",
     "process.stderr.write(urlOption.message);",
+    "process.stderr.write(pqKeyExchangeOption.message);",
     "process.stderr.write(parsedPort.message);",
     "process.stderr.write(parsedHosts.message);",
     "process.stderr.write(read.message);",
@@ -2120,6 +2683,7 @@ const ERROR_TEXT_READS: Record<string, readonly string[]> = {
     "return new VaultError(ErrorCode.ATTACHMENT_REJECTED, say`${reason}`);",
     ": `${reason}${origin}`,",
   ],
+  "packages/shared/src/pq-handshake.ts": ["const text: unknown = failure?.message;"],
   "packages/shared/src/schema-issues.ts": [": `${path}${issue.message}`;"],
 };
 
@@ -2171,6 +2735,7 @@ const ERROR_TEXT_NOT_JUDGED_SAFE: Record<
       "process.stderr.write(allowTokenlessOption.message);",
       "process.stderr.write(vaultDirOption.message);",
       "process.stderr.write(urlOption.message);",
+      "process.stderr.write(pqKeyExchangeOption.message);",
       "process.stderr.write(parsedPort.message);",
       "process.stderr.write(parsedHosts.message);",
       "process.stderr.write(read.message);",

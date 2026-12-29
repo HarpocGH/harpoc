@@ -86,6 +86,7 @@ const STORED: InjectionPolicy = {
   render: { entries: [], approvals: [] },
   kept_response_headers: [],
   proxy_path_prefix: null,
+  pq_key_exchange: true,
 };
 const SLOT: InjectionPolicy = { ...STORED, host_allowlist: [], command_allowlist: ["deploy"] };
 
@@ -103,7 +104,7 @@ const LOOPBACK_TEXT =
 const PATH_TEXT =
   "Invalid path: an absolute remote path of at most 4096 bytes without a control or format character, a line or paragraph separator, an empty, '.' or '..' segment or a trailing '/', its last segment at most 200 bytes and not of the render's temporary name form";
 const HOST_KEY_TEXT =
-  "Invalid host key: one of ssh-ed25519, ecdsa-sha2-nistp256, ecdsa-sha2-nistp384, ecdsa-sha2-nistp521, ssh-rsa, one space and its base64 key, nothing else";
+  "Invalid host key: one of ssh-ed25519, ecdsa-sha2-nistp256, ecdsa-sha2-nistp384, ecdsa-sha2-nistp521, ssh-rsa, ssh-mldsa44-ed25519, one space and its base64 key, nothing else";
 const TEMPLATE_TEXT =
   "Invalid template: every {{ must open a slot {{secret://name}} or {{secret://project/name}}, at most 16 slots";
 const CHANGED_LINE = "the entry's digest changed; approvals of the old digest no longer hold";

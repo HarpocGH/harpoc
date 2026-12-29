@@ -304,6 +304,8 @@ process.stderr.write("gpid=" + String(g.pid) + "\\n");
         await new Promise((r) => setTimeout(r, 50));
       }
       expect(transport.exitInfo).not.toBeNull();
+      // That 'close' proves the first grandchild ended, and the system can hand its pid to another process.
+      tails.shift();
 
       // The successor must still be reachable: same policy, so no backstop.
       await auditedInjector.executeWithSecret(
@@ -319,7 +321,7 @@ process.stderr.write("gpid=" + String(g.pid) + "\\n");
       expect(registry.get("secret-1")).toBe(second);
     } finally {
       // A red run leaves nothing standing: every grandchild any
-      // spawn of this case produced is ended here.
+      // spawn of this case produced and the case has not seen end is ended here.
       await registry.closeAll("test_cleanup");
       for (const tail of tails) killGrandchildren(tail());
     }

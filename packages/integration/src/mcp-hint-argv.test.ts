@@ -70,6 +70,7 @@ interface ConnectOptions {
   authEndpoint?: string;
   tokenEndpoint?: string;
   deviceEndpoint?: string;
+  pqKeyExchange?: boolean;
   project?: string;
 }
 
@@ -99,6 +100,7 @@ async function parseOAuthConnect(argv: string[]): Promise<Record<string, unknown
       auth_endpoint: parsed.authEndpoint,
       token_endpoint: parsed.tokenEndpoint,
       device_authorization_endpoint: parsed.deviceEndpoint,
+      pq_key_exchange: parsed.pqKeyExchange,
       project: parsed.project,
     };
   });
@@ -259,6 +261,7 @@ describe("start_oauth_flow's hints parse as the flow they answer", () => {
             device_authorization_endpoint: DEVICE,
           },
         },
+        { label: "a required key exchange", flow: { name: "gh-pq", pq_key_exchange: true } },
         { label: "the name --", flow: { name: "--" } },
         { label: "the project --", flow: { name: "gh-dash-project", project: "--" } },
         {
@@ -271,6 +274,7 @@ describe("start_oauth_flow's hints parse as the flow they answer", () => {
             auth_endpoint: AUTH,
             token_endpoint: TOKEN,
             device_authorization_endpoint: DEVICE,
+            pq_key_exchange: true,
             project: "proj-all",
           },
         },

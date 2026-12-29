@@ -88,6 +88,7 @@ const POLICY: InjectionPolicy = {
   render: { entries: [], approvals: [] },
   kept_response_headers: [],
   proxy_path_prefix: null,
+  pq_key_exchange: false,
 };
 
 function action(server: string, tool: string): McpAction {

@@ -35,6 +35,7 @@ import {
   redactSecretEncodings,
   redactValuesTracked,
 } from "./output-sanitizer.js";
+import { TlsWitness, vaultConnector } from "./pq-tls.js";
 import type { ValidatedHostPort } from "./url-validator.js";
 import { validateUrl } from "./url-validator.js";
 
@@ -171,6 +172,8 @@ export interface HttpInjectorRequest {
   urlAllowlist?: string[];
   /** A private CA (PEM) the per-call dispatcher trusts — and the only one it trusts — for this request and its redirects; the default store is replaced for that dispatcher — `http.ca_pem`. */
   caPem?: string;
+  /** The policy's `pq_key_exchange`: every connection of the request, a redirect hop's too, needs TLS 1.3 with a hybrid post-quantum key exchange. */
+  pqKeyExchange?: boolean;
 }
 
 /** Scrub the secret value and its encodings from an HTTP result (I2a); true when anything changed. */
@@ -211,6 +214,7 @@ export class HttpInjector {
     attribution?: AuditAttribution,
     signal?: AbortSignal,
   ): Promise<HttpResult> {
+    const tls = { pqKeyExchange: request.pqKeyExchange ?? false, witness: new TlsWitness() };
     try {
       const target = echoField(request, "url");
       // Validate URL (includes DNS rebinding check)
@@ -237,16 +241,19 @@ export class HttpInjector {
         pins.set(url.hostname.toLowerCase(), validated.resolvedAddresses);
       }
       const timeoutMs = request.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
-      // `connect.timeout`: the abort below cannot reach an in-flight connect,
-      // so undici's connector keeps a half-open socket until its own timer
+      // `timeout`: the abort below cannot reach an in-flight connect, so
+      // undici's connector keeps a half-open socket until its own timer
       // fires (10 s by default); bound to the budget it releases the socket
       // at `timeoutMs`.
       const dispatcher = new Agent({
-        connect: {
-          lookup: createPinnedLookup(pins),
-          timeout: timeoutMs,
-          ...(request.caPem === undefined ? {} : { ca: request.caPem }),
-        },
+        connect: vaultConnector(
+          {
+            lookup: createPinnedLookup(pins),
+            timeout: timeoutMs,
+            ...(request.caPem === undefined ? {} : { ca: request.caPem }),
+          },
+          tls,
+        ),
       });
 
       let fetched: { response: HttpResult; originRedacted: boolean };
@@ -265,6 +272,7 @@ export class HttpInjector {
           pins,
           dispatcher,
           [textOf(secretValue)],
+          tls.pqKeyExchange,
         );
       } finally {
         // destroy(), not close(): the abort at `timeoutMs` settles the fetch
@@ -300,6 +308,7 @@ export class HttpInjector {
               injection_type: injection.type,
               response_mode: request.responseMode ?? "filtered",
               ...(request.caPem === undefined ? {} : { ca_pinned: true }),
+              ...tls.witness.facts(),
               ...(sanitized ? { sanitized: true } : {}),
             },
             ...(unread ? { success: false } : {}),
@@ -314,7 +323,10 @@ export class HttpInjector {
       // redirect targets and driver messages are attacker-influenced text, and
       // a thrown message reaches the model through the MCP tool result and the
       // REST error body without passing any result-shaped redaction.
-      const err = passError(rawErr, [textOf(secretValue)]);
+      //
+      // The connector has judged every handshake and told the witness: here the same alert can come
+      // over an agreed exchange, so a raw error's shape tells no refusal.
+      const err = passError(tls.witness.refusal() ?? rawErr, [textOf(secretValue)]);
       if (isRecordedRefusal(err)) {
         this.auditLogger?.log(
           withAttribution(
@@ -329,6 +341,7 @@ export class HttpInjector {
                 injection_type: injection.type,
                 response_mode: request.responseMode ?? "filtered",
                 ...(request.caPem === undefined ? {} : { ca_pinned: true }),
+                ...tls.witness.facts(),
               },
               success: false,
             },
@@ -359,6 +372,7 @@ export class HttpInjector {
               injection_type: injection.type,
               response_mode: request.responseMode ?? "filtered",
               ...(request.caPem === undefined ? {} : { ca_pinned: true }),
+              ...tls.witness.facts(),
             },
             success: false,
           },
@@ -390,6 +404,7 @@ export class HttpInjector {
     pins: Map<string, string[]>,
     dispatcher: Agent,
     values: readonly string[],
+    pqKeyExchange: boolean,
   ): Promise<{ response: HttpResult; originRedacted: boolean }> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -469,6 +484,11 @@ export class HttpInjector {
         // is active. Checked before the hop executes.
         if (!matchesUrlAllowlist(redirectUrl.toString(), urlAllowlist)) {
           throw VaultError.urlNotAllowed(outside(redirectUrl.origin, values));
+        }
+
+        // Behind the two refusals above, so that a hop they refuse keeps its code.
+        if (pqKeyExchange && redirectUrl.protocol !== "https:") {
+          throw VaultError.pqKeyExchangeRequired("context");
         }
 
         const originalUrl = new URL(currentUrl);

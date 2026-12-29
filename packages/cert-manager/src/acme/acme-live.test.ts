@@ -4,8 +4,8 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { AuditEventType, ErrorCode, SecretStatus } from "@harpoc/shared";
-import { VaultEngine } from "@harpoc/core";
+import { AuditEventType, ErrorCode, SecretStatus, VaultError } from "@harpoc/shared";
+import { VaultEngine, vaultFetch } from "@harpoc/core";
 import { CertManager } from "../cert-manager.js";
 import { buildCsr } from "../csr-generator.js";
 import { generateCertKeyPair } from "../key-pair.js";
@@ -20,6 +20,11 @@ const PEM_ARMOR = "PRIVATE KEY";
 vi.mock("../../../core/dist/crypto/argon2.js", async (importOriginal) =>
   (await import("@harpoc/test-utils")).argon2DistStub(importOriginal),
 );
+
+vi.mock("@harpoc/core", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@harpoc/core")>();
+  return { ...actual, vaultFetch: vi.fn(actual.vaultFetch) };
+});
 
 /** A loopback port the OS just handed out (bound on 0, read back, released). */
 async function freePort(): Promise<number> {
@@ -289,6 +294,68 @@ describe("CertManager against a local ACME CA double", () => {
       [true, undefined, undefined],
       [true, true, "EC P-384"],
     ]);
+  });
+
+  it("an issuance under a required key exchange is refused before a request at a CA without TLS, and nothing is stored", async () => {
+    await expectVaultError(
+      () => manager.issueWithAcme("acme-live", { ...issueOptions(), pqKeyExchange: true }),
+      ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+    );
+
+    expect(double.requests).toEqual([]);
+    expect(engine.listSecrets()).toEqual([]);
+  });
+
+  it("the requirement an issuance stores holds its renewal and its re-key, until the policy drops it", async () => {
+    // The double has no TLS: its first issuance alone is let through.
+    vi.mocked(vaultFetch).mockReturnValueOnce(fetch);
+    const issued = await manager.issueWithAcme("acme-live", {
+      ...issueOptions(),
+      pqKeyExchange: true,
+    });
+    expect((await engine.getInjectionPolicy(issued.handle)).pq_key_exchange).toBe(true);
+    const stored = engine.getCertificatePem(issued.secretId);
+    const issuance = double.requests.length;
+
+    for (const again of [
+      () => manager.renewCertificate(issued.secretId, { httpPort }),
+      () => manager.rekeyCertificate(issued.secretId, { email: "ops@example.com", httpPort }),
+    ]) {
+      await expectVaultError(again, ErrorCode.PQ_KEY_EXCHANGE_REQUIRED);
+    }
+
+    expect(double.requests).toHaveLength(issuance);
+    expect(engine.getCertificatePem(issued.secretId)).toEqual(stored);
+    await engine.setInjectionPolicy(issued.handle, {});
+    await manager.renewCertificate(issued.secretId, { httpPort });
+    expect(double.requests.length).toBeGreaterThan(issuance);
+  });
+
+  it("a manager with a fetch of its embedder's refuses an issuance, a renewal and a re-key under the requirement, and never calls it", async () => {
+    const issued = await manager.issueWithAcme("acme-live", issueOptions());
+    const issuance = double.requests.length;
+    const foreign = vi.fn<typeof fetch>((...args) => fetch(...args));
+    const embedded = new CertManager(engine, {
+      directoryUrl: double.directoryUrl,
+      fetchImpl: foreign,
+    });
+    await engine.setInjectionPolicy(issued.handle, { pq_key_exchange: true });
+
+    for (const call of [
+      () => embedded.issueWithAcme("second", { ...issueOptions(), pqKeyExchange: true }),
+      () => embedded.renewCertificate(issued.secretId, { httpPort }),
+      () => embedded.rekeyCertificate(issued.secretId, { email: "ops@example.com", httpPort }),
+    ]) {
+      const refusal = await expectVaultError(call, ErrorCode.PQ_KEY_EXCHANGE_REQUIRED);
+      expect(refusal.message).toBe(VaultError.pqKeyExchangeRequired("context").message);
+    }
+
+    expect(foreign).toHaveBeenCalledTimes(0);
+    expect(double.requests).toHaveLength(issuance);
+    expect(engine.listSecrets().map(({ handle }) => handle)).toEqual([issued.handle]);
+    await engine.setInjectionPolicy(issued.handle, {});
+    await embedded.renewCertificate(issued.secretId, { httpPort });
+    expect(foreign.mock.calls.length).toBeGreaterThan(0);
   });
 
   it("a renewal ordered before a re-key is refused when it lands after it", async () => {

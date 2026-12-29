@@ -12,6 +12,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { createServer as createTcpServer } from "node:net";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -29,9 +30,11 @@ import type { AuditChainAnchor } from "@harpoc/shared";
 import {
   envProxyEnv,
   expectAbsent,
+  listenOnLoopback,
   modulePreludeImportUrl,
   nodeVersionImportUrl,
   probeEnvProxy,
+  startPqHttpsServer,
   startProxyRecorder,
   TOKENLESS_WARNING,
 } from "@harpoc/test-utils";
@@ -58,6 +61,7 @@ const CHILD_TIMEOUT_MS = 25_000;
 const KILL_GRACE_MS = 2_000;
 const TARGET_VALUE = "value-123";
 const PROXY_ROW_TOKEN = "cli.env-proxy.token";
+const CORE_CERTS = new URL("../../core/src/__fixtures__/certs/", import.meta.url);
 
 interface SpawnOptions {
   stdin?: string;
@@ -703,8 +707,53 @@ describe("compiled binary smoke: the REST mode without a token", () => {
   }, 60_000);
 });
 
+describe("compiled binary smoke: --url with --pq-key-exchange", () => {
+  it("is refused at a server that offers a classical group alone, which the same command without it is served by", async () => {
+    const cwd = join(tmpdir(), `harpoc-pqurl-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    mkdirSync(cwd);
+    const caFile = fileURLToPath(new URL("second-ca-cert.pem", CORE_CERTS));
+    const server = await startPqHttpsServer("classical-tls13", {
+      cert: readFileSync(caFile, "utf8"),
+      key: readFileSync(new URL("second-ca-key.pem", CORE_CERTS), "utf8"),
+    });
+    try {
+      const tokenFile = join(cwd, "token.jwt");
+      writeFileSync(tokenFile, `${PROXY_ROW_TOKEN}\n`, { encoding: "utf8", mode: 0o600 });
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        HOME: cwd,
+        USERPROFILE: cwd,
+        NODE_EXTRA_CA_CERTS: caFile,
+      };
+      delete env.HARPOC_TOKEN;
+      const url = `https://127.0.0.1:${String(server.port)}`;
+      const lockWith = async (...flags: string[]): Promise<unknown> => {
+        const args = [CLI_PATH, "--url", url, "--token-file", tokenFile, ...flags, "lock"];
+        const { code, stderr } = await spawnNode(args, "harpoc lock", env, { cwd });
+        return { code, stderr, requests: server.requests, agreed: server.agreed };
+      };
+      expect(await lockWith("--pq-key-exchange")).toEqual({
+        code: 1,
+        stderr:
+          "Error: [PQ_KEY_EXCHANGE_REQUIRED] A post-quantum key exchange is required, and the server did not agree to one\n",
+        requests: 0,
+        agreed: 0,
+      });
+      expect(await lockWith()).toEqual({
+        code: 0,
+        stderr: "OK: Vault locked.\n",
+        requests: 1,
+        agreed: 1,
+      });
+    } finally {
+      await server.close();
+      rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  }, 60_000);
+});
+
 /**
- * An `http:` base URL's requests go over the SDK's own sender, past the proxy node takes from
+ * A base URL's requests go over the SDK's own sender, past the proxy node takes from
  * `NODE_USE_ENV_PROXY`, whichever dispatcher stands once `@harpoc/core` has loaded. Both proxy
  * variables stand at a recorder.
  */
@@ -729,7 +778,37 @@ describe("compiled binary smoke: --url under NODE_USE_ENV_PROXY=1", () => {
     rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
+  function listAt(base: string): Promise<CliResult> {
+    const env = envProxyEnv(recorder.url, { ...process.env, HOME: cwd, USERPROFILE: cwd });
+    delete env.HARPOC_TOKEN;
+    const args = [CLI_PATH, "--url", base, "--token-file", tokenFile, "secret", "list"];
+    return spawnNode(args, "harpoc secret list", env, { cwd });
+  }
+
+  it("an https: base URL's request goes to the server itself, and the proxy receives nothing", async () => {
+    let connections = 0;
+    const target = await listenOnLoopback(
+      createTcpServer((socket) => {
+        connections += 1;
+        socket.destroy();
+      }),
+    );
+    recorder.seen.length = 0;
+    try {
+      const result = await listAt(`https://127.0.0.1:${String(target.port)}`);
+
+      expect({ proxy: recorder.seen, connections, code: result.code }).toEqual({
+        proxy: [],
+        connections: 1,
+        code: 1,
+      });
+    } finally {
+      await target.close();
+    }
+  }, 60_000);
+
   it("an http: base URL's request reaches the server itself with the bearer, the proxy receiving nothing", async () => {
+    recorder.seen.length = 0;
     const received: Array<{ method?: string; url?: string; authorization?: string }> = [];
     const target = createServer((req, res) => {
       received.push({ method: req.method, url: req.url, authorization: req.headers.authorization });
@@ -741,22 +820,7 @@ describe("compiled binary smoke: --url under NODE_USE_ENV_PROXY=1", () => {
     });
     try {
       const { port } = target.address() as AddressInfo;
-      const env = envProxyEnv(recorder.url, { ...process.env, HOME: cwd, USERPROFILE: cwd });
-      delete env.HARPOC_TOKEN;
-      const result = await spawnNode(
-        [
-          CLI_PATH,
-          "--url",
-          `http://127.0.0.1:${String(port)}`,
-          "--token-file",
-          tokenFile,
-          "secret",
-          "list",
-        ],
-        "harpoc secret list",
-        env,
-        { cwd },
-      );
+      const result = await listAt(`http://127.0.0.1:${String(port)}`);
 
       expect({ proxy: recorder.seen, code: result.code }).toEqual({ proxy: [], code: 0 });
       expect(received).toEqual([

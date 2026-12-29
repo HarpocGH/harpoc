@@ -3,13 +3,14 @@ import { ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { parseProxyPassConnectSpecs } from "./proxy-pass-connect-spec.js";
 
-const KEYS = "(agent, hosts, deny, tunnels, rate)";
+const KEYS = "(agent, hosts, deny, tunnels, rate, pq)";
 const REQUIRED = "(agent and hosts are required)";
 const NOT_AN_ENTRY =
   "is not a host entry (a name, an address, *.<suffix> or *, with an optional :<port>)";
 const NOT_A_DENY_ENTRY = "is not a deny entry (a name or *.<suffix>, with an optional :<port>)";
 const NOT_TUNNELS = "is not a number of tunnels (a whole number from 1 to 256)";
 const NOT_A_RATE = "is not a rate (a whole number from 1 to 1200 a minute)";
+const NOT_A_REQUIREMENT = "is not a key-exchange requirement (its one value is require)";
 
 async function refusal(specs: string[]): Promise<string> {
   const err = await expectVaultError(
@@ -249,6 +250,29 @@ describe("parseProxyPassConnectSpecs", () => {
         deny: [{ host: "downloads.example.com" }],
       },
     ]);
+  });
+
+  it.each(["agent=a,hosts=*,pq=require", "pq=require,agent=a,hosts=*"])(
+    "parses %s to pq: require beside agent and hosts",
+    (spec) => {
+      expect(parseProxyPassConnectSpecs([spec])).toStrictEqual([
+        { agent: "a", entries: [{ host: "*", port: 443 }], pq: "require" },
+      ]);
+    },
+  );
+
+  it.each([
+    { label: "an empty pq", part: "pq=", message: "pq is empty" },
+    { label: "pq given twice", part: "pq=require,pq=require", message: "pq given twice" },
+    { label: "pq=yes", part: "pq=yes", message: `pq "yes" ${NOT_A_REQUIREMENT}` },
+    { label: "pq in upper case", part: "pq=REQUIRE", message: `pq "REQUIRE" ${NOT_A_REQUIREMENT}` },
+    {
+      label: "pq after a space, never trimmed",
+      part: "pq= require",
+      message: `pq " require" ${NOT_A_REQUIREMENT}`,
+    },
+  ])("refuses $label INVALID_INPUT", async ({ part, message }) => {
+    expect(await refusal([`agent=a,hosts=*,${part}`])).toBe(`--proxy-pass-connect: ${message}`);
   });
 
   it("refuses one agent named by two specs", async () => {

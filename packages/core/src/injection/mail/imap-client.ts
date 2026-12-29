@@ -7,6 +7,8 @@ import { VaultError, num, token, vaultText } from "@harpoc/shared";
 import { ownBytes, withOwnBytes } from "../../crypto/plaintext.js";
 import { wipeBuffer } from "../../crypto/random.js";
 import { identityCheckerFor } from "../db-adapters.js";
+import { assertPqGroup, pqRefusalIn, pqTlsOptions } from "../pq-tls.js";
+import type { TlsWitness } from "../pq-tls.js";
 import type { SmtpAuth } from "./smtp-client.js";
 
 /**
@@ -45,6 +47,10 @@ export interface ImapConnectOptions {
   auth: ImapAuth;
   timeoutMs: number;
   tls?: { ca?: string };
+  /** The policy's `pq_key_exchange`: the connection needs TLS 1.3 with a hybrid post-quantum key exchange. */
+  pqKeyExchange: boolean;
+  /** Told what the connection negotiated. */
+  witness?: TlsWitness;
 }
 
 /** The parts a refusal names an operation's values by, as the caller sent them; a value without one is named as given. */
@@ -370,12 +376,22 @@ function tlsOptions(opts: ImapConnectOptions): ConnectionOptions {
     checkServerIdentity: identityCheckerFor(opts.host),
     rejectUnauthorized: true,
     ...(ca !== undefined ? { ca } : {}),
+    ...(opts.pqKeyExchange ? pqTlsOptions() : {}),
   };
 }
 
-function awaitSecure(socket: TLSSocket, timeoutMs: number, origin: Origin): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    socket.setTimeout(timeoutMs);
+/**
+ * An error's shape tells a refused exchange here alone: the same alert behind `secureConnect` ends
+ * an agreed one, and stays a failed operation.
+ */
+async function awaitSecure(
+  socket: TLSSocket,
+  opts: ImapConnectOptions,
+  origin: Origin,
+): Promise<void> {
+  const { pqKeyExchange } = opts;
+  await new Promise<void>((resolve, reject) => {
+    socket.setTimeout(opts.timeoutMs);
     const cleanup = (): void => {
       socket.removeListener("secureConnect", onOk);
       socket.removeListener("error", onErr);
@@ -385,9 +401,12 @@ function awaitSecure(socket: TLSSocket, timeoutMs: number, origin: Origin): Prom
       cleanup();
       resolve();
     };
-    const onErr = (): void => {
+    const onErr = (err: unknown): void => {
       cleanup();
-      reject(VaultError.imapOperationFailed(origin, vaultText`connect`));
+      reject(
+        pqRefusalIn(err, { pqKeyExchange }) ??
+          VaultError.imapOperationFailed(origin, vaultText`connect`),
+      );
     };
     const onTimeout = (): void => {
       cleanup();
@@ -398,6 +417,8 @@ function awaitSecure(socket: TLSSocket, timeoutMs: number, origin: Origin): Prom
     socket.once("error", onErr);
     socket.once("timeout", onTimeout);
   });
+  opts.witness?.note(socket);
+  if (pqKeyExchange) assertPqGroup(socket);
 }
 
 function parseTagged(text: string): { status: "OK" | "NO" | "BAD"; text: string } | null {
@@ -733,7 +754,7 @@ export class ImapClient {
     });
     socket.setNoDelay(true);
     try {
-      await awaitSecure(socket, opts.timeoutMs, origin);
+      await awaitSecure(socket, opts, origin);
     } catch (error) {
       socket.destroy();
       throw error;

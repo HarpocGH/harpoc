@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { vaultFetch } from "@harpoc/core";
 import { contentLengthExceeds, ErrorCode, readBodyCapped, VaultError } from "@harpoc/shared";
 import { acmeProblemWord } from "./acme-words.js";
 import { validateAcmeUrl, validateDirectoryUrl } from "./directory.js";
@@ -7,6 +8,7 @@ import { jwkThumbprint, jwsAlgOf, publicJwk, signJws } from "./jws.js";
 export interface AcmeClientOptions {
   directoryUrl: string;
   accountKeyPem: string;
+  /** Default `vaultFetch()`, which dials the server itself and takes no proxy of the environment. */
   fetchImpl?: typeof fetch;
   maxRetryAfterMs?: number;
 }
@@ -100,7 +102,7 @@ export class AcmeClient {
     validateDirectoryUrl(options.directoryUrl);
     this.directoryUrl = options.directoryUrl;
     this.accountKeyPem = options.accountKeyPem;
-    this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
+    this.fetchImpl = options.fetchImpl ?? vaultFetch();
     this.maxRetryAfterMs = Math.min(
       DEFAULT_MAX_RETRY_AFTER_MS,
       Math.max(0, options.maxRetryAfterMs ?? DEFAULT_MAX_RETRY_AFTER_MS),
@@ -323,10 +325,12 @@ export class AcmeClient {
         redirect: "manual",
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
-    } catch {
+    } catch (err) {
+      if (err instanceof VaultError && err.code === ErrorCode.PQ_KEY_EXCHANGE_REQUIRED) throw err;
       throw VaultError.certAcmeFailed(`network request to ${target} failed`);
     }
     if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => undefined);
       throw VaultError.certAcmeFailed(
         `${target} answered with redirect status ${response.status}, which is not followed`,
       );

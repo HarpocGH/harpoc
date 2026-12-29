@@ -86,6 +86,7 @@ describeGit("Git clone through the relay — today's clone semantics on real git
       render: { entries: [], approvals: [] },
       kept_response_headers: [],
       proxy_path_prefix: null,
+      pq_key_exchange: false,
     };
   }
 

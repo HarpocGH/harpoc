@@ -1,3 +1,4 @@
+import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
@@ -252,6 +253,19 @@ describe("a call acts under the state it began with", () => {
       rows: 0,
     },
     {
+      path: "a use under pq_key_exchange",
+      wait: "assertPqKeyExchangeAllowed",
+      arrange: async (wipe: Wipe) => {
+        await engine.setInjectionPolicy(HANDLE, {
+          url_allowlist: ["https://api.example.com/*"],
+          pq_key_exchange: true,
+        });
+        wipeDuring(engine, "assertPqKeyExchangeAllowed", wipe);
+      },
+      call: () => use(),
+      rows: 0,
+    },
+    {
       path: "a proxied resolve",
       wait: "the handle's resolution",
       arrange: async (wipe: Wipe) => wipeDuring(at().secretManager, "resolveHandle", wipe),
@@ -442,6 +456,8 @@ describe("a call acts under the state it began with", () => {
       at().sshBootstrap = {
         refuseVaultHost: () => undefined,
         refuseOldClient: oldClient,
+        refuseClassicalClient: () => Promise.resolve(),
+        refuseClientWithoutKeyType: () => Promise.resolve(),
         run: () => Promise.reject(new Error("the bootstrap must not run")),
       };
     });
@@ -1314,6 +1330,8 @@ describe("a call acts under the state it began with", () => {
             at().sshBootstrap = {
               refuseVaultHost: () => undefined,
               refuseOldClient: () => Promise.resolve(),
+              refuseClassicalClient: () => Promise.resolve(),
+              refuseClientWithoutKeyType: () => Promise.resolve(),
               run: async () => {
                 arrived.resolve(undefined);
                 await gate.promise;
@@ -1366,7 +1384,7 @@ describe("a call acts under the state it began with", () => {
     describe("an MCP use", () => {
       let mcpId: string;
       /** Every downstream child a row has seen begin its handshake. */
-      let children: number[] = [];
+      let children: (ChildProcess | null)[] = [];
 
       const mcpUse = (): Promise<unknown> =>
         engine.useSecret(MCP, { type: "mcp", server: "test-mcp", tool: "leak" }, ALICE);
@@ -1381,7 +1399,9 @@ describe("a call acts under the state it began with", () => {
           message,
         ) {
           if ((message as { method?: unknown }).method === "initialize") {
-            children.push(this.pid as number);
+            const { child } = this as unknown as { child?: ChildProcess | null };
+            if (child === undefined) throw new Error("StdioChildTransport has no field `child`");
+            children.push(child);
             begun.resolve(this.pid as number);
             if (hold) await gate.promise;
           }
@@ -1420,12 +1440,8 @@ describe("a call acts under the state it began with", () => {
       });
 
       afterEach(() => {
-        for (const pid of children.filter(isAlive)) {
-          try {
-            process.kill(pid, "SIGKILL");
-          } catch {
-            // Gone meanwhile.
-          }
+        for (const child of children) {
+          if (child?.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
         }
         children = [];
       });
@@ -1538,8 +1554,14 @@ describe("an OAuth use under a wipe", () => {
       client_id: "operator-cid",
       client_secret: CLIENT_SECRET,
     };
-    const { secretId } = await ctx.engine.createOAuthSecret("gh", config);
-    await ctx.engine.completeOAuthFlow(secretId, ACCESS_TOKEN, REFRESH_TOKEN, Date.now() + 30_000);
+    const { secretId, flowMark } = await ctx.engine.createOAuthSecret("gh", config);
+    await ctx.engine.completeOAuthFlow(
+      secretId,
+      ACCESS_TOKEN,
+      REFRESH_TOKEN,
+      Date.now() + 30_000,
+      flowMark,
+    );
     await ctx.engine.setInjectionPolicy("secret://gh", {
       url_allowlist: ["https://api.example.com/*"],
     });

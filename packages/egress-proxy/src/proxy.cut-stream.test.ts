@@ -15,6 +15,7 @@ import {
 import type { EngineDouble } from "./__fixtures__/engine-double.js";
 import { PROXY_CLIENT_TIMEOUT_MS, UNDICI_TICK_MS, inTime } from "./__fixtures__/proxy-client.js";
 import {
+  UPSTREAM_TLS,
   holdResponse,
   startUpstream,
   trustFixtureCaByDefault,
@@ -149,7 +150,7 @@ describe("a brokered body the upstream cuts after its head", () => {
       UNDICI_TICK_MS * (Math.ceil(IDLE_LIMIT_MS / UNDICI_TICK_MS) - 1),
     );
     expect(double.leases[0]?.complete.mock.calls).toEqual([
-      [{ status: 200, error: "PROXY_UPSTREAM_FAILED", sanitized: false }],
+      [{ status: 200, error: "PROXY_UPSTREAM_FAILED", sanitized: false, tls: UPSTREAM_TLS }],
     ]);
     expect(reported.map(([err, status]) => [err.code, err.message, status])).toEqual([
       [
@@ -170,7 +171,7 @@ describe("a brokered body the upstream cuts after its head", () => {
     expect(reply.body).toBe(FIRST_CHUNK);
     expect(reply.complete).toBe(false);
     expect(double.leases[0]?.complete.mock.calls).toEqual([
-      [{ status: 200, error: "PROXY_UPSTREAM_FAILED", sanitized: false }],
+      [{ status: 200, error: "PROXY_UPSTREAM_FAILED", sanitized: false, tls: UPSTREAM_TLS }],
     ]);
     expect(reportedAs()).toEqual([[ErrorCode.PROXY_UPSTREAM_FAILED, 502]]);
     expect(named).toEqual([
@@ -205,7 +206,7 @@ describe("a brokered body the upstream cuts after its head", () => {
       expect(reply.body).toBe(`Bearer ${MARKER}\n`);
       expect(upstream.seen[0]?.headers.authorization).toBe(`Bearer ${value}`);
       expect(lease.complete.mock.calls).toEqual([
-        [{ status: 200, error: "PROXY_UPSTREAM_FAILED", sanitized: true }],
+        [{ status: 200, error: "PROXY_UPSTREAM_FAILED", sanitized: true, tls: UPSTREAM_TLS }],
       ]);
       expect(reportedAs()).toEqual([[ErrorCode.PROXY_UPSTREAM_FAILED, 502]]);
     },
@@ -258,7 +259,9 @@ describe("a body the upstream does not cut keeps today's outcome", () => {
     await proxy.close();
 
     expect(reply.body).toBe(FIRST_CHUNK);
-    expect(lease.complete.mock.calls).toEqual([[{ status: 200, sanitized: false }]]);
+    expect(lease.complete.mock.calls).toEqual([
+      [{ status: 200, sanitized: false, tls: UPSTREAM_TLS }],
+    ]);
     expect(reported).toEqual([]);
   });
 
@@ -276,7 +279,9 @@ describe("a body the upstream does not cut keeps today's outcome", () => {
 
     expect(reply.body).toBe(FIRST_CHUNK);
     expect(reply.complete).toBe(false);
-    expect(double.leases[0]?.complete.mock.calls).toEqual([[{ status: 200, sanitized: false }]]);
+    expect(double.leases[0]?.complete.mock.calls).toEqual([
+      [{ status: 200, sanitized: false, tls: UPSTREAM_TLS }],
+    ]);
     expect(reported).toEqual([]);
   });
 
@@ -306,7 +311,9 @@ describe("a body the upstream does not cut keeps today's outcome", () => {
       held.mockRestore();
     }
 
-    expect(lease.complete.mock.calls).toEqual([[{ status: 200, sanitized: false }]]);
+    expect(lease.complete.mock.calls).toEqual([
+      [{ status: 200, sanitized: false, tls: UPSTREAM_TLS }],
+    ]);
     expect(reported).toEqual([]);
   });
 });

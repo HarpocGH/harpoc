@@ -122,11 +122,22 @@ function quoteSshOptionValue(value: string): string {
   return `"${process.platform === "win32" ? value.replaceAll("\\", "/") : value}"`;
 }
 
-/** No configuration file, and strict host-key checking against the vault's pin and its empty global file alone. */
-function sshHostKeyArgs(knownHosts: Pick<KnownHostsFiles, "file" | "globalFile">): string[] {
+/** The one key exchange the policy's `pq_key_exchange` counts over ssh. */
+export const SSH_PQ_KEX = "mlkem768x25519-sha256";
+
+/**
+ * No configuration file, under `pqKeyExchange` the post-quantum key exchange alone, and strict
+ * host-key checking against the vault's pin and its empty global file alone.
+ */
+function sshHostKeyArgs(
+  knownHosts: Pick<KnownHostsFiles, "file" | "globalFile">,
+  pqKeyExchange: boolean,
+): string[] {
   return [
     "-F",
     "none",
+    // ssh takes an option's first value, so this one stands ahead of every other.
+    ...(pqKeyExchange ? ["-o", `KexAlgorithms=${SSH_PQ_KEX}`] : []),
     "-o",
     "StrictHostKeyChecking=yes",
     "-o",
@@ -152,10 +163,11 @@ function sshHostKeyArgs(knownHosts: Pick<KnownHostsFiles, "file" | "globalFile">
 export function sshHardeningArgs(
   knownHosts: Pick<KnownHostsFiles, "file" | "globalFile">,
   identityFile: string,
-  connectTimeoutSec = 15,
+  connectTimeoutSec: number,
+  pqKeyExchange: boolean,
 ): string[] {
   return [
-    ...sshHostKeyArgs(knownHosts),
+    ...sshHostKeyArgs(knownHosts, pqKeyExchange),
     "-o",
     "IdentitiesOnly=yes",
     "-i",
@@ -179,9 +191,10 @@ export function sshHardeningArgs(
 export function sshPasswordLoginArgs(
   knownHosts: Pick<KnownHostsFiles, "file" | "globalFile">,
   connectTimeoutSec: number,
+  pqKeyExchange: boolean,
 ): string[] {
   return [
-    ...sshHostKeyArgs(knownHosts),
+    ...sshHostKeyArgs(knownHosts, pqKeyExchange),
     "-o",
     "PreferredAuthentications=password",
     "-o",
@@ -237,9 +250,10 @@ export function sshSftpSubsystemArgs(
   knownHosts: Pick<KnownHostsFiles, "file" | "globalFile">,
   identityFile: string,
   connectTimeoutSec: number,
+  pqKeyExchange: boolean,
 ): string[] {
   return [
-    ...sshHardeningArgs(knownHosts, identityFile, connectTimeoutSec),
+    ...sshHardeningArgs(knownHosts, identityFile, connectTimeoutSec, pqKeyExchange),
     "-T",
     "-o",
     "LogLevel=ERROR",
@@ -311,6 +325,24 @@ export function isHostKeyFailure(text: string): boolean {
   return (
     /host key verification failed/i.test(text) || /host identification has changed/i.test(text)
   );
+}
+
+const KEX_NOT_AGREED =
+  /^Unable to negotiate with \S+ port \d+: no matching key exchange method found\. Their offer: /m;
+const KEX_NAME_UNKNOWN = new RegExp(
+  `^command-line line \\d+: Bad SSH2 KexAlgorithms '${SSH_PQ_KEX}'\\.`,
+  "m",
+);
+
+/**
+ * What ssh's own line on a standard error at its default log level says of the key exchange the
+ * vault asked for: the server agreed to none (`refused`), or the client does not know the name
+ * (`ssh-client`). A program on the far side can write either line, so the caller asks it only of a
+ * failed run whose agent no client has asked.
+ */
+export function kexRefusalOf(stderr: string): "refused" | "ssh-client" | undefined {
+  if (KEX_NOT_AGREED.test(stderr)) return "refused";
+  return KEX_NAME_UNKNOWN.test(stderr) ? "ssh-client" : undefined;
 }
 
 /**

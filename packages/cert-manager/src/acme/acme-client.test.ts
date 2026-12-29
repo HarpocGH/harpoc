@@ -1,12 +1,29 @@
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { beforeAll, describe, expect, it, vi } from "vitest";
-import { ErrorCode } from "@harpoc/shared";
+import { constants as http2Constants, createSecureServer } from "node:http2";
+import type { ServerHttp2Stream } from "node:http2";
+import { createServer as createHttpsServer } from "node:https";
+import { createServer as createTcpServer } from "node:net";
+import type { Server } from "node:net";
+import { join } from "node:path";
+import { getCACertificates, rootCertificates, setDefaultCACertificates } from "node:tls";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { vaultFetch } from "@harpoc/core";
+import { ErrorCode, VaultError } from "@harpoc/shared";
 import { generateCertKeyPair } from "../key-pair.js";
 import { jwkThumbprint, publicJwk } from "./jws.js";
 import { AcmeClient, AcmeProblemError } from "./acme-client.js";
 import type { AcmeAuthorization, AcmeClientOptions } from "./acme-client.js";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import {
+  expectAbsent,
+  expectVaultError,
+  listenOnLoopback,
+  longScalarKey,
+  pqPeerOptions,
+  startLateAlertServer,
+  startPqHttpsServer,
+} from "@harpoc/test-utils";
+import { deadPort } from "@harpoc/test-utils/dead-port";
 
 const delays = vi.hoisted(() => [] as number[]);
 vi.mock("node:timers/promises", async (importOriginal) => ({
@@ -588,6 +605,18 @@ describe("AcmeClient key authorization and account key algorithm", () => {
     expect(
       () => new AcmeClient({ directoryUrl: DIRECTORY_URL, accountKeyPem: "not a pem" }),
     ).toThrow(acmeFailed);
+  });
+
+  it("an account key whose scalar is longer than its curve makes no client, so no request", async () => {
+    const err = await expectVaultError(
+      () =>
+        new AcmeClient({
+          directoryUrl: DIRECTORY_URL,
+          accountKeyPem: longScalarKey(accountKeyPem),
+        }),
+      ErrorCode.CERT_ACME_FAILED,
+    );
+    expect(err.message).toBe("ACME operation failed: private key PEM is not parseable");
   });
 
   it("carries no algorithm table of its own — the alg comes from jws.ts (tripwire)", () => {
@@ -1360,5 +1389,143 @@ describe("AcmeClient Retry-After", () => {
   it("falls back to a one-second poll interval when the header is absent or unusable", async () => {
     expect(await delaysFor(null, 5_000)).toEqual([1000]);
     expect(await delaysFor("soon", 0)).toEqual([]);
+  });
+});
+
+describe("AcmeClient over the vault's own fetch", () => {
+  const CERTS = join(import.meta.dirname, "..", "..", "..", "core", "src", "__fixtures__", "certs");
+  const PAIR = {
+    cert: readFileSync(join(CERTS, "second-ca-cert.pem"), "utf8"),
+    key: readFileSync(join(CERTS, "second-ca-key.pem"), "utf8"),
+  };
+  const trusted = getCACertificates("default");
+  beforeAll(() => setDefaultCACertificates([...trusted, PAIR.cert]));
+  afterAll(() => setDefaultCACertificates(trusted));
+
+  const closers: (() => unknown)[] = [];
+  afterEach(async () => {
+    for (const close of closers.splice(0).reverse()) await close();
+  });
+
+  const listening = async (server: Server): Promise<number> => {
+    const { port, close } = await listenOnLoopback(server);
+    closers.push(close);
+    return port;
+  };
+
+  const originAt = (port: number): string => `https://127.0.0.1:${String(port)}`;
+  const accountAt = (port: number, fetchImpl?: typeof fetch): Promise<string> =>
+    new AcmeClient({
+      directoryUrl: `${originAt(port)}/directory`,
+      accountKeyPem,
+      fetchImpl,
+    }).ensureAccount("ops@example.com");
+
+  it("a refused negotiation leaves as PQ_KEY_EXCHANGE_REQUIRED, nothing agreed to and no request sent", async () => {
+    const server = await startPqHttpsServer("classical-tls13", PAIR);
+    closers.push(server.close);
+
+    const refusal = await expectVaultError(
+      () => accountAt(server.port, vaultFetch({ pqKeyExchange: true })),
+      ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+    );
+
+    expect(refusal.message).toBe(VaultError.pqKeyExchangeRequired("refused").message);
+    expect([server.agreed, server.requests]).toEqual([0, 0]);
+  });
+
+  it.each([
+    { what: "a dead port", start: deadPort },
+    {
+      what: "a reset in the handshake",
+      start: () =>
+        listening(createTcpServer((socket) => socket.once("data", () => socket.resetAndDestroy()))),
+    },
+    {
+      what: "a certificate no trusted CA signed",
+      start: () => {
+        setDefaultCACertificates([...rootCertificates]);
+        closers.push(() => setDefaultCACertificates([...trusted, PAIR.cert]));
+        return listening(createHttpsServer({ ...PAIR, ...pqPeerOptions("hybrid-only") }));
+      },
+    },
+    {
+      what: "an alert 40 after the agreed handshake",
+      start: async () => {
+        const { port, close } = await startLateAlertServer(PAIR);
+        closers.push(close);
+        return port;
+      },
+    },
+  ])("$what stays CERT_ACME_FAILED under the requirement", async ({ start }) => {
+    const port = await start();
+
+    const message = await messageOf(() => accountAt(port, vaultFetch({ pqKeyExchange: true })));
+
+    expect(message).toBe(`ACME operation failed: network request to ${originAt(port)} failed`);
+  });
+
+  it("without a fetchImpl the client calls no global fetch and is served", async () => {
+    const server = await startPqHttpsServer("classical-tls13", PAIR);
+    closers.push(server.close);
+    const globalFetch = vi.fn(globalThis.fetch);
+    vi.stubGlobal("fetch", globalFetch);
+    closers.push(() => vi.unstubAllGlobals());
+
+    const message = await messageOf(() => accountAt(server.port));
+
+    expect(message).toBe(
+      "ACME operation failed: directory response is missing the newNonce member",
+    );
+    expect(server.requests).toBe(1);
+    expect(globalFetch).toHaveBeenCalledTimes(0);
+  });
+
+  it("without a fetchImpl a redirect is refused and not followed", async () => {
+    const elsewhere = await startPqHttpsServer("classical-tls13", PAIR);
+    closers.push(elsewhere.close);
+    const port = await listening(
+      createHttpsServer(PAIR, (_req, res) => {
+        res.writeHead(302, { location: `${originAt(elsewhere.port)}/directory` });
+        res.end();
+      }),
+    );
+
+    const message = await messageOf(() => accountAt(port));
+
+    expect(message).toBe(
+      `ACME operation failed: ${originAt(port)} answered with redirect status 302, which is not followed`,
+    );
+    expect(elsewhere.agreed).toBe(0);
+  });
+
+  it("a redirect's body is cancelled unread, its HTTP/2 stream ended at the CA", async () => {
+    const ca = createSecureServer(PAIR);
+    const streamEnded = new Promise<number | undefined>((resolve) => {
+      ca.on("stream", (stream: ServerHttp2Stream) => {
+        stream.on("error", () => undefined);
+        stream.on("close", () => resolve(stream.rstCode));
+        stream.respond({ ":status": 302, location: "https://elsewhere.example/" });
+        stream.end(Buffer.alloc(5_000_000, "a"));
+      });
+    });
+    const port = await listening(ca);
+    const send = vaultFetch();
+    const answers: Response[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const answer = await send(input, init);
+      answers.push(answer);
+      return answer;
+    };
+
+    const message = await messageOf(() => accountAt(port, fetchImpl));
+
+    expect(message).toBe(
+      `ACME operation failed: ${originAt(port)} answered with redirect status 302, which is not followed`,
+    );
+    // Asked before the stream's end is awaited: the request's own deadline would end an uncancelled one too.
+    const left = await answers[0]?.body?.getReader().read();
+    expect(left?.done).toBe(true);
+    expect(await streamEnded).toBe(http2Constants.NGHTTP2_CANCEL);
   });
 });

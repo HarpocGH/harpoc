@@ -1,9 +1,21 @@
-import { createHash, createPrivateKey, generateKeyPairSync, verify } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  verify,
+} from "node:crypto";
+import type { KeyObject } from "node:crypto";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
 import { generateCertKeyPair } from "../key-pair.js";
 import { jwkThumbprint, jwsAlgOf, publicJwk, signJws } from "./jws.js";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import {
+  expectAbsent,
+  expectVaultError,
+  longScalarKey,
+  rsaKeyThatCannotSign,
+} from "@harpoc/test-utils";
 
 /*
  * RFC 7638 §3.1 verbatim: the example JWK (alg and kid included, both of which
@@ -17,6 +29,15 @@ const RFC7638_JWK = {
   kid: "2011-04-29",
 };
 const RFC7638_THUMBPRINT = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs";
+/** The private part that RFC 7517 Appendix A.2 publishes for that key. */
+const RFC7517_PRIVATE_PART = {
+  d: "X4cTteJY_gn4FYPsXB8rdXix5vwsg1FLN5E3EaG6RJoVH-HLLKD9M7dx5oo7GURknchnrRweUkC7hT5fJLM0WbFAKNLWY2vv7B6NqXSzUvxT0_YSfqijwp3RTzlBaCxWp4doFk5N2o8Gy_nHNKroADIkJ46pRUohsXywbReAdYaMwFs9tv8d_cPVY3i07a3t8MN6TNwm0dSawm9v47UiCl3Sk5ZiG7xojPLu4sbg1U2jx4IBTNBznbJSzFHK66jT8bgkuqsk0GjskDJk19Z4qwjwbsnn4j2WBii3RL-Us2lGVkY8fkFzme1z0HbIkfz0Y6mqnOYtqc0X4jfcKoAC8Q",
+  p: "83i-7IvMGXoMXCskv73TKr8637FiO7Z27zv8oj6pbWUQyLPQBQxtPVnwD20R-60eTDmD2ujnMt5PoqMrm8RfmNhVWDtjjMmCMjOpSXicFHj7XOuVIYQyqVWlWEh6dN36GVZYk93N8Bc9vY41xy8B9RzzOGVQzXvNEvn7O0nVbfs",
+  q: "3dfOR9cuYq-0S-mkFLzgItgMEfFzB2q3hWehMuG0oCuqnb3vobLyumqjVZQO1dIrdwgTnCdpYzBcOfW5r370AFXjiWft_NGEiovonizhKpo9VVS78TzFgxkIdrecRezsZ-1kYd_s1qDbxtkDEgfAITAG9LUnADun4vIcb6yelxk",
+  dp: "G4sPXkc6Ya9y8oJW9_ILj4xuppu0lzi_H7VTkS8xj5SdX3coE0oimYwxIi2emTAue0UOa5dpgFGyBJ4c8tQ2VF402XRugKDTP8akYhFo5tAA77Qe_NmtuYZc3C3m3I24G2GvR5sSDxUyAN2zq8Lfn9EUms6rY3Ob8YeiKkTiBj0",
+  dq: "s9lAH9fggBsoFR8Oac2R_E2gw282rT2kGOAhvIllETE1efrA6huUUvMfBcMpn8lqeW6vzznYY5SSQF7pMdC_agI3nG8Ibp1BUb0JUiraRNqUfLhcQb_d9GF4Dh7e74WbRsobRonujTYN1xCaP6TO61jvWrX-L18txXw494Q_cgk",
+  qi: "GyM_p6JrXySiz1toFgKbWV-JdI3jQ4ypu9rbMWx3rQJBfmt0FoYzgUIZEVFEcOqwemRN81zoDAaa-Bk0KWNGDjJHZDdDmFhW3AN7lI-puxk_mHZGJ11rxyR8O55XLSe3SPmRfKwZI6yU24ZxvQKFYItdldUKGzO6Ia6zTKhAVRU",
+};
 
 /*
  * RFC 9964 Appendix A.1: the ML-DSA-44 example's private seed, 32 zero octets,
@@ -155,6 +176,39 @@ describe("signJws", () => {
     expect(err.message).toContain("private key PEM is not parseable");
   });
 
+  it.each(["P-256", "P-384", "P-521"])(
+    "a key whose scalar is longer than its curve is refused as one that does not parse, by signJws and publicJwk: %s",
+    async (namedCurve) => {
+      const { privateKey } = generateKeyPairSync("ec", {
+        namedCurve,
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+        publicKeyEncoding: { type: "spki", format: "pem" },
+      });
+      const privateKeyPem = longScalarKey(privateKey);
+      for (const read of [
+        () => signJws({ payload: "", protectedHeader: {}, privateKeyPem }),
+        () => publicJwk(privateKeyPem),
+      ]) {
+        const err = await expectVaultError(read, ErrorCode.CERT_ACME_FAILED);
+        expect(err.message).toBe("ACME operation failed: private key PEM is not parseable");
+      }
+    },
+  );
+
+  it("a key that node reads and that cannot sign is refused in a fixed text, node's error dropped", async () => {
+    const err = await expectVaultError(
+      () =>
+        signJws({
+          payload: "",
+          protectedHeader: { alg: "RS256" },
+          privateKeyPem: rsaKeyThatCannotSign(),
+        }),
+      ErrorCode.CERT_ACME_FAILED,
+    );
+    expect(err.message).toBe("ACME operation failed: the private key cannot sign");
+    expect([err.cause, err.details]).toEqual([undefined, undefined]);
+  });
+
   it("refuses a protected header whose alg disagrees with the signing key", () => {
     const ec = generateCertKeyPair({ algorithm: "ec", namedCurve: "P-256" }).privateKeyPem;
     const rsa = generateCertKeyPair({ algorithm: "rsa" }).privateKeyPem;
@@ -226,18 +280,31 @@ describe("signJws", () => {
       privateKeyEncoding: { type: "pkcs8", format: "pem" },
       publicKeyEncoding: { type: "spki", format: "pem" },
     });
-    for (const privateKeyPem of [brainpool, unnamedCurveKey()]) {
-      const calls = [
-        () => publicJwk(privateKeyPem),
-        () => signJws({ payload: "", protectedHeader: {}, privateKeyPem }),
-      ];
-      for (const call of calls) {
-        const err = await expectVaultError(call, ErrorCode.CERT_ACME_FAILED);
-        expect(err.message).toBe("ACME operation failed: unsupported EC curve: it has no JWK name");
-        expect(err.cause).toBeUndefined();
-      }
+    await expectBothRefuse(brainpool, "unsupported EC curve: it has no JWK name");
+  });
+
+  it("refuses an EC key whose curve's parameters stand in full as one that does not parse, a named curve's or none's, as publicJwk does", async () => {
+    const { privateKey } = generateKeyPairSync("ec", {
+      namedCurve: "P-256",
+      paramEncoding: "explicit",
+    });
+    const own = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    for (const privateKeyPem of [own, unnamedCurveKey()]) {
+      await expectBothRefuse(privateKeyPem, "private key PEM is not parseable");
     }
   });
+
+  async function expectBothRefuse(privateKeyPem: string, reason: string): Promise<void> {
+    const calls = [
+      () => publicJwk(privateKeyPem),
+      () => signJws({ payload: "", protectedHeader: {}, privateKeyPem }),
+    ];
+    for (const call of calls) {
+      const err = await expectVaultError(call, ErrorCode.CERT_ACME_FAILED);
+      expect(err.message).toBe(`ACME operation failed: ${reason}`);
+      expect(err.cause).toBeUndefined();
+    }
+  }
 
   it("names the JOSE alg of each supported key and none for an unlisted one", () => {
     expect(jwsAlgOf({ kty: "EC", crv: "P-256" })).toBe("ES256");
@@ -353,6 +420,52 @@ describe("publicJwk", () => {
     const err = await expectVaultError(() => publicJwk(privateKey), ErrorCode.CERT_ACME_FAILED);
 
     expect(err.message).toBe("ACME operation failed: unsupported key type: other");
+  });
+});
+
+describe("an RSA key's public members", () => {
+  const pemOf = (key: KeyObject): string => key.export({ type: "pkcs8", format: "pem" }) as string;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each(
+    [1024, 2048, 3072, 4096].flatMap((modulusLength) =>
+      [3, 65537].map((publicExponent) => ({ modulusLength, publicExponent })),
+    ),
+  )(
+    "are those of node's own JWK: $modulusLength bits, exponent $publicExponent",
+    ({ modulusLength, publicExponent }) => {
+      const { privateKey } = generateKeyPairSync("rsa", { modulusLength, publicExponent });
+      const { e, kty, n } = createPublicKey(privateKey).export({ format: "jwk" });
+
+      expect(publicJwk(pemOf(privateKey))).toEqual({ e, kty, n });
+    },
+  );
+
+  it("are read with no JWK asked of node, by publicJwk and signJws", () => {
+    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const privateKeyPem = pemOf(privateKey);
+    const exports = [privateKey, publicKey].map((key) =>
+      vi.spyOn(Object.getPrototypeOf(key) as KeyObject, "export"),
+    );
+
+    publicJwk(privateKeyPem);
+    signJws({ payload: "", protectedHeader: { alg: "RS256" }, privateKeyPem });
+
+    const formats = exports.flatMap((spy) => spy.mock.calls.map(([options]) => options?.format));
+    expect(formats.length).toBeGreaterThan(0);
+    expect(formats.filter((format) => format === "jwk")).toEqual([]);
+  });
+
+  it("give the thumbprint of RFC 7638 §3.1 from the private key RFC 7517 publishes for it", () => {
+    const key = createPrivateKey({
+      key: { ...RFC7638_JWK, ...RFC7517_PRIVATE_PART },
+      format: "jwk",
+    });
+
+    expect(jwkThumbprint(publicJwk(pemOf(key)))).toBe(RFC7638_THUMBPRINT);
   });
 });
 

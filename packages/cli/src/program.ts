@@ -49,7 +49,7 @@ import { registerUnlockKeyRevokeCommand } from "./commands/unlock-key/revoke.js"
 import { registerUnlockKeyStatusCommand } from "./commands/unlock-key/status.js";
 import { registerServerCommand } from "./commands/server.js";
 
-/** The root: `--url` / `--token-file` are taken off a leading run before Commander parses (rest-mode.ts). */
+/** The root: `--url`, `--token-file` and `--pq-key-exchange` are taken off a leading run before Commander parses (rest-mode.ts). */
 class HarpocProgram extends Command {
   override parseOptions(argv: string[]): ParseOptionsResult {
     return super.parseOptions(extractRestModeOptions(this, argv));

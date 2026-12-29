@@ -743,6 +743,11 @@ export interface ImportCertificateOptions {
    * legal with `acmeIssued: true`; a manual import never carries one.
    */
   acmeAccountJson?: string;
+  /**
+   * `true` writes `pq_key_exchange` into the new secret's injection policy, where each renewal
+   * reads it — only legal with `acmeIssued: true`, since the vault asks no CA for any other.
+   */
+  pqKeyExchange?: boolean;
 }
 
 /** Status of an OAuth token (for health checks and UI). */

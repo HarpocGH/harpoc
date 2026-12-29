@@ -109,7 +109,7 @@ describe.runIf(process.platform === "win32" && SSH !== null)(
         seen = await spawnCaptured(
           SSH as string,
           [
-            ...sshHardeningArgs(knownHosts, identity.file, 10),
+            ...sshHardeningArgs(knownHosts, identity.file, 10, false),
             "-p",
             String(port),
             "-l",

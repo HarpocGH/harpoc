@@ -30,8 +30,14 @@ function ccConfig(overrides?: Partial<OAuthProviderConfig>): OAuthProviderConfig
 }
 
 async function activeCc(overrides?: Partial<OAuthProviderConfig>): Promise<string> {
-  const { secretId } = await ctx.engine.createOAuthSecret("svc", ccConfig(overrides));
-  await ctx.engine.completeOAuthFlow(secretId, "S3CRET-TOKEN-first", undefined, Date.now() - 1000);
+  const { secretId, flowMark } = await ctx.engine.createOAuthSecret("svc", ccConfig(overrides));
+  await ctx.engine.completeOAuthFlow(
+    secretId,
+    "S3CRET-TOKEN-first",
+    undefined,
+    Date.now() - 1000,
+    flowMark,
+  );
   return secretId;
 }
 
@@ -122,11 +128,17 @@ describe("refreshOAuthToken — a client_credentials secret re-exchanges its cli
   });
 
   it("control: an authorization_code row without a refresh token still answers no refresh token available", async () => {
-    const { secretId } = await ctx.engine.createOAuthSecret(
+    const { secretId, flowMark } = await ctx.engine.createOAuthSecret(
       "code",
       ccConfig({ grant_type: "authorization_code", auth_endpoint: "https://idp.example/auth" }),
     );
-    await ctx.engine.completeOAuthFlow(secretId, "S3CRET-TOKEN-first");
+    await ctx.engine.completeOAuthFlow(
+      secretId,
+      "S3CRET-TOKEN-first",
+      undefined,
+      undefined,
+      flowMark,
+    );
 
     const err = await expectVaultError(
       () => ctx.engine.refreshOAuthToken(secretId),

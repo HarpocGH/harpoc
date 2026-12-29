@@ -1,9 +1,12 @@
 import { randomInt } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
+import { connect as tlsConnect } from "node:tls";
+import type { SecureContextOptions } from "node:tls";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ConnectionConfig,
@@ -19,7 +22,9 @@ import type {
   WebsocketResult,
 } from "@harpoc/shared";
 import { AuditEventType, ErrorCode, VaultError } from "@harpoc/shared";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { expectAbsent, expectVaultError, pqPeerOptions } from "@harpoc/test-utils";
+import type { PqPeer } from "@harpoc/test-utils";
+import { deadPort } from "@harpoc/test-utils/dead-port";
 import { VaultEngine } from "./vault-engine.js";
 import type { ImapRunner, SmtpRunner } from "./vault-engine.js";
 import type { AuditLogger } from "./audit/audit-logger.js";
@@ -30,6 +35,8 @@ import { startFakeWsServer } from "./injection/__fixtures__/fake-ws-server.js";
 import type { FsIsolationMechanism } from "./injection/fs-isolation.js";
 import type { ImapClientLike, ImapExecution, ImapOAuth } from "./injection/imap-injector.js";
 import { ImapInjector } from "./injection/imap-injector.js";
+import { startFakeImap } from "./injection/mail/__fixtures__/fake-imap-server.js";
+import { startFakeSmtp } from "./injection/mail/__fixtures__/fake-smtp-server.js";
 import type { ImapConnectOptions } from "./injection/mail/imap-client.js";
 import type { SmtpSendOptions } from "./injection/mail/smtp-client.js";
 import type { NetworkIsolationMechanism } from "./injection/network-isolation.js";
@@ -49,6 +56,11 @@ vi.mock("./crypto/argon2.js", async (importOriginal) =>
 vi.mock("./injection/pinned-post.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./injection/pinned-post.js")>();
   return { ...actual, pinnedPost: vi.fn(actual.pinnedPost) };
+});
+
+vi.mock("node:tls", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:tls")>();
+  return { ...actual, connect: vi.fn(actual.connect) };
 });
 
 let tempDir: string;
@@ -595,13 +607,13 @@ describe("useSecret (smtp) — engine dispatch", () => {
 describe("useSecret (smtp) — OAuth arm", () => {
   it("resolves the access token and passes { accessToken, username } to the injector", async () => {
     await engine.initVault("password");
-    const { handle, secretId } = await engine.createOAuthSecret("mailbox", {
+    const { handle, secretId, flowMark } = await engine.createOAuthSecret("mailbox", {
       provider: "google",
       grant_type: "client_credentials",
       token_endpoint: "https://oauth.example.com/token",
       client_id: "cid",
     });
-    await engine.completeOAuthFlow(secretId, SMTP_ACCESS_TOKEN);
+    await engine.completeOAuthFlow(secretId, SMTP_ACCESS_TOKEN, undefined, undefined, flowMark);
     const calls = installSeams(engine, {});
 
     await engine.useSecret(handle, SMTP_ACTION);
@@ -1026,14 +1038,14 @@ describe("useSecret (imap) — an OAuth-type secret is refused (no XOAUTH2 accou
 
   beforeEach(async () => {
     await engine.initVault("password");
-    const { handle, secretId } = await engine.createOAuthSecret("mailbox", {
+    const { handle, secretId, flowMark } = await engine.createOAuthSecret("mailbox", {
       provider: "google",
       grant_type: "client_credentials",
       token_endpoint: "https://oauth.example.com/token",
       client_id: "cid",
     });
     oauthHandle = handle;
-    await engine.completeOAuthFlow(secretId, IMAP_ACCESS_TOKEN);
+    await engine.completeOAuthFlow(secretId, IMAP_ACCESS_TOKEN, undefined, undefined, flowMark);
   });
 
   it("refuses before the injector, so the access token never reaches the wire", async () => {
@@ -1071,14 +1083,14 @@ describe("useSecret (imap) — OAuth arm (XOAUTH2 via the action's account field
 
   beforeEach(async () => {
     await engine.initVault("password");
-    const { handle, secretId } = await engine.createOAuthSecret("mailbox", {
+    const { handle, secretId, flowMark } = await engine.createOAuthSecret("mailbox", {
       provider: "google",
       grant_type: "client_credentials",
       token_endpoint: "https://oauth.example.com/token",
       client_id: "cid",
     });
     oauthHandle = handle;
-    await engine.completeOAuthFlow(secretId, IMAP_ACCESS_TOKEN);
+    await engine.completeOAuthFlow(secretId, IMAP_ACCESS_TOKEN, undefined, undefined, flowMark);
   });
 
   it("resolves the access token and passes { accessToken, username } to the injector", async () => {
@@ -1162,7 +1174,7 @@ describe("useSecret (imap) — both refusals run before the credential is produc
     });
     try {
       await engine.initVault("password");
-      const { handle, secretId } = await engine.createOAuthSecret("mailbox", {
+      const { handle, secretId, flowMark } = await engine.createOAuthSecret("mailbox", {
         provider: "google",
         grant_type: "client_credentials",
         // Loopback, so the SSRF pre-flight skips DNS, and a client secret,
@@ -1175,7 +1187,13 @@ describe("useSecret (imap) — both refusals run before the credential is produc
       // Arm the auto-refresh: an access token expiring inside the 60 s window
       // with a refresh_token beside it is exactly the shape
       // `getOAuthAccessToken` POSTs to the token endpoint for.
-      await engine.completeOAuthFlow(secretId, IMAP_ACCESS_TOKEN, "rt-1", Date.now() + 30_000);
+      await engine.completeOAuthFlow(
+        secretId,
+        IMAP_ACCESS_TOKEN,
+        "rt-1",
+        Date.now() + 30_000,
+        flowMark,
+      );
       const calls = installSeams(engine, {});
 
       await expect(engine.useSecret(handle, IMAP_ACTION)).rejects.toMatchObject({
@@ -1211,6 +1229,201 @@ describe("useSecret (imap) — both refusals run before the credential is produc
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// SMTP and IMAP: what the client's TLS connection negotiated, on the use's row
+// ---------------------------------------------------------------------------
+
+const CERTS = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "certs");
+const certificate = (name: string): string => readFileSync(join(CERTS, name), "utf8");
+// It names 127.0.0.1, so the engine reaches the fakes through the SSRF floor with the identity proven.
+const LOOPBACK_PAIR = {
+  cert: certificate("second-ca-cert.pem"),
+  key: certificate("second-ca-key.pem"),
+};
+const HYBRID_FACTS = { tls_version: "TLSv1.3", tls_group: "X25519MLKEM768" };
+
+interface MailServer {
+  port: number;
+  agreed(): number;
+  close(): Promise<void>;
+}
+
+/** What a mail server does with the login that the row needs. */
+interface AtLogin {
+  auth?: "ok" | "fail";
+  atLogin?: () => void;
+}
+
+interface MailLeg {
+  leg: string;
+  code: ErrorCode;
+  start(tls: SecureContextOptions, script: AtLogin): Promise<MailServer>;
+  action(port: number): SmtpAction | ImapAction;
+  /** The row's detail beside `host`, `port` and what the row's own case adds. */
+  detail: Record<string, unknown>;
+}
+
+const smtpLeg = (security: SmtpAction["security"]): MailLeg => ({
+  leg: `smtp ${security}`,
+  code: ErrorCode.SMTP_DELIVERY_FAILED,
+  start: (tls, script) =>
+    startFakeSmtp(
+      {
+        starttls: security === "starttls",
+        implicitTls: security === "tls",
+        authMechanisms: ["PLAIN"],
+        ...script,
+      },
+      tls,
+    ),
+  action: (port) => ({ ...SMTP_ACTION, host: "127.0.0.1", port, security }),
+  detail: {
+    context: "smtp",
+    from: SMTP_ACTION.from,
+    recipients: SMTP_ACTION.to,
+    attachment_paths: [],
+    attachment_total_bytes: 0,
+  },
+});
+
+const MAIL_LEGS: MailLeg[] = [
+  smtpLeg("tls"),
+  smtpLeg("starttls"),
+  {
+    leg: "imap",
+    code: ErrorCode.IMAP_OPERATION_FAILED,
+    start: (tls, script) => startFakeImap(script, tls),
+    action: (port) => ({ ...IMAP_ACTION, host: "127.0.0.1", port }),
+    detail: { context: "imap", mailbox: "INBOX", operation: "search", uid_count: 0 },
+  },
+];
+
+describe.each(MAIL_LEGS)(
+  "useSecret ($leg) — the row names what the TLS connection negotiated",
+  ({ code, start, action, detail }) => {
+    const closers: (() => Promise<void>)[] = [];
+
+    beforeEach(async () => {
+      await initWithSecret("mail", "ops@example.com:mailpass");
+      vi.mocked(tlsConnect).mockClear();
+    });
+
+    afterEach(async () => {
+      for (const close of closers.splice(0)) await close();
+    });
+
+    async function peerAt(peer: PqPeer, script: AtLogin = {}): Promise<MailServer> {
+      const server = await start({ ...LOOPBACK_PAIR, ...pqPeerOptions(peer) }, script);
+      closers.push(server.close);
+      return server;
+    }
+
+    async function use(
+      port: number,
+      pqKeyExchange: boolean,
+      ca = LOOPBACK_PAIR.cert,
+    ): Promise<unknown> {
+      await engine.setInjectionPolicy("secret://mail", {
+        host_allowlist: [`127.0.0.1:${port}`],
+        pq_key_exchange: pqKeyExchange,
+      });
+      await engine.setConnectionConfig("secret://mail", { mail: { tls: { ca } } });
+      return engine.useSecret("secret://mail", action(port));
+    }
+
+    const expectOneRow = (success: boolean, port: number, fields: object): void => {
+      expect(useOutcomes(engine)).toStrictEqual([
+        { success, detail: { ...detail, host: "127.0.0.1", port, ...fields } },
+      ]);
+    };
+
+    it.each(["classical-tls13", "tls12"] as const)(
+      "%s: a use refused under the field leaves one failed row with the flag and no facts",
+      async (peer) => {
+        const server = await peerAt(peer);
+
+        const refusal = await expectVaultError(
+          () => use(server.port, true),
+          ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+        );
+
+        expect(refusal.message).toBe(VaultError.pqKeyExchangeRequired("refused").message);
+        expect(server.agreed()).toBe(0);
+        expectOneRow(false, server.port, {
+          error: "PQ_KEY_EXCHANGE_REQUIRED",
+          pq_key_exchange: true,
+        });
+      },
+    );
+
+    it("a use served under the field has the flag and the facts", async () => {
+      const { port } = await peerAt("hybrid-only");
+      await use(port, true);
+      expectOneRow(true, port, { ...HYBRID_FACTS, pq_key_exchange: true });
+    });
+
+    it.each([
+      ["tls12", { tls_version: "TLSv1.2", tls_group: "X25519" }],
+      ["classical-tls13", { tls_version: "TLSv1.3", tls_group: "X25519" }],
+      ["hybrid-only", HYBRID_FACTS],
+    ] as const)("without the field the row has the facts alone: %s", async (peer, facts) => {
+      const { port } = await peerAt(peer);
+      await use(port, false);
+      expectOneRow(true, port, facts);
+    });
+
+    it(`a failed login keeps ${code}, its row the flag and the facts`, async () => {
+      const { port } = await peerAt("hybrid-only", { auth: "fail" });
+      await expectVaultError(() => use(port, true), code);
+      expectOneRow(false, port, { error: code, ...HYBRID_FACTS, pq_key_exchange: true });
+    });
+
+    it(`a certificate the CA does not sign keeps ${code}, its row the flag alone`, async () => {
+      const server = await peerAt("hybrid-only");
+
+      await expectVaultError(() => use(server.port, true, certificate("rsa-cert.pem")), code);
+
+      expect(server.agreed()).toBe(1);
+      expectOneRow(false, server.port, { error: code, pq_key_exchange: true });
+    });
+
+    async function resettingPort(): Promise<number> {
+      const server = createServer((socket) => void socket.resetAndDestroy());
+      closers.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      return (server.address() as AddressInfo).port;
+    }
+
+    it.each([
+      ["a dead port", deadPort],
+      ["a server that resets the connection", resettingPort],
+    ])(`%s keeps ${code}, its row the flag alone`, async (_what, portOf) => {
+      const port = await portOf();
+      await expectVaultError(() => use(port, true), code);
+      expectOneRow(false, port, { error: code, pq_key_exchange: true });
+    });
+
+    // node's TLS server has no way to send an alert of its choice, so the client's socket is given its error.
+    it(`an alert 40 behind the agreed handshake keeps ${code}, its row the flag and the facts`, async () => {
+      const alert = Object.assign(
+        new Error("SSL routines:ssl3_read_bytes:ssl/tls alert handshake failure"),
+        { code: "ERR_SSL_SSL/TLS_ALERT_HANDSHAKE_FAILURE" },
+      );
+      const atLogin = vi.fn(() => {
+        const [dialled] = vi.mocked(tlsConnect).mock.results;
+        (dialled?.value as Socket).destroy(alert);
+      });
+      const { port } = await peerAt("hybrid-only", { atLogin });
+
+      await expectVaultError(() => use(port, true), code);
+
+      expect(atLogin).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(tlsConnect)).toHaveBeenCalledTimes(1);
+      expectOneRow(false, port, { error: code, ...HYBRID_FACTS, pq_key_exchange: true });
+    });
+  },
+);
 
 // ---------------------------------------------------------------------------
 // WebSocket

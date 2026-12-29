@@ -18,12 +18,14 @@ import {
   assertNativeWin32SshClient,
   buildSshEnv,
   isHostKeyFailure,
+  kexRefusalOf,
   sshHardeningArgs,
   sshTargetRefusal,
   startsWithDash,
   writeIdentityFile,
   writeKnownHosts,
 } from "./ssh-common.js";
+import { refuseClientWithoutKeyType, refuseClientWithoutPqKex } from "./ssh-common-version.js";
 
 /**
  * Executes a remote command over SSH with the private key served through an
@@ -33,6 +35,8 @@ import {
  *  - Host target allowlist — fail-safe deny (an empty allowlist blocks SSH).
  *  - Strict host-key verification against the pinned known_hosts (no TOFU).
  *  - Command allowlist: the ssh binary is pinned to a resolved absolute path.
+ *  - Under `pq_key_exchange` the post-quantum key exchange alone, asked of a client that lists it.
+ *  - A hybrid key is used only by a client that lists its type.
  *  - The private key is confined to the ephemeral agent; only signatures leave it.
  *  - Output capture, sanitization and a timeout, as in the process context.
  */
@@ -75,6 +79,7 @@ export class SshInjector {
     }
 
     const keyPem = textOf(secretValue);
+    const pqKeyExchange = policy.pq_key_exchange;
 
     // Resolve + allowlist the ssh binary (fail-safe deny, absolute-path pinned).
     let sshPath: string;
@@ -86,6 +91,7 @@ export class SshInjector {
         vaultText`ssh`,
       );
       assertNativeWin32SshClient(sshPath, [keyPem]);
+      if (pqKeyExchange) await refuseClientWithoutPqKex(sshPath, policy.env_allowlist);
     } catch (err) {
       if (err instanceof VaultError)
         this.audit(action, secretId, { error: err.code }, false, attribution);
@@ -115,6 +121,7 @@ export class SshInjector {
     let identity: import("./ssh-common.js").TempSshFile | null = null;
     try {
       try {
+        await refuseClientWithoutKeyType(sshPath, policy.env_allowlist, agent.keyType);
         identity = writeIdentityFile(agent.publicKeyOpenssh);
       } catch (err) {
         if (err instanceof VaultError)
@@ -122,7 +129,12 @@ export class SshInjector {
         throw err;
       }
       const args = [
-        ...sshHardeningArgs(kh, identity.file, Math.max(1, Math.ceil(timeoutMs / 1000))),
+        ...sshHardeningArgs(
+          kh,
+          identity.file,
+          Math.max(1, Math.ceil(timeoutMs / 1000)),
+          pqKeyExchange,
+        ),
         ...(isPortNumber(action.port) ? ["-p", String(action.port)] : []),
         "-l",
         action.user,
@@ -173,6 +185,25 @@ export class SshInjector {
           attribution,
         );
         throw VaultError.sshHostKeyMismatch(echoField(action, "host"));
+      }
+
+      const kexRefusal =
+        pqKeyExchange && r.exit_code === 255 && !r.timed_out && !agent.asked
+          ? kexRefusalOf(r.stderr)
+          : undefined;
+      if (kexRefusal !== undefined) {
+        this.audit(
+          action,
+          secretId,
+          {
+            error: ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+            network_isolation: networkIsolation,
+            fs_isolation: fsIsolation,
+          },
+          false,
+          attribution,
+        );
+        throw VaultError.pqKeyExchangeRequired(kexRefusal);
       }
 
       const error = r.spawn_failed

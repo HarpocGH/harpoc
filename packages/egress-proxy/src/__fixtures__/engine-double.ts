@@ -55,13 +55,14 @@ export interface RecordingLease extends ProxyLease {
   complete: Mock<(outcome: ProxyOutcome) => void>;
 }
 
-/** A lease whose `complete` records every call — the exactly-once pins read it, and the outcome it was completed with; `caPem: null` pins no CA; `keptHeaders` a frozen copy of the entries, only where they name any, as the engine's; `pathPrefix` the path placement's prefix it approved, only where given. */
+/** A lease whose `complete` records every call — the exactly-once pins read it, and the outcome it was completed with; `caPem: null` pins no CA; `keptHeaders` a frozen copy of the entries, only where they name any, as the engine's; `pathPrefix` the path placement's prefix it approved, only where given; `pqKeyExchange` only where true, as the engine's. */
 export function recordingLease(
   value: string = SECRET_VALUE,
   caPem: string | null = FIXTURE_CA_PEM,
   plainHttp = false,
   keptHeaders: readonly string[] = [],
   pathPrefix?: string,
+  pqKeyExchange = false,
 ): RecordingLease {
   return {
     value: new Uint8Array(Buffer.from(value)),
@@ -69,6 +70,7 @@ export function recordingLease(
     ...(plainHttp ? { plainHttp: true as const } : {}),
     ...(keptHeaders.length === 0 ? {} : { keptHeaders: Object.freeze([...keptHeaders]) }),
     ...(pathPrefix === undefined ? {} : { pathPrefix }),
+    ...(pqKeyExchange ? { pqKeyExchange: true as const } : {}),
     complete: vi.fn<(outcome: ProxyOutcome) => void>(),
   };
 }

@@ -58,6 +58,7 @@ function optsFor(srv: FakeSmtp, overrides: Partial<SmtpSendOptions> = {}): SmtpS
     message: MESSAGE,
     timeoutMs: 5_000,
     tls: { ca: getFixtureCaPem() },
+    pqKeyExchange: false,
     ...overrides,
   };
 }

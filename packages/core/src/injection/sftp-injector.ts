@@ -1,3 +1,4 @@
+import { dirname } from "node:path";
 import type {
   ConnectionConfig,
   InjectionPolicy,
@@ -14,7 +15,12 @@ import {
   vaultText,
 } from "@harpoc/shared";
 import { textOf } from "../crypto/plaintext.js";
-import { controlledPathDirs, matchesHostAllowlist, resolveAndMatchCommand } from "./allowlist.js";
+import {
+  controlledPathDirs,
+  matchesHostAllowlist,
+  resolveAndMatchCommand,
+  resolveExecutable,
+} from "./allowlist.js";
 import type { FsIsolationMechanism } from "./fs-isolation.js";
 import { isPortNumber } from "./host-port.js";
 import type { DaemonPaths } from "./local-path.js";
@@ -27,6 +33,7 @@ import {
   assertNativeWin32SshClient,
   buildSshEnv,
   isHostKeyFailure,
+  kexRefusalOf,
   sshHardeningArgs,
   sshTargetRefusal,
   startsWithDash,
@@ -35,6 +42,7 @@ import {
   writeTempSshFile,
 } from "./ssh-common.js";
 import type { TempSshFile } from "./ssh-common.js";
+import { refuseClientWithoutKeyType, refuseClientWithoutPqKex } from "./ssh-common-version.js";
 import type { TreeKillMechanism } from "./win32-job-wrapper.js";
 
 /**
@@ -229,13 +237,14 @@ function buildBatchCommand(action: SftpAction, resolvedLocal: string | null): st
 
 /** Maps a settled spawn result to the process-shaped `SftpResult`, or throws
  * for the outcomes the vault treats as a hard failure rather than a return
- * value: a pinned host-key mismatch, a connect failure (including OpenSSH's
+ * value: a pinned host-key mismatch, a key exchange refused where the policy requires the
+ * post-quantum one and the agent was not asked (`kexOpen`), a connect failure (including OpenSSH's
  * generic exit 255 for connection/auth/protocol failure), or (unlike a
  * remote shell command's arbitrary exit status) any other non-zero exit from
  * the sftp client itself — sftp's batch mode aborts and reports failure on
  * the first failed scripted command, so a non-zero exit is always the
  * vault's own signal that the operation did not complete. */
-function toSftpResult(r: SpawnCapturedResult, host: TextPart): SftpResult {
+function toSftpResult(r: SpawnCapturedResult, host: TextPart, kexOpen: boolean): SftpResult {
   if (isHostKeyFailure(r.stderr)) {
     throw VaultError.sshHostKeyMismatch(host);
   }
@@ -260,6 +269,8 @@ function toSftpResult(r: SpawnCapturedResult, host: TextPart): SftpResult {
   // 255), and a timeout is the vault's own kill, never a peer connect
   // failure — the same order the ssh injector classifies in.
   if (r.exit_code === 255) {
+    const kexRefusal = kexOpen ? kexRefusalOf(r.stderr) : undefined;
+    if (kexRefusal !== undefined) throw VaultError.pqKeyExchangeRequired(kexRefusal);
     throw VaultError.sshConnectFailed(host);
   }
   if (r.exit_code !== 0) {
@@ -326,6 +337,13 @@ export async function executeSftpAction(
     vaultText`sftp`,
   );
   assertNativeWin32SshClient(sftpPath, [keyPem]);
+  // Asked in place of the ssh that sftp starts, whose path is compiled into sftp and can be another.
+  const sshPath = resolveExecutable("ssh", [dirname(sftpPath)]);
+  const pqKeyExchange = policy.pq_key_exchange;
+  // Where none stands beside it, the client that sftp starts refuses an exchange it does not know.
+  if (pqKeyExchange && sshPath !== null) {
+    await refuseClientWithoutPqKex(sshPath, policy.env_allowlist);
+  }
 
   const resolvedLocal =
     action.operation === "upload" || action.operation === "download"
@@ -359,11 +377,17 @@ export async function executeSftpAction(
   let identity: TempSshFile | null = null;
   let batch: TempSshFile | null = null;
   try {
+    await refuseClientWithoutKeyType(sshPath, policy.env_allowlist, agent.keyType);
     identity = writeIdentityFile(agent.publicKeyOpenssh);
     batch = writeBatchFile(batchCommand);
 
     const args = [
-      ...sshHardeningArgs(kh, identity.file, Math.max(1, Math.ceil(timeoutMs / 1000))),
+      ...sshHardeningArgs(
+        kh,
+        identity.file,
+        Math.max(1, Math.ceil(timeoutMs / 1000)),
+        pqKeyExchange,
+      ),
       ...(isPortNumber(action.port) ? ["-P", String(action.port)] : []),
       "-oBatchMode=yes",
       "-b",
@@ -385,7 +409,7 @@ export async function executeSftpAction(
     });
 
     return {
-      result: toSftpResult(r, echoField(action, "host")),
+      result: toSftpResult(r, echoField(action, "host"), pqKeyExchange && !agent.asked),
       sanitized: r.redacted,
       ...(r.descendant_sweep ? { descendantSweep: r.descendant_sweep } : {}),
       ...(r.tree_kill ? { treeKill: r.tree_kill } : {}),

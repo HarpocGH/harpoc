@@ -250,11 +250,13 @@ async function storePassword(
   await engine.setInjectionPolicy(HANDLE, policy);
 }
 
-/** Replaces the engine's bootstrap seam: the two refusals pass, `run` answers `DONE` unless overridden. */
+/** Replaces the engine's bootstrap seam: the refusals pass, `run` answers `DONE` unless overridden. */
 function installSeam(overrides: Partial<SshBootstrapSeam> = {}): void {
   internals<{ sshBootstrap: SshBootstrapSeam }>(engine).sshBootstrap = {
     refuseVaultHost: () => undefined,
     refuseOldClient: () => Promise.resolve(),
+    refuseClassicalClient: () => Promise.resolve(),
+    refuseClientWithoutKeyType: () => Promise.resolve(),
     run: () => Promise.resolve(DONE),
     ...overrides,
   };

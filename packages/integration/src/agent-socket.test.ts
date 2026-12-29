@@ -64,7 +64,14 @@ interface StatusReport {
     consumer: string;
     socketPath: string;
     listening: boolean;
-    identities: Array<{ keyType: string; fingerprint: string; comment: string; publicKey: string }>;
+    identities: Array<{
+      keyType: string;
+      keyAlgorithm: string | null;
+      keyClass: string | null;
+      fingerprint: string;
+      comment: string;
+      publicKey: string;
+    }>;
   }>;
 }
 
@@ -195,7 +202,7 @@ describe.skipIf(process.platform === "win32")(
       }
     }, 60_000);
 
-    it("ssh-agent status lists the granted consumer's one identity by fingerprint and handle, and none for the other — with no vault to open", async () => {
+    it("ssh-agent status lists the granted consumer's one identity by fingerprint and handle, with its key's algorithm and class, and none for the other — with no vault to open", async () => {
       const run = await runCli(["ssh-agent", "status", "--runtime-dir", runtimeDir, "--json"], {
         vaultDir: join(root, "no-vault-here"),
       });
@@ -208,6 +215,8 @@ describe.skipIf(process.platform === "win32")(
       expect(byName[GRANTED]?.identities).toEqual([
         {
           keyType: "ssh-ed25519",
+          keyAlgorithm: "Ed25519",
+          keyClass: "flagged",
           fingerprint: sshFingerprint(keyBlob),
           comment: HANDLE,
           publicKey: `ssh-ed25519 ${keyBlob.toString("base64")} ${HANDLE}`,

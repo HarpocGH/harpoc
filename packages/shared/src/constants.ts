@@ -53,6 +53,15 @@ export const MAX_UNCONSTRAINED_CA_DAYS = 30;
 export const PQ_TLS_GROUPS = "X25519MLKEM768:SecP384r1MLKEM1024:SecP256r1MLKEM768";
 export const PQ_TLS_MIN_VERSION = "TLSv1.3";
 
+const PQ_TLS_GROUP_NAMES: ReadonlySet<unknown> = new Set(PQ_TLS_GROUPS.split(":"));
+
+export function isPqTlsGroup(name: unknown): boolean {
+  return PQ_TLS_GROUP_NAMES.has(name);
+}
+
+/** A group's name is recorded, and shown to a model, only as a plain word. */
+export const TLS_GROUP_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
 // -- AAD (Additional Authenticated Data) strings -----------------------------
 
 export const AAD_VAULT_KEK = "vault-kek";
@@ -314,7 +323,7 @@ export const MAX_DOCKER_TIMEOUT_MS = 1_800_000; // 30 minutes
  * (docker, 30 min) plus a minute for the route's own work.
  */
 export const REST_USE_CLIENT_TIMEOUT_MS = MAX_DOCKER_TIMEOUT_MS + 60_000;
-export const REST_CONNECT_TIMEOUT_MS = 10_000; // a use's connect bound over REST — undici's default, the bound fetch gives every other request
+export const REST_CONNECT_TIMEOUT_MS = 10_000; // the SDK client's connect bound over REST, undici's default
 export const DEFAULT_DOCKER_TIMEOUT_MS = 300_000;
 export const DEFAULT_SMTP_TLS_PORT = 465;
 export const DEFAULT_SMTP_STARTTLS_PORT = 587;

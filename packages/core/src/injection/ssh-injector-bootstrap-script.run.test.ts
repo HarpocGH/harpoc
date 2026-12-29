@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -14,9 +15,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   type BootstrapStandIns,
   drawKeyLine,
+  KEY_TYPES_OF_10_6P2,
+  KEY_TYPES_WITHOUT_HYBRID,
   makeBootstrapStandIns,
   runBootstrapScript,
 } from "./__fixtures__/bootstrap-standins.js";
+import { KEY_HYBRID, SSH_PUBLIC_KEY_VECTORS } from "./__fixtures__/ssh-public-keys.js";
 import {
   type BootstrapStatus,
   bootstrapStdin,
@@ -27,6 +31,58 @@ const PREFIX = "harpoc-bootstrap-v1";
 const FRAMELESS = `\n${PREFIX} - not_attempted not_attempted\n`;
 const RULE = "#1000 ALL=(ALL:ALL) NOPASSWD: ALL\n";
 const OTHER_KEY = "ssh-rsa AAAAB3OTHER other@host";
+const HYBRID = "ssh-mldsa44-ed25519";
+const VERSION_ASKED = "ssh -V stdin=0";
+const ASKED = [VERSION_ASKED, "ssh -Q key stdin=0"];
+const UNSUPPORTED: BootstrapStatus = { dropIn: "not_attempted", key: "unsupported" };
+
+interface HostClient {
+  keys: readonly string[];
+  exit?: number;
+  version?: string;
+  /** What of it the script starts. */
+  started?: readonly string[];
+}
+
+const CLIENTS_WITHOUT_THE_TYPE: readonly (readonly [string, HostClient])[] = [
+  ["lists the types of an older release", { keys: KEY_TYPES_WITHOUT_HYBRID }],
+  [
+    "lists of the type the certificate's name alone",
+    { keys: [...KEY_TYPES_WITHOUT_HYBRID, `${HYBRID}-cert`] },
+  ],
+  [
+    "lists of the type the experimental names of 10.4 and 10.5 alone",
+    {
+      keys: [
+        ...KEY_TYPES_WITHOUT_HYBRID,
+        `${HYBRID}@openssh.com`,
+        `${HYBRID}-cert-v01@openssh.com`,
+      ],
+    },
+  ],
+  ["fails", { keys: [], exit: 255 }],
+  [
+    "exits 127 without a word, as where the host has no ssh",
+    { keys: [], exit: 127, version: "", started: [VERSION_ASKED] },
+  ],
+  ["answers an empty list", { keys: [] }],
+  ["prints the type and then fails", { keys: KEY_TYPES_OF_10_6P2, exit: 255 }],
+  [
+    "names another make as its version",
+    { keys: KEY_TYPES_OF_10_6P2, version: "Dropbear v2025.88", started: [VERSION_ASKED] },
+  ],
+  [
+    "names OpenSSH behind another make",
+    {
+      keys: KEY_TYPES_OF_10_6P2,
+      version: "Another_1.0, as OpenSSH_10.6p2",
+      started: [VERSION_ASKED],
+    },
+  ],
+];
+
+// The rows under bash need one here: Debian, Ubuntu and macOS have it.
+const BASH = "/bin/bash";
 
 function drawFrame(): string {
   return randomBytes(18).toString("base64url");
@@ -69,13 +125,40 @@ describe.skipIf(process.platform === "win32")(
       writeFileSync(keysFile(), text, { mode: 0o600 });
     };
 
+    /** bash under the name `sh`, as a host has it whose `/bin/sh` it is. */
+    const bashAsSh = (): string => {
+      const sh = join(s.dir, "sh");
+      symlinkSync(BASH, sh);
+      return sh;
+    };
+    /** The command on a `PATH` of the two programs a key's step starts and nothing else. */
+    const commandWithoutSsh = (): string => {
+      const tools = join(s.dir, "tools");
+      mkdirSync(tools);
+      for (const tool of ["mkdir", "chmod"]) {
+        symlinkSync(
+          [`/usr/bin/${tool}`, `/bin/${tool}`].find((path) => existsSync(path)) as string,
+          join(tools, tool),
+        );
+      }
+      return s.command
+        .split(`PATH=${s.dir}/bin:/usr/sbin:/usr/bin:/sbin:/bin;`)
+        .join(`PATH=${tools};`);
+    };
+
     async function run(
       input: Buffer,
-      options: { startup?: string; home?: string; frame?: string; secret?: string } = {},
+      options: {
+        startup?: string;
+        home?: string;
+        frame?: string;
+        secret?: string;
+        command?: string;
+      } = {},
     ): Promise<Ran> {
       const before = s.log().length;
       const result = await runBootstrapScript(
-        s.command,
+        options.command ?? s.command,
         options.home ?? s.home,
         input,
         options.startup,
@@ -391,6 +474,160 @@ describe.skipIf(process.platform === "win32")(
       s.set("sudo.password", password);
       const r = await run(withFlag(password), { secret: password });
       expect(r.status).toEqual({ dropIn: "written", key: "installed" });
+    });
+
+    it("a hybrid key is installed where the host's ssh lists its type", async () => {
+      const r = await run(bootstrapStdin(frame, KEY_HYBRID));
+      expect(r.status).toEqual({ dropIn: "not_asked", key: "installed" });
+      expect(readFileSync(keysFile(), "utf8")).toBe(`${KEY_HYBRID}\n`);
+      expect(r.log).toEqual(ASKED);
+    });
+
+    it("with the flag the host is asked for a hybrid key's type before the sudoers step", async () => {
+      const r = await run(bootstrapStdin(frame, KEY_HYBRID, Buffer.from(s.password)));
+      expect(r.status).toEqual({ dropIn: "written", key: "installed" });
+      expect(readFileSync(keysFile(), "utf8")).toBe(`${KEY_HYBRID}\n`);
+      expect(r.log).toEqual([
+        ...ASKED,
+        "id -u stdin=0",
+        `sudo read=${String(s.password.length)}`,
+        `visudo -c -f ${s.dir}/sudoers.d/harpoc-1000.tmp stdin=0`,
+        `visudo -c -f ${s.dir}/sudoers stdin=0`,
+      ]);
+    });
+
+    it.each(
+      CLIENTS_WITHOUT_THE_TYPE.flatMap(([label, client]) => [
+        [label, "without the flag", client] as const,
+        [label, "with the flag", client] as const,
+      ]),
+    )(
+      "a hybrid key on a host whose ssh %s, %s: nothing is installed and no sudo is started",
+      async (_label, flag, { keys, exit, version, started = ASKED }) => {
+        s.hostKeyTypes(keys, exit, version);
+        const password = flag === "with the flag" ? Buffer.from(s.password) : undefined;
+        const r = await run(bootstrapStdin(frame, KEY_HYBRID, password));
+        expect(r.stdout).toBe(`\n${PREFIX} ${frame} not_attempted unsupported\n`);
+        expect(r.status).toEqual(UNSUPPORTED);
+        expect(existsSync(keysFile())).toBe(false);
+        expect(existsSync(sshDir())).toBe(false);
+        expect(readdirSync(s.sudoersDir)).toEqual([]);
+        expect(r.log).toEqual(started);
+      },
+    );
+
+    it.each(["*", "ssh-mldsa44-ed2551?", "[s]sh-mldsa44-ed25519"])(
+      "a list's word is no path name: %s, beside a file of the type's name in the login directory",
+      async (word) => {
+        writeFileSync(join(s.home, HYBRID), "");
+        s.hostKeyTypes([...KEY_TYPES_WITHOUT_HYBRID, word]);
+        const r = await run(bootstrapStdin(frame, KEY_HYBRID, Buffer.from(s.password)), {
+          startup: `cd ${s.home}; `,
+        });
+        expect(r.stdout).toBe(`\n${PREFIX} ${frame} not_attempted unsupported\n`);
+        expect(existsSync(sshDir())).toBe(false);
+        expect(readdirSync(s.sudoersDir)).toEqual([]);
+        expect(r.log).toEqual(ASKED);
+      },
+    );
+
+    it.skipIf(!existsSync(BASH))(
+      "a function named ssh is not the host's client, under bash as /bin/sh (skipped where no /bin/bash stands)",
+      async () => {
+        const launcher = join(s.dir, "with-function");
+        writeFileSync(
+          launcher,
+          [
+            `#!${BASH}`,
+            `ssh() { echo "function $*" >>"${s.dir}/log"; case $1 in -V) echo OpenSSH_10.6p2 ;; *) echo ${HYBRID} ;; esac; }`,
+            "export -f ssh",
+            `exec ${bashAsSh()} "$@"`,
+            "",
+          ].join("\n"),
+          { mode: 0o755 },
+        );
+        chmodSync(launcher, 0o755);
+        const command = s.command.replace("/bin/sh -c ", `${launcher} -c `);
+        const r = await run(bootstrapStdin(frame, KEY_HYBRID, Buffer.from(s.password)), {
+          command,
+        });
+        expect(r.stdout).toBe(`\n${PREFIX} ${frame} not_attempted unsupported\n`);
+        expect(existsSync(sshDir())).toBe(false);
+        expect(readdirSync(s.sudoersDir)).toEqual([]);
+        expect(r.log).toEqual([]);
+      },
+    );
+
+    it("no file named ssh on the script's PATH: a hybrid key is refused, an Ed25519 key installed", async () => {
+      const command = commandWithoutSsh();
+      const r = await run(bootstrapStdin(frame, KEY_HYBRID), { command });
+      expect(r.stdout).toBe(`\n${PREFIX} ${frame} not_attempted unsupported\n`);
+      expect(existsSync(sshDir())).toBe(false);
+      const other = await run(bootstrapStdin(frame, key), { command });
+      expect(other.status).toEqual({ dropIn: "not_asked", key: "installed" });
+      expect(readFileSync(keysFile(), "utf8")).toBe(`${key}\n`);
+    });
+
+    describe("under bash as /bin/sh with errexit forced by an exported SHELLOPTS (skipped where no /bin/bash stands)", () => {
+      const forced = (command: string): string =>
+        command.replace("/bin/sh -c ", `/usr/bin/env SHELLOPTS=errexit ${bashAsSh()} -c `);
+
+      it.skipIf(!existsSync(BASH)).each(["without the flag", "with the flag"])(
+        "no file named ssh on the script's PATH, %s: the status line, nothing installed, nothing started",
+        async (flag) => {
+          const password = flag === "with the flag" ? Buffer.from(s.password) : undefined;
+          const r = await run(bootstrapStdin(frame, KEY_HYBRID, password), {
+            command: forced(commandWithoutSsh()),
+          });
+          expect(r.stdout).toBe(`\n${PREFIX} ${frame} not_attempted unsupported\n`);
+          expect(existsSync(sshDir())).toBe(false);
+          expect(readdirSync(s.sudoersDir)).toEqual([]);
+          expect(r.log).toEqual([]);
+        },
+      );
+
+      it.skipIf(!existsSync(BASH)).each(CLIENTS_WITHOUT_THE_TYPE)(
+        "an ssh that %s: the status line",
+        async (_label, client) => {
+          s.hostKeyTypes(client.keys, client.exit, client.version);
+          const r = await run(bootstrapStdin(frame, KEY_HYBRID), { command: forced(s.command) });
+          expect(r.stdout).toBe(`\n${PREFIX} ${frame} not_attempted unsupported\n`);
+          expect(existsSync(sshDir())).toBe(false);
+          expect(r.log).toEqual(client.started ?? ASKED);
+        },
+      );
+    });
+
+    it("a hybrid key that authorized_keys holds already is not reported present by a host whose ssh does not list its type", async () => {
+      keysBefore(`${KEY_HYBRID}\n`);
+      s.hostKeyTypes(KEY_TYPES_WITHOUT_HYBRID);
+      const r = await run(bootstrapStdin(frame, KEY_HYBRID));
+      expect(r.status).toEqual(UNSUPPORTED);
+      expect(readFileSync(keysFile(), "utf8")).toBe(`${KEY_HYBRID}\n`);
+    });
+
+    it.each([
+      ["a comment", `${KEY_HYBRID} me@host`],
+      ["the certificate's type", KEY_HYBRID.replace(HYBRID, `${HYBRID}-cert`)],
+      ["the experimental type", KEY_HYBRID.replace(HYBRID, `${HYBRID}@openssh.com`)],
+    ])("a hybrid key line the script does not accept starts no ssh: %s", async (_label, line) => {
+      s.hostKeyTypes([...KEY_TYPES_OF_10_6P2, `${HYBRID}@openssh.com`]);
+      const r = await run(bootstrapStdin(frame, line, Buffer.from(s.password)));
+      expect(r.status).toEqual({ dropIn: "not_attempted", key: "not_attempted" });
+      expect(existsSync(sshDir())).toBe(false);
+      expect(r.log).toEqual([]);
+    });
+
+    it.each(
+      SSH_PUBLIC_KEY_VECTORS.filter(({ type }) => type !== HYBRID).map(
+        ({ type, line }) => [type, line] as const,
+      ),
+    )("a key of any other type never starts ssh -Q: %s", async (_type, line) => {
+      s.hostKeyTypes([], 127);
+      const r = await run(bootstrapStdin(frame, line));
+      expect(r.status).toEqual({ dropIn: "not_asked", key: "installed" });
+      expect(readFileSync(keysFile(), "utf8")).toBe(`${line}\n`);
+      expect(r.log).toEqual([]);
     });
 
     it("the script uses its own PATH", async () => {

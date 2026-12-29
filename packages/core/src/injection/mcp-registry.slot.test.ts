@@ -135,6 +135,30 @@ describe("McpConnectionRegistry — a connect publishes only while its slot is i
     expect(rows[0]?.detail).toMatchObject({ server: "slot-mcp", reason: "secret_revoked" });
   });
 
+  it("a terminateStdio whose child another terminate ends first leaves the successor in its slot alone", async () => {
+    const { logger, rows } = recordingLogger();
+    const registry = new McpConnectionRegistry(logger);
+    const closeFirst = vi.fn().mockResolvedValue(undefined);
+    await registry.acquire("s1", () => Promise.resolve(fakeEntry("slot-mcp", "s1", closeFirst)));
+
+    const ending = registry.terminateStdio("s1", "pq_key_exchange_enabled");
+    const terminated = registry.terminate("s1", "config_changed");
+    const closeSecond = vi.fn().mockResolvedValue(undefined);
+    const second = await registry.acquire("s1", () =>
+      Promise.resolve<McpConnectionEntry>({
+        ...fakeEntry("slot-mcp", "s1", closeSecond),
+        transportKind: "http",
+      }),
+    );
+    await ending;
+    await terminated;
+
+    expect(registry.get("s1")).toBe(second);
+    expect(closeFirst).toHaveBeenCalledTimes(1);
+    expect(closeSecond).toHaveBeenCalledTimes(0);
+    expect(rows.map((row) => row.detail?.["reason"])).toEqual(["config_changed"]);
+  });
+
   it("a terminate whose audit write throws still closes the child, frees the slot and surfaces the error", async () => {
     let seenAtWrite: McpConnectionEntry | undefined;
     const logger = {

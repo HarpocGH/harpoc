@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
-import { expectVaultError } from "@harpoc/test-utils";
+import { atInfinity, expectVaultError, overPublicKey } from "@harpoc/test-utils";
 
 import { assertRequestOfKey, requestPublicKey } from "./request-key.js";
 
@@ -96,6 +96,18 @@ describe("assertRequestOfKey", () => {
       ErrorCode.CERT_PRIVATE_KEY_MISMATCH,
     );
     expect(err.message).toBe("Private key does not match certificate request");
+  });
+
+  it("refuses a request whose key names the point at infinity as one that does not parse", async () => {
+    const own = createPublicKey(fx("p384-key.pem")).export({ type: "spki", format: "der" });
+    const request = overPublicKey(fx("p384-request.pem"), atInfinity(own));
+    expect(requestPublicKey(request)).toBeUndefined();
+
+    const err = await expectVaultError(
+      () => assertRequestOfKey(request, createPrivateKey(fx("p384-key.pem"))),
+      ErrorCode.CERT_INVALID,
+    );
+    expect(err.message).toBe("Certificate invalid: certificate request PEM is not parseable");
   });
 
   it("refuses a text that is no request", async () => {

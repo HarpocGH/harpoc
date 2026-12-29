@@ -147,7 +147,7 @@ describe("at-rest opacity (thesis: encrypted at rest)", () => {
 
     try {
       await engine.initVault("at-rest-oauth-password");
-      const { secretId } = await engine.createOAuthSecret("oauth-sentinel", {
+      const { secretId, flowMark } = await engine.createOAuthSecret("oauth-sentinel", {
         provider: "github",
         grant_type: "authorization_code",
         token_endpoint: `http://127.0.0.1:${port}`,
@@ -157,7 +157,13 @@ describe("at-rest opacity (thesis: encrypted at rest)", () => {
         scopes: ["repo"],
       });
 
-      await engine.completeOAuthFlow(secretId, ACCESS_TOKEN, REFRESH_TOKEN, Date.now() - 1_000);
+      await engine.completeOAuthFlow(
+        secretId,
+        ACCESS_TOKEN,
+        REFRESH_TOKEN,
+        Date.now() - 1_000,
+        flowMark,
+      );
       // Expired above, so this exercises the refresh + re-store path.
       await engine.refreshOAuthToken(secretId);
       await engine.getOAuthTokenStatus(secretId);

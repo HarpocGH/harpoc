@@ -14,6 +14,12 @@ export const SSHD_BOOTSTRAP = {
   "sudo-rs": { service: "sshd-bootstrap-sudo-rs", host: "127.0.0.1", port: 55123 },
 } as const satisfies Record<string, { service: FleetService; host: string; port: number }>;
 
+// Core's fixture pair of OpenSSH 10.6p2: an older `ssh-keygen` generates none, and its private half is not needed.
+const HYBRID_PUBLIC_KEY = new URL(
+  "../../../core/src/injection/__fixtures__/ssh/mldsa44_ed25519_openssh.pub",
+  import.meta.url,
+);
+
 export type BootstrapService = (typeof SSHD_BOOTSTRAP)[keyof typeof SSHD_BOOTSTRAP]["service"];
 
 export interface HostState {
@@ -64,6 +70,10 @@ export function agentPublicKey(dir: string = BOOTSTRAP_OUT): string {
   return publicKeyLine(dir, "agent_ed25519.pub");
 }
 
+export function hybridPublicKey(): string {
+  return readFileSync(HYBRID_PUBLIC_KEY, "utf8").trim().split(/\s+/).slice(0, 2).join(" ");
+}
+
 export function agentPrivateKeyPem(dir: string = BOOTSTRAP_OUT): string {
   return readOut(dir, "agent_ed25519");
 }
@@ -96,10 +106,25 @@ function composeExec(service: BootstrapService, argv: string[]): string {
   });
 }
 
-export function hostState(service: BootstrapService, user: string): HostState {
+/** The state of `user` on the host, the lines of `publicKey` counted in its `authorized_keys`. */
+export function hostState(
+  service: BootstrapService,
+  user: string,
+  publicKey: string = agentPublicKey(),
+): HostState {
   return parseHostState(
-    composeExec(service, ["sh", "-c", HOST_STATE_SCRIPT, "sh", user, agentPublicKey()]),
+    composeExec(service, ["sh", "-c", HOST_STATE_SCRIPT, "sh", user, publicKey]),
   );
+}
+
+/** The key exchanges the host's own sshd offers, as `sshd -T` prints its configuration. */
+export function serverExchanges(service: BootstrapService): string[] {
+  const keyword = "kexalgorithms ";
+  const line = composeExec(service, ["/usr/sbin/sshd", "-T"])
+    .split(/\r?\n/)
+    .find((text) => text.startsWith(keyword));
+  if (line === undefined) throw new Error(`${service}: sshd -T names no key exchange`);
+  return line.slice(keyword.length).split(",");
 }
 
 export function assertFreshHost(service: BootstrapService): void {

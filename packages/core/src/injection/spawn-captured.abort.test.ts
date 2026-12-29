@@ -72,8 +72,11 @@ function readPids(pidPath: string): number[] {
 }
 
 let dir: string;
-/** The pids a row has read and not yet seen gone. */
+/** The pids a row has read and not yet seen gone; once a process is gone, the system can give its pid to another. */
 let survivors: number[] = [];
+const seenGone = (pid: number): void => {
+  survivors = survivors.filter((one) => one !== pid);
+};
 let pending: Promise<SpawnCapturedResult> | undefined;
 
 beforeEach(() => {
@@ -115,6 +118,7 @@ describe("spawnCaptured — an abort signal", () => {
     expect(r).toMatchObject({ timed_out: true, exit_code: null, spawn_failed: false });
     expect(r.stdout).toBe("before");
     await expect(untilGone(pid as number)).resolves.toBe(true);
+    seenGone(pid as number);
   });
 
   it("an abort ends a grandchild", async () => {
@@ -126,14 +130,16 @@ describe("spawnCaptured — an abort signal", () => {
       signal: controller.signal,
     });
     await untilWritten(pidFile, pending, MARKER_BOUND_MS);
-    const [, grandchild] = readPids(pidFile);
+    const [child, grandchild] = readPids(pidFile);
     expect(grandchild).toBeDefined();
 
     controller.abort();
     const r = await pending;
 
     expect(r.timed_out).toBe(true);
+    if (await untilGone(child as number)) seenGone(child as number);
     await expect(untilGone(grandchild as number)).resolves.toBe(true);
+    seenGone(grandchild as number);
   });
 
   it("under an aborted signal no child starts", async () => {

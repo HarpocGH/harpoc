@@ -14,6 +14,8 @@
  * The `system-localhost` tier (the macOS and Linux legs) has no probe: `url-validator.localhost-system.test.ts`
  * reads the system's own answer for the name `localhost`, which a developer's hosts file may set off
  * loopback, so it runs only where the tier is listed.
+ * The `openssh-pq` tier (one ubuntu leg and the dev container) covers `openssh-pq.live.test.ts`:
+ * the OpenSSH built from pinned source must stand where HARPOC_OPENSSH_PQ_DIR points.
  * Core's own copy of integration's `tierRequired` (`platform-tiers.ts`): core does not
  * depend on integration.
  */

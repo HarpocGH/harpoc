@@ -1,10 +1,11 @@
 import { createPublicKey } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import { requestPemBody, requestPublicKeyInfo, VaultError } from "@harpoc/shared";
+import { spkiDerOf } from "./public-key.js";
 
 /**
  * The public key of the first PKCS#10 request in a PEM text, `undefined` where the text holds none
- * or a key node cannot read. The request's signature is not verified.
+ * or a key node cannot read or cannot write. The request's signature is not verified.
  */
 export function requestPublicKey(requestPem: string): KeyObject | undefined {
   const base64 = requestPemBody(requestPem);
@@ -12,13 +13,14 @@ export function requestPublicKey(requestPem: string): KeyObject | undefined {
   const keyInfo = requestPublicKeyInfo(Buffer.from(base64, "base64"));
   if (keyInfo === undefined) return undefined;
   try {
-    return createPublicKey({ key: Buffer.from(keyInfo), format: "der", type: "spki" });
+    const key = createPublicKey({ key: Buffer.from(keyInfo), format: "der", type: "spki" });
+    // Node reads a key whose point is the one at infinity, which can be compared with no other.
+    spkiDerOf(key);
+    return key;
   } catch {
     return undefined;
   }
 }
-
-const publicKeyDer = (key: KeyObject): Buffer => key.export({ type: "spki", format: "der" });
 
 /** The request's own signature is not judged. */
 export function assertRequestOfKey(requestPem: string, privateKey: KeyObject): void {
@@ -28,7 +30,7 @@ export function assertRequestOfKey(requestPem: string, privateKey: KeyObject): v
   }
   // Not KeyObject.equals: between two key types it leaves an OpenSSL error queued, which a later
   // createPrivateKey of a good key can throw.
-  if (!publicKeyDer(requestKey).equals(publicKeyDer(createPublicKey(privateKey)))) {
+  if (!spkiDerOf(requestKey).equals(spkiDerOf(privateKey))) {
     throw VaultError.certPrivateKeyMismatch("certificate request");
   }
 }

@@ -1,6 +1,6 @@
 import { createPrivateKey } from "node:crypto";
 import { VaultError } from "@harpoc/shared";
-import { wipeBuffer } from "../../crypto/random.js";
+import { withPkcs8 } from "../../crypto/pkcs8.js";
 import {
   ANY_KEY_ARMOR,
   LEGACY_ENCRYPTED_HEADER,
@@ -82,23 +82,19 @@ function readsAsUnencryptedOpenssh(trimmed: string): boolean {
  * accepts at use time. node:crypto only; the OpenSSH container format
  * (bcrypt-pbkdf) is deliberately outside this function's reach.
  *
+ * The text and the passphrase are the operator's own, at the CLI, so what node takes to read them
+ * is not bounded, as `privateKeyFromPem` bounds a caller's text: never hand it a daemon's caller's.
+ * The key is asked for its DER alone, which node refuses where it cannot write it.
+ *
  * The returned buffer is the caller's to wipe after the engine handoff.
  * Residuals: the passphrase string and the KeyObject's native handle are not
  * wipeable (same class as the master-password prompt and use-time loader).
  */
 export function decryptKeyForImport(material: string, passphrase: string): Buffer {
-  let keyObject;
   try {
-    keyObject = createPrivateKey({ key: material, passphrase });
+    return withPkcs8(createPrivateKey({ key: material, passphrase }), derToPkcs8Pem);
   } catch {
     throw VaultError.keyPassphraseInvalid();
-  }
-
-  const der = keyObject.export({ type: "pkcs8", format: "der" });
-  try {
-    return derToPkcs8Pem(der);
-  } finally {
-    wipeBuffer(der);
   }
 }
 

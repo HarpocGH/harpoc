@@ -44,8 +44,11 @@ interface PendingFlow {
   /** Set by the completer before it unregisters: this flow can no longer run. */
   settled: boolean;
   /** Set at a restart's re-insert: the row now carries the successor's config, so this flow's
-   * tokens must never be stored. */
+   * tokens must never be stored. The engine refuses them by the mark below; a flow noted here is
+   * dropped before it, without a failed row or a report. */
   superseded: boolean;
+  /** What the engine answered to this flow's own start; read again later, it could be a restart's. */
+  flowMark: string;
   /** Settles once a socket-holding flow's callback server has closed (its port free again). */
   released?: Promise<void>;
 }
@@ -141,6 +144,18 @@ function assertAuthMethodPairing(config: OAuthProviderConfig): void {
       "client_secret_basic requires a client secret: the method sends the client credentials in an Authorization header, which a public client cannot form — supply the secret, or choose client_secret_post (the default) for a public client",
     );
   }
+}
+
+/**
+ * The answer holds a stored requirement that the start did not ask. What the start asked counts
+ * beside it: an engine older than this package answers no such member, and the flow would run
+ * without what was asked.
+ */
+function underRequirement(
+  asked: OAuthProviderConfig,
+  answered: boolean | undefined,
+): OAuthProviderConfig {
+  return { ...asked, pq_key_exchange: Boolean(answered || asked.pq_key_exchange) };
 }
 
 /**
@@ -256,15 +271,16 @@ export class OAuthManager {
     project?: string,
     caller?: CallerContext,
   ): Promise<AuthorizationCodeStart> {
-    const resolved = resolveProvider(config);
-    assertAuthMethodPairing(resolved);
-    const { handle, secretId } = await this.engine.createOAuthSecret(
+    const asked = resolveProvider(config);
+    assertAuthMethodPairing(asked);
+    const { handle, secretId, flowMark, pqKeyExchange } = await this.engine.createOAuthSecret(
       name,
-      resolved,
+      asked,
       project,
       caller,
     );
-    // The mark lands in the microtask drain `createOAuthSecret`'s return
+    const resolved = underRequirement(asked, pqKeyExchange);
+    // The note lands in the microtask drain `createOAuthSecret`'s return
     // settles in: the engine's resume path yields to no I/O between its
     // row-replacing transaction and its return (its comment states the
     // invariant), so no predecessor completion can interleave here.
@@ -300,6 +316,7 @@ export class OAuthManager {
       holdsSocket: true,
       settled: false,
       superseded: false,
+      flowMark,
     };
     this.pendingFlows.set(secretId, pending);
     this.liveFlows.add(pending);
@@ -410,6 +427,7 @@ export class OAuthManager {
           tokens.access_token,
           tokens.refresh_token,
           expiresAt,
+          pending.flowMark,
         );
       } catch (err) {
         throw toFlowError(err);
@@ -476,15 +494,16 @@ export class OAuthManager {
     project?: string,
     caller?: CallerContext,
   ): Promise<OAuthFlowResult> {
-    const resolved = resolveProvider(config);
-    assertAuthMethodPairing(resolved);
-    const { handle, secretId } = await this.engine.createOAuthSecret(
+    const asked = resolveProvider(config);
+    assertAuthMethodPairing(asked);
+    const { handle, secretId, flowMark, pqKeyExchange } = await this.engine.createOAuthSecret(
       name,
-      resolved,
+      asked,
       project,
       caller,
     );
-    // The same invariant as the authorization-code mark above.
+    const resolved = underRequirement(asked, pqKeyExchange);
+    // The same invariant as the authorization-code note above.
     const predecessor = this.pendingFlows.get(secretId);
     if (predecessor) predecessor.superseded = true;
     predecessor?.controller.abort();
@@ -494,6 +513,7 @@ export class OAuthManager {
       holdsSocket: false,
       settled: false,
       superseded: false,
+      flowMark,
     };
     this.pendingFlows.set(secretId, pending);
     this.liveFlows.add(pending);
@@ -505,7 +525,13 @@ export class OAuthManager {
       this.assertNotCancelled(pending);
 
       const expiresAt = tokens.expires_in ? Date.now() + tokens.expires_in * 1000 : undefined;
-      await this.engine.completeOAuthFlow(secretId, tokens.access_token, undefined, expiresAt);
+      await this.engine.completeOAuthFlow(
+        secretId,
+        tokens.access_token,
+        undefined,
+        expiresAt,
+        pending.flowMark,
+      );
 
       return {
         handle,
@@ -533,15 +559,16 @@ export class OAuthManager {
     project?: string,
     caller?: CallerContext,
   ): Promise<DeviceCodeFlowResult> {
-    const resolved = resolveProvider(config);
-    assertAuthMethodPairing(resolved);
-    const { handle, secretId } = await this.engine.createOAuthSecret(
+    const asked = resolveProvider(config);
+    assertAuthMethodPairing(asked);
+    const { handle, secretId, flowMark, pqKeyExchange } = await this.engine.createOAuthSecret(
       name,
-      resolved,
+      asked,
       project,
       caller,
     );
-    // The same invariant as the authorization-code mark above.
+    const resolved = underRequirement(asked, pqKeyExchange);
+    // The same invariant as the authorization-code note above.
     const predecessor = this.pendingFlows.get(secretId);
     if (predecessor) predecessor.superseded = true;
 
@@ -552,6 +579,7 @@ export class OAuthManager {
       holdsSocket: false,
       settled: false,
       superseded: false,
+      flowMark,
     };
     this.pendingFlows.set(secretId, pending);
     this.liveFlows.add(pending);
@@ -613,6 +641,7 @@ export class OAuthManager {
           tokens.access_token,
           tokens.refresh_token,
           expiresAt,
+          pending.flowMark,
         );
       } catch (err) {
         throw toFlowError(err);

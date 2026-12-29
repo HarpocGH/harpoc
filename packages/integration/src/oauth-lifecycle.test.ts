@@ -200,7 +200,13 @@ describe("OAuth lifecycle across REST, engine and MCP", () => {
     acSecretId = created.secretId;
     await grantOn(vault.engine, `secret://${AC_NAME}`, PRINCIPAL, ["read", "rotate", "use"]);
     seededExpiresAt = Date.now() + 30_000;
-    await vault.engine.completeOAuthFlow(acSecretId, "at-1", "rt-1", seededExpiresAt);
+    await vault.engine.completeOAuthFlow(
+      acSecretId,
+      "at-1",
+      "rt-1",
+      seededExpiresAt,
+      created.flowMark,
+    );
 
     const res = await fetch(`${rest.baseUrl}/api/v1/oauth/${AC_NAME}/refresh`, {
       method: "POST",

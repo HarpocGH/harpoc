@@ -14,7 +14,7 @@ import {
   registerAgents,
 } from "./helpers/engine-factory.js";
 import type { TestVault } from "./helpers/engine-factory.js";
-import { FIXTURE_CA_PEM, startFakeSmtp } from "./helpers/fake-smtp-server.js";
+import { FAKE_TLS_FACTS, FIXTURE_CA_PEM, startFakeSmtp } from "./helpers/fake-smtp-server.js";
 import type { FakeSmtp } from "./helpers/fake-smtp-server.js";
 import { startFakeImap } from "./helpers/fake-imap-server.js";
 import type { FakeImap } from "./helpers/fake-imap-server.js";
@@ -122,6 +122,7 @@ const CELLS: Cell[] = [
       recipients: ["ops@example.com"],
       attachment_paths: [],
       attachment_total_bytes: 0,
+      ...FAKE_TLS_FACTS,
     }),
     outcome: { result: { type: "smtp", accepted: 1, message_id: expect.any(String) as unknown } },
     observed: (via, credential) => {
@@ -152,6 +153,7 @@ const CELLS: Cell[] = [
       mailbox: "INBOX",
       operation: "search",
       uid_count: 2,
+      ...FAKE_TLS_FACTS,
     }),
     outcome: { result: { type: "imap", operation: "search", uids: [301, 302] } },
     observed: (via, credential) => {
@@ -412,6 +414,7 @@ describe("use_secret imap through REST and MCP Streamable HTTP — the port the 
         mailbox: "INBOX",
         operation: "search",
         uid_count: 2,
+        ...FAKE_TLS_FACTS,
         interface: INTERFACE[via],
       });
     });

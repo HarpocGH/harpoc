@@ -38,6 +38,15 @@ describe("matchKnownHostsLine — the concrete names a pinned line gives a bound
     ]);
   });
 
+  it("a hybrid key's line names its hosts as any other type's", () => {
+    const pinned = fixtureKnownHostsLine("mldsa44_ed25519_openssh", "a.example,[b.example]:2222");
+    expect(matchKnownHostsLine(pinned, fixturePublicBlob("mldsa44_ed25519_openssh"))).toEqual([
+      { host: "a.example" },
+      { host: "b.example", port: 2222 },
+    ]);
+    expect(matchKnownHostsLine(pinned, KEY)).toEqual([]);
+  });
+
   it("a CRLF-terminated line and a trailing comment", () => {
     expect(matchKnownHostsLine(`${line("a.example")} harpoc pin\r\n`, KEY)).toEqual([
       { host: "a.example" },

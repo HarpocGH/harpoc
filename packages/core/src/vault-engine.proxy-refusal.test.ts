@@ -271,6 +271,42 @@ describe("VaultEngine.auditProxyPass — the row of what the proxy carries witho
     ]);
   });
 
+  it("a row of a request held to a post-quantum key exchange carries the flag, a succeeded one's and a failed one's", () => {
+    const pqKeyExchange = { pqKeyExchange: true } as const;
+    engine.auditProxyPass(caller, PASS, undefined, pqKeyExchange);
+    engine.auditProxyPass(
+      proxySocketCaller("agent-a", ["*"], "socket"),
+      "GET https://unresolved.example",
+      ErrorCode.DNS_RESOLUTION_FAILED,
+      pqKeyExchange,
+    );
+
+    const [failed, passed] = passRows();
+    expect([passed?.success, passed?.detail]).toStrictEqual([
+      true,
+      { operation: PASS, interface: "proxy", pq_key_exchange: true },
+    ]);
+    expect([failed?.success, failed?.detail]).toStrictEqual([
+      false,
+      {
+        operation: "GET https://unresolved.example",
+        interface: "proxy",
+        tokenless: true,
+        trusted_by: "socket",
+        pq_key_exchange: true,
+        error: "DNS_RESOLUTION_FAILED",
+      },
+    ]);
+  });
+
+  it("a row of a pass handed no requirement carries no flag", () => {
+    engine.auditProxyPass(caller, PASS, undefined, {});
+
+    expect(passRows().map((row) => row.detail)).toStrictEqual([
+      { operation: PASS, interface: "proxy" },
+    ]);
+  });
+
   it("cuts an operation of 400 characters at 300", () => {
     const operation = `GET https://${"a".repeat(388)}`;
     expect(operation).toHaveLength(400);

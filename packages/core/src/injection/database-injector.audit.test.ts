@@ -15,9 +15,9 @@ import {
 
 const DB_PASSWORD = "s3cr3t";
 
-// The audited TLS opt-out is a per-use fact — the connection config
-// records the operator's choice, the use row records that the credential
-// actually crossed a plaintext leg (the SMTP arm's `tls_opt_out` convention).
+// The audited TLS opt-out is a per-use fact — the connection config records the
+// operator's choice, the use row that the use ran with TLS off, not that the
+// credential was sent.
 describe("DatabaseInjector tls_opt_out audit detail", () => {
   function loggerSpy(): { log: ReturnType<typeof vi.fn>; logger: AuditLogger } {
     const log = vi.fn();

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { maxUnixSocketPathBytes, num, VaultError, vaultText } from "@harpoc/shared";
 import { errnoToken } from "../error-words.js";
 import { IDENTITY_COMMENT, createAgentResponder } from "./agent-protocol.js";
-import { loadPrivateKey, opensshPublicKeyLine } from "./key-loader.js";
+import { keyTypeOf, loadPrivateKey, opensshPublicKeyLine } from "./key-loader.js";
 
 const SOCKET_NAME = "agent.sock";
 
@@ -39,10 +39,21 @@ export class EphemeralSshAgent {
      * the only identity ssh will attempt). The private key stays in memory.
      */
     readonly publicKeyOpenssh: string,
+    /** The SSH name of the served identity's key type, which the client must know to offer it. */
+    readonly keyType: string,
     private server: Server | null,
     private readonly sockets: Set<Socket>,
+    private readonly requests: { seen: boolean },
     private tempDir: string | null,
   ) {}
+
+  /**
+   * Whether a client has sent the agent anything. ssh does so for the user's authentication, behind
+   * the key exchange, so an agent that was asked stands for an exchange that was agreed.
+   */
+  get asked(): boolean {
+    return this.requests.seen;
+  }
 
   /**
    * Starts the agent: a named pipe on a win32 host, else a Unix socket in a new temporary
@@ -90,6 +101,7 @@ export class EphemeralSshAgent {
     }
 
     const sockets = new Set<Socket>();
+    const requests = { seen: false };
     return new Promise<EphemeralSshAgent>((resolvePromise, reject) => {
       const server = createServer((stream: Socket) => {
         sockets.add(stream);
@@ -100,6 +112,7 @@ export class EphemeralSshAgent {
 
         const respond = createAgentResponder(key);
         stream.on("data", (chunk: Buffer) => {
+          requests.seen = true;
           try {
             const reply = respond(chunk);
             if (reply.length > 0) stream.write(reply);
@@ -136,8 +149,10 @@ export class EphemeralSshAgent {
           new EphemeralSshAgent(
             authSock,
             opensshPublicKeyLine(key, IDENTITY_COMMENT),
+            keyTypeOf(key),
             server,
             sockets,
+            requests,
             tempDir,
           ),
         );

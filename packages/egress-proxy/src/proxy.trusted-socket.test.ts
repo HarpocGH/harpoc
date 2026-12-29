@@ -42,7 +42,11 @@ import {
   openEagerTunnel,
   openTunnel,
 } from "./__fixtures__/tunnel-client.js";
-import { startUpstream, trustFixtureCaByDefault } from "./__fixtures__/upstream-server.js";
+import {
+  UPSTREAM_TLS,
+  startUpstream,
+  trustFixtureCaByDefault,
+} from "./__fixtures__/upstream-server.js";
 import type { UpstreamFixture } from "./__fixtures__/upstream-server.js";
 
 /** The `close()` row reads the proxy's own removal of the socket's file: node's own close of a Unix socket server unlinks it too. */
@@ -488,7 +492,11 @@ describe.skipIf(process.platform === "win32")("the trusted socket (POSIX)", () =
 
       expect(first.status).toBe(200);
       expect(first.body).toBe("first half second half");
-      expect(double.leases[0]?.complete).toHaveBeenCalledWith({ status: 200, sanitized: false });
+      expect(double.leases[0]?.complete).toHaveBeenCalledWith({
+        status: 200,
+        sanitized: false,
+        tls: UPSTREAM_TLS,
+      });
       expect(second.reused).toBe(true);
       expect(second.status).toBe(403);
       expect(JSON.parse(second.body)).toMatchObject({ error: ErrorCode.AGENT_INACTIVE });

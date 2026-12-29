@@ -1,5 +1,7 @@
 import { connect } from "node:net";
-import { sshKeyFingerprint } from "@harpoc/core";
+import { sshKeyFingerprint, sshPublicKeyDescriptor } from "@harpoc/core";
+import { keyAlgorithmLabel, keyClassOf } from "@harpoc/shared";
+import type { KeyClass } from "@harpoc/shared";
 
 const SSH_AGENT_FAILURE = 5;
 const SSH_AGENT_IDENTITIES_ANSWER = 12;
@@ -14,6 +16,13 @@ const MAX_ANSWER = 256 * 1024;
 export interface AgentListedIdentity {
   /** The key type the public-key blob names: `ssh-ed25519`, `ecdsa-sha2-nistp256`, `ssh-rsa`, … */
   keyType: string;
+  /**
+   * The key's algorithm as the vault labels it, `EC P-256`; `null` for a type to which the vault gives
+   * no class and for a blob that is no whole one of its type.
+   */
+  keyAlgorithm: string | null;
+  /** That algorithm's class, `null` where there is no algorithm. */
+  keyClass: KeyClass | null;
   /** `SHA256:<unpadded base64>` of the blob — the form `ssh-add -l` and `ssh-keygen -l` print. */
   fingerprint: string;
   comment: string;
@@ -123,8 +132,11 @@ function readAnswer(message: Buffer): AgentProbe {
       const comment = reader.string().toString("utf8");
       const keyType = new MessageReader(blob).string().toString("utf8");
       const key = `${keyType} ${blob.toString("base64")}`;
+      const descriptor = sshPublicKeyDescriptor(blob);
       identities.push({
         keyType,
+        keyAlgorithm: descriptor && keyAlgorithmLabel(descriptor),
+        keyClass: descriptor && keyClassOf(descriptor),
         fingerprint: sshKeyFingerprint(blob),
         comment,
         publicKey: comment === "" ? key : `${key} ${comment}`,

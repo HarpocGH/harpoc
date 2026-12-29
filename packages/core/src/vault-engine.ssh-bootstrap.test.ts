@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,16 +27,28 @@ import {
   B0,
   BLOCK,
   BOOT,
+  FP_HYBRID,
   HOST_KEY,
   KEY_A,
   KEY_B,
   KEY_ECDSA_384,
+  KEY_HYBRID,
   SSH_PUBLIC_KEY_VECTORS,
 } from "./injection/__fixtures__/ssh-public-keys.js";
+import {
+  KEY_TYPES_WITHOUT_HYBRID,
+  makeBootstrapStandIns,
+  runBootstrapScript,
+} from "./injection/__fixtures__/bootstrap-standins.js";
+import { OK_STEP } from "./injection/__fixtures__/git-suite.js";
 import { controlledPathDirs, resolveExecutable } from "./injection/allowlist.js";
 import { spawnCaptured } from "./injection/spawn-captured.js";
 import { parseSshPublicKey } from "./injection/ssh-common-keys.js";
-import { refuseUnsupportedSshClient } from "./injection/ssh-common-version.js";
+import {
+  refuseClientWithoutKeyType,
+  refuseClientWithoutPqKex,
+  refuseUnsupportedSshClient,
+} from "./injection/ssh-common-version.js";
 import type {
   BootstrapCall,
   BootstrapOutcome,
@@ -92,6 +104,8 @@ const TEXT = {
     "SSH bootstrap unconfirmed: a bootstrap of this secret has no confirmed outcome, so the secret was ended; a key and a sudoers drop-in may be installed on the host",
   inFlight: "SSH bootstrap in flight: another bootstrap of this secret is running",
   stepFailed: "SSH bootstrap failed: no key was installed (sudoers: refused, key: not_attempted)",
+  typeUnsupported:
+    "SSH bootstrap failed: no key was installed (sudoers: not_attempted, key: unsupported)",
   passwordRefused:
     "SSH bootstrap refused: the server refused the stored password; repeating the bootstrap can lock the vault host out of the server",
   revoked: "Secret revoked: secret://pw",
@@ -143,7 +157,7 @@ function deferred<T>(): {
 
 type Run = (call: BootstrapCall) => BootstrapOutcome | Promise<BootstrapOutcome>;
 
-/** Replaces the engine's bootstrap seam: the two refusals pass, `run` records each call and answers `script`. */
+/** Replaces the engine's bootstrap seam: the refusals pass, `run` records each call and answers `script`. */
 function installSeam(
   at: VaultEngine,
   script: Run = () => DONE,
@@ -153,6 +167,8 @@ function installSeam(
   internals(at).sshBootstrap = {
     refuseVaultHost: () => undefined,
     refuseOldClient: () => Promise.resolve(),
+    refuseClassicalClient: () => Promise.resolve(),
+    refuseClientWithoutKeyType: () => Promise.resolve(),
     run: async (call) => {
       calls.push(call);
       return await script(call);
@@ -290,10 +306,12 @@ afterEach(async () => {
 });
 
 describe("the engine's bootstrap seam", () => {
-  it("holds the injector's three functions", () => {
+  it("holds the injector's five functions", () => {
     expect(internals().sshBootstrap).toStrictEqual({
       refuseVaultHost: refuseWindowsVaultHost,
       refuseOldClient: refuseUnsupportedSshClient,
+      refuseClassicalClient: refuseClientWithoutPqKex,
+      refuseClientWithoutKeyType,
       run: runBootstrap,
     });
   });
@@ -1097,6 +1115,87 @@ describe.skipIf(SSH_ON_PATH === null)("useSecret — a bootstrap that reaches th
     installSeam(engine);
     await expect(engine.useSecret(HANDLE, BOOT)).resolves.toStrictEqual(RESULT);
     expect(calls).toHaveLength(1);
+  });
+
+  describe("a hybrid key on a host that does not know its type, through the injector's own run and reader", () => {
+    /** What the seam returns of a session that hands ssh's standard input to `remote`, the helper's word on the error stream. */
+    function answerSession(remote: (input: Buffer) => Promise<string>): void {
+      vi.mocked(spawnCaptured).mockImplementationOnce(async (_command, _argv, options) => ({
+        ...OK_STEP,
+        stdout: await remote(Buffer.from(options.stdin as Buffer)),
+        stderr: `\n${String(options.env.HARPOC_SSH_WORD)}\n`,
+      }));
+    }
+
+    async function expectPasswordKept(): Promise<void> {
+      const err = await expectVaultError(
+        () => engine.useSecret(HANDLE, boot({ public_key: KEY_HYBRID })),
+        ErrorCode.SSH_BOOTSTRAP_STEP_FAILED,
+      );
+      expect(err.message).toBe(TEXT.typeUnsupported);
+      const row = { ...B0, key_fingerprint: FP_HYBRID };
+      expect(useRows()).toStrictEqual([
+        { detail: { ...row, began: true }, success: true },
+        {
+          detail: {
+            ...row,
+            outcome: "refused",
+            error: ErrorCode.SSH_BOOTSTRAP_STEP_FAILED,
+            drop_in: "not_attempted",
+            key: "unsupported",
+            secret_ended: false,
+            ...SPAWN,
+          },
+          success: false,
+        },
+      ]);
+      expect(statusOf()).toBe(SecretStatus.ACTIVE);
+      expect(revokeDetails()).toStrictEqual([]);
+      expect(storeOf(engine).readBootstrapMark(secretId)).toBeUndefined();
+      const kept = Buffer.from(await engine.getSecretValue(HANDLE)).toString("utf8");
+      expect(kept === password).toBe(true);
+    }
+
+    beforeEach(async () => {
+      await storeSecret(undefined, {
+        command_allowlist: ["ssh"],
+        ssh_bootstrap: { ...BLOCK, install_keys: [KEY_HYBRID, KEY_A] },
+      });
+      installSeam(engine, (call) => runBootstrap(call));
+    });
+
+    it("the script's answer keeps the password secret: it is active, its mark is gone, and it still installs another key", async () => {
+      answerSession((input) => {
+        const [framing = "", key] = input.toString("utf8").split("\n");
+        expect(key).toBe(KEY_HYBRID);
+        const frame = framing.split(" ")[1] as string;
+        return Promise.resolve(`\nharpoc-bootstrap-v1 ${frame} not_attempted unsupported\n`);
+      });
+
+      await expectPasswordKept();
+      installSeam(engine);
+      await expect(engine.useSecret(HANDLE, BOOT)).resolves.toStrictEqual(RESULT);
+    });
+
+    it.skipIf(process.platform === "win32")(
+      "the script itself, run against the stand-ins: nothing is installed, the password secret stays active, its mark is gone (no POSIX /bin/sh on win32)",
+      async () => {
+        const host = makeBootstrapStandIns();
+        try {
+          host.hostKeyTypes(KEY_TYPES_WITHOUT_HYBRID);
+          answerSession(async (input) => {
+            const ran = await runBootstrapScript(host.command, host.home, input);
+            return ran.stdout;
+          });
+
+          await expectPasswordKept();
+          expect(host.log()).toEqual(["ssh -V stdin=0", "ssh -Q key stdin=0"]);
+          expect(existsSync(join(host.home, ".ssh"))).toBe(false);
+        } finally {
+          host.dispose();
+        }
+      },
+    );
   });
 
   it("the injector's own run under a temporary directory with a % in its name: refused before any spawn, FILE_IO_ERROR with the writers' fixed text, one failed row, the path in neither", async () => {

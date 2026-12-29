@@ -253,6 +253,24 @@ describe("POST /api/v1/oauth/authorize — authorization_code (background flow)"
   });
 });
 
+describe("POST /api/v1/oauth/authorize — pq_key_exchange", () => {
+  const configs = (): OAuthProviderConfig[] =>
+    Object.values(oauthManager).flatMap((start) =>
+      start.mock.calls.map((call: unknown[]) => call[1] as OAuthProviderConfig),
+    );
+
+  it.each([
+    ["client_credentials", CLIENT_CREDENTIALS_BODY],
+    ["device_code", DEVICE_CODE_BODY],
+    ["authorization_code", AUTH_CODE_BODY],
+  ])("%s hands the body's field to the manager in the configuration", async (_grant, body) => {
+    expect((await authorize({ ...body, pq_key_exchange: true })).status).toBe(201);
+    expect((await authorize(body)).status).toBe(201);
+
+    expect(configs().map((config) => config.pq_key_exchange)).toEqual([true, undefined]);
+  });
+});
+
 describe("POST /api/v1/oauth/authorize — validation and scope", () => {
   it("rejects a body missing required fields", async () => {
     const res = await authorize({ name: "gh-app" });

@@ -201,6 +201,7 @@ describe("OAuthManager.startAuthorizationCodeDeferred", () => {
       await expect(first).rejects.toMatchObject({ code: ErrorCode.OAUTH_FLOW_FAILED });
       expect(fake.completeOAuthFlow).toHaveBeenCalledTimes(1);
       expect(Object.is(fake.completeOAuthFlow.mock.calls[0]?.[1], SUPERSEDED_TOKEN)).toBe(false);
+      expect(fake.completeOAuthFlow.mock.calls[0]?.[4]).toBe("mark-2");
     } finally {
       releaseExchange();
       held.closeAllConnections();

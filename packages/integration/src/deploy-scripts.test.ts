@@ -32,6 +32,13 @@ const RUN_SH = resolve(deployRoot, "dev-container", "run.sh");
 
 const DOCKERFILE = resolve(deployRoot, "dev-container", "Dockerfile");
 
+/** The release the Dockerfile's stage `openssh-build` builds, read from its one `ARG` line. */
+function opensshVersion(): string {
+  const versions = readFileSync(DOCKERFILE, "utf8").match(/^ARG OPENSSH_VERSION=(\d+\.\d+p\d+)$/gm);
+  expect(versions).toHaveLength(1);
+  return (versions?.[0] ?? "").slice("ARG OPENSSH_VERSION=".length);
+}
+
 describe("deploy scripts (deployment model B)", () => {
   it("finds exactly the scripts the deployment ships", () => {
     expect(SCRIPTS).toEqual([
@@ -230,6 +237,36 @@ describe("deploy scripts (deployment model B)", () => {
     expect(lines.filter((l) => /^ARG GIT_SHA256=[0-9a-f]{64}$/.test(l))).toHaveLength(1);
     expect(lines).toContain(
       `  printf '%s  %s\\n' "$GIT_SHA256" "git-$GIT_VERSION.tar.xz" | sha256sum -c -; \\`,
+    );
+  });
+
+  it("dev-container/Dockerfile pins the OpenSSH it builds from the project's tarball at 10.6 or later, the first release that lists ssh-mldsa44-ed25519, checks the tarball against a pinned SHA-256 and leaves the set-user-ID ssh-keysign out", () => {
+    const lines = readFileSync(DOCKERFILE, "utf8").split("\n");
+    const [major, minor] = opensshVersion().split(/[.p]/).map(Number) as [number, number];
+    expect(major * 1000 + minor).toBeGreaterThanOrEqual(10_006);
+    expect(lines.filter((l) => /^ARG OPENSSH_SHA256=[0-9a-f]{64}$/.test(l))).toHaveLength(1);
+    expect(lines).toContain(
+      `  printf '%s  %s\\n' "$OPENSSH_SHA256" "openssh-$OPENSSH_VERSION.tar.gz" | sha256sum -c -; \\`,
+    );
+    expect(
+      lines.some((l) =>
+        l.includes('&& rm "/out/opt/openssh-$OPENSSH_VERSION/libexec/ssh-keysign"'),
+      ),
+    ).toBe(true);
+    expect(lines).toContain("COPY --from=openssh-build /out/opt/ /opt/");
+  });
+
+  it("dev-container/run.sh's test and shell modes require openssh-pq beside the other tiers, its usage text lists the same tiers, and it names the prefix the Dockerfile's OpenSSH stands at", () => {
+    const text = readFileSync(RUN_SH, "utf8");
+    const tiers = "secret-service,keyring,isolation,fs-isolation,ssh-live,two-uid,openssh-pq";
+    expect(text).toContain(
+      `\n  e2e-b) default_tiers=two-uid ;;\n  *) default_tiers=${tiers} ;;\nesac\n`,
+    );
+    expect(text).toContain(
+      `\n  HARPOC_DEV_TIERS   the tiers the run requires (default for test and shell:\n                     ${tiers};\n                     for e2e-b: two-uid)\n`,
+    );
+    expect(text.split("\n")).toContain(
+      `  --env HARPOC_OPENSSH_PQ_DIR=/opt/openssh-${opensshVersion()}`,
     );
   });
 });
@@ -1028,6 +1065,30 @@ describe("ci.yml's vault smoke step on the floor legs (read as text)", () => {
       "          harpoc secret list --json | grep -q '\"secret://floor-smoke\"'",
       "          harpoc audit verify",
     ]);
+  });
+});
+
+describe("ci.yml's step that builds the pinned OpenSSH (read as text)", () => {
+  it("stands before the tests on the leg of openssh: pq alone, builds the dev container's stage openssh-build, copies its prefix to /opt, runs the client there and exports the prefix, whose release is the Dockerfile's", () => {
+    const steps = workflowJobSteps("ci.yml", "build-and-test");
+    const prefix = `/opt/openssh-${opensshVersion()}`;
+    const at = steps.findIndex((step) =>
+      (step[0] ?? "").startsWith("      - name: Build the pinned OpenSSH"),
+    );
+    expect(steps[at]?.filter((line) => !/^\s*#/.test(line))).toEqual([
+      "      - name: Build the pinned OpenSSH of the dev container's Dockerfile (the openssh-pq tier)",
+      "        if: matrix.openssh == 'pq'",
+      "        run: |",
+      "          docker build --target openssh-build --tag openssh-build --file deploy/dev-container/Dockerfile deploy",
+      "          docker create --name openssh-build openssh-build",
+      "          sudo docker cp openssh-build:/out/opt/. /opt/",
+      "          docker rm openssh-build",
+      `          ${prefix}/bin/ssh -Q key | grep -x ssh-mldsa44-ed25519`,
+      `          echo "HARPOC_OPENSSH_PQ_DIR=${prefix}" >> "$GITHUB_ENV"`,
+    ]);
+    expect(at).toBeLessThan(steps.findIndex((step) => /\bpnpm test\b/.test(step.join("\n"))));
+    const stages = readFileSync(DOCKERFILE, "utf8").match(/^FROM \S+ AS openssh-build$/gm);
+    expect(stages).toHaveLength(1);
   });
 });
 

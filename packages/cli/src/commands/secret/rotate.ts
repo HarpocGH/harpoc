@@ -5,6 +5,7 @@ import { resolveSecretValue } from "../../utils/secret-value.js";
 import { handleError, printSuccess } from "../../utils/output.js";
 import { resolveTokenCallerForHandle, TOKEN_OPTION_DESCRIPTION } from "../../utils/token-caller.js";
 import { restModeOf, runRestMode } from "../../utils/rest-mode.js";
+import { printKeyLine } from "./key-line.js";
 
 interface SecretRotateOptions {
   fromFile?: string;
@@ -35,6 +36,7 @@ export function registerSecretRotateCommand(secret: Command): void {
               promptMessage: "New secret value: ",
             });
             try {
+              printKeyLine(newValue, options);
               await client.rotateSecret(handle, newValue);
               printSuccess(`Secret rotated (${handle})`);
             } finally {
@@ -62,6 +64,7 @@ export function registerSecretRotateCommand(secret: Command): void {
             promptMessage: "New secret value: ",
           });
           try {
+            printKeyLine(newValue, options);
             await engine.rotateSecret(handle, newValue, resolved?.caller);
             printSuccess(`Secret rotated (${handle})`);
           } finally {

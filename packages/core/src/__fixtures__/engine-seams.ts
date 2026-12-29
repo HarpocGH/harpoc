@@ -52,6 +52,7 @@ export async function seedLiveStdioEntry(
       configFingerprint: "config-fp",
       isolation: { network: false, fs: false },
       strictTreeExit: false,
+      pqKeyExchange: false,
       spawnedAt: Date.now(),
       lastUsedAt: Date.now(),
     } satisfies McpConnectionEntry),
@@ -279,7 +280,7 @@ export const RENDER_WRITTEN: RenderRun = {
 
 /**
  * Replace the engine's render seam (test seam — private field): the client's
- * version passes, `run` records each call's plan and control by reference and
+ * version and key exchanges pass, `run` records each call's plan and control by reference and
  * answers what `script` answers, `RENDER_WRITTEN` where it answers nothing. A
  * script may wait on a promise its row settles; one that reads the content
  * copies it, since the engine zeroes it once the call has ended.
@@ -292,6 +293,7 @@ export function installRenderSeam(
   const calls: { plan: RenderPlan; control: RenderControl }[] = [];
   (engine as unknown as { sftpRender: SftpRenderSeam }).sftpRender = {
     refuseOldClient: () => Promise.resolve(),
+    refuseClassicalClient: () => Promise.resolve(),
     run: async (plan, control) => {
       calls.push({ plan, control });
       const answer = await script?.(plan, control);

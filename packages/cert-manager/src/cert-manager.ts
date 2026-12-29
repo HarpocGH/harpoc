@@ -8,6 +8,7 @@ import {
 /* CallerContext lives in @harpoc/shared; @harpoc/core neither defines nor
  * re-exports it, and the engine imports it from there too. */
 import type { CallerContext, CertificateStatus } from "@harpoc/shared";
+import { vaultFetch } from "@harpoc/core";
 import type { VaultEngine } from "@harpoc/core";
 import { AcmeClient, AcmeProblemError } from "./acme/acme-client.js";
 import type { AcmeAuthorization, AcmeChallenge } from "./acme/acme-client.js";
@@ -71,6 +72,10 @@ export type CertificateEngine = Pick<
 >;
 
 export interface CertManagerOptions {
+  /**
+   * In place of `vaultFetch()`. The vault cannot hold it to a post-quantum key exchange, so an
+   * issuance, a renewal or a re-key that must have one is refused `PQ_KEY_EXCHANGE_REQUIRED`.
+   */
   fetchImpl?: typeof fetch;
   /** Overrides the staging/production selection for issuance and renewal. */
   directoryUrl?: string;
@@ -124,6 +129,11 @@ export interface IssueOptions {
    * `ml-dsa-44` key; any other refusal of that key fails the issuance.
    */
   accountKey?: AccountKeyChoice;
+  /**
+   * Every connection to the CA must have a post-quantum key exchange. The secret's injection
+   * policy stores it as `pq_key_exchange`, from which each renewal and re-key takes it.
+   */
+  pqKeyExchange?: boolean;
   caller?: CallerContext;
 }
 
@@ -146,7 +156,14 @@ export interface RenewOptions {
 /** What an issuance on a new account takes, whichever record it ends in. */
 type NewAccountOptions = Pick<
   IssueOptions,
-  "email" | "httpPort" | "dns01" | "algorithm" | "modulusLength" | "namedCurve" | "accountKey"
+  | "email"
+  | "httpPort"
+  | "dns01"
+  | "algorithm"
+  | "modulusLength"
+  | "namedCurve"
+  | "accountKey"
+  | "pqKeyExchange"
 >;
 
 export type RekeyOptions = RenewOptions &
@@ -288,6 +305,7 @@ export class CertManager {
         autoRenew: options.autoRenew,
         renewBeforeDays: options.renewBeforeDays,
         acmeIssued: true,
+        pqKeyExchange: options.pqKeyExchange,
       },
       options.project,
       options.caller,
@@ -331,7 +349,7 @@ export class CertManager {
     const client = new AcmeClient({
       directoryUrl: this.directoryUrl ?? directoryForAccount(account.accountUrl),
       accountKeyPem: account.privateKeyPem,
-      fetchImpl: this.fetchImpl,
+      fetchImpl: this.clientFetch(material.pqKeyExchange),
     });
     client.accountUrl = account.accountUrl;
 
@@ -378,7 +396,11 @@ export class CertManager {
     const { caller, handle } = options;
 
     const { accountUrl } = await this.storedAccount(secretId, caller, handle);
-    const { certificatePem: replaced } = this.engine.getCertificatePem(secretId, caller, handle);
+    const { certificatePem: replaced, pqKeyExchange } = this.engine.getCertificatePem(
+      secretId,
+      caller,
+      handle,
+    );
     const { subject, sans } = certificateToRenew(replaced);
     const commonName = commonNameAmong(sans, subject);
     assertCommonName(commonName);
@@ -387,7 +409,7 @@ export class CertManager {
       this.directoryUrl ?? directoryForAccount(accountUrl),
       commonName,
       sans,
-      options,
+      { ...options, pqKeyExchange: pqKeyExchange || asksPqKeyExchange(options) },
     );
     await this.engine.updateCertificate(
       secretId,
@@ -435,6 +457,7 @@ export class CertManager {
       directoryUrl,
       options.email,
       options.accountKey ?? "p-384",
+      options.pqKeyExchange,
     );
 
     const order = await client.newOrder(domains);
@@ -471,15 +494,16 @@ export class CertManager {
     directoryUrl: string,
     email: string,
     choice: AccountKeyChoice,
+    pqKeyExchange: boolean | undefined,
   ): Promise<{ client: AcmeClient; accountKeyPem: string; accountUrl: string }> {
-    const asked = this.accountClient(directoryUrl, choice);
+    const asked = this.accountClient(directoryUrl, choice, pqKeyExchange);
     try {
       return { ...asked, accountUrl: await asked.client.ensureAccount(email) };
     } catch (err) {
       if (choice === "p-384" || !(err instanceof AcmeProblemError)) throw err;
       if (!ACCOUNT_KEY_REFUSALS.has(err.problem)) throw withNote(err, ML_DSA_ACCOUNT_KEY);
     }
-    const fallback = this.accountClient(directoryUrl, "p-384");
+    const fallback = this.accountClient(directoryUrl, "p-384", pqKeyExchange);
     try {
       return { ...fallback, accountUrl: await fallback.client.ensureAccount(email) };
     } catch (err) {
@@ -490,10 +514,21 @@ export class CertManager {
   private accountClient(
     directoryUrl: string,
     choice: AccountKeyChoice,
+    pqKeyExchange: boolean | undefined,
   ): { client: AcmeClient; accountKeyPem: string } {
     const accountKeyPem = generateCertKeyPair(ACCOUNT_KEYS[choice]).privateKeyPem;
-    const client = new AcmeClient({ directoryUrl, accountKeyPem, fetchImpl: this.fetchImpl });
+    const client = new AcmeClient({
+      directoryUrl,
+      accountKeyPem,
+      fetchImpl: this.clientFetch(pqKeyExchange),
+    });
     return { client, accountKeyPem };
+  }
+
+  private clientFetch(pqKeyExchange: boolean | undefined): typeof fetch | undefined {
+    if (!pqKeyExchange) return this.fetchImpl;
+    if (this.fetchImpl !== undefined) throw VaultError.pqKeyExchangeRequired("context");
+    return vaultFetch({ pqKeyExchange: true });
   }
 }
 
@@ -600,6 +635,11 @@ function assertNewAccountOptions(options: NewAccountOptions): void {
   }
   assertHttpPort(options.httpPort);
   if (options.accountKey !== undefined) assertAccountKey(options.accountKey);
+}
+
+/** Code without the types can hand a re-key the member that `RekeyOptions` lacks, and is not to lose it in silence. */
+function asksPqKeyExchange(options: object): boolean {
+  return "pqKeyExchange" in options && Boolean(options.pqKeyExchange);
 }
 
 function certificateToRenew(certificatePem: string | null): ParsedCertificate {

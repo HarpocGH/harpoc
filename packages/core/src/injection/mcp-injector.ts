@@ -47,6 +47,7 @@ import {
   redactSecretEncodings,
   redactionReach,
 } from "./output-sanitizer.js";
+import { TlsWitness, vaultConnector } from "./pq-tls.js";
 import type { ValidationSubject } from "./url-validator.js";
 import { validateUrl } from "./url-validator.js";
 import type { TreeKillMechanism } from "./win32-job-wrapper.js";
@@ -54,6 +55,12 @@ import { wrapInJob } from "./win32-job-wrapper.js";
 
 /** Hard ceiling on a per-invocation timeout override (parity with http/process). */
 const MAX_TIMEOUT_MS = 300_000;
+
+/**
+ * How many connections of another state one use ends on its way to its own. Unbounded, a use that
+ * read an older credential would end each newer connection as it comes, with the uses on it.
+ */
+const MAX_STALE_CONNECTIONS = 2;
 
 const PROTOCOL_WORDS: readonly string[] = Object.values(McpProtocolRevision);
 
@@ -91,6 +98,19 @@ interface StdioLaunch {
   fsMechanism?: FsIsolationMechanism;
   treeKill?: TreeKillMechanism;
   strictTreeExit?: true;
+}
+
+/**
+ * A failed connect with the witness of its connection: every call that joined the connect gets this
+ * failure, and only the one that began it made the witness.
+ */
+class FailedConnect extends Error {
+  constructor(
+    readonly failure: unknown,
+    readonly tls: TlsWitness | undefined,
+  ) {
+    super("the MCP connect failed");
+  }
 }
 
 /**
@@ -169,6 +189,8 @@ export class McpInjector {
           controlledPathDirs(),
           outside(config.command as string, [valueStr]),
         );
+        // The engine refuses such a use before the decrypt; a caller of the injector alone meets it here.
+        if (policy.pq_key_exchange) throw VaultError.pqKeyExchangeRequired("context");
       } else {
         const url = config.url as string;
         if (!matchesUrlAllowlist(url, policy.url_allowlist)) {
@@ -206,58 +228,82 @@ export class McpInjector {
     // the backstop for a policy tightened from a separate process, whose
     // engine cannot reach this registry (the same-process flip already
     // terminated at setInjectionPolicy); loosening leaves the child alone.
-    const existing = this.registry.get(secretId);
-    if (existing) {
-      if (existing.credentialFingerprint !== credentialFingerprint) {
-        await this.registry.terminate(secretId, "credential_rotated", attribution);
-      } else if (existing.configFingerprint !== configFingerprint) {
-        await this.registry.terminate(secretId, "config_changed", attribution);
-      } else if (launch?.isolation.network === true && !existing.isolation.network) {
-        await this.registry.terminate(secretId, "network_isolation_enabled", attribution);
-      } else if (launch?.isolation.fs === true && !existing.isolation.fs) {
-        await this.registry.terminate(secretId, "fs_isolation_enabled", attribution);
-      } else if (launch?.strictTreeExit === true && !existing.strictTreeExit) {
-        await this.registry.terminate(secretId, "strict_tree_exit_enabled", attribution);
+    // Asked of what was acquired, never of the live entries: those do not show
+    // a connect still pending, which a call can join though it was begun under
+    // an older state.
+    const staleness = (acquired: McpConnectionEntry): string | undefined => {
+      if (acquired.credentialFingerprint !== credentialFingerprint) return "credential_rotated";
+      if (acquired.configFingerprint !== configFingerprint) return "config_changed";
+      if (launch?.isolation.network === true && !acquired.isolation.network) {
+        return "network_isolation_enabled";
       }
-    }
+      if (launch?.isolation.fs === true && !acquired.isolation.fs) return "fs_isolation_enabled";
+      if (launch?.strictTreeExit === true && !acquired.strictTreeExit) {
+        return "strict_tree_exit_enabled";
+      }
+      return config.transport === McpTransport.HTTP
+        ? staleKeyExchange(acquired, policy)
+        : undefined;
+    };
 
-    let entry: McpConnectionEntry;
-    try {
-      entry = await this.registry.acquire(secretId, () =>
-        this.establish(
-          sdk,
-          secretId,
-          config,
-          launch,
-          valueStr,
-          policy,
-          {
-            credentialFingerprint,
-            configFingerprint,
-          },
-          attribution,
-          signal,
-        ),
-      );
-    } catch (err) {
-      // A structured refusal from the outbound-request guards (SSRF, redirect
-      // policy) keeps its own code — flattening it to a generic connect
-      // failure would hide the security decision from the caller and audit.
-      if (isRecordedRefusal(err)) {
+    const connect = async (): Promise<McpConnectionEntry> => {
+      try {
+        return await this.registry.acquire(secretId, () =>
+          this.establish(
+            sdk,
+            secretId,
+            config,
+            launch,
+            valueStr,
+            policy,
+            {
+              credentialFingerprint,
+              configFingerprint,
+            },
+            attribution,
+            signal,
+          ),
+        );
+      } catch (caught) {
+        const { failure: err, tls } =
+          caught instanceof FailedConnect ? caught : { failure: caught, tls: undefined };
+        // A structured refusal from the outbound-request guards (SSRF, redirect
+        // policy) keeps its own code — flattening it to a generic connect
+        // failure would hide the security decision from the caller and audit.
+        // So does the key exchange's, which the SDK hides in the failed probe
+        // of a pinned revision: it is asked before that is read.
+        const refusal = isRecordedRefusal(err) ? err : tls?.refusal();
+        if (refusal !== undefined) {
+          this.audit(action, secretId, config, { error: refusal.code }, false, attribution, tls);
+          throw refusal;
+        }
+        if (err instanceof sdk.SdkError && err.code === sdk.SdkErrorCode.EraNegotiationFailed) {
+          const vaultErr = VaultError.mcpConnectFailed(
+            server,
+            vaultText`protocol ${token(config.protocol, PROTOCOL_WORDS)} is not offered by the downstream server`,
+          );
+          this.audit(action, secretId, config, { error: vaultErr.code }, false, attribution, tls);
+          throw vaultErr;
+        }
+        const vaultErr = VaultError.mcpConnectFailed(server, connectFailure(err, valueStr));
+        this.audit(action, secretId, config, { error: vaultErr.code }, false, attribution, tls);
+        throw vaultErr;
+      }
+    };
+
+    let entry = await connect();
+    let stale = staleness(entry);
+    for (let met = 0; stale !== undefined; met += 1) {
+      if (met === MAX_STALE_CONNECTIONS) {
+        const err = VaultError.mcpConnectFailed(server, vaultText`connection closed`);
         this.audit(action, secretId, config, { error: err.code }, false, attribution);
         throw err;
       }
-      if (err instanceof sdk.SdkError && err.code === sdk.SdkErrorCode.EraNegotiationFailed) {
-        const vaultErr = VaultError.mcpConnectFailed(
-          server,
-          vaultText`protocol ${token(config.protocol, PROTOCOL_WORDS)} is not offered by the downstream server`,
-        );
-        this.audit(action, secretId, config, { error: vaultErr.code }, false, attribution);
-        throw vaultErr;
+      if (this.registry.get(secretId) === entry) {
+        await this.registry.terminate(secretId, stale, attribution);
       }
-      const vaultErr = VaultError.mcpConnectFailed(server, connectFailure(err, valueStr));
-      this.audit(action, secretId, config, { error: vaultErr.code }, false, attribution);
-      throw vaultErr;
+      entry = await connect();
+      stale = staleness(entry);
     }
 
     const timeout = Math.min(action.timeout_ms ?? DEFAULT_MCP_TIMEOUT_MS, MAX_TIMEOUT_MS);
@@ -269,7 +315,7 @@ export class McpInjector {
       )) as { content?: unknown; structuredContent?: unknown; isError?: unknown };
     } catch (err) {
       const vaultErr = this.mapCallError(sdk, err, entry, server, valueStr);
-      this.audit(action, secretId, config, { error: vaultErr.code }, false, attribution);
+      this.audit(action, secretId, config, { error: vaultErr.code }, false, attribution, entry.tls);
       throw vaultErr;
     }
 
@@ -285,6 +331,7 @@ export class McpInjector {
       },
       true,
       attribution,
+      entry.tls,
     );
     return result;
   }
@@ -313,6 +360,7 @@ export class McpInjector {
       },
     );
 
+    const tls = config.transport === McpTransport.HTTP ? new TlsWitness() : undefined;
     let stdioTransport: StdioChildTransport | undefined;
     let dispose: (() => void) | undefined;
     try {
@@ -326,6 +374,7 @@ export class McpInjector {
         policy,
         fingerprints,
         attribution,
+        tls,
         (t) => (stdioTransport = t),
         (d) => (dispose = d),
         signal,
@@ -342,12 +391,15 @@ export class McpInjector {
       // The wrapper's own failure is a spawn that never ran:
       // the ENOENT twin, not a crash — the transport recorded it before
       // onclose fired, so it is readable here.
-      throw stdioTransport?.exitInfo?.wrapper_failure === true
-        ? VaultError.mcpConnectFailed(
-            outside(config.server_name, [valueStr]),
-            wrapperFailureDetail(stdioTransport.stderrTail, valueStr),
-          )
-        : err;
+      throw new FailedConnect(
+        stdioTransport?.exitInfo?.wrapper_failure === true
+          ? VaultError.mcpConnectFailed(
+              outside(config.server_name, [valueStr]),
+              wrapperFailureDetail(stdioTransport.stderrTail, valueStr),
+            )
+          : err,
+        tls,
+      );
     }
   }
 
@@ -361,6 +413,7 @@ export class McpInjector {
     policy: InjectionPolicy,
     fingerprints: { credentialFingerprint: string; configFingerprint: string },
     attribution: AuditAttribution | undefined,
+    tls: TlsWitness | undefined,
     setStdioTransport: (t: StdioChildTransport) => void,
     setDispose: (d: () => void) => void,
     signal: AbortSignal | undefined,
@@ -395,7 +448,12 @@ export class McpInjector {
       // outbound request connects through a dispatcher whose connection-time
       // lookup serves only the addresses the per-request validateUrl approved.
       const pins = new Map<string, readonly string[]>();
-      const dispatcher = new Agent({ connect: { lookup: createPinnedLookup(pins) } });
+      const dispatcher = new Agent({
+        connect: vaultConnector(
+          { lookup: createPinnedLookup(pins) },
+          { pqKeyExchange: policy.pq_key_exchange, witness: tls },
+        ),
+      });
       dispose = (): void => void dispatcher.close().catch(() => undefined);
       setDispose(dispose);
       const transport = new sdk.StreamableHTTPClientTransport(new URL(config.url as string), {
@@ -470,6 +528,8 @@ export class McpInjector {
       ...fingerprints,
       isolation: launch?.isolation ?? { network: false, fs: false },
       strictTreeExit: launch?.strictTreeExit === true,
+      pqKeyExchange: config.transport === McpTransport.HTTP && policy.pq_key_exchange,
+      tls,
       spawnedAt: Date.now(),
       lastUsedAt: Date.now(),
     };
@@ -629,6 +689,8 @@ export class McpInjector {
     server: TextPart,
     valueStr: string,
   ): VaultError {
+    const refusal = refusedExchange(err, entry.tls);
+    if (refusal !== undefined) return refusal;
     if (err instanceof sdk.SdkError) {
       if (err.code === sdk.SdkErrorCode.ConnectionClosed) {
         if (entry.crashed) {
@@ -711,6 +773,7 @@ export class McpInjector {
     detail: Record<string, unknown>,
     success: boolean,
     attribution?: AuditAttribution,
+    tls?: TlsWitness,
   ): void {
     this.auditLogger?.log(
       withAttribution(
@@ -723,6 +786,7 @@ export class McpInjector {
             tool: action.tool,
             transport: config.transport,
             ...detail,
+            ...tls?.facts(),
           },
           success,
         },
@@ -736,6 +800,27 @@ export class McpInjector {
 function endpointSubject(url: string, valueStr: string): ValidationSubject {
   const quoted = URL.canParse(url) ? new URL(url).hostname : url;
   return { parts: outside(quoted, [valueStr]) };
+}
+
+/**
+ * A refused entry whose requirement the policy has dropped would refuse every call, and each call
+ * would keep it from the idle sweep.
+ */
+function staleKeyExchange(entry: McpConnectionEntry, policy: InjectionPolicy): string | undefined {
+  if (policy.pq_key_exchange) return entry.pqKeyExchange ? undefined : "pq_key_exchange_enabled";
+  return entry.pqKeyExchange && entry.tls?.refusal() !== undefined
+    ? "pq_key_exchange_disabled"
+    : undefined;
+}
+
+/**
+ * A kept connection's witness never forgets a refusal, an earlier call's or one's that runs beside
+ * this, so it counts where undici named the connector's refusal as this call's own `cause`.
+ */
+function refusedExchange(err: unknown, tls: TlsWitness | undefined): VaultError | undefined {
+  const refusal = tls?.refusal();
+  const cause = err instanceof Error ? err.cause : undefined;
+  return cause instanceof VaultError && cause.code === refusal?.code ? cause : undefined;
 }
 
 /** node's spawn error names the file it could not start: it is read by its code alone. */

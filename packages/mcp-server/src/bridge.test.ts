@@ -22,22 +22,36 @@ import { createBridgeServer, restClientFromTokenFile } from "./bridge.js";
 import { HANDLER_FAILED_TEXT } from "./handler-net.js";
 import { createMcpServer, createStdioServerFactory } from "./server.js";
 import type { InMemoryMcpClient, InMemoryToolResult } from "@harpoc/test-utils";
+import type { HttpTransport, StoodInAnswer, StoodInRequest } from "@harpoc/test-utils";
 import {
   answerLocalhost,
   connectInMemoryClient,
   connectModernInMemoryClient,
   expectAbsent,
   expectVaultError,
+  httpsStandIn,
   invokeHandler,
   silenceAuditLines,
 } from "@harpoc/test-utils";
+
+const httpsTransport = vi.hoisted(() => ({ current: undefined as HttpTransport | undefined }));
+
+vi.mock("node:https", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:https")>();
+  const request: HttpTransport = (options, answer) =>
+    httpsTransport.current === undefined
+      ? actual.request(options, answer)
+      : httpsTransport.current(options, answer);
+  return { ...actual, request };
+});
 
 silenceAuditLines();
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const BASE_URL = "http://127.0.0.1:2";
-/** A `RestClient`'s requests to an `https:` base URL but a use go through `fetch`, which the rows below stub. */
-const FETCH_BASE_URL = "https://127.0.0.1:2";
+/** A `RestClient`'s requests to an `https:` base URL go over `node:https`, whose `request` the rows below stand in for. */
+const HTTPS_BASE_URL = "https://127.0.0.1:2";
+type HttpsAnswer = (url: string, request: StoodInRequest) => StoodInAnswer;
 const NET_MARKER = "bridge-net-marker-5c1e";
 const MARKER = "zq-foreign-text-marker";
 const FAILED = `[INTERNAL_ERROR] ${HANDLER_FAILED_TEXT}`;
@@ -668,6 +682,16 @@ describe("the bridge collects no value and drives no browser leg", () => {
             tail: `gh ${g.flags} --client-id cid --auth-method client_secret_basic`,
           },
           {
+            label: "a required key exchange",
+            extra: { pq_key_exchange: true, project: "proj" },
+            tail: `gh ${g.flags} --client-id cid --pq-key-exchange --project proj`,
+          },
+          {
+            label: "pq_key_exchange false, which the command cannot ask,",
+            extra: { pq_key_exchange: false },
+            tail: `gh ${g.flags} --client-id cid`,
+          },
+          {
             label: "a custom provider's three endpoints",
             extra: {
               provider: "custom",
@@ -707,9 +731,10 @@ describe("the bridge collects no value and drives no browser leg", () => {
               auth_endpoint: AUTH,
               token_endpoint: TOKEN,
               device_authorization_endpoint: DEVICE,
+              pq_key_exchange: true,
               project: "proj",
             },
-            tail: `${custom} --scopes "repo,read:org" --auth-method client_secret_basic --auth-endpoint ${AUTH} --token-endpoint ${TOKEN} --device-endpoint ${DEVICE} --project proj "--" -x`,
+            tail: `${custom} --scopes "repo,read:org" --auth-method client_secret_basic --auth-endpoint ${AUTH} --token-endpoint ${TOKEN} --device-endpoint ${DEVICE} --pq-key-exchange --project proj "--" -x`,
           },
         ].map((row) => ({ ...g, ...row }));
       }),
@@ -749,31 +774,44 @@ describe("the bridge collects no value and drives no browser leg", () => {
       client_id: "cid",
     });
   });
+
+  it("start_oauth_flow device_code forwards pq_key_exchange", async () => {
+    await bridge.callTool("start_oauth_flow", {
+      name: "gh",
+      provider: "github",
+      grant_type: "device_code",
+      client_id: "cid",
+      pq_key_exchange: true,
+    });
+    expect(client.startOAuthFlow).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(client.startOAuthFlow).mock.calls[0]?.[0]).toMatchObject({
+      pq_key_exchange: true,
+    });
+  });
 });
 
 describe("the bridge refuses at its own boundary what the shared tool schemas refuse", () => {
-  let fetchSpy: Mock;
+  let httpsSpy: Mock<HttpsAnswer>;
 
   beforeEach(() => {
-    fetchSpy = vi.fn().mockResolvedValue({
-      ok: true,
+    httpsSpy = vi.fn<HttpsAnswer>().mockReturnValue({
       status: 201,
-      json: async () => ({
+      payload: {
         data: { handle: "secret://new-key", status: "pending", message: "Secret created" },
-      }),
+      },
     });
-    vi.stubGlobal("fetch", fetchSpy);
+    httpsTransport.current = httpsStandIn(httpsSpy);
   });
 
   afterEach(() => {
-    vi.unstubAllGlobals();
+    httpsTransport.current = undefined;
   });
 
   it("create_secret with a 256-character name answers the input-validation error and makes no REST request", async () => {
     const bridge = await connectInMemoryClient(
       createBridgeServer({
-        client: () => new RestClient({ baseUrl: FETCH_BASE_URL, token: "bridge.jwt" }),
-        baseUrl: FETCH_BASE_URL,
+        client: () => new RestClient({ baseUrl: HTTPS_BASE_URL, token: "bridge.jwt" }),
+        baseUrl: HTTPS_BASE_URL,
       }),
     );
     try {
@@ -781,7 +819,7 @@ describe("the bridge refuses at its own boundary what the shared tool schemas re
         name: "a".repeat(256),
         type: "api_key",
       });
-      expect(fetchSpy.mock.calls.length).toBe(0);
+      expect(httpsSpy.mock.calls.length).toBe(0);
       expect(result.isError).toBe(true);
       expect(text(result)).toContain("Input validation error");
       expect(text(result)).toMatch(/name: Too big/);
@@ -792,32 +830,28 @@ describe("the bridge refuses at its own boundary what the shared tool schemas re
 });
 
 describe("the bridge's audit resource leaves read rows out of its window", () => {
-  let fetchSpy: Mock;
+  let httpsSpy: Mock<HttpsAnswer>;
 
   beforeEach(() => {
-    fetchSpy = vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({ data: AUDIT }),
-    });
-    vi.stubGlobal("fetch", fetchSpy);
+    httpsSpy = vi.fn<HttpsAnswer>().mockReturnValue({ status: 200, payload: { data: AUDIT } });
+    httpsTransport.current = httpsStandIn(httpsSpy);
   });
 
   afterEach(() => {
-    vi.unstubAllGlobals();
+    httpsTransport.current = undefined;
   });
 
   it("secret://vault/audit/recent requests /api/v1/audit with the query limit 50 and exclude_event_type vault.read", async () => {
     const bridge = await connectInMemoryClient(
       createBridgeServer({
-        client: () => new RestClient({ baseUrl: FETCH_BASE_URL, token: "bridge.jwt" }),
-        baseUrl: FETCH_BASE_URL,
+        client: () => new RestClient({ baseUrl: HTTPS_BASE_URL, token: "bridge.jwt" }),
+        baseUrl: HTTPS_BASE_URL,
       }),
     );
     try {
       await bridge.readResource("secret://vault/audit/recent");
-      expect(fetchSpy.mock.calls.length).toBe(1);
-      const sent = new URL((fetchSpy.mock.calls[0] as [string])[0]);
+      expect(httpsSpy.mock.calls.length).toBe(1);
+      const sent = new URL((httpsSpy.mock.calls[0] as [string, StoodInRequest])[0]);
       expect(sent.pathname).toBe("/api/v1/audit");
       expect(Object.fromEntries(sent.searchParams)).toEqual({
         exclude_event_type: AuditEventType.VAULT_READ,
@@ -1057,51 +1091,63 @@ describe("the bridge's client failures", () => {
 
   describe("restClientFromTokenFile", () => {
     let dir: string;
-    let fetchSpy: Mock;
+    let httpsSpy: Mock<HttpsAnswer>;
 
     beforeEach(() => {
       dir = mkdtempSync(join(tmpdir(), "harpoc-bridge-token-"));
-      fetchSpy = vi.fn().mockResolvedValue({
-        ok: true,
+      httpsSpy = vi.fn<HttpsAnswer>().mockReturnValue({
         status: 200,
-        json: async () => ({ data: { state: VaultState.UNLOCKED, version: HARPOC_VERSION } }),
+        payload: { data: { state: VaultState.UNLOCKED, version: HARPOC_VERSION } },
       });
-      vi.stubGlobal("fetch", fetchSpy);
+      httpsTransport.current = httpsStandIn(httpsSpy);
     });
 
     afterEach(() => {
-      vi.unstubAllGlobals();
+      httpsTransport.current = undefined;
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     });
 
     it("reads the file for every call, so a rotated token is the one sent", async () => {
       const path = join(dir, "token.jwt");
-      const clientFor = restClientFromTokenFile(FETCH_BASE_URL, path);
+      const clientFor = restClientFromTokenFile(HTTPS_BASE_URL, path);
       writeFileSync(path, "first.jwt\n", "utf8");
       await clientFor().getHealth();
       writeFileSync(path, "second.jwt\n", "utf8");
       await clientFor().getHealth();
-      const sent = fetchSpy.mock.calls.map(
-        (call) =>
-          ((call as [string, RequestInit])[1].headers as Record<string, string>).authorization,
+      const sent = httpsSpy.mock.calls.map(
+        ([, request]) => (request.headers as Record<string, string>).authorization,
       );
       expect(sent).toEqual(["Bearer first.jwt", "Bearer second.jwt"]);
+    });
+
+    it("hands pqKeyExchange to the client of every call: the stand-in names no group, so each is refused and sends nothing", async () => {
+      const path = join(dir, "token.jwt");
+      writeFileSync(path, "bridge.jwt\n", "utf8");
+      const requiring = restClientFromTokenFile(HTTPS_BASE_URL, path, { pqKeyExchange: true });
+      for (const client of [requiring(), requiring()]) {
+        await expectVaultError(() => client.getHealth(), ErrorCode.PQ_KEY_EXCHANGE_REQUIRED);
+      }
+      expect(httpsSpy).toHaveBeenCalledTimes(0);
+
+      await restClientFromTokenFile(HTTPS_BASE_URL, path, { pqKeyExchange: false })().getHealth();
+      await restClientFromTokenFile(HTTPS_BASE_URL, path)().getHealth();
+      expect(httpsSpy).toHaveBeenCalledTimes(2);
     });
 
     it("refuses a call whose file can no longer be read FILE_IO_ERROR, by path", async () => {
       const path = join(dir, "token.jwt");
       const gone = await expectVaultError(
-        () => restClientFromTokenFile(FETCH_BASE_URL, path)(),
+        () => restClientFromTokenFile(HTTPS_BASE_URL, path)(),
         ErrorCode.FILE_IO_ERROR,
       );
       expect(gone.message).toBe(`Cannot read --token-file ${path} (ENOENT)`);
       writeFileSync(path, "\n", "utf8");
       const err = await expectVaultError(
-        () => restClientFromTokenFile(FETCH_BASE_URL, path)(),
+        () => restClientFromTokenFile(HTTPS_BASE_URL, path)(),
         ErrorCode.FILE_IO_ERROR,
       );
       expect(err.message).toBe(`--token-file ${path} is empty.`);
-      expect(fetchSpy).toHaveBeenCalledTimes(0);
+      expect(httpsSpy).toHaveBeenCalledTimes(0);
     });
   });
 });

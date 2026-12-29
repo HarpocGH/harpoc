@@ -30,6 +30,7 @@ import { approval, ENTRY, ENTRY_ONE, keyPolicy } from "./injection/__fixtures__/
 import { BLOCK, BOOT } from "./injection/__fixtures__/ssh-public-keys.js";
 import type { RenderPlan, RenderRun, RenderSpawnFields } from "./injection/sftp-render.js";
 import { runRender } from "./injection/sftp-render.js";
+import { refuseClientWithoutPqKex } from "./injection/ssh-common-version.js";
 import { spawnDuplex } from "./injection/spawn-captured.js";
 import { EphemeralSshAgent } from "./injection/ssh-agent/index.js";
 import type { SecretManager } from "./secrets/secret-manager.js";
@@ -302,10 +303,15 @@ afterEach(async () => {
 }, HOOK_TIMEOUT_MS);
 
 describe("the engine's render seam", () => {
-  it("holds the injector's run and the render's version read", async () => {
+  it("holds the injector's run, the render's version read and the read of the client's exchanges", async () => {
     const seam = internals(engine).sftpRender;
-    expect(Object.keys(seam).sort()).toStrictEqual(["refuseOldClient", "run"]);
+    expect(Object.keys(seam).sort()).toStrictEqual([
+      "refuseClassicalClient",
+      "refuseOldClient",
+      "run",
+    ]);
     expect(seam.run).toBe(runRender);
+    expect(seam.refuseClassicalClient).toBe(refuseClientWithoutPqKex);
     const err = await expectVaultError(
       () => seam.refuseOldClient(join(tempDir, "no-such-ssh"), []),
       ErrorCode.SSH_CLIENT_UNSUPPORTED,
@@ -413,6 +419,8 @@ describe("useSecret — a render's door and the handle's own ladder", () => {
       internals<{ sshBootstrap: SshBootstrapSeam }>(engine).sshBootstrap = {
         refuseVaultHost: () => undefined,
         refuseOldClient: () => Promise.resolve(),
+        refuseClassicalClient: () => Promise.resolve(),
+        refuseClientWithoutKeyType: () => Promise.resolve(),
         run: () => Promise.reject(VaultError.sshConnectFailed()),
       };
       const answers = (first: string[], then: string) => {

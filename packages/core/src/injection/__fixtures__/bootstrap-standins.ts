@@ -52,6 +52,19 @@ const ID: readonly string[] = [
   'cat "$d/id.uid"',
 ];
 
+const SSH: readonly string[] = [
+  "#!/bin/sh",
+  "d=${0%/bin/ssh}",
+  "n=$(cat | wc -c)",
+  'echo "ssh $* stdin=$(echo $n)" >>"$d/log"',
+  '[ -s "$d/ssh.version" ] || exit "$(cat "$d/ssh.exit")"',
+  'case "$#:$1:$2" in',
+  '  "1:-V:") cat "$d/ssh.version" >&2; exit 0 ;;',
+  '  "2:-Q:key") cat "$d/ssh.keys"; exit "$(cat "$d/ssh.exit")" ;;',
+  "esac",
+  "exit 2",
+];
+
 const STAND_IN_DIR = /^[A-Za-z0-9._/-]+$/;
 const SCRIPT_DEADLINE_MS = 20_000;
 
@@ -64,6 +77,34 @@ function refuseStandInDir(dir: string): void {
 export function drawKeyLine(): string {
   return `ssh-ed25519 ${randomBytes(51).toString("base64")}`;
 }
+
+/** What `ssh -V` of OpenSSH 10.6p2 prints, on its standard error. */
+const VERSION_OF_10_6P2 = "OpenSSH_10.6p2, OpenSSL 3.0.22 25 Aug 2026";
+
+/** What its `ssh -Q key` prints, one name a line. */
+export const KEY_TYPES_OF_10_6P2: readonly string[] = [
+  "ssh-ed25519",
+  "ssh-ed25519-cert-v01@openssh.com",
+  "sk-ssh-ed25519@openssh.com",
+  "sk-ssh-ed25519-cert-v01@openssh.com",
+  "ssh-mldsa44-ed25519",
+  "ssh-mldsa44-ed25519-cert",
+  "ecdsa-sha2-nistp256",
+  "ecdsa-sha2-nistp256-cert-v01@openssh.com",
+  "ecdsa-sha2-nistp384",
+  "ecdsa-sha2-nistp384-cert-v01@openssh.com",
+  "ecdsa-sha2-nistp521",
+  "ecdsa-sha2-nistp521-cert-v01@openssh.com",
+  "sk-ecdsa-sha2-nistp256@openssh.com",
+  "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com",
+  "ssh-rsa",
+  "ssh-rsa-cert-v01@openssh.com",
+];
+
+/** The same list without the hybrid type's two names, as an older host prints it. */
+export const KEY_TYPES_WITHOUT_HYBRID: readonly string[] = KEY_TYPES_OF_10_6P2.filter(
+  (name) => !name.startsWith("ssh-mldsa44-ed25519"),
+);
 
 /**
  * The constant with three of its texts replaced — the `PATH`, the drop-in directory and the main
@@ -100,11 +141,19 @@ export interface BootstrapStandIns {
     name: "sudo.mode" | "sudo.uid" | "sudo.password" | "id.uid" | "visudo.file" | "visudo.whole",
     value: string,
   ): void;
+  /**
+   * The names the stand-in `ssh -Q key` prints, one a line, and its exit status, then what its `-V`
+   * answers; with an empty version it exits with that status and without a word, whatever it is asked.
+   */
+  hostKeyTypes(names: readonly string[], exit?: number, version?: string): void;
   log(): string[];
   dispose(): void;
 }
 
-/** A directory of its own with the stand-in `sudo`, `visudo` and `id`, a home and a drop-in directory. */
+/**
+ * A directory of its own with the stand-in `sudo`, `visudo`, `id` and `ssh`, a home and a drop-in
+ * directory; the `ssh` lists the key types of 10.6p2 until a row sets others.
+ */
 export function makeBootstrapStandIns(): BootstrapStandIns {
   refuseStandInDir(join(realpathSync(tmpdir()), "harpoc-bootstrap-"));
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "harpoc-bootstrap-")));
@@ -116,6 +165,7 @@ export function makeBootstrapStandIns(): BootstrapStandIns {
     ["sudo", SUDO],
     ["visudo", VISUDO],
     ["id", ID],
+    ["ssh", SSH],
   ] as const) {
     const file = join(bin, name);
     writeFileSync(file, `${lines.join("\n")}\n`, { mode: 0o755 });
@@ -132,6 +182,16 @@ export function makeBootstrapStandIns(): BootstrapStandIns {
   set("id.uid", uid);
   set("visudo.file", "0");
   set("visudo.whole", "0");
+  const hostKeyTypes: BootstrapStandIns["hostKeyTypes"] = (
+    names,
+    exit = 0,
+    version = VERSION_OF_10_6P2,
+  ) => {
+    writeFileSync(join(dir, "ssh.keys"), names.map((name) => `${name}\n`).join(""));
+    writeFileSync(join(dir, "ssh.exit"), String(exit));
+    writeFileSync(join(dir, "ssh.version"), version === "" ? "" : `${version}\n`);
+  };
+  hostKeyTypes(KEY_TYPES_OF_10_6P2);
   return {
     dir,
     home,
@@ -140,6 +200,7 @@ export function makeBootstrapStandIns(): BootstrapStandIns {
     password,
     uid,
     set,
+    hostKeyTypes,
     log: () => {
       const file = join(dir, "log");
       if (!existsSync(file)) return [];

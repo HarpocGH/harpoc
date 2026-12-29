@@ -1,15 +1,14 @@
 import dns from "node:dns";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
-import { createServer as createHttpServer } from "node:http";
+import http, { createServer as createHttpServer } from "node:http";
 import type {
   ClientRequest,
   IncomingHttpHeaders,
   IncomingMessage,
-  RequestOptions,
   ServerResponse,
 } from "node:http";
-import { createServer as createHttpsServer } from "node:https";
+import https, { createServer as createHttpsServer } from "node:https";
 import { createServer as createTcpServer, Socket } from "node:net";
 import type { AddressInfo } from "node:net";
 import * as tls from "node:tls";
@@ -30,33 +29,46 @@ import type {
   UseSecretAction,
 } from "@harpoc/shared";
 import {
+  KEY_INFO_ANSWERS,
   allZero,
   answerLocalhost,
   copiesOf,
   expectAbsent,
   expectVaultError,
+  httpsStandIn,
+  startServerWithoutTls13,
   watchUnhandled,
 } from "@harpoc/test-utils";
+import type { HttpTransport, StoodInAnswer, StoodInRequest } from "@harpoc/test-utils";
 import { RestClient } from "./rest-client.js";
 import type { VaultClient } from "./client.js";
+import { startResettingServer } from "./__fixtures__/resetting-server.js";
 
-type Transport = (options: RequestOptions, answer: (res: IncomingMessage) => void) => ClientRequest;
-
-const useTransport = vi.hoisted(() => ({ current: undefined as Transport | undefined }));
+const useTransport = vi.hoisted(() => ({ current: undefined as HttpTransport | undefined }));
+const httpsTransport = vi.hoisted(() => ({ current: undefined as HttpTransport | undefined }));
 
 // Some rows hand a request over node:http a transport of their own; no public option can. A row
 // that stands in for the resolver stubs `dns.lookup`, beneath the SDK's lookup of the name
 // `localhost`, which judges what it answers.
 vi.mock("node:http", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:http")>();
-  const request: Transport = (options, answer) =>
+  const request: HttpTransport = (options, answer) =>
     useTransport.current === undefined
       ? actual.request(options, answer)
       : useTransport.current(options, answer);
   return { ...actual, request };
 });
 
-/** An `https:` base URL's requests but the use go through `fetch`, which the suite stubs. */
+vi.mock("node:https", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:https")>();
+  const request: HttpTransport = (options, answer) =>
+    httpsTransport.current === undefined
+      ? actual.request(options, answer)
+      : httpsTransport.current(options, answer);
+  return { ...actual, request };
+});
+
+/** An `https:` base URL's requests go over `node:https`, where `httpsSpy` answers but in the rows that dial. */
 const BASE_URL = "https://localhost:3000";
 /** An `http:` base URL's go over `node:http`, which the suite's mock reaches. */
 const PLAIN_BASE_URL = "http://localhost:3000";
@@ -87,6 +99,7 @@ const FULL_POLICY = {
   render: { entries: [], approvals: [] },
   kept_response_headers: [] as string[],
   proxy_path_prefix: null,
+  pq_key_exchange: false,
 };
 // The public key lines of core's injection/__fixtures__/ssh-public-keys.ts (ssh-keygen 10.0p2).
 const BOOTSTRAP_BLOCK = {
@@ -529,14 +542,11 @@ const MEMBERS: MemberRow[] = [
 ];
 
 let client: RestClient;
-let fetchSpy: Mock;
+let httpsSpy: Mock<(url: string, init: StoodInRequest) => StoodInAnswer>;
 
-function mockFetchResponse(data: unknown, status = 200) {
-  fetchSpy.mockResolvedValueOnce({
-    ok: status >= 200 && status < 300,
-    status,
-    json: async () => (status >= 200 && status < 300 ? { data } : data),
-  });
+function mockHttpsAnswer(data: unknown, status = 200) {
+  const ok = status >= 200 && status < 300;
+  httpsSpy.mockReturnValueOnce({ status, payload: ok ? { data } : data });
 }
 
 const USE_PATH = `/api/v1/secrets/${ENCODED}/use`;
@@ -643,14 +653,19 @@ async function rawLoopback(answer: (socket: Socket) => void): Promise<Omit<Loopb
   };
 }
 
-/** A loopback base URL's `https:` twin, whose requests but the use go through `fetch`. */
-function overFetch(base: string): string {
+/** A loopback base URL's `https:` twin. */
+function overHttps(base: string): string {
   return base.replace("http://", "https://");
+}
+
+function mayHaveRunText(base: string, code?: string): string {
+  const named = code === undefined ? "" : ` (${code})`;
+  return `The connection to the harpoc server at ${base} ended before its answer${named}; the server may have carried the request out, and the audit trail shows whether it did`;
 }
 
 function auditTrailText(base: string, code?: string): string {
   const named = code === undefined ? "" : ` (${code})`;
-  return `The connection to the harpoc server at ${base} ended before its answer${named}; the use's outcome is in the audit trail`;
+  return `The connection to the harpoc server at ${base} ended before its answer${named}; the server may have carried the use out, and the audit trail shows whether it did`;
 }
 
 async function closedPort(): Promise<number> {
@@ -711,35 +726,54 @@ function fakeDeadline(): MockInstance<typeof AbortSignal.timeout> {
   });
 }
 
+/** A `request` that fails with an error of `code` before its connection is made. */
+function unconnected(code: string): HttpTransport {
+  return () => {
+    const req = new EventEmitter();
+    const fake = Object.assign(req, {
+      setSocketKeepAlive: vi.fn(),
+      destroy: vi.fn(),
+      end: () => {
+        setImmediate(() => {
+          req.emit("error", Object.assign(new Error(MARKER), { code }));
+        });
+      },
+    });
+    return fake as unknown as ClientRequest;
+  };
+}
+
 beforeEach(() => {
-  fetchSpy = vi.fn();
-  vi.stubGlobal("fetch", fetchSpy);
+  httpsSpy = vi.fn(() => {
+    throw new Error("the row gave the stand-in no answer");
+  });
+  httpsTransport.current = httpsStandIn(httpsSpy);
   client = new RestClient({ baseUrl: BASE_URL, token: TOKEN });
 });
 
 afterEach(() => {
-  vi.unstubAllGlobals();
+  httpsTransport.current = undefined;
   useTransport.current = undefined;
 });
 
 describe("RestClient", () => {
   describe("listSecrets", () => {
     it("sends GET /api/v1/secrets", async () => {
-      mockFetchResponse([]);
+      mockHttpsAnswer([]);
       const result = await client.listSecrets();
 
       expect(result).toEqual([]);
-      expect(fetchSpy).toHaveBeenCalledWith(
+      expect(httpsSpy).toHaveBeenCalledWith(
         `${BASE_URL}/api/v1/secrets`,
         expect.objectContaining({ method: "GET" }),
       );
     });
 
     it("includes project query param", async () => {
-      mockFetchResponse([]);
+      mockHttpsAnswer([]);
       await client.listSecrets("myproj");
 
-      expect(fetchSpy).toHaveBeenCalledWith(
+      expect(httpsSpy).toHaveBeenCalledWith(
         `${BASE_URL}/api/v1/secrets?project=myproj`,
         expect.anything(),
       );
@@ -748,10 +782,10 @@ describe("RestClient", () => {
 
   describe("getSecretInfo", () => {
     it("encodes project/name handles", async () => {
-      mockFetchResponse({});
+      mockHttpsAnswer({});
       await client.getSecretInfo("secret://proj/key");
 
-      expect(fetchSpy).toHaveBeenCalledWith(
+      expect(httpsSpy).toHaveBeenCalledWith(
         `${BASE_URL}/api/v1/secrets/proj%2Fkey`,
         expect.anything(),
       );
@@ -761,7 +795,7 @@ describe("RestClient", () => {
   describe("getSecretValue", () => {
     it("returns Uint8Array from base64 response", async () => {
       const b64 = Buffer.from("secret-val").toString("base64");
-      mockFetchResponse({ value: b64 });
+      mockHttpsAnswer({ value: b64 });
       const result = await client.getSecretValue("secret://key");
 
       expect(Buffer.from(result).toString()).toBe("secret-val");
@@ -769,7 +803,7 @@ describe("RestClient", () => {
 
     it("zeroes the buffer its base64 decode made once it has copied it; the value it returns is its own", async () => {
       const b64 = Buffer.from(VALUE_BYTES).toString("base64");
-      mockFetchResponse({ value: b64 });
+      mockHttpsAnswer({ value: b64 });
       const from = vi.spyOn(Buffer, "from");
       try {
         const result = await client.getSecretValue("secret://key");
@@ -791,12 +825,12 @@ describe("RestClient", () => {
   describe("createSecret", () => {
     it("sends POST with body", async () => {
       const response = { handle: "secret://k", status: "created", message: "OK" };
-      mockFetchResponse(response);
+      mockHttpsAnswer(response);
 
       const result = await client.createSecret({ name: "k", type: "api_key", expires_at: 123 });
       expect(result).toEqual(response);
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/secrets`);
       expect(call[1].method).toBe("POST");
       const body = JSON.parse(call[1].body as string);
@@ -805,20 +839,20 @@ describe("RestClient", () => {
     });
 
     it("encodes value as base64", async () => {
-      mockFetchResponse({});
+      mockHttpsAnswer({});
       await client.createSecret({
         name: "k",
         type: "api_key",
         value: new Uint8Array([1, 2, 3]),
       });
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       const body = JSON.parse(call[1].body as string);
       expect(body.value).toBe(Buffer.from([1, 2, 3]).toString("base64"));
     });
 
     it("encodes the value from a copy it zeroes; the caller's bytes stay", async () => {
-      mockFetchResponse({});
+      mockHttpsAnswer({});
       const value = new Uint8Array(VALUE_BYTES);
       const from = vi.spyOn(Buffer, "from");
       try {
@@ -830,7 +864,7 @@ describe("RestClient", () => {
         );
         expect(copies.length).toBe(1);
         expect(copies.map((bytes) => allZero(bytes))).toEqual([true]);
-        const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+        const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
         const body = JSON.parse(call[1].body as string);
         expect(body.value).toBe(Buffer.from(VALUE_BYTES).toString("base64"));
         expect(Buffer.from(value).equals(Buffer.from(VALUE_BYTES))).toBe(true);
@@ -840,7 +874,7 @@ describe("RestClient", () => {
     });
 
     it("a value handed as an ArrayBuffer, against the type, is sent and left as it was", async () => {
-      mockFetchResponse({});
+      mockHttpsAnswer({});
       const value = new Uint8Array(VALUE_BYTES);
 
       await client.createSecret({
@@ -849,7 +883,7 @@ describe("RestClient", () => {
         value: value.buffer as unknown as Uint8Array,
       });
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       const body = JSON.parse(call[1].body as string);
       expect(body.value).toBe(Buffer.from(VALUE_BYTES).toString("base64"));
       expect(Buffer.from(value).equals(Buffer.from(VALUE_BYTES))).toBe(true);
@@ -858,7 +892,7 @@ describe("RestClient", () => {
 
   describe("rotateSecret", () => {
     it("encodes the value from a copy it zeroes; the caller's bytes stay", async () => {
-      mockFetchResponse({ rotated: true });
+      mockHttpsAnswer({ rotated: true });
       const value = new Uint8Array(VALUE_BYTES);
       const from = vi.spyOn(Buffer, "from");
       try {
@@ -870,7 +904,7 @@ describe("RestClient", () => {
         );
         expect(copies.length).toBe(1);
         expect(copies.map((bytes) => allZero(bytes))).toEqual([true]);
-        const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+        const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
         const body = JSON.parse(call[1].body as string);
         expect(body.value).toBe(Buffer.from(VALUE_BYTES).toString("base64"));
         expect(Buffer.from(value).equals(Buffer.from(VALUE_BYTES))).toBe(true);
@@ -882,10 +916,10 @@ describe("RestClient", () => {
 
   describe("revokeSecret", () => {
     it("sends DELETE with confirm=true", async () => {
-      mockFetchResponse({ revoked: true });
+      mockHttpsAnswer({ revoked: true });
       await client.revokeSecret("secret://k");
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toContain("/api/v1/secrets/k?confirm=true");
       expect(call[1].method).toBe("DELETE");
     });
@@ -906,7 +940,6 @@ describe("RestClient", () => {
     });
 
     beforeEach(() => {
-      fetchSpy.mockRejectedValue(new TypeError("fetch failed"));
       server.seen.length = 0;
       useClient = new RestClient({ baseUrl: server.base, token: TOKEN });
     });
@@ -949,13 +982,13 @@ describe("RestClient", () => {
 
   describe("injection policy", () => {
     it("setInjectionPolicy sends PUT with the allowlists", async () => {
-      mockFetchResponse({ updated: true });
+      mockHttpsAnswer({ updated: true });
       await client.setInjectionPolicy("secret://k", {
         ...FULL_POLICY,
         url_allowlist: ["https://api.github.com/*"],
         command_allowlist: ["gh"],
       });
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toContain("/api/v1/secrets/k/injection-policy");
       expect(call[1].method).toBe("PUT");
       const body = JSON.parse(call[1].body as string);
@@ -963,51 +996,51 @@ describe("RestClient", () => {
     });
 
     it("setInjectionPolicy forwards response_mode and response_header_allowlist", async () => {
-      mockFetchResponse({ updated: true });
+      mockHttpsAnswer({ updated: true });
       await client.setInjectionPolicy("secret://k", {
         ...FULL_POLICY,
         response_mode: "status_only",
         response_header_allowlist: ["Content-Type"],
       });
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       const body = JSON.parse(call[1].body as string);
       expect(body.response_mode).toBe("status_only");
       expect(body.response_header_allowlist).toEqual(["Content-Type"]);
     });
 
     it("setInjectionPolicy forwards network_isolation in the body", async () => {
-      mockFetchResponse({ updated: true });
+      mockHttpsAnswer({ updated: true });
       await client.setInjectionPolicy("secret://k", {
         ...FULL_POLICY,
         network_isolation: true,
       });
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       const body = JSON.parse(call[1].body as string);
       expect(body.network_isolation).toBe(true);
     });
 
     it("setInjectionPolicy forwards fs_isolation in the body", async () => {
-      mockFetchResponse({ updated: true });
+      mockHttpsAnswer({ updated: true });
       await client.setInjectionPolicy("secret://k", {
         ...FULL_POLICY,
         fs_isolation: true,
       });
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       const body = JSON.parse(call[1].body as string);
       expect(body.fs_isolation).toBe(true);
     });
 
     it("compile-time pin: setInjectionPolicy takes the whole policy — a partial is refused by the type", async () => {
-      mockFetchResponse({ updated: true });
+      mockHttpsAnswer({ updated: true });
       // @ts-expect-error — InjectionPolicy requires every field
       await client.setInjectionPolicy("secret://k", { url_allowlist: [] });
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(httpsSpy).toHaveBeenCalledTimes(1);
     });
 
     it("setInjectionPolicy sends every policy field on every call — nothing is left for a server default", async () => {
-      mockFetchResponse({ updated: true });
+      mockHttpsAnswer({ updated: true });
       await client.setInjectionPolicy("secret://k", FULL_POLICY);
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       const body = JSON.parse(call[1].body as string) as Record<string, unknown>;
       expect(Object.keys(body).sort()).toEqual(
         [...Object.keys(injectionPolicyInputSchema.shape), "acknowledge_interpreters"].sort(),
@@ -1015,29 +1048,29 @@ describe("RestClient", () => {
     });
 
     it("setInjectionPolicy forwards the v1.3 mail fields", async () => {
-      mockFetchResponse({ updated: true });
+      mockHttpsAnswer({ updated: true });
       await client.setInjectionPolicy("secret://k", {
         ...FULL_POLICY,
         smtp_recipient_allowlist: ["*@corp.example"],
         imap_read_only: true,
       });
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       const body = JSON.parse(call[1].body as string);
       expect(body.smtp_recipient_allowlist).toEqual(["*@corp.example"]);
       expect(body.imap_read_only).toBe(true);
     });
 
     it("setInjectionPolicy forwards strict_tree_exit", async () => {
-      mockFetchResponse({ updated: true });
+      mockHttpsAnswer({ updated: true });
       await client.setInjectionPolicy("secret://k", { ...FULL_POLICY, strict_tree_exit: true });
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(JSON.parse(call[1].body as string).strict_tree_exit).toBe(true);
     });
 
     it("setInjectionPolicy sends proxy in the whole-policy body", async () => {
-      mockFetchResponse({ updated: true });
+      mockHttpsAnswer({ updated: true });
       await client.setInjectionPolicy("secret://k", { ...FULL_POLICY, proxy: true });
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(JSON.parse(call[1].body as string)).toStrictEqual({
         ...FULL_POLICY,
         proxy: true,
@@ -1046,9 +1079,9 @@ describe("RestClient", () => {
     });
 
     it("setInjectionPolicy sends ssh_agent_socket in the whole-policy body", async () => {
-      mockFetchResponse({ updated: true });
+      mockHttpsAnswer({ updated: true });
       await client.setInjectionPolicy("secret://k", { ...FULL_POLICY, ssh_agent_socket: true });
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(JSON.parse(call[1].body as string)).toStrictEqual({
         ...FULL_POLICY,
         ssh_agent_socket: true,
@@ -1056,13 +1089,24 @@ describe("RestClient", () => {
       });
     });
 
+    it("setInjectionPolicy sends pq_key_exchange in the whole-policy body", async () => {
+      mockHttpsAnswer({ updated: true });
+      await client.setInjectionPolicy("secret://k", { ...FULL_POLICY, pq_key_exchange: true });
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
+      expect(JSON.parse(call[1].body as string)).toStrictEqual({
+        ...FULL_POLICY,
+        pq_key_exchange: true,
+        acknowledge_interpreters: false,
+      });
+    });
+
     it("setInjectionPolicy sends local_dirs in the whole-policy body", async () => {
-      mockFetchResponse({ updated: true });
+      mockHttpsAnswer({ updated: true });
       await client.setInjectionPolicy("secret://k", {
         ...FULL_POLICY,
         local_dirs: ["/srv/out", "C:\\data"],
       });
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(JSON.parse(call[1].body as string)).toStrictEqual({
         ...FULL_POLICY,
         local_dirs: ["/srv/out", "C:\\data"],
@@ -1071,16 +1115,19 @@ describe("RestClient", () => {
     });
 
     it("setInjectionPolicy sends ssh_bootstrap in the whole-policy body", async () => {
-      mockFetchResponse({ updated: true });
+      mockHttpsAnswer({ updated: true });
       await client.setInjectionPolicy("secret://k", {
         ...FULL_POLICY,
         ssh_bootstrap: BOOTSTRAP_BLOCK,
       });
-      mockFetchResponse({ updated: true });
+      mockHttpsAnswer({ updated: true });
       await client.setInjectionPolicy("secret://k", FULL_POLICY);
-      const [withBlock, without] = fetchSpy.mock.calls.map(
+      const [withBlock, without] = httpsSpy.mock.calls.map(
         (call) =>
-          JSON.parse((call as [string, RequestInit])[1].body as string) as Record<string, unknown>,
+          JSON.parse((call as [string, StoodInRequest])[1].body as string) as Record<
+            string,
+            unknown
+          >,
       );
       expect(withBlock).toStrictEqual({
         ...FULL_POLICY,
@@ -1091,13 +1138,16 @@ describe("RestClient", () => {
     });
 
     it("setInjectionPolicy sends render in the whole-policy body", async () => {
-      mockFetchResponse({ updated: true });
+      mockHttpsAnswer({ updated: true });
       await client.setInjectionPolicy("secret://k", { ...FULL_POLICY, render: RENDER });
-      mockFetchResponse({ updated: true });
+      mockHttpsAnswer({ updated: true });
       await client.setInjectionPolicy("secret://k", FULL_POLICY);
-      const [withRender, without] = fetchSpy.mock.calls.map(
+      const [withRender, without] = httpsSpy.mock.calls.map(
         (call) =>
-          JSON.parse((call as [string, RequestInit])[1].body as string) as Record<string, unknown>,
+          JSON.parse((call as [string, StoodInRequest])[1].body as string) as Record<
+            string,
+            unknown
+          >,
       );
       expect(withRender).toStrictEqual({
         ...FULL_POLICY,
@@ -1111,17 +1161,20 @@ describe("RestClient", () => {
     });
 
     it("setInjectionPolicy sends kept_response_headers and proxy_path_prefix in the whole-policy body", async () => {
-      mockFetchResponse({ updated: true });
+      mockHttpsAnswer({ updated: true });
       await client.setInjectionPolicy("secret://k", {
         ...FULL_POLICY,
         kept_response_headers: ["x-ratelimit-*", "x-request-id"],
         proxy_path_prefix: "bot",
       });
-      mockFetchResponse({ updated: true });
+      mockHttpsAnswer({ updated: true });
       await client.setInjectionPolicy("secret://k", FULL_POLICY);
-      const [withBoth, without] = fetchSpy.mock.calls.map(
+      const [withBoth, without] = httpsSpy.mock.calls.map(
         (call) =>
-          JSON.parse((call as [string, RequestInit])[1].body as string) as Record<string, unknown>,
+          JSON.parse((call as [string, StoodInRequest])[1].body as string) as Record<
+            string,
+            unknown
+          >,
       );
       expect(withBoth).toStrictEqual({
         ...FULL_POLICY,
@@ -1134,7 +1187,7 @@ describe("RestClient", () => {
     });
 
     it("setInjectionPolicy serializes every injectionPolicyInputSchema key when supplied (drift pin)", async () => {
-      mockFetchResponse({ updated: true });
+      mockHttpsAnswer({ updated: true });
       const full = {
         url_allowlist: ["https://a.example/*"],
         command_allowlist: ["gh"],
@@ -1154,9 +1207,10 @@ describe("RestClient", () => {
         render: RENDER,
         kept_response_headers: ["x-ratelimit-*"],
         proxy_path_prefix: "bot",
+        pq_key_exchange: true,
       };
       await client.setInjectionPolicy("secret://k", full);
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       const body = JSON.parse(call[1].body as string) as Record<string, unknown>;
       for (const key of Object.keys(injectionPolicyInputSchema.shape)) {
         expect(body, key).toHaveProperty(key);
@@ -1164,27 +1218,27 @@ describe("RestClient", () => {
     });
 
     it("setInjectionPolicy defaults acknowledge_interpreters to false in the body", async () => {
-      mockFetchResponse({ updated: true });
+      mockHttpsAnswer({ updated: true });
       await client.setInjectionPolicy("secret://k", FULL_POLICY);
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       const body = JSON.parse(call[1].body as string);
       expect(body.acknowledge_interpreters).toBe(false);
     });
 
     it("setInjectionPolicy carries the interpreter acknowledgement in the body", async () => {
-      mockFetchResponse({ updated: true });
+      mockHttpsAnswer({ updated: true });
       await client.setInjectionPolicy(
         "secret://k",
         { ...FULL_POLICY, command_allowlist: ["python"] },
         { acknowledge_interpreters: true },
       );
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       const body = JSON.parse(call[1].body as string);
       expect(body.acknowledge_interpreters).toBe(true);
     });
 
     it("setMcpServerConfig sends PUT with the config", async () => {
-      mockFetchResponse({ updated: true });
+      mockHttpsAnswer({ updated: true });
       await client.setMcpServerConfig("secret://k", {
         server_name: "github-mcp",
         transport: "stdio",
@@ -1193,7 +1247,7 @@ describe("RestClient", () => {
         args: ["server.js"],
         env_var: "GITHUB_TOKEN",
       });
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toContain("/api/v1/secrets/k/mcp-server");
       expect(call[1].method).toBe("PUT");
       const body = JSON.parse(call[1].body as string);
@@ -1202,14 +1256,14 @@ describe("RestClient", () => {
     });
 
     it("setMcpServerConfig sends the pinned protocol revision as given", async () => {
-      mockFetchResponse({ updated: true });
+      mockHttpsAnswer({ updated: true });
       await client.setMcpServerConfig("secret://k", {
         server_name: "remote",
         transport: "http",
         protocol: "2026-07-28",
         url: "https://mcp.example.com/mcp",
       });
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toContain("/api/v1/secrets/k/mcp-server");
       expect(call[1].method).toBe("PUT");
       const body = JSON.parse(call[1].body as string);
@@ -1217,17 +1271,17 @@ describe("RestClient", () => {
     });
 
     it("getMcpServerConfig sends GET and maps null to undefined", async () => {
-      mockFetchResponse(null);
+      mockHttpsAnswer(null);
       const config = await client.getMcpServerConfig("secret://k");
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toContain("/api/v1/secrets/k/mcp-server");
       expect(config).toBeUndefined();
     });
 
     it("getConnectionConfig sends GET and maps null to undefined", async () => {
-      mockFetchResponse(null);
+      mockHttpsAnswer(null);
       const config = await client.getConnectionConfig("secret://k");
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toContain("/api/v1/secrets/k/connection-config");
       expect(config).toBeUndefined();
     });
@@ -1235,11 +1289,11 @@ describe("RestClient", () => {
     it.each(CONFIG_GROUPS)(
       "setConnectionConfig sends the $group group verbatim as the PUT body",
       async ({ config }) => {
-        mockFetchResponse({ updated: true });
+        mockHttpsAnswer({ updated: true });
         await client.setConnectionConfig(HANDLE, config);
 
-        expect(fetchSpy).toHaveBeenCalledTimes(1);
-        const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+        expect(httpsSpy).toHaveBeenCalledTimes(1);
+        const [url, init] = httpsSpy.mock.calls[0] as [string, StoodInRequest];
         expect(url).toBe(`${BASE_URL}/api/v1/secrets/${ENCODED}/connection-config`);
         expect(init.method).toBe("PUT");
         expect(JSON.parse(init.body as string)).toStrictEqual(config);
@@ -1249,28 +1303,28 @@ describe("RestClient", () => {
 
   describe("policies", () => {
     it("revokePolicy sends DELETE", async () => {
-      mockFetchResponse({ revoked: true });
+      mockHttpsAnswer({ revoked: true });
       await client.revokePolicy("secret://k", "p1");
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toContain("/api/v1/secrets/k/policies/p1");
       expect(call[1].method).toBe("DELETE");
     });
 
     it("revokePolicy sends a policy id carrying reserved characters encoded", async () => {
-      mockFetchResponse({ revoked: true });
+      mockHttpsAnswer({ revoked: true });
       await client.revokePolicy("secret://k", "p/1?x");
 
-      const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const [url, init] = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(url).toBe(`${BASE_URL}/api/v1/secrets/k/policies/p%2F1%3Fx`);
       expect(init.method).toBe("DELETE");
     });
 
     it("listPolicies sends GET", async () => {
-      mockFetchResponse([]);
+      mockHttpsAnswer([]);
       await client.listPolicies("secret://k");
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toContain("/api/v1/secrets/k/policies");
       expect(call[1].method).toBe("GET");
     });
@@ -1278,116 +1332,116 @@ describe("RestClient", () => {
 
   describe("queryAudit", () => {
     it("sends GET with query params", async () => {
-      mockFetchResponse([]);
+      mockHttpsAnswer([]);
       await client.queryAudit({
         secretId: "uuid-1",
         eventType: "secret.read",
         limit: 10,
       });
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toContain("secret_id=uuid-1");
       expect(call[0]).toContain("event_type=secret.read");
       expect(call[0]).toContain("limit=10");
     });
 
     it("sends GET without params when options omitted", async () => {
-      mockFetchResponse([]);
+      mockHttpsAnswer([]);
       await client.queryAudit();
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/audit`);
     });
 
     it("sends since and until at 0: each is a filter, not an absent one", async () => {
-      mockFetchResponse([]);
+      mockHttpsAnswer([]);
       await client.queryAudit({ since: 0, until: 0 });
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/audit?since=0&until=0`);
     });
 
     it("forwards success, principalType and principalId", async () => {
-      mockFetchResponse([]);
+      mockHttpsAnswer([]);
       await client.queryAudit({ success: false, principalType: "agent", principalId: "x" });
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(
         `${BASE_URL}/api/v1/audit?success=false&principal_type=agent&principal_id=x`,
       );
     });
 
     it("sends no principal_id param for an empty-string principalId (server rejects empty)", async () => {
-      mockFetchResponse([]);
+      mockHttpsAnswer([]);
       await client.queryAudit({ principalId: "" });
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/audit`);
     });
   });
 
   describe("agent governance", () => {
     it("registerAgent sends POST /api/v1/agents", async () => {
-      mockFetchResponse({ id: "agent-1", name: "deploy-bot" }, 201);
+      mockHttpsAnswer({ id: "agent-1", name: "deploy-bot" }, 201);
       const input = { name: "deploy-bot", description: "d" };
       await client.registerAgent(input);
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/agents`);
       expect(call[1].method).toBe("POST");
       expect(JSON.parse(call[1].body as string)).toEqual(input);
     });
 
     it("listAgents sends GET /api/v1/agents without params when status omitted", async () => {
-      mockFetchResponse([]);
+      mockHttpsAnswer([]);
       await client.listAgents();
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/agents`);
       expect(call[1].method).toBe("GET");
     });
 
     it("listAgents sends GET /api/v1/agents?status=", async () => {
-      mockFetchResponse([]);
+      mockHttpsAnswer([]);
       await client.listAgents("all");
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/agents?status=all`);
     });
 
     it("getAgent sends GET /api/v1/agents/:name", async () => {
-      mockFetchResponse({ id: "agent-1", name: "deploy-bot" });
+      mockHttpsAnswer({ id: "agent-1", name: "deploy-bot" });
       await client.getAgent("deploy-bot");
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/agents/deploy-bot`);
       expect(call[1].method).toBe("GET");
     });
 
     it("getAgent encodeURIComponent's the name", async () => {
-      mockFetchResponse({ id: "agent-1", name: "a b" });
+      mockHttpsAnswer({ id: "agent-1", name: "a b" });
       await client.getAgent("a b");
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/agents/${encodeURIComponent("a b")}`);
     });
 
     it("updateAgent sends PUT /api/v1/agents/:name with the body", async () => {
-      mockFetchResponse({ id: "agent-1", name: "deploy-bot", description: "updated" });
+      mockHttpsAnswer({ id: "agent-1", name: "deploy-bot", description: "updated" });
       const input = { description: "updated" };
       await client.updateAgent("deploy-bot", input);
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/agents/deploy-bot`);
       expect(call[1].method).toBe("PUT");
       expect(JSON.parse(call[1].body as string)).toEqual(input);
     });
 
     it("deactivateAgent sends a bodyless POST", async () => {
-      mockFetchResponse({ revoked_tokens: 2 });
+      mockHttpsAnswer({ revoked_tokens: 2 });
       const result = await client.deactivateAgent("deploy-bot");
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/agents/deploy-bot/deactivate`);
       expect(call[1].method).toBe("POST");
       expect(call[1].body).toBeUndefined();
@@ -1395,40 +1449,40 @@ describe("RestClient", () => {
     });
 
     it("activateAgent sends a bodyless POST", async () => {
-      mockFetchResponse({ id: "agent-1", name: "deploy-bot" });
+      mockHttpsAnswer({ id: "agent-1", name: "deploy-bot" });
       await client.activateAgent("deploy-bot");
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/agents/deploy-bot/activate`);
       expect(call[1].method).toBe("POST");
       expect(call[1].body).toBeUndefined();
     });
 
     it("deleteAgent sends DELETE /api/v1/agents/:name", async () => {
-      mockFetchResponse({ revoked_tokens: 1, removed_grants: 3 });
+      mockHttpsAnswer({ revoked_tokens: 1, removed_grants: 3 });
       const result = await client.deleteAgent("deploy-bot");
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/agents/deploy-bot`);
       expect(call[1].method).toBe("DELETE");
       expect(result).toEqual({ revoked_tokens: 1, removed_grants: 3 });
     });
 
     it("listAgentPolicies sends GET /api/v1/agents/:name/policies", async () => {
-      mockFetchResponse([]);
+      mockHttpsAnswer([]);
       await client.listAgentPolicies("deploy-bot");
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/agents/deploy-bot/policies`);
       expect(call[1].method).toBe("GET");
     });
 
     it("setAgentPermissions sends PUT to the encoded handle path with the body", async () => {
-      mockFetchResponse({ policy: null, gated_before: false, gated_after: false });
+      mockHttpsAnswer({ policy: null, gated_before: false, gated_after: false });
       const input: SetAgentPermissionsInput = { permissions: ["read"] };
       await client.setAgentPermissions("deploy-bot", "secret://proj/key", input);
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(
         `${BASE_URL}/api/v1/agents/deploy-bot/secrets/${encodeURIComponent("proj/key")}/permissions`,
       );
@@ -1437,29 +1491,29 @@ describe("RestClient", () => {
     });
 
     it("setAgentPermissions strips the secret:// prefix via encodeHandle", async () => {
-      mockFetchResponse({ policy: null, gated_before: false, gated_after: false });
+      mockHttpsAnswer({ policy: null, gated_before: false, gated_after: false });
       await client.setAgentPermissions("deploy-bot", "secret://key", { permissions: [] });
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/agents/deploy-bot/secrets/key/permissions`);
     });
   });
 
   describe("issued tokens", () => {
     it("listTokens sends GET /api/v1/tokens without params when omitted", async () => {
-      mockFetchResponse([]);
+      mockHttpsAnswer([]);
       await client.listTokens();
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/tokens`);
       expect(call[1].method).toBe("GET");
     });
 
     it("listTokens encodes the agent and status query params", async () => {
-      mockFetchResponse([]);
+      mockHttpsAnswer([]);
       await client.listTokens({ agent: "a b", status: "all" });
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       const url = new URL(call[0]);
       expect(url.pathname).toBe("/api/v1/tokens");
       expect(url.searchParams.get("agent")).toBe("a b");
@@ -1467,41 +1521,41 @@ describe("RestClient", () => {
     });
 
     it("sends no agent param for an empty-string agent (server rejects empty)", async () => {
-      mockFetchResponse([]);
+      mockHttpsAnswer([]);
       await client.listTokens({ agent: "", status: "all" });
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/tokens?status=all`);
     });
 
     it("revokeToken sends DELETE /api/v1/tokens/:jti", async () => {
-      mockFetchResponse({ revoked: true });
+      mockHttpsAnswer({ revoked: true });
       await client.revokeToken("jti-1");
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/tokens/jti-1`);
       expect(call[1].method).toBe("DELETE");
     });
 
     it("revokeToken encodeURIComponent's the jti", async () => {
-      mockFetchResponse({ revoked: true });
+      mockHttpsAnswer({ revoked: true });
       await client.revokeToken("a/b");
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/tokens/${encodeURIComponent("a/b")}`);
     });
   });
 
   describe("vault lock", () => {
     it("lockVault posts to the lock route with the bearer and no body, through the VaultClient interface", async () => {
-      mockFetchResponse({ locked: true });
+      mockHttpsAnswer({ locked: true });
       // Through the interface: the member's presence on VaultClient is pinned at compile time.
       const vaultClient: VaultClient = client;
 
       await expect(vaultClient.lockVault()).resolves.toBeUndefined();
 
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      expect(httpsSpy).toHaveBeenCalledTimes(1);
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/vault/lock`);
       expect(call[1].method).toBe("POST");
       expect(call[1].headers).toEqual({ authorization: `Bearer ${TOKEN}` });
@@ -1511,7 +1565,7 @@ describe("RestClient", () => {
 
   describe("oauth", () => {
     it("startOAuthFlow posts the input verbatim to /api/v1/oauth/authorize", async () => {
-      mockFetchResponse(
+      mockHttpsAnswer(
         {
           handle: "secret://gh",
           status: "authorized",
@@ -1529,6 +1583,7 @@ describe("RestClient", () => {
         token_endpoint_auth_method: "client_secret_basic" as const,
         scopes: ["repo"],
         project: "proj",
+        pq_key_exchange: true,
       };
       const result = await client.startOAuthFlow(input);
 
@@ -1538,14 +1593,14 @@ describe("RestClient", () => {
         message: "Client credentials flow completed for github",
       });
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/oauth/authorize`);
       expect(call[1].method).toBe("POST");
       expect(JSON.parse(call[1].body as string)).toEqual(input);
     });
 
     it("startOAuthFlow returns the device-code fields the route sends", async () => {
-      mockFetchResponse(
+      mockHttpsAnswer(
         {
           handle: "secret://gh",
           status: "pending_authorization",
@@ -1579,36 +1634,36 @@ describe("RestClient", () => {
         refresh_status: "ok",
         token_endpoint_auth_method: "client_secret_post",
       };
-      mockFetchResponse(status);
+      mockHttpsAnswer(status);
 
       const result = await client.getOAuthStatus("secret://gh");
 
       expect(result).toEqual(status);
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/oauth/gh/status`);
       expect(call[1].method).toBe("GET");
     });
 
     it("refreshOAuthToken posts to the refresh route and returns expires_at", async () => {
-      mockFetchResponse({ refreshed: true, expires_at: 1234 });
+      mockHttpsAnswer({ refreshed: true, expires_at: 1234 });
 
       const result = await client.refreshOAuthToken("secret://proj/gh");
 
       expect(result).toBe(1234);
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/oauth/proj%2Fgh/refresh`);
       expect(call[1].method).toBe("POST");
     });
 
     it("refreshOAuthToken returns null when the route reports no expiry", async () => {
-      mockFetchResponse({ refreshed: true, expires_at: null });
+      mockHttpsAnswer({ refreshed: true, expires_at: null });
       expect(await client.refreshOAuthToken("secret://gh")).toBeNull();
     });
   });
 
   describe("certificates", () => {
     it("importCertificate posts { name, ...input } and maps secret_id to secretId", async () => {
-      mockFetchResponse({ handle: "secret://web", secret_id: "uuid-1" }, 201);
+      mockHttpsAnswer({ handle: "secret://web", secret_id: "uuid-1" }, 201);
 
       const result = await client.importCertificate("web", {
         private_key_pem: "-----BEGIN PRIVATE KEY-----\nk\n-----END PRIVATE KEY-----",
@@ -1620,7 +1675,7 @@ describe("RestClient", () => {
       });
 
       expect(result).toEqual({ handle: "secret://web", secretId: "uuid-1" });
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/certificates/import`);
       expect(call[1].method).toBe("POST");
       expect(JSON.parse(call[1].body as string)).toEqual({
@@ -1638,14 +1693,14 @@ describe("RestClient", () => {
     // omit them — and the client must not invent values the route would then
     // treat as a deliberate choice.
     it("importCertificate omits the defaulted fields the caller left out", async () => {
-      mockFetchResponse({ handle: "secret://web", secret_id: "uuid-1" }, 201);
+      mockHttpsAnswer({ handle: "secret://web", secret_id: "uuid-1" }, 201);
 
       await client.importCertificate("web", {
         private_key_pem: "-----BEGIN PRIVATE KEY-----\nk\n-----END PRIVATE KEY-----",
         certificate_pem: "-----BEGIN CERTIFICATE-----\nc\n-----END CERTIFICATE-----",
       });
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       const body = JSON.parse(call[1].body as string) as Record<string, unknown>;
       expect(Object.keys(body).sort()).toEqual(["certificate_pem", "name", "private_key_pem"]);
       expect("auto_renew" in body).toBe(false);
@@ -1653,7 +1708,7 @@ describe("RestClient", () => {
     });
 
     it("generateCsr posts { name, ...input } and maps csr_pem to csrPem", async () => {
-      mockFetchResponse(
+      mockHttpsAnswer(
         { handle: "secret://web", csr_pem: "-----BEGIN CERTIFICATE REQUEST-----\nr\n" },
         201,
       );
@@ -1670,7 +1725,7 @@ describe("RestClient", () => {
         handle: "secret://web",
         csrPem: "-----BEGIN CERTIFICATE REQUEST-----\nr\n",
       });
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/certificates/csr`);
       expect(JSON.parse(call[1].body as string)).toEqual({
         name: "web",
@@ -1683,7 +1738,7 @@ describe("RestClient", () => {
     });
 
     it("generateCsr posts parameter_set as the caller named it", async () => {
-      mockFetchResponse({ handle: "secret://web", csr_pem: "csr-pem" }, 201);
+      mockHttpsAnswer({ handle: "secret://web", csr_pem: "csr-pem" }, 201);
 
       await client.generateCsr("web", {
         subject: "web.example.com",
@@ -1691,7 +1746,7 @@ describe("RestClient", () => {
         parameter_set: 87,
       });
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(JSON.parse(call[1].body as string)).toEqual({
         name: "web",
         subject: "web.example.com",
@@ -1704,7 +1759,7 @@ describe("RestClient", () => {
     // the issued certificate and its chain posted to the attach route, the
     // route's status returned as the member's result.
     it("attachCertificate posts the certificate and chain to the attach route and returns the status", async () => {
-      mockFetchResponse(CERT_STATUS);
+      mockHttpsAnswer(CERT_STATUS);
       // Through the interface: the member's presence on VaultClient is pinned at compile time.
       const vaultClient: VaultClient = client;
 
@@ -1714,7 +1769,7 @@ describe("RestClient", () => {
       });
 
       expect(result).toEqual(CERT_STATUS);
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/certificates/web/attach`);
       expect(call[1].method).toBe("POST");
       expect(JSON.parse(call[1].body as string)).toStrictEqual({
@@ -1724,11 +1779,11 @@ describe("RestClient", () => {
     });
 
     it("attachCertificate sends no chain_pem when the caller gives none", async () => {
-      mockFetchResponse(CERT_STATUS);
+      mockHttpsAnswer(CERT_STATUS);
 
       await client.attachCertificate("secret://web", { certificate_pem: LEAF_PEM });
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(JSON.parse(call[1].body as string)).toStrictEqual({ certificate_pem: LEAF_PEM });
     });
 
@@ -1742,12 +1797,12 @@ describe("RestClient", () => {
         auto_renew: true,
         renewal_status: "ok",
       };
-      mockFetchResponse(status);
+      mockHttpsAnswer(status);
 
       const result = await client.renewCertificate("secret://web");
 
       expect(result).toEqual(status);
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/certificates/web/renew`);
       expect(call[1].method).toBe("POST");
       expect(call[1].body).toBeUndefined();
@@ -1755,12 +1810,12 @@ describe("RestClient", () => {
     });
 
     it("getCertificateStatus sends GET /api/v1/certificates/:handle/status", async () => {
-      mockFetchResponse({ secret_id: "uuid-1", renewal_status: "expiring_soon" });
+      mockHttpsAnswer({ secret_id: "uuid-1", renewal_status: "expiring_soon" });
 
       const result = await client.getCertificateStatus("secret://web");
 
       expect(result.renewal_status).toBe("expiring_soon");
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/certificates/web/status`);
       expect(call[1].method).toBe("GET");
     });
@@ -1768,11 +1823,11 @@ describe("RestClient", () => {
 
   describe("getExpiringReport", () => {
     it("sends no days query without a window — the route's 7-day default", async () => {
-      mockFetchResponse(EXPIRING_REPORT);
+      mockHttpsAnswer(EXPIRING_REPORT);
       const viaInterface: VaultClient = client;
 
       await expect(viaInterface.getExpiringReport()).resolves.toEqual(EXPIRING_REPORT);
-      const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const [url, init] = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(url).toBe(`${BASE_URL}/api/v1/health/expiring`);
       expect(init.method).toBe("GET");
       expect(init.body).toBeUndefined();
@@ -1781,7 +1836,7 @@ describe("RestClient", () => {
 
   describe("verifyAuditChain", () => {
     it("answers a broken chain as the route reports it, the tail dropped", async () => {
-      mockFetchResponse({ valid: false, checked: 3, first_broken_id: 4, tail: { last_id: 4 } });
+      mockHttpsAnswer({ valid: false, checked: 3, first_broken_id: 4, tail: { last_id: 4 } });
 
       await expect(client.verifyAuditChain()).resolves.toStrictEqual({
         valid: false,
@@ -1793,11 +1848,7 @@ describe("RestClient", () => {
 
   describe("error handling", () => {
     it("maps error responses to VaultError with correct code", async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: false,
-        status: 404,
-        json: async () => ({ error: ErrorCode.SECRET_NOT_FOUND, message: "Not found" }),
-      });
+      mockHttpsAnswer({ error: ErrorCode.SECRET_NOT_FOUND, message: "Not found" }, 404);
 
       await expect(client.getSecretInfo("secret://missing")).rejects.toThrow(
         expect.objectContaining({ code: ErrorCode.SECRET_NOT_FOUND, message: "Not found" }),
@@ -1805,29 +1856,24 @@ describe("RestClient", () => {
     });
 
     it("rotateSecret sends an empty value as an empty string and surfaces the route's 400", async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: false,
-        status: 400,
-        json: async () => ({
+      mockHttpsAnswer(
+        {
           error: ErrorCode.SCHEMA_VALIDATION_ERROR,
           message: "value: Too small: expected string to have >=1 characters",
-        }),
-      });
+        },
+        400,
+      );
 
       await expect(client.rotateSecret(HANDLE, new Uint8Array(0))).rejects.toThrow(
         expect.objectContaining({ code: ErrorCode.SCHEMA_VALIDATION_ERROR }),
       );
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/secrets/${ENCODED}/rotate`);
       expect(call[1].body).toBe('{"value":""}');
     });
 
     it("maps 401 responses to VaultError", async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: false,
-        status: 401,
-        json: async () => ({ error: ErrorCode.TOKEN_EXPIRED, message: "Token expired" }),
-      });
+      mockHttpsAnswer({ error: ErrorCode.TOKEN_EXPIRED, message: "Token expired" }, 401);
 
       await expect(client.listSecrets()).rejects.toThrow(
         expect.objectContaining({ code: ErrorCode.TOKEN_EXPIRED }),
@@ -1835,11 +1881,7 @@ describe("RestClient", () => {
     });
 
     it("maps 503 responses to VaultError", async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: false,
-        status: 503,
-        json: async () => ({ error: ErrorCode.VAULT_LOCKED, message: "Vault is locked" }),
-      });
+      mockHttpsAnswer({ error: ErrorCode.VAULT_LOCKED, message: "Vault is locked" }, 503);
 
       await expect(client.listSecrets()).rejects.toThrow(
         expect.objectContaining({ code: ErrorCode.VAULT_LOCKED }),
@@ -1847,11 +1889,7 @@ describe("RestClient", () => {
     });
 
     it("falls back to INTERNAL_ERROR when error field is missing", async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: false,
-        status: 500,
-        json: async () => ({ message: "Something broke" }),
-      });
+      mockHttpsAnswer({ message: "Something broke" }, 500);
 
       await expect(client.listSecrets()).rejects.toThrow(
         expect.objectContaining({ code: ErrorCode.INTERNAL_ERROR }),
@@ -1859,28 +1897,24 @@ describe("RestClient", () => {
     });
 
     it("sets Authorization header on all requests", async () => {
-      mockFetchResponse([]);
+      mockHttpsAnswer([]);
       await client.listSecrets();
 
-      const call = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       const headers = call[1].headers as Record<string, string>;
       expect(headers.authorization).toBe(`Bearer ${TOKEN}`);
     });
   });
 
   describe("every member — verb, path, headers, body and unwrapped data", () => {
-    const OVER_NODE_HTTPS: ReadonlySet<keyof RestClient> = new Set(["useSecret"]);
-
     it.each(MEMBERS)(
-      "$method sends $verb $path on an http: base URL to the server itself, fetch untouched",
+      "$method sends $verb $path on an http: base URL to the server itself",
       async ({ invoke, verb, path, body, data, returns }) => {
-        fetchSpy.mockRejectedValue(new TypeError("fetch failed"));
         const server = await loopback(answerJson(200, { data }));
         try {
           const result = await invoke(new RestClient({ baseUrl: server.base, token: TOKEN }));
 
           expect(result).toStrictEqual(returns);
-          expect(fetchSpy).toHaveBeenCalledTimes(0);
           expect(server.seen).toHaveLength(1);
           const seen = server.seen[0] as SeenRequest;
           expect({ method: seen.method, url: seen.url }).toEqual({ method: verb, url: path });
@@ -1904,21 +1938,25 @@ describe("RestClient", () => {
       },
     );
 
-    it.each(MEMBERS.filter((row) => !OVER_NODE_HTTPS.has(row.method)))(
-      "$method sends $verb $path on an https: base URL through fetch",
+    it.each(MEMBERS)(
+      "$method sends $verb $path on an https: base URL over node:https",
       async ({ invoke, verb, path, body, data, returns }) => {
-        mockFetchResponse(data);
+        mockHttpsAnswer(data);
         const result = await invoke(client);
 
         expect(result).toStrictEqual(returns);
-        expect(fetchSpy).toHaveBeenCalledTimes(1);
-        const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+        expect(httpsSpy).toHaveBeenCalledTimes(1);
+        const [url, init] = httpsSpy.mock.calls[0] as [string, StoodInRequest];
         expect(url).toBe(`${BASE_URL}${path}`);
         expect(init.method).toBe(verb);
         expect(init.headers).toEqual(
           body === undefined
             ? { authorization: `Bearer ${TOKEN}` }
-            : { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+            : {
+                authorization: `Bearer ${TOKEN}`,
+                "content-type": "application/json",
+                "content-length": Buffer.byteLength(init.body as string),
+              },
         );
         expect(init.body === undefined ? undefined : JSON.parse(init.body as string)).toEqual(body);
       },
@@ -1934,8 +1972,8 @@ describe("RestClient", () => {
 });
 
 describe("request timeout", () => {
-  it("aborts a request against a server that never responds, over node:http and over fetch", async () => {
-    vi.unstubAllGlobals(); // the real fetch against a real hung server
+  it("aborts a request against a server that never responds, over node:http and over node:https", async () => {
+    httpsTransport.current = undefined; // the real node:https against a real hung server
 
     const hung = await rawLoopback(() => undefined);
     try {
@@ -1953,39 +1991,6 @@ describe("request timeout", () => {
 });
 
 describe("useSecret over node:http, and what leaves either transport", () => {
-  beforeEach(() => {
-    fetchSpy.mockRejectedValue(new TypeError("fetch failed"));
-  });
-
-  it("useSecret is served with fetch failing", async () => {
-    const server = await loopback(answerJson(200, { data: USE_RESULT }));
-    try {
-      const served = new RestClient({ baseUrl: server.base, token: TOKEN });
-      expect(await served.useSecret(HANDLE, HTTP_ACTION)).toEqual(USE_RESULT);
-
-      expect(fetchSpy).toHaveBeenCalledTimes(0);
-      expect(server.seen).toHaveLength(1);
-      const seen = server.seen[0] as SeenRequest;
-      const sent = JSON.stringify({ action: HTTP_ACTION });
-      expect(seen.method).toBe("POST");
-      expect(seen.url).toBe(USE_PATH);
-      expect(seen.headers.authorization).toBe(`Bearer ${TOKEN}`);
-      expect(seen.headers["content-type"]).toBe("application/json");
-      expect(seen.headers["content-length"]).toBe(String(Buffer.byteLength(sent)));
-      expect(seen.headers.connection).toBe("close");
-      expect(Object.keys(seen.headers).sort()).toEqual([
-        "authorization",
-        "connection",
-        "content-length",
-        "content-type",
-        "host",
-      ]);
-      expect(JSON.parse(seen.body)).toStrictEqual({ action: HTTP_ACTION });
-    } finally {
-      await server.close();
-    }
-  });
-
   it("an action that holds characters beyond ASCII reaches the server whole, its content-length the body's bytes", async () => {
     const server = await loopback(answerJson(200, { data: USE_RESULT }));
     const action: UseSecretAction = {
@@ -2007,7 +2012,7 @@ describe("useSecret over node:http, and what leaves either transport", () => {
     }
   });
 
-  it("useSecret's socket sends TCP keep-alive probes after 60 s of silence, as fetch's does", async () => {
+  it("useSecret's socket sends TCP keep-alive probes after 60 s of silence", async () => {
     const server = await loopback(answerJson(200, { data: USE_RESULT }));
     const keepAlive = vi.spyOn(Socket.prototype, "setKeepAlive");
     try {
@@ -2101,7 +2106,7 @@ describe("useSecret over node:http, and what leaves either transport", () => {
   });
 
   it("a refused connection names ECONNREFUSED from both transports", async () => {
-    vi.unstubAllGlobals();
+    httpsTransport.current = undefined;
     const port = await closedPort();
     for (const base of [`http://127.0.0.1:${String(port)}`, `https://127.0.0.1:${String(port)}`]) {
       const refused = new RestClient({ baseUrl: base, token: TOKEN });
@@ -2117,11 +2122,7 @@ describe("useSecret over node:http, and what leaves either transport", () => {
   });
 
   it("a failed name lookup names ENOTFOUND from both transports", async () => {
-    fetchSpy.mockRejectedValueOnce(
-      new TypeError("fetch failed", {
-        cause: Object.assign(new Error(MARKER), { code: "ENOTFOUND" }),
-      }),
-    );
+    httpsTransport.current = unconnected("ENOTFOUND");
     const resolver = answerLocalhost(Object.assign(new Error(MARKER), { code: "ENOTFOUND" }));
     const plain = new RestClient({ baseUrl: PLAIN_BASE_URL, token: TOKEN });
     try {
@@ -2140,7 +2141,7 @@ describe("useSecret over node:http, and what leaves either transport", () => {
   });
 
   it("a failed TLS handshake names its certificate code from both transports", async () => {
-    vi.unstubAllGlobals();
+    httpsTransport.current = undefined;
     const server = await loopback(answerJson(200, { data: USE_RESULT }), "https");
     try {
       const untrusted = new RestClient({ baseUrl: server.base, token: TOKEN });
@@ -2160,35 +2161,13 @@ describe("useSecret over node:http, and what leaves either transport", () => {
   });
 
   it("a code off the closed lists is named by nothing, from both transports", async () => {
-    fetchSpy
-      .mockRejectedValueOnce(
-        new TypeError("fetch failed", {
-          cause: Object.assign(new Error(MARKER), { code: MARKER }),
-        }),
-      )
-      .mockRejectedValueOnce(
-        new TypeError("fetch failed", {
-          cause: Object.assign(new Error(MARKER), { code: "ERR_SSL_PACKET_LENGTH_TOO_LONG" }),
-        }),
-      );
-    useTransport.current = () => {
-      const req = new EventEmitter();
-      const fake = Object.assign(req, {
-        setSocketKeepAlive: vi.fn(),
-        destroy: vi.fn(),
-        end: () => {
-          setImmediate(() => {
-            req.emit("error", Object.assign(new Error(MARKER), { code: MARKER }));
-          });
-        },
-      });
-      return fake as unknown as ClientRequest;
-    };
     const plain = new RestClient({ baseUrl: PLAIN_BASE_URL, token: TOKEN });
-    try {
+    for (const code of [MARKER, "ERR_SSL_PACKET_LENGTH_TOO_LONG"]) {
+      httpsTransport.current = unconnected(code);
+      useTransport.current = unconnected(code);
       for (const { call, base } of [
         { call: () => client.getSecretInfo(HANDLE), base: BASE_URL },
-        { call: () => client.getSecretInfo(HANDLE), base: BASE_URL },
+        { call: () => client.useSecret(HANDLE, HTTP_ACTION), base: BASE_URL },
         { call: () => plain.getSecretInfo(HANDLE), base: PLAIN_BASE_URL },
         { call: () => plain.useSecret(HANDLE, HTTP_ACTION), base: PLAIN_BASE_URL },
       ]) {
@@ -2196,24 +2175,7 @@ describe("useSecret over node:http, and what leaves either transport", () => {
         expectAbsent(err.message, MARKER);
         expect(err.message).toBe(`Cannot reach the harpoc server at ${base}`);
       }
-    } finally {
-      useTransport.current = undefined;
     }
-  });
-
-  it("undici's connect timeout reads timeout, as the use's own bound does", async () => {
-    fetchSpy.mockRejectedValueOnce(
-      new TypeError("fetch failed", {
-        cause: Object.assign(new Error("Connect Timeout Error"), {
-          code: "UND_ERR_CONNECT_TIMEOUT",
-        }),
-      }),
-    );
-    const err = await expectVaultError(
-      () => client.getSecretInfo(HANDLE),
-      ErrorCode.CONNECTION_REFUSED,
-    );
-    expect(err.message).toBe(`Cannot reach the harpoc server at ${BASE_URL} (timeout)`);
   });
 
   it("a connection ended after the request reads the audit-trail text with the failure's code", async () => {
@@ -2228,6 +2190,42 @@ describe("useSecret over node:http, and what leaves either transport", () => {
       );
       expect(err.message).toBe(auditTrailText(server.base, "ECONNRESET"));
       expect(recordOf(err)).toBeUndefined();
+      expect(server.seen).toHaveLength(1);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it.each([
+    { what: "a mutation", call: (c: RestClient) => c.rotateSecret(HANDLE, VALUE_BYTES) },
+    { what: "a mutation without a body", call: (c: RestClient) => c.revokeSecret(HANDLE) },
+    { what: "a read", call: (c: RestClient) => c.listSecrets() },
+  ])(
+    "$what whose connection ends once the server has read it says that the server may have carried it out and where that shows",
+    async ({ call }) => {
+      const server = await loopback((req) => {
+        req.socket.destroy();
+      });
+      try {
+        const ended = new RestClient({ baseUrl: server.base, token: TOKEN });
+        const err = await expectVaultError(() => call(ended), ErrorCode.CONNECTION_REFUSED);
+        expect(err.message).toBe(mayHaveRunText(server.base, "ECONNRESET"));
+        expect(recordOf(err)).toBeUndefined();
+        expect(server.seen).toHaveLength(1);
+      } finally {
+        await server.close();
+      }
+    },
+  );
+
+  it("getHealth, which the server writes no audit row for, stays unreachable where its connection ends once the server has read it", async () => {
+    const server = await loopback((req) => {
+      req.socket.destroy();
+    });
+    try {
+      const ended = new RestClient({ baseUrl: server.base, token: TOKEN });
+      const err = await expectVaultError(() => ended.getHealth(), ErrorCode.CONNECTION_REFUSED);
+      expect(err.message).toBe(`Cannot reach the harpoc server at ${server.base} (ECONNRESET)`);
       expect(server.seen).toHaveLength(1);
     } finally {
       await server.close();
@@ -2267,6 +2265,152 @@ describe("useSecret over node:http, and what leaves either transport", () => {
         expect(err.message).toBe(auditTrailText(PLAIN_BASE_URL, named));
       } finally {
         useTransport.current = undefined;
+      }
+    },
+  );
+
+  it("a use or a mutation whose TLS handshake fails was never sent: the unreachable text, not the audit trail's", async () => {
+    httpsTransport.current = undefined;
+    const oldTls = await startServerWithoutTls13("TLSv1.1");
+    const plain = await loopback(answerJson(200, { data: USE_RESULT }));
+    try {
+      for (const base of [`https://127.0.0.1:${String(oldTls.port)}`, overHttps(plain.base)]) {
+        const unsent = new RestClient({ baseUrl: base, token: TOKEN });
+        for (const call of [
+          () => unsent.useSecret(HANDLE, HTTP_ACTION),
+          () => unsent.rotateSecret(HANDLE, VALUE_BYTES),
+        ]) {
+          const err = await expectVaultError(call, ErrorCode.CONNECTION_REFUSED);
+          expect(err.message).toBe(`Cannot reach the harpoc server at ${base} (EPROTO)`);
+        }
+      }
+      expect({ hellos: oldTls.hellos, seen: plain.seen }).toEqual({ hellos: 2, seen: [] });
+    } finally {
+      await oldTls.close();
+      await plain.close();
+    }
+  });
+
+  it.each([
+    { scheme: "http", syscall: "read" },
+    { scheme: "http", syscall: "write" },
+    { scheme: "https", syscall: "read" },
+    { scheme: "https", syscall: "write" },
+  ])(
+    "over $scheme: a made connection that fails in a $syscall, node silent on whether the request was written, reads that the server may have carried out the use, the rotation, the revoke or the read, and getHealth unreachable (a fake transport)",
+    async ({ scheme, syscall }) => {
+      const { base, transport, made } =
+        scheme === "http"
+          ? { base: PLAIN_BASE_URL, transport: useTransport, made: "connect" }
+          : { base: BASE_URL, transport: httpsTransport, made: "secureConnect" };
+      transport.current = () => {
+        const req = new EventEmitter();
+        const fake = Object.assign(req, {
+          setSocketKeepAlive: vi.fn(),
+          destroy: vi.fn(),
+          end: () => {
+            setImmediate(() => {
+              const socket = new EventEmitter();
+              req.emit("socket", socket);
+              socket.emit(made);
+              req.emit("error", Object.assign(new Error(MARKER), { code: "ECONNRESET", syscall }));
+            });
+          },
+        });
+        return fake as unknown as ClientRequest;
+      };
+      const ended = new RestClient({ baseUrl: base, token: TOKEN });
+      const texts: string[] = [];
+      for (const call of [
+        () => ended.useSecret(HANDLE, HTTP_ACTION),
+        () => ended.rotateSecret(HANDLE, VALUE_BYTES),
+        () => ended.revokeSecret(HANDLE),
+        () => ended.listSecrets(),
+        () => ended.getHealth(),
+      ]) {
+        const err = await expectVaultError(call, ErrorCode.CONNECTION_REFUSED);
+        expectAbsent(err.message, MARKER);
+        texts.push(err.message);
+      }
+      expect(texts).toEqual([
+        auditTrailText(base, "ECONNRESET"),
+        mayHaveRunText(base, "ECONNRESET"),
+        mayHaveRunText(base, "ECONNRESET"),
+        mayHaveRunText(base, "ECONNRESET"),
+        `Cannot reach the harpoc server at ${base} (ECONNRESET)`,
+      ]);
+    },
+  );
+
+  it.each(["http", "https"] as const)(
+    "over %s: of 240 rotations, 25 at once, that a server in a process of its own read whole before it reset their connections, none reads the unreachable text",
+    async (scheme) => {
+      httpsTransport.current = undefined;
+      const saved = tls.getCACertificates("default");
+      tls.setDefaultCACertificates([...saved, FIXTURE_CA_PEM]);
+      const server = await startResettingServer(
+        scheme,
+        new URL("second-ca-cert.pem", CORE_CERTS),
+        new URL("second-ca-key.pem", CORE_CERTS),
+      );
+      try {
+        const reset = new RestClient({ baseUrl: server.base, token: TOKEN });
+        // The largest is a body of 3 MiB, whose reset over `http:` on Linux comes ahead of `finish` on Node 24.19.0.
+        const values = [48, 768, 2304].map((kib) => new Uint8Array(kib * 1024));
+        const texts: string[] = [];
+        let left = 240;
+        const lane = async (): Promise<void> => {
+          while (left > 0) {
+            left -= 1;
+            const value = values[left % values.length] as Uint8Array;
+            const thrown = await thrownBy(() => reset.rotateSecret(HANDLE, value));
+            texts.push(thrown instanceof VaultError ? thrown.message : "no VaultError");
+          }
+        };
+        await Promise.all(Array.from({ length: 25 }, lane));
+        const unreachable = texts.filter((text) => text.startsWith("Cannot reach"));
+        expect({
+          whole: await server.whole(),
+          answers: texts.length,
+          unreachable: unreachable.length,
+        }).toEqual({ whole: 240, answers: 240, unreachable: 0 });
+      } finally {
+        tls.setDefaultCACertificates(saved);
+        await server.close();
+      }
+    },
+  );
+
+  it.each([
+    { scheme: "http", base: PLAIN_BASE_URL, transport: useTransport },
+    { scheme: "https", base: BASE_URL, transport: httpsTransport },
+  ])(
+    "over $scheme: a use, a mutation and getHealth that node reports as written before their connection is made, which then fails, read the unreachable text (a fake transport)",
+    async ({ base, transport }) => {
+      transport.current = () => {
+        const req = new EventEmitter();
+        const fake = Object.assign(req, {
+          setSocketKeepAlive: vi.fn(),
+          destroy: vi.fn(),
+          end: () => {
+            setImmediate(() => {
+              req.emit("socket", new EventEmitter());
+              req.emit("finish");
+              req.emit("error", Object.assign(new Error(MARKER), { code: "EPROTO" }));
+            });
+          },
+        });
+        return fake as unknown as ClientRequest;
+      };
+      const unsent = new RestClient({ baseUrl: base, token: TOKEN });
+      for (const call of [
+        () => unsent.useSecret(HANDLE, HTTP_ACTION),
+        () => unsent.revokeSecret(HANDLE),
+        () => unsent.getHealth(),
+      ]) {
+        const err = await expectVaultError(call, ErrorCode.CONNECTION_REFUSED);
+        expectAbsent(err.message, MARKER);
+        expect(err.message).toBe(`Cannot reach the harpoc server at ${base} (EPROTO)`);
       }
     },
   );
@@ -2466,12 +2610,115 @@ describe("useSecret over node:http, and what leaves either transport", () => {
     }
   });
 
+  /** A use under `pqKeyExchange` whose socket, a stand-in, answers `getEphemeralKeyInfo` with `info`. */
+  async function judgedOn(info: unknown): Promise<Record<string, unknown>> {
+    const end = vi.fn();
+    const req = Object.assign(new EventEmitter(), {
+      setSocketKeepAlive: vi.fn(),
+      destroy: vi.fn(),
+      end,
+    });
+    let answer: ((res: IncomingMessage) => void) | undefined;
+    httpsTransport.current = (_options, toAnswer) => {
+      answer = toAnswer;
+      return req as unknown as ClientRequest;
+    };
+    const requiring = new RestClient({ baseUrl: BASE_URL, token: TOKEN, pqKeyExchange: true });
+    const use = thrownBy(() => requiring.useSecret(HANDLE, HTTP_ACTION));
+    const socket = Object.assign(new EventEmitter(), {
+      getProtocol: () => "TLSv1.3",
+      getEphemeralKeyInfo: () => info,
+    });
+    req.emit("socket", socket);
+    const beforeTheHandshake = end.mock.calls.length;
+    socket.emit("secureConnect");
+    const written = end.mock.calls.length;
+    if (written > 0) {
+      const res = Object.assign(new EventEmitter(), { statusCode: 200, complete: true });
+      answer?.(res as unknown as IncomingMessage);
+      res.emit("data", Buffer.from("{}"));
+      res.emit("end");
+    }
+    const refusal = await use;
+    const code = refusal instanceof VaultError ? refusal.code : undefined;
+    return { beforeTheHandshake, written, code };
+  }
+
+  it("under pqKeyExchange a request is handed to its socket only once the group is judged (a fake transport)", async () => {
+    expect([
+      await judgedOn({ type: "TLSGroup", name: "X25519MLKEM768" }),
+      await judgedOn({ type: "ECDH", name: "X25519", size: 253 }),
+    ]).toEqual([
+      { beforeTheHandshake: 0, written: 1, code: undefined },
+      { beforeTheHandshake: 0, written: 0, code: ErrorCode.PQ_KEY_EXCHANGE_REQUIRED },
+    ]);
+  });
+
+  it("the group's judgement comes to what the table shared with core's says of each answer (a fake transport)", async () => {
+    const judged: Record<string, unknown>[] = [];
+    for (const { what, info } of KEY_INFO_ANSWERS) {
+      const { written, code } = await judgedOn(info);
+      judged.push({ what, written, code });
+    }
+    expect(judged).toEqual(
+      KEY_INFO_ANSWERS.map(({ what, agreed }) => ({
+        what,
+        written: agreed ? 1 : 0,
+        code: agreed ? undefined : ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+      })),
+    );
+  });
+
+  it.each([
+    { scheme: "http", kind: "that carries what it is given" },
+    { scheme: "http", kind: "of another protocol" },
+    { scheme: "https", kind: "that carries what it is given" },
+    { scheme: "https", kind: "of another protocol" },
+  ] as const)(
+    "a program's own class at the globalAgent of node:$scheme, one $kind, carries no request, and the server serves it",
+    async ({ scheme, kind }) => {
+      httpsTransport.current = undefined;
+      let carried = 0;
+      const module = scheme === "https" ? https : http;
+      const node = module.globalAgent;
+      class CarryingAgent extends (module.Agent as typeof http.Agent) {
+        override createConnection(
+          ...args: Parameters<http.Agent["createConnection"]>
+        ): ReturnType<http.Agent["createConnection"]> {
+          carried += 1;
+          return super.createConnection(...args);
+        }
+      }
+      class ForeignAgent extends CarryingAgent {
+        protocol = "program:";
+      }
+      const saved = tls.getCACertificates("default");
+      tls.setDefaultCACertificates([...saved, FIXTURE_CA_PEM]);
+      const server = await loopback(answerJson(200, { data: USE_RESULT }), scheme);
+      (module as { globalAgent: unknown }).globalAgent =
+        kind === "of another protocol" ? new ForeignAgent() : new CarryingAgent();
+      try {
+        const own = new RestClient({ baseUrl: server.base, token: TOKEN });
+        const outcomes = [
+          await own.useSecret(HANDLE, HTTP_ACTION).catch((err: Error) => err.message),
+          await own.getSecretInfo(HANDLE).catch((err: Error) => err.message),
+        ];
+        expect({ carried, outcomes }).toEqual({ carried: 0, outcomes: [USE_RESULT, USE_RESULT] });
+        expect(server.seen.map(({ headers }) => headers.connection)).toEqual(["close", "close"]);
+      } finally {
+        (module as { globalAgent: unknown }).globalAgent = node;
+        tls.setDefaultCACertificates(saved);
+        await server.close();
+      }
+    },
+  );
+
   it("a token with a line feed leaves coded, the token in no text", async () => {
-    vi.unstubAllGlobals();
+    httpsTransport.current = undefined;
     const lineFed = new RestClient({ baseUrl: "http://127.0.0.1:1", token: LF_TOKEN });
-    const fetched = new RestClient({ baseUrl: "https://127.0.0.1:1", token: LF_TOKEN });
+    const secured = new RestClient({ baseUrl: "https://127.0.0.1:1", token: LF_TOKEN });
     for (const call of [
-      () => fetched.getSecretInfo(HANDLE),
+      () => secured.getSecretInfo(HANDLE),
       () => lineFed.getSecretInfo(HANDLE),
       () => lineFed.useSecret(HANDLE, HTTP_ACTION),
     ]) {
@@ -2488,7 +2735,7 @@ describe("useSecret over node:http, and what leaves either transport", () => {
   });
 
   it("a base URL with credentials sends nothing from either transport and names its origin alone", async () => {
-    vi.unstubAllGlobals();
+    httpsTransport.current = undefined;
     const server = await loopback(answerJson(200, { data: USE_RESULT }));
     try {
       for (const base of [server.base, server.base.replace("http://", "https://")]) {
@@ -2544,10 +2791,10 @@ describe("useSecret over node:http, and what leaves either transport", () => {
           });
         }
         expect({
-          fetched: fetchSpy.mock.calls.map(([url]) => url as string),
+          sent: httpsSpy.mock.calls.map(([url]) => url),
           connected: connect.mock.calls.length,
           lookedUp: lookup.mock.calls.length,
-        }).toEqual({ fetched: [], connected: 0, lookedUp: 0 });
+        }).toEqual({ sent: [], connected: 0, lookedUp: 0 });
       } finally {
         connect.mockRestore();
         lookup.mockRestore();
@@ -2558,7 +2805,7 @@ describe("useSecret over node:http, and what leaves either transport", () => {
   it.each(["not a url", "file:///srv/harpoc"])(
     "a base URL that does not parse, or has no origin, names the configured address from both transports: %s",
     async (baseUrl) => {
-      vi.unstubAllGlobals();
+      httpsTransport.current = undefined;
       const unserved = new RestClient({ baseUrl, token: TOKEN });
       for (const call of [
         () => unserved.getSecretInfo(HANDLE),
@@ -2592,7 +2839,6 @@ describe("useSecret over node:http, and what leaves either transport", () => {
   });
 
   it("a 307 answer to any other request of an http: base URL is not followed", async () => {
-    vi.unstubAllGlobals();
     const elsewhere = await loopback(answerJson(200, { data: { handle: HANDLE } }));
     const redirecting = await loopback((_req, res) => {
       res.writeHead(307, { location: `${elsewhere.base}/api/v1/secrets/${ENCODED}` });
@@ -2613,6 +2859,33 @@ describe("useSecret over node:http, and what leaves either transport", () => {
     }
   });
 
+  it("a 302 is not followed over https:", async () => {
+    httpsTransport.current = undefined;
+    const saved = tls.getCACertificates("default");
+    tls.setDefaultCACertificates([...saved, FIXTURE_CA_PEM]);
+    const elsewhere = await loopback(answerJson(200, { data: USE_RESULT }), "https");
+    const redirecting = await loopback((_req, res, { url }) => {
+      res.writeHead(302, { location: `${elsewhere.base}${String(url)}` });
+      res.end();
+    }, "https");
+    try {
+      const redirected = new RestClient({ baseUrl: redirecting.base, token: TOKEN });
+      for (const call of [
+        () => redirected.getSecretInfo(HANDLE),
+        () => redirected.useSecret(HANDLE, HTTP_ACTION),
+      ]) {
+        const err = await expectVaultError(call, ErrorCode.INTERNAL_ERROR);
+        expect(err.message).toBe("Server returned non-JSON response (HTTP 302)");
+      }
+      expect(redirecting.seen).toHaveLength(2);
+      expect(elsewhere.sockets.length).toBe(0);
+    } finally {
+      tls.setDefaultCACertificates(saved);
+      await redirecting.close();
+      await elsewhere.close();
+    }
+  });
+
   it("a null answer and an envelope without error keep request()'s texts", async () => {
     const answers = [
       { status: 200, payload: null, text: "Server returned non-JSON response (HTTP 200)" },
@@ -2628,15 +2901,11 @@ describe("useSecret over node:http, and what leaves either transport", () => {
     for (const { status, payload, text } of answers) {
       const server = await loopback(answerJson(status, payload));
       try {
-        fetchSpy.mockResolvedValueOnce({
-          ok: status >= 200 && status < 300,
-          status,
-          json: async () => payload,
-        });
+        httpsSpy.mockReturnValueOnce({ status, payload });
         const answered = new RestClient({ baseUrl: server.base, token: TOKEN });
-        const fetched = new RestClient({ baseUrl: overFetch(server.base), token: TOKEN });
+        const secured = new RestClient({ baseUrl: overHttps(server.base), token: TOKEN });
         for (const call of [
-          () => fetched.getSecretInfo(HANDLE),
+          () => secured.getSecretInfo(HANDLE),
           () => answered.getSecretInfo(HANDLE),
           () => answered.useSecret(HANDLE, HTTP_ACTION),
         ]) {
@@ -2662,6 +2931,7 @@ describe("useSecret over node:http, and what leaves either transport", () => {
 
   // RestClient takes no CA of its own.
   it("a base URL with a path prefix and a trailing slash, http and https: https", async () => {
+    httpsTransport.current = undefined;
     const saved = tls.getCACertificates("default");
     tls.setDefaultCACertificates([...saved, FIXTURE_CA_PEM]);
     const server = await loopback(answerJson(200, { data: USE_RESULT }), "https");
@@ -2689,13 +2959,13 @@ describe("useSecret over node:http, and what leaves either transport", () => {
       body: (): Record<string, unknown> => ({ type: "process", command: "gh", count: 1n }),
     },
   ])("$what is INVALID_INPUT from both transports, nothing sent", async ({ body }) => {
-    vi.unstubAllGlobals();
+    httpsTransport.current = undefined;
     const server = await loopback(answerJson(200, { data: USE_RESULT }));
     try {
       const unsent = new RestClient({ baseUrl: server.base, token: TOKEN });
-      const fetched = new RestClient({ baseUrl: overFetch(server.base), token: TOKEN });
+      const secured = new RestClient({ baseUrl: overHttps(server.base), token: TOKEN });
       for (const call of [
-        () => fetched.registerAgent(body() as unknown as RegisterAgentInput),
+        () => secured.registerAgent(body() as unknown as RegisterAgentInput),
         () => unsent.registerAgent(body() as unknown as RegisterAgentInput),
         () => unsent.useSecret(HANDLE, body() as unknown as UseSecretAction),
       ]) {
@@ -2715,18 +2985,18 @@ describe("useSecret over node:http, and what leaves either transport", () => {
   it.each([-1, Number.NaN, 2 ** 31, 2 ** 32 - 1, 2 ** 40])(
     "a timeoutMs of %s is INVALID_INPUT from both transports, nothing sent, no timer warning",
     async (timeoutMs) => {
-      vi.unstubAllGlobals();
+      httpsTransport.current = undefined;
       const server = await loopback(answerJson(200, { data: USE_RESULT }));
       const warn = vi.spyOn(process, "emitWarning").mockImplementation(() => undefined);
       try {
         const unsent = new RestClient({ baseUrl: server.base, token: TOKEN, timeoutMs });
-        const fetched = new RestClient({
-          baseUrl: overFetch(server.base),
+        const secured = new RestClient({
+          baseUrl: overHttps(server.base),
           token: TOKEN,
           timeoutMs,
         });
         for (const call of [
-          () => fetched.listSecrets(),
+          () => secured.listSecrets(),
           () => unsent.listSecrets(),
           () => unsent.useSecret(HANDLE, HTTP_ACTION),
         ]) {
@@ -2748,11 +3018,11 @@ describe("useSecret over node:http, and what leaves either transport", () => {
   );
 
   it("a timeoutMs of 2 ** 31 - 1, the largest a node timer takes, is served by both transports", async () => {
-    mockFetchResponse(USE_RESULT);
+    mockHttpsAnswer(USE_RESULT);
     const server = await loopback(answerJson(200, { data: USE_RESULT }));
     try {
-      const fetched = new RestClient({
-        baseUrl: overFetch(server.base),
+      const secured = new RestClient({
+        baseUrl: overHttps(server.base),
         token: TOKEN,
         timeoutMs: 2 ** 31 - 1,
       });
@@ -2761,10 +3031,10 @@ describe("useSecret over node:http, and what leaves either transport", () => {
         token: TOKEN,
         timeoutMs: 2 ** 31 - 1,
       });
-      expect(await fetched.listSecrets()).toEqual(USE_RESULT);
+      expect(await secured.listSecrets()).toEqual(USE_RESULT);
       expect(await longest.listSecrets()).toEqual(USE_RESULT);
       expect(await longest.useSecret(HANDLE, HTTP_ACTION)).toEqual(USE_RESULT);
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(httpsSpy).toHaveBeenCalledTimes(1);
       expect(server.seen).toHaveLength(2);
     } finally {
       await server.close();
@@ -2772,19 +3042,19 @@ describe("useSecret over node:http, and what leaves either transport", () => {
   });
 
   it("a token that is no string is INVALID_INPUT from both transports, nothing sent", async () => {
-    vi.unstubAllGlobals();
+    httpsTransport.current = undefined;
     const server = await loopback(answerJson(200, { data: USE_RESULT }));
     try {
       const unsent = new RestClient({
         baseUrl: server.base,
         token: undefined as unknown as string,
       });
-      const fetched = new RestClient({
-        baseUrl: overFetch(server.base),
+      const secured = new RestClient({
+        baseUrl: overHttps(server.base),
         token: undefined as unknown as string,
       });
       for (const call of [
-        () => fetched.listSecrets(),
+        () => secured.listSecrets(),
         () => unsent.listSecrets(),
         () => unsent.useSecret(HANDLE, HTTP_ACTION),
       ]) {
@@ -2801,18 +3071,17 @@ describe("useSecret over node:http, and what leaves either transport", () => {
   });
 
   it("a token with a line feed at its end is served by both transports, trimmed", async () => {
-    mockFetchResponse(USE_RESULT);
+    mockHttpsAnswer(USE_RESULT);
     const server = await loopback(answerJson(200, { data: USE_RESULT }));
     try {
-      const fetched = new RestClient({ baseUrl: overFetch(server.base), token: EDGE_LF_TOKEN });
+      const secured = new RestClient({ baseUrl: overHttps(server.base), token: EDGE_LF_TOKEN });
       const trimmed = new RestClient({ baseUrl: server.base, token: EDGE_LF_TOKEN });
-      expect(await fetched.listSecrets()).toEqual(USE_RESULT);
+      expect(await secured.listSecrets()).toEqual(USE_RESULT);
       expect(await trimmed.listSecrets()).toEqual(USE_RESULT);
       expect(await trimmed.useSecret(HANDLE, HTTP_ACTION)).toEqual(USE_RESULT);
       expect(
-        fetchSpy.mock.calls.map(
-          (call) =>
-            ((call as [string, RequestInit])[1].headers as Record<string, string>).authorization,
+        httpsSpy.mock.calls.map(
+          ([, init]) => (init.headers as Record<string, string>).authorization,
         ),
       ).toEqual(["Bearer abc"]);
       expect(server.seen.map((seen) => seen.headers.authorization)).toEqual([
@@ -2825,13 +3094,13 @@ describe("useSecret over node:http, and what leaves either transport", () => {
   });
 
   it("a token with a line feed inside is INVALID_INPUT from both transports, nothing sent", async () => {
-    vi.unstubAllGlobals();
+    httpsTransport.current = undefined;
     const server = await loopback(answerJson(200, { data: USE_RESULT }));
     try {
       const unsent = new RestClient({ baseUrl: server.base, token: INNER_LF_TOKEN });
-      const fetched = new RestClient({ baseUrl: overFetch(server.base), token: INNER_LF_TOKEN });
+      const secured = new RestClient({ baseUrl: overHttps(server.base), token: INNER_LF_TOKEN });
       for (const call of [
-        () => fetched.listSecrets(),
+        () => secured.listSecrets(),
         () => unsent.listSecrets(),
         () => unsent.useSecret(HANDLE, HTTP_ACTION),
       ]) {
@@ -2854,13 +3123,13 @@ describe("useSecret over node:http, and what leaves either transport", () => {
   ])(
     "a 500 envelope with $what reads as the non-JSON answer from both transports, its message in no text",
     async ({ payload }) => {
-      mockFetchResponse(payload, 500);
+      mockHttpsAnswer(payload, 500);
       const server = await loopback(answerJson(500, payload));
       try {
         const answered = new RestClient({ baseUrl: server.base, token: TOKEN });
-        const fetched = new RestClient({ baseUrl: overFetch(server.base), token: TOKEN });
+        const secured = new RestClient({ baseUrl: overHttps(server.base), token: TOKEN });
         for (const call of [
-          () => fetched.listSecrets(),
+          () => secured.listSecrets(),
           () => answered.listSecrets(),
           () => answered.useSecret(HANDLE, HTTP_ACTION),
         ]) {
@@ -2876,13 +3145,13 @@ describe("useSecret over node:http, and what leaves either transport", () => {
   );
 
   it("a 500 envelope whose message is no string reads as the non-JSON answer from both transports", async () => {
-    mockFetchResponse({ error: "VAULT_LOCKED", message: 7 }, 500);
+    mockHttpsAnswer({ error: "VAULT_LOCKED", message: 7 }, 500);
     const server = await loopback(answerJson(500, { error: "VAULT_LOCKED", message: 7 }));
     try {
       const answered = new RestClient({ baseUrl: server.base, token: TOKEN });
-      const fetched = new RestClient({ baseUrl: overFetch(server.base), token: TOKEN });
+      const secured = new RestClient({ baseUrl: overHttps(server.base), token: TOKEN });
       for (const call of [
-        () => fetched.listSecrets(),
+        () => secured.listSecrets(),
         () => answered.listSecrets(),
         () => answered.useSecret(HANDLE, HTTP_ACTION),
       ]) {
@@ -2896,13 +3165,13 @@ describe("useSecret over node:http, and what leaves either transport", () => {
   });
 
   it("a 500 envelope with an ErrorCode and a string message is that error from both transports", async () => {
-    mockFetchResponse({ error: "VAULT_LOCKED", message: "m" }, 500);
+    mockHttpsAnswer({ error: "VAULT_LOCKED", message: "m" }, 500);
     const server = await loopback(answerJson(500, { error: "VAULT_LOCKED", message: "m" }));
     try {
       const answered = new RestClient({ baseUrl: server.base, token: TOKEN });
-      const fetched = new RestClient({ baseUrl: overFetch(server.base), token: TOKEN });
+      const secured = new RestClient({ baseUrl: overHttps(server.base), token: TOKEN });
       for (const call of [
-        () => fetched.listSecrets(),
+        () => secured.listSecrets(),
         () => answered.listSecrets(),
         () => answered.useSecret(HANDLE, HTTP_ACTION),
       ]) {
@@ -2975,6 +3244,7 @@ describe("useSecret over node:http, and what leaves either transport", () => {
   it("a use over https whose handshake never completes gives up at REST_CONNECT_TIMEOUT_MS from the call, unreachable", async () => {
     const server = await rawLoopback(() => undefined);
     const base = server.base.replace("http://", "https://");
+    httpsTransport.current = undefined;
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const stalled = new RestClient({ baseUrl: base, token: TOKEN });
@@ -2990,6 +3260,36 @@ describe("useSecret over node:http, and what leaves either transport", () => {
       await vi.advanceTimersByTimeAsync(1);
       await whenTrue(() => settled);
       const err = await use;
+      expect(err).toBeInstanceOf(VaultError);
+      expect(err).toMatchObject({
+        code: ErrorCode.CONNECTION_REFUSED,
+        message: `Cannot reach the harpoc server at ${base} (timeout)`,
+      });
+    } finally {
+      vi.useRealTimers();
+      await server.close();
+    }
+  });
+
+  it("any other request over https whose handshake never completes gives up at REST_CONNECT_TIMEOUT_MS from the call, unreachable", async () => {
+    const server = await rawLoopback(() => undefined);
+    const base = server.base.replace("http://", "https://");
+    httpsTransport.current = undefined;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const stalled = new RestClient({ baseUrl: base, token: TOKEN });
+      const info = thrownBy(() => stalled.getSecretInfo(HANDLE));
+      let settled = false;
+      void info.then(() => {
+        settled = true;
+      });
+      await whenTrue(() => server.sockets.some((socket) => socket.bytesRead > 0));
+
+      await vi.advanceTimersByTimeAsync(REST_CONNECT_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await whenTrue(() => settled);
+      const err = await info;
       expect(err).toBeInstanceOf(VaultError);
       expect(err).toMatchObject({
         code: ErrorCode.CONNECTION_REFUSED,
@@ -3177,6 +3477,7 @@ describe("an http: base URL on the name localhost is dialled only where every an
   });
 
   it("control: a use on an https: base URL on the name is dialled as any host and judged by its certificate, never refused for the name's answers", async () => {
+    httpsTransport.current = undefined;
     const server = await loopback(answerJson(200, { data: USE_RESULT }), "https");
     const resolver = answerLocalhost(["127.0.0.1", "203.0.113.7"]);
     try {

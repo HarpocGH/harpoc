@@ -3,7 +3,7 @@ import type { Server } from "node:http";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { pinnedPost } from "@harpoc/core";
 import type { OAuthProviderConfig } from "@harpoc/shared";
-import { ErrorCode } from "@harpoc/shared";
+import { ErrorCode, VaultError } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { DeviceCodeFlow } from "./device-code.js";
 import {
@@ -243,6 +243,23 @@ describe("DeviceCodeFlow.startFlow — a device endpoint it cannot use is named 
     vi.mocked(pinnedPost).mockReset();
   });
 
+  it("the POST carries the configuration's pq_key_exchange, its refusal left as itself", async () => {
+    vi.mocked(pinnedPost).mockClear();
+    deviceHandler = deviceAnswerHandler({});
+
+    await flow.startFlow(makeConfig());
+    const refusal = await expectVaultError(
+      () => flow.startFlow(makeConfig({ pq_key_exchange: true })),
+      ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+    );
+
+    expect(refusal.message).toBe(VaultError.pqKeyExchangeRequired("context").message);
+    expect(vi.mocked(pinnedPost).mock.calls.map((call) => call[3])).toStrictEqual([
+      { pqKeyExchange: false },
+      { pqKeyExchange: true },
+    ]);
+  });
+
   it("a device authorization endpoint that closes the socket reads its code", async () => {
     deviceHandler = closingHandler;
 
@@ -402,6 +419,31 @@ describe("DeviceCodeFlow.pollForToken — a token endpoint it cannot use is name
 
   afterEach(() => {
     vi.mocked(pinnedPost).mockReset();
+  });
+
+  it("each poll carries the configuration's pq_key_exchange, its refusal left as itself", async () => {
+    vi.mocked(pinnedPost).mockClear();
+    let polls = 0;
+    tokenHandler = (req, res) => {
+      polls += 1;
+      const answer =
+        polls === 1 ? { error: "authorization_pending" } : { access_token: ANSWER_ACCESS_TOKEN };
+      jsonTextHandler(JSON.stringify(answer))(req, res);
+    };
+
+    await flow.pollForToken(POLLED_DEVICE_CODE, 0, makeConfig(), 30);
+    const refusal = await expectVaultError(
+      () => flow.pollForToken(POLLED_DEVICE_CODE, 0, makeConfig({ pq_key_exchange: true }), 30),
+      ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+    );
+
+    expect(refusal.message).toBe(VaultError.pqKeyExchangeRequired("context").message);
+    expect(polls).toBe(2);
+    expect(vi.mocked(pinnedPost).mock.calls.map((call) => call[3])).toStrictEqual([
+      { pqKeyExchange: false },
+      { pqKeyExchange: false },
+      { pqKeyExchange: true },
+    ]);
   });
 
   it("a token endpoint that closes the socket reads its code", async () => {

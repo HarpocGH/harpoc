@@ -20,7 +20,7 @@ import { VaultEngine, controlledPathDirs, resolveExecutable } from "@harpoc/core
 import { ErrorCode, SESSION_FILE_NAME, VAULT_DB_NAME, VaultError } from "@harpoc/shared";
 import type { UseSecretAction } from "@harpoc/shared";
 import { expectVaultError, handleUseRows } from "@harpoc/test-utils";
-import { FIXTURE_CA_PEM, startFakeSmtp } from "./helpers/fake-smtp-server.js";
+import { FAKE_TLS_FACTS, FIXTURE_CA_PEM, startFakeSmtp } from "./helpers/fake-smtp-server.js";
 import type { FakeSmtp } from "./helpers/fake-smtp-server.js";
 import { tierRequired } from "./helpers/platform-tiers.js";
 import { resolveSupportedGit } from "./helpers/supported-git.js";
@@ -413,6 +413,7 @@ describe("smtp attachments", () => {
           recipients: ["ops@example.com"],
           attachment_paths: [target.file()],
           attachment_total_bytes: statSync(target.file()).size,
+          ...FAKE_TLS_FACTS,
         },
       },
     ]);

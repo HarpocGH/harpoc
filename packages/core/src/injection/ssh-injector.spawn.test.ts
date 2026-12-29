@@ -1,3 +1,4 @@
+import { execFile, spawnSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import {
   existsSync,
@@ -20,14 +21,31 @@ import type { AuditLogger } from "../audit/audit-logger.js";
 import { agentSocketAccepts } from "./__fixtures__/agent-socket.js";
 import { OK_STEP } from "./__fixtures__/git-suite.js";
 import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
+import {
+  answerSshList,
+  askAgent,
+  CLASSICAL_LIST,
+  KEX_NAME_UNKNOWN,
+  KEX_NOT_AGREED,
+  KEX_OPTION,
+  PQ_KEX,
+  PQ_LIST,
+  sshListCalls,
+} from "./__fixtures__/ssh-kex.js";
 import { spawnCaptured } from "./spawn-captured.js";
 import type { SpawnCapturedResult } from "./spawn-captured.js";
-import { writeIdentityFile } from "./ssh-common.js";
+import { baseSshEnv, writeIdentityFile } from "./ssh-common.js";
+import { readSshList } from "./ssh-common-version.js";
 import { SshInjector } from "./ssh-injector.js";
+import { system32Path } from "../win32-paths.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
 
 vi.mock("./spawn-captured.js", () => ({ spawnCaptured: vi.fn() }));
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, execFile: vi.fn(actual.execFile) };
+});
 vi.mock("./ssh-common.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./ssh-common.js")>();
   return { ...actual, writeIdentityFile: vi.fn(actual.writeIdentityFile) };
@@ -79,6 +97,7 @@ function policy(overrides: Partial<InjectionPolicy> = {}): InjectionPolicy {
     render: { entries: [], approvals: [] },
     kept_response_headers: [],
     proxy_path_prefix: null,
+    pq_key_exchange: false,
     ...overrides,
   };
 }
@@ -1023,3 +1042,209 @@ describe.runIf(process.platform === "win32")(
     });
   },
 );
+
+const INBOX_SSH = process.platform === "win32" ? system32Path("OpenSSH", "ssh.exe") : null;
+
+/** Whether the Windows inbox client lists the exchange: false off win32, where there is none, and where it is not installed. */
+const INBOX_LISTS_PQ =
+  INBOX_SSH !== null &&
+  (spawnSync(INBOX_SSH, ["-Q", "kex"], { encoding: "utf8" }).stdout ?? "")
+    .split(/\r?\n/)
+    .includes(PQ_KEX);
+
+describeSsh("SshInjector under pq_key_exchange", () => {
+  const spawnMock = vi.mocked(spawnCaptured);
+  const listMock = vi.mocked(execFile);
+  const ATTRIBUTION = { pq_key_exchange: true } as const;
+  const TARGET = { context: "ssh", host: "deploy.example.com", user: "deploy" };
+  const POSTURE = { network_isolation: false, fs_isolation: false };
+
+  beforeEach(() => {
+    spawnMock.mockReset();
+    spawnMock.mockResolvedValue(OK_RESULT);
+    listMock.mockReset();
+    listMock.mockImplementation(answerSshList(PQ_LIST));
+    vi.stubEnv("HARPOC_TEST_KEX_ALLOWED", "allowed");
+    vi.stubEnv("HARPOC_TEST_KEX_AMBIENT", "ambient");
+  });
+
+  afterEach(() => {
+    listMock.mockReset();
+    vi.unstubAllEnvs();
+  });
+
+  function use(overrides: Partial<InjectionPolicy> = {}) {
+    const log = vi.fn();
+    const pqPolicy = policy({
+      host_allowlist: ["deploy.example.com"],
+      command_allowlist: [SSH as string],
+      pq_key_exchange: true,
+      ...overrides,
+    });
+    const run = () =>
+      new SshInjector({ log } as unknown as AuditLogger).executeWithSecret(
+        ACTION,
+        new Uint8Array(Buffer.from(makeKeyPem())),
+        pqPolicy,
+        SSH_CONFIG,
+        "secret-1",
+        pqPolicy.pq_key_exchange ? ATTRIBUTION : undefined,
+      );
+    const rows = () =>
+      log.mock.calls.map((call) => {
+        const { detail, success } = call[0] as { detail: unknown; success: boolean };
+        return { detail, success };
+      });
+    return { run, rows };
+  }
+
+  it("asks the server for the exchange alone, of a client whose own list holds it", async () => {
+    await use({ env_allowlist: ["HARPOC_TEST_KEX_ALLOWED"] }).run();
+
+    const [command, args] = spawnMock.mock.calls[0] as [string, string[], unknown];
+    expect(command).toBe(SSH);
+    expect(args.slice(0, 4)).toEqual(["-F", "none", ...KEX_OPTION]);
+    expect(sshListCalls(listMock)).toEqual([
+      {
+        file: SSH,
+        args: ["-Q", "kex"],
+        env: [...Object.keys(baseSshEnv([])), "HARPOC_TEST_KEX_ALLOWED"].sort(),
+        shell: false,
+        timeout: 10_000,
+      },
+    ]);
+  });
+
+  it("without the field no option names an exchange and the client is not asked", async () => {
+    await use({ pq_key_exchange: false }).run();
+
+    const [, args] = spawnMock.mock.calls[0] as [string, string[], unknown];
+    expect(args.filter((word) => /kex/i.test(word))).toEqual([]);
+    expect(listMock).toHaveBeenCalledTimes(0);
+  });
+
+  it("a client without the name: no spawn, no file, one failed row with the flag", async () => {
+    listMock.mockImplementation(answerSshList(CLASSICAL_LIST));
+    vi.mocked(writeIdentityFile).mockClear();
+    const { run, rows } = use();
+
+    const err = await expectVaultError(run, ErrorCode.PQ_KEY_EXCHANGE_REQUIRED);
+
+    expect(err.message).toBe(VaultError.pqKeyExchangeRequired("ssh-client").message);
+    expect(spawnMock).toHaveBeenCalledTimes(0);
+    expect(writeIdentityFile).toHaveBeenCalledTimes(0);
+    expect(rows()).toStrictEqual([
+      {
+        detail: { ...TARGET, error: ErrorCode.PQ_KEY_EXCHANGE_REQUIRED, pq_key_exchange: true },
+        success: false,
+      },
+    ]);
+  });
+
+  // The Windows inbox client (9.5p2 on build 26300) lists no post-quantum exchange. The row steps
+  // aside where there is no such client and once Windows ships one that lists the name.
+  it.skipIf(INBOX_SSH === null || !existsSync(INBOX_SSH) || INBOX_LISTS_PQ)(
+    "the Windows inbox client itself is refused, reason ssh-client (skipped once its own ssh -Q kex holds the name)",
+    async () => {
+      const { execFile: realExecFile } =
+        await vi.importActual<typeof import("node:child_process")>("node:child_process");
+      listMock.mockImplementation(realExecFile);
+      // Under the use's own environment the client answers a list, and the name is not on it.
+      const list = await readSshList(INBOX_SSH as string, "kex", baseSshEnv([]));
+      expect(list?.has("curve25519-sha256")).toBe(true);
+      expect(list?.has(PQ_KEX)).toBe(false);
+      listMock.mockClear();
+      const { run, rows } = use({ command_allowlist: [INBOX_SSH as string] });
+
+      const err = await expectVaultError(run, ErrorCode.PQ_KEY_EXCHANGE_REQUIRED);
+
+      expect(err.message).toBe(VaultError.pqKeyExchangeRequired("ssh-client").message);
+      expect(listMock.mock.calls.map((call) => call[0])).toEqual([INBOX_SSH]);
+      expect(spawnMock).toHaveBeenCalledTimes(0);
+      expect(rows()).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    ["refused", KEX_NOT_AGREED],
+    ["ssh-client", KEX_NAME_UNKNOWN],
+  ] as const)(
+    "exit 255 with ssh's own line throws reason %s, one failed row, nothing of the line in either",
+    async (reason, stderr) => {
+      spawnMock.mockResolvedValue({ ...OK_RESULT, exit_code: 255, stdout: "", stderr });
+      const { run, rows } = use();
+
+      const err = await expectVaultError(run, ErrorCode.PQ_KEY_EXCHANGE_REQUIRED);
+
+      expect(err.message).toBe(VaultError.pqKeyExchangeRequired(reason).message);
+      expect(err.details).toBeUndefined();
+      expect(rows()).toStrictEqual([
+        {
+          detail: {
+            ...TARGET,
+            error: ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+            ...POSTURE,
+            pq_key_exchange: true,
+          },
+          success: false,
+        },
+      ]);
+    },
+  );
+
+  it("the same words at exit 0 stay a result", async () => {
+    spawnMock.mockResolvedValue({ ...OK_RESULT, stderr: KEX_NOT_AGREED });
+    const { run, rows } = use();
+
+    const result = await run();
+
+    expect(result).toMatchObject({ exit_code: 0, stdout: "deploy", stderr: KEX_NOT_AGREED });
+    expect(result.error).toBeUndefined();
+    expect(rows().map((row) => row.success)).toEqual([true]);
+  });
+
+  it("the same words of the remote command's own ssh, at its exit 255, stay a result: the agent was asked", async () => {
+    spawnMock.mockImplementation(async (_command, _args, opts) => {
+      await askAgent(opts.env.SSH_AUTH_SOCK as string);
+      return { ...OK_RESULT, exit_code: 255, stdout: "", stderr: KEX_NOT_AGREED };
+    });
+
+    const result = await use().run();
+
+    expect(result).toMatchObject({
+      exit_code: 255,
+      stderr: KEX_NOT_AGREED,
+      error: ErrorCode.SSH_CONNECT_FAILED,
+    });
+  });
+
+  it.each<[string, Partial<InjectionPolicy>, Partial<SpawnCapturedResult>, ErrorCode | undefined]>([
+    [
+      "without the field",
+      { pq_key_exchange: false },
+      { exit_code: 255 },
+      ErrorCode.SSH_CONNECT_FAILED,
+    ],
+    ["at a remote exit of 1", {}, { exit_code: 1 }, undefined],
+    [
+      "in a run the time limit ended",
+      {},
+      { exit_code: 255, timed_out: true },
+      ErrorCode.PROCESS_TIMEOUT,
+    ],
+  ])("the same words %s keep the use's own answer", async (_when, overrides, spawned, error) => {
+    spawnMock.mockResolvedValue({ ...OK_RESULT, stderr: KEX_NOT_AGREED, ...spawned });
+
+    expect((await use(overrides).run()).error).toBe(error);
+  });
+
+  it("a dead host keeps its code under the field", async () => {
+    spawnMock.mockResolvedValue({
+      ...OK_RESULT,
+      exit_code: 255,
+      stderr: "ssh: connect to host deploy.example.com port 22: Connection refused\r\n",
+    });
+
+    expect((await use().run()).error).toBe(ErrorCode.SSH_CONNECT_FAILED);
+  });
+});

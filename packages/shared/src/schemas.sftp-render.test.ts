@@ -204,7 +204,7 @@ describe("the policy's render field", () => {
     expect(
       refusal(renderEntrySchema, { ...ENV_ENTRY, host_keys: [`h1.example ${HOST_KEY}`] }),
     ).toBe(
-      "host_keys.0: Invalid host key: one of ssh-ed25519, ecdsa-sha2-nistp256, ecdsa-sha2-nistp384, ecdsa-sha2-nistp521, ssh-rsa, one space and its base64 key, nothing else",
+      "host_keys.0: Invalid host key: one of ssh-ed25519, ecdsa-sha2-nistp256, ecdsa-sha2-nistp384, ecdsa-sha2-nistp521, ssh-rsa, ssh-mldsa44-ed25519, one space and its base64 key, nothing else",
     );
     expect(refusal(renderEntrySchema, { ...ENV_ENTRY, template: "é".repeat(8192) })).toBe("");
     expect(refusal(renderEntrySchema, { ...ENV_ENTRY, template: "é".repeat(8193) })).toBe(

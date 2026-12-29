@@ -39,8 +39,8 @@ const PROXY_CALLER: CallerContext = {
 };
 
 async function activeSecret(expiresAt = Date.now() - 1000): Promise<string> {
-  const { secretId } = await ctx.engine.createOAuthSecret("gh", config());
-  await ctx.engine.completeOAuthFlow(secretId, ACCESS_TOKEN, REFRESH_TOKEN, expiresAt);
+  const { secretId, flowMark } = await ctx.engine.createOAuthSecret("gh", config());
+  await ctx.engine.completeOAuthFlow(secretId, ACCESS_TOKEN, REFRESH_TOKEN, expiresAt, flowMark);
   return secretId;
 }
 
@@ -197,7 +197,7 @@ describe("refreshOAuthToken — a revoke during the token-endpoint round trip st
   });
 
   it("a client-credentials re-exchange whose secret is revoked mid-flight is refused SECRET_REVOKED and stores no token", async () => {
-    const { secretId } = await ctx.engine.createOAuthSecret("gh", {
+    const { secretId, flowMark } = await ctx.engine.createOAuthSecret("gh", {
       provider: "custom",
       grant_type: "client_credentials",
       token_endpoint: ctx.tokenEndpoint,
@@ -209,6 +209,7 @@ describe("refreshOAuthToken — a revoke during the token-endpoint round trip st
       "S3CRET-TOKEN-first",
       undefined,
       Date.now() - 1000,
+      flowMark,
     );
 
     await revokeWhileInFlight(secretId);

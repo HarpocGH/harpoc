@@ -24,6 +24,7 @@ import type {
 import { pinnedHostLookup } from "./http-injector.js";
 import { ImapClient } from "./mail/imap-client.js";
 import { mapStringLeavesTracked, redactValues } from "./output-sanitizer.js";
+import type { TlsWitness } from "./pq-tls.js";
 import type { MailTlsConfig } from "./smtp-injector.js";
 import { validateHostPort } from "./url-validator.js";
 
@@ -209,12 +210,22 @@ export class ImapInjector {
     connection: ImapTlsConfig | undefined,
     oauth: ImapOAuth | undefined,
     signal?: AbortSignal,
+    witness?: TlsWitness,
   ): Promise<ImapExecution> {
     // Redaction material captured up front so it is available on every throw
     // path (mirrors the SMTP injector: origin-only, credential stripped).
     const material = redactionMaterial(secretValue, oauth);
     try {
-      return await this.execute(action, secretValue, policy, connection, oauth, material, signal);
+      return await this.execute(
+        action,
+        secretValue,
+        policy,
+        connection,
+        oauth,
+        material,
+        signal,
+        witness,
+      );
     } catch (err) {
       throw passError(err, material);
     }
@@ -228,6 +239,7 @@ export class ImapInjector {
     oauth: ImapOAuth | undefined,
     material: string[],
     signal: AbortSignal | undefined,
+    witness: TlsWitness | undefined,
   ): Promise<ImapExecution> {
     const split = resolveHostPort(action);
     const { host, port, target } = split;
@@ -243,6 +255,11 @@ export class ImapInjector {
     // 2. Host allowlist (deny-by-default, atop the mandatory SSRF floor).
     if (!matchesHostPortAllowlist(split, policy.host_allowlist)) {
       throw VaultError.hostNotAllowed(target);
+    }
+
+    // The engine refuses such a use before the decrypt; a caller of the injector alone meets it here.
+    if (policy.pq_key_exchange && connection?.tls === false) {
+      throw VaultError.pqKeyExchangeRequired("context");
     }
 
     // 3. SSRF pre-flight: reject private/internal targets and pin the dialed
@@ -268,6 +285,8 @@ export class ImapInjector {
       auth,
       timeoutMs,
       ...(tls !== undefined ? { tls } : {}),
+      pqKeyExchange: policy.pq_key_exchange,
+      witness,
     });
 
     try {

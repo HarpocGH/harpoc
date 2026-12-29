@@ -1,4 +1,5 @@
-import { createPrivateKey, X509Certificate } from "node:crypto";
+import { X509Certificate } from "node:crypto";
+import { privateKeyFromPem } from "@harpoc/core";
 import { certificateSubjectOf, VaultError } from "@harpoc/shared";
 
 export interface ParsedCertificate {
@@ -50,11 +51,7 @@ export function assertKeyMatchesCert(privateKeyPem: string, certPem: string): vo
   } catch {
     throw VaultError.certInvalid("certificate PEM is not parseable");
   }
-  let key: ReturnType<typeof createPrivateKey>;
-  try {
-    key = createPrivateKey(privateKeyPem);
-  } catch {
-    throw VaultError.certInvalid("private key PEM is not parseable");
-  }
+  const key = privateKeyFromPem(privateKeyPem);
+  if (key === undefined) throw VaultError.certInvalid("private key PEM is not parseable");
   if (!cert.checkPrivateKey(key)) throw VaultError.certPrivateKeyMismatch();
 }

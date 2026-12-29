@@ -12,6 +12,8 @@
  * the agent protocol without a third-party dependency.
  */
 
+/** OpenSSH's SSHBUF_MAX_BIGNUM. */
+const MAX_MPINT_BYTES = 16384 / 8;
 const MAX_STRING = 512 * 1024; // frames carrying a private-key signature are small; cap defensively
 
 /** Sequential big-endian reader over a Buffer with bounds checking. */
@@ -51,9 +53,14 @@ export class SshReader {
     return this.readString().toString("utf8");
   }
 
-  /** Read an mpint and return its magnitude as a big-endian byte buffer (no sign byte). */
+  /** Read an mpint and return its magnitude as a big-endian byte buffer (no sign byte); a negative one and one longer than OpenSSH reads are refused. */
   readMpint(): Buffer {
     const raw = this.readString();
+    if (raw.length > 0 && (raw.readUInt8(0) & 0x80) !== 0) {
+      throw new Error("ssh-wire: negative mpint");
+    }
+    const signBytes = raw[0] === 0 ? 1 : 0;
+    if (raw.length > MAX_MPINT_BYTES + signBytes) throw new Error("ssh-wire: mpint exceeds cap");
     let i = 0;
     while (i < raw.length - 1 && raw[i] === 0) i++; // strip sign/leading zero bytes
     return raw.subarray(i);
@@ -102,6 +109,9 @@ export function ed25519PublicKeyBlob(a: Buffer): Buffer {
 export function rsaPublicKeyBlob(e: Buffer, n: Buffer): Buffer {
   return Buffer.concat([writeString("ssh-rsa"), writeMpint(e), writeMpint(n)]);
 }
+
+/** The length of a coordinate on each curve of RFC 5656 § 10.1, by the curve's SSH id. */
+export const COORDINATE_BYTES = { nistp256: 32, nistp384: 48, nistp521: 66 } as const;
 
 /** `curve` is the SSH id ("nistp256"/"nistp384"/"nistp521"); `q` is the uncompressed point (0x04‖x‖y). */
 export function ecdsaPublicKeyBlob(curve: string, q: Buffer): Buffer {

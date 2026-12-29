@@ -43,8 +43,11 @@ export class ClientCredentialsFlow {
 
     let answer: PinnedAnswer;
     try {
-      answer = await pinnedPost(validated, { headers, body: params.toString() }, 30_000);
+      answer = await pinnedPost(validated, { headers, body: params.toString() }, 30_000, {
+        pqKeyExchange: config.pq_key_exchange ?? false,
+      });
     } catch (err) {
+      if (err instanceof VaultError) throw err;
       throw VaultError.oauthTokenExchangeFailed(
         renderVaultText(unreachedEndpoint("token endpoint", err)),
       );

@@ -3331,7 +3331,13 @@ describe("server start", () => {
 
       it("the option's help gives the spec's grammar with its two limits", () => {
         expect(startOption("--proxy-pass-connect")?.description).toContain(
-          "agent=<name>,hosts=<entry>[+<entry>…][,deny=<entry>[+<entry>…]][,tunnels=<n>][,rate=<n>]",
+          "agent=<name>,hosts=<entry>[+<entry>…][,deny=<entry>[+<entry>…]][,tunnels=<n>][,rate=<n>][,pq=require]",
+        );
+      });
+
+      it("the option's help says what pq=require refuses and that no blind tunnel is judged", () => {
+        expect(startOption("--proxy-pass-connect")?.description).toContain(
+          "pq=require refuses each of its requests without a placeholder whose host does not agree to a post-quantum key exchange on TLS 1.3; its blind tunnels are not judged",
         );
       });
 
@@ -3364,6 +3370,35 @@ describe("server start", () => {
                   entries: [{ host: "*", port: 443 }],
                   deny: [{ host: "downloads.claude.ai" }, { host: "*.example.org", port: 8443 }],
                 },
+              ],
+            },
+          ],
+        ]);
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+      });
+
+      it("hands the proxy a spec's pq as parsed, and none for a spec without the key", async () => {
+        const { createEgressProxy } = await import("@harpoc/egress-proxy");
+
+        await run([
+          "--session",
+          "memory",
+          "--proxy",
+          "--proxy-pass-connect",
+          "agent=agent1,hosts=*,pq=require",
+          "--proxy-pass-connect",
+          "agent=agent2,hosts=*",
+        ]);
+
+        expect(vi.mocked(createEgressProxy).mock.calls).toStrictEqual([
+          [
+            {
+              engine: mockEngine,
+              onListenerError: expect.any(Function),
+              onError: expect.any(Function),
+              passConnect: [
+                { agent: "agent1", entries: [{ host: "*", port: 443 }], pq: "require" },
+                { agent: "agent2", entries: [{ host: "*", port: 443 }] },
               ],
             },
           ],
@@ -3439,6 +3474,17 @@ describe("server start", () => {
             "agent=a,hosts=*,rate=0",
           ],
           line: '--proxy-pass-connect: rate "0" is not a rate (a whole number from 1 to 1200 a minute)',
+        },
+        {
+          label: "a pq that is not require",
+          argv: [
+            "--session",
+            "memory",
+            "--proxy",
+            "--proxy-pass-connect",
+            "agent=a,hosts=*,pq=yes",
+          ],
+          line: '--proxy-pass-connect: pq "yes" is not a key-exchange requirement (its one value is require)',
         },
       ])("refuses $label INVALID_INPUT before the vault opens", async ({ argv, line }) => {
         const { loadUnlockedEngine } = await import("../utils/vault-loader.js");

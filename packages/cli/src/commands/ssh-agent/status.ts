@@ -3,7 +3,11 @@ import { join } from "node:path";
 import type { Command } from "commander";
 import { VaultError } from "@harpoc/shared";
 import { probeAgentSocket } from "../../utils/agent-probe.js";
-import type { AgentProbe, AgentProbeFailure } from "../../utils/agent-probe.js";
+import type {
+  AgentListedIdentity,
+  AgentProbe,
+  AgentProbeFailure,
+} from "../../utils/agent-probe.js";
 import { handleError } from "../../utils/output.js";
 import {
   agentSocketPipeName,
@@ -97,6 +101,11 @@ export async function sshAgentStatus(
   );
 }
 
+/** ` (EC P-256, flagged)`; nothing for a key the vault gives no class. */
+function classSuffix({ keyAlgorithm, keyClass }: AgentListedIdentity): string {
+  return keyAlgorithm === null || keyClass === null ? "" : ` (${keyAlgorithm}, ${keyClass})`;
+}
+
 /** The human report: one header line per consumer, then one `ssh-add -l`-like line per identity. */
 export function statusLines(statuses: ConsumerSocketStatus[], runtimeDir: string): string[] {
   if (statuses.length === 0) return [`No consumer directory under ${runtimeDir}.`];
@@ -119,7 +128,7 @@ export function statusLines(statuses: ConsumerSocketStatus[], runtimeDir: string
       `consumer ${status.consumer}: listening — ${counted} ${where}`,
       ...status.identities.map(
         (identity) =>
-          `  ${escapeForTerminal(identity.keyType, { lineFeed: "escape" })} ${identity.fingerprint} ${escapeForTerminal(identity.comment, { lineFeed: "escape" })}`,
+          `  ${escapeForTerminal(identity.keyType, { lineFeed: "escape" })} ${identity.fingerprint} ${escapeForTerminal(identity.comment, { lineFeed: "escape" })}${classSuffix(identity)}`,
       ),
     ];
   });
@@ -129,7 +138,7 @@ export function registerSshAgentStatusCommand(sshAgent: Command): void {
   sshAgent
     .command("status")
     .description(
-      "Report each consumer's ssh-agent socket (server start --ssh-agent): listening or not, and the identities it lists — key type, SHA256 fingerprint, the secret's handle; opens no vault",
+      "Report each consumer's ssh-agent socket (server start --ssh-agent): listening or not, and the identities it lists — key type, SHA256 fingerprint, the secret's handle, the key's algorithm and class; opens no vault",
     )
     .option(
       "--consumer <name>",

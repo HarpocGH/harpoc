@@ -40,6 +40,7 @@ import { internals } from "./__fixtures__/render-suite.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import { ENTRY } from "./injection/__fixtures__/render-entries.js";
 import { BLOCK } from "./injection/__fixtures__/ssh-public-keys.js";
+import { pqTlsOptions } from "./injection/pq-tls.js";
 import type { SecretManager } from "./secrets/secret-manager.js";
 import type { InjectionPolicyRow } from "./storage/sqlite-store.js";
 
@@ -49,6 +50,10 @@ vi.mock("./crypto/argon2.js", async (importOriginal) =>
 vi.mock("./crypto/aes-gcm.js", async (importOriginal) =>
   (await import("./__fixtures__/aes-gcm-recorder.js")).aesGcmRecorder(importOriginal),
 );
+vi.mock("./injection/pq-tls.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./injection/pq-tls.js")>();
+  return { ...actual, pqTlsOptions: vi.fn(actual.pqTlsOptions) };
+});
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "certs");
 const fx = (name: string): string => readFileSync(join(FIXTURES, name), "utf8");
@@ -132,6 +137,7 @@ async function openVault(): Promise<Vault> {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.mocked(pqTlsOptions).mockReset();
   for (const v of opened.splice(0)) {
     await v.engine.destroy();
     rmSync(v.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -192,6 +198,18 @@ const pathOptIn =
   async (v: Vault): Promise<void> => {
     await v.engine.setInjectionPolicy(HANDLE, { ...POLICY, proxy, proxy_path_prefix: prefix });
   };
+
+const underPqKeyExchange = async (v: Vault): Promise<void> => {
+  await v.engine.setInjectionPolicy(HANDLE, { ...POLICY, pq_key_exchange: true });
+};
+
+/** The field on a Node without the groups, for the vault's TLS connections alike. */
+const underPqWithoutGroups = async (v: Vault): Promise<void> => {
+  await underPqKeyExchange(v);
+  vi.mocked(pqTlsOptions).mockImplementation(() => {
+    throw VaultError.pqKeyExchangeRequired("node");
+  });
+};
 
 const flushed = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
@@ -474,6 +492,41 @@ const STATES: State[] = [
     caller: aliceSocket,
   },
   {
+    name: "the plain reading under pq_key_exchange, which no exchange can reach",
+    code: ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+    timed: true,
+    arrange: underPqKeyExchange,
+    target: PLAIN,
+  },
+  {
+    name: "the TLS reading under pq_key_exchange on a Node without the groups",
+    code: ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+    timed: true,
+    arrange: underPqWithoutGroups,
+  },
+  {
+    name: "the TLS reading under pq_key_exchange",
+    code: "allowed",
+    timed: true,
+    arrange: underPqKeyExchange,
+  },
+  {
+    name: "an allowlist miss under pq_key_exchange",
+    code: ErrorCode.URL_NOT_ALLOWED,
+    timed: true,
+    arrange: underPqKeyExchange,
+    target: ELSEWHERE,
+  },
+  {
+    name: "an expired secret under pq_key_exchange",
+    code: ErrorCode.SECRET_EXPIRED,
+    timed: true,
+    arrange: async (v) => {
+      await underPqKeyExchange(v);
+      expire(v);
+    },
+  },
+  {
     name: "undecryptable stored connection config, read for the TLS reading's CA pin",
     code: ErrorCode.ENCRYPTION_ERROR,
     timed: false,
@@ -678,10 +731,16 @@ describe("checkForProxy — what the check does not do", () => {
     ]);
   });
 
-  it.each([
+  it.each<{
+    refusal: string;
+    arrange: (v: Vault) => Promise<void> | void;
+    caller: () => CallerContext;
+    target?: ProxyTarget;
+    code: ErrorCode;
+  }>([
     {
       refusal: "a caller without the grant",
-      arrange: (): void => undefined,
+      arrange: () => undefined,
       caller: () => proxyCaller("mallory"),
       code: ErrorCode.SECRET_NOT_FOUND,
     },
@@ -697,15 +756,28 @@ describe("checkForProxy — what the check does not do", () => {
       caller: alice,
       code: ErrorCode.SSH_BOOTSTRAP_UNCONFIRMED,
     },
+    {
+      refusal: "the plain reading under pq_key_exchange",
+      arrange: underPqKeyExchange,
+      caller: alice,
+      target: PLAIN,
+      code: ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+    },
+    {
+      refusal: "pq_key_exchange on a Node without the groups",
+      arrange: underPqWithoutGroups,
+      caller: alice,
+      code: ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+    },
   ])(
     "$refusal: a seeded stdio child lives through the check — no terminate, no mcp.terminate row",
-    async ({ arrange, caller, code }) => {
+    async ({ arrange, caller, target = TARGET, code }) => {
       const v = await openVault();
-      arrange(v);
+      await arrange(v);
       await seedLiveStdioEntry(v.engine, v.secretId);
       const terminate = vi.spyOn(registryOf(v.engine), "terminate");
 
-      const verdict = await v.engine.checkForProxy(HANDLE, caller(), TARGET);
+      const verdict = await v.engine.checkForProxy(HANDLE, caller(), target);
       await flushed();
 
       expect(verdict).toMatchObject({ allowed: false, error: code });

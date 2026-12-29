@@ -1,6 +1,8 @@
 import { createPublicKey, verify as cryptoVerify } from "node:crypto";
 import type { KeyObject } from "node:crypto";
-import { SshReader } from "./ssh-wire.js";
+import { bitsOf } from "../../crypto/pkcs8.js";
+import { COMPOSITE_KEY_TYPE, verifyComposite } from "./composite-key.js";
+import { COORDINATE_BYTES, SshReader } from "./ssh-wire.js";
 
 /**
  * The `session-bind@openssh.com` agent extension (OpenSSH `PROTOCOL.agent` § 1): before
@@ -55,11 +57,12 @@ export function parseSessionBind(contents: Buffer): SessionBind | null {
 /**
  * Whether `signature` (an SSH signature blob, RFC 4253 § 6.6: `string algorithm · string
  * body`) is the host key's signature over `sessionId`. Host keys: `ssh-ed25519`,
- * `ecdsa-sha2-nistp256` / `-nistp384` / `-nistp521` (RFC 5656 § 3.1.2) and `ssh-rsa` of at
- * least 1024 bits signing `rsa-sha2-256` / `rsa-sha2-512` (RFC 8332). The SHA-1
- * `ssh-rsa` signature algorithm is refused — OpenSSH 8.8 disabled it by default. Any other
- * key type, a malformed blob, an algorithm the key type does not sign with, trailing
- * bytes or a failed check is `false`.
+ * `ecdsa-sha2-nistp256` / `-nistp384` / `-nistp521` (RFC 5656 § 3.1.2), the hybrid
+ * `ssh-mldsa44-ed25519`, both of whose halves must verify, and `ssh-rsa` of 1024 to 16384
+ * bits signing `rsa-sha2-256` / `rsa-sha2-512` (RFC 8332). The SHA-1 `ssh-rsa` signature
+ * algorithm is refused — OpenSSH 8.8 disabled it by default. Any other key type, a
+ * malformed blob, an algorithm the key type does not sign with, trailing bytes or a failed
+ * check is `false`.
  */
 export function verifyHostKeySignature(
   hostKeyBlob: Buffer,
@@ -90,9 +93,9 @@ interface EcdsaCurve {
 }
 
 const ECDSA_CURVES = new Map<string, EcdsaCurve>([
-  ["nistp256", { crv: "P-256", hash: "sha256", size: 32 }],
-  ["nistp384", { crv: "P-384", hash: "sha384", size: 48 }],
-  ["nistp521", { crv: "P-521", hash: "sha512", size: 66 }],
+  ["nistp256", { crv: "P-256", hash: "sha256", size: COORDINATE_BYTES.nistp256 }],
+  ["nistp384", { crv: "P-384", hash: "sha384", size: COORDINATE_BYTES.nistp384 }],
+  ["nistp521", { crv: "P-521", hash: "sha512", size: COORDINATE_BYTES.nistp521 }],
 ]);
 
 const RSA_SIGNATURE_HASHES = new Map<string, string>([
@@ -114,6 +117,15 @@ function hostPublicKey(blob: Buffer): HostPublicKey | null {
     return {
       verify: (algorithm, body, data) =>
         algorithm === type && body.length === 64 && cryptoVerify(null, data, key, body),
+    };
+  }
+
+  if (type === COMPOSITE_KEY_TYPE) {
+    const publicPart = r.readString();
+    if (r.remaining !== 0) return null;
+    return {
+      verify: (algorithm, body, data) =>
+        algorithm === type && verifyComposite(publicPart, body, data),
     };
   }
 
@@ -141,16 +153,17 @@ function hostPublicKey(blob: Buffer): HostPublicKey | null {
   }
 
   if (type === "ssh-rsa") {
-    const e = unsignedMpint(r);
-    const n = unsignedMpint(r);
-    if (e === null || n === null || r.remaining !== 0) return null;
+    // Both are held to OpenSSH's bounds, and the size is read here, since with a key's details node
+    // makes a bigint of its exponent at a cost that grows with the square of its length.
+    const e = r.readMpint();
+    const n = r.readMpint();
+    const bits = bitsOf(n);
+    if (r.remaining !== 0 || bits < MIN_RSA_MODULUS_BITS) return null;
     const key = jwkPublicKey({
       kty: "RSA",
       e: e.toString("base64url"),
       n: n.toString("base64url"),
     });
-    const bits = key.asymmetricKeyDetails?.modulusLength ?? 0;
-    if (bits < MIN_RSA_MODULUS_BITS) return null;
     const size = Math.ceil(bits / 8);
     return {
       verify: (algorithm, body, data) => {

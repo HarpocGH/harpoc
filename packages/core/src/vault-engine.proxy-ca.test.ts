@@ -1,11 +1,11 @@
-import { X509Certificate } from "node:crypto";
+import { generateKeyPairSync, X509Certificate } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallerContext } from "@harpoc/shared";
-import { AuditEventType, ErrorCode, SecretStatus, SecretType } from "@harpoc/shared";
+import { AuditEventType, ErrorCode, SecretStatus, SecretType, VaultError } from "@harpoc/shared";
 import { PROXY_CA_HANDLE, VaultEngine } from "./vault-engine.js";
 import type { CreateProxyCaInput } from "./vault-engine.js";
 import type { DecryptedAuditEvent } from "./audit/audit-query.js";
@@ -20,7 +20,15 @@ import { proxyCaller } from "./__fixtures__/proxy-suite.js";
 import { quiet } from "./__fixtures__/render-suite.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
-import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import {
+  allZero,
+  atInfinity,
+  expectAbsent,
+  expectVaultError,
+  longScalarKey,
+  overPublicKey,
+  watchKeyDetails,
+} from "@harpoc/test-utils";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -50,6 +58,8 @@ const OTHER_KEY = fx("other-key.pem");
 const INTERMEDIATE = new X509Certificate(CA.certPem);
 const ROOT = new X509Certificate(CA.rootPem);
 const UNPARSEABLE = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+const INFINITE_KEY = atInfinity(INTERMEDIATE.publicKey.export({ type: "spki", format: "der" }));
+const CA_AT_INFINITY = overPublicKey(CA.certPem, INFINITE_KEY);
 
 /** The key's base64 body without armour or line breaks: what a leaked row or reply would hold. */
 const KEY_BODY = CA.keyPem.replace(/-----[^-]+-----/g, "").replace(/\s+/g, "");
@@ -81,15 +91,70 @@ function liveStore(): SqliteStore {
   return storeOf(engine);
 }
 
-/** The id of every stored secret, of any status, and of every certificate row, and the host row. */
+/** Every stored secret with its status, every certificate row's secret, and the host row. */
 function stored(): { secrets: unknown[]; certificates: unknown[]; hosts: string | undefined } {
   const store = liveStore();
   return {
-    secrets: store.db.prepare("SELECT id FROM secrets").pluck().all(),
+    secrets: store.db.prepare("SELECT id, status FROM secrets ORDER BY id").all(),
     certificates: store.db.prepare("SELECT secret_id FROM certificates").pluck().all(),
     hosts: store.getMeta("proxy_ca"),
   };
 }
+
+/** The answer to a creation where a secret that the `proxy_ca` row does not name holds the name. */
+const NAME_HELD =
+  "A secret that is no Harpoc CA holds the name harpoc-ca; harpoc secret delete secret://harpoc-ca frees it, --force does not";
+
+async function ownSecret(name = "harpoc-ca"): Promise<void> {
+  await engine.createSecret({
+    name,
+    type: SecretType.API_KEY,
+    value: new Uint8Array(Buffer.from("own")),
+  });
+}
+
+const UNNAMED_HOLDERS: [string, () => Promise<unknown>][] = [
+  ["an API key", () => ownSecret()],
+  [
+    "a certificate of the user's own",
+    () =>
+      engine.importCertificate("harpoc-ca", fx("ec-key.pem"), {
+        certificatePem: fx("ec-cert.pem"),
+      }),
+  ],
+  [
+    "a certificate of the user's own, stored with a chain",
+    () =>
+      engine.importCertificate("harpoc-ca", fx("ec-key.pem"), {
+        certificatePem: fx("ec-cert.pem"),
+        chainPem: CA.rootPem,
+      }),
+  ],
+  [
+    "a CA whose host row is lost",
+    async () => {
+      await engine.createProxyCa(CA);
+      liveStore().deleteMeta("proxy_ca");
+    },
+  ],
+  [
+    "a CA whose host row is no JSON",
+    async () => {
+      await engine.createProxyCa(CA);
+      liveStore().setMeta("proxy_ca", "{");
+    },
+  ],
+  [
+    "a CA whose host row names a third secret",
+    async () => {
+      await engine.createProxyCa(CA);
+      await ownSecret("own-key");
+      const meta = JSON.parse(liveStore().getMeta("proxy_ca") ?? "") as object;
+      const secret_id = await engine.resolveSecretId("secret://own-key");
+      liveStore().setMeta("proxy_ca", JSON.stringify({ ...meta, secret_id }));
+    },
+  ],
+];
 
 function everyRowText(): string {
   return JSON.stringify(engine.queryAudit({ limit: 1000 }));
@@ -131,6 +196,7 @@ describe("createProxyCa — secret://harpoc-ca", () => {
       certificatePem: CA.certPem,
       chainPem: CA.rootPem,
       csrPem: null,
+      pqKeyExchange: false,
     });
   });
 
@@ -291,6 +357,152 @@ describe("createProxyCa — secret://harpoc-ca", () => {
 
     expect(await engine.resolveSecretId(PROXY_CA_HANDLE)).toBe(oldId);
     expect(rows(AuditEventType.SECRET_REVOKE)).toHaveLength(0);
+  });
+
+  it("refuses a CA whose certificate names the point at infinity as one that does not parse, its details not asked, with one failed cert.issue row", async () => {
+    const root = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const rootKey = root.publicKey.export({ type: "spki", format: "der" });
+    const details = watchKeyDetails();
+
+    const err = await expectVaultError(
+      () =>
+        engine.createProxyCa({
+          ...CA,
+          rootPem: overPublicKey(CA.rootPem, rootKey, root.privateKey),
+          certPem: overPublicKey(CA.certPem, INFINITE_KEY, root.privateKey),
+        }),
+      ErrorCode.CERT_INVALID,
+    );
+
+    expect(err.message).toBe(
+      "Certificate invalid: the Harpoc CA's certificate PEM is not parseable",
+    );
+    expect(details).toHaveBeenCalledTimes(0);
+    expect(stored()).toEqual({ secrets: [], certificates: [], hosts: undefined });
+    expect(rows(AuditEventType.CERT_ISSUE)).toMatchObject([
+      { success: false, secret_id: null, detail: { error: ErrorCode.CERT_INVALID } },
+    ]);
+  });
+
+  it("a --force replacement whose key has a scalar longer than its curve is refused as one that does not parse, before the stored CA is revoked", async () => {
+    await engine.createProxyCa(CA);
+    const oldId = await engine.resolveSecretId(PROXY_CA_HANDLE);
+
+    const err = await expectVaultError(
+      () => engine.createProxyCa({ ...CA, keyPem: longScalarKey(CA.keyPem), force: true }),
+      ErrorCode.CERT_INVALID,
+    );
+
+    expect(err.message).toBe("Certificate invalid: private key PEM is not parseable");
+    expect(await engine.resolveSecretId(PROXY_CA_HANDLE)).toBe(oldId);
+    expect(rows(AuditEventType.SECRET_REVOKE)).toHaveLength(0);
+    expect(rows(AuditEventType.CERT_ISSUE).filter(({ success }) => !success)).toMatchObject([
+      { secret_id: null, detail: { action: "proxy_ca_init", error: ErrorCode.CERT_INVALID } },
+    ]);
+  });
+});
+
+describe("createProxyCa — the name harpoc-ca held by a secret that is no Harpoc CA", () => {
+  it.each(
+    UNNAMED_HOLDERS.flatMap(([holder, arrange]) =>
+      [false, true].map((force): [string, string, () => Promise<unknown>, boolean] => [
+        holder,
+        force ? "with force" : "without force",
+        arrange,
+        force,
+      ]),
+    ),
+  )(
+    "where a secret that the proxy_ca row does not name holds the name harpoc-ca: refused DUPLICATE_SECRET in fixed words, nothing stored or revoked (%s, %s)",
+    async (_holder, _force, arrange, force) => {
+      await arrange();
+      const before = stored();
+
+      const err = await expectVaultError(
+        () => engine.createProxyCa({ ...CA, force }),
+        ErrorCode.DUPLICATE_SECRET,
+      );
+
+      expect(err.message).toBe(NAME_HELD);
+      expect(stored()).toEqual(before);
+      expect(rows(AuditEventType.SECRET_REVOKE)).toHaveLength(0);
+      const failed = rows(AuditEventType.CERT_ISSUE).filter((row) => !row.success);
+      expect(failed).toMatchObject([{ secret_id: null }]);
+      expect(failed[0]?.detail).toEqual({
+        handle: PROXY_CA_HANDLE,
+        action: "proxy_ca_init",
+        error: ErrorCode.DUPLICATE_SECRET,
+      });
+    },
+  );
+
+  it.each(UNNAMED_HOLDERS)(
+    "freed by secret delete, the next init needs no force (%s)",
+    async (_holder, arrange) => {
+      await arrange();
+      await engine.revokeSecret(PROXY_CA_HANDLE);
+
+      await expect(engine.createProxyCa(CA)).resolves.toMatchObject({ replaced: false });
+
+      expect((await engine.loadProxyCa())?.certPem).toBe(CA.certPem);
+    },
+  );
+
+  it("a secret that the proxy_ca row names is the CA without a certificate row: refused as a CA that exists, replaced with force", async () => {
+    await engine.createProxyCa(CA);
+    const oldId = await engine.resolveSecretId(PROXY_CA_HANDLE);
+    liveStore().db.prepare("DELETE FROM certificates WHERE secret_id = ?").run(oldId);
+
+    const err = await expectVaultError(() => engine.createProxyCa(CA), ErrorCode.DUPLICATE_SECRET);
+
+    expect(err.message).toBe(VaultError.proxyCaExists().message);
+    expect(liveStore().getSecret(oldId)?.status).toBe(SecretStatus.ACTIVE);
+
+    await expect(engine.createProxyCa({ ...CA, force: true })).resolves.toMatchObject({
+      replaced: true,
+    });
+    expect(liveStore().getSecret(oldId)?.status).toBe(SecretStatus.REVOKED);
+    expect((await engine.loadProxyCa())?.certPem).toBe(CA.certPem);
+  });
+
+  // The forced revoke looks the name up again, so the holder it finds is judged again.
+  it("a secret that takes the name while a forced revoke waits: refused in the same words, that secret live", async () => {
+    await engine.createProxyCa(CA);
+    const judged = await engine.resolveSecretId(PROXY_CA_HANDLE);
+    const held = nameIndex.hold(2);
+    const forcing = quiet(engine.createProxyCa({ ...CA, force: true }));
+    let before: unknown;
+    try {
+      await held.entered;
+      await engine.revokeSecret(PROXY_CA_HANDLE);
+      await ownSecret();
+      before = stored();
+    } finally {
+      held.release();
+    }
+
+    const err = await expectVaultError(() => forcing, ErrorCode.DUPLICATE_SECRET);
+
+    expect(err.message).toBe(NAME_HELD);
+    expect(stored()).toEqual(before);
+    expect(await engine.getSecretInfo(PROXY_CA_HANDLE)).toMatchObject({
+      type: SecretType.API_KEY,
+      status: SecretStatus.ACTIVE,
+    });
+    const own = await engine.resolveSecretId(PROXY_CA_HANDLE);
+    expect(rows(AuditEventType.SECRET_REVOKE, own)).toMatchObject([
+      { success: false, detail: { handle: PROXY_CA_HANDLE, error: ErrorCode.DUPLICATE_SECRET } },
+    ]);
+    expect(rows(AuditEventType.CERT_ISSUE).filter((row) => !row.success)).toMatchObject([
+      {
+        secret_id: judged,
+        detail: {
+          handle: PROXY_CA_HANDLE,
+          action: "proxy_ca_init",
+          error: ErrorCode.DUPLICATE_SECRET,
+        },
+      },
+    ]);
   });
 });
 
@@ -511,6 +723,29 @@ describe("loadProxyCa — the daemon's one read", () => {
     });
   });
 
+  it("refuses a CA whose stored certificate names the point at infinity as one that does not parse, its details not asked and its key not read", async () => {
+    await engine.createProxyCa(CA);
+    const secretId = await engine.resolveSecretId(PROXY_CA_HANDLE);
+    liveStore().updateCertificate(secretId, { certificate_pem: CA_AT_INFINITY });
+    const details = watchKeyDetails();
+
+    for (const read of [() => engine.loadProxyCa(), () => engine.proxyCaStatus()]) {
+      const err = await expectVaultError(read, ErrorCode.CERT_INVALID);
+      expect(err.message).toBe(
+        "Certificate invalid: the Harpoc CA's stored certificate is not parseable",
+      );
+    }
+
+    expect(details).toHaveBeenCalledTimes(0);
+    expect(rows(AuditEventType.SECRET_READ, secretId)).toMatchObject([
+      { success: false, detail: { config: "certificate_pem", error: ErrorCode.CERT_INVALID } },
+      {
+        success: false,
+        detail: { config: "certificate_private_key", error: ErrorCode.CERT_INVALID },
+      },
+    ]);
+  });
+
   it("refuses on a sealed vault VAULT_LOCKED", async () => {
     await engine.createProxyCa(CA);
     await engine.lock();
@@ -547,9 +782,63 @@ describe("proxyCaCertificate — the export's read", () => {
     expect(reads[0]?.detail).toEqual({ config: "certificate_pem" });
   });
 
-  it("refuses a harpoc-ca certificate imported without its root CERT_NOT_CONFIGURED with exactly one failed row", async () => {
-    await engine.importCertificate("harpoc-ca", CA.keyPem, { certificatePem: CA.certPem });
+  it("answers the root of a CA whose row names it and holds nothing else", async () => {
+    await engine.createProxyCa(CA);
+    const secret_id = await engine.resolveSecretId(PROXY_CA_HANDLE);
+    liveStore().setMeta("proxy_ca", JSON.stringify({ secret_id }));
+
+    expect((await engine.proxyCaCertificate())?.certPem).toBe(CA.rootPem);
+  });
+
+  it.each(UNNAMED_HOLDERS)(
+    "refuses a live harpoc-ca that the proxy_ca row does not name CERT_NOT_CONFIGURED, with the one failed row that the status's refusal has (%s)",
+    async (_holder, arrange) => {
+      await arrange();
+      const secretId = await engine.resolveSecretId(PROXY_CA_HANDLE);
+
+      const err = await expectVaultError(
+        () => engine.proxyCaCertificate(),
+        ErrorCode.CERT_NOT_CONFIGURED,
+      );
+
+      expect(err.message).toBe(VaultError.certNotConfigured(PROXY_CA_HANDLE).message);
+      const reads = () => rows(AuditEventType.SECRET_READ);
+      const refused = { secret_id: secretId, success: false };
+      const detail = { config: "certificate_pem", error: ErrorCode.CERT_NOT_CONFIGURED };
+      expect(reads()).toMatchObject([refused]);
+      expect(reads().map((row) => row.detail)).toEqual([detail]);
+      await expectVaultError(() => engine.proxyCaStatus(), ErrorCode.CERT_NOT_CONFIGURED);
+      expect(reads()).toMatchObject([refused, refused]);
+      expect(reads().map((row) => row.detail)).toEqual([detail, detail]);
+    },
+  );
+
+  it("a CA whose host row is lost and that an update gave a foreign chain: every read refuses it, that chain in no answer", async () => {
+    await engine.createProxyCa(CA);
     const secretId = await engine.resolveSecretId(PROXY_CA_HANDLE);
+    liveStore().deleteMeta("proxy_ca");
+    await engine.updateCertificate(secretId, CA.certPem, OTHER_ROOT);
+    expect(liveStore().getCertificate(secretId)?.chain_pem).toBe(OTHER_ROOT);
+
+    for (const read of [
+      () => engine.proxyCaCertificate(),
+      () => engine.loadProxyCa({ classical: true }),
+      () => engine.proxyCaStatus(),
+      () => engine.planClassicalProxyCa(),
+    ]) {
+      const err = await expectVaultError(read, ErrorCode.CERT_NOT_CONFIGURED);
+      expect([err.message, err.details]).toEqual([
+        VaultError.certNotConfigured(PROXY_CA_HANDLE).message,
+        undefined,
+      ]);
+    }
+    expect(await engine.proxyCaCertificate({ classical: true })).toBeNull();
+  });
+
+  it("refuses a CA stored without its root CERT_NOT_CONFIGURED with exactly one failed row", async () => {
+    await engine.createProxyCa(CA);
+    const secretId = await engine.resolveSecretId(PROXY_CA_HANDLE);
+    liveStore().updateCertificate(secretId, { chain_pem: null });
 
     await expectVaultError(() => engine.proxyCaCertificate(), ErrorCode.CERT_NOT_CONFIGURED);
 

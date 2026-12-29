@@ -47,6 +47,7 @@ const POLICY: InjectionPolicy = {
   render: { entries: [], approvals: [] },
   kept_response_headers: [],
   proxy_path_prefix: null,
+  pq_key_exchange: false,
 };
 
 /** The policy admitting the logical host and the loopback address at the port the row dials. */

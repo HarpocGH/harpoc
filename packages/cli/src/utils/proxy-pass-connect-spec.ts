@@ -13,7 +13,7 @@ import {
 import { SPEC_DECIMAL, parseSpecAgent, parseSpecParts, specRefusal } from "./spec-grammar.js";
 
 const FLAG = "--proxy-pass-connect";
-const KEYS = ["agent", "hosts", "deny", "tunnels", "rate"] as const;
+const KEYS = ["agent", "hosts", "deny", "tunnels", "rate", "pq"] as const;
 const REQUIRED = ["agent", "hosts"] as const;
 const NOT_AN_ENTRY = {
   hosts: "is not a host entry (a name, an address, *.<suffix> or *, with an optional :<port>)",
@@ -70,6 +70,16 @@ function parseLimit(key: keyof typeof LIMITS, value: string): number {
   return limit;
 }
 
+function parsePq(value: string): "require" {
+  if (value !== "require") {
+    throw specRefusal(
+      FLAG,
+      `pq ${JSON.stringify(value)} is not a key-exchange requirement (its one value is require)`,
+    );
+  }
+  return value;
+}
+
 function parseProxyPassConnectSpec(spec: string): PassConnectSpec {
   const values = parseSpecParts(FLAG, spec, KEYS, REQUIRED);
   const agent = parseSpecAgent(FLAG, values.get("agent") as string);
@@ -82,24 +92,26 @@ function parseProxyPassConnectSpec(spec: string): PassConnectSpec {
   assertHostsLeft(hosts, deny ?? []);
   const tunnels = values.get("tunnels");
   const rate = values.get("rate");
+  const pq = values.get("pq");
   return {
     agent,
     entries: hosts.map(({ entry }) => entry),
     ...(deny === undefined ? {} : { deny: deny.map(({ entry }) => entry) }),
     ...(tunnels === undefined ? {} : { tunnels: parseLimit("tunnels", tunnels) }),
     ...(rate === undefined ? {} : { rate: parseLimit("rate", rate) }),
+    ...(pq === undefined ? {} : { pq: parsePq(pq) }),
   };
 }
 
 /**
  * Every `server start --proxy-pass-connect` value, in order:
- * `agent=<name>,hosts=<entry>[+<entry>…][,deny=<entry>[+<entry>…]][,tunnels=<n>][,rate=<n>]` in
- * `--issue-token`'s grammar (`spec-grammar.ts`), each entry in the proxy's own grammar
+ * `agent=<name>,hosts=<entry>[+<entry>…][,deny=<entry>[+<entry>…]][,tunnels=<n>][,rate=<n>][,pq=require]`
+ * in `--issue-token`'s grammar (`spec-grammar.ts`), each entry in the proxy's own grammar
  * (`parsePassConnectEntry`, `parsePassConnectDenyEntry`), the one grammar of an entry, and no
  * `hosts` entry that `deny` leaves nothing of; `tunnels` and `rate` decimal digits without a
- * leading zero within their bounds (`option-bounds.ts`), never clamped; `deny`, `tunnels` and
- * `rate` left out where not given. One host list per agent. Every refusal is `INVALID_INPUT`
- * naming the field.
+ * leading zero within their bounds (`option-bounds.ts`), never clamped; `pq` `require` alone;
+ * `deny`, `tunnels`, `rate` and `pq` left out where not given. One host list per agent. Every
+ * refusal is `INVALID_INPUT` naming the field.
  */
 export function parseProxyPassConnectSpecs(specs: readonly string[]): PassConnectSpec[] {
   const parsed = specs.map(parseProxyPassConnectSpec);

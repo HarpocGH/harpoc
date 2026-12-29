@@ -10,6 +10,7 @@ const KEYS: [PublicKeyDescriptor, string, KeyClass][] = [
   [{ type: "ml-dsa-65" }, "ML-DSA-65", "post-quantum"],
   [{ type: "ml-dsa-87" }, "ML-DSA-87", "post-quantum"],
   [{ type: "ssh-mldsa44-ed25519" }, "ML-DSA-44 + Ed25519", "post-quantum"],
+  [{ type: "ssh-mldsa87-p384" }, "ML-DSA-87 + EC P-384", "post-quantum"],
   [{ type: "ec", curve: "secp384r1" }, "EC P-384", "classical"],
   [{ type: "ec", curve: "secp521r1" }, "EC P-521", "classical"],
   [{ type: "rsa", bits: 3072 }, "RSA 3072", "classical"],

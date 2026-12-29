@@ -555,6 +555,17 @@ describe("cert issue", () => {
     expect(opts.project).toBe("team-a");
   });
 
+  it("--pq-key-exchange reaches the manager, false without it", async () => {
+    const line = ["issue", "web", "--domains", "example.com", "--email", "ops@example.com"];
+
+    await run([...line, "--pq-key-exchange"]);
+    await run(line);
+
+    expect(
+      mockIssueWithAcme.mock.calls.map((call) => (call[1] as IssueOptions).pqKeyExchange),
+    ).toEqual([true, false]);
+  });
+
   it("renders the validity window as a formatted timestamp, not epoch millis", async () => {
     await run(["issue", "web", "--domains", "example.com", "--email", "ops@example.com"]);
 

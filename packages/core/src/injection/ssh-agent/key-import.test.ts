@@ -1,7 +1,10 @@
 import {
+  createCipheriv,
+  createHash,
   createPrivateKey,
   createPublicKey,
   generateKeyPairSync,
+  randomBytes,
   sign as cryptoSign,
   verify as cryptoVerify,
 } from "node:crypto";
@@ -9,10 +12,12 @@ import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ErrorCode } from "@harpoc/shared";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { ecKeyOfScalar, expectAbsent, expectVaultError, longScalarKey } from "@harpoc/test-utils";
 import { describe, expect, it, vi } from "vitest";
 import {
   armor,
+  compositeContainer,
+  compositeParts,
   container,
   CURVES,
   ecdsaContainer,
@@ -35,6 +40,7 @@ const readFixture = (name: string): string => readFileSync(join(FIXTURES, name),
 const UNENCRYPTED_FIXTURES = readdirSync(FIXTURES)
   .filter((name) => !name.endsWith(".pub") && name !== "ed25519_enc")
   .sort();
+const HYBRID_FIXTURE = "mldsa44_ed25519_openssh";
 
 const PASSPHRASE = "correct horse battery";
 const CHALLENGE = Buffer.from("harpoc key-import challenge");
@@ -96,6 +102,7 @@ describe("analyzeKeyMaterial — classification", () => {
     expect(analyzeKeyMaterial(readFixture("ecdsa256_pem"))).toBe("unencrypted-key");
     expect(analyzeKeyMaterial(readFixture("ed25519_openssh"))).toBe("unencrypted-key");
     expect(analyzeKeyMaterial(readFixture("rsa_openssh"))).toBe("unencrypted-key");
+    expect(analyzeKeyMaterial(readFixture(HYBRID_FIXTURE))).toBe("unencrypted-key");
   });
 
   it("classifies non-key values as not-a-key", () => {
@@ -168,7 +175,13 @@ describe("import classifier and use-time loader guard agree", () => {
   });
 
   it("every unencrypted specimen loads (no drift on the accept side)", () => {
-    for (const name of ["rsa_pem", "ecdsa256_pem", "ed25519_openssh", "rsa_openssh"]) {
+    for (const name of [
+      "rsa_pem",
+      "ecdsa256_pem",
+      "ed25519_openssh",
+      "rsa_openssh",
+      HYBRID_FIXTURE,
+    ]) {
       const pem = readFixture(name);
       expect(analyzeKeyMaterial(pem)).toBe("unencrypted-key");
       expect(() => loadPrivateKey(pem)).not.toThrow();
@@ -213,6 +226,16 @@ const REFUSED_BY_THE_LOADER: Specimen[] = [
   },
   { what: "an ssh-dss key", pem: () => container(writeString("ssh-dss")) },
   { what: "a FIDO key", pem: () => container(writeString("sk-ssh-ed25519@openssh.com")) },
+  {
+    what: "a hybrid key whose two copies name another key's public part",
+    pem: () => {
+      const { publicPart } = compositeParts();
+      return compositeContainer(compositeParts(), {
+        publicSection: publicPart,
+        publicField: publicPart,
+      });
+    },
+  },
   {
     what: "an ECDSA key of a curve without support",
     pem: () =>
@@ -296,15 +319,16 @@ describe("assertOpensshKeyLoads — the import refuses what the use-time loader 
     );
   });
 
-  it("every ssh-keygen fixture that is not encrypted, seven of them, passes: an OpenSSH container is loaded once, a PEM key is not judged", () => {
-    expect(UNENCRYPTED_FIXTURES).toHaveLength(7);
+  it("every ssh-keygen fixture that is not encrypted, eight of them, passes: an OpenSSH container is loaded once, node handed one private key of it, two of the hybrid key, and a PEM key is not judged", () => {
+    expect(UNENCRYPTED_FIXTURES).toHaveLength(8);
     for (const name of UNENCRYPTED_FIXTURES) {
       vi.mocked(createPrivateKey).mockClear();
 
       expect(assertOpensshKeyLoads(readFixture(name)), name).toBeUndefined();
 
+      const perLoad = name === HYBRID_FIXTURE ? 2 : 1;
       expect(vi.mocked(createPrivateKey).mock.calls.length, name).toBe(
-        name.endsWith("_openssh") ? 1 : 0,
+        name.endsWith("_openssh") ? perLoad : 0,
       );
     }
   });
@@ -388,6 +412,18 @@ describe("assertOpensshKeyLoads — the import refuses what the use-time loader 
   });
 });
 
+/** An unencrypted SEC1 text in PEM's older encryption, by hand: node writes no key of too long a scalar. */
+function encryptedByHand(sec1Pem: string): string {
+  const iv = randomBytes(16);
+  const key = createHash("md5").update(PASSPHRASE).update(iv.subarray(0, 8)).digest();
+  const cipher = createCipheriv("aes-128-cbc", key, iv);
+  const der = Buffer.from(sec1Pem.replace(/-----[^-]+-----/g, ""), "base64");
+  const body = Buffer.concat([cipher.update(der), cipher.final()]).toString("base64");
+  const headers = `Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,${iv.toString("hex").toUpperCase()}`;
+  const lines = (body.match(/.{1,64}/g) as string[]).join("\n");
+  return `-----BEGIN EC PRIVATE KEY-----\n${headers}\n\n${lines}\n-----END EC PRIVATE KEY-----\n`;
+}
+
 describe("decryptKeyForImport — roundtrip", () => {
   it.each(["rsa", "ed25519", "ec"] as const)(
     "decrypts an encrypted PKCS#8 %s key to a use-time-loadable PEM",
@@ -438,6 +474,28 @@ describe("decryptKeyForImport — rejection", () => {
     expectAbsent(err.message, WRONG_PASSPHRASE);
     expectAbsent(err.message, ARMOR_MARKER);
   });
+
+  it.each(["P-256", "P-384", "P-521"])(
+    "an encrypted key whose scalar is longer than its curve is refused as corrupted, its sound twin decrypted: %s",
+    async (namedCurve) => {
+      const { privateKey } = generateKeyPairSync("ec", {
+        namedCurve,
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+        publicKeyEncoding: { type: "spki", format: "pem" },
+      });
+      const sound = encryptedByHand(ecKeyOfScalar(privateKey, (scalar) => scalar, "SEC1"));
+      const decrypted = decryptKeyForImport(sound, PASSPHRASE);
+      expect(analyzeKeyMaterial(decrypted.toString("utf8"))).toBe("unencrypted-key");
+
+      const err = await expectVaultError(
+        () => decryptKeyForImport(encryptedByHand(longScalarKey(privateKey, "SEC1")), PASSPHRASE),
+        ErrorCode.KEY_PASSPHRASE_INVALID,
+      );
+      expect(err.message).toBe(
+        "Could not decrypt the private key: wrong passphrase or corrupted key material",
+      );
+    },
+  );
 
   it("throws KEY_PASSPHRASE_INVALID on material that is not a decryptable key", async () => {
     await expectVaultError(

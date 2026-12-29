@@ -92,11 +92,13 @@ import {
   SQLITE_PRAGMAS,
   SSH_BOOTSTRAP_CONNECT_TIMEOUT_SEC,
   SSH_BOOTSTRAP_TIMEOUT_MS,
+  TLS_GROUP_NAME_PATTERN,
   VAULT_AUDIT_ENABLED,
   VAULT_DB_NAME,
   VAULT_DIR_NAME,
   VAULT_VERSION,
   VAULT_VERSION_FLOOR,
+  isPqTlsGroup,
 } from "./constants.js";
 
 // ---------------------------------------------------------------------------
@@ -567,6 +569,27 @@ describe("post-quantum TLS", () => {
   it("the post-quantum TLS pair", () => {
     expect(PQ_TLS_GROUPS).toBe("X25519MLKEM768:SecP384r1MLKEM1024:SecP256r1MLKEM768");
     expect(PQ_TLS_MIN_VERSION).toBe("TLSv1.3");
+  });
+
+  it("isPqTlsGroup holds for each name of PQ_TLS_GROUPS and for nothing else", () => {
+    for (const name of ["X25519MLKEM768", "SecP384r1MLKEM1024", "SecP256r1MLKEM768"]) {
+      expect(isPqTlsGroup(name), name).toBe(true);
+    }
+    for (const other of ["X25519", "x25519mlkem768", "", undefined, PQ_TLS_GROUPS]) {
+      expect(isPqTlsGroup(other), String(other)).toBe(false);
+    }
+  });
+
+  it("TLS_GROUP_NAME_PATTERN takes a plain word of 1 to 64 letters, digits, _ and -, and nothing else", () => {
+    const names = [...PQ_TLS_GROUPS.split(":"), "X25519", "prime256v1", "SM2_a-b", "9"];
+    for (const name of [...names, "g".repeat(64)]) {
+      expect(TLS_GROUP_NAME_PATTERN.test(name), name).toBe(true);
+    }
+    const others = ["", "X25519 MLKEM768", " X25519", "X25519\n", "a.b", "é", PQ_TLS_GROUPS];
+    for (const other of [...others, "g".repeat(65)]) {
+      expect(TLS_GROUP_NAME_PATTERN.test(other), other).toBe(false);
+    }
+    expect(TLS_GROUP_NAME_PATTERN.flags).toBe("");
   });
 });
 

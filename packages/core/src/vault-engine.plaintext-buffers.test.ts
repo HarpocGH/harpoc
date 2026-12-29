@@ -135,6 +135,7 @@ const STORED_POLICY: InjectionPolicy = {
   render: { entries: [], approvals: [] },
   kept_response_headers: [],
   proxy_path_prefix: null,
+  pq_key_exchange: false,
 };
 const MCP_CONFIG: McpServerConfigInput = {
   server_name: "docs",
@@ -177,8 +178,10 @@ function providerConfig(): OAuthProviderConfig {
   };
 }
 
-async function createOAuthSecret(): Promise<string> {
-  return (await ctx.engine.createOAuthSecret("buffers", providerConfig())).secretId;
+type OAuthStart = Awaited<ReturnType<VaultEngine["createOAuthSecret"]>>;
+
+function startOAuthFlow(): Promise<OAuthStart> {
+  return ctx.engine.createOAuthSecret("buffers", providerConfig());
 }
 
 /** The text the stored ciphertext decrypts to under `aad`. */
@@ -313,10 +316,10 @@ describe("a reader decrypts through decryptText: the plaintext is zero afterward
 interface EncryptSite {
   site: string;
   aad: (secretId: string) => string;
-  /** What runs before the recorder is reset; answers the secret's id where it made one. */
-  arrange: () => Promise<string | undefined>;
+  /** What runs before the recorder is reset; answers the secret's id, or a flow's start, where it made one. */
+  arrange: () => Promise<string | OAuthStart | undefined>;
   /** The public call that encrypts; answers the secret's id. */
-  act: (arranged: string | undefined) => Promise<string>;
+  act: (arranged: string | OAuthStart | undefined) => Promise<string>;
   stored: (
     store: SqliteStore,
     secretId: string,
@@ -331,8 +334,14 @@ interface EncryptSite {
 const nothing = (): Promise<undefined> => Promise.resolve(undefined);
 
 async function completedOAuthSecret(): Promise<string> {
-  const secretId = await createOAuthSecret();
-  await ctx.engine.completeOAuthFlow(secretId, ACCESS_TOKEN, REFRESH_TOKEN, Date.now() - 1000);
+  const { secretId, flowMark } = await startOAuthFlow();
+  await ctx.engine.completeOAuthFlow(
+    secretId,
+    ACCESS_TOKEN,
+    REFRESH_TOKEN,
+    Date.now() - 1000,
+    flowMark,
+  );
   ctx.response = {
     status: 200,
     body: {
@@ -411,7 +420,7 @@ const ENCRYPT_SITES: EncryptSite[] = [
     site: "createOAuthSecret's client id",
     aad: AAD_OAUTH_CLIENT_ID,
     arrange: nothing,
-    act: createOAuthSecret,
+    act: async () => (await startOAuthFlow()).secretId,
     stored: (store, secretId) => {
       const row = oauthRow(store, secretId);
       return { ciphertext: row.client_id_encrypted, iv: row.client_id_iv, tag: row.client_id_tag };
@@ -422,7 +431,7 @@ const ENCRYPT_SITES: EncryptSite[] = [
     site: "createOAuthSecret's client secret",
     aad: AAD_OAUTH_CLIENT_SECRET,
     arrange: nothing,
-    act: createOAuthSecret,
+    act: async () => (await startOAuthFlow()).secretId,
     stored: (store, secretId) => {
       const row = oauthRow(store, secretId);
       return {
@@ -436,15 +445,17 @@ const ENCRYPT_SITES: EncryptSite[] = [
   {
     site: "completeOAuthFlow's access token",
     aad: AAD_OAUTH_ACCESS_TOKEN,
-    arrange: createOAuthSecret,
-    act: async (secretId) => {
+    arrange: startOAuthFlow,
+    act: async (start) => {
+      const { secretId, flowMark } = start as OAuthStart;
       await ctx.engine.completeOAuthFlow(
-        secretId as string,
+        secretId,
         ACCESS_TOKEN,
         REFRESH_TOKEN,
         Date.now() + 3600_000,
+        flowMark,
       );
-      return secretId as string;
+      return secretId;
     },
     stored: (store, secretId) => {
       const row = oauthRow(store, secretId);
@@ -459,15 +470,17 @@ const ENCRYPT_SITES: EncryptSite[] = [
   {
     site: "completeOAuthFlow's refresh token",
     aad: AAD_OAUTH_REFRESH_TOKEN,
-    arrange: createOAuthSecret,
-    act: async (secretId) => {
+    arrange: startOAuthFlow,
+    act: async (start) => {
+      const { secretId, flowMark } = start as OAuthStart;
       await ctx.engine.completeOAuthFlow(
-        secretId as string,
+        secretId,
         ACCESS_TOKEN,
         REFRESH_TOKEN,
         Date.now() + 3600_000,
+        flowMark,
       );
-      return secretId as string;
+      return secretId;
     },
     stored: (store, secretId) => {
       const row = oauthRow(store, secretId);
@@ -687,8 +700,14 @@ function tokenEncodings(calls: Iterable<unknown[]>): number {
 }
 
 async function usableOAuthSecret(policy: Partial<InjectionPolicy>): Promise<string> {
-  const secretId = await createOAuthSecret();
-  await ctx.engine.completeOAuthFlow(secretId, ACCESS_TOKEN, REFRESH_TOKEN, Date.now() + 3600_000);
+  const { secretId, flowMark } = await startOAuthFlow();
+  await ctx.engine.completeOAuthFlow(
+    secretId,
+    ACCESS_TOKEN,
+    REFRESH_TOKEN,
+    Date.now() + 3600_000,
+    flowMark,
+  );
   await ctx.engine.setInjectionPolicy(HANDLE, policy);
   return secretId;
 }

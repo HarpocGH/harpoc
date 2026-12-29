@@ -6,7 +6,11 @@ import { CertManager } from "@harpoc/cert-manager";
 import { resolveVaultDir, loadUnlockedEngine } from "../../utils/vault-loader.js";
 import { handleError, printJson, printRecord } from "../../utils/output.js";
 import { parseIntOption } from "../../utils/options.js";
-import { MAX_RENEW_BEFORE_DAYS, MIN_RENEW_BEFORE_DAYS } from "../../utils/option-bounds.js";
+import {
+  MAX_RENEW_BEFORE_DAYS,
+  MIN_RENEW_BEFORE_DAYS,
+  RENEW_BEFORE_DAYS_DESCRIPTION,
+} from "../../utils/option-bounds.js";
 import { MAX_SECRET_FILE_BYTES, resolveSecretValue } from "../../utils/secret-value.js";
 import { resolveTokenCaller, TOKEN_OPTION_DESCRIPTION } from "../../utils/token-caller.js";
 import { restModeOf, runRestMode } from "../../utils/rest-mode.js";
@@ -94,7 +98,7 @@ export function registerCertImportCommand(cert: Command): void {
     .requiredOption("--cert <path>", "Certificate PEM file (may contain the chain)")
     .option("--chain <path>", "Separate chain PEM file")
     .option("--project <project>", "Project scope")
-    .option("--renew-before-days <n>", "Renewal window in days", "30")
+    .option("--renew-before-days <n>", RENEW_BEFORE_DAYS_DESCRIPTION, "30")
     .option("--json", "Output as JSON")
     .option("--token <jwt>", TOKEN_OPTION_DESCRIPTION)
     .action(async (name: string, options: CertImportOptions, cmd: Command) => {

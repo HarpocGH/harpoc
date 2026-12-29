@@ -48,7 +48,9 @@ function mockEngine(): VaultEngine {
       status: "pending",
       message: "Secret created without value",
     }),
-    createOAuthSecret: vi.fn().mockResolvedValue({ handle: "secret://gh-app", secretId: "uuid-1" }),
+    createOAuthSecret: vi
+      .fn()
+      .mockResolvedValue({ handle: "secret://gh-app", secretId: "uuid-1", flowMark: "mark-1" }),
     rotateSecret: vi.fn().mockResolvedValue(undefined),
     revokeSecret: vi.fn().mockResolvedValue(undefined),
     resolveSecretId: vi.fn().mockResolvedValue("uuid-123"),

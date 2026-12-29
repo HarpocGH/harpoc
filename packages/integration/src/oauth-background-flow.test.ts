@@ -342,7 +342,13 @@ describe("REST background authorization-code flow", () => {
       token_endpoint: mock.tokenEndpoint,
     });
     const active = await vault.engine.createOAuthSecret(ACTIVE_NAME, config);
-    await vault.engine.completeOAuthFlow(active.secretId, ACCESS_TOKEN);
+    await vault.engine.completeOAuthFlow(
+      active.secretId,
+      ACCESS_TOKEN,
+      undefined,
+      undefined,
+      active.flowMark,
+    );
     expect((await vault.engine.getSecretInfo(`secret://${ACTIVE_NAME}`)).status).toBe(
       SecretStatus.ACTIVE,
     );

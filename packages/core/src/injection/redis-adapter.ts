@@ -1,6 +1,7 @@
 import { isDecimalInteger, VaultError, vaultText } from "@harpoc/shared";
 import type { DbCommandAdapter, DbConnectOptions, DbQueryResult } from "./db-adapters.js";
 import { identityCheckerFor } from "./db-adapters.js";
+import { pqTlsOptions } from "./pq-tls.js";
 
 /**
  * Redis command adapter (request-mediated injection, thesis §4.5.5 extension).
@@ -8,7 +9,7 @@ import { identityCheckerFor } from "./db-adapters.js";
  * action never loads the driver (mirrors the pg/mysql2 adapters).
  *
  * SSRF pinning: node-redis's TLS socket options ARE
- * `tls.ConnectionOptions` verbatim — verified against @redis/client@6.2.1's
+ * `tls.ConnectionOptions` verbatim — verified in @redis/client's
  * compiled `socket.js`, which spreads the `socket` option object straight
  * into `node:tls.connect()` with no field remapping. That means the pinning
  * technique mirrors `PostgresAdapter` exactly rather than `MysqlAdapter`'s
@@ -72,6 +73,7 @@ export class RedisAdapter implements DbCommandAdapter {
             socketTimeout: opts.timeoutMs,
             reconnectStrategy: false as const,
             ...(servername === undefined ? {} : { servername }),
+            ...(opts.pqKeyExchange ? pqTlsOptions() : {}),
           };
 
     // `username:password` splits the same way for every engine (redis legacy
@@ -84,6 +86,10 @@ export class RedisAdapter implements DbCommandAdapter {
       username: opts.user,
       password: opts.password,
       database: Number(opts.database),
+      // By default the driver dials the endpoint a server's MOVING push names and sends it the login,
+      // an address neither the allowlist nor the validator has judged; a dial that fails there, or a
+      // push that names none, is a rejection nothing handles.
+      maintNotifications: "disabled",
     });
     // node-redis emits `error` on the client for every socket failure, beside
     // rejecting the pending connect() / sendCommand(). An emitter with no

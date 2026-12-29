@@ -3,6 +3,7 @@ import type { CallerContext, ProxyTrustedBy, VaultApiToken } from "@harpoc/share
 import { callerFromToken, proxySocketCaller } from "@harpoc/shared";
 import {
   attributionFromCaller,
+  attributionUnderPolicy,
   callerColumns,
   callerInterfaceDetail,
   withAttribution,
@@ -218,6 +219,45 @@ describe("tokenless", () => {
     expect(engineDetail).toEqual({ interface: "proxy" });
     expect("tokenless" in engineDetail).toBe(false);
   });
+});
+
+describe("pq_key_exchange", () => {
+  const under = (required: boolean) =>
+    attributionUnderPolicy(
+      { interface: "rest", session_id: "sess-1" },
+      { pq_key_exchange: required },
+    );
+
+  it("a policy that requires it marks the attribution, another leaves it as it is", () => {
+    const attribution = { interface: "rest" as const };
+    expect(attributionUnderPolicy(attribution, { pq_key_exchange: false })).toBe(attribution);
+    expect(attributionUnderPolicy(undefined, { pq_key_exchange: false })).toBeUndefined();
+    expect(attributionUnderPolicy(undefined, { pq_key_exchange: true })).toEqual({
+      pq_key_exchange: true,
+    });
+    expect(attribution).toEqual({ interface: "rest" });
+  });
+
+  it("the mark goes into a secret.use row's detail and stands beside the interface", () => {
+    const row: AuditLogOptions = { eventType: "secret.use", detail: { context: "http" } };
+    expect(withAttribution(row, under(true)).detail).toEqual({
+      context: "http",
+      interface: "rest",
+      pq_key_exchange: true,
+    });
+    expect(withAttribution(row, under(false)).detail).toEqual({
+      context: "http",
+      interface: "rest",
+    });
+  });
+
+  it.each(["mcp.terminate", "mcp.spawn", "secret.check", "secret.revoke"] as const)(
+    "a %s row under the same attribution has none",
+    (eventType) => {
+      const row: AuditLogOptions = { eventType, detail: { a: 1 } };
+      expect(withAttribution(row, under(true)).detail).toEqual({ a: 1, interface: "rest" });
+    },
+  );
 });
 
 describe("callerColumns", () => {

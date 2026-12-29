@@ -672,6 +672,8 @@ describe.skipIf(SSH_ON_PATH === null)(
       internals().sshBootstrap = {
         refuseVaultHost: () => undefined,
         refuseOldClient: () => Promise.resolve(),
+        refuseClassicalClient: () => Promise.resolve(),
+        refuseClientWithoutKeyType: () => Promise.resolve(),
         run: () => Promise.resolve(outcome),
       };
     }

@@ -23,6 +23,7 @@ import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { OK_STEP } from "./__fixtures__/git-suite.js";
 import { serialized } from "./__fixtures__/serialized.js";
 import { ioError } from "../__fixtures__/files.js";
+import { KEX_OPTION } from "./__fixtures__/ssh-kex.js";
 import { HOST_KEY, KEY_A, KEY_B } from "./__fixtures__/ssh-public-keys.js";
 import { redactCaptured, spawnCaptured } from "./spawn-captured.js";
 import type { SpawnCapturedOptions, SpawnCapturedResult } from "./spawn-captured.js";
@@ -110,6 +111,7 @@ function policy(overrides: Partial<InjectionPolicy> = {}): InjectionPolicy {
     render: { entries: [], approvals: [] },
     kept_response_headers: [],
     proxy_path_prefix: null,
+    pq_key_exchange: false,
     ...overrides,
   };
 }
@@ -233,6 +235,7 @@ describe("runBootstrap", () => {
       sshPasswordLoginArgs(
         { file: first.knownHostsFile, globalFile: first.globalFile },
         SSH_BOOTSTRAP_CONNECT_TIMEOUT_SEC,
+        false,
       ),
     );
     expect(first.argv.slice(52)).toEqual([
@@ -254,6 +257,21 @@ describe("runBootstrap", () => {
       "host.example",
       "REMOTE",
     ]);
+  });
+
+  it("under pq_key_exchange the argv asks the server for the exchange alone, right behind -F none", async () => {
+    const spawns = scriptSeam(() => BASE_RESULT);
+    await runBootstrap(bootstrapCall({ policy: policy({ pq_key_exchange: true }) }));
+    const [at] = spawns as [AtSpawn];
+    expect(at.argv.length).toBe(61);
+    expect(at.argv.slice(0, 4)).toEqual(["-F", "none", ...KEX_OPTION]);
+    expect(at.argv.slice(0, 54)).toEqual(
+      sshPasswordLoginArgs(
+        { file: at.knownHostsFile, globalFile: at.globalFile },
+        SSH_BOOTSTRAP_CONNECT_TIMEOUT_SEC,
+        true,
+      ),
+    );
   });
 
   it("the host is lower-cased once, for all three", async () => {

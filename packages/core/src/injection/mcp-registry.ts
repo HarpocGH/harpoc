@@ -20,6 +20,7 @@ import { InjectionGuard } from "./injection-guard.js";
 import type { IsolationDimensions } from "./isolation.js";
 import type { StdioChildTransport } from "./mcp-stdio-transport.js";
 import { outside, redactedHead, redactedTail } from "./output-sanitizer.js";
+import type { TlsWitness } from "./pq-tls.js";
 
 export type McpEntryState = "connecting" | "ready" | "closing";
 
@@ -59,6 +60,13 @@ export interface McpConnectionEntry {
   isolation: IsolationDimensions;
   /** Whether the child was spawned under the policy's strict tree exit — the same backstop shape as `isolation`. */
   strictTreeExit: boolean;
+  /**
+   * Whether every connection this entry dials requires a post-quantum key exchange: the policy's
+   * field as the call that connected had read it, never moved afterwards. False on a stdio entry.
+   */
+  pqKeyExchange: boolean;
+  /** What the TLS connections of an HTTP entry negotiated, for the row of each call that uses it. */
+  tls?: TlsWitness;
   spawnedAt: number;
   /**
    * Epoch ms of the last `acquire` that returned this entry — stamped by the
@@ -174,6 +182,21 @@ export class McpConnectionRegistry {
       return;
     }
     await this.terminateEntry(entry, reason, attribution);
+  }
+
+  /**
+   * `terminate` for a stdio child alone; a connection over HTTP is left as it is. What still
+   * connects is waited for, since only its entry tells which of the two it is.
+   */
+  async terminateStdio(
+    secretId: string,
+    reason: string,
+    attribution?: AuditAttribution,
+  ): Promise<void> {
+    const promise = this.connections.get(secretId);
+    const entry = await promise?.catch(() => undefined);
+    if (entry?.transportKind !== "stdio" || this.connections.get(secretId) !== promise) return;
+    await this.terminate(secretId, reason, attribution);
   }
 
   /** Graceful session-end teardown (lock/destroy): close all within a budget. */

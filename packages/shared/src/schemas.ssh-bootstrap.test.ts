@@ -26,9 +26,9 @@ const BOOT_WITHOUT_KEY = {
 const BOOT = { ...BOOT_WITHOUT_KEY, public_key: KEY_A };
 
 const HOST_KEY_TEXT =
-  "Invalid host key: one of ssh-ed25519, ecdsa-sha2-nistp256, ecdsa-sha2-nistp384, ecdsa-sha2-nistp521, ssh-rsa, one space and its base64 key, nothing else";
+  "Invalid host key: one of ssh-ed25519, ecdsa-sha2-nistp256, ecdsa-sha2-nistp384, ecdsa-sha2-nistp521, ssh-rsa, ssh-mldsa44-ed25519, one space and its base64 key, nothing else";
 const PUBLIC_KEY_TEXT =
-  "Invalid public key: one of ssh-ed25519, ecdsa-sha2-nistp256, ecdsa-sha2-nistp384, ecdsa-sha2-nistp521, ssh-rsa, sk-ssh-ed25519@openssh.com, sk-ecdsa-sha2-nistp256@openssh.com, one space and its base64 key, nothing else";
+  "Invalid public key: one of ssh-ed25519, ecdsa-sha2-nistp256, ecdsa-sha2-nistp384, ecdsa-sha2-nistp521, ssh-rsa, ssh-mldsa44-ed25519, sk-ssh-ed25519@openssh.com, sk-ecdsa-sha2-nistp256@openssh.com, one space and its base64 key, nothing else";
 const HOST_TEXT =
   "Invalid host: an IPv4 address only as four decimal numbers 0-255 without leading zeros";
 

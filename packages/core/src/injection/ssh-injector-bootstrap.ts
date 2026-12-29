@@ -230,7 +230,10 @@ export function readBootstrapOutcome(
   ) {
     return { kind: "done", key: status.key, sudoers: status.dropIn };
   }
-  if (status !== null && (status.key === "not_attempted" || status.key === "failed")) {
+  if (
+    status !== null &&
+    (status.key === "not_attempted" || status.key === "unsupported" || status.key === "failed")
+  ) {
     return {
       kind: "refused",
       error: VaultError.sshBootstrapStepFailed(
@@ -318,7 +321,11 @@ export async function runBootstrap(
       return notSpawned(err instanceof VaultError ? err : tempFileUnprepared());
     }
     const argv = [
-      ...sshPasswordLoginArgs(knownHosts, SSH_BOOTSTRAP_CONNECT_TIMEOUT_SEC),
+      ...sshPasswordLoginArgs(
+        knownHosts,
+        SSH_BOOTSTRAP_CONNECT_TIMEOUT_SEC,
+        call.policy.pq_key_exchange,
+      ),
       "-p",
       String(call.port),
       "-l",

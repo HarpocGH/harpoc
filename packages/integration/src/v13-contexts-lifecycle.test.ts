@@ -6,7 +6,7 @@ import { AuditEventType, ErrorCode } from "@harpoc/shared";
 import type { UseSecretAction } from "@harpoc/shared";
 import { createTestVault, destroyTestVault } from "./helpers/engine-factory.js";
 import type { TestVault } from "./helpers/engine-factory.js";
-import { startFakeSmtp, FIXTURE_CA_PEM } from "./helpers/fake-smtp-server.js";
+import { startFakeSmtp, FAKE_TLS_FACTS, FIXTURE_CA_PEM } from "./helpers/fake-smtp-server.js";
 import { startFakeImap } from "./helpers/fake-imap-server.js";
 import { startFakeWsServer } from "./helpers/fake-ws-server.js";
 import { LOOPBACK_HOST } from "./helpers/loopback-cert.js";
@@ -118,6 +118,7 @@ describe("v1.3 contexts — lifecycle through the real engine", () => {
       recipients: ["ops@example.com"],
       attachment_paths: [],
       attachment_total_bytes: 0,
+      ...FAKE_TLS_FACTS,
     });
   });
 
@@ -174,6 +175,7 @@ describe("v1.3 contexts — lifecycle through the real engine", () => {
       recipients: ["ops@example.com"],
       attachment_paths: [attachmentPath],
       attachment_total_bytes: attachmentBytes.length,
+      ...FAKE_TLS_FACTS,
     });
   });
 
@@ -208,6 +210,7 @@ describe("v1.3 contexts — lifecycle through the real engine", () => {
       mailbox: "INBOX",
       operation: "search",
       uid_count: 2,
+      ...FAKE_TLS_FACTS,
     });
   });
 

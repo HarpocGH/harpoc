@@ -1,6 +1,7 @@
 import { sign } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import { derNull, derOid, derSequence } from "./der.js";
+import { rsaPublicIntegersOf } from "./rsa-public-integers.js";
 
 export interface SignatureAlgorithm {
   /** The DER of the whole AlgorithmIdentifier. */
@@ -43,9 +44,8 @@ const ML_DSA_BY_KEY_TYPE: ReadonlyMap<string, SignatureAlgorithm> = new Map([
 export function signatureAlgorithmFor(key: KeyObject): SignatureAlgorithm | undefined {
   const type = key.asymmetricKeyType ?? "";
   if (type === "rsa") {
-    const bits = key.asymmetricKeyDetails?.modulusLength;
-    if (bits === undefined) return undefined;
-    return bits > MAX_RSA_BITS_WITH_SHA256 ? RSA_WITH_SHA384 : RSA_WITH_SHA256;
+    const isLonger = rsaPublicIntegersOf(key).n.length * 8 > MAX_RSA_BITS_WITH_SHA256;
+    return isLonger ? RSA_WITH_SHA384 : RSA_WITH_SHA256;
   }
   if (type === "ec") return ECDSA_BY_CURVE.get(key.asymmetricKeyDetails?.namedCurve ?? "");
   return ML_DSA_BY_KEY_TYPE.get(type);

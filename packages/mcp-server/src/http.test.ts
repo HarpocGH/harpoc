@@ -1760,7 +1760,7 @@ describe("the 2026-07-28 leg (dual-era)", () => {
     );
     const createOAuthSecret = vi
       .fn()
-      .mockResolvedValue({ handle: "secret://m2m", secretId: "uuid-m2m" });
+      .mockResolvedValue({ handle: "secret://m2m", secretId: "uuid-m2m", flowMark: "mark-1" });
     Object.assign(engine, { createOAuthSecret });
     const exchange = vi
       .spyOn(OAuthManager.prototype, "startClientCredentials")

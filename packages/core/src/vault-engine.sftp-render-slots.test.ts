@@ -824,3 +824,177 @@ describeSsh("the order of the slots' judgements", () => {
     expect(useRows()[1]?.detail?.required_permission).toBe("use");
   });
 });
+
+describeSsh("a slot's pq_key_exchange", () => {
+  const FLAG = { ...REST, pq_key_exchange: true };
+
+  /** The seam with a client check that notes, at its call, the binary, the names and what had been decrypted. */
+  function watchClient(answer: () => Promise<void> = () => Promise.resolve()) {
+    const decrypt = vi.spyOn(internals(engine).secretManager, "getSecretValue");
+    const seen: unknown[] = [];
+    calls = installRenderSeam(engine, undefined, {
+      refuseClassicalClient: (sshPath, envAllowlist) => {
+        seen.push([sshPath, envAllowlist, decrypt.mock.calls.length]);
+        return answer();
+      },
+    });
+    return { decrypt, seen };
+  }
+
+  it("a slot's requirement binds the render: the client is asked, the run and every row have it", async () => {
+    await approve(API, [ENTRY], { pq_key_exchange: true });
+    await engine.setInjectionPolicy(KEY, { ...keyPolicy([ENTRY]), env_allowlist: ["LANG"] });
+    const { seen } = watchClient();
+
+    await expect(engine.useSecret(KEY, render(), ALICE)).resolves.toStrictEqual(RESULT);
+
+    expect(seen).toStrictEqual([[SSH, ["LANG"], 0]]);
+    expect(calls.map(({ plan }) => plan.policy.pq_key_exchange)).toStrictEqual([true]);
+    expect(
+      useRows().map((row) => [row.secret, row.success, row.detail?.pq_key_exchange]),
+    ).toStrictEqual([KEY, ...SLOTS].map((handle) => [ids[handle], true, true]));
+  });
+
+  it("where neither the key's policy nor a slot's has it, nothing is asked and no row is flagged", async () => {
+    const { seen } = watchClient();
+
+    await expect(engine.useSecret(KEY, render(), ALICE)).resolves.toStrictEqual(RESULT);
+
+    expect(seen).toStrictEqual([]);
+    expect(calls.map(({ plan }) => plan.policy.pq_key_exchange)).toStrictEqual([false]);
+    expect(useRows().filter((row) => "pq_key_exchange" in (row.detail as object))).toStrictEqual(
+      [],
+    );
+  });
+
+  it("a client without the exchange is refused before a decrypt, one failed row on the key with the flag", async () => {
+    await approve(DB, [ENTRY], { pq_key_exchange: true });
+    const { decrypt } = watchClient(() =>
+      Promise.reject(VaultError.pqKeyExchangeRequired("ssh-client")),
+    );
+
+    const err = await expectVaultError(
+      () => engine.useSecret(KEY, render(), ALICE),
+      ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+    );
+
+    expect(err.message).toBe(VaultError.pqKeyExchangeRequired("ssh-client").message);
+    expect(decrypt).toHaveBeenCalledTimes(0);
+    expect(calls).toHaveLength(0);
+    expect(useRows()).toStrictEqual([
+      {
+        secret: keyId,
+        success: false,
+        detail: {
+          context: "sftp",
+          host: ENTRY.host,
+          port: ENTRY.port,
+          user: ENTRY.user,
+          operation: "render",
+          entry: "env",
+          remote_path: ENTRY.path,
+          error: ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+          ...FLAG,
+        },
+      },
+    ]);
+    // The refusal drops the hold: the same entry is taken again.
+    calls = installRenderSeam(engine);
+    await expect(engine.useSecret(KEY, render(), ALICE)).resolves.toStrictEqual(RESULT);
+  });
+
+  it("a slot that is refused is refused first: the client is not asked", async () => {
+    await engine.setInjectionPolicy(BOT, { pq_key_exchange: true });
+    const { seen } = watchClient();
+
+    await expectVaultError(
+      () => engine.useSecret(KEY, render(), ALICE),
+      ErrorCode.RENDER_SLOT_REFUSED,
+    );
+
+    expect(seen).toStrictEqual([]);
+  });
+
+  it("the rows of a lock under the run have it too", async () => {
+    await approve(API, [ENTRY], { pq_key_exchange: true });
+    installRenderSeam(engine, async () => {
+      await engine.lock();
+    });
+
+    await expectVaultError(() => engine.useSecret(KEY, render(), ALICE), ErrorCode.VAULT_LOCKED);
+
+    await engine.unlock("password");
+    expect(
+      useRows().map((row) => [row.secret, row.detail?.error, row.detail?.pq_key_exchange]),
+    ).toStrictEqual([KEY, ...SLOTS].map((handle) => [ids[handle], ErrorCode.VAULT_LOCKED, true]));
+  });
+
+  /** Each `secret.use` row as its secret, its code and its mark; `undefined` where the row has none. */
+  const marks = () =>
+    useRows().map((row) => [row.secret, row.detail?.error, row.detail?.pq_key_exchange]);
+
+  it.each<{ at: string; arrange: () => Promise<unknown>; code: ErrorCode }>([
+    {
+      at: "without an approval",
+      arrange: () => engine.setInjectionPolicy(BOT, { pq_key_exchange: true }),
+      code: ErrorCode.RENDER_NOT_APPROVED,
+    },
+    {
+      at: "with a bootstrap block",
+      arrange: () =>
+        engine.setInjectionPolicy(BOT, {
+          pq_key_exchange: true,
+          command_allowlist: ["ssh"],
+          ssh_bootstrap: BLOCK,
+        }),
+      code: ErrorCode.SSH_BOOTSTRAP_NOT_ALLOWED,
+    },
+    {
+      at: "under another bootstrap's mark",
+      arrange: async () => {
+        await approve(BOT, [ENTRY], { pq_key_exchange: true });
+        storeOf(engine).claimBootstrapMark(ids[BOT] as string, "held", 1_700_000_000_000);
+      },
+      code: ErrorCode.SSH_BOOTSTRAP_UNCONFIRMED,
+    },
+  ])(
+    "a slot refused behind its own policy's read, $at: its row has the mark of that policy",
+    async ({ arrange, code }) => {
+      await arrange();
+
+      await expectSlotRefused(ALICE, BOT);
+
+      expect(marks()).toStrictEqual([[ids[BOT], code, true]]);
+    },
+  );
+
+  it("a later slot refused ahead of its own policy's read: its row has the mark of the slot before it", async () => {
+    await approve(BOT, [ENTRY], { pq_key_exchange: true });
+    await engine.revokeSecret(API);
+
+    await expectSlotRefused(ALICE, API);
+
+    expect(marks()).toStrictEqual([[ids[API], ErrorCode.SECRET_REVOKED, true]]);
+  });
+
+  it("a slot refused ahead of its own policy's read, no policy before it with the field: its row has no mark", async () => {
+    await approve(BOT, [ENTRY], { pq_key_exchange: true });
+    await engine.revokeSecret(BOT);
+
+    await expectSlotRefused(ALICE, BOT);
+
+    expect(marks()).toStrictEqual([[ids[BOT], ErrorCode.SECRET_REVOKED, undefined]]);
+    expect("pq_key_exchange" in (useRows()[0]?.detail as object)).toBe(false);
+  });
+
+  it("a raw throw of the client's read is the net's one row, with the slot's mark", async () => {
+    await approve(API, [ENTRY], { pq_key_exchange: true });
+    watchClient(() => Promise.reject(new Error("the read broke")));
+
+    await expectVaultError(() => engine.useSecret(KEY, render(), ALICE), ErrorCode.INTERNAL_ERROR);
+
+    expect(useRows().map((row) => row.detail)).toStrictEqual([
+      { handle: KEY, context: "sftp", error: ErrorCode.INTERNAL_ERROR, ...FLAG },
+    ]);
+  });
+});

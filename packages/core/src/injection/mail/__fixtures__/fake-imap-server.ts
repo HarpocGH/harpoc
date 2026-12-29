@@ -3,8 +3,9 @@ import { createServer } from "node:net";
 import type { AddressInfo, Server, Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { createSecureContext, TLSSocket } from "node:tls";
-import type { SecureContext } from "node:tls";
+import type { SecureContext, SecureContextOptions } from "node:tls";
 import { fileURLToPath } from "node:url";
+import { onKeyExchange } from "@harpoc/test-utils";
 
 /**
  * Scripted fake IMAP server for the in-house client's wire-level tests.
@@ -27,24 +28,15 @@ const CERT_DIR = join(
   "__fixtures__",
   "certs",
 );
-// This file is not a `.test.ts`, so it compiles into `dist`; a top-level
-// `readFileSync`/`createSecureContext` would run the fs read on import. Both are
-// deferred to first use and memoized, keeping module load side-effect-free — the
-// fixture is only ever touched from a test's `startFakeImap` (or the pinned CA).
-let fixtureCache: { cert: string; context: SecureContext } | undefined;
+let fixtureCache: { cert: string; key: string } | undefined;
 
-function loadFixture(): { cert: string; context: SecureContext } {
+function loadFixture(): { cert: string; key: string } {
   if (!fixtureCache) {
     const key = readFileSync(join(CERT_DIR, "rsa-key.pem"), "utf8");
     const cert = readFileSync(join(CERT_DIR, "rsa-cert.pem"), "utf8");
-    fixtureCache = { cert, context: createSecureContext({ key, cert }) };
+    fixtureCache = { cert, key };
   }
   return fixtureCache;
-}
-
-/** The server-side TLS context, built (and cached) on first use. */
-function getSecureContext(): SecureContext {
-  return loadFixture().context;
 }
 
 /** The self-signed fixture certificate, usable as a pinned CA by the client. */
@@ -115,6 +107,8 @@ export interface ImapScript {
   uidFetch?: UidFetchMessageSpec[];
   /** Number of `* n EXPUNGE` untagged lines EXPUNGE reports (default 0). */
   expungeCount?: number;
+  /** Called at LOGIN, in place of its answer. */
+  atLogin?: () => void;
 }
 
 export interface RecordedCommand {
@@ -129,6 +123,8 @@ export interface FakeImap {
   port: number;
   commands(): RecordedCommand[];
   raw(): Buffer;
+  /** Connections whose key exchange the server agreed to, a client's that then left among them. */
+  agreed(): number;
   close(): Promise<void>;
 }
 
@@ -148,9 +144,12 @@ class Connection {
   constructor(
     private readonly raw: Socket,
     private readonly script: ImapScript,
+    secureContext: SecureContext,
+    onAgreed: () => void,
   ) {
     raw.on("error", () => undefined);
-    this.tls = new TLSSocket(raw, { isServer: true, secureContext: getSecureContext() });
+    this.tls = new TLSSocket(raw, { isServer: true, secureContext });
+    onKeyExchange(this.tls, onAgreed);
     this.tls.on("error", () => undefined);
     this.tls.on("data", (chunk: Buffer) => this.onData(chunk));
     this.tls.on("secure", () => this.greet());
@@ -278,6 +277,10 @@ class Connection {
         this.finishTagged(tag, "capability");
         return;
       case "LOGIN":
+        if (this.script.atLogin !== undefined) {
+          this.script.atLogin();
+          return;
+        }
         this.finishTagged(tag, "login");
         return;
       case "AUTHENTICATE":
@@ -446,10 +449,16 @@ class Connection {
   }
 }
 
-export async function startFakeImap(script: ImapScript): Promise<FakeImap> {
+/** `tls` is laid over the fixture pair: another pair, or what a `PqPeer` negotiates (`pqPeerOptions`). */
+export async function startFakeImap(
+  script: ImapScript,
+  tls: SecureContextOptions = {},
+): Promise<FakeImap> {
+  const secureContext = createSecureContext({ ...loadFixture(), ...tls });
+  let agreed = 0;
   let latest: Connection | null = null;
   const server: Server = createServer((raw: Socket) => {
-    latest = new Connection(raw, script);
+    latest = new Connection(raw, script, secureContext, () => (agreed += 1));
   });
   server.on("error", () => undefined);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
@@ -458,6 +467,7 @@ export async function startFakeImap(script: ImapScript): Promise<FakeImap> {
     port,
     commands: () => (latest ? latest.commands() : []),
     raw: () => (latest ? latest.rawBytes() : Buffer.alloc(0)),
+    agreed: () => agreed,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 }

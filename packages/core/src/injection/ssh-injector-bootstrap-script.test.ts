@@ -10,11 +10,12 @@ import {
 } from "./ssh-injector-bootstrap-script.js";
 import { drawKeyLine } from "./__fixtures__/bootstrap-standins.js";
 
-const DIGEST = "ad761b0a60ce2e617ddb327c6574ae8db0f34a7db4e536194adf913e8fc2aac9";
+const DIGEST = "0cb67e2836c9a5aeaf68b8ae8926f9c5faba9f0b7916ce2951b45c948c922b00";
 const PREFIX = "harpoc-bootstrap-v1";
 
 const PASSWORD_E = "e";
 const PASSWORD_INSTALLED = "installed";
+const PASSWORD_UNSUPPORTED = "unsupported";
 const PASSWORD_HARPOC = "harpoc";
 const PASSWORD_ONE = "1";
 
@@ -32,8 +33,9 @@ const KEY_WORDS: readonly BootstrapStatus["key"][] = [
   "present",
   "not_attempted",
   "failed",
+  "unsupported",
 ];
-const TWELVE: Pair[] = [
+const THIRTEEN: Pair[] = [
   ["not_asked", "installed"],
   ["not_asked", "present"],
   ["not_asked", "failed"],
@@ -45,11 +47,12 @@ const TWELVE: Pair[] = [
   ["present", "present"],
   ["present", "failed"],
   ["not_attempted", "not_attempted"],
+  ["not_attempted", "unsupported"],
   ["refused", "not_attempted"],
 ];
-const EIGHT: Pair[] = DROP_IN_WORDS.flatMap((dropIn) =>
+const OTHERS: Pair[] = DROP_IN_WORDS.flatMap((dropIn) =>
   KEY_WORDS.map((key): Pair => [dropIn, key]),
-).filter(([dropIn, key]) => !TWELVE.some(([d, k]) => d === dropIn && k === key));
+).filter(([dropIn, key]) => !THIRTEEN.some(([d, k]) => d === dropIn && k === key));
 
 function drawFrame(redact: (text: string) => string = (t) => t): string {
   for (;;) {
@@ -66,7 +69,7 @@ describe("BOOTSTRAP_REMOTE_COMMAND", () => {
   it("the remote command is the pinned text", () => {
     const command = BOOTSTRAP_REMOTE_COMMAND;
     expect(createHash("sha256").update(command).digest("hex")).toBe(DIGEST);
-    expect(command.length).toBe(2548);
+    expect(command.length).toBe(2890);
     expect(command.startsWith("/bin/sh -c '")).toBe(true);
     expect(command.endsWith("'")).toBe(true);
     expect(count(command, "'")).toBe(4);
@@ -118,17 +121,20 @@ describe("bootstrapStdin", () => {
 });
 
 describe("readBootstrapStatus", () => {
-  it.each(TWELVE)("each of the twelve pairs is read: %s %s", (dropIn, key) => {
+  it.each(THIRTEEN)("each of the thirteen pairs is read: %s %s", (dropIn, key) => {
     const frame = drawFrame();
     const stdout = `Welcome to host\n${PREFIX} ${frame} ${dropIn} ${key}\n`;
     expect(readBootstrapStatus(stdout, frame, (t) => t)).toEqual({ dropIn, key });
   });
 
-  it.each(EIGHT)("the eight pairs the script never writes read as none: %s %s", (dropIn, key) => {
-    const frame = drawFrame();
-    const stdout = `Welcome to host\n${PREFIX} ${frame} ${dropIn} ${key}\n`;
-    expect(readBootstrapStatus(stdout, frame, (t) => t)).toBeNull();
-  });
+  it.each(OTHERS)(
+    "each of the twelve other pairs of the words reads as none: %s %s",
+    (dropIn, key) => {
+      const frame = drawFrame();
+      const stdout = `Welcome to host\n${PREFIX} ${frame} ${dropIn} ${key}\n`;
+      expect(readBootstrapStatus(stdout, frame, (t) => t)).toBeNull();
+    },
+  );
 
   it.each([
     [
@@ -168,6 +174,7 @@ describe("readBootstrapStatus", () => {
     [
       ["a one-letter password", PASSWORD_E],
       ["a status word", PASSWORD_INSTALLED],
+      ["the status word of an unknown key type", PASSWORD_UNSUPPORTED],
       ["a part of the prefix", PASSWORD_HARPOC],
       ["a digit of the prefix", PASSWORD_ONE],
     ].flatMap(([label, password]) =>
@@ -175,6 +182,7 @@ describe("readBootstrapStatus", () => {
         [
           ["written", "installed"],
           ["not_asked", "failed"],
+          ["not_attempted", "unsupported"],
           ["refused", "not_attempted"],
         ] as Pair[]
       ).flatMap(([dropIn, key]) =>
@@ -196,6 +204,7 @@ describe("readBootstrapStatus", () => {
   it.each([
     ["written", "installed"],
     ["not_asked", "failed"],
+    ["not_attempted", "unsupported"],
     ["refused", "not_attempted"],
   ] as Pair[])(
     "a one-letter password behind its own escape, the output's only backslash, which the redaction removes: %s %s",
@@ -208,7 +217,7 @@ describe("readBootstrapStatus", () => {
     },
   );
 
-  it("a redaction that makes two of the twelve lines equal reads as none", () => {
+  it("a redaction that makes two of the thirteen lines equal reads as none", () => {
     const redact = (text: string): string => text.replace(/written|present/g, "[REDACTED]");
     const frame = drawFrame();
     const stdout = redact(`motd\n${PREFIX} ${frame} written installed\n`);

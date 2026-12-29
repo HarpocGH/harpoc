@@ -12,7 +12,12 @@ import type { EngineDouble, RecordingLease } from "./__fixtures__/engine-double.
 import { startPlainUpstream } from "./__fixtures__/plain-upstream.js";
 import type { PlainUpstreamFixture } from "./__fixtures__/plain-upstream.js";
 import { PROXY_CLIENT_TIMEOUT_MS, inTime, proxyRequest } from "./__fixtures__/proxy-client.js";
-import { FIXTURE_CA_PEM, deadPort, startUpstream } from "./__fixtures__/upstream-server.js";
+import {
+  FIXTURE_CA_PEM,
+  UPSTREAM_TLS,
+  deadPort,
+  startUpstream,
+} from "./__fixtures__/upstream-server.js";
 import type { UpstreamFixture, UpstreamScript } from "./__fixtures__/upstream-server.js";
 
 const MARKER = "[REDACTED]";
@@ -192,6 +197,7 @@ describe("a placeholder in a path segment: the value written into it, both its f
         {
           status: 302,
           sanitized: true,
+          tls: UPSTREAM_TLS,
           headers: { "x-echo-raw": ECHOED, "x-echo-encoded": ECHOED_ENCODED },
         },
       ]);
@@ -232,7 +238,7 @@ describe("a placeholder in a path segment: the value written into it, both its f
     expect(upstream.seen.map((seen) => seen.url)).toEqual([`/bot${TELEGRAM_TOKEN}/getMe`]);
     expect(reply.status).toBe(302);
     expect(reply.headers.location).toBe(`/127.0.0.1:${upstream.port}/botharpoc:tg/sendMessage`);
-    expect(outcomes(lease)).toEqual([{ status: 302, sanitized: false }]);
+    expect(outcomes(lease)).toEqual([{ status: 302, sanitized: false, tls: UPSTREAM_TLS }]);
   });
 });
 
@@ -320,7 +326,12 @@ describe("rows, reports and the journal hold the client's path or the origin", (
           },
         ],
       ]);
-      expect(outcomes(lease)).toEqual([{ error: ErrorCode.PROXY_UPSTREAM_FAILED }]);
+      expect(outcomes(lease)).toEqual([
+        {
+          error: ErrorCode.PROXY_UPSTREAM_FAILED,
+          ...(failure === "refused" ? {} : { tls: UPSTREAM_TLS }),
+        },
+      ]);
       expect(served).toEqual([]);
       expect(allZero(lease.value)).toBe(true);
     },

@@ -1,6 +1,6 @@
 import type { Readable } from "node:stream";
-import { createPinnedLookup } from "@harpoc/core";
-import type { ProxyTarget } from "@harpoc/core";
+import { createPinnedLookup, vaultConnector } from "@harpoc/core";
+import type { ProxyTarget, TlsWitness } from "@harpoc/core";
 import { isPlainUpstreamHost } from "@harpoc/shared";
 import type { ProxyUpstreamFailureReason } from "@harpoc/shared";
 import { Agent, request } from "undici";
@@ -274,6 +274,10 @@ export interface UpstreamRequest {
   resolvedAddresses?: string[];
   /** The handle's `http.ca_pem`: the only CA the connector trusts when set. */
   caPem?: string;
+  /** The connection must be TLS 1.3 with a hybrid post-quantum key exchange, else the request is refused `PQ_KEY_EXCHANGE_REQUIRED` with nothing of it sent. */
+  pqKeyExchange: boolean;
+  /** Told what the connection negotiated, and a refusal of the exchange: one a request. */
+  witness?: TlsWitness;
   /** Connect and response-head budget. */
   timeoutMs: number;
   /** Idle budget between response body chunks. */
@@ -292,8 +296,9 @@ export interface UpstreamResponse {
 
 /**
  * One request upstream over a per-call dispatcher pinned to the validated
- * addresses (`createPinnedLookup`), its connect timer bound to the budget and
- * destroyed — not closed — at the end.
+ * addresses (`createPinnedLookup`), its connect timer bound to the budget, its
+ * connector the vault's own (`vaultConnector`), and destroyed — not closed — at
+ * the end.
  * undici's `request()`, not `fetch`: no `Accept-Encoding` of its own, no
  * decompression, no redirect handling, raw status and duplicate fields.
  */
@@ -301,11 +306,14 @@ export async function forwardUpstream(req: UpstreamRequest): Promise<UpstreamRes
   const pins = new Map<string, string[]>();
   if (req.resolvedAddresses) pins.set(req.url.hostname.toLowerCase(), req.resolvedAddresses);
   const dispatcher = new Agent({
-    connect: {
-      lookup: createPinnedLookup(pins),
-      timeout: req.timeoutMs,
-      ...(req.caPem === undefined ? {} : { ca: req.caPem }),
-    },
+    connect: vaultConnector(
+      {
+        lookup: createPinnedLookup(pins),
+        timeout: req.timeoutMs,
+        ...(req.caPem === undefined ? {} : { ca: req.caPem }),
+      },
+      { pqKeyExchange: req.pqKeyExchange, witness: req.witness },
+    ),
     headersTimeout: req.timeoutMs,
     bodyTimeout: req.bodyIdleTimeoutMs,
   });
@@ -360,6 +368,9 @@ export function failureClass(err: unknown): ProxyUpstreamFailureReason | undefin
     case "CERT_HAS_EXPIRED":
     case "ERR_TLS_CERT_ALTNAME_INVALID":
     case "EPROTO":
+    case "ERR_SSL_SSL/TLS_ALERT_HANDSHAKE_FAILURE":
+    case "ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION":
+    case "ERR_SSL_UNSUPPORTED_PROTOCOL":
       return "tls";
     default:
       return undefined;

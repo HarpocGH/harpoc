@@ -385,6 +385,7 @@ describe("forwardUpstream", () => {
       method: "GET",
       headers: {},
       body: null,
+      pqKeyExchange: false,
       resolvedAddresses: ["127.0.0.1"],
       caPem: HOSTNAME_CERT_PEM,
       dispatchers,
@@ -408,6 +409,7 @@ describe("forwardUpstream", () => {
         method: "GET",
         headers: {},
         body: null,
+        pqKeyExchange: false,
         dispatchers,
         ...budgets,
       });
@@ -415,6 +417,34 @@ describe("forwardUpstream", () => {
       thrown = err;
     }
     expect(thrown).toMatchObject({ code: "ECONNREFUSED" });
+    expect(dispatchers.size).toBe(0);
+  });
+
+  it("a server that takes the connection and never answers the TLS hello is given up at the connect budget", async () => {
+    const dispatchers = new Set<Agent>();
+    const silent = createTcpServer((socket) => socket.on("error", () => undefined));
+    await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
+    const started = performance.now();
+    let thrown: unknown;
+    try {
+      await forwardUpstream({
+        url: new URL(`https://127.0.0.1:${(silent.address() as AddressInfo).port}/x`),
+        method: "GET",
+        headers: {},
+        body: null,
+        pqKeyExchange: false,
+        dispatchers,
+        ...budgets,
+        timeoutMs: 300,
+      });
+    } catch (err) {
+      thrown = err;
+    } finally {
+      silent.close();
+    }
+    // undici's own connect timeout, which a dropped budget leaves in force, is 10 s.
+    expect(performance.now() - started).toBeLessThan(5_000);
+    expect(failureClass(thrown)).toBe("timeout");
     expect(dispatchers.size).toBe(0);
   });
 });
@@ -461,6 +491,9 @@ describe("failureClass", () => {
         "CERT_HAS_EXPIRED",
         "ERR_TLS_CERT_ALTNAME_INVALID",
         "EPROTO",
+        "ERR_SSL_SSL/TLS_ALERT_HANDSHAKE_FAILURE",
+        "ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION",
+        "ERR_SSL_UNSUPPORTED_PROTOCOL",
       ],
     ],
   ])(

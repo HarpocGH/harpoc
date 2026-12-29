@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import {
   existsSync,
@@ -27,16 +27,31 @@ import {
 } from "./__fixtures__/git-suite.js";
 import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
+import {
+  answerSshList,
+  askAgent,
+  CLASSICAL_LIST,
+  KEX_NAME_UNKNOWN,
+  KEX_NOT_AGREED,
+  KEX_OPTION,
+  PQ_LIST,
+  sshListCalls,
+} from "./__fixtures__/ssh-kex.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import type { readGitVersion } from "./git-injector-version.js";
 import { GitInjector } from "./git-injector.js";
 import { redactCaptured, spawnCaptured } from "./spawn-captured.js";
-import { sshHardeningArgs, writeIdentityFile } from "./ssh-common.js";
+import type { SpawnCapturedResult } from "./spawn-captured.js";
+import { baseSshEnv, sshHardeningArgs, writeIdentityFile } from "./ssh-common.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
 
 const readVersion = vi.hoisted(() => vi.fn<typeof readGitVersion>());
 
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, execFile: vi.fn(actual.execFile) };
+});
 vi.mock("./git-injector-version.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./git-injector-version.js")>();
   return { ...actual, readGitVersion: readVersion };
@@ -152,6 +167,7 @@ function policy(overrides: Partial<InjectionPolicy> = {}): InjectionPolicy {
     render: { entries: [], approvals: [] },
     kept_response_headers: [],
     proxy_path_prefix: null,
+    pq_key_exchange: false,
     ...overrides,
   };
 }
@@ -2054,6 +2070,7 @@ describeGitSsh("GitInjector SSH transport hardening (git + ssh resolvable)", () 
           { file: khPath, globalFile },
           words[iIdx + 1] as string,
           120,
+          false,
         );
         expect(words.slice(1, 5)).toEqual(["-o", "HostName=github.com", "-o", "User=git"]);
         expect(words.slice(5, 5 + hardening.length)).toEqual(hardening);
@@ -2901,5 +2918,184 @@ describeGitSshWin32("GitInjector refuses an MSYS/Cygwin ssh client", () => {
         stub.replaceAll("\\", "/").toLowerCase(),
       );
     }
+  });
+});
+
+describeGitSsh("GitInjector SSH transport under pq_key_exchange", () => {
+  const spawnMock = vi.mocked(spawnCaptured);
+  const listMock = vi.mocked(execFile);
+  const ACTION: GitAction = {
+    type: "git",
+    operation: "ls-remote",
+    repository: "git@github.com:org/repo.git",
+  };
+  const ROW = { context: "git", operation: "ls-remote", host: "github.com" };
+  const { privateKey: keyPem } = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: "pkcs1", format: "pem" },
+    publicKeyEncoding: { type: "spki", format: "pem" },
+  });
+  // The end of a network step whose ssh was refused, git's own words behind ssh's line.
+  const REFUSED: SpawnCapturedResult = {
+    ...OK_STEP,
+    exit_code: 128,
+    stderr: `${KEX_NOT_AGREED}fatal: Could not read from remote repository.\n`,
+  };
+
+  beforeEach(() => {
+    spawnMock.mockReset();
+    spawnMock.mockResolvedValue(OK_STEP);
+    listMock.mockReset();
+    listMock.mockImplementation(answerSshList(PQ_LIST));
+    vi.stubEnv("HARPOC_TEST_KEX_ALLOWED", "allowed");
+    vi.stubEnv("HARPOC_TEST_KEX_AMBIENT", "ambient");
+  });
+
+  afterEach(() => {
+    listMock.mockReset();
+    vi.unstubAllEnvs();
+  });
+
+  function use(overrides: Partial<InjectionPolicy> = {}, fields: Partial<GitAction> = {}) {
+    const log = vi.fn();
+    const pqPolicy = policy({
+      command_allowlist: [GIT as string],
+      host_allowlist: ["github.com"],
+      pq_key_exchange: true,
+      ...overrides,
+    });
+    const run = () =>
+      new GitInjector({ log } as unknown as AuditLogger).executeWithSecret(
+        { ...ACTION, ...fields },
+        new Uint8Array(Buffer.from(keyPem)),
+        pqPolicy,
+        { ssh: { known_hosts: ["github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA"] } },
+        "secret-1",
+        pqPolicy.pq_key_exchange ? { pq_key_exchange: true } : undefined,
+      );
+    const rows = () =>
+      log.mock.calls.map((call) => {
+        const { detail, success } = call[0] as { detail: unknown; success: boolean };
+        return { detail, success };
+      });
+    return { run, rows };
+  }
+
+  /** `GIT_SSH_COMMAND` of each step that carries one. */
+  function sshCommands(): string[] {
+    return (spawnMock.mock.calls as SpawnCall[]).flatMap(
+      ([, , opts]) => opts.env.GIT_SSH_COMMAND ?? [],
+    );
+  }
+
+  it("GIT_SSH_COMMAND of every network step asks for the exchange alone, of a client whose own list holds it", async () => {
+    await use({ env_allowlist: ["HARPOC_TEST_KEX_ALLOWED"] }, { operation: "clone" }).run();
+
+    const commands = sshCommands();
+    expect(commands).toHaveLength(2);
+    for (const command of commands) {
+      expect(command).toContain(` -F none ${KEX_OPTION.join(" ")} -o StrictHostKeyChecking=yes `);
+    }
+    expect(sshListCalls(listMock)).toEqual([
+      {
+        file: SSH,
+        args: ["-Q", "kex"],
+        env: [...Object.keys(baseSshEnv([])), "HARPOC_TEST_KEX_ALLOWED"].sort(),
+        shell: false,
+        timeout: 10_000,
+      },
+    ]);
+  });
+
+  it("without the field no option names an exchange and the client is not asked", async () => {
+    await use({ pq_key_exchange: false }).run();
+
+    const commands = sshCommands();
+    expect(commands).toHaveLength(1);
+    expect(commands.filter((command) => /kex/i.test(command))).toEqual([]);
+    expect(listMock).toHaveBeenCalledTimes(0);
+  });
+
+  it("a client without the name: no git runs, its version not read, one failed row with the flag", async () => {
+    listMock.mockImplementation(answerSshList(CLASSICAL_LIST));
+    const { run, rows } = use();
+
+    const err = await expectVaultError(run, ErrorCode.PQ_KEY_EXCHANGE_REQUIRED);
+
+    expect(err.message).toBe(VaultError.pqKeyExchangeRequired("ssh-client").message);
+    expect(spawnMock).toHaveBeenCalledTimes(0);
+    expect(readVersion).toHaveBeenCalledTimes(0);
+    expect(rows()).toStrictEqual([
+      {
+        detail: { ...ROW, error: ErrorCode.PQ_KEY_EXCHANGE_REQUIRED, pq_key_exchange: true },
+        success: false,
+      },
+    ]);
+  });
+
+  it.each([
+    ["refused", REFUSED],
+    ["ssh-client", { ...REFUSED, stderr: KEX_NAME_UNKNOWN }],
+  ] as const)(
+    "a failed step with ssh's own line throws reason %s, one failed row, nothing of the line in either",
+    async (reason, step) => {
+      spawnMock.mockResolvedValue(step);
+      const { run, rows } = use();
+
+      const err = await expectVaultError(run, ErrorCode.PQ_KEY_EXCHANGE_REQUIRED);
+
+      expect(err.message).toBe(VaultError.pqKeyExchangeRequired(reason).message);
+      expect(err.details).toBeUndefined();
+      expect(rows()).toStrictEqual([
+        {
+          detail: {
+            ...ROW,
+            transport: "ssh",
+            error: ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+            network_isolation: false,
+            fs_isolation: false,
+            pq_key_exchange: true,
+          },
+          success: false,
+        },
+      ]);
+    },
+  );
+
+  it("the same words at exit 0 stay a result", async () => {
+    spawnMock.mockResolvedValue({ ...REFUSED, exit_code: 0 });
+    const { run, rows } = use();
+
+    expect(await run()).toMatchObject({ exit_code: 0, stderr: REFUSED.stderr });
+    expect(rows().map((row) => row.success)).toEqual([true]);
+  });
+
+  it("the same words of the far side's own ssh stay a result: the agent was asked", async () => {
+    spawnMock.mockImplementation(async (_command, _args, opts) => {
+      await askAgent(opts.env.SSH_AUTH_SOCK as string);
+      return REFUSED;
+    });
+
+    expect(await use().run()).toMatchObject({ exit_code: 128, stderr: REFUSED.stderr });
+  });
+
+  it.each<[string, Partial<InjectionPolicy>, Partial<SpawnCapturedResult>, ErrorCode | undefined]>([
+    ["without the field", { pq_key_exchange: false }, {}, undefined],
+    [
+      "in a run the time limit ended",
+      {},
+      { exit_code: null, timed_out: true },
+      ErrorCode.PROCESS_TIMEOUT,
+    ],
+    [
+      "beside a git that did not start",
+      {},
+      { exit_code: null, spawn_failed: true },
+      ErrorCode.GIT_OPERATION_FAILED,
+    ],
+  ])("the same words %s keep the use's own answer", async (_when, overrides, spawned, error) => {
+    spawnMock.mockResolvedValue({ ...REFUSED, ...spawned });
+
+    expect((await use(overrides).run()).error).toBe(error);
   });
 });

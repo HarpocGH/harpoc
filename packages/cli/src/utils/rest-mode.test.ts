@@ -26,6 +26,8 @@ describe("extractRestModeOptions", () => {
     [["server", "start", "--mcp", "--token-file", "/run/launch.jwt"]],
     [["--vault-dir", "/v", "secret", "list"]],
     [["--vault-dir", "--url", "x", "secret", "list"]],
+    [["secret", "allow", "secret://k", "--pq-key-exchange"]],
+    [["--vault-dir", "--pq-key-exchange", "secret", "list"]],
     [["--help"]],
     [[]],
   ])("leaves %j unchanged and stores nothing", (args) => {
@@ -60,6 +62,26 @@ describe("extractRestModeOptions", () => {
       ]),
     ).toEqual(["lock", "--url", "x"]);
     expect(program.opts()).toEqual({ restUrl: "https://vault.example", restTokenFile: "/t" });
+  });
+
+  it("takes a leading --pq-key-exchange off, which takes no value: the word behind it stays, one given with = is kept for the refusal", () => {
+    const flagged = root();
+    expect(
+      extractRestModeOptions(flagged, [
+        "--pq-key-exchange",
+        "--url",
+        "https://vault.example",
+        "secret",
+        "allow",
+        "secret://k",
+        "--no-pq-key-exchange",
+      ]),
+    ).toEqual(["secret", "allow", "secret://k", "--no-pq-key-exchange"]);
+    expect(flagged.opts()).toEqual({ restUrl: "https://vault.example", restPqKeyExchange: true });
+
+    const valued = root();
+    expect(extractRestModeOptions(valued, ["--pq-key-exchange=", "lock"])).toEqual(["lock"]);
+    expect(valued.opts()).toEqual({ restPqKeyExchange: "" });
   });
 
   it("refuses a --token-file without its value as Commander does", () => {

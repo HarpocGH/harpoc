@@ -714,6 +714,28 @@ describe("the TCP listener's start row and the blind-tunnel specs", () => {
     ]);
   });
 
+  it("records a spec's pq beside its agent and hosts, and no pq key for a spec without one", async () => {
+    const { port } = await withSpecs([
+      { agent: "e", entries: [{ host: "*", port: 443 }], pq: "require" },
+      { agent: "f", entries: [{ host: "*", port: 443 }] },
+    ]).listenTcp(0, "127.0.0.1");
+
+    expect(double.auditServerStart.mock.calls).toStrictEqual([
+      [
+        {
+          transport: "proxy",
+          tokenless: false,
+          port,
+          host: "127.0.0.1",
+          passConnect: [
+            { agent: "e", hosts: ["*:443"], pq: "require" },
+            { agent: "f", hosts: ["*:443"] },
+          ],
+        },
+      ],
+    ]);
+  });
+
   it("records a spec handed deny: [] with deny: []", async () => {
     const { port } = await withSpecs([
       { agent: "d", entries: [{ host: "*", port: 443 }], deny: [] },

@@ -25,6 +25,7 @@ function optsFor(srv: FakeImap): ImapConnectOptions {
     auth: { kind: "password", username: "u", password: "S3CRET-TOKEN-xyz" },
     timeoutMs: 5_000,
     tls: { ca: getFixtureCaPem() },
+    pqKeyExchange: false,
   };
 }
 

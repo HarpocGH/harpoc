@@ -55,7 +55,7 @@ describe("sshHardeningArgs", () => {
     try {
       expect(kh.globalFile).toBe(join(dirname(kh.file), "global_known_hosts"));
       expect(readFileSync(kh.globalFile, "utf8")).toBe("");
-      const args = sshHardeningArgs(kh, ID);
+      const args = sshHardeningArgs(kh, ID, 15, false);
       const at = args.indexOf(`UserKnownHostsFile="${quotedPath(kh.file)}"`);
       expect(at).toBeGreaterThan(0);
       expect(args[at - 1]).toBe("-o");
@@ -78,6 +78,8 @@ describe("sshHardeningArgs", () => {
     const args = sshHardeningArgs(
       { file: `${share}${BS}known_hosts`, globalFile: `${share}${BS}global_known_hosts` },
       identity,
+      15,
+      false,
     );
     const spaced = sshHardeningArgs(
       {
@@ -85,6 +87,8 @@ describe("sshHardeningArgs", () => {
         globalFile: `C:${BS}Users${BS}a b${BS}T${BS}harpoc-ssh-x${BS}global_known_hosts`,
       },
       identity,
+      15,
+      false,
     );
 
     expect(args.slice(0, 8)).toEqual([
@@ -111,7 +115,7 @@ describe("sshHardeningArgs", () => {
     stubPlatform("linux");
     const kh = { file: `/t/a${BS}b c/known_hosts`, globalFile: `/t/a${BS}b c/global_known_hosts` };
 
-    const args = sshHardeningArgs(kh, `/t/a${BS}b c/identity.pub`);
+    const args = sshHardeningArgs(kh, `/t/a${BS}b c/identity.pub`, 15, false);
 
     expect(optionValue(args, "UserKnownHostsFile")).toBe(kh.file);
     expect(optionValue(args, "GlobalKnownHostsFile")).toBe(kh.globalFile);

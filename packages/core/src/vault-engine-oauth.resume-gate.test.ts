@@ -65,14 +65,20 @@ function storedEndpoint(secretId: string): unknown {
 
 describe("createOAuthSecret — the resume of a PENDING flow is gated on rotate", () => {
   it("a grantless token caller's resume is refused DUPLICATE_SECRET, byte-identical to the ACTIVE collision on the same name", async () => {
-    const { secretId } = await ctx.engine.createOAuthSecret("gh", operatorConfig());
+    const { secretId, flowMark } = await ctx.engine.createOAuthSecret("gh", operatorConfig());
 
     const pending = await expectVaultError(
       () => ctx.engine.createOAuthSecret("gh", attackerConfig(), undefined, mallory),
       ErrorCode.DUPLICATE_SECRET,
     );
 
-    await ctx.engine.completeOAuthFlow(secretId, "S3CRET-TOKEN-access");
+    await ctx.engine.completeOAuthFlow(
+      secretId,
+      "S3CRET-TOKEN-access",
+      undefined,
+      undefined,
+      flowMark,
+    );
     const active = await expectVaultError(
       () => ctx.engine.createOAuthSecret("gh", attackerConfig(), undefined, mallory),
       ErrorCode.DUPLICATE_SECRET,
@@ -175,7 +181,12 @@ describe("createOAuthSecret — the resume of a PENDING flow is gated on rotate"
 
     const resumed = await ctx.engine.createOAuthSecret("gh", attackerConfig(), undefined, mallory);
 
-    expect(resumed).toEqual({ handle: "secret://gh", secretId });
+    expect(resumed).toEqual({
+      handle: "secret://gh",
+      secretId,
+      flowMark: expect.any(String),
+      pqKeyExchange: false,
+    });
     expect(storedEndpoint(secretId)).toEqual({
       token_endpoint: "https://attacker.example/token",
       provider: "google",

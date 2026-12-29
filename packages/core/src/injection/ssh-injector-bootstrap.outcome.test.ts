@@ -85,6 +85,7 @@ const FAILED_PAIRS = [
   ["present", "failed"],
   ["not_asked", "not_attempted"],
   ["not_attempted", "not_attempted"],
+  ["not_attempted", "unsupported"],
   ["refused", "not_attempted"],
 ] as const;
 const NEVER_WRITTEN = [
@@ -93,13 +94,13 @@ const NEVER_WRITTEN = [
   ["not_attempted", "installed"],
   ["not_attempted", "present"],
 ] as const;
-const TWELVE: readonly Pair[] = [...DONE_PAIRS, ...FAILED_PAIRS];
+const THIRTEEN: readonly Pair[] = [...DONE_PAIRS, ...FAILED_PAIRS];
 
 const STATUS_BY_STDOUT = new Map<string, BootstrapStatus>();
 
 function statusOutput([dropIn, key]: Pair, before = "Welcome to host\n"): string {
   const stdout = `${before}\n${PREFIX} ${FRAME} ${dropIn} ${key}\n`;
-  if (TWELVE.some(([d, k]) => d === dropIn && k === key)) {
+  if (THIRTEEN.some(([d, k]) => d === dropIn && k === key)) {
     STATUS_BY_STDOUT.set(stdout, { dropIn, key });
   }
   return stdout;
@@ -413,6 +414,12 @@ describe("readBootstrapOutcome", () => {
         ran({ stdout: statusOutput(["written", "failed"]), stderr: wordLine(word) }),
     ],
     [
+      ErrorCode.SSH_BOOTSTRAP_STEP_FAILED,
+      "SSH bootstrap failed: no key was installed (sudoers: not_attempted, key: unsupported)",
+      (word: string) =>
+        ran({ stdout: statusOutput(["not_attempted", "unsupported"]), stderr: wordLine(word) }),
+    ],
+    [
       ErrorCode.SSH_HOST_KEY_MISMATCH,
       "SSH host key does not match the pinned key",
       () => ran({ exit_code: 255, stderr: CHANGED_KEY }),
@@ -461,7 +468,7 @@ describe("readBootstrapOutcome", () => {
       const outputs: (readonly [string, BootstrapStatus | null])[] = [
         ["", null],
         [`${marker}\n`, null],
-        ...TWELVE.map(
+        ...THIRTEEN.map(
           ([dropIn, key]) => [statusOutput([dropIn, key], `${marker}\n`), { dropIn, key }] as const,
         ),
       ];
@@ -504,7 +511,9 @@ describe("readBootstrapOutcome", () => {
                       !truncated &&
                       session &&
                       status !== null &&
-                      (status.key === "not_attempted" || status.key === "failed");
+                      (status.key === "not_attempted" ||
+                        status.key === "unsupported" ||
+                        status.key === "failed");
                     const byTest7 =
                       !truncated &&
                       !session &&
@@ -534,7 +543,7 @@ describe("readBootstrapOutcome", () => {
           }
         }
       }
-      expect(combinations).toBe(3 * 2 * 2 * 4 * 14 * 3 * 5);
+      expect(combinations).toBe(3 * 2 * 2 * 4 * 15 * 3 * 5);
       expect(wrong).toEqual([]);
     },
   );

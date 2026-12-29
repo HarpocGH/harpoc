@@ -1,8 +1,8 @@
 import type { VaultEngine } from "@harpoc/core";
+import { renewalWindowMs } from "@harpoc/shared";
 
 const DEFAULT_CHECK_INTERVAL_MS = 60 * 60 * 1000; // 1 hour
 const EXPIRING_QUERY_DAYS = 366;
-const DAY_MS = 86_400_000;
 const MAX_RETRIES = 3;
 const INITIAL_RETRY_DELAY_MS = 1_000;
 const MAX_QUARANTINE_MS = 24 * 60 * 60 * 1000; // 24 hour backoff cap
@@ -136,7 +136,7 @@ export class RenewalScheduler {
    * Run one tick: find due certificates and renew them.
    *
    * The store query takes a single global window, but the renewal threshold
-   * is per row (`renew_before_days`), so the tick casts a wide net — a full
+   * is per row (`renewalWindowMs`), so the tick casts a wide net — a full
    * year — and applies each row's own window here. Certificates inside their
    * quarantine window are skipped: without the backoff, one that can never be
    * renewed is retried every tick, forever.
@@ -148,7 +148,7 @@ export class RenewalScheduler {
     for (const cert of certificates) {
       if (!cert.auto_renew) continue;
       if (cert.not_after === null) continue;
-      if (cert.not_after > now + cert.renew_before_days * DAY_MS) continue;
+      if (cert.not_after > now + renewalWindowMs(cert)) continue;
 
       const entry = this.quarantine.get(cert.secret_id);
       if (entry && now < entry.nextAttemptAt) continue;

@@ -574,6 +574,7 @@ describe("PolicyEditor", () => {
         render: { entries: [], approvals: [] },
         kept_response_headers: [],
         proxy_path_prefix: null,
+        pq_key_exchange: false,
       },
     ]);
   });
@@ -631,6 +632,7 @@ describe("PolicyEditor", () => {
         render: { entries: [], approvals: [] },
         kept_response_headers: [],
         proxy_path_prefix: null,
+        pq_key_exchange: false,
       },
     ]);
   });
@@ -650,6 +652,87 @@ describe("PolicyEditor", () => {
     fireEvent.submit(screen.getByRole("button", { name: "Save policy" }));
     await waitFor(() => expect(put).toHaveBeenCalled());
     expect((put.mock.calls[0]?.[1] as Record<string, unknown>)["ssh_agent_socket"]).toBe(false);
+  });
+
+  it("edits pq_key_exchange as a checkbox: the ticked box sends true in the whole policy", async () => {
+    const put = vi.fn().mockResolvedValue(undefined);
+    render(
+      <PolicyEditor
+        api={{ putInjectionPolicy: put } as unknown as ApiClient}
+        handle="k1"
+        initial={{ url_allowlist: ["https://api.github.com/*"], pq_key_exchange: false }}
+        onDone={vi.fn()}
+      />,
+    );
+    const box = screen.getByLabelText(/Post-quantum key exchange/) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    fireEvent.click(box);
+    fireEvent.submit(screen.getByRole("button", { name: "Save policy" }));
+    await waitFor(() => expect(put).toHaveBeenCalled());
+    expect(put.mock.calls[0]).toEqual([
+      "k1",
+      {
+        url_allowlist: ["https://api.github.com/*"],
+        command_allowlist: [],
+        host_allowlist: [],
+        env_allowlist: [],
+        response_header_allowlist: [],
+        smtp_recipient_allowlist: [],
+        imap_read_only: false,
+        response_mode: "filtered",
+        network_isolation: false,
+        fs_isolation: false,
+        strict_tree_exit: false,
+        proxy: false,
+        ssh_agent_socket: false,
+        local_dirs: [],
+        ssh_bootstrap: null,
+        render: { entries: [], approvals: [] },
+        kept_response_headers: [],
+        proxy_path_prefix: null,
+        pq_key_exchange: true,
+      },
+    ]);
+  });
+
+  it.each([true, false])(
+    "an untouched pq_key_exchange goes back as it was stored: %s",
+    async (stored) => {
+      const put = vi.fn().mockResolvedValue(undefined);
+      render(
+        <PolicyEditor
+          api={{ putInjectionPolicy: put } as unknown as ApiClient}
+          handle="k1"
+          initial={{ pq_key_exchange: stored }}
+          onDone={vi.fn()}
+        />,
+      );
+      const box = screen.getByLabelText(/Post-quantum key exchange/) as HTMLInputElement;
+      expect(box.checked).toBe(stored);
+      fireEvent.submit(screen.getByRole("button", { name: "Save policy" }));
+      await waitFor(() => expect(put).toHaveBeenCalled());
+      expect((put.mock.calls[0]?.[1] as Record<string, unknown>)["pq_key_exchange"]).toBe(stored);
+    },
+  );
+
+  it("the unticked box removes a stored pq_key_exchange, and an absent one is saved as false", async () => {
+    for (const initial of [{ pq_key_exchange: true }, {}]) {
+      const put = vi.fn().mockResolvedValue(undefined);
+      const { unmount } = render(
+        <PolicyEditor
+          api={{ putInjectionPolicy: put } as unknown as ApiClient}
+          handle="k1"
+          initial={initial}
+          onDone={vi.fn()}
+        />,
+      );
+      const box = screen.getByLabelText(/Post-quantum key exchange/) as HTMLInputElement;
+      if (box.checked) fireEvent.click(box);
+      fireEvent.submit(screen.getByRole("button", { name: "Save policy" }));
+      await waitFor(() => expect(put).toHaveBeenCalled());
+      expect((put.mock.calls[0]?.[1] as Record<string, unknown>)["pq_key_exchange"]).toBe(false);
+      unmount();
+    }
   });
 
   it("a directory that holds a comma is sent whole", async () => {

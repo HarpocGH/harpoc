@@ -3,13 +3,22 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ssh2 from "ssh2";
-import type { ParsedKey, Server as SshServer } from "ssh2";
+import type { ParsedKey, Server as SshServer, ServerConfig } from "ssh2";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { nativeSsh } from "./__fixtures__/native-ssh-client.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { generateEd25519HostKeys } from "./__fixtures__/ssh2-host-keys.js";
 import { EphemeralSshAgent } from "./ssh-agent/index.js";
-import { buildSshEnv, sshHardeningArgs, writeIdentityFile, writeKnownHosts } from "./ssh-common.js";
+import {
+  baseSshEnv,
+  buildSshEnv,
+  kexRefusalOf,
+  SSH_PQ_KEX,
+  sshHardeningArgs,
+  writeIdentityFile,
+  writeKnownHosts,
+} from "./ssh-common.js";
+import { readSshList } from "./ssh-common-version.js";
 
 /**
  * Live SSH authentication e2e (thesis §4.5.7): the real OpenSSH client, driven
@@ -59,6 +68,34 @@ interface AuthEvent {
   signed?: boolean;
   verified?: boolean;
 }
+
+function runSsh(
+  args: string[],
+  authSock: string,
+): Promise<{ exit: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(SSH as string, args, {
+      env: buildSshEnv(authSock, []),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d: Buffer) => {
+      stdout += d.toString();
+    });
+    child.stderr.on("data", (d: Buffer) => {
+      stderr += d.toString();
+    });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      // The server records each auth event before it replies, so every event has landed
+      // by the child's close; the negative case waits for the flushed tick, not a sleep.
+      setImmediate(() => resolve({ exit: code, stdout, stderr }));
+    });
+  });
+}
+
+const tail = (p: number) => ["-p", String(p), "-l", "testuser", "--", "127.0.0.1", "whoami"];
 
 describeSsh("live SSH authentication through the ephemeral agent", () => {
   let server: SshServer | undefined;
@@ -134,46 +171,19 @@ describeSsh("live SSH authentication through the ephemeral agent", () => {
     events.length = 0;
   });
 
-  function runSsh(
-    args: string[],
-    authSock: string,
-  ): Promise<{ exit: number | null; stdout: string; stderr: string }> {
-    return new Promise((resolve, reject) => {
-      const child = spawn(SSH as string, args, {
-        env: buildSshEnv(authSock, []),
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      let stdout = "";
-      let stderr = "";
-      child.stdout.on("data", (d: Buffer) => {
-        stdout += d.toString();
-      });
-      child.stderr.on("data", (d: Buffer) => {
-        stderr += d.toString();
-      });
-      child.on("error", reject);
-      child.on("close", (code) => {
-        // The server records each auth event before it replies, so every event has landed
-        // by the child's close; the negative case waits for the flushed tick, not a sleep.
-        setImmediate(() => resolve({ exit: code, stdout, stderr }));
-      });
-    });
-  }
-
-  const tail = (p: number) => ["-p", String(p), "-l", "testuser", "--", "127.0.0.1", "whoami"];
-
   it("authenticates with the agent-held key via the vault-written IdentityFile and runs the command", async () => {
     const agent = await EphemeralSshAgent.start(USER_KEY_PEM);
     const kh = writeKnownHosts([`[127.0.0.1]:${port} ${hostPubLine}`]);
     const identity = writeIdentityFile(agent.publicKeyOpenssh);
     try {
       const r = await runSsh(
-        [...sshHardeningArgs(kh, identity.file, 10), ...tail(port)],
+        [...sshHardeningArgs(kh, identity.file, 10, false), ...tail(port)],
         agent.authSock,
       );
 
       expect(r.exit, r.stderr).toBe(0);
       expect(r.stdout.trim()).toBe("live-ok");
+      expect(agent.asked).toBe(true);
       // The server verified a signature from the ephemeral identity…
       expect(events.some((e) => e.matchesEphemeral && e.signed && e.verified)).toBe(true);
       // …and, IdentityFile being explicit, ssh offered no other identity: the
@@ -194,7 +204,7 @@ describeSsh("live SSH authentication through the ephemeral agent", () => {
     const identity = writeIdentityFile(agent.publicKeyOpenssh);
     try {
       // The pre-fix argv: identical except the `-i <identity.pub>` pair.
-      const full = sshHardeningArgs(kh, identity.file, 10);
+      const full = sshHardeningArgs(kh, identity.file, 10, false);
       const preFix = full.filter((a, i) => a !== "-i" && full[i - 1] !== "-i");
 
       const r = await runSsh([...preFix, ...tail(port)], agent.authSock);
@@ -212,4 +222,60 @@ describeSsh("live SSH authentication through the ephemeral agent", () => {
       identity.dispose();
     }
   }, 30_000);
+});
+
+/** An `ssh2` server on a free loopback port that offers the key exchanges of `kex` alone, its own defaults without one. */
+async function startServer(
+  hostKey: string,
+  kex: string[] | undefined,
+): Promise<{ port: number; close: () => void }> {
+  const srv = new Server(
+    { hostKeys: [hostKey], ...(kex === undefined ? {} : { algorithms: { kex } }) } as ServerConfig,
+    (client) => {
+      client.on("error", () => {
+        /* the exchange that is not agreed */
+      });
+    },
+  );
+  await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  return { port: (srv.address() as { port: number }).port, close: () => srv.close() };
+}
+
+// The client's own words at its default log level, which `kexRefusalOf` reads.
+describeSsh("live: a key exchange that is not agreed", () => {
+  const hostKeys = generateEd25519HostKeys();
+  const hostPubLine = hostKeys.public.split(/\s+/).slice(0, 2).join(" ");
+
+  it.each<[string, boolean, string[] | undefined]>([
+    ["a server that offers only what no client asks for", false, ["diffie-hellman-group1-sha1"]],
+    ["the post-quantum exchange asked of a server without it", true, undefined],
+  ])(
+    "%s: exit 255, the refusal read, the agent not asked",
+    async (_what, pqKeyExchange, kex) => {
+      const list = await readSshList(SSH as string, "kex", baseSshEnv([]));
+      const server = await startServer(hostKeys.private, kex);
+      const agent = await EphemeralSshAgent.start(USER_KEY_PEM);
+      const kh = writeKnownHosts([`[127.0.0.1]:${server.port} ${hostPubLine}`]);
+      const identity = writeIdentityFile(agent.publicKeyOpenssh);
+      try {
+        const r = await runSsh(
+          [...sshHardeningArgs(kh, identity.file, 10, pqKeyExchange), ...tail(server.port)],
+          agent.authSock,
+        );
+
+        expect(r.exit, r.stderr).toBe(255);
+        expect(r.stdout).toBe("");
+        expect(kexRefusalOf(r.stderr), r.stderr).toBe(
+          pqKeyExchange && list?.has(SSH_PQ_KEX) !== true ? "ssh-client" : "refused",
+        );
+        expect(agent.asked).toBe(false);
+      } finally {
+        agent.dispose();
+        kh.dispose();
+        identity.dispose();
+        server.close();
+      }
+    },
+    30_000,
+  );
 });

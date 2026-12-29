@@ -52,6 +52,7 @@ const EMPTY_POLICY: InjectionPolicy = {
   render: { entries: [], approvals: [] },
   kept_response_headers: [],
   proxy_path_prefix: null,
+  pq_key_exchange: false,
 };
 
 function captureLogger(): { log: ReturnType<typeof vi.fn>; logger: AuditLogger } {

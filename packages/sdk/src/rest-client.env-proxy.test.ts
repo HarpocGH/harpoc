@@ -105,12 +105,12 @@ describe("RestClient under NODE_USE_ENV_PROXY=1 (a child node on the built SDK)"
     ]);
   }, 30_000);
 
-  it("listSecrets on an https: base URL goes through fetch to the proxy the environment names, a CONNECT to the server and a TLS hello inside, no bearer in the clear", async () => {
+  it("listSecrets on an https: base URL goes to the server itself, and the proxy receives nothing", async () => {
     const answer = await listSecretsInChild(`https://127.0.0.1:${String(tlsPort)}`);
 
     expect({ proxy: recorder.seen, connections: tlsConnections }).toEqual({
-      proxy: [`CONNECT 127.0.0.1:${String(tlsPort)} HTTP/1.1`, "TLS hello"],
-      connections: 0,
+      proxy: [],
+      connections: 1,
     });
     expect(answer).toEqual({ failed: "CONNECTION_REFUSED" });
   }, 30_000);

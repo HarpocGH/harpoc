@@ -11,7 +11,7 @@ import { derSequence } from "./der.js";
 import { caSigner, createCa, hostPermitted, issueLeaf, normalizeHost } from "./x509-issuer.js";
 import * as packageEntry from "./index.js";
 import type { CaMaterial, CreateCaOptions, LeafCertificate } from "./x509-issuer.js";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectVaultError, longScalarKey, watchKeyDetails } from "@harpoc/test-utils";
 
 const DAY_MS = 86_400_000;
 const NOW = new Date("2026-11-09T12:00:00Z");
@@ -506,6 +506,14 @@ describe("caSigner", () => {
     );
   });
 
+  it("refuses the CA's key with a scalar longer than its curve as one that does not parse", async () => {
+    const err = await expectVaultError(
+      () => caSigner({ certPem: P256_CA.certPem, keyPem: longScalarKey(P256_CA.keyPem) }),
+      ErrorCode.CERT_INVALID,
+    );
+    expect(err.message).toBe("Certificate invalid: CA private key PEM is not parseable");
+  });
+
   it.each<{ key: string; make: () => { privateKey: KeyObject } }>([
     { key: "RSA 3072", make: () => generateKeyPairSync("rsa", { modulusLength: 3072 }) },
     { key: "P-521", make: () => generateKeyPairSync("ec", { namedCurve: "secp521r1" }) },
@@ -520,6 +528,21 @@ describe("caSigner", () => {
     expect(err.message).toBe(
       "Certificate invalid: CA key is not an EC P-256, EC P-384 or ML-DSA-65 key",
     );
+  });
+
+  it("caSigner refuses an RSA key by its type, node asked for no details of it", async () => {
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const keyPem = privateKey.export({ type: "pkcs8", format: "pem" }) as string;
+    const details = watchKeyDetails();
+    try {
+      await expectVaultError(
+        () => caSigner({ certPem: material.certPem, keyPem }),
+        ErrorCode.CERT_INVALID,
+      );
+      expect(details).toHaveBeenCalledTimes(0);
+    } finally {
+      details.mockRestore();
+    }
   });
 
   it.each([

@@ -124,6 +124,15 @@ describe("createAgentConnectionResponder — identities and the session-bind@ope
     ]);
   });
 
+  it("binds under a hybrid host key", async () => {
+    const rec = recordingProvider();
+    const c = connection(rec.provider);
+    const fields = bind("mldsa44_ed25519_openssh");
+    expect((await c.send(sessionBindBody(fields))).type).toBe(SSH_AGENT_SUCCESS);
+    await c.send(identitiesBody);
+    expect(rec.identityCalls[0]?.hostKeyBlob).toEqual(fixturePublicBlob("mldsa44_ed25519_openssh"));
+  });
+
   it("accepts the bind Win32-OpenSSH 9.5p2 sent on this host", async () => {
     const rec = recordingProvider();
     const c = connection(rec.provider);

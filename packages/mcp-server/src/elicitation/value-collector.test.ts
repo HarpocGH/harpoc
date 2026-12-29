@@ -847,7 +847,9 @@ describe("URL-mode elicitation end-to-end (InMemory transport)", () => {
 
   it("start_oauth_flow's client-credentials leg falls to the terminal prompt for a client without elicitation.url", async () => {
     const engine = mockEngine({
-      createOAuthSecret: vi.fn().mockResolvedValue({ handle: "secret://m2m", secretId: "uuid-1" }),
+      createOAuthSecret: vi
+        .fn()
+        .mockResolvedValue({ handle: "secret://m2m", secretId: "uuid-1", flowMark: "mark-1" }),
     });
     const tty = vi
       .spyOn(ttyPrompt, "collectValueFromTty")

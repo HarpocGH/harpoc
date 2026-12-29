@@ -211,6 +211,7 @@ describe("child deadlines", () => {
       "-e",
       "const g = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30_000)'], { stdio: ['ignore', 'inherit', 'inherit'], detached: true, windowsHide: true }); g.unref(); process.stderr.write('grandchild ' + g.pid + '\\n');",
     ]);
+    // Its pid until the row has seen it gone: from then on the system can hand it to another process.
     const grand: { pid?: number } = {};
     onTestFinished(async () => {
       if (grand.pid !== undefined) {
@@ -239,6 +240,7 @@ describe("child deadlines", () => {
     process.kill(grandPid);
     await expect(s.closed(5_000)).resolves.toEqual({ code: 0, signal: null });
     await vi.waitFor(() => expect(() => process.kill(grandPid, 0)).toThrow(), { timeout: 3_000 });
+    grand.pid = undefined;
   }, 10_000);
 
   it("closed() forwards stop()'s rejection when a killed child's descendant holds its pipes", async () => {
@@ -246,6 +248,7 @@ describe("child deadlines", () => {
       "-e",
       "const g = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30_000)'], { stdio: ['ignore', 'inherit', 'inherit'], detached: true, windowsHide: true }); g.unref(); process.stderr.write('grandchild ' + g.pid + '\\n'); setInterval(() => {}, 1e6);",
     ]);
+    // Its pid until the row has seen it gone: from then on the system can hand it to another process.
     const grand: { pid?: number } = {};
     onTestFinished(async () => {
       if (grand.pid !== undefined) {
@@ -274,6 +277,7 @@ describe("child deadlines", () => {
     process.kill(grandPid);
     await expect(s.closed(5_000)).resolves.toBeDefined();
     await vi.waitFor(() => expect(() => process.kill(grandPid, 0)).toThrow(), { timeout: 3_000 });
+    grand.pid = undefined;
   }, 15_000);
 
   it.runIf(process.platform !== "win32")(
@@ -408,6 +412,8 @@ describe("sudo -n -u children (the two-UID suite)", () => {
         await s.stop(2_000);
         expect(s.stderrSoFar()).toMatch(/term/);
         expect(s.child.exitCode).toBe(0);
+        // The fake sudo's exit 0 is the command's, which its `wait` has reaped: the pid can be another process's.
+        command.pid = undefined;
       }, 15_000);
     },
   );

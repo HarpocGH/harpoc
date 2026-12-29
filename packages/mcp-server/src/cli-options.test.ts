@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { fstatSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parseArgs } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_MCP_HTTP_PORT } from "./http.js";
 import {
@@ -9,12 +10,13 @@ import {
   parseAllowedHostsOption,
   parseAllowTokenlessOption,
   parseHttpPortOption,
+  parsePqKeyExchangeOption,
   parseTokenFileOption,
   parseUrlOption,
   parseVaultDirOption,
   readLaunchTokenFile,
 } from "./cli-options.js";
-import type { TokenFileRead } from "./cli-options.js";
+import type { OptionParse, TokenFileRead } from "./cli-options.js";
 import { expectAbsent } from "@harpoc/test-utils";
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -376,6 +378,224 @@ describe("parseAllowTokenlessOption", () => {
       message: "Error: --allow-tokenless takes no value.\n",
     });
   });
+});
+
+describe("parsePqKeyExchangeOption", () => {
+  const url = new URL("https://vault.example");
+  const UNKNOWN =
+    "Error: an option that begins with --pq is not known. The one harpoc-mcp takes is --pq-key-exchange.\n";
+  const UNREAD =
+    "Error: --pq-key-exchange is not read as an option where it stands. Give it ahead of any option typed with one dash, and not as another option's value.\n";
+
+  /** What `main()` hands on of an argument list: the flag's value, the list and node's reading of it. */
+  function judged(args: string[], given: URL | undefined): OptionParse<boolean> {
+    const { values, tokens } = parseArgs({
+      args,
+      options: {
+        url: { type: "string" },
+        host: { type: "string" },
+        port: { type: "string" },
+        "allowed-host": { type: "string", multiple: true },
+        "pq-key-exchange": { type: "boolean" },
+      },
+      strict: false,
+      tokens: true,
+    });
+    return parsePqKeyExchangeOption(values["pq-key-exchange"], args, tokens, given);
+  }
+
+  it("is false when --pq-key-exchange is absent, with --url and without", () => {
+    expect(judged([], url)).toEqual({ ok: true, value: false });
+    expect(judged([], undefined)).toEqual({ ok: true, value: false });
+    expect(parsePqKeyExchangeOption(false, [], [], url)).toEqual({ ok: true, value: false });
+  });
+
+  it.each([
+    { args: ["--url", "https://vault.example", "--pq-key-exchange"] },
+    { args: ["--pq-key-exchange", "--url", "https://vault.example"] },
+    { args: ["--pq-key-exchange", "--pq-key-exchange"] },
+    { args: ["--pq-key-exchange", "-no-color", "--verbose"] },
+    { args: ["-v", "-abc", "--pq-key-exchange"] },
+    { args: ["--host", "h", "--pq-key-exchange", "--", "--pq-keyexchange"] },
+    { args: ["--host", "--", "--pq-key-exchange"] },
+  ])(
+    "accepts the bare flag, once or twice, in any place where node reads it: $args",
+    ({ args }) => {
+      expect(judged(args, url)).toEqual({ ok: true, value: true });
+    },
+  );
+
+  it.each([
+    { args: ["-no-color", "--pq-key-exchange"] },
+    { args: ["-allowed-host", "x", "--pq-key-exchange"] },
+    { args: ["-no-color", "--pq-key-exchange", "--", "x"] },
+    { args: ["-no-color", "--pq-key-exchange=x"] },
+    { args: ["--host", "--pq-key-exchange"] },
+    { args: ["--port", "--pq-key-exchange"] },
+    { args: ["--allowed-host", "--pq-key-exchange"] },
+    { args: ["--pq-key-exchange", "--host", "--pq-key-exchange"] },
+  ])(
+    "refuses the flag, spelt as it is, where node does not read it as an option, with --url and without: $args",
+    ({ args }) => {
+      for (const given of [url, undefined]) {
+        expect(judged(args, given)).toEqual({ ok: false, message: UNREAD });
+      }
+    },
+  );
+
+  it.each([
+    "--pq",
+    "--pq=x",
+    "--pq-keyexchange",
+    "--pq-key-exchang",
+    "--pq-key-exchanges",
+    "--pq_key_exchange",
+    "--pqKeyExchange",
+    "--PQ-key-exchange",
+    "--Pq-Key-Exchange",
+    "-pq-key-exchange",
+    "-PQ-KEY-EXCHANGE",
+    "-pq",
+    "---pq-key-exchange",
+    "----PQ",
+    "\u2010pq-key-exchange",
+    "\u2011pq-key-exchange",
+    "\u2013pq-key-exchange",
+    "\u2014pq-key-exchange",
+    "\u2212\u2212pq-key-exchange",
+    "\uff0d\uff0dpq-key-exchange",
+    "-\u2013PQ-key-exchange",
+  ])(
+    "refuses %s, an option it does not know that begins with --pq, alone, beside the flag, ahead of other options, as another's value and behind one that ends node's options",
+    (typed) => {
+      for (const args of [
+        [typed],
+        ["--pq-key-exchange", typed],
+        [typed, "--url", "https://vault.example"],
+        ["--host", typed],
+        ["-no-color", typed],
+        ["--host", "--", typed],
+      ]) {
+        expect(judged(args, url)).toEqual({ ok: false, message: UNKNOWN });
+      }
+    },
+  );
+
+  it.each([
+    ["a blank ahead", " --pq-key-exchange"],
+    ["a tab ahead", "\t--pq-key-exchange"],
+    ["a line's end ahead", "\r\n--pq-key-exchange"],
+    ["a no-break space ahead", "\u00a0--pq-key-exchange"],
+    ["a byte-order mark ahead", "\ufeff--pq-key-exchange"],
+    ["a byte-order mark and blanks ahead", "\ufeff  --pq-key-exchange"],
+    ["a blank behind", "--pq-key-exchange "],
+    ["a byte-order mark behind", "--pq-key-exchange\ufeff"],
+    ["blanks on both sides", " --pq-key-exchange "],
+    ["single quotes", "'--pq-key-exchange'"],
+    ["double quotes", '"--pq-key-exchange"'],
+    ["quotes behind a byte-order mark", "\ufeff'--pq-key-exchange'"],
+    ["quotes between blanks", ' "--pq-key-exchange" '],
+    ["blanks inside quotes", "' --pq-key-exchange '"],
+    ["a blank ahead and a value", " --pq-key-exchange=x"],
+    ["quotes and a value", '"--pq-key-exchange=x"'],
+  ])(
+    "refuses the flag with %s, which node does not read as the option, with --url and without",
+    (_label, typed) => {
+      for (const args of [
+        [typed],
+        ["--pq-key-exchange", typed],
+        [typed, "--url", "https://vault.example"],
+        ["--url", "https://vault.example", typed],
+        ["--host", typed],
+        ["-no-color", typed],
+        ["--host", "--", typed],
+      ]) {
+        for (const given of [url, undefined]) {
+          expect(judged(args, given)).toEqual({ ok: false, message: UNREAD });
+        }
+      }
+    },
+  );
+
+  it.each([
+    " --pq-keyexchange",
+    "\t-pq-key-exchange",
+    "\ufeff--PQ-key-exchange",
+    "'--pq'",
+    '"---pq-key-exchange"',
+    ' "\u2013pq-key-exchange"',
+    "\ufeff\u2014pq-key-exchange ",
+  ])(
+    "refuses %j, an option it does not know that begins with --pq once its blanks and quotes are set aside",
+    (typed) => {
+      for (const args of [[typed], ["--pq-key-exchange", typed], ["--host", typed]]) {
+        for (const given of [url, undefined]) {
+          expect(judged(args, given)).toEqual({ ok: false, message: UNKNOWN });
+        }
+      }
+    },
+  );
+
+  it("does not see the flag, blanks and quotes around it or not, in the middle of another argument or behind --", () => {
+    for (const args of [
+      ["x --pq-key-exchange"],
+      [" --host=--pq-key-exchange "],
+      ["'--host' --pq-key-exchange"],
+      ["--host='--pq-key-exchange'"],
+      ["' pq-key-exchange'"],
+      ["--", " --pq-key-exchange"],
+      ["--", "\ufeff--pq-key-exchange"],
+      ["--", '"--pq-key-exchange"'],
+    ]) {
+      expect(judged(args, url)).toEqual({ ok: true, value: false });
+    }
+  });
+
+  it("ignores any other option it does not know, as before, --no-pq-key-exchange among them", () => {
+    const others = ["--no-pq-key-exchange", "--key-exchange", "-p", "-v", "--verbose=pq"];
+    expect(judged(others, url)).toEqual({ ok: true, value: false });
+  });
+
+  it("does not see the flag without dashes, inside another argument or behind --", () => {
+    for (const args of [
+      ["pq-key-exchange"],
+      ["--host", "pq-key-exchange"],
+      ["--host=--pq-key-exchange"],
+      ["--", "--pq-keyexchange"],
+      ["--", "--pq-key-exchange"],
+      ["-no-color", "--", "--pq-key-exchange"],
+    ]) {
+      expect(judged(args, url)).toEqual({ ok: true, value: false });
+    }
+  });
+
+  it("refuses the bare flag without --url, where nothing would take the requirement", () => {
+    expect(judged(["--pq-key-exchange"], undefined)).toEqual({
+      ok: false,
+      message:
+        "Error: --pq-key-exchange requires --url <base>. It governs the bridge's connection to that REST server and nothing else.\n",
+    });
+  });
+
+  it("refuses the bare flag beside an http: --url, whose connection has no key exchange", () => {
+    expect(judged(["--pq-key-exchange"], new URL("http://127.0.0.1:3000"))).toEqual({
+      ok: false,
+      message:
+        "Error: --pq-key-exchange requires an https: --url. A connection over plain http: has no key exchange.\n",
+    });
+  });
+
+  it.each(["x", "false", ""])(
+    "refuses a valued --pq-key-exchange %j, with --url and without",
+    (value) => {
+      for (const given of [url, new URL("http://127.0.0.1:3000"), undefined]) {
+        expect(judged([`--pq-key-exchange=${value}`], given)).toEqual({
+          ok: false,
+          message: "Error: --pq-key-exchange takes no value.\n",
+        });
+      }
+    },
+  );
 });
 
 describe("parseAllowedHostsOption", () => {

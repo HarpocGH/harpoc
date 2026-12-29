@@ -6,18 +6,24 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Mock } from "vitest";
 import { ErrorCode, VaultError } from "@harpoc/shared";
 import type { CallerContext, CertificateStatus } from "@harpoc/shared";
+import { vaultFetch } from "@harpoc/core";
 import {
   LETS_ENCRYPT_PRODUCTION as PRODUCTION,
   LETS_ENCRYPT_STAGING as STAGING,
 } from "./acme/directory.js";
 import { AcmeProblemError } from "./acme/acme-client.js";
 import { CertManager } from "./cert-manager.js";
-import type { CertificateEngine } from "./cert-manager.js";
+import type { AccountKeyChoice, CertificateEngine, RekeyOptions } from "./cert-manager.js";
 import { generateCertKeyPair } from "./key-pair.js";
 import type { KeyPairOptions } from "./key-pair.js";
 import { parseCertificate } from "./pem-parser.js";
 import { RenewalScheduler } from "./renewal-scheduler.js";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import {
+  expectAbsent,
+  expectVaultError,
+  longScalarKey,
+  rsaKeyThatCannotSign,
+} from "@harpoc/test-utils";
 
 interface ScriptedChallenge {
   type: string;
@@ -40,6 +46,7 @@ interface SolverStart {
 interface AcmeStub {
   directoryUrl: string;
   accountKeyPem: string;
+  fetchImpl: typeof fetch | undefined;
   accountUrl: string | null;
   ensureAccount: Mock;
   newOrder: Mock;
@@ -53,6 +60,8 @@ interface AcmeStub {
 
 const scenario = vi.hoisted(() => ({
   instances: [] as AcmeStub[],
+  /** Has the manager build the client itself in the stub's place, for a row on what the client reads. */
+  realClient: false,
   accountUrl: "",
   accountErrors: [] as unknown[],
   orderError: null as unknown,
@@ -67,11 +76,12 @@ const scenario = vi.hoisted(() => ({
 }));
 
 vi.mock("./acme/acme-client.js", async (importOriginal) => {
-  const { AcmeProblemError } = await importOriginal<typeof import("./acme/acme-client.js")>();
+  const actual = await importOriginal<typeof import("./acme/acme-client.js")>();
   class AcmeClient {
     accountUrl: string | null = null;
     directoryUrl: string;
     accountKeyPem: string;
+    fetchImpl: typeof fetch | undefined;
     ensureAccount: Mock;
     newOrder: Mock;
     getAuthorization: Mock;
@@ -81,9 +91,14 @@ vi.mock("./acme/acme-client.js", async (importOriginal) => {
     downloadCertificate: Mock;
     keyAuthorization: Mock;
 
-    constructor(options: { directoryUrl: string; accountKeyPem: string }) {
+    constructor(options: {
+      directoryUrl: string;
+      accountKeyPem: string;
+      fetchImpl?: typeof fetch;
+    }) {
       this.directoryUrl = options.directoryUrl;
       this.accountKeyPem = options.accountKeyPem;
+      this.fetchImpl = options.fetchImpl;
       this.ensureAccount = vi.fn(async () => {
         const refusal = scenario.accountErrors.shift();
         if (refusal !== undefined) throw refusal;
@@ -107,10 +122,17 @@ vi.mock("./acme/acme-client.js", async (importOriginal) => {
       this.pollOrder = vi.fn(async () => scenario.orderStatus);
       this.downloadCertificate = vi.fn(async () => scenario.chainPem);
       this.keyAuthorization = vi.fn((token: string) => `${token}.thumbprint`);
+      if (scenario.realClient) return new actual.AcmeClient(options) as unknown as AcmeClient;
       scenario.instances.push(this);
     }
   }
-  return { AcmeClient, AcmeProblemError };
+  return { AcmeClient, AcmeProblemError: actual.AcmeProblemError };
+});
+
+/** Each call answers a `fetch` of its own, as the factory does. */
+vi.mock("@harpoc/core", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@harpoc/core")>();
+  return { ...actual, vaultFetch: vi.fn(() => vi.fn()) };
 });
 
 vi.mock("./acme/challenge-solver.js", async (importOriginal) => {
@@ -148,10 +170,18 @@ const RENEWED_LEAF = fx("rsa-cert-renewed.pem").trim();
 const BUNDLE = `${LEAF}\n${INTERMEDIATE}\n`;
 const RENEWED_BUNDLE = `${RENEWED_LEAF}\n${INTERMEDIATE}\n`;
 const KEY = fx("rsa-key.pem");
+const EC_KEY = fx("ec-key.pem");
 const CSR_PEM = fx("csr-fixture.pem");
 const EMPTY_REQUEST = "-----BEGIN CERTIFICATE REQUEST-----\n-----END CERTIFICATE REQUEST-----\n";
 
 const ACCOUNT_URL = "https://acme-v02.api.letsencrypt.org/acme/acct/1";
+/** What Let's Encrypt's directory answers, as far as an order reads it. */
+const ACME_DIRECTORY = Object.fromEntries(
+  ["newNonce", "newAccount", "newOrder", "revokeCert", "keyChange"].map((name) => [
+    name,
+    `https://acme-v02.api.letsencrypt.org/acme/${name}`,
+  ]),
+);
 const STAGING_ACCOUNT_URL = "https://acme-staging-v02.api.letsencrypt.org/acme/acct/1";
 const ORDER_URL = "https://acme-v02.api.letsencrypt.org/acme/order/1";
 const FINALIZE_URL = "https://acme-v02.api.letsencrypt.org/acme/finalize/1";
@@ -289,6 +319,7 @@ interface ImportOptions {
   renewBeforeDays?: number;
   acmeIssued?: boolean;
   acmeAccountJson?: string;
+  pqKeyExchange?: boolean;
 }
 
 interface Rekey {
@@ -301,6 +332,7 @@ interface CertificateMaterial {
   certificatePem: string | null;
   chainPem: string | null;
   csrPem: string | null;
+  pqKeyExchange: boolean;
 }
 
 function makeEngine() {
@@ -325,7 +357,7 @@ function makeEngine() {
     >(async () => undefined),
     getCertificatePem: vi.fn<
       (secretId: string, caller?: CallerContext, handle?: string) => CertificateMaterial
-    >(() => ({ certificatePem: null, chainPem: null, csrPem: null })),
+    >(() => ({ certificatePem: null, chainPem: null, csrPem: null, pqKeyExchange: false })),
     getCertificateStatus: vi.fn<
       (secretId: string, caller?: CallerContext, handle?: string) => CertificateStatus
     >(() => STATUS),
@@ -374,7 +406,9 @@ describe("CertManager", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(vaultFetch).mockReset();
     scenario.instances.length = 0;
+    scenario.realClient = false;
     scenario.accountUrl = ACCOUNT_URL;
     scenario.accountErrors = [];
     scenario.orderError = null;
@@ -1167,7 +1201,7 @@ describe("CertManager", () => {
     });
   });
 
-  function primeRenewal(accountUrl = ACCOUNT_URL): void {
+  function primeRenewal(accountUrl = ACCOUNT_URL, pqKeyExchange = false): void {
     engine.getAcmeAccount.mockResolvedValue(
       JSON.stringify({
         privateKeyPem: generateCertKeyPair({ algorithm: "ec" }).privateKeyPem,
@@ -1178,9 +1212,149 @@ describe("CertManager", () => {
       certificatePem: LEAF,
       chainPem: INTERMEDIATE,
       csrPem: CSR_PEM,
+      pqKeyExchange,
     });
     scenario.chainPem = RENEWED_BUNDLE;
   }
+
+  describe("the requirement of a post-quantum key exchange", () => {
+    const contact = { email: "ops@example.com" };
+    const PATHS: {
+      path: string;
+      run: (required: boolean, accountKey?: AccountKeyChoice) => Promise<unknown>;
+    }[] = [
+      {
+        path: "an issuance",
+        run: (required, accountKey) =>
+          manager.issueWithAcme("web", {
+            ...contact,
+            domains: ["fixture.example.com"],
+            accountKey,
+            pqKeyExchange: required,
+          }),
+      },
+      {
+        path: "a renewal",
+        run: (required) => {
+          primeRenewal(ACCOUNT_URL, required);
+          return manager.renewCertificate(SECRET_ID);
+        },
+      },
+      {
+        path: "a re-key",
+        run: (required, accountKey) => {
+          primeRenewal(ACCOUNT_URL, required);
+          return manager.rekeyCertificate(SECRET_ID, { ...contact, accountKey });
+        },
+      },
+    ];
+
+    function written(): number {
+      return (
+        engine.importCertificate.mock.calls.length + engine.updateCertificate.mock.calls.length
+      );
+    }
+
+    it.each(PATHS)("$path hands it to the ACME client's fetch", async ({ run }) => {
+      await run(true);
+
+      expect(vi.mocked(vaultFetch).mock.calls).toEqual([[{ pqKeyExchange: true }]]);
+      const [made] = vi.mocked(vaultFetch).mock.results;
+      expect(scenario.instances).toHaveLength(1);
+      expect(Object.is(issued().fetchImpl, made?.value)).toBe(true);
+      expect(written()).toBe(1);
+    });
+
+    it.each(PATHS)("$path without it leaves the client its default fetch", async ({ run }) => {
+      await run(false);
+
+      expect(vaultFetch).toHaveBeenCalledTimes(0);
+      expect(scenario.instances.map(({ fetchImpl }) => fetchImpl)).toEqual([undefined]);
+      expect(written()).toBe(1);
+    });
+
+    it.each(PATHS.filter(({ path }) => path !== "a renewal"))(
+      "$path hands it to the second client too, the one behind a refused ML-DSA-44 account key",
+      async ({ run }) => {
+        scenario.accountErrors = [new AcmeProblemError(BAD_PUBLIC_KEY, 400)];
+
+        await run(true, "ml-dsa-44");
+
+        expect(vi.mocked(vaultFetch).mock.calls).toEqual([
+          [{ pqKeyExchange: true }],
+          [{ pqKeyExchange: true }],
+        ]);
+        const made = vi.mocked(vaultFetch).mock.results.map(({ value }) => value as unknown);
+        expect(scenario.instances.map(({ fetchImpl }, i) => Object.is(fetchImpl, made[i]))).toEqual(
+          [true, true],
+        );
+      },
+    );
+
+    it.each(PATHS)(
+      "$path on a Node without the groups leaves with the refusal, no client made and nothing stored",
+      async ({ run }) => {
+        const refused = VaultError.pqKeyExchangeRequired("node");
+        vi.mocked(vaultFetch).mockImplementationOnce(() => {
+          throw refused;
+        });
+
+        const err = await expectVaultError(() => run(true), ErrorCode.PQ_KEY_EXCHANGE_REQUIRED);
+
+        expect(err).toBe(refused);
+        expect(scenario.instances).toHaveLength(0);
+        expect(written()).toBe(0);
+      },
+    );
+
+    /** `RekeyOptions` has no such member, but code without the types can hand one. */
+    const untyped = (pqKeyExchange: unknown): RekeyOptions =>
+      Object.assign({ ...contact }, { pqKeyExchange });
+
+    it.each([true, 1, "true"])(
+      "a re-key an untyped caller hands %j runs under it where the stored policy lacks it, and stores nothing of it",
+      async (asked) => {
+        primeRenewal(ACCOUNT_URL, false);
+
+        await manager.rekeyCertificate(SECRET_ID, untyped(asked));
+
+        expect(vi.mocked(vaultFetch).mock.calls).toEqual([[{ pqKeyExchange: true }]]);
+        const [made] = vi.mocked(vaultFetch).mock.results;
+        expect(Object.is(issued().fetchImpl, made?.value)).toBe(true);
+        expect(JSON.stringify(engine.updateCertificate.mock.calls).includes("pqKeyExchange")).toBe(
+          false,
+        );
+      },
+    );
+
+    it.each([false, undefined, null])(
+      "a re-key an untyped caller hands %j runs under a stored requirement all the same",
+      async (asked) => {
+        primeRenewal(ACCOUNT_URL, true);
+
+        await manager.rekeyCertificate(SECRET_ID, untyped(asked));
+
+        expect(vi.mocked(vaultFetch).mock.calls).toEqual([[{ pqKeyExchange: true }]]);
+      },
+    );
+
+    it.each([false, undefined, null])(
+      "a re-key an untyped caller hands %j is without it where the stored policy lacks it",
+      async (asked) => {
+        primeRenewal(ACCOUNT_URL, false);
+
+        await manager.rekeyCertificate(SECRET_ID, untyped(asked));
+
+        expect(vaultFetch).toHaveBeenCalledTimes(0);
+      },
+    );
+
+    it("an issuance hands it to the import that stores the certificate", async () => {
+      await PATHS[0]?.run(true);
+
+      expect(importOptions(engine)).toMatchObject({ acmeIssued: true, pqKeyExchange: true });
+    });
+  });
 
   describe("the challenge an authorization is answered with", () => {
     const DOMAIN = "fixture.example.com";
@@ -1305,6 +1479,7 @@ describe("CertManager", () => {
         certificatePem: LEAF,
         chainPem: null,
         csrPem: null,
+        pqKeyExchange: false,
       });
 
       await expect(manager.renewCertificate(SECRET_ID)).rejects.toThrow(
@@ -1412,6 +1587,7 @@ describe("CertManager", () => {
         certificatePem: fx("ec-cert.pem").trim(),
         chainPem: null,
         csrPem: CSR_PEM,
+        pqKeyExchange: false,
       });
 
       await expect(manager.renewCertificate(SECRET_ID)).rejects.toThrow(certInvalid);
@@ -1443,6 +1619,46 @@ describe("CertManager", () => {
       expect(err.message).toContain(`the stored ACME account is ${reason}`);
       expect(scenario.instances).toHaveLength(0);
     });
+
+    it.each([
+      {
+        what: "whose scalar is longer than its curve",
+        make: () => longScalarKey(EC_KEY),
+        says: "private key PEM is not parseable",
+        methods: [],
+      },
+      {
+        what: "that cannot sign",
+        make: () => rsaKeyThatCannotSign(),
+        says: "the private key cannot sign",
+        methods: ["GET", "HEAD"],
+      },
+    ])(
+      "a stored account key $what ends the renewal in fixed words, no order sent and the certificate left as it was",
+      async ({ make, says, methods }) => {
+        scenario.realClient = true;
+        primeRenewal();
+        engine.getAcmeAccount.mockResolvedValue(
+          JSON.stringify({ privateKeyPem: make(), accountUrl: ACCOUNT_URL }),
+        );
+        const asked: string[] = [];
+        const fetchImpl: typeof fetch = async (url, init) => {
+          asked.push(init?.method ?? "GET");
+          return String(url) === PRODUCTION
+            ? Response.json(ACME_DIRECTORY)
+            : new Response(null, { headers: { "replay-nonce": "bm9uY2U" } });
+        };
+
+        const err = await expectVaultError(
+          () => managerFor(engine, { fetchImpl }).renewCertificate(SECRET_ID),
+          ErrorCode.CERT_ACME_FAILED,
+        );
+
+        expect(err.message).toBe(`ACME operation failed: ${says}`);
+        expect(asked).toEqual(methods);
+        expect(engine.updateCertificate).toHaveBeenCalledTimes(0);
+      },
+    );
 
     it("refuses an account at an unknown CA when no directory URL is configured", async () => {
       primeRenewal("https://acme.other-ca.example.com/acme/acct/9");
@@ -1592,6 +1808,7 @@ describe("CertManager", () => {
         certificatePem: LEAF,
         chainPem: null,
         csrPem: crlf,
+        pqKeyExchange: false,
       });
 
       await manager.renewCertificate(SECRET_ID);
@@ -1615,7 +1832,12 @@ describe("CertManager", () => {
       ],
     ])("finalizes with the first request of the stored text: %s", async (_label, csrPem) => {
       primeRenewal();
-      engine.getCertificatePem.mockReturnValue({ certificatePem: LEAF, chainPem: null, csrPem });
+      engine.getCertificatePem.mockReturnValue({
+        certificatePem: LEAF,
+        chainPem: null,
+        csrPem,
+        pqKeyExchange: false,
+      });
 
       await manager.renewCertificate(SECRET_ID);
 
@@ -1632,6 +1854,7 @@ describe("CertManager", () => {
         chainPem: null,
         csrPem:
           "-----BEGIN CERTIFICATE REQUEST-----\n!!!not base64!!!\n-----END CERTIFICATE REQUEST-----\n",
+        pqKeyExchange: false,
       });
 
       await expect(manager.renewCertificate(SECRET_ID)).rejects.toThrow(
@@ -1731,6 +1954,7 @@ describe("CertManager", () => {
         certificatePem: LEAF,
         chainPem: null,
         csrPem: null,
+        pqKeyExchange: false,
       });
 
       await manager.rekeyCertificate(SECRET_ID, rekeyOptions);
@@ -1917,6 +2141,7 @@ describe("CertManager", () => {
             certificatePem: null,
             chainPem: null,
             csrPem: CSR_PEM,
+            pqKeyExchange: false,
           }),
         message: "Certificate invalid: no stored certificate to renew",
       },
@@ -1927,6 +2152,7 @@ describe("CertManager", () => {
             certificatePem: fx("ec-cert.pem").trim(),
             chainPem: null,
             csrPem: CSR_PEM,
+            pqKeyExchange: false,
           }),
         message: "Certificate invalid: stored certificate carries no subject alternative name",
       },
@@ -2007,19 +2233,27 @@ describe("CertManager", () => {
       expect(scheduler.isRunning).toBe(false);
     });
 
-    it("forwards a scheduled renewal's refusal to the audit hook and onRenewError without the stored account key", async () => {
+    /** One tick over a certificate that is due, its three attempts on a faked clock. */
+    async function dueTick(): Promise<{
+      audited: Mock<(secretId: string, error: unknown) => void>;
+      reported: unknown[];
+    }> {
       vi.useFakeTimers();
       onTestFinished(() => {
         vi.useRealTimers();
       });
-      engine.getAcmeAccount.mockResolvedValue(
-        JSON.stringify({ privateKeyPem: MARKED_KEY_PEM, accountUrl: ACCOUNT_URL }).slice(0, -1),
-      );
+      const audited = vi.fn<(secretId: string, error: unknown) => void>();
       const schedulerEngine = {
         getExpiringCertificates: vi.fn(() => [
-          { secret_id: SECRET_ID, auto_renew: true, not_after: Date.now(), renew_before_days: 30 },
+          {
+            secret_id: SECRET_ID,
+            auto_renew: true,
+            not_before: Date.now() - 90 * 86_400_000,
+            not_after: Date.now(),
+            renew_before_days: 30,
+          },
         ]),
-        auditCertRenewFailure: vi.fn<(secretId: string, error: unknown) => void>(),
+        auditCertRenewFailure: audited,
       };
       const reported: unknown[] = [];
       const scheduler = new RenewalScheduler(schedulerEngine as never, manager, {
@@ -2031,14 +2265,39 @@ describe("CertManager", () => {
       const tick = scheduler.tick();
       await vi.advanceTimersByTimeAsync(10_000);
       await tick;
+      return { audited, reported };
+    }
+
+    it("forwards a scheduled renewal's refusal to the audit hook and onRenewError without the stored account key", async () => {
+      engine.getAcmeAccount.mockResolvedValue(
+        JSON.stringify({ privateKeyPem: MARKED_KEY_PEM, accountUrl: ACCOUNT_URL }).slice(0, -1),
+      );
+
+      const { audited, reported } = await dueTick();
 
       expect(engine.getAcmeAccount).toHaveBeenCalledTimes(3);
-      expect(schedulerEngine.auditCertRenewFailure).toHaveBeenCalledTimes(1);
-      const audited = schedulerEngine.auditCertRenewFailure.mock.calls[0]?.[1];
-      expectNoKeyMarker(audited);
-      expect(audited).toMatchObject({ code: ErrorCode.CERT_ACME_FAILED });
+      expect(audited).toHaveBeenCalledTimes(1);
+      const [, error] = audited.mock.calls[0] as [string, unknown];
+      expectNoKeyMarker(error);
+      expect(error).toMatchObject({ code: ErrorCode.CERT_ACME_FAILED });
       expect(reported).toHaveLength(1);
-      expect(reported[0]).toBe(audited);
+      expect(reported[0]).toBe(error);
+    });
+
+    it("a scheduled renewal on a Node without the groups reaches the audit hook once, with the refusal", async () => {
+      primeRenewal(ACCOUNT_URL, true);
+      vi.mocked(vaultFetch).mockImplementation(() => {
+        throw VaultError.pqKeyExchangeRequired("node");
+      });
+
+      const { audited, reported } = await dueTick();
+
+      expect(vaultFetch).toHaveBeenCalledTimes(3);
+      expect(audited.mock.calls).toEqual([
+        [SECRET_ID, expect.objectContaining({ code: ErrorCode.PQ_KEY_EXCHANGE_REQUIRED })],
+      ]);
+      expect(reported).toHaveLength(1);
+      expect(scenario.instances).toHaveLength(0);
     });
   });
 });

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { AuditEventType, ErrorCode, Permission, SecretStatus, VaultError } from "@harpoc/shared";
 import { assertOpaque } from "./assert/opacity.js";
@@ -13,6 +13,8 @@ import {
   bootstrapHostKey,
   bootstrapPassword,
   hostState,
+  hybridPublicKey,
+  serverExchanges,
 } from "./harness/bootstrap.js";
 import type { HostState } from "./harness/bootstrap.js";
 import { resolveSsh } from "./harness/fixtures.js";
@@ -24,6 +26,7 @@ import type { HarnessVault } from "./harness/vault.js";
 const WIN32 = process.platform === "win32";
 const AGENT = "e2e-bootstrap-agent";
 const NOTHING: HostState = { keyLines: 0, dropIn: null, sudoWaiting: false };
+const PQ_KEX = "mlkem768x25519-sha256";
 
 interface PasswordSecret {
   handle: string;
@@ -82,7 +85,12 @@ describe.each(Object.values(SSHD_BOOTSTRAP))("the ssh bootstrap against $service
   async function passwordSecret(
     name: string,
     user: string,
-    block: { sudoers?: boolean; hostKey?: string } = {},
+    block: {
+      sudoers?: boolean;
+      hostKey?: string;
+      installKey?: string;
+      pqKeyExchange?: boolean;
+    } = {},
   ): Promise<PasswordSecret> {
     const handle = await storeSecret(vault, name, password);
     await vault.engine.setInjectionPolicy(handle, {
@@ -90,12 +98,13 @@ describe.each(Object.values(SSHD_BOOTSTRAP))("the ssh bootstrap against $service
       command_allowlist: [sshBin],
       env_allowlist: [],
       host_allowlist: [],
+      pq_key_exchange: block.pqKeyExchange ?? false,
       ssh_bootstrap: {
         host: target.host,
         port: target.port,
         user,
         host_keys: [block.hostKey ?? bootstrapHostKey()],
-        install_keys: [agentPublicKey()],
+        install_keys: [block.installKey ?? agentPublicKey()],
         sudoers: block.sudoers ?? false,
       },
     });
@@ -362,6 +371,103 @@ describe.each(Object.values(SSHD_BOOTSTRAP))("the ssh bootstrap against $service
       expect(login["exit_code"], JSON.stringify(login)).toBe(255);
       expect(login["error"]).toBe(ErrorCode.SSH_CONNECT_FAILED);
     });
+
+    /** Whether the vault host's own client lists the type of a hybrid key: OpenSSH from 10.6 on does. */
+    const clientListsHybrid = (): boolean =>
+      execFileSync(sshBin, ["-Q", "key"], { encoding: "utf8" })
+        .split("\n")
+        .includes(hybridPublicKey().split(" ")[0] as string);
+
+    async function expectHybridRefused(sudoers: boolean, error: VaultError): Promise<AuditRow> {
+      const secret = await passwordSecret(`hybrid-${String(sudoers)}`, "pq", {
+        sudoers,
+        installKey: hybridPublicKey(),
+      });
+      const outcome = await bootstrap(secret, "pq", { public_key: hybridPublicKey(), sudoers });
+
+      expectRefused(outcome, error);
+      const rows = failedWith(secret, error.code);
+      expect(rows).toHaveLength(1);
+      expect(hostState(target.service, "pq", hybridPublicKey())).toEqual(NOTHING);
+      expect(await statusOf(secret)).toBe(SecretStatus.ACTIVE);
+      expect(revokeRows(secret)).toHaveLength(0);
+      return { ...(rows[0] as AuditRow), detail: { ...rows[0]?.detail, begun: began(secret) } };
+    }
+
+    it("a hybrid key the host's own ssh does not list, a vault host whose client does: SSH_BOOTSTRAP_STEP_FAILED, nothing installed with the flag and without it, the secret stays (pq)", async (ctx) => {
+      if (!clientListsHybrid()) return ctx.skip("the vault host's ssh is older than 10.6");
+      for (const sudoers of [false, true]) {
+        const row = await expectHybridRefused(
+          sudoers,
+          VaultError.sshBootstrapStepFailed("not_attempted", "unsupported"),
+        );
+        expect(row.detail).toMatchObject({
+          begun: 1,
+          outcome: "refused",
+          drop_in: "not_attempted",
+          key: "unsupported",
+          secret_ended: false,
+        });
+      }
+    });
+
+    it("a hybrid key and a vault host whose own client does not list its type: SSH_CLIENT_UNSUPPORTED before the client starts, the secret stays (pq)", async (ctx) => {
+      if (clientListsHybrid()) return ctx.skip("the vault host's ssh is 10.6 or later");
+      const row = await expectHybridRefused(false, VaultError.sshClientLacksKeyType("read"));
+      expect(row.detail).toMatchObject({ begun: 0 });
+    });
+
+    // Ubuntu 26.04's sshd offers the exchange, Ubuntu 24.04's does not.
+    const offered = target.service === SSHD_BOOTSTRAP["sudo-rs"].service;
+
+    it.runIf(offered)(
+      "under pq_key_exchange, a server that offers mlkem768x25519-sha256: the key is installed and logs in, every row holds the flag (pq)",
+      async () => {
+        expect(serverExchanges(target.service)).toContain(PQ_KEX);
+        const secret = await passwordSecret("pq-served", "pq", { pqKeyExchange: true });
+        const outcome = await bootstrap(secret, "pq");
+
+        expect(outcome.ok, outcome.text).toBe(true);
+        expect(parsed(outcome)).toEqual({
+          type: "ssh_bootstrap",
+          key: "installed",
+          sudoers: "not_asked",
+        });
+        expect(hostState(target.service, "pq")).toEqual({ ...NOTHING, keyLines: 1 });
+        expect(
+          useRows(secret).map((row) => [row.success, row.detail?.["pq_key_exchange"]]),
+        ).toEqual([
+          [true, true],
+          [true, true],
+        ]);
+        expect(await statusOf(secret)).toBe(SecretStatus.REVOKED);
+
+        const login = await sshAs("pq", "id -un");
+        expect(login["exit_code"], JSON.stringify(login)).toBe(0);
+        expect(String(login["stdout"]).trim()).toBe("pq");
+      },
+    );
+
+    it.runIf(!offered)(
+      "under pq_key_exchange, a server without mlkem768x25519-sha256: SSH_CONNECT_FAILED with the flag on its row, nothing on the host, the secret stays (pq)",
+      async () => {
+        expect(serverExchanges(target.service)).not.toContain(PQ_KEX);
+        const secret = await passwordSecret("pq-refused", "pq", { pqKeyExchange: true });
+        const outcome = await bootstrap(secret, "pq");
+
+        expectRefused(outcome, VaultError.sshConnectFailed());
+        const rows = failedWith(secret, ErrorCode.SSH_CONNECT_FAILED);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]?.detail).toMatchObject({
+          pq_key_exchange: true,
+          outcome: "refused",
+          secret_ended: false,
+        });
+        expect(hostState(target.service, "pq")).toEqual(NOTHING);
+        expect(await statusOf(secret)).toBe(SecretStatus.ACTIVE);
+        expect(revokeRows(secret)).toHaveLength(0);
+      },
+    );
   });
 
   describe.runIf(WIN32)("on a Windows vault host", () => {

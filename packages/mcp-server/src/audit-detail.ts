@@ -5,6 +5,7 @@ import {
   OAuthGrantType,
   OAuthProviderPreset,
   ResponseMode,
+  TLS_GROUP_NAME_PATTERN,
   isErrorCode,
   isValidHandle,
   isValidName,
@@ -40,6 +41,8 @@ const flag: DetailTest = (value) => typeof value === "boolean";
 const id: DetailTest = (value) => typeof value === "string" && UUID.test(value);
 const fingerprint: DetailTest = (value) =>
   typeof value === "string" && SHA256_FINGERPRINT.test(value);
+const tlsGroup: DetailTest = (value) =>
+  typeof value === "string" && TLS_GROUP_NAME_PATTERN.test(value);
 const status: DetailTest = (value, row) => finite(value, row) || token(value, row);
 const storedHandle: DetailTest = (value, row) =>
   typeof row.secret_id === "string" && typeof value === "string" && isValidHandle(value);
@@ -87,6 +90,8 @@ export const MODEL_DETAIL_KEYS: Readonly<Record<string, DetailTest>> = Object.fr
   required_policy: token,
   response_mode: token,
   signal: token,
+  tls_group: tlsGroup,
+  tls_version: oneOf({ TLS_1_2: "TLSv1.2", TLS_1_3: "TLSv1.3" }),
   transport: token,
   tree_kill: token,
   trigger: token,
@@ -134,6 +139,7 @@ export const MODEL_DETAIL_KEYS: Readonly<Record<string, DetailTest>> = Object.fr
   is_error: flag,
   network_isolation: flag,
   plain_http: flag,
+  pq_key_exchange: flag,
   proxy: flag,
   replaced: flag,
   resumed: flag,
