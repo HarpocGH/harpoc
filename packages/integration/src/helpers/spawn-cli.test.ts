@@ -1,10 +1,11 @@
-import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir, userInfo } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { VaultEngine } from "@harpoc/core";
 import { SESSION_FILE_NAME, VAULT_DB_NAME } from "@harpoc/shared";
+import { isAlive, leashedHold, untilGone } from "@harpoc/test-utils";
 import {
   CLI_ENTRY,
   freePort,
@@ -134,6 +135,16 @@ describe("startCliServerOnFreePort", () => {
   }, 60_000);
 });
 
+/** The script of a child whose grandchild holds the child's output pipes until `release` removes its leash's directory. */
+function pipeHolder(): { dir: string; script: string; release: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), "harpoc-cli-pipes-"));
+  return {
+    dir,
+    script: `const g = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(leashedHold(dir, 30_000))}], { stdio: ["ignore", "inherit", "inherit"], detached: true, windowsHide: true }); g.unref(); process.stderr.write("grandchild " + g.pid + "\\n");`,
+    release: () => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }),
+  };
+}
+
 describe("child deadlines", () => {
   it("runNode kills a hanging child at its deadline and rejects naming it", async () => {
     const started = Date.now();
@@ -144,7 +155,7 @@ describe("child deadlines", () => {
     expect(err).toBeInstanceOf(Error);
     expect((err as Error).message).toMatch(/timed out after 200 ms and was killed \(SIGTERM\)/);
     const pid = Number(/pid (\d+)/.exec((err as Error).message)?.[1]);
-    expect(() => process.kill(pid, 0)).toThrow();
+    expect(isAlive(pid)).toBe(false);
     expect(Date.now() - started).toBeLessThan(5_000);
   }, 10_000);
 
@@ -187,7 +198,7 @@ describe("child deadlines", () => {
     );
     const pid = Number(/pid (\d+)/.exec((err as Error).message)?.[1]);
     expect(pid).toBe(s.child.pid);
-    expect(() => process.kill(pid, 0)).toThrow();
+    expect(isAlive(pid)).toBe(false);
     expect(Date.now() - started).toBeLessThan(5_000);
   }, 10_000);
 
@@ -207,25 +218,14 @@ describe("child deadlines", () => {
 
   it("closed() rejects naming a child that exited while a descendant holds its pipes", async () => {
     const started = Date.now();
-    const s = startNode([
-      "-e",
-      "const g = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30_000)'], { stdio: ['ignore', 'inherit', 'inherit'], detached: true, windowsHide: true }); g.unref(); process.stderr.write('grandchild ' + g.pid + '\\n');",
-    ]);
-    // Its pid until the row has seen it gone: from then on the system can hand it to another process.
-    const grand: { pid?: number } = {};
+    const pipes = pipeHolder();
+    const s = startNode(["-e", pipes.script]);
     onTestFinished(async () => {
-      if (grand.pid !== undefined) {
-        try {
-          process.kill(grand.pid);
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err;
-        }
-      }
+      pipes.release();
       await s.stop();
     });
     const match = await s.waitForStderr(/grandchild (\d+)/, 5_000);
     const grandPid = Number(match[1]);
-    grand.pid = grandPid;
     await vi.waitFor(() => expect(s.child.exitCode).toBe(0), { timeout: 3_000 });
     const err = await s.closed(200).then(
       () => undefined,
@@ -237,32 +237,21 @@ describe("child deadlines", () => {
     );
     expect(Number(/pid (\d+)/.exec((err as Error).message)?.[1])).toBe(s.child.pid);
     expect(Date.now() - started).toBeLessThan(5_000);
-    process.kill(grandPid);
+    expect(isAlive(grandPid)).toBe(true);
+    pipes.release();
     await expect(s.closed(5_000)).resolves.toEqual({ code: 0, signal: null });
-    await vi.waitFor(() => expect(() => process.kill(grandPid, 0)).toThrow(), { timeout: 3_000 });
-    grand.pid = undefined;
+    await expect(untilGone(grandPid, 3_000)).resolves.toBe(true);
   }, 10_000);
 
   it("closed() forwards stop()'s rejection when a killed child's descendant holds its pipes", async () => {
-    const s = startNode([
-      "-e",
-      "const g = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30_000)'], { stdio: ['ignore', 'inherit', 'inherit'], detached: true, windowsHide: true }); g.unref(); process.stderr.write('grandchild ' + g.pid + '\\n'); setInterval(() => {}, 1e6);",
-    ]);
-    // Its pid until the row has seen it gone: from then on the system can hand it to another process.
-    const grand: { pid?: number } = {};
+    const pipes = pipeHolder();
+    const s = startNode(["-e", `${pipes.script} setInterval(() => {}, 1e6);`]);
     onTestFinished(async () => {
-      if (grand.pid !== undefined) {
-        try {
-          process.kill(grand.pid);
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err;
-        }
-      }
+      pipes.release();
       await s.stop();
     });
     const match = await s.waitForStderr(/grandchild (\d+)/, 5_000);
     const grandPid = Number(match[1]);
-    grand.pid = grandPid;
     const called = Date.now();
     const err = await s.closed(200).then(
       () => undefined,
@@ -270,14 +259,16 @@ describe("child deadlines", () => {
     );
     const elapsed = Date.now() - called;
     expect(err).toBeInstanceOf(Error);
-    expect((err as Error).message).toMatch(/did not close within 4000 ms of kill\(\) and SIGKILL/);
+    expect((err as Error).message).toMatch(
+      /did not close within 4000 ms of kill\(\) and SIGKILL; the process had exited, its output pipes were held$/,
+    );
     expect(Number(/pid (\d+)/.exec((err as Error).message)?.[1])).toBe(s.child.pid);
     expect(elapsed).toBeGreaterThanOrEqual(4_000);
     expect(elapsed).toBeLessThan(9_000);
-    process.kill(grandPid);
+    expect(isAlive(grandPid)).toBe(true);
+    pipes.release();
     await expect(s.closed(5_000)).resolves.toBeDefined();
-    await vi.waitFor(() => expect(() => process.kill(grandPid, 0)).toThrow(), { timeout: 3_000 });
-    grand.pid = undefined;
+    await expect(untilGone(grandPid, 3_000)).resolves.toBe(true);
   }, 15_000);
 
   it.runIf(process.platform !== "win32")(
@@ -393,27 +384,48 @@ describe("sudo -n -u children (the two-UID suite)", () => {
           'wait "$child"',
           "exit $?",
         ]);
+        const dir = mkdtempSync(join(tmpdir(), "harpoc-cli-as-"));
         const s = startNodeAs(userInfo().username, [
           "-e",
-          "process.on('SIGTERM', () => { process.stderr.write('term\\n'); process.exit(0); }); process.stderr.write('ready ' + process.pid + '\\n'); setInterval(() => {}, 1e6)",
+          `process.on("SIGTERM", () => { process.stderr.write("term\\n"); process.exit(0); }); process.stderr.write("ready\\n"); ${leashedHold(dir, 60_000)}`,
         ]);
-        const command: { pid?: number } = {};
         onTestFinished(async () => {
-          if (command.pid !== undefined) {
-            try {
-              process.kill(command.pid, "SIGKILL");
-            } catch (err) {
-              if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err;
-            }
-          }
-          await s.stop(200);
+          rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+          await s.closed(5_000);
         });
-        command.pid = Number((await s.waitForStderr(/ready (\d+)/, 5_000))[1]);
+        await s.waitForStderr(/ready/, 5_000);
         await s.stop(2_000);
         expect(s.stderrSoFar()).toMatch(/term/);
         expect(s.child.exitCode).toBe(0);
-        // The fake sudo's exit 0 is the command's, which its `wait` has reaped: the pid can be another process's.
-        command.pid = undefined;
+      }, 15_000);
+
+      it("startNodeAs' stop() sends no SIGKILL by the id of a sudo process that has exited while a descendant holds its pipes", async () => {
+        const pipes = pipeHolder();
+        const log = join(pipes.dir, "sudo.log");
+        installFakeSudo([
+          "#!/bin/sh",
+          `printf '%s %s\\n' "$5" "$6" >> '${log}'`,
+          'trap "" TERM',
+          "shift 4",
+          '"$@" &',
+          'wait "$!"',
+          "exit $?",
+        ]);
+        const s = startNodeAs(userInfo().username, [
+          "-e",
+          `process.on("SIGTERM", () => process.exit(0)); ${leashedHold(pipes.dir, 60_000)} ${pipes.script}`,
+        ]);
+        onTestFinished(async () => {
+          pipes.release();
+          await s.closed(5_000);
+        });
+        await s.waitForStderr(/grandchild \d+/, 5_000);
+        await expect(s.stop(2_000)).rejects.toThrow(/did not close within 4000 ms/);
+        expect(s.child.exitCode).toBe(0);
+        const signals = readFileSync(log, "utf8")
+          .split("\n")
+          .filter((line) => line.startsWith("pkill "));
+        expect(signals).toEqual(["pkill -TERM"]);
       }, 15_000);
     },
   );

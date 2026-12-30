@@ -1,7 +1,11 @@
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { recordSeriesLine } from "@harpoc/test-utils";
+import { leashedHold } from "./__fixtures__/spawn-children.js";
 import { sweepDescendants, win32SweepDeps } from "./descendant-sweep.js";
 import type { DescendantProcess, DescendantSweepDeps } from "./descendant-sweep.js";
 
@@ -293,21 +297,16 @@ const LIVE_LISTING_LIFETIME_MS = 300_000;
 
 describe.runIf(process.platform === "win32")("sweepDescendants — live win32 orphan", () => {
   const live = win32SweepDeps({ helperTimeoutMs: LIVE_HELPER_TIMEOUT_MS });
-  /** Every process the live case spawned: the parent, then the grandchild it printed. */
-  const liveProcesses: number[] = [];
+  let dir: string;
 
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "harpoc-sweep-live-"));
+  });
+
+  // A red run leaves the detached grandchild (and, before the kill, the parent)
+  // standing: without the directory both end by themselves.
   afterEach(() => {
-    // A red run leaves the detached grandchild (and, before the kill, the
-    // parent) standing; end them here so nothing outlives the case. A green
-    // run has proved both gone and empties the list itself, so no freed pid
-    // is ever signalled.
-    for (const pid of liveProcesses.splice(0)) {
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch {
-        // Already gone.
-      }
-    }
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   beforeAll(
@@ -346,7 +345,7 @@ describe.runIf(process.platform === "win32")("sweepDescendants — live win32 or
   it(
     "kills a grandchild orphaned by a plain (non-tree) kill of its parent",
     async () => {
-      const grandchild = `setTimeout(() => {}, ${String(LIVE_LISTING_LIFETIME_MS)})`;
+      const grandchild = leashedHold(dir, LIVE_LISTING_LIFETIME_MS);
       // `detached` keeps the grandchild out of the parent's libuv job object,
       // which would otherwise kill it with the parent — the survivor the sweep
       // targets is one no job ever claimed.
@@ -354,8 +353,8 @@ describe.runIf(process.platform === "win32")("sweepDescendants — live win32 or
       const { spawn } = require("node:child_process");
       const gc = spawn(process.execPath, ["-e", ${JSON.stringify(grandchild)}], { stdio: "ignore", windowsHide: true, detached: true });
       gc.unref();
-      console.log("child-done " + gc.pid);
-      setTimeout(() => {}, 60000);
+      console.log("child-done");
+      ${leashedHold(dir, 60_000)}
     `;
       const spawnedAt = Date.now();
       const parent = spawn(process.execPath, ["-e", parentScript], {
@@ -363,16 +362,14 @@ describe.runIf(process.platform === "win32")("sweepDescendants — live win32 or
         windowsHide: true,
       });
       const pid = parent.pid as number;
-      liveProcesses.push(pid);
-      const grandchildPid = await new Promise<number>((resolve, reject) => {
+      await new Promise<void>((resolve, reject) => {
         let buffered = "";
         parent.stdout.on("data", (chunk: Buffer) => {
           buffered += chunk.toString();
-          const match = /child-done (\d+)/.exec(buffered);
-          if (match) resolve(Number(match[1]));
+          if (buffered.includes("child-done")) resolve();
         });
         // A parent that dies before printing fails the case now, not at its
-        // 300 s budget; its pid is on the teardown list already.
+        // 300 s budget.
         parent.once("exit", (code, signal) => {
           reject(
             new Error(
@@ -382,11 +379,9 @@ describe.runIf(process.platform === "win32")("sweepDescendants — live win32 or
         });
         parent.once("error", reject);
       });
-      liveProcesses.push(grandchildPid);
       const exited = exitOf(parent);
       parent.kill();
       await exited;
-      liveProcesses.shift();
       const exitedAt = Date.now();
 
       const before = await live.listDescendants(pid);
@@ -406,7 +401,6 @@ describe.runIf(process.platform === "win32")("sweepDescendants — live win32 or
       // settle — at least one retry even where a listing outlasts the deadline.
       // The last listing is what fails, so a survivor stays visible.
       await expect(untilEmpty(() => live.listDescendants(pid))).resolves.toEqual([]);
-      liveProcesses.length = 0;
       // Budget: pre-listing (≤ 60 s) + sweep (≤ 90 s) + poll (≤ 2 × 60 s) + spawn —
       // a bound; measured at ~100–130 s on the runners.
     },

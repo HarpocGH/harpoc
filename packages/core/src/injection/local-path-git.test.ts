@@ -13,7 +13,7 @@ import { lstat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HEAD_REF } from "./__fixtures__/git-suite.js";
+import { GIT_DEADLINE_MS, HEAD_REF } from "./__fixtures__/git-suite.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import {
@@ -166,12 +166,19 @@ describe("the names the leg reads as .git", () => {
         GIT_TERMINAL_PROMPT: "0",
       };
       const repo = join(root, "repo");
-      execFileSync(GIT as string, ["init", "-q", repo], { env, stdio: "ignore" });
+      execFileSync(GIT as string, ["init", "-q", repo], {
+        env,
+        stdio: "ignore",
+        timeout: GIT_DEADLINE_MS,
+        killSignal: "SIGKILL",
+      });
       const emptyBlob = execFileSync(GIT as string, ["hash-object", "-w", "--stdin"], {
         cwd: repo,
         env,
         input: "",
         encoding: "utf8",
+        timeout: GIT_DEADLINE_MS,
+        killSignal: "SIGKILL",
       }).trim();
       const gitTakes = (name: string): boolean => {
         const added = spawnSync(
@@ -186,7 +193,7 @@ describe("the names the leg reads as .git", () => {
             "--cacheinfo",
             `100644,${emptyBlob},${name}`,
           ],
-          { cwd: repo, env, stdio: "ignore" },
+          { cwd: repo, env, stdio: "ignore", timeout: GIT_DEADLINE_MS, killSignal: "SIGKILL" },
         );
         if (added.error !== undefined) throw added.error;
         return added.status === 0;
@@ -436,6 +443,8 @@ describe("gitDirectoryShape", () => {
           cwd: dir,
           env: { ...env, GIT_CEILING_DIRECTORIES: variantRoot },
           encoding: "utf8",
+          timeout: GIT_DEADLINE_MS,
+          killSignal: "SIGKILL",
         });
         if (asked.error !== undefined) throw asked.error;
         if (asked.status === 0 && realpathSync.native(asked.stdout.trim()) === dir) {

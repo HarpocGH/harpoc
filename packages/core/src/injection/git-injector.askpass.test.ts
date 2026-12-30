@@ -74,6 +74,8 @@ interface AskpassRun {
   status: number;
 }
 
+const LAUNCHER_DEADLINE_MS = 30_000;
+
 /** Run the written launcher as git does: one argument, the prompt. */
 function runLauncher(env: Record<string, string>, prompt: string): AskpassRun {
   const launcher = env.GIT_ASKPASS as string;
@@ -83,8 +85,16 @@ function runLauncher(env: Record<string, string>, prompt: string): AskpassRun {
           env,
           encoding: "utf8",
           windowsVerbatimArguments: true,
+          timeout: LAUNCHER_DEADLINE_MS,
+          killSignal: "SIGKILL",
         })
-      : spawnSync(launcher, [prompt], { env, encoding: "utf8" });
+      : spawnSync(launcher, [prompt], {
+          env,
+          encoding: "utf8",
+          timeout: LAUNCHER_DEADLINE_MS,
+          killSignal: "SIGKILL",
+        });
+  if (r.error !== undefined) throw r.error;
   return { stdout: r.stdout ?? "", stderr: r.stderr ?? "", status: r.status ?? -1 };
 }
 

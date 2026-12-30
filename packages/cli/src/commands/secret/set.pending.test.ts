@@ -71,6 +71,7 @@ function handOut(text: string): Buffer {
 
 /** Whether every value handed to the command was zeroed. */
 function allWiped(): boolean {
+  expect(handedOut.length).toBeGreaterThan(0);
   return handedOut.every(allZero);
 }
 

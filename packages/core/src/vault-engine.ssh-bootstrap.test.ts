@@ -890,6 +890,7 @@ describe.skipIf(SSH_ON_PATH === null)("useSecret — a lock before the claim", (
       expect(nonReadAuditCount(engine)).toBe(afterLock);
       expect(calls).toHaveLength(0);
       expect(storeOf(engine).readBootstrapMark(secretId)).toBeUndefined();
+      expect(retained).toHaveLength(when === "after its value" ? 1 : 0);
       expect(retained.every(allZero)).toBe(true);
 
       await engine.unlock("password");

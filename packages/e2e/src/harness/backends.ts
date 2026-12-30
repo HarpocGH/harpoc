@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { SYNC_CHILD_TIMEOUT_MS } from "./child.js";
 
 /**
  * `host` is what the happy path connects to — it is in the certificate SAN.
@@ -329,6 +330,8 @@ function healthOf(service: FleetService): string | undefined {
     const raw = execFileSync(DOCKER, ["compose", "ps", "--format", "json", service], {
       cwd: COMPOSE_DIR,
       encoding: "utf8",
+      timeout: SYNC_CHILD_TIMEOUT_MS,
+      killSignal: "SIGKILL",
     });
     const row = parseComposeRows(raw).find((r) => r["Service"] === service);
     const health = row?.["Health"];
@@ -349,6 +352,8 @@ export function assertFleetUp(service: FleetService): void {
     running = execFileSync(DOCKER, ["compose", "ps", "--services", "--filter", "status=running"], {
       cwd: COMPOSE_DIR,
       encoding: "utf8",
+      timeout: SYNC_CHILD_TIMEOUT_MS,
+      killSignal: "SIGKILL",
     });
   } catch (cause) {
     throw new Error(

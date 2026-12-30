@@ -623,6 +623,7 @@ describe("the uses of the ephemeral agent and a client that does not know the ke
 
       expect(steps).toEqual(["spawn"]);
       expect(listed).toHaveBeenCalledTimes(0);
+      expect(pwRows()).toHaveLength(2);
       expect(pwRows().every(({ detail }) => detail?.key_fingerprint === FP_HOST)).toBe(true);
     });
 

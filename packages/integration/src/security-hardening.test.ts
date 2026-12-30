@@ -1,5 +1,4 @@
 import { createServer } from "node:http";
-import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
@@ -22,9 +21,11 @@ import {
   allZero,
   expectAbsent,
   expectVaultError,
+  listenOnLoopback,
   silenceAuditLines,
   storeDbOf,
 } from "@harpoc/test-utils";
+import type { LoopbackListener } from "@harpoc/test-utils";
 import { createTestVault, destroyTestVault, registerAgents } from "./helpers/engine-factory.js";
 import type { TestVault } from "./helpers/engine-factory.js";
 import { startTestServer, type TestServer } from "./helpers/rest-helpers.js";
@@ -566,9 +567,7 @@ describe("Lockout Progression", () => {
       for (let i = 0; i < LOCKOUT_MAX_ATTEMPTS; i++) {
         const engine = new VaultEngine({ dbPath: vault.dbPath, sessionPath: vault.sessionPath });
         try {
-          await engine.unlock("wrong-password");
-        } catch {
-          // Expected
+          await expectVaultError(() => engine.unlock("wrong-password"), ErrorCode.INVALID_PASSWORD);
         } finally {
           await engine.destroy();
         }
@@ -592,9 +591,7 @@ describe("Lockout Progression", () => {
       for (let i = 0; i < LOCKOUT_MAX_ATTEMPTS; i++) {
         const engine = new VaultEngine({ dbPath: vault.dbPath, sessionPath: vault.sessionPath });
         try {
-          await engine.unlock("wrong-pw");
-        } catch {
-          // Expected
+          await expectVaultError(() => engine.unlock("wrong-pw"), ErrorCode.INVALID_PASSWORD);
         } finally {
           await engine.destroy();
         }
@@ -617,11 +614,10 @@ describe("Lockout Progression", () => {
     for (let i = 0; i < 4; i++) {
       const engine = new VaultEngine({ dbPath: vault.dbPath, sessionPath: vault.sessionPath });
       try {
-        await engine.unlock("bad-pw");
-      } catch {
-        /* expected */
+        await expectVaultError(() => engine.unlock("bad-pw"), ErrorCode.INVALID_PASSWORD);
+      } finally {
+        await engine.destroy();
       }
-      await engine.destroy();
     }
 
     // Succeed
@@ -633,11 +629,10 @@ describe("Lockout Progression", () => {
     for (let i = 0; i < 4; i++) {
       const engine2 = new VaultEngine({ dbPath: vault.dbPath, sessionPath: vault.sessionPath });
       try {
-        await engine2.unlock("bad-pw-2");
-      } catch {
-        /* expected */
+        await expectVaultError(() => engine2.unlock("bad-pw-2"), ErrorCode.INVALID_PASSWORD);
+      } finally {
+        await engine2.destroy();
       }
-      await engine2.destroy();
     }
 
     // Should still be able to unlock (no lockout)
@@ -645,7 +640,7 @@ describe("Lockout Progression", () => {
     await engine3.unlock(PASSWORD);
     expect(engine3.getState()).toBe(VaultState.UNLOCKED);
     await engine3.destroy();
-  });
+  }, 120_000);
 
   it("during lockout, correct password is rejected as LOCKOUT_ACTIVE", async () => {
     vi.useFakeTimers();
@@ -653,11 +648,10 @@ describe("Lockout Progression", () => {
       for (let i = 0; i < LOCKOUT_MAX_ATTEMPTS; i++) {
         const engine = new VaultEngine({ dbPath: vault.dbPath, sessionPath: vault.sessionPath });
         try {
-          await engine.unlock("wrong");
-        } catch {
-          /* expected */
+          await expectVaultError(() => engine.unlock("wrong"), ErrorCode.INVALID_PASSWORD);
+        } finally {
+          await engine.destroy();
         }
-        await engine.destroy();
       }
 
       // Even correct password returns LOCKOUT_ACTIVE (not INVALID_PASSWORD)
@@ -1048,7 +1042,7 @@ describe("No-Logging Static Audit", () => {
 describe("SSRF E2E via useSecret", () => {
   let vault: TestVault;
   let handle: string;
-  let echoServer: Server;
+  let echoServer: LoopbackListener;
   let echoUrl: string;
 
   beforeAll(async () => {
@@ -1062,16 +1056,14 @@ describe("SSRF E2E via useSecret", () => {
     handle = result.handle;
 
     // Create echo server on loopback
-    echoServer = createServer((req, res) => {
-      const body = JSON.stringify({ headers: req.headers, url: req.url });
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(body);
-    });
-    await new Promise<void>((resolve) => {
-      echoServer.listen(0, "127.0.0.1", resolve);
-    });
-    const addr = echoServer.address() as AddressInfo;
-    echoUrl = `http://127.0.0.1:${addr.port}`;
+    echoServer = await listenOnLoopback(
+      createServer((req, res) => {
+        const body = JSON.stringify({ headers: req.headers, url: req.url });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(body);
+      }),
+    );
+    echoUrl = `http://127.0.0.1:${echoServer.port}`;
 
     await vault.engine.setInjectionPolicy(handle, {
       url_allowlist: [
@@ -1085,10 +1077,8 @@ describe("SSRF E2E via useSecret", () => {
   });
 
   afterAll(async () => {
-    await new Promise<void>((resolve, reject) => {
-      echoServer?.close((err) => (err ? reject(err) : resolve()));
-    });
-    await destroyTestVault(vault);
+    await echoServer?.close();
+    await destroyRowVault(vault);
   });
 
   it("useSecret to https://10.0.0.1/api → SSRF_BLOCKED", async () => {

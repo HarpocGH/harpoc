@@ -66,6 +66,7 @@ describe("the model-B scenario table and its pre-registration", () => {
   });
 
   it("registers Harpoc rows only, with no variant and no OS key", () => {
+    expect(expectations.length).toBeGreaterThan(0);
     expect(
       expectations.every(
         (e) => e.arm === "harpoc" && e.variant === undefined && e.host_os === undefined,

@@ -12,13 +12,21 @@ import { createConnection } from "node:net";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { AuditEventType, ErrorCode, SESSION_FILE_NAME, VaultState } from "@harpoc/shared";
+import {
+  AuditEventType,
+  ErrorCode,
+  SESSION_FILE_NAME,
+  VAULT_DB_NAME,
+  VaultState,
+} from "@harpoc/shared";
 import { expectAbsent, getPkgRoot } from "@harpoc/test-utils";
 import { copyBuiltTree } from "./helpers/built-tree.js";
 import { assertTierAvailable } from "./helpers/platform-tiers.js";
 import {
+  asksPassword,
   commandWords,
   README_PATH,
+  restoreBlock,
   runsUnlockKeyEnroll,
   unlockKeyBlock,
 } from "./helpers/readme-block.js";
@@ -122,6 +130,10 @@ async function systemdMissing(minimum: number): Promise<string | undefined> {
   return undefined;
 }
 
+async function journalOf(unit: string): Promise<string> {
+  return (await runAs("root", ["journalctl", "--no-pager", "-o", "cat", "-u", unit])).stdout;
+}
+
 async function awaitUnlocked(unit: string, port: number): Promise<void> {
   const deadline = Date.now() + 30_000;
   for (;;) {
@@ -133,8 +145,8 @@ async function awaitUnlocked(unit: string, port: number): Promise<void> {
       : undefined;
     if (state === VaultState.UNLOCKED) return;
     if (Date.now() > deadline) {
-      const journal = await runAs("root", ["journalctl", "--no-pager", "-o", "cat", "-u", unit]);
-      throw new Error(`${unit} did not serve an unlocked vault within 30 s:\n${journal.stdout}`);
+      const journal = await journalOf(unit);
+      throw new Error(`${unit} did not serve an unlocked vault within 30 s:\n${journal}`);
     }
     await new Promise<void>((done) => setTimeout(done, 250));
   }
@@ -388,15 +400,16 @@ describe.skipIf(process.platform !== "linux")(
  * The README's own unlock-key block (repo/README.md, "The unlock key."), read from the file and
  * run line by line on a real systemd: it enrols the unlock key, seals it into the host's
  * credential store, installs and starts deploy/systemd/harpoc.service and ends the
- * administrator's session with `lock`. It installs a system unit, writes
+ * administrator's session with `lock`. The README's Linux restore block (its "Restore.") follows
+ * it the same way, on that unit and a copy the unit took. The first installs a system unit, writes
  * /etc/credstore.encrypted/harpoc-unlock.cred and enrols the key of the vault at /var/lib/harpoc,
- * so it runs only where HARPOC_RUN_README_UNLOCK_KEY_BLOCK=1 asks for it — ci.yml's Linux test
- * step alone, on an ephemeral runner — and is skipped elsewhere, whatever
- * HARPOC_REQUIRE_PLATFORM_TESTS requires. Asked for, it fails on a missing prerequisite, naming
- * it — node under a directory the unit's ProtectHome= hides among them —, and refuses a host whose
+ * so both run only where HARPOC_RUN_README_UNLOCK_KEY_BLOCK=1 asks for them — ci.yml's Linux test
+ * step alone, on an ephemeral runner — and are skipped elsewhere, whatever
+ * HARPOC_REQUIRE_PLATFORM_TESTS requires. Asked for, they fail on a missing prerequisite, naming
+ * it — node under a directory the unit's ProtectHome= hides among them —, and refuse a host whose
  * /var/lib/harpoc is not empty, that has a unit named harpoc, the credential file or an entry at
- * either link it makes, or whose 127.0.0.1:3000 does not refuse a connection. Whatever happened,
- * it undoes what it made.
+ * either link they make, or whose 127.0.0.1:3000 does not refuse a connection. Whatever happened,
+ * they undo what they made.
  */
 const README_BLOCK_OPT_IN = "HARPOC_RUN_README_UNLOCK_KEY_BLOCK";
 const RECIPE_USER = "harpoc";
@@ -426,10 +439,11 @@ const PROTECTED_HOMES = ["/home", "/root", "/run/user"];
 const UNIT_NODE = "/usr/local/sbin/node";
 /** The administrator's PATH, which sudo keeps where sudoers sets no secure_path. */
 const ADMIN_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+const COPY_NAME = /^harpoc-\d{8}T\d{6}Z\.db$/;
 const REPO_ROOT = resolve(getPkgRoot(import.meta.url), "..", "..");
 
 describe.skipIf(process.platform !== "linux" || process.env[README_BLOCK_OPT_IN] !== "1")(
-  `the README's unlock-key block run from the file on a real systemd (Linux only; opt-in through ${README_BLOCK_OPT_IN}=1, which ci.yml's Linux test step alone sets: the block installs a system unit and enrols the key of the vault at ${RECIPE_VAULT})`,
+  `the README's unlock-key block, then its Linux restore block, run from the file on a real systemd (Linux only; opt-in through ${README_BLOCK_OPT_IN}=1, which ci.yml's Linux test step alone sets: the first installs a system unit and enrols the key of the vault at ${RECIPE_VAULT})`,
   () => {
     let owned = false;
     let credstoreMade = false;
@@ -438,6 +452,8 @@ describe.skipIf(process.platform !== "linux" || process.env[README_BLOCK_OPT_IN]
     let cliLinked = false;
     let nodeLinked = false;
     let vaultMade = false;
+    let tree = "";
+    let unlockKeyBlockRan = false;
 
     const asRoot = (argv: string[], timeoutMs?: number) => runAs("root", argv, { timeoutMs });
     const present = async (path: string) =>
@@ -458,6 +474,94 @@ describe.skipIf(process.platform !== "linux" || process.env[README_BLOCK_OPT_IN]
         socket.once("connect", () => settle("accepted"));
         socket.once("error", () => settle("refused"));
       });
+
+    const administer = ([command, ...args]: readonly [string, ...string[]], stdin?: string) =>
+      runCommand(command, args, {
+        cwd: tree,
+        env: { ...process.env, PATH: ADMIN_PATH },
+        stdin,
+        timeoutMs: ARGON2_TIMEOUT_MS,
+      });
+
+    /**
+     * "As written" admits two provisions: the master password on stdin for a line that asks for
+     * it, and the word harpoc resolved to the built CLI, the link the first row makes, on the
+     * administrator's PATH. Each line runs as its own command, no shell: commandWords splits it at
+     * its spaces and single quotes and refuses a line a shell would read otherwise.
+     */
+    async function runBlock(block: readonly string[]): Promise<void> {
+      for (const line of block) {
+        const words = commandWords(line);
+        const asks = asksPassword(words);
+        const ran = await administer(words, asks ? `${PASSWORD}\n` : undefined);
+        if (asks) {
+          expectAbsent(ran.stdout, PASSWORD, `the standard output of ${line}`);
+          expectAbsent(ran.stderr, PASSWORD, `the standard error of ${line}`);
+        }
+        expect(ran.code, `${line}\n${ran.stderr}`).toBe(0);
+        console.log(`[readme-block] exit 0: ${line}`);
+      }
+    }
+
+    /**
+     * What lock does, seen after a block's last line, whatever that line was: the administrator's
+     * session file is gone, and a command that needs the session is refused.
+     */
+    async function expectSealed(): Promise<void> {
+      const session = await runAs(RECIPE_USER, [
+        "/usr/bin/test",
+        "-e",
+        join(RECIPE_VAULT, SESSION_FILE_NAME),
+      ]);
+      expect(session.code, "the administrator's session file outlived the block").toBe(1);
+      const status = await runCliAs(RECIPE_USER, ["unlock-key", "status", "--json"], {
+        vaultDir: RECIPE_VAULT,
+      });
+      expect(status.code, status.stderr).toBe(1);
+      expect((JSON.parse(status.stderr) as { error?: unknown }).error).toBe(ErrorCode.VAULT_LOCKED);
+      console.log("[readme-block] sealed: no session file, unlock-key status VAULT_LOCKED");
+    }
+
+    /** The administrator's own unlock: a trail's read needs a session, and a block seals it. */
+    async function openSession(): Promise<void> {
+      const unlocked = await runCliAs(RECIPE_USER, ["unlock"], {
+        vaultDir: RECIPE_VAULT,
+        stdin: `${PASSWORD}\n`,
+        timeoutMs: ARGON2_TIMEOUT_MS,
+      });
+      expectAbsent(unlocked.stdout, PASSWORD, "unlock's standard output");
+      expectAbsent(unlocked.stderr, PASSWORD, "unlock's standard error");
+      expect(unlocked.code, unlocked.stderr).toBe(0);
+    }
+
+    async function trail(event: AuditEventType): Promise<AuditRow[]> {
+      const audit = await runCliAs(RECIPE_USER, ["audit", "--event", event, "--json"], {
+        vaultDir: RECIPE_VAULT,
+      });
+      expect(audit.code, audit.stderr).toBe(0);
+      return JSON.parse(audit.stdout) as AuditRow[];
+    }
+
+    const unlocksByCredential = async () =>
+      (await trail(AuditEventType.VAULT_UNLOCK)).filter(
+        (r) => r.detail?.["method"] === "credential",
+      );
+
+    async function awaitScheduledCopy(dir: string): Promise<string> {
+      const deadline = Date.now() + 30_000;
+      for (;;) {
+        const listed = await asRoot(["ls", "-1A", "--", dir]);
+        const names = listed.stdout.split("\n").filter((name) => name !== "");
+        const [name] = names;
+        if (names.length === 1 && name !== undefined && COPY_NAME.test(name)) return name;
+        if (Date.now() > deadline) {
+          throw new Error(
+            `${RECIPE_UNIT} left no copy alone in ${dir} within 30 s: ${JSON.stringify(names)} ${listed.stderr}\n${await journalOf(RECIPE_UNIT)}`,
+          );
+        }
+        await new Promise<void>((done) => setTimeout(done, 250));
+      }
+    }
 
     /** What keeps the row off this host, or undefined; it changes nothing. */
     async function hostRefusal(): Promise<string | undefined> {
@@ -506,7 +610,7 @@ describe.skipIf(process.platform !== "linux" || process.env[README_BLOCK_OPT_IN]
       }
       if (refusal !== undefined) {
         throw new Error(
-          `${README_BLOCK_OPT_IN}=1 asks for the README's unlock-key block, but ${refusal}`,
+          `${README_BLOCK_OPT_IN}=1 asks for the README's unlock-key and restore blocks, but ${refusal}`,
         );
       }
       credstoreMade = !(await present(RECIPE_CREDSTORE));
@@ -564,7 +668,7 @@ describe.skipIf(process.platform !== "linux" || process.env[README_BLOCK_OPT_IN]
         const ran = await asRoot(argv);
         expect(ran.code, ran.stderr).toBe(0);
       }
-      const tree = join(parent, "harpoc");
+      tree = join(parent, "harpoc");
       await copyBuiltTree(REPO_ROOT, tree);
       const cli = await asRoot([
         "ln",
@@ -579,11 +683,6 @@ describe.skipIf(process.platform !== "linux" || process.env[README_BLOCK_OPT_IN]
       expect(node.code, node.stderr).toBe(0);
       nodeLinked = true;
 
-      const env = { ...process.env, PATH: ADMIN_PATH };
-      const administer = (words: readonly [string, ...string[]], stdin?: string) => {
-        const [command, ...args] = words;
-        return runCommand(command, args, { cwd: tree, env, stdin, timeoutMs: ARGON2_TIMEOUT_MS });
-      };
       vaultMade = true;
       const init = await administer(
         [
@@ -605,67 +704,68 @@ describe.skipIf(process.platform !== "linux" || process.env[README_BLOCK_OPT_IN]
       expectAbsent(init.stderr, PASSWORD, "init's standard error");
       expect(init.code, init.stderr).toBe(0);
 
-      // "As written" admits two provisions: the master password on stdin for the enrol line,
-      // and the word harpoc resolved to the built CLI, the link above, on the administrator's
-      // PATH. Each line runs as its own command, no shell: commandWords splits it at its spaces
-      // and refuses a line a shell would read otherwise.
-      for (const line of block) {
-        const words = commandWords(line);
-        const enrol = runsUnlockKeyEnroll(words);
-        const ran = await administer(words, enrol ? `${PASSWORD}\n` : undefined);
-        if (enrol) {
-          expectAbsent(ran.stdout, PASSWORD, "the enrol line's standard output");
-          expectAbsent(ran.stderr, PASSWORD, "the enrol line's standard error");
-        }
-        expect(ran.code, `${line}\n${ran.stderr}`).toBe(0);
-        console.log(`[readme-block] exit 0: ${line}`);
-      }
-
-      // What lock does, seen after the block's last line, whatever that line was: the
-      // administrator's session file is gone, and a command that needs the session is refused.
-      const session = await runAs(RECIPE_USER, [
-        "/usr/bin/test",
-        "-e",
-        join(RECIPE_VAULT, SESSION_FILE_NAME),
-      ]);
-      expect(session.code, "the administrator's session file outlived the block").toBe(1);
-      const status = await runCliAs(RECIPE_USER, ["unlock-key", "status", "--json"], {
-        vaultDir: RECIPE_VAULT,
-      });
-      expect(status.code, status.stderr).toBe(1);
-      expect((JSON.parse(status.stderr) as { error?: unknown }).error).toBe(ErrorCode.VAULT_LOCKED);
-      console.log("[readme-block] sealed: no session file, unlock-key status VAULT_LOCKED");
+      await runBlock(block);
+      await expectSealed();
 
       // The administrator's lock leaves the unit the block enabled and started serving, unlocked
       // from its credential with no person: on the port nothing held before the row, the trail
       // naming the credential, the unit enabled, so it comes back after a reboot.
       await awaitUnlocked(RECIPE_UNIT, RECIPE_PORT);
 
-      // The trail's read needs a session, and the block sealed the administrator's: this unlock
-      // comes after the sealed session was seen.
-      const unlocked = await runCliAs(RECIPE_USER, ["unlock"], {
-        vaultDir: RECIPE_VAULT,
-        stdin: `${PASSWORD}\n`,
-        timeoutMs: ARGON2_TIMEOUT_MS,
-      });
-      expectAbsent(unlocked.stdout, PASSWORD, "unlock's standard output");
-      expectAbsent(unlocked.stderr, PASSWORD, "unlock's standard error");
-      expect(unlocked.code, unlocked.stderr).toBe(0);
-      const audit = await runCliAs(
-        RECIPE_USER,
-        ["audit", "--event", AuditEventType.VAULT_UNLOCK, "--json"],
-        { vaultDir: RECIPE_VAULT },
-      );
-      expect(audit.code, audit.stderr).toBe(0);
-      const rows = (JSON.parse(audit.stdout) as AuditRow[]).filter(
-        (r) => r.detail?.["method"] === "credential",
-      );
-      expect(rows, "the vault.unlock rows by credential, one a start of the unit").toHaveLength(1);
+      await openSession();
+      expect(
+        await unlocksByCredential(),
+        "the vault.unlock rows by credential, one a start of the unit",
+      ).toHaveLength(1);
 
       const enabled = await asRoot(["systemctl", "is-enabled", "--", RECIPE_UNIT]);
       expect(enabled.code, `systemctl is-enabled ${RECIPE_UNIT}: ${enabled.stdout.trim()}`).toBe(0);
       console.log(
         `[readme-block] ${RECIPE_UNIT} enabled and serving the vault unlocked from its credential`,
+      );
+      unlockKeyBlockRan = true;
+    }, 420_000);
+
+    it("repo/README.md's Linux restore block, each line run as written as its own command — the password on stdin for the unlock and the enrol line, the copy the unit took by its schedule put at the name the block gives as its example — exits 0 line by line and leaves the administrator's session sealed (no session file, unlock-key status refused VAULT_LOCKED) and the unit serving the restored vault unlocked from the new credential", async () => {
+      expect(unlockKeyBlockRan, "the unlock-key block's row left its unit serving").toBe(true);
+      const block = restoreBlock(readFileSync(README_PATH, "utf8"));
+      const backups = unitBackupDir();
+      const examples = block
+        .flatMap((line) => commandWords(line))
+        .filter((word) => dirname(word) === backups);
+      expect(examples, `the block's one word for a copy in ${backups}`).toHaveLength(1);
+      const taken = await awaitScheduledCopy(backups);
+      const placed = await asRoot(["mv", "--", join(backups, taken), examples[0] as string]);
+      expect(placed.code, placed.stderr).toBe(0);
+      const locked = await runCliAs(RECIPE_USER, ["lock"], { vaultDir: RECIPE_VAULT });
+      expect(locked.code, locked.stderr).toBe(0);
+
+      // The enrolment opens a session of its own: what the block's unlock line did shows before it.
+      const enrol = block.findIndex((line) => runsUnlockKeyEnroll(commandWords(line)));
+      await runBlock(block.slice(0, enrol));
+      expect(
+        await present(join(RECIPE_VAULT, SESSION_FILE_NAME)),
+        "the administrator's session before the enrol line",
+      ).toBe(true);
+      await runBlock(block.slice(enrol));
+      await expectSealed();
+      await awaitUnlocked(RECIPE_UNIT, RECIPE_PORT);
+
+      await openSession();
+      expect(
+        await trail(AuditEventType.SERVER_STOP),
+        "the server.stop rows: the block's first line wrote one, into the replaced database",
+      ).toHaveLength(0);
+      expect(
+        await unlocksByCredential(),
+        "the vault.unlock rows by credential: the start the copy was taken in, and the start after the restore",
+      ).toHaveLength(2);
+      expect(
+        await present(join(RECIPE_VAULT, "replaced", VAULT_DB_NAME)),
+        "the replaced database, kept by the block's mv line",
+      ).toBe(true);
+      console.log(
+        `[readme-block] ${RECIPE_UNIT} serving the restored vault unlocked from its new credential`,
       );
     }, 420_000);
   },

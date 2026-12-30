@@ -3,7 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SESSION_FILE_NAME, VAULT_DB_NAME } from "@harpoc/shared";
 import { VaultEngine } from "@harpoc/core";
-import { COPY_REFUSED, filesIn } from "@harpoc/test-utils/vault-template";
+import { collectSessionWarnings, listTree } from "@harpoc/test-utils";
+import type { SessionWarnings } from "@harpoc/test-utils";
+import { COPY_REFUSED } from "@harpoc/test-utils/vault-template";
 import type { VaultTemplate } from "@harpoc/test-utils/vault-template";
 
 export { retireTemplate } from "@harpoc/test-utils/vault-template";
@@ -13,6 +15,8 @@ export interface VaultCopy {
   readonly engine: VaultEngine;
   readonly dbPath: string;
   readonly sessionPath: string;
+  /** The caller's to check once the engine is destroyed. */
+  readonly sessionWarnings: SessionWarnings;
 }
 
 function pathsIn(dir: string): { dbPath: string; sessionPath: string } {
@@ -26,7 +30,7 @@ export async function vaultTemplate(password: string): Promise<VaultTemplate> {
   try {
     await engine.initVault(password);
     await engine.destroy();
-    return { dir, files: filesIn(dir) };
+    return { dir, listing: listTree(dir) };
   } catch (err) {
     await engine.destroy();
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -45,8 +49,7 @@ export async function vaultTemplate(password: string): Promise<VaultTemplate> {
  * watches spawned processes may meet it.
  *
  * On win32 a copied session file carries the access entries its directory hands down until such a
- * slide replaces it, where a fresh vault's has the owner's one entry from the start: a row that
- * reads a file's access list keeps a real `initVault`.
+ * slide replaces it, where a fresh vault's has the owner's one entry from the start.
  */
 export async function vaultCopy(template: VaultTemplate, dir: string): Promise<VaultCopy> {
   // `cpSync` alone would copy into a directory that exists. `mkdirSync` is given no mode, since a
@@ -54,10 +57,14 @@ export async function vaultCopy(template: VaultTemplate, dir: string): Promise<V
   mkdirSync(dir);
   cpSync(template.dir, dir, { recursive: true });
   const paths = pathsIn(dir);
-  const engine = new VaultEngine(paths);
+  const sessionWarnings = collectSessionWarnings();
+  const engine = new VaultEngine({
+    ...paths,
+    onSessionFilePermissionRepairFailure: sessionWarnings.hear,
+  });
   try {
     if (!(await engine.loadSession())) throw new Error(COPY_REFUSED);
-    return { engine, ...paths };
+    return { engine, ...paths, sessionWarnings };
   } catch (err) {
     await engine.destroy();
     throw err;

@@ -69,7 +69,23 @@ pnpm build
 pnpm test
 ```
 
-The next release is `v1.5.0`, prepared on `main` (`CHANGELOG.md` § `[1.5.0]`, `.github/releases/v1.5.0.md`); its tag is not yet pushed, so `main` is the reference state until it is. `npx harpoc --version` prints the version and the build, `<version>+<build>`: `1.5.0+<the commit's first 12 hex digits>`, with `.modified` after them for a tree that was not clean, `1.5.0+nogit` for a tree without `.git`, or `1.5.0+unstamped` where no stamp was written or it cannot be read; `harpoc server start` prints the same as its first line, `[harpoc] harpoc <version>+<build>`. `pnpm build` writes the stamp, `packages/cli/build-stamp.json` (ignored by git), once Turborepo has built every package, and takes no arguments. The stamp names the last build made through it: any other build — one package's, `pnpm test` or `pnpm typecheck` after a pull, which rebuild a changed `dist/`, a direct `turbo run build` — leaves the old stamp, without `.modified`.
+The build puts no `harpoc` on your `PATH`, and the commands below are written for one. On Linux and macOS, link the built CLI from the checkout into a directory that stands there, `/usr/local/bin` in this line (create it first where it is missing):
+
+```bash
+sudo ln -s "$PWD/packages/cli/dist/index.js" /usr/local/bin/harpoc
+```
+
+On Windows run this line in Windows PowerShell, from the checkout too. Keep the checkout and `node` there under paths of ASCII characters: the line writes a `harpoc.cmd` that holds both paths in the system's OEM code page, `cmd.exe` reads them in the console's, and `harpoc` does not start where a character is lost between the two. The file goes into the directory Windows 11 puts on the account's own `PATH`, so each account that types `harpoc` runs the line itself, in a checkout it can read, model B's vault account ([Deployment models](#deployment-models)) included:
+
+```powershell
+Set-Content -Encoding Oem "$env:LOCALAPPDATA\Microsoft\WindowsApps\harpoc.cmd" ('@"{0}" "{1}" %*' -f (Get-Command node).Source, "$PWD\packages\cli\dist\index.js")
+```
+
+Both name the checkout by its path, the second one your `node` as well: after either has moved, remove the file and run the line again. `cmd.exe` runs the `harpoc.cmd`, so in Windows PowerShell write an argument that holds `&`, `|`, `<`, `>` or `^` as `'"…"'`: without the inner quotes `cmd.exe` acts on the character, and at an `&` it cuts the argument and runs the rest as a command. It replaces the `%NAME%` of a set variable by its value even inside them.
+
+The client configurations below that run `server start --mcp` need no `harpoc` on the client's `PATH`: they start `node` on the CLI's file, where `<checkout>` stands for the checkout's absolute path, on Windows with forward slashes (`C:/src/harpoc`). Those of the REST bridge start `harpoc-mcp`, the built `packages/mcp-server/dist/index.js`, which the account that runs the client needs as a command: the same line makes it one, with `harpoc-mcp` for `harpoc` and `mcp-server` for `cli`. On Windows that is a `harpoc-mcp.cmd`, which a client that looks for no `.cmd` does not find; its configuration names `node` and `<checkout>/packages/mcp-server/dist/index.js` instead.
+
+The next release is `v1.5.0`, prepared on `main` (`CHANGELOG.md` § `[1.5.0]`, `.github/releases/v1.5.0.md`); its tag is not yet pushed, so `main` is the reference state until it is. `harpoc --version` prints the version and the build, `<version>+<build>`: `1.5.0+<the commit's first 12 hex digits>`, with `.modified` after them for a tree that was not clean, `1.5.0+nogit` for a tree without `.git`, or `1.5.0+unstamped` where no stamp was written or it cannot be read; `harpoc server start` prints the same as its first line, `[harpoc] harpoc <version>+<build>`. `pnpm build` writes the stamp, `packages/cli/build-stamp.json` (ignored by git), once Turborepo has built every package, and takes no arguments. The stamp names the last build made through it: any other build — one package's, `pnpm test` or `pnpm typecheck` after a pull, which rebuild a changed `dist/`, a direct `turbo run build` — leaves the old stamp, without `.modified`.
 
 ## MCP Configuration
 
@@ -77,23 +93,23 @@ To use Harpoc as an MCP server with Claude Desktop or Claude Code:
 
 ```bash
 # 1. Initialize and unlock a vault
-npx harpoc init
-npx harpoc unlock
+harpoc init
+harpoc unlock
 
 # 2. Add a secret
-npx harpoc secret set MY_API_KEY
+harpoc secret set MY_API_KEY
 
 # 2b. Register the agent and grant it the secret — every secret needs an explicit grant
-npx harpoc agent register claude
-npx harpoc policy grant secret://MY_API_KEY --principal-type agent --principal-id claude --permissions list,use
-npx harpoc secret allow secret://MY_API_KEY --url "https://api.example.com/*"
+harpoc agent register claude
+harpoc policy grant secret://MY_API_KEY --principal-type agent --principal-id claude --permissions list,use
+harpoc secret allow secret://MY_API_KEY --url "https://api.example.com/*"
 
 # 3. Generate a scoped launch token
-npx harpoc auth token --scope list,use --agent claude --ttl 480
+harpoc auth token --scope list,use --agent claude --ttl 480
 
 # 4. Start the MCP server
-HARPOC_TOKEN=<YOUR_TOKEN> npx harpoc server start --mcp
-# or: npx harpoc server start --mcp --token-file ./launch-token
+HARPOC_TOKEN=<YOUR_TOKEN> harpoc server start --mcp
+# or: harpoc server start --mcp --token-file ./launch-token
 ```
 
 Add to your **Claude Desktop** config (`~/Library/Application Support/Claude/claude_desktop_config.json` on macOS, `%APPDATA%\Claude\claude_desktop_config.json` on Windows) or **Claude Code** config (`.mcp.json` in the project root, or `claude mcp add --scope user` for user-wide registration) — the token travels via the `HARPOC_TOKEN` environment variable or a `--token-file <path>` (a regular file, at most 16 KiB, kept owner-only — `chmod 600`), never on the command line, which is visible to every local process, and an explicit `--token-file` wins if both are set:
@@ -102,8 +118,8 @@ Add to your **Claude Desktop** config (`~/Library/Application Support/Claude/cla
 {
   "mcpServers": {
     "harpoc": {
-      "command": "npx",
-      "args": ["harpoc", "server", "start", "--mcp"],
+      "command": "node",
+      "args": ["<checkout>/packages/cli/dist/index.js", "server", "start", "--mcp"],
       "env": { "HARPOC_TOKEN": "<YOUR_TOKEN>" }
     }
   }
@@ -118,8 +134,14 @@ The stdio server refuses to start without a token (`TOKEN_REQUIRED`). To deliber
 {
   "mcpServers": {
     "harpoc": {
-      "command": "npx",
-      "args": ["harpoc", "server", "start", "--mcp", "--allow-tokenless"]
+      "command": "node",
+      "args": [
+        "<checkout>/packages/cli/dist/index.js",
+        "server",
+        "start",
+        "--mcp",
+        "--allow-tokenless"
+      ]
     }
   }
 }
@@ -133,8 +155,15 @@ By default, Harpoc looks for a `.harpoc` directory in the current working direct
 {
   "mcpServers": {
     "harpoc": {
-      "command": "npx",
-      "args": ["harpoc", "server", "start", "--mcp", "--vault-dir", "/path/to/.harpoc"]
+      "command": "node",
+      "args": [
+        "<checkout>/packages/cli/dist/index.js",
+        "server",
+        "start",
+        "--mcp",
+        "--vault-dir",
+        "/path/to/.harpoc"
+      ]
     }
   }
 }
@@ -147,7 +176,7 @@ By default, Harpoc looks for a `.harpoc` directory in the current working direct
 For clients that connect to a URL instead of spawning a process:
 
 ```bash
-npx harpoc server start --mcp-http --mcp-http-port 3001
+harpoc server start --mcp-http --mcp-http-port 3001
 ```
 
 The endpoint is `http://127.0.0.1:3001/mcp`. Every request requires a vault-issued JWT (`Authorization: Bearer`) — there is no tokenless mode over HTTP. Since 2026-09-16 the same endpoint also serves the `2026-07-28` revision: a client that speaks it gets a per-request server with no session; a client that sends `initialize` gets the session path exactly as before.
@@ -174,7 +203,7 @@ The tools and resources are the stdio server's. The bridge runs as the agent, so
 A launch token restricts what the MCP server can do — which permissions, secrets, and project scope are available — and the stdio server **requires one by default**: `harpoc server start --mcp` and `harpoc-mcp` refuse to start without a token (`TOKEN_REQUIRED`); the token arrives via `HARPOC_TOKEN` or `--token-file <path>`, never argv. To deliberately run unrestricted on a trusted local host — no scope enforcement, no per-secret policy checks — pass the explicit opt-in flag `--allow-tokenless` (a warning is printed to stderr; the flag conflicts with a supplied token):
 
 ```bash
-npx harpoc server start --mcp --allow-tokenless
+harpoc server start --mcp --allow-tokenless
 ```
 
 The waiver is recorded: each such start writes a `server.start` audit event (`{ tokenless: true, transport: "stdio" }`) into the tamper-evident trail, visible with `harpoc audit --event server.start`. It is fail-closed — if the row cannot be written, the server does not start. Every start writes the row (token-bearing stdio starts carry the token's subject; the MCP HTTP and REST listeners carry their bound port; the egress proxy's TCP listener carries its port, its host and each `--proxy-pass-connect` spec as `pass_connect`), and every graceful stop writes a `server.stop`, as do a start that fails after a listener came up and a listener that fails after its bind (`trigger` `start_failed`, `listener_failed`) — so the waiver row is the one carrying `tokenless: true` with `transport: "stdio"` (an agent-socket listener's row carries `tokenless: true` with `transport: "ssh-agent"`, a trusted egress-proxy socket's with `transport: "proxy"` and its consumer, and a declared uid's with `transport: "proxy"`, its consumer, the uid and the TCP listener's port and host), and `harpoc audit --event server.start` lists every server that ran.
@@ -182,7 +211,7 @@ The waiver is recorded: each such start writes a `server.start` audit event (`{ 
 Create a scoped token with:
 
 ```bash
-npx harpoc auth token \
+harpoc auth token \
   --scope list,use \
   --agent claude \
   --project my-project \
@@ -206,25 +235,25 @@ Connect an OAuth provider interactively — the vault runs the flow and stores t
 
 ```bash
 # Authorization code + PKCE (prints the authorization URL; --open also launches the browser)
-npx harpoc oauth connect github-token --provider github --client-id <CLIENT_ID>
+harpoc oauth connect github-token --provider github --client-id <CLIENT_ID>
 
 # Headless device-code flow
-npx harpoc oauth connect gh-headless --provider github --client-id <CLIENT_ID> --device
+harpoc oauth connect gh-headless --provider github --client-id <CLIENT_ID> --device
 
 # Machine-to-machine client credentials
-npx harpoc oauth connect m2m-token --provider custom --client-id <CLIENT_ID> \
+harpoc oauth connect m2m-token --provider custom --client-id <CLIENT_ID> \
   --token-endpoint https://auth.example.com/token --client-credentials
 
 # ...any of them with a post-quantum key exchange required, now and at every later refresh and use
-npx harpoc oauth connect github-token --provider github --client-id <CLIENT_ID> --pq-key-exchange
+harpoc oauth connect github-token --provider github --client-id <CLIENT_ID> --pq-key-exchange
 ```
 
-`npx harpoc oauth providers` lists the built-in presets with the endpoints and default scopes they supply (`--json` for exact output) — static data, so it needs neither an unlocked vault nor a token.
+`harpoc oauth providers` lists the built-in presets with the endpoints and default scopes they supply (`--json` for exact output) — static data, so it needs neither an unlocked vault nor a token.
 
 The client secret is never passed via argv: set `HARPOC_OAUTH_CLIENT_SECRET` or enter it at the hidden prompt (leave empty for a public client). The token-endpoint auth method chosen at connect time (`--auth-method client_secret_basic` sends credentials in the `Authorization` header, never the request body) is stored with the secret and honored by every later refresh. `--pq-key-exchange` holds each request the vault sends in the flow, not the browser's own connection, to a post-quantum key exchange and stores the requirement in the secret's policy ([Post-Quantum Key Exchange](#post-quantum-key-exchange)). Inspect and maintain tokens with `harpoc oauth status <handle>` and `harpoc oauth refresh <handle>`, or refresh them continuously in a long-lived server:
 
 ```bash
-npx harpoc server start --rest --oauth-refresh   # or --oauth-refresh alone as a refresh daemon
+harpoc server start --rest --oauth-refresh   # or --oauth-refresh alone as a refresh daemon
 ```
 
 ## Certificates
@@ -233,26 +262,26 @@ Import an existing key pair, request a CSR the vault holds the key for, or let t
 
 ```bash
 # Import an existing certificate and its private key
-npx harpoc cert import web-cert --key ./privkey.pem --cert ./fullchain.pem
+harpoc cert import web-cert --key ./privkey.pem --cert ./fullchain.pem
 
 # Generate a key in-vault and print a PKCS#10 CSR for an external CA
-npx harpoc cert csr web-cert --subject www.example.com --sans www.example.com,example.com
+harpoc cert csr web-cert --subject www.example.com --sans www.example.com,example.com
 
 # Issue via ACME (Let's Encrypt); --staging targets the staging directory
-npx harpoc cert issue web-cert --domains www.example.com,example.com --email ops@example.com --staging
+harpoc cert issue web-cert --domains www.example.com,example.com --email ops@example.com --staging
 
 # ...or issue an RSA key instead of the EC P-384 default (`--algorithm rsa`; 3072 bits without `--bits`)
-npx harpoc cert issue web-cert --domains www.example.com --email ops@example.com --algorithm rsa --bits 4096
+harpoc cert issue web-cert --domains www.example.com --email ops@example.com --algorithm rsa --bits 4096
 
 # ...or require a post-quantum key exchange of every connection to the CA, now and at each renewal
-npx harpoc cert issue web-cert --domains www.example.com --email ops@example.com --staging --pq-key-exchange
+harpoc cert issue web-cert --domains www.example.com --email ops@example.com --staging --pq-key-exchange
 
 # Renew an ACME-issued certificate, and inspect health
-npx harpoc cert renew secret://web-cert
-npx harpoc cert status secret://web-cert
+harpoc cert renew secret://web-cert
+harpoc cert status secret://web-cert
 
 # ...or renew it on a new key, with a new request and a new ACME account
-npx harpoc cert renew secret://web-cert --rekey --email ops@example.com
+harpoc cert renew secret://web-cert --rekey --email ops@example.com
 ```
 
 Private keys are stored under the vault's own encryption and never travel via argv — `cert import --key` reads the PEM from a file, and a passphrase-protected key prompts once for the passphrase and is decrypted in memory at import (the same path as `secret set --from-file`). An import refuses some private keys that other tools read, among them an EC key whose text spells out its curve's parameters in place of the curve's name (`openssl … -param_enc explicit`), a DSA or Diffie-Hellman key of more than 1152 bytes of DER in PKCS#8 and any other key of more than 32 KiB (`CHANGELOG.md`, Breaking item 118 of the second list, names every form). A certificate that was stored with such a key keeps its status and its grants but takes no attach and no renewal: import it again on another key or, where it came over ACME, renew it with `cert renew --rekey`. The requests of an issuance, a renewal and a re-key go to the CA itself, past any proxy the environment names. Each certificate gets its own ACME account, stored encrypted alongside it; Let's Encrypt allows 10 new accounts per IP per 3 hours, which bounds how many certificates one host can issue in that window (one shared account per directory URL is deferred until multi-certificate issuance from one host is a demonstrated use case); `--dns` selects dns-01 instead of the http-01 responder and prints the TXT record for you to place manually (an interactive terminal is required — a piped stdin is refused). Both `cert csr` and `cert issue` take `--algorithm rsa|ec` with `--bits 2048|3072|4096` or `--curve P-256|P-384`; both generate EC P-384 by default, RSA with 3072 bits where no size is given, and a flag that does not pair with the chosen algorithm is refused rather than silently ignored. EC P-256 and RSA 2048 are flagged key types: the command generates one and prints one warning on stderr. `cert csr` also takes `--algorithm ml-dsa` with `--parameter-set 44|65|87` (65 by default), a post-quantum key for a private CA that takes one; `cert issue` refuses it, since no public CA certifies such a key. `cert renew` keeps the key, the request and the account; `cert renew --rekey` replaces the three together with the certificate, for the same names and under the same handle, and takes `--email`, `--dns` and the key options as `cert issue` does. It runs on the vault host alone, the renewal daemon never re-keys, and the CA is not told: the replaced certificate stays valid until it expires. `cert issue --pq-key-exchange` stores the requirement in the certificate's policy, from which every renewal and re-key takes it, the daemon's included; `cert renew` has no option for it. Measured for this release at the two services' directories, Let's Encrypt's staging service agrees to such an exchange and its production service does not: an issuance there with the option is refused `PQ_KEY_EXCHANGE_REQUIRED` and stores nothing, so leave the option off for a certificate from there until the service agrees (**What stays open** under [Post-Quantum Key Exchange](#post-quantum-key-exchange)).
@@ -260,8 +289,8 @@ Private keys are stored under the vault's own encryption and never travel via ar
 Renew continuously in a long-lived process — alongside any server, or standalone as a renewal daemon:
 
 ```bash
-npx harpoc server start --rest --cert-renew   # or --cert-renew alone as a renewal daemon
-npx harpoc server start --cert-renew --cert-renew-port 8080
+harpoc server start --rest --cert-renew   # or --cert-renew alone as a renewal daemon
+harpoc server start --cert-renew --cert-renew-port 8080
 ```
 
 The scheduler checks hourly (the first tick one interval after start) and renews **only** certificates created with `--auto-renew`, and only once they are inside their `--renew-before-days` window (default 30), which reaches back over at most the last third of a certificate's life, the last half of one under ten days. `--cert-renew-port` (default 80, requires `--cert-renew`) is the port the http-01 responder binds for the duration of a renewal. A failed renewal is audited as a failed `cert.renew`, warned on stderr, and quarantined with exponential backoff; an in-flight renewal is drained on shutdown before the vault seals. Without the daemon, `harpoc cert renew <handle>` (from cron, a timer, or by hand) remains the only thing that renews. A `--cert-renew-port` equal to `--port` or `--mcp-http-port` is refused at start.
@@ -273,12 +302,12 @@ A freshly installed host has one user, a password and no key the vault could log
 **What the administrator sets.** The secret is an `api_key` whose value is the user's password — one line of UTF-8 text without a NUL byte, 1 to 1023 bytes; any other value is refused `INVALID_SSH_CONFIG` before anything is sent. `secret allow` sets the secret's bootstrap block, every given part judged before the vault opens and merged with the stored block: `--bootstrap-host` (a name of letters, digits, `.`, `_` and `-`; one whose last label is a number must be an IPv4 address in plain dotted form, four decimal numbers 0–255 without leading zeros), `--bootstrap-port` (default 22), `--bootstrap-user`, `--bootstrap-host-key` (the host's public keys, read at its console — never with `ssh-keyscan` over the network, which records whatever key answers there), `--bootstrap-key` (the public keys a bootstrap may install) and `--bootstrap-sudoers` with its twin `--no-bootstrap-sudoers` (the opt-in to the rule `#<uid> ALL=(ALL:ALL) NOPASSWD: ALL`); `--clear-bootstrap` removes the block. A key is `<type> <base64>` and nothing else — no options, no comment, no certificate; `--bootstrap-host-key` and `--bootstrap-key` are repeatable, and each list holds 1 to 16 keys and replaces the stored one. Host keys are `ssh-ed25519`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, `ssh-rsa` or the hybrid `ssh-mldsa44-ed25519`; installable keys are those, `sk-ssh-ed25519@openssh.com` and `sk-ecdsa-sha2-nistp256@openssh.com`, the hybrid one only where the vault host's client and the target's know the type (**What the vault host and the target need**, below). `ssh` must be on the secret's command allowlist (`--command ssh`); the block alone names the host — neither the host allowlist nor the connection config's known-hosts pin is read for a bootstrap. Setting the block needs `admin`, as every policy field does; it is refused on a secret that is not an `api_key` and beside the egress-proxy or the agent-socket opt-in (`--proxy`, `--ssh-agent-socket`; `INVALID_INPUT`: `ssh_bootstrap needs a secret of type api_key`, `ssh_bootstrap cannot stand beside proxy`, `ssh_bootstrap cannot stand beside ssh_agent_socket`, each with a failed `policy.grant` row). A policy write that holds the block ends the secret's live stdio MCP child (`mcp.terminate`, reason `ssh_bootstrap_enabled`), and its `policy.grant` row records the block with every key as its SHA-256 fingerprint. At the host's console, read its key (`cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub`) and see that the account's password has not expired (`chage -l <user>`); then store the password, set the block and grant `use` — in that order, since the block says nothing about a use before it was set. Getting Started carries the recipe:
 
 ```bash
-npx harpoc secret set host1-password   # the user's password, at the hidden prompt
-npx harpoc secret allow secret://host1-password --command ssh \
+harpoc secret set host1-password   # the user's password, at the hidden prompt
+harpoc secret allow secret://host1-password --command ssh \
   --bootstrap-host host1.example --bootstrap-user ubuntu \
   --bootstrap-host-key "ssh-ed25519 <the host's key, read at its console>" \
   --bootstrap-key "ssh-ed25519 <the agent's public key>" --bootstrap-sudoers
-npx harpoc policy grant secret://host1-password --principal-type agent --principal-id agent1 --permissions use
+harpoc policy grant secret://host1-password --principal-type agent --principal-id agent1 --permissions use
 ```
 
 **What the agent sends and gets.** The agent sends the `ssh` action with `operation: "bootstrap"`, `host`, `user`, an optional `port`, `public_key` and an optional `sudoers` — no `command` and no `timeout_ms`: the budget is the vault's, 120 seconds for the call and 15 for the connection. Over MCP that is `use_secret`'s action `{"type":"ssh","operation":"bootstrap","host":"host1.example","user":"ubuntu","public_key":"ssh-ed25519 …","sudoers":true}`; from the CLI:
@@ -345,12 +374,12 @@ An agent that operates a host often has to deliver that host's credentials — a
 **What the key's administrator sets.** The delivering key is an SSH private key, stored as for the `ssh` context, whose public half is authorized for the entry's login account on the host; since it serves nothing but the render (**What it serves alone**, below), it is a key of its own, beside the everyday one. `secret render set <handle>` adds or replaces one entry of the key's injection policy field `render`, every part judged before the vault opens: `--entry` (a name of letters, digits, `_` and `-`), `--host` (a name of letters, digits, `.`, `_` and `-`, one whose last label is a number only as an IPv4 address in plain dotted form, and no loopback form — `localhost`, a name under `.localhost`, `127.0.0.0/8` or `0.0.0.0`: `Invalid host: the vault host's own loopback (localhost, 127.0.0.0/8, 0.0.0.0) is no render target`), `--user`, `--port` (default 22), `--path` (absolute, at most 4096 bytes, without a control or format character, a line or paragraph separator, an empty, `.` or `..` segment or a trailing `/`, its last segment at most 200 bytes and not of the form of the render's temporary name, below), `--host-key` (repeatable, 1 to 8 of the host's public keys as `<type> <base64>`, of the types the SSH bootstrap takes, read at its console — never with `ssh-keyscan` over the network, which records whatever key answers there) and `--template-file` (at most 16 384 bytes of UTF-8 text without a NUL). A slot of the template is `{{secret://name}}` or `{{secret://project/name}}` — two braces, a handle, two braces and nothing else between them; any other `{{` refuses the template, `}}` alone is text, nothing else is expanded and nothing is normalized, so the line ends and a byte order mark are the template's own. A template holds at most 16 slots, a repeated handle counted each time; a handle that repeats is judged, decrypted, charged and recorded once. `render set` prints the entry's digest on standard output — what each slot's administrator approves — and, run without `--url`, the key's id on standard error (`key: <id>`); where it replaces an entry with another digest it also prints `the entry's digest changed; approvals of the old digest no longer hold`. `secret render remove <handle> --entry <name>` removes an entry; a key holds at most 16, one per name. `ssh` must be on the key's command allowlist (`--command ssh`) and the entry's host under its host allowlist (`--host`); the entry alone names the host's keys — the connection config's known-hosts pin is not read for a render. Setting the field needs `admin`, as every policy field does; entries are refused beside approvals, beside the egress-proxy, agent-socket and network-isolation opt-ins and beside an SSH bootstrap block, and so is an entry whose host the host allowlist does not admit (`INVALID_INPUT`: `render entries cannot stand beside render approvals`, `render entries cannot stand beside proxy`, `render entries cannot stand beside ssh_agent_socket`, `render entries cannot stand beside network_isolation`, `render entries cannot stand beside ssh_bootstrap`, `a render entry's host is not in host_allowlist`, each with a failed `policy.grant` row). No slot's secret is looked up when an entry is stored. A policy write that gives the key its first entry ends its live stdio MCP child (`mcp.terminate`, reason `render_enabled`), and every `policy.grant` row records the entries with each host key as its SHA-256 fingerprint, the template as its slots and the entry's digest, and the approvals themselves. A template is no place for a secret: it is stored in the key's policy, which whoever holds `read` on the key reads (`secret render list --template`).
 
 ```bash
-npx harpoc secret set host1-deliver --from-file ./host1-deliver   # the delivering key; remove the private file afterwards
-npx harpoc secret allow secret://host1-deliver --command ssh --host host1.example
-npx harpoc secret render set secret://host1-deliver --entry app-env \
+harpoc secret set host1-deliver --from-file ./host1-deliver   # the delivering key; remove the private file afterwards
+harpoc secret allow secret://host1-deliver --command ssh --host host1.example
+harpoc secret render set secret://host1-deliver --entry app-env \
   --host host1.example --user deploy --path /home/deploy/app/.env \
   --host-key "ssh-ed25519 <the host's key, read at its console>" --template-file ./app-env.tmpl
-npx harpoc policy grant secret://host1-deliver --principal-type agent --principal-id agent1 --permissions use
+harpoc policy grant secret://host1-deliver --principal-type agent --principal-id agent1 --permissions use
 ```
 
 where `app-env.tmpl` holds slots and no value:
@@ -363,8 +392,8 @@ API_KEY={{secret://api-key}}
 **What each slot's administrator sets.** Each secret a template names approves the entry on its own policy: `secret render approve <slot handle> --key <key handle> --entry <name>` reads the key's policy — with a token, under `read` on the key — and only then resolves the key's id, so that a caller who holds none of `read`, `list` and `admin` on the key is answered `SECRET_NOT_FOUND`, as for a key that does not exist; it shows the entry on standard error — the key's id, the entry's name, host, port, user, path, host key fingerprints, slots and digest, then the template, with every control character but the line feed, every format character (Unicode's class Cf: the bidirectional marks, the zero-width and the tag characters among them), the line and paragraph separators, every space separator but the space (U+00A0 among them), every private-use and unassigned code point, every default-ignorable code point (a Hangul filler, a variation selector), U+2800 and a space that ends a field or a line written as an escape and a backslash doubled, and a path that holds a code point outside U+0020–U+007E shown a second time, `path (escaped):`, each such code point escaped, so that a letter of another script reads as its code point —, asks `Approve this render entry for <handle>?` (`--confirm` skips the question) and stores the approval, `{ key, entry, digest }`, in the slot's policy, which needs `admin` on the slot. With `--key` and `--digest <hex>` the key's policy is read all the same, the entry is not shown and the digest is approved as given; an administrator who holds nothing on the key approves with `--key-id <id> --digest <hex>`, which reads nothing of the key — the id and the digest are what the key's administrator gives (`render set` and `render list` show both without `--url`) —, and under `--url` that form alone is served. No entry is looked up when an approval is stored. An approval names the key by its id, not its name, so a key created again under the name is another key; and the digest — the SHA-256 over the entry's host, port, user, path, host keys and template — binds the entry as it stood, so a change of any of them voids the approval until the entry is approved again as it stands. `secret render revoke <slot handle> --key <key handle> --entry <name>` removes an approval; `--key` reads the key's policy first, as `approve` does, and `--key-id <id>` in its place reads nothing of the key and is the only form under `--url`. `secret render list <handle>` prints a secret's entries, each with its slots and digest, and its approvals, and without `--url`, for a secret with entries, the secret's id as `key_id`; `--template <name>` prints one entry's template byte for byte, unescaped, and `--key <key handle>`, without `--url`, marks `stale` each approval of that key whose entry is gone or whose digest has changed. `secret allow --clear` resets the whole policy, `render` included. A `use` grant on each slot's secret completes it:
 
 ```bash
-npx harpoc secret render approve secret://bot-token --key secret://host1-deliver --entry app-env
-npx harpoc policy grant secret://bot-token --principal-type agent --principal-id agent1 --permissions use
+harpoc secret render approve secret://bot-token --key secret://host1-deliver --entry app-env
+harpoc policy grant secret://bot-token --principal-type agent --principal-id agent1 --permissions use
 # and the same for secret://api-key
 ```
 
@@ -427,9 +456,9 @@ A secret can require a post-quantum key exchange: every connection the vault its
 **How it is set.** On a stored secret an administrator sets the injection policy's field `pq_key_exchange`: with `secret allow --pq-key-exchange` (`--no-pq-key-exchange` removes it), the REST PUT, the SDK's `setInjectionPolicy` or the checkbox in the Web UI's policy editor. A call that creates a secret and connects for it at once takes the requirement as an option of its own: `oauth connect --pq-key-exchange` — the field `pq_key_exchange` of an OAuth start over REST, the SDK and MCP's `start_oauth_flow` — and `cert issue --pq-key-exchange`. Such a call holds its own requests to the requirement and writes the field into the new secret's policy in the transaction that creates the secret, so that every later refresh, renewal, re-key and use finds it there:
 
 ```bash
-npx harpoc secret allow secret://MY_API_KEY --pq-key-exchange
-npx harpoc oauth connect github-token --provider github --client-id <CLIENT_ID> --pq-key-exchange
-npx harpoc cert issue web-cert --domains www.example.com --email ops@example.com --staging --pq-key-exchange
+harpoc secret allow secret://MY_API_KEY --pq-key-exchange
+harpoc oauth connect github-token --provider github --client-id <CLIENT_ID> --pq-key-exchange
+harpoc cert issue web-cert --domains www.example.com --email ops@example.com --staging --pq-key-exchange
 ```
 
 An OAuth start can set the field and never clear it. One that resumes a pending secret runs under the requirement where the stored policy holds it, asked or not; where the start asks it anew it is written there, which needs `rotate` on the secret, as the resume does, and not `admin`. The policy write that sets the field ends the secret's live MCP connection, over stdio or HTTP (`mcp.terminate`, reason `pq_key_exchange_enabled`), and the next use over HTTPS connects anew under it; a write that clears it ends none. A write made in another process than the one that holds the connection — `secret allow` beside a running daemon — does not reach it at once: there a stdio child, as a connection over HTTP, ends at the secret's next `mcp` use, unless a lock or the idle sweep ends it first. The field cannot stand beside `ssh_agent_socket`, since on the agent socket the consumer's own `ssh` picks the exchange: the write is refused `INVALID_INPUT` (`pq_key_exchange cannot stand beside ssh_agent_socket`) with one failed `policy.grant` row. A secret that leaves the agent socket for the requirement takes `--no-ssh-agent-socket --pq-key-exchange` in one command.
@@ -460,7 +489,7 @@ Where the vault cannot tell the target's refusal from another failed connection,
 **What the rows show.** Each `secret.use` row that a use writes once it has read a policy with the field carries `pq_key_exchange: true`, a refusal's and a failure's among them, and so do the `secret.check` rows of the egress proxy's check and the `oauth.refresh` rows; the `cert.issue` and `cert.renew` rows carry neither it nor the two names that follow, and that an issuance asked the requirement stands in its `policy.grant` row. Beside it, with the requirement and without it, `tls_version` (`TLSv1.3`) and `tls_group` (`X25519MLKEM768`, or `X25519` of a classical exchange) name what a connection negotiated, on the rows written after a TLS connection the vault holds itself: HTTP, WebSocket, MCP over HTTP, SMTP, IMAP, a brokered request and an OAuth refresh. A use whose connections differ in one of the two, a redirect to another server for example, or of which one had no TLS carries neither. A hybrid group in the rows a secret has today therefore shows that its target already agrees to one, before you require it:
 
 ```bash
-npx harpoc audit --event secret.use --detail
+harpoc audit --event secret.use --detail
 ```
 
 The `policy.grant` row of a write records the field. An issuance, and a renewal or a re-key by hand, that the CA's server refuses leaves no failed row of its own, as no failure at the CA does there; a renewal of the daemon leaves its failed `cert.renew` row.
@@ -484,7 +513,7 @@ The `policy.grant` row of a write records the field. An issuance, and a renewal 
 Serve the browser dashboard from the REST API:
 
 ```bash
-npx harpoc server start --rest --ui
+harpoc server start --rest --ui
 ```
 
 The server prints a one-time launch link to stderr — `http://127.0.0.1:3000/ui#token=…` — carrying an admin-scoped token in the URL **fragment** (it never appears in a request line or a server log). The SPA keeps the token in `sessionStorage` for the life of the tab and sends it as a Bearer header on every API call; a paste-token sign-in screen is the fallback for a fresh tab or an expired token (24 h cap), and a sealed vault takes the UI over with re-unlock instructions.
@@ -957,7 +986,7 @@ harpoc --vault-dir C:\ProgramData\harpoc\vault lock
 Start-ScheduledTask -TaskName Harpoc
 ```
 
-`icacls … /reset` gives the copy the entries it inherits from the vault directory — the vault account, SYSTEM and Administrators —, as the vault's own database has them. The old sealed key moves aside with the database because `unlock-key enroll --out` refuses a file that exists; it opens nothing on the restored vault. On a fresh host the layout recipe runs first and nothing is stopped or kept: the copy comes from wherever the pickup job keeps it, the lines that stop the daemon and move the old files aside are left out, and the unit — on Windows the task — is installed as above in place of the last line. The steps, the `lock` aside, are walked on Linux, macOS and Windows by a test with its own paths — the daemon stopped, the replaced database kept with its side files, the copy placed, the unlock by password, a new key, `audit verify`, the start —; the Linux lines as written run only on a real unit, and the Windows commands are composed from the recipes and have not been run.
+`icacls … /reset` gives the copy the entries it inherits from the vault directory — the vault account, SYSTEM and Administrators —, as the vault's own database has them. The old sealed key moves aside with the database because `unlock-key enroll --out` refuses a file that exists; it opens nothing on the restored vault. On a fresh host the layout recipe runs first and nothing is stopped or kept: the copy comes from wherever the pickup job keeps it, the lines that stop the daemon and move the old files aside are left out, and the unit — on Windows the task — is installed as above in place of the last line. The steps are walked on Linux, macOS and Windows by a test with its own paths — the daemon stopped, the replaced database kept with its side files, the copy placed, the unlock by password, a new key, `audit verify`, the `lock`, the start —; the Linux lines as written are run by a second test, on a real unit, and the Windows commands are composed from the recipes and have not been run.
 
 **What a copy is.** A copy is the vault as it was at its run: a restore brings back revoked tokens for at most 24 hours, revoked or deleted secrets, deactivated agents, removed grants, older policies and the lockout count of that moment. A secret an SSH bootstrap ended comes back with its block and its grant, and a copy taken while a bootstrap ran carries its mark, so that restored secret is ended by the next bootstrap its block admits: after a restore, end every secret that carries a bootstrap block, or change the password on its host ([SSH Bootstrap](#ssh-bootstrap)). A copy brings back every SFTP render entry and approval as it holds them, an approval revoked after the copy among them: after a restore, read each slot's approvals again (`secret render list`) ([SFTP Render](#sftp-render)). No copy holds an unlock-key slot, so the password must exist offline: the old machine's sealed key opens no copy. A copy holds in clear what the database holds in clear — agents, token claims, policy principals, the audit table's plain columns, certificate PEMs, OAuth endpoints, `secrets.project` — and is material for guessing the password offline, which is why its directory is closed. Consumers keep their trust: the Harpoc CA, and a classical one beside it, travel in the database, and after a restore `harpoc proxy ca export`, with `--classical` for the second, prints the same root. The copies sit on the daemon's volume, and a full volume stops the audit log and with it the vault, fail-closed.
 

@@ -20,6 +20,7 @@ import type { AuditLogger } from "../audit/audit-logger.js";
 import { localStepWords } from "./__fixtures__/git-local-steps.js";
 import {
   FORCED,
+  GIT_DEADLINE_MS,
   GIT_DIR_ARG_INDEX,
   gitDirArg,
   gitSubcommand,
@@ -127,6 +128,8 @@ function initRepo(): string {
   const wd = mkdtempSync(join(tmpdir(), "harpoc-git-wd-"));
   execFileSync(GIT as string, ["init", "-q", wd], {
     env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: NULL_GIT_CONFIG },
+    timeout: GIT_DEADLINE_MS,
+    killSignal: "SIGKILL",
   });
   return wd;
 }
@@ -792,9 +795,13 @@ describeGit("GitInjector HTTPS credential handling (git resolvable)", () => {
         GIT_COMMITTER_NAME: "t",
         GIT_COMMITTER_EMAIL: "t@example.com",
       },
+      timeout: GIT_DEADLINE_MS,
+      killSignal: "SIGKILL",
     });
     const tip = execFileSync(GIT as string, ["-C", wd, "rev-parse", "HEAD"], {
       encoding: "utf8",
+      timeout: GIT_DEADLINE_MS,
+      killSignal: "SIGKILL",
     }).trim();
     let relay = "";
     let seen: { config: string; alternates: string; packedRefs: string; head: string } | null =
@@ -1214,7 +1221,13 @@ describeGit("GitInjector HTTPS target control beyond the URL string", () => {
   /** Run the vault-authored askpass helper the way its launcher does. */
   function askpass(env: Record<string, string>, prompt: string): { out: string; status: number } {
     const helper = join(dirname(env.GIT_ASKPASS as string), "askpass.mjs");
-    const r = spawnSync(process.execPath, [helper, prompt], { env, encoding: "utf8" });
+    const r = spawnSync(process.execPath, [helper, prompt], {
+      env,
+      encoding: "utf8",
+      timeout: 30_000,
+      killSignal: "SIGKILL",
+    });
+    if (r.error !== undefined) throw r.error;
     return { out: r.stdout ?? "", status: r.status ?? -1 };
   }
 
@@ -1294,6 +1307,7 @@ describeGit("GitInjector HTTPS target control beyond the URL string", () => {
       { database: { tls_mode: "require" } },
     );
     const calls = spawnMock.mock.calls as SpawnCall[];
+    expect(calls.length).toBeGreaterThan(1);
     expect(calls.every(([, a]) => !a.join(" ").includes("sslCAInfo"))).toBe(true);
     for (const [, args] of calls.slice(0, 2)) {
       expect(args[GIT_DIR_ARG_INDEX]).toMatch(/^--git-dir=/);
@@ -1795,6 +1809,7 @@ describeGitSsh("GitInjector SSH transport hardening (git + ssh resolvable)", () 
     // The private key reaches ssh only through the ephemeral agent socket.
     for (const [, args, opts] of calls) {
       expect(args.every((a) => !a.includes(PEM_ARMOR))).toBe(true);
+      expect(Object.values(opts.env).length).toBeGreaterThan(0);
       expect(Object.values(opts.env).every((v) => !v.includes(PEM_ARMOR))).toBe(true);
     }
   });
@@ -2041,6 +2056,8 @@ describeGitSsh("GitInjector SSH transport hardening (git + ssh resolvable)", () 
         const sshCommand = opts.env.GIT_SSH_COMMAND ?? "";
         const out = execFileSync(sh, ["-c", `printf '%s\n' ${sshCommand}`], {
           encoding: "utf8",
+          timeout: 30_000,
+          killSignal: "SIGKILL",
         });
         const words = out.split("\n").filter((l) => l.length > 0);
         const spacedFwd = spaced.replace(/\\/g, "/");

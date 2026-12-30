@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { SYNC_CHILD_TIMEOUT_MS } from "./child.js";
 import { preferNativeSsh, resolveBash, resolveGit, resolveSsh } from "./fixtures.js";
 
 describe("binary resolution for the git/ssh contexts", () => {
@@ -34,6 +35,8 @@ describe("binary resolution for the git/ssh contexts", () => {
       ["-c", `test -f "$1" && echo openable`, "--", probe.replace(/\\/g, "/")],
       {
         encoding: "utf8",
+        timeout: SYNC_CHILD_TIMEOUT_MS,
+        killSignal: "SIGKILL",
       },
     );
     expect(out.trim()).toBe("openable");

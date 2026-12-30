@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { isAlive, untilGone, untilWritten } from "./__fixtures__/spawn-children.js";
+import { isAlive, leashedHold, untilGone, untilWritten } from "./__fixtures__/spawn-children.js";
 import { spawnCaptured } from "./spawn-captured.js";
 
 /**
@@ -20,19 +20,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "harpoc-spawn-lifecycle-"));
 });
 
-/** The grandchild's pid when a case has read it and not yet seen it gone. */
-let survivor: number | undefined;
-
 afterEach(() => {
-  // A grandchild a case has read never outlives the test.
-  if (survivor !== undefined) {
-    try {
-      process.kill(survivor, "SIGKILL");
-    } catch {
-      // Already gone.
-    }
-    survivor = undefined;
-  }
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
@@ -49,10 +37,9 @@ function grandchildScript(opts: {
   parentWaits: boolean;
   escape?: boolean;
 }): string {
-  const inner = `setTimeout(() => {}, ${String(opts.holdMs)})`;
   return `
     const { spawn } = require("node:child_process");
-    const gc = spawn(process.execPath, ["-e", ${JSON.stringify(inner)}], {
+    const gc = spawn(process.execPath, ["-e", ${JSON.stringify(leashedHold(dir, opts.holdMs))}], {
       stdio: "inherit",
       windowsHide: true,
       detached: ${opts.escape ? "true" : "false"},
@@ -60,7 +47,7 @@ function grandchildScript(opts: {
     ${opts.escape ? "gc.unref();" : ""}
     ${opts.pidPath ? `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(`${opts.pidPath}.tmp`)}, String(gc.pid)); fs.renameSync(${JSON.stringify(`${opts.pidPath}.tmp`)}, ${JSON.stringify(opts.pidPath)});` : ""}
     console.log("child-done");
-    ${opts.parentWaits ? "setTimeout(() => {}, 60000);" : ""}
+    ${opts.parentWaits ? leashedHold(dir, 60_000) : ""}
   `;
 }
 
@@ -87,14 +74,13 @@ describe("spawnCaptured lifecycle", () => {
       { env: {}, timeoutMs: 20_000 },
     );
     const pid = Number(readFileSync(pidFile, "utf8"));
-    survivor = Number.isInteger(pid) && pid > 0 ? pid : undefined;
 
     // The child exits immediately; only the grandchild's inherited pipe is
     // still open. Settlement must follow the child's exit, not the pipe.
     expect(result.exit_code).toBe(0);
     expect(result.stdout).toContain("child-done");
     expect(result.timed_out).toBe(false);
-    expect(survivor).toBeDefined();
+    expect(pid).toBeGreaterThan(0);
     expect(isAlive(pid)).toBe(true);
   }, 25_000);
 
@@ -127,11 +113,9 @@ describe("spawnCaptured lifecycle", () => {
 
       // Written by the child the moment it spawned the grandchild, well before
       // the 5 s kill: a missing file is a child that never got that far — a
-      // different failure from a survivor. Read and recorded before any
-      // assertion, so a red below never leaves the grandchild to nobody.
+      // different failure from a survivor.
       pid = Number(readFileSync(pidFile, "utf8"));
-      survivor = Number.isInteger(pid) && pid > 0 ? pid : undefined;
-      expect(survivor).toBeDefined();
+      expect(pid).toBeGreaterThan(0);
 
       await vi.advanceTimersByTimeAsync(5_000);
       await vi.advanceTimersByTimeAsync(2_000); // KILL_SETTLE_MS (spawn-captured.ts): the backstop must fire, so a surviving descendant reds at untilGone
@@ -145,7 +129,6 @@ describe("spawnCaptured lifecycle", () => {
     }
 
     await expect(untilGone(pid)).resolves.toBe(true);
-    survivor = undefined;
     // Budget: a 10 s warm-up bound + a 10 s marker bound + the real kill + a 10 s poll;
     // the product's own bounds are faked here.
   }, 60_000);

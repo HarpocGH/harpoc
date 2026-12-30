@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
@@ -20,6 +20,7 @@ import { startGitSmartHttp } from "./__fixtures__/git-smart-http.js";
 import type { Listener } from "./__fixtures__/git-smart-http.js";
 import {
   copyOf,
+  GIT_DEADLINE_MS,
   url as listenerUrl,
   quiet,
   oid as revParse,
@@ -29,7 +30,14 @@ import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
 import { GitInjector } from "./git-injector.js";
-import { expectAbsent, expectVaultError, gitEnv as gitTestEnv } from "@harpoc/test-utils";
+import {
+  expectAbsent,
+  expectVaultError,
+  gitEnv as gitTestEnv,
+  listTree,
+  treeChanges,
+} from "@harpoc/test-utils";
+import type { TreeListing } from "@harpoc/test-utils";
 
 /**
  * M6: a fetch runs its one credential-bearing step into a vault-written
@@ -59,7 +67,8 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
   const injector = new GitInjector(null);
   let root: string;
   let srv: string;
-  let template: { seed: string; still: string; wd: string; remotes: ReturnType<typeof remoteAt>[] };
+  let template: { seed: string; still: string; wd: string };
+  let shared: { dir: string; built: TreeListing }[] = [];
   let run: string;
   let vaultTemp: string;
   let wd: string;
@@ -129,12 +138,6 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
       .filter(Boolean);
   const refsOf = (...patterns: string[]) => refsIn(wd, ...patterns);
   const oid = (dir: string, rev: string) => revParse(git, dir, rev);
-  const remoteAt = (dir: string) => ({
-    dir,
-    refs: refsIn(dir),
-    head: readFileSync(join(dir, "HEAD"), "latin1"),
-    config: readFileSync(join(dir, "config"), "latin1"),
-  });
 
   /** The remote moves: main gains a commit tagged v3, `new` appears, `other` is deleted, `side` is rewritten. */
   function moveRemote(templateGit: ReturnType<typeof gitIn>, seed: string, bare: string): void {
@@ -257,9 +260,9 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
     templateGit(tree, "tag", "localtag", "main~1");
     const moved = copyOf(still, join(srv, "repo.git"));
     moveRemote(templateGit, copyOf(seed, join(dir, "moved-seed")), moved);
-    const served = remoteAt(moved);
-    assertMoved(served.refs, refsIn(tree, "refs/remotes/origin/"));
-    template = { seed, still, wd: tree, remotes: [remoteAt(still), served] };
+    assertMoved(refsIn(moved), refsIn(tree, "refs/remotes/origin/"));
+    template = { seed, still, wd: tree };
+    shared = [dir, moved].map((at) => ({ dir: at, built: listTree(at) }));
   }, 120_000);
 
   beforeEach(() => {
@@ -281,11 +284,10 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
   afterAll(async () => {
     try {
       if (server !== undefined) await server.close();
-      for (const was of template?.remotes ?? [])
-        expect(
-          remoteAt(was.dir),
-          "a row wrote to a shared remote: it takes its own, by ownRemote",
-        ).toEqual(was);
+      expect(
+        shared.flatMap(({ dir, built }) => treeChanges(dir, built)),
+        "a row wrote to the template or the served remote: it takes a copy of its own, a remote's by ownRemote",
+      ).toEqual([]);
     } finally {
       if (root !== undefined)
         rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -358,7 +360,24 @@ describeGit("Git fetch through the relay — real git over smart HTTP (M6)", () 
   it("without the +, a rewritten branch is refused by the local step as git's own fetch refuses it", async () => {
     const before = oid(wd, "refs/remotes/origin/side");
     const result = await fetchThroughInjector({ refspecs: ["refs/heads/side"] });
-    expect(result.exit_code).not.toBe(0);
+    expect(result.exit_code, result.stderr).toBe(1);
+    expect(result.stderr).toContain("[rejected]");
+    expect(oid(wd, "refs/remotes/origin/side")).toBe(before);
+    const own = spawnSync(
+      GIT as string,
+      ["fetch", join(srv, "repo.git"), "refs/heads/side:refs/remotes/origin/side"],
+      // git translates `[rejected]`, and the vault hands its step no locale.
+      {
+        cwd: wd,
+        env: { ...gitEnv, LC_ALL: "C" },
+        encoding: "utf8",
+        timeout: GIT_DEADLINE_MS,
+        killSignal: "SIGKILL",
+      },
+    );
+    if (own.error !== undefined) throw own.error;
+    expect(own.status, own.stderr).toBe(1);
+    expect(own.stderr).toContain("[rejected]");
     expect(oid(wd, "refs/remotes/origin/side")).toBe(before);
   });
 

@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionConfig, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
-import { calls, gitSubcommand, OK_STEP } from "./__fixtures__/git-suite.js";
+import { calls, GIT_DEADLINE_MS, gitSubcommand, OK_STEP } from "./__fixtures__/git-suite.js";
 import { preferNativeSsh, resolveNativeSshClient } from "./__fixtures__/native-ssh-client.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { GitInjector, fetchRefspecPlan, parseFetchRefspec } from "./git-injector.js";
@@ -163,8 +163,16 @@ describeGit("fetch and ls-remote step plans (M6)", () => {
     scratch = mkdtempSync(join(tmpdir(), "harpoc-fetch-plan-"));
     wd = join(scratch, "wd");
     const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: NULL_GIT_CONFIG };
-    execFileSync(GIT as string, ["init", "-q", wd], { env });
-    execFileSync(GIT as string, ["-C", wd, "remote", "add", "origin", REPO], { env });
+    execFileSync(GIT as string, ["init", "-q", wd], {
+      env,
+      timeout: GIT_DEADLINE_MS,
+      killSignal: "SIGKILL",
+    });
+    execFileSync(GIT as string, ["-C", wd, "remote", "add", "origin", REPO], {
+      env,
+      timeout: GIT_DEADLINE_MS,
+      killSignal: "SIGKILL",
+    });
     spawnMock.mockReset();
     spawnMock.mockImplementation((cmd, args, opts) =>
       MOCKED.includes(gitSubcommand(args) ?? "")
@@ -462,6 +470,8 @@ describeGit("fetch and ls-remote step plans (M6)", () => {
       ["-C", wd, "config", "--rename-section", "remote.origin", "remote.a*b"],
       {
         env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: NULL_GIT_CONFIG },
+        timeout: GIT_DEADLINE_MS,
+        killSignal: "SIGKILL",
       },
     );
     const err = await expectVaultError(
@@ -619,8 +629,16 @@ describeGitSsh("the fetch step plan over SSH", () => {
     scratch = mkdtempSync(join(tmpdir(), "harpoc-fetch-plan-ssh-"));
     wd = join(scratch, "wd");
     const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: NULL_GIT_CONFIG };
-    execFileSync(GIT as string, ["init", "-q", wd], { env });
-    execFileSync(GIT as string, ["-C", wd, "remote", "add", "origin", SSH_REPO], { env });
+    execFileSync(GIT as string, ["init", "-q", wd], {
+      env,
+      timeout: GIT_DEADLINE_MS,
+      killSignal: "SIGKILL",
+    });
+    execFileSync(GIT as string, ["-C", wd, "remote", "add", "origin", SSH_REPO], {
+      env,
+      timeout: GIT_DEADLINE_MS,
+      killSignal: "SIGKILL",
+    });
     spawnMock.mockReset();
     spawnMock.mockImplementation((cmd, args, opts) =>
       MOCKED.includes(gitSubcommand(args) ?? "")

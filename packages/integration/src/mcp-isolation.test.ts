@@ -4,7 +4,7 @@ import { requireFsIsolation, requireNetworkIsolation } from "@harpoc/core";
 import { createTestVault, destroyTestVault } from "./helpers/engine-factory.js";
 import type { TestVault } from "./helpers/engine-factory.js";
 import { assertTierAvailable } from "./helpers/platform-tiers.js";
-import { expectAbsent } from "@harpoc/test-utils";
+import { expectAbsent, untilGone } from "@harpoc/test-utils";
 
 /**
  * Stdio MCP downstreams under an isolation policy (thesis §4.5.3 layer 4):
@@ -87,22 +87,6 @@ function textOf(result: unknown): string {
   return content.map((c) => c.text ?? "").join("");
 }
 
-async function pollDead(pid: number): Promise<void> {
-  await expect
-    .poll(
-      () => {
-        try {
-          process.kill(pid, 0);
-          return "alive";
-        } catch {
-          return "dead";
-        }
-      },
-      { timeout: 10_000 },
-    )
-    .toBe("dead");
-}
-
 const posix = process.platform === "linux" || process.platform === "darwin";
 
 describe.skipIf(!posix)("stdio MCP downstream under network_isolation — real kernel", () => {
@@ -161,8 +145,8 @@ describe.skipIf(!posix)("stdio MCP downstream under network_isolation — real k
 
     await vault.engine.lock();
 
-    await pollDead(wrapperPid);
-    await pollDead(payloadPid);
+    await expect(untilGone(wrapperPid)).resolves.toBe(true);
+    await expect(untilGone(payloadPid)).resolves.toBe(true);
     await vault.engine.unlock(PASSWORD);
     const terminates = vault.engine.queryAudit({ eventType: AuditEventType.MCP_TERMINATE });
     expect(terminates).toHaveLength(1);

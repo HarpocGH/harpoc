@@ -3,6 +3,7 @@ import { request } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isAlive } from "@harpoc/test-utils";
 import { GIT_SMART_HTTPS_CA_PEM, startGitSmartHttps } from "./git-smart-http.js";
 import type { GitSmartHttps } from "./git-smart-http.js";
 
@@ -63,15 +64,6 @@ function get(port: number, deadlineMs: number): Promise<number | undefined> {
   });
 }
 
-function isGone(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return false;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ESRCH";
-  }
-}
-
 beforeEach(() => {
   scratch = mkdtempSync(join(tmpdir(), "harpoc-git-cgi-"));
   pidFile = join(scratch, "cgi.pid");
@@ -116,7 +108,7 @@ describe("git-smart-http TLS fixture CGI child", () => {
     const pid = Number.parseInt(readFileSync(pidFile, "utf8"), 10);
     await server.close();
     server = undefined;
-    expect(isGone(pid)).toBe(true);
+    expect(isAlive(pid)).toBe(false);
     expect(existsSync(endedFile)).toBe(false);
     await pending;
   });
@@ -138,7 +130,7 @@ describe("git-smart-http TLS fixture CGI child", () => {
       const pid = Number.parseInt(readFileSync(pidFile, "utf8"), 10);
       await server.close();
       server = undefined;
-      expect(isGone(pid)).toBe(true);
+      expect(isAlive(pid)).toBe(false);
       expect(existsSync(termFile)).toBe(true);
       expect(existsSync(endedFile)).toBe(false);
       await pending;

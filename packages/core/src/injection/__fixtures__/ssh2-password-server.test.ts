@@ -10,6 +10,7 @@ import type {
 } from "ssh2";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectAbsent } from "@harpoc/test-utils";
+import { isAlive } from "./spawn-children.js";
 import {
   type PasswordServer,
   type PasswordServerAuth,
@@ -151,15 +152,6 @@ function refusedRequest(
   return new Promise((resolve) => open((err) => resolve(err !== undefined)));
 }
 
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 describe("the ssh2 password server against ssh2's own client", () => {
   it("the password is accepted and the command's input reaches the process", async () => {
     const password = drawPassword();
@@ -274,10 +266,10 @@ describe("the ssh2 password server against ssh2's own client", () => {
         });
       });
     });
-    expect(alive(pid)).toBe(true);
+    expect(isAlive(pid)).toBe(true);
     servers.splice(servers.indexOf(server), 1);
     await server.close();
-    expect(alive(pid)).toBe(false);
+    expect(isAlive(pid)).toBe(false);
   }, 10_000);
 
   it("a child that never exits is killed at the child deadline: the channel closes with status 255, the child gone", async () => {
@@ -297,6 +289,6 @@ describe("the ssh2 password server against ssh2's own client", () => {
     const child = spawnMock.mock.results[0]?.value as ChildProcess;
     expect(ran.code).toBe(255);
     expect(child.signalCode).toBe("SIGKILL");
-    expect(alive(child.pid as number)).toBe(false);
+    expect(isAlive(child.pid as number)).toBe(false);
   }, 10_000);
 });

@@ -466,9 +466,9 @@ describe.skipIf(SSH === null)(
       const r = await runSsh("ecdsa256_openssh", (socket as AgentSocketServer).socketPath);
 
       expect(r.exit, r.stderr).toBe(0);
-      expect(
-        events.filter((e) => e.method === "publickey").every((e) => e.key === "deploy-ec"),
-      ).toBe(true);
+      const offers = events.filter((e) => e.method === "publickey");
+      expect(offers.length).toBeGreaterThan(0);
+      expect(offers.every((e) => e.key === "deploy-ec")).toBe(true);
       expect(events.some((e) => e.key === "deploy-ec" && e.signed && e.verified)).toBe(true);
       const rows = rowsSince(seen);
       expect(rows.map((row) => row.secret_id)).toEqual([ids["deploy-ec"]]);

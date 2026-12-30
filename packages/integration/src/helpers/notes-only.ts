@@ -1,10 +1,10 @@
-import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect } from "vitest";
-import { getPkgRoot, gitEnv } from "@harpoc/test-utils";
+import { getPkgRoot, gitEnv, listTree, treeChanges } from "@harpoc/test-utils";
+import type { TreeListing } from "@harpoc/test-utils";
 import { runGit } from "./git-run.js";
 import { startPlainServer } from "./plain-server.js";
 import type { PlainRequest } from "./plain-server.js";
@@ -49,6 +49,8 @@ interface NotesOnlySuite {
   notes(tree: string): Promise<void>;
   /** The file's one push of `notes`, for a row that only reads it: any other takes `pushOf`. */
   notesPush(): Pushed;
+  /** What `decide` takes for node to run `source` in the script's process, ahead of the script. */
+  preload(source: string): NodeJS.ProcessEnv;
   decide(
     event: { name?: string; before: string; after: string },
     api: Answer,
@@ -69,25 +71,37 @@ export const greenRun = (sha: string): Record<string, unknown> => ({
   status: "completed",
   conclusion: "success",
 });
-export const runsOf = (...runs: unknown[]): Answer => json(200, { workflow_runs: runs });
+const job = (name: string, conclusion: string): Record<string, unknown> => ({
+  name,
+  status: "completed",
+  conclusion,
+});
+const JOBS_OF_ANY_PUSH = [
+  job("scope (a push of release notes alone runs no suite)", "success"),
+  job("static (24)", "success"),
+  job("static (26)", "success"),
+];
+export const SUITE_LEG = job("build-and-test (ubuntu-latest, 24)", "success");
+export const JOBS_BUT_THE_SUITES = [...JOBS_OF_ANY_PUSH, job("below-floor (22.14.0)", "success")];
+const JOBS_WITH_THE_SUITES = [
+  ...JOBS_BUT_THE_SUITES,
+  SUITE_LEG,
+  job("build-and-test (windows-latest, 26)", "success"),
+];
+/** GitHub lists a skipped matrix job once, under its name as the workflow writes it (read at run 52503378301). */
+export const JOBS_WITH_THE_SUITES_SKIPPED = [
+  ...JOBS_OF_ANY_PUSH,
+  job("below-floor", "skipped"),
+  job("build-and-test (${{ matrix.os }}, ${{ matrix.node-version }})", "skipped"),
+];
+export const answers =
+  (runs: Answer, jobs: Answer): Answer =>
+  (url, res) =>
+    (/\/actions\/runs\/\d+\/jobs\?/.test(url) ? jobs : runs)(url, res);
+export const jobsOf = (...jobs: unknown[]): Answer => json(200, { total_count: jobs.length, jobs });
+export const runsOf = (...runs: unknown[]): Answer =>
+  answers(json(200, { workflow_runs: runs }), jobsOf(...JOBS_WITH_THE_SUITES));
 export const green = (sha: string): Answer => runsOf(greenRun(sha));
-
-/**
- * The files under `.git` count too: a config key, a replace ref or a moved `HEAD` that one row left
- * behind would be part of what the following rows start from, although each of those rows says it
- * starts from the push as built.
- */
-function contentsOf(tree: string): Map<string, string> {
-  return new Map(
-    readdirSync(tree, { recursive: true, withFileTypes: true })
-      .filter((entry) => entry.isFile())
-      .map((entry) => join(entry.parentPath, entry.name))
-      .map((path) => [
-        relative(tree, path).replaceAll("\\", "/"),
-        createHash("sha256").update(readFileSync(path)).digest("hex"),
-      ]),
-  );
-}
 
 /**
  * Registers the four hooks of the `describe` it is called in, the shared push's and the rows'.
@@ -99,7 +113,12 @@ export function notesOnlySuite(): NotesOnlySuite {
   const row = {} as Row;
   let sharedDir: string;
   let shared: Pushed;
-  let built: Map<string, string> | undefined;
+  /**
+   * What stands under `.git` counts too: a config key, a replace ref or a moved `HEAD` that one row
+   * left behind would be part of what the following rows start from, although each of those rows says
+   * it starts from the push as built.
+   */
+  let built: TreeListing | undefined;
 
   function start(gitConfig: string): void {
     row.dir = mkdtempSync(join(tmpdir(), "harpoc-notes-"));
@@ -124,18 +143,16 @@ export function notesOnlySuite(): NotesOnlySuite {
       "uploadpack.allowReachableSHA1InWant",
       "true",
     );
-    built = contentsOf(shared.tree);
+    built = listTree(shared.tree);
   }, NOTES_PUSH_TIMEOUT_MS);
 
   afterAll(() => {
     try {
       if (built === undefined) return;
-      const was = built;
-      const is = contentsOf(shared.tree);
-      const changed = [...new Set([...was.keys(), ...is.keys()])].filter(
-        (path) => was.get(path) !== is.get(path),
-      );
-      expect(changed, "a row wrote to the shared push: it takes its own, by pushOf").toEqual([]);
+      expect(
+        treeChanges(shared.tree, built),
+        "a row wrote to the shared push: it takes its own, by pushOf",
+      ).toEqual([]);
     } finally {
       rmSync(sharedDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
@@ -196,6 +213,12 @@ export function notesOnlySuite(): NotesOnlySuite {
     return { ...shared };
   }
 
+  function preload(source: string): NodeJS.ProcessEnv {
+    const path = join(row.dir, "preload.cjs");
+    writeFileSync(path, source);
+    return { NODE_OPTIONS: `--require="${path.replaceAll("\\", "/")}"` };
+  }
+
   async function decide(
     event: { name?: string; before: string; after: string },
     api: Answer,
@@ -215,6 +238,7 @@ export function notesOnlySuite(): NotesOnlySuite {
           ...row.env,
           GITHUB_EVENT_NAME: event.name ?? "push",
           GITHUB_EVENT_PATH: eventPath,
+          GITHUB_RUN_ATTEMPT: "1",
           GITHUB_REPOSITORY: REPOSITORY,
           GITHUB_API_URL: `http://127.0.0.1:${String(server.port)}`,
           GITHUB_TOKEN: NOTES_ONLY_TOKEN,
@@ -229,5 +253,5 @@ export function notesOnlySuite(): NotesOnlySuite {
     }
   }
 
-  return { row, write, stage, commit, pushOf, notes, notesPush, decide };
+  return { row, write, stage, commit, pushOf, notes, notesPush, preload, decide };
 }

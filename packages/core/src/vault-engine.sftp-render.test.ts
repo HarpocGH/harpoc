@@ -958,6 +958,7 @@ describe("useSecret — a render's decrypts (step 5)", () => {
     expect(err.message).toBe("Secret revoked");
     expect(calls).toHaveLength(0);
     expect(seen.handles).toStrictEqual([KEY]);
+    expect(seen.retained).toHaveLength(1);
     expect(seen.retained.every(allZero)).toBe(true);
     expectFailedRows({ error: ErrorCode.SECRET_REVOKED });
   });
@@ -985,6 +986,7 @@ describe("useSecret — a render's decrypts (step 5)", () => {
       expect(err.message).toBe(TEXT.slotRefused);
       expect(calls).toHaveLength(0);
       expect(seen.handles).toStrictEqual([KEY, BOT, API]);
+      expect(seen.retained).toHaveLength(3);
       expect(seen.retained.every(allZero)).toBe(true);
       expectFailedRows(
         { error: ErrorCode.RENDER_SLOT_REFUSED },
@@ -1104,6 +1106,7 @@ describe("useSecret — a render's values (step 5)", () => {
       expect(err.message).toBe(TEXT.valueUnsupported);
       expect(calls).toHaveLength(0);
       expect(seen.handles).toStrictEqual([KEY, BOT, API, DB]);
+      expect(seen.retained).toHaveLength(4);
       expect(seen.retained.every(allZero)).toBe(true);
       expectFailedRows(
         { error: ErrorCode.RENDER_VALUE_UNSUPPORTED },

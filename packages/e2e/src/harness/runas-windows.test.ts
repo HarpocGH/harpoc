@@ -1,16 +1,22 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { userInfo } from "node:os";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { inventoryArgv } from "../assert/process-inventory-windows.js";
+import { stopChild } from "./child.js";
+import type { ChildRun } from "./child.js";
 import {
   ERROR_LOGON_FAILURE,
   LAUNCH_FAILED_EXIT,
   LOGON_COMMAND_LINE_LIMIT,
   assertLauncherCommandLine,
   childEnvironment,
+  endLeftovers,
   launchFailure,
   launcherCommandLineLength,
   launcherSpec,
+  leftoversArgv,
   runAsWindows,
   runLauncher,
   splitLauncherStderr,
@@ -35,7 +41,7 @@ import {
   sshArgsWindows,
 } from "./two-identity-windows.js";
 import { TOKEN_FILE_REQUEST, WRITE_STDIN_TO_FILE } from "./two-identity.js";
-import { expectAbsent } from "@harpoc/test-utils";
+import { expectAbsent, isAlive } from "@harpoc/test-utils";
 
 const NODE = process.execPath;
 const LAUNCHER_PASSWORD = "pw-fixture-7f3a";
@@ -44,6 +50,8 @@ const PRINT_ARGV_AND_ENV =
   "process.stdout.write(JSON.stringify({ argv: process.argv.slice(1), env: Object.keys(process.env) }))";
 /** An account no host has: a refused logon counts toward no real account's lockout. */
 const NO_ACCOUNT = { user: "harpoc-b7-no-such-account", password: "unit-fixture-pw-3" };
+/** Far above the last id Windows can hand out, and the largest `int`: .NET's `GetProcessById` takes no larger one. */
+const NO_PROCESS_ID = 2_147_483_647;
 const LIMIT_REFUSAL =
   /^runAsWindows: the command line is \d+ characters, over the 1024 CreateProcessWithLogonW takes$/;
 
@@ -203,7 +211,8 @@ describe("the command line CreateProcessWithLogonW takes (lpCommandLine: at most
         onRunner(nodeOneLiner(script, `${RUNNER_ROOT}\\deploy-key.pem`)),
       ]),
       ["the agent's driver by its file", onRunner(agentDriverArgv(`${RUNNER_PUBLIC}\\driver.cjs`))],
-      ["the teardown's process inventory", inventoryArgv("C:\\Windows")],
+      ["the process inventory", inventoryArgv("C:\\Windows")],
+      ["the teardown's leftovers step", leftoversArgv("C:\\Windows")],
       ["stopAs's taskkill", [systemPaths("C:\\Windows").taskkill, "/pid", "123456", "/t", "/f"]],
       [
         "the pipe row's ssh",
@@ -360,6 +369,45 @@ describe("the launcher's stderr", () => {
   });
 });
 
+describe("endLeftovers (the account's run stubbed)", () => {
+  it("hands what it asks for on standard input alone, under a command line that is the same for every ask", async () => {
+    const seen: Array<{ argv: string[]; stdin: string }> = [];
+    const run = async (argv: string[], opts: { stdin: string }): Promise<ChildRun> => {
+      seen.push({ argv, stdin: opts.stdin });
+      return { code: 0, stdout: "[]", stderr: "" };
+    };
+    const asks = [{ marks: ["C:\\it's $(a) root"] }, { listed: [{ pid: 4242, started: 1234567 }] }];
+    for (const ask of asks) expect(await endLeftovers(run, ask, "C:\\Windows")).toEqual([]);
+    expect(seen).toEqual(
+      asks.map((ask) => ({ argv: leftoversArgv("C:\\Windows"), stdin: JSON.stringify(ask) })),
+    );
+  });
+
+  it("refuses a step that did not run to its end, naming its exit code and what it printed to stderr", async () => {
+    await expect(
+      endLeftovers(
+        async () => ({ code: 1, stdout: "[]", stderr: "Get-CimInstance : Access denied\r\n" }),
+        { marks: ["m"] },
+        "C:\\Windows",
+      ),
+    ).rejects.toThrow(
+      /^endLeftovers: the step exited 1; stderr:\nGet-CimInstance : Access denied$/,
+    );
+  });
+
+  it.each<[string, string[]]>([
+    ["no mark", []],
+    ["an empty mark", [""]],
+    ["a mark of white space, which every command line with an argument holds", ["m", " \t"]],
+  ])("refuses an ask with %s, before anything runs", async (_case, marks) => {
+    const run = vi.fn(async (): Promise<ChildRun> => ({ code: 0, stdout: "[]", stderr: "" }));
+    await expect(endLeftovers(run, { marks }, "C:\\Windows")).rejects.toThrow(
+      /^endLeftovers: no mark, or a blank one$/,
+    );
+    expect(run).toHaveBeenCalledTimes(0);
+  });
+});
+
 /**
  * Windows only: the launcher is Windows PowerShell 5.1 and `ProcessStartInfo`'s
  * `UserName`; Linux has no `powershell.exe`. The cases run the launcher with no
@@ -426,4 +474,72 @@ describe.skipIf(process.platform !== "win32")("the launcher on Windows", () => {
     );
     expect(launchFailure(await runLauncher(over, { label: "1025 characters" }))).toBe(-2147024809);
   }, 60_000);
+
+  const asThisAccount = (
+    [file = "", ...args]: string[],
+    opts: { stdin: string },
+  ): Promise<ChildRun> =>
+    runLauncher(spec(args, { file, stdin: opts.stdin }), { label: "the leftovers step" });
+
+  /** The row holds it as its child, so its id is no other process's while it stands. */
+  const standing = (mark: string): { pid: number; ended: Promise<unknown> } => {
+    const child = spawn(NODE, ["-e", "setTimeout(() => {}, 300_000)", mark], {
+      shell: false,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    onTestFinished(() => stopChild(child, "a standing process"));
+    return { pid: child.pid as number, ended: once(child, "exit") };
+  };
+
+  it("ends each process whose command line holds one of the marks, by the script's own listing, and no other", async () => {
+    const marks = [randomUUID(), randomUUID()];
+    const marked = marks.map(standing);
+    const other = standing(randomUUID());
+    const answers = await endLeftovers(asThisAccount, { marks });
+    const told = new Map(answers.map((answer) => [answer.pid, answer.ended]));
+    expect(answers).toHaveLength(2);
+    expect(marked.map(({ pid }) => told.get(pid))).toEqual([true, true]);
+    await Promise.all(marked.map(({ ended }) => ended));
+    expect(isAlive(other.pid)).toBe(true);
+  });
+
+  it("answers an empty list where no process holds a mark", async () => {
+    expect(await endLeftovers(asThisAccount, { marks: [randomUUID()] })).toEqual([]);
+  });
+
+  it("leaves a process whose id was listed with another start time, and ends it under its own", async () => {
+    const { pid, ended } = standing(randomUUID());
+    const [left] = await endLeftovers(asThisAccount, {
+      listed: [{ pid, started: Date.now() - 3_600_000 }],
+    });
+    expect(left).toEqual({ pid, started: expect.any(Number) as number, ended: false });
+    expect(isAlive(pid)).toBe(true);
+    const started = left?.started as number;
+    expect(
+      await endLeftovers(asThisAccount, {
+        listed: [started - 1, started + 1, started].map((at) => ({ pid, started: at })),
+      }),
+    ).toEqual([
+      { pid, started, ended: false },
+      { pid, started, ended: false },
+      { pid, started, ended: true },
+    ]);
+    await ended;
+  });
+
+  it("answers for a listed process that is gone, and goes on to the next", async () => {
+    const { pid } = standing(randomUUID());
+    expect(
+      await endLeftovers(asThisAccount, {
+        listed: [
+          { pid: NO_PROCESS_ID, started: 0 },
+          { pid, started: 0 },
+        ],
+      }),
+    ).toEqual([
+      { pid: NO_PROCESS_ID, started: null, ended: false },
+      { pid, started: expect.any(Number) as number, ended: false },
+    ]);
+  });
 });

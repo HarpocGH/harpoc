@@ -153,6 +153,7 @@ describe("the in-process ssh2 server", () => {
     // Boolean-shaped or through expectAbsent: a failing assertion never prints key material.
     expect(needles.includes(pem)).toBe(true);
     expect(needles.includes(body.join(""))).toBe(true);
+    expect(body.filter((l) => l.length >= 16).length).toBeGreaterThan(0);
     expect(body.filter((l) => l.length >= 16).every((line) => needles.includes(line))).toBe(true);
     expect(needles.length).toBe(2 + body.filter((l) => l.length >= 16).length + 3);
     const publicLine = readFileSync(join(OUT, "client_ed25519.pub"), "utf8");

@@ -1,13 +1,12 @@
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
-import type { Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AuditEventType, ErrorCode, SecretType } from "@harpoc/shared";
 import type { InjectionPolicyInput, UseSecretAction, UseSecretResponse } from "@harpoc/shared";
 import { createTestVault, destroyTestVault } from "./helpers/engine-factory.js";
 import type { TestVault } from "./helpers/engine-factory.js";
-import { expectVaultError } from "@harpoc/test-utils";
+import { expectVaultError, listenOnLoopback } from "@harpoc/test-utils";
+import type { LoopbackListener } from "@harpoc/test-utils";
 
 /**
  * The durable audit row as an output channel (thesis §6.1's per-context
@@ -119,7 +118,7 @@ interface ContextUse {
 }
 
 let vault: TestVault;
-let echo: Server;
+let echo: LoopbackListener;
 let echoBase: string;
 const echoedAuthorization: string[] = [];
 
@@ -205,19 +204,42 @@ const needlesOf = (use: ContextUse): string[] =>
     ? [use.credential, use.credential.slice(use.credential.indexOf(":") + 1)]
     : [use.credential];
 
+const observedUses = new Map<ContextUse["context"], Promise<unknown>>();
+
+/**
+ * What a context's use answered, the use made once, by whichever row asks first: that context's row
+ * counts one `secret.use` row and the trail's row six, in any order.
+ */
+function observedUse(use: ContextUse): Promise<unknown> {
+  const observed = observedUses.get(use.context) ?? makeUse(use);
+  observedUses.set(use.context, observed);
+  return observed;
+}
+
+async function makeUse(use: ContextUse): Promise<unknown> {
+  if ("reached" in use.outcome) {
+    const result = await vault.engine.useSecret(handleOf(use), use.action());
+    use.outcome.reached(result);
+    return result;
+  }
+  const err = await expectVaultError(
+    () => vault.engine.useSecret(handleOf(use), use.action()),
+    use.outcome.refused,
+  );
+  return { message: err.message, error: { ...err } };
+}
+
 beforeAll(async () => {
-  echo = createServer((req, res) => {
-    const auth = req.headers.authorization ?? "";
-    echoedAuthorization.push(auth);
-    const token = auth.replace("Bearer ", "");
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ echoed: token, b64: Buffer.from(token).toString("base64") }));
-  });
-  await new Promise<void>((resolve, reject) => {
-    echo.once("error", reject);
-    echo.listen(0, HOST, resolve);
-  });
-  echoBase = `http://${HOST}:${String((echo.address() as AddressInfo).port)}`;
+  echo = await listenOnLoopback(
+    createServer((req, res) => {
+      const auth = req.headers.authorization ?? "";
+      echoedAuthorization.push(auth);
+      const token = auth.replace("Bearer ", "");
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ echoed: token, b64: Buffer.from(token).toString("base64") }));
+    }),
+  );
+  echoBase = `http://${HOST}:${String(echo.port)}`;
 
   vault = createTestVault();
   await vault.engine.initVault(PASSWORD);
@@ -242,14 +264,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await new Promise<void>((resolve, reject) => {
-    const server = echo as Server | undefined;
-    if (server === undefined) {
-      resolve();
-      return;
-    }
-    server.close((err) => (err ? reject(err) : resolve()));
-  });
+  await echo?.close();
   if ((vault as TestVault | undefined) !== undefined) await destroyTestVault(vault);
 });
 
@@ -257,18 +272,7 @@ describe("the durable audit row across the six thesis contexts", () => {
   it.each(USES.map((use) => [use.context, use] as const))(
     "%s: one use leaves its secret.use row, carrying the credential at no key or value in any encoding",
     async (_context, use) => {
-      let observed: unknown;
-      if ("reached" in use.outcome) {
-        const result = await vault.engine.useSecret(handleOf(use), use.action());
-        use.outcome.reached(result);
-        observed = result;
-      } else {
-        const err = await expectVaultError(
-          () => vault.engine.useSecret(handleOf(use), use.action()),
-          use.outcome.refused,
-        );
-        observed = { message: err.message, error: { ...err } };
-      }
+      const observed = await observedUse(use);
 
       const secretId = await vault.engine.resolveSecretId(handleOf(use));
       const rows = vault.engine.queryAudit({ eventType: AuditEventType.SECRET_USE, secretId });
@@ -282,7 +286,9 @@ describe("the durable audit row across the six thesis contexts", () => {
     },
   );
 
-  it("the whole trail, every event type, carries none of the six credentials", () => {
+  it("the whole trail, every event type, carries none of the six credentials", async () => {
+    for (const use of USES) await observedUse(use);
+
     const rows = vault.engine.queryAudit({});
     expect(rows.filter((r) => r.event_type === AuditEventType.SECRET_USE)).toHaveLength(6);
     for (const use of USES) {

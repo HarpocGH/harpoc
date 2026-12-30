@@ -3,6 +3,11 @@ import type { ChildProcess } from "node:child_process";
 
 /** Below the 120 s testTimeout, above every product action budget but git's. */
 export const CHILD_TIMEOUT_MS = 110_000;
+/**
+ * For a synchronous spawn: the longest limit of a row or hook in e2e, since no limit of vitest's
+ * ends a child that blocks the worker.
+ */
+export const SYNC_CHILD_TIMEOUT_MS = 300_000;
 export const KILL_GRACE_MS = 2_000;
 export const STOP_GRACE_MS = 5_000;
 

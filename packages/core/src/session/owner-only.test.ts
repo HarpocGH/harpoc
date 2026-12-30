@@ -312,6 +312,7 @@ describe.runIf(process.platform === "win32")(
       const token = join(consumer, "token.jwt");
       closeSync(openSync(token, "wx", 0o640));
       const acl = listWindowsAclSync(token);
+      expect(acl.rules).toHaveLength(4);
       expect(acl.rules.every((rule) => rule.allow && rule.inherited)).toBe(true);
       expect(new Map(acl.rules.map((rule) => [rule.sid, rule.rights]))).toEqual(
         new Map([

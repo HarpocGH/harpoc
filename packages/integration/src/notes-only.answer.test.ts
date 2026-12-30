@@ -3,12 +3,17 @@ import { describe, expect, it } from "vitest";
 import { expectAbsent } from "@harpoc/test-utils";
 import { runGit } from "./helpers/git-run.js";
 import {
+  answers,
   green,
   greenRun,
+  JOBS_BUT_THE_SUITES,
+  JOBS_WITH_THE_SUITES_SKIPPED,
+  jobsOf,
   NOTES_ONLY_TOKEN,
   notesOnlySuite,
   PARENT_RUN,
   runsOf,
+  SUITE_LEG,
 } from "./helpers/notes-only.js";
 import type { Pushed } from "./helpers/notes-only.js";
 
@@ -16,9 +21,13 @@ const COMMAND_PATH = ".github/releases/x\n::set-output name=suites::skip";
 const NOT_SET = "[notes-only] GITHUB_OUTPUT is not set: nothing decided\n";
 const NOT_WRITTEN = "[notes-only] the answer could not be written\n";
 const SUMMARY_NOT_WRITTEN = "[notes-only] the summary could not be written\n";
+const NO_STDOUT_PRELOAD = `process.stdout.write = () => {
+  throw new Error("no stdout");
+};
+`;
 
 describe("notes-only.mjs", () => {
-  const { row, write, stage, pushOf, notesPush, decide } = notesOnlySuite();
+  const { row, write, stage, pushOf, notesPush, preload, decide } = notesOnlySuite();
 
   it.each<[string, (pushed: Pushed) => unknown[]]>([
     ["none", () => []],
@@ -74,6 +83,34 @@ describe("notes-only.mjs", () => {
     );
     expect(run.output).toBe("suites=skip\n");
     expect(run.stdout).toContain("[notes-only] parent's run: 3\n");
+  });
+
+  it.each<[string, unknown[]]>([
+    ["none", []],
+    ["those of a run that skipped the suites", JOBS_WITH_THE_SUITES_SKIPPED],
+    ["every one a success, the suites not among them", JOBS_BUT_THE_SUITES],
+    [
+      "one leg of the suites a success and one skipped",
+      [SUITE_LEG, { ...SUITE_LEG, conclusion: "skipped" }],
+    ],
+    ["a leg of the suites without a conclusion", [{ ...SUITE_LEG, conclusion: null }]],
+    [
+      "a leg of the suites that says success before it is completed",
+      [{ ...SUITE_LEG, status: "in_progress" }],
+    ],
+    [
+      "a success whose name only holds the suites'",
+      [{ ...SUITE_LEG, name: `no ${String(SUITE_LEG["name"])}` }],
+    ],
+    [
+      "entries that are no jobs, and one whose fields are lists of the right words",
+      [null, 7, "success", { name: [SUITE_LEG["name"]], conclusion: ["success"] }],
+    ],
+  ])("the jobs of the parent's green run, %s: run, chain", async (_case, jobs) => {
+    const { before, after } = notesPush();
+    const run = await decide({ before, after }, answers(green(before), jobsOf(...jobs)));
+    expect(run.output).toBe("suites=run\n");
+    expect(run.stdout).toContain("[notes-only] suites=run: chain");
   });
 
   it("prints its answer, the two commits, the changed file and the parent's run, and writes the same to the summary, which holds no token", async () => {
@@ -150,6 +187,12 @@ describe("notes-only.mjs", () => {
     expect(run.output).toBe("");
     expect(run.stderr).toBe(NOT_WRITTEN);
     expect(run.stdout).toContain("[notes-only] suites=skip: notes-only");
+  });
+
+  it("a report that cannot be written: exit 1 and no output line, though the answer was skip", async () => {
+    const { before, after } = notesPush();
+    const run = await decide({ before, after }, green(before), preload(NO_STDOUT_PRELOAD));
+    expect(run).toEqual({ code: 1, stdout: "", stderr: NOT_WRITTEN, output: "" });
   });
 
   it.each<[string, () => Pushed | Promise<Pushed>]>([

@@ -592,12 +592,16 @@ describe.runIf(process.platform === "win32")("win32 — the real wrapper", () =>
     const direct = spawnSync(
       process.execPath,
       ["-e", "console.log(JSON.stringify(process.argv.slice(1)))", "--", ...TRICKY],
-      { windowsHide: true, encoding: "utf8" },
+      { windowsHide: true, encoding: "utf8", timeout: 120_000, killSignal: "SIGKILL" },
     );
+    if (direct.error !== undefined) throw direct.error;
     const wrapped = spawnSync((wrap as JobWrap).command, (wrap as JobWrap).args, {
       windowsHide: true,
       encoding: "utf8",
+      timeout: 120_000,
+      killSignal: "SIGKILL",
     });
+    if (wrapped.error !== undefined) throw wrapped.error;
     expect(wrapped.status).toBe(0);
     expect(wrapped.stdout).toBe(direct.stdout);
     // csc.exe compiles the real wrapper into a fresh cache (60 s bound), so the budget is 120 s.
@@ -611,7 +615,10 @@ describe.runIf(process.platform === "win32")("win32 — the real wrapper", () =>
     const res = spawnSync((wrap as JobWrap).command, (wrap as JobWrap).args, {
       windowsHide: true,
       encoding: "utf8",
+      timeout: 60_000,
+      killSignal: "SIGKILL",
     });
+    if (res.error !== undefined) throw res.error;
     expect(res.status).toBe(9009);
     expect(isJobWrapperFailure(res.status, res.stderr)).toBe(true);
   }, 60_000);

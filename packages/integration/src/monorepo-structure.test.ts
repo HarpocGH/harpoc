@@ -1,11 +1,11 @@
 import * as dns from "node:dns";
 import { existsSync, globSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { builtinModules } from "node:module";
-import { basename, dirname, relative, resolve, sep } from "node:path";
+import { basename, dirname, posix, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { getSystemErrorMap } from "node:util";
 import { minVersion, satisfies, subset } from "semver";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { configDefaults } from "vitest/config";
 import { ERRNO_CODES } from "@harpoc/shared";
 import { describeBuildOutput, getPkgRoot } from "@harpoc/test-utils";
@@ -323,6 +323,8 @@ const CALLED_TIMES_MESSAGE =
   "use toHaveBeenCalledTimes(0): a failing not.toHaveBeenCalled prints every call's arguments";
 const WATCH_UNHANDLED_MESSAGE =
   "use watchUnhandled or unhandledDuring from @harpoc/test-utils, which hear both events, and check both lists";
+const SYNC_SPAWN_TIMEOUT_MESSAGE =
+  "give a synchronous spawn a timeout in the call itself, no shorter than the limit of any row that reaches it, and killSignal SIGKILL: it blocks the worker, so no limit of vitest's ends it";
 
 describe("shared", () => {
   describeBuildOutput(sharedDistDir);
@@ -415,6 +417,135 @@ describe("bin entries", () => {
   });
 });
 
+/** A name of this project's as a runner or an installer is handed it: a whole word, a version behind it allowed, no path and no file. */
+const OUR_NAME = String.raw`(?:--package=)?["']?(?:@harpoc/[\w-]+|harpoc(?:-mcp)?)(?![\w/-]|\.\w)`;
+const FETCHES_OF_OURS = [
+  new RegExp(String.raw`\b(?:npx|pnpx|bunx)\s+(?:--registry\s+\S+\s+|-\S+\s+)*${OUR_NAME}`),
+  new RegExp(String.raw`\bnpm(?:@\S+)?\s(?:[^\`;&#]*\s)?exec\s(?:[^\`;&#]*\s)?${OUR_NAME}`),
+  new RegExp(
+    String.raw`\b(?:npm|pnpm|yarn|bun)(?:@\S+)?\s(?:[^\`;&#]*\s)?(?:install|i|add|x|dlx)\s(?:[^\`;&#]*\s)?${OUR_NAME}`,
+  ),
+  /\bcommand"?\s*[:=]\s*"(?:npx|pnpx|bunx)(?![\w-])/,
+];
+
+/**
+ * The numbered lines of a text that fetch a name of this project from the npm registry, or start a
+ * client's server through a runner that does. The project has published none, so whoever holds the
+ * name there is run, and a client's configuration hands it the vault's launch token. A package a
+ * pnpm `--filter` names is the checkout's own, and a list of quoted arguments is read as the command
+ * line it stands for.
+ */
+function registryLines(text: string): string[] {
+  return text.split("\n").flatMap((line, i) => {
+    const command = line
+      .replaceAll(/(?:--filter|-F)[=\s]\s*\S+/g, "")
+      .replaceAll(/"\s*,\s*"/g, " ");
+    return FETCHES_OF_OURS.some((fetch) => fetch.test(command))
+      ? [`${String(i + 1)}: ${line.trim()}`]
+      : [];
+  });
+}
+
+// The README alone: it holds this repository's client configurations and the operator's commands,
+// and `docs/`, which holds more of both, is another repository that need not stand beside this one.
+describe("the README runs harpoc from the checkout", () => {
+  let readme: string;
+  let entry: string;
+
+  beforeAll(() => {
+    readme = readFileSync(resolve(monorepoRoot, "README.md"), "utf-8").replaceAll("\r\n", "\n");
+    const { bin } = JSON.parse(
+      readFileSync(resolve(monorepoRoot, "packages", "cli", "package.json"), "utf-8"),
+    ) as { bin: { harpoc: string } };
+    entry = posix.join("packages/cli", bin.harpoc);
+  });
+
+  it("no command and no client configuration of README.md fetches a name of this project from the npm registry", () => {
+    expect(registryLines(readme)).toEqual([]);
+  });
+
+  it("registryLines sees a name of this project's handed to a runner or an installer of npm, pnpm, yarn or bun, and a client's server started through a runner", () => {
+    const ours = [
+      "npx harpoc init",
+      "HARPOC_TOKEN=<YOUR_TOKEN> npx -y harpoc server start --mcp",
+      "npx --package=@harpoc/cli vault unlock",
+      "npx -p @harpoc/cli harpoc unlock",
+      "`npx harpoc-mcp` starts the server",
+      "pnpx harpoc init",
+      "bunx harpoc init",
+      "npm install -g @harpoc/cli",
+      "npm i harpoc@1.5.0",
+      "npm exec -- harpoc init",
+      "npm x harpoc init",
+      "npx pnpm dlx harpoc init",
+      'pnpm --filter web add -D "@harpoc/sdk"',
+      "yarn global add harpoc-mcp",
+      "`bun install harpoc`",
+      '      "command": "npx",',
+      '"command": "pnpx", "args": ["harpoc"]',
+      '"command": "bunx", "args": ["harpoc"]',
+      'command = "npx"',
+      '"command": "cmd", "args": ["/c", "npx", "-y", "harpoc"]',
+      "npx --registry https://registry.example harpoc init",
+      "npx pnpm@11 dlx harpoc init",
+      "npx npm@11 exec harpoc init",
+      "Then run npx harpoc.",
+      "Install it with npm install -g @harpoc/cli.",
+    ];
+    expect(registryLines(ours.join("\n"))).toEqual(
+      ours.map((line, i) => `${String(i + 1)}: ${line.trim()}`),
+    );
+  });
+
+  it("registryLines lets npx pnpm, the tools of others and the checkout's own packages pass", () => {
+    const others = [
+      "npx pnpm install",
+      "`npx pnpm --filter @harpoc/cli test`",
+      "npx turbo run build",
+      "npx -y @modelcontextprotocol/inspector harpoc server start --mcp",
+      "allowlisting `node`/`npx` for harpoc is an administrator's decision",
+      "npm install -g pnpm",
+      "npm install -g pnpm && harpoc init",
+      "npm install -g pnpm; harpoc init",
+      "`npm install -g pnpm` once, then harpoc starts from the checkout",
+      "pnpm install   # links @harpoc/cli",
+      "pnpm install --frozen-lockfile --filter @harpoc/core --store-dir /pnpm-store",
+      "pnpm exec harpoc --version",
+      "npm install harpoc-1.5.0.tgz",
+    ];
+    expect(registryLines(others.join("\n"))).toEqual([]);
+  });
+
+  // The Windows line stands here as it was run on a Windows host: run a changed one there first.
+  it("the line that makes harpoc a command, one for POSIX and one for Windows, names the file cli's manifest declares as its bin and stands before the first harpoc command", () => {
+    const lines = readme.split("\n");
+    const making = lines.filter((line) => /^(?:sudo )?ln -s |^Set-Content /.test(line));
+    expect(making).toEqual([
+      `sudo ln -s "$PWD/${entry}" /usr/local/bin/harpoc`,
+      `Set-Content -Encoding Oem "$env:LOCALAPPDATA\\Microsoft\\WindowsApps\\harpoc.cmd" ('@"{0}" "{1}" %*' -f (Get-Command node).Source, "$PWD\\${entry.replaceAll("/", "\\")}")`,
+    ]);
+    expect(lines.indexOf(making.at(-1) as string)).toBeLessThan(
+      lines.findIndex((line) => line.startsWith("harpoc ")),
+    );
+  });
+
+  it("each client configuration that opens a vault starts node on that file by its absolute path, and the bridge's starts harpoc-mcp", () => {
+    const servers = [...readme.matchAll(/^```json\n(\{\n {2}"mcpServers":[\s\S]*?)^```$/gm)].map(
+      (block) =>
+        (
+          JSON.parse(block[1] as string) as {
+            mcpServers: { harpoc: { command: string; args: string[] } };
+          }
+        ).mcpServers.harpoc,
+    );
+    const direct = ["node", `<checkout>/${entry}`, "server", "start", "--mcp"];
+    const bridge = ["harpoc-mcp", "--url"];
+    expect(
+      servers.map(({ command, args }) => [command, ...args.slice(0, command === "node" ? 4 : 1)]),
+    ).toEqual([direct, direct, direct, bridge, bridge]);
+  });
+});
+
 const DEPENDENCY_BLOCKS = [
   "dependencies",
   "devDependencies",
@@ -487,6 +618,20 @@ describe("ci.yml's triggers", () => {
       "    branches: [main]",
       "  workflow_dispatch:",
     ]);
+  });
+});
+
+describe("ci.yml's time limits", () => {
+  it("every job of ci.yml has a timeout-minutes of its own", () => {
+    const jobs = yamlBlock(workflowText("ci.yml"), "jobs").flatMap(
+      (line) => /^ {2}(\S[^:]*)/.exec(line)?.[1] ?? [],
+    );
+    expect(jobs.length).toBeGreaterThan(0);
+    expect(
+      jobs.filter(
+        (job) => !ciJobLines(job).some((line) => /^ {4}timeout-minutes: [1-9]\d*$/.test(line)),
+      ),
+    ).toEqual([]);
   });
 });
 
@@ -600,6 +745,7 @@ describe("ci.yml's notes-only path", () => {
       "  static:",
       "    name: static (${{ matrix.node-version }})",
       "    runs-on: ubuntu-latest",
+      "    timeout-minutes: 60",
       "    strategy:",
       "    steps:",
       "  build-and-test:",
@@ -607,12 +753,14 @@ describe("ci.yml's notes-only path", () => {
       "    if: needs.scope.outputs.suites != 'skip'",
       "    name: build-and-test (${{ matrix.os }}, ${{ matrix.node-version }})",
       "    runs-on: ${{ matrix.os }}",
+      "    timeout-minutes: 60",
       "    strategy:",
       "    steps:",
       "  below-floor:",
       "    needs: scope",
       "    if: needs.scope.outputs.suites != 'skip'",
       "    runs-on: ubuntu-latest",
+      "    timeout-minutes: 60",
       "    strategy:",
       "    steps:",
     ]);
@@ -868,6 +1016,55 @@ describe("the base lib is ES2022 without DOM", () => {
       [],
     );
   });
+
+  it("the root config reports execFileSync, execSync and spawnSync whose call does not itself name a timeout, in a test file, in a fixture and in the source of test-utils, integration's helpers and e2e, and passes a call that does, a mock of the name, an asynchronous spawn and product code", async () => {
+    const { ESLint } = await import("eslint");
+    const linter = new ESLint({
+      cwd: monorepoRoot,
+      overrideConfigFile: resolve(monorepoRoot, "eslint.config.js"),
+    });
+    const lint = async (code: string, ...path: string[]) =>
+      (await linter.lintText(`${code}\n`, { filePath: resolve(monorepoRoot, "packages", ...path) }))
+        .flatMap((result) => result.messages)
+        .map(({ ruleId, severity, message }) => ({ ruleId, severity, message }));
+    const testFile = ["core", "src", "example.test.ts"];
+    const refused = [
+      { ruleId: "suites/sync-spawn-timeout", severity: 2, message: SYNC_SPAWN_TIMEOUT_MESSAGE },
+    ];
+    for (const code of [
+      'spawnSync("a");',
+      'execFileSync("a", [], { env });',
+      'execSync("a", { env });',
+      'cp.spawnSync("a", []);',
+      'spawnSync("a", [], opts);',
+      'spawnSync("a", [], { ...opts });',
+      'spawnSync("a", [], { env: { timeout: 1 } });',
+    ]) {
+      expect(await lint(code, ...testFile), code).toEqual(refused);
+    }
+    for (const path of [
+      ["web-ui", "src", "example.test.tsx"],
+      ["core", "src", "__fixtures__", "x.ts"],
+      ["test-utils", "src", "x.ts"],
+      ["integration", "src", "helpers", "x.ts"],
+      ["e2e", "src", "harness", "x.ts"],
+    ]) {
+      expect(await lint('spawnSync("a");', ...path), path.join("/")).toEqual(refused);
+    }
+    for (const code of [
+      'spawnSync("a", [], { timeout: 1 });',
+      'execFileSync("a", [], { timeout: 1 });',
+      'execSync("a", { timeout: 1 });',
+      'cp.spawnSync("a", [], { ...opts, timeout });',
+      "vi.mocked(spawnSync).mockReturnValue({});",
+      "expect(spawnSync).toHaveBeenCalledTimes(0);",
+      "run({ spawnSync: () => ({ status: 0 }) });",
+      'spawn("a", []);',
+    ]) {
+      expect(await lint(code, ...testFile), code).toEqual([]);
+    }
+    expect(await lint('spawnSync("a");', "core", "src", "example.ts")).toEqual([]);
+  });
 });
 
 // vite 8 transforms a file under the tsconfig.json that includes it; these packages
@@ -922,7 +1119,7 @@ const SEAMS: Record<(typeof LANES)[number]["pkg"], { seam: string; replacesWhole
 const ARGON2_LANE_WIDTH = `const argon2LaneWorkers =
   totalmem() >= 30 * GIB
     ? ARGON2_LANE_WORKERS.large
-    : totalmem() >= 12 * GIB
+    : totalmem() >= 15 * GIB
       ? ARGON2_LANE_WORKERS.standard
       : ARGON2_LANE_WORKERS.small;
 `;
@@ -971,6 +1168,10 @@ function laneWorkers(pkg: string): { large: number; standard: number; small: num
       packageText(pkg, "vitest.config.ts"),
     );
   return { large: Number(found?.[1]), standard: Number(found?.[2]), small: Number(found?.[3]) };
+}
+
+function widthRefusal(pkg: string): string {
+  return `VITEST_MAX_WORKERS replaces the width of every lane, the capped Argon2id one included: unset it, and set the lane's own maxWorkers in packages/${pkg}/vitest.config.ts instead.`;
 }
 
 describe("the lanes of the capped packages", () => {
@@ -1053,7 +1254,7 @@ describe("the lanes of the capped packages", () => {
       text
         .split("\n")
         .map((line) => line.trim())
-        .filter((line) => line.includes("maxWorkers"));
+        .filter((line) => line.includes("maxWorkers") && line !== `"${widthRefusal("core")}",`);
     const wide = config.slice(
       config.indexOf('name: "core-wide"'),
       config.indexOf('name: "core-argon2"'),
@@ -1061,6 +1262,19 @@ describe("the lanes of the capped packages", () => {
     expect(widths(wide)).toEqual([cap]);
     expect(widths(config)).toEqual([cap, "maxWorkers: argon2LaneWorkers,"]);
   });
+
+  it.each(LANES)(
+    "$pkg's config refuses to load where VITEST_MAX_WORKERS is set and names the line to change instead",
+    async ({ pkg }) => {
+      const path = resolve(monorepoRoot, "packages", pkg, "vitest.config.ts");
+      vi.stubEnv("VITEST_MAX_WORKERS", "4");
+      try {
+        await expect(import(pathToFileURL(path).href)).rejects.toThrow(widthRefusal(pkg));
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it("cli lists every source file that names the built binary", () => {
     const namesBinary = /"dist",\s*"index\.js"|(?<!(?<![\w-])(?!cli\/)[\w-]+\/)dist\/index\.js/;

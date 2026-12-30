@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { COMPOSE_DIR, DOCKER } from "./backends.js";
 import type { FleetService } from "./backends.js";
+import { SYNC_CHILD_TIMEOUT_MS } from "./child.js";
 
 /**
  * The target of the `sftp` `render` rows: `sshd-pinned`'s own `sftp-server`, reached at the
@@ -60,7 +61,12 @@ const ENTRY_SCRIPT = [
 const NAMES_SCRIPT = 'ls -A -- "$1"';
 
 function docker(argv: string[]): string {
-  return execFileSync(DOCKER, argv, { cwd: COMPOSE_DIR, encoding: "utf8" });
+  return execFileSync(DOCKER, argv, {
+    cwd: COMPOSE_DIR,
+    encoding: "utf8",
+    timeout: SYNC_CHILD_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+  });
 }
 
 function inTarget(script: string, args: string[]): string {

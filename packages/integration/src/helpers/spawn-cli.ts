@@ -221,8 +221,8 @@ export function startNode(argv: string[], opts: StartNodeOptions = {}): CliServe
 /**
  * `startNode` as `user` through `sudo -n -u`. sudo forks the command and waits
  * for it — with a controlling terminal behind a monitor process of its own, the
- * command in a new pty; `stop()` signals that command, found as `user`'s child
- * of the sudo process or of its monitor, with `kill` run as `user` — never the
+ * command in a new pty; `stop()` signals that command, `user`'s child of the
+ * sudo process or of its monitor, with `pkill` run as `user` — never the
  * setuid sudo process, which cannot relay a SIGKILL and is not the invoking
  * user's to signal everywhere.
  */
@@ -231,38 +231,56 @@ export function startNodeAs(user: string, argv: string[]): CliServer {
     "sudo",
     sudoArgv(user, [process.execPath, ...argv], forwardedEnv()),
     {},
-    (child, signal) => signalCommandAs(user, child.pid, signal),
+    (child, signal) => signalCommandAs(user, child, signal),
   );
 }
 
 async function signalCommandAs(
   user: string,
-  sudoPid: number | undefined,
+  sudo: ChildProcess,
   signal: NodeJS.Signals,
 ): Promise<void> {
-  if (sudoPid === undefined) return;
-  const targets = await childPids(sudoPid, user);
-  if (targets.length === 0) {
-    for (const monitor of await childPids(sudoPid)) {
-      targets.push(...(await childPids(Number(monitor), user)));
-    }
-  }
-  for (const pid of targets) {
-    await runAs(user, ["kill", "-s", signal.replace(/^SIG/, ""), pid]);
+  const sudoPid = sudo.pid;
+  if (sudoPid === undefined || sudo.exitCode !== null || sudo.signalCode !== null) return;
+  if (await signalChildrenAs(user, sudoPid, signal)) return;
+  for (const monitor of await childPids(sudoPid)) {
+    await signalChildrenAs(user, monitor, signal);
   }
 }
 
-/** The pids of `parentPid`'s children, of `user`'s alone when one is named (`pgrep -P`). */
-async function childPids(parentPid: number, user?: string): Promise<string[]> {
-  const listed = await runChild(
-    "pgrep",
-    [...(user === undefined ? [] : ["-u", user]), "-P", String(parentPid)],
-    {},
-  );
+/**
+ * Whether `parentPid` had a child of `user`'s to signal. One `pkill` finds and signals it: a pid
+ * listed first and signalled by a second process can be another process's by then.
+ */
+async function signalChildrenAs(
+  user: string,
+  parentPid: number,
+  signal: NodeJS.Signals,
+): Promise<boolean> {
+  const sent = await runAs(user, [
+    "pkill",
+    `-${signal.replace(/^SIG/, "")}`,
+    "-u",
+    user,
+    "-P",
+    String(parentPid),
+  ]);
+  if (sent.code !== 0 && sent.code !== 1) {
+    throw new Error(`pkill -P ${String(parentPid)} exited ${String(sent.code)}`);
+  }
+  return sent.code === 0;
+}
+
+/** The pids of `parentPid`'s children (`pgrep -P`). */
+async function childPids(parentPid: number): Promise<number[]> {
+  const listed = await runChild("pgrep", ["-P", String(parentPid)], {});
   if (listed.code !== 0 && listed.code !== 1) {
     throw new Error(`pgrep -P ${String(parentPid)} exited ${String(listed.code)}`);
   }
-  return listed.stdout.split("\n").filter((line) => line.trim() !== "");
+  return listed.stdout
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map(Number);
 }
 
 function startChild(
@@ -405,6 +423,9 @@ function startChild(
                 reject(
                   new Error(
                     `CLI child pid ${String(child.pid)} did not close within ${String(2 * graceMs)} ms of kill() and SIGKILL` +
+                      (child.exitCode === null && child.signalCode === null
+                        ? ""
+                        : "; the process had exited, its output pipes were held") +
                       (deliveryError === undefined
                         ? ""
                         : `; signal delivery failed: ${String(deliveryError)}`),

@@ -12,7 +12,7 @@ import {
   resolveNativeSshClient,
 } from "./injection/__fixtures__/native-ssh-client.js";
 import { OK_STEP } from "./injection/__fixtures__/git-suite.js";
-import { isAlive, untilWritten } from "./injection/__fixtures__/spawn-children.js";
+import { isAlive, leashedHold, untilWritten } from "./injection/__fixtures__/spawn-children.js";
 import { B0, BLOCK, BOOT } from "./injection/__fixtures__/ssh-public-keys.js";
 import { resolveSupportedGit } from "./injection/__fixtures__/supported-git.js";
 import { controlledPathDirs, resolveExecutable } from "./injection/allowlist.js";
@@ -79,11 +79,11 @@ interface EngineInternals {
 }
 
 let tempDir: string;
+/** The child's marker and its leash; apart from the vault's files, which the engine holds open. */
+let childDir: string;
 let cloneDir: string;
 let engine: VaultEngine;
 let secretId: string;
-/** A pid a row has read and not yet seen gone. */
-let survivor: number | undefined;
 let pending: Promise<unknown> | undefined;
 
 const at = (): EngineInternals => internalsOf<EngineInternals>(engine);
@@ -97,7 +97,7 @@ function untilAborted(signal: AbortSignal | undefined): Promise<void> {
 
 /** A child that renames its own pid into place whole, then sleeps past every budget. */
 function holdScript(pidPath: string): string {
-  return `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(`${pidPath}.tmp`)}, String(process.pid)); fs.renameSync(${JSON.stringify(`${pidPath}.tmp`)}, ${JSON.stringify(pidPath)}); setTimeout(() => {}, ${String(HOLD_MS)});`;
+  return `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(`${pidPath}.tmp`)}, String(process.pid)); fs.renameSync(${JSON.stringify(`${pidPath}.tmp`)}, ${JSON.stringify(pidPath)}); ${leashedHold(childDir, HOLD_MS)}`;
 }
 
 /** Every spawn of the context runs that child instead, under the options the context handed the seam. */
@@ -214,17 +214,15 @@ function useRows(): { success: boolean; detail: Record<string, unknown> | null }
 async function childOf(pidPath: string, use: Promise<unknown>): Promise<number> {
   await untilWritten(pidPath, use, MARKER_BOUND_MS);
   const pid = Number(readFileSync(pidPath, "utf8"));
-  survivor = Number.isInteger(pid) && pid > 0 ? pid : undefined;
-  expect(survivor).toBeDefined();
-  return survivor as number;
+  expect(pid).toBeGreaterThan(0);
+  return pid;
 }
 
-async function untilSurvivorGone(pid: number): Promise<void> {
+async function untilChildGone(pid: number): Promise<void> {
   await vi.waitFor(() => expect(isAlive(pid)).toBe(false), {
     timeout: GONE_TIMEOUT_MS,
     interval: 50,
   });
-  survivor = undefined;
 }
 
 beforeEach(async () => {
@@ -232,7 +230,8 @@ beforeEach(async () => {
     tmpdir(),
     `harpoc-use-lock-children-${Date.now()}-${Math.random().toString(36).slice(2)}`,
   );
-  mkdirSync(tempDir, { recursive: true });
+  childDir = join(tempDir, "child");
+  mkdirSync(childDir, { recursive: true });
   cloneDir = realpathSync(mkdtempSync(join(tmpdir(), "harpoc-ulc-clone-")));
   engine = new VaultEngine({
     dbPath: join(tempDir, "test.vault.db"),
@@ -243,19 +242,16 @@ beforeEach(async () => {
 }, HOOK_TIMEOUT_MS);
 
 afterEach(async () => {
-  if (survivor !== undefined) {
-    try {
-      process.kill(survivor, "SIGKILL");
-    } catch {
-      // Already gone.
-    }
-    survivor = undefined;
+  try {
+    // Ahead of the wait: a use whose wipe ended nothing settles once the leash has ended its child.
+    rmSync(childDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } finally {
+    await pending?.catch(() => undefined);
+    pending = undefined;
+    await engine.destroy();
+    rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    rmSync(cloneDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
-  await pending?.catch(() => undefined);
-  pending = undefined;
-  await engine.destroy();
-  rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  rmSync(cloneDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }, HOOK_TIMEOUT_MS);
 
 describe("a wipe under a use with a child", () => {
@@ -263,7 +259,7 @@ describe("a wipe under a use with a child", () => {
     it.skipIf(tool === null)(
       `a wipe ends the child of a ${context} use`,
       async () => {
-        const pidFile = join(tempDir, "child.pid");
+        const pidFile = join(childDir, "child.pid");
         blockingChildren(pidFile);
         const action = await arrange();
         pending = quiet(engine.useSecret(HANDLE, action));
@@ -272,7 +268,7 @@ describe("a wipe under a use with a child", () => {
         at().sealExpired();
         at().sealExpired();
 
-        await untilSurvivorGone(pid);
+        await untilChildGone(pid);
         await expectVaultError(() => pending as Promise<unknown>, ErrorCode.VAULT_LOCKED);
         await engine.unlock("password");
         expect(useRows()).toStrictEqual([
@@ -317,7 +313,7 @@ describe("a wipe under a use with a child", () => {
     it(
       "a wipe ends a bootstrap's child and writes no row",
       async () => {
-        const pidFile = join(tempDir, "child.pid");
+        const pidFile = join(childDir, "child.pid");
         blockingChildren(pidFile);
         await storeSecret(randomBytes(18).toString("base64url"), {
           command_allowlist: ["ssh"],
@@ -336,7 +332,7 @@ describe("a wipe under a use with a child", () => {
 
         await engine.lock();
 
-        await untilSurvivorGone(pid);
+        await untilChildGone(pid);
         await expectVaultError(() => pending as Promise<unknown>, ErrorCode.VAULT_LOCKED);
         await engine.unlock("password");
         expect(useRows()).toStrictEqual([{ success: true, detail: { ...B0, began: true } }]);

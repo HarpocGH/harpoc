@@ -17,7 +17,13 @@ import { join, sep } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
 import { expectVaultError, gitEnv } from "@harpoc/test-utils";
-import { HEAD_REF, gitDirectoryAt, inDirectory, runGit } from "./__fixtures__/git-suite.js";
+import {
+  GIT_DEADLINE_MS,
+  HEAD_REF,
+  gitDirectoryAt,
+  inDirectory,
+  runGit,
+} from "./__fixtures__/git-suite.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import {
@@ -110,7 +116,13 @@ describe.skipIf(GIT === null)(
     let env: NodeJS.ProcessEnv;
 
     function git(cwd: string, ...args: string[]): void {
-      execFileSync(GIT as string, args, { cwd, env, stdio: "ignore" });
+      execFileSync(GIT as string, args, {
+        cwd,
+        env,
+        stdio: "ignore",
+        timeout: GIT_DEADLINE_MS,
+        killSignal: "SIGKILL",
+      });
     }
 
     function cloneWithoutDestination(address: string): { status: number | null; made: string[] } {
@@ -129,7 +141,7 @@ describe.skipIf(GIT === null)(
           "--",
           address,
         ],
-        { cwd: dir, env, stdio: "ignore" },
+        { cwd: dir, env, stdio: "ignore", timeout: GIT_DEADLINE_MS, killSignal: "SIGKILL" },
       );
       if (cloned.error !== undefined) throw cloned.error;
       return { status: cloned.status, made: readdirSync(dir).sort() };
@@ -965,7 +977,7 @@ describe("findServedRepository", () => {
     "refused: .git a FIFO, which is never opened (skipped on win32, which has no FIFO)",
     async () => {
       mkdirSync(wt);
-      execFileSync("mkfifo", [join(wt, ".git")]);
+      execFileSync("mkfifo", [join(wt, ".git")], { timeout: 30_000, killSignal: "SIGKILL" });
       await expectNotServed(wt);
       expect(vi.mocked(open).mock.calls.map(([path]) => path)).not.toContain(join(wt, ".git"));
     },
@@ -977,7 +989,7 @@ describe("findServedRepository", () => {
     async () => {
       mkdirSync(wt);
       const fifo = join(wt, ".git");
-      execFileSync("mkfifo", [fifo]);
+      execFileSync("mkfifo", [fifo], { timeout: 3_000, killSignal: "SIGKILL" });
       const regular = join(root, "regular");
       writeFileSync(regular, "gitdir: ../gd\n");
       const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");

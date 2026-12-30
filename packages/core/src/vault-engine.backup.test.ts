@@ -176,7 +176,10 @@ function grantUsers(path: string, rights: string): void {
   const res = spawnSync(system32Path("icacls.exe"), [path, "/grant", `*${USERS_SID}:${rights}`], {
     shell: false,
     windowsHide: true,
+    timeout: 30_000,
+    killSignal: "SIGKILL",
   });
+  if (res.error !== undefined) throw res.error;
   expect(res.status).toBe(0);
 }
 

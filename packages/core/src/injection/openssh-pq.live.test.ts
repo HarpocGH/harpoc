@@ -485,7 +485,7 @@ describe.skipIf(!AVAILABLE)("the vault against the pinned OpenSSH 10.6p2", () =>
         const log = await server.close();
 
         expect(settled.message).toBe(VaultError.sshClientLacksKeyType("read").message);
-        expect(/^Connection from /m.test(log), log).toBe(false);
+        expect(loggedConnections(log), log).toStrictEqual([]);
         expect(row).toMatchObject({
           success: false,
           detail: { error: ErrorCode.SSH_CLIENT_UNSUPPORTED },

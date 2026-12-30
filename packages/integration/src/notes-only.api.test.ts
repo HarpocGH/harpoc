@@ -2,15 +2,25 @@ import { describe, expect, it } from "vitest";
 import { expectAbsent } from "@harpoc/test-utils";
 import { deadPort } from "@harpoc/test-utils/dead-port";
 import {
+  answers,
   green,
   greenRun,
   json,
   NOTES_ONLY_TOKEN,
   notesOnlySuite,
+  PARENT_RUN,
   REPOSITORY,
+  SUITE_LEG,
 } from "./helpers/notes-only.js";
 import type { Answer } from "./helpers/notes-only.js";
 import { startPlainServer } from "./helpers/plain-server.js";
+
+const SHORT_DEADLINE_PRELOAD = `const { timeout } = AbortSignal;
+AbortSignal.timeout = (ms) => {
+  process.stderr.write(\`AbortSignal.timeout(\${ms})\\n\`);
+  return timeout.call(AbortSignal, 200);
+};
+`;
 
 const text =
   (body: string): Answer =>
@@ -20,13 +30,13 @@ const text =
   };
 
 describe("notes-only.mjs", () => {
-  const { row, notesPush, decide } = notesOnlySuite();
+  const { row, notesPush, preload, decide } = notesOnlySuite();
 
   it.each<[string, string, (before: string) => Answer]>([
     [
       "answers 500 around a green run",
       "500",
-      (before) => json(500, { workflow_runs: [greenRun(before)] }),
+      (before) => answers(json(500, { workflow_runs: [greenRun(before)] }), green(before)),
     ],
     ["answers text that is no JSON", "200", () => text("no JSON")],
     ["answers JSON null", "200", () => json(200, null)],
@@ -34,6 +44,26 @@ describe("notes-only.mjs", () => {
       "answers workflow_runs that is no list",
       "200",
       (before) => json(200, { workflow_runs: { 0: greenRun(before) } }),
+    ],
+    [
+      "answers 500 around the jobs of the green run",
+      "500",
+      (before) => answers(green(before), json(500, { jobs: [SUITE_LEG] })),
+    ],
+    [
+      "answers text that is no JSON for the jobs of the green run",
+      "200",
+      (before) => answers(green(before), text("no JSON")),
+    ],
+    [
+      "answers JSON null for the jobs of the green run",
+      "200",
+      (before) => answers(green(before), json(200, null)),
+    ],
+    [
+      "answers jobs that is no list",
+      "200",
+      (before) => answers(green(before), json(200, { jobs: { 0: SUITE_LEG } })),
     ],
   ])(
     "the API %s: run, api, and its status %s on a line of its own",
@@ -102,15 +132,30 @@ describe("notes-only.mjs", () => {
     },
   );
 
-  it("asks the API once, for ci.yml's completed push runs of the parent, the token in the authorization header", async () => {
+  it("the API never answers: run, api, and no status, at the end of a deadline of 20 s", async () => {
+    const { before, after } = notesPush();
+    const run = await decide({ before, after }, () => undefined, preload(SHORT_DEADLINE_PRELOAD));
+    expect(run.output).toBe("suites=run\n");
+    expect(run.stdout.split("\n").slice(0, 2)).toEqual([
+      "[notes-only] suites=run: api",
+      "[notes-only] the API's status: none",
+    ]);
+    expect(run.stderr).toBe("AbortSignal.timeout(20000)\n");
+  });
+
+  it("asks the API twice, for ci.yml's completed push runs of the parent and for the jobs of the one it found, the token in the authorization header", async () => {
     const { before, after } = notesPush();
     await decide({ before, after }, green(before));
-    expect(row.requests).toHaveLength(1);
-    expect(row.requests[0]?.method).toBe("GET");
-    expect(row.requests[0]?.url).toBe(
-      `/repos/${REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${before}&event=push&status=completed&per_page=100`,
-    );
-    expect(row.requests[0]?.headers.authorization === `Bearer ${NOTES_ONLY_TOKEN}`).toBe(true);
+    expect(row.requests.map(({ method, url }) => [method, url])).toEqual([
+      [
+        "GET",
+        `/repos/${REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${before}&event=push&status=completed&per_page=100`,
+      ],
+      ["GET", `/repos/${REPOSITORY}/actions/runs/${String(PARENT_RUN)}/jobs?per_page=100`],
+    ]);
+    expect(
+      row.requests.every(({ headers }) => headers.authorization === `Bearer ${NOTES_ONLY_TOKEN}`),
+    ).toBe(true);
   });
 
   it("a token that is no header value answers run, api, and no output holds it", async () => {

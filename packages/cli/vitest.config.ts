@@ -1,11 +1,18 @@
 import { totalmem } from "node:os";
 import { configDefaults, defineConfig } from "vitest/config";
 
+if (process.env["VITEST_MAX_WORKERS"]) {
+  throw new Error(
+    "VITEST_MAX_WORKERS replaces the width of every lane, the capped Argon2id one included: unset it, and set the lane's own maxWorkers in packages/cli/vitest.config.ts instead.",
+  );
+}
+
 // These files run the real Argon2id, 2 GiB a derivation, in process or through
 // the built CLI, and their lane is capped because parallel files put the 7 GB
 // macOS runners at the paging edge (run 31593548221: a connect.e2e hook past
 // 30 s).
 const ARGON2_FILES = [
+  "src/__fixtures__/vault-template.test.ts",
   "src/cli-binary.e2e.test.ts",
   "src/commands/cert/cert-import.e2e.test.ts",
   "src/commands/oauth/connect.e2e.test.ts",
@@ -27,7 +34,7 @@ const ARGON2_LANE_WORKERS = { large: 2, standard: 2, small: 1 };
 const argon2LaneWorkers =
   totalmem() >= 30 * GIB
     ? ARGON2_LANE_WORKERS.large
-    : totalmem() >= 12 * GIB
+    : totalmem() >= 15 * GIB
       ? ARGON2_LANE_WORKERS.standard
       : ARGON2_LANE_WORKERS.small;
 

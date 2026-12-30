@@ -1,6 +1,12 @@
 import { totalmem } from "node:os";
 import { configDefaults, defineConfig } from "vitest/config";
 
+if (process.env["VITEST_MAX_WORKERS"]) {
+  throw new Error(
+    "VITEST_MAX_WORKERS replaces the width of every lane, the capped Argon2id one included: unset it, and set the lane's own maxWorkers in packages/integration/vitest.config.ts instead.",
+  );
+}
+
 // These files derive nothing. Every other file is capped, a new one until it is
 // listed here: the real Argon2id takes 2 GiB a derivation under the RFC 9106
 // profile, unbounded parallel files exhaust the host's memory, and two workers
@@ -36,7 +42,7 @@ const ARGON2_LANE_WORKERS = { large: 3, standard: 2, small: 1 };
 const argon2LaneWorkers =
   totalmem() >= 30 * GIB
     ? ARGON2_LANE_WORKERS.large
-    : totalmem() >= 12 * GIB
+    : totalmem() >= 15 * GIB
       ? ARGON2_LANE_WORKERS.standard
       : ARGON2_LANE_WORKERS.small;
 

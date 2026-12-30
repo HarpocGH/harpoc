@@ -1530,6 +1530,7 @@ describe("blind tunnels — their life", () => {
 
     expect(await exchanged).toBe("");
     await until(() => dialled[0]?.destroyed === true);
+    await until(() => upstream.accepted.length > 0);
     await flushed();
     expect(upstream.accepted.every((accepted) => accepted.size === 0)).toBe(true);
     expect(double.verifyToken).toHaveBeenCalledTimes(2);

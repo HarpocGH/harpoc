@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll } from "vitest";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { SYNC_CHILD_TIMEOUT_MS } from "./child.js";
 import { resolveBash } from "./fixtures.js";
 import { KEYS_DIR, clientKeyPem, keysReady, knownHostPin, knownHostPinOnPort } from "./ssh.js";
 
@@ -13,7 +14,11 @@ const GENERATE = join(KEYS_DIR, "generate.sh").replace(/\\/g, "/");
 
 describe("fixture ssh keys", () => {
   beforeAll(() => {
-    execFileSync(BASH, [GENERATE], { stdio: "inherit" });
+    execFileSync(BASH, [GENERATE], {
+      stdio: "inherit",
+      timeout: SYNC_CHILD_TIMEOUT_MS,
+      killSignal: "SIGKILL",
+    });
   });
 
   it("generates the client identity and both host keypairs", () => {
@@ -92,7 +97,11 @@ describe("fixture ssh keys", () => {
 
   it("is idempotent — a second run does not regenerate the client key", () => {
     const before = readFileSync(join(KEYS_DIR, "out", "client_ed25519"), "utf8");
-    execFileSync(BASH, [GENERATE], { stdio: "inherit" });
+    execFileSync(BASH, [GENERATE], {
+      stdio: "inherit",
+      timeout: SYNC_CHILD_TIMEOUT_MS,
+      killSignal: "SIGKILL",
+    });
     expect(readFileSync(join(KEYS_DIR, "out", "client_ed25519"), "utf8")).toBe(before);
   });
 });

@@ -147,6 +147,26 @@ const CREDENTIAL_NEEDLE_NAMES = [
   "WRONG_PASSWORD_PREFIX",
 ];
 
+const SYNC_SPAWN_NAME = "/^(?:execFileSync|execSync|spawnSync)$/";
+const SYNC_SPAWN_WITHOUT_TIMEOUT = `CallExpression:matches([callee.name=${SYNC_SPAWN_NAME}], [callee.property.name=${SYNC_SPAWN_NAME}]):not(:has(> ObjectExpression:has(> Property[key.name="timeout"])))`;
+
+// A rule of its own: a second block that sets no-restricted-syntax for a test
+// file would replace the selectors of the block that already does.
+const suites = {
+  rules: {
+    "sync-spawn-timeout": {
+      create: (context) => ({
+        [SYNC_SPAWN_WITHOUT_TIMEOUT]: (node) =>
+          context.report({
+            node,
+            message:
+              "give a synchronous spawn a timeout in the call itself, no shorter than the limit of any row that reaches it, and killSignal SIGKILL: it blocks the worker, so no limit of vitest's ends it",
+          }),
+      }),
+    },
+  },
+};
+
 export default tseslint.config(
   eslint.configs.recommended,
   ...tseslint.configs.strict,
@@ -208,5 +228,17 @@ export default tseslint.config(
         },
       ],
     },
+  },
+  {
+    files: [
+      "packages/*/src/**/*.test.ts",
+      "packages/*/src/**/*.test.tsx",
+      "packages/*/src/**/__fixtures__/**/*.ts",
+      "packages/test-utils/src/**/*.ts",
+      "packages/integration/src/helpers/**/*.ts",
+      "packages/e2e/src/**/*.ts",
+    ],
+    plugins: { suites },
+    rules: { "suites/sync-spawn-timeout": "error" },
   },
 );

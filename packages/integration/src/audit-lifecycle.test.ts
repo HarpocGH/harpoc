@@ -1040,6 +1040,7 @@ describe("the trail's own reads write one vault.read row per call on every inter
       limit: 5,
       interface: "rest",
     });
+    expect(page).toHaveLength(5);
     expect(page.every((r) => r.id <= newest)).toBe(true);
   });
 

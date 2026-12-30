@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startGitSmartHttp } from "./git-smart-http.js";
 import type { Listener } from "./git-smart-http.js";
+import { isAlive } from "./spawn-children.js";
 
 const USER = "fixture-user";
 const TOKEN = "fixture-token";
@@ -39,15 +40,6 @@ function hangingEnv(preloadFile = "hang.cjs"): NodeJS.ProcessEnv {
     HARPOC_CGI_ENDED_FILE: endedFile,
     HARPOC_CGI_TERM_FILE: termFile,
   };
-}
-
-function isGone(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return false;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ESRCH";
-  }
 }
 
 beforeEach(() => {
@@ -101,7 +93,7 @@ describe("git-smart-http fixture CGI child", () => {
     const pid = Number.parseInt(readFileSync(pidFile, "utf8"), 10);
     await server.close();
     server = undefined;
-    expect(isGone(pid)).toBe(true);
+    expect(isAlive(pid)).toBe(false);
     expect(existsSync(endedFile)).toBe(false);
     await pending;
   });
@@ -126,7 +118,7 @@ describe("git-smart-http fixture CGI child", () => {
       const pid = Number.parseInt(readFileSync(pidFile, "utf8"), 10);
       await server.close();
       server = undefined;
-      expect(isGone(pid)).toBe(true);
+      expect(isAlive(pid)).toBe(false);
       expect(existsSync(termFile)).toBe(true);
       expect(existsSync(endedFile)).toBe(false);
       await pending;

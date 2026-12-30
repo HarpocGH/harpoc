@@ -11,6 +11,7 @@ import {
   resetDirtyCacheForTests,
   type EvidenceRecord,
 } from "./record.js";
+import { SYNC_CHILD_TIMEOUT_MS } from "../harness/child.js";
 import { UNKNOWN_COMMIT } from "../../scripts/recheck.mjs";
 
 // `vi.spyOn` on a bare namespace import of a Node built-in does not work here:
@@ -60,7 +61,13 @@ describe("evidence records", () => {
     const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
     let head: string;
     try {
-      head = actual.execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+      head = actual
+        .execFileSync("git", ["rev-parse", "HEAD"], {
+          encoding: "utf8",
+          timeout: SYNC_CHILD_TIMEOUT_MS,
+          killSignal: "SIGKILL",
+        })
+        .trim();
     } catch {
       head = "unknown";
     }

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OPENSSH_SERVER_DEADLINE_MS, startOpensshServer } from "./openssh-server.js";
-import { isAlive } from "./spawn-children.js";
+import { isAlive, leashedHold } from "./spawn-children.js";
 
 const OPTIONS = { hostKeys: [], authorizedKey: "ssh-ed25519 AAAA" };
 
@@ -11,8 +11,8 @@ const OPTIONS = { hostKeys: [], authorizedKey: "ssh-ed25519 AAAA" };
 describe.skipIf(process.platform === "win32")("startOpensshServer's two deadlines", () => {
   let dir: string;
   let temporary: string;
-  /** The pids a row has read and not yet seen gone; once a process is gone, the system can give its pid to another. */
-  let left: number[];
+  /** The shell words of a process that stands in for sshd or a session until the row's directory is gone. */
+  let hold: string;
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "harpoc-osf-"));
@@ -22,13 +22,12 @@ describe.skipIf(process.platform === "win32")("startOpensshServer's two deadline
     vi.stubEnv("HARPOC_OPENSSH_PQ_DIR", dir);
     vi.stubEnv("TMPDIR", temporary);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    left = [];
+    hold = `"${process.execPath}" -e '${leashedHold(dir, 60_000)}'`;
   });
 
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllEnvs();
-    for (const pid of left.filter(isAlive)) process.kill(pid, "SIGKILL");
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
@@ -39,8 +38,8 @@ describe.skipIf(process.platform === "win32")("startOpensshServer's two deadline
   }
 
   /** The process id that the stand-in left in the file `name`. */
-  async function pidIn(name: string): Promise<number> {
-    const pid = await vi.waitFor(
+  function pidIn(name: string): Promise<number> {
+    return vi.waitFor(
       () => {
         const text = readFileSync(join(dir, name), "utf8");
         if (!text.endsWith("\n")) throw new Error(`${name} is not written yet`);
@@ -48,33 +47,31 @@ describe.skipIf(process.platform === "win32")("startOpensshServer's two deadline
       },
       { timeout: 10_000 },
     );
-    left.push(pid);
-    return pid;
   }
 
   it("a server that never listens: refused once the killed child has closed, nothing of it left", async () => {
-    standIn(`echo $$ >"${dir}/server"`, "echo never >&2", "exec sleep 60");
+    standIn(`echo $$ >"${dir}/server"`, "echo never >&2", `exec ${hold}`);
+    let pid = 0;
     const refused = startOpensshServer(OPTIONS).then(
       () => null,
-      (err: Error) => ({ message: err.message, alive: left.map(isAlive) }),
+      (err: Error) => ({ message: err.message, alive: isAlive(pid) }),
     );
-    await pidIn("server");
+    pid = await pidIn("server");
     vi.advanceTimersByTime(OPENSSH_SERVER_DEADLINE_MS);
 
     expect(await refused).toEqual({
       message: `sshd did not listen within ${String(OPENSSH_SERVER_DEADLINE_MS)} ms:\nnever\n`,
-      alive: [false],
+      alive: false,
     });
-    left = [];
     expect(readdirSync(temporary)).toEqual([]);
   });
 
   it("a session that outlives the server: close is refused once the server has closed, its directory removed", async () => {
     standIn(
-      `sleep 60 & echo $! >"${dir}/session"`,
+      `${hold} & echo $! >"${dir}/session"`,
       `echo $$ >"${dir}/server"`,
       `echo "Server listening on 127.0.0.1 port $(sed -n 's/^Port //p' "$4")." >&2`,
-      "exec sleep 60",
+      `exec ${hold}`,
     );
     const server = await startOpensshServer(OPTIONS);
     const pid = await pidIn("server");
@@ -89,7 +86,6 @@ describe.skipIf(process.platform === "win32")("startOpensshServer's two deadline
       message: `a session outlived sshd by ${String(OPENSSH_SERVER_DEADLINE_MS)} ms:`,
       alive: false,
     });
-    left = left.filter((one) => one !== pid);
     expect(readdirSync(temporary)).toEqual([]);
   });
 });

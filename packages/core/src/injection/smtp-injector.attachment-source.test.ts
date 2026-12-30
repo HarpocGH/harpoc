@@ -289,7 +289,9 @@ describe("SmtpInjector — attachments never come from the vault directory", () 
     { timeout: 5_000 },
     async () => {
       const fifo = join(outsideDir, "pipe");
-      expect(spawnSync("mkfifo", [fifo]).status).toBe(0);
+      const made = spawnSync("mkfifo", [fifo], { timeout: 5_000, killSignal: "SIGKILL" });
+      if (made.error !== undefined) throw made.error;
+      expect(made.status).toBe(0);
       const c = counted();
       const err = await expectVaultError(
         () => vaultInjector(c).run(action(fifo), SECRET, policy(outsideDir), undefined, undefined),

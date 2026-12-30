@@ -17,6 +17,7 @@ import {
   serverExchanges,
 } from "./harness/bootstrap.js";
 import type { HostState } from "./harness/bootstrap.js";
+import { SYNC_CHILD_TIMEOUT_MS } from "./harness/child.js";
 import { resolveSsh } from "./harness/fixtures.js";
 import { startMcpHttpSurface } from "./harness/surfaces/mcp-http.js";
 import type { CallOutcome, McpHttpSurface } from "./harness/surfaces/mcp-http.js";
@@ -341,7 +342,10 @@ describe.each(Object.values(SSHD_BOOTSTRAP))("the ssh bootstrap against $service
         15_000,
         () => hostState(target.service, "slow").sudoWaiting,
       );
-      const killed = spawnSync("pkill", ["-KILL", "-P", String(process.pid), "-x", "ssh"]);
+      const killed = spawnSync("pkill", ["-KILL", "-P", String(process.pid), "-x", "ssh"], {
+        timeout: SYNC_CHILD_TIMEOUT_MS,
+        killSignal: "SIGKILL",
+      });
       expect(killed.status).toBe(0);
 
       const outcome = await pending;
@@ -374,7 +378,11 @@ describe.each(Object.values(SSHD_BOOTSTRAP))("the ssh bootstrap against $service
 
     /** Whether the vault host's own client lists the type of a hybrid key: OpenSSH from 10.6 on does. */
     const clientListsHybrid = (): boolean =>
-      execFileSync(sshBin, ["-Q", "key"], { encoding: "utf8" })
+      execFileSync(sshBin, ["-Q", "key"], {
+        encoding: "utf8",
+        timeout: SYNC_CHILD_TIMEOUT_MS,
+        killSignal: "SIGKILL",
+      })
         .split("\n")
         .includes(hybridPublicKey().split(" ")[0] as string);
 

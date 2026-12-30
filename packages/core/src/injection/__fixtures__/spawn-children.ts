@@ -4,35 +4,14 @@ import { expect } from "vitest";
 import { spawnDuplex } from "../spawn-captured.js";
 import type { DuplexChild, SpawnCapturedResult } from "../spawn-captured.js";
 
+export { isAlive, leashedHold, untilGone } from "@harpoc/test-utils";
+
 export const STDIN_ECHO_SCRIPT = "process.stdin.pipe(process.stdout)";
 
 const NODE = process.execPath;
 const ECHO = ["-e", STDIN_ECHO_SCRIPT];
 
-export const isAlive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    // Gone only on ESRCH. EPERM is a process that exists but is not ours
-    // (never one this test spawned), and any other errno is a state the poll
-    // must report as alive, so an unexpected answer reds the pin rather than
-    // passing it. A POSIX zombie answers kill(0) and so reads alive until it
-    // is reaped — a dead child's grandchild is reparented and reaped at once.
-    return (err as NodeJS.ErrnoException).code !== "ESRCH";
-  }
-};
-
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-
-export async function untilGone(pid: number, deadlineMs = 10_000): Promise<boolean> {
-  const deadline = Date.now() + deadlineMs;
-  while (isAlive(pid)) {
-    if (Date.now() >= deadline) return false;
-    await sleep(250);
-  }
-  return true;
-}
 
 /**
  * The 256 byte values in order, 256 times, then `e2 82 ac` and `f0 9f 98 80`, in three

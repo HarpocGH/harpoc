@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { filesIn, retireTemplate } from "./vault-template.js";
+import { listTree } from "./tree-listing.js";
+import { retireTemplate } from "./vault-template.js";
 import type { VaultTemplate } from "./vault-template.js";
 
 const WRITTEN_TO = "the vault template was written to or removed";
@@ -14,7 +15,7 @@ describe("retireTemplate", () => {
     const dir = mkdtempSync(join(tmpdir(), "harpoc-template-"));
     writeFileSync(join(dir, "default.vault.db"), "rows");
     writeFileSync(join(dir, "session.json"), "{}");
-    template = { dir, files: filesIn(dir) };
+    template = { dir, listing: listTree(dir) };
   });
 
   afterEach(() => {
@@ -30,6 +31,11 @@ describe("retireTemplate", () => {
     writeFileSync(join(template.dir, "default.vault.db"), "Rows");
     expect(() => retireTemplate(template)).toThrow(WRITTEN_TO);
     expect(existsSync(template.dir)).toBe(false);
+  });
+
+  it("fails on a file whose mode changed at the same bytes", () => {
+    chmodSync(join(template.dir, "session.json"), 0o400);
+    expect(() => retireTemplate(template)).toThrow(WRITTEN_TO);
   });
 
   it("fails on a directory that is gone", () => {

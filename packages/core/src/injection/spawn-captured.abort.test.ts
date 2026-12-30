@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { untilGone, untilWritten } from "./__fixtures__/spawn-children.js";
+import { leashedHold, untilGone, untilWritten } from "./__fixtures__/spawn-children.js";
 import { spawnCaptured } from "./spawn-captured.js";
 import type { SpawnCapturedResult } from "./spawn-captured.js";
 import { wrapInJob } from "./win32-job-wrapper.js";
@@ -38,21 +38,20 @@ function renameInto(pidPath: string, pids: string): string {
 
 /** A child that writes its first byte, then its own pid in that write's callback, and sleeps. */
 function sleepingChild(pidPath: string): string {
-  return `process.stdout.write("before", () => { ${renameInto(pidPath, "String(process.pid)")} }); setTimeout(() => {}, ${String(HOLD_MS)});`;
+  return `process.stdout.write("before", () => { ${renameInto(pidPath, "String(process.pid)")} }); ${leashedHold(dir, HOLD_MS)}`;
 }
 
 /** `spawn-captured.lifecycle.test.ts`'s waiting child: a grandchild on its stdio, the child's and the grandchild's pids renamed into place whole. */
 function grandchildScript(pidPath: string): string {
-  const inner = `setTimeout(() => {}, ${String(HOLD_MS)})`;
   return `
     const { spawn } = require("node:child_process");
-    const gc = spawn(process.execPath, ["-e", ${JSON.stringify(inner)}], {
+    const gc = spawn(process.execPath, ["-e", ${JSON.stringify(leashedHold(dir, HOLD_MS))}], {
       stdio: "inherit",
       windowsHide: true,
       detached: false,
     });
     ${renameInto(pidPath, "`${process.pid} ${gc.pid}`")}
-    setTimeout(() => {}, ${String(HOLD_MS)});
+    ${leashedHold(dir, HOLD_MS)}
   `;
 }
 
@@ -61,22 +60,14 @@ function markingChild(marker: string): string {
   return `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "")`;
 }
 
-/** The pids a child wrote, each recorded before any assertion so a red never leaves one to nobody. */
 function readPids(pidPath: string): number[] {
-  const pids = readFileSync(pidPath, "utf8")
+  return readFileSync(pidPath, "utf8")
     .split(" ")
     .map(Number)
     .filter((pid) => Number.isInteger(pid) && pid > 0);
-  survivors.push(...pids);
-  return pids;
 }
 
 let dir: string;
-/** The pids a row has read and not yet seen gone; once a process is gone, the system can give its pid to another. */
-let survivors: number[] = [];
-const seenGone = (pid: number): void => {
-  survivors = survivors.filter((one) => one !== pid);
-};
 let pending: Promise<SpawnCapturedResult> | undefined;
 
 beforeEach(() => {
@@ -85,18 +76,13 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  const own = dir;
-  for (const pid of survivors) {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      // Already gone.
-    }
+  try {
+    // Ahead of the wait: a run whose abort ended nothing settles once the leash has ended its child.
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } finally {
+    await pending;
+    pending = undefined;
   }
-  survivors = [];
-  await pending;
-  pending = undefined;
-  rmSync(own, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 describe("spawnCaptured — an abort signal", () => {
@@ -118,7 +104,6 @@ describe("spawnCaptured — an abort signal", () => {
     expect(r).toMatchObject({ timed_out: true, exit_code: null, spawn_failed: false });
     expect(r.stdout).toBe("before");
     await expect(untilGone(pid as number)).resolves.toBe(true);
-    seenGone(pid as number);
   });
 
   it("an abort ends a grandchild", async () => {
@@ -137,9 +122,8 @@ describe("spawnCaptured — an abort signal", () => {
     const r = await pending;
 
     expect(r.timed_out).toBe(true);
-    if (await untilGone(child as number)) seenGone(child as number);
+    await expect(untilGone(child as number)).resolves.toBe(true);
     await expect(untilGone(grandchild as number)).resolves.toBe(true);
-    seenGone(grandchild as number);
   });
 
   it("under an aborted signal no child starts", async () => {

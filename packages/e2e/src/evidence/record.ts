@@ -1,6 +1,7 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname } from "node:path";
+import { SYNC_CHILD_TIMEOUT_MS } from "../harness/child.js";
 import type { CallEvidence } from "./calls.js";
 
 export interface EvidenceRecord {
@@ -54,7 +55,11 @@ let warnedDirty = false;
 export function commitSha(): string {
   if (cached === null) {
     try {
-      cached = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+      cached = execFileSync("git", ["rev-parse", "HEAD"], {
+        encoding: "utf8",
+        timeout: SYNC_CHILD_TIMEOUT_MS,
+        killSignal: "SIGKILL",
+      }).trim();
     } catch {
       cached = "unknown";
     }
@@ -76,7 +81,11 @@ export function treeDirty(): boolean {
   if (cachedDirty !== null) return cachedDirty;
   try {
     cachedDirty =
-      execFileSync("git", ["status", "--porcelain"], { encoding: "utf8" }).trim() !== "";
+      execFileSync("git", ["status", "--porcelain"], {
+        encoding: "utf8",
+        timeout: SYNC_CHILD_TIMEOUT_MS,
+        killSignal: "SIGKILL",
+      }).trim() !== "";
     return cachedDirty;
   } catch (err) {
     if (!warnedDirty) {

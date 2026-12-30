@@ -2,7 +2,8 @@ import { randomBytes } from "node:crypto";
 import { cpSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { COPY_REFUSED, filesIn } from "@harpoc/test-utils/vault-template";
+import { collectSessionWarnings, listTree } from "@harpoc/test-utils";
+import { COPY_REFUSED } from "@harpoc/test-utils/vault-template";
 import type { VaultTemplate } from "@harpoc/test-utils/vault-template";
 import { createTestVault, destroyTestVault } from "./engine-factory.js";
 import type { TestVault } from "./engine-factory.js";
@@ -19,7 +20,7 @@ export async function vaultTemplate(password: string): Promise<VaultTemplate> {
   try {
     await vault.engine.initVault(password);
     await vault.engine.destroy();
-    return { dir: vault.tmpDir, files: filesIn(vault.tmpDir) };
+    return { dir: vault.tmpDir, listing: listTree(vault.tmpDir) };
   } catch (err) {
     await destroyTestVault(vault);
     throw err;
@@ -36,8 +37,7 @@ export async function vaultTemplate(password: string): Promise<VaultTemplate> {
  * watches spawned processes may meet it.
  *
  * On win32 a copied session file carries the access entries its directory hands down until such a
- * slide replaces it, where a fresh vault's has the owner's one entry from the start: a row that
- * reads a file's access list keeps a real `initVault`.
+ * slide replaces it, where a fresh vault's has the owner's one entry from the start.
  */
 export async function vaultCopy(
   template: VaultTemplate,
@@ -45,7 +45,7 @@ export async function vaultCopy(
 ): Promise<TestVault> {
   // Owner-only as `mkdtemp` makes a fresh vault's directory, whatever mode `cpSync` gives one.
   mkdirSync(dir, { mode: 0o700 });
-  const vault = createTestVault(dir);
+  const vault = createTestVault(dir, collectSessionWarnings());
   try {
     cpSync(template.dir, dir, { recursive: true });
     if (!(await vault.engine.loadSession())) throw new Error(COPY_REFUSED);
@@ -58,8 +58,11 @@ export async function vaultCopy(
 
 /**
  * For the teardown of a vault that came from `vaultCopy`: `undefined` is a hook that failed before
- * there was one, whose own error is then the only one.
+ * there was one, whose own error is then the only one. Fails where the copy's session file could not
+ * be restricted to its owner.
  */
 export async function destroyRowVault(vault: TestVault | undefined): Promise<void> {
-  if (vault !== undefined) await destroyTestVault(vault);
+  if (vault === undefined) return;
+  await destroyTestVault(vault);
+  vault.sessionWarnings?.check();
 }

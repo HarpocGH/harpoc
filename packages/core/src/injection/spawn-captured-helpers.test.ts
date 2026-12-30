@@ -34,6 +34,7 @@ const { writeFileSync: realWriteFileSync } =
 
 const win32 = process.platform === "win32";
 const execFileAsync = promisify(execFile);
+const LAUNCHER_DEADLINE_MS = 30_000;
 
 const SPEC: HelperFilesSpec = {
   prefix: "harpoc-helper-test-",
@@ -124,8 +125,19 @@ describe("writeHelperFiles", () => {
   // Off win32 only: node refuses to spawn a .cmd file without a shell.
   it.runIf(!win32)("the launcher hands its arguments on and, where asked, the null device", () => {
     const spec = { ...SPEC, source: ECHO_SOURCE };
-    const run = (files: HelperFiles) =>
-      spawnSync(files.launcher, ["a b", "c"], { input: "line\n", encoding: "utf8" });
+    const run = (files: HelperFiles) => {
+      const r = spawnSync(files.launcher, ["a b", "c"], {
+        input: "line\n",
+        encoding: "utf8",
+        timeout: LAUNCHER_DEADLINE_MS,
+        killSignal: "SIGKILL",
+      });
+      // Under `nullStdin` nobody reads the input: writing it can raise EPIPE.
+      if (r.error !== undefined && (r.error as NodeJS.ErrnoException).code !== "EPIPE") {
+        throw r.error;
+      }
+      return r;
+    };
     const plain = run(writeHelperFiles(spec, identity));
     const quiet = run(writeHelperFiles({ ...spec, nullStdin: true }, identity));
     expect(plain.stdout).toBe(JSON.stringify([["a b", "c"], "line\n"]));
@@ -144,7 +156,12 @@ describe("writeHelperFiles", () => {
       identity,
     );
     expect(files.dir.startsWith(blank + sep)).toBe(true);
-    const r = spawnSync(files.launcher, ["an argument"], { encoding: "utf8" });
+    const r = spawnSync(files.launcher, ["an argument"], {
+      encoding: "utf8",
+      timeout: LAUNCHER_DEADLINE_MS,
+      killSignal: "SIGKILL",
+    });
+    if (r.error !== undefined) throw r.error;
     expect(r.stdout).toBe("an argument");
     expect(r.status).toBe(0);
   });
@@ -159,7 +176,12 @@ describe("writeHelperFiles", () => {
       identity,
     );
     expect(files.dir.startsWith(dollar + sep)).toBe(true);
-    const r = spawnSync(files.launcher, ["an argument"], { encoding: "utf8" });
+    const r = spawnSync(files.launcher, ["an argument"], {
+      encoding: "utf8",
+      timeout: LAUNCHER_DEADLINE_MS,
+      killSignal: "SIGKILL",
+    });
+    if (r.error !== undefined) throw r.error;
     expect(r.stdout).toBe("an argument");
     expect(r.status).toBe(0);
   });
@@ -174,7 +196,12 @@ describe("writeHelperFiles", () => {
       identity,
     );
     expect(files.dir.startsWith(quoted + sep)).toBe(true);
-    const r = spawnSync(files.launcher, ["an argument"], { encoding: "utf8" });
+    const r = spawnSync(files.launcher, ["an argument"], {
+      encoding: "utf8",
+      timeout: LAUNCHER_DEADLINE_MS,
+      killSignal: "SIGKILL",
+    });
+    if (r.error !== undefined) throw r.error;
     expect(r.stdout).toBe("an argument");
     expect(r.status).toBe(0);
   });

@@ -1,14 +1,11 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { win32 } from "node:path";
 import { SESSION_FILE_NAME, VaultState } from "@harpoc/shared";
-import {
-  PROCESS_MARKER_WINDOWS,
-  listAccountProcesses,
-} from "../assert/process-inventory-windows.js";
+import { PROCESS_MARKER_WINDOWS } from "../assert/process-inventory-windows.js";
 import type { ChildRun } from "./child.js";
 import { resolveCliEntry } from "./fixtures.js";
 import { PKI_DIR } from "./pki.js";
-import { runAsWindows, startAsWindows, stopAs, systemPaths } from "./runas-windows.js";
+import { endLeftovers, runAsWindows, startAsWindows, systemPaths } from "./runas-windows.js";
 import type { WindowsAccount, WindowsRunOptions } from "./runas-windows.js";
 import { runCommand } from "./sudo.js";
 import type { AsUserOptions, StartedChild } from "./sudo.js";
@@ -302,14 +299,6 @@ export async function startTwoAccountDeployment(
   const asAgent = (argv: string[], opts: AsUserOptions = {}): Promise<ChildRun> =>
     runAsWindows(agent, argv, { ...opts, tempDir: held.publicDir } as WindowsRunOptions);
 
-  const markedPids = async (
-    read: (argv: string[]) => Promise<ChildRun>,
-    marks: string[],
-  ): Promise<number[]> =>
-    (await listAccountProcesses(read))
-      .filter((entry) => marks.some((mark) => entry.commandLine?.includes(mark) === true))
-      .map((entry) => entry.pid);
-
   const teardown = (): Promise<void> => {
     const steps: Array<() => Promise<void>> = [];
     const { daemon, lock, root, echo, sshServer, publicRoot, publicDir } = held;
@@ -323,8 +312,7 @@ export async function startTwoAccountDeployment(
         await daemon.stop();
       });
       steps.push(async () => {
-        const left = await markedPids((argv) => asAgent(argv), [PROCESS_MARKER_WINDOWS]);
-        for (const pid of left) await stopAs(agent, pid);
+        const left = await endLeftovers(asAgent, { marks: [PROCESS_MARKER_WINDOWS] });
         if (left.length > 0) {
           throw new Error("a process the suite started as the agent account outlived its row");
         }
@@ -335,8 +323,7 @@ export async function startTwoAccountDeployment(
         rmSync(consumer.tokenFile, { force: true, maxRetries: 5, retryDelay: 100 });
       });
       steps.push(async () => {
-        const left = await markedPids((argv) => asVault(argv), [root, PROCESS_MARKER_WINDOWS]);
-        for (const pid of left) await stopAs(vault, pid);
+        const left = await endLeftovers(asVault, { marks: [root, PROCESS_MARKER_WINDOWS] });
         if (left.length > 0) throw new Error("a process of the vault account outlived the suite");
       });
       steps.push(() =>

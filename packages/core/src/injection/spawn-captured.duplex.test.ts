@@ -10,6 +10,7 @@ import {
   binaryBothWays,
   binaryWrites,
   consume,
+  leashedHold,
   sleep,
   STDIN_ECHO_SCRIPT,
   untilGone,
@@ -40,23 +41,20 @@ const DIGEST = [
 
 /** `spawn-captured.lifecycle.test.ts`'s waiting child: a grandchild on its stdio, its pid renamed into place whole. */
 function grandchildScript(pidPath: string): string {
-  const inner = "setTimeout(() => {}, 120000)";
   return `
     const { spawn } = require("node:child_process");
-    const gc = spawn(process.execPath, ["-e", ${JSON.stringify(inner)}], {
+    const gc = spawn(process.execPath, ["-e", ${JSON.stringify(leashedHold(dir, 120_000))}], {
       stdio: "inherit",
       windowsHide: true,
       detached: false,
     });
     const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(`${pidPath}.tmp`)}, String(gc.pid)); fs.renameSync(${JSON.stringify(`${pidPath}.tmp`)}, ${JSON.stringify(pidPath)});
     console.log("child-done");
-    setTimeout(() => {}, 60000);
+    ${leashedHold(dir, 60_000)}
   `;
 }
 
 let dir: string;
-/** The grandchild's pid when a case has read it and not yet seen it gone. */
-let survivor: number | undefined;
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "harpoc-spawn-duplex-"));
@@ -65,14 +63,6 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   forceFsIsolationUnavailableForTests(null);
-  if (survivor !== undefined) {
-    try {
-      process.kill(survivor, "SIGKILL");
-    } catch {
-      // Already gone.
-    }
-    survivor = undefined;
-  }
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
@@ -197,14 +187,12 @@ describe("spawnDuplex — the two-way pipe beside spawnCaptured", () => {
     consume(d);
     await untilWritten(pidFile, d.settled, 10_000);
     const pid = Number(readFileSync(pidFile, "utf8"));
-    survivor = Number.isInteger(pid) && pid > 0 ? pid : undefined;
-    expect(survivor).toBeDefined();
+    expect(pid).toBeGreaterThan(0);
 
     d.abort();
     const r = await d.settled;
     expect(r.timed_out).toBe(true);
     await expect(untilGone(pid)).resolves.toBe(true);
-    survivor = undefined;
   }, 60_000);
 
   it("the budget", async () => {

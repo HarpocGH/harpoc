@@ -27,7 +27,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GitAction, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
-import { gitSubcommand, OK_STEP } from "./__fixtures__/git-suite.js";
+import { GIT_DEADLINE_MS, gitSubcommand, OK_STEP } from "./__fixtures__/git-suite.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
 import { GitInjector } from "./git-injector.js";
@@ -108,6 +108,8 @@ describeGit(
       wd = join(scratch, "wd");
       execFileSync(GIT as string, ["init", "-q", wd], {
         env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: NULL_GIT_CONFIG },
+        timeout: GIT_DEADLINE_MS,
+        killSignal: "SIGKILL",
       });
       saved = overrideTempEnv(scratch);
       spawnMock.mockReset();
@@ -240,6 +242,8 @@ describeGit(
     const runFetch = () => {
       execFileSync(GIT as string, ["-C", wd, "remote", "add", "origin", REPO], {
         env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: NULL_GIT_CONFIG },
+        timeout: GIT_DEADLINE_MS,
+        killSignal: "SIGKILL",
       });
       return run("fetch");
     };

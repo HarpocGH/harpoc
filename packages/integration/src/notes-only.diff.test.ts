@@ -6,6 +6,7 @@ import { expectAbsent } from "@harpoc/test-utils";
 import { runGit } from "./helpers/git-run.js";
 import { green, NOTES_ONLY_TOKEN, notesOnlySuite } from "./helpers/notes-only.js";
 import type { Pushed } from "./helpers/notes-only.js";
+import { runCommand } from "./helpers/spawn-cli.js";
 
 const UNKNOWN_COMMIT = "1".repeat(40);
 const SUBMODULE_BEFORE = "2".repeat(40);
@@ -17,9 +18,29 @@ const seen = "GITHUB_TOKEN" in process.env ? "GITHUB_TOKEN set" : "GITHUB_TOKEN 
 writeFileSync(new URL("./seen", import.meta.url), seen);
 process.exit(1);
 `;
+const EXEC_FILE_BUFFER = 1024 * 1024;
+const NOTE_ENTRY = 256;
+// Node keeps the first mebibyte of a longer output. Each entry is a whole part of it, so the cut
+// falls behind the last note: what is left reads like the list of a push of notes alone.
+const NOTES_TO_THE_CUT = Array.from({ length: EXEC_FILE_BUFFER / NOTE_ENTRY }, (_, n) => {
+  const digits = NOTE_ENTRY - ".github/releases/v.md\0".length;
+  return `.github/releases/v${String(n).padStart(digits, "0")}.md`;
+});
+// The stand-in ends with the script, whose end closes its stdin.
+const ENDLESS_GIT_PRELOAD = `const child_process = require("node:child_process");
+const { execFile } = child_process;
+child_process.execFile = (_file, _args, { timeout, ...options }, done) =>
+  execFile(
+    process.execPath,
+    ["-e", "process.stdin.resume()"],
+    timeout === undefined ? options : { ...options, timeout: 200 },
+    done,
+  );
+require("node:module").syncBuiltinESMExports();
+`;
 
 describe("notes-only.mjs", () => {
-  const { row, write, stage, commit, pushOf, notes, notesPush, decide } = notesOnlySuite();
+  const { row, write, stage, commit, pushOf, notes, notesPush, preload, decide } = notesOnlySuite();
 
   async function rename(tree: string, from: string, to: string): Promise<void> {
     mkdirSync(dirname(join(tree, to)), { recursive: true });
@@ -54,12 +75,39 @@ describe("notes-only.mjs", () => {
 
   it("a file renamed into .github/releases/ answers run: the diff is taken without renames", async () => {
     const { before, after } = await pushOf((tree) =>
-      rename(tree, "packages/a.ts", ".github/releases/a.md"),
+      rename(tree, "packages/a.ts", ".github/releases/v8.md"),
     );
     const run = await decide({ before, after }, green(before));
     expect(run.output).toBe("suites=run\n");
     expect(run.stdout).toContain("[notes-only] suites=run: outside");
   });
+
+  /** Staged by its name alone: Windows holds no file of some of these names. */
+  const pushOfName = (name: string): Promise<Pushed> =>
+    pushOf(async (tree) => {
+      const blob = (await runGit("git", row.env, tree, "rev-parse", ":packages/a.ts")).trim();
+      await stage(tree, "100644", blob, `.github/releases/${name}`);
+    });
+
+  it.each(["a:b.md", "v9:1.md", "x/v9.md", "V9.md", "v9-RC.1.md", "v9xmd", "v9.md.txt"])(
+    "%s changed alone under .github/releases/ answers run, outside: it is no v<version>.md there",
+    async (name) => {
+      const { before, after } = await pushOfName(name);
+      const run = await decide({ before, after }, green(before));
+      expect(run.output).toBe("suites=run\n");
+      expect(run.stdout).toContain("[notes-only] suites=run: outside");
+    },
+  );
+
+  it.each(["v1.5.0.md", "v2.0.0-rc.1.md"])(
+    "%s changed alone under .github/releases/ answers skip",
+    async (name) => {
+      const { before, after } = await pushOfName(name);
+      const run = await decide({ before, after }, green(before));
+      expect(run.output).toBe("suites=skip\n");
+      expect(run.stdout).toContain("[notes-only] suites=skip: notes-only");
+    },
+  );
 
   it("a notes file and a source file changed answer run, outside", async () => {
     const { before, after } = await pushOf(async (tree) => {
@@ -82,7 +130,7 @@ describe("notes-only.mjs", () => {
 
   it("a folder of the same name deeper in the tree answers run, outside: the name is held to the path's start", async () => {
     const { before, after } = await pushOf((tree) =>
-      write(tree, "packages/.github/releases/a.ts", "export const a = 2;\n"),
+      write(tree, "packages/.github/releases/v9.md", "b\n"),
     );
     const run = await decide({ before, after }, green(before));
     expect(run.output).toBe("suites=run\n");
@@ -195,6 +243,17 @@ describe("notes-only.mjs", () => {
     ]);
   });
 
+  it("git past its deadline answers run, fetch", async () => {
+    const { before, after } = notesPush();
+    const run = await decide({ before, after }, green(before), preload(ENDLESS_GIT_PRELOAD));
+    expect(run.code).toBe(0);
+    expect(run.output).toBe("suites=run\n");
+    expect(run.stdout.split("\n").slice(0, 2)).toEqual([
+      "[notes-only] suites=run: fetch",
+      "[notes-only] git fetch: deadline",
+    ]);
+  });
+
   it("git, and the program git starts at the origin, are not handed the token", async () => {
     const pushed = notesPush();
     await shallowCheckout(pushed);
@@ -223,6 +282,25 @@ describe("notes-only.mjs", () => {
     expect(run.stdout.split("\n").slice(0, 2)).toEqual([
       "[notes-only] suites=run: diff",
       "[notes-only] git diff: exit 128",
+    ]);
+  });
+
+  it("a file list longer than what node takes of git's output answers run, diff, though what was taken of it holds notes alone", async () => {
+    const { before, after } = await pushOf(async (tree) => {
+      await write(tree, "packages/a.ts", "export const a = 2;\n");
+      const blob = (await runGit("git", row.env, tree, "rev-parse", ":packages/a.ts")).trim();
+      const staged = await runCommand("git", ["update-index", "--index-info"], {
+        cwd: tree,
+        env: row.env,
+        stdin: NOTES_TO_THE_CUT.map((path) => `100644 ${blob}\t${path}\n`).join(""),
+      });
+      expect(staged).toEqual({ code: 0, stdout: "", stderr: "" });
+    });
+    const run = await decide({ before, after }, green(before));
+    expect(run.output).toBe("suites=run\n");
+    expect(run.stdout.split("\n").slice(0, 2)).toEqual([
+      "[notes-only] suites=run: diff",
+      "[notes-only] git diff: no exit code",
     ]);
   });
 });

@@ -1,6 +1,7 @@
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -233,6 +234,7 @@ describe("a scheduled copy taken under load, restored on a fresh install by the 
       ["agent", AGENT, ["read"]],
     ]);
     expect(sourceRoot.startsWith("-----BEGIN CERTIFICATE-----")).toBe(true);
+    expect(sourceSlot.length).toBe(SLOT_KEYS.length);
     expect(sourceSlot.every((value) => value.length > 0)).toBe(true);
   });
 
@@ -355,7 +357,7 @@ describe("a scheduled copy taken under load, restored on a fresh install by the 
   }, 180_000);
 
   it(
-    "restored over an existing vault by the page's steps, with the suite's paths: the daemon stopped, the replaced database kept with its side files, the copy placed, the unlock by password, a new key, audit verify, the start",
+    "restored over an existing vault by the page's steps, with the suite's paths: the daemon stopped, the replaced database kept with its side files, the copy placed, the unlock by password, a new key, audit verify, the lock that erases the administrator's session, the start",
     async () => {
       const existing = placeCopy(scheduledCopy, "existing");
       const existingKeyFile = join(root, "existing.key");
@@ -454,6 +456,11 @@ describe("a scheduled copy taken under load, restored on a fresh install by the 
       expect(rows.map(({ success, detail }) => ({ success, detail }))).toEqual([
         { success: true, detail: { trigger: "schedule", file: basename(scheduledCopy) } },
       ]);
+
+      const sessionFile = join(existing, SESSION_FILE_NAME);
+      expect(existsSync(sessionFile), "the administrator's session before the lock").toBe(true);
+      await cli(existing, ["lock"]);
+      expect(existsSync(sessionFile), "the administrator's session after the lock").toBe(false);
 
       const restarted = await startCliServerOnFreePort(
         (port) => [

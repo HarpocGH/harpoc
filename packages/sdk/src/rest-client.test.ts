@@ -12,7 +12,17 @@ import https, { createServer as createHttpsServer } from "node:https";
 import { createServer as createTcpServer, Socket } from "node:net";
 import type { AddressInfo } from "node:net";
 import * as tls from "node:tls";
-import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, afterEach } from "vitest";
+import {
+  describe,
+  it,
+  expect,
+  vi,
+  beforeAll,
+  beforeEach,
+  afterAll,
+  afterEach,
+  onTestFinished,
+} from "vitest";
 import type { Mock, MockInstance } from "vitest";
 import {
   ErrorCode,
@@ -42,10 +52,6 @@ import {
 import type { HttpTransport, StoodInAnswer, StoodInRequest } from "@harpoc/test-utils";
 import { RestClient } from "./rest-client.js";
 import type { VaultClient } from "./client.js";
-import {
-  RESETTING_SERVER_LIMIT_MS,
-  startResettingServer,
-} from "./__fixtures__/resetting-server.js";
 
 const useTransport = vi.hoisted(() => ({ current: undefined as HttpTransport | undefined }));
 const httpsTransport = vi.hoisted(() => ({ current: undefined as HttpTransport | undefined }));
@@ -656,6 +662,18 @@ async function rawLoopback(answer: (socket: Socket) => void): Promise<Omit<Loopb
   };
 }
 
+/**
+ * Trusts the fixture CA until the row is over. vitest leaves a row that timed out running, so a list
+ * put back in the row's own `finally` would change under whichever row runs then.
+ */
+function trustFixtureCa(): void {
+  const saved = tls.getCACertificates("default");
+  tls.setDefaultCACertificates([...saved, FIXTURE_CA_PEM]);
+  onTestFinished(() => {
+    tls.setDefaultCACertificates(saved);
+  });
+}
+
 /** A loopback base URL's `https:` twin. */
 function overHttps(base: string): string {
   return base.replace("http://", "https://");
@@ -743,6 +761,32 @@ function unconnected(code: string): HttpTransport {
       },
     });
     return fake as unknown as ClientRequest;
+  };
+}
+
+/**
+ * node's own `request` with its `finish` event withheld and `writableFinished` held false, as where a
+ * server's reset comes ahead of `finish`: that order comes by chance alone, so a row makes it.
+ */
+function withoutFinish(
+  request: HttpTransport,
+  made: string,
+  met: (string | undefined)[],
+): HttpTransport {
+  return (options, answer) => {
+    const req = request(options, answer);
+    const emit = req.emit.bind(req) as (event: string, ...args: unknown[]) => boolean;
+    req.on("socket", (socket) => {
+      socket.once(made, () => met.push(made));
+    });
+    req.on("finish", () => met.push("finish"));
+    req.on("error", (err: NodeJS.ErrnoException) => met.push(err.code));
+    return Object.defineProperties(req, {
+      emit: {
+        value: (event: string, ...args: unknown[]) => event !== "finish" && emit(event, ...args),
+      },
+      writableFinished: { value: false },
+    });
   };
 }
 
@@ -2345,45 +2389,40 @@ describe("useSecret over node:http, and what leaves either transport", () => {
     },
   );
 
-  it.each(["http", "https"] as const)(
-    "over %s: of 240 rotations, 25 at once, that a server in a process of its own read whole before it reset their connections, none reads the unreachable text",
-    async (scheme) => {
-      httpsTransport.current = undefined;
-      const saved = tls.getCACertificates("default");
-      // An `http` row that timed out reaches its `finally` during the `https` row, whose CA it must leave.
-      if (scheme === "https") tls.setDefaultCACertificates([...saved, FIXTURE_CA_PEM]);
-      const server = await startResettingServer(
-        scheme,
-        new URL("second-ca-cert.pem", CORE_CERTS),
-        new URL("second-ca-key.pem", CORE_CERTS),
-      );
+  it.each(
+    (["http", "https"] as const).flatMap((scheme) =>
+      [48, 768, 2304].map((kib) => ({ scheme, kib })),
+    ),
+  )(
+    "over $scheme: a rotation of $kib KiB that the server read whole before it reset the connection, `finish` withheld and `writableFinished` false, reads that the server may have carried it out",
+    async ({ scheme, kib }) => {
+      const { transport, request, made } =
+        scheme === "http"
+          ? { transport: useTransport, request: http.request, made: "connect" }
+          : { transport: httpsTransport, request: https.request, made: "secureConnect" };
+      const met: (string | undefined)[] = [];
+      transport.current = withoutFinish(request, made, met);
+      if (scheme === "https") trustFixtureCa();
+      const server: Loopback = await loopback(() => {
+        // Over `https:` the request's own socket is a TLSSocket, which node refuses to reset.
+        for (const socket of server.sockets) socket.resetAndDestroy();
+      }, scheme);
       try {
         const reset = new RestClient({ baseUrl: server.base, token: TOKEN });
-        // The largest is a body of 3 MiB, whose reset over `http:` on Linux comes ahead of `finish` on Node 24.19.0.
-        const values = [48, 768, 2304].map((kib) => new Uint8Array(kib * 1024));
-        const texts: string[] = [];
-        let left = 240;
-        const lane = async (): Promise<void> => {
-          while (left > 0) {
-            left -= 1;
-            const value = values[left % values.length] as Uint8Array;
-            const thrown = await thrownBy(() => reset.rotateSecret(HANDLE, value));
-            texts.push(thrown instanceof VaultError ? thrown.message : "no VaultError");
-          }
-        };
-        await Promise.all(Array.from({ length: 25 }, lane));
-        const unreachable = texts.filter((text) => text.startsWith("Cannot reach"));
-        expect({
-          whole: await server.whole(),
-          answers: texts.length,
-          unreachable: unreachable.length,
-        }).toEqual({ whole: 240, answers: 240, unreachable: 0 });
+        const err = await expectVaultError(
+          () => reset.rotateSecret(HANDLE, new Uint8Array(kib * 1024)),
+          ErrorCode.CONNECTION_REFUSED,
+        );
+        expect(err.message).toBe(mayHaveRunText(server.base, "ECONNRESET"));
+        const read = server.seen.map(({ body }) => {
+          const { value } = JSON.parse(body) as { value: string };
+          return Buffer.from(value, "base64").length;
+        });
+        expect({ met, read }).toEqual({ met: [made, "ECONNRESET"], read: [kib * 1024] });
       } finally {
-        if (scheme === "https") tls.setDefaultCACertificates(saved);
         await server.close();
       }
     },
-    RESETTING_SERVER_LIMIT_MS,
   );
 
   it.each([
@@ -2697,8 +2736,7 @@ describe("useSecret over node:http, and what leaves either transport", () => {
       class ForeignAgent extends CarryingAgent {
         protocol = "program:";
       }
-      const saved = tls.getCACertificates("default");
-      tls.setDefaultCACertificates([...saved, FIXTURE_CA_PEM]);
+      trustFixtureCa();
       const server = await loopback(answerJson(200, { data: USE_RESULT }), scheme);
       (module as { globalAgent: unknown }).globalAgent =
         kind === "of another protocol" ? new ForeignAgent() : new CarryingAgent();
@@ -2712,7 +2750,6 @@ describe("useSecret over node:http, and what leaves either transport", () => {
         expect(server.seen.map(({ headers }) => headers.connection)).toEqual(["close", "close"]);
       } finally {
         (module as { globalAgent: unknown }).globalAgent = node;
-        tls.setDefaultCACertificates(saved);
         await server.close();
       }
     },
@@ -2866,8 +2903,7 @@ describe("useSecret over node:http, and what leaves either transport", () => {
 
   it("a 302 is not followed over https:", async () => {
     httpsTransport.current = undefined;
-    const saved = tls.getCACertificates("default");
-    tls.setDefaultCACertificates([...saved, FIXTURE_CA_PEM]);
+    trustFixtureCa();
     const elsewhere = await loopback(answerJson(200, { data: USE_RESULT }), "https");
     const redirecting = await loopback((_req, res, { url }) => {
       res.writeHead(302, { location: `${elsewhere.base}${String(url)}` });
@@ -2885,7 +2921,6 @@ describe("useSecret over node:http, and what leaves either transport", () => {
       expect(redirecting.seen).toHaveLength(2);
       expect(elsewhere.sockets.length).toBe(0);
     } finally {
-      tls.setDefaultCACertificates(saved);
       await redirecting.close();
       await elsewhere.close();
     }
@@ -2937,15 +2972,13 @@ describe("useSecret over node:http, and what leaves either transport", () => {
   // RestClient takes no CA of its own.
   it("a base URL with a path prefix and a trailing slash, http and https: https", async () => {
     httpsTransport.current = undefined;
-    const saved = tls.getCACertificates("default");
-    tls.setDefaultCACertificates([...saved, FIXTURE_CA_PEM]);
+    trustFixtureCa();
     const server = await loopback(answerJson(200, { data: USE_RESULT }), "https");
     try {
       const prefixed = new RestClient({ baseUrl: `${server.base}/harpoc/`, token: TOKEN });
       expect(await prefixed.useSecret(HANDLE, HTTP_ACTION)).toEqual(USE_RESULT);
       expect(server.seen.map((seen) => seen.url)).toEqual([`/harpoc${USE_PATH}`]);
     } finally {
-      tls.setDefaultCACertificates(saved);
       await server.close();
     }
   });

@@ -101,6 +101,7 @@ describe("error-text", () => {
     const text = vaultText`a ${echoField({ args: ["x"] }, "args", 0)} b`;
     expect(Object.isFrozen(text)).toBe(true);
     expect(Object.isFrozen(text.parts)).toBe(true);
+    expect(text.parts).toHaveLength(3);
     expect(text.parts.every((part) => Object.isFrozen(part))).toBe(true);
     expect(Object.isFrozen((text.parts[1] as EchoPart).path)).toBe(true);
     const made = [num(1), token("a", ["a"]), outsidePart("o"), echoHandle("h")];

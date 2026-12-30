@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { describe, expect, it } from "vitest";
+import { isAlive } from "@harpoc/test-utils";
 import { runNodeChild, stopChild } from "./child.js";
 
 describe("e2e child deadlines", () => {
@@ -21,7 +22,7 @@ describe("e2e child deadlines", () => {
     );
     expect(err?.message).toMatch(/^hung pid \d+ timed out after 300 ms/);
     const pid = Number(/pid (\d+)/.exec(err?.message ?? "")?.[1]);
-    expect(() => process.kill(pid, 0)).toThrow();
+    expect(isAlive(pid)).toBe(false);
   }, 1_500);
 
   it.skipIf(process.platform === "win32")(

@@ -312,8 +312,9 @@ describe.runIf(process.platform === "win32")("readUnlockKeyFile on win32 — the
     const grant = spawnSync(
       join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "icacls.exe"),
       [path, "/grant", "*S-1-1-0:(R)"],
-      { shell: false, windowsHide: true },
+      { shell: false, windowsHide: true, timeout: 30_000, killSignal: "SIGKILL" },
     );
+    if (grant.error !== undefined) throw grant.error;
     expect(grant.status).toBe(0);
     const error = await expectVaultError(
       () => readUnlockKeyFile(path),

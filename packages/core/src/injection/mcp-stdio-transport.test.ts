@@ -1,10 +1,14 @@
 import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/client";
 import type { McpProtocolRevision } from "@harpoc/shared";
 import { ErrorCode, MAX_MCP_STDERR_BYTES } from "@harpoc/shared";
 import { POLICY, STDIO_CONFIG, mcpAction, secretBytes } from "./__fixtures__/mcp-downstream.js";
+import { isAlive, leashedHold, untilGone } from "./__fixtures__/spawn-children.js";
 import { McpInjector } from "./mcp-injector.js";
 import { McpConnectionRegistry } from "./mcp-registry.js";
 import { StdioChildTransport } from "./mcp-stdio-transport.js";
@@ -146,6 +150,16 @@ describe("McpInjector over stdio — the 2026-07-28 era", () => {
 });
 
 describe("StdioChildTransport — close() settles on exit or close, whichever lands first", () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "harpoc-mcp-pipes-"));
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
   it("a grandchild holding the inherited pipes cannot withhold the vault's teardown", async () => {
     // The server starts an unref'd grandchild that inherits its stdio ('inherit'),
     // reports the grandchild's pid on stderr, and exits on stdin end; the
@@ -157,7 +171,7 @@ describe("StdioChildTransport — close() settles on exit or close, whichever la
     // withholds 'close' on every platform. POSIX is unaffected: a new session
     // does not change pipe inheritance.
     const script = `
-      const g = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "inherit", detached: true, windowsHide: true });
+      const g = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(leashedHold(dir, 30_000))}], { stdio: "inherit", detached: true, windowsHide: true });
       g.unref();
       process.stderr.write("pid=" + String(g.pid) + "\\n");
       process.stdin.on("end", () => process.exit(0));
@@ -173,18 +187,11 @@ describe("StdioChildTransport — close() settles on exit or close, whichever la
       else await new Promise((r) => setTimeout(r, 100));
     }
     expect(grandchild).toBeGreaterThan(0);
+    expect(isAlive(grandchild)).toBe(true);
     const t0 = Date.now();
-    try {
-      await transport.close();
-      expect(Date.now() - t0).toBeLessThan(6_000);
-      expect(transport.pid).toBeUndefined();
-    } finally {
-      try {
-        process.kill(grandchild, "SIGKILL");
-      } catch {
-        // Gone.
-      }
-    }
+    await transport.close();
+    expect(Date.now() - t0).toBeLessThan(6_000);
+    expect(transport.pid).toBeUndefined();
   }, 20_000);
 
   it("settles at once when the server already exited, its pipes still held", async () => {
@@ -193,7 +200,7 @@ describe("StdioChildTransport — close() settles on exit or close, whichever la
     // no future 'exit' left for close() to observe. 'whichever lands first'
     // includes one that landed before the call.
     const script = `
-      const g = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "inherit", detached: true, windowsHide: true });
+      const g = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(leashedHold(dir, 30_000))}], { stdio: "inherit", detached: true, windowsHide: true });
       g.unref();
       process.stderr.write("pid=" + String(g.pid) + "\\n");
       setTimeout(() => process.exit(0), 200);
@@ -211,18 +218,10 @@ describe("StdioChildTransport — close() settles on exit or close, whichever la
     // Well past the server's own exit, and well short of the grandchild's life.
     await new Promise((r) => setTimeout(r, 1_000));
     const t0 = Date.now();
-    try {
-      expect(transport.exitInfo).toBeNull();
-      await transport.close();
-      expect(Date.now() - t0).toBeLessThan(6_000);
-      expect(transport.pid).toBeUndefined();
-    } finally {
-      try {
-        process.kill(grandchild, "SIGKILL");
-      } catch {
-        // Gone.
-      }
-    }
+    expect(transport.exitInfo).toBeNull();
+    await transport.close();
+    expect(Date.now() - t0).toBeLessThan(6_000);
+    expect(transport.pid).toBeUndefined();
   }, 20_000);
 });
 
@@ -230,12 +229,12 @@ describe.runIf(process.platform !== "win32")(
   "StdioChildTransport — the POSIX arm of strict_tree_exit",
   () => {
     it("a strict server leads its own process group, killed when the server exits", async () => {
-      const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
-      const { tmpdir } = await import("node:os");
-      const { join } = await import("node:path");
       const dir = mkdtempSync(join(tmpdir(), "harpoc-mcp-strict-"));
+      onTestFinished(() => {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      });
       const pidFile = join(dir, "g.pid");
-      const script = `const g = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)"], { stdio: "ignore" });
+      const script = `const g = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(leashedHold(dir, 120_000))}], { stdio: "ignore" });
       g.unref();
       require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(g.pid));
       process.stdin.on("end", () => process.exit(0));
@@ -248,39 +247,18 @@ describe.runIf(process.platform !== "win32")(
       });
       await transport.start();
       let pid = 0;
-      let alive = true;
-      try {
-        const deadline = Date.now() + 20_000;
-        while (Date.now() < deadline && pid === 0) {
-          try {
-            pid = Number(readFileSync(pidFile, "utf8").trim());
-          } catch {
-            // Not written yet.
-          }
-          await new Promise((r) => setTimeout(r, 200));
+      const deadline = Date.now() + 20_000;
+      while (Date.now() < deadline && pid === 0) {
+        try {
+          pid = Number(readFileSync(pidFile, "utf8").trim());
+        } catch {
+          // Not written yet.
         }
-        expect(pid).toBeGreaterThan(0);
-        await transport.close();
-        const gone = Date.now() + 10_000;
-        while (alive && Date.now() < gone) {
-          try {
-            process.kill(pid, 0);
-            await new Promise((r) => setTimeout(r, 250));
-          } catch {
-            alive = false;
-          }
-        }
-      } finally {
-        if (pid > 0 && alive) {
-          try {
-            process.kill(pid, "SIGKILL");
-          } catch {
-            // Gone.
-          }
-        }
-        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        await new Promise((r) => setTimeout(r, 200));
       }
-      expect(alive).toBe(false);
+      expect(pid).toBeGreaterThan(0);
+      await transport.close();
+      await expect(untilGone(pid)).resolves.toBe(true);
     }, 60_000);
   },
 );
@@ -680,11 +658,12 @@ describe.runIf(process.platform === "win32")(
   "StdioChildTransport — close() takes the tree under the job wrapper",
   () => {
     it("a grandchild of the downstream server dies with the wrapper", async () => {
-      const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
-      const { tmpdir } = await import("node:os");
-      const { join } = await import("node:path");
       const { wrapInJob } = await import("./win32-job-wrapper.js");
       const dir = mkdtempSync(join(tmpdir(), "harpoc-mcp-job-"));
+      // Not in the `finally`, which a close() that never settles would keep from running.
+      onTestFinished(() => {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      });
       const pidFile = join(dir, "g.pid");
       // A node child that spawns a **detached** node grandchild and writes its pid,
       // then holds. libuv puts only its non-detached children into the job it closes
@@ -692,10 +671,11 @@ describe.runIf(process.platform === "win32")(
       // wrapper can reach it — and INSIDE the wrapper's, whose job permits no
       // breakaway (every descendant of a member is a member). Node, not PowerShell:
       // two PowerShell start-ups do not fit the pid poll on the windows-2025 runners.
-      const script = `const g = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)"], { detached: true, stdio: "ignore", windowsHide: true });
+      const hold = leashedHold(dir, 120_000);
+      const script = `const g = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(hold)}], { detached: true, stdio: "ignore", windowsHide: true });
         g.unref();
         require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(g.pid));
-        setTimeout(() => {}, 120000);`;
+        ${hold}`;
       const wrap = await wrapInJob(NODE, ["-e", script], "keep");
       expect(wrap.mechanism).toBe("job");
       const transport = new StdioChildTransport({
@@ -705,7 +685,6 @@ describe.runIf(process.platform === "win32")(
       });
       await transport.start();
       let pid = 0;
-      let alive = true;
       // A red run must leave nothing standing: a pid that never
       // appears or a throwing close() would otherwise skip the teardown below.
       try {
@@ -722,31 +701,14 @@ describe.runIf(process.platform === "win32")(
         }
         expect(pid).toBeGreaterThan(0);
         await transport.close();
-        const gone = Date.now() + 10_000;
-        while (alive && Date.now() < gone) {
-          try {
-            process.kill(pid, 0);
-            await new Promise((r) => setTimeout(r, 250));
-          } catch {
-            alive = false;
-          }
-        }
+        await expect(untilGone(pid)).resolves.toBe(true);
       } finally {
         try {
           transport.killSync();
         } catch {
           // Already closed.
         }
-        if (pid > 0 && alive) {
-          try {
-            process.kill(pid, "SIGKILL");
-          } catch {
-            // Gone.
-          }
-        }
-        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       }
-      expect(alive).toBe(false);
     }, 60_000);
   },
 );

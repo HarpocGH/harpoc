@@ -198,6 +198,12 @@ export function copyOf(from: string, to: string): string {
   return to;
 }
 
+/**
+ * The deadline of a synchronous git: the longest limit of a row that starts one, since no limit of
+ * vitest's ends a child that blocks the worker.
+ */
+export const GIT_DEADLINE_MS = 120_000;
+
 export function runGit(
   git: string,
   env: NodeJS.ProcessEnv,
@@ -209,6 +215,8 @@ export function runGit(
     env,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
+    timeout: GIT_DEADLINE_MS,
+    killSignal: "SIGKILL",
   });
 }
 

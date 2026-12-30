@@ -35,6 +35,7 @@ import {
   floorAt,
   floorOf,
   FORCED,
+  GIT_DEADLINE_MS,
   gitSubcommand,
   isListing,
   isNetwork,
@@ -540,6 +541,8 @@ describe.skipIf(GIT === null)(
         encoding: "utf8",
         input,
         stdio: ["pipe", "pipe", "pipe"],
+        timeout: GIT_DEADLINE_MS,
+        killSignal: "SIGKILL",
       });
     }
 

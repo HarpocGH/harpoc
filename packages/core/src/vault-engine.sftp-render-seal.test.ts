@@ -249,11 +249,11 @@ describeSsh("a seal under a render", () => {
   });
 
   it.each([
-    { target: KEY, when: "before the value" },
-    { target: KEY, when: "after the value" },
-    { target: BOT, when: "before the value" },
-    { target: DB, when: "after the value" },
-  ])("a lock during the decrypt of $target, $when", async ({ target, when }) => {
+    { target: KEY, when: "before the value", decrypted: 0 },
+    { target: KEY, when: "after the value", decrypted: 1 },
+    { target: BOT, when: "before the value", decrypted: 1 },
+    { target: DB, when: "after the value", decrypted: 4 },
+  ])("a lock during the decrypt of $target, $when", async ({ target, when, decrypted }) => {
     const calls = installRenderSeam(engine);
     const manager = internals(engine).secretManager;
     const decrypt = manager.getSecretValue.bind(manager);
@@ -269,6 +269,7 @@ describeSsh("a seal under a render", () => {
     await expectVaultError(() => engine.useSecret(KEY, RENDER, ALICE), ErrorCode.VAULT_LOCKED);
 
     expect(calls).toHaveLength(0);
+    expect(retained).toHaveLength(decrypted);
     expect(retained.every(allZero)).toBe(true);
     expect(internals(engine).renderHolds.size).toBe(0);
     await engine.unlock("password");

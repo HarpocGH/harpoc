@@ -30,6 +30,7 @@ import type { AuditChainAnchor } from "@harpoc/shared";
 import {
   envProxyEnv,
   expectAbsent,
+  isAlive,
   listenOnLoopback,
   modulePreludeImportUrl,
   nodeVersionImportUrl,
@@ -1776,7 +1777,7 @@ describe("the spawn helpers' deadline", () => {
       /^node -e setInterval \(pid \d+\) timed out after 200 ms and was killed \(SIGTERM\)/,
     );
     const pid = Number(/pid (\d+)/.exec((err as Error).message)?.[1]);
-    expect(() => process.kill(pid, 0)).toThrow();
+    expect(isAlive(pid)).toBe(false);
     expect(Date.now() - started).toBeLessThan(5_000);
   }, 10_000);
 });

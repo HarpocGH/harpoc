@@ -5,6 +5,7 @@ import { VaultEngine } from "@harpoc/core";
 import { VAULT_DB_NAME, SESSION_FILE_NAME } from "@harpoc/shared";
 import type { AccessPolicy, Permission, PrincipalType } from "@harpoc/shared";
 import { registerAgents } from "@harpoc/test-utils";
+import type { SessionWarnings } from "@harpoc/test-utils";
 export { registerAgents } from "@harpoc/test-utils";
 
 export interface TestVault {
@@ -12,18 +13,23 @@ export interface TestVault {
   dbPath: string;
   sessionPath: string;
   tmpDir: string;
+  sessionWarnings?: SessionWarnings;
 }
 
 /**
  * Create a VaultEngine with a fresh temp directory.
  * If `sharedDir` is provided, reuses that directory (for multi-engine tests).
  */
-export function createTestVault(sharedDir?: string): TestVault {
+export function createTestVault(sharedDir?: string, sessionWarnings?: SessionWarnings): TestVault {
   const tmpDir = sharedDir ?? mkdtempSync(join(tmpdir(), "harpoc-integ-"));
   const dbPath = join(tmpDir, VAULT_DB_NAME);
   const sessionPath = join(tmpDir, SESSION_FILE_NAME);
-  const engine = new VaultEngine({ dbPath, sessionPath });
-  return { engine, dbPath, sessionPath, tmpDir };
+  const engine = new VaultEngine({
+    dbPath,
+    sessionPath,
+    onSessionFilePermissionRepairFailure: sessionWarnings?.hear,
+  });
+  return { engine, dbPath, sessionPath, tmpDir, sessionWarnings };
 }
 
 /**

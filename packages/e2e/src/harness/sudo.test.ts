@@ -1,5 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import { describe, expect, it } from "vitest";
+import { isAlive } from "@harpoc/test-utils";
 import { runCommand, sudoArgv } from "./sudo.js";
 
 describe("sudoArgv", () => {
@@ -73,7 +74,7 @@ describe("runCommand", () => {
     expect(err?.message).toMatch(/^hung pid \d+ timed out after 300 ms/);
     expect(err?.message.includes("child-output-1")).toBe(false);
     const pid = Number(/pid (\d+)/.exec(err?.message ?? "")?.[1]);
-    expect(() => process.kill(pid, 0)).toThrow();
+    expect(isAlive(pid)).toBe(false);
   }, 1_500);
 
   it("delivers the deadline's signal through the hook it is given, then rejects naming the label", async () => {

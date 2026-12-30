@@ -1048,7 +1048,13 @@ const INBOX_SSH = process.platform === "win32" ? system32Path("OpenSSH", "ssh.ex
 /** Whether the Windows inbox client lists the exchange: false off win32, where there is none, and where it is not installed. */
 const INBOX_LISTS_PQ =
   INBOX_SSH !== null &&
-  (spawnSync(INBOX_SSH, ["-Q", "kex"], { encoding: "utf8" }).stdout ?? "")
+  (
+    spawnSync(INBOX_SSH, ["-Q", "kex"], {
+      encoding: "utf8",
+      timeout: 30_000,
+      killSignal: "SIGKILL",
+    }).stdout ?? ""
+  )
     .split(/\r?\n/)
     .includes(PQ_KEX);
 

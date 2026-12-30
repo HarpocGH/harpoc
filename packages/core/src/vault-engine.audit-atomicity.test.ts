@@ -23,7 +23,7 @@ import {
 import { expectUnwritten, UNWRITTEN_TEXT } from "./__fixtures__/unwritten-row.js";
 import { STDIO_CONFIG } from "./injection/__fixtures__/mcp-downstream.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
-import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { expectAbsent, expectVaultError, isAlive } from "@harpoc/test-utils";
 
 vi.mock("./crypto/argon2.js", async (importOriginal) =>
   (await import("./__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -363,7 +363,7 @@ describe("fail-closed audit: policy and config writes", () => {
     await expectUnwritten(() => engine.deleteMcpServerConfig("secret://mcp-live"));
 
     expect(registryOf(engine).get(secretId)).toBeDefined();
-    expect(() => process.kill(pid, 0)).not.toThrow();
+    expect(isAlive(pid)).toBe(true);
     expect(auditCount(AuditEventType.MCP_TERMINATE)).toBe(0);
     expect(auditCount(AuditEventType.POLICY_REVOKE)).toBe(0);
     expect(await engine.getMcpServerConfig("secret://mcp-live")).toBeDefined();

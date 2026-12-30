@@ -18,7 +18,7 @@ import type { Listener } from "./__fixtures__/git-smart-http.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
-import { printed } from "./__fixtures__/git-suite.js";
+import { GIT_DEADLINE_MS, printed } from "./__fixtures__/git-suite.js";
 import { GitInjector } from "./git-injector.js";
 import { expectAbsent, gitEnv as gitTestEnv } from "@harpoc/test-utils";
 
@@ -75,7 +75,13 @@ describeGit(
     ];
 
     function git(cwd: string, ...args: string[]): string {
-      return execFileSync(GIT as string, args, { cwd, env: gitEnv, encoding: "utf8" });
+      return execFileSync(GIT as string, args, {
+        cwd,
+        env: gitEnv,
+        encoding: "utf8",
+        timeout: GIT_DEADLINE_MS,
+        killSignal: "SIGKILL",
+      });
     }
 
     function marker(name: string, mode: "env" | "stdin" | "passthrough"): string {
@@ -331,9 +337,9 @@ describeGit(
         expect(result.exit_code, result.stderr).toBe(0);
         expect(git(bare, "rev-parse", "refs/heads/main").trim()).toBe(head);
         expect(recorder.requests).toEqual([]);
-        expect(
-          server.requests.slice(before).every((r) => r.headers["x-harpoc-evil"] === undefined),
-        ).toBe(true);
+        const seen = server.requests.slice(before);
+        expect(seen.length).toBeGreaterThan(0);
+        expect(seen.every((r) => r.headers["x-harpoc-evil"] === undefined)).toBe(true);
         expect(leaked()).toEqual([]);
         expect(ran()).toEqual([]);
       });

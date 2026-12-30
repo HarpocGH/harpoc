@@ -535,11 +535,7 @@ describe("lockout mechanism", () => {
 
     for (let i = 0; i < 5; i++) {
       const eng = secondEngine({ dbPath, sessionPath });
-      try {
-        await eng.unlock("wrong123");
-      } catch {
-        // Expected INVALID_PASSWORD
-      }
+      await expectVaultError(() => eng.unlock("wrong123"), ErrorCode.INVALID_PASSWORD);
       await eng.destroy();
     }
 
@@ -555,11 +551,7 @@ describe("lockout mechanism", () => {
 
     for (let i = 0; i < 5; i++) {
       const eng = secondEngine({ dbPath, sessionPath });
-      try {
-        await eng.unlock("wrong123");
-      } catch {
-        // Expected
-      }
+      await expectVaultError(() => eng.unlock("wrong123"), ErrorCode.INVALID_PASSWORD);
       await eng.destroy();
     }
 
@@ -576,11 +568,7 @@ describe("lockout mechanism", () => {
     // 4 failed attempts (just below threshold)
     for (let i = 0; i < 4; i++) {
       const eng = secondEngine({ dbPath, sessionPath });
-      try {
-        await eng.unlock("wrong123");
-      } catch {
-        // Expected
-      }
+      await expectVaultError(() => eng.unlock("wrong123"), ErrorCode.INVALID_PASSWORD);
       await eng.destroy();
     }
 
@@ -593,11 +581,7 @@ describe("lockout mechanism", () => {
     // 4 more failed attempts should NOT trigger lockout (counter was reset)
     for (let i = 0; i < 4; i++) {
       const eng2 = secondEngine({ dbPath, sessionPath });
-      try {
-        await eng2.unlock("wrong123");
-      } catch {
-        // Expected
-      }
+      await expectVaultError(() => eng2.unlock("wrong123"), ErrorCode.INVALID_PASSWORD);
       await eng2.destroy();
     }
 

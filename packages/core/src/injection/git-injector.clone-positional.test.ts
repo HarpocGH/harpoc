@@ -8,6 +8,7 @@ import { ErrorCode } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
 import { startGitSmartHttp, startRecorder } from "./__fixtures__/git-smart-http.js";
 import type { Listener } from "./__fixtures__/git-smart-http.js";
+import { GIT_DEADLINE_MS } from "./__fixtures__/git-suite.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { GitInjector } from "./git-injector.js";
 
@@ -73,12 +74,28 @@ describePosixGit("Git clone — a positional in args never becomes the remote", 
     };
     const srv = join(root, "srv");
     mkdirSync(join(srv, "org"), { recursive: true });
-    execFileSync(GIT as string, ["init", "-q", "--bare", join(srv, "org", "repo.git")], { env });
+    execFileSync(GIT as string, ["init", "-q", "--bare", join(srv, "org", "repo.git")], {
+      env,
+      timeout: GIT_DEADLINE_MS,
+      killSignal: "SIGKILL",
+    });
     local = join(root, "localsrc");
-    execFileSync(GIT as string, ["init", "-q", local], { env });
+    execFileSync(GIT as string, ["init", "-q", local], {
+      env,
+      timeout: GIT_DEADLINE_MS,
+      killSignal: "SIGKILL",
+    });
     writeFileSync(join(local, "f"), "a local repository\n");
-    execFileSync(GIT as string, ["-C", local, "add", "f"], { env });
-    execFileSync(GIT as string, ["-C", local, "commit", "-q", "-m", "x"], { env });
+    execFileSync(GIT as string, ["-C", local, "add", "f"], {
+      env,
+      timeout: GIT_DEADLINE_MS,
+      killSignal: "SIGKILL",
+    });
+    execFileSync(GIT as string, ["-C", local, "commit", "-q", "-m", "x"], {
+      env,
+      timeout: GIT_DEADLINE_MS,
+      killSignal: "SIGKILL",
+    });
     server = await startGitSmartHttp({
       git: GIT as string,
       projectRoot: srv,

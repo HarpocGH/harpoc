@@ -14,7 +14,7 @@ import { VaultEngine } from "@harpoc/core";
 import type { SecretInfo, DecryptedAuditEvent } from "@harpoc/core";
 import { expectVaultError, registerAgents } from "@harpoc/test-utils";
 import { retireTemplate, vaultCopy, vaultTemplate } from "../__fixtures__/vault-template.js";
-import type { VaultTemplate } from "../__fixtures__/vault-template.js";
+import type { VaultCopy, VaultTemplate } from "../__fixtures__/vault-template.js";
 import { resolveSecretId } from "../utils/vault-loader.js";
 
 /**
@@ -30,6 +30,7 @@ const opened: VaultEngine[] = [];
 const TEST_PASSWORD = "test-password-123";
 
 let template: VaultTemplate;
+let copy: VaultCopy | undefined;
 
 function openEngine(): VaultEngine {
   const built = new VaultEngine({ dbPath, sessionPath });
@@ -38,7 +39,8 @@ function openEngine(): VaultEngine {
 }
 
 async function openCopy(): Promise<void> {
-  ({ engine, dbPath, sessionPath } = await vaultCopy(template, join(tempDir, "copy")));
+  copy = await vaultCopy(template, join(tempDir, "copy"));
+  ({ engine, dbPath, sessionPath } = copy);
   opened.push(engine);
 }
 
@@ -51,6 +53,7 @@ afterAll(() => {
 }, 30_000);
 
 beforeEach(async () => {
+  copy = undefined;
   tempDir = join(tmpdir(), `harpoc-cli-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   mkdirSync(tempDir, { recursive: true });
   dbPath = join(tempDir, "test.vault.db");
@@ -61,6 +64,7 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const built of opened.splice(0)) await built.destroy();
   rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  copy?.sessionWarnings.check();
 });
 
 describe("VaultEngine.initVault", () => {
@@ -94,18 +98,15 @@ describe("VaultEngine.unlock and lock, the lockout included", () => {
     await engine2.destroy();
   });
 
-  // An init and six unlocks on the real 2 GiB Argon2id, so the budget is 120 s.
+  // Six derivations on the real 2 GiB Argon2id, an init and five unlocks (the sixth unlock is refused
+  // before it derives), so the budget is 120 s.
   it("handles lockout after too many failed attempts", async () => {
     await engine.initVault(TEST_PASSWORD);
     await engine.lock();
 
     for (let i = 0; i < 5; i++) {
       const eng = openEngine();
-      try {
-        await eng.unlock("wrong-pass");
-      } catch {
-        // Expected
-      }
+      await expectVaultError(() => eng.unlock("wrong-pass"), ErrorCode.INVALID_PASSWORD);
       await eng.destroy();
     }
 
@@ -336,8 +337,13 @@ describe("VaultEngine.queryAudit", () => {
       value: new TextEncoder().encode("val"),
     });
 
+    await engine.getSecretValue("secret://audit-filter");
+
+    const unfiltered = engine.queryAudit().map((e) => e.event_type);
+    expect(unfiltered).toContain(AuditEventType.SECRET_READ);
+
     const events = engine.queryAudit({ eventType: AuditEventType.SECRET_CREATE });
-    expect(events.every((e) => e.event_type === AuditEventType.SECRET_CREATE)).toBe(true);
+    expect(events.map((e) => e.event_type)).toEqual([AuditEventType.SECRET_CREATE]);
   });
 });
 

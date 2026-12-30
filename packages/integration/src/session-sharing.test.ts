@@ -1,7 +1,5 @@
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
-import type { Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,11 +20,13 @@ import { createApp } from "@harpoc/rest-api";
 import { InjectionType, PrincipalType, SecretType, VaultState } from "@harpoc/shared";
 import {
   expectAbsent,
+  listenOnLoopback,
   protectorTimer,
   recordSeriesLine,
   silenceAuditLines,
   silenceTokenlessWarning,
 } from "@harpoc/test-utils";
+import type { LoopbackListener } from "@harpoc/test-utils";
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
   createTestVault,
@@ -49,23 +49,21 @@ describe("Session Sharing", () => {
   let vault1: TestVault;
   let engine2: VaultEngine;
   let mcpServer: McpServer;
-  let echoServer: Server;
+  let echoServer: LoopbackListener;
   let echoUrl: string;
   let handle: string;
   let token: string;
 
   beforeAll(async () => {
     // Echo server for use_secret
-    echoServer = createServer((req, res) => {
-      const body = JSON.stringify({ headers: req.headers });
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(body);
-    });
-    await new Promise<void>((resolve) => {
-      echoServer.listen(0, "127.0.0.1", resolve);
-    });
-    const echoAddr = echoServer.address() as AddressInfo;
-    echoUrl = `http://127.0.0.1:${echoAddr.port}`;
+    echoServer = await listenOnLoopback(
+      createServer((req, res) => {
+        const body = JSON.stringify({ headers: req.headers });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(body);
+      }),
+    );
+    echoUrl = `http://127.0.0.1:${echoServer.port}`;
 
     // Engine1 inits vault and creates a secret
     vault1 = createTestVault();
@@ -99,9 +97,7 @@ describe("Session Sharing", () => {
   afterAll(async () => {
     await mcpServer?.close();
     await engine2?.destroy();
-    await new Promise<void>((resolve, reject) => {
-      echoServer?.close((err) => (err ? reject(err) : resolve()));
-    });
+    await echoServer?.close();
     await destroyTestVault(vault1);
   });
 

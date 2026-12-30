@@ -4,6 +4,10 @@ import { execFile } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 
 const FOLDER = ".github/releases/";
+// A checkout on Windows refuses some names (`a:b.md`) and keeps one of two that differ in case alone.
+const NOTES = /^v\d+(?:\.\d+)*(?:-[0-9a-z.]+)?\.md$/;
+// GitHub lists a skipped matrix job too, once, by its unexpanded name, which begins the same.
+const SUITES = "build-and-test (";
 const COMMIT = /^[0-9a-f]{40}$/;
 const NO_COMMIT = "0".repeat(40);
 // The name goes into the request's path, where `..` or a `?` would ask for something else.
@@ -60,9 +64,32 @@ function git(...args) {
 
 const isCommit = (value) => typeof value === "string" && COMMIT.test(value);
 
+async function ask(path) {
+  testing("api", "the API's status: none");
+  const { GITHUB_API_URL: api, GITHUB_REPOSITORY: repository } = process.env;
+  if (!token || !REPOSITORY.test(repository ?? "")) return undefined;
+  const response = await fetch(`${api}/repos/${repository}/actions/${path}`, {
+    headers: {
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${token}`,
+      "User-Agent": "notes-only.mjs",
+    },
+    // A redirect is no answer, and the token is for the one address.
+    redirect: "error",
+    signal: AbortSignal.timeout(API_TIMEOUT_MS),
+  });
+  found.detail = `the API's status: ${response.status}`;
+  if (response.status !== 200) return undefined;
+  return JSON.parse(await response.text());
+}
+
 async function notesAloneOnGreenParent() {
   testing("event");
   if (process.env.GITHUB_EVENT_NAME !== "push") return false;
+
+  // A `skip` here would turn a red first attempt green with no suite run again.
+  testing("attempt");
+  if (process.env.GITHUB_RUN_ATTEMPT !== "1") return false;
 
   testing("no-before");
   const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
@@ -103,31 +130,16 @@ async function notesAloneOnGreenParent() {
   if (found.files.length === 0) return false;
 
   testing("outside");
-  if (!found.files.every((path) => path.startsWith(FOLDER))) return false;
+  const isNotes = (path) => path.startsWith(FOLDER) && NOTES.test(path.slice(FOLDER.length));
+  if (!found.files.every(isNotes)) return false;
 
-  testing("api", "the API's status: none");
-  const { GITHUB_API_URL: api, GITHUB_REPOSITORY: repository } = process.env;
-  if (!token || !REPOSITORY.test(repository ?? "")) return false;
-  const response = await fetch(
-    `${api}/repos/${repository}/actions/workflows/ci.yml/runs?head_sha=${before}&event=push&status=completed&per_page=100`,
-    {
-      headers: {
-        Accept: "application/vnd.github+json",
-        Authorization: `Bearer ${token}`,
-        "User-Agent": "notes-only.mjs",
-      },
-      // A redirect is no answer, and the token is for the one address.
-      redirect: "error",
-      signal: AbortSignal.timeout(API_TIMEOUT_MS),
-    },
-  );
-  found.detail = `the API's status: ${response.status}`;
-  if (response.status !== 200) return false;
-  const answer = JSON.parse(await response.text());
-  if (!Array.isArray(answer?.workflow_runs)) return false;
+  const runs = (
+    await ask(`workflows/ci.yml/runs?head_sha=${before}&event=push&status=completed&per_page=100`)
+  )?.workflow_runs;
+  if (!Array.isArray(runs)) return false;
 
   testing("parent");
-  const parent = answer.workflow_runs.find(
+  const parent = runs.find(
     (run) =>
       run?.head_sha === before &&
       run.event === "push" &&
@@ -138,7 +150,16 @@ async function notesAloneOnGreenParent() {
   if (parent === undefined) return false;
   found.run = parent.id;
 
-  return true;
+  // Resting on a run that skipped the suites itself hands one wrong `skip` on to every next push.
+  const jobs = (await ask(`runs/${parent.id}/jobs?per_page=100`))?.jobs;
+  if (!Array.isArray(jobs)) return false;
+
+  testing("chain");
+  const legs = jobs.filter((job) => typeof job?.name === "string" && job.name.startsWith(SUITES));
+  return (
+    legs.length > 0 &&
+    legs.every((job) => job.status === "completed" && job.conclusion === "success")
+  );
 }
 
 // A path is the pusher's text, and the runner reads a line of stdout that begins with `::` as a

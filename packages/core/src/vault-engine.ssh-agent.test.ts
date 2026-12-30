@@ -906,6 +906,7 @@ describe("signForAgentSocket — the binding refusals, after the grant, the stat
         ErrorCode.SSH_AGENT_UNBOUND,
       );
       expect(err.details).toEqual({ reason });
+      expect(retained.length).toBeGreaterThan(0);
       expect(retained.every(allZero)).toBe(true);
       const rows = secretUseRows(engine, ids["deploy-ed"]);
       expect(rows).toHaveLength(1);

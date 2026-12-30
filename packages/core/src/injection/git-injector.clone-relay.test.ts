@@ -17,7 +17,7 @@ import type { GitAction, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import { startGitSmartHttp } from "./__fixtures__/git-smart-http.js";
 import type { Listener } from "./__fixtures__/git-smart-http.js";
-import { inDirectory, url as listenerUrl } from "./__fixtures__/git-suite.js";
+import { GIT_DEADLINE_MS, inDirectory, url as listenerUrl } from "./__fixtures__/git-suite.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { overrideTempEnv, restoreTempEnv } from "./__fixtures__/temp-env.js";
@@ -61,7 +61,13 @@ describeGit("Git clone through the relay — today's clone semantics on real git
   let saved: { TMPDIR?: string; TMP?: string; TEMP?: string } | undefined;
 
   function git(cwd: string, ...args: string[]): string {
-    return execFileSync(GIT as string, args, { cwd, env: gitEnv, encoding: "utf8" });
+    return execFileSync(GIT as string, args, {
+      cwd,
+      env: gitEnv,
+      encoding: "utf8",
+      timeout: GIT_DEADLINE_MS,
+      killSignal: "SIGKILL",
+    });
   }
 
   const url = (name: string) => listenerUrl(server.port, name);

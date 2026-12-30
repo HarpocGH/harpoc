@@ -1,4 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { InjectionPolicy, McpAction, McpServerConfig } from "@harpoc/shared";
 import { ErrorCode, MAX_MCP_WRAPPER_FAILURE_CHARS, vaultText } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
@@ -17,6 +20,7 @@ import {
   spawnRowOf,
 } from "./__fixtures__/mcp-downstream.js";
 import type { LoggedRow } from "./__fixtures__/mcp-downstream.js";
+import { leashedHold } from "./__fixtures__/spawn-children.js";
 import { requireIsolation } from "./isolation.js";
 import { McpInjector } from "./mcp-injector.js";
 import { McpConnectionRegistry } from "./mcp-registry.js";
@@ -230,15 +234,23 @@ child.on("exit", (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
    * pipes. The vault's close() settles on 'exit', so the
    * child's own 'close' — and the registry hook riding it — lands seconds
    * later, long after the terminate that ended it and after its successor was
-   * published.
+   * published. The first server's grandchild is leashed to `first`, any later
+   * one's to `later`: one config serves both, since another would end the child
+   * for its own reason.
    */
-  const GRANDCHILD_SERVER =
-    `
-const g = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "inherit", detached: true, windowsHide: true });
+  function grandchildConfig(first: string, later: string): McpServerConfig {
+    const taken = join(later, "taken");
+    const server =
+      `
+const fs = require("node:fs");
+const hold = fs.existsSync(${JSON.stringify(taken)}) ? ${JSON.stringify(leashedHold(later, 60_000))} : ${JSON.stringify(leashedHold(first, 60_000))};
+fs.writeFileSync(${JSON.stringify(taken)}, "");
+const g = require("node:child_process").spawn(process.execPath, ["-e", hold], { stdio: "inherit", detached: true, windowsHide: true });
 g.unref();
 process.stderr.write("gpid=" + String(g.pid) + "\\n");
 ` + TEST_SERVER;
-  const GRANDCHILD_CONFIG: McpServerConfig = { ...STDIO_CONFIG, args: ["-e", GRANDCHILD_SERVER] };
+    return { ...STDIO_CONFIG, args: ["-e", server] };
+  }
 
   async function grandchildPidOf(transport: { stderrTail: { toString: () => string } }) {
     const deadline = Date.now() + 10_000;
@@ -250,81 +262,64 @@ process.stderr.write("gpid=" + String(g.pid) + "\\n");
     }
   }
 
-  function killGrandchildren(tail: string): void {
-    for (const m of tail.matchAll(/gpid=(\d+)/g)) {
-      try {
-        process.kill(Number(m[1]), "SIGKILL");
-      } catch {
-        // Gone.
-      }
-    }
-  }
-
   it("a late close from a terminated child never evicts its successor's registry slot", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harpoc-mcp-late-"));
+    onTestFinished(() => {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    });
+    const firstDir = join(dir, "first");
+    mkdirSync(firstDir);
+    const config = grandchildConfig(firstDir, dir);
     const log = vi.fn();
     const auditedInjector = new McpInjector({ log } as unknown as AuditLogger, registry);
-    const tails: (() => string)[] = [];
-    try {
-      await auditedInjector.executeWithSecret(
-        mcpAction("echo"),
-        secretBytes(),
-        POLICY,
-        GRANDCHILD_CONFIG,
-        "secret-1",
-      );
-      const first = registry.get("secret-1");
-      const firstTransport = first?.stdioTransport;
-      expect(firstTransport).toBeDefined();
-      const transport = firstTransport as NonNullable<typeof firstTransport>;
-      tails.push(() => transport.stderrTail.toString());
-      const grandchild = await grandchildPidOf(transport);
-      expect(grandchild).toBeGreaterThan(0);
+    await auditedInjector.executeWithSecret(
+      mcpAction("echo"),
+      secretBytes(),
+      POLICY,
+      config,
+      "secret-1",
+    );
+    const first = registry.get("secret-1");
+    const firstTransport = first?.stdioTransport;
+    expect(firstTransport).toBeDefined();
+    const transport = firstTransport as NonNullable<typeof firstTransport>;
+    expect(await grandchildPidOf(transport)).toBeGreaterThan(0);
 
-      // The strict demand terminates the keep-mode child and respawns it; the
-      // old child's 'close' stays withheld by its grandchild.
-      await auditedInjector.executeWithSecret(
-        mcpAction("echo"),
-        secretBytes(),
-        { ...POLICY, strict_tree_exit: true },
-        GRANDCHILD_CONFIG,
-        "secret-1",
-      );
-      const second = registry.get("secret-1");
-      expect(second).toBeDefined();
-      expect(second).not.toBe(first);
-      const secondTransport = second?.stdioTransport;
-      if (secondTransport) tails.push(() => secondTransport.stderrTail.toString());
-      expect(transport.exitInfo).toBeNull();
+    // The strict demand terminates the keep-mode child and respawns it; the
+    // old child's 'close' stays withheld by its grandchild.
+    await auditedInjector.executeWithSecret(
+      mcpAction("echo"),
+      secretBytes(),
+      { ...POLICY, strict_tree_exit: true },
+      config,
+      "secret-1",
+    );
+    const second = registry.get("secret-1");
+    expect(second).toBeDefined();
+    expect(second).not.toBe(first);
+    expect(transport.exitInfo).toBeNull();
 
-      // Release the old pipes: the old child's 'close' lands now, seconds after
-      // the terminate that ended it, and drives the registry's close hook.
-      process.kill(grandchild, "SIGKILL");
-      const deadline = Date.now() + 15_000;
-      while (transport.exitInfo === null && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 50));
-      }
-      expect(transport.exitInfo).not.toBeNull();
-      // That 'close' proves the first grandchild ended, and the system can hand its pid to another process.
-      tails.shift();
-
-      // The successor must still be reachable: same policy, so no backstop.
-      await auditedInjector.executeWithSecret(
-        mcpAction("echo"),
-        secretBytes(),
-        { ...POLICY, strict_tree_exit: true },
-        GRANDCHILD_CONFIG,
-        "secret-1",
-      );
-      expect(
-        log.mock.calls.filter((c) => (c[0] as { eventType: string }).eventType === "mcp.spawn"),
-      ).toHaveLength(2);
-      expect(registry.get("secret-1")).toBe(second);
-    } finally {
-      // A red run leaves nothing standing: every grandchild any
-      // spawn of this case produced and the case has not seen end is ended here.
-      await registry.closeAll("test_cleanup");
-      for (const tail of tails) killGrandchildren(tail());
+    // Release the old pipes: the old child's 'close' lands now, seconds after
+    // the terminate that ended it, and drives the registry's close hook.
+    rmSync(firstDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    const deadline = Date.now() + 15_000;
+    while (transport.exitInfo === null && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 50));
     }
+    expect(transport.exitInfo).not.toBeNull();
+
+    // The successor must still be reachable: same policy, so no backstop.
+    await auditedInjector.executeWithSecret(
+      mcpAction("echo"),
+      secretBytes(),
+      { ...POLICY, strict_tree_exit: true },
+      config,
+      "secret-1",
+    );
+    expect(
+      log.mock.calls.filter((c) => (c[0] as { eventType: string }).eventType === "mcp.spawn"),
+    ).toHaveLength(2);
+    expect(registry.get("secret-1")).toBe(second);
   }, 60_000);
 
   it.runIf(process.platform === "win32")(

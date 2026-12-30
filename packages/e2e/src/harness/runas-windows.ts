@@ -294,7 +294,7 @@ export async function runLauncher(
  * `argv` run as the local account `account.user`, no shell, under the deadline
  * of `runCommand`; `argv[0]` is an absolute path. The deadline's signals end
  * the launcher only when the child has exited with it; a child that outlives
- * the deadline is the teardown's to stop (`stopAs`).
+ * the deadline is the teardown's to end (`endLeftovers`).
  */
 export async function runAsWindows(
   account: WindowsAccount,
@@ -312,10 +312,10 @@ export async function runAsWindows(
 /**
  * Stops `pid` and its tree as `account` — `taskkill /pid <pid> /t /f` run
  * through the same launcher, so the call needs no privilege of the runner
- * beyond the account's own right over its own process (the `sudo -n -u kill`
- * mirror). Exit 128 is "no such process": already gone.
+ * beyond the account's own right over its own process. Exit 128 is "no such
+ * process": already gone.
  */
-export async function stopAs(account: WindowsAccount, pid: number): Promise<void> {
+async function stopAs(account: WindowsAccount, pid: number): Promise<void> {
   const run = await runAsWindows(
     account,
     [systemPaths().taskkill, "/pid", String(pid), "/t", "/f"],
@@ -324,6 +324,76 @@ export async function stopAs(account: WindowsAccount, pid: number): Promise<void
   if (run.code !== 0 && run.code !== 128) {
     throw new Error(`taskkill /pid ${String(pid)} as ${account.user} exited ${String(run.code)}`);
   }
+}
+
+/** A process as a listing dates it: `started` is its creation in milliseconds since 1970. */
+export interface ListedProcess {
+  pid: number;
+  started: number;
+}
+
+/** What to end: each process whose command line holds one of `marks`, or, the unit suite's seam, a listing made elsewhere. */
+export type LeftoversAsk = { marks: string[] } | { listed: ListedProcess[] };
+
+/** `started` is that of the process that bears the id now, `null` where none does; `ended` where it was the listed one. */
+export interface LeftoverAnswer {
+  pid: number;
+  started: number | null;
+  ended: boolean;
+}
+
+/**
+ * Lists, then ends each process it listed through a handle on it, once the
+ * handle's start time is the listing's: the listing takes tens of seconds on a
+ * loaded leg, and an id given back in that time can be another process's.
+ * `get_Handle()` is a call because PowerShell drops the error of a property that
+ * throws. An empty mark is passed over: every command line holds it.
+ */
+const END_LEFTOVERS = [
+  "$ErrorActionPreference = 'Stop'",
+  "$ask = [IO.StreamReader]::new([Console]::OpenStandardInput()).ReadToEnd() | ConvertFrom-Json",
+  "function Get-Ms($at) { ([DateTimeOffset]$at).ToUnixTimeMilliseconds() }",
+  "$listed = if ($ask.listed) { $ask.listed } else { foreach ($p in Get-CimInstance Win32_Process) {",
+  "if ($p.CommandLine -and ($ask.marks | Where-Object { $_ -and $p.CommandLine.Contains($_) })) {",
+  "@{ pid = $p.ProcessId; started = Get-Ms $p.CreationDate } } } }",
+  "ConvertTo-Json -InputObject @(foreach ($one in $listed) {",
+  "$now = $null; $ended = $false",
+  "try { $held = [Diagnostics.Process]::GetProcessById($one.pid); $null = $held.get_Handle()",
+  "$now = Get-Ms $held.get_StartTime()",
+  "if ($now -eq $one.started) { $held.Kill(); $ended = $true }",
+  "} catch [ArgumentException], [InvalidOperationException] { }",
+  "@{ pid = $one.pid; started = $now; ended = $ended } })",
+].join("\n");
+
+export function leftoversArgv(systemRoot?: string): string[] {
+  return [
+    systemPaths(systemRoot).powershell,
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-OutputFormat",
+    "Text",
+    "-Command",
+    END_LEFTOVERS,
+  ];
+}
+
+export async function endLeftovers(
+  run: (argv: string[], opts: { stdin: string }) => Promise<ChildRun>,
+  ask: LeftoversAsk,
+  systemRoot?: string,
+): Promise<LeftoverAnswer[]> {
+  if ("marks" in ask && (ask.marks.length === 0 || ask.marks.some((mark) => mark.trim() === ""))) {
+    throw new Error("endLeftovers: no mark, or a blank one");
+  }
+  const step = await run(leftoversArgv(systemRoot), { stdin: JSON.stringify(ask) });
+  if (step.code !== 0) {
+    throw new Error(
+      `endLeftovers: the step exited ${String(step.code)}; stderr:\n${step.stderr.trim()}`,
+    );
+  }
+  return JSON.parse(step.stdout) as LeftoverAnswer[];
 }
 
 /**

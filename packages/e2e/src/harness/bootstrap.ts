@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { COMPOSE_DIR, DOCKER } from "./backends.js";
 import type { FleetService } from "./backends.js";
+import { SYNC_CHILD_TIMEOUT_MS } from "./child.js";
 
 export const BOOTSTRAP_OUT = fileURLToPath(
   new URL("../../fixtures/sshd-bootstrap/out", import.meta.url),
@@ -103,6 +104,8 @@ function composeExec(service: BootstrapService, argv: string[]): string {
   return execFileSync(DOCKER, ["compose", "exec", "-T", service, ...argv], {
     cwd: COMPOSE_DIR,
     encoding: "utf8",
+    timeout: SYNC_CHILD_TIMEOUT_MS,
+    killSignal: "SIGKILL",
   });
 }
 

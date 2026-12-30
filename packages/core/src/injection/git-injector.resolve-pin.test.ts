@@ -1,5 +1,3 @@
-import { execFileSync } from "node:child_process";
-import type { ExecFileSyncOptions } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GitAction, InjectionPolicy } from "@harpoc/shared";
 import { ErrorCode } from "@harpoc/shared";
 import type { AuditLogger } from "../audit/audit-logger.js";
-import { gitSubcommand, OK_STEP } from "./__fixtures__/git-suite.js";
+import { gitSubcommand, OK_STEP, runGit } from "./__fixtures__/git-suite.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { GIT_PIN_MIN_VERSION } from "./git-injector-version.js";
 import { GitInjector } from "./git-injector.js";
@@ -133,13 +131,8 @@ describe.skipIf(GIT === null)(
           GIT_CONFIG_NOSYSTEM: "1",
           GIT_CONFIG_GLOBAL: NULL_GIT_CONFIG,
         };
-        const opts: ExecFileSyncOptions = {
-          env,
-          stdio: ["ignore", "pipe", "pipe"],
-          timeout: 20_000,
-        };
-        execFileSync(GIT as string, ["init", "-q", wd], opts);
-        execFileSync(GIT as string, ["-C", wd, "remote", "add", "origin", repository], opts);
+        runGit(GIT as string, env, scratch, "init", "-q", wd);
+        runGit(GIT as string, env, wd, "remote", "add", "origin", repository);
       }
       return {
         type: "git",

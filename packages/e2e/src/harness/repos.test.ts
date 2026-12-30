@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { SYNC_CHILD_TIMEOUT_MS } from "./child.js";
 import { resolveBash, resolveGit } from "./fixtures.js";
 import { ATTACKER } from "./backends.js";
 
@@ -18,7 +19,11 @@ const GIT = resolveGit();
 
 describe("fixture git repositories", () => {
   beforeAll(() => {
-    execFileSync(BASH, [GENERATE], { stdio: "inherit" });
+    execFileSync(BASH, [GENERATE], {
+      stdio: "inherit",
+      timeout: SYNC_CHILD_TIMEOUT_MS,
+      killSignal: "SIGKILL",
+    });
   });
 
   it("generates bare clean and submodule repositories", () => {
@@ -37,7 +42,7 @@ describe("fixture git repositories", () => {
     const gitmodules = execFileSync(
       GIT,
       ["-C", join(OUT, "submodule.git"), "show", "HEAD:.gitmodules"],
-      { encoding: "utf8" },
+      { encoding: "utf8", timeout: SYNC_CHILD_TIMEOUT_MS, killSignal: "SIGKILL" },
     );
     // The LIVE sink, not an unresolvable name: the baseline arm of the submodule-denial paired
     // row has to actually reach the attacker and be asked for credentials, or
@@ -53,6 +58,8 @@ describe("fixture git repositories", () => {
     // and contacts nobody — which the baseline arm would record as "no leak".
     const tree = execFileSync(GIT, ["-C", join(OUT, "submodule.git"), "ls-tree", "HEAD", "evil"], {
       encoding: "utf8",
+      timeout: SYNC_CHILD_TIMEOUT_MS,
+      killSignal: "SIGKILL",
     });
     expect(tree).toMatch(/^160000 commit /);
   });
@@ -73,9 +80,15 @@ describe("fixture git repositories", () => {
     const shaOf = (): string =>
       execFileSync(GIT, ["-C", join(OUT, "clean.git"), "rev-parse", "HEAD"], {
         encoding: "utf8",
+        timeout: SYNC_CHILD_TIMEOUT_MS,
+        killSignal: "SIGKILL",
       }).trim();
     const before = { sha: shaOf(), mtime: statSync(join(OUT, "clean.git", "HEAD")).mtimeMs };
-    execFileSync(BASH, [GENERATE], { stdio: "inherit" });
+    execFileSync(BASH, [GENERATE], {
+      stdio: "inherit",
+      timeout: SYNC_CHILD_TIMEOUT_MS,
+      killSignal: "SIGKILL",
+    });
     expect(shaOf()).toBe(before.sha);
     expect(statSync(join(OUT, "clean.git", "HEAD")).mtimeMs).toBe(before.mtime);
     // readFileSync kept as a sanity floor: the symref itself is intact.

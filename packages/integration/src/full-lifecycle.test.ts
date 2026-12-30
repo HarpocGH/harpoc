@@ -1,6 +1,4 @@
 import { createServer } from "node:http";
-import type { Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { VaultEngine } from "@harpoc/core";
 import { createMcpServer } from "@harpoc/mcp-server";
@@ -29,9 +27,11 @@ import type { TestServer } from "./helpers/rest-helpers.js";
 import {
   expectAbsent,
   expectVaultError,
+  listenOnLoopback,
   silenceAuditLines,
   silenceTokenlessWarning,
 } from "@harpoc/test-utils";
+import type { LoopbackListener } from "@harpoc/test-utils";
 
 silenceAuditLines();
 silenceTokenlessWarning();
@@ -303,7 +303,7 @@ const PARITY_WRITES: ParityWrite[] = [
 describe("Full Lifecycle", () => {
   let vault: TestVault;
   let mcpServer: McpServer;
-  let echoServer: Server;
+  let echoServer: LoopbackListener;
   let echoUrl: string;
   let restServer: TestServer;
   let token: string;
@@ -311,20 +311,18 @@ describe("Full Lifecycle", () => {
 
   beforeAll(async () => {
     // 1. Create echo HTTP server (echoes back request headers as JSON)
-    echoServer = createServer((req, res) => {
-      const body = JSON.stringify({
-        method: req.method,
-        url: req.url,
-        headers: req.headers,
-      });
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(body);
-    });
-    await new Promise<void>((resolve) => {
-      echoServer.listen(0, "127.0.0.1", resolve);
-    });
-    const echoAddr = echoServer.address() as AddressInfo;
-    echoUrl = `http://127.0.0.1:${echoAddr.port}`;
+    echoServer = await listenOnLoopback(
+      createServer((req, res) => {
+        const body = JSON.stringify({
+          method: req.method,
+          url: req.url,
+          headers: req.headers,
+        });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(body);
+      }),
+    );
+    echoUrl = `http://127.0.0.1:${echoServer.port}`;
 
     // 2. Create VaultEngine, init vault, create secret
     vault = createTestVault();
@@ -353,9 +351,7 @@ describe("Full Lifecycle", () => {
   afterAll(async () => {
     await mcpServer?.close();
     await restServer?.close();
-    await new Promise<void>((resolve, reject) => {
-      echoServer?.close((err) => (err ? reject(err) : resolve()));
-    });
+    await echoServer?.close();
     await destroyTestVault(vault);
   });
 

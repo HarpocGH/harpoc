@@ -373,8 +373,9 @@ describe("session file permissions (owner-only from creation)", () => {
         const listed = real.spawnSync(
           join(process.env.SystemRoot ?? "C:\\Windows", "System32", "icacls.exe"),
           [sessionPath],
-          { shell: false, windowsHide: true },
+          { shell: false, windowsHide: true, timeout: 30_000, killSignal: "SIGKILL" },
         );
+        if (listed.error !== undefined) throw listed.error;
         const acl = listed.stdout?.toString() ?? "";
         expect(acl).toContain(userInfo().username);
         expect(acl).not.toMatch(/BUILTIN\\(Users|Benutzer)/);

@@ -367,6 +367,7 @@ describe("deploy PowerShell scripts (deployment model B on Windows)", () => {
     "%s is ASCII with LF line ends (Windows PowerShell 5.1 reads a file without a byte order mark in the ANSI code page)",
     (script) => {
       const bytes = readFileSync(resolve(deployRoot, script));
+      expect(bytes.length).toBeGreaterThan(0);
       expect(bytes.every((byte) => byte < 0x80)).toBe(true);
       expect(bytes.includes(0x0d)).toBe(false);
     },

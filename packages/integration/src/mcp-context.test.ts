@@ -16,7 +16,7 @@ import {
   vaultTemplate,
 } from "./helpers/vault-template.js";
 import type { VaultTemplate } from "./helpers/vault-template.js";
-import { expectAbsent } from "@harpoc/test-utils";
+import { expectAbsent, isAlive, untilGone } from "@harpoc/test-utils";
 
 /**
  * MCP proxy context (thesis §4.5.4).
@@ -203,19 +203,7 @@ describe("MCP proxy context — stdio transport (thesis §4.5.4)", () => {
       await vault.engine.lock();
 
       // The child must be gone after session end.
-      await expect
-        .poll(
-          () => {
-            try {
-              process.kill(pid, 0);
-              return "alive";
-            } catch {
-              return "dead";
-            }
-          },
-          { timeout: 5_000 },
-        )
-        .toBe("dead");
+      await expect(untilGone(pid, 5_000)).resolves.toBe(true);
 
       await vault.engine.unlock(PASSWORD);
       const terminates = vault.engine.queryAudit({ eventType: AuditEventType.MCP_TERMINATE });
@@ -238,19 +226,7 @@ describe("MCP proxy context — stdio transport (thesis §4.5.4)", () => {
     });
 
     // The credential-holding child must not survive the isolation demand.
-    await expect
-      .poll(
-        () => {
-          try {
-            process.kill(pid, 0);
-            return "alive";
-          } catch {
-            return "dead";
-          }
-        },
-        { timeout: 5_000 },
-      )
-      .toBe("dead");
+    await expect(untilGone(pid, 5_000)).resolves.toBe(true);
 
     const terminates = vault.engine.queryAudit({ eventType: AuditEventType.MCP_TERMINATE });
     expect(terminates).toHaveLength(1);
@@ -299,7 +275,7 @@ describe("MCP proxy context — stdio transport (thesis §4.5.4)", () => {
     // Reused, not respawned: still a single spawn event after another call.
     await vault.engine.useSecret(handle, mcpAction("echo"));
     expect(vault.engine.queryAudit({ eventType: AuditEventType.MCP_SPAWN })).toHaveLength(1);
-    process.kill(pid, 0);
+    expect(isAlive(pid)).toBe(true);
   });
 
   it("rotation terminates the stale child and respawns with the new credential", async () => {

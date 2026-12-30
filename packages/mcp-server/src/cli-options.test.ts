@@ -168,7 +168,7 @@ describe("readLaunchTokenFile", () => {
     "refuses a FIFO without blocking, naming it as not a regular file",
     () => {
       const path = join(dir, "fifo");
-      execFileSync("mkfifo", [path]);
+      execFileSync("mkfifo", [path], { timeout: 5_000, killSignal: "SIGKILL" });
       expect(readLaunchTokenFile(path)).toEqual({
         ok: false,
         message: `Error: --token-file ${path} is not a regular file.\n`,

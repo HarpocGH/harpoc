@@ -144,7 +144,7 @@ export function runCommand(command: string, argv: string[], opts: RunOptions): P
 
 /**
  * `argv` run as `user` through `sudo -n -u`, under `runCommand`'s deadline. The deadline's signals
- * are delivered to the command as `user` through `sudo -n -u <user> kill`, because the setuid
+ * are delivered to the command as `user` through `sudo -n -u <user> pkill`, because the setuid
  * `sudo` process is not the invoking user's to signal (integration's `spawn-cli.ts`
  * precedent); a command that outlives both is swept by the deployment's teardown
  * (`pkill -KILL -u <user> -f harpoc-b6`).
@@ -154,9 +154,7 @@ export function runAs(user: string, argv: string[], opts: AsUserOptions = {}): P
     stdin: opts.stdin,
     timeoutMs: opts.timeoutMs,
     label: opts.label ?? `sudo -u ${user} ${argv[0] ?? ""}`,
-    deliver: async (signal, child) => {
-      if (child.pid !== undefined) await signalCommandAs(user, child.pid, signal);
-    },
+    deliver: (signal, child) => signalCommandAs(user, child, signal),
   });
 }
 
@@ -172,8 +170,8 @@ export interface StartedChild {
 
 /**
  * A long-running command as `user`. sudo forks the command and waits for it;
- * a signal goes to that command — found as `user`'s child of the sudo process,
- * or of sudo's monitor where sudo runs one — through `kill` run as `user`,
+ * a signal goes to that command — `user`'s child of the sudo process, or of
+ * sudo's monitor where sudo runs one — through `pkill` run as `user`,
  * never to the setuid sudo process (integration's `startNodeAs` precedent).
  */
 export function startAs(
@@ -263,41 +261,63 @@ export function startAs(
     async stop(graceMs = STOP_GRACE_MS): Promise<number | null> {
       if (exited) return child.exitCode;
       if (child.pid === undefined) return null;
-      await signalCommandAs(user, child.pid, "SIGTERM");
+      await signalCommandAs(user, child, "SIGTERM");
       if (await settlesWithin(graceMs)) return child.exitCode;
-      await signalCommandAs(user, child.pid, "SIGKILL");
+      await signalCommandAs(user, child, "SIGKILL");
       if (await settlesWithin(graceMs)) return child.exitCode;
       throw new Error(
-        `${opts.label} pid ${String(child.pid)} did not close within ${String(2 * graceMs)} ms of SIGTERM and SIGKILL`,
+        `${opts.label} pid ${String(child.pid)} did not close within ${String(2 * graceMs)} ms of SIGTERM and SIGKILL` +
+          (child.exitCode === null && child.signalCode === null
+            ? ""
+            : "; the process had exited, its output pipes were held"),
       );
     },
   };
 }
 
-async function childPids(parent: number, user?: string): Promise<string[]> {
-  const listed = await runCommand(
-    "pgrep",
-    [...(user === undefined ? [] : ["-u", user]), "-P", String(parent)],
-    { label: `pgrep -P ${String(parent)}` },
-  );
+async function childPids(parent: number): Promise<number[]> {
+  const listed = await runCommand("pgrep", ["-P", String(parent)], {
+    label: `pgrep -P ${String(parent)}`,
+  });
   if (listed.code !== 0 && listed.code !== 1) {
     throw new Error(`pgrep -P ${String(parent)} exited ${String(listed.code)}`);
   }
-  return listed.stdout.split("\n").filter((line) => line.trim() !== "");
+  return listed.stdout
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map(Number);
+}
+
+/**
+ * Whether `parent` had a child of `user`'s to signal. One `pkill` finds and signals it: a pid
+ * listed first and signalled by a second process can be another process's by then.
+ */
+async function signalChildrenAs(
+  user: string,
+  parent: number,
+  signal: NodeJS.Signals,
+): Promise<boolean> {
+  const label = `pkill -P ${String(parent)}`;
+  const sent = await runAs(
+    user,
+    ["pkill", `-${signal.replace(/^SIG/, "")}`, "-u", user, "-P", String(parent)],
+    { label },
+  );
+  if (sent.code !== 0 && sent.code !== 1) {
+    throw new Error(`${label} exited ${String(sent.code)}`);
+  }
+  return sent.code === 0;
 }
 
 async function signalCommandAs(
   user: string,
-  sudoPid: number,
+  sudo: ChildProcess,
   signal: NodeJS.Signals,
 ): Promise<void> {
-  const targets = await childPids(sudoPid, user);
-  if (targets.length === 0) {
-    for (const monitor of await childPids(sudoPid)) {
-      targets.push(...(await childPids(Number(monitor), user)));
-    }
-  }
-  for (const pid of targets) {
-    await runAs(user, ["kill", "-s", signal.replace(/^SIG/, ""), pid], { label: `kill ${pid}` });
+  const sudoPid = sudo.pid;
+  if (sudoPid === undefined || sudo.exitCode !== null || sudo.signalCode !== null) return;
+  if (await signalChildrenAs(user, sudoPid, signal)) return;
+  for (const monitor of await childPids(sudoPid)) {
+    await signalChildrenAs(user, monitor, signal);
   }
 }

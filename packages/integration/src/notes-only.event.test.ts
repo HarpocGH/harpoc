@@ -58,6 +58,19 @@ describe("notes-only.mjs", () => {
     },
   );
 
+  it.each<[string, string | undefined]>([
+    ["2", "2"],
+    ["unset", undefined],
+  ])(
+    "GITHUB_RUN_ATTEMPT %s answers run, attempt: the first attempt alone is let through",
+    async (_case, attempt) => {
+      const { before, after } = notesPush();
+      const run = await decide({ before, after }, green(before), { GITHUB_RUN_ATTEMPT: attempt });
+      expect(run.output).toBe("suites=run\n");
+      expect(run.stdout).toContain("[notes-only] suites=run: attempt");
+    },
+  );
+
   it("GITHUB_EVENT_NAME unset answers run, event: a push alone is let through", async () => {
     const { before, after } = notesPush();
     const run = await decide({ before, after }, green(before), { GITHUB_EVENT_NAME: undefined });

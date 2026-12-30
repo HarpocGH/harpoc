@@ -1,13 +1,14 @@
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { ErrorCode, vaultText } from "@harpoc/shared";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
 import {
   binaryWrites,
   isAlive,
+  leashedHold,
   sleep,
   STDIN_ECHO_SCRIPT,
   STDIN_OPEN_PIPE_SCRIPT,
@@ -306,25 +307,18 @@ describe("spawnCaptured — the job wrapper seam", () => {
  * — the POSIX arm's reach.
  */
 function nodeTree(pidFile: string, exitAfter: boolean, detachedGrandchild = true): string[] {
+  const hold = leashedHold(dirname(pidFile), 120_000);
   return [
     "-e",
-    `const g = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)"], { detached: ${String(detachedGrandchild)}, stdio: "ignore", windowsHide: true });
+    `const g = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(hold)}], { detached: ${String(detachedGrandchild)}, stdio: "ignore", windowsHide: true });
      g.unref();
      require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(g.pid));
-     ${exitAfter ? "process.exit(0);" : "setTimeout(() => {}, 120000);"}`,
+     ${exitAfter ? "process.exit(0);" : hold}`,
   ];
 }
 
 describe.runIf(process.platform === "win32")("spawnCaptured — the real wrapper on win32", () => {
   let dir: string;
-  /**
-   * The grandchild's pid, only ever a real one: a kill landing between the
-   * child's `writeFileSync` truncate and its write leaves a 0-byte file, whose
-   * `Number("")` is 0 — and `process.kill(0, "SIGKILL")` below would take the
-   * vitest worker itself. Guarded at both recording sites, as in
-   * `spawn-captured.lifecycle.test.ts`.
-   */
-  let survivor: number | undefined;
   let jobWrapped = true;
   beforeAll(async () => {
     const resolved = await resolveJobWrapper();
@@ -341,14 +335,6 @@ describe.runIf(process.platform === "win32")("spawnCaptured — the real wrapper
     wrapMock.mockImplementation(actualWrap.wrapInJob);
   });
   afterEach(() => {
-    if (survivor !== undefined) {
-      try {
-        process.kill(survivor, "SIGKILL");
-      } catch {
-        // Already gone.
-      }
-      survivor = undefined;
-    }
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
@@ -357,11 +343,9 @@ describe.runIf(process.platform === "win32")("spawnCaptured — the real wrapper
     const pidFile = join(dir, "g.pid");
     const r = await spawnCaptured(NODE, nodeTree(pidFile, false), { env: ENV, timeoutMs: 5_000 });
     const pid = Number(readFileSync(pidFile, "utf8").trim());
-    survivor = Number.isInteger(pid) && pid > 0 ? pid : undefined;
     expect(r).toMatchObject({ timed_out: true, tree_kill: "job" });
     expect("descendant_sweep" in r).toBe(false);
     await expect(untilGone(pid)).resolves.toBe(true);
-    survivor = undefined;
   }, 60_000);
 
   it("keep: a grandchild outliving a normal exit is left alone, as today", async (ctx) => {
@@ -369,7 +353,6 @@ describe.runIf(process.platform === "win32")("spawnCaptured — the real wrapper
     const pidFile = join(dir, "g.pid");
     const r = await spawnCaptured(NODE, nodeTree(pidFile, true), { env: ENV, timeoutMs: 30_000 });
     const pid = Number(readFileSync(pidFile, "utf8").trim());
-    survivor = Number.isInteger(pid) && pid > 0 ? pid : undefined;
     expect(r).toMatchObject({ exit_code: 0, timed_out: false, tree_kill: "job" });
     await sleep(500);
     expect(isAlive(pid)).toBe(true);
@@ -384,7 +367,6 @@ describe.runIf(process.platform === "win32")("spawnCaptured — the real wrapper
       strictTreeExit: true,
     });
     const pid = Number(readFileSync(pidFile, "utf8").trim());
-    survivor = Number.isInteger(pid) && pid > 0 ? pid : undefined;
     expect(r).toMatchObject({
       exit_code: 0,
       timed_out: false,
@@ -392,7 +374,6 @@ describe.runIf(process.platform === "win32")("spawnCaptured — the real wrapper
       strict_tree_exit: true,
     });
     await expect(untilGone(pid)).resolves.toBe(true);
-    survivor = undefined;
   }, 60_000);
 
   it("argv reaches the payload byte-identical through the wrapper", async () => {
@@ -462,20 +443,11 @@ describe.runIf(process.platform !== "win32")(
   "spawnCaptured — the POSIX arm of strict_tree_exit",
   () => {
     let dir: string;
-    let survivor: number | undefined;
     beforeEach(() => {
       dir = mkdtempSync(join(tmpdir(), "harpoc-spawn-strict-"));
       wrapMock.mockImplementation(actualWrap.wrapInJob);
     });
     afterEach(() => {
-      if (survivor !== undefined) {
-        try {
-          process.kill(survivor, "SIGKILL");
-        } catch {
-          // Already gone.
-        }
-        survivor = undefined;
-      }
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     });
 
@@ -486,7 +458,6 @@ describe.runIf(process.platform !== "win32")(
         timeoutMs: 30_000,
       });
       const pid = Number(readFileSync(pidFile, "utf8").trim());
-      survivor = Number.isInteger(pid) && pid > 0 ? pid : undefined;
       expect(r).toMatchObject({ exit_code: 0, timed_out: false });
       expect("strict_tree_exit" in r).toBe(false);
       await sleep(500);
@@ -501,10 +472,8 @@ describe.runIf(process.platform !== "win32")(
         strictTreeExit: true,
       });
       const pid = Number(readFileSync(pidFile, "utf8").trim());
-      survivor = Number.isInteger(pid) && pid > 0 ? pid : undefined;
       expect(r).toMatchObject({ exit_code: 0, timed_out: false, strict_tree_exit: true });
       await expect(untilGone(pid)).resolves.toBe(true);
-      survivor = undefined;
     }, 60_000);
   },
 );

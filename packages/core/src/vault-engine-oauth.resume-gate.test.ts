@@ -192,6 +192,7 @@ describe("createOAuthSecret — the resume of a PENDING flow is gated on rotate"
       provider: "google",
     });
     const rows = ctx.engine.queryAudit({ eventType: AuditEventType.OAUTH_AUTHORIZE });
+    expect(rows).toHaveLength(2);
     expect(rows.every((r) => r.success)).toBe(true);
     expect(rows[0]?.principal_id).toBe("mallory");
     expect(rows[0]?.detail).toMatchObject({ resumed: true, interface: "rest" });

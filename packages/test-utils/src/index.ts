@@ -9,6 +9,7 @@ export { watchKeyDetails } from "./watch-key-details.js";
 export { registerAgents } from "./engine-agents.js";
 export { handleUseRows, nonReadAuditCount, storeDbOf } from "./engine-store.js";
 export { gitEnv } from "./git-env.js";
+export { isAlive, leashedHold, untilGone } from "./held-processes.js";
 export { canon, keyNeedles } from "./key-needles.js";
 export type { Needle } from "./key-needles.js";
 export {
@@ -34,6 +35,10 @@ export {
 } from "./constraint-drops.js";
 export type { SqlExecHandle } from "./constraint-drops.js";
 export { sqliteErrorCode } from "./sqlite-error-code.js";
+export { collectSessionWarnings } from "./session-warnings.js";
+export type { SessionWarnings } from "./session-warnings.js";
+export { listTree, treeChanges } from "./tree-listing.js";
+export type { TreeListing } from "./tree-listing.js";
 export { silenceAuditLines } from "./silence-audit-lines.js";
 export { silenceTokenlessWarning, TOKENLESS_WARNING } from "./silence-tokenless-warning.js";
 export { unhandledDuring, watchUnhandled } from "./watch-unhandled.js";
