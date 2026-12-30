@@ -49,7 +49,7 @@ export async function vaultTemplate(password: string): Promise<VaultTemplate> {
  * watches spawned processes may meet it.
  *
  * On win32 a copied session file carries the access entries its directory hands down until such a
- * slide replaces it, where a fresh vault's has the owner's one entry from the start.
+ * slide replaces it, where a fresh vault's inherits none from the start.
  */
 export async function vaultCopy(template: VaultTemplate, dir: string): Promise<VaultCopy> {
   // `cpSync` alone would copy into a directory that exists. `mkdirSync` is given no mode, since a

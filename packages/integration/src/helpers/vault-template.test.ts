@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, fchmodSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { listWindowsAclSync } from "@harpoc/core";
+import { holdsOnlyVaultAccounts, listWindowsAclSync } from "@harpoc/core";
+import type { WindowsAclEntry, WindowsAclListing } from "@harpoc/core";
 import type { TestVault } from "./engine-factory.js";
 import { destroyRowVault, retireTemplate, vaultCopy, vaultTemplate } from "./vault-template.js";
 import type { VaultTemplate } from "./vault-template.js";
@@ -16,7 +17,49 @@ vi.mock("node:fs", async (importOriginal) => {
   return { ...actual, fchmodSync: vi.fn(actual.fchmodSync) };
 });
 
-const FULL_CONTROL = 0x001f01ff;
+const SYSTEM = "S-1-5-18";
+const ADMINISTRATORS = "S-1-5-32-544";
+const USERS = "S-1-5-32-545";
+
+const fullControl = (sid: string): WindowsAclEntry => ({
+  allow: true,
+  sid,
+  rights: 0x001f01ff,
+  inherited: false,
+  inheritance: 0,
+  propagation: 0,
+});
+
+/**
+ * The step drops what the directory hands down and grants this account; an entry of the file's own
+ * stays, so a list may hold SYSTEM's and Administrators' beside it, as on the Windows runners.
+ */
+function expectRestricted(acl: WindowsAclListing): void {
+  expect(acl.rules.filter((rule) => rule.inherited || !rule.allow)).toEqual([]);
+  expect(acl.rules).toContainEqual(fullControl(acl.user));
+  expect(holdsOnlyVaultAccounts(acl)).toBe(true);
+}
+
+describe("expectRestricted", () => {
+  const user = "S-1-5-21-1326781838-1725453237-3268527573-500";
+  const listed = (...rules: WindowsAclEntry[]): WindowsAclListing => ({ user, owner: user, rules });
+
+  it("takes this account's entry alone, and beside SYSTEM's and Administrators', the list a Windows runner showed", () => {
+    expectRestricted(listed(fullControl(user)));
+    expectRestricted(listed(fullControl(SYSTEM), fullControl(ADMINISTRATORS), fullControl(user)));
+  });
+
+  it.each([
+    ["an inherited entry", listed(fullControl(user), { ...fullControl(SYSTEM), inherited: true })],
+    ["a deny entry", listed(fullControl(user), { ...fullControl(SYSTEM), allow: false })],
+    ["another account's entry", listed(fullControl(user), fullControl(USERS))],
+    ["no entry of this account", listed(fullControl(SYSTEM), fullControl(ADMINISTRATORS))],
+    ["less than full control for it", listed({ ...fullControl(user), rights: 0x001200a9 })],
+    ["no entry at all", listed()],
+  ])("refuses a list with %s", (_, acl) => {
+    expect(() => expectRestricted(acl)).toThrow();
+  });
+});
 
 describe("the session file of a vault that vaultCopy hands out", () => {
   let template: VaultTemplate;
@@ -45,7 +88,7 @@ describe("the session file of a vault that vaultCopy hands out", () => {
   });
 
   it.runIf(process.platform === "win32")(
-    "win32: carries its directory's access entries until the vault's first use, then its owner's one entry",
+    "win32: inherits its directory's access entries until the vault's first use, then none: this account has full control, and no account but SYSTEM and Administrators an entry beside it",
     async () => {
       const { engine, sessionPath } = vault as TestVault;
       const copied = listWindowsAclSync(sessionPath);
@@ -54,17 +97,7 @@ describe("the session file of a vault that vaultCopy hands out", () => {
       engine.listSecrets();
       await engine.destroy();
 
-      const { user, rules } = listWindowsAclSync(sessionPath);
-      expect(rules).toEqual([
-        {
-          allow: true,
-          sid: user,
-          rights: FULL_CONTROL,
-          inherited: false,
-          inheritance: 0,
-          propagation: 0,
-        },
-      ]);
+      expectRestricted(listWindowsAclSync(sessionPath));
     },
   );
 
