@@ -28,7 +28,7 @@
     "@harpoc/test-utils": "workspace:*",
     "@types/node": "^26.6.4",
     "@types/ssh2": "^1.15.5",
-    "ssh2": "^1.17.0"
+    "ssh2": "^2.0.0"
   },
   "scripts": {
     "pki": "node scripts/generate-fixtures.mjs pki",
