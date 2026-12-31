@@ -1017,6 +1017,14 @@ describe("harpoc-mcp and the node range (spawned binary)", () => {
     "Harpoc needs Node.js 24.21 or later on the 24 line, or 26.15.1 or later, with OpenSSL 3.5 or later";
   const LOCKED = "Error: Vault is locked. Run `harpoc unlock` first.\n";
   const LOADED = "zq-main-loaded\n";
+  /**
+   * Node 26 itself writes the place in its own loader ahead of the line where a module throws
+   * undefined, with CRLF on win32: that frame or nothing, its source line without the `:`, `/`
+   * or `\` that a path, a stack frame or an error's own line holds.
+   */
+  const UNLOADED_BEHIND_NODES_FRAME: unknown = expect.stringMatching(
+    /^(?:\r?\nnode:internal\/[\w/]+:\d+\r?\n +[^\r\n:/\\]+\r?\n *\^\r?\n)?Fatal: the program could not be loaded\n$/,
+  );
   const LOADS = [
     {
       of: "own graph",
@@ -1141,7 +1149,7 @@ describe("harpoc-mcp and the node range (spawned binary)", () => {
       label: "own graph: undefined thrown",
       module: "/mcp-server/dist/bridge.js",
       prelude: "throw undefined;",
-      line: "Fatal: the program could not be loaded\n",
+      line: UNLOADED_BEHIND_NODES_FRAME,
     },
     {
       label: "own graph: a code getter that throws",

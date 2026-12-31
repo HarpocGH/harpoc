@@ -1764,6 +1764,14 @@ describe("compiled binary smoke: the last resort", () => {
 describe("compiled binary smoke: the node range", () => {
   const MARKER = "zq-load-text-marker";
   const LOADED = "zq-main-loaded\n";
+  /**
+   * Node 26 itself writes the place in its own loader ahead of the line where a module throws
+   * undefined, with CRLF on win32: that frame or nothing, its source line without the `:`, `/`
+   * or `\` that a path, a stack frame or an error's own line holds.
+   */
+  const UNLOADED_BEHIND_NODES_FRAME: unknown = expect.stringMatching(
+    /^(?:\r?\nnode:internal\/[\w/]+:\d+\r?\n +[^\r\n:/\\]+\r?\n *\^\r?\n)?Fatal: the program could not be loaded\n$/,
+  );
   const LIB_URL = pathToFileURL(resolve(dirname(CLI_PATH), "lib.js")).href;
   const NEED =
     "Harpoc needs Node.js 24.21 or later on the 24 line, or 26.15.1 or later, with OpenSSL 3.5 or later";
@@ -1852,7 +1860,7 @@ describe("compiled binary smoke: the node range", () => {
     {
       label: "a module that throws undefined",
       prelude: "throw undefined;",
-      line: "Fatal: the program could not be loaded\n",
+      line: UNLOADED_BEHIND_NODES_FRAME,
     },
     {
       label: "a module whose error's code throws",
