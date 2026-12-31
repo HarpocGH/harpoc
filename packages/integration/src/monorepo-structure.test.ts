@@ -1848,6 +1848,16 @@ const OPENSSL_VERSIONS: Array<[version: string | undefined, enough: boolean]> = 
   ["3.10.1", true],
   ["4.0.0", true],
 ];
+/** What the two binaries name of an error their program does not load by: four codes node gives a failed load, three it gives a failed file access. */
+const LOAD_CODES = [
+  "ERR_MODULE_NOT_FOUND",
+  "MODULE_NOT_FOUND",
+  "ERR_DLOPEN_FAILED",
+  "ERR_PACKAGE_PATH_NOT_EXPORTED",
+  "EACCES",
+  "ENOENT",
+  "EMFILE",
+];
 const NEED =
   "Harpoc needs Node.js 24.21 or later on the 24 line, or 26.15.1 or later, with OpenSSL 3.5 or later";
 const STATIC_IMPORT = /^\s*(?:(?:import|export)\b[^;(]*?\bfrom\s*|import\s*)"([^"]+)"/gm;
@@ -1893,6 +1903,22 @@ describe("the binaries' node range", () => {
     );
   });
 
+  it("cli and mcp-server hold one load-code.ts: the seven codes, then the file byte for byte", async () => {
+    const listOf = async (pkg: string): Promise<readonly string[]> =>
+      (
+        (await import(
+          pathToFileURL(resolve(monorepoRoot, "packages", pkg, "src", "load-code.ts")).href
+        )) as { LOAD_CODES: readonly string[] }
+      ).LOAD_CODES;
+    const lists = Object.fromEntries(
+      await Promise.all(BINARY_PACKAGES.map(async (pkg) => [pkg, await listOf(pkg)] as const)),
+    );
+    expect(lists).toEqual({ cli: LOAD_CODES, "mcp-server": LOAD_CODES });
+    expect(packageText("mcp-server", "src/load-code.ts")).toBe(
+      packageText("cli", "src/load-code.ts"),
+    );
+  });
+
   it.each(BINARY_PACKAGES)(
     `%s's inNodeRange answers by the table, and semver does for ${NODE_RANGE}`,
     async (pkg) => {
@@ -1932,8 +1958,10 @@ describe("the binaries' node range", () => {
 
   it.each(
     BINARY_PACKAGES.flatMap((pkg) => [
-      [pkg, "src/index.ts", ["./node-range.js"]] as const,
-      [pkg, "dist/index.js", ["./node-range.js"]] as const,
+      [pkg, "src/index.ts", ["./load-code.js", "./node-range.js"]] as const,
+      [pkg, "dist/index.js", ["./load-code.js", "./node-range.js"]] as const,
+      [pkg, "src/load-code.ts", []] as const,
+      [pkg, "dist/load-code.js", []] as const,
       [pkg, "src/node-range.ts", []] as const,
       [pkg, "dist/node-range.js", []] as const,
     ]),

@@ -320,10 +320,37 @@ const RUNS = [
 ];
 const COMPLETED = ["as[", "s[", "ts[", "t[", "a[", "sa[", "]s", "]t", "]a", "]\n"];
 
+/**
+ * Values whose `query` form is a spelling of its own: a first character that reads as an escape
+ * behind a backslash beside one that stops a JSON string, a form that is a JSON number, lines,
+ * and short ones, two of which a marker completes.
+ */
+const QUERIED = [
+  "n\t x",
+  "b\\u y",
+  "t\n(z)",
+  "1e 5",
+  "10e 1",
+  "a b",
+  "s p",
+  "a'c",
+  "~t",
+  "d!",
+  "e f\n",
+  "a b\r\nt~\r\n",
+  "s p[",
+  "] a",
+];
+
+/** The value as `URLSearchParams` writes it, the name and its `=` left out. */
+export const queryForm = (value: string): string =>
+  new URLSearchParams([["", value]]).toString().slice(1);
+
 function makeGenerator(
   seed: number,
   lineEnds: boolean,
   completions: boolean,
+  queryForms: boolean,
 ): () => { text: string; values: string[] } {
   const rnd = mulberry32(seed);
   const int = (n: number): number => Math.floor(rnd() * n);
@@ -335,6 +362,7 @@ function makeGenerator(
   };
 
   const value = (): string => {
+    if (queryForms && rnd() < 0.5) return pick(QUERIED);
     if (completions) {
       const r = rnd();
       if (r < 0.4) return pick(RUNS);
@@ -361,6 +389,7 @@ function makeGenerator(
         : JSON.stringify(s[i]).slice(1, -1),
     ).join("");
   const form = (v: string): string => {
+    if (queryForms && rnd() < 0.3) return queryForm(v);
     const bytes = Buffer.from(v, "utf8");
     switch (int(lineEnds ? 18 : 12)) {
       case 0:
@@ -432,6 +461,10 @@ function makeGenerator(
     const sep = spaced ? ", " : ",";
     const colon = spaced ? ": " : ":";
     const member = (): string => {
+      if (queryForms && rnd() < 0.2) {
+        const sent = queryForm(pick(vals));
+        return rnd() < 0.5 ? sent : `"\\${sent}"`;
+      }
       const r = rnd();
       if (depth > 0 && r < 0.4) return token(doc(vals, depth - 1));
       if (r < 0.75) return token(plain(vals));
@@ -472,16 +505,22 @@ function makeGenerator(
  * Seeded texts and lists: short, over a small alphabet, so that overlaps and collisions are
  * frequent. With `lineEnds` most values hold a line end and the texts hold their line-end
  * spellings too; with `completions` most lists also hold a value that a marker completes
- * beside one with a line end, over three letters. Without an option the generator spends no
+ * beside one with a line end, over three letters; with `queryForms` half the values have a
+ * `query` form of their own and the texts hold it. Without an option the generator spends no
  * draw on it, so a seed's cases do not depend on the options it is not given.
  */
 export function randomCases(
   seed: number,
   count: number,
-  options: { lineEnds?: boolean; completions?: boolean } = {},
+  options: { lineEnds?: boolean; completions?: boolean; queryForms?: boolean } = {},
 ): { text: string; values: string[] }[] {
   const completions = options.completions === true;
-  const next = makeGenerator(seed, completions || options.lineEnds === true, completions);
+  const next = makeGenerator(
+    seed,
+    completions || options.lineEnds === true,
+    completions,
+    options.queryForms === true,
+  );
   return Array.from({ length: count }, () => next());
 }
 

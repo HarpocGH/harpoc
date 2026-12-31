@@ -47,6 +47,7 @@ function lineEndSpellings(value: string, of: string): CapForm[] {
 export function capForms(value: string): CapForm[] {
   const forms = encodedForms(value, "");
   const percent = (forms[5] as CapForm).text;
+  const query = new URLSearchParams([["", value]]).toString().slice(1);
   const end = /\r?\n$/.exec(value)?.[0] ?? "";
   const trimmed = value.slice(0, value.length - end.length);
   const of = " without the final line end";
@@ -61,10 +62,17 @@ export function capForms(value: string): CapForm[] {
     seen.add(form.text);
     forms.push({ ...form, lineEnd: true });
   }
+  const queryForms = seen.has(query)
+    ? []
+    : [
+        { name: "query", text: query },
+        { name: "\\uXXXX of the query form", text: escaped(query) },
+      ];
   return [
     ...forms,
     { name: "\\uXXXX", text: escaped(value) },
     { name: "\\uXXXX of the percent form", text: escaped(percent) },
+    ...queryForms,
   ];
 }
 

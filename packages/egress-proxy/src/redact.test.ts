@@ -250,8 +250,21 @@ describe("createRedactingTransform — exact-value redaction of a response strea
     ).toBe(true);
   });
 
-  it("differential: 2 000 seeded bodies over two symbols and the line feed, each case's needles holding a prefix pair and a quarter of them a line feed, cut at every position and at one byte, equal the whole-body reference", async () => {
-    const next = xorshift(0xab_5eed);
+  it.each<[string, number, readonly string[]]>([
+    [
+      "2 000 seeded bodies over two symbols and the line feed, each case's needles holding a prefix pair and a quarter of them a line feed, cut at every position and at one byte, equal the whole-body reference",
+      0xab_5eed,
+      ["\n"],
+    ],
+    [
+      "2 000 seeded bodies over two symbols, the carriage return and the line feed, each case's needles holding a prefix pair and a quarter of them one of the two, cut at every position and at one byte, equal the whole-body reference",
+      0x0d_5eed,
+      ["\r", "\n"],
+    ],
+  ])("differential: %s", async (_label, seed, ends) => {
+    const next = xorshift(seed);
+    // No draw for a single line end: the first row's cases stay those its seed gives without that draw.
+    const lineEnd = (): string => ends[ends.length === 1 ? 0 : next() % ends.length] as string;
     const word = (length: number): string =>
       Array.from({ length }, () => (next() % 2 === 0 ? "a" : "b")).join("");
     const mismatches: string[] = [];
@@ -273,11 +286,13 @@ describe("createRedactingTransform — exact-value redaction of a response strea
           ? first.slice(0, 1 + (next() % (first.length - 1)))
           : first + word(1 + (next() % 4)),
       );
-      const lineFeeds = next() % 2 === 0;
-      if (lineFeeds && next() % 2 === 0) needles.push(`${word(next() % 3)}\n${word(next() % 3)}`);
+      const lineEnds = next() % 2 === 0;
+      if (lineEnds && next() % 2 === 0) {
+        needles.push(`${word(next() % 3)}${lineEnd()}${word(next() % 3)}`);
+      }
       let body = "";
       for (let length = next() % 41; length > 0; length--) {
-        body += lineFeeds && next() % 5 === 0 ? "\n" : word(1);
+        body += lineEnds && next() % 5 === 0 ? lineEnd() : word(1);
       }
       const bytes = Buffer.from(body);
       const expected = reference(
@@ -447,12 +462,38 @@ describe("createRedactingTransform — exact-value redaction of a response strea
       [`a\r\n${MARK}\r\n`],
     ],
     [
-      "a carriage return releases nothing: a needle that holds one keeps the fixed carry across it",
+      "a needle that holds a carriage return keeps the fixed carry across it",
       ["X\rY"],
       ["aX\r", "Yb", END],
       ["a", MARK, "b"],
     ],
   ])("release at the line feed: %s", async (_label, needles, steps, expected) => {
+    const result = await stepwise(needles, steps);
+    for (const needle of needles) expectAbsent(result.text, needle);
+    expect(result.pieces).toEqual(expected);
+    expect(result.changed).toBe(true);
+  });
+
+  it.each<[string, string[], (string | typeof END)[], (string | null)[]]>([
+    [
+      "a needle split over three writes after a carriage return",
+      [SSE_NEEDLE],
+      [`ab\r${SSE_NEEDLE.slice(0, 2)}`, SSE_NEEDLE.slice(2, 4), `${SSE_NEEDLE.slice(4)}\rcd`, END],
+      ["ab\r", null, `${MARK}\r`, "cd"],
+    ],
+    [
+      "a CRLF cut between its two bytes, each half released with its write",
+      [SSE_NEEDLE],
+      ["a\r", `\n${SSE_NEEDLE}\r`, "\n"],
+      ["a\r", `\n${MARK}\r`, "\n"],
+    ],
+    [
+      "a needle that holds a carriage return and no line feed keeps the fixed carry at line feeds too",
+      ["X\rY"],
+      ["data: X\rY\n\n", "c", END],
+      [`data: ${MARK}`, "\n", "\nc"],
+    ],
+  ])("release at the last line end: %s", async (_label, needles, steps, expected) => {
     const result = await stepwise(needles, steps);
     for (const needle of needles) expectAbsent(result.text, needle);
     expect(result.pieces).toEqual(expected);
@@ -480,6 +521,34 @@ describe("createRedactingTransform — exact-value redaction of a response strea
     ],
   ])(
     "release at the line feed, nothing to redact: %s",
+    async (_label, needles, steps, expected) => {
+      const result = await stepwise(needles, steps);
+      expect(result.pieces).toEqual(expected);
+      expect(result.changed).toBe(false);
+    },
+  );
+
+  it.each<[string, string[], string[], string[]]>([
+    [
+      "an event whose lines end in a carriage return alone leaves whole",
+      [SSE_NEEDLE],
+      ["data: 1\r\r"],
+      ["data: 1\r\r"],
+    ],
+    [
+      "a needle that holds a carriage return keeps the fixed carry for every needle, at line feeds too",
+      [SSE_NEEDLE, "X\rY"],
+      ["data: 1\n\n"],
+      ["data"],
+    ],
+    [
+      "a needle that holds a line feed keeps the fixed carry for every needle, at carriage returns too",
+      [SSE_NEEDLE, "X\nY"],
+      ["data: 1\r\r"],
+      ["data"],
+    ],
+  ])(
+    "release at the last line end, nothing to redact: %s",
     async (_label, needles, steps, expected) => {
       const result = await stepwise(needles, steps);
       expect(result.pieces).toEqual(expected);

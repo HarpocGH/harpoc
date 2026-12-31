@@ -8,7 +8,12 @@ import { answerLocalhost, expectVaultError, isIpv6BindUnavailable } from "@harpo
 import type { LocalhostResolver } from "@harpoc/test-utils";
 
 const { createAppSpy } = vi.hoisted(() => ({
-  createAppSpy: vi.fn(() => ({ fetch: () => new Response("served") })),
+  createAppSpy: vi.fn<
+    (
+      engine: unknown,
+      options?: { allowedHostSet?: ReadonlySet<string> },
+    ) => { fetch: (request: Request) => Response | Promise<Response> }
+  >(() => ({ fetch: () => new Response("served") })),
 }));
 
 vi.mock("./app.js", () => ({ createApp: createAppSpy }));
@@ -79,6 +84,25 @@ function get(host: string, port: number): Promise<string> {
       });
       res.on("end", () => resolve(body));
     });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+/** The status under these headers, the connection made to the address whatever they name. */
+function statusUnder(
+  address: string,
+  port: number,
+  headers: Record<string, string>,
+): Promise<number | undefined> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { host: address, port, path: "/api/v1/health", headers, agent: false },
+      (res) => {
+        res.resume();
+        res.on("end", () => resolve(res.statusCode));
+      },
+    );
     req.on("error", reject);
     req.end();
   });
@@ -173,6 +197,98 @@ describe("startServer on the name localhost", () => {
         [`[harpoc] REST API listening on localhost:${String(bound.port)}`],
       ]);
       expect(await get(address, bound.port)).toBe("served");
+    },
+  );
+
+  it.each<
+    [string, { hostname: string; answers: string[]; allowedHosts?: string[]; held: string[] }]
+  >([
+    [
+      "localhost, answered 127.0.0.2, holds the three names and 127.0.0.2",
+      {
+        hostname: "localhost",
+        answers: ["127.0.0.2"],
+        held: ["127.0.0.1", "127.0.0.2", "::1", "localhost"],
+      },
+    ],
+    [
+      "localhost, answered 127.0.0.2 and 127.0.0.3, holds the three names and the first answer alone",
+      {
+        hostname: "localhost",
+        answers: ["127.0.0.2", "127.0.0.3"],
+        held: ["127.0.0.1", "127.0.0.2", "::1", "localhost"],
+      },
+    ],
+    [
+      "localhost, answered ::ffff:127.0.0.1, with an allowed host, holds the three names, that host and ::ffff:7f00:1",
+      {
+        hostname: "localhost",
+        answers: ["::ffff:127.0.0.1"],
+        allowedHosts: ["vault.example"],
+        held: ["127.0.0.1", "::1", "::ffff:7f00:1", "localhost", "vault.example"],
+      },
+    ],
+    [
+      "127.0.0.2, given as that address with an allowed host, holds that host alone",
+      {
+        hostname: "127.0.0.2",
+        answers: [],
+        allowedHosts: ["vault.example"],
+        held: ["vault.example"],
+      },
+    ],
+  ])(
+    "the set handed to createApp for the host %s",
+    async (_case, { hostname, answers, allowedHosts, held }) => {
+      resolver = answerLocalhost(answers);
+
+      // The set is handed on ahead of the bind, which a host may refuse for any address but 127.0.0.1.
+      await starting({ engine: engine(), port: 0, hostname, allowedHosts }).catch(
+        (err: unknown) => {
+          if (!isIpv6BindUnavailable(err)) throw err;
+        },
+      );
+
+      expect(createAppSpy).toHaveBeenCalledTimes(1);
+      const handed = createAppSpy.mock.calls[0]?.[1]?.allowedHostSet;
+      expect([...(handed as ReadonlySet<string>)].sort()).toEqual(held);
+    },
+  );
+
+  it.for([
+    ["127.0.0.2", "127.0.0.2", "127.0.0.3"],
+    ["::ffff:127.0.0.1", "[::ffff:7f00:1]", "[::ffff:7f00:2]"],
+  ] as [string, string, string][])(
+    "bound to %s, a request whose Host, and Origin where it has one, is that address as a browser writes it, %s, is served; %s and a foreign name are answered 421 in either (skips where the host cannot bind the address)",
+    async ([address, host, other], ctx) => {
+      const { createApp } = await vi.importActual<typeof import("./app.js")>("./app.js");
+      createAppSpy.mockImplementationOnce((vault, options) =>
+        createApp(vault as never, options as never),
+      );
+      resolver = answerLocalhost([address]);
+
+      let server: Started;
+      try {
+        server = await starting({ engine: engine(), port: 0, hostname: "localhost" });
+      } catch (err) {
+        if (!isIpv6BindUnavailable(err)) throw err;
+        return ctx.skip(`the host cannot bind ${address}`);
+      }
+      const bound = server.address() as AddressInfo;
+      const link = new URL(
+        `http://${bound.family === "IPv6" ? `[${bound.address}]` : bound.address}:${String(bound.port)}/ui`,
+      );
+      expect(bound.address).toBe(address);
+      expect(link.host).toBe(`${host}:${String(bound.port)}`);
+
+      const under = (headers: Record<string, string>): Promise<number | undefined> =>
+        statusUnder(address, bound.port, headers);
+      expect(await under({ host: link.host })).toBe(200);
+      expect(await under({ host: link.host, origin: link.origin })).toBe(200);
+      for (const refused of [`${other}:${String(bound.port)}`, "evil.example"]) {
+        expect(await under({ host: refused }), refused).toBe(421);
+        expect(await under({ host: link.host, origin: `http://${refused}` }), refused).toBe(421);
+      }
     },
   );
 });

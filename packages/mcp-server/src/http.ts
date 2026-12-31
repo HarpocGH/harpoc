@@ -78,8 +78,9 @@ export interface McpHttpServerOptions {
   /**
    * Host names clients reach this listener by. Required for a
    * non-loopback bind; additive on loopback, where 127.0.0.1, ::1 and
-   * localhost are always allowed. Matched on the parsed hostname of Host and
-   * Origin, port-agnostic.
+   * localhost are always allowed, and under the name localhost the address
+   * bound for it. Matched on the parsed hostname of Host and Origin,
+   * port-agnostic.
    */
   allowedHosts?: readonly string[];
   endpoint?: string;
@@ -179,7 +180,7 @@ export async function startMcpHttpServer(options: McpHttpServerOptions): Promise
   }
   const bind = await loopbackBindAddress(host);
   if (!bind.ok) throw bindRefusal(bind, host, port);
-  const allowedHosts = buildAllowedHostSet(host, options.allowedHosts ?? []);
+  const allowedHosts = buildAllowedHostSet(host, options.allowedHosts ?? [], bind.address);
 
   const sessions = new Map<string, McpHttpSession>();
   const rateLimiter = new RateLimiter();

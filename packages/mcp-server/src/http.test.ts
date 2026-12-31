@@ -1263,6 +1263,72 @@ describe("startMcpHttpServer on the name localhost", () => {
       expect(res.status).toBe(401);
     },
   );
+
+  it.for([
+    ["127.0.0.2", "127.0.0.2", "127.0.0.3"],
+    ["::ffff:127.0.0.1", "[::ffff:7f00:1]", "[::ffff:7f00:2]"],
+  ] as [string, string, string][])(
+    "bound to %s, a request whose Host, and Origin where it has one, is that address as a browser writes it, %s, is served; %s and a foreign name are answered 403 in either (skips where the host cannot bind the address)",
+    async ([address, host, other], ctx) => {
+      resolver = answerLocalhost([address]);
+      const engine = mockEngine();
+
+      let started: McpHttpServer;
+      try {
+        started = await starting({ engine, port: 0, host: "localhost" });
+      } catch (err) {
+        if (!isIpv6BindUnavailable(err)) throw err;
+        return ctx.skip(`the host cannot bind ${address}`);
+      }
+      expect(((listen.mock.contexts[0] as Server).address() as AddressInfo).address).toBe(address);
+
+      const own = `${host}:${String(started.port)}`;
+      const under = async (headers: Record<string, string>): Promise<number> => {
+        const res = await rawRequest(
+          started.port,
+          rpcHeaders({ authorization: `Bearer ${TOKEN}`, ...headers }),
+          JSON.stringify(INIT_BODY),
+          "POST",
+          address,
+        );
+        return res.status;
+      };
+      expect(await under({ host: own })).toBe(200);
+      expect(await under({ host: own, origin: `http://${own}` })).toBe(200);
+      for (const refused of [`${other}:${String(started.port)}`, "evil.example"]) {
+        expect(await under({ host: refused }), refused).toBe(403);
+        expect(await under({ host: own, origin: `http://${refused}` }), refused).toBe(403);
+      }
+    },
+  );
+
+  it("a host given as the address 127.0.0.2 gets nothing for the address bound: 403 under it, 200 under the allowed name (skips where the host cannot bind 127.0.0.2)", async (ctx) => {
+    let started: McpHttpServer;
+    try {
+      started = await starting({
+        engine: mockEngine(),
+        port: 0,
+        host: "127.0.0.2",
+        allowedHosts: ["vault.example"],
+      });
+    } catch (err) {
+      if (!isIpv6BindUnavailable(err)) throw err;
+      return ctx.skip("the host cannot bind 127.0.0.2");
+    }
+
+    const statuses: number[] = [];
+    for (const host of [`127.0.0.2:${String(started.port)}`, "vault.example"]) {
+      const res = await rawRequest(
+        started.port,
+        rpcHeaders({ authorization: `Bearer ${TOKEN}`, host }),
+        JSON.stringify(INIT_BODY),
+        "POST",
+        "127.0.0.2",
+      );
+      statuses.push(res.status);
+    }
+    expect(statuses).toEqual([403, 200]);
+  });
 });
 
 /**

@@ -25,6 +25,7 @@ import {
   readLaunchTokenFile,
   refuseUntakenArgument,
 } from "./cli-options.js";
+import { loadCodeOf } from "./load-code.js";
 import { installSignalLatch } from "./signal-latch.js";
 import type { SignalLatch } from "./signal-latch.js";
 
@@ -43,6 +44,16 @@ const settle = (step: () => unknown): Promise<unknown> =>
   Promise.resolve()
     .then(step)
     .catch(() => undefined);
+
+const START_FAILED = "the start failed unexpectedly";
+
+/** At the engine's load alone: past it, such a code tells of no program that did not load. */
+function endUnloaded(err: unknown): never {
+  const code = loadCodeOf(err);
+  if (code === undefined) throw err;
+  process.stderr.write(`Fatal: ${START_FAILED} (${code})\n`);
+  process.exit(1);
+}
 
 async function main(): Promise<void> {
   // First, before argv: a stop that lands anywhere in the start-up meets a
@@ -203,7 +214,7 @@ async function main(): Promise<void> {
   // bridge path, whose process must not resolve `@harpoc/core`.
   const [{ VaultEngine }, { startMcpHttpServer }, { createStdioServerFactory }] = await Promise.all(
     [import("@harpoc/core"), import("./http.js"), import("./server.js")],
-  );
+  ).catch(endUnloaded);
 
   // stdout is the transport; a session-file or job-wrapper warning goes where the banner goes.
   const engine = new VaultEngine({
@@ -365,7 +376,7 @@ export function run(): void {
   process.on("unhandledRejection", lastResort);
   process.on("uncaughtException", lastResort);
   main().catch((err: unknown) => {
-    process.stderr.write(`Fatal: ${failureText(err, "the start failed unexpectedly")}\n`);
+    process.stderr.write(`Fatal: ${failureText(err, START_FAILED)}\n`);
     process.exit(1);
   });
 }

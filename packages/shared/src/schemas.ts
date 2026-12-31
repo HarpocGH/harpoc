@@ -1462,7 +1462,8 @@ export type SetInjectionPolicyRequest = z.input<typeof setInjectionPolicyRequest
 
 /**
  * Database endpoint-authentication config. TLS is required by default; `disable`
- * is the audited per-secret opt-out for trusted local sockets (thesis §4.5.5).
+ * is the audited per-secret opt-out (thesis §4.5.5): the connection is not
+ * encrypted and no certificate proves the server, on whatever network it runs.
  */
 export const databaseConnectionConfigSchema = z.strictObject({
   tls_mode: z.enum(["require", "disable"]).optional(),

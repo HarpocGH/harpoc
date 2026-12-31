@@ -123,6 +123,7 @@ nav.rail a[data-active="true"] {
 }
 main.content {
   flex: 1;
+  min-width: 0;
   padding: 1.5rem;
   max-width: 72rem;
 }
@@ -163,7 +164,7 @@ tr[data-clickable="true"]:hover {
   cursor: pointer;
 }
 
-.matrix {
+.table-scroll {
   overflow-x: auto;
 }
 .matrix th[scope="row"] {

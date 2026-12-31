@@ -19,7 +19,7 @@ export interface RedactingTransform extends Transform {
  * span, overlapping ones included; spans that overlap become one
  * {@link REDACTION_MARKER}, spans that only touch stay two. A write holds back
  * at most the last `maxNeedleLength − 1` bytes of what it scanned and, where
- * no needle holds a line feed, none up to and including the last line feed;
+ * no needle holds a CR or a LF, none up to and including the last of either;
  * what it holds is carried across chunk boundaries and flushed at the end,
  * with the count of its leading bytes a marker already covers. Byte-based,
  * so a needle split inside a UTF-8 sequence is found the same way. The
@@ -51,7 +51,7 @@ class RedactingStream extends Transform implements RedactingTransform {
   constructor(values: readonly Uint8Array[]) {
     super();
     this.needles = ownNeedles(values);
-    this.lineBound = !this.needles.some((needle) => needle.includes(0x0a));
+    this.lineBound = !this.needles.some((needle) => needle.includes(0x0d) || needle.includes(0x0a));
   }
 
   get changed(): boolean {
@@ -128,12 +128,12 @@ interface Scanned {
 
 /**
  * Mark every occurrence that starts before `limit` — where the whole of every
- * needle is already in `buf` or, with `lineBound`, before its last line feed;
+ * needle is already in `buf` or, with `lineBound`, before its last CR or LF;
  * the whole of `buf` on a final scan. Occurrences in start order: one that
  * starts inside the open span extends it, any other opens a span and writes
  * one marker. The first `covered` bytes of `buf` lie in a span whose marker is
  * already out. On a non-final scan the bytes from `limit` — at most
- * `longest − 1`, and with `lineBound` none before that line feed — come back
+ * `longest − 1`, and with `lineBound` none before that byte — come back
  * as `carry`, with the count of its leading bytes the open span covers.
  */
 function scan(
@@ -147,7 +147,7 @@ function scan(
   let limit = buf.length;
   if (!final) {
     limit = Math.max(0, buf.length - (longest - 1));
-    if (lineBound) limit = Math.max(limit, buf.lastIndexOf(0x0a) + 1);
+    if (lineBound) limit = Math.max(limit, buf.lastIndexOf(0x0d) + 1, buf.lastIndexOf(0x0a) + 1);
   }
   let end = covered;
   const next = needles.map((needle) => buf.indexOf(needle, Math.max(0, end - needle.length + 1)));

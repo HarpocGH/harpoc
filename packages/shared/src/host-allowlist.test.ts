@@ -246,6 +246,102 @@ describe("buildAllowedHostSet", () => {
   });
 });
 
+describe("buildAllowedHostSet: the address bound under the name localhost", () => {
+  const LOOPBACK_NAMES = [...LOOPBACK_BIND_HOSTS];
+
+  it.each([
+    ["127.0.0.2", "127.0.0.2"],
+    ["127.255.255.254", "127.255.255.254"],
+    ["::ffff:127.0.0.1", "::ffff:7f00:1"],
+    ["::FFFF:127.0.0.2", "::ffff:7f00:2"],
+    ["0:0:0:0:0:ffff:7f00:3", "::ffff:7f00:3"],
+  ])(
+    "%j joins the three names as a browser writes it, %j, and nothing else does",
+    (bound, name) => {
+      expect([...buildAllowedHostSet("localhost", [], bound)].sort()).toEqual(
+        [...LOOPBACK_NAMES, name].sort(),
+      );
+      expect([...buildAllowedHostSet("localhost", ["vault.example"], bound)].sort()).toEqual(
+        [...LOOPBACK_NAMES, name, "vault.example"].sort(),
+      );
+    },
+  );
+
+  it.each(["LOCALHOST", " localhost "])("%j is the name", (host) => {
+    expect(buildAllowedHostSet(host, [], "127.0.0.2").has("127.0.0.2")).toBe(true);
+  });
+
+  it("::1 in its long spelling adds nothing to the three names", () => {
+    expect([...buildAllowedHostSet("localhost", [], "0:0:0:0:0:0:0:1")].sort()).toEqual(
+      [...LOOPBACK_NAMES].sort(),
+    );
+  });
+
+  it.each([
+    "127.0.0.1",
+    "::1",
+    "[::1]",
+    "127.0.0.2",
+    "::ffff:127.0.0.2",
+    "0.0.0.0",
+    "::",
+    "localhost.",
+    "vault.localhost",
+    "vault.example",
+  ])("a host given as %j, which is not the name, gets nothing for the address bound", (host) => {
+    expect([...buildAllowedHostSet(host, ["vault.example"], "127.0.0.2")]).toEqual([
+      ...buildAllowedHostSet(host, ["vault.example"]),
+    ]);
+  });
+
+  it.each([
+    "203.0.113.7",
+    "0.0.0.0",
+    "::",
+    "fe80::1",
+    "::ffff:203.0.113.7",
+    "::127.0.0.2",
+    "evil.example",
+  ])("%j, which is no loopback address, is not admitted under the name either", (bound) => {
+    expect([...buildAllowedHostSet("localhost", [], bound)].sort()).toEqual(
+      [...LOOPBACK_NAMES].sort(),
+    );
+  });
+
+  it.each([
+    ["127.0.0.2", "127.0.0.2"],
+    ["::ffff:127.0.0.1", "[::ffff:7f00:1]"],
+  ])(
+    "bound to %s, a Host and an Origin of %s are taken with any port and without one",
+    (bound, host) => {
+      const allowed = buildAllowedHostSet("localhost", [], bound);
+      for (const authority of [host, `${host}:3000`, `${host}:443`]) {
+        expect(checkRequestHost({ host: authority }, allowed)).toEqual({ ok: true });
+        expect(
+          checkRequestHost({ host: authority, origin: `http://${authority}` }, allowed),
+        ).toEqual({ ok: true });
+      }
+    },
+  );
+
+  it.each([
+    ["another address of 127.0.0.0/8", "127.0.0.3:3000", "127.0.0.3"],
+    ["the bound address mapped", "[::ffff:7f00:2]:3000", "::ffff:7f00:2"],
+    ["a foreign name", "evil.example:3000", "evil.example"],
+    ["a name that begins with the address", "127.0.0.2.evil.example", "127.0.0.2.evil.example"],
+  ])("bound to 127.0.0.2, %s is refused on Host and on Origin", (_case, authority, hostname) => {
+    const allowed = buildAllowedHostSet("localhost", [], "127.0.0.2");
+    expect(checkRequestHost({ host: authority }, allowed)).toEqual({
+      ok: false,
+      header: "Host",
+      hostname,
+    });
+    expect(
+      checkRequestHost({ host: "127.0.0.2:3000", origin: `http://${authority}` }, allowed),
+    ).toEqual({ ok: false, header: "Origin", hostname });
+  });
+});
+
 describe("checkRequestHost", () => {
   const allowed = buildAllowedHostSet("127.0.0.1", ["vault.example"]);
 

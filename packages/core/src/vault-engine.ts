@@ -901,6 +901,21 @@ interface AgentSocketKey {
   publicKeyBlob: Buffer;
 }
 
+/** Told of a secret the agent socket's step leaves out: its id, the fault and the part read, in the words of a failed `secret.read` row. */
+type LeftOut = (secretId: string, fault: VaultError, part: Record<string, string>) => void;
+
+/** The codes that tell a secret's own stored text faulty. */
+const STORED_TEXT_FAULTS: ReadonlySet<string> = new Set([
+  ErrorCode.ENCRYPTION_ERROR,
+  ErrorCode.VAULT_CORRUPTED,
+]);
+/** Those of its handle: its name can also decrypt to what is no name, and its project, a plain column, can hold what is none. */
+const STORED_HANDLE_FAULTS: ReadonlySet<string> = new Set([
+  ...STORED_TEXT_FAULTS,
+  ErrorCode.INVALID_SECRET_NAME,
+  ErrorCode.INVALID_PROJECT_NAME,
+]);
+
 /**
  * The v1.3 mail/WebSocket dispatch seams. Unlike the older injectors these
  * write no audit row of their own — they hand the engine a metadata-only
@@ -1133,6 +1148,12 @@ function leaveDecrypted(
 ): VaultError {
   if (value === undefined) return err;
   return leaveError(err, [textOf(value)], { handle });
+}
+
+/** `err` where its code tells the secret's own stored text faulty; any other is thrown on. */
+function storedFault(err: unknown, faults = STORED_TEXT_FAULTS): VaultError {
+  if (err instanceof VaultError && faults.has(err.code)) return err;
+  throw err;
 }
 
 /**
@@ -5029,9 +5050,11 @@ export class VaultEngine {
    * consumer's listing bucket, then writes one `vault.read` row; a deactivated
    * or unregistered consumer is served nothing (a failed row), a value that is
    * no loadable private key is skipped. Only these keys are ever decrypted, each
-   * once per stored value, and wiped. It fails closed: a key whose ciphertext
-   * does not decrypt (`VAULT_CORRUPTED`) fails the consumer's listing and
-   * signatures until that secret is revoked or rotated, and one whose expiry
+   * once per stored value, and wiped. A secret whose own stored policy,
+   * connection config, name or value is faulty (`ENCRYPTION_ERROR`,
+   * `VAULT_CORRUPTED`; a name or project that is none, `INVALID_SECRET_NAME`,
+   * `INVALID_PROJECT_NAME`) is left out with one failed `secret.read` row, which
+   * names the part read and the code, and the others are served. One whose expiry
    * crosses during the enumeration (`SECRET_EXPIRED`, with its ordinary lazy
    * `secret.expire` row) fails that request, the transition then dropping it —
    * the decrypt's `await` stands outside the derivation's `try` for that
@@ -5066,9 +5089,11 @@ export class VaultEngine {
         );
         return [];
       }
+      const leftOut: LeftOut = (secretId, fault, part) =>
+        this.auditDenied(s, AuditEventType.SECRET_READ, fault, part, secretId, caller);
       let keys: AgentSocketKey[];
       try {
-        keys = await this.agentSocketKeys(s, caller);
+        keys = await this.agentSocketKeys(s, caller, leftOut);
       } catch (err) {
         this.assertCallKeys(s);
         throw err;
@@ -5076,12 +5101,19 @@ export class VaultEngine {
       // A seal during a decrypt: the keys are gone, so is the answer.
       this.assertUnlockedWithoutSlide();
       this.assertCallKeys(s);
+      const pinned = (
+        { secret, policy }: AgentSocketKey,
+        { hostKeyBlob }: AgentBinding,
+      ): boolean => {
+        try {
+          return this.agentSocketHost(s, secret.id, policy, hostKeyBlob) !== null;
+        } catch (err) {
+          leftOut(secret.id, storedFault(err), { config: "connection" });
+          return false;
+        }
+      };
       const listed = keys
-        .filter(
-          (key) =>
-            binding === null ||
-            this.agentSocketHost(s, key.secret.id, key.policy, binding.hostKeyBlob) !== null,
-        )
+        .filter((key) => binding === null || pinned(key, binding))
         .map((key) => ({ publicKeyBlob: key.publicKeyBlob, comment: key.handle }));
       this.auditVaultRead(s, caller, { ...read, count: listed.length, ...fingerprint });
       return listed;
@@ -5162,11 +5194,13 @@ export class VaultEngine {
         this.auditDenied(s, AuditEventType.SECRET_USE, err, unresolved, undefined, caller);
         throw err;
       }
-      handle = served?.handle ?? this.handleOf(s, secret);
       const detail = { context: "ssh_agent", key_type: new SshReader(keyBlob).readCString() };
+      let attribution = attributionFromCaller(caller, this.sessionId);
+      handle =
+        served?.handle ??
+        this.auditedLoad(s, secret.id, detail, attribution, () => this.handleOf(s, secret));
       failed = { detail, secretId: secret.id };
       const denied = { handle, ...detail };
-      let attribution = attributionFromCaller(caller, this.sessionId);
 
       try {
         this.checkResolvedCallerPolicy(
@@ -5311,25 +5345,67 @@ export class VaultEngine {
     }
   }
 
-  /** The keys a consumer's socket may serve, sorted by handle — the identities before the binding's filter. */
+  /**
+   * The keys a consumer's socket may serve, sorted by handle — the identities before the
+   * binding's filter. A secret whose own stored policy, name or value is faulty is left out and
+   * `leftOut` told of it; the call's keys are judged ahead of that, since under wiped ones every
+   * stored text reads as faulty.
+   */
   private async agentSocketKeys(
     s: UnlockedState,
     caller: CallerContext,
+    leftOut?: LeftOut,
   ): Promise<AgentSocketKey[]> {
+    const leaveOut = (
+      secretId: string,
+      err: unknown,
+      part: Record<string, string>,
+      faults = STORED_TEXT_FAULTS,
+    ): void => {
+      this.assertCallKeys(s);
+      const fault = storedFault(err, faults);
+      leftOut?.(secretId, fault, part);
+    };
     const keys: AgentSocketKey[] = [];
     const grants = s.policyEngine.grantedPermissionsBySecret(this.callerPrincipals(caller));
     for (const [secretId, held] of grants) {
       if (!held.has("use") && !held.has("admin")) continue;
       const secret = s.store.getSecret(secretId);
       if (!secret || !isServableNow(secret) || isVaultManagedCertificate(s.store, secret)) continue;
-      const policy = this.loadInjectionPolicy(s, secretId);
+      let policy: InjectionPolicy;
+      try {
+        policy = this.loadInjectionPolicy(s, secretId);
+      } catch (err) {
+        leaveOut(secretId, err, { config: "injection" });
+        continue;
+      }
       if (policy.render.entries.length > 0) continue;
       if (policy.ssh_bootstrap !== null) continue;
       if (s.store.readBootstrapMark(secretId) !== undefined) continue;
       if (!policy.ssh_agent_socket) continue;
       if (policy.pq_key_exchange) continue;
-      const handle = this.handleOf(s, secret);
-      const publicKeyBlob = await this.agentSocketPublicKey(s, secret, handle);
+      let handle: string;
+      try {
+        handle = this.handleOf(s, secret);
+      } catch (err) {
+        leaveOut(secretId, err, { config: "name" }, STORED_HANDLE_FAULTS);
+        continue;
+      }
+      let publicKeyBlob: Buffer | null;
+      let resolvedId: string | undefined;
+      try {
+        publicKeyBlob = await this.agentSocketPublicKey(
+          s,
+          secret,
+          handle,
+          (id) => (resolvedId = id),
+        );
+      } catch (err) {
+        // The handle can have come to name another secret, whose fault is not this one's.
+        if (resolvedId !== secretId) throw err;
+        leaveOut(secretId, err, { action: "get_value" });
+        continue;
+      }
       if (publicKeyBlob !== null) keys.push({ secret, handle, policy, publicKeyBlob });
     }
     return keys.sort((a, b) => (a.handle < b.handle ? -1 : a.handle > b.handle ? 1 : 0));
@@ -5338,12 +5414,14 @@ export class VaultEngine {
   /**
    * A key secret's public half, derived from the private key once per stored
    * value and kept (public material only) — null, kept too, for a value that is
-   * no loadable private key. The decrypted value is wiped at once.
+   * no loadable private key. The decrypted value is wiped at once. `onResolved`
+   * is told the id of the secret the handle names, ahead of the decrypt.
    */
   private async agentSocketPublicKey(
     s: UnlockedState,
     secret: Secret,
     handle: string,
+    onResolved: (secretId: string) => void,
   ): Promise<Buffer | null> {
     const ctIv = Buffer.from(secret.ct_iv).toString("hex");
     const known = this.agentSocketBlobs.get(secret.id);
@@ -5351,7 +5429,10 @@ export class VaultEngine {
       return known.publicKeyBlob;
     }
     let resolvedId: string | undefined;
-    const value = await s.secretManager.getSecretValue(handle, (id) => (resolvedId = id));
+    const value = await s.secretManager.getSecretValue(handle, (id) => {
+      resolvedId = id;
+      onResolved(id);
+    });
     let publicKeyBlob: Buffer | null = null;
     try {
       if (resolvedId !== secret.id) return null;

@@ -1,9 +1,10 @@
 #!/usr/bin/env node
+import { loadCodeOf } from "./load-code.js";
 import { nodeRefusal } from "./node-range.js";
 
-// The `harpoc` binary only; the library entry is `lib.ts`. This file and
-// `node-range.ts` are read before anything can be refused, so both keep to
-// syntax a node far below the range parses, and `tsc` lowers none.
+// The `harpoc` binary only; the library entry is `lib.ts`. This file,
+// `node-range.ts` and `load-code.ts` are read before anything can be refused, so
+// all three keep to syntax a node far below the range parses, and `tsc` lowers none.
 const refusal = nodeRefusal(process.versions.node, process.versions.openssl);
 if (refusal !== null) {
   process.stderr.write(refusal);
@@ -26,8 +27,10 @@ import("./main.js").then(
     process.exitCode = undefined;
     run();
   },
-  () => {
-    process.stderr.write("Fatal: the program could not be loaded\n");
+  (err: unknown) => {
+    const code = loadCodeOf(err);
+    const named = code === undefined ? "" : ` (${code})`;
+    process.stderr.write(`Fatal: the program could not be loaded${named}\n`);
     process.exit(1);
   },
 );

@@ -35,7 +35,7 @@ function api(over: Partial<ApiClient>): ApiClient {
           name: "o1",
           project: null,
           provider: "github",
-          access_token_expires_at: 1_700_000_000_000,
+          access_token_expires_at: 1_750_000_000_000,
           has_refresh_token: true,
           refresh_status: "ok",
         },
@@ -73,7 +73,7 @@ describe("DashboardPage", () => {
     render(<DashboardPage api={api({})} />);
     await waitFor(() => expect(screen.getByText("o1")).toBeTruthy());
     expect(screen.getByText("github")).toBeTruthy();
-    expect(screen.getByText("1700000000000")).toBeTruthy();
+    expect(screen.getByText("2025-06-15T15:06:40.000Z")).toBeTruthy();
   });
 
   it("shows real certificate metadata (subject, not_after) in the attention row", async () => {
@@ -101,7 +101,64 @@ describe("DashboardPage", () => {
     );
     await waitFor(() => expect(screen.getByText("c1")).toBeTruthy());
     expect(screen.getByText("CN=example.com")).toBeTruthy();
-    expect(screen.getByText("1800000000000")).toBeTruthy();
+    expect(screen.getByText("2027-01-15T08:00:00.000Z")).toBeTruthy();
+  });
+
+  it("shows an expiring secret's expiry as its time", async () => {
+    render(
+      <DashboardPage
+        api={api({
+          expiringReport: vi.fn().mockResolvedValue({
+            expiring: [secret({ handle: "secret://soon", name: "soon", expiresAt: 4e12 })],
+            oauth_refresh_needed: [],
+            certificates_nearing_renewal: [],
+          }),
+        })}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText("soon")).toBeTruthy());
+    expect(screen.getByText("soon").closest("tr")?.lastElementChild?.textContent).toBe(
+      "2096-10-02T07:06:40.000Z",
+    );
+  });
+
+  it("shows a dash where an attention row holds no time", async () => {
+    render(
+      <DashboardPage
+        api={api({
+          expiringReport: vi.fn().mockResolvedValue({
+            expiring: [secret({ handle: "secret://soon", name: "soon", expiresAt: null })],
+            oauth_refresh_needed: [
+              {
+                handle: "secret://o1",
+                name: "o1",
+                project: null,
+                provider: "github",
+                access_token_expires_at: null,
+                has_refresh_token: true,
+                refresh_status: "ok",
+              },
+            ],
+            certificates_nearing_renewal: [
+              {
+                handle: "secret://c1",
+                name: "c1",
+                project: null,
+                subject: "CN=example.com",
+                not_after: null,
+                auto_renew: true,
+                renew_before_days: 30,
+                renewal_status: "expiring_soon",
+              },
+            ],
+          }),
+        })}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText("soon")).toBeTruthy());
+    for (const name of ["soon", "o1", "c1"]) {
+      expect(screen.getByText(name).closest("tr")?.lastElementChild?.textContent, name).toBe("-");
+    }
   });
 
   it("navigates to secret detail when an expiring-secret row is clicked", async () => {

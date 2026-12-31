@@ -1,6 +1,7 @@
 import type { AuditEventType, PrincipalType } from "@harpoc/shared";
 import { useState } from "preact/hooks";
 import type { ApiClient, AuditVerifyReport } from "../api/client";
+import { TableScroll } from "../components/table-scroll";
 import { useAsync } from "../hooks";
 import { timeText } from "../time";
 
@@ -150,32 +151,34 @@ export function AuditPage({ api }: { api: ApiClient }) {
         </p>
       )}
       {events.data && events.data.length > 0 && (
-        <table>
-          <thead>
-            <tr>
-              <th>time</th>
-              <th>event</th>
-              <th>principal</th>
-              <th>ip</th>
-              <th>outcome</th>
-            </tr>
-          </thead>
-          <tbody>
-            {events.data.map((e) => (
-              <tr key={e.id}>
-                <td>{timeText(e.timestamp)}</td>
-                <td>{e.event_type}</td>
-                <td>{e.principal_id ?? "-"}</td>
-                <td>{e.ip_address ?? "-"}</td>
-                <td>
-                  <span class="chip" data-tone={e.success ? "ok" : "bad"}>
-                    {e.success ? "ok" : "failed"}
-                  </span>
-                </td>
+        <TableScroll label="Audit events">
+          <table>
+            <thead>
+              <tr>
+                <th>time</th>
+                <th>event</th>
+                <th>principal</th>
+                <th>ip</th>
+                <th>outcome</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {events.data.map((e) => (
+                <tr key={e.id}>
+                  <td>{timeText(e.timestamp)}</td>
+                  <td>{e.event_type}</td>
+                  <td>{e.principal_id ?? "-"}</td>
+                  <td>{e.ip_address ?? "-"}</td>
+                  <td>
+                    <span class="chip" data-tone={e.success ? "ok" : "bad"}>
+                      {e.success ? "ok" : "failed"}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableScroll>
       )}
     </>
   );

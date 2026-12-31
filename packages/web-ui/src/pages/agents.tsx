@@ -1,6 +1,7 @@
 import { useState } from "preact/hooks";
 import type { ApiClient } from "../api/client";
 import { StatusChip } from "../components/status-chip";
+import { TableScroll } from "../components/table-scroll";
 import { useAsync } from "../hooks";
 import { navigate } from "../router";
 import { timeText } from "../time";
@@ -72,36 +73,38 @@ export function AgentsPage({ api }: { api: ApiClient }) {
         </p>
       )}
       {rows.length > 0 && (
-        <table>
-          <thead>
-            <tr>
-              <th>name</th>
-              <th>status</th>
-              <th>owner</th>
-              <th>last active</th>
-              <th>tokens</th>
-              <th>grants</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((a) => (
-              <tr
-                key={a.id}
-                data-clickable="true"
-                onClick={() => navigate(`/agents/${encodeURIComponent(a.name)}`)}
-              >
-                <td>{a.name}</td>
-                <td>
-                  <StatusChip status={a.status} />
-                </td>
-                <td>{a.owner ?? "-"}</td>
-                <td>{timestamp(a.last_active_at)}</td>
-                <td>{a.active_tokens}</td>
-                <td>{a.grants}</td>
+        <TableScroll label="Agents">
+          <table>
+            <thead>
+              <tr>
+                <th>name</th>
+                <th>status</th>
+                <th>owner</th>
+                <th>last active</th>
+                <th>tokens</th>
+                <th>grants</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {rows.map((a) => (
+                <tr
+                  key={a.id}
+                  data-clickable="true"
+                  onClick={() => navigate(`/agents/${encodeURIComponent(a.name)}`)}
+                >
+                  <td>{a.name}</td>
+                  <td>
+                    <StatusChip status={a.status} />
+                  </td>
+                  <td>{a.owner ?? "-"}</td>
+                  <td>{timestamp(a.last_active_at)}</td>
+                  <td>{a.active_tokens}</td>
+                  <td>{a.grants}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableScroll>
       )}
       <form class="panel" onSubmit={onSubmit}>
         <h2>Register an agent</h2>

@@ -3,6 +3,7 @@ import { useState } from "preact/hooks";
 import type { ApiClient } from "../api/client";
 import { decodeJwtClaims } from "../auth/jwt-claims";
 import { getToken } from "../auth/token-store";
+import { TableScroll } from "../components/table-scroll";
 import { TokenStatusChip } from "../components/token-status-chip";
 import { useAsync } from "../hooks";
 import { timeText } from "../time";
@@ -119,65 +120,67 @@ export function TokensPage({ api }: { api: ApiClient }) {
         </p>
       )}
       {rows.length > 0 && (
-        <table>
-          <thead>
-            <tr>
-              <th>subject</th>
-              <th>type</th>
-              <th>agent</th>
-              <th>scopes</th>
-              <th>project</th>
-              <th>patterns</th>
-              <th>label</th>
-              <th>issued</th>
-              <th>expires</th>
-              <th>status</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((t) => {
-              const remaining = t.expires_at - now;
-              return (
-                <tr key={t.jti}>
-                  <td>{t.subject}</td>
-                  <td>{t.principal_type}</td>
-                  <td>
-                    {t.agent === null ? (
-                      "-"
-                    ) : (
-                      <a href={`#/agents/${encodeURIComponent(t.agent)}`}>{t.agent}</a>
-                    )}
-                  </td>
-                  <td>{t.scope.join(", ")}</td>
-                  <td>{t.project ?? "-"}</td>
-                  <td>{patterns(t.secrets)}</td>
-                  <td>{t.label ?? "-"}</td>
-                  <td>{timeText(t.issued_at)}</td>
-                  <td>
-                    <span
-                      class="countdown"
-                      title={timeText(t.expires_at)}
-                      data-tone={remaining > 0 && remaining < HOUR ? "warn" : undefined}
-                    >
-                      {countdown(t.expires_at, now)}
-                    </span>
-                  </td>
-                  <td>
-                    <TokenStatusChip status={t.status} />
-                  </td>
-                  <td>
-                    {t.status === "active" && (
-                      <button type="button" disabled={busy} onClick={() => onRevoke(t)}>
-                        Revoke
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+        <TableScroll label="Issued tokens">
+          <table>
+            <thead>
+              <tr>
+                <th>subject</th>
+                <th>type</th>
+                <th>agent</th>
+                <th>scopes</th>
+                <th>project</th>
+                <th>patterns</th>
+                <th>label</th>
+                <th>issued</th>
+                <th>expires</th>
+                <th>status</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((t) => {
+                const remaining = t.expires_at - now;
+                return (
+                  <tr key={t.jti}>
+                    <td>{t.subject}</td>
+                    <td>{t.principal_type}</td>
+                    <td>
+                      {t.agent === null ? (
+                        "-"
+                      ) : (
+                        <a href={`#/agents/${encodeURIComponent(t.agent)}`}>{t.agent}</a>
+                      )}
+                    </td>
+                    <td>{t.scope.join(", ")}</td>
+                    <td>{t.project ?? "-"}</td>
+                    <td>{patterns(t.secrets)}</td>
+                    <td>{t.label ?? "-"}</td>
+                    <td>{timeText(t.issued_at)}</td>
+                    <td>
+                      <span
+                        class="countdown"
+                        title={timeText(t.expires_at)}
+                        data-tone={remaining > 0 && remaining < HOUR ? "warn" : undefined}
+                      >
+                        {countdown(t.expires_at, now)}
+                      </span>
+                    </td>
+                    <td>
+                      <TokenStatusChip status={t.status} />
+                    </td>
+                    <td>
+                      {t.status === "active" && (
+                        <button type="button" disabled={busy} onClick={() => onRevoke(t)}>
+                          Revoke
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </TableScroll>
       )}
     </>
   );

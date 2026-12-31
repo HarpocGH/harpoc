@@ -1,9 +1,10 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { isAlive, leashedHold, untilGone, untilWritten } from "./__fixtures__/spawn-children.js";
-import { spawnCaptured } from "./spawn-captured.js";
+import { spawnCaptured, spawnDuplex } from "./spawn-captured.js";
+import type { SpawnCapturedResult } from "./spawn-captured.js";
 
 /**
  * The timeout killed only the immediate child (no process group, no job
@@ -29,17 +30,18 @@ afterEach(() => {
  * `escape` detaches and unrefs the grandchild so the child can exit while the
  * grandchild still holds the inherited pipes — the shape that stalled `'close'`.
  * `pidPath` makes the child write the grandchild's pid the moment it exists,
- * before any kill can land.
+ * before any kill can land. `grandchildDoes` runs in the grandchild ahead of its hold.
  */
 function grandchildScript(opts: {
   holdMs: number;
+  grandchildDoes?: string;
   pidPath?: string;
   parentWaits: boolean;
   escape?: boolean;
 }): string {
   return `
     const { spawn } = require("node:child_process");
-    const gc = spawn(process.execPath, ["-e", ${JSON.stringify(leashedHold(dir, opts.holdMs))}], {
+    const gc = spawn(process.execPath, ["-e", ${JSON.stringify(`${opts.grandchildDoes ?? ""} ${leashedHold(dir, opts.holdMs)}`)}], {
       stdio: "inherit",
       windowsHide: true,
       detached: ${opts.escape ? "true" : "false"},
@@ -180,4 +182,115 @@ describe("spawnCaptured lifecycle", () => {
     expect(result.spawn_failed).toBe(true);
     expect(result.exit_code).toBeNull();
   }, 15_000);
+});
+
+/** More than a pipe holds, so that the write's callback waits for a reader. */
+const LATE_BYTES = 1024 * 1024;
+
+const ENTRY_POINTS: [string, (script: string) => Promise<SpawnCapturedResult>][] = [
+  [
+    "spawnCaptured",
+    (script) => spawnCaptured(process.execPath, ["-e", script], { env: {}, timeoutMs: 20_000 }),
+  ],
+  [
+    "spawnDuplex",
+    async (script) =>
+      (await spawnDuplex(process.execPath, ["-e", script], { env: {}, timeoutMs: 20_000 })).settled,
+  ],
+];
+
+/**
+ * The processes and pipes that keep this process alive: an unreferenced one is not listed. A
+ * closed one is until the turn after its `close`, hence the two immediates.
+ */
+async function heldHandles(): Promise<string[]> {
+  for (let turn = 0; turn < 2; turn++) await new Promise<void>((r) => setImmediate(r));
+  return process
+    .getActiveResourcesInfo()
+    .filter((name) => name === "ProcessWrap" || name === "PipeWrap")
+    .sort();
+}
+
+/**
+ * Ends the row once its grandchild has: the `afterEach` ahead of this removes the leash's
+ * directory. A pipe it still held would stand in the next row's baseline and hide one of its own.
+ */
+function endWithGrandchild(pid: number): void {
+  onTestFinished(async () => {
+    expect(await untilGone(pid)).toBe(true);
+  });
+}
+
+describe.each(ENTRY_POINTS)("%s — a grandchild that outlives the settlement", (_name, run) => {
+  it("the settled run keeps this process alive with none of its child's handles", async () => {
+    const up = join(dir, "up");
+    const go = join(dir, "go");
+    const first = run(
+      `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(up)}, ""); setInterval(() => { if (fs.existsSync(${JSON.stringify(go)})) process.exit(0); }, 20); ${leashedHold(dir, 60_000)}`,
+    );
+    await untilWritten(up, first, 10_000);
+    const running = await heldHandles();
+    writeFileSync(go, "");
+    await first;
+    const before = await heldHandles();
+    // Else a node that names the handles otherwise would compare two empty lists below.
+    expect(running).toEqual([...before, "PipeWrap", "PipeWrap", "PipeWrap", "ProcessWrap"].sort());
+
+    const pidFile = join(dir, "grandchild.pid");
+    const result = await run(
+      grandchildScript({
+        holdMs: GRANDCHILD_HOLD_MS,
+        pidPath: pidFile,
+        parentWaits: false,
+        escape: true,
+      }),
+    );
+
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    endWithGrandchild(pid);
+
+    expect(result).toMatchObject({ exit_code: 0, timed_out: false });
+    expect(await heldHandles()).toEqual(before);
+    expect(isAlive(pid)).toBe(true);
+  }, 50_000);
+
+  it("control: what it writes after the settlement is still read", async () => {
+    const go = join(dir, "go");
+    const outcome = join(dir, "outcome");
+    const pidFile = join(dir, "grandchild.pid");
+    const grandchildDoes = `
+      const fs = require("node:fs");
+      const told = {};
+      const tell = (name) => (err) => {
+        told[name] = err ? err.code : "read";
+        if (Object.keys(told).length < 2) return;
+        fs.writeFileSync(${JSON.stringify(`${outcome}.tmp`)}, JSON.stringify(told));
+        fs.renameSync(${JSON.stringify(`${outcome}.tmp`)}, ${JSON.stringify(outcome)});
+      };
+      const look = setInterval(() => {
+        if (!fs.existsSync(${JSON.stringify(go)})) return;
+        clearInterval(look);
+        for (const name of ["stdout", "stderr"]) {
+          process[name].on("error", () => {});
+          process[name].write(Buffer.alloc(${String(LATE_BYTES)}, "a"), tell(name));
+        }
+      }, 20);
+    `;
+    const result = await run(
+      grandchildScript({
+        holdMs: GRANDCHILD_HOLD_MS,
+        pidPath: pidFile,
+        grandchildDoes,
+        parentWaits: false,
+        escape: true,
+      }),
+    );
+    endWithGrandchild(Number(readFileSync(pidFile, "utf8")));
+    expect(result).toMatchObject({ exit_code: 0, timed_out: false });
+
+    writeFileSync(go, "");
+    await untilWritten(outcome, new Promise<never>(() => undefined), 10_000);
+
+    expect(JSON.parse(readFileSync(outcome, "utf8"))).toEqual({ stdout: "read", stderr: "read" });
+  }, 50_000);
 });

@@ -77,6 +77,44 @@ const cell = (agentName: string, handle: string): HTMLElement => {
 
 const columns = (): number => document.querySelectorAll("thead th").length;
 
+const YEAR_12000 = Date.UTC(12_000, 0, 1);
+const WITH_SECONDS = Date.UTC(2099, 0, 2, 3, 4, 5, 678);
+
+/** An hour ahead of UTC: there the local time of the last instant a `Date` holds is past it. */
+const eastOfGreenwich = (): void => {
+  vi.spyOn(Date.prototype, "getTimezoneOffset").mockImplementation(function (this: Date) {
+    return Number.isNaN(this.getTime()) ? NaN : -60;
+  });
+};
+
+const expiryField = (): HTMLInputElement => screen.getByLabelText("Expires") as HTMLInputElement;
+
+/** What a screen reader reads out behind the field's name. */
+const expiryNote = (): string | null => {
+  const id = expiryField().getAttribute("aria-describedby");
+  if (id === null) return null;
+  const note = document.getElementById(id);
+  if (note === null) throw new Error(`no element has the id ${id}`);
+  return note.textContent;
+};
+
+async function openGrant(expiresAt: number | null) {
+  const setAgentPermissions = vi
+    .fn()
+    .mockResolvedValue({ policy: null, gated_before: true, gated_after: true });
+  render(
+    <PermissionsPage
+      api={api({
+        listAgentPolicies: vi.fn().mockResolvedValue([policy({ expires_at: expiresAt })]),
+        setAgentPermissions,
+      })}
+    />,
+  );
+  await waitFor(() => expect(cell("ci-bot", GATED.handle).textContent).toContain("read"));
+  fireEvent.click(cell("ci-bot", GATED.handle));
+  return setAgentPermissions;
+}
+
 describe("PermissionsPage", () => {
   it("renders a row per agent and a column per secret", async () => {
     render(<PermissionsPage api={api()} />);
@@ -593,35 +631,167 @@ describe("PermissionsPage", () => {
     expect(cell("ci-bot", UNGATED.handle).textContent).toContain("use");
   });
 
-  it.each([8_640_000_000_000_001, 8_640_000_000_000_000])(
-    "opens a grant that expires at %d, whose local time no Date holds, with a blank expiry and saves it without one",
+  it.each([
+    [8_640_000_000_000_001, "8640000000000001"],
+    [8_640_000_000_000_000, "+275760-09-13T00:00:00.000Z"],
+    [YEAR_12000, "+012000-01-01T00:00:00.000Z"],
+  ])(
+    "opens a grant that expires at %d, which the field cannot show, with a blank expiry and the stored one beside it",
+    async (expiresAt, text) => {
+      eastOfGreenwich();
+      await openGrant(expiresAt);
+      expect(expiryField().value).toBe("");
+      expect(screen.getByText(/Stored expiry/).textContent).toContain(text);
+    },
+  );
+
+  it.each([8_640_000_000_000_001, 8_640_000_000_000_000, YEAR_12000])(
+    "saves a grant that expires at %d, which the field cannot show, with that number while the field is untouched",
     async (expiresAt) => {
-      vi.spyOn(Date.prototype, "getTimezoneOffset").mockImplementation(function (this: Date) {
-        return Number.isNaN(this.getTime()) ? NaN : -60;
-      });
-      const setAgentPermissions = vi
-        .fn()
-        .mockResolvedValue({ policy: null, gated_before: true, gated_after: true });
-      render(
-        <PermissionsPage
-          api={api({
-            listAgentPolicies: vi.fn().mockResolvedValue([policy({ expires_at: expiresAt })]),
-            setAgentPermissions,
-          })}
-        />,
-      );
-      await waitFor(() => expect(cell("ci-bot", GATED.handle).textContent).toContain("read"));
-      fireEvent.click(cell("ci-bot", GATED.handle));
-      expect((screen.getByLabelText("Expires") as HTMLInputElement).value).toBe("");
+      eastOfGreenwich();
+      const setAgentPermissions = await openGrant(expiresAt);
       fireEvent.click(screen.getByText("Save"));
       await waitFor(() =>
         expect(setAgentPermissions).toHaveBeenCalledWith("ci-bot", GATED.handle, {
           permissions: ["read", "use"],
+          expires_at: expiresAt,
+        }),
+      );
+    },
+  );
+
+  it("saves a toggled permission with the stored expiry exactly, its seconds included", async () => {
+    const setAgentPermissions = await openGrant(WITH_SECONDS);
+    expect(new Date(expiryField().value).getTime()).toBe(Date.UTC(2099, 0, 2, 3, 4));
+    expect(screen.queryByText(/Stored expiry/)).toBeNull();
+    fireEvent.click(screen.getByLabelText("read"));
+    fireEvent.click(screen.getByText("Save"));
+    await waitFor(() =>
+      expect(setAgentPermissions).toHaveBeenCalledWith("ci-bot", GATED.handle, {
+        permissions: ["use"],
+        expires_at: WITH_SECONDS,
+      }),
+    );
+  });
+
+  it.each([WITH_SECONDS, YEAR_12000])(
+    "sends a date that was typed as typed, over a stored expiry of %d",
+    async (expiresAt) => {
+      const setAgentPermissions = await openGrant(expiresAt);
+      fireEvent.input(expiryField(), { target: { value: "2098-01-02T03:04" } });
+      expect(screen.queryByText(/Stored expiry/)).toBeNull();
+      fireEvent.click(screen.getByText("Save"));
+      await waitFor(() =>
+        expect(setAgentPermissions).toHaveBeenCalledWith("ci-bot", GATED.handle, {
+          permissions: ["read", "use"],
+          expires_at: new Date("2098-01-02T03:04").getTime(),
+        }),
+      );
+    },
+  );
+
+  it("sends no expiry once the field was emptied", async () => {
+    const setAgentPermissions = await openGrant(WITH_SECONDS);
+    fireEvent.input(expiryField(), { target: { value: "" } });
+    fireEvent.click(screen.getByText("Save"));
+    await waitFor(() =>
+      expect(setAgentPermissions).toHaveBeenCalledWith("ci-bot", GATED.handle, {
+        permissions: ["read", "use"],
+        expires_at: undefined,
+      }),
+    );
+  });
+
+  it.each([
+    [
+      YEAR_12000,
+      "Stored expiry: +012000-01-01T00:00:00.000Z. This field cannot show it; Save sends it as stored unless the field is changed.",
+    ],
+    [
+      8_640_000_000_000_001,
+      "Stored expiry: 8640000000000001. No date holds this number and the server refuses to save it: enter a date, or clear the grant.",
+    ],
+  ])(
+    "describes the blank field of a grant that expires at %d by what Save does with the stored expiry",
+    async (expiresAt, text) => {
+      await openGrant(expiresAt);
+      expect(expiryNote()).toBe(text);
+    },
+  );
+
+  it.each([WITH_SECONDS, YEAR_12000])(
+    "describes a field that was emptied over a stored expiry of %d by a Save that stores none",
+    async (expiresAt) => {
+      await openGrant(expiresAt);
+      fireEvent.input(expiryField(), { target: { value: "2098-01-02T03:04" } });
+      expect(expiryNote()).toBeNull();
+      fireEvent.input(expiryField(), { target: { value: "" } });
+      expect(expiryNote()).toBe(
+        "The field no longer holds a date: Save stores the grant without an expiry.",
+      );
+    },
+  );
+
+  it.each([WITH_SECONDS, null])(
+    "gives the field no description over a stored expiry of %s, which it can show",
+    async (expiresAt) => {
+      await openGrant(expiresAt);
+      expect(expiryNote()).toBeNull();
+    },
+  );
+
+  it("puts no stored time beside the field of a grant without an expiry", async () => {
+    await openGrant(null);
+    expect(expiryField().value).toBe("");
+    expect(screen.queryByText(/Stored expiry/)).toBeNull();
+  });
+
+  it("keeps the expiry it opened with when the grant runs out under the open editor", async () => {
+    const setAgentPermissions = await openGrant(WITH_SECONDS);
+    vi.spyOn(Date, "now").mockReturnValue(WITH_SECONDS + 1);
+    fireEvent.input(screen.getByLabelText("Filter secrets"), { target: { value: "myproj" } });
+    await waitFor(() => expect(cell("ci-bot", GATED.handle).textContent).toBe("—"));
+    fireEvent.click(screen.getByText("Save"));
+    fireEvent.click(screen.getByText("Confirm"));
+    await waitFor(() =>
+      expect(setAgentPermissions).toHaveBeenCalledWith("ci-bot", GATED.handle, {
+        permissions: ["read", "use"],
+        expires_at: WITH_SECONDS,
+      }),
+    );
+  });
+
+  it.each([WITH_SECONDS, YEAR_12000, 8_640_000_000_000_001])(
+    "clears a grant that expires at %d with a PUT of no permissions and no expiry",
+    async (expiresAt) => {
+      const setAgentPermissions = await openGrant(expiresAt);
+      fireEvent.click(screen.getByText("Clear"));
+      fireEvent.click(screen.getByText("Confirm"));
+      await waitFor(() =>
+        expect(setAgentPermissions).toHaveBeenCalledWith("ci-bot", GATED.handle, {
+          permissions: [],
           expires_at: undefined,
         }),
       );
     },
   );
+
+  it("clears a grant while a field without a date picker holds no date, which Save refuses", async () => {
+    const setAgentPermissions = await openGrant(null);
+    expiryField().type = "text";
+    fireEvent.input(expiryField(), { target: { value: "tomorrow" } });
+    fireEvent.click(screen.getByText("Save"));
+    expect(screen.getByText("Expiry is not a valid date and time.")).toBeTruthy();
+    expect(setAgentPermissions).toHaveBeenCalledTimes(0);
+    fireEvent.click(screen.getByText("Clear"));
+    fireEvent.click(screen.getByText("Confirm"));
+    await waitFor(() =>
+      expect(setAgentPermissions).toHaveBeenCalledWith("ci-bot", GATED.handle, {
+        permissions: [],
+        expires_at: undefined,
+      }),
+    );
+  });
 
   it("reads the access policies of the preselected column only", async () => {
     window.location.hash = "#/permissions?secret=myproj%2Ftest-key";

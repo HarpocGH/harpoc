@@ -1,4 +1,5 @@
 import { mkdirSync, rmSync } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,14 +14,20 @@ import {
   callerFromToken,
 } from "@harpoc/shared";
 import type { VaultError } from "@harpoc/shared";
-import { nonReadAuditCount, stubbedDerivations } from "@harpoc/test-utils";
+import { handleUseRows, nonReadAuditCount, stubbedDerivations } from "@harpoc/test-utils";
 import type { ProxyCaOptions } from "./ca.js";
 import { createEgressProxy } from "./proxy.js";
 import type { EgressProxy, ProxyEngine, ProxyReported } from "./proxy.js";
-import { proxyRequest } from "./__fixtures__/proxy-client.js";
+import { SECRET_VALUE } from "./__fixtures__/engine-double.js";
+import { inTime, proxyRequest } from "./__fixtures__/proxy-client.js";
 import type { ProxyReply } from "./__fixtures__/proxy-client.js";
 import { openTunnel } from "./__fixtures__/tunnel-client.js";
-import { startUpstream, trustFixtureCaByDefault } from "./__fixtures__/upstream-server.js";
+import {
+  FIXTURE_CA_PEM,
+  UPSTREAM_TLS,
+  startUpstream,
+  trustFixtureCaByDefault,
+} from "./__fixtures__/upstream-server.js";
 import type { UpstreamFixture } from "./__fixtures__/upstream-server.js";
 
 vi.mock("../../core/dist/crypto/argon2.js", async (importOriginal) =>
@@ -67,7 +74,8 @@ beforeEach(async () => {
   engine.registerAgent({ name: "agent-a" });
   resolveForProxy = vi.fn<ProxyEngine["resolveForProxy"]>();
   // The real engine behind the ten members; resolveForProxy is the engine
-  // lane's, so these rows reach it only to prove they never do.
+  // lane's, so these rows reach it only to prove they never do, but the one
+  // that hands it on to read its row.
   proxyEngine = {
     verifyToken: (token) => engine.verifyToken(token),
     auditScopeRefusal: (caller, operation, reason) =>
@@ -325,6 +333,79 @@ describe("the proxy against a real engine", () => {
       ],
     ]);
     expect(resolveForProxy).toHaveBeenCalledTimes(0);
+  });
+
+  it("a client that hangs up ahead of its response's head leaves the request's one secret.use row, failed PROXY_CLIENT_DISCONNECTED with no status, and no report", async () => {
+    const silent = await startUpstream();
+    try {
+      const handle = "secret://gh-pat";
+      await engine.createSecret({
+        name: "gh-pat",
+        type: "api_key",
+        value: new Uint8Array(Buffer.from(SECRET_VALUE)),
+      });
+      await engine.setConnectionConfig(handle, { http: { ca_pem: FIXTURE_CA_PEM } });
+      await engine.setInjectionPolicy(handle, {
+        url_allowlist: [`${silent.origin}/*`],
+        proxy: true,
+      });
+      engine.grantPolicy(
+        {
+          secretId: await engine.resolveSecretId(handle),
+          principalType: "agent",
+          principalId: "agent-a",
+          permissions: ["use"],
+        },
+        "test-admin",
+      );
+      resolveForProxy.mockImplementation((...args) => engine.resolveForProxy(...args));
+      await proxy.close();
+      proxy = createEgressProxy({ engine: proxyEngine, onError, timeoutMs: 3_000 });
+      port = (await proxy.listenTcp(0, "127.0.0.1")).port;
+      let closed = (): void => undefined;
+      const upstreamClosed = new Promise<void>((resolve) => {
+        closed = resolve;
+      });
+      const client = connect(port, "127.0.0.1");
+      client.on("error", () => undefined);
+      silent.script((req) => {
+        req.socket.once("close", closed);
+        client.destroy();
+      });
+
+      client.write(
+        [
+          `GET /127.0.0.1:${silent.port}/user HTTP/1.1`,
+          "Host: proxy",
+          `Proxy-Authorization: Bearer ${engine.createToken("agent-a", ["use"])}`,
+          "Authorization: Bearer harpoc:gh-pat",
+          "",
+          "",
+        ].join("\r\n"),
+      );
+      await inTime(upstreamClosed, "the upstream's connection was still open");
+      await proxy.close();
+
+      const rows = await handleUseRows(engine, handle);
+      expect(rows.map((row) => [row.success, row.detail])).toEqual([
+        [
+          false,
+          {
+            context: "proxy",
+            method: "GET",
+            origin: silent.origin,
+            path: "/user",
+            error: ErrorCode.PROXY_CLIENT_DISCONNECTED,
+            ca_pinned: true,
+            ...UPSTREAM_TLS,
+            interface: "proxy",
+          },
+        ],
+      ]);
+      expect(reports).toEqual([]);
+    } finally {
+      await silent.close();
+    }
   });
 
   it("listenTcp wrote one server.start row: transport proxy, the bound port, the host", () => {

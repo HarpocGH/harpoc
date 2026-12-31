@@ -2,6 +2,7 @@ import { useState } from "preact/hooks";
 import type { ApiClient } from "../api/client";
 import { secretPath } from "../api/client";
 import { StatusChip } from "../components/status-chip";
+import { TableScroll } from "../components/table-scroll";
 import { useAsync } from "../hooks";
 import { navigate } from "../router";
 import { CreateSecretForm } from "./secret-forms";
@@ -31,32 +32,34 @@ export function SecretsPage({ api }: { api: ApiClient }) {
         <p class="empty">No secrets match the filter.</p>
       )}
       {visible.length > 0 && (
-        <table>
-          <thead>
-            <tr>
-              <th>name</th>
-              <th>project</th>
-              <th>type</th>
-              <th>status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {visible.map((s) => (
-              <tr
-                key={s.handle}
-                data-clickable="true"
-                onClick={() => navigate(`/secrets/${encodeURIComponent(secretPath(s.handle))}`)}
-              >
-                <td>{s.name}</td>
-                <td>{s.project ?? "-"}</td>
-                <td>{s.type}</td>
-                <td>
-                  <StatusChip status={s.status} />
-                </td>
+        <TableScroll label="Secrets">
+          <table>
+            <thead>
+              <tr>
+                <th>name</th>
+                <th>project</th>
+                <th>type</th>
+                <th>status</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {visible.map((s) => (
+                <tr
+                  key={s.handle}
+                  data-clickable="true"
+                  onClick={() => navigate(`/secrets/${encodeURIComponent(secretPath(s.handle))}`)}
+                >
+                  <td>{s.name}</td>
+                  <td>{s.project ?? "-"}</td>
+                  <td>{s.type}</td>
+                  <td>
+                    <StatusChip status={s.status} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableScroll>
       )}
       <section id="create">
         <CreateSecretForm api={api} onDone={secrets.reload} />

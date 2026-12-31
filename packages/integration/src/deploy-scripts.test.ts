@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { getPkgRoot } from "@harpoc/test-utils";
 import { POWERSHELL } from "./helpers/spawn-cli.js";
@@ -354,6 +354,12 @@ const LOCAL_SESSION_ACCOUNT =
 
 const psText = (script: string): string => readFileSync(resolve(deployRoot, script), "utf8");
 
+const TOLD_PATHS =
+  '$told = @($Node, $entry, $vaultDir) | ForEach-Object { "\'" + [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($_) + "\'" }';
+const LOCK_BY_HAND =
+  '$lockByHand = "in a console of $VaultUser (runas /user:$VaultUser powershell) run & $($told[0]) $($told[1]) --vault-dir $($told[2]) lock"';
+const NOTHING_SEALED = "  $nothing = if ($sealed) { '' } else { '; nothing sealed' }";
+
 describe("deploy PowerShell scripts (deployment model B on Windows)", () => {
   it("finds exactly the PowerShell scripts the deployment ships", () => {
     expect(PS_SCRIPTS).toEqual([
@@ -657,13 +663,13 @@ describe("deploy PowerShell scripts (deployment model B on Windows)", () => {
     );
   });
 
-  it("windows/enroll-unlock-key.ps1 names a launch that could not start: directly after Start-Process and before its generic failure, an exit of -1073741502 (0xC0000142) ends the script with exit 1 and a message of its own naming the desktop the launch needs, and its usage text says where to run it", () => {
+  it("windows/enroll-unlock-key.ps1 names a launch that could not start: directly after the launch and its catch and before its generic failure, an exit of -1073741502 (0xC0000142) ends the script with exit 1 and a message of its own naming the desktop the launch needs, and its usage text says where to run it", () => {
     const text = psText("windows/enroll-unlock-key.ps1");
     const launch = "$process = Start-Process -FilePath $Node";
     const branch = "if ($process.ExitCode -eq -1073741502) {";
     const generic = "if ($enrolmentExit -ne 0) {";
     const genericFailure =
-      '  Stop-WithError "the enrolment as $VaultUser failed (exit $enrolmentExit); nothing sealed$sessionLeft" 1';
+      '  Stop-WithError "the enrolment as $VaultUser failed (exit $enrolmentExit)$nothing$slot$sessionLeft" 1';
     const desktopFailure =
       "  Stop-WithError \"the CLI could not start as $VaultUser (exit 0xC0000142: the process could not initialise): a launch as another account needs this session's desktop - run this script in an elevated PowerShell window on the machine's own desktop (the console or a Remote Desktop session), not from a scheduled task or a service; nothing sealed\" 1";
     for (const needle of [launch, branch, generic, genericFailure, desktopFailure]) {
@@ -673,8 +679,8 @@ describe("deploy PowerShell scripts (deployment model B on Windows)", () => {
     const branchAt = text.indexOf(branch);
     expect(branchAt).toBeGreaterThan(launchAt);
     expect(branchAt).toBeLessThan(text.indexOf(generic));
-    expect(text).toContain(` -Wait -PassThru\n${branch}\n${desktopFailure}\n}\n`);
-    expect(text).toContain(`\n${generic}\n${genericFailure}\n}\n`);
+    expect(text).toContain(`before you run this again" 1\n}\n${branch}\n${desktopFailure}\n}\n`);
+    expect(text).toContain(`\n${generic}\n${NOTHING_SEALED}\n${genericFailure}\n}\n`);
     const usage = [
       "Run it in an elevated PowerShell window on the machine's own desktop (the console or a Remote",
       "Desktop session): it asks for a password and opens a console window. If the launch as",
@@ -706,7 +712,29 @@ describe("deploy PowerShell scripts (deployment model B on Windows)", () => {
     expect(text.indexOf("Start-Process -FilePath $Node")).toBeGreaterThan(text.indexOf(launch));
   });
 
-  it("windows/enroll-unlock-key.ps1 ends the session its enrolment opened: directly after the 0xC0000142 branch and directly before the generic failure (whatever the enrolment answered, never after a launch that could not start) a second Start-Process with the same credential runs lock as the vault account; a lock that exits non-zero, whose launch throws, or whose exit cannot be read while the session file is there makes every later failure, and a stop with exit 1 after the sealed key's lines, say what to run in a console of the vault account, its three paths quoted by CodeGeneration's own escape, no exception's text printed; else the script ends with the ended line, and its usage text says so; an enrolment whose exit cannot be read is judged by the sealed file", () => {
+  it("windows/enroll-unlock-key.ps1 catches the enrolment's launch: the first launch stands in a try whose catch ends the script with exit 1 and one line of fixed words, no thrown text and no number: where a file stands at -Out, that the enrolment was started, the unlock key replaced and how to end its session, and only where none stands the likely causes of a failed launch", () => {
+    const text = psText("windows/enroll-unlock-key.ps1");
+    const launch = [
+      "$argumentLine = ($arguments | ForEach-Object { ConvertTo-Argument $_ }) -join ' '",
+      '$replaced = "; the vault\'s unlock key was already replaced, so a key enrolled before no longer unlocks the vault"',
+      '$replacedFile = "${replaced}: remove $Out and run this again"',
+      TOLD_PATHS,
+      LOCK_BY_HAND,
+      "try {",
+      "  $process = Start-Process -FilePath $Node -ArgumentList $argumentLine -Credential $credential -LoadUserProfile -WorkingDirectory (Split-Path -Parent $vaultDir) -Wait -PassThru",
+      "} catch {",
+      "  if ($null -ne (Get-ExistingItem $Out)) {",
+      '    Stop-WithError "the enrolment as $VaultUser was started, but its end could not be awaited$replacedFile; the session the enrolment opened may not be ended: $lockByHand" 1',
+      "  }",
+      '  Stop-WithError "the launch of the enrolment as $VaultUser failed: likely a wrong Windows password for that account, an account that is disabled, locked or expired, a -Node file that account may not open, or a disabled Secondary Logon service (seclogon); no sealed file stands at $Out; close any window of the enrolment that is still open before you run this again" 1',
+      "}",
+      "if ($process.ExitCode -eq -1073741502) {",
+    ].join("\n");
+    expect(text.split(`\n${launch}\n`).length - 1).toBe(1);
+    expect(/GetLastWin32Error|\$_\.Exception|\$Error\b/.test(text)).toBe(false);
+  });
+
+  it("windows/enroll-unlock-key.ps1 ends the session its enrolment opened: directly after the 0xC0000142 branch and directly before the generic failure (whatever the enrolment answered, never after a launch that could not start) a second Start-Process with the same credential runs lock as the vault account; a lock that exits non-zero, whose launch throws, or whose exit cannot be read while the session file is there makes every later failure, and a stop with exit 1 after the sealed key's lines, say what to run in a console of the vault account, its three paths quoted by CodeGeneration's own escape, no exception's text printed; else the script ends with the ended line, and its usage text says so; a file at -Out counts as sealed only if it is longer than zero bytes, where the enrolment's exit cannot be read and at exit 0 alike, and each failure behind it says what became of the key enrolled before", () => {
     const text = psText("windows/enroll-unlock-key.ps1");
     const lockLine =
       "$lockLine = (@($entry, '--vault-dir', $vaultDir, 'lock') | ForEach-Object { ConvertTo-Argument $_ }) -join ' '";
@@ -725,19 +753,25 @@ describe("deploy PowerShell scripts (deployment model B on Windows)", () => {
     const sessionLeft = [
       "$sessionLeft = ''",
       "if ($lockFailure -ne '') {",
-      '  $told = @($Node, $entry, $vaultDir) | ForEach-Object { "\'" + [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($_) + "\'" }',
-      '  $sessionLeft = "; the session the enrolment opened is not ended ($lockFailure): in a console of $VaultUser (runas /user:$VaultUser powershell) run & $($told[0]) $($told[1]) --vault-dir $($told[2]) lock"',
+      '  $sessionLeft = "; the session the enrolment opened is not ended ($lockFailure): $lockByHand"',
       "}",
     ].join("\n");
     const enrolmentExit = [
       "$enrolmentExit = $process.ExitCode",
+      "$outFile = Get-ExistingItem $Out",
+      "$sealed = $outFile -is [System.IO.FileInfo] -and $outFile.Length -gt 0",
       "if ($null -eq $enrolmentExit) {",
-      "  $enrolmentExit = if (Test-Path -LiteralPath $Out -PathType Leaf) { 0 } else { 'unread' }",
+      "  $enrolmentExit = if ($sealed) { 0 } else { 'unread' }",
       "}",
+      '$slot = if ($null -ne $outFile) { $replacedFile } elseif ($enrolmentExit -eq 0) { $replaced } else { "; if the master password was accepted, the vault\'s unlock key may already be replaced, and a key enrolled before then no longer unlocks the vault" }',
     ].join("\n");
     const generic = [
       "if ($enrolmentExit -ne 0) {",
-      '  Stop-WithError "the enrolment as $VaultUser failed (exit $enrolmentExit); nothing sealed$sessionLeft" 1',
+      NOTHING_SEALED,
+      '  Stop-WithError "the enrolment as $VaultUser failed (exit $enrolmentExit)$nothing$slot$sessionLeft" 1',
+      "}",
+      "if (-not $sealed) {",
+      '  Stop-WithError "the enrolment as $VaultUser wrote no sealed key to $Out$slot$sessionLeft" 1',
       "}",
     ].join("\n");
     for (const needle of [lockLine, lockLaunch, sessionLeft, enrolmentExit, generic]) {
@@ -745,7 +779,7 @@ describe("deploy PowerShell scripts (deployment model B on Windows)", () => {
     }
     expect(text.split("Start-Process -FilePath $Node").length - 1).toBe(2);
     const branchAt = text.indexOf("\nif ($process.ExitCode -eq -1073741502) {\n");
-    expect(branchAt).toBeGreaterThan(text.indexOf("\n$process = Start-Process -FilePath $Node "));
+    expect(branchAt).toBeGreaterThan(text.indexOf("\n  $process = Start-Process -FilePath $Node "));
     const branchEnd = text.indexOf("\n}\n", branchAt) + "\n}\n".length;
     const block = `${lockLine}\n${lockLaunch}\n${sessionLeft}\n${enrolmentExit}\n${generic}\n`;
     expect(text.slice(branchEnd, branchEnd + block.length)).toBe(block);
@@ -753,8 +787,8 @@ describe("deploy PowerShell scripts (deployment model B on Windows)", () => {
       (stop) => stop[0],
     );
     expect(stops).toEqual([
-      'Stop-WithError "the enrolment as $VaultUser failed (exit $enrolmentExit); nothing sealed$sessionLeft" 1',
-      'Stop-WithError "the enrolment as $VaultUser wrote no $Out$sessionLeft" 1',
+      'Stop-WithError "the enrolment as $VaultUser failed (exit $enrolmentExit)$nothing$slot$sessionLeft" 1',
+      'Stop-WithError "the enrolment as $VaultUser wrote no sealed key to $Out$slot$sessionLeft" 1',
       'Stop-WithError "$Out grants access to $($rule.IdentityReference.Value); the daemon would refuse it$sessionLeft" 1',
       'Stop-WithError "the unlock key is sealed$sessionLeft" 1',
     ]);
@@ -2026,7 +2060,15 @@ describe.skipIf(process.platform !== "win32")(
       ];
     }
 
+    const quoted = (path: string): string => `'${path.replace(/['\u2019]/g, "$&$&")}'`;
+    const lockByHand = (vaultUser: string, node: string, vault: string): string =>
+      `in a console of ${vaultUser} (runas /user:${vaultUser} powershell) run & ${quoted(node)} ${quoted(join(cli, "dist", "index.js"))} --vault-dir ${quoted(vault)} lock`;
+
     const LAUNCH_THROWS = "the shadowed launch threw";
+    const SLOT_REPLACED =
+      "; the vault's unlock key was already replaced, so a key enrolled before no longer unlocks the vault";
+    const SLOT_UNKNOWN =
+      "; if the master password was accepted, the vault's unlock key may already be replaced, and a key enrolled before then no longer unlocks the vault";
     const VAULT_CREDENTIAL = `function Get-Credential { $p = [System.Security.SecureString]::new(); foreach ($c in '${RECIPE_DUMMY_PASSWORD}'.ToCharArray()) { $p.AppendChar($c) }; [System.Management.Automation.PSCredential]::new($env:HARPOC_VAULT_USER, $p) }`;
 
     // UTF-8, since the console's own code page can write U+2019 as U+0027.
@@ -2122,17 +2164,104 @@ describe.skipIf(process.platform !== "win32")(
           getCredential: VAULT_CREDENTIAL,
           startProcess: launches(enrolment, lock),
         });
-        const quoted = (path: string): string => `'${path.replace(/['\u2019]/g, "$&$&")}'`;
         const told =
           left === ""
             ? ""
-            : `; the session the enrolment opened is not ended (${left}): in a console of ${vaultUser} (runas /user:${vaultUser} powershell) run & ${quoted(node)} ${quoted(join(cli, "dist", "index.js"))} --vault-dir ${quoted(vault)} lock`;
+            : `; the session the enrolment opened is not ended (${left}): ${lockByHand(vaultUser, node, vault)}`;
         expect(run.error).toBeUndefined();
         expect(run.stderr).toBe(
-          `enroll-unlock-key.ps1: the enrolment as ${vaultUser} failed (${failed}); nothing sealed${told}\r\n`,
+          `enroll-unlock-key.ps1: the enrolment as ${vaultUser} failed (${failed}); nothing sealed${SLOT_UNKNOWN}${told}\r\n`,
         );
         expect(run.status).toBe(1);
         expect(run.stdout.trim().split(/\r?\n/)).toEqual(shadowedLaunches(node, vault));
+      },
+    );
+
+    const leaves = (content: string): string =>
+      `[System.IO.File]::WriteAllText([System.IO.Path]::Combine($env:HARPOC_PROGRAM_DATA, 'harpoc', 'vault', 'unlock.key.dpapi'), '${content}');`;
+
+    // The elevated legs' too, as the rows above.
+    it.skipIf(!LOCAL_SESSION_ACCOUNT).for([
+      {
+        answers: "a launch that throws, no file at -Out",
+        name: "launch-throws",
+        enrolment: `throw '${LAUNCH_THROWS}'`,
+        launched: 1,
+        says: (vaultUser: string, out: string) =>
+          `the launch of the enrolment as ${vaultUser} failed: likely a wrong Windows password for that account, an account that is disabled, locked or expired, a -Node file that account may not open, or a disabled Secondary Logon service (seclogon); no sealed file stands at ${out}; close any window of the enrolment that is still open before you run this again`,
+      },
+      {
+        answers: "a launch that throws once a file stands at -Out",
+        name: "launch-throws-file",
+        enrolment: `${leaves("sealed")} throw '${LAUNCH_THROWS}'`,
+        launched: 1,
+        says: (vaultUser: string, out: string) =>
+          `the enrolment as ${vaultUser} was started, but its end could not be awaited${SLOT_REPLACED}: remove ${out} and run this again; the session the enrolment opened may not be ended: ${lockByHand(vaultUser, process.execPath, dirname(out))}`,
+      },
+      {
+        answers: "an unread exit beside an empty file",
+        name: "unread-empty",
+        enrolment: `${leaves("")} [pscustomobject]@{ ExitCode = $null }`,
+        launched: 2,
+        says: (vaultUser: string, out: string) =>
+          `the enrolment as ${vaultUser} failed (exit unread); nothing sealed${SLOT_REPLACED}: remove ${out} and run this again`,
+      },
+      {
+        answers: "exit 5 beside an empty file",
+        name: "exit-empty",
+        enrolment: `${leaves("")} [pscustomobject]@{ ExitCode = 5 }`,
+        launched: 2,
+        says: (vaultUser: string, out: string) =>
+          `the enrolment as ${vaultUser} failed (exit 5); nothing sealed${SLOT_REPLACED}: remove ${out} and run this again`,
+      },
+      {
+        answers: "exit 5 beside a written file",
+        name: "exit-written",
+        enrolment: `${leaves("sealed")} [pscustomobject]@{ ExitCode = 5 }`,
+        launched: 2,
+        says: (vaultUser: string, out: string) =>
+          `the enrolment as ${vaultUser} failed (exit 5)${SLOT_REPLACED}: remove ${out} and run this again`,
+      },
+      {
+        answers: "exit 0 beside an empty file",
+        name: "zero-empty",
+        enrolment: `${leaves("")} [pscustomobject]@{ ExitCode = 0 }`,
+        launched: 2,
+        says: (vaultUser: string, out: string) =>
+          `the enrolment as ${vaultUser} wrote no sealed key to ${out}${SLOT_REPLACED}: remove ${out} and run this again`,
+      },
+      {
+        answers: "exit 0 and no file",
+        name: "zero-none",
+        enrolment: "[pscustomobject]@{ ExitCode = 0 }",
+        launched: 2,
+        says: (vaultUser: string, out: string) =>
+          `the enrolment as ${vaultUser} wrote no sealed key to ${out}${SLOT_REPLACED}`,
+      },
+    ])(
+      "enroll-unlock-key.ps1 run in-process with Start-Process shadowed, the enrolment answering $answers, the lock exit 0: its whole standard error is its own one line, exit 1, and it names the key enrolled before, save where the launch throws and no file stands at -Out (nothing launched; no lock behind a launch that throws)",
+      { timeout: PS1_TIMEOUT_MS + 30_000 },
+      ({ name, enrolment, launched, says }, ctx) => {
+        const vaultUser = userInfo().username.toLowerCase();
+        if (!elevated || !/^[a-z0-9_][a-z0-9_-]{0,19}$/.test(vaultUser)) ctx.skip();
+        const programData = join(root, `enroll-${name}`);
+        const vault = join(programData, "harpoc", "vault");
+        mkdirSync(vault, { recursive: true });
+        const run = runEnrolShadowed({
+          vaultUser,
+          node: process.execPath,
+          programData,
+          getCredential: VAULT_CREDENTIAL,
+          startProcess: launches(enrolment, "[pscustomobject]@{ ExitCode = 0 }"),
+        });
+        expect(run.error).toBeUndefined();
+        expect(run.stderr).toBe(
+          `enroll-unlock-key.ps1: ${says(vaultUser, join(vault, "unlock.key.dpapi"))}\r\n`,
+        );
+        expect(run.status).toBe(1);
+        expect(run.stdout.trim().split(/\r?\n/)).toEqual(
+          shadowedLaunches(process.execPath, vault).slice(0, launched),
+        );
       },
     );
 

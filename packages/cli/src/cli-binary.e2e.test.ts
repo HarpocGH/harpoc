@@ -5,6 +5,7 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import {
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -31,6 +32,7 @@ import {
   envProxyEnv,
   expectAbsent,
   isAlive,
+  leashedHold,
   listenOnLoopback,
   modulePreludeImportUrl,
   nodeVersionImportUrl,
@@ -1210,6 +1212,57 @@ describe("compiled binary smoke: token-scoped secret use", () => {
   }, 60_000);
 });
 
+describe("compiled binary smoke: a use whose child leaves a process behind", () => {
+  /** Beyond the command's own deadline, CHILD_TIMEOUT_MS: a command that waits for it is killed. */
+  const GRANDCHILD_HOLD_MS = 60_000;
+
+  it("the command ends once its use is over, though a detached grandchild still holds the child's output", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harpoc-smoke-left-"));
+    try {
+      const set = await runCli(["secret", "set", "leaves-a-process"], {
+        stdin: "left-secret-value\n",
+      });
+      expect(set.code).toBe(0);
+      const allow = await runCli([
+        "secret",
+        "allow",
+        "secret://leaves-a-process",
+        "--command",
+        process.execPath,
+        "--acknowledge-interpreter",
+      ]);
+      expect(allow.code).toBe(0);
+
+      const pidFile = join(dir, "grandchild.pid");
+      const script = `const g = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(leashedHold(dir, GRANDCHILD_HOLD_MS))}], { stdio: "inherit", detached: true, windowsHide: true }); g.unref(); require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(g.pid)); console.log("child-done");`;
+      const use = await runCli([
+        "secret",
+        "use",
+        "secret://leaves-a-process",
+        "--action",
+        "process",
+        "--command",
+        process.execPath,
+        "--arg=-e",
+        `--arg=${script}`,
+        "--env-var",
+        "TOKEN",
+        "--json",
+      ]);
+
+      expect(use.code).toBe(0);
+      expect(JSON.parse(use.stdout)).toMatchObject({
+        type: "process",
+        exit_code: 0,
+        stdout: expect.stringContaining("child-done") as unknown,
+      });
+      expect(isAlive(Number(readFileSync(pidFile, "utf8")))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  }, 60_000);
+});
+
 describe("compiled binary smoke: token-scoped credential commands", () => {
   it("secret get --value honors read scope and refuses a use-scoped token", async () => {
     const set = await runCli(["secret", "set", "smoke-token-target"], { stdin: "value-123\n" });
@@ -1779,6 +1832,31 @@ describe("compiled binary smoke: the node range", () => {
     {
       label: "a module that throws",
       prelude: `throw new Error(${JSON.stringify(MARKER)});`,
+      line: "Fatal: the program could not be loaded\n",
+    },
+    {
+      label: "a module that throws a listed code",
+      prelude: `throw Object.assign(new Error(${JSON.stringify(MARKER)}), { code: "ERR_DLOPEN_FAILED" });`,
+      line: "Fatal: the program could not be loaded (ERR_DLOPEN_FAILED)\n",
+    },
+    {
+      label: "a module that throws an unlisted code",
+      prelude: `throw Object.assign(new Error("x"), { code: ${JSON.stringify(MARKER)} });`,
+      line: "Fatal: the program could not be loaded\n",
+    },
+    {
+      label: "a module that throws a non-string code",
+      prelude: 'throw Object.assign(new Error("x"), { code: ["ERR_DLOPEN_FAILED"] });',
+      line: "Fatal: the program could not be loaded\n",
+    },
+    {
+      label: "a module that throws undefined",
+      prelude: "throw undefined;",
+      line: "Fatal: the program could not be loaded\n",
+    },
+    {
+      label: "a module whose error's code throws",
+      prelude: `throw Object.defineProperty({}, "code", { get() { throw new Error(${JSON.stringify(MARKER)}); } });`,
       line: "Fatal: the program could not be loaded\n",
     },
     {

@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
+import type { Socket } from "node:net";
 import { MAX_PROCESS_OUTPUT_BYTES, VaultError } from "@harpoc/shared";
 import { system32Path } from "../win32-paths.js";
 import { CappedOutput } from "./capped-output.js";
@@ -201,6 +202,18 @@ function killTree(child: ChildProcess, treeKill: TreeKillMechanism | undefined):
     killDirect();
   }
   return Promise.resolve();
+}
+
+/**
+ * Lets this process end though a descendant still holds the settled child's streams. They stay
+ * open and are read on: destroyed, they would fail that descendant's writes while a daemon runs.
+ */
+function unrefChild(child: ChildProcess): void {
+  child.unref();
+  // The declared stream types leave out that a piped stream is a socket, and its `unref`.
+  for (const stream of [child.stdin, child.stdout, child.stderr] as (Socket | null)[]) {
+    stream?.unref();
+  }
 }
 
 /** Strips every non-empty string of `secrets`, with its common encodings, from captured output. */
@@ -500,6 +513,8 @@ function superviseChild(
       if (backstopTimer) clearTimeout(backstopTimer);
       opts.signal?.removeEventListener("abort", onAbort);
       resolvePromise(result);
+      // Behind the resolve, so that a throw of it cannot withhold the settlement.
+      unrefChild(child);
     };
 
     // win32 only, after a timeout kill: taskkill /T's descendant snapshot is

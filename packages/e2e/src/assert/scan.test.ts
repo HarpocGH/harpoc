@@ -4,21 +4,41 @@ import { encodingsOf } from "./encodings.js";
 import { MAX_PARSE_DEPTH, scan } from "./scan.js";
 
 // Deliberately adversarial: the "/" and "+" force base64url to diverge from
-// base64, the space and '"' force urlEncoded to diverge from raw. A tamer
-// secret (e.g. "sk-live-abc123!") collapses to 4 distinct needles of 6 and
-// would silently under-test the encoding set.
+// base64, the space and '"' force urlEncoded to diverge from raw, and the
+// space queryEncoded from urlEncoded. A tamer secret (e.g. "sk-live-abc1234")
+// collapses to 4 distinct needles of 7 and would silently under-test the
+// encoding set.
 const SECRET = 'sk-live/ab+cd 123"x';
 const LINED_LF = "scan-line/one+Zq7?\nscan-line two-k3y?\n";
 const LINED_CR_LF = "scan-line/one+Zq7?\r\nscan-line two-k3y?\r\n";
+const QUERY_PASSWORD = "p@ss w(o)rd!~x";
+const QUERY_PASSWORD_SENT = "p%40ss+w%28o%29rd%21%7Ex";
 
 describe("encodingsOf", () => {
-  it("covers raw, base64, base64url, hex in both cases, and URL encoding", () => {
+  it("covers raw, base64, base64url, hex in both cases, URL encoding, and the form a query injection sends", () => {
     const labels = encodingsOf(SECRET).map((e) => e.label);
-    expect(labels).toEqual(["raw", "base64", "base64url", "hex", "hexUpper", "urlEncoded"]);
+    expect(labels).toEqual([
+      "raw",
+      "base64",
+      "base64url",
+      "hex",
+      "hexUpper",
+      "urlEncoded",
+      "queryEncoded",
+    ]);
+  });
+
+  it("has a query form only where it is a spelling of its own", () => {
+    const labelled = (value: string): number =>
+      encodingsOf(value).filter((e) => e.label === "queryEncoded").length;
+    expect(["a b", "a!b", "a'b", "a(b", "a)b", "a~b"].map(labelled)).toEqual([1, 1, 1, 1, 1, 1]);
+    expect(["abcdef", "a/b+c@d:e&f=g%", "sk-t\u00fcr", "a*b-c.d_e"].map(labelled)).toEqual([
+      0, 0, 0, 0,
+    ]);
   });
 
   it("deduplicates encodings that collapse onto the raw value", () => {
-    // "abcdef" URL-encodes to itself, and its base64 carries neither "+" nor
+    // "abcdef" URL-encodes to itself both ways, and its base64 carries neither "+" nor
     // "/", so three candidates collapse.
     const needles = encodingsOf("abcdef").map((e) => e.needle);
     expect(new Set(needles).size).toBe(needles.length);
@@ -33,6 +53,7 @@ describe("encodingsOf", () => {
       "hex",
       "hexUpper",
       "urlEncoded",
+      "queryEncoded",
       "rawCrLf",
       "rawNoFinalLineEnd",
       "base64NoFinalLineEnd",
@@ -49,6 +70,7 @@ describe("encodingsOf", () => {
       "hex",
       "hexUpper",
       "urlEncoded",
+      "queryEncoded",
       "rawEveryLfAsCrLf",
       "rawCrLfAsLf",
       "rawNoFinalLineEnd",
@@ -99,6 +121,11 @@ describe("scan", () => {
     const hex = Buffer.from(SECRET, "utf8").toString("hex").toUpperCase();
     const hits = scan(SECRET, { body: hex });
     expect(hits[0]?.encoding).toBe("hexUpper");
+  });
+
+  it("finds the credential as a query injection sends it, in an echoed request line", () => {
+    const hits = scan(QUERY_PASSWORD, { body: `GET /r?k=${QUERY_PASSWORD_SENT} HTTP/1.1` });
+    expect(hits).toEqual([{ encoding: "queryEncoded", path: "$.body", position: "value" }]);
   });
 
   it("finds a credential carried in a Buffer", () => {

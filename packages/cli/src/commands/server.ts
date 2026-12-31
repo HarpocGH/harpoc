@@ -436,8 +436,6 @@ export function registerServerCommand(program: Command): void {
         let engine: Awaited<ReturnType<typeof loadUnlockedEngine>> | undefined;
         let proxyCa: ProxyCaWiring | undefined;
         let shuttingDown = false;
-        let starting = true;
-        let listenerFailure: VaultError | undefined;
         let stopStarted: ((trigger: ServerStopTrigger) => Promise<void>) | undefined;
         try {
           // Commander takes the next flag as the path (`--token-file
@@ -1039,8 +1037,6 @@ export function registerServerCommand(program: Command): void {
           const failStop = (err: VaultError): void => {
             if (shuttingDown) return;
             shuttingDown = true;
-            listenerFailure = err;
-            if (starting) return;
             void (async () => {
               await stopAll("listener_failed");
               await settle(() => engine?.destroy());
@@ -1420,15 +1416,13 @@ export function registerServerCommand(program: Command): void {
               backupScheduler = scheduler;
             }
           }
-          starting = false;
-          if (listenerFailure !== undefined) throw listenerFailure;
         } catch (err: unknown) {
           wipeCaKeys(proxyCa);
-          if (shuttingDown && listenerFailure === undefined) return;
+          if (shuttingDown) return;
           shuttingDown = true;
-          await stopStarted?.(listenerFailure === undefined ? "start_failed" : "listener_failed");
+          await stopStarted?.("start_failed");
           await engine?.destroy().catch(() => undefined);
-          handleError(listenerFailure ?? err);
+          handleError(err);
         }
       },
     );

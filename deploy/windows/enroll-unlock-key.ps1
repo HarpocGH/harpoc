@@ -160,7 +160,18 @@ if (@($VaultUser, ".\$VaultUser", "$([Environment]::MachineName)\$VaultUser") -n
 }
 $arguments = @($entry, '--vault-dir', $vaultDir, 'unlock-key', 'enroll', '--out', $Out, '--dpapi')
 $argumentLine = ($arguments | ForEach-Object { ConvertTo-Argument $_ }) -join ' '
-$process = Start-Process -FilePath $Node -ArgumentList $argumentLine -Credential $credential -LoadUserProfile -WorkingDirectory (Split-Path -Parent $vaultDir) -Wait -PassThru
+$replaced = "; the vault's unlock key was already replaced, so a key enrolled before no longer unlocks the vault"
+$replacedFile = "${replaced}: remove $Out and run this again"
+$told = @($Node, $entry, $vaultDir) | ForEach-Object { "'" + [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($_) + "'" }
+$lockByHand = "in a console of $VaultUser (runas /user:$VaultUser powershell) run & $($told[0]) $($told[1]) --vault-dir $($told[2]) lock"
+try {
+  $process = Start-Process -FilePath $Node -ArgumentList $argumentLine -Credential $credential -LoadUserProfile -WorkingDirectory (Split-Path -Parent $vaultDir) -Wait -PassThru
+} catch {
+  if ($null -ne (Get-ExistingItem $Out)) {
+    Stop-WithError "the enrolment as $VaultUser was started, but its end could not be awaited$replacedFile; the session the enrolment opened may not be ended: $lockByHand" 1
+  }
+  Stop-WithError "the launch of the enrolment as $VaultUser failed: likely a wrong Windows password for that account, an account that is disabled, locked or expired, a -Node file that account may not open, or a disabled Secondary Logon service (seclogon); no sealed file stands at $Out; close any window of the enrolment that is still open before you run this again" 1
+}
 if ($process.ExitCode -eq -1073741502) {
   Stop-WithError "the CLI could not start as $VaultUser (exit 0xC0000142: the process could not initialise): a launch as another account needs this session's desktop - run this script in an elevated PowerShell window on the machine's own desktop (the console or a Remote Desktop session), not from a scheduled task or a service; nothing sealed" 1
 }
@@ -177,18 +188,21 @@ try {
 } catch { }
 $sessionLeft = ''
 if ($lockFailure -ne '') {
-  $told = @($Node, $entry, $vaultDir) | ForEach-Object { "'" + [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($_) + "'" }
-  $sessionLeft = "; the session the enrolment opened is not ended ($lockFailure): in a console of $VaultUser (runas /user:$VaultUser powershell) run & $($told[0]) $($told[1]) --vault-dir $($told[2]) lock"
+  $sessionLeft = "; the session the enrolment opened is not ended ($lockFailure): $lockByHand"
 }
 $enrolmentExit = $process.ExitCode
+$outFile = Get-ExistingItem $Out
+$sealed = $outFile -is [System.IO.FileInfo] -and $outFile.Length -gt 0
 if ($null -eq $enrolmentExit) {
-  $enrolmentExit = if (Test-Path -LiteralPath $Out -PathType Leaf) { 0 } else { 'unread' }
+  $enrolmentExit = if ($sealed) { 0 } else { 'unread' }
 }
+$slot = if ($null -ne $outFile) { $replacedFile } elseif ($enrolmentExit -eq 0) { $replaced } else { "; if the master password was accepted, the vault's unlock key may already be replaced, and a key enrolled before then no longer unlocks the vault" }
 if ($enrolmentExit -ne 0) {
-  Stop-WithError "the enrolment as $VaultUser failed (exit $enrolmentExit); nothing sealed$sessionLeft" 1
+  $nothing = if ($sealed) { '' } else { '; nothing sealed' }
+  Stop-WithError "the enrolment as $VaultUser failed (exit $enrolmentExit)$nothing$slot$sessionLeft" 1
 }
-if (-not (Test-Path -LiteralPath $Out -PathType Leaf)) {
-  Stop-WithError "the enrolment as $VaultUser wrote no $Out$sessionLeft" 1
+if (-not $sealed) {
+  Stop-WithError "the enrolment as $VaultUser wrote no sealed key to $Out$slot$sessionLeft" 1
 }
 $trusted = @($vaultAccount.SID.Value, $SystemSid, $AdministratorsSid)
 $acl = Get-Acl -LiteralPath $Out

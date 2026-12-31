@@ -1,6 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { needlesFor, redactSpans, redactValues, spansOf } from "./output-sanitizer.js";
-import { RESIDUALS, TABLE, permutations, randomCases } from "./__fixtures__/redact-cases.js";
+import {
+  needlesFor,
+  redactSpans,
+  redactValues,
+  spansOf,
+  type Needles,
+} from "./output-sanitizer.js";
+import {
+  RESIDUALS,
+  TABLE,
+  permutations,
+  queryForm,
+  randomCases,
+} from "./__fixtures__/redact-cases.js";
 import {
   referenceFold,
   referenceMatchAt,
@@ -16,10 +28,14 @@ const CASES = [
   ...randomCases(20261126, 4000),
   ...randomCases(20261223, 4000, { lineEnds: true }),
   ...randomCases(20261224, 3000, { completions: true }),
+  ...randomCases(20261231, 3000, { queryForms: true }),
+  ...randomCases(20261232, 3000, { queryForms: true, lineEnds: true }),
+  ...randomCases(20261233, 3000, { queryForms: true, completions: true }),
 ];
 
 interface Applied {
   out: string;
+  rounds: number;
   removed: Uint8Array;
   origins: number[];
 }
@@ -33,7 +49,8 @@ function follow(
   const removed = new Uint8Array(text.length);
   let origins = Array.from({ length: text.length }, (_, i) => i);
   let current = text;
-  for (let round = 0; more(current, round); round++) {
+  let round = 0;
+  for (; more(current, round); round++) {
     const spans = once(current);
     if (spans.length === 0) break;
     const next: number[] = [];
@@ -55,18 +72,19 @@ function follow(
     current = out + current.slice(cursor);
     origins = next;
   }
-  return { out: current, removed, origins };
+  return { out: current, rounds: round, removed, origins };
 }
 
-/** The applications `redactValues` makes, one `redactSpans` each, with the positions of `text` they removed. */
-function applications(text: string, values: readonly string[]): Applied {
-  const final = redactValues(text, values);
+/** What `redactValues` removes of `text`: the spans of `redactSpans`, written here and held against its output. */
+function redaction(text: string, values: readonly string[]): Applied {
   const applied = follow(
     text,
     (current) => redactSpans(current, values),
-    (current, round) => round <= values.length + 1 && current !== final,
+    (_current, round) => round === 0,
   );
-  if (applied.out !== final) throw new Error("the applications do not reach redactValues' output");
+  if (applied.out !== redactValues(text, values)) {
+    throw new Error("the spans do not give redactValues' output");
+  }
   return applied;
 }
 
@@ -80,19 +98,29 @@ function completable(value: string): boolean {
 }
 
 /**
- * The pass of the forms alone, with no line-end form sought: one application, and for a list
- * with a value that a marker completes as many further ones as there are values, and one.
+ * The pass of a part of each value's needles: one application, and for a list with a value that
+ * a marker completes as many further ones as there are values, and one.
  */
-function formsAlone(text: string, values: readonly string[]): Applied {
+function passOf(
+  text: string,
+  values: readonly string[],
+  part: (needles: Needles) => Needles,
+): Applied {
   const distinct = [...new Set(values)].filter((value) => value.length > 0);
-  const alone = distinct.map((value) => ({ forms: needlesFor(value).forms, lineEnds: [] }));
+  const parts = distinct.map((value) => part(needlesFor(value)));
   const further = distinct.some(completable) ? distinct.length + 1 : 0;
   return follow(
     text,
-    (current) => spansOf(current, alone),
+    (current) => spansOf(current, parts),
     (_current, round) => round <= further,
   );
 }
+
+const formsAlone = (text: string, values: readonly string[]): Applied =>
+  passOf(text, values, ({ forms }) => ({ forms, lineEnds: [], query: [] }));
+
+const withoutQuery = (text: string, values: readonly string[]): Applied =>
+  passOf(text, values, (needles) => ({ ...needles, query: [] }));
 
 function inputMarkers(text: string): Uint8Array {
   const inside = new Uint8Array(text.length);
@@ -117,7 +145,7 @@ describe("redactValues against the old fold", () => {
     let checked = 0;
     let unmodelled = 0;
     for (const { text, values } of CASES) {
-      const applied = applications(text, values);
+      const applied = redaction(text, values);
       const inMarker = inputMarkers(text);
       for (const order of permutations(values)) {
         const old = referenceFold(text, order);
@@ -141,6 +169,26 @@ describe("redactValues against the old fold", () => {
     expect(violations.length, violations.slice(0, 5).join("\n")).toBe(0);
   }, 120_000);
 
+  it("the spans of all its applications, written once, read as the applications written in turn", () => {
+    const differ: string[] = [];
+    let turned = 0;
+    let several = 0;
+    for (const { text, values } of CASES) {
+      const united =
+        values.some(completable) &&
+        values.some((value) => value.includes("\n") || needlesFor(value).query.length > 0);
+      if (united) continue;
+      turned++;
+      const inTurn = passOf(text, values, (needles) => needles);
+      if (inTurn.rounds > 1) several++;
+      if (redactValues(text, values) !== inTurn.out) differ.push(label(text, values));
+    }
+
+    expect(turned).toBeGreaterThan(5000);
+    expect(several).toBeGreaterThan(50);
+    expect(differ.length, differ.slice(0, 5).join("\n")).toBe(0);
+  });
+
   it("nothing that the pass of the forms alone removes survives, through all its applications", () => {
     const lost: string[] = [];
     let lined = 0;
@@ -149,7 +197,7 @@ describe("redactValues against the old fold", () => {
       if (!values.some((value) => value.includes("\n"))) continue;
       lined++;
       if (values.some(completable)) completed++;
-      const { removed } = applications(text, values);
+      const { removed } = redaction(text, values);
       const alone = formsAlone(text, values).removed;
       for (let p = 0; p < text.length; p++) {
         if (alone[p] === 1 && removed[p] !== 1) lost.push(`${label(text, values)} at ${p}`);
@@ -161,11 +209,32 @@ describe("redactValues against the old fold", () => {
     expect(lost.length, lost.slice(0, 5).join("\n")).toBe(0);
   });
 
+  it("nothing that the pass without the query form removes survives, through all its applications", () => {
+    const lost: string[] = [];
+    let apart = 0;
+    let written = 0;
+    for (const { text, values } of CASES) {
+      const query = values.flatMap((value) => needlesFor(value).query);
+      if (query.length === 0) continue;
+      apart++;
+      if (query.some((form) => text.includes(form))) written++;
+      const { removed } = redaction(text, values);
+      const without = withoutQuery(text, values).removed;
+      for (let p = 0; p < text.length; p++) {
+        if (without[p] === 1 && removed[p] !== 1) lost.push(`${label(text, values)} at ${p}`);
+      }
+    }
+
+    expect(apart).toBeGreaterThan(5000);
+    expect(written).toBeGreaterThan(2000);
+    expect(lost.length, lost.slice(0, 5).join("\n")).toBe(0);
+  });
+
   it("no marker is cut, no occurrence stays", () => {
     const cut: string[] = [];
     const left: string[] = [];
     for (const { text, values } of CASES) {
-      const { out, removed, origins } = applications(text, values);
+      const { out, removed, origins } = redaction(text, values);
 
       let run = 0;
       for (let i = 0; i <= origins.length; i++) {
@@ -184,7 +253,10 @@ describe("redactValues against the old fold", () => {
       }
 
       const tolerant = text.includes("\\");
-      for (const needle of values.flatMap(referenceNeedles)) {
+      for (const needle of values.flatMap((value) => [
+        ...referenceNeedles(value),
+        queryForm(value),
+      ])) {
         for (let i = 0; i < text.length; i++) {
           const ends = [
             text.startsWith(needle, i) ? i + needle.length : -1,

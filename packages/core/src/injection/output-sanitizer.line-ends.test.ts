@@ -298,7 +298,7 @@ describe("redactValues — a value that a marker completes beside a value with a
     },
   );
 
-  it("writes one application's markers for what both passes remove", () => {
+  it("gives as one list of spans, in the text's own coordinates, what both passes remove through all their applications", () => {
     expect(redactSpans(RUN_TEXT, [COMPLETED, RUN_VALUE])).toEqual([1, RUN_TEXT.length]);
     expect(redactSpans(BOTH_TEXT, [BOTH_VALUE])).toEqual([0, BOTH_TEXT.length]);
   });
@@ -328,7 +328,7 @@ describe("needlesFor — a value without a line end", () => {
     expect(needles.lineEnds.length).toBe(0);
   });
 
-  it("is the value, its base64, base64url, hex, upper-case hex and percent form, in that order and nothing else", () => {
+  it("has as its forms the value, its base64, base64url, hex, upper-case hex and percent form, in that order and nothing else", () => {
     const bytes = Buffer.from(SINGLE_LINE, "utf8");
     const needles = needlesFor(SINGLE_LINE);
     expect(needles.forms.length).toBe(6);

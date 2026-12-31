@@ -11,8 +11,10 @@ import { secretPath } from "../api/client";
 import { decodeJwtClaims } from "../auth/jwt-claims";
 import { getToken } from "../auth/token-store";
 import { StatusChip } from "../components/status-chip";
+import { TableScroll } from "../components/table-scroll";
 import { useAsync } from "../hooks";
 import { useHashRoute } from "../router";
+import { timeText } from "../time";
 
 /**
  * The grantable permissions, in the order a cell writes them. `create` is
@@ -100,12 +102,14 @@ function errorCode(err: unknown): string | null {
 }
 
 /**
- * Epoch ms → the local-time string a `datetime-local` input round-trips; "" where
- * no `Date` holds the local time, which the offset can push past a valid `ms`.
+ * Epoch ms → the local-time string a `datetime-local` input takes; "" where it
+ * takes none: no `Date` holds the local time, which the offset can push past a
+ * valid `ms`, or its year is past 9999, which ISO text writes with a sign.
  */
 function toLocalInput(ms: number): string {
   const local = new Date(ms - new Date(ms).getTimezoneOffset() * 60_000);
-  return Number.isNaN(local.getTime()) ? "" : local.toISOString().slice(0, 16);
+  if (Number.isNaN(local.getTime()) || local.getUTCFullYear() > 9999) return "";
+  return local.toISOString().slice(0, 16);
 }
 
 /**
@@ -148,9 +152,14 @@ function CellEditor({
   onSaved: (result: SetAgentPermissionsResult, predicted: boolean) => void;
 }) {
   const [selected, setSelected] = useState<Permission[]>(current?.permissions ?? []);
-  const [expiry, setExpiry] = useState(
-    current !== undefined && current.expires_at !== null ? toLocalInput(current.expires_at) : "",
-  );
+  // Kept from the opening on: a reload, or the grant running out, takes
+  // `current` away under the open editor, and a Save would then drop the expiry.
+  const [storedExpiry] = useState(current?.expires_at ?? null);
+  // `null` until the field is touched: the field holds minutes, so only a value
+  // somebody typed may stand in for the stored one.
+  const [typedExpiry, setTypedExpiry] = useState<string | null>(null);
+  const shownExpiry = storedExpiry === null ? "" : toLocalInput(storedExpiry);
+  const blankOverStored = storedExpiry !== null && (typedExpiry ?? shownExpiry) === "";
   const [pending, setPending] = useState<{
     permissions: Permission[];
     expiresAt: number | undefined;
@@ -189,6 +198,11 @@ function CellEditor({
     );
   };
 
+  const expiryToSend = (): number | undefined => {
+    if (typedExpiry === null) return storedExpiry ?? undefined;
+    return typedExpiry === "" ? undefined : new Date(typedExpiry).getTime();
+  };
+
   const attempt = (next: Permission[]): void => {
     setError(null);
     setDenied(false);
@@ -199,7 +213,9 @@ function CellEditor({
       onClose();
       return;
     }
-    const expiresAt = expiry === "" ? undefined : new Date(expiry).getTime();
+    // A clear stores no row, so it carries no expiry: the route refuses a number
+    // no `Date` holds, and the grant would stand.
+    const expiresAt = next.length === 0 ? undefined : expiryToSend();
     // A `datetime-local` input sanitizes its own value to "" or a parseable
     // one, so this is for the browser that degrades the type to a text field:
     // without it the unparseable value goes out as `NaN` → JSON `null` and
@@ -248,10 +264,25 @@ function CellEditor({
       <input
         id="grant-expires"
         type="datetime-local"
-        value={expiry}
+        value={typedExpiry ?? shownExpiry}
         disabled={frozen}
-        onInput={(e) => setExpiry(e.currentTarget.value)}
+        aria-describedby={blankOverStored ? "grant-expires-note" : undefined}
+        onInput={(e) => setTypedExpiry(e.currentTarget.value)}
       />
+      {blankOverStored && (
+        <p id="grant-expires-note" class="empty">
+          {typedExpiry === null ? (
+            <>
+              Stored expiry: <span class="mono">{timeText(storedExpiry)}</span>.{" "}
+              {Number.isNaN(new Date(storedExpiry).getTime())
+                ? "No date holds this number and the server refuses to save it: enter a date, or clear the grant."
+                : "This field cannot show it; Save sends it as stored unless the field is changed."}
+            </>
+          ) : (
+            "The field no longer holds a date: Save stores the grant without an expiry."
+          )}
+        </p>
+      )}
       <p class="empty">
         <code>create</code> is not grantable per secret — token scope alone governs it.{" "}
         <code>admin</code> implies every other permission.
@@ -451,8 +482,8 @@ export function PermissionsPage({ api }: { api: ApiClient }) {
       )}
 
       {agents.length > 0 && visibleSecrets.length > 0 && (
-        <div class="matrix">
-          <table>
+        <TableScroll label="Permission matrix">
+          <table class="matrix">
             <thead>
               <tr>
                 <th>agent</th>
@@ -528,7 +559,7 @@ export function PermissionsPage({ api }: { api: ApiClient }) {
               })}
             </tbody>
           </table>
-        </div>
+        </TableScroll>
       )}
 
       {target !== null && (

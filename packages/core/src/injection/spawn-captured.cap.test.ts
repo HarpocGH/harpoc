@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { vaultText } from "@harpoc/shared";
 import { allZero, expectAbsent, watchUnhandled } from "@harpoc/test-utils";
 import { MARKER, capCases, capForms, chunked } from "./__fixtures__/cap-walk.js";
+import { withUnref } from "./__fixtures__/spawn-children.js";
 import { spawnCaptured, spawnDuplex } from "./spawn-captured.js";
 import type { SpawnCapturedOptions, SpawnCapturedResult } from "./spawn-captured.js";
 import { forceJobWrapperUnavailableForTests } from "./win32-job-wrapper.js";
@@ -41,12 +42,12 @@ type FakeChild = EventEmitter & {
 
 /** Without a pid, so the tree kill is the direct `kill` on every tier and no process is signalled. */
 function fakeChild(): FakeChild {
-  return Object.assign(new EventEmitter(), {
+  return Object.assign(withUnref(new EventEmitter()), {
     pid: undefined,
     kill: () => true,
-    stdin: new PassThrough(),
-    stdout: new EventEmitter(),
-    stderr: new EventEmitter(),
+    stdin: withUnref(new PassThrough()),
+    stdout: withUnref(new EventEmitter()),
+    stderr: withUnref(new EventEmitter()),
   });
 }
 

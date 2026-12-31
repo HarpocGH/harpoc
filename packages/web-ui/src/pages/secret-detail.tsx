@@ -3,6 +3,7 @@ import type { ApiClient } from "../api/client";
 import { secretPath } from "../api/client";
 import { MetaTable } from "../components/meta-table";
 import { StatusChip } from "../components/status-chip";
+import { TableScroll } from "../components/table-scroll";
 import { useAsync } from "../hooks";
 import { timeText } from "../time";
 import { DeleteForm, PolicyEditor, RotateForm } from "./secret-forms";
@@ -11,7 +12,7 @@ import { DeleteForm, PolicyEditor, RotateForm } from "./secret-forms";
  * Read-only view of one secret: metadata, injection policy, per-secret grants
  * and — for the two typed lifecycles — the metadata-only OAuth/certificate
  * status the API returns. The value is not among them: no route here fetches
- * one, and every panel renders exactly what the metadata route answered.
+ * one, and every panel renders only what the metadata route answered.
  * Mutations mount into `#actions`.
  */
 export function SecretDetailPage({ api, handle }: { api: ApiClient; handle: string }) {
@@ -92,6 +93,7 @@ export function SecretDetailPage({ api, handle }: { api: ApiClient; handle: stri
         <span>{secret.data.name}</span> <StatusChip status={secret.data.status} />
       </h1>
       <MetaTable
+        label="Secret metadata"
         entries={{
           handle: secret.data.handle,
           project: secret.data.project ?? "-",
@@ -105,7 +107,7 @@ export function SecretDetailPage({ api, handle }: { api: ApiClient; handle: stri
       />
 
       <h2>Injection policy</h2>
-      {policy.data && <MetaTable entries={policy.data} />}
+      {policy.data && <MetaTable label="Injection policy" entries={policy.data} />}
 
       <h2>Access policies</h2>
       {grants.data && grants.data.length === 0 && (
@@ -115,18 +117,36 @@ export function SecretDetailPage({ api, handle }: { api: ApiClient; handle: stri
         </p>
       )}
       {grants.data && grants.data.length > 0 && (
-        <table>
-          <tbody>
-            {grants.data.map((g) => (
-              <tr key={g.id}>
-                <td>{JSON.stringify(g)}</td>
-                <td>
-                  <a href={matrixLink}>open in matrix</a>
-                </td>
+        <TableScroll label="Access policies">
+          <table>
+            <thead>
+              <tr>
+                <th>principal</th>
+                <th>permissions</th>
+                <th>expires</th>
+                <th />
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {grants.data.map((g) => (
+                <tr key={g.id}>
+                  <td>{`${g.principal_type}:${g.principal_id}`}</td>
+                  <td>
+                    {g.permissions.map((permission) => (
+                      <span key={permission} class="chip">
+                        {permission}
+                      </span>
+                    ))}
+                  </td>
+                  <td>{g.expires_at === null ? "-" : timeText(g.expires_at)}</td>
+                  <td>
+                    <a href={matrixLink}>open in matrix</a>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableScroll>
       )}
 
       {oauth.data && (
@@ -136,7 +156,7 @@ export function SecretDetailPage({ api, handle }: { api: ApiClient; handle: stri
               carry no implicit index signature and so are not assignable to
               MetaTable's Record. A cast would silence the same mismatch
               without keeping the field types checked. */}
-          <MetaTable entries={{ ...oauth.data }} />
+          <MetaTable label="OAuth status" entries={{ ...oauth.data }} />
           <p>
             <button type="button" onClick={onRefreshOAuth} disabled={busy}>
               Refresh token
@@ -150,7 +170,7 @@ export function SecretDetailPage({ api, handle }: { api: ApiClient; handle: stri
       {cert.data && (
         <>
           <h2>Certificate status</h2>
-          <MetaTable entries={{ ...cert.data }} />
+          <MetaTable label="Certificate status" entries={{ ...cert.data }} />
           <p>
             <button type="button" onClick={onRenewCert} disabled={busy}>
               Renew certificate

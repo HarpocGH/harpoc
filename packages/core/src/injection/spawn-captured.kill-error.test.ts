@@ -5,6 +5,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock, MockInstance } from "vitest";
 import { vaultText } from "@harpoc/shared";
+import { withUnref } from "./__fixtures__/spawn-children.js";
 import { sweepDescendants } from "./descendant-sweep.js";
 import { spawnCaptured } from "./spawn-captured.js";
 import { forceJobWrapperUnavailableForTests } from "./win32-job-wrapper.js";
@@ -29,21 +30,24 @@ const FAKE_PID = 4242;
 /** The settle bound past the deadline of `isolation-spawn.md`: 42 s on win32, 2 s on POSIX. */
 const KILL_SETTLE_BOUND_MS = win32 ? 42_000 : 2_000;
 
-type FakeChild = EventEmitter & {
-  pid: number | undefined;
-  kill: Mock<ChildProcess["kill"]>;
-  stdin: PassThrough;
-  stdout: PassThrough;
-  stderr: PassThrough;
-};
+type Unreferenced = { unref: Mock<() => void> };
+
+type FakeChild = EventEmitter &
+  Unreferenced & {
+    pid: number | undefined;
+    kill: Mock<ChildProcess["kill"]>;
+    stdin: PassThrough & Unreferenced;
+    stdout: PassThrough & Unreferenced;
+    stderr: PassThrough & Unreferenced;
+  };
 
 function fakeChild(pid: number | undefined): FakeChild {
-  return Object.assign(new EventEmitter(), {
+  return Object.assign(withUnref(new EventEmitter()), {
     pid,
     kill: vi.fn<ChildProcess["kill"]>(() => true),
-    stdin: new PassThrough(),
-    stdout: new PassThrough(),
-    stderr: new PassThrough(),
+    stdin: withUnref(new PassThrough()),
+    stdout: withUnref(new PassThrough()),
+    stderr: withUnref(new PassThrough()),
   });
 }
 
@@ -181,5 +185,36 @@ describe("spawnCaptured — the child's error event", () => {
     expect(child.kill).toHaveBeenCalledWith("SIGKILL");
     expect(sweepMock).toHaveBeenCalledTimes(1);
     expect(sweepMock.mock.calls[0]?.[0]).toBe(FAKE_PID);
+  });
+});
+
+describe("spawnCaptured — a child the kill did not end", () => {
+  it("is unreferenced with its three open streams at the settlement, not before, and none is destroyed or ended", async () => {
+    const streams = [child.stdin, child.stdout, child.stderr];
+    const calls = (): number[] =>
+      [child, ...streams].map((handle) => handle.unref.mock.calls.length);
+    child.kill.mockImplementation(failingKill);
+    const run = spawnCaptured("payload", [], { timeoutMs: 1_000, env: {} });
+    await spawned;
+    expect(await settledWithin(run, 1_000)).toBe(false);
+    expect(calls()).toEqual([0, 0, 0, 0]);
+    expect(await settledWithin(run, KILL_SETTLE_BOUND_MS)).toBe(true);
+    expect(calls()).toEqual([1, 1, 1, 1]);
+    expect(streams.map((stream) => stream.destroyed)).toEqual([false, false, false]);
+    expect(child.stdin.writableEnded).toBe(false);
+  });
+});
+
+describe("spawnCaptured — a child whose unref throws", () => {
+  it("settles its run nevertheless, and the throw leaves by the child's close event", async () => {
+    child.unref.mockImplementation(() => {
+      throw new Error("no unref");
+    });
+    const run = spawnCaptured("payload", [], { timeoutMs: 1_000, env: {} });
+    await spawned;
+    child.emit("exit", 0, null);
+    expect(() => child.emit("close", 0, null)).toThrow("no unref");
+    expect(await settledWithin(run, 0)).toBe(true);
+    expect(await run).toMatchObject({ exit_code: 0, spawn_failed: false, timed_out: false });
   });
 });

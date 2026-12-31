@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import { vaultText } from "@harpoc/shared";
 import { allZero } from "@harpoc/test-utils";
+import { withUnref } from "./__fixtures__/spawn-children.js";
 import { spawnDuplex } from "./spawn-captured.js";
 import { forceJobWrapperUnavailableForTests } from "./win32-job-wrapper.js";
 
@@ -29,11 +30,11 @@ function stuckChild(
   }),
 ): { child: ReturnType<typeof spawn>; kill: Mock<ChildProcess["kill"]> } {
   const kill: Mock<ChildProcess["kill"]> = vi.fn(() => true);
-  const child = Object.assign(new EventEmitter(), {
+  const child = Object.assign(withUnref(new EventEmitter()), {
     pid: undefined,
     kill,
-    stdout: new EventEmitter(),
-    stdin,
+    stdout: withUnref(new EventEmitter()),
+    stdin: withUnref(stdin),
   });
   return { child: child as unknown as ReturnType<typeof spawn>, kill };
 }

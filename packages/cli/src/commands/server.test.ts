@@ -1818,6 +1818,11 @@ describe("server start", () => {
         onSpy.mock.calls.find((call) => call[0] === "SIGTERM")?.[1]();
       }
 
+      function failUnderFakeTimers(starts: Mock, failure: VaultError): void {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        starts.mock.calls[0]?.[0].onListenerError(failure);
+      }
+
       /** `startServer`'s next call, held until the row settles it. */
       async function holdRest(): Promise<{
         starts: Mock;
@@ -1938,6 +1943,127 @@ describe("server start", () => {
           expect(mockEngine.auditServerStop).toHaveBeenCalledTimes(0);
           expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
           expect(spies.exitSpy.mock.calls).toEqual([[0]]);
+        },
+      );
+
+      it("REST's onListenerError beside a proxy whose start never ends: nothing at 19 999 ms, and at 20 000 ms REST's listener_failed row, its close, destroy, the listener's line, one exit 1; no proxy row, no further line", async () => {
+        const starts = (await import("@harpoc/rest-api")).startServer as unknown as Mock;
+        mockEgressProxy.listenTcp.mockReturnValueOnce(new Promise(() => undefined));
+        void run(["--session", "memory", "--rest", "--proxy"]);
+        await vi.waitFor(() => expect(mockEgressProxy.listenTcp).toHaveBeenCalledTimes(1));
+        failUnderFakeTimers(
+          starts,
+          new VaultError(
+            ErrorCode.INTERNAL_ERROR,
+            "REST API: the listener on 127.0.0.1:3000 failed (ENOBUFS)",
+            { errno: "ENOBUFS" },
+          ),
+        );
+
+        await vi.advanceTimersByTimeAsync(CAP_MS - 1);
+        expect(mockEngine.auditServerStop).toHaveBeenCalledTimes(0);
+        expect(mockRestServer.close).toHaveBeenCalledTimes(0);
+        expect(mockEngine.destroy).toHaveBeenCalledTimes(0);
+        expect(spies.exitSpy).toHaveBeenCalledTimes(0);
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+        expect(mockEngine.auditServerStop.mock.calls).toEqual([
+          [
+            {
+              transport: "rest",
+              tokenless: false,
+              port: 3000,
+              uptimeMs: expect.any(Number),
+              trigger: "listener_failed",
+            },
+          ],
+        ]);
+        expect(mockRestServer.close).toHaveBeenCalledTimes(1);
+        expect(mockEgressProxy.close).toHaveBeenCalledTimes(0);
+        expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
+        expect(spies.errorSpy.mock.calls).toEqual([
+          [BUILD_LINE],
+          [MEMORY_SESSION],
+          ["Error: [INTERNAL_ERROR] REST API: the listener on 127.0.0.1:3000 failed (ENOBUFS)"],
+        ]);
+        const row = mockEngine.auditServerStop.mock.invocationCallOrder[0] as number;
+        const close = mockRestServer.close.mock.invocationCallOrder[0] as number;
+        const destroy = mockEngine.destroy.mock.invocationCallOrder[0] as number;
+        const line = spies.errorSpy.mock.invocationCallOrder[2] as number;
+        const exit = spies.exitSpy.mock.invocationCallOrder[0] as number;
+        expect(row).toBeLessThan(close);
+        expect(close).toBeLessThan(destroy);
+        expect(destroy).toBeLessThan(line);
+        expect(line).toBeLessThan(exit);
+      });
+
+      it("SIGTERM while a failure's stop waits for a start that never ends is ignored: at 20 000 ms from the failure the rest row listener_failed alone, one destroy, exit 1 alone", async () => {
+        const starts = (await import("@harpoc/rest-api")).startServer as unknown as Mock;
+        mockEgressProxy.listenTcp.mockReturnValueOnce(new Promise(() => undefined));
+        void run(["--session", "memory", "--rest", "--proxy"]);
+        await vi.waitFor(() => expect(mockEgressProxy.listenTcp).toHaveBeenCalledTimes(1));
+        failUnderFakeTimers(
+          starts,
+          new VaultError(
+            ErrorCode.INTERNAL_ERROR,
+            "REST API: the listener on 127.0.0.1:3000 failed (ENOBUFS)",
+            { errno: "ENOBUFS" },
+          ),
+        );
+        await vi.advanceTimersByTimeAsync(CAP_MS / 2);
+        const onSigterm = onSpy.mock.calls.find((call) => call[0] === "SIGTERM")?.[1];
+        expect(onSigterm).toBeTypeOf("function");
+        onSigterm?.();
+        await vi.advanceTimersByTimeAsync(CAP_MS / 2);
+
+        expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+        expect(mockEngine.auditServerStop.mock.calls).toEqual([
+          [expect.objectContaining({ transport: "rest", port: 3000, trigger: "listener_failed" })],
+        ]);
+        expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
+      });
+
+      it.each(["released", "refused"] as const)(
+        "REST's start %s after the cap of the MCP listener's failure, --ui given and --proxy behind it, changes nothing: createEgressProxy never called, no launch token, no line behind the failure's, the http row alone, one destroy, one exit 1",
+        async (outcome) => {
+          const { createEgressProxy } = await import("@harpoc/egress-proxy");
+          const mcpStarts = (await import("@harpoc/mcp-server"))
+            .startMcpHttpServer as unknown as Mock;
+          const { starts, release, refuse } = await holdRest();
+          const started = run(["--session", "memory", "--mcp-http", "--rest", "--ui", "--proxy"]);
+          await vi.waitFor(() => expect(starts).toHaveBeenCalledTimes(1));
+          failUnderFakeTimers(
+            mcpStarts,
+            new VaultError(
+              ErrorCode.INTERNAL_ERROR,
+              "MCP Streamable HTTP: the listener on 127.0.0.1:3001 failed (ENOBUFS)",
+              { errno: "ENOBUFS" },
+            ),
+          );
+          await vi.advanceTimersByTimeAsync(CAP_MS);
+          expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+
+          if (outcome === "released") release();
+          else refuse();
+          await started;
+          await new Promise<void>((resolve) => setImmediate(resolve));
+
+          expect(createEgressProxy).toHaveBeenCalledTimes(0);
+          expect(mockEngine.createToken).toHaveBeenCalledTimes(0);
+          expect(spies.errorSpy.mock.calls).toEqual([
+            [BUILD_LINE],
+            [MEMORY_SESSION],
+            ["[harpoc] MCP server (Streamable HTTP) listening on http://127.0.0.1:3001/mcp"],
+            [
+              "Error: [INTERNAL_ERROR] MCP Streamable HTTP: the listener on 127.0.0.1:3001 failed (ENOBUFS)",
+            ],
+          ]);
+          expect(mockEngine.auditServerStop.mock.calls).toEqual([
+            [expect.objectContaining({ transport: "http", trigger: "listener_failed" })],
+          ]);
+          expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
+          expect(spies.exitSpy.mock.calls).toEqual([[1]]);
         },
       );
     });
@@ -2153,8 +2279,9 @@ describe("server start", () => {
       onSpy.mockRestore();
     });
 
-    it("the REST listener's onListenerError while the proxy's bind is pending is acted on when the start ends: the proxy's start completes, the rest and proxy rows listener_failed, the proxy closed before destroy, the listener's line alone, exit 1", async () => {
+    it("the REST listener's onListenerError while the proxy's bind is pending stops the daemon once that bind ends: the proxy's start line never printed, the rest and proxy rows listener_failed, the proxy closed before destroy, the listener's line alone, exit 1", async () => {
       const { startServer } = await import("@harpoc/rest-api");
+      spies.exitSpy.mockImplementation(() => undefined as never);
       let releaseBind: (bound: { port: number }) => void = () => undefined;
       mockEgressProxy.listenTcp.mockReturnValueOnce(
         new Promise<{ port: number }>((resolve) => {
@@ -2173,15 +2300,18 @@ describe("server start", () => {
           { errno: "ENOBUFS" },
         ),
       );
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(mockEngine.auditServerStop).toHaveBeenCalledTimes(0);
+      expect(spies.exitSpy).toHaveBeenCalledTimes(0);
       releaseBind({ port: 3128 });
-      await expect(started).rejects.toThrow("process.exit");
+      await started;
+      await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalled());
       await new Promise<void>((resolve) => setImmediate(resolve));
 
       expect(spies.exitSpy.mock.calls).toEqual([[1]]);
       expect(spies.errorSpy.mock.calls).toEqual([
         [BUILD_LINE],
         [MEMORY_SESSION],
-        ["[harpoc] egress proxy listening on http://127.0.0.1:3128 (TCP only: no --runtime-dir)"],
         ["Error: [INTERNAL_ERROR] REST API: the listener on 127.0.0.1:3000 failed (ENOBUFS)"],
       ]);
       expect(mockEngine.auditServerStop.mock.calls).toEqual([
@@ -2210,6 +2340,53 @@ describe("server start", () => {
       const proxyClose = mockEgressProxy.close.mock.invocationCallOrder[0] as number;
       const destroy = mockEngine.destroy.mock.invocationCallOrder[0] as number;
       expect(proxyClose).toBeLessThan(destroy);
+    });
+
+    it("the MCP listener's onListenerError while REST's start is pending opens no further listener once that start ends: createEgressProxy never called, no start line of the CLI's own behind the failure (REST's is startServer's, a mock here), the http and rest rows listener_failed, each listener closed once, one destroy, exit 1", async () => {
+      const { startMcpHttpServer } = await import("@harpoc/mcp-server");
+      const { startServer } = await import("@harpoc/rest-api");
+      const { createEgressProxy } = await import("@harpoc/egress-proxy");
+      spies.exitSpy.mockImplementation(() => undefined as never);
+      let releaseListen: (server: typeof mockRestServer) => void = () => undefined;
+      (startServer as unknown as Mock).mockReturnValueOnce(
+        new Promise<typeof mockRestServer>((resolve) => {
+          releaseListen = resolve;
+        }),
+      );
+
+      const started = run(["--session", "memory", "--mcp-http", "--rest", "--proxy"]);
+      await vi.waitFor(() => expect(startServer).toHaveBeenCalledTimes(1));
+      const onListenerError = vi.mocked(startMcpHttpServer).mock.calls[0]?.[0].onListenerError;
+      expect(onListenerError).toBeTypeOf("function");
+      onListenerError?.(
+        new VaultError(
+          ErrorCode.INTERNAL_ERROR,
+          "MCP Streamable HTTP: the listener on 127.0.0.1:3001 failed (ENOBUFS)",
+          { errno: "ENOBUFS" },
+        ),
+      );
+      releaseListen(mockRestServer);
+      await started;
+      await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalled());
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      expect(createEgressProxy).toHaveBeenCalledTimes(0);
+      expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+      expect(spies.errorSpy.mock.calls).toEqual([
+        [BUILD_LINE],
+        [MEMORY_SESSION],
+        ["[harpoc] MCP server (Streamable HTTP) listening on http://127.0.0.1:3001/mcp"],
+        [
+          "Error: [INTERNAL_ERROR] MCP Streamable HTTP: the listener on 127.0.0.1:3001 failed (ENOBUFS)",
+        ],
+      ]);
+      expect(mockEngine.auditServerStop.mock.calls).toEqual([
+        [expect.objectContaining({ transport: "http", port: 3001, trigger: "listener_failed" })],
+        [expect.objectContaining({ transport: "rest", port: 3000, trigger: "listener_failed" })],
+      ]);
+      expect(mockMcpHttpServer.close).toHaveBeenCalledTimes(1);
+      expect(mockRestServer.close).toHaveBeenCalledTimes(1);
+      expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
     });
 
     it("the MCP listener's onListenerError during the REST listener's teardown, after its first stop row, is ignored: the first failure's line alone, each stop row once, one destroy, exit 1 from the teardown", async () => {
@@ -5403,94 +5580,153 @@ describe("server start", () => {
       onSpy.mockRestore();
     });
 
-    it("a socket start refused after the MCP listener's onListenerError keeps the first cause: the listener's line alone, not the refusal, every started listener's row listener_failed, one destroy, exit 1", async () => {
+    it("a socket start refused after the MCP listener's onListenerError keeps the first cause: the listener's line alone, not the refusal, every started listener's row listener_failed, one destroy, exit 1 from the teardown", async () => {
       const { startMcpHttpServer } = await import("@harpoc/mcp-server");
+      const watched = watchUnhandled();
+      try {
+        stubConsumers("alice", "bob");
+        let refuseBob: () => void = () => undefined;
+        serveFirstSocket(
+          () =>
+            new Promise((_resolve, reject) => {
+              refuseBob = () =>
+                reject(
+                  VaultError.invalidInput("ssh-agent socket: a live socket answers at the path"),
+                );
+            }),
+        );
+
+        const started = run([
+          "--session",
+          "memory",
+          "--mcp-http",
+          "--rest",
+          "--proxy",
+          "--ssh-agent",
+          "--runtime-dir",
+          dir,
+        ]);
+        await vi.waitFor(() => expect(mockAgentSocketServer.start).toHaveBeenCalledTimes(2));
+        const onListenerError = vi.mocked(startMcpHttpServer).mock.calls[0]?.[0].onListenerError;
+        expect(onListenerError).toBeTypeOf("function");
+        onListenerError?.(
+          new VaultError(
+            ErrorCode.INTERNAL_ERROR,
+            "MCP Streamable HTTP: the listener on 127.0.0.1:3001 failed (ENOBUFS)",
+            { errno: "ENOBUFS" },
+          ),
+        );
+        refuseBob();
+        await started;
+        await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalled());
+        await new Promise<void>((resolve) => setImmediate(resolve));
+
+        expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+        expect(watched.rejections).toEqual([new Error("process.exit")]);
+        expect(watched.exceptions.length).toBe(0);
+        expect(spies.errorSpy.mock.calls).toEqual([
+          [BUILD_LINE],
+          [MEMORY_SESSION],
+          ["[harpoc] MCP server (Streamable HTTP) listening on http://127.0.0.1:3001/mcp"],
+          [
+            "[harpoc] egress proxy listening on http://127.0.0.1:3128 and 2 consumer sockets (<consumer>/proxy.sock)",
+          ],
+          [
+            "Error: [INTERNAL_ERROR] MCP Streamable HTTP: the listener on 127.0.0.1:3001 failed (ENOBUFS)",
+          ],
+        ]);
+        expect(mockEngine.auditServerStop.mock.calls).toEqual([
+          [
+            {
+              transport: "http",
+              tokenless: false,
+              port: 3001,
+              uptimeMs: expect.any(Number),
+              trigger: "listener_failed",
+            },
+          ],
+          [
+            {
+              transport: "rest",
+              tokenless: false,
+              port: 3000,
+              uptimeMs: expect.any(Number),
+              trigger: "listener_failed",
+            },
+          ],
+          [
+            {
+              transport: "proxy",
+              tokenless: false,
+              port: 3128,
+              uptimeMs: expect.any(Number),
+              trigger: "listener_failed",
+            },
+          ],
+          [
+            {
+              transport: "ssh-agent",
+              tokenless: true,
+              consumer: "alice",
+              uptimeMs: expect.any(Number),
+              trigger: "listener_failed",
+            },
+          ],
+        ]);
+        expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
+      } finally {
+        watched.stop();
+      }
+    });
+
+    it("the REST listener's onListenerError while the proxy's bind is pending opens no socket once that bind ends: listenSocket and AgentSocketServer.start never called, no start line behind the failure, the rest and proxy rows listener_failed, exit 1", async () => {
+      const { startServer } = await import("@harpoc/rest-api");
+      spies.exitSpy.mockImplementation(() => undefined as never);
       stubConsumers("alice", "bob");
-      let refuseBob: () => void = () => undefined;
-      serveFirstSocket(
-        () =>
-          new Promise((_resolve, reject) => {
-            refuseBob = () =>
-              reject(
-                VaultError.invalidInput("ssh-agent socket: a live socket answers at the path"),
-              );
-          }),
+      let releaseBind: (bound: { port: number }) => void = () => undefined;
+      mockEgressProxy.listenTcp.mockReturnValueOnce(
+        new Promise<{ port: number }>((resolve) => {
+          releaseBind = resolve;
+        }),
       );
 
       const started = run([
         "--session",
         "memory",
-        "--mcp-http",
         "--rest",
         "--proxy",
         "--ssh-agent",
         "--runtime-dir",
         dir,
       ]);
-      await vi.waitFor(() => expect(mockAgentSocketServer.start).toHaveBeenCalledTimes(2));
-      const onListenerError = vi.mocked(startMcpHttpServer).mock.calls[0]?.[0].onListenerError;
+      await vi.waitFor(() => expect(mockEgressProxy.listenTcp).toHaveBeenCalledTimes(1));
+      const onListenerError = vi.mocked(startServer).mock.calls[0]?.[0].onListenerError;
       expect(onListenerError).toBeTypeOf("function");
       onListenerError?.(
         new VaultError(
           ErrorCode.INTERNAL_ERROR,
-          "MCP Streamable HTTP: the listener on 127.0.0.1:3001 failed (ENOBUFS)",
+          "REST API: the listener on 127.0.0.1:3000 failed (ENOBUFS)",
           { errno: "ENOBUFS" },
         ),
       );
-      refuseBob();
-      await expect(started).rejects.toThrow("process.exit");
+      releaseBind({ port: 3128 });
+      await started;
+      await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalled());
       await new Promise<void>((resolve) => setImmediate(resolve));
 
+      expect(mockEgressProxy.listenSocket).toHaveBeenCalledTimes(0);
+      expect(mockAgentSocketServer.start).toHaveBeenCalledTimes(0);
       expect(spies.exitSpy.mock.calls).toEqual([[1]]);
       expect(spies.errorSpy.mock.calls).toEqual([
         [BUILD_LINE],
         [MEMORY_SESSION],
-        ["[harpoc] MCP server (Streamable HTTP) listening on http://127.0.0.1:3001/mcp"],
-        [
-          "[harpoc] egress proxy listening on http://127.0.0.1:3128 and 2 consumer sockets (<consumer>/proxy.sock)",
-        ],
-        [
-          "Error: [INTERNAL_ERROR] MCP Streamable HTTP: the listener on 127.0.0.1:3001 failed (ENOBUFS)",
-        ],
+        ["Error: [INTERNAL_ERROR] REST API: the listener on 127.0.0.1:3000 failed (ENOBUFS)"],
       ]);
       expect(mockEngine.auditServerStop.mock.calls).toEqual([
-        [
-          {
-            transport: "http",
-            tokenless: false,
-            port: 3001,
-            uptimeMs: expect.any(Number),
-            trigger: "listener_failed",
-          },
-        ],
-        [
-          {
-            transport: "rest",
-            tokenless: false,
-            port: 3000,
-            uptimeMs: expect.any(Number),
-            trigger: "listener_failed",
-          },
-        ],
-        [
-          {
-            transport: "proxy",
-            tokenless: false,
-            port: 3128,
-            uptimeMs: expect.any(Number),
-            trigger: "listener_failed",
-          },
-        ],
-        [
-          {
-            transport: "ssh-agent",
-            tokenless: true,
-            consumer: "alice",
-            uptimeMs: expect.any(Number),
-            trigger: "listener_failed",
-          },
-        ],
+        [expect.objectContaining({ transport: "rest", port: 3000, trigger: "listener_failed" })],
+        [expect.objectContaining({ transport: "proxy", port: 3128, trigger: "listener_failed" })],
       ]);
+      expect(mockEgressProxy.close).toHaveBeenCalledTimes(1);
       expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
     });
 
@@ -7213,39 +7449,79 @@ describe("server start", () => {
       onSpy.mockRestore();
     });
 
-    it("the MCP listener's onListenerError while REST's start is pending builds no backup scheduler: the http and rest rows listener_failed, the listener's line, exit 1", async () => {
+    it("the MCP listener's onListenerError while REST's start is pending builds no backup scheduler: the http and rest rows listener_failed, the listener's line, exit 1 from the teardown", async () => {
       const { startMcpHttpServer } = await import("@harpoc/mcp-server");
       const { startServer } = await import("@harpoc/rest-api");
-      let releaseListen: (server: typeof mockRestServer) => void = () => undefined;
-      (startServer as unknown as Mock).mockReturnValueOnce(
-        new Promise<typeof mockRestServer>((resolveListen) => {
-          releaseListen = resolveListen;
-        }),
-      );
+      const watched = watchUnhandled();
+      try {
+        let releaseListen: (server: typeof mockRestServer) => void = () => undefined;
+        (startServer as unknown as Mock).mockReturnValueOnce(
+          new Promise<typeof mockRestServer>((resolveListen) => {
+            releaseListen = resolveListen;
+          }),
+        );
 
-      const started = run(["--session", "memory", "--mcp-http", "--rest", "--backup-dir", dir]);
-      await vi.waitFor(() => expect(startServer).toHaveBeenCalledTimes(1));
-      const onListenerError = vi.mocked(startMcpHttpServer).mock.calls[0]?.[0].onListenerError;
-      expect(onListenerError).toBeTypeOf("function");
-      onListenerError?.(
-        new VaultError(
-          ErrorCode.INTERNAL_ERROR,
-          "MCP Streamable HTTP: the listener on 127.0.0.1:3001 failed (ENOBUFS)",
-          { errno: "ENOBUFS" },
-        ),
-      );
-      releaseListen(mockRestServer);
-      await expect(started).rejects.toThrow("process.exit");
+        const started = run(["--session", "memory", "--mcp-http", "--rest", "--backup-dir", dir]);
+        await vi.waitFor(() => expect(startServer).toHaveBeenCalledTimes(1));
+        const onListenerError = vi.mocked(startMcpHttpServer).mock.calls[0]?.[0].onListenerError;
+        expect(onListenerError).toBeTypeOf("function");
+        onListenerError?.(
+          new VaultError(
+            ErrorCode.INTERNAL_ERROR,
+            "MCP Streamable HTTP: the listener on 127.0.0.1:3001 failed (ENOBUFS)",
+            { errno: "ENOBUFS" },
+          ),
+        );
+        releaseListen(mockRestServer);
+        await started;
+        await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalled());
+        await new Promise<void>((resolveTick) => setImmediate(resolveTick));
 
-      expect(BackupScheduler).toHaveBeenCalledTimes(0);
-      expect(mockBackupScheduler.start).toHaveBeenCalledTimes(0);
-      expect(spies.exitSpy.mock.calls).toEqual([[1]]);
-      expect(mockEngine.auditServerStop.mock.calls).toEqual([
-        [expect.objectContaining({ transport: "http", trigger: "listener_failed" })],
-        [expect.objectContaining({ transport: "rest", trigger: "listener_failed" })],
+        expect(BackupScheduler).toHaveBeenCalledTimes(0);
+        expect(mockBackupScheduler.start).toHaveBeenCalledTimes(0);
+        expect(spies.exitSpy.mock.calls).toEqual([[1]]);
+        expect(watched.rejections).toEqual([new Error("process.exit")]);
+        expect(watched.exceptions.length).toBe(0);
+        expect(mockEngine.auditServerStop.mock.calls).toEqual([
+          [expect.objectContaining({ transport: "http", trigger: "listener_failed" })],
+          [expect.objectContaining({ transport: "rest", trigger: "listener_failed" })],
+        ]);
+        expect(spies.errorSpy.mock.calls.at(-1)).toEqual([
+          "Error: [INTERNAL_ERROR] MCP Streamable HTTP: the listener on 127.0.0.1:3001 failed (ENOBUFS)",
+        ]);
+      } finally {
+        watched.stop();
+      }
+    });
+
+    it("the REST listener's onListenerError behind the last listener's start, the start still going on, acts at once and builds no backup scheduler: the rest row before the start goes on, the listener's line, one destroy, exit 1", async () => {
+      const { startServer } = await import("@harpoc/rest-api");
+      spies.exitSpy.mockImplementation(() => undefined as never);
+      let rowsAtOnce: unknown[] = [];
+      mockRenewalScheduler.start.mockImplementationOnce(() => {
+        vi.mocked(startServer).mock.calls[0]?.[0].onListenerError?.(
+          new VaultError(
+            ErrorCode.INTERNAL_ERROR,
+            "REST API: the listener on 127.0.0.1:3000 failed (ENOBUFS)",
+            { errno: "ENOBUFS" },
+          ),
+        );
+        rowsAtOnce = [...mockEngine.auditServerStop.mock.calls];
+      });
+
+      await run(["--session", "memory", "--rest", "--cert-renew", "--backup-dir", dir]);
+      await vi.waitFor(() => expect(spies.exitSpy).toHaveBeenCalled());
+      await new Promise<void>((resolveTick) => setImmediate(resolveTick));
+
+      expect(rowsAtOnce).toEqual([
+        [expect.objectContaining({ transport: "rest", port: 3000, trigger: "listener_failed" })],
       ]);
+      expect(BackupScheduler).toHaveBeenCalledTimes(0);
+      expect(mockEngine.auditServerStop).toHaveBeenCalledTimes(1);
+      expect(mockEngine.destroy).toHaveBeenCalledTimes(1);
+      expect(spies.exitSpy.mock.calls).toEqual([[1]]);
       expect(spies.errorSpy.mock.calls.at(-1)).toEqual([
-        "Error: [INTERNAL_ERROR] MCP Streamable HTTP: the listener on 127.0.0.1:3001 failed (ENOBUFS)",
+        "Error: [INTERNAL_ERROR] REST API: the listener on 127.0.0.1:3000 failed (ENOBUFS)",
       ]);
     });
 

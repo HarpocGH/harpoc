@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
@@ -65,5 +65,20 @@ describe("web-ui posture", () => {
   it("names toISOString in time.ts and permissions.tsx alone (a page formats a time through timeText)", () => {
     const named = sources.filter((file) => readFileSync(file, "utf-8").includes("toISOString"));
     expect(named.sort()).toEqual([join(SRC, "pages", "permissions.tsx"), join(SRC, "time.ts")]);
+  });
+
+  it("puts every <table in TableScroll (a bare one scrolls the page, the navigation with it)", () => {
+    const tables = sources.flatMap((file) => {
+      const text = readFileSync(file, "utf-8");
+      return [...text.matchAll(/<table\b/g)].map(({ index }) => {
+        const before = text.slice(0, index);
+        return {
+          site: `${relative(SRC, file)}:${String(before.split("\n").length)}`,
+          wrapped: /<TableScroll\s[^>]*>\s*$/.test(before),
+        };
+      });
+    });
+    expect(tables.length).toBeGreaterThan(0);
+    expect(tables.filter((t) => !t.wrapped).map((t) => t.site)).toEqual([]);
   });
 });

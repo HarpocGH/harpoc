@@ -909,6 +909,19 @@ describe("harpoc-mcp's failed start and last resort (spawned binary)", () => {
     expect(result.stdout).toBe("");
   }, 30_000);
 
+  it("a start that rejects behind the engine's load with a code its load would name prints the line without it", async () => {
+    const result = await runWithPreload(
+      "VaultEngine.prototype.loadSession = function () {\n" +
+        '  return Promise.reject(Object.assign(new Error("x"), { code: "ERR_DLOPEN_FAILED" }));\n' +
+        "};\n",
+    );
+    expect({ code: result.code, failures: failureLines(result.stderr) }).toEqual({
+      code: 1,
+      failures: ["Fatal: the start failed unexpectedly"],
+    });
+    expect(result.stdout).toBe("");
+  }, 30_000);
+
   it.each([
     {
       label: "an unhandled rejection",
@@ -1004,6 +1017,14 @@ describe("harpoc-mcp and the node range (spawned binary)", () => {
     "Harpoc needs Node.js 24.21 or later on the 24 line, or 26.15.1 or later, with OpenSSL 3.5 or later";
   const LOCKED = "Error: Vault is locked. Run `harpoc unlock` first.\n";
   const LOADED = "zq-main-loaded\n";
+  const LOADS = [
+    {
+      of: "own graph",
+      module: "/mcp-server/dist/bridge.js",
+      words: "the program could not be loaded",
+    },
+    { of: "engine", module: "/core/dist/index.js", words: "the start failed unexpectedly" },
+  ];
 
   function runUnder(preloads: string[], args: string[]): Promise<McpResult> {
     return spawnMcp(
@@ -1095,6 +1116,44 @@ describe("harpoc-mcp and the node range (spawned binary)", () => {
       module: "/core/dist/index.js",
       prelude: `throw new Error(${JSON.stringify(MARKER)});`,
       line: "Fatal: the start failed unexpectedly\n",
+    },
+    ...LOADS.flatMap(({ of, module, words }) => [
+      {
+        label: `${of}: a listed code`,
+        module,
+        prelude: `throw Object.assign(new Error(${JSON.stringify(MARKER)}), { code: "ERR_DLOPEN_FAILED" });`,
+        line: `Fatal: ${words} (ERR_DLOPEN_FAILED)\n`,
+      },
+      {
+        label: `${of}: an unlisted code`,
+        module,
+        prelude: `throw Object.assign(new Error("x"), { code: ${JSON.stringify(MARKER)} });`,
+        line: `Fatal: ${words}\n`,
+      },
+      {
+        label: `${of}: a code that is no string`,
+        module,
+        prelude: 'throw Object.assign(new Error("x"), { code: ["ERR_DLOPEN_FAILED"] });',
+        line: `Fatal: ${words}\n`,
+      },
+    ]),
+    {
+      label: "own graph: undefined thrown",
+      module: "/mcp-server/dist/bridge.js",
+      prelude: "throw undefined;",
+      line: "Fatal: the program could not be loaded\n",
+    },
+    {
+      label: "own graph: a code getter that throws",
+      module: "/mcp-server/dist/bridge.js",
+      prelude: `throw Object.defineProperty({}, "code", { get() { throw new Error(${JSON.stringify(MARKER)}); } });`,
+      line: "Fatal: the program could not be loaded\n",
+    },
+    {
+      label: "engine: an unlisted errno code",
+      module: "/core/dist/index.js",
+      prelude: 'throw Object.assign(new Error("x"), { code: "EPERM" });',
+      line: "Fatal: the start failed unexpectedly (EPERM)\n",
     },
   ])(
     "in the range, $label: one fixed line, exit 1",

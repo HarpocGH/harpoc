@@ -17,11 +17,13 @@ import {
   VaultError,
 } from "@harpoc/shared";
 import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { encryptName } from "./crypto/key-hierarchy.js";
 import { VaultEngine } from "./vault-engine.js";
 import { loadPrivateKey } from "./injection/ssh-agent/key-loader.js";
 import type { AgentBinding, AgentSignRequest } from "./injection/ssh-agent/agent-connection.js";
 import { verifyComposite } from "./injection/ssh-agent/composite-key.js";
 import {
+  liveKeys,
   nonReadAuditCount,
   registerAgents,
   registryOf,
@@ -30,6 +32,7 @@ import {
   storeConfigBlob,
   storeInjectionPolicyBlob,
   storeOf,
+  wipeDuring,
 } from "./__fixtures__/engine-seams.js";
 import { internals } from "./__fixtures__/render-suite.js";
 import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
@@ -51,6 +54,7 @@ import {
 } from "./injection/__fixtures__/ssh-agent-capture.js";
 import { parseSessionBind, verifyHostKeySignature } from "./injection/ssh-agent/session-bind.js";
 import { SshReader } from "./injection/ssh-agent/ssh-wire.js";
+import { sshKeyFingerprint } from "./injection/ssh-common-keys.js";
 import type { AgentRegistry } from "./access/agent-registry.js";
 import type { SecretManager } from "./secrets/secret-manager.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
@@ -1477,6 +1481,358 @@ describe("signForAgentSocket — the secret refusals, in use_secret's order", ()
       () => engine.signForAgentSocket(caller(), signRequest(ED_KEY, boundTo(HOST_A))),
       ErrorCode.VAULT_LOCKED,
     );
+  });
+});
+
+describe("a secret whose own stored data is faulty is left out of the agent socket's step", () => {
+  const FAULTY = "faulty";
+  const FAULTY_HANDLE = `secret://${FAULTY}`;
+  const FAULTY_KEY = fixturePublicBlob("ecdsa521_openssh");
+  const ZERO_TAG = Buffer.alloc(16);
+  const HEALTHY = { publicKeyBlob: ED_KEY, comment: "secret://deploy-ed" };
+  const faultyId = (): string => ids[FAULTY] as string;
+
+  /** Write `columns` into the secret's row of `table`, past every door of the engine. */
+  function overwrite(
+    table: "secrets" | "injection_policies" | "connection_configs",
+    id: string,
+    columns: Record<string, Buffer | string>,
+  ): void {
+    const assignments = Object.keys(columns).map((column) => `${column} = ?`);
+    store()
+      .db.prepare(
+        `UPDATE ${table} SET ${assignments.join(", ")} WHERE ${table === "secrets" ? "id" : "secret_id"} = ?`,
+      )
+      .run(...Object.values(columns), id);
+  }
+
+  function storeName(id: string, name: string): void {
+    const enc = encryptName(liveKeys(engine)[0] as Uint8Array, name, id);
+    overwrite("secrets", id, {
+      name_encrypted: Buffer.from(enc.ciphertext),
+      name_iv: Buffer.from(enc.iv),
+      name_tag: Buffer.from(enc.tag),
+    });
+  }
+
+  interface StoredFault {
+    fault: string;
+    code: ErrorCode;
+    part: Record<string, string>;
+    spoil: (id: string) => void;
+  }
+  const POLICY = { config: "injection" };
+  const CONNECTION = { config: "connection" };
+  const NAME = { config: "name" };
+  const VALUE = { action: "get_value" };
+  const FAULTS: StoredFault[] = [
+    {
+      fault: "an undecryptable policy",
+      code: ErrorCode.ENCRYPTION_ERROR,
+      part: POLICY,
+      spoil: (id) => overwrite("injection_policies", id, { policy_tag: ZERO_TAG }),
+    },
+    {
+      fault: "a policy with a short IV",
+      code: ErrorCode.ENCRYPTION_ERROR,
+      part: POLICY,
+      spoil: (id) => overwrite("injection_policies", id, { policy_iv: Buffer.alloc(3) }),
+    },
+    {
+      fault: "a policy that is no JSON",
+      code: ErrorCode.VAULT_CORRUPTED,
+      part: POLICY,
+      spoil: (id) => void storeInjectionPolicyBlob(engine, id, null, { raw: "not json" }),
+    },
+    {
+      fault: "a policy without its fields",
+      code: ErrorCode.VAULT_CORRUPTED,
+      part: POLICY,
+      spoil: (id) => void storeInjectionPolicyBlob(engine, id, {}),
+    },
+    {
+      fault: "an undecryptable connection config",
+      code: ErrorCode.ENCRYPTION_ERROR,
+      part: CONNECTION,
+      spoil: (id) => overwrite("connection_configs", id, { config_tag: ZERO_TAG }),
+    },
+    {
+      fault: "a connection config that is no JSON",
+      code: ErrorCode.VAULT_CORRUPTED,
+      part: CONNECTION,
+      spoil: (id) => storeConfigBlob(engine, "connection", id, "not json"),
+    },
+    {
+      fault: "an undecryptable name",
+      code: ErrorCode.ENCRYPTION_ERROR,
+      part: NAME,
+      spoil: (id) => overwrite("secrets", id, { name_tag: ZERO_TAG }),
+    },
+    {
+      fault: "a name that decrypts to no name",
+      code: ErrorCode.INVALID_SECRET_NAME,
+      part: NAME,
+      spoil: (id) => storeName(id, "no name!"),
+    },
+    {
+      fault: "a name of 300 characters",
+      code: ErrorCode.INVALID_SECRET_NAME,
+      part: NAME,
+      spoil: (id) => storeName(id, "k".repeat(300)),
+    },
+    {
+      fault: "a project that is no name",
+      code: ErrorCode.INVALID_PROJECT_NAME,
+      part: NAME,
+      spoil: (id) => overwrite("secrets", id, { project: "no project!" }),
+    },
+    {
+      fault: "an undecryptable value",
+      code: ErrorCode.ENCRYPTION_ERROR,
+      part: VALUE,
+      spoil: (id) => overwrite("secrets", id, { ct_tag: ZERO_TAG }),
+    },
+    {
+      fault: "a value under an undecryptable key",
+      code: ErrorCode.ENCRYPTION_ERROR,
+      part: VALUE,
+      spoil: (id) => overwrite("secrets", id, { dek_tag: ZERO_TAG }),
+    },
+  ];
+
+  const failedReads = (): unknown[] =>
+    engine
+      .queryAudit({ eventType: AuditEventType.SECRET_READ })
+      .filter((row) => !row.success)
+      .map((row) => [row.secret_id, row.principal_type, row.principal_id, row.detail]);
+  const leftOutRow = (id: string, { part, code }: Pick<StoredFault, "part" | "code">): unknown => [
+    id,
+    "agent",
+    CONSUMER,
+    { ...part, error: code, interface: "ssh_agent" },
+  ];
+  const useRows = (): unknown[] =>
+    secretUseRows(engine).map((row) => [row.secret_id, row.success, row.detail]);
+  const sign = (keyBlob: Buffer): Promise<Buffer> =>
+    engine.signForAgentSocket(caller(), signRequest(keyBlob, boundTo(HOST_A)));
+
+  beforeEach(async () => {
+    await addSecret(FAULTY, readFixture("ecdsa521_openssh"), {
+      host_allowlist: ["github.test"],
+      ssh_agent_socket: true,
+    });
+  });
+
+  it.each(FAULTS)(
+    "$fault: a bound listing answers the healthy key and leaves one failed secret.read row on the faulty secret",
+    async ({ code, part, spoil }) => {
+      spoil(faultyId());
+
+      expect(await engine.listAgentSocketIdentities(caller(), boundTo(HOST_A))).toEqual([HEALTHY]);
+
+      expect(failedReads()).toStrictEqual([leftOutRow(faultyId(), { part, code })]);
+      expect(listingRows().map((row) => [row.success, row.detail?.["count"]])).toEqual([[true, 1]]);
+      expect(secretUseRows(engine)).toHaveLength(0);
+    },
+  );
+
+  // A signature reads the connection config of the key it signs with alone.
+  it.each(FAULTS.filter(({ part }) => part !== CONNECTION))(
+    "$fault: the healthy key signs, and its listing step writes no row for the secret it leaves out",
+    async ({ spoil }) => {
+      spoil(faultyId());
+
+      await sign(ED_KEY);
+
+      expect(secretUseRows(engine).map((row) => [row.secret_id, row.success])).toEqual([
+        [ids["deploy-ed"], true],
+      ]);
+      expect(failedReads()).toEqual([]);
+      expect(listingRows()).toEqual([]);
+    },
+  );
+
+  it.each(FAULTS)(
+    "$fault: a signature asked of that secret, listed while it was sound, is refused with one failed secret.use row on it, nothing decrypted",
+    async ({ code, part, spoil }) => {
+      expect(await engine.listAgentSocketIdentities(caller(), boundTo(HOST_A))).toEqual([
+        HEALTHY,
+        { publicKeyBlob: FAULTY_KEY, comment: FAULTY_HANDLE },
+      ]);
+      spoil(faultyId());
+      const retained = retainDecryptedValues(engine);
+
+      await expectVaultError(() => sign(FAULTY_KEY), code);
+
+      expect(useRows()).toStrictEqual([
+        [
+          faultyId(),
+          false,
+          {
+            ...(part === VALUE ? { handle: FAULTY_HANDLE } : {}),
+            context: "ssh_agent",
+            key_type: "ecdsa-sha2-nistp521",
+            error: code,
+            interface: "ssh_agent",
+          },
+        ],
+      ]);
+      expect(retained).toHaveLength(0);
+      expect(failedReads()).toEqual([]);
+    },
+  );
+
+  it.each(FAULTS.filter(({ part }) => part !== CONNECTION))(
+    "$fault, its key not derived since the unlock: a signature asked of it is SECRET_NOT_FOUND, its row the key's fingerprint",
+    async ({ spoil }) => {
+      spoil(faultyId());
+
+      await expectVaultError(() => sign(FAULTY_KEY), ErrorCode.SECRET_NOT_FOUND);
+
+      expect(useRows()).toStrictEqual([
+        [
+          null,
+          false,
+          {
+            context: "ssh_agent",
+            key_fingerprint: sshKeyFingerprint(FAULTY_KEY),
+            error: ErrorCode.SECRET_NOT_FOUND,
+            interface: "ssh_agent",
+          },
+        ],
+      ]);
+      expect(failedReads()).toEqual([]);
+    },
+  );
+
+  it("two faulty secrets leave a row each and the third key is served", async () => {
+    storeInjectionPolicyBlob(engine, ids["deploy-ed"] as string, null, { raw: "not json" });
+    storeName(faultyId(), "no name!");
+
+    expect(await engine.listAgentSocketIdentities(caller(), null)).toEqual([
+      { publicKeyBlob: EC_KEY, comment: "secret://deploy-ec" },
+    ]);
+
+    const rows = failedReads();
+    expect(rows).toHaveLength(2);
+    expect(rows).toContainEqual(
+      leftOutRow(ids["deploy-ed"] as string, { part: POLICY, code: ErrorCode.VAULT_CORRUPTED }),
+    );
+    expect(rows).toContainEqual(
+      leftOutRow(faultyId(), { part: NAME, code: ErrorCode.INVALID_SECRET_NAME }),
+    );
+  });
+
+  it("a failed row that cannot be written withholds the listing's answer", async () => {
+    storeInjectionPolicyBlob(engine, faultyId(), null, { raw: "not json" });
+    vi.spyOn(store(), "insertAuditEvent").mockImplementationOnce(() => {
+      throw new Error("audit unavailable");
+    });
+
+    await expectUnwritten(() => engine.listAgentSocketIdentities(caller(), null));
+
+    expect(failedReads()).toEqual([]);
+    expect(listingRows()).toEqual([]);
+  });
+
+  it("a failed row on a faulty connection config that cannot be written withholds a bound listing's answer", async () => {
+    storeConfigBlob(engine, "connection", faultyId(), "not json");
+    const insert = vi.spyOn(store(), "insertAuditEvent").mockImplementationOnce(() => {
+      throw new Error("audit unavailable");
+    });
+
+    await expectUnwritten(() => engine.listAgentSocketIdentities(caller(), boundTo(HOST_A)));
+
+    expect(insert.mock.calls.map(([row]) => [row.event_type, row.secret_id])).toEqual([
+      [AuditEventType.SECRET_READ, faultyId()],
+    ]);
+    expect(failedReads()).toEqual([]);
+    expect(listingRows()).toEqual([]);
+  });
+
+  it("a lock during the step's first decrypt answers VAULT_LOCKED: the step reads no further secret under the wiped keys", async () => {
+    const reads = vi.spyOn(store(), "getInjectionPolicy");
+    let readsAtLock = -1;
+    wipeDuring(internals(engine).secretManager, "findByHandle", async () => {
+      await engine.lock();
+      readsAtLock = reads.mock.calls.length;
+    });
+
+    await expectVaultError(() => sign(ED_KEY), ErrorCode.VAULT_LOCKED);
+
+    expect(readsAtLock).toBeGreaterThan(0);
+    expect(readsAtLock).toBeLessThan(5);
+    expect(reads).toHaveBeenCalledTimes(readsAtLock);
+  });
+
+  it.each([
+    { call: "a listing", run: () => engine.listAgentSocketIdentities(caller(), null) },
+    { call: "a signature by the healthy key", run: () => sign(ED_KEY) },
+  ])(
+    "$call fails SECRET_NOT_FOUND, with no row, where a secret's name no longer finds it",
+    async ({ run }) => {
+      store().updateSecret(faultyId(), { name_hmac: "00".repeat(32) });
+
+      await expectVaultError(run, ErrorCode.SECRET_NOT_FOUND);
+
+      expect(failedReads()).toEqual([]);
+      expect(secretUseRows(engine)).toHaveLength(0);
+      expect(listingRows()).toEqual([]);
+    },
+  );
+
+  it.each([
+    { call: "a listing", run: () => engine.listAgentSocketIdentities(caller(), null), rows: 0 },
+    { call: "a signature by the healthy key", run: () => sign(ED_KEY), rows: 1 },
+  ])(
+    "$call fails INTERNAL_ERROR where the read of a policy throws what is no fault of its text",
+    async ({ run, rows }) => {
+      vi.spyOn(store(), "getInjectionPolicy").mockImplementationOnce(() => {
+        throw new Error("store unavailable");
+      });
+
+      await expectVaultError(run, ErrorCode.INTERNAL_ERROR);
+
+      expect(failedReads()).toEqual([]);
+      expect(secretUseRows(engine).map((row) => row.detail?.["error"])).toEqual(
+        Array<string>(rows).fill(ErrorCode.INTERNAL_ERROR),
+      );
+      expect(listingRows()).toEqual([]);
+    },
+  );
+
+  it("a bound listing fails INTERNAL_ERROR where the read of a connection config throws what is no fault of its text", async () => {
+    vi.spyOn(store(), "getConnectionConfig").mockImplementationOnce(() => {
+      throw new Error("store unavailable");
+    });
+
+    await expectVaultError(
+      () => engine.listAgentSocketIdentities(caller(), boundTo(HOST_A)),
+      ErrorCode.INTERNAL_ERROR,
+    );
+
+    expect(failedReads()).toEqual([]);
+    expect(listingRows()).toEqual([]);
+  });
+
+  it("a fault of another secret that a name has come to find is not the listed secret's: the listing fails with it, no row", async () => {
+    await engine.createSecret({
+      name: "successor",
+      type: SecretType.API_KEY,
+      value: new Uint8Array(Buffer.from(NOT_A_KEY)),
+    });
+    const successor = await engine.resolveSecretId("secret://successor");
+    const nameIndex = store().getSecret(faultyId())?.name_hmac as string;
+    store().updateSecret(faultyId(), { name_hmac: "00".repeat(32) });
+    store().updateSecret(successor, { name_hmac: nameIndex, ct_tag: new Uint8Array(16) });
+
+    await expectVaultError(
+      () => engine.listAgentSocketIdentities(caller(), null),
+      ErrorCode.ENCRYPTION_ERROR,
+    );
+
+    expect(failedReads()).toEqual([]);
+    expect(listingRows()).toEqual([]);
   });
 });
 

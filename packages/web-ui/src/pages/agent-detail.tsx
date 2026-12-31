@@ -4,6 +4,7 @@ import type { ApiClient } from "../api/client";
 import { secretPath } from "../api/client";
 import { MetaTable } from "../components/meta-table";
 import { StatusChip } from "../components/status-chip";
+import { TableScroll } from "../components/table-scroll";
 import { TokenStatusChip } from "../components/token-status-chip";
 import { useAsync } from "../hooks";
 import { navigate } from "../router";
@@ -169,7 +170,7 @@ export function AgentDetailPage({ api, name }: { api: ApiClient; name: string })
       <h1>
         <span>{agent.data.name}</span> <StatusChip status={agent.data.status} />
       </h1>
-      <MetaTable entries={{ ...agent.data }} />
+      <MetaTable label="Agent metadata" entries={{ ...agent.data }} />
 
       <AgentEditForm api={api} name={name} initial={agent.data} onDone={agent.reload} />
 
@@ -203,39 +204,41 @@ export function AgentDetailPage({ api, name }: { api: ApiClient; name: string })
         </p>
       )}
       {policies.data !== null && policies.data.length > 0 && (
-        <table>
-          <thead>
-            <tr>
-              <th>secret</th>
-              <th>permissions</th>
-              <th>expires</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {policies.data.map((p) => {
-              const segment = encodeURIComponent(secretPath(p.handle));
-              return (
-                <tr key={p.policy_id}>
-                  <td>
-                    <a href={`#/secrets/${segment}`}>{p.handle}</a>
-                  </td>
-                  <td>
-                    {p.permissions.map((permission) => (
-                      <span key={permission} class="chip">
-                        {permission}
-                      </span>
-                    ))}
-                  </td>
-                  <td>{timestamp(p.expires_at)}</td>
-                  <td>
-                    <a href={`#/permissions?secret=${segment}`}>open in matrix</a>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+        <TableScroll label="Grants">
+          <table>
+            <thead>
+              <tr>
+                <th>secret</th>
+                <th>permissions</th>
+                <th>expires</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {policies.data.map((p) => {
+                const segment = encodeURIComponent(secretPath(p.handle));
+                return (
+                  <tr key={p.policy_id}>
+                    <td>
+                      <a href={`#/secrets/${segment}`}>{p.handle}</a>
+                    </td>
+                    <td>
+                      {p.permissions.map((permission) => (
+                        <span key={permission} class="chip">
+                          {permission}
+                        </span>
+                      ))}
+                    </td>
+                    <td>{timestamp(p.expires_at)}</td>
+                    <td>
+                      <a href={`#/permissions?secret=${segment}`}>open in matrix</a>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </TableScroll>
       )}
 
       <h2>Tokens</h2>
@@ -247,58 +250,62 @@ export function AgentDetailPage({ api, name }: { api: ApiClient; name: string })
         </p>
       )}
       {tokens.data !== null && tokens.data.length > 0 && (
-        <table>
-          <thead>
-            <tr>
-              <th>jti</th>
-              <th>scope</th>
-              <th>label</th>
-              <th>expires</th>
-              <th>status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {tokens.data.map((t) => (
-              <tr key={t.jti}>
-                <td>{t.jti}</td>
-                <td>{t.scope.join(", ")}</td>
-                <td>{t.label ?? "-"}</td>
-                <td>{timestamp(t.expires_at)}</td>
-                <td>
-                  <TokenStatusChip status={t.status} />
-                </td>
+        <TableScroll label="Tokens">
+          <table>
+            <thead>
+              <tr>
+                <th>jti</th>
+                <th>scope</th>
+                <th>label</th>
+                <th>expires</th>
+                <th>status</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {tokens.data.map((t) => (
+                <tr key={t.jti}>
+                  <td>{t.jti}</td>
+                  <td>{t.scope.join(", ")}</td>
+                  <td>{t.label ?? "-"}</td>
+                  <td>{timestamp(t.expires_at)}</td>
+                  <td>
+                    <TokenStatusChip status={t.status} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableScroll>
       )}
 
       <h2>Recent activity</h2>
       {activity.error && <p class="error-text">{activity.error.message}</p>}
       {activity.data?.length === 0 && <p class="empty">No recent activity for this agent.</p>}
       {activity.data !== null && activity.data.length > 0 && (
-        <table>
-          <thead>
-            <tr>
-              <th>time</th>
-              <th>event</th>
-              <th>outcome</th>
-            </tr>
-          </thead>
-          <tbody>
-            {activity.data.map((e) => (
-              <tr key={e.id}>
-                <td>{timeText(e.timestamp)}</td>
-                <td>{e.event_type}</td>
-                <td>
-                  <span class="chip" data-tone={e.success ? "ok" : "bad"}>
-                    {e.success ? "ok" : "failed"}
-                  </span>
-                </td>
+        <TableScroll label="Recent activity">
+          <table>
+            <thead>
+              <tr>
+                <th>time</th>
+                <th>event</th>
+                <th>outcome</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {activity.data.map((e) => (
+                <tr key={e.id}>
+                  <td>{timeText(e.timestamp)}</td>
+                  <td>{e.event_type}</td>
+                  <td>
+                    <span class="chip" data-tone={e.success ? "ok" : "bad"}>
+                      {e.success ? "ok" : "failed"}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableScroll>
       )}
       <p>
         <a href={auditLink}>open in Audit</a>

@@ -1,6 +1,7 @@
 import { existsSync, watch } from "node:fs";
 import { dirname } from "node:path";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
+import type { Mock } from "vitest";
 import { spawnDuplex } from "../spawn-captured.js";
 import type { DuplexChild, SpawnCapturedResult } from "../spawn-captured.js";
 
@@ -10,6 +11,11 @@ export const STDIN_ECHO_SCRIPT = "process.stdin.pipe(process.stdout)";
 
 const NODE = process.execPath;
 const ECHO = ["-e", STDIN_ECHO_SCRIPT];
+
+/** A scripted child, or one of its streams, with the `unref` a real one has: every settlement calls it. */
+export function withUnref<T extends object>(handle: T): T & { unref: Mock<() => void> } {
+  return Object.assign(handle, { unref: vi.fn<() => void>() });
+}
 
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 

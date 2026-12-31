@@ -284,6 +284,8 @@ export interface UpstreamRequest {
   bodyIdleTimeoutMs: number;
   /** Where the per-call dispatcher is registered while it lives (the proxy's `close()` destroys them). */
   dispatchers: Set<Agent>;
+  /** Ends the request ahead of its response's head, a pending dial with it; the call then rejects with the signal's own `reason`. */
+  signal?: AbortSignal;
 }
 
 export interface UpstreamResponse {
@@ -331,6 +333,7 @@ export async function forwardUpstream(req: UpstreamRequest): Promise<UpstreamRes
       method: req.method,
       headers: req.headers,
       body: req.body,
+      signal: req.signal,
     });
     return {
       statusCode: response.statusCode,

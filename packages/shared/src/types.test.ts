@@ -76,10 +76,10 @@ describe("enum member counts", () => {
     expect(Object.values(OAuthProviderPreset)).toHaveLength(5);
   });
 
-  it("ErrorCode has 139 members", () => {
+  it("ErrorCode has 140 members", () => {
     // Filter out reverse mappings (numeric keys) from TypeScript enum
     const members = Object.values(ErrorCode).filter((v) => typeof v === "string");
-    expect(members).toHaveLength(139);
+    expect(members).toHaveLength(140);
   });
 
   it("TokenPrincipalType has 3 members and excludes project", () => {
@@ -267,6 +267,12 @@ describe("ErrorCode deployment model B values (proxy CONNECT)", () => {
 describe("ErrorCode deployment model B values (proxy pass)", () => {
   it("ErrorCode carries the refusal of a request without a placeholder to a host the caller's spec denies", () => {
     expect(ErrorCode.PROXY_PASS_DENIED).toBe("PROXY_PASS_DENIED");
+  });
+});
+
+describe("ErrorCode deployment model B values (proxy hang-up)", () => {
+  it("ErrorCode carries the client's hang-up ahead of its response's head", () => {
+    expect(ErrorCode.PROXY_CLIENT_DISCONNECTED).toBe("PROXY_CLIENT_DISCONNECTED");
   });
 });
 

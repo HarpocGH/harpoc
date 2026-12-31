@@ -54,8 +54,10 @@ const REFUSAL_CREDENTIAL = "sk-live-refusal-9f3a2b7c1d4e5f60";
 const STRIP_CREDENTIAL = "sk-live-strip-4c8e1a90fb27d635";
 const CAP_TOKEN = "cap-tok";
 const QUERY_TOKEN = "query-val";
+const QUERY_PASSWORD = "p@ss w(o)rd!~x";
+const QUERY_PASSWORD_SENT = "p%40ss+w%28o%29rd%21%7Ex";
 const HEADER_NAME_TOKEN = "S3CRET-TOKEN-xyz";
-// Each form the redaction seeks of this value is a header-name token, and each but the upper-case hex stands HTTP's lower-casing.
+// Each form the redaction seeks of this value is a header-name token, and each but the upper-case hex and the query form stands HTTP's lower-casing.
 const NAME_ECHO_TOKEN = "rowso$winzi~joyvon";
 const NAME_FORMS = ["raw", "base64", "base64url", "hex", "upper-case hex", "percent"] as const;
 const MIXED_CASE_NAME_TOKEN = "Kd9xQ-mW2rT_vB7nLp4Z";
@@ -128,6 +130,12 @@ beforeAll(async () => {
           }),
         );
       });
+      return;
+    }
+
+    if (url.pathname === "/echo-request-line") {
+      res.writeHead(200, { "Content-Type": "application/json", "X-Request-Url": req.url ?? "" });
+      res.end(JSON.stringify({ request: `${req.method ?? ""} ${req.url ?? ""} HTTP/1.1` }));
       return;
     }
 
@@ -402,6 +410,24 @@ describe("HttpInjector", () => {
       expect(response.status).toBe(200);
       const body = JSON.parse(response.body ?? "{}") as Record<string, string>;
       expect(body.query_key).toBe(QUERY_TOKEN);
+    });
+
+    it("redacts the credential as it was sent where the endpoint echoes the request's URL, in the body and in a header, and marks the row sanitized", async () => {
+      const response = await httpInjector(logger).executeWithSecret(
+        { method: "GET", url: `${baseUrl}/echo-request-line` },
+        new Uint8Array(Buffer.from(QUERY_PASSWORD)),
+        { type: "query", query_param: "api_key" },
+      );
+
+      expectAbsent(response.body, QUERY_PASSWORD_SENT);
+      expectAbsent(response.headers?.["x-request-url"], QUERY_PASSWORD_SENT);
+      expect(response.status).toBe(200);
+      expect(response.body).toBe(
+        '{"request":"GET /echo-request-line?api_key=[REDACTED] HTTP/1.1"}',
+      );
+      expect(response.headers?.["x-request-url"]).toBe("/echo-request-line?api_key=[REDACTED]");
+      const last = rows.at(-1) as { detail: Record<string, unknown> };
+      expect(last.detail).toMatchObject({ context: "http", status: 200, sanitized: true });
     });
   });
 

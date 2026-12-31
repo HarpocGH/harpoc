@@ -15,3 +15,16 @@ describe("the layout at 800 px and below", () => {
     expect(rail).toMatch(/flex-wrap: wrap;/);
   });
 });
+
+describe("the layout of a wide table", () => {
+  it("the stylesheet scrolls a table's wrapper sideways and nothing else", () => {
+    const scroller = /^\.table-scroll \{(?<body>[^}]*)\}/m.exec(CSS)?.groups?.["body"];
+    expect(scroller).toMatch(/overflow-x: auto;/);
+    expect(CSS.match(/(?<![\w-])overflow(?:-[xy])?:/g)).toHaveLength(1);
+  });
+
+  it("the stylesheet lets main.content be narrower than a table beside the navigation's column", () => {
+    const main = /^main\.content \{(?<body>[^}]*)\}/m.exec(CSS)?.groups?.["body"];
+    expect(main).toMatch(/min-width: 0;/);
+  });
+});

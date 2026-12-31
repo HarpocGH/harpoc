@@ -5,8 +5,9 @@ import { VaultError } from "./errors.js";
  * MCP Streamable HTTP transport and the REST API — validate every request's
  * `Host` (and, when present, `Origin`) against one set: the operator's
  * `--allowed-host` entries plus, on a loopback bind, the three loopback
- * names. Matching is on the parsed hostname, port-agnostic and case-
- * insensitive, so `vault.example` admits `Host: vault.example:3001` and the
+ * names and, under the name `localhost`, the address bound for it. Matching
+ * is on the parsed hostname, port-agnostic and case-insensitive, so
+ * `vault.example` admits `Host: vault.example:3001` and the
  * `Host: vault.example:443` a TLS-terminating proxy preserves; the raw header
  * is never compared and never echoed. A non-loopback bind without an entry is
  * refused before anything listens. Pure string logic — this module is
@@ -199,10 +200,17 @@ export function assertBindAllowed(bindHost: string, allowedHosts: readonly strin
   }
 }
 
-/** The set a listener checks against: the entries, plus the loopback names on a loopback bind. */
+/**
+ * The set a listener checks against: the entries, plus the loopback names on a
+ * loopback bind and, under the name `localhost`, `boundAddress`, the one
+ * address the listener binds for it — it stands in the launch link, and an
+ * address literal of the listener's own socket cannot be rebound. It is held
+ * as a browser writes it into `Host` (`::ffff:127.0.0.1` as `::ffff:7f00:1`).
+ */
 export function buildAllowedHostSet(
   bindHost: string,
   allowedHosts: readonly string[],
+  boundAddress?: string,
 ): ReadonlySet<string> {
   const allowed = new Set<string>();
   for (const entry of allowedHosts) {
@@ -211,6 +219,15 @@ export function buildAllowedHostSet(
   }
   if (isLoopbackBindHost(bindHost)) {
     for (const name of LOOPBACK_BIND_HOSTS) allowed.add(name);
+  }
+  if (
+    boundAddress !== undefined &&
+    isLoopbackName(bindHost.trim()) &&
+    isLoopbackAddress(boundAddress)
+  ) {
+    const literal = boundAddress.includes(":") ? `[${boundAddress}]` : boundAddress;
+    const spelled = parseOriginHeader(`http://${literal}`);
+    if (spelled !== null) allowed.add(spelled);
   }
   return allowed;
 }

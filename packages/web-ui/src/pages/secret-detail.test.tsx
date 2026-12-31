@@ -174,6 +174,52 @@ describe("SecretDetailPage", () => {
     expect(screen.queryByText(/No per-secret grants/)).toBeNull();
   });
 
+  it("shows each grant as a row of its principal, its permissions and its expiry", async () => {
+    render(
+      <SecretDetailPage
+        api={api({
+          getAccessPolicies: vi
+            .fn()
+            .mockResolvedValue([
+              grant({ permissions: ["read", "use"], expires_at: 1_700_000_000_000 }),
+              grant({ id: "pol-2", principal_type: "tool", principal_id: "ci-runner" }),
+            ]),
+        })}
+        handle="k1"
+      />,
+    );
+    const table = (await screen.findByText(/agent-7/)).closest("table");
+    const texts = (selector: string, of: Element | null | undefined): (string | null)[] =>
+      [...(of?.querySelectorAll(selector) ?? [])].map((el) => el.textContent);
+    expect(texts("thead th", table)).toEqual(["principal", "permissions", "expires", ""]);
+    const rows = [...(table?.querySelectorAll("tbody tr") ?? [])];
+    expect(rows.map((row) => texts("td", row))).toEqual([
+      ["agent:agent-7", "readuse", "2023-11-14T22:13:20.000Z", "open in matrix"],
+      ["tool:ci-runner", "read", "-", "open in matrix"],
+    ]);
+    expect(texts(".chip", rows[0])).toEqual(["read", "use"]);
+  });
+
+  it("shows the secret's own times as times", async () => {
+    render(
+      <SecretDetailPage
+        api={api({
+          getSecret: vi
+            .fn()
+            .mockResolvedValue(secret({ createdAt: 1_700_000_000_000, expiresAt: 4e12 })),
+        })}
+        handle="k1"
+      />,
+    );
+    await waitFor(() => expect(screen.getByText("k1")).toBeTruthy());
+    expect(screen.getByText("created_at").closest("tr")?.lastElementChild?.textContent).toBe(
+      "2023-11-14T22:13:20.000Z",
+    );
+    expect(screen.getByText("expires_at").closest("tr")?.lastElementChild?.textContent).toBe(
+      "2096-10-02T07:06:40.000Z",
+    );
+  });
+
   it("shows the error instead of the page when the secret cannot be loaded", async () => {
     render(
       <SecretDetailPage

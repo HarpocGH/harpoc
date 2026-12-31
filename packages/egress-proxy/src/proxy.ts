@@ -101,7 +101,9 @@ export interface EgressProxyOptions {
   /** A tunnel's deadline before its first request, its TLS handshake included, and the number each kept-alive HTTP/1.1 response inside it advertises (`Keep-Alive: timeout=<seconds>`); after a response the tunnel is held `PROXY_TUNNEL_KEEP_ALIVE_MARGIN_MS` longer (`createTunnelHost`); `DEFAULT_HTTP_TIMEOUT_MS` by default. */
   tunnelTimeoutMs?: number;
   /**
-   * Every refusal and failure but six, value-free: a spent budget's 429, a
+   * Every refusal and failure but seven, value-free: a request that ended
+   * `PROXY_CLIENT_DISCONNECTED`, its client's connection closed ahead of its
+   * response's head (one that `close()` ends is reported), a spent budget's 429, a
    * repeated host refusal — a CONNECT's, or that of a request its spec denies —, a
    * peer lookup's fault after the first in `PROXY_PEER_LOOKUP_REPORT_MS`
    * (each still answered 503), a credential refused before its caller is
@@ -722,6 +724,35 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
   }
 
   /**
+   * No code tells apart what closes a client's connection ahead of its response's
+   * head: the client left or half-closed it, node answered what the client sent
+   * with an error of its own (`400`, `408`, `413` or `431`) and closed it, or the
+   * proxy cut an earlier response on it. A response that has closed already
+   * counts, since the engine can resolve a request for longer than its client
+   * waits; one that closes once `close()` began does not, that end being the
+   * proxy's own. Behind the head a close is `watchCut`'s to judge.
+   *
+   * The limit: node tells of the close only while it reads the client's socket,
+   * and it stops once the request's body backs up behind an upstream that takes
+   * no more of it. A client that leaves then is not seen, and the request can
+   * last to the head limit, where it ends as `PROXY_UPSTREAM_FAILED`.
+   */
+  function watchHangUp(res: ServerResponse): { signal: AbortSignal; release(): void } {
+    const hungUp = new AbortController();
+    const end = (): void => {
+      if (!closed) hungUp.abort();
+    };
+    if (res.destroyed) end();
+    else res.once("close", end);
+    return {
+      signal: hungUp.signal,
+      release() {
+        res.off("close", end);
+      },
+    };
+  }
+
+  /**
    * Which party ended a relayed body, read once the relay has failed: the
    * first of the upstream body's `error`, the redactor's `error` and the
    * response's `close` before it finished decides — a fault reaches the other
@@ -762,7 +793,11 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
    * goes upstream and a pass writes no row; a brokered request's refused
    * validation keeps its code for the lease's row, and so does an upstream that
    * cannot meet the `pqKeyExchange` of the lease, or of the pass, answered in the
-   * vault's fixed text, unscanned. A body the upstream cuts after
+   * vault's fixed text, unscanned. A client's connection that closes ahead of
+   * the head (`watchHangUp`) ends the upstream request, or keeps it from being
+   * sent; nothing is answered or reported here, the outcome carries
+   * `PROXY_CLIENT_DISCONNECTED`, and a pass whose row was not written yet writes
+   * it failed with that code. A body the upstream cuts after
    * the head (`watchCut`) is reported once, a 502 `PROXY_UPSTREAM_FAILED`, and
    * its outcome carries that code beside the relayed status; a redactor fault
    * after it, its flush's included, is reported once, `INTERNAL_ERROR` with 500,
@@ -788,6 +823,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
         ? err
         : new VaultError(err.code, redactText(err.message, needles, "utf8").text);
 
+    const hangUp = watchHangUp(res);
     let resolvedAddresses: string[] | undefined;
     let invalid: VaultError | undefined;
     try {
@@ -806,11 +842,13 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
       refuse(res, pass === undefined ? refusal : passRefused(pass, refusal));
       return { outcome: { error: invalid.code } };
     }
-    const unrecorded = pass === undefined ? undefined : passRecorded(pass);
+    const left = hangUp.signal.aborted ? ErrorCode.PROXY_CLIENT_DISCONNECTED : undefined;
+    const unrecorded = pass === undefined ? undefined : passRecorded(pass, left);
     if (unrecorded !== undefined) {
       refuse(res, unrecorded);
       return { outcome: { error: unrecorded.error.code } };
     }
+    if (left !== undefined) return { outcome: { error: left } };
 
     const witness = brokered?.witness ?? new TlsWitness();
     let upstream: Awaited<ReturnType<typeof forwardUpstream>>;
@@ -827,8 +865,12 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
         timeoutMs,
         bodyIdleTimeoutMs,
         dispatchers,
+        signal: hangUp.signal,
       });
     } catch (err) {
+      if (err === hangUp.signal.reason) {
+        return { outcome: { error: ErrorCode.PROXY_CLIENT_DISCONNECTED } };
+      }
       // The connector has judged every handshake and told the witness: an alert can also come
       // over an agreed exchange, so the shape of `err` tells no refusal.
       const refused = witness.refusal() ?? err;
@@ -843,6 +885,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
       return { outcome: { error: ErrorCode.PROXY_UPSTREAM_FAILED } };
     }
 
+    hangUp.release();
     const transform = needles === null ? null : createRedactingTransform(needles);
     try {
       const relayed = relayResponseHeaders(upstream.headers, target, needles);

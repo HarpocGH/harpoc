@@ -9,6 +9,8 @@ const WIDE = "Zq7\u20ac\u00fc\u{1f511}9x";
 const WIDE_EDGES = "\u20ack3y-p\u00e4ssw\u{1f511}";
 const QUOTED = 'k9"Zq7\u20acx';
 const LONG = "long-value-0123456789-abcdefgh";
+const QUERIED = "p@ss w(o)rd!~x";
+const NUMBER_QUERIED = "1e 5";
 const LINED = "line-1-Zq7\nline-2-k3y\nline-3-9x\n";
 const LINED_CR_LF = "line-1-Zq7\r\nline-2-k3y\r\nline-3-9x\r\n";
 const LINED_MIXED = "line-1-Zq7\nline-2-k3y\r\nline-3-9x\n";
@@ -42,6 +44,13 @@ const WALKS = [
     value: LINED,
     form: capForms(LINED).find((form) => form.name === "CR LF") as CapForm,
   },
+  ...capForms(QUERIED)
+    .filter((form) => form.name.includes("query"))
+    .map((form) => ({
+      title: `${form.name} form of value 3`,
+      value: QUERIED,
+      form,
+    })),
 ];
 const LINED_WALKS = [
   { kind: "LF", value: LINED },
@@ -317,6 +326,22 @@ describe("CappedOutput.redacted — a value at the cap", () => {
       });
     },
   );
+
+  it("a nested value that the capture's second application reaches is still redacted where the marker of a query form stops that application", () => {
+    const head = `${joinedDocument(JOINING, NESTED, '"b":1e+5')}${"\n".repeat(8)}`;
+    const values = [JOINING, NESTED, NUMBER_QUERIED];
+    const got = captured(
+      Buffer.from(`${head}${"tail-behind-the-cap,".repeat(4)}`, "utf8"),
+      Buffer.byteLength(head, "utf8"),
+      values,
+    ).redacted(values);
+    const joined = `{"k":"${MARKER}","d":${JSON.stringify(JSON.stringify({ echo: MARKER }))}}`;
+    expectAbsent(got.text, threeLayers(NESTED), "the document two strings are joined into");
+    expect(got).toEqual({
+      text: `{"a":"${oneLayer(joined)}","b":${MARKER}}${"\n".repeat(8)}`,
+      changed: true,
+    });
+  });
 
   it("a value whose form without its final line end a marker completes is redacted across the cap as in an untruncated capture", () => {
     const values = [TRIMMED_COMPLETED, PLAIN_VALUE];

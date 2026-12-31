@@ -39,6 +39,7 @@ const SECRETS = [
   "deadbeef", // hex-shaped: the vault redacts its upper case too
   "h!4", // its base64 and base64url, aCE0, are hex-shaped
   "x", // its base64url, eA, is hex-shaped; its base64, eA==, is not
+  "p@ss w(o)rd!~x", // a query injection sends it as no other form here reads
   ...LINED_SECRETS,
 ];
 
@@ -50,7 +51,15 @@ function encodedShapes(value: string): string[] {
     buf.toString("base64url"),
     buf.toString("hex"),
     encodeURIComponent(value),
+    queryShape(value),
   ];
+}
+
+/** The value as a `query` injection writes it into the URL of its request. */
+function queryShape(value: string): string {
+  const url = new URL("http://127.0.0.1/");
+  url.searchParams.set("k", value);
+  return url.search.slice("?k=".length);
 }
 
 /** What a writer makes of a value's line ends: CR LF for LF, at every one or where no CR stands, and LF for CR LF. */
@@ -241,6 +250,22 @@ describe("product/harness drift", () => {
       }
     }
     expect(spellings).toBeGreaterThan(LINED_SECRETS.length);
+    expect(notRedacted).toEqual([]);
+    expect(blindSpots).toEqual([]);
+  });
+
+  it("both see the form a query injection sends, where an endpoint echoes its request's URL", () => {
+    const notRedacted: string[] = [];
+    const blindSpots: string[] = [];
+    let apart = 0;
+    for (const secret of SECRETS) {
+      const sent = queryShape(secret);
+      if (sent !== encodeURIComponent(secret)) apart++;
+      const body = `GET /r?k=${sent} HTTP/1.1`;
+      if (redactSecretEncodings(body, secret) === body) notRedacted.push(JSON.stringify(secret));
+      if (scan(secret, { body }).length === 0) blindSpots.push(JSON.stringify(secret));
+    }
+    expect(apart).toBeGreaterThan(0);
     expect(notRedacted).toEqual([]);
     expect(blindSpots).toEqual([]);
   });

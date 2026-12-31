@@ -22,7 +22,8 @@ export interface ServerOptions {
   /**
    * Host names clients reach this listener by. Required for a
    * non-loopback bind; additive on loopback, where 127.0.0.1, ::1 and
-   * localhost are always allowed.
+   * localhost are always allowed, and under the name localhost the address
+   * bound for it.
    */
   allowedHosts?: readonly string[];
   /** Optional managers; `createApp` constructs REST-appropriate defaults otherwise. */
@@ -88,7 +89,7 @@ export async function startServer(options: ServerOptions): Promise<ReturnType<ty
   }
   const bind = await loopbackBindAddress(hostname);
   if (!bind.ok) throw bindRefusal(bind, hostname, port);
-  const allowedHostSet = buildAllowedHostSet(hostname, options.allowedHosts ?? []);
+  const allowedHostSet = buildAllowedHostSet(hostname, options.allowedHosts ?? [], bind.address);
 
   const app = createApp(engine, { ...options, allowedHostSet });
 
