@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto";
-import type { Stats } from "node:fs";
 import {
   existsSync,
   lstatSync,
@@ -13,7 +12,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, relative } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { format } from "node:util";
 import type { MockInstance } from "vitest";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -46,7 +46,7 @@ import type { SftpServer, SftpServerOptions } from "./__fixtures__/ssh2-sftp-ser
 import { renderEntryDigest } from "./render-entry-digest.js";
 import { resolveJobWrapper } from "./win32-job-wrapper.js";
 import { API, BOT, bytes, KEY, quiet, RESULT } from "../__fixtures__/render-suite.js";
-import { privateKeyNeedles } from "./__fixtures__/private-key-needles.js";
+import { ownKeyNeedles } from "./__fixtures__/private-key-needles.js";
 
 vi.mock("../crypto/argon2.js", async (importOriginal) =>
   (await import("../__fixtures__/argon2-stub.js")).argon2Stub(importOriginal),
@@ -85,6 +85,8 @@ const FAILED_TEXT = VaultError.renderFailed().message;
 // What a render's run creates in the temporary directory: `writeKnownHosts`, `writeIdentityFile`
 // (`harpoc-ssh-id-`) and, off win32, the ephemeral agent's socket directory.
 const PRODUCT_PREFIXES = ["harpoc-ssh-", "harpoc-agent-"];
+const UNREADABLE_CODES = ["EBUSY", "EACCES", "EPERM"];
+const UNREADABLE_DEADLINE_MS = 5_000;
 
 it("ssh-live tier: required legs fail instead of skipping when ssh or a non-loopback address is unresolvable", () => {
   if ((SSH === null || HOST === null) && tierRequired("ssh-live")) {
@@ -136,61 +138,62 @@ describe.skipIf(SSH === null || HOST === null)(
 
     function needles(): { label: string; value: string }[] {
       return [
-        ...privateKeyNeedles(values[KEY] as string, { wholePem: true }).map((value) => ({
-          label: KEY,
-          value,
-        })),
+        ...ownKeyNeedles(values[KEY] as string).map((value) => ({ label: KEY, value })),
         ...SLOTS.map((handle) => ({ label: handle, value: values[handle] as string })),
       ];
     }
 
     /**
-     * A vanished entry is skipped, on win32 also one whose delete is pending (EPERM). Another
-     * suite's entry may be unreadable (a vault in a write transaction answers EBUSY on win32, a
-     * directory of mode 000 EACCES): `foreign` skips those too; the product's own never.
+     * A vanished entry is skipped. One that another process holds (win32 answers EBUSY for a vault
+     * in a write transaction, EPERM for an entry whose delete is pending) is read again until the
+     * deadline, and what is unreadable then fails the row by its name. Only a denied permission in
+     * a `foreign` entry is skipped: another suite can deny it on purpose (a directory of mode 000).
      */
-    function filesUnder(path: string, foreign = false): { path: string; text: string }[] {
-      const skipped = (err: unknown): boolean => {
-        const code = (err as NodeJS.ErrnoException).code;
-        if (code === "ENOENT" || (process.platform === "win32" && code === "EPERM")) return true;
-        return foreign && (code === "EBUSY" || code === "EACCES" || code === "EPERM");
-      };
-      let stat: Stats;
-      try {
-        stat = lstatSync(path);
-      } catch (err) {
-        if (skipped(err)) return [];
-        throw err;
-      }
-      if (stat.isDirectory()) {
-        let names: string[];
+    async function filesUnder(
+      roots: string[],
+      foreign: (path: string) => boolean = () => false,
+    ): Promise<{ path: string; text: string }[]> {
+      const files: { path: string; text: string }[] = [];
+      const unreadable = (path: string): { path: string; code: string }[] => {
         try {
-          names = readdirSync(path);
+          const stat = lstatSync(path);
+          if (stat.isDirectory()) {
+            return readdirSync(path).flatMap((name) => unreadable(join(path, name)));
+          }
+          if (stat.isFile()) files.push({ path, text: readFileSync(path, "latin1") });
+          return [];
         } catch (err) {
-          if (skipped(err)) return [];
+          const code = (err as NodeJS.ErrnoException).code as string;
+          if (code === "ENOENT") return [];
+          if (UNREADABLE_CODES.includes(code)) return [{ path, code }];
           throw err;
         }
-        return names.flatMap((name) => filesUnder(join(path, name), foreign));
+      };
+      const deadline = performance.now() + UNREADABLE_DEADLINE_MS;
+      let left = roots.flatMap((path) => unreadable(path));
+      while (left.length > 0 && performance.now() < deadline) {
+        await sleep(50);
+        left = left.flatMap(({ path }) => unreadable(path));
       }
-      if (!stat.isFile()) return [];
-      try {
-        return [{ path, text: readFileSync(path, "latin1") }];
-      } catch (err) {
-        if (skipped(err)) return [];
-        throw err;
+      const unsearched = left
+        .filter(({ path, code }) => code === "EBUSY" || !foreign(path))
+        .map(({ path, code }) => `${relative(tmpdir(), path)} (${code})`);
+      if (unsearched.length > 0) {
+        throw new Error(
+          `unreadable for ${String(UNREADABLE_DEADLINE_MS)} ms, so not searched: ${unsearched.join(", ")}`,
+        );
       }
+      return files;
     }
 
-    function newTemporaryFiles(): { path: string; text: string }[] {
+    function newTemporaryFiles(): Promise<{ path: string; text: string }[]> {
       const own = new Set([basename(vaultDir), basename(fxBase)]);
-      return harpocEntries()
-        .filter((name) => !earlier.has(name) && !own.has(name))
-        .flatMap((name) =>
-          filesUnder(
-            join(tmpdir(), name),
-            !PRODUCT_PREFIXES.some((prefix) => name.startsWith(prefix)),
-          ),
-        );
+      return filesUnder(
+        harpocEntries()
+          .filter((name) => !earlier.has(name) && !own.has(name))
+          .map((name) => join(tmpdir(), name)),
+        (path) => !PRODUCT_PREFIXES.some((prefix) => relative(tmpdir(), path).startsWith(prefix)),
+      );
     }
 
     function content(api = values[API] as string): Buffer {
@@ -384,7 +387,7 @@ describe.skipIf(SSH === null || HOST === null)(
 
         const call = quiet(engine.useSecret(KEY, RENDER, CALLER));
         await Promise.race([held.reached, call]);
-        const walked = newTemporaryFiles();
+        const walked = await newTemporaryFiles();
         held.release();
         const result = await call;
 
@@ -394,7 +397,7 @@ describe.skipIf(SSH === null || HOST === null)(
           .flatMap((spy) => spy.mock.calls)
           .map((args) => format(...(args as unknown[])))
           .join("\n");
-        const vaultFiles = filesUnder(vaultDir);
+        const vaultFiles = await filesUnder([vaultDir]);
         for (const { label, value } of needles()) {
           expectAbsent(answer, value, `the answer, for ${label}`);
           expectAbsent(trail, value, `the audit trail, for ${label}`);
@@ -699,9 +702,10 @@ describe.skipIf(SSH === null || HOST === null)(
       async (ctx) => {
         if (!jobWrapped) return ctx.skip("the job wrapper is unavailable and not required here");
         const path = "/srv/missing/app.env";
-        const tree = (): string[] => filesUnder(fxRoot).map((file) => file.path);
+        const tree = async (): Promise<string[]> =>
+          (await filesUnder([fxRoot])).map((file) => file.path);
         writeFileSync(join(appDir(), "app.env.bak"), randomBytes(24));
-        const before = tree();
+        const before = await tree();
         const server = await start();
         await arrange(server, { path });
 
@@ -719,7 +723,7 @@ describe.skipIf(SSH === null || HOST === null)(
             ...SPAWN,
           }),
         );
-        expect(tree()).toStrictEqual(before);
+        expect(await tree()).toStrictEqual(before);
         expect(readdirSync(join(fxRoot, "srv"))).toStrictEqual(["app"]);
       },
       ROW_TIMEOUT_MS,

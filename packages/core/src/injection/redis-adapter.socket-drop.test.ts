@@ -72,6 +72,7 @@ function opts(port: number): DbConnectOptions {
     password: "pw",
     database: "0",
     tls: false,
+    pqKeyExchange: false,
     timeoutMs: 1_000,
     lookup: createPinnedLookup(new Map()),
   };

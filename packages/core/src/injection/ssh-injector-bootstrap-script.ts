@@ -1,6 +1,8 @@
 const STATUS_PREFIX = "harpoc-bootstrap-v1";
 
 const MAIN: readonly string[] = [
+  "set +e;",
+  "unset -f umask echo read command id printf sudo mkdir chmod true;",
   "exec 2>/dev/null;",
   "LC_ALL=C;",
   "PATH=/usr/sbin:/usr/bin:/sbin:/bin;",
@@ -84,6 +86,8 @@ const MAIN: readonly string[] = [
 ];
 
 const ROOT: readonly string[] = [
+  "set +e;",
+  "unset -f umask read rm echo visudo chmod mv;",
   "exec </dev/null >/dev/null 2>&1;",
   "PATH=/usr/sbin:/usr/bin:/sbin:/bin;",
   "export PATH;",

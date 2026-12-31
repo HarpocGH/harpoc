@@ -38,7 +38,7 @@ describe("secret set/rotate/delete — token path", () => {
     mockEngine.listSecrets.mockReturnValue([]);
     mockEngine.createSecret.mockResolvedValue({ handle: "secret://k" });
     mockEngine.rotateSecret.mockResolvedValue(undefined);
-    mockEngine.revokeSecret.mockResolvedValue(undefined);
+    mockEngine.revokeSecret.mockResolvedValue({});
     mockEngine.verifyToken.mockReturnValue(tokenFixture());
     spies = spyCli();
   });

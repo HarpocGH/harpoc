@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_MCP_HTTP_PORT } from "./http.js";
 import {
+  LAUNCH_OPTIONS,
   MAX_LAUNCH_TOKEN_FILE_BYTES,
   parseAllowedHostsOption,
   parseAllowTokenlessOption,
@@ -15,6 +16,7 @@ import {
   parseUrlOption,
   parseVaultDirOption,
   readLaunchTokenFile,
+  refuseUntakenArgument,
 } from "./cli-options.js";
 import type { OptionParse, TokenFileRead } from "./cli-options.js";
 import { expectAbsent } from "@harpoc/test-utils";
@@ -26,10 +28,20 @@ vi.mock("node:fs", async (importOriginal) => {
 
 const URL_CREDENTIAL = "s3cret";
 const MARKER = "zq-foreign-text-marker";
+const MISPLACED_TOKEN = "misplaced.launch.token";
 
-function refusalMessage(read: TokenFileRead): string {
-  if (read.ok) throw new Error("the token file was read, not refused");
-  return read.message;
+function refusalMessage(parsed: TokenFileRead | OptionParse<unknown>): string {
+  if (parsed.ok) throw new Error("the value was taken, not refused");
+  return parsed.message;
+}
+
+/** The one text on an argument `harpoc-mcp` does not take, which names it by its place alone. */
+function untaken(place: number): string {
+  return (
+    `Error: argument ${String(place)} after the program's path is not one harpoc-mcp takes there. ` +
+    "An option is given exactly as it is spelt, so a blank, a quote or an invisible character in the argument counts, and a value does not begin with a dash, nor with a blank or a quote and then a dash (give such a path as ./-name). " +
+    "harpoc-mcp takes --vault-dir <path>, --token-file <path>, --allow-tokenless, --url <base>, --pq-key-exchange, --http and, beside --http only, --host <address>, --port <number> and --allowed-host <name>.\n"
+  );
 }
 
 describe("parseHttpPortOption", () => {
@@ -280,8 +292,8 @@ describe("parseUrlOption", () => {
     expect((parsed as { value: URL }).value.href).toBe(new URL(raw).href);
   });
 
-  it.each([true, "", "  ", "--token-file", "-"])(
-    "refuses a value-less, blank or flag-shaped --url %j",
+  it.each([true, "", "--token-file", "-"])(
+    "refuses a value-less, empty or flag-shaped --url %j",
     (raw) => {
       expect(parseUrlOption(raw)).toEqual({
         ok: false,
@@ -329,6 +341,26 @@ describe("parseUrlOption", () => {
     expect(parsed).toEqual({
       ok: false,
       message: "Error: --url must be a base URL, without a query or fragment.\n",
+    });
+  });
+
+  it.each([
+    ["a value of blanks alone", "  "],
+    ["a blank ahead", " https://vault.example"],
+    ["a line's end behind", "https://vault.example\n"],
+    ["a tab inside the scheme", "ht\ttps://vault.example"],
+    ["a blank in its path, an option behind it", "https://vault.example/ --pq-key-exchange"],
+    ["a no-break space", "https://vault.example/\u00a0x"],
+    ["a byte-order mark ahead", "\ufeffhttps://vault.example"],
+    ["a NUL", "https://vault.example/\0"],
+    ["a C1 control character", "https://vault.example/\u0085"],
+    ["a blank beside credentials", "https://agent:s3cret@vault.example/ x"],
+  ])("refuses a --url with %s, naming the option and nothing of the value", (_label, raw) => {
+    const parsed = parseUrlOption(raw);
+    expectAbsent(refusalMessage(parsed), URL_CREDENTIAL);
+    expect(parsed).toEqual({
+      ok: false,
+      message: "Error: --url must not contain white space or a control character.\n",
     });
   });
 
@@ -380,65 +412,188 @@ describe("parseAllowTokenlessOption", () => {
   });
 });
 
+describe("refuseUntakenArgument", () => {
+  function refused(args: string[]): string | undefined {
+    const { tokens } = parseArgs({ args, options: LAUNCH_OPTIONS, strict: false, tokens: true });
+    return refuseUntakenArgument(tokens);
+  }
+
+  it.each([
+    { args: ["--vault-dir", "/v"] },
+    { args: ["--vault-dir=/v", "--token-file=/t"] },
+    { args: ["--vault-dir", "./-weird"] },
+    { args: ["--vault-dir", "./ '-weird'"] },
+    { args: ["--token-file", " 'a-b'"] },
+    { args: ["--allow-tokenless"] },
+    { args: ["--url", "http://127.0.0.1:3000", "--token-file", "/t"] },
+    { args: ["--url", "https://vault.example", "--token-file", "/t", "--pq-key-exchange"] },
+    { args: ["--http", "--port", "3001"] },
+    { args: ["--port", "3001", "--http"] },
+    { args: ["--http", "--host", "10.0.0.5", "--allowed-host", "a.example", "--allowed-host=b"] },
+  ])("takes $args", ({ args }) => {
+    expect(refused(args)).toBeUndefined();
+  });
+
+  it.each([
+    { label: "a positional", args: ["start"], place: 1 },
+    { label: "a positional behind an option and its value", args: ["--url", "u", "x"], place: 3 },
+    { label: "an empty argument", args: [""], place: 1 },
+    { label: "a dash alone", args: ["-"], place: 1 },
+    { label: "a --", args: ["--"], place: 1 },
+    { label: "a -- behind an option", args: ["--http", "--"], place: 2 },
+    { label: "a -- ahead of an option", args: ["--", "--http"], place: 1 },
+    { label: "the first of two", args: ["--http", "--one", "--two"], place: 2 },
+    { label: "a string option without a value", args: ["--vault-dir"], place: 1 },
+    { label: "--port without a value", args: ["--http", "--port"], place: 2 },
+    { label: "a flag as a value", args: ["--vault-dir", "--http"], place: 2 },
+    { label: "a flag as a value by =", args: ["--vault-dir=--http"], place: 1 },
+    { label: "a dash as a value", args: ["--token-file", "-"], place: 2 },
+    { label: "a dash-led --url", args: ["--url", "--token-file", "/t"], place: 2 },
+    { label: "a dash-led --port", args: ["--http", "--port", "-1"], place: 3 },
+    { label: "a dash-led --allowed-host", args: ["--http", "--allowed-host=-a"], place: 2 },
+    { label: "a typographic dash", args: ["--vault-dir", "\u2013\u2013http"], place: 2 },
+    { label: "a typographic dash by =", args: ["--token-file=\u2014x"], place: 1 },
+    { label: "--http with a value", args: ["--http=true"], place: 1 },
+    { label: "--allow-tokenless with an empty value", args: ["--allow-tokenless="], place: 1 },
+    { label: "--pq-key-exchange with a value", args: ["--pq-key-exchange=false"], place: 1 },
+    { label: "--host without --http", args: ["--host", "h"], place: 1 },
+    { label: "--host by = without --http", args: ["--host=h"], place: 1 },
+    { label: "--port without --http", args: ["--vault-dir", "/v", "--port", "1"], place: 3 },
+    { label: "--port that takes --http as its value", args: ["--port", "--http"], place: 1 },
+  ])("refuses $label by its place, $place", ({ args, place }) => {
+    expect(refused(args)).toBe(untaken(place));
+  });
+
+  it.each(
+    Object.entries(LAUNCH_OPTIONS)
+      .filter(([name, { type }]) => type === "string" && name !== "token")
+      .map(([name]) => name),
+  )("refuses a --%s whose value has a dash behind blanks and quotes, apart and by =", (name) => {
+    for (const value of [
+      " -x",
+      "\t--http",
+      "\ufeff-x",
+      "'-x'",
+      '"--http"',
+      "'\u2013x",
+      " ' \"-x",
+    ]) {
+      expect(refused(["--http", `--${name}`, value])).toBe(untaken(3));
+      expect(refused(["--http", `--${name}=${value}`])).toBe(untaken(2));
+    }
+  });
+
+  it.each([
+    "--valut-dir",
+    "--valut-dir=/v",
+    "--vault_dir",
+    "--Vault-Dir",
+    "-vault-dir",
+    "---vault-dir",
+    "\u2013\u2013vault-dir",
+    "--vault-dir ",
+    "--vault-dir\u200b",
+    "--no-http",
+    "--no-allow-tokenless",
+    "--help",
+    "-h",
+    "--=x",
+    "--__proto__",
+    "--__proto__=x",
+    "--constructor",
+    "--constructor=x",
+  ])("refuses %j, which is no option of it", (typed) => {
+    expect(refused([typed])).toBe(untaken(1));
+    expect(refused(["--http", typed])).toBe(untaken(2));
+  });
+
+  it("names no part of an argument, a token that stands where none is taken among them", () => {
+    for (const args of [
+      [MISPLACED_TOKEN],
+      ["--tokn", MISPLACED_TOKEN],
+      [`--tokn=${MISPLACED_TOKEN}`],
+      [`-${MISPLACED_TOKEN}`],
+      [`--${MISPLACED_TOKEN}`],
+      ["--", MISPLACED_TOKEN],
+      [`--http=${MISPLACED_TOKEN}`],
+      [`--token-file=-${MISPLACED_TOKEN}`],
+      ["--host", MISPLACED_TOKEN],
+    ]) {
+      const message = refused(args);
+      expectAbsent(message, MISPLACED_TOKEN, "the refusal");
+      expect(message).toBe(untaken(1));
+    }
+  });
+
+  it("lists every option but --token, which is refused in words of its own", () => {
+    const list = untaken(1).split("harpoc-mcp takes ").at(-1) as string;
+    const listed = new Set([...list.matchAll(/--([a-z-]+)/g)].map(([, name]) => name));
+    expect(refused(["x"])).toBe(untaken(1));
+    expect([...listed].sort()).toEqual(
+      Object.keys(LAUNCH_OPTIONS)
+        .filter((name) => name !== "token")
+        .sort(),
+    );
+  });
+});
+
 describe("parsePqKeyExchangeOption", () => {
   const url = new URL("https://vault.example");
-  const UNKNOWN =
-    "Error: an option that begins with --pq is not known. The one harpoc-mcp takes is --pq-key-exchange.\n";
-  const UNREAD =
-    "Error: --pq-key-exchange is not read as an option where it stands. Give it ahead of any option typed with one dash, and not as another option's value.\n";
 
-  /** What `main()` hands on of an argument list: the flag's value, the list and node's reading of it. */
+  /** What `main()` makes of an argument list: the refusal of one it does not take, else the flag's judgement. */
   function judged(args: string[], given: URL | undefined): OptionParse<boolean> {
     const { values, tokens } = parseArgs({
       args,
-      options: {
-        url: { type: "string" },
-        host: { type: "string" },
-        port: { type: "string" },
-        "allowed-host": { type: "string", multiple: true },
-        "pq-key-exchange": { type: "boolean" },
-      },
+      options: LAUNCH_OPTIONS,
       strict: false,
       tokens: true,
     });
-    return parsePqKeyExchangeOption(values["pq-key-exchange"], args, tokens, given);
+    const refusal = refuseUntakenArgument(tokens);
+    if (refusal !== undefined) return { ok: false, message: refusal };
+    return parsePqKeyExchangeOption(values["pq-key-exchange"], given);
   }
 
   it("is false when --pq-key-exchange is absent, with --url and without", () => {
     expect(judged([], url)).toEqual({ ok: true, value: false });
     expect(judged([], undefined)).toEqual({ ok: true, value: false });
-    expect(parsePqKeyExchangeOption(false, [], [], url)).toEqual({ ok: true, value: false });
+    expect(parsePqKeyExchangeOption(false, url)).toEqual({ ok: true, value: false });
   });
 
   it.each([
     { args: ["--url", "https://vault.example", "--pq-key-exchange"] },
     { args: ["--pq-key-exchange", "--url", "https://vault.example"] },
     { args: ["--pq-key-exchange", "--pq-key-exchange"] },
-    { args: ["--pq-key-exchange", "-no-color", "--verbose"] },
-    { args: ["-v", "-abc", "--pq-key-exchange"] },
-    { args: ["--host", "h", "--pq-key-exchange", "--", "--pq-keyexchange"] },
-    { args: ["--host", "--", "--pq-key-exchange"] },
+  ])("accepts the bare flag, once or twice, ahead of --url or behind it: $args", ({ args }) => {
+    expect(judged(args, url)).toEqual({ ok: true, value: true });
+  });
+
+  it.each([
+    { args: ["--pq-key-exchange", "-no-color", "--verbose"], place: 2 },
+    { args: ["-v", "-abc", "--pq-key-exchange"], place: 1 },
+    { args: ["--host", "h", "--pq-key-exchange", "--", "--pq-keyexchange"], place: 1 },
+    { args: ["--host", "--", "--pq-key-exchange"], place: 1 },
   ])(
-    "accepts the bare flag, once or twice, in any place where node reads it: $args",
-    ({ args }) => {
-      expect(judged(args, url)).toEqual({ ok: true, value: true });
+    "refuses an argument the program does not take beside the flag, which node reads: $args",
+    ({ args, place }) => {
+      expect(judged(args, url)).toEqual({ ok: false, message: untaken(place) });
     },
   );
 
   it.each([
-    { args: ["-no-color", "--pq-key-exchange"] },
-    { args: ["-allowed-host", "x", "--pq-key-exchange"] },
-    { args: ["-no-color", "--pq-key-exchange", "--", "x"] },
-    { args: ["-no-color", "--pq-key-exchange=x"] },
-    { args: ["--host", "--pq-key-exchange"] },
-    { args: ["--port", "--pq-key-exchange"] },
-    { args: ["--allowed-host", "--pq-key-exchange"] },
-    { args: ["--pq-key-exchange", "--host", "--pq-key-exchange"] },
+    { args: ["-no-color", "--pq-key-exchange"], place: 1 },
+    { args: ["-allowed-host", "x", "--pq-key-exchange"], place: 1 },
+    { args: ["-no-color", "--pq-key-exchange", "--", "x"], place: 1 },
+    { args: ["-no-color", "--pq-key-exchange=x"], place: 1 },
+    { args: ["--host", "--pq-key-exchange"], place: 1 },
+    { args: ["--port", "--pq-key-exchange"], place: 1 },
+    { args: ["--allowed-host", "--pq-key-exchange"], place: 2 },
+    { args: ["--token-file", "--pq-key-exchange"], place: 2 },
+    { args: ["--pq-key-exchange", "--host", "--pq-key-exchange"], place: 2 },
   ])(
     "refuses the flag, spelt as it is, where node does not read it as an option, with --url and without: $args",
-    ({ args }) => {
+    ({ args, place }) => {
       for (const given of [url, undefined]) {
-        expect(judged(args, given)).toEqual({ ok: false, message: UNREAD });
+        expect(judged(args, given)).toEqual({ ok: false, message: untaken(place) });
       }
     },
   );
@@ -468,15 +623,16 @@ describe("parsePqKeyExchangeOption", () => {
   ])(
     "refuses %s, an option it does not know that begins with --pq, alone, beside the flag, ahead of other options, as another's value and behind one that ends node's options",
     (typed) => {
-      for (const args of [
-        [typed],
-        ["--pq-key-exchange", typed],
-        [typed, "--url", "https://vault.example"],
-        ["--host", typed],
-        ["-no-color", typed],
-        ["--host", "--", typed],
+      for (const { args, place } of [
+        { args: [typed], place: 1 },
+        { args: ["--pq-key-exchange", typed], place: 2 },
+        { args: [typed, "--url", "https://vault.example"], place: 1 },
+        { args: ["--token-file", typed], place: 2 },
+        { args: ["--http", "--host", typed], place: 3 },
+        { args: ["-no-color", typed], place: 1 },
+        { args: ["--host", "--", typed], place: 1 },
       ]) {
-        expect(judged(args, url)).toEqual({ ok: false, message: UNKNOWN });
+        expect(judged(args, url)).toEqual({ ok: false, message: untaken(place) });
       }
     },
   );
@@ -498,20 +654,25 @@ describe("parsePqKeyExchangeOption", () => {
     ["blanks inside quotes", "' --pq-key-exchange '"],
     ["a blank ahead and a value", " --pq-key-exchange=x"],
     ["quotes and a value", '"--pq-key-exchange=x"'],
+    ["two pairs of quotes", "''--pq-key-exchange''"],
+    ["one quote ahead", "'--pq-key-exchange"],
+    ["a word joiner behind", "--pq-key-exchange\u2060"],
   ])(
-    "refuses the flag with %s, which node does not read as the option, with --url and without",
+    "refuses the flag with %s, which node does not read as the option, by itself and as the value of another, with --url and without",
     (_label, typed) => {
-      for (const args of [
-        [typed],
-        ["--pq-key-exchange", typed],
-        [typed, "--url", "https://vault.example"],
-        ["--url", "https://vault.example", typed],
-        ["--host", typed],
-        ["-no-color", typed],
-        ["--host", "--", typed],
+      for (const { args, place } of [
+        { args: [typed], place: 1 },
+        { args: ["--pq-key-exchange", typed], place: 2 },
+        { args: [typed, "--url", "https://vault.example"], place: 1 },
+        { args: ["--url", "https://vault.example", typed], place: 3 },
+        { args: ["--token-file", typed], place: 2 },
+        { args: ["--vault-dir", typed], place: 2 },
+        { args: ["--http", "--host", typed], place: 3 },
+        { args: ["-no-color", typed], place: 1 },
+        { args: ["--host", "--", typed], place: 1 },
       ]) {
         for (const given of [url, undefined]) {
-          expect(judged(args, given)).toEqual({ ok: false, message: UNREAD });
+          expect(judged(args, given)).toEqual({ ok: false, message: untaken(place) });
         }
       }
     },
@@ -526,47 +687,68 @@ describe("parsePqKeyExchangeOption", () => {
     ' "\u2013pq-key-exchange"',
     "\ufeff\u2014pq-key-exchange ",
   ])(
-    "refuses %j, an option it does not know that begins with --pq once its blanks and quotes are set aside",
+    "refuses %j, an option it does not know that begins with --pq once its blanks and quotes are set aside, by itself and as the value of another",
     (typed) => {
-      for (const args of [[typed], ["--pq-key-exchange", typed], ["--host", typed]]) {
+      for (const { args, place } of [
+        { args: [typed], place: 1 },
+        { args: ["--pq-key-exchange", typed], place: 2 },
+        { args: ["--token-file", typed], place: 2 },
+        { args: ["--vault-dir", typed], place: 2 },
+        { args: ["--http", "--host", typed], place: 3 },
+      ]) {
         for (const given of [url, undefined]) {
-          expect(judged(args, given)).toEqual({ ok: false, message: UNKNOWN });
+          expect(judged(args, given)).toEqual({ ok: false, message: untaken(place) });
         }
       }
     },
   );
 
-  it("does not see the flag, blanks and quotes around it or not, in the middle of another argument or behind --", () => {
-    for (const args of [
-      ["x --pq-key-exchange"],
-      [" --host=--pq-key-exchange "],
-      ["'--host' --pq-key-exchange"],
-      ["--host='--pq-key-exchange'"],
-      ["' pq-key-exchange'"],
-      ["--", " --pq-key-exchange"],
-      ["--", "\ufeff--pq-key-exchange"],
-      ["--", '"--pq-key-exchange"'],
-    ]) {
-      expect(judged(args, url)).toEqual({ ok: true, value: false });
-    }
-  });
+  it.each([
+    ["typographic quotes", "\u201c--pq-key-exchange\u201d"],
+    ["a zero-width space ahead", "\u200b--pq-key-exchange"],
+  ])(
+    "refuses the flag with %s by itself; as the value of another option it stays that value",
+    (_label, typed) => {
+      expect(judged([typed], url)).toEqual({ ok: false, message: untaken(1) });
+      for (const option of ["--token-file", "--vault-dir"]) {
+        expect(judged([option, typed], url)).toEqual({ ok: true, value: false });
+      }
+    },
+  );
 
-  it("ignores any other option it does not know, as before, --no-pq-key-exchange among them", () => {
-    const others = ["--no-pq-key-exchange", "--key-exchange", "-p", "-v", "--verbose=pq"];
-    expect(judged(others, url)).toEqual({ ok: true, value: false });
-  });
+  it.each([
+    { args: ["x --pq-key-exchange"] },
+    { args: [" --host=--pq-key-exchange "] },
+    { args: ["'--host' --pq-key-exchange"] },
+    { args: ["--host='--pq-key-exchange'"] },
+    { args: ["' pq-key-exchange'"] },
+    { args: ["--", " --pq-key-exchange"] },
+    { args: ["--", "\ufeff--pq-key-exchange"] },
+    { args: ["--", '"--pq-key-exchange"'] },
+  ])(
+    "refuses the flag, blanks and quotes around it or not, in the middle of another argument or behind --: $args",
+    ({ args }) => {
+      expect(judged(args, url)).toEqual({ ok: false, message: untaken(1) });
+    },
+  );
 
-  it("does not see the flag without dashes, inside another argument or behind --", () => {
-    for (const args of [
-      ["pq-key-exchange"],
-      ["--host", "pq-key-exchange"],
-      ["--host=--pq-key-exchange"],
-      ["--", "--pq-keyexchange"],
-      ["--", "--pq-key-exchange"],
-      ["-no-color", "--", "--pq-key-exchange"],
-    ]) {
-      expect(judged(args, url)).toEqual({ ok: true, value: false });
-    }
+  it.each(["--no-pq-key-exchange", "--key-exchange", "-p", "-v", "--verbose=pq"])(
+    "refuses %s, an option it does not know, by its place",
+    (typed) => {
+      expect(judged([typed], url)).toEqual({ ok: false, message: untaken(1) });
+      expect(judged(["--pq-key-exchange", typed], url)).toEqual({ ok: false, message: untaken(2) });
+    },
+  );
+
+  it.each([
+    { args: ["pq-key-exchange"] },
+    { args: ["--host", "pq-key-exchange"] },
+    { args: ["--host=--pq-key-exchange"] },
+    { args: ["--", "--pq-keyexchange"] },
+    { args: ["--", "--pq-key-exchange"] },
+    { args: ["-no-color", "--", "--pq-key-exchange"] },
+  ])("refuses the flag without dashes, inside another argument or behind --: $args", ({ args }) => {
+    expect(judged(args, url)).toEqual({ ok: false, message: untaken(1) });
   });
 
   it("refuses the bare flag without --url, where nothing would take the requirement", () => {
@@ -589,7 +771,7 @@ describe("parsePqKeyExchangeOption", () => {
     "refuses a valued --pq-key-exchange %j, with --url and without",
     (value) => {
       for (const given of [url, new URL("http://127.0.0.1:3000"), undefined]) {
-        expect(judged([`--pq-key-exchange=${value}`], given)).toEqual({
+        expect(parsePqKeyExchangeOption(value, given)).toEqual({
           ok: false,
           message: "Error: --pq-key-exchange takes no value.\n",
         });

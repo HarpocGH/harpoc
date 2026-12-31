@@ -13,11 +13,11 @@ import type {
 import { ErrorCode } from "@harpoc/shared";
 import type { AuditAttribution } from "../audit/attribution.js";
 import type { AuditLogger, AuditLogOptions } from "../audit/audit-logger.js";
+import { httpInjector } from "./__fixtures__/key-exchange.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { DatabaseInjector } from "./database-injector.js";
 import type { DbEngineAdapter } from "./db-adapters.js";
 import { GitInjector } from "./git-injector.js";
-import { HttpInjector } from "./http-injector.js";
 import { McpConnectionRegistry } from "./mcp-registry.js";
 import { McpInjector } from "./mcp-injector.js";
 import { ProcessInjector } from "./process-injector.js";
@@ -314,7 +314,7 @@ describe("HttpInjector attribution", () => {
     const port = (server.address() as AddressInfo).port;
     try {
       const { log, logger } = captureLogger();
-      const injector = new HttpInjector(logger);
+      const injector = httpInjector(logger);
       const result = await injector.executeWithSecret(
         { method: "GET", url: `http://127.0.0.1:${port}/` },
         SECRET,
@@ -337,7 +337,7 @@ describe("HttpInjector attribution", () => {
   // writes, like the other five injectors — success and both failure paths.
   it("stamps context on the VaultError failure row", async () => {
     const { log, logger } = captureLogger();
-    const injector = new HttpInjector(logger);
+    const injector = httpInjector(logger);
     await expect(
       injector.executeWithSecret(
         { method: "GET", url: "https://10.0.0.1/" },
@@ -362,7 +362,7 @@ describe("HttpInjector attribution", () => {
     const port = (server.address() as AddressInfo).port;
     try {
       const { log, logger } = captureLogger();
-      const injector = new HttpInjector(logger);
+      const injector = httpInjector(logger);
       const result = await injector.executeWithSecret(
         { method: "GET", url: `http://127.0.0.1:${port}/` },
         SECRET,

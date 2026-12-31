@@ -10,7 +10,7 @@
     "directory": "packages/web-ui"
   },
   "engines": {
-    "node": "^24.19.0 || >=26.15.1"
+    "node": "^24.21.0 || >=26.15.1"
   },
   "private": true,
   "type": "module",
@@ -24,7 +24,6 @@
   },
   "devDependencies": {
     "@harpoc/test-utils": "workspace:*",
-    "@preact/preset-vite": "^2.10.1",
     "@testing-library/preact": "^3.2.4",
     "@types/node": "^26.6.4",
     "jsdom": "^31.0.1",

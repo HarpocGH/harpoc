@@ -256,7 +256,20 @@ describe("secret routes", () => {
         headers: AUTH,
       });
       expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ data: { revoked: true } });
       expect(engine.revokeSecret).toHaveBeenCalledWith("secret://test-key", EXPECTED_CALLER);
+    });
+
+    it("says classical_revoked: true where the engine answers that the classical CA went with the secret", async () => {
+      engine.revokeSecret.mockResolvedValue({ classicalRevoked: true });
+
+      const res = await app.request("/api/v1/secrets/harpoc-ca?confirm=true", {
+        method: "DELETE",
+        headers: AUTH,
+      });
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ data: { revoked: true, classical_revoked: true } });
     });
 
     it("rejects without confirm=true", async () => {

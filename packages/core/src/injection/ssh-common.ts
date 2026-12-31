@@ -122,22 +122,33 @@ function quoteSshOptionValue(value: string): string {
   return `"${process.platform === "win32" ? value.replaceAll("\\", "/") : value}"`;
 }
 
-/** The one key exchange the policy's `pq_key_exchange` counts over ssh. */
-export const SSH_PQ_KEX = "mlkem768x25519-sha256";
+/**
+ * The key exchanges the policy's `pq_key_exchange` counts over ssh, in the vault's order of
+ * preference: the hybrids with ML-KEM, as `PQ_TLS_GROUPS` counts their pairs over TLS.
+ */
+export const SSH_PQ_KEX = [
+  "mlkem768x25519-sha256",
+  "mlkem768nistp256-sha256",
+  "mlkem1024nistp384-sha384",
+] as const;
+
+export type SshPqKex = (typeof SSH_PQ_KEX)[number];
 
 /**
- * No configuration file, under `pqKeyExchange` the post-quantum key exchange alone, and strict
- * host-key checking against the vault's pin and its empty global file alone.
+ * No configuration file, under a requirement the key exchanges of `pqKex` alone (`null`: none is
+ * required), and strict host-key checking against the vault's pin and its empty global file alone.
+ * An ssh refuses the whole option for one name it does not know, so `pqKex` is what the client
+ * that runs lists; it refuses an option without a value too, so an empty `pqKex` serves nothing.
  */
 function sshHostKeyArgs(
   knownHosts: Pick<KnownHostsFiles, "file" | "globalFile">,
-  pqKeyExchange: boolean,
+  pqKex: readonly SshPqKex[] | null,
 ): string[] {
   return [
     "-F",
     "none",
     // ssh takes an option's first value, so this one stands ahead of every other.
-    ...(pqKeyExchange ? ["-o", `KexAlgorithms=${SSH_PQ_KEX}`] : []),
+    ...(pqKex === null ? [] : ["-o", `KexAlgorithms=${pqKex.join(",")}`]),
     "-o",
     "StrictHostKeyChecking=yes",
     "-o",
@@ -164,10 +175,10 @@ export function sshHardeningArgs(
   knownHosts: Pick<KnownHostsFiles, "file" | "globalFile">,
   identityFile: string,
   connectTimeoutSec: number,
-  pqKeyExchange: boolean,
+  pqKex: readonly SshPqKex[] | null,
 ): string[] {
   return [
-    ...sshHostKeyArgs(knownHosts, pqKeyExchange),
+    ...sshHostKeyArgs(knownHosts, pqKex),
     "-o",
     "IdentitiesOnly=yes",
     "-i",
@@ -191,10 +202,10 @@ export function sshHardeningArgs(
 export function sshPasswordLoginArgs(
   knownHosts: Pick<KnownHostsFiles, "file" | "globalFile">,
   connectTimeoutSec: number,
-  pqKeyExchange: boolean,
+  pqKex: readonly SshPqKex[] | null,
 ): string[] {
   return [
-    ...sshHostKeyArgs(knownHosts, pqKeyExchange),
+    ...sshHostKeyArgs(knownHosts, pqKex),
     "-o",
     "PreferredAuthentications=password",
     "-o",
@@ -250,10 +261,10 @@ export function sshSftpSubsystemArgs(
   knownHosts: Pick<KnownHostsFiles, "file" | "globalFile">,
   identityFile: string,
   connectTimeoutSec: number,
-  pqKeyExchange: boolean,
+  pqKex: readonly SshPqKex[] | null,
 ): string[] {
   return [
-    ...sshHardeningArgs(knownHosts, identityFile, connectTimeoutSec, pqKeyExchange),
+    ...sshHardeningArgs(knownHosts, identityFile, connectTimeoutSec, pqKex),
     "-T",
     "-o",
     "LogLevel=ERROR",
@@ -329,16 +340,17 @@ export function isHostKeyFailure(text: string): boolean {
 
 const KEX_NOT_AGREED =
   /^Unable to negotiate with \S+ port \d+: no matching key exchange method found\. Their offer: /m;
+const COUNTED_KEX = `(?:${SSH_PQ_KEX.join("|")})`;
 const KEX_NAME_UNKNOWN = new RegExp(
-  `^command-line line \\d+: Bad SSH2 KexAlgorithms '${SSH_PQ_KEX}'\\.`,
+  `^command-line line \\d+: Bad SSH2 KexAlgorithms '${COUNTED_KEX}(?:,${COUNTED_KEX})*'\\.`,
   "m",
 );
 
 /**
  * What ssh's own line on a standard error at its default log level says of the key exchange the
- * vault asked for: the server agreed to none (`refused`), or the client does not know the name
- * (`ssh-client`). A program on the far side can write either line, so the caller asks it only of a
- * failed run whose agent no client has asked.
+ * vault asked for: the server agreed to none (`refused`), or the client does not know a name of the
+ * option, whose whole value the line repeats (`ssh-client`). A program on the far side can write
+ * either line, so the caller asks it only of a failed run whose agent no client has asked.
  */
 export function kexRefusalOf(stderr: string): "refused" | "ssh-client" | undefined {
   if (KEX_NOT_AGREED.test(stderr)) return "refused";

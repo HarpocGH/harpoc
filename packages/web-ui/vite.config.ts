@@ -1,13 +1,12 @@
-import preact from "@preact/preset-vite";
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   base: "/ui/",
-  plugins: [preact()],
+  oxc: { jsx: { runtime: "automatic", importSource: "preact" } },
   build: { outDir: "dist", emptyOutDir: true },
   tsconfig: "tsconfig.typecheck.json",
   // The vitest metadata lives here, not in a sibling vitest.config.ts: a
-  // separate config file would override this one and drop the preact plugin.
+  // separate config file would override this one and drop the JSX setting.
   test: {
     name: "web-ui",
     environment: "jsdom",

@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { ErrorCode, VaultError } from "@harpoc/shared";
+import { ErrorCode, MAX_PEM_TEXT_BYTES, VaultError } from "@harpoc/shared";
 import { analyzeKeyMaterial } from "@harpoc/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -39,6 +39,8 @@ const NOT_LOADED_WAY_ROUND =
   "The OpenSSH private key is not stored: the vault cannot load it (malformed or truncated, or of a kind the vault does not take), so no SSH use of it would work. --no-decrypt stores it as it is.";
 const NOT_LOADED_AT_PROMPT =
   "The OpenSSH private key is not stored: the vault cannot load it (malformed or truncated, or of a kind the vault does not take), so no SSH use of it would work. The prompt reads one line: give the key's file with --from-file.";
+const OVER_THE_CAP =
+  "The OpenSSH private key is not stored: its text is over 262144 bytes (white space and other blocks counted), the most the vault loads, so no SSH use of it would work.";
 
 let tempDir: string;
 
@@ -260,7 +262,7 @@ describe("resolveSecretValue — decrypt at import", () => {
     // error, so getting ENCRYPTED_KEY_UNSUPPORTED proves no prompt happened.
     const p = resolveSecretValue({ fromFile: path, input: endedInput(), output: sink() });
     await expect(p).rejects.toMatchObject({ code: ErrorCode.ENCRYPTED_KEY_UNSUPPORTED });
-    await expect(p).rejects.toThrow(/ssh-keygen -p -f <keyfile> -m PKCS8/);
+    await expect(p).rejects.toThrow(/ssh-keygen -p -m PKCS8 -f <copy>.+ssh-keygen -p -f <copy>/);
   });
 
   it("stores the encrypted blob verbatim under --no-decrypt", async () => {
@@ -501,6 +503,94 @@ describe("resolveSecretValue — an unencrypted OpenSSH key the use-time loader 
     const err = await expectVaultError(() => pending, ErrorCode.INVALID_INPUT);
 
     expect(err.message).toBe(NOT_LOADED);
+  });
+});
+
+describe("resolveSecretValue — an OpenSSH key whose text is over the loader's cap", () => {
+  const spacedTo = (text: string, bytes: number): Buffer => Buffer.from(text.padEnd(bytes, " "));
+
+  const importOf = (content: Buffer): Promise<Buffer> =>
+    resolveSecretValue({
+      fromFile: writeTemp("id_key", content),
+      hasImportFlags: true,
+      input: endedInput(),
+      output: sink(),
+    });
+
+  const over: { what: string; behind: (key: string) => Buffer }[] = [
+    {
+      what: "blanks behind it, a byte over the cap",
+      behind: (key) => spacedTo(key, MAX_PEM_TEXT_BYTES + 1),
+    },
+    {
+      what: "100 000 bytes behind it, none UTF-8",
+      // Each is three bytes of the text that the loader is handed, and one of the file.
+      behind: (key) => Buffer.concat([Buffer.from(key), Buffer.alloc(100_000, 0xff)]),
+    },
+  ];
+
+  it.each(over)(
+    "refuses a sound key with $what in words that name the limit and no way round, the value wiped",
+    async ({ behind }) => {
+      const key = opensshEd25519Key();
+      const content = behind(key);
+      vi.mocked(readFileSync).mockClear();
+
+      const err = await expectVaultError(() => importOf(content), ErrorCode.INVALID_INPUT);
+
+      expectAbsent(err.message, key.split("\n").at(1) as string, "the message");
+      expect(err.message).toBe(OVER_THE_CAP);
+      expect(err.details).toBeUndefined();
+      expect(err.cause).toBeUndefined();
+      const read = vi.mocked(readFileSync).mock.results.map((result) => result.value as Buffer);
+      expect(read.map((bytes) => [bytes.length, allZero(bytes)])).toEqual([[content.length, true]]);
+    },
+  );
+
+  it("a prompted line over the cap that begins with the armor is refused in the same words, no flag among them", async () => {
+    const input = new PassThrough();
+    const pending = resolveSecretValue({ hasImportFlags: true, input, output: sink() });
+    input.write(`-----BEGIN OPENSSH PRIVATE KEY-----${"A".repeat(MAX_PEM_TEXT_BYTES)}\n`);
+
+    const err = await expectVaultError(() => pending, ErrorCode.INVALID_INPUT);
+
+    expect(err.message).toBe(OVER_THE_CAP);
+  });
+
+  it("a malformed key at the cap keeps the words for a key that does not load and the way round", async () => {
+    const content = spacedTo(opensshArmor(OPENSSH_MAGIC), MAX_PEM_TEXT_BYTES);
+
+    const err = await expectVaultError(() => importOf(content), ErrorCode.INVALID_INPUT);
+
+    expect(err.message).toBe(NOT_LOADED_WAY_ROUND);
+  });
+
+  const stored: { what: string; content: () => Buffer }[] = [
+    {
+      what: "a sound key at the cap",
+      content: () => spacedTo(opensshEd25519Key(), MAX_PEM_TEXT_BYTES),
+    },
+    {
+      what: "a PEM key a byte over it",
+      content: () =>
+        spacedTo(
+          generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }),
+          MAX_PEM_TEXT_BYTES + 1,
+        ),
+    },
+    {
+      what: "a text a byte over it, the armor inside",
+      content: () =>
+        spacedTo(`deploy notes\n${opensshArmor(OPENSSH_MAGIC)}`, MAX_PEM_TEXT_BYTES + 1),
+    },
+  ];
+
+  it.each(stored)("stores $what byte for byte, as before", async ({ content }) => {
+    const bytes = content();
+
+    const value = await importOf(bytes);
+
+    expect(value.equals(bytes)).toBe(true);
   });
 });
 

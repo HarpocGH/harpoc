@@ -24,7 +24,7 @@ import {
   sshTargetRefusal,
   writeKnownHosts,
 } from "./ssh-common.js";
-import type { KnownHostsFiles } from "./ssh-common.js";
+import type { KnownHostsFiles, SshPqKex } from "./ssh-common.js";
 import type { SshPublicKey } from "./ssh-common-keys.js";
 import {
   BOOTSTRAP_REMOTE_COMMAND,
@@ -84,6 +84,8 @@ export interface BootstrapCall {
   sudoers: boolean;
   password: Buffer;
   policy: InjectionPolicy;
+  /** The counted key exchanges the client lists, empty where the judgement read none. */
+  pqKex: readonly SshPqKex[];
   budgetMs: number;
 }
 
@@ -324,7 +326,7 @@ export async function runBootstrap(
       ...sshPasswordLoginArgs(
         knownHosts,
         SSH_BOOTSTRAP_CONNECT_TIMEOUT_SEC,
-        call.policy.pq_key_exchange,
+        call.policy.pq_key_exchange ? call.pqKex : null,
       ),
       "-p",
       String(call.port),

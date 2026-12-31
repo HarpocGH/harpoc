@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { VaultError } from "@harpoc/shared";
 import type { SshClientUse } from "@harpoc/shared";
 import { COMPOSITE_KEY_TYPE } from "./ssh-agent/composite-key.js";
+import type { SshPqKex } from "./ssh-common.js";
 import { baseSshEnv, SSH_PQ_KEX } from "./ssh-common.js";
 
 export interface SshVersion {
@@ -108,31 +109,51 @@ export async function refuseUnsupportedSshClient(
 }
 
 /**
- * Refuse, `PQ_KEY_EXCHANGE_REQUIRED` for the client, an ssh client whose own list does not hold
- * `SSH_PQ_KEX` or cannot be read.
+ * The names of `SSH_PQ_KEX` that the ssh client's own list holds, in that order. Refused,
+ * `PQ_KEY_EXCHANGE_REQUIRED` for the client, is one whose list holds none or cannot be read.
  */
 export async function refuseClientWithoutPqKex(
   sshPath: string,
   envAllowlist: readonly string[],
-): Promise<void> {
-  const names = await readSshList(sshPath, "kex", baseSshEnv(envAllowlist));
-  if (names?.has(SSH_PQ_KEX) !== true) throw VaultError.pqKeyExchangeRequired("ssh-client");
+): Promise<readonly SshPqKex[]> {
+  const listed = await readSshList(sshPath, "kex", baseSshEnv(envAllowlist));
+  const counted = SSH_PQ_KEX.filter((name) => listed?.has(name) === true);
+  if (counted.length === 0) throw VaultError.pqKeyExchangeRequired("ssh-client");
+  return counted;
+}
+
+/** What an ssh client's own `ssh -Q key` says of the hybrid type; `unread` for a list that cannot be read or is empty. */
+export type HybridListing = "listed" | "lacking" | "unread";
+
+/** The reading of the client at `sshPath`, `unread` for `null`, no client. */
+export async function readHybridListing(
+  sshPath: string | null,
+  envAllowlist: readonly string[],
+): Promise<HybridListing> {
+  if (sshPath === null) return "unread";
+  const types = await readSshList(sshPath, "key", baseSshEnv(envAllowlist));
+  if (!types?.size) return "unread";
+  return types.has(COMPOSITE_KEY_TYPE) ? "listed" : "lacking";
 }
 
 /**
- * Refuse, `SSH_CLIENT_UNSUPPORTED`, for a hybrid key an ssh client whose own list does not hold its
- * type and, in words of its own, one whose list cannot be read or is empty, `null` for no client
- * included; nothing is asked for a key of another type.
+ * Refuse, `SSH_CLIENT_UNSUPPORTED`, an ssh client whose own list does not hold the hybrid type,
+ * where the use's own key (`keyType`, `null` for one not read yet) is of it or where the pins the
+ * use can meet are hybrid keys alone (`hybridPins`): such a client passes over them, and the use
+ * would end as at a wrong host. A list that cannot be read is refused, in words of its own, for a
+ * hybrid key alone: it says nothing against the pins, which ssh judges. For any other key and other
+ * pins nothing is asked, nor is a client whose reading the caller has, `listing`.
  */
 export async function refuseClientWithoutKeyType(
   sshPath: string | null,
   envAllowlist: readonly string[],
-  keyType: string,
+  keyType: string | null,
+  hybridPins: boolean,
+  listing?: HybridListing,
 ): Promise<void> {
-  if (keyType !== COMPOSITE_KEY_TYPE) return;
-  const types =
-    sshPath === null ? null : await readSshList(sshPath, "key", baseSshEnv(envAllowlist));
-  if (types?.has(keyType) !== true) {
-    throw VaultError.sshClientLacksKeyType(types?.size ? "read" : "unread");
-  }
+  const hybridKey = keyType === COMPOSITE_KEY_TYPE;
+  if (!hybridKey && !hybridPins) return;
+  const read = listing ?? (await readHybridListing(sshPath, envAllowlist));
+  if (read === "lacking") throw VaultError.sshClientLacksKeyType("read");
+  if (read === "unread" && hybridKey) throw VaultError.sshClientLacksKeyType("unread");
 }

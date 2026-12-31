@@ -33,6 +33,72 @@ export function parseHttpPortOption(raw: string | undefined): PortParse {
   return { ok: true, port };
 }
 
+/** Every option of `harpoc-mcp`. `token` is declared only to be refused, in words of its own. */
+export const LAUNCH_OPTIONS = {
+  token: { type: "string" },
+  "token-file": { type: "string" },
+  "allow-tokenless": { type: "boolean" },
+  "vault-dir": { type: "string" },
+  url: { type: "string" },
+  "pq-key-exchange": { type: "boolean" },
+  http: { type: "boolean" },
+  port: { type: "string" },
+  host: { type: "string" },
+  "allowed-host": { type: "string", multiple: true },
+} as const;
+
+/** `--allowed-host` is refused without `--http` too, by name. */
+const TAKEN_BESIDE_HTTP: ReadonlySet<string> = new Set(["host", "port"]);
+/**
+ * A flag taken as a value. Any kind of dash, since a text copied from a page can hold a typographic
+ * one, and behind blanks and quotes too, since a client hands on its list of arguments through no
+ * shell, which would take them off; a byte-order mark is white space.
+ */
+const BEGINS_WITH_DASH = /^[\s"']*\p{Dash}/u;
+
+/** A token of `parseArgs`. */
+interface ArgumentToken {
+  kind: string;
+  index: number;
+  name?: string;
+  value?: string | undefined;
+  inlineValue?: boolean | undefined;
+}
+
+/** The index of the argument of this token that the program does not take, if there is one. */
+function untakenIndex(token: ArgumentToken, http: boolean): number | undefined {
+  const { kind, index, name, value, inlineValue } = token;
+  if (kind !== "option" || name === undefined) return index;
+  if (!Object.hasOwn(LAUNCH_OPTIONS, name)) return index;
+  if (TAKEN_BESIDE_HTTP.has(name) && !http) return index;
+  if (LAUNCH_OPTIONS[name as keyof typeof LAUNCH_OPTIONS].type === "boolean") {
+    return value === undefined ? undefined : index;
+  }
+  if (value === undefined) return index;
+  if (!BEGINS_WITH_DASH.test(value)) return undefined;
+  return inlineValue === true ? index : index + 1;
+}
+
+/**
+ * The refusal of the first argument that `harpoc-mcp` does not take, or `undefined`: one passed
+ * over in silence opens the default vault for a misspelt `--vault-dir` and loses a requirement.
+ * Judged on the tokens of `strict: false`, since the error of node's strict form quotes the
+ * argument, which can be a token: the text names it by its place alone.
+ */
+export function refuseUntakenArgument(tokens: readonly ArgumentToken[]): string | undefined {
+  const http = tokens.some(({ kind, name }) => kind === "option" && name === "http");
+  for (const token of tokens) {
+    const index = untakenIndex(token, http);
+    if (index === undefined) continue;
+    return (
+      `Error: argument ${String(index + 1)} after the program's path is not one harpoc-mcp takes there. ` +
+      "An option is given exactly as it is spelt, so a blank, a quote or an invisible character in the argument counts, and a value does not begin with a dash, nor with a blank or a quote and then a dash (give such a path as ./-name). " +
+      "harpoc-mcp takes --vault-dir <path>, --token-file <path>, --allow-tokenless, --url <base>, --pq-key-exchange, --http and, beside --http only, --host <address>, --port <number> and --allowed-host <name>.\n"
+    );
+  }
+  return undefined;
+}
+
 export const MAX_LAUNCH_TOKEN_FILE_BYTES = 16 * 1024;
 
 export type TokenFileRead = { ok: true; token: string } | { ok: false; message: string };
@@ -130,6 +196,7 @@ export function parseVaultDirOption(raw: unknown): OptionParse<string | undefine
 }
 
 const URL_REFUSALS: Readonly<Record<RestBaseUrlRefusal, string>> = {
+  white_space: "Error: --url must not contain white space or a control character.\n",
   flag: "Error: --url requires a base URL.\n",
   not_a_url: "Error: --url is not an absolute URL.\n",
   scheme: "Error: --url must use http: or https:.\n",
@@ -149,7 +216,7 @@ const URL_REFUSALS: Readonly<Record<RestBaseUrlRefusal, string>> = {
  */
 export function parseUrlOption(raw: unknown): OptionParse<URL | undefined> {
   if (raw === undefined) return { ok: true, value: undefined };
-  if (typeof raw !== "string" || raw.trim() === "") {
+  if (typeof raw !== "string" || raw === "") {
     return { ok: false, message: "Error: --url requires a base URL.\n" };
   }
   const parsed = parseRestBaseUrl(raw);
@@ -157,69 +224,12 @@ export function parseUrlOption(raw: unknown): OptionParse<URL | undefined> {
   return { ok: false, message: URL_REFUSALS[parsed.reason] };
 }
 
-const PQ_KEY_EXCHANGE = "pq-key-exchange";
-/** Any kind of dash, since a text copied from a page can hold a typographic one. */
-const BEGINS_PQ = /^\p{Dash}+pq/iu;
-
-/** A token of `parseArgs`. */
-interface ArgumentToken {
-  kind: string;
-  index: number;
-  name?: string;
-}
-
-/**
- * A client hands on its list of arguments through no shell, which would take off the blanks and
- * the quotes that a slip leaves around one; a byte-order mark is white space to `trim`.
- */
-function withoutBlanksAndQuotes(arg: string): string {
-  return arg
-    .trim()
-    .replace(/^(["'])(.*)\1$/su, "$2")
-    .trim();
-}
-
-/**
- * Judged on the arguments as they were given, not on what node read of them: `strict: false` drops
- * a misspelt option, one taken as another option's value and one behind a group such as
- * `-no-color`, whose inner dash ends the options, and a requirement dropped in silence fails open.
- * Behind such a group node counts the rest of it too, so an index there names no argument for sure:
- * the literal `--` is told by the argument, and an option has none behind it.
- */
-function lostPqKeyExchange(
-  args: readonly string[],
-  tokens: readonly ArgumentToken[],
-): string | undefined {
-  const end = tokens.find(({ kind, index }) => kind !== "option" && args[index] === "--")?.index;
-  for (const [at, given] of args.slice(0, end).entries()) {
-    const arg = withoutBlanksAndQuotes(given);
-    if (!BEGINS_PQ.test(arg)) continue;
-    if (arg.split("=", 1)[0] !== `--${PQ_KEY_EXCHANGE}`) {
-      return "Error: an option that begins with --pq is not known. The one harpoc-mcp takes is --pq-key-exchange.\n";
-    }
-    const read = tokens.some(
-      ({ kind, index, name }) => kind === "option" && index === at && name === PQ_KEY_EXCHANGE,
-    );
-    if (!read) {
-      return "Error: --pq-key-exchange is not read as an option where it stands. Give it ahead of any option typed with one dash, and not as another option's value.\n";
-    }
-  }
-  return undefined;
-}
-
 /**
  * `--pq-key-exchange` is the bridge's requirement of its connection to `--url`. Refused with a
- * value, as `--allow-tokenless` is, and without `--url`: `strict: false` would swallow it there,
- * and a requirement nothing takes fails open. Over plain `http:` the client would refuse every call.
+ * value, as `--allow-tokenless` is, and without `--url`: a requirement nothing takes fails open.
+ * Over plain `http:` the client would refuse every call.
  */
-export function parsePqKeyExchangeOption(
-  raw: unknown,
-  args: readonly string[],
-  tokens: readonly ArgumentToken[],
-  url: URL | undefined,
-): OptionParse<boolean> {
-  const lost = lostPqKeyExchange(args, tokens);
-  if (lost !== undefined) return { ok: false, message: lost };
+export function parsePqKeyExchangeOption(raw: unknown, url: URL | undefined): OptionParse<boolean> {
   if (raw === undefined || raw === false) return { ok: true, value: false };
   if (raw !== true) return { ok: false, message: "Error: --pq-key-exchange takes no value.\n" };
   if (url === undefined) {

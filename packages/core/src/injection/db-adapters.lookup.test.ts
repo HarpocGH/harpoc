@@ -98,6 +98,7 @@ function options(
     password: DB_PASSWORD,
     database: engine === "redis" ? "0" : "app",
     tls,
+    pqKeyExchange: false,
     timeoutMs: BUDGET_MS,
     lookup,
   };

@@ -10,6 +10,7 @@ import {
   AuditEventType,
   ENCRYPTED_KEY_IMPORT_REFUSAL,
   ErrorCode,
+  MAX_PEM_TEXT_BYTES,
   VaultError,
 } from "@harpoc/shared";
 import type { CertificateStatus, VaultApiToken } from "@harpoc/shared";
@@ -196,6 +197,27 @@ describe("POST /api/v1/certificates/import", () => {
     expect(body.message).toBe(ENCRYPTED_KEY_IMPORT_REFUSAL);
     expect(certManager.importCertificate).toHaveBeenCalledTimes(0);
   });
+
+  it.each(["private_key_pem", "certificate_pem"] as const)(
+    "takes %s of 262144 bytes, and refuses one of a byte more SCHEMA_VALIDATION_ERROR in words that name the limit alone (manager untouched)",
+    async (field) => {
+      const atCap = IMPORT_BODY[field].padEnd(MAX_PEM_TEXT_BYTES);
+
+      const res = await post("/api/v1/certificates/import", {
+        ...IMPORT_BODY,
+        [field]: `${atCap} `,
+      });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({
+        error: ErrorCode.SCHEMA_VALIDATION_ERROR,
+        message: `${field}: Too big: expected string to have <=262144 characters`,
+      });
+      expect(certManager.importCertificate).toHaveBeenCalledTimes(0);
+
+      const taken = await post("/api/v1/certificates/import", { ...IMPORT_BODY, [field]: atCap });
+      expect(taken.status).toBe(201);
+    },
+  );
 
   it("rejects a body without certificate_pem (manager untouched)", async () => {
     const withoutCert: Record<string, unknown> = { ...IMPORT_BODY };
@@ -501,6 +523,21 @@ describe("POST /api/v1/certificates/:handle/attach", () => {
     expect(engine.updateCertificate.mock.invocationCallOrder[0]).toBeLessThan(
       engine.getCertificateStatus.mock.invocationCallOrder[0] as number,
     );
+  });
+
+  it("takes a certificate_pem of 262144 bytes, and refuses one of a byte more SCHEMA_VALIDATION_ERROR in words that name the limit alone (engine untouched)", async () => {
+    const atCap = CERTIFICATE_PEM.padEnd(MAX_PEM_TEXT_BYTES);
+
+    const res = await post(ATTACH_PATH, { ...ATTACH_BODY, certificate_pem: `${atCap} ` });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error: ErrorCode.SCHEMA_VALIDATION_ERROR,
+      message: "certificate_pem: Too big: expected string to have <=262144 characters",
+    });
+    expect(engine.updateCertificate).toHaveBeenCalledTimes(0);
+
+    const taken = await post(ATTACH_PATH, { ...ATTACH_BODY, certificate_pem: atCap });
+    expect(taken.status).toBe(200);
   });
 
   it("forwards an omitted chain_pem as undefined, so the stored chain is kept", async () => {

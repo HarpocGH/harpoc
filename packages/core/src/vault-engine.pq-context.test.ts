@@ -945,7 +945,7 @@ function installBootstrapSeam(): void {
   at().sshBootstrap = {
     refuseVaultHost: () => undefined,
     refuseOldClient: () => Promise.resolve(),
-    refuseClassicalClient: () => Promise.resolve(),
+    refuseClassicalClient: () => Promise.resolve([]),
     refuseClientWithoutKeyType: () => Promise.resolve(),
     run: () => Promise.resolve(done),
   };

@@ -8,8 +8,8 @@ import type { AddressInfo, Server as NetServer, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join, sep } from "node:path";
 import { TLSSocket, createSecureContext } from "node:tls";
-import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
-import { McpServer } from "@modelcontextprotocol/server";
+import { NodeStreamableHTTPServerTransport, toNodeHandler } from "@modelcontextprotocol/node";
+import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock, MockInstance } from "vitest";
 import type {
@@ -19,6 +19,7 @@ import type {
   HttpAction,
   InjectionPolicyInput,
   MailConnectionConfig,
+  McpProtocolRevision,
   McpServerConfigInput,
   SmtpAction,
   UseSecretAction,
@@ -33,6 +34,7 @@ import {
   vaultText,
 } from "@harpoc/shared";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
+import { deadPort } from "@harpoc/test-utils/dead-port";
 import {
   registryOf,
   retainDecryptedValues,
@@ -3194,6 +3196,9 @@ const WORD_CLOSED = "closed";
 const WORD_TIMED = "timed";
 const WORD_SESSION = "session";
 const WORD_SUPERSEDED = "superseded";
+const WORD_FETCH = "fetch";
+const VALUE_ECHOED = "Zq81-vKf3xWm7-Tb29pLs";
+const REVISIONS: readonly McpProtocolRevision[] = ["2025-11-25", "2026-07-28"];
 
 /** Answers `initialize`, then ends itself once the client says it is initialized. */
 const SELF_ENDING_SERVER = `
@@ -3273,8 +3278,21 @@ describe("the MCP context's sites", () => {
     };
   }
 
-  function httpServer(serverName: string, url: string): McpServerConfigInput {
-    return { server_name: serverName, transport: "http", url };
+  function httpServer(
+    serverName: string,
+    url: string,
+    protocol: McpProtocolRevision = "2025-11-25",
+  ): McpServerConfigInput {
+    return { server_name: serverName, transport: "http", protocol, url };
+  }
+
+  function failedHttpUse(error: ErrorCode): ReturnType<typeof useOutcomes> {
+    return [
+      {
+        detail: { context: "mcp", server: "srv", tool: "echo", transport: "http", error },
+        success: false,
+      },
+    ];
   }
 
   function mcpUse(server: string, tool = "echo", extra: Record<string, unknown> = {}): unknown {
@@ -3385,44 +3403,140 @@ describe("the MCP context's sites", () => {
     expect(text).toBe("SSRF blocked: [REDACTED].example resolves to a private/internal IP address");
   });
 
-  it("the endpoint's check on each request: the stored host outside text, no address named", async () => {
-    const handle = await mcpSecret(WORD_PRIVATE, httpServer("srv", "https://private.example/mcp"), {
-      url_allowlist: ["https://private.example/*"],
+  it.each(REVISIONS)(
+    "%s, the endpoint's check on each request: the stored host outside text, no address named",
+    async (protocol) => {
+      const handle = await mcpSecret(
+        WORD_PRIVATE,
+        httpServer("srv", "https://private.example/mcp", protocol),
+        { url_allowlist: ["https://private.example/*"] },
+      );
+      dnsLookupMock
+        .mockResolvedValueOnce([{ address: "8.8.8.8", family: 4 }])
+        .mockResolvedValueOnce([{ address: VALUE_ADDRESS, family: 4 }]);
+
+      const text = await refusedText(handle, mcpUse("srv"), ErrorCode.SSRF_BLOCKED);
+
+      expectAbsent(text, VALUE_ADDRESS);
+      expect(text).toBe(
+        "SSRF blocked: [REDACTED].example resolves to a private/internal IP address",
+      );
+      expect(dnsLookupMock).toHaveBeenCalledTimes(2);
+      expect(useOutcomes(engine)).toStrictEqual(failedHttpUse(ErrorCode.SSRF_BLOCKED));
+    },
+  );
+
+  it.each(REVISIONS)(
+    "%s, a redirect: the status a number, the words as they stand",
+    async (protocol) => {
+      const url = await listen((_req, res) => {
+        res.writeHead(307, { location: "http://127.0.0.1:1/elsewhere" });
+        res.end();
+      });
+      const handle = await mcpSecret(WORD_REDIRECTS, httpServer("srv", url, protocol), {
+        url_allowlist: [`${new URL(url).origin}/*`],
+      });
+
+      const text = await refusedText(handle, mcpUse("srv"), ErrorCode.REDIRECT_POLICY_VIOLATION);
+
+      expect(text).toBe(
+        "Downstream MCP server redirected (307); redirects are refused — configure the final endpoint URL",
+      );
+      expect(useOutcomes(engine)).toStrictEqual(failedHttpUse(ErrorCode.REDIRECT_POLICY_VIOLATION));
+    },
+  );
+
+  it.each<[McpProtocolRevision, string]>([
+    ["2025-11-25", "[REDACTED] failed"],
+    ["2026-07-28", "Version negotiation probe failed: [REDACTED] failed"],
+  ])("%s, a server that is down: the client's message outside text", async (protocol, message) => {
+    const origin = `http://127.0.0.1:${await deadPort()}`;
+    const handle = await mcpSecret(WORD_FETCH, httpServer("srv", `${origin}/mcp`, protocol), {
+      url_allowlist: [`${origin}/*`],
     });
-    dnsLookupMock
-      .mockResolvedValueOnce([{ address: "8.8.8.8", family: 4 }])
-      .mockResolvedValueOnce([{ address: VALUE_ADDRESS, family: 4 }]);
 
-    const text = await refusedText(handle, mcpUse("srv"), ErrorCode.SSRF_BLOCKED);
+    const text = await refusedText(handle, mcpUse("srv"), ErrorCode.MCP_CONNECT_FAILED);
 
-    expectAbsent(text, VALUE_ADDRESS);
-    expect(text).toBe("SSRF blocked: [REDACTED].example resolves to a private/internal IP address");
-    expect(dnsLookupMock).toHaveBeenCalledTimes(2);
+    expect(text).toBe(`Failed to connect to MCP server 'srv': ${message}`);
+    expect(useOutcomes(engine)).toStrictEqual(failedHttpUse(ErrorCode.MCP_CONNECT_FAILED));
   });
 
-  it("a redirect: the status a number, the words as they stand", async () => {
+  it("a probe answered with a server's fault: the client's message outside text, no word of the body", async () => {
     const url = await listen((_req, res) => {
-      res.writeHead(307, { location: "http://127.0.0.1:1/elsewhere" });
-      res.end();
+      res.writeHead(503, { "Content-Type": "text/plain" });
+      res.end("the body");
     });
-    const handle = await mcpSecret(WORD_REDIRECTS, httpServer("srv", url), {
+    const handle = await mcpSecret(WORD_SERVER, httpServer("srv", url, "2026-07-28"), {
       url_allowlist: [`${new URL(url).origin}/*`],
     });
 
-    const text = await refusedText(handle, mcpUse("srv"), ErrorCode.REDIRECT_POLICY_VIOLATION);
+    const text = await refusedText(handle, mcpUse("srv"), ErrorCode.MCP_CONNECT_FAILED);
 
     expect(text).toBe(
-      "Downstream MCP server redirected (307); redirects are refused — configure the final endpoint URL",
+      "Failed to connect to MCP server 'srv': Version negotiation failed: the [REDACTED] answered the probe with HTTP 503",
     );
+    expect(useOutcomes(engine)).toStrictEqual(failedHttpUse(ErrorCode.MCP_CONNECT_FAILED));
   });
 
-  it("a protocol the downstream does not offer: the revision a token, the server outside text", async () => {
+  it.each([
+    ["connect", "2025-11-25"],
+    ["connect", "2026-07-28"],
+    ["call", "2025-11-25"],
+    ["call", "2026-07-28"],
+  ] as const)(
+    "a %s under %s answered with the value where JSON is due: the vault's words, no run of the value",
+    async (at, protocol) => {
+      let echoes = at === "connect";
+      const serve = toNodeHandler(
+        createMcpHandler(() => {
+          const downstream = new McpServer({ name: "use-error-text", version: "1.0.0" });
+          downstream.registerTool("echo", { description: "Echo" }, async () => ({ content: [] }));
+          return downstream;
+        }),
+      );
+      const url = await listen((req, res) => {
+        if (!echoes) {
+          void serve(req, res);
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(`${String(req.headers.authorization).slice("Bearer ".length)} is no token of ours`);
+      });
+      const handle = await mcpSecret(VALUE_ECHOED, httpServer("srv", url, protocol), {
+        url_allowlist: [`${new URL(url).origin}/*`],
+      });
+      if (at === "call") {
+        await engine.useSecret(handle, mcpUse("srv") as UseSecretAction);
+        echoes = true;
+      }
+
+      const [code, failed] =
+        at === "connect"
+          ? [ErrorCode.MCP_CONNECT_FAILED, "Failed to connect to MCP server 'srv'"]
+          : [ErrorCode.MCP_PROTOCOL_ERROR, "MCP protocol error from server 'srv'"];
+      const err = await expectVaultError(
+        () => engine.useSecret(handle, mcpUse("srv") as UseSecretAction),
+        code,
+      );
+
+      const details = JSON.stringify([err.details]);
+      const trail = JSON.stringify(engine.queryAudit());
+      for (let start = 0; start + 8 <= VALUE_ECHOED.length; start += 1) {
+        const run = VALUE_ECHOED.slice(start, start + 8);
+        expectAbsent(err.message, run, `the text, eight characters of the value from ${start} on`);
+        expectAbsent(details, run, `the details, eight characters of the value from ${start} on`);
+        expectAbsent(trail, run, `the trail, eight characters of the value from ${start} on`);
+      }
+      expect(err.message).toBe(`${failed}: the downstream server's answer was not valid JSON`);
+      expect(useOutcomes(engine, false)).toStrictEqual(failedHttpUse(code));
+    },
+  );
+
+  it("a protocol the downstream does not offer: the client's message and the server outside text", async () => {
     const url = await legacyDownstream();
-    const handle = await mcpSecret(
-      WORD_PROTOCOL,
-      { ...httpServer(WORD_PROTOCOL, url), protocol: "2026-07-28" },
-      { url_allowlist: [`${new URL(url).origin}/*`] },
-    );
+    const handle = await mcpSecret(WORD_PROTOCOL, httpServer(WORD_PROTOCOL, url, "2026-07-28"), {
+      url_allowlist: [`${new URL(url).origin}/*`],
+    });
 
     const err = await expectVaultError(
       () => engine.useSecret(handle, mcpUse(WORD_PROTOCOL) as UseSecretAction),
@@ -3430,7 +3544,7 @@ describe("the MCP context's sites", () => {
     );
 
     expect(err.message).toBe(
-      "Failed to connect to MCP server '[REDACTED]': protocol 2026-07-28 is not offered by the downstream server",
+      "Failed to connect to MCP server '[REDACTED]': Version negotiation failed: the server did not offer pinned [REDACTED] version 2026-07-28 via server/discover (no fallback in pin mode)",
     );
     expect(err.details).toStrictEqual({ server: "[REDACTED]" });
   });

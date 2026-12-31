@@ -54,7 +54,7 @@ function mockEngine(): VaultEngine {
       .fn()
       .mockResolvedValue({ handle: INFO.handle, secretId: "uuid-1", flowMark: "mark-1" }),
     rotateSecret: vi.fn().mockResolvedValue(undefined),
-    revokeSecret: vi.fn().mockResolvedValue(undefined),
+    revokeSecret: vi.fn().mockResolvedValue({}),
     resolveSecretId: vi.fn().mockResolvedValue("uuid-123"),
     getState: vi.fn().mockReturnValue("unlocked"),
     getExpiringOAuthTokenStatuses: vi.fn().mockReturnValue([]),

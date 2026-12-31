@@ -419,7 +419,7 @@ describe("useSecret — a render's door and the handle's own ladder", () => {
       internals<{ sshBootstrap: SshBootstrapSeam }>(engine).sshBootstrap = {
         refuseVaultHost: () => undefined,
         refuseOldClient: () => Promise.resolve(),
-        refuseClassicalClient: () => Promise.resolve(),
+        refuseClassicalClient: () => Promise.resolve([]),
         refuseClientWithoutKeyType: () => Promise.resolve(),
         run: () => Promise.reject(VaultError.sshConnectFailed()),
       };

@@ -53,7 +53,7 @@ export interface DbConnectOptions {
    * Requires a post-quantum key exchange of the TLS connection. Never set beside `tls: false`,
    * which `DatabaseInjector` refuses, so an adapter need not.
    */
-  pqKeyExchange?: boolean;
+  pqKeyExchange: boolean;
   timeoutMs: number;
   signal?: AbortSignal;
 }

@@ -278,7 +278,7 @@ describe("swapCredential — the same bytes on the wire as the HTTP injector's p
     "%s",
     async (_label, injection, injectorValue, headers, search, proxyValue) => {
       const response = await new HttpInjector(null).executeWithSecret(
-        { method: "GET", url: `${base}/echo`, responseMode: "full" },
+        { method: "GET", url: `${base}/echo`, responseMode: "full", pqKeyExchange: false },
         bytes(injectorValue),
         injection,
       );

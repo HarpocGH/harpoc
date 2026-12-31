@@ -4,10 +4,13 @@ import {
   createPublicKey,
   generateKeyPairSync,
   randomBytes,
+  sign as cryptoSign,
+  verify as cryptoVerify,
 } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
-import { allZero, ecKeyOfScalar, watchKeyDetails } from "@harpoc/test-utils";
+import { ErrorCode, MAX_PEM_TEXT_BYTES } from "@harpoc/shared";
+import { allZero, ecKeyOfScalar, expectVaultError, watchKeyDetails } from "@harpoc/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MockInstance } from "vitest";
 import { handedOut, resetHandedOut } from "../__fixtures__/plaintext-recorder.js";
@@ -23,14 +26,26 @@ import {
   mlDsaPemOfNoKey,
   noPrimeFieldParameters,
   olderDsaKey,
+  openAlgorithmWithoutKey,
   openEcPkcs8,
   pem as pemOf,
   pkcs8OfLength,
+  RSA_FORMS_AT_THE_READERS_LIMIT,
+  RSA_PEM_FORMS,
+  rsa16384Parts,
+  rsaKeysOverTheirModulus,
+  rsaKeysWithinTheirModulus,
+  rsaNumbersAsLongAsTheirModulus,
+  rsaPemOfOpenPrimes,
+  rsaPssPem,
   shortOrderParameters,
+  unlistedPkcs8Keys,
   UNREAD_KEY_PEM,
   withOpenOuterLength,
   x942DhPkcs8,
 } from "../injection/__fixtures__/pem-keys.js";
+import type { RsaNumbers } from "../injection/__fixtures__/pem-keys.js";
+import { takePemKey } from "./pem-key.js";
 import { privateKeyFromPem } from "./private-key.js";
 
 vi.mock("./plaintext.js", async (importOriginal) =>
@@ -39,6 +54,10 @@ vi.mock("./plaintext.js", async (importOriginal) =>
 vi.mock("node:crypto", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:crypto")>();
   return { ...actual, createPrivateKey: vi.fn(actual.createPrivateKey) };
+});
+vi.mock("./pem-key.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./pem-key.js")>();
+  return { ...actual, takePemKey: vi.fn(actual.takePemKey) };
 });
 
 const DER = { type: "pkcs8", format: "der" } as const;
@@ -72,6 +91,7 @@ const LABELS_OF_AN_EC_KEY = {
   SEC1: ["EC PRIVATE KEY", "EC PARAMETERS", "SM2 PRIVATE KEY", "SM2 PARAMETERS"],
 } as const;
 const NOTHING_ASKED = { read: false, ders: [], texts: 0 };
+const MESSAGE = Buffer.from("a message to sign");
 /** What the reader puts in front of the text it hands node; a literal of this file's own. */
 const NO_KEY_BLOCK = "-----BEGIN PRIVATE KEY-----\nAA==\n-----END PRIVATE KEY-----\n";
 
@@ -401,14 +421,17 @@ describe("privateKeyFromPem — a key whose lengths are left open", () => {
 describe("privateKeyFromPem — a block whose outer length is left open", () => {
   const sound = privateKey.export(PKCS8_PEM) as string;
 
-  it("a block that node would read header by header is refused and node asked nothing, alone and seven of it in front of a sound key; with its length given node is asked about it once, and the text ends there", () => {
+  it("a block that node would read header by header is refused and node asked nothing, alone and as many of it as the text's cap takes in front of a sound key; with its length given the text ends there too, node asked once about an EC key's and nothing about an RSA key's, whose reader cannot walk what stands behind its numbers", () => {
     for (const { label, der } of blocksOfManyPieces(ecdsaParts("nistp256"), rsaParts(1024))) {
       const open = pemOf(label, withOpenOuterLength(der));
+      const most = Math.floor((MAX_PEM_TEXT_BYTES - sound.length) / open.length);
+      expect(most).toBeGreaterThan(1);
       expect(askedAbout(open)).toEqual(NOTHING_ASKED);
-      expect(askedAbout(open.repeat(7) + sound)).toEqual(NOTHING_ASKED);
+      expect(askedAbout(open.repeat(most) + sound)).toEqual(NOTHING_ASKED);
 
-      const given = pemOf(label, der).repeat(7) + sound;
-      expect(askedAbout(given)).toEqual({ read: false, ders: [der.length], texts: 0 });
+      const given = pemOf(label, der).repeat(most) + sound;
+      const ders = label === "EC PRIVATE KEY" ? [der.length] : [];
+      expect(askedAbout(given)).toEqual({ read: false, ders, texts: 0 });
     }
   });
 
@@ -594,6 +617,64 @@ describe("privateKeyFromPem — node's older reader", () => {
 
       expect(askedAbout(block(1152) + sound)).toEqual({ read: true, ders: [48], texts: 1 });
       expect(askedAbout(block(1153) + sound)).toEqual(NOTHING_ASKED);
+    },
+  );
+
+  it.each(
+    ["PRIVATE KEY", "EC PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "OLD PRIVATE KEY"].flatMap((label) =>
+      unlistedPkcs8Keys().map((key) => ({ label, ...key })),
+    ),
+  )(
+    "a PKCS#8 of $what under $label is passed over at 1152 bytes of DER in front of a key, and at a byte more ends the text, node asked nothing; behind the key it is not read",
+    ({ label, der }) => {
+      const block = (length: number): string => pemOf(label, pkcs8OfLength(der, length));
+      const read = { read: true, ders: [48], texts: 1 };
+
+      expect(askedAbout(block(1152) + sound)).toEqual(read);
+      expect(askedAbout(sound + block(1153))).toEqual(read);
+      expect(askedAbout(block(1153) + sound)).toEqual(NOTHING_ASKED);
+    },
+  );
+
+  it("a block that begins as a PKCS#8 of an unknown algorithm of an open length is held as one, though no key's string stands behind: passed over at 1152 bytes of DER in front of a key, and at a byte more it ends the text, node asked nothing", () => {
+    const block = (bytes: number): string => {
+      const der = openAlgorithmWithoutKey(bytes);
+      expect(der).toHaveLength(bytes);
+      return pemOf("PRIVATE KEY", der);
+    };
+
+    expect(askedAbout(block(1152) + sound)).toEqual({ read: true, ders: [48], texts: 1 });
+    expect(askedAbout(block(1153) + sound)).toEqual(NOTHING_ASKED);
+  });
+
+  it("a key under SM2's identifier beside another curve is passed over in front of a key whatever its scalar's length under the cap: that of a named EC key's alone is judged", () => {
+    const { named: outside } = ecParametersOf("nistp256");
+    const block = (bytes: number, algorithm: "EC" | "SM2"): string =>
+      pemOf("PRIVATE KEY", ecKeyDer({ scalar: Buffer.alloc(bytes, 0x55), outside, algorithm }));
+
+    for (const bytes of [84, 1000]) {
+      expect(askedAbout(block(bytes, "SM2") + sound)).toEqual({ read: true, ders: [48], texts: 1 });
+      expect(askedAbout(block(bytes, "EC") + sound)).toEqual(NOTHING_ASKED);
+    }
+  });
+
+  it.each([
+    { what: "names its algorithm by no identifier", front: "020100" + "30030201aa" + "0482" },
+    { what: "holds no string behind the algorithm", front: "020100" + "300406022b01" + "3082" },
+  ])(
+    "a block that begins as a PKCS#8 and $what is no key's and keeps the longer cap: 32 KiB of DER in front of a key are passed over, a byte more ends the text",
+    ({ front }) => {
+      const block = (length: number): string => {
+        const start = Buffer.concat([Buffer.from("3082", "hex"), Buffer.alloc(2)]);
+        const fields = Buffer.concat([Buffer.from(front, "hex"), Buffer.alloc(2)]);
+        const der = Buffer.concat([start, fields], length);
+        der.writeUInt16BE(length - start.length, start.length - 2);
+        der.writeUInt16BE(length - start.length - fields.length, start.length + fields.length - 2);
+        return pemOf("PRIVATE KEY", der);
+      };
+
+      expect(askedAbout(block(32 * 1024) + sound)).toEqual({ read: true, ders: [48], texts: 1 });
+      expect(askedAbout(block(32 * 1024 + 1) + sound)).toEqual(NOTHING_ASKED);
     },
   );
 
@@ -813,6 +894,117 @@ describe("privateKeyFromPem — what bounds node's reading", () => {
   });
 });
 
+describe("privateKeyFromPem — the primes of an RSA key against its modulus", () => {
+  const sound = privateKey.export(PKCS8_PEM) as string;
+  const forms = Object.entries({ ...RSA_PEM_FORMS, "PKCS#8 of RSA-PSS": rsaPssPem }).map(
+    ([form, pemOfKey]) => ({ form, pemOfKey }),
+  );
+
+  it.each(forms.flatMap((form) => rsaKeysOverTheirModulus().map((made) => ({ ...form, ...made }))))(
+    "a key with $what is refused and node asked nothing, a sound key behind it or not: $form",
+    ({ pemOfKey, key }) => {
+      const pem = pemOfKey(key);
+      expect(createPrivateKey(pem).type).toBe("private");
+
+      expect(askedAbout(pem)).toEqual(NOTHING_ASKED);
+      expect(askedAbout(pem + sound)).toEqual(NOTHING_ASKED);
+    },
+  );
+
+  it("a key of 16384 bits with each private number as long as its modulus is refused and node asked nothing", () => {
+    const pem = RSA_PEM_FORMS["PKCS#8"](rsaNumbersAsLongAsTheirModulus(rsa16384Parts()));
+
+    expect(askedAbout(pem)).toEqual(NOTHING_ASKED);
+  });
+
+  it.each(
+    forms.flatMap((form) => rsaKeysWithinTheirModulus().map((made) => ({ ...form, ...made }))),
+  )("$what is read and signs verifiably: $form", ({ pemOfKey, key, length }) => {
+    const read = privateKeyFromPem(pemOfKey(key, length)) as KeyObject;
+
+    const signature = cryptoSign("sha256", MESSAGE, read);
+    expect(cryptoVerify("sha256", MESSAGE, createPublicKey(read), signature)).toBe(true);
+  });
+});
+
+describe("privateKeyFromPem — an RSA key at the limits of the reader's walk", () => {
+  const behind = privateKey.export(PKCS8_PEM) as string;
+  const sound = rsaKeysWithinTheirModulus()[0]?.key as RsaNumbers;
+  const long = rsaKeysOverTheirModulus()[0]?.key as RsaNumbers;
+
+  it.each(
+    RSA_FORMS_AT_THE_READERS_LIMIT.flatMap((form) => [
+      { ...form, whose: "a sound key", key: sound },
+      { ...form, whose: "a key of primes over their modulus", key: long },
+    ]),
+  )(
+    "$whose in $what and one more, which node reads, is refused and node asked nothing, a sound key behind it or not",
+    ({ pemOf: write, key }) => {
+      const pem = write(key, 1);
+      expect(createPrivateKey(pem).asymmetricKeyType).toBe("rsa");
+
+      expect(askedAbout(pem)).toEqual(NOTHING_ASKED);
+      expect(askedAbout(pem + behind)).toEqual(NOTHING_ASKED);
+    },
+  );
+
+  it.each(RSA_FORMS_AT_THE_READERS_LIMIT)(
+    "in $what a sound key is read and signs verifiably, and one of primes over their modulus is refused, node asked nothing",
+    ({ pemOf: write }) => {
+      const read = privateKeyFromPem(write(sound, 0)) as KeyObject;
+
+      const signature = cryptoSign("sha256", MESSAGE, read);
+      expect(cryptoVerify("sha256", MESSAGE, createPublicKey(read), signature)).toBe(true);
+      expect(askedAbout(write(long, 0))).toEqual(NOTHING_ASKED);
+    },
+  );
+
+  it("a list of further primes behind an open length has no limit but the block's: a key of 820 is read, as node reads it", () => {
+    expect(askedAbout(rsaPemOfOpenPrimes(820))).toMatchObject({ read: true, texts: 1 });
+  });
+});
+
+describe("privateKeyFromPem — the cap of a key's text", () => {
+  const own = fx("ec-key.pem");
+  const OVER_THE_CAP = "Certificate invalid: private key PEM is over 262144 bytes";
+
+  it.each([
+    { given: "a text", as: (text: string): string | Buffer => text },
+    { given: "a caller's bytes", as: (text: string): string | Buffer => Buffer.from(text) },
+  ])(
+    "$given of 262144 bytes, white space behind a sound key, is read, and one of a byte more is refused CERT_INVALID in words that name the limit alone, the reader not called",
+    async ({ as }) => {
+      const atCap = own.padEnd(MAX_PEM_TEXT_BYTES);
+      expect(spkiOf(privateKeyFromPem(as(atCap)))).toBe(spkiOf(own));
+      vi.mocked(takePemKey).mockClear();
+      resetHandedOut();
+
+      const err = await expectVaultError(
+        () => privateKeyFromPem(as(`${atCap} `)),
+        ErrorCode.CERT_INVALID,
+      );
+
+      expect(err.message).toBe(OVER_THE_CAP);
+      expect(vi.mocked(takePemKey)).toHaveBeenCalledTimes(0);
+      expect(handedOut()).toHaveLength(0);
+    },
+  );
+
+  it("counts the bytes of the text in UTF-8, not its characters", async () => {
+    const even = own.padEnd(own.length + (own.length % 2));
+    const atCap = even + "é".repeat((MAX_PEM_TEXT_BYTES - even.length) / 2);
+    expect(atCap.length).toBeLessThan(MAX_PEM_TEXT_BYTES);
+
+    expect(spkiOf(privateKeyFromPem(atCap))).toBe(spkiOf(own));
+    const err = await expectVaultError(
+      () => privateKeyFromPem(`${atCap} `),
+      ErrorCode.CERT_INVALID,
+    );
+
+    expect(err.message).toBe(OVER_THE_CAP);
+  });
+});
+
 describe("privateKeyFromPem — a text without a key it can answer", () => {
   it.each([
     ["no PEM", "not a key"],
@@ -826,6 +1018,13 @@ describe("privateKeyFromPem — a text without a key it can answer", () => {
   ])("it is answered with none, and node asked nothing: %s", (_label, text) => {
     expect(askedAbout(text)).toEqual({ read: false, ders: [], texts: 0 });
   });
+
+  it.each([undefined, null, 7, {}])(
+    "what code without the types hands in place of a text is answered with none: %s",
+    (value) => {
+      expect(privateKeyFromPem(value as never)).toBeUndefined();
+    },
+  );
 
   it("a block with the shape of a key from which node makes none is asked about once", () => {
     expect(askedAbout(UNREAD_KEY_PEM)).toMatchObject({ read: false, texts: 0 });

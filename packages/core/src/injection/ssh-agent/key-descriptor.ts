@@ -1,22 +1,10 @@
+import { vaultText } from "@harpoc/shared";
 import type { PublicKeyDescriptor } from "@harpoc/shared";
+import { assertNever } from "../../assert-never.js";
 import { bitsOf } from "../../crypto/pkcs8.js";
-import {
-  COMPOSITE_KEY_TYPE,
-  ED25519_PUBLIC_BYTES,
-  ML_DSA_44_PUBLIC_BYTES,
-} from "./composite-key.js";
+import { COMPOSITE_KEY_TYPE } from "./composite-key.js";
 import { loadPrivateKey } from "./key-loader.js";
-import { COORDINATE_BYTES, SshReader } from "./ssh-wire.js";
-
-/** The hybrid draft's other type, of which the vault takes no key; a peer's blob can be one. */
-const P384_COMPOSITE_KEY_TYPE = "ssh-mldsa87-p384";
-const ML_DSA_87_PUBLIC_BYTES = 2592;
-
-/** The length of an uncompressed point on each curve: a map, since a peer's blob names the curve asked. */
-const POINT_BYTES: ReadonlyMap<string, number> = new Map(
-  Object.entries(COORDINATE_BYTES).map(([curve, bytes]) => [curve, 1 + 2 * bytes]),
-);
-const UNCOMPRESSED_POINT = 0x04;
+import { P384_COMPOSITE_KEY_TYPE, readSshPublicKey } from "./ssh-public-key.js";
 
 /**
  * What names the key of an SSH public-key blob, a peer's or a file's; `null` for a type without a
@@ -24,46 +12,25 @@ const UNCOMPRESSED_POINT = 0x04;
  * bytes alone are read: node is asked nothing about them.
  */
 export function sshPublicKeyDescriptor(blob: Uint8Array): PublicKeyDescriptor | null {
-  try {
-    const reader = new SshReader(Buffer.from(blob.buffer, blob.byteOffset, blob.byteLength));
-    const key = readKey(reader.readCString(), reader);
-    return reader.remaining === 0 ? key : null;
-  } catch {
-    return null;
+  const key = readSshPublicKey(blob);
+  if (key === null) return null;
+  switch (key.type) {
+    case "ssh-ed25519":
+      return { type: "ed25519" };
+    case "ssh-rsa": {
+      const bits = bitsOf(key.modulus);
+      return bits > 0 ? { type: "rsa", bits } : null;
+    }
+    case "ecdsa-sha2-nistp256":
+    case "ecdsa-sha2-nistp384":
+    case "ecdsa-sha2-nistp521":
+      return { type: "ec", curve: key.curve };
+    case COMPOSITE_KEY_TYPE:
+    case P384_COMPOSITE_KEY_TYPE:
+      return { type: key.type };
+    default:
+      return assertNever(key, vaultText`SSH key type`);
   }
-}
-
-/** The fields behind the type's name: RFC 8709 § 4, RFC 4253 § 6.6, RFC 5656 § 3.1 and draft-ietf-sshm-composite-sigs-04 § 4.1.1.1, § 4.1.2.1 and § 4.1.3. */
-function readKey(type: string, reader: SshReader): PublicKeyDescriptor | null {
-  if (type === "ssh-ed25519") {
-    return reader.readString().length === ED25519_PUBLIC_BYTES ? { type: "ed25519" } : null;
-  }
-  if (type === "ssh-rsa") {
-    reader.readMpint();
-    const bits = bitsOf(reader.readMpint());
-    return bits > 0 ? { type: "rsa", bits } : null;
-  }
-  if (type === COMPOSITE_KEY_TYPE) {
-    const publicPart = reader.readString();
-    const holds = publicPart.length === ML_DSA_44_PUBLIC_BYTES + ED25519_PUBLIC_BYTES;
-    return holds ? { type } : null;
-  }
-  if (type === P384_COMPOSITE_KEY_TYPE) {
-    const ecdsaHalf = new SshReader(reader.readString().subarray(ML_DSA_87_PUBLIC_BYTES));
-    return isPointOf("nistp384", ecdsaHalf.readString()) && ecdsaHalf.remaining === 0
-      ? { type }
-      : null;
-  }
-  if (type.startsWith("ecdsa-sha2-")) {
-    const curve = reader.readCString();
-    const point = reader.readString();
-    return type === `ecdsa-sha2-${curve}` && isPointOf(curve, point) ? { type: "ec", curve } : null;
-  }
-  return null;
-}
-
-function isPointOf(curve: string, point: Buffer): boolean {
-  return point.length === POINT_BYTES.get(curve) && point[0] === UNCOMPRESSED_POINT;
 }
 
 /**

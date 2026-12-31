@@ -1,9 +1,19 @@
 import type { Command } from "commander";
+import type { RevokeSecretResult } from "@harpoc/core";
 import { resolveVaultDir, loadUnlockedEngine } from "../../utils/vault-loader.js";
 import { promptConfirm } from "../../utils/prompt.js";
 import { handleError, printSuccess } from "../../utils/output.js";
 import { resolveTokenCallerForHandle, TOKEN_OPTION_DESCRIPTION } from "../../utils/token-caller.js";
 import { restModeOf, runRestMode } from "../../utils/rest-mode.js";
+
+function printDeleted(handle: string, { classicalRevoked }: RevokeSecretResult): void {
+  if (classicalRevoked) {
+    console.error(
+      "Warning: the classical Harpoc CA (secret://harpoc-ca-classical) is revoked too: it was made beside this Harpoc CA. harpoc proxy ca init makes a new Harpoc CA, and harpoc proxy ca init --classical then a classical one beside it.",
+    );
+  }
+  printSuccess(`Secret deleted (${handle})`);
+}
 
 export function registerSecretDeleteCommand(secret: Command): void {
   secret
@@ -25,8 +35,7 @@ export function registerSecretDeleteCommand(secret: Command): void {
                   return;
                 }
               }
-              await client.revokeSecret(handle);
-              printSuccess(`Secret deleted (${handle})`);
+              printDeleted(handle, await client.revokeSecret(handle));
             });
             return;
           }
@@ -48,8 +57,7 @@ export function registerSecretDeleteCommand(secret: Command): void {
                 return;
               }
             }
-            await engine.revokeSecret(handle, resolved?.caller);
-            printSuccess(`Secret deleted (${handle})`);
+            printDeleted(handle, await engine.revokeSecret(handle, resolved?.caller));
           } finally {
             await engine.destroy();
           }

@@ -36,7 +36,7 @@ export type CaChain = "primary" | "classical";
 export interface ProxyClassicalOptions {
   /** The agents served the classical chain; every other principal, a `tool` or `user` of an agent's name among them, is served `ca`'s. */
   agents: readonly string[];
-  /** Without one the classical CA has expired: its agents' CONNECTs answer 501, or under a `passConnect` spec of their own are served as without a CA. */
+  /** Without one the classical CA has expired: its agents' CONNECTs to `ca`'s hosts answer 501, or under a `passConnect` spec of their own are served as without a CA. */
   chain?: { certPem: string; keyPem: string | Buffer };
   /** The label of the CA's key, recorded where there is no `chain` to read it from. */
   keyAlgorithm: string;

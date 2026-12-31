@@ -7,8 +7,8 @@ import { Response, fetch } from "undici";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { allZero, expectAbsent } from "@harpoc/test-utils";
 import type { AuditLogger } from "../audit/audit-logger.js";
+import { httpInjector } from "./__fixtures__/key-exchange.js";
 import { watchReads } from "./__fixtures__/stream-reads.js";
-import { HttpInjector } from "./http-injector.js";
 import type { HttpInjectorRequest } from "./http-injector.js";
 
 vi.mock("@harpoc/shared", async (importOriginal) => {
@@ -37,7 +37,7 @@ const logger = {
     return 1;
   },
 } as unknown as AuditLogger;
-const injector = new HttpInjector(logger);
+const injector = httpInjector(logger);
 const held = new Map<string, Socket>();
 const sockets = new Set<Socket>();
 let server: Server;

@@ -173,7 +173,7 @@ export interface HttpInjectorRequest {
   /** A private CA (PEM) the per-call dispatcher trusts — and the only one it trusts — for this request and its redirects; the default store is replaced for that dispatcher — `http.ca_pem`. */
   caPem?: string;
   /** The policy's `pq_key_exchange`: every connection of the request, a redirect hop's too, needs TLS 1.3 with a hybrid post-quantum key exchange. */
-  pqKeyExchange?: boolean;
+  pqKeyExchange: boolean;
 }
 
 /** Scrub the secret value and its encodings from an HTTP result (I2a); true when anything changed. */
@@ -214,7 +214,7 @@ export class HttpInjector {
     attribution?: AuditAttribution,
     signal?: AbortSignal,
   ): Promise<HttpResult> {
-    const tls = { pqKeyExchange: request.pqKeyExchange ?? false, witness: new TlsWitness() };
+    const tls = { pqKeyExchange: request.pqKeyExchange, witness: new TlsWitness() };
     try {
       const target = echoField(request, "url");
       // Validate URL (includes DNS rebinding check)

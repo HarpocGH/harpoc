@@ -70,6 +70,7 @@ import {
   findServedRepository,
 } from "./git-injector-repository.js";
 import type { ServedRepository } from "./git-injector-repository.js";
+import { isPortNumber } from "./host-port.js";
 import { holdsDotGitName, isDotGitName } from "./local-path-git.js";
 import {
   holdsDotSegment,
@@ -88,6 +89,7 @@ import type { SpawnCapturedResult } from "./spawn-captured.js";
 import { writeHelperFiles } from "./spawn-captured-helpers.js";
 import type { HelperFiles, HelperFilesSpec } from "./spawn-captured-helpers.js";
 import { EphemeralSshAgent } from "./ssh-agent/index.js";
+import { pinnedByHybridAlone } from "./ssh-agent/known-hosts.js";
 import {
   assertNativeWin32SshClient,
   buildSshEnv,
@@ -100,7 +102,7 @@ import {
   writeKnownHosts,
   writeTempSshFile,
 } from "./ssh-common.js";
-import type { KnownHostsFiles, TempSshFile } from "./ssh-common.js";
+import type { KnownHostsFiles, SshPqKex, TempSshFile } from "./ssh-common.js";
 import { refuseClientWithoutKeyType, refuseClientWithoutPqKex } from "./ssh-common-version.js";
 import { validateUrl } from "./url-validator.js";
 
@@ -868,9 +870,10 @@ export class GitInjector {
     }
     const keyPem = textOf(secretValue);
     const pqKeyExchange = policy.pq_key_exchange;
+    let pqKex: readonly SshPqKex[] | null;
     try {
       assertNativeWin32SshClient(sshPath, [keyPem]);
-      if (pqKeyExchange) await refuseClientWithoutPqKex(sshPath, policy.env_allowlist);
+      pqKex = pqKeyExchange ? await refuseClientWithoutPqKex(sshPath, policy.env_allowlist) : null;
     } catch (err) {
       if (err instanceof VaultError)
         this.audit(action, secretId, { host, error: err.code }, false, attribution);
@@ -932,7 +935,13 @@ export class GitInjector {
     let identity: TempSshFile | null = null;
     try {
       try {
-        await refuseClientWithoutKeyType(sshPath, policy.env_allowlist, agent.keyType);
+        const port = sshDialPort(action.repository);
+        await refuseClientWithoutKeyType(
+          sshPath,
+          policy.env_allowlist,
+          agent.keyType,
+          port !== null && pinnedByHybridAlone(knownHosts, dialHost, port),
+        );
       } catch (err) {
         if (err instanceof VaultError)
           this.audit(action, secretId, { host, error: err.code }, false, attribution);
@@ -951,12 +960,7 @@ export class GitInjector {
         "-o",
         `HostName=${dialHost}`,
         ...(address.user !== null ? ["-o", `User=${address.user}`] : []),
-        ...sshHardeningArgs(
-          kh,
-          identity.file,
-          Math.max(1, Math.ceil(timeoutMs / 1000)),
-          pqKeyExchange,
-        ),
+        ...sshHardeningArgs(kh, identity.file, Math.max(1, Math.ceil(timeoutMs / 1000)), pqKex),
       ]);
       env.GIT_TERMINAL_PROMPT = "0";
       const networkIsolation = policy.network_isolation === true;
@@ -1441,6 +1445,21 @@ function sshDialHost(host: string): string | null {
   if (SSH_NAME.test(host)) return host;
   const literal = /^\[([0-9A-Fa-f:.]+)\]$/.exec(host)?.[1];
   return literal !== undefined && isIPv6(literal) ? literal : null;
+}
+
+const SSH_ADDRESS =
+  /^(?:ssh:\/\/(?:[\w.-]+@)?(?:[\w.-]+|\[[0-9a-f:.]+\])(?::([0-9]*))?(?:\/|$)|\[[\w.-]+@[\w.-]+:([0-9]+)\]:|[\w.-]+@[\w.-]+:)/i;
+
+/**
+ * The port git hands ssh for `repo`, 22 where the address names none, or null where git may take
+ * another than the vault reads: git finds the host and the port in the brackets behind the first
+ * `@[`, wherever in the decoded address it stands.
+ */
+function sshDialPort(repo: string): number | null {
+  const read = SSH_ADDRESS.exec(repo);
+  if (read === null || /(?:@|%40)(?:\[|%5b)/i.test(repo.slice(read[0].length))) return null;
+  const port = Number(read[1] || read[2] || 22);
+  return isPortNumber(port) ? port : null;
 }
 
 function parseGitCredential(value: Uint8Array): { user: string; password: string } {

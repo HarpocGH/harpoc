@@ -210,6 +210,16 @@ describe("pinnedPost under pqKeyExchange", () => {
 });
 
 describe("pinnedPost without the requirement", () => {
+  it("by its type a post is not made without the requirement, nor without the options that hold it", () => {
+    const refusedByType = [
+      // @ts-expect-error the member is required
+      () => pinnedPost(endpoint(443), FORM, DEADLINE_MS, {}),
+      // @ts-expect-error the argument is required
+      () => pinnedPost(endpoint(443), FORM, DEADLINE_MS),
+    ];
+    expect(refusedByType).toHaveLength(2);
+  });
+
   it.each([
     ["tls12", { tls_version: "TLSv1.2", tls_group: "X25519" }],
     ["classical-tls13", { tls_version: "TLSv1.3", tls_group: "X25519" }],
@@ -228,11 +238,13 @@ describe("pinnedPost without the requirement", () => {
     expect(witness.facts()).toStrictEqual(facts);
   });
 
-  it("a call that hands no fourth argument is served by a classical server", async () => {
+  it("a call that hands no witness is served by a classical server", async () => {
     const server = await startPqHttpsServer("classical-tls13", PAIR);
     closers.push(server.close);
 
-    const answer = await pinnedPost(endpoint(server.port), FORM, DEADLINE_MS);
+    const answer = await pinnedPost(endpoint(server.port), FORM, DEADLINE_MS, {
+      pqKeyExchange: false,
+    });
 
     expect(answer).toStrictEqual({ status: 200, text: "{}" });
     expect(server.requests).toBe(1);

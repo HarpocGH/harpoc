@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Mock } from "vitest";
-import { ErrorCode, VaultError } from "@harpoc/shared";
+import { ErrorCode, MAX_PEM_TEXT_BYTES, VaultError } from "@harpoc/shared";
 import type { CallerContext, CertificateStatus } from "@harpoc/shared";
 import { vaultFetch } from "@harpoc/core";
 import {
@@ -503,6 +503,23 @@ describe("CertManager", () => {
       expect(engine.importCertificate).toHaveBeenCalledTimes(0);
     });
 
+    it("takes a certificate text of 262144 bytes and refuses one of a byte more in words that name the limit alone, before it is split and before the engine is touched", async () => {
+      const atCap = BUNDLE.padEnd(MAX_PEM_TEXT_BYTES);
+      const inBytes = "é".repeat(MAX_PEM_TEXT_BYTES / 2);
+
+      for (const certificatePem of [`${atCap} `, `${inBytes} `]) {
+        const err = await expectVaultError(
+          () => manager.importCertificate("web", { privateKeyPem: KEY, certificatePem }),
+          ErrorCode.CERT_INVALID,
+        );
+        expect(err.message).toBe("Certificate invalid: certificate PEM is over 262144 bytes");
+      }
+      expect(engine.importCertificate).toHaveBeenCalledTimes(0);
+
+      await manager.importCertificate("web", { privateKeyPem: KEY, certificatePem: atCap });
+      expect(importOptions(engine)).toMatchObject({ certificatePem: LEAF, chainPem: INTERMEDIATE });
+    });
+
     it("threads the caller through to the engine for audit attribution", async () => {
       await manager.importCertificate("web", {
         privateKeyPem: KEY,
@@ -684,6 +701,14 @@ describe("CertManager", () => {
         undefined,
         undefined,
       );
+    });
+
+    it("reads a CA's answer as it is, one over the cap of a caller's certificate text too", async () => {
+      scenario.chainPem = BUNDLE.padEnd(MAX_PEM_TEXT_BYTES + 1);
+
+      await manager.issueWithAcme("web", { ...issueOptions, algorithm: "ec" });
+
+      expect(importOptions(engine)).toMatchObject({ certificatePem: LEAF, chainPem: INTERMEDIATE });
     });
 
     it("threads the caller through to the engine for audit attribution", async () => {

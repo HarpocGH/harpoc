@@ -1,10 +1,11 @@
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AuditEventType, ErrorCode, SecretStatus } from "@harpoc/shared";
-import type { OAuthProviderConfig } from "@harpoc/shared";
+import { AuditEventType, ErrorCode, PrincipalType, SecretStatus } from "@harpoc/shared";
+import type { CallerContext, OAuthProviderConfig } from "@harpoc/shared";
 import { expectVaultError } from "@harpoc/test-utils";
-import { storeOf } from "./__fixtures__/engine-seams.js";
+import { makeApiKey, storeOf } from "./__fixtures__/engine-seams.js";
 import { readRow, runSql, useOAuthEngine } from "./__fixtures__/oauth-engine.js";
+import { expectUnwritten } from "./__fixtures__/unwritten-row.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
 import { VaultEngine } from "./vault-engine.js";
 
@@ -588,11 +589,15 @@ describe("completeOAuthFlow — the mark names the start it completes", () => {
 });
 
 describe("createOAuthSecret — a restart replaces the flow of a PENDING secret only", () => {
-  /** A restart's first transaction is the creation that the taken name refuses, its test comes behind it. */
+  /**
+   * A restart's first transaction is the creation that the taken name refuses, its test comes behind it.
+   * `anew` lands before the second creation.
+   */
   function whileRestarting(
     gap: "its test" | "its write",
     secretId: string,
     commit: () => unknown,
+    anew: () => unknown = () => undefined,
   ): unknown[] {
     const store = storeOf(ctx.engine);
     const transaction = store.transaction.bind(store);
@@ -616,19 +621,26 @@ describe("createOAuthSecret — a restart replaces the flow of a PENDING secret 
         return transaction(run);
       });
     }
+    spy.mockImplementationOnce((run) => {
+      anew();
+      return transaction(run);
+    });
     return left;
   }
 
-  async function refusedRestart(): Promise<void> {
+  async function refusedRestart(caller?: CallerContext): Promise<void> {
     const err = await expectVaultError(
-      () => ctx.engine.createOAuthSecret("gh", restartConfig()),
+      () => ctx.engine.createOAuthSecret("gh", restartConfig(), undefined, caller),
       ErrorCode.DUPLICATE_SECRET,
     );
     expect(err.message).toBe("Secret already exists: gh");
   }
 
-  /** The failed row names the secret once the restart had resolved it, as its other late failures do. */
-  function refusedRow(secretId: string | null): unknown {
+  /**
+   * The failed row names the secret once the restart had resolved it, as its other late failures do;
+   * a second creation's names none.
+   */
+  function refusedRow(secretId: string | null, error = ErrorCode.DUPLICATE_SECRET): unknown {
     return {
       success: false,
       secret_id: secretId,
@@ -636,10 +648,28 @@ describe("createOAuthSecret — a restart replaces the flow of a PENDING secret 
         name: "gh",
         provider: "custom",
         grant_type: "authorization_code",
-        error: ErrorCode.DUPLICATE_SECRET,
+        error,
       },
     };
   }
+
+  function createdRow(secretId: string): unknown {
+    return {
+      success: true,
+      secret_id: secretId,
+      detail: {
+        handle: "secret://gh",
+        provider: "custom",
+        grant_type: "authorization_code",
+      },
+    };
+  }
+
+  const WITHOUT_ROTATE: CallerContext = {
+    principal_type: PrincipalType.AGENT,
+    principal_id: "mallory",
+    interface: "rest",
+  };
 
   function authorizeRows(): unknown[] {
     return ctx.engine
@@ -678,27 +708,170 @@ describe("createOAuthSecret — a restart replaces the flow of a PENDING secret 
   );
 
   it.each(["its test", "its write"] as const)(
-    "a revoke that another engine commits ahead of a restart, before %s, is not undone, and the restart is refused",
+    "a revoke that another engine commits ahead of a restart, before %s, is not undone, and the restart makes a new secret",
     async (gap) => {
       const { secretId } = await ctx.engine.createOAuthSecret("gh", config());
       const revoking = await secondEngine();
       const revoke = await heldCommit(revoking, 1, () => revoking.revokeSecret("secret://gh"));
       const left = whileRestarting(gap, secretId, revoke);
 
-      await refusedRestart();
+      const fresh = await ctx.engine.createOAuthSecret("gh", restartConfig());
 
+      expect(fresh.secretId === secretId).toBe(false);
+      expect(stored(fresh.secretId)).toEqual({ status: "pending", has_access: 0, has_refresh: 0 });
       expect(stored(secretId)).toEqual({ status: "revoked", has_access: 0, has_refresh: 0 });
       expect([record(secretId)]).toEqual(left);
       expect(authorizeRows()).toEqual([
-        refusedRow(gap === "its write" ? secretId : null),
+        createdRow(fresh.secretId),
         expect.objectContaining({ success: true, secret_id: secretId }),
       ]);
       expect(ctx.engine.verifyAuditChain().valid).toBe(true);
 
-      const again = await ctx.engine.createOAuthSecret("gh", restartConfig());
-      expect(again.secretId === secretId).toBe(false);
-      expect(stored(again.secretId)).toMatchObject({ status: "pending" });
-      expect([record(secretId)]).toEqual(left);
+      await ctx.engine.completeOAuthFlow(
+        fresh.secretId,
+        "S3CRET-TOKEN-fresh",
+        undefined,
+        undefined,
+        fresh.flowMark,
+      );
+      expect(await ctx.engine["getOAuthAccessToken"](fresh.secretId)).toBe("S3CRET-TOKEN-fresh");
     },
   );
+
+  it.each([
+    {
+      holder: "a flow, an earlier one revoked too",
+      hold: async () => {
+        await ctx.engine.createOAuthSecret("gh", config());
+        await ctx.engine.revokeSecret("secret://gh");
+        return (await ctx.engine.createOAuthSecret("gh", config())).secretId;
+      },
+    },
+    { holder: "an API key", hold: () => makeApiKey(ctx.engine, "gh") },
+  ])(
+    "a creation whose taken name another engine frees by a revoke before its test makes a new secret ($holder)",
+    async ({ hold }) => {
+      const secretId = await hold();
+      const revoking = await secondEngine();
+      const revoke = await heldCommit(revoking, 1, () => revoking.revokeSecret("secret://gh"));
+      whileRestarting("its test", secretId, revoke);
+
+      const fresh = await ctx.engine.createOAuthSecret("gh", restartConfig());
+
+      expect(stored(fresh.secretId)).toEqual({ status: "pending", has_access: 0, has_refresh: 0 });
+      expect(storeOf(ctx.engine).getSecret(secretId)?.status).toBe(SecretStatus.REVOKED);
+      expect(authorizeRows()[0]).toEqual(createdRow(fresh.secretId));
+    },
+  );
+
+  it("a caller without rotate on the secret gets a new one, under his own name, where the revoke lands before the restart's test", async () => {
+    const { secretId } = await ctx.engine.createOAuthSecret("gh", config());
+    const revoking = await secondEngine();
+    const revoke = await heldCommit(revoking, 1, () => revoking.revokeSecret("secret://gh"));
+    const left = whileRestarting("its test", secretId, revoke);
+
+    const fresh = await ctx.engine.createOAuthSecret(
+      "gh",
+      restartConfig(),
+      undefined,
+      WITHOUT_ROTATE,
+    );
+
+    expect(fresh.secretId === secretId).toBe(false);
+    expect(stored(fresh.secretId)).toEqual({ status: "pending", has_access: 0, has_refresh: 0 });
+    expect([record(secretId)]).toEqual(left);
+    expect(stored(secretId)).toMatchObject({ status: "revoked" });
+    const rows = ctx.engine.queryAudit({ eventType: AuditEventType.OAUTH_AUTHORIZE });
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({
+      success: true,
+      secret_id: fresh.secretId,
+      principal_type: PrincipalType.AGENT,
+      principal_id: "mallory",
+    });
+    expect(rows[0]?.detail).toEqual({
+      handle: "secret://gh",
+      provider: "custom",
+      grant_type: "authorization_code",
+      interface: "rest",
+    });
+  });
+
+  it.each(["its test", "its write"] as const)(
+    "a flow that another engine starts under the name a revoke before %s has freed stays as it began, and the restart is refused",
+    async (gap) => {
+      const { secretId } = await ctx.engine.createOAuthSecret("gh", config());
+      const first = await secondEngine();
+      const revoke = await heldCommit(first, 1, () => first.revokeSecret("secret://gh"));
+      const create = await heldCommit(first, 1, () => first.createOAuthSecret("gh", config()));
+      whileRestarting(gap, secretId, revoke, create);
+
+      await refusedRestart();
+
+      const taken = await ctx.engine.resolveSecretId("secret://gh");
+      expect(taken === secretId).toBe(false);
+      expect(record(taken)).toMatchObject({
+        status: "pending",
+        provider: "github",
+        token_endpoint: ctx.tokenEndpoint,
+      });
+      expect(authorizeRows()).toEqual([
+        refusedRow(null),
+        expect.objectContaining({ success: true, secret_id: taken }),
+        expect.objectContaining({ success: true, secret_id: secretId }),
+      ]);
+      expect(ctx.engine.verifyAuditChain().valid).toBe(true);
+    },
+  );
+
+  it.each(["its test", "its write"] as const)(
+    "a new secret behind a revoke before %s whose row cannot be written is not stored, and the failed row names no secret",
+    async (gap) => {
+      const { secretId } = await ctx.engine.createOAuthSecret("gh", config());
+      const revoking = await secondEngine();
+      const revoke = await heldCommit(revoking, 1, () => revoking.revokeSecret("secret://gh"));
+      whileRestarting(gap, secretId, revoke, () => {
+        vi.spyOn(storeOf(ctx.engine), "insertAuditEvent").mockImplementationOnce(() => {
+          throw new Error("audit unavailable");
+        });
+      });
+
+      await expectUnwritten(() => ctx.engine.createOAuthSecret("gh", restartConfig()));
+
+      expect(readRow(ctx.dbPath, "SELECT COUNT(*) AS held FROM secrets")).toEqual({ held: 1 });
+      expect(authorizeRows()).toEqual([
+        refusedRow(null, ErrorCode.INTERNAL_ERROR),
+        expect.objectContaining({ success: true, secret_id: secretId }),
+      ]);
+      expect(ctx.engine.verifyAuditChain().valid).toBe(true);
+    },
+  );
+
+  it("a restart refused at its rotate gate stays refused where another engine revokes the secret right behind that refusal", async () => {
+    const { secretId } = await ctx.engine.createOAuthSecret("gh", config());
+    const revoking = await secondEngine();
+    const revoke = await heldCommit(revoking, 1, () => revoking.revokeSecret("secret://gh"));
+    const left = whileRestarting("its write", secretId, revoke);
+
+    await refusedRestart(WITHOUT_ROTATE);
+
+    expect(left).toHaveLength(1);
+    expect(stored(secretId)).toMatchObject({ status: "revoked" });
+    expect(readRow(ctx.dbPath, "SELECT COUNT(*) AS held FROM secrets")).toEqual({ held: 1 });
+    expect(authorizeRows()).toEqual([
+      {
+        success: false,
+        secret_id: secretId,
+        detail: {
+          name: "gh",
+          provider: "custom",
+          grant_type: "authorization_code",
+          required_permission: "rotate",
+          error: ErrorCode.ACCESS_DENIED,
+          interface: "rest",
+        },
+      },
+      expect.objectContaining({ success: true, secret_id: secretId }),
+    ]);
+  });
 });

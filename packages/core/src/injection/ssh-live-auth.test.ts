@@ -177,7 +177,7 @@ describeSsh("live SSH authentication through the ephemeral agent", () => {
     const identity = writeIdentityFile(agent.publicKeyOpenssh);
     try {
       const r = await runSsh(
-        [...sshHardeningArgs(kh, identity.file, 10, false), ...tail(port)],
+        [...sshHardeningArgs(kh, identity.file, 10, null), ...tail(port)],
         agent.authSock,
       );
 
@@ -204,7 +204,7 @@ describeSsh("live SSH authentication through the ephemeral agent", () => {
     const identity = writeIdentityFile(agent.publicKeyOpenssh);
     try {
       // The pre-fix argv: identical except the `-i <identity.pub>` pair.
-      const full = sshHardeningArgs(kh, identity.file, 10, false);
+      const full = sshHardeningArgs(kh, identity.file, 10, null);
       const preFix = full.filter((a, i) => a !== "-i" && full[i - 1] !== "-i");
 
       const r = await runSsh([...preFix, ...tail(port)], agent.authSock);
@@ -259,14 +259,17 @@ describeSsh("live: a key exchange that is not agreed", () => {
       const identity = writeIdentityFile(agent.publicKeyOpenssh);
       try {
         const r = await runSsh(
-          [...sshHardeningArgs(kh, identity.file, 10, pqKeyExchange), ...tail(server.port)],
+          [
+            ...sshHardeningArgs(kh, identity.file, 10, pqKeyExchange ? [SSH_PQ_KEX[0]] : null),
+            ...tail(server.port),
+          ],
           agent.authSock,
         );
 
         expect(r.exit, r.stderr).toBe(255);
         expect(r.stdout).toBe("");
         expect(kexRefusalOf(r.stderr), r.stderr).toBe(
-          pqKeyExchange && list?.has(SSH_PQ_KEX) !== true ? "ssh-client" : "refused",
+          pqKeyExchange && list?.has(SSH_PQ_KEX[0]) !== true ? "ssh-client" : "refused",
         );
         expect(agent.asked).toBe(false);
       } finally {

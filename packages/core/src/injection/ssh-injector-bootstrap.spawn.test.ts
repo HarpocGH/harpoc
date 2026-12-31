@@ -23,7 +23,7 @@ import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { OK_STEP } from "./__fixtures__/git-suite.js";
 import { serialized } from "./__fixtures__/serialized.js";
 import { ioError } from "../__fixtures__/files.js";
-import { KEX_OPTION } from "./__fixtures__/ssh-kex.js";
+import { KEX_OPTION, PQ_KEX } from "./__fixtures__/ssh-kex.js";
 import { HOST_KEY, KEY_A, KEY_B } from "./__fixtures__/ssh-public-keys.js";
 import { redactCaptured, spawnCaptured } from "./spawn-captured.js";
 import type { SpawnCapturedOptions, SpawnCapturedResult } from "./spawn-captured.js";
@@ -131,6 +131,7 @@ function bootstrapCall(overrides: Partial<BootstrapCall> = {}): BootstrapCall {
     sudoers: false,
     password: freshPassword(),
     policy: policy(),
+    pqKex: [],
     budgetMs: 120_000,
     ...overrides,
   };
@@ -235,7 +236,7 @@ describe("runBootstrap", () => {
       sshPasswordLoginArgs(
         { file: first.knownHostsFile, globalFile: first.globalFile },
         SSH_BOOTSTRAP_CONNECT_TIMEOUT_SEC,
-        false,
+        null,
       ),
     );
     expect(first.argv.slice(52)).toEqual([
@@ -261,7 +262,9 @@ describe("runBootstrap", () => {
 
   it("under pq_key_exchange the argv asks the server for the exchange alone, right behind -F none", async () => {
     const spawns = scriptSeam(() => BASE_RESULT);
-    await runBootstrap(bootstrapCall({ policy: policy({ pq_key_exchange: true }) }));
+    await runBootstrap(
+      bootstrapCall({ policy: policy({ pq_key_exchange: true }), pqKex: [PQ_KEX] }),
+    );
     const [at] = spawns as [AtSpawn];
     expect(at.argv.length).toBe(61);
     expect(at.argv.slice(0, 4)).toEqual(["-F", "none", ...KEX_OPTION]);
@@ -269,9 +272,18 @@ describe("runBootstrap", () => {
       sshPasswordLoginArgs(
         { file: at.knownHostsFile, globalFile: at.globalFile },
         SSH_BOOTSTRAP_CONNECT_TIMEOUT_SEC,
-        true,
+        [PQ_KEX],
       ),
     );
+  });
+
+  it("the policy alone says whether an exchange is required: names without the field pass none, the field without names an empty option, which ssh refuses", async () => {
+    const spawns = scriptSeam(() => BASE_RESULT);
+    await runBootstrap(bootstrapCall({ pqKex: [PQ_KEX] }));
+    await runBootstrap(bootstrapCall({ policy: policy({ pq_key_exchange: true }) }));
+    const [off, unread] = spawns as [AtSpawn, AtSpawn];
+    expect(off.argv.filter((word) => /kexalgorithms/i.test(word))).toEqual([]);
+    expect(unread.argv.slice(0, 4)).toEqual(["-F", "none", "-o", "KexAlgorithms="]);
   });
 
   it("the host is lower-cased once, for all three", async () => {

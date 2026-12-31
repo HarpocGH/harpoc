@@ -167,7 +167,7 @@ function installSeam(
   internals(at).sshBootstrap = {
     refuseVaultHost: () => undefined,
     refuseOldClient: () => Promise.resolve(),
-    refuseClassicalClient: () => Promise.resolve(),
+    refuseClassicalClient: () => Promise.resolve([]),
     refuseClientWithoutKeyType: () => Promise.resolve(),
     run: async (call) => {
       calls.push(call);

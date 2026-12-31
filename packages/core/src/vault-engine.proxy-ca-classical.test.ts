@@ -8,8 +8,10 @@ import type { CallerContext, Permission, TokenPrincipalType } from "@harpoc/shar
 import {
   AAD_CERT_PRIVATE_KEY,
   AuditEventType,
+  auditScopeFromToken,
   callerFromToken,
   ErrorCode,
+  MAX_PEM_TEXT_BYTES,
   SecretStatus,
   SecretType,
   tokenScopeRefusal,
@@ -1048,8 +1050,59 @@ describe("createProxyCa — a primary beside a classical CA", () => {
       [AuditEventType.SECRET_REVOKE, primary, undefined, true],
       [AuditEventType.CERT_ISSUE, await primaryId(), undefined, true],
     ]);
+    expect(rows(AuditEventType.SECRET_REVOKE).map((row) => row.detail)).toEqual([
+      { handle: PROXY_CA_HANDLE, classical_revoked: true },
+      { handle: PROXY_CA_CLASSICAL_HANDLE, reason: "primary_revoked" },
+    ]);
     expect((await engine.loadProxyCa({ classical: true }))?.classical).toEqual({ state: "none" });
   });
+
+  const overCap = (pem: string): string => pem.padEnd(MAX_PEM_TEXT_BYTES + 1);
+
+  it.each(
+    titled([
+      {
+        label: "the primary",
+        input: { ...PRIMARY, certPem: overCap(PRIMARY.certPem) },
+        detail: { handle: PROXY_CA_HANDLE },
+      },
+      {
+        label: "the primary, its root not parseable",
+        input: { ...PRIMARY, certPem: overCap(PRIMARY.certPem), rootPem: UNPARSEABLE },
+        detail: { handle: PROXY_CA_HANDLE },
+      },
+      {
+        label: "the classical CA",
+        input: { ...CLASSICAL, certPem: overCap(CLASSICAL.certPem) },
+        detail: { handle: PROXY_CA_CLASSICAL_HANDLE, classical: true },
+      },
+    ]),
+  )(
+    "both live, with force, a certificate text a byte over the cap: refused, both live, one failed cert.issue row (%s)",
+    async (_label, { input, detail }) => {
+      const { primary, classical } = await createBoth();
+      const before = stored();
+
+      const err = await expectVaultError(
+        () => engine.createProxyCa({ ...input, force: true }),
+        ErrorCode.CERT_INVALID,
+      );
+
+      expect(err.message).toBe(
+        `Certificate invalid: certificate PEM is over ${MAX_PEM_TEXT_BYTES} bytes`,
+      );
+      expect([statusOf(classical), statusOf(primary)]).toEqual([
+        SecretStatus.ACTIVE,
+        SecretStatus.ACTIVE,
+      ]);
+      expect(stored()).toEqual(before);
+      expect(rows(AuditEventType.SECRET_REVOKE)).toEqual([]);
+      expect(changes().slice(2)).toEqual([[AuditEventType.CERT_ISSUE, null, undefined, false]]);
+      expect(failed(AuditEventType.CERT_ISSUE).map((row) => row.detail)).toEqual([
+        { ...detail, action: "proxy_ca_init", error: ErrorCode.CERT_INVALID },
+      ]);
+    },
+  );
 
   it("a live classical CA whose primary is gone: revoked first, though nothing is forced", async () => {
     const { primary, classical } = await createBoth();
@@ -1228,7 +1281,7 @@ describe("revokeSecret — the two CAs", () => {
     ]);
     expect(revoked.map((row) => row.detail)).toEqual([
       { handle: PROXY_CA_CLASSICAL_HANDLE, reason: "primary_revoked", interface: "rest" },
-      { handle: PROXY_CA_HANDLE, interface: "rest" },
+      { handle: PROXY_CA_HANDLE, classical_revoked: true, interface: "rest" },
     ]);
   });
 
@@ -1289,8 +1342,131 @@ describe("revokeSecret — the two CAs", () => {
       ]);
       expect(revoked.map((row) => row.detail)).toEqual([
         { handle: PROXY_CA_CLASSICAL_HANDLE, reason: "primary_revoked", interface: "rest" },
-        { handle: PROXY_CA_HANDLE, interface: "rest" },
+        { handle: PROXY_CA_HANDLE, classical_revoked: true, interface: "rest" },
       ]);
+    },
+  );
+
+  it("of the primary, both live: the answer says that the classical CA went with it", async () => {
+    await createBoth();
+
+    expect(await engine.revokeSecret(PROXY_CA_HANDLE)).toStrictEqual({ classicalRevoked: true });
+  });
+
+  it.each(
+    titled([
+      {
+        label: "expired",
+        state: "expired",
+        change: (id: string) => endAt(id, Date.now() - 1),
+      },
+      {
+        label: "expired, its secret marked so",
+        state: "expired",
+        change: (id: string) => {
+          endAt(id, Date.now() - 1);
+          setStatus(id, SecretStatus.EXPIRED);
+        },
+      },
+      {
+        label: "not served",
+        state: "not-served",
+        change: () => rewriteClassicalMeta({ hosts: ["api.github.com"] }),
+      },
+    ]),
+  )(
+    "of the primary, the classical CA %s: revoked with it, and the answer and the primary's row say so",
+    async (_label, { state, change }) => {
+      const { primary, classical } = await createBoth();
+      change(classical);
+      expect((await engine.proxyCaStatus()).map((entry) => [entry.role, entry.state])).toEqual([
+        ["primary", "live"],
+        ["classical", state],
+      ]);
+
+      expect(await engine.revokeSecret(PROXY_CA_HANDLE)).toStrictEqual({ classicalRevoked: true });
+
+      expect([statusOf(classical), statusOf(primary)]).toEqual([
+        SecretStatus.REVOKED,
+        SecretStatus.REVOKED,
+      ]);
+      expect(
+        rows(AuditEventType.SECRET_REVOKE)
+          .reverse()
+          .map((row) => row.detail),
+      ).toEqual([
+        { handle: PROXY_CA_CLASSICAL_HANDLE, reason: "primary_revoked" },
+        { handle: PROXY_CA_HANDLE, classical_revoked: true },
+      ]);
+    },
+  );
+
+  it("of the primary, both live: an audit reader whose name scope covers harpoc-ca alone reads it on the primary's row, and not the classical CA's", async () => {
+    const { primary } = await createBoth();
+    await engine.revokeSecret(PROXY_CA_HANDLE);
+    const reader = engine.verifyToken(
+      engine.createToken("operator", ["admin"], 60_000, {
+        principalType: "user",
+        secrets: ["harpoc-ca"],
+      }),
+    );
+
+    const seen = engine.queryAudit(
+      { eventType: AuditEventType.SECRET_REVOKE },
+      auditScopeFromToken(reader),
+      callerFromToken(reader, "rest"),
+    );
+
+    expect(seen.map((row) => [row.secret_id, row.detail])).toEqual([
+      [primary, { handle: PROXY_CA_HANDLE, classical_revoked: true }],
+    ]);
+  });
+
+  it.each(
+    titled([
+      {
+        label: "the classical CA, by itself",
+        handle: PROXY_CA_CLASSICAL_HANDLE,
+        arrange: createBoth,
+      },
+      {
+        label: "a primary beside no classical CA",
+        handle: PROXY_CA_HANDLE,
+        arrange: () => engine.createProxyCa(PRIMARY),
+      },
+      {
+        label: "a primary whose classical CA another process has revoked just before",
+        handle: PROXY_CA_HANDLE,
+        arrange: async () => {
+          const { classical } = await createBoth();
+          commitBeforeNextTransaction(() => setStatus(classical, SecretStatus.REVOKED));
+        },
+      },
+      {
+        label: "a harpoc-ca whose host row is gone, the classical CA live",
+        handle: PROXY_CA_HANDLE,
+        arrange: async () => {
+          await createBoth();
+          storeOf(engine).deleteMeta("proxy_ca");
+        },
+      },
+      {
+        label: "a secret of the user's own beside both",
+        handle: "secret://own-key",
+        arrange: async () => {
+          await createBoth();
+          await ownSecret("own-key");
+        },
+      },
+    ]),
+  )(
+    "of %s: neither the answer nor its one row has the member",
+    async (_label, { handle, arrange }) => {
+      await arrange();
+
+      expect(await engine.revokeSecret(handle)).toStrictEqual({});
+
+      expect(rows(AuditEventType.SECRET_REVOKE).map((row) => row.detail)).toEqual([{ handle }]);
     },
   );
 

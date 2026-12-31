@@ -104,7 +104,7 @@ function expiredClassicalLine(
   const state =
     refused.length === 0
       ? `${served} ${until}`
-      : `CONNECT answers 501 to ${refused.join(", ")} ${until}${own.length === 0 ? "" : `; ${served}`}`;
+      : `CONNECT to its hosts answers 501 to ${refused.join(", ")} ${until}${own.length === 0 ? "" : `; ${served}`}`;
   return `[harpoc] classical Harpoc CA expired at ${new Date(notAfter).toISOString()} — ${state}`;
 }
 
@@ -147,7 +147,7 @@ function wiringOf(material: ProxyCaMaterial, agents: ProxyCaAgents): ProxyCaWiri
  * then answers 501, or beside a `--proxy-pass-connect` spec is a blind tunnel where the caller's
  * spec admits it and no secret is brokered for it, else `403 PROXY_CONNECT_DENIED`. The classical
  * CA is asked for, and its key read, only where an agent is named: one that is not served refuses
- * `CERT_NOT_CONFIGURED`, and an expired one is a line, its agents served as without a CA. Every
+ * `CERT_NOT_CONFIGURED`, and an expired one is a line, no host intercepted for its agents. Every
  * way out behind the load but the wiring itself zero-fills the keys the load handed over.
  */
 export async function loadProxyCaWiring(

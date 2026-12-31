@@ -90,6 +90,8 @@ export function withPkcs8<T>(
 
 /** What a PKCS#8 is told to be of that is encrypted (RFC 5958 § 3) and so names no type. */
 export const ENCRYPTED = "encrypted";
+/** What a PKCS#8 is told to be of whose identifier is none of {@link ALGORITHMS}, {@link SM2} beside another curve among them. */
+export const UNKNOWN = "unknown";
 
 /** The structure a private key stands in, by node's name for it, and the key's type. */
 export interface PrivateKeyForm {
@@ -135,9 +137,8 @@ function formOf(ber: Buffer): PrivateKeyForm | undefined {
   const { tag } = headerFrom(fields, 0);
   if (tag !== TAG_INTEGER && tag !== TAG_SEQUENCE) return undefined;
   const second = headerFrom(fields, elementFrom(fields, 0).next);
-  const isString = (second.tag | CONSTRUCTED) === (TAG_OCTET_STRING | CONSTRUCTED);
-  if (tag === TAG_SEQUENCE) return isString ? { type: "pkcs8", of: ENCRYPTED } : undefined;
-  if (isString) return { type: "sec1", of: "ec" };
+  if (tag === TAG_SEQUENCE) return isString(second) ? { type: "pkcs8", of: ENCRYPTED } : undefined;
+  if (isString(second)) return { type: "sec1", of: "ec" };
   if (second.tag === TAG_INTEGER) {
     const integers = leadingIntegers(fields);
     if (integers === RSA_INTEGERS) return { type: "pkcs1", of: "rsa" };
@@ -145,12 +146,26 @@ function formOf(ber: Buffer): PrivateKeyForm | undefined {
   }
   if (second.tag !== TAG_SEQUENCE) return undefined;
   const named = elementFrom(fields, second.start);
-  if (named.content.equals(SM2)) {
-    const isItsCurve = isIdentifier(fields, named.next, SM2);
-    return isItsCurve ? { type: "pkcs8", of: "sm2" } : undefined;
+  if (named.content.equals(SM2) && isIdentifier(fields, named.next, SM2)) {
+    return { type: "pkcs8", of: "sm2" };
   }
   const algorithm = ALGORITHMS.find(({ identifier }) => identifier.equals(named.content));
-  return algorithm && { type: "pkcs8", of: algorithm.of };
+  if (algorithm) return { type: "pkcs8", of: algorithm.of };
+  const holdsKey = named.tag === TAG_OBJECT_IDENTIFIER && isStringBehind(fields, second);
+  return holdsKey ? { type: "pkcs8", of: UNKNOWN } : undefined;
+}
+
+function isString({ tag }: BerHeader): boolean {
+  return (tag | CONSTRUCTED) === (TAG_OCTET_STRING | CONSTRUCTED);
+}
+
+/**
+ * Whether behind a PKCS#8's algorithm stands the string of its key: a curve's parameters in full (X9.62)
+ * begin alike and hold none. It is taken to stand behind an algorithm whose length is left open, since
+ * the walk to that end has bounds, and beyond them the text would end.
+ */
+function isStringBehind(fields: Buffer, { start, length }: BerHeader): boolean {
+  return length === undefined || isString(headerFrom(fields, start + length));
 }
 
 /**
@@ -165,11 +180,12 @@ function formOf(ber: Buffer): PrivateKeyForm | undefined {
  * named curve alone can be said when Node 24.19.0 ends the process at a key's details
  * (`ecPublicKeyOf` says it).
  *
- * `form` is what {@link privateKeyForm} said of the bytes: nothing, of a key under SM2's identifier
- * beside another curve, by whose scalar node's reading of a text multiplies all the same.
+ * `form` is what {@link privateKeyForm} said of the bytes: {@link UNKNOWN}, of a key under SM2's
+ * identifier beside another curve, by whose scalar node's reading of a text multiplies all the same.
  */
 export function isEcKeyToAskAbout(ber: Buffer, form: PrivateKeyForm | undefined): boolean {
-  if (form === undefined ? !isUnderSm2(ber) : form.of !== "ec" && form.of !== "sm2") return true;
+  const isNamed = form !== undefined && form.of !== UNKNOWN;
+  if (isNamed ? form.of !== "ec" && form.of !== "sm2" : !isUnderSm2(ber)) return true;
   const copies: Buffer[] = [];
   try {
     const parts = unlessNoKey(() => ecPrivateKeyParts(ber, form?.type === "sec1", copies));
@@ -177,10 +193,36 @@ export function isEcKeyToAskAbout(ber: Buffer, form: PrivateKeyForm | undefined)
     if (parts.parameters.some((tag) => tag !== TAG_OBJECT_IDENTIFIER)) {
       throw new Error("ec: no named curve");
     }
-    if (form !== undefined && lengthOfNumber(parts.scalar) > MAX_EC_SCALAR_BYTES) {
+    if (isNamed && lengthOfNumber(parts.scalar) > MAX_EC_SCALAR_BYTES) {
       throw new Error("ec: a long scalar");
     }
     return parts.parameters.length > 0;
+  } finally {
+    for (const copy of copies) wipeBuffer(copy);
+  }
+}
+
+/**
+ * Whether an RSA key's primes, all together, are longer than its modulus and one byte for each but the
+ * first, zero bytes in front aside. Primes whose product is the modulus never are. OpenSSL holds each
+ * number to the modulus's length alone, not the primes together, and its signature takes as long as a
+ * power by each of them: 4 s for a key of 16384 bits with five primes of that length.
+ *
+ * It throws for a key that it can read only beyond this reader's bounds, since node bounds none of what
+ * it stopped at and would make the key, and for one that holds behind its numbers what is neither its
+ * end nor a list of primes, of which node makes none. Of any other key, and of bytes that hold none, it
+ * says nothing: `false`.
+ */
+export function hasPrimesOverModulus(ber: Buffer, form: PrivateKeyForm): boolean {
+  if (form.of !== "rsa" && form.of !== "rsa-pss") return false;
+  const copies: Buffer[] = [];
+  try {
+    const lengths = unlessNoKey(() =>
+      rsaLengths(form.type === "pkcs8" ? pkcs8Key(ber, copies) : ber),
+    );
+    if (lengths === undefined) return false;
+    const { modulus, primes } = lengths;
+    return primes.reduce((sum, bytes) => sum + bytes, 0) > modulus + primes.length - 1;
   } finally {
     for (const copy of copies) wipeBuffer(copy);
   }
@@ -228,6 +270,46 @@ function ecPrivateKeyParts(
     if (behind.tag === TAG_EC_PARAMETERS) parameters.push(headerFrom(fields, behind.start).tag);
   }
   return { parameters, scalar };
+}
+
+/** The bytes of the string that a PKCS#8 holds its key in; a copy among them is put into `copies`. */
+function pkcs8Key(ber: Buffer, copies: Buffer[]): Buffer {
+  const fields = fieldsFrom(ber, 0);
+  const algorithm = elementFrom(fields, elementFrom(fields, 0).next);
+  return stringBytes(elementFrom(fields, algorithm.next), copies);
+}
+
+/** The lengths of the modulus and of each prime of an RSAPrivateKey (RFC 8017 § A.1.2), those behind the second among them. */
+function rsaLengths(key: Buffer): { modulus: number; primes: number[] } {
+  const fields = fieldsFrom(key, 0);
+  const numbers: Buffer[] = [];
+  let at = 0;
+  while (numbers.length < RSA_INTEGERS) {
+    const { content, next } = elementFrom(fields, at);
+    numbers.push(content);
+    at = next;
+  }
+  const [, modulus, , , p, q] = numbers as [Buffer, Buffer, Buffer, Buffer, Buffer, Buffer];
+  const primes = [p, q];
+  if (!isEndAt(fields, at)) {
+    const further = primesListFrom(fields, at);
+    for (let info = 0; !isEndAt(further, info);) {
+      const { content, next } = elementFrom(further, info);
+      primes.push(elementFrom(content, 0).content);
+      info = next;
+    }
+  }
+  return { modulus: lengthOfNumber(modulus), primes: primes.map(lengthOfNumber) };
+}
+
+/**
+ * What stands in the list of further primes at `offset`. Node reads such a list also under a tag
+ * without the bit that says it is constructed, and so its primes count there too.
+ */
+function primesListFrom(fields: Buffer, offset: number): Buffer {
+  const list = headerFrom(fields, offset);
+  if ((list.tag | CONSTRUCTED) !== TAG_SEQUENCE) throw new Error("rsa: no list of primes");
+  return contentOf(fields, list);
 }
 
 /** An OCTET STRING's bytes, a view; of one in pieces, which node reads too, a copy put into `copies`. */
@@ -406,13 +488,23 @@ function behindOpenLength(ber: Buffer, start: number): number {
   return at;
 }
 
-/** What stands in the sequence at `offset`, to the end of the bytes where its length is left open: its fields are read from the start, and its end is not looked for. */
+/** What stands in the sequence at `offset`. */
 function fieldsFrom(ber: Buffer, offset: number): Buffer {
-  const { tag, start, length } = headerFrom(ber, offset);
-  if (tag !== TAG_SEQUENCE) throw new NoKey("ber: no sequence");
+  const sequence = headerFrom(ber, offset);
+  if (sequence.tag !== TAG_SEQUENCE) throw new NoKey("ber: no sequence");
+  return contentOf(ber, sequence);
+}
+
+/** What stands behind a header, to the end of the bytes where its length is left open: it is read from the start, and its end is not looked for. */
+function contentOf(ber: Buffer, { start, length }: BerHeader): Buffer {
   const end = length === undefined ? ber.length : start + length;
   if (end > ber.length) throw new NoKey("ber: truncated");
   return ber.subarray(start, end);
+}
+
+/** Whether nothing more stands at `offset`: no byte, or the end of a length left open. */
+function isEndAt(ber: Buffer, offset: number): boolean {
+  return offset >= ber.length || (ber[offset] === 0 && ber[offset + 1] === 0);
 }
 
 function isIdentifier(ber: Buffer, offset: number, identifier: Buffer): boolean {

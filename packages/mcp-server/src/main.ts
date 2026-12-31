@@ -14,6 +14,7 @@ import type { ServerStopTrigger, ServerTransport, VaultError } from "@harpoc/sha
 import { createBridgeServer, restClientFromTokenFile } from "./bridge.js";
 import {
   DEFAULT_MCP_HTTP_PORT,
+  LAUNCH_OPTIONS,
   parseAllowedHostsOption,
   parseAllowTokenlessOption,
   parseHttpPortOption,
@@ -22,6 +23,7 @@ import {
   parseUrlOption,
   parseVaultDirOption,
   readLaunchTokenFile,
+  refuseUntakenArgument,
 } from "./cli-options.js";
 import { installSignalLatch } from "./signal-latch.js";
 import type { SignalLatch } from "./signal-latch.js";
@@ -46,31 +48,25 @@ async function main(): Promise<void> {
   // First, before argv: a stop that lands anywhere in the start-up meets a
   // handler, never the signal's default disposition.
   const latch = installSignalLatch();
-  const args = process.argv.slice(2);
   const { values, tokens } = parseArgs({
-    args,
-    options: {
-      token: { type: "string" },
-      "token-file": { type: "string" },
-      "allow-tokenless": { type: "boolean" },
-      "vault-dir": { type: "string" },
-      url: { type: "string" },
-      "pq-key-exchange": { type: "boolean" },
-      http: { type: "boolean" },
-      port: { type: "string" },
-      host: { type: "string" },
-      "allowed-host": { type: "string", multiple: true },
-    },
+    args: process.argv.slice(2),
+    options: LAUNCH_OPTIONS,
     strict: false,
     tokens: true,
   });
 
-  // `--token` is declared only to be refused: under `strict: false` an
-  // undeclared flag would be swallowed and the JWT silently ignored.
+  // `--token` is declared only to be refused, ahead of every other argument:
+  // its refusal says where the launch token goes instead.
   if (values.token !== undefined) {
     process.stderr.write(
       "Error: --token was removed: pass the launch token via the HARPOC_TOKEN environment variable or --token-file <path> — command-line arguments are visible to other local processes.\n",
     );
+    process.exit(1);
+  }
+
+  const untaken = refuseUntakenArgument(tokens);
+  if (untaken !== undefined) {
+    process.stderr.write(untaken);
     process.exit(1);
   }
 
@@ -102,12 +98,7 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   const url = urlOption.value;
-  const pqKeyExchangeOption = parsePqKeyExchangeOption(
-    values["pq-key-exchange"],
-    args,
-    tokens,
-    url,
-  );
+  const pqKeyExchangeOption = parsePqKeyExchangeOption(values["pq-key-exchange"], url);
   if (!pqKeyExchangeOption.ok) {
     process.stderr.write(pqKeyExchangeOption.message);
     process.exit(1);

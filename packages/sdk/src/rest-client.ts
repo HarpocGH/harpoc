@@ -36,6 +36,7 @@ import type {
 } from "@harpoc/shared";
 import {
   ErrorCode,
+  HARPOC_VERSION,
   PQ_TLS_GROUPS,
   PQ_TLS_MIN_VERSION,
   REST_CONNECT_TIMEOUT_MS,
@@ -48,7 +49,12 @@ import {
   isPqTlsGroup,
   remoteCodeOf,
 } from "@harpoc/shared";
-import type { AuditQueryOptions, DecryptedAuditEvent, SecretInfo } from "@harpoc/core";
+import type {
+  AuditQueryOptions,
+  DecryptedAuditEvent,
+  RevokeSecretResult,
+  SecretInfo,
+} from "@harpoc/core";
 import type {
   AuditChainReport,
   CertificateRef,
@@ -78,6 +84,7 @@ export interface RestClientOptions {
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const USER_AGENT = `harpoc-sdk/${HARPOC_VERSION}`;
 
 type Send = (options: RequestOptions, answer: (res: IncomingMessage) => void) => ClientRequest;
 
@@ -144,6 +151,26 @@ function unreachable(origin: string, code?: string): VaultError {
     code === undefined
       ? `Cannot reach the harpoc server at ${origin}`
       : `Cannot reach the harpoc server at ${origin} (${code})`,
+  );
+}
+
+const NO_PQ_KEY_EXCHANGE = {
+  http: "which a connection over http: cannot give",
+  node: "and this Node.js offers none (it needs OpenSSL 3.5 or later)",
+  refused: "and that server did not agree to one",
+} as const;
+
+/**
+ * A text of the client's own: under the same code the server hands on the vault's refusal of a
+ * secret's target, which asks for another remedy and has its audit row.
+ */
+function pqKeyExchangeRequired(
+  origin: string,
+  reason: keyof typeof NO_PQ_KEY_EXCHANGE,
+): VaultError {
+  return new VaultError(
+    ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+    `The connection to the harpoc server at ${origin} requires a post-quantum key exchange, ${NO_PQ_KEY_EXCHANGE[reason]}; no request was sent`,
   );
 }
 
@@ -215,12 +242,12 @@ type PqTlsPair = Pick<RequestOptions, "ecdhCurve" | "minVersion">;
  * imports no value of core (hard rule 8).
  */
 function pqTlsPair(target: URL): PqTlsPair {
-  if (target.protocol !== "https:") throw VaultError.pqKeyExchangeRequired("context");
+  if (target.protocol !== "https:") throw pqKeyExchangeRequired(target.origin, "http");
   const pair = { ecdhCurve: PQ_TLS_GROUPS, minVersion: PQ_TLS_MIN_VERSION } as const;
   try {
     createSecureContext({ ...pair, ca: [] });
   } catch {
-    throw VaultError.pqKeyExchangeRequired("node");
+    throw pqKeyExchangeRequired(target.origin, "node");
   }
   return pair;
 }
@@ -389,11 +416,11 @@ export class RestClient implements VaultClient {
     );
   }
 
-  async revokeSecret(handle: string): Promise<void> {
-    await this.request<{ revoked: boolean }>(
-      "DELETE",
-      `/api/v1/secrets/${this.encodeHandle(handle)}?confirm=true`,
-    );
+  async revokeSecret(handle: string): Promise<RevokeSecretResult> {
+    const result = await this.request<
+      { revoked: boolean; classical_revoked?: boolean } | undefined
+    >("DELETE", `/api/v1/secrets/${this.encodeHandle(handle)}?confirm=true`);
+    return result?.classical_revoked === true ? { classicalRevoked: true } : {};
   }
 
   async useSecret(handle: string, action: UseSecretAction): Promise<UseSecretResponse> {
@@ -713,7 +740,10 @@ export class RestClient implements VaultClient {
     const target = targetOf(`${this.baseUrl}${path}`, this.origin);
     if (target === undefined) throw unreachable(this.origin);
     const pqTls = this.pqKeyExchange ? pqTlsPair(target.url) : undefined;
-    const headers: OutgoingHttpHeaders = { authorization: bearer(this.token) };
+    const headers: OutgoingHttpHeaders = {
+      authorization: bearer(this.token),
+      "user-agent": USER_AGENT,
+    };
     const signal = deadline(timeoutMs);
     const payload = body === undefined ? undefined : serialized(body);
     if (payload !== undefined) {
@@ -807,13 +837,13 @@ export class RestClient implements VaultClient {
             connecting = false;
             if (pqTls === undefined) return;
             if (agreedPqGroup(socket)) write();
-            else fail(VaultError.pqKeyExchangeRequired("refused"));
+            else fail(pqKeyExchangeRequired(this.origin, "refused"));
           });
         });
         sent.setSocketKeepAlive(true, 60_000);
         sent.on("error", (err) => {
           const refused = pqTls !== undefined && connecting && isPqHandshakeRefusal(err);
-          fail(refused ? VaultError.pqKeyExchangeRequired("refused") : err);
+          fail(refused ? pqKeyExchangeRequired(this.origin, "refused") : err);
         });
         sent.on("close", () => {
           if (status === undefined) fail();

@@ -26,7 +26,7 @@ vi.mock("./url-validator.js", async (importOriginal) => {
   };
 });
 
-import { HttpInjector } from "./http-injector.js";
+import { httpInjector } from "./__fixtures__/key-exchange.js";
 
 const CERTS = join(dirname(fileURLToPath(import.meta.url)), "..", "__fixtures__", "certs");
 const CERT_PEM = readFileSync(join(CERTS, "rsa-cert.pem"), "utf8");
@@ -44,7 +44,7 @@ describe("HTTP private-CA pin (http.ca_pem)", () => {
   let base: string;
   let baseB: string;
   const log = vi.fn();
-  const injector = new HttpInjector({ log } as unknown as AuditLogger);
+  const injector = httpInjector({ log } as unknown as AuditLogger);
 
   beforeAll(async () => {
     server = createServer({ cert: CERT_PEM, key: KEY_PEM }, (req, res) => {

@@ -15,7 +15,7 @@ import {
 import { createServer } from "node:net";
 import type { AddressInfo, Socket } from "node:net";
 import { networkInterfaces } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import ssh2 from "ssh2";
 import type { Connection, ParsedKey, ServerChannel } from "ssh2";
 import { generateEd25519HostKeys } from "./ssh2-host-keys.js";
@@ -511,6 +511,10 @@ export async function startSftpSshServer(options: SftpServerOptions): Promise<Sf
             return Buffer.concat([str(name), str(name), attrs]);
           });
           return Buffer.concat([byte(FXP.NAME), u32(id), u32(entries.length), ...entries]);
+        }
+        case FXP.REALPATH: {
+          const path = str(posix.resolve("/", read.text()));
+          return Buffer.concat([byte(FXP.NAME), u32(id), u32(1), path, path, u32(0)]);
         }
         case FXP.REMOVE: {
           const path = local(read.text());

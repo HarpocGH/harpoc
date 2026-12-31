@@ -30,6 +30,7 @@ import {
 import type { DuplexChild } from "./spawn-captured.js";
 import { spawnCaptured, spawnDuplex } from "./spawn-captured.js";
 import { EphemeralSshAgent } from "./ssh-agent/index.js";
+import type { HybridListing } from "./ssh-common-version.js";
 import { refuseClientWithoutKeyType } from "./ssh-common-version.js";
 
 vi.mock("../crypto/argon2.js", async (importOriginal) =>
@@ -122,7 +123,7 @@ describe("refuseClientWithoutKeyType", () => {
   it("a client that lists the hybrid type passes", async () => {
     listed.mockImplementation(answerSshList(HYBRID_TYPES));
 
-    await expect(refuseClientWithoutKeyType(ssh, [], HYBRID_TYPE)).resolves.toBeUndefined();
+    await expect(refuseClientWithoutKeyType(ssh, [], HYBRID_TYPE, false)).resolves.toBeUndefined();
     expect(listed).toHaveBeenCalledTimes(1);
   });
 
@@ -147,7 +148,7 @@ describe("refuseClientWithoutKeyType", () => {
     listed.mockImplementation(answerSshList(list));
 
     const err = await expectVaultError(
-      () => refuseClientWithoutKeyType(ssh, [], HYBRID_TYPE),
+      () => refuseClientWithoutKeyType(ssh, [], HYBRID_TYPE, false),
       ErrorCode.SSH_CLIENT_UNSUPPORTED,
     );
 
@@ -157,7 +158,7 @@ describe("refuseClientWithoutKeyType", () => {
 
   it("no client at all is refused as one whose list cannot be read", async () => {
     const err = await expectVaultError(
-      () => refuseClientWithoutKeyType(null, [], HYBRID_TYPE),
+      () => refuseClientWithoutKeyType(null, [], HYBRID_TYPE, false),
       ErrorCode.SSH_CLIENT_UNSUPPORTED,
     );
 
@@ -168,10 +169,63 @@ describe("refuseClientWithoutKeyType", () => {
   it.each(OLDER_TYPES)("asks nothing for a key of the type %s, a client or none", async (type) => {
     listed.mockImplementation(answerSshList(null));
 
-    await expect(refuseClientWithoutKeyType(ssh, [], type)).resolves.toBeUndefined();
-    await expect(refuseClientWithoutKeyType(null, [], type)).resolves.toBeUndefined();
+    await expect(refuseClientWithoutKeyType(ssh, [], type, false)).resolves.toBeUndefined();
+    await expect(refuseClientWithoutKeyType(null, [], type, false)).resolves.toBeUndefined();
     expect(listed).toHaveBeenCalledTimes(0);
   });
+
+  describe.each<[string, string | null]>([
+    ["a key of another type", "ssh-ed25519"],
+    ["a key not read yet", null],
+  ])("%s, the pins hybrid keys alone", (_what, keyType) => {
+    it("a client whose list lacks the type is refused for not knowing it", async () => {
+      listed.mockImplementation(answerSshList(OLDER_TYPES));
+
+      const err = await expectVaultError(
+        () => refuseClientWithoutKeyType(ssh, [], keyType, true),
+        ErrorCode.SSH_CLIENT_UNSUPPORTED,
+      );
+
+      expect(err.message).toBe(LACKS_TEXT);
+      expect(listed).toHaveBeenCalledTimes(1);
+    });
+
+    it.each<[string, readonly string[] | null]>([
+      ["lists the type", HYBRID_TYPES],
+      ["fails", null],
+      ["answers nothing", []],
+    ])("a client that %s passes", async (_client, list) => {
+      listed.mockImplementation(answerSshList(list));
+
+      await expect(refuseClientWithoutKeyType(ssh, [], keyType, true)).resolves.toBeUndefined();
+      expect(listed).toHaveBeenCalledTimes(1);
+    });
+
+    it("no client at all passes, nobody asked", async () => {
+      await expect(refuseClientWithoutKeyType(null, [], keyType, true)).resolves.toBeUndefined();
+      expect(listed).toHaveBeenCalledTimes(0);
+    });
+  });
+
+  it.each<[HybridListing, string | undefined, string | undefined]>([
+    ["listed", undefined, undefined],
+    ["lacking", LACKS_TEXT, LACKS_TEXT],
+    ["unread", UNREAD_TEXT, undefined],
+  ])(
+    "a reading handed in, %s, is judged and the client not asked again: a hybrid key, then the pins alone",
+    async (reading, forTheKey, forThePins) => {
+      const told = async (keyType: string, hybridPins: boolean) =>
+        refuseClientWithoutKeyType(ssh, [], keyType, hybridPins, reading).then(
+          () => undefined,
+          (err: unknown) => (err as VaultError).message,
+        );
+
+      expect(await told(HYBRID_TYPE, false)).toBe(forTheKey);
+      expect(await told("ssh-ed25519", true)).toBe(forThePins);
+      expect(await told("ssh-ed25519", false)).toBeUndefined();
+      expect(listed).toHaveBeenCalledTimes(0);
+    },
+  );
 });
 
 const KEY = "secret://k";
@@ -183,7 +237,8 @@ const TARGETS: InjectionPolicyInput = {
   command_allowlist: ["ssh", "sftp", "git"],
   host_allowlist: [HOST],
 };
-const RENDER_ROW = {
+/** The render's row on its key at a refusal ahead of the decrypts. */
+const RENDER_TARGET = {
   context: "sftp",
   operation: "render",
   entry: ENTRY_ONE.name,
@@ -191,8 +246,8 @@ const RENDER_ROW = {
   port: 22,
   user: "deploy",
   remote_path: ENTRY_ONE.path,
-  ...POSTURE,
 };
+const RENDER_ROW = { ...RENDER_TARGET, ...POSTURE };
 
 interface AgentUse {
   use: string;
@@ -201,6 +256,13 @@ interface AgentUse {
   /** The key's row at a refusal behind the agent's start. */
   row: Record<string, unknown>;
 }
+
+const RENDER: AgentUse = {
+  use: "the sftp render",
+  action: unparsed({ type: "sftp", operation: "render", entry: ENTRY_ONE.name }),
+  policy: keyPolicy([ENTRY_ONE]),
+  row: { ...RENDER_ROW, slots: [SLOT], written: "no" },
+};
 
 const SFTP: AgentUse = {
   use: "sftp",
@@ -230,12 +292,7 @@ const USES: AgentUse[] = [
     policy: TARGETS,
     row: { context: "git", operation: "ls-remote", host: HOST },
   },
-  {
-    use: "the sftp render",
-    action: unparsed({ type: "sftp", operation: "render", entry: ENTRY_ONE.name }),
-    policy: keyPolicy([ENTRY_ONE]),
-    row: { ...RENDER_ROW, slots: [SLOT], written: "no" },
-  },
+  RENDER,
 ];
 
 // Stand-ins for the binaries: the resolver asks for a file, and each seam that would run one is mocked.
@@ -255,18 +312,26 @@ describe("the uses of the ephemeral agent and a client that does not know the ke
     { policy }: AgentUse,
     fixture: string,
     overrides: InjectionPolicyInput = {},
+    hostKeys?: readonly string[],
   ): Promise<void> {
+    const entry = hostKeys === undefined ? ENTRY_ONE : { ...ENTRY_ONE, host_keys: [...hostKeys] };
+    const pins = hostKeys ?? ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA"];
     ids = {
       [KEY]: await makeApiKey(engine, "k", readSshFixture(fixture)),
       [SLOT]: await makeApiKey(engine, "bot-token", randomBytes(18).toString("hex")),
     };
     await engine.setInjectionPolicy(SLOT, {
-      render: { entries: [], approvals: [approval(ids[KEY] as string, ENTRY_ONE)] },
+      render: { entries: [], approvals: [approval(ids[KEY] as string, entry)] },
     });
     await engine.setConnectionConfig(KEY, {
-      ssh: { known_hosts: [`${HOST} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA`] },
+      ssh: { known_hosts: pins.map((key) => `${HOST} ${key}`) },
     });
-    await engine.setInjectionPolicy(KEY, { ...policy, ...overrides });
+    const { entries } = policy.render ?? {};
+    await engine.setInjectionPolicy(KEY, {
+      ...policy,
+      ...(entries === undefined ? {} : { render: { entries: [entry], approvals: [] } }),
+      ...overrides,
+    });
   }
 
   const rows = (handle: string) =>
@@ -446,14 +511,18 @@ describe("the uses of the ephemeral agent and a client that does not know the ke
     expect(listed).toHaveBeenCalledTimes(0);
   });
 
-  it("sftp: asks the ssh beside the sftp it runs, not the PATH's first", async () => {
+  it("sftp: asks the ssh beside the sftp it runs, not the PATH's first, and hands sftp that one", async () => {
     writeFileSync(join(dir, "other", `ssh${EXE}`), "");
     vi.stubEnv("PATH", [join(dir, "other"), client].join(delimiter));
     await arrange(SFTP, "mldsa44_ed25519_openssh");
 
     await engine.useSecret(KEY, SFTP.action).catch(() => undefined);
 
-    expect(sshListCalls(listed).map(({ file }) => file)).toEqual([join(client, `ssh${EXE}`)]);
+    const beside = join(client, `ssh${EXE}`);
+    expect(sshListCalls(listed).map(({ file }) => file)).toEqual([beside]);
+    const [command, args] = vi.mocked(spawnCaptured).mock.calls[0] as [string, string[], unknown];
+    expect(command).toBe(join(client, `sftp${EXE}`));
+    expect(args.filter((_word, i) => args[i - 1] === "-S")).toEqual([beside]);
   });
 
   it("sftp: a hybrid key where no ssh stands beside the sftp is refused before the spawn, one failed row", async () => {
@@ -503,6 +572,212 @@ describe("the uses of the ephemeral agent and a client that does not know the ke
         expect(rows(KEY).map(({ success, detail }) => [success, detail?.error])).toEqual([
           [false, ErrorCode.VAULT_LOCKED],
         ]);
+      },
+    );
+  });
+
+  // A client without the type passes over such a pin: the use would end as at a wrong host. The
+  // render's pins are known ahead of its decrypts, the others' with their connection config behind.
+  describe("the pins hybrid keys alone", () => {
+    const ED25519 = "ed25519_openssh";
+    const HYBRID = "mldsa44_ed25519_openssh";
+    const asked = ({ use }: AgentUse) =>
+      use === RENDER.use ? ["ssh -Q key", "agent"] : ["agent", "ssh -Q key"];
+    const refusedAt = (use: AgentUse) =>
+      use === RENDER ? ["ssh -Q key"] : ["agent", "ssh -Q key"];
+    const refusedRow = (use: AgentUse) => (use === RENDER ? RENDER_TARGET : use.row);
+
+    it.each(USES)(
+      "$use: an Ed25519 key and a client whose list lacks the type: refused in the words for an old client, no identity file, no spawn, one failed row",
+      async (use) => {
+        await arrange(use, ED25519, {}, [KEY_HYBRID]);
+        types = OLDER_TYPES;
+        const { secretManager } = internals<{ secretManager: SecretManager }>(engine);
+        const decrypts = vi.spyOn(secretManager, "getSecretValue");
+
+        const err = await expectVaultError(
+          () => engine.useSecret(KEY, use.action),
+          ErrorCode.SSH_CLIENT_UNSUPPORTED,
+        );
+
+        expect(err.message).toBe(LACKS_TEXT);
+        expect(steps).toEqual(refusedAt(use));
+        expect(decrypts).toHaveBeenCalledTimes(use === RENDER ? 0 : 1);
+        expect(rows(KEY)).toStrictEqual([
+          {
+            success: false,
+            detail: { ...refusedRow(use), error: ErrorCode.SSH_CLIENT_UNSUPPORTED },
+          },
+        ]);
+        expect(rows(SLOT)).toEqual([]);
+        for (const { authSock } of agents) expect(await agentSocketAccepts(authSock)).toBe(false);
+      },
+    );
+
+    it.each(USES)(
+      "$use: under pq_key_exchange the client's exchanges are asked first, and the refusal's row is flagged",
+      async (use) => {
+        await arrange(use, ED25519, { pq_key_exchange: true }, [KEY_HYBRID]);
+        types = OLDER_TYPES;
+
+        await expectVaultError(
+          () => engine.useSecret(KEY, use.action),
+          ErrorCode.SSH_CLIENT_UNSUPPORTED,
+        );
+
+        expect(steps).toEqual(["ssh -Q kex", ...refusedAt(use)]);
+        expect(rows(KEY)).toStrictEqual([
+          {
+            success: false,
+            detail: {
+              ...refusedRow(use),
+              error: ErrorCode.SSH_CLIENT_UNSUPPORTED,
+              pq_key_exchange: true,
+            },
+          },
+        ]);
+      },
+    );
+
+    it.each(
+      USES.flatMap((use) =>
+        [ED25519, HYBRID].flatMap((key) => [
+          { ...use, key, client: "that lists the type", list: HYBRID_TYPES },
+          ...(key === HYBRID
+            ? []
+            : [{ ...use, key, client: "whose list cannot be read", list: null }]),
+        ]),
+      ),
+    )("$use: $key and a client $client: asked once, and the use goes on", async (use) => {
+      await arrange(use, use.key, {}, [KEY_HYBRID]);
+      types = use.list;
+
+      await engine.useSecret(KEY, use.action).catch(() => undefined);
+
+      expect(steps).toEqual([...asked(use), "identity", "spawn"]);
+    });
+
+    it.each(USES)(
+      "$use: a hybrid key too and a client whose list cannot be read: asked once and refused for the key",
+      async (use) => {
+        await arrange(use, HYBRID, {}, [KEY_HYBRID]);
+        types = null;
+
+        const err = await expectVaultError(
+          () => engine.useSecret(KEY, use.action),
+          ErrorCode.SSH_CLIENT_UNSUPPORTED,
+        );
+
+        expect(err.message).toBe(UNREAD_TEXT);
+        expect(steps).toEqual(asked(use));
+        expect(rows(KEY)).toStrictEqual([
+          { success: false, detail: { ...use.row, error: ErrorCode.SSH_CLIENT_UNSUPPORTED } },
+        ]);
+      },
+    );
+
+    it.each(USES)(
+      "$use: a pin of another type beside the hybrid one: nobody is asked, and the use goes on",
+      async (use) => {
+        await arrange(use, ED25519, {}, [KEY_HYBRID, HOST_KEY]);
+        types = OLDER_TYPES;
+
+        await engine.useSecret(KEY, use.action).catch(() => undefined);
+
+        expect(steps).toEqual(["agent", "identity", "spawn"]);
+      },
+    );
+
+    it("sftp: where no ssh stands beside the sftp nobody is asked, and the use goes on", async () => {
+      rmSync(join(client, `ssh${EXE}`));
+      writeFileSync(join(dir, "other", `ssh${EXE}`), "");
+      vi.stubEnv("PATH", [join(dir, "other"), client].join(delimiter));
+      await arrange(SFTP, ED25519, {}, [KEY_HYBRID]);
+      types = OLDER_TYPES;
+
+      await engine.useSecret(KEY, SFTP.action).catch(() => undefined);
+
+      expect(steps).toEqual(["agent", "identity", "spawn"]);
+    });
+
+    it("the render: a lock that lands while the client is asked: VAULT_LOCKED with no row, nothing decrypted", async () => {
+      await arrange(RENDER, ED25519, {}, [KEY_HYBRID]);
+      const { secretManager } = internals<{ secretManager: SecretManager }>(engine);
+      const decrypts = vi.spyOn(secretManager, "getSecretValue");
+      listed.mockImplementation(((...call: Parameters<typeof execFile>) => {
+        void engine.lock().then(() => answerSshList(HYBRID_TYPES)(...call));
+      }) as typeof execFile);
+
+      await expectVaultError(() => engine.useSecret(KEY, RENDER.action), ErrorCode.VAULT_LOCKED);
+
+      expect(decrypts).toHaveBeenCalledTimes(0);
+      expect(agents).toHaveLength(0);
+      await engine.unlock("password");
+      expect(rows(KEY)).toEqual([]);
+    });
+
+    const git = (repository: string): UseSecretAction => ({
+      type: "git",
+      operation: "ls-remote",
+      repository,
+    });
+    const at = (port: number): string => `[${HOST}]:${String(port)}`;
+    const ssh = { type: "ssh", host: HOST, user: "deploy", command: "whoami" } as const;
+
+    it.each<[string, UseSecretAction, string, string]>([
+      ["ssh without a port", ssh, HOST, at(2222)],
+      ["ssh at port 22", { ...ssh, port: 22 }, HOST, at(2222)],
+      ["ssh at another port", { ...ssh, port: 2222 }, at(2222), at(2022)],
+      ["sftp at another port", unparsed({ ...SFTP.action, port: 2222 }), at(2222), at(2022)],
+      ["an scp address", git(`git@${HOST}:org/repo.git`), HOST, at(2222)],
+      ["a bracketed scp address", git(`[git@${HOST}:2222]:org/repo.git`), at(2222), at(22)],
+      ["an ssh:// address", git(`ssh://git@${HOST}/org/repo.git`), HOST, at(2222)],
+      ["one with a port", git(`ssh://git@${HOST}:2222/org/re%20po.git`), at(2222), at(22)],
+      ["one without a user", git(`ssh://${HOST}:2222/org/repo.git`), at(2222), at(22)],
+    ])(
+      "%s: refused for a hybrid pin of its host and port, another port's pin aside, and not for one that names it otherwise",
+      async (_what, action, pinned, aside) => {
+        const use = { ...(USES[0] as AgentUse), action };
+        types = OLDER_TYPES;
+        await arrange(use, ED25519);
+        await engine.setConnectionConfig(KEY, {
+          ssh: { known_hosts: [`${pinned} ${KEY_HYBRID}`, `${aside} ${HOST_KEY}`] },
+        });
+
+        await expectVaultError(
+          () => engine.useSecret(KEY, action),
+          ErrorCode.SSH_CLIENT_UNSUPPORTED,
+        );
+
+        expect(steps).toEqual(["agent", "ssh -Q key"]);
+        steps.length = 0;
+        await engine.setConnectionConfig(KEY, {
+          ssh: { known_hosts: [`${pinned} ${KEY_HYBRID}`, `${pinned} ${HOST_KEY}`] },
+        });
+
+        await engine.useSecret(KEY, action).catch(() => undefined);
+
+        expect(steps).toEqual(["agent", "identity", "spawn"]);
+      },
+    );
+
+    // git hands ssh the port behind the `#`, and the host and port in the brackets behind an `@`.
+    it.each([
+      `ssh://git@${HOST}#@other.example:2222/p`,
+      `ssh://git@${HOST}/x@[${HOST}:2222]/p`,
+      `ssh://git@${HOST}/x%40%5B${HOST}:2222%5D/p`,
+      `ssh://git:@${HOST}:22/p`,
+      `git@${HOST}:x@[${HOST}:2222]:p`,
+      `[git@${HOST}:x@${HOST}]:p`,
+    ])(
+      "git: %s, of which git may read another port: nobody is asked, and the use goes on",
+      async (repository) => {
+        await arrange(USES[0] as AgentUse, ED25519, {}, [KEY_HYBRID]);
+        types = OLDER_TYPES;
+
+        await engine.useSecret(KEY, git(repository)).catch(() => undefined);
+
+        expect(steps).toEqual(["agent", "identity", "spawn"]);
       },
     );
   });
@@ -625,6 +900,63 @@ describe("the uses of the ephemeral agent and a client that does not know the ke
       expect(listed).toHaveBeenCalledTimes(0);
       expect(pwRows()).toHaveLength(2);
       expect(pwRows().every(({ detail }) => detail?.key_fingerprint === FP_HOST)).toBe(true);
+    });
+
+    describe("an Ed25519 key to install", () => {
+      const ACTION: UseSecretAction = { ...BOOT, public_key: HOST_KEY };
+      const pinTo = (host_keys: string[]) =>
+        setPolicy({ ssh_bootstrap: { ...BLOCK, host_keys, install_keys: [HOST_KEY] } });
+
+      it("the host keys hybrid alone and a client whose list lacks the type: refused before the decrypt and the spawn, one failed row, no mark, the password secret stays", async () => {
+        await pinTo([KEY_HYBRID]);
+        types = OLDER_TYPES;
+        const decrypts = vi.spyOn(seams().secretManager, "getSecretValue");
+
+        const err = await expectVaultError(
+          () => engine.useSecret(PW, ACTION),
+          ErrorCode.SSH_CLIENT_UNSUPPORTED,
+        );
+
+        expect(err.message).toBe(LACKS_TEXT);
+        expect(steps).toEqual(["ssh -Q key"]);
+        expect(decrypts).toHaveBeenCalledTimes(0);
+        expect(pwRows()).toStrictEqual([
+          {
+            success: false,
+            detail: {
+              ...B0,
+              key_fingerprint: FP_HOST,
+              error: ErrorCode.SSH_CLIENT_UNSUPPORTED,
+            },
+          },
+        ]);
+        expect(storeOf(engine).readBootstrapMark(id)).toBeUndefined();
+        expect(storeOf(engine).getSecret(id)?.status).toBe(SecretStatus.ACTIVE);
+      });
+
+      it.each<[string, readonly string[] | null]>([
+        ["that lists the type", HYBRID_TYPES],
+        ["whose list cannot be read", null],
+      ])(
+        "the host keys hybrid alone and a client %s: asked once, and the bootstrap goes on",
+        async (_client, list) => {
+          await pinTo([KEY_HYBRID]);
+          types = list;
+
+          await engine.useSecret(PW, ACTION).catch(() => undefined);
+
+          expect(steps).toEqual(["ssh -Q key", "spawn"]);
+        },
+      );
+
+      it("a host key of another type beside the hybrid one: nobody is asked, and the bootstrap goes on", async () => {
+        await pinTo([KEY_HYBRID, HOST_KEY]);
+        types = OLDER_TYPES;
+
+        await engine.useSecret(PW, ACTION).catch(() => undefined);
+
+        expect(steps).toEqual(["spawn"]);
+      });
     });
 
     it("a client below the version floor is refused for that, its list not read", async () => {

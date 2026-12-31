@@ -2,7 +2,14 @@ import { createPrivateKey } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import { takeFromBlocks, withTextForNode } from "./pem-blocks.js";
 import type { KeyLabel } from "./pem-blocks.js";
-import { ENCRYPTED, isEcKeyToAskAbout, privateKeyForm, withPkcs8 } from "./pkcs8.js";
+import {
+  ENCRYPTED,
+  hasPrimesOverModulus,
+  isEcKeyToAskAbout,
+  privateKeyForm,
+  UNKNOWN,
+  withPkcs8,
+} from "./pkcs8.js";
 import type { PrivateKeyForm } from "./pkcs8.js";
 import { spkiDerOf } from "./public-key.js";
 
@@ -48,7 +55,8 @@ const COMPUTED_AT_IMPORT: ReadonlySet<string> = new Set(["dsa", "dh", "x9.42 dh"
  * The longest DER of such a key that node works on: the cost grows with the cube of the length, and
  * at this one is at most 40 ms (measured on 24.19.0, 24.22.3 and 26.15.1). The longest standard keys
  * as node and OpenSSL 3 write them are DSA 3072 with 874 bytes at most and Diffie-Hellman 8192 with
- * 1113.
+ * 1113. It bounds a key of an {@link UNKNOWN} type too: node can come to compute that one's public
+ * part as well.
  */
 export const MAX_COMPUTED_KEY_BYTES = 1152;
 
@@ -96,6 +104,7 @@ export function takePemKey<T>(
     if (der.length > (read ? capOf(form) : capOfUnread(form))) throw new Error("pem: a long block");
     const canGiveKey = isEcKeyToAskAbout(der, form);
     if (!read || !canGiveKey) return undefined;
+    if (hasPrimesOverModulus(der, form)) throw new Error("pem: primes over their modulus");
     const key = keyFromDer(der, form.type);
     if (READ_UNDER[label].untyped && key.asymmetricKeyType) return undefined;
     const taken = judge(key, { der, form });
@@ -105,12 +114,14 @@ export function takePemKey<T>(
 }
 
 function isReadUnder(label: KeyLabel, form: PrivateKeyForm): boolean {
+  if (form.of === UNKNOWN) return false;
   const { type, of } = READ_UNDER[label];
   return (type ?? form.type) === form.type && (of?.includes(form.of) ?? true);
 }
 
 function capOfUnread(form: PrivateKeyForm | undefined): number {
-  return form !== undefined && isComputedAtImport(form) ? MAX_COMPUTED_KEY_BYTES : MAX_KEY_BYTES;
+  const isShort = form !== undefined && (form.of === UNKNOWN || isComputedAtImport(form));
+  return isShort ? MAX_COMPUTED_KEY_BYTES : MAX_KEY_BYTES;
 }
 
 function keyFromDer(der: Buffer, type: PrivateKeyForm["type"]): KeyObject {

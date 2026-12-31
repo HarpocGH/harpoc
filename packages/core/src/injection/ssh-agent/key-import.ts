@@ -64,12 +64,13 @@ export function analyzeKeyMaterial(material: string): KeyMaterialKind {
  * armor must stay a plain value, so the loader is not run on every text that
  * holds it: only on one that begins with it, and on one with other text in
  * front that {@link analyzeKeyMaterial} still reads as an unencrypted OpenSSH
- * key, which the loader would read at use as well.
+ * key, which the loader would read at use as well. The loader is handed the
+ * value as it is stored, not its trimmed text: it counts the bytes of the first.
  */
 export function assertOpensshKeyLoads(material: string): void {
   const trimmed = material.trim();
   if (!trimmed.startsWith(OPENSSH_ARMOR) && !readsAsUnencryptedOpenssh(trimmed)) return;
-  loadPrivateKey(trimmed);
+  loadPrivateKey(material);
 }
 
 function readsAsUnencryptedOpenssh(trimmed: string): boolean {

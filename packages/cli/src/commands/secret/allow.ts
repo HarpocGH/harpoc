@@ -438,7 +438,7 @@ export function registerSecretAllowCommand(secret: Command): void {
     .option("--no-ssh-agent-socket", "Remove a stored ssh-agent-socket opt-in")
     .option(
       "--pq-key-exchange",
-      "Require a post-quantum (hybrid) key exchange at every connection the vault itself opens to a target for this secret (TLS 1.3 with an ML-KEM hybrid group, ssh with mlkem768x25519-sha256 from OpenSSH 9.9 on); a use that cannot have one is refused (cannot stand beside --ssh-agent-socket)",
+      "Require a post-quantum (hybrid) key exchange at every connection the vault itself opens to a target for this secret (TLS 1.3 with an ML-KEM hybrid group, ssh with an ML-KEM hybrid exchange, from OpenSSH 9.9 on); a use that cannot have one is refused (cannot stand beside --ssh-agent-socket)",
     )
     .option("--no-pq-key-exchange", "Remove a stored post-quantum key-exchange requirement")
     .option(

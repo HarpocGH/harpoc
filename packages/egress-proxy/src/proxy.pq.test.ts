@@ -32,7 +32,7 @@ import {
   stubbedDerivations,
 } from "@harpoc/test-utils";
 import type { PqHttpsServer, PqPeer } from "@harpoc/test-utils";
-import type { ProxyCaOptions } from "./ca.js";
+import type { ProxyCaOptions, ProxyClassicalOptions } from "./ca.js";
 import type { PassConnectDenyEntry, PassConnectEntry, PassConnectSpec } from "./pass-connect.js";
 import type { EgressProxy, EgressProxyOptions, ProxyReported, ProxyServed } from "./proxy.js";
 import { createEgressProxy } from "./proxy.js";
@@ -549,6 +549,22 @@ describe("every other failure under the requirement keeps the proxy's code", () 
   });
 });
 
+/** `of` with its fields as accessors of its class, and the name of each one read, in order. */
+const throughAccessors = <T extends object>(of: T): { given: T; reads: string[] } => {
+  const reads: string[] = [];
+  const accessors = Object.entries(of).map(([name, value]) => [
+    name,
+    {
+      get: () => {
+        reads.push(name);
+        return value as unknown;
+      },
+    },
+  ]);
+  const prototype = Object.defineProperties({}, Object.fromEntries(accessors)) as object;
+  return { given: Object.create(prototype) as T, reads };
+};
+
 describe("a request without a placeholder under its agent's pq=require", () => {
   const AGENT = "agent-a";
   const OTHER_TOKEN = "tok-other";
@@ -741,22 +757,6 @@ describe("a request without a placeholder under its agent's pq=require", () => {
   });
 
   describe("a spec whose fields are accessors of its class, not properties of its own", () => {
-    /** `of` behind such accessors, and the name of each one read, in order. */
-    const throughAccessors = <T extends object>(of: T): { given: T; reads: string[] } => {
-      const reads: string[] = [];
-      const accessors = Object.entries(of).map(([name, value]) => [
-        name,
-        {
-          get: () => {
-            reads.push(name);
-            return value as unknown;
-          },
-        },
-      ]);
-      const prototype = Object.defineProperties({}, Object.fromEntries(accessors)) as object;
-      return { given: Object.create(prototype) as T, reads };
-    };
-
     it("its pq that is not require refuses the creation", async () => {
       const { given } = throughAccessors({ ...spec(AGENT), pq: "yes" as "require" });
 
@@ -935,6 +935,48 @@ describe("a request without a placeholder under its agent's pq=require", () => {
       ]);
       expect(double.auditProxyPass).toHaveBeenCalledTimes(0);
     });
+  });
+});
+
+describe("classical options whose fields are accessors of their class, not properties of their own", () => {
+  it("their chain is served and the start row names it, not expired, each field read once", async () => {
+    const classicalCa = createCa({ permittedHosts: HOSTS, validityDays: 29, algorithm: "p-384" });
+    // `Required`, as a spec's own row has it: a member the type gains is asked of the proxy's copy.
+    const whole: Required<ProxyClassicalOptions> = {
+      agents: ["agent-b"],
+      chain: { certPem: classicalCa.certPem, keyPem: classicalCa.keyPem },
+      keyAlgorithm: "EC P-384",
+    };
+    const { given, reads } = throughAccessors(whole);
+    verifyAs(double, "tok-classical", { sub: "agent-b" });
+    double.auditServerStart.mockClear();
+    await proxy.close();
+    await startProxy({ classical: given });
+
+    const { established, socket } = await openTunnel({
+      port,
+      authority: "127.0.0.1:443",
+      fields: fields("tok-classical"),
+      ca: classicalCa.rootPem,
+    });
+    const leaf = socket?.getPeerX509Certificate();
+    socket?.destroy();
+
+    expect({
+      answer: established.split("\r\n")[0],
+      curve: leaf?.publicKey.asymmetricKeyDetails?.namedCurve,
+      recorded: double.auditServerStart.mock.calls.map(([options]) => options.proxyCa),
+    }).toStrictEqual({
+      answer: ESTABLISHED,
+      curve: "secp384r1",
+      recorded: [
+        {
+          algorithm: "ML-DSA-65",
+          classical: { algorithm: "EC P-384", agents: ["agent-b"] },
+        },
+      ],
+    });
+    expect(reads.sort()).toStrictEqual(Object.keys(whole).sort());
   });
 });
 

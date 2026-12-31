@@ -8,7 +8,7 @@ import {
 /* CallerContext lives in @harpoc/shared; @harpoc/core neither defines nor
  * re-exports it, and the engine imports it from there too. */
 import type { CallerContext, CertificateStatus } from "@harpoc/shared";
-import { vaultFetch } from "@harpoc/core";
+import { assertCertificatePemFits, vaultFetch } from "@harpoc/core";
 import type { VaultEngine } from "@harpoc/core";
 import { AcmeClient, AcmeProblemError } from "./acme/acme-client.js";
 import type { AcmeAuthorization, AcmeChallenge } from "./acme/acme-client.js";
@@ -20,6 +20,7 @@ import {
   validateAcmeUrl,
   validateDirectoryUrl,
 } from "./acme/directory.js";
+import { markOwnFetch } from "./acme/user-agent.js";
 import { buildCsr } from "./csr-generator.js";
 import { generateCertKeyPair } from "./key-pair.js";
 import type { KeyPairOptions } from "./key-pair.js";
@@ -73,7 +74,7 @@ export type CertificateEngine = Pick<
 
 export interface CertManagerOptions {
   /**
-   * In place of `vaultFetch()`. The vault cannot hold it to a post-quantum key exchange, so an
+   * In place of `vaultFetch`. The vault cannot hold it to a post-quantum key exchange, so an
    * issuance, a renewal or a re-key that must have one is refused `PQ_KEY_EXCHANGE_REQUIRED`.
    */
   fetchImpl?: typeof fetch;
@@ -220,6 +221,7 @@ export class CertManager {
    * an explicitly supplied chain wins over whatever the bundle carried.
    */
   async importCertificate(name: string, input: ImportCertificateInput): Promise<CertificateRef> {
+    assertCertificatePemFits(input.certificatePem);
     const { leaf, chain } = splitChain(input.certificatePem);
     const explicitChain =
       input.chainPem === undefined || input.chainPem.trim() === "" ? null : input.chainPem;
@@ -528,7 +530,7 @@ export class CertManager {
   private clientFetch(pqKeyExchange: boolean | undefined): typeof fetch | undefined {
     if (!pqKeyExchange) return this.fetchImpl;
     if (this.fetchImpl !== undefined) throw VaultError.pqKeyExchangeRequired("context");
-    return vaultFetch({ pqKeyExchange: true });
+    return markOwnFetch(vaultFetch({ pqKeyExchange: true }));
   }
 }
 

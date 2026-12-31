@@ -24,7 +24,7 @@ import { agentSocketAccepts } from "./__fixtures__/agent-socket.js";
 import { OK_STEP } from "./__fixtures__/git-suite.js";
 import { serialized } from "./__fixtures__/serialized.js";
 import { ioError } from "../__fixtures__/files.js";
-import { KEX_OPTION } from "./__fixtures__/ssh-kex.js";
+import { KEX_OPTION, PQ_KEX } from "./__fixtures__/ssh-kex.js";
 import { HOST_KEY, KEY_B } from "./__fixtures__/ssh-public-keys.js";
 import { createSftpPeer, sftpFrame } from "./sftp/__fixtures__/sftp-peer.js";
 import type { SftpPeer, SftpPeerSession } from "./sftp/__fixtures__/sftp-peer.js";
@@ -137,6 +137,7 @@ function renderPlan(overrides: Partial<RenderPlan> = {}): RenderPlan {
     redact: [randomBytes(12).toString("base64url")],
     timeoutMs: 120_000,
     policy: policy(),
+    pqKex: [],
     ...overrides,
   };
 }
@@ -374,7 +375,7 @@ describe("runRender", () => {
         { file: first.knownHostsFile, globalFile: first.globalFile },
         first.identityFile,
         RENDER_CONNECT_TIMEOUT_SEC,
-        false,
+        null,
       ),
     );
     expect(first.argv.slice(33)).toEqual(["-p", "2222", "-s", "--", "deploy@host.example", "sftp"]);
@@ -385,7 +386,7 @@ describe("runRender", () => {
   it("under pq_key_exchange the argv asks the server for the exchange alone, right behind -F none", async () => {
     const spawns = scriptSeam(writtenChild());
     await runRender(
-      renderPlan({ policy: policy({ pq_key_exchange: true }) }),
+      renderPlan({ policy: policy({ pq_key_exchange: true }), pqKex: [PQ_KEX] }),
       newControl().control,
     );
     const [at] = spawns as [AtSpawn];
@@ -396,9 +397,21 @@ describe("runRender", () => {
         { file: at.knownHostsFile, globalFile: at.globalFile },
         at.identityFile,
         RENDER_CONNECT_TIMEOUT_SEC,
-        true,
+        [PQ_KEX],
       ),
     );
+  });
+
+  it("the policy alone says whether an exchange is required: names without the field pass none, the field without names an empty option, which ssh refuses", async () => {
+    const spawns = scriptSeam(writtenChild());
+    await runRender(renderPlan({ pqKex: [PQ_KEX] }), newControl().control);
+    await runRender(
+      renderPlan({ policy: policy({ pq_key_exchange: true }) }),
+      newControl().control,
+    );
+    const [off, unread] = spawns as [AtSpawn, AtSpawn];
+    expect(off.argv.filter((word) => /kexalgorithms/i.test(word))).toEqual([]);
+    expect(unread.argv.slice(0, 4)).toEqual(["-F", "none", "-o", "KexAlgorithms="]);
   });
 
   it("the host is lower-cased once, for the argv and the pin", async () => {

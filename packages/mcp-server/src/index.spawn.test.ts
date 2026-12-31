@@ -1,10 +1,12 @@
 import { spawn } from "node:child_process";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -20,7 +22,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { SessionManager, SqliteStore } from "@harpoc/core";
-import { SESSION_FILE_NAME, VAULT_DB_NAME } from "@harpoc/shared";
+import { HARPOC_VERSION, SESSION_FILE_NAME, VAULT_DB_NAME, VAULT_DIR_NAME } from "@harpoc/shared";
 import type { SessionFile } from "@harpoc/shared";
 import {
   envProxyEnv,
@@ -185,6 +187,15 @@ function expectRefusedBeforeAnyVault(result: McpResult, message: string): void {
   expect(readdirSync(vaultDir)).toEqual([]);
 }
 
+/** The one text on an argument `harpoc-mcp` does not take, which names it by its place alone. */
+function untaken(place: number): string {
+  return (
+    `Error: argument ${String(place)} after the program's path is not one harpoc-mcp takes there. ` +
+    "An option is given exactly as it is spelt, so a blank, a quote or an invisible character in the argument counts, and a value does not begin with a dash, nor with a blank or a quote and then a dash (give such a path as ./-name). " +
+    "harpoc-mcp takes --vault-dir <path>, --token-file <path>, --allow-tokenless, --url <base>, --pq-key-exchange, --http and, beside --http only, --host <address>, --port <number> and --allowed-host <name>.\n"
+  );
+}
+
 const CONFLICTS_WITH_A_TOKEN =
   "Error: --allow-tokenless conflicts with a launch token (--token-file / HARPOC_TOKEN). Provide one or the other.";
 const TOKENLESS_AMBIENT_TOKEN = "tokenless.ambient.launch-token";
@@ -194,6 +205,7 @@ const BRIDGE_FILE_TOKEN = "bridge.file.token";
 const BRIDGE_CONTROL_TOKEN = "bridge.control.token";
 const BRIDGE_PROXY_ROW_TOKEN = "bridge.env-proxy.token";
 const BRIDGE_PQ_ROW_TOKEN = "bridge.pq-row.token";
+const MISPLACED_TOKEN = "misplaced.launch.token";
 
 describe("harpoc-mcp --allow-tokenless conflicts (spawned binary)", () => {
   it("refuses --allow-tokenless with --http before any vault is opened", async () => {
@@ -222,21 +234,117 @@ describe("harpoc-mcp --allow-tokenless conflicts (spawned binary)", () => {
 });
 
 describe("harpoc-mcp --vault-dir without a path (spawned binary)", () => {
+  const requiresPath = "Error: --vault-dir requires a path.";
+
   it.each([
-    { label: 'an empty --vault-dir ""', args: ["--vault-dir", ""] },
-    { label: "a blank --vault-dir", args: ["--vault-dir", "  "] },
-    { label: "a value-less --vault-dir as the last argument", args: ["--vault-dir"] },
-    { label: 'an empty --vault-dir "" with --http', args: ["--http", "--vault-dir", ""] },
-    { label: "a flag consumed as the path (--vault-dir --http)", args: ["--vault-dir", "--http"] },
+    { label: 'an empty --vault-dir ""', args: ["--vault-dir", ""], message: requiresPath },
+    { label: "a blank --vault-dir", args: ["--vault-dir", "  "], message: requiresPath },
+    {
+      label: "a value-less --vault-dir as the last argument",
+      args: ["--vault-dir"],
+      message: untaken(1),
+    },
+    {
+      label: 'an empty --vault-dir "" with --http',
+      args: ["--http", "--vault-dir", ""],
+      message: requiresPath,
+    },
+    {
+      label: "a flag consumed as the path (--vault-dir --http)",
+      args: ["--vault-dir", "--http"],
+      message: untaken(2),
+    },
   ])(
     "refuses $label before any vault is opened, the working directory and home untouched",
-    async ({ args }) => {
+    async ({ args, message }) => {
       const result = await spawnMcp(
         args,
         childEnv({ HOME: vaultDir, USERPROFILE: vaultDir }),
         vaultDir,
       );
-      expectRefusedBeforeAnyVault(result, "Error: --vault-dir requires a path.");
+      expectRefusedBeforeAnyVault(result, message);
+    },
+    30_000,
+  );
+});
+
+/**
+ * An argument that has no effect is refused, not passed over: a misspelt option would open the
+ * default vault or lose a requirement in silence. The refusal lands before the token file is read,
+ * a listener is bound or a vault is opened, and names the argument by its place, since what stands
+ * there can be a token.
+ */
+describe("harpoc-mcp refuses every argument it does not take (spawned binary)", () => {
+  function runFrom(args: string[]): Promise<McpResult> {
+    return spawnMcp(args, childEnv({ HOME: vaultDir, USERPROFILE: vaultDir }), vaultDir);
+  }
+
+  const bridge = ["--url", "https://127.0.0.1:2", "--token-file", "no-such-token"];
+  it.each([
+    { label: "a positional behind the options", args: [...bridge, "start"], place: 5 },
+    { label: "a -- ahead of every option", args: ["--", ...bridge], place: 1 },
+    { label: "a -- behind them", args: [...bridge, "--"], place: 5 },
+    { label: "an option it does not declare", args: [...bridge, "--verbose"], place: 5 },
+    { label: "a one-dash option", args: ["-v", ...bridge], place: 1 },
+    { label: "--no-pq-key-exchange", args: [...bridge, "--no-pq-key-exchange"], place: 5 },
+    { label: "--host without --http", args: [...bridge, "--host", "127.0.0.1"], place: 5 },
+    { label: "--port without --http", args: ["--port", "3001", ...bridge], place: 1 },
+    { label: "a --host given a flag", args: ["--http", "--host", "--port"], place: 3 },
+    { label: "a --token-file given a flag by =", args: ["--token-file=--http"], place: 1 },
+    { label: "a --token-file without a value", args: ["--token-file"], place: 1 },
+    { label: "an --allow-tokenless given a value", args: ["--allow-tokenless=no"], place: 1 },
+    {
+      label: "an option it does not declare beside --http",
+      args: ["--http", "--port", "3001", "--verbose"],
+      place: 4,
+    },
+  ])(
+    "$label: one line that names argument $place, exit 1, nothing read, bound or opened",
+    async ({ args, place }) => {
+      expect(await runFrom(args)).toEqual({ code: 1, stdout: "", stderr: untaken(place) });
+      expect(readdirSync(vaultDir)).toEqual([]);
+    },
+    30_000,
+  );
+
+  const quoted = "'--pq-key-exchange'";
+  const blankLed = " --pq-key-exchange";
+  it.each([
+    { label: "quoted behind --token-file", args: [...bridge.slice(0, 3), quoted], place: 4 },
+    { label: "blank-led behind --token-file", args: [...bridge.slice(0, 3), blankLed], place: 4 },
+    { label: "quoted behind --vault-dir", args: ["--vault-dir", quoted], place: 2 },
+    { label: "blank-led behind --vault-dir", args: ["--vault-dir", blankLed], place: 2 },
+    {
+      label: "quoted behind --host",
+      args: ["--http", "--host", quoted, "--allowed-host", "x"],
+      place: 3,
+    },
+  ])(
+    "refuses the flag as a value, $label, where a token file of that name stands",
+    async ({ args, place }) => {
+      for (const name of [quoted, blankLed]) {
+        writeFileSync(join(vaultDir, name), `${BRIDGE_PQ_ROW_TOKEN}\n`, "utf8");
+      }
+      expect(await runFrom(args)).toEqual({ code: 1, stdout: "", stderr: untaken(place) });
+      expect(readdirSync(vaultDir).sort()).toEqual([blankLed, quoted].sort());
+    },
+    30_000,
+  );
+
+  it.each([
+    { label: "by itself", args: [MISPLACED_TOKEN], place: 1 },
+    { label: "behind a misspelt option", args: ["--tokn", MISPLACED_TOKEN], place: 1 },
+    { label: "in a misspelt option", args: [`--tokn=${MISPLACED_TOKEN}`], place: 1 },
+    { label: "in a boolean option", args: [`--allow-tokenless=${MISPLACED_TOKEN}`], place: 1 },
+    { label: "behind a dash in a path", args: ["--token-file", `-${MISPLACED_TOKEN}`], place: 2 },
+    { label: "as a --host without --http", args: ["--host", MISPLACED_TOKEN], place: 1 },
+  ])(
+    "a token that stands $label is not printed",
+    async ({ args, place }) => {
+      const { code, stdout, stderr } = await runFrom(args);
+      expectAbsent(stderr, MISPLACED_TOKEN, "stderr");
+      expectAbsent(stdout, MISPLACED_TOKEN, "stdout");
+      expect({ code, stdout, stderr }).toEqual({ code: 1, stdout: "", stderr: untaken(place) });
     },
     30_000,
   );
@@ -285,6 +393,16 @@ describe("harpoc-mcp --url refusals (spawned binary)", () => {
       args: ["--url", "http://agent:s3cret@127.0.0.1:3000", "--token-file", "TOKEN"],
       message: "Error: --url must not carry credentials; pass the token with --token-file.",
     },
+    {
+      label: "a blank in its path and a flag behind it",
+      args: ["--url", "https://127.0.0.1:2/ --pq-key-exchange", "--token-file", "TOKEN"],
+      message: "Error: --url must not contain white space or a control character.",
+    },
+    {
+      label: "a line feed behind it, beside a password",
+      args: ["--url", "https://agent:s3cret@127.0.0.1:2\n", "--token-file", "TOKEN"],
+      message: "Error: --url must not contain white space or a control character.",
+    },
   ])(
     "refuses --url with $label before the token file is read or any vault is opened",
     async ({ args, message }) => {
@@ -328,7 +446,7 @@ describe("harpoc-mcp --pq-key-exchange (spawned binary)", () => {
     expect(outcomes).toEqual([
       { code: 1, stdout: "", stderr: requires },
       { code: 1, stdout: "", stderr: requires },
-      { code: 1, stdout: "", stderr: "Error: --pq-key-exchange takes no value.\n" },
+      { code: 1, stdout: "", stderr: untaken(1) },
     ]);
     expect(readdirSync(vaultDir)).toEqual([]);
   }, 60_000);
@@ -361,12 +479,7 @@ describe("harpoc-mcp --pq-key-exchange (spawned binary)", () => {
       );
       outcomes.push({ code, stdout, stderr });
     }
-    const refused = {
-      code: 1,
-      stdout: "",
-      stderr:
-        "Error: an option that begins with --pq is not known. The one harpoc-mcp takes is --pq-key-exchange.\n",
-    };
+    const refused = { code: 1, stdout: "", stderr: untaken(5) };
     expect(outcomes).toEqual([refused, refused]);
   }, 30_000);
 
@@ -388,23 +501,9 @@ describe("harpoc-mcp --pq-key-exchange (spawned binary)", () => {
       );
       outcomes.push({ code, stdout, stderr });
     }
-    const unread = {
-      code: 1,
-      stdout: "",
-      stderr:
-        "Error: --pq-key-exchange is not read as an option where it stands. Give it ahead of any option typed with one dash, and not as another option's value.\n",
-    };
-    expect(outcomes).toEqual([
-      unread,
-      unread,
-      unread,
-      {
-        code: 1,
-        stdout: "",
-        stderr:
-          "Error: an option that begins with --pq is not known. The one harpoc-mcp takes is --pq-key-exchange.\n",
-      },
-    ]);
+    expect(outcomes).toEqual(
+      [5, 5, 1, 5].map((place) => ({ code: 1, stdout: "", stderr: untaken(place) })),
+    );
     expect(readdirSync(vaultDir)).toEqual(["token.jwt"]);
   }, 60_000);
 
@@ -426,13 +525,9 @@ describe("harpoc-mcp --pq-key-exchange (spawned binary)", () => {
       );
       outcomes.push({ code, stdout, stderr });
     }
-    const unread = {
-      code: 1,
-      stdout: "",
-      stderr:
-        "Error: --pq-key-exchange is not read as an option where it stands. Give it ahead of any option typed with one dash, and not as another option's value.\n",
-    };
-    expect(outcomes).toEqual([unread, unread, unread, unread]);
+    expect(outcomes).toEqual(
+      [5, 5, 5, 1].map((place) => ({ code: 1, stdout: "", stderr: untaken(place) })),
+    );
     expect(readdirSync(vaultDir)).toEqual(["token.jwt"]);
   }, 60_000);
 
@@ -471,8 +566,7 @@ describe("harpoc-mcp --pq-key-exchange (spawned binary)", () => {
         await client.close();
       }
     };
-    const refused =
-      "[PQ_KEY_EXCHANGE_REQUIRED] A post-quantum key exchange is required, and the server did not agree to one";
+    const refused = `[PQ_KEY_EXCHANGE_REQUIRED] The connection to the harpoc server at https://127.0.0.1:${String(server.port)} requires a post-quantum key exchange, and that server did not agree to one; no request was sent`;
     try {
       expect(await revokeTwice("--pq-key-exchange")).toEqual({
         texts: [refused, refused],
@@ -549,12 +643,13 @@ describe("harpoc-mcp --url under NODE_USE_ENV_PROXY=1 (spawned binary)", () => {
   let recorder: ProxyRecorder;
   let target: Server;
   let targetBase: string;
-  const received: Array<{ method?: string; url?: string; authorization?: string }> = [];
+  const received: unknown[] = [];
 
   beforeAll(async () => {
     recorder = await startProxyRecorder();
     target = createServer((req, res) => {
-      received.push({ method: req.method, url: req.url, authorization: req.headers.authorization });
+      const { authorization, "user-agent": userAgent } = req.headers;
+      received.push({ method: req.method, url: req.url, authorization, userAgent });
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ data: [SECRET] }));
     });
@@ -643,6 +738,7 @@ describe("harpoc-mcp --url under NODE_USE_ENV_PROXY=1 (spawned binary)", () => {
           method: "GET",
           url: "/api/v1/secrets",
           authorization: `Bearer ${BRIDGE_PROXY_ROW_TOKEN}`,
+          userAgent: `harpoc-sdk/${HARPOC_VERSION}`,
         },
       ]);
     } finally {
@@ -741,6 +837,26 @@ describe("harpoc-mcp's start over a session file it cannot load (spawned binary)
 
     expect({ code: result.code, failures: failureLines(result.stderr) }).toEqual(LOCKED);
     expect(existsSync(sessionPath)).toBe(false);
+  }, 30_000);
+
+  it("a misspelt --vault-dir is refused by its place, exit 1: the default vault, which the start would open in its stead, keeps its expired session file", async () => {
+    const defaultVault = join(vaultDir, VAULT_DIR_NAME);
+    mkdirSync(defaultVault);
+    const sessionPath = join(defaultVault, SESSION_FILE_NAME);
+    renameSync(writeSessionFile({ expires_at: Date.now() - 1_000 }), sessionPath);
+
+    const result = await spawnMcp(
+      ["--valut-dir", join(vaultDir, "elsewhere")],
+      childEnv({ HARPOC_SESSION_KEYSTORE: "off", HOME: vaultDir, USERPROFILE: vaultDir }),
+      vaultDir,
+    );
+
+    expect({ ...result, kept: existsSync(sessionPath) }).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: untaken(1),
+      kept: true,
+    });
   }, 30_000);
 
   it("a live session file of another vault: the locked line, exit 1, the file as it was", async () => {
@@ -885,7 +1001,7 @@ describe("harpoc-mcp's failed start and last resort (spawned binary)", () => {
  */
 describe("harpoc-mcp and the node range (spawned binary)", () => {
   const NEED =
-    "Harpoc needs Node.js 24.19 or later on the 24 line, or 26.15.1 or later, with OpenSSL 3.5 or later";
+    "Harpoc needs Node.js 24.21 or later on the 24 line, or 26.15.1 or later, with OpenSSL 3.5 or later";
   const LOCKED = "Error: Vault is locked. Run `harpoc unlock` first.\n";
   const LOADED = "zq-main-loaded\n";
 
@@ -902,7 +1018,7 @@ describe("harpoc-mcp and the node range (spawned binary)", () => {
     (
       [
         ["22.24.0", "3.0.17"],
-        ["24.19.0", "3.0.15"],
+        ["24.21.0", "3.0.15"],
       ] as const
     ).flatMap(([node, openssl]) =>
       (["--vault-dir", "--url"] as const).map((start) => [node, openssl, start] as const),

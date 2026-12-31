@@ -9,7 +9,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { AuditLogger } from "../audit/audit-logger.js";
 import { handedOut, resetHandedOut } from "../__fixtures__/plaintext-recorder.js";
 import { capForms } from "./__fixtures__/cap-walk.js";
-import { HttpInjector, applyInjectionConfig } from "./http-injector.js";
+import { httpInjector } from "./__fixtures__/key-exchange.js";
+import { applyInjectionConfig } from "./http-injector.js";
 import { validateUrl } from "./url-validator.js";
 import { allZero, copiesOf, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
@@ -316,7 +317,7 @@ afterAll(() => {
 });
 
 describe("HttpInjector", () => {
-  const injector = new HttpInjector(null);
+  const injector = httpInjector(null);
   const port = () => new URL(baseUrl).port;
 
   // The placement pins below read the credential back off the wire, so each
@@ -350,7 +351,7 @@ describe("HttpInjector", () => {
     });
 
     it("refuses header_name __proto__ INVALID_INJECTION_CONFIG before any request, with a failed row", async () => {
-      const audited = new HttpInjector(logger);
+      const audited = httpInjector(logger);
       const before = requestPaths.length;
       const err = await expectVaultError(
         () =>
@@ -587,7 +588,7 @@ describe("HttpInjector", () => {
 
     it("a 3xx without a Location whose body outlasts timeout_ms settles at the deadline: TIMEOUT beside its status, no body, one failed row with the status", async () => {
       const started = performance.now();
-      const response = await new HttpInjector(logger).executeWithSecret(
+      const response = await httpInjector(logger).executeWithSecret(
         { method: "GET", url: `${baseUrl}/redirect-late-body-bare`, timeoutMs: 1_000 },
         new Uint8Array(Buffer.from(VAL_TOKEN)),
         { type: "bearer" },
@@ -605,7 +606,7 @@ describe("HttpInjector", () => {
 
     it("a 3xx under the none redirect policy whose body outlasts timeout_ms settles at the deadline: TIMEOUT beside its status, no body, one failed row with the status", async () => {
       const started = performance.now();
-      const response = await new HttpInjector(logger).executeWithSecret(
+      const response = await httpInjector(logger).executeWithSecret(
         { method: "GET", url: `${baseUrl}/redirect-late-body`, timeoutMs: 1_000 },
         new Uint8Array(Buffer.from(VAL_TOKEN)),
         { type: "bearer" },
@@ -774,7 +775,7 @@ describe("HttpInjector", () => {
         async (mode) => {
           const before = requestPaths.length;
           const err = await rejectionOf(
-            new HttpInjector(logger).executeWithSecret(
+            httpInjector(logger).executeWithSecret(
               { method: "GET", url: `${baseUrl}/redirect-echo-credential-unparsable` },
               new Uint8Array(Buffer.from(REFUSAL_CREDENTIAL)),
               { type: "bearer" },
@@ -1267,7 +1268,7 @@ describe("HttpInjector", () => {
       "a %i answer writes one secret.use row of success, the logger's default (no success field, no error code), the status in its detail",
       async (status) => {
         const url = `${baseUrl}/status?code=${String(status)}`;
-        const response = await new HttpInjector(logger).executeWithSecret(
+        const response = await httpInjector(logger).executeWithSecret(
           { method: "GET", url },
           new Uint8Array(Buffer.from(VAL_TOKEN)),
           { type: "bearer" },
@@ -1373,7 +1374,7 @@ describe("HttpInjector", () => {
 
   describe("response byte cap", () => {
     it("answers a streamed body one byte past the cap RESPONSE_TOO_LARGE beside its status, audits it failed with the status, and returns no body", async () => {
-      const capped = new HttpInjector(logger);
+      const capped = httpInjector(logger);
       const response = await capped.executeWithSecret(
         { method: "GET", url: `${baseUrl}/big?bytes=${MAX_HTTP_RESPONSE_BYTES + 1}` },
         new Uint8Array(Buffer.from(CAP_TOKEN)),
@@ -1435,7 +1436,7 @@ describe("HttpInjector", () => {
 
   describe("redaction is the injector's and leaves a trace", () => {
     it("filtered mode redacts an echoed credential and marks the row sanitized", async () => {
-      const recorded = new HttpInjector(logger);
+      const recorded = httpInjector(logger);
       const response = await recorded.executeWithSecret(
         { method: "GET", url: `${baseUrl}/echo` },
         new Uint8Array(Buffer.from(ECHOED_CREDENTIAL)),
@@ -1450,7 +1451,7 @@ describe("HttpInjector", () => {
     });
 
     it("a clean response carries no sanitized key", async () => {
-      const recorded = new HttpInjector(logger);
+      const recorded = httpInjector(logger);
       await recorded.executeWithSecret(
         { method: "GET", url: `${baseUrl}/status?code=200` },
         new Uint8Array(Buffer.from(ECHOED_CREDENTIAL)),
@@ -1463,7 +1464,7 @@ describe("HttpInjector", () => {
     });
 
     it("full mode neither redacts nor marks", async () => {
-      const recorded = new HttpInjector(logger);
+      const recorded = httpInjector(logger);
       const response = await recorded.executeWithSecret(
         { method: "GET", url: `${baseUrl}/echo`, responseMode: "full" },
         new Uint8Array(Buffer.from(ECHOED_CREDENTIAL)),
@@ -1477,7 +1478,7 @@ describe("HttpInjector", () => {
     });
 
     it("filtered mode redacts a credential echoed in a response header and marks the row sanitized", async () => {
-      const recorded = new HttpInjector(logger);
+      const recorded = httpInjector(logger);
       const response = await recorded.executeWithSecret(
         { method: "GET", url: `${baseUrl}/echo-header`, responseMode: "filtered" },
         new Uint8Array(Buffer.from(HEADER_ECHO_TOKEN)),
@@ -1493,7 +1494,7 @@ describe("HttpInjector", () => {
     });
 
     it("full mode returns a credential echoed in a response header raw and unmarked", async () => {
-      const recorded = new HttpInjector(logger);
+      const recorded = httpInjector(logger);
       const response = await recorded.executeWithSecret(
         { method: "GET", url: `${baseUrl}/echo-header`, responseMode: "full" },
         new Uint8Array(Buffer.from(HEADER_ECHO_TOKEN)),
@@ -1516,7 +1517,7 @@ describe("HttpInjector", () => {
         }));
       const hop = `http://${WARNING_TOKEN_HEX}.example.net:${port()}`;
 
-      const response = await new HttpInjector(logger).executeWithSecret(
+      const response = await httpInjector(logger).executeWithSecret(
         {
           method: "GET",
           url: `${baseUrl}/redirect-hex-host`,
@@ -1573,7 +1574,7 @@ describe("HttpInjector", () => {
     ) => {
       const query = new URLSearchParams(names.map((name) => ["name", name]));
       if (echoed !== undefined) query.set("echoed", echoed);
-      return new HttpInjector(logger).executeWithSecret(
+      return httpInjector(logger).executeWithSecret(
         { method: "GET", url: `${upstreamUrl}/?${query.toString()}`, responseMode },
         new Uint8Array(Buffer.from(value)),
         { type: "bearer" },
@@ -1679,7 +1680,7 @@ describe("HttpInjector", () => {
     });
 
     const follow = (value: string, responseMode: ResponseMode, from = "/away") =>
-      new HttpInjector(logger).executeWithSecret(
+      httpInjector(logger).executeWithSecret(
         {
           method: "GET",
           url: `http://127.0.0.1:${hopPort}${from}`,
@@ -1759,7 +1760,7 @@ describe("HttpInjector", () => {
 
       await expectVaultError(
         () =>
-          new HttpInjector(logger).executeWithSecret(
+          httpInjector(logger).executeWithSecret(
             { method: "GET", url: `${baseUrl}/echo` },
             new Uint8Array(Buffer.from(ABORT_TOKEN)),
             { type: "bearer" },

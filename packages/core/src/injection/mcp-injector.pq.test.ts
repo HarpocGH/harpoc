@@ -10,6 +10,7 @@ import { dirname, join } from "node:path";
 import { json } from "node:stream/consumers";
 import { createSecureContext, getCACertificates, setDefaultCACertificates } from "node:tls";
 import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/client";
 import { NodeStreamableHTTPServerTransport, toNodeHandler } from "@modelcontextprotocol/node";
 import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
 import type { InjectionPolicy, McpProtocolRevision, McpResult } from "@harpoc/shared";
@@ -444,6 +445,24 @@ describe.each<McpProtocolRevision>(["2025-11-25", "2026-07-28"])("protocol %s", 
         expect(registryOf(engine).get(id)).toBeUndefined();
       },
     );
+
+    it("a refused dial is told as that refusal where the client's error names no cause", async () => {
+      const server = await mcpPeer("classical-tls13");
+      await stored(server.url, true);
+      const { connect } = Client.prototype;
+      vi.spyOn(Client.prototype, "connect").mockImplementation(function (this: Client, ...args) {
+        return connect.apply(this, args).catch(() => {
+          throw new Error("no connection");
+        });
+      });
+
+      const refusal = await expectVaultError(call, ErrorCode.PQ_KEY_EXCHANGE_REQUIRED);
+
+      expect(refusal.message).toBe(REFUSED_TEXT);
+      expect(rows()).toStrictEqual([
+        { success: false, error: "PQ_KEY_EXCHANGE_REQUIRED", ...UNDER },
+      ]);
+    });
 
     it.each([
       ["hybrid-only", true, { ...HYBRID, ...UNDER }],

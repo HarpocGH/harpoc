@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, generatePrimeSync } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import {
   ecdsaPublicKeyBlob,
@@ -147,7 +147,42 @@ export function rsaPartsOfPrimes(p: bigint, q: bigint, e: bigint): RsaParts {
   return { n, e: exponent, d: own, iqmp, p: first, q: second } as RsaParts;
 }
 
-function inverse(value: bigint, modulus: bigint): bigint {
+/** A prime of `bits` bits of which 65537 can be an RSA key's exponent. */
+export function primeOf(bits: number): bigint {
+  for (;;) {
+    const prime = generatePrimeSync(bits, { bigint: true });
+    if ((prime - 1n) % 65537n !== 0n) return prime;
+  }
+}
+
+/**
+ * An RSA key whose two primes are one number, `d` inverted modulo p(p − 1): no coefficient can be worked
+ * out of them, and OpenSSL signs by `d` alone.
+ */
+export function rsaPartsOfOnePrimeTwice(): RsaParts {
+  const p = primeOf(513);
+  const numbers = [p * p, 65537n, inverse(65537n, p * (p - 1n)), 5n, p, p].map(bytesOf);
+  const [n, e, d, iqmp, first, second] = numbers;
+  return { n, e, d, iqmp, p: first, q: second } as RsaParts;
+}
+
+/** (p − 1)(q − 1), modulo which an RSA key's two exponents can be written longer. */
+export function rsaExponentsModulus({ p, q }: RsaParts): bigint {
+  return (numberOf(p) - 1n) * (numberOf(q) - 1n);
+}
+
+/** The least number of more than `bits` bits that is `value` modulo `modulus`. */
+export function longerThan(bits: number, value: Buffer, modulus: bigint): Buffer {
+  const least = 1n << BigInt(bits);
+  const over = (((numberOf(value) - least) % modulus) + modulus) % modulus;
+  return bytesOf(least + over);
+}
+
+export function numberOf(magnitude: Buffer): bigint {
+  return magnitude.length === 0 ? 0n : BigInt(`0x${magnitude.toString("hex")}`);
+}
+
+export function inverse(value: bigint, modulus: bigint): bigint {
   let [r, next] = [modulus, value];
   let [t, nextT] = [0n, 1n];
   while (next !== 0n) {
@@ -158,7 +193,7 @@ function inverse(value: bigint, modulus: bigint): bigint {
   return ((t % modulus) + modulus) % modulus;
 }
 
-function bytesOf(value: bigint): Buffer {
+export function bytesOf(value: bigint): Buffer {
   const hex = value.toString(16);
   return Buffer.from(hex.length % 2 ? `0${hex}` : hex, "hex");
 }

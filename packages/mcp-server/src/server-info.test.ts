@@ -19,7 +19,7 @@ function mockEngine(): VaultEngine {
       message: "",
     }),
     rotateSecret: vi.fn().mockResolvedValue(undefined),
-    revokeSecret: vi.fn().mockResolvedValue(undefined),
+    revokeSecret: vi.fn().mockResolvedValue({}),
     resolveSecretId: vi.fn().mockResolvedValue("uuid-123"),
     getState: vi.fn().mockReturnValue("unlocked"),
     queryAudit: vi.fn().mockReturnValue([]),

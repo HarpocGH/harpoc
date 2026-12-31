@@ -30,7 +30,12 @@ import type {
   UseSecretAction,
   UseSecretResponse,
 } from "@harpoc/shared";
-import type { AuditQueryOptions, DecryptedAuditEvent, SecretInfo } from "@harpoc/core";
+import type {
+  AuditQueryOptions,
+  DecryptedAuditEvent,
+  RevokeSecretResult,
+  SecretInfo,
+} from "@harpoc/core";
 
 /**
  * The wire shape (createSecretInputSchema), with the binary value as bytes —
@@ -96,7 +101,7 @@ export interface VaultClient {
   getSecretValue(handle: string): Promise<Uint8Array>;
   createSecret(input: CreateSecretInput): Promise<CreateSecretResponse>;
   rotateSecret(handle: string, newValue: Uint8Array): Promise<void>;
-  revokeSecret(handle: string): Promise<void>;
+  revokeSecret(handle: string): Promise<RevokeSecretResult>;
   useSecret(handle: string, action: UseSecretAction): Promise<UseSecretResponse>;
   setInjectionPolicy(
     handle: string,

@@ -135,9 +135,11 @@ export function createSecretRoutes(): Hono<HarpocEnv> {
     const engine = c.get("engine");
     const handle = buildHandle(c.req.param("handle"));
     c.get("limiter").checkSecret(handle);
-    await engine.revokeSecret(handle, callerOf(c));
+    const { classicalRevoked } = await engine.revokeSecret(handle, callerOf(c));
 
-    return c.json({ data: { revoked: true } });
+    return c.json({
+      data: { revoked: true, ...(classicalRevoked ? { classical_revoked: true } : {}) },
+    });
   });
 
   // Rotate secret

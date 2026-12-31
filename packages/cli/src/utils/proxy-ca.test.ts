@@ -327,17 +327,17 @@ describe("loadProxyCaWiring", () => {
       [
         "no named agent has a --proxy-pass-connect spec: the 501 for each",
         [],
-        `${HEAD} CONNECT answers 501 to bob, carol, dave ${UNTIL}`,
+        `${HEAD} CONNECT to its hosts answers 501 to bob, carol, dave ${UNTIL}`,
       ],
       [
         "a spec of an agent that is not named classical changes nothing",
         ["alice"],
-        `${HEAD} CONNECT answers 501 to bob, carol, dave ${UNTIL}`,
+        `${HEAD} CONNECT to its hosts answers 501 to bob, carol, dave ${UNTIL}`,
       ],
       [
         "some have a spec of their own: the 501 for the others, a clause for them",
         ["alice", "dave", "bob"],
-        `${HEAD} CONNECT answers 501 to carol ${UNTIL}; for bob, dave the blind tunnels of --proxy-pass-connect stay served and every other host is refused`,
+        `${HEAD} CONNECT to its hosts answers 501 to carol ${UNTIL}; for bob, dave the blind tunnels of --proxy-pass-connect stay served and every other host is refused`,
       ],
       [
         "each has a spec of its own: that clause alone, no 501",

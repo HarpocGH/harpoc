@@ -451,7 +451,7 @@ export type PqKeyExchangeRefusal = "context" | "ssh-client" | "node" | "refused"
 
 const PQ_KEY_EXCHANGE_REQUIRED_TEXT: Record<PqKeyExchangeRefusal, VaultText> = {
   context: vaultText`A post-quantum key exchange is required, which this context or a connection without TLS cannot give`,
-  "ssh-client": vaultText`A post-quantum key exchange is required, and the ssh client offers none (mlkem768x25519-sha256, OpenSSH 9.9 or later)`,
+  "ssh-client": vaultText`A post-quantum key exchange is required, and the ssh client lists none of those that count: mlkem768x25519-sha256 (OpenSSH 9.9 or later), mlkem768nistp256-sha256, mlkem1024nistp384-sha384`,
   node: vaultText`A post-quantum key exchange is required, and this Node.js offers none (it needs OpenSSL 3.5 or later)`,
   refused: vaultText`A post-quantum key exchange is required, and the server did not agree to one`,
 };
@@ -1123,7 +1123,7 @@ export class VaultError extends Error {
     return new VaultError(
       ErrorCode.ENCRYPTED_KEY_UNSUPPORTED,
       message ??
-        vaultText`Encrypted OpenSSH-format keys are not supported (bcrypt-pbkdf is outside node:crypto). RSA/ECDSA: convert in place with \`ssh-keygen -p -f <keyfile> -m PKCS8\` (the passphrase is kept), then re-import — the vault decrypts at import. Ed25519 and ssh-mldsa44-ed25519: strip the passphrase with \`ssh-keygen -p -f <keyfile> -N ''\` and re-import (the vault stores the key under its own encryption either way)`,
+        vaultText`Encrypted OpenSSH-format keys are not supported (bcrypt-pbkdf is outside node:crypto). Convert a copy of the key file, import the copy and delete it. RSA, ECDSA: \`ssh-keygen -p -m PKCS8 -f <copy>\`, with the passphrase given again as the new one — the vault decrypts at import. Ed25519: the same command, with OpenSSH 10.3 or later; where the copy stays in OpenSSH's format, and for ssh-mldsa44-ed25519, strip the passphrase with \`ssh-keygen -p -f <copy>\` and an empty new one at its prompt, which leaves the key in clear in the copy (the vault stores the key under its own encryption either way)`,
     );
   }
 

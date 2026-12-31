@@ -160,6 +160,17 @@ describe("HttpInjector under pqKeyExchange", () => {
   );
 });
 
+describe("HttpInjectorRequest", () => {
+  it("by its type a request is not made without the requirement's member", () => {
+    const unsaid = { method: "GET", url: "https://127.0.0.1/" } as const;
+    const refusedByType = [
+      // @ts-expect-error the member is required
+      () => new HttpInjector(null).executeWithSecret(unsaid, new Uint8Array(), { type: "bearer" }),
+    ];
+    expect(refusedByType).toHaveLength(1);
+  });
+});
+
 describe("useSecret (http), its secret.use row", () => {
   let tempDir: string;
   let engine: VaultEngine;

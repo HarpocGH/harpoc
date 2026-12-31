@@ -2087,7 +2087,7 @@ describeGitSsh("GitInjector SSH transport hardening (git + ssh resolvable)", () 
           { file: khPath, globalFile },
           words[iIdx + 1] as string,
           120,
-          false,
+          null,
         );
         expect(words.slice(1, 5)).toEqual(["-o", "HostName=github.com", "-o", "User=git"]);
         expect(words.slice(5, 5 + hardening.length)).toEqual(hardening);

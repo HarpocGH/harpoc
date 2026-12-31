@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { getCACertificates, rootCertificates, setDefaultCACertificates } from "node:tls";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { vaultFetch } from "@harpoc/core";
-import { ErrorCode, VaultError } from "@harpoc/shared";
+import { ErrorCode, HARPOC_VERSION, VaultError } from "@harpoc/shared";
 import { generateCertKeyPair } from "../key-pair.js";
 import { jwkThumbprint, publicJwk } from "./jws.js";
 import { AcmeClient, AcmeProblemError } from "./acme-client.js";
@@ -278,6 +278,15 @@ describe("AcmeClient happy path", () => {
     expect(calls.filter((call) => call.url === DIRECTORY_URL)).toHaveLength(1);
     expect(calls.filter((call) => call.url === NEW_NONCE_URL)).toHaveLength(1);
     expect(at(calls, 0).body).toBe("");
+  });
+
+  it("each request, the bodyless ones too, names Harpoc and its version, and no HTTP client where the fetch is an embedder's", () => {
+    expect(calls.map((call) => [call.method, call.headers["user-agent"]])).toEqual(
+      ["GET", "HEAD", ...Array.from({ length: 8 }, () => "POST")].map((method) => [
+        method,
+        `harpoc/${HARPOC_VERSION}`,
+      ]),
+    );
   });
 
   it("chains every Replay-Nonce from the previous response into the next POST", () => {
@@ -1066,7 +1075,7 @@ describe("AcmeClient — a URL the ACME server named is named by its role", () =
 
     expectAbsent(err.message, MARKER);
     expect(err.message).toBe(
-      "ACME operation failed: the order response's finalize member must use HTTPS (plain HTTP is allowed for 127.0.0.1 and [::1] only)",
+      "ACME operation failed: the order response's finalize member must use HTTPS (plain HTTP is allowed under a plain HTTP directory only)",
     );
     expect([err.details, err.cause]).toEqual([undefined, undefined]);
   });
@@ -1087,7 +1096,7 @@ describe("AcmeClient — a URL the ACME server named is named by its role", () =
 
     expectAbsent(err.message, MARKER);
     expect(err.message).toBe(
-      "ACME operation failed: the newAccount response's Location header must use HTTPS (plain HTTP is allowed for 127.0.0.1 and [::1] only)",
+      "ACME operation failed: the newAccount response's Location header must use HTTPS (plain HTTP is allowed under a plain HTTP directory only)",
     );
     expect([err.details, err.cause]).toEqual([undefined, undefined]);
   });
@@ -1196,6 +1205,98 @@ describe("AcmeClient — a URL the ACME server named is named by its role", () =
       expect(err.message).toBe(`ACME operation failed: ${text}`);
     },
   );
+});
+
+describe("AcmeClient — plain HTTP by the directory's own scheme", () => {
+  const LOCAL_PORT = "http://127.0.0.1:9/x";
+  const LOCAL_DIRECTORY_URL = "http://127.0.0.1:14000/directory";
+  const refusalOf = (role: string): string =>
+    `ACME operation failed: ${role} must use HTTPS (plain HTTP is allowed under a plain HTTP directory only)`;
+  const OPERATIONS: { role: string; run: (client: AcmeClient) => Promise<unknown> }[] = [
+    { role: "the authorization URL", run: (client) => client.getAuthorization(LOCAL_PORT) },
+    { role: "the challenge URL", run: (client) => client.respondChallenge(LOCAL_PORT) },
+    { role: "the order URL", run: (client) => client.pollOrder(LOCAL_PORT) },
+    {
+      role: "the finalize URL",
+      run: (client) => client.finalize(LOCAL_PORT, new Uint8Array([1])),
+    },
+    { role: "the certificate URL", run: (client) => client.downloadCertificate(LOCAL_PORT) },
+  ];
+
+  it("a finalize URL on a local port, answered under an HTTPS directory, is refused with the order and gets no request", async () => {
+    const ca = caWith(
+      nonce("n1"),
+      json(
+        { status: "pending", authorizations: [AUTHZ_URL], finalize: "http://127.0.0.1:9/finalize" },
+        { status: 201, headers: { location: ORDER_URL, "replay-nonce": "n2" } },
+      ),
+      json({ status: "processing" }),
+    );
+    const client = registeredClient(ca);
+
+    const outcome = await client
+      .newOrder(["a.example.com"])
+      .then((order) => client.finalize(order.finalizeUrl, new Uint8Array([1])))
+      .catch((err: unknown) => err);
+
+    expect(ca.calls.map(({ url }) => url)).toEqual([DIRECTORY_URL, NEW_NONCE_URL, NEW_ORDER_URL]);
+    expect(outcome).toMatchObject({
+      code: ErrorCode.CERT_ACME_FAILED,
+      message: refusalOf("the order response's finalize member"),
+    });
+  });
+
+  it.each(OPERATIONS)(
+    "$role a caller hands an HTTPS directory's client is refused on a local port before a request",
+    async ({ role, run }) => {
+      const ca = caWith(nonce("n1"), json({}));
+
+      const message = await messageOf(() => run(registeredClient(ca)));
+
+      expect(ca.calls).toEqual([]);
+      expect(message).toBe(refusalOf(role));
+    },
+  );
+
+  it.each([LOCAL_PORT, "http://[::1]:9/x"])(
+    "an account URL of plain HTTP is not restored on an HTTPS directory's client: %s",
+    async (url) => {
+      const client = makeClient(new FakeCa());
+
+      const message = await messageOf(async () => {
+        client.accountUrl = url;
+      });
+
+      expect(message).toBe(refusalOf("the account URL"));
+      expect(client.accountUrl).toBeNull();
+    },
+  );
+
+  it("the request itself refuses such a URL too, whatever judged it before", async () => {
+    const ca = new FakeCa().enqueue(json({}));
+    const client = makeClient(ca) as unknown as {
+      request(url: string, init: RequestInit, target: string): Promise<unknown>;
+    };
+
+    const message = await messageOf(() =>
+      client.request(LOCAL_PORT, { method: "HEAD" }, "the newNonce URL"),
+    );
+
+    expect(ca.calls).toEqual([]);
+    expect(message).toBe(refusalOf("the newNonce URL"));
+  });
+
+  it("control: a client of a plain HTTP directory takes each of them, on another port too", async () => {
+    for (const { run } of OPERATIONS) {
+      const ca = caWith(nonce("n1"), json({ status: "valid" }));
+      const client = makeClient(ca, { directoryUrl: LOCAL_DIRECTORY_URL });
+      client.accountUrl = LOCAL_PORT;
+
+      await run(client).catch(() => undefined);
+
+      expect(ca.posts().map(({ url }) => url)).toEqual([LOCAL_PORT]);
+    }
+  });
 });
 
 describe("AcmeClient challenge polling", () => {
@@ -1510,7 +1611,7 @@ describe("AcmeClient over the vault's own fetch", () => {
       });
     });
     const port = await listening(ca);
-    const send = vaultFetch();
+    const send = vaultFetch({ pqKeyExchange: false });
     const answers: Response[] = [];
     const fetchImpl: typeof fetch = async (input, init) => {
       const answer = await send(input, init);

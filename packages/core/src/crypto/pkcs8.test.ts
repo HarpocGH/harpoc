@@ -2,6 +2,7 @@ import { createPrivateKey, createPublicKey, generateKeyPairSync } from "node:cry
 import { allZero } from "@harpoc/test-utils";
 import { describe, expect, it, vi } from "vitest";
 import {
+  hasPrimesOverModulus,
   isEcKeyToAskAbout,
   pkcs8EcScalar,
   pkcs8PublicPart,
@@ -11,7 +12,13 @@ import {
   withPkcs8,
 } from "./pkcs8.js";
 import { ecdsaParts } from "../injection/__fixtures__/openssh-containers.js";
-import { ecParametersOf } from "../injection/__fixtures__/pem-keys.js";
+import {
+  ecParametersOf,
+  RSA_PEM_FORMS,
+  rsaKeysOverTheirModulus,
+  rsaKeysWithinTheirModulus,
+} from "../injection/__fixtures__/pem-keys.js";
+import type { RsaNumbers } from "../injection/__fixtures__/pem-keys.js";
 
 const USE_FAILURE = "harpoc-use-failure-71c4";
 
@@ -112,25 +119,45 @@ describe("privateKeyForm", () => {
     },
     {
       what: "a P-256 key's PKCS#8 of SM2's identifier",
-      form: undefined,
+      form: "pkcs8 unknown",
       ber: hex(
         "301c" + "020100" + "3014" + "06082a811ccf5501822d" + "06082a8648ce3d030107" + "040100",
       ),
     },
     {
       what: "a PKCS#8 of SM2's identifier that names no curve",
-      form: undefined,
+      form: "pkcs8 unknown",
       ber: hex("3012" + "020100" + "300a" + "06082a811ccf5501822d" + "040100"),
     },
     {
       what: "an RSA key's PKCS#8 of the identifier 2.5.8.1.1",
-      form: undefined,
+      form: "pkcs8 unknown",
       ber: hex("3010" + "020100" + "3008" + "060455080101" + "0500" + "040100"),
     },
     {
       what: "a PKCS#8 of an unknown algorithm",
-      form: undefined,
+      form: "pkcs8 unknown",
       ber: hex("300c" + "020100" + "300406022b01" + "040100"),
+    },
+    {
+      what: "a PKCS#8 of an unknown algorithm whose key is a string in pieces",
+      form: "pkcs8 unknown",
+      ber: hex("300e" + "020100" + "300406022b01" + "24030401aa"),
+    },
+    {
+      what: "a PKCS#8 of an unknown algorithm whose length is left open, whatever stands behind",
+      form: "pkcs8 unknown",
+      ber: hex("300d" + "020100" + "3080" + "06022b01" + "0000" + "3000"),
+    },
+    {
+      what: "a PKCS#8 of an unknown algorithm without a key",
+      form: undefined,
+      ber: hex("3009" + "020100" + "300406022b01"),
+    },
+    {
+      what: "a PKCS#8 whose algorithm is named by no identifier",
+      form: undefined,
+      ber: hex("300b" + "020100" + "30030201aa" + "040100"),
     },
     {
       what: "a PKCS#8 with thousands of open lengths behind its algorithm",
@@ -365,6 +392,110 @@ describe("an EC key node is asked about", () => {
     const ber = pkcs8Of("ed25519");
     expect(isEcKeyToAskAbout(ber, privateKeyForm(ber))).toBe(true);
     expect(isEcKeyToAskAbout(Buffer.from("no key at all"), undefined)).toBe(true);
+  });
+});
+
+describe("the primes of an RSA key in the forms of BER that node reads", () => {
+  const numbers = rsaKeysOverTheirModulus()[0]?.key as RsaNumbers;
+  const derOf = (pem: string): Buffer => Buffer.from(pem.replace(/-----.*-----/g, ""), "base64");
+  const key = derOf(RSA_PEM_FORMS["PKCS#1"](numbers));
+  const ALGORITHM = hex("300d" + "06092a864886f70d010101" + "0500");
+  const long = (tag: string, content: Buffer): Buffer =>
+    Buffer.concat([
+      hex(tag),
+      hex("84"),
+      hex(content.length.toString(16).padStart(8, "0")),
+      content,
+    ]);
+  const open = (tag: string, ...content: Buffer[]): Buffer =>
+    Buffer.concat([hex(tag), hex("80"), ...content, hex("0000")]);
+  const contentOf = (ber: Buffer): Buffer => ber.subarray(4);
+  const pieces = (bytes: Buffer): Buffer[] =>
+    [bytes.subarray(0, 100), bytes.subarray(100)].map((piece) => long("04", piece));
+  const pkcs8Of = (string: Buffer): Buffer =>
+    long("30", Buffer.concat([hex("020100"), ALGORITHM, string]));
+
+  it.each([
+    { what: "each length in four bytes", ber: pkcs8Of(long("04", key)), copied: 0 },
+    {
+      what: "the key's string in pieces",
+      ber: pkcs8Of(long("24", Buffer.concat(pieces(key)))),
+      copied: 1,
+    },
+    { what: "that string's length left open", ber: pkcs8Of(open("24", ...pieces(key))), copied: 1 },
+    {
+      what: "the key's own length left open",
+      ber: pkcs8Of(long("04", open("30", contentOf(key)))),
+      copied: 0,
+    },
+    { what: "its string under a long tag", ber: pkcs8Of(long("1f04", key)), copied: 0 },
+  ])(
+    "$what: node reads the key, its primes over their modulus are told, and what is copied of it is zero",
+    ({ ber, copied }) => {
+      const read = createPrivateKey({ key: ber, format: "der", type: "pkcs8" });
+      expect(read.asymmetricKeyType).toBe("rsa");
+
+      const alloc = vi.spyOn(Buffer, "alloc");
+      try {
+        expect(hasPrimesOverModulus(ber, { type: "pkcs8", of: "rsa" })).toBe(true);
+        const copies = alloc.mock.results.map(({ value }) => value as Buffer);
+        expect(copies.map(({ length }) => length)).toEqual(Array(copied).fill(key.length));
+        expect(copies.map(allZero)).toEqual(copies.map(() => true));
+      } finally {
+        alloc.mockRestore();
+      }
+    },
+  );
+});
+
+describe("what stands behind the ninth number of an RSA key", () => {
+  const { key: numbers } = rsaKeysOverTheirModulus().find(
+    ({ what }) => what === "three further primes as long as the modulus",
+  ) as { key: RsaNumbers };
+  const { key: sound } = rsaKeysWithinTheirModulus().find(
+    ({ what }) => what === "a sound key of three primes",
+  ) as { key: RsaNumbers };
+  const TAGS = Array.from({ length: 256 }, (_, tag) => tag);
+  const derOf = (pem: string): Buffer => Buffer.from(pem.replace(/-----.*-----/g, ""), "base64");
+  const under = (listTag: number, key = numbers): Buffer =>
+    derOf(RSA_PEM_FORMS["PKCS#1"]({ ...key, listTag }));
+  const FORM = { type: "pkcs1", of: "rsa" } as const;
+
+  const nodeTakes = (ber: Buffer): boolean => {
+    try {
+      createPrivateKey({ key: ber, format: "der", type: "pkcs1" });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const passes = (ber: Buffer): boolean => {
+    try {
+      return !hasPrimesOverModulus(ber, FORM);
+    } catch {
+      return false;
+    }
+  };
+
+  it("under no value of its first byte does node take a key whose further primes the reader has neither counted nor refused", () => {
+    const taken = TAGS.filter((tag) => nodeTakes(under(tag)));
+
+    expect(taken).toContain(0x30);
+    expect(taken.filter((tag) => passes(under(tag)))).toEqual([]);
+  });
+
+  it("under each value of its first byte with which node takes a sound key of three primes the reader lets that key pass", () => {
+    const taken = TAGS.filter((tag) => nodeTakes(under(tag, sound)));
+
+    expect(taken).toContain(0x30);
+    expect(taken.filter((tag) => !passes(under(tag, sound)))).toEqual([]);
+  });
+
+  it("what is neither the end of the key nor a list of primes is a refusal, and node, asked, makes no key of it either", () => {
+    for (const tag of [0x02, 0x04, 0x31, 0xb0]) {
+      expect(nodeTakes(under(tag))).toBe(false);
+      expect(() => hasPrimesOverModulus(under(tag), FORM)).toThrow("rsa: no list of primes");
+    }
   });
 });
 

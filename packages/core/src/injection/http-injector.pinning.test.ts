@@ -39,7 +39,8 @@ vi.mock("./url-validator.js", async (importOriginal) => {
 });
 
 import { lookup as systemLookup } from "node:dns";
-import { HttpInjector, createPinnedLookup } from "./http-injector.js";
+import { httpInjector } from "./__fixtures__/key-exchange.js";
+import { createPinnedLookup } from "./http-injector.js";
 import { validateUrl } from "./url-validator.js";
 
 interface SeenRequest {
@@ -86,7 +87,7 @@ describe("HTTP DNS-rebinding IP pinning", () => {
   });
 
   it("connects to the pinned address while preserving the Host header", async () => {
-    const injector = new HttpInjector(null);
+    const injector = httpInjector(null);
     const result = await injector.executeWithSecret(
       { method: "GET", url: `http://a.pinned.test:${port}/ok` },
       new TextEncoder().encode("pin-secret"),
@@ -102,7 +103,7 @@ describe("HTTP DNS-rebinding IP pinning", () => {
   });
 
   it("re-validates and re-pins every redirect hop independently", async () => {
-    const injector = new HttpInjector(null);
+    const injector = httpInjector(null);
     const result = await injector.executeWithSecret(
       {
         method: "GET",
@@ -127,7 +128,7 @@ describe("HTTP DNS resolution failure", () => {
 
   it("returns DNS_RESOLUTION_FAILED as a response for a hostname that does not resolve", async () => {
     const url = `https://${DNS.unresolvedHost}/api`;
-    const response = await new HttpInjector(null).executeWithSecret(
+    const response = await httpInjector(null).executeWithSecret(
       { method: "GET", url },
       new TextEncoder().encode("dns-secret"),
       { type: "bearer" },

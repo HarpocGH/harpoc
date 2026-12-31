@@ -94,7 +94,7 @@ function mockEngine(): VaultEngine {
       message: "Secret created without value",
     }),
     rotateSecret: vi.fn().mockResolvedValue(undefined),
-    revokeSecret: vi.fn().mockResolvedValue(undefined),
+    revokeSecret: vi.fn().mockResolvedValue({}),
     resolveSecretId: vi.fn().mockResolvedValue("uuid-123"),
     getState: vi.fn().mockReturnValue("unlocked"),
     queryAudit: vi.fn().mockReturnValue([]),
@@ -1499,8 +1499,22 @@ describe("MCP Tools", () => {
 
     it("returns confirmation", async () => {
       const result = await callTool(server, "revoke_secret", { handle: "secret://my-key" });
-      const data = JSON.parse(getToolText(result));
-      expect(data.status).toBe("revoked");
+      expect(JSON.parse(getToolText(result))).toEqual({
+        handle: "secret://my-key",
+        status: "revoked",
+        message: "Secret has been permanently revoked",
+      });
+    });
+
+    it("adds one sentence where the engine answers that the classical CA went with the secret", async () => {
+      vi.mocked(engine.revokeSecret).mockResolvedValueOnce({ classicalRevoked: true });
+      const result = await callTool(server, "revoke_secret", { handle: "secret://harpoc-ca" });
+      expect(JSON.parse(getToolText(result))).toEqual({
+        handle: "secret://harpoc-ca",
+        status: "revoked",
+        message:
+          "Secret has been permanently revoked. The classical Harpoc CA (secret://harpoc-ca-classical) is revoked too.",
+      });
     });
   });
 

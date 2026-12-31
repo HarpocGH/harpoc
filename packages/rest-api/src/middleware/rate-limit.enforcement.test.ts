@@ -65,7 +65,7 @@ function createMockEngine() {
     }),
     useSecret: vi.fn().mockResolvedValue({ type: "http", status: 200 }),
     getSecretValue: vi.fn().mockResolvedValue(new Uint8Array([104, 105])),
-    revokeSecret: vi.fn().mockResolvedValue(undefined),
+    revokeSecret: vi.fn().mockResolvedValue({}),
     rotateSecret: vi.fn().mockResolvedValue(undefined),
     getExpiringOAuthTokenStatuses: vi.fn().mockReturnValue([]),
     getExpiringCertificateStatuses: vi.fn().mockReturnValue([]),

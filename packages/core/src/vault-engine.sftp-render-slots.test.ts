@@ -33,7 +33,9 @@ import {
   resolveNativeSshClient,
 } from "./injection/__fixtures__/native-ssh-client.js";
 import { approval, ENTRY, ENTRY_ONE, keyPolicy } from "./injection/__fixtures__/render-entries.js";
+import { PQ_KEX_P256 } from "./injection/__fixtures__/ssh-kex.js";
 import { BLOCK, KEY_A } from "./injection/__fixtures__/ssh-public-keys.js";
+import type { SftpRenderSeam } from "./vault-engine.js";
 import { VaultEngine } from "./vault-engine.js";
 import {
   agent,
@@ -829,13 +831,15 @@ describeSsh("a slot's pq_key_exchange", () => {
   const FLAG = { ...REST, pq_key_exchange: true };
 
   /** The seam with a client check that notes, at its call, the binary, the names and what had been decrypted. */
-  function watchClient(answer: () => Promise<void> = () => Promise.resolve()) {
+  function watchClient(
+    answer: SftpRenderSeam["refuseClassicalClient"] = () => Promise.resolve([PQ_KEX_P256]),
+  ) {
     const decrypt = vi.spyOn(internals(engine).secretManager, "getSecretValue");
     const seen: unknown[] = [];
     calls = installRenderSeam(engine, undefined, {
       refuseClassicalClient: (sshPath, envAllowlist) => {
         seen.push([sshPath, envAllowlist, decrypt.mock.calls.length]);
-        return answer();
+        return answer(sshPath, envAllowlist);
       },
     });
     return { decrypt, seen };
@@ -850,6 +854,7 @@ describeSsh("a slot's pq_key_exchange", () => {
 
     expect(seen).toStrictEqual([[SSH, ["LANG"], 0]]);
     expect(calls.map(({ plan }) => plan.policy.pq_key_exchange)).toStrictEqual([true]);
+    expect(calls.map(({ plan }) => plan.pqKex)).toStrictEqual([[PQ_KEX_P256]]);
     expect(
       useRows().map((row) => [row.secret, row.success, row.detail?.pq_key_exchange]),
     ).toStrictEqual([KEY, ...SLOTS].map((handle) => [ids[handle], true, true]));

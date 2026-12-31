@@ -56,6 +56,8 @@ const AUTHORITY = `${HOST}:443`;
 /** A documentation address among the CAs' names, dialled at the suite's upstream where it is carried blind. */
 const PUBLIC = "203.0.113.7";
 const HOSTS = [HOST, PUBLIC];
+/** A target outside the CAs' names. */
+const OUTSIDE = "evil.example:443";
 const PRIMARY = createCa({ permittedHosts: HOSTS, validityDays: 30, algorithm: "ml-dsa-65" });
 const CLASSICAL = createCa({ permittedHosts: HOSTS, validityDays: 29, algorithm: "p-384" });
 const CA_OPTIONS: ProxyCaOptions = {
@@ -75,6 +77,12 @@ const EXPIRED_OPTIONS: ProxyClassicalOptions = {
 };
 const EXPIRED_TEXT =
   "CONNECT is not enabled for this agent: the classical proxy CA has expired (harpoc proxy ca init --classical --force, then restart server start --proxy); the plain-HTTP rewrite mode answers http://<proxy>/<host>/<path> and absolute http:// URIs";
+/** The refusal of `OUTSIDE`, a live CA's and an expired one's alike. */
+const OUTSIDE_BODY = {
+  error: ErrorCode.PROXY_CONNECT_DENIED,
+  message:
+    "CONNECT to evil.example:443 is outside the proxy CA's name constraints (harpoc proxy ca init --name-constraints <host>…)",
+};
 /** A TLS record's first bytes: a handshake begun and never sent whole. */
 const PARTIAL_HELLO = Buffer.from([0x16, 0x03, 0x01, 0x00, 0xc8, 0x01]);
 
@@ -381,28 +389,56 @@ describe("a classical CA that ends while the proxy runs", () => {
 });
 
 describe("an expired classical CA: the proxy holds its agents' names and no chain", () => {
-  it("the named agent's CONNECT is 501 INVALID_INPUT, to a host among the CA's names and to one outside them, with no row and no charge, reported with its caller and its operation; agent-a is intercepted as before", async () => {
+  /** What the named agent's refusal of `OUTSIDE` leaves: its one row and its report. */
+  const DENIED_ROW = [
+    expect.objectContaining({ principal_id: CLASSICAL_AGENT, interface: "proxy" }),
+    `CONNECT ${OUTSIDE}`,
+    ErrorCode.PROXY_CONNECT_DENIED,
+  ];
+  const DENIED_REPORT = [
+    ErrorCode.PROXY_CONNECT_DENIED,
+    403,
+    {
+      principal: CLASSICAL_AGENT,
+      tokenless: false,
+      operation: `CONNECT ${OUTSIDE}`,
+      reason: "ca",
+    },
+  ];
+  const expiredReport = (authority: string) => [
+    ErrorCode.INVALID_INPUT,
+    501,
+    { principal: CLASSICAL_AGENT, tokenless: false, operation: `CONNECT ${authority}` },
+  ];
+
+  it("the named agent's CONNECT to a host among the CA's names is 501 INVALID_INPUT, with no row and no charge, reported with its caller and its operation; agent-a is intercepted as before", async () => {
+    await startProxy({ classical: EXPIRED_OPTIONS });
+
+    const answer = await refusedConnect(AUTHORITY, fields(CLASSICAL_TOKEN));
+
+    expect(answer.lines[0]).toBe("HTTP/1.1 501 Not Implemented");
+    expect(answer.body).toEqual({ error: ErrorCode.INVALID_INPUT, message: EXPIRED_TEXT });
+    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+    expect(charge).toHaveBeenCalledTimes(0);
+    expect(reports).toEqual([expiredReport(AUTHORITY)]);
+    expect(presented(await primaryTunnel())).toMatchObject(ON_PRIMARY);
+  });
+
+  it("the named agent's CONNECT to a host outside the CA's names is 403 PROXY_CONNECT_DENIED in the reason ca's words, as beside a live one: one access.denied row, one charge and one report, a repeat in the window answered alike without any", async () => {
     await startProxy({ classical: EXPIRED_OPTIONS });
 
     const answers = [
-      await refusedConnect(AUTHORITY, fields(CLASSICAL_TOKEN)),
-      await refusedConnect("evil.example:443", fields(CLASSICAL_TOKEN)),
+      await refusedConnect(OUTSIDE, fields(CLASSICAL_TOKEN)),
+      await refusedConnect(OUTSIDE, fields(CLASSICAL_TOKEN)),
     ];
 
-    for (const answer of answers) {
-      expect(answer.lines[0]).toBe("HTTP/1.1 501 Not Implemented");
-      expect(answer.body).toEqual({ error: ErrorCode.INVALID_INPUT, message: EXPIRED_TEXT });
-    }
-    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
-    expect(charge).toHaveBeenCalledTimes(0);
-    expect(reports).toEqual(
-      [AUTHORITY, "evil.example:443"].map((authority) => [
-        ErrorCode.INVALID_INPUT,
-        501,
-        { principal: CLASSICAL_AGENT, tokenless: false, operation: `CONNECT ${authority}` },
-      ]),
-    );
-    expect(presented(await primaryTunnel())).toMatchObject(ON_PRIMARY);
+    expect(answers.map(({ lines, body }) => [lines[0], body])).toEqual([
+      ["HTTP/1.1 403 Forbidden", OUTSIDE_BODY],
+      ["HTTP/1.1 403 Forbidden", OUTSIDE_BODY],
+    ]);
+    expect(double.auditProxyRefusal.mock.calls).toEqual([DENIED_ROW]);
+    expect(charge).toHaveBeenCalledTimes(1);
+    expect(reports).toEqual([DENIED_REPORT]);
   });
 
   it("with a passConnect spec of its own the named agent is served as without a CA: a host among the CA's names that the spec admits is a blind tunnel with its proxy.pass row, one it does not admit 403 PROXY_CONNECT_DENIED reason spec; agent-a is intercepted as before", async () => {
@@ -436,17 +472,31 @@ describe("an expired classical CA: the proxy holds its agents' names and no chai
     expect(presented(await primaryTunnel())).toMatchObject(ON_PRIMARY);
   });
 
-  it("another agent's passConnect spec does not carry the named agent: its CONNECT stays 501", async () => {
+  it("another agent's passConnect spec does not carry the named agent, whatever it admits: a host among the CA's names stays 501, one outside them is 403 PROXY_CONNECT_DENIED reason ca with its row and its charge", async () => {
     await startProxy({
       classical: EXPIRED_OPTIONS,
-      passConnect: [{ agent: AGENT, entries: [{ host: PUBLIC, port: 443 }] }],
+      passConnect: [
+        {
+          agent: AGENT,
+          entries: [
+            { host: PUBLIC, port: 443 },
+            { host: "evil.example", port: 443 },
+          ],
+        },
+      ],
     });
 
-    const answer = await refusedConnect(`${PUBLIC}:443`, fields(CLASSICAL_TOKEN));
+    const expired = await refusedConnect(`${PUBLIC}:443`, fields(CLASSICAL_TOKEN));
+    const denied = await refusedConnect(OUTSIDE, fields(CLASSICAL_TOKEN));
 
-    expect(answer.lines[0]).toBe("HTTP/1.1 501 Not Implemented");
-    expect(answer.body.message).toBe(EXPIRED_TEXT);
-    expect(double.auditProxyRefusal).toHaveBeenCalledTimes(0);
+    expect([expired.lines[0], expired.body.message]).toEqual([
+      "HTTP/1.1 501 Not Implemented",
+      EXPIRED_TEXT,
+    ]);
+    expect([denied.lines[0], denied.body]).toEqual(["HTTP/1.1 403 Forbidden", OUTSIDE_BODY]);
+    expect(double.auditProxyRefusal.mock.calls).toEqual([DENIED_ROW]);
+    expect(charge).toHaveBeenCalledTimes(1);
+    expect(reports).toEqual([expiredReport(`${PUBLIC}:443`), DENIED_REPORT]);
   });
 });
 

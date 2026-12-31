@@ -5,6 +5,7 @@ import {
   LETS_ENCRYPT_STAGING,
   validateAcmeUrl,
   validateDirectoryUrl,
+  validateUrlUnder,
 } from "./directory.js";
 import { expectAbsent, expectVaultError } from "@harpoc/test-utils";
 
@@ -127,6 +128,57 @@ describe("validateAcmeUrl", () => {
         `ACME operation failed: ${role ?? "URL"} must use HTTPS (plain HTTP is allowed for 127.0.0.1 and [::1] only)`,
       );
       expect([err.details, err.cause]).toEqual([undefined, undefined]);
+    },
+  );
+});
+
+describe("validateUrlUnder", () => {
+  const ROLE = "the order response's finalize member";
+  const HTTPS_DIRECTORY = "https://acme.example.com/dir";
+  const HTTP_DIRECTORY = "http://127.0.0.1:14000/dir";
+
+  it.each([
+    "http://127.0.0.1:9/f",
+    "http://[::1]:9/f",
+    "HTTP://127.0.0.1/f",
+    "http://localhost:9/f",
+    `http://${MARKER}.example/f`,
+    `${MARKER}://x/f`,
+  ])(
+    "refuses any scheme but HTTPS under an HTTPS directory, on a loopback address too: %s, CERT_ACME_FAILED naming the role alone",
+    async (url) => {
+      const err = await expectVaultError(
+        () => validateUrlUnder(HTTPS_DIRECTORY, url, ROLE),
+        ErrorCode.CERT_ACME_FAILED,
+      );
+
+      expectAbsent(err.message, MARKER);
+      expect(err.message).toBe(
+        `ACME operation failed: ${ROLE} must use HTTPS (plain HTTP is allowed under a plain HTTP directory only)`,
+      );
+      expect([err.details, err.cause]).toEqual([undefined, undefined]);
+    },
+  );
+
+  it.each([HTTPS_DIRECTORY, HTTP_DIRECTORY])(
+    "judges any other URL as validateAcmeUrl does, under the directory %s",
+    (directoryUrl) => {
+      const urls = DIRECTORY_URLS.filter(
+        (url) => directoryUrl === HTTP_DIRECTORY || !URL.canParse(url) || url.startsWith("https:"),
+      );
+      const messageUnder = (validate: (url: string) => void, url: string): string | undefined => {
+        try {
+          validate(url);
+        } catch (error) {
+          return (error as VaultError).message;
+        }
+        return undefined;
+      };
+
+      expect(urls).toHaveLength(directoryUrl === HTTP_DIRECTORY ? 12 : 4);
+      expect(
+        urls.map((url) => messageUnder((u) => validateUrlUnder(directoryUrl, u, ROLE), url)),
+      ).toEqual(urls.map((url) => messageUnder((u) => validateAcmeUrl(u, ROLE), url)));
     },
   );
 });

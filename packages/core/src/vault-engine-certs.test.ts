@@ -17,6 +17,7 @@ import {
   AAD_CERT_PRIVATE_KEY,
   AuditEventType,
   ErrorCode,
+  MAX_PEM_TEXT_BYTES,
   PrincipalType,
   SecretType,
   VaultError,
@@ -48,6 +49,7 @@ import { ecdsaParts } from "./injection/__fixtures__/openssh-containers.js";
 import {
   dsaPair,
   ECDSA_PEM_FORMS,
+  EXPLICIT_EC_FORMS,
   pem as pemOf,
   pkcs8OfLength,
   UNREAD_KEY_PEM,
@@ -936,6 +938,55 @@ describe("importCertificate", () => {
     },
   );
 
+  it("a private key's text of 262144 bytes is imported and stored as it was given; one of a byte more is refused in words that name the limit alone, nothing stored", async () => {
+    const atCap = fx("p384-key.pem").padEnd(MAX_PEM_TEXT_BYTES);
+    const certificatePem = fx("p384-cert.pem");
+
+    const err = await expectVaultError(
+      () => engine.importCertificate("r", `${atCap} `, { certificatePem }),
+      ErrorCode.CERT_INVALID,
+    );
+    expect(err.message).toBe("Certificate invalid: private key PEM is over 262144 bytes");
+    expect(storedIds()).toEqual({ secrets: [], certificates: [] });
+    expectOneFailedImport("r");
+
+    const { secretId } = await engine.importCertificate("r", atCap, { certificatePem });
+    expect((await engine.getCertificatePrivateKey(secretId)) === atCap).toBe(true);
+  });
+
+  it("a certificate's text of 262144 bytes is imported; one of a byte more is refused in words that name the limit alone, ahead of any reading of it or of the key, nothing stored", async () => {
+    const atCap = fx("p384-cert.pem").padEnd(MAX_PEM_TEXT_BYTES);
+
+    const err = await expectVaultError(
+      () => engine.importCertificate("r", "no key", { certificatePem: `${atCap} ` }),
+      ErrorCode.CERT_INVALID,
+    );
+    expect(err.message).toBe("Certificate invalid: certificate PEM is over 262144 bytes");
+    expect(storedIds()).toEqual({ secrets: [], certificates: [] });
+    expectOneFailedImport("r");
+
+    const { secretId } = await engine.importCertificate("r", fx("p384-key.pem"), {
+      certificatePem: atCap,
+    });
+    expect(storedCert(secretId)?.certificate_pem === atCap).toBe(true);
+  });
+
+  it("the cap is a caller's: a certificate's text that a CA answered is imported over it, and so is a chain", async () => {
+    const over = fx("p384-cert.pem").padEnd(MAX_PEM_TEXT_BYTES + 1);
+
+    const { secretId: issued } = await engine.importCertificate("issued", fx("p384-key.pem"), {
+      certificatePem: over,
+      acmeIssued: true,
+    });
+    const { secretId: chained } = await engine.importCertificate("chained", fx("p384-key.pem"), {
+      certificatePem: fx("p384-cert.pem"),
+      chainPem: over,
+    });
+
+    expect(storedCert(issued)?.certificate_pem === over).toBe(true);
+    expect(storedCert(chained)?.chain_pem === over).toBe(true);
+  });
+
   it("a DSA key whose reading would hold the process is refused as one that does not parse, nothing stored", async () => {
     const { privateKey, publicKey } = dsaPair(1024);
     const long = pkcs8OfLength(privateKey.export({ type: "pkcs8", format: "der" }), 1153);
@@ -1572,6 +1623,40 @@ describe("certificate accessors", () => {
     }
   });
 
+  it("status names a key whose curve's parameters stand in full EC, flagged, a certificate's or a request's, and asks node for no details of it, where the trail names the curve of the private key beside it", async () => {
+    const own = ecdsaParts("nistp384");
+    const inFull = createPublicKey(EXPLICIT_EC_FORMS["PKCS#8"](own)).export({
+      type: "spki",
+      format: "der",
+    });
+    const { secretId: id } = await engine.importCertificate("odd", ECDSA_PEM_FORMS["PKCS#8"](own), {
+      certificatePem: overPublicKey(fx("p384-cert.pem"), inFull),
+    });
+    const details = watchKeyDetails();
+    try {
+      expect(engine.getCertificateStatus(id)).toMatchObject({
+        renewal_status: "ok",
+        key_algorithm: "EC",
+        key_class: "flagged",
+      });
+      setPem(id, "certificate_pem", "");
+      setPem(id, "csr_pem", overPublicKey(fx("p384-request.pem"), inFull));
+      expect(engine.getCertificateStatus(id)).toMatchObject({
+        renewal_status: "no_certificate",
+        key_algorithm: "EC",
+        key_class: "flagged",
+      });
+      expect(details).toHaveBeenCalledTimes(0);
+    } finally {
+      details.mockRestore();
+    }
+    expect(
+      engine
+        .queryAudit({ secretId: id, eventType: AuditEventType.CERT_ISSUE })
+        .map((row) => row.detail?.key_algorithm),
+    ).toEqual(["EC P-384"]);
+  });
+
   it("every successful cert.issue row names the key's algorithm", async () => {
     const { secretId: attachedId } = await engine.importCertificate("late", fx("rsa-key.pem"), {
       csrPem: fx("rsa-request.pem"),
@@ -2152,6 +2237,78 @@ describe("updateCertificate", () => {
       ).toEqual([["update_certificate", ErrorCode.VAULT_CORRUPTED]]);
     },
   );
+
+  it.each([
+    { what: "an attach", renewed: false, eventType: AuditEventType.CERT_ISSUE },
+    { what: "a renewal", renewed: true, eventType: AuditEventType.CERT_RENEW },
+  ])(
+    "a sound stored key whose text is a byte over the cap is refused CERT_INVALID in words that name the limit alone, never as a corrupted vault, at $what; at the cap it is read",
+    async ({ renewed, eventType }) => {
+      const secretId = await pending("long-text", "ec");
+      const atCap = fx("ec-key.pem").padEnd(MAX_PEM_TEXT_BYTES);
+      replaceStoredKey(secretId, `${atCap} `);
+      const before = storedCert(secretId);
+      const update = (): Promise<void> =>
+        engine.updateCertificate(secretId, fx("ec-cert.pem"), undefined, { renewed });
+
+      const err = await expectVaultError(update, ErrorCode.CERT_INVALID);
+
+      expect(err.message).toBe("Certificate invalid: private key PEM is over 262144 bytes");
+      // Not toEqual: its red would print the stored key's 256 KiB of ciphertext twice.
+      expect(storedCert(secretId)?.certificate_pem).toBeNull();
+      expect(
+        storedCert(secretId)?.private_key_encrypted.equals(before?.private_key_encrypted as Buffer),
+      ).toBe(true);
+      expect(storedSecretStatus(secretId)).toBe("pending");
+      expect(
+        engine
+          .queryAudit({ secretId, eventType, success: false })
+          .map((e) => [e.detail?.action, e.detail?.error]),
+      ).toEqual([["update_certificate", ErrorCode.CERT_INVALID]]);
+
+      replaceStoredKey(secretId, atCap);
+      await update();
+      expect(storedSecretStatus(secretId)).toBe("active");
+    },
+  );
+
+  it("a certificate's text of a byte over the cap is refused at an attach in words that name the limit alone, before it or the stored key is read; at the cap it is attached", async () => {
+    const secretId = await pending("long-cert");
+    const atCap = fx("rsa-cert.pem").padEnd(MAX_PEM_TEXT_BYTES);
+
+    for (const over of [`${atCap} `, "x".repeat(MAX_PEM_TEXT_BYTES + 1)]) {
+      const err = await expectVaultError(
+        () => engine.updateCertificate(secretId, over),
+        ErrorCode.CERT_INVALID,
+      );
+      expect(err.message).toBe("Certificate invalid: certificate PEM is over 262144 bytes");
+    }
+    expect(engine.queryAudit({ eventType: AuditEventType.SECRET_READ })).toEqual([]);
+    expect(storedCert(secretId)?.certificate_pem).toBeNull();
+    expect(
+      engine
+        .queryAudit({ secretId, eventType: AuditEventType.CERT_ISSUE, success: false })
+        .map((e) => e.detail?.error),
+    ).toEqual([ErrorCode.CERT_INVALID, ErrorCode.CERT_INVALID]);
+
+    await engine.updateCertificate(secretId, atCap);
+    expect(storedCert(secretId)?.certificate_pem === atCap).toBe(true);
+  });
+
+  it("the cap is a caller's: a renewal stores a certificate's text over it, whose status then reads it, and an attach stores a chain over it", async () => {
+    const secretId = await pending("long-answer");
+    const over = fx("rsa-cert.pem").padEnd(MAX_PEM_TEXT_BYTES + 1);
+
+    await engine.updateCertificate(secretId, over, undefined, { renewed: true });
+    expect(storedCert(secretId)?.certificate_pem === over).toBe(true);
+    expect(engine.getCertificateStatus(secretId)).toMatchObject({
+      renewal_status: "ok",
+      key_algorithm: "RSA 2048",
+    });
+
+    await engine.updateCertificate(secretId, fx("rsa-cert.pem"), over);
+    expect(storedCert(secretId)?.chain_pem === over).toBe(true);
+  });
 
   it("audits every pre-write refusal", async () => {
     const csrId = await pending("audited-refusals");

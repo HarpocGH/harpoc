@@ -4,7 +4,7 @@ import type { Permission } from "@harpoc/shared";
 import { parseHandle } from "@harpoc/shared";
 import type { RateLimiter } from "../guards/rate-limiter.js";
 import type { ScopeGuard } from "../guards/scope-guard.js";
-import { REVOKE_SECRET_TOOL } from "./definitions.js";
+import { REVOKE_SECRET_TOOL, revokedMessage } from "./definitions.js";
 
 const PERMISSION: Permission = "revoke";
 
@@ -19,7 +19,7 @@ export function registerRevokeSecret(
     scopeGuard.checkAccess(PERMISSION, parsed.project, parsed.name, "revoke_secret");
     rateLimiter.checkLimit();
 
-    await engine.revokeSecret(args.handle, scopeGuard.caller);
+    const revoked = await engine.revokeSecret(args.handle, scopeGuard.caller);
 
     return {
       content: [
@@ -29,7 +29,7 @@ export function registerRevokeSecret(
             {
               handle: args.handle,
               status: "revoked",
-              message: "Secret has been permanently revoked",
+              message: revokedMessage(revoked),
             },
             null,
             2,

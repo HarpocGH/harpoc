@@ -15,12 +15,19 @@ import {
   ecKeyDer,
   noPrimeFieldParameters,
 } from "../injection/__fixtures__/pem-keys.js";
-import { describePublicKey, spkiDerOf } from "./public-key.js";
+import {
+  describeKeyOfUnnamedCurve,
+  describePublicKey,
+  haveSamePublicPart,
+  spkiDerOf,
+} from "./public-key.js";
 
 const SPKI = { type: "spki", format: "der" } as const;
 const CERTS = new URL("../__fixtures__/certs/", import.meta.url);
 const fx = (name: string): string => readFileSync(new URL(name, CERTS), "utf8");
 const P384 = fx("p384-cert.pem");
+/** An uncompressed point, the last field of a SubjectPublicKeyInfo. */
+const P384_POINT_BYTES = 97;
 
 const infinityOn = (namedCurve: string): Buffer =>
   atInfinity(generateKeyPairSync("ec", { namedCurve }).publicKey.export(SPKI));
@@ -173,6 +180,101 @@ describe("describePublicKey", () => {
 
     expect(describePublicKey(certificate)).toBeNull();
   });
+});
+
+describe("describeKeyOfUnnamedCurve", () => {
+  it.each(CURVES)(
+    "names a key whose curve's parameters stand in full by its type alone, a certificate's too, and asks node for no details of it: %s",
+    (curve) => {
+      const { privateKey, publicKey } = generateKeyPairSync("ec", {
+        namedCurve: NODE_CURVE[curve],
+        paramEncoding: "explicit",
+      });
+      const certificate = new X509Certificate(overPublicKey(P384, publicKey.export(SPKI)));
+
+      const descriptors = [privateKey, publicKey, certificate].map((of) =>
+        describeKeyOfUnnamedCurve(of),
+      );
+
+      expect(details).toHaveBeenCalledTimes(0);
+      expect(descriptors).toEqual([{ type: "ec" }, { type: "ec" }, { type: "ec" }]);
+    },
+  );
+
+  it.each([
+    { what: "an EC key of a named curve", of: () => new X509Certificate(P384) },
+    { what: "a key of another type", of: () => new X509Certificate(fx("rsa-cert.pem")) },
+    {
+      what: "a key whose point is the one at infinity",
+      of: () => new X509Certificate(overPublicKey(P384, infinityOn("P-384"))),
+    },
+    {
+      what: "a certificate whose key node cannot read",
+      of: () => {
+        const spki = createPublicKey(P384).export(SPKI);
+        return new X509Certificate(overPublicKey(P384, spki.fill(0xff, spki.length - 96)));
+      },
+    },
+  ])("answers null for $what", ({ of }) => {
+    expect(describeKeyOfUnnamedCurve(of())).toBeNull();
+    expect(details).toHaveBeenCalledTimes(0);
+  });
+});
+
+describe("haveSamePublicPart", () => {
+  it.each([
+    {
+      what: "the point at infinity",
+      make: () => ({ key: keyOf(infinityOn("P-384")), ofItsPoint: keyOf(infinityOn("P-384")) }),
+    },
+    {
+      what: "its curve's parameters in full",
+      make: () => {
+        const named = createPublicKey(P384).export(SPKI);
+        const key = generateKeyPairSync("ec", {
+          namedCurve: "P-384",
+          paramEncoding: "explicit",
+        }).publicKey;
+        const point = key.export(SPKI).subarray(-P384_POINT_BYTES);
+        const ofItsPoint = keyOf(Buffer.concat([named.subarray(0, -P384_POINT_BYTES), point]));
+        return { key, ofItsPoint };
+      },
+    },
+    {
+      what: "a scalar longer than its curve",
+      make: () => {
+        const { sound, long } = soundAndLong("P-384");
+        return { key: long, ofItsPoint: sound };
+      },
+    },
+  ])(
+    "an EC key of $what has no equal, neither itself nor another of its point, and node is asked for no details of the two",
+    ({ make }) => {
+      const { key, ofItsPoint } = make();
+
+      const answers = [
+        haveSamePublicPart(key, key),
+        haveSamePublicPart(key, ofItsPoint),
+        haveSamePublicPart(ofItsPoint, key),
+      ];
+
+      expect(details).toHaveBeenCalledTimes(0);
+      expect(answers).toEqual([false, false, false]);
+    },
+  );
+
+  it.each(["P-256", "P-384", "P-521"])(
+    "two EC keys handed over are asked for no details: the curve is that of keys made anew of their SubjectPublicKeyInfo: %s",
+    (namedCurve) => {
+      const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve });
+
+      expect(haveSamePublicPart(publicKey, privateKey)).toBe(true);
+
+      const asked = details.mock.contexts as unknown[];
+      expect(asked).toHaveLength(2);
+      expect([publicKey, privateKey].map((key) => asked.includes(key))).toEqual([false, false]);
+    },
+  );
 });
 
 it("spkiDerOf answers a private key's public part and a public key alike, and throws for a key node cannot write", () => {

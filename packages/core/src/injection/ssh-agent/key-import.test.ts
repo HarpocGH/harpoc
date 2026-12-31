@@ -11,7 +11,7 @@ import {
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ErrorCode } from "@harpoc/shared";
+import { ErrorCode, MAX_PEM_TEXT_BYTES } from "@harpoc/shared";
 import { ecKeyOfScalar, expectAbsent, expectVaultError, longScalarKey } from "@harpoc/test-utils";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -317,6 +317,25 @@ describe("assertOpensshKeyLoads — the import refuses what the use-time loader 
       () => assertOpensshKeyLoads(`${lead}${TRUNCATED}\n`),
       ErrorCode.SSH_AGENT_FAILED,
     );
+  });
+
+  it("the cap is judged on the text as it is stored, white space around the key counted: at 262144 bytes the import passes and the stored text loads, at one more each refuses it in the same words", async () => {
+    const own = readFixture("ed25519_openssh");
+    for (const pad of [own.padEnd.bind(own), own.padStart.bind(own)]) {
+      const stored = pad(MAX_PEM_TEXT_BYTES);
+      expect(assertOpensshKeyLoads(stored)).toBeUndefined();
+      expect(loadPrivateKey(stored).publicKeyBlob).toEqual(loadPrivateKey(own).publicKeyBlob);
+
+      const over = pad(MAX_PEM_TEXT_BYTES + 1);
+      const loader = await expectVaultError(() => loadPrivateKey(over), ErrorCode.SSH_AGENT_FAILED);
+      const err = await expectVaultError(
+        () => assertOpensshKeyLoads(over),
+        ErrorCode.SSH_AGENT_FAILED,
+      );
+
+      expect(err.message).toBe(loader.message);
+      expect(err.message).toContain("over 262144 bytes");
+    }
   });
 
   it("every ssh-keygen fixture that is not encrypted, eight of them, passes: an OpenSSH container is loaded once, node handed one private key of it, two of the hybrid key, and a PEM key is not judged", () => {

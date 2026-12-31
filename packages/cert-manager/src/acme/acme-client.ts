@@ -2,13 +2,17 @@ import { setTimeout as delay } from "node:timers/promises";
 import { vaultFetch } from "@harpoc/core";
 import { contentLengthExceeds, ErrorCode, readBodyCapped, VaultError } from "@harpoc/shared";
 import { acmeProblemWord } from "./acme-words.js";
-import { validateAcmeUrl, validateDirectoryUrl } from "./directory.js";
+import { validateDirectoryUrl, validateUrlUnder } from "./directory.js";
 import { jwkThumbprint, jwsAlgOf, publicJwk, signJws } from "./jws.js";
+import { userAgentOver } from "./user-agent.js";
 
 export interface AcmeClientOptions {
   directoryUrl: string;
   accountKeyPem: string;
-  /** Default `vaultFetch()`, which dials the server itself and takes no proxy of the environment. */
+  /**
+   * Default `vaultFetch({ pqKeyExchange: false })`, which dials the server itself and takes no proxy
+   * of the environment.
+   */
   fetchImpl?: typeof fetch;
   maxRetryAfterMs?: number;
 }
@@ -62,6 +66,12 @@ interface AcmeDirectory {
   newOrder: string;
 }
 
+interface AcmeRequest {
+  method: string;
+  headers?: Record<string, string>;
+  body?: string;
+}
+
 interface AcmeResponse {
   status: number;
   headers: Headers;
@@ -90,6 +100,7 @@ export class AcmeClient {
   private readonly directoryUrl: string;
   private readonly accountKeyPem: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly userAgent: string;
   private readonly maxRetryAfterMs: number;
   private readonly accountJwk: Record<string, string>;
   private readonly alg: string;
@@ -102,7 +113,8 @@ export class AcmeClient {
     validateDirectoryUrl(options.directoryUrl);
     this.directoryUrl = options.directoryUrl;
     this.accountKeyPem = options.accountKeyPem;
-    this.fetchImpl = options.fetchImpl ?? vaultFetch();
+    this.fetchImpl = options.fetchImpl ?? vaultFetch({ pqKeyExchange: false });
+    this.userAgent = userAgentOver(options.fetchImpl);
     this.maxRetryAfterMs = Math.min(
       DEFAULT_MAX_RETRY_AFTER_MS,
       Math.max(0, options.maxRetryAfterMs ?? DEFAULT_MAX_RETRY_AFTER_MS),
@@ -123,7 +135,7 @@ export class AcmeClient {
   }
 
   set accountUrl(url: string | null) {
-    if (url !== null) validateAcmeUrl(url, "the account URL");
+    if (url !== null) validateUrlUnder(this.directoryUrl, url, "the account URL");
     this.account = url;
   }
 
@@ -138,7 +150,7 @@ export class AcmeClient {
       termsOfServiceAgreed: true,
       contact: [`mailto:${email}`],
     });
-    const accountUrl = locationOf(response, "newAccount");
+    const accountUrl = locationOf(response, "newAccount", this.directoryUrl);
     this.account = accountUrl;
     return accountUrl;
   }
@@ -157,9 +169,9 @@ export class AcmeClient {
     });
     const body = jsonObject(response.body, "order");
     return {
-      orderUrl: locationOf(response, "newOrder"),
-      authorizationUrls: urlArrayMember(body, "authorizations", "order"),
-      finalizeUrl: urlMember(body, "finalize", "order"),
+      orderUrl: locationOf(response, "newOrder", this.directoryUrl),
+      authorizationUrls: urlArrayMember(body, "authorizations", "order", this.directoryUrl),
+      finalizeUrl: urlMember(body, "finalize", "order", this.directoryUrl),
     };
   }
 
@@ -170,7 +182,7 @@ export class AcmeClient {
     return {
       domain: identifierDomain(body),
       status: stringMember(body, "status", "authorization"),
-      challenges: challengesOf(body),
+      challenges: challengesOf(body, this.directoryUrl),
     };
   }
 
@@ -203,7 +215,7 @@ export class AcmeClient {
       if (!UNSETTLED_STATES.has(status)) {
         const certificate = body["certificate"];
         if (typeof certificate !== "string" || certificate === "") return { status };
-        validateAcmeUrl(certificate, "the order response's certificate member");
+        validateUrlUnder(this.directoryUrl, certificate, "the order response's certificate member");
         return { status, certificateUrl: certificate };
       }
       if (poll < MAX_POLL_ATTEMPTS) await this.waitFor(response.headers);
@@ -249,9 +261,9 @@ export class AcmeClient {
     assertNoProblem(response, "the directory request");
     const body = jsonObject(response.body, "directory");
     const directory: AcmeDirectory = {
-      newNonce: urlMember(body, "newNonce", "directory"),
-      newAccount: urlMember(body, "newAccount", "directory"),
-      newOrder: urlMember(body, "newOrder", "directory"),
+      newNonce: urlMember(body, "newNonce", "directory", this.directoryUrl),
+      newAccount: urlMember(body, "newAccount", "directory", this.directoryUrl),
+      newOrder: urlMember(body, "newOrder", "directory", this.directoryUrl),
     };
     this.cachedDirectory = directory;
     return directory;
@@ -276,7 +288,7 @@ export class AcmeClient {
     payload: object | "",
     accept?: string,
   ): Promise<AcmeResponse> {
-    validateAcmeUrl(url, role);
+    validateUrlUnder(this.directoryUrl, url, role);
     for (let attempt = 1; ; attempt++) {
       const nonce = await this.takeNonce();
       const headers: Record<string, string> = { "content-type": JOSE_CONTENT_TYPE };
@@ -308,20 +320,21 @@ export class AcmeClient {
    * `target` names the URL in a text: the origin of the operator's own directory
    * URL, else the role of a URL an ACME server named.
    */
-  private async request(url: string, init: RequestInit, target: string): Promise<AcmeResponse> {
+  private async request(url: string, init: AcmeRequest, target: string): Promise<AcmeResponse> {
     /* SSRF posture, deliberate and different from core's HTTP injector: ACME
      * endpoints are operator-trusted CA targets (the pinned Let's Encrypt
      * directories or an admin-configured one), so this choke point does
      * scheme/host validation only — no DNS pinning by design. Every URL that
      * reaches fetch passes here, including the ones read out of CA responses,
      * which is only true because redirects are refused rather than followed:
-     * a followed hop would reach a host no validateAcmeUrl ever saw, and would
+     * a followed hop would reach a host no validateUrlUnder ever saw, and would
      * re-send a JWS whose protected url names the original target anyway. */
-    validateAcmeUrl(url, target);
+    validateUrlUnder(this.directoryUrl, url, target);
     let response: Response;
     try {
       response = await this.fetchImpl(url, {
         ...init,
+        headers: { ...init.headers, "user-agent": this.userAgent },
         redirect: "manual",
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
@@ -369,12 +382,12 @@ function parseRetryAfter(header: string): number {
   return Number.isNaN(at) ? DEFAULT_POLL_INTERVAL_MS : at - Date.now();
 }
 
-function locationOf(response: AcmeResponse, what: string): string {
+function locationOf(response: AcmeResponse, what: string, directoryUrl: string): string {
   const location = response.headers.get("location");
   if (location === null || location === "") {
     throw VaultError.certAcmeFailed(`${what} response carried no Location header`);
   }
-  validateAcmeUrl(location, `the ${what} response's Location header`);
+  validateUrlUnder(directoryUrl, location, `the ${what} response's Location header`);
   return location;
 }
 
@@ -389,7 +402,7 @@ function identifierDomain(body: Record<string, unknown>): string {
   return stringMember(identifier, "value", "authorization identifier");
 }
 
-function challengesOf(body: Record<string, unknown>): AcmeChallenge[] {
+function challengesOf(body: Record<string, unknown>, directoryUrl: string): AcmeChallenge[] {
   const challenges = body["challenges"];
   if (!Array.isArray(challenges)) {
     throw VaultError.certAcmeFailed("authorization response carried no challenges");
@@ -399,7 +412,7 @@ function challengesOf(body: Record<string, unknown>): AcmeChallenge[] {
     const token = entry["token"];
     return {
       type: stringMember(entry, "type", "challenge"),
-      url: urlMember(entry, "url", "challenge"),
+      url: urlMember(entry, "url", "challenge", directoryUrl),
       ...(typeof token === "string" && token !== "" ? { token } : {}),
     };
   });
@@ -471,13 +484,23 @@ function stringMember(source: Record<string, unknown>, member: string, what: str
   return value;
 }
 
-function urlMember(source: Record<string, unknown>, member: string, what: string): string {
+function urlMember(
+  source: Record<string, unknown>,
+  member: string,
+  what: string,
+  directoryUrl: string,
+): string {
   const url = stringMember(source, member, what);
-  validateAcmeUrl(url, `the ${what} response's ${member} member`);
+  validateUrlUnder(directoryUrl, url, `the ${what} response's ${member} member`);
   return url;
 }
 
-function urlArrayMember(source: Record<string, unknown>, member: string, what: string): string[] {
+function urlArrayMember(
+  source: Record<string, unknown>,
+  member: string,
+  what: string,
+  directoryUrl: string,
+): string[] {
   const value = source[member];
   if (!Array.isArray(value) || value.length === 0) {
     throw VaultError.certAcmeFailed(`${what} response is missing the ${member} member`);
@@ -486,7 +509,7 @@ function urlArrayMember(source: Record<string, unknown>, member: string, what: s
     if (typeof entry !== "string" || entry === "") {
       throw VaultError.certAcmeFailed(`${what} response has a non-URL ${member} entry`);
     }
-    validateAcmeUrl(entry, `the ${what} response's ${member} entry`);
+    validateUrlUnder(directoryUrl, entry, `the ${what} response's ${member} entry`);
     return entry;
   });
 }

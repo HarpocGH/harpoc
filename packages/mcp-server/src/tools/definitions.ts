@@ -170,6 +170,14 @@ export const REVOKE_SECRET_TOOL = {
   },
 };
 
+/** `undefined` is a `VaultClient` written while `revokeSecret` answered nothing: it tells of no classical CA. */
+export function revokedMessage(answer: { classicalRevoked?: true } | undefined): string {
+  const revoked = "Secret has been permanently revoked";
+  return answer?.classicalRevoked
+    ? `${revoked}. The classical Harpoc CA (secret://harpoc-ca-classical) is revoked too.`
+    : revoked;
+}
+
 export const CHECK_SECRET_HEALTH_TOOL = {
   name: "check_secret_health",
   config: {

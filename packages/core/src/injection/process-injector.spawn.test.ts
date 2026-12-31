@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProcessAction } from "@harpoc/shared";
 import { ErrorCode, VaultError } from "@harpoc/shared";
+import { expectVaultError } from "@harpoc/test-utils";
 import type { AuditLogger } from "../audit/audit-logger.js";
 import { OK_STEP } from "./__fixtures__/git-suite.js";
 import { ProcessInjector } from "./process-injector.js";
@@ -265,5 +266,62 @@ describe("ProcessInjector output sanitization on the row", () => {
     expect(spawnMock.mock.calls[0]?.[2]).toMatchObject({ strictTreeExit: true });
     const row = log.mock.calls.at(-1)?.[0] as { detail: Record<string, unknown> };
     expect("strict_tree_exit" in row.detail).toBe(false);
+  });
+});
+
+describe("ProcessInjector under pq_key_exchange", () => {
+  const spawnMock = vi.mocked(spawnCaptured);
+
+  beforeEach(() => {
+    spawnMock.mockReset();
+    spawnMock.mockResolvedValue(OK_STEP);
+  });
+
+  async function refusedUse(
+    allowed: string[],
+    code: ErrorCode,
+    command = NODE,
+  ): Promise<VaultError> {
+    const log = vi.fn();
+
+    const refusal = await expectVaultError(
+      () =>
+        new ProcessInjector({ log } as unknown as AuditLogger).executeWithSecret(
+          { ...ACTION, command },
+          new TextEncoder().encode(SECRET),
+          { command_allowlist: allowed, env_allowlist: [], pq_key_exchange: true },
+          "secret-1",
+        ),
+      code,
+    );
+
+    expect(spawnMock).toHaveBeenCalledTimes(0);
+    expect(log.mock.calls).toStrictEqual([
+      [
+        {
+          eventType: "secret.use",
+          secretId: "secret-1",
+          detail: { context: "process", command, args_count: 2, error: code },
+          success: false,
+        },
+      ],
+    ]);
+    return refusal;
+  }
+
+  it("an allowed command is refused, no process spawned, with one failed row", async () => {
+    const refusal = await refusedUse([NODE], ErrorCode.PQ_KEY_EXCHANGE_REQUIRED);
+
+    expect(refusal.message).toBe(VaultError.pqKeyExchangeRequired("context").message);
+  });
+
+  it("an allowed git is refused for the exchange, ahead of the refusal that names its own context", async () => {
+    const refusal = await refusedUse(["git"], ErrorCode.PQ_KEY_EXCHANGE_REQUIRED, "git");
+
+    expect(refusal.message).toBe(VaultError.pqKeyExchangeRequired("context").message);
+  });
+
+  it("a command off the allowlist keeps COMMAND_NOT_ALLOWED", async () => {
+    await refusedUse([], ErrorCode.COMMAND_NOT_ALLOWED);
   });
 });

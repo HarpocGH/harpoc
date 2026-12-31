@@ -27,11 +27,13 @@ import {
   startOpensshServer,
 } from "./__fixtures__/openssh-server.js";
 import { tierRequired } from "./__fixtures__/platform-tier.js";
-import { PQ_KEX } from "./__fixtures__/ssh-kex.js";
+import { PQ_KEX, PQ_KEX_P256 } from "./__fixtures__/ssh-kex.js";
 import { hostAddress, startSftpSshServer } from "./__fixtures__/ssh2-sftp-server.js";
 import { resolveSupportedGit } from "./__fixtures__/supported-git.js";
 import { renderEntryDigest } from "./render-entry-digest.js";
 import { AgentSocketServer } from "./ssh-agent/agent-socket-server.js";
+import { analyzeKeyMaterial, decryptKeyForImport } from "./ssh-agent/key-import.js";
+import { loadPrivateKey } from "./ssh-agent/key-loader.js";
 import { buildSshEnv, sshHardeningArgs, writeIdentityFile, writeKnownHosts } from "./ssh-common.js";
 import { sshKeyFingerprint } from "./ssh-common-keys.js";
 
@@ -173,14 +175,15 @@ describe.skipIf(!AVAILABLE)("the vault against the pinned OpenSSH 10.6p2", () =>
   const loginOf = (key: KeyName): string =>
     `${SHORT_TYPE[key]} ${sshKeyFingerprint(Buffer.from(users[key].public.split(" ")[1] as string, "base64"))}`;
 
-  /** `use` with `key` at `target`: its policy, its one pin and, for a render, the slot's approval are written here. */
+  /** `use` with `key` at `target`: its policy, its pins and, for a render, the slot's approval are written here. */
   async function arrange(
     use: Use,
     key: KeyName,
     target: Target,
-    pin: string,
+    pins: string | readonly string[],
     pqKeyExchange: boolean,
   ): Promise<Arranged> {
+    const hostKeys = [pins].flat();
     const { host, port, user } = target;
     const name = String(++targets);
     const remote = join(files, `remote-${name}`);
@@ -190,7 +193,7 @@ describe.skipIf(!AVAILABLE)("the vault against the pinned OpenSSH 10.6p2", () =>
       port,
       user,
       path: remote,
-      host_keys: [pin],
+      host_keys: hostKeys,
       template: `BOT_TOKEN={{${SLOT}}}\n`,
     };
     await engine.setInjectionPolicy(`secret://${key}`, {
@@ -201,7 +204,7 @@ describe.skipIf(!AVAILABLE)("the vault against the pinned OpenSSH 10.6p2", () =>
       render: { entries: use === "render" ? [entry] : [], approvals: [] },
     });
     await engine.setConnectionConfig(`secret://${key}`, {
-      ssh: { known_hosts: [`[${host}]:${String(port)} ${pin}`] },
+      ssh: { known_hosts: hostKeys.map((line) => `[${host}]:${String(port)} ${line}`) },
     });
     switch (use) {
       case "ssh":
@@ -298,6 +301,42 @@ describe.skipIf(!AVAILABLE)("the vault against the pinned OpenSSH 10.6p2", () =>
     ROW_TIMEOUT_MS,
   );
 
+  it.each(USES)(
+    "%s under pq_key_exchange against sshd held to mlkem768nistp256-sha256, which the client lists too: served over it",
+    async (use) => {
+      const server = await serve({
+        hosts: ["ed25519"],
+        login: "ed25519",
+        kex: PQ_KEX_P256,
+        host: addressFor(use),
+      });
+      const { action, expectServed } = await arrange(
+        use,
+        "ed25519",
+        server,
+        hosts.ed25519.public,
+        true,
+      );
+
+      const { settled, row } = await useOnce(PINNED_PATH, "ed25519", action, (run) =>
+        run().catch((err: unknown) => err),
+      );
+      const log = await server.close();
+
+      expect(loggedConnections(log), log).toStrictEqual([
+        {
+          client: PINNED_CLIENT,
+          exchange: PQ_KEX_P256,
+          hostKey: KEY_TYPE.ed25519,
+          login: loginOf("ed25519"),
+        },
+      ]);
+      expectServed(settled);
+      expect(row).toMatchObject({ success: true, detail: { pq_key_exchange: true } });
+    },
+    ROW_TIMEOUT_MS,
+  );
+
   it(
     "a second connection that sends no version is in the log's list, so one connection there is the use's alone",
     async () => {
@@ -356,13 +395,18 @@ describe.skipIf(!AVAILABLE)("the vault against the pinned OpenSSH 10.6p2", () =>
       ROW_TIMEOUT_MS,
     );
 
-    it.each(USES)(
-      "%s against sshd held to curve25519-sha256: refused, no login; the render, whose ssh says nothing of it, ends RENDER_FAILED at connect",
-      async (use) => {
+    // 10.6p2 agrees to either by itself, so these rows hold that the vault's option asks for neither.
+    it.each(
+      ["curve25519-sha256", "sntrup761x25519-sha512"].flatMap((kex) =>
+        USES.map((use) => [use, kex] as const),
+      ),
+    )(
+      "%s against sshd held to %s: refused, no login; the render, whose ssh says nothing of it, ends RENDER_FAILED at connect",
+      async (use, kex) => {
         const server = await serve({
           hosts: ["ed25519"],
           login: "ed25519",
-          kex: "curve25519-sha256",
+          kex,
           host: addressFor(use),
         });
         const { action } = await arrange(use, "ed25519", server, hosts.ed25519.public, true);
@@ -430,7 +474,7 @@ describe.skipIf(!AVAILABLE)("the vault against the pinned OpenSSH 10.6p2", () =>
         ran = await promisify(execFile)(
           join(PREFIX as string, "bin", "ssh"),
           [
-            ...sshHardeningArgs(knownHosts, identity.file, 10, true),
+            ...sshHardeningArgs(knownHosts, identity.file, 10, [PQ_KEX]),
             "-v",
             "-p",
             String(server.port),
@@ -466,6 +510,35 @@ describe.skipIf(!AVAILABLE)("the vault against the pinned OpenSSH 10.6p2", () =>
     ROW_TIMEOUT_MS,
   );
 
+  it(
+    "ssh-keygen -p -m PKCS8 on an encrypted Ed25519 key, as the refusal advises, its passphrase given again: the import reads the same key from the file with that passphrase",
+    async () => {
+      const made = mkdtempSync(join(dir, "convert-"));
+      try {
+        const file = join(made, "key");
+        const passphrase = randomBytes(12).toString("hex");
+        const keygen = (...args: string[]): Promise<unknown> =>
+          promisify(execFile)(join(PREFIX as string, "bin", "ssh-keygen"), args, {
+            timeout: 25_000,
+          });
+        await keygen("-q", "-t", "ed25519", "-N", passphrase, "-C", "", "-f", file);
+        expect(analyzeKeyMaterial(readFileSync(file, "utf8"))).toBe("encrypted-openssh");
+
+        await keygen("-p", "-m", "PKCS8", "-P", passphrase, "-N", passphrase, "-f", file);
+
+        const converted = readFileSync(file, "utf8");
+        expect(analyzeKeyMaterial(converted)).toBe("encrypted-pkcs8");
+        const imported = decryptKeyForImport(converted, passphrase).toString("utf8");
+        expect(loadPrivateKey(imported).publicKeyBlob.toString("base64")).toBe(
+          readFileSync(`${file}.pub`, "utf8").split(" ")[1]?.trim(),
+        );
+      } finally {
+        rmSync(made, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      }
+    },
+    ROW_TIMEOUT_MS,
+  );
+
   // Skipped where the host's own client comes to list the type: Debian 12's 9.2p1 and Ubuntu
   // 26.04's 10.2p1 do not. Row by row: vitest counts no row of a skipped block inside a skipped one.
   describe("the host's own client, which does not know the hybrid type", () => {
@@ -494,53 +567,147 @@ describe.skipIf(!AVAILABLE)("the vault against the pinned OpenSSH 10.6p2", () =>
       ROW_TIMEOUT_MS,
     );
 
-    // The client passes over a pin it cannot read. With an Ed25519 key nothing asks for the type,
-    // so these uses end in the words of a wrong host, not of an old client.
-    it.skipIf(!SYSTEM_CLIENT_LACKS_THE_TYPE).each<[KeyName[], ErrorCode, string]>([
-      [["ed25519", "hybrid"], ErrorCode.SSH_HOST_KEY_MISMATCH, "host_key"],
-      [["hybrid"], ErrorCode.SSH_CONNECT_FAILED, "connect"],
-    ])(
-      "an Ed25519 key, the one pin hybrid, a host that shows %j: the bootstrap ends %s, the render's row reads %s",
-      async (hostKeys, code, reason) => {
-        const door = await serve({ hosts: hostKeys, login: "ed25519" });
-        await engine.setInjectionPolicy("secret://password", {
-          command_allowlist: ["ssh"],
-          ssh_bootstrap: {
-            host: door.host,
-            port: door.port,
-            user: door.user,
-            host_keys: [hosts.hybrid.public],
-            install_keys: [users.ed25519.public],
-            sudoers: false,
-          },
-        });
-        await withProcessEnv({ PATH: SYSTEM_PATH }, () =>
-          expectVaultError(
-            () =>
-              engine.useSecret("secret://password", {
-                type: "ssh",
-                operation: "bootstrap",
-                host: door.host,
-                port: door.port,
-                user: door.user,
-                public_key: users.ed25519.public,
-              }),
-            code,
-          ),
-        );
-        expect((await engine.getSecretInfo("secret://password")).status).toBe(SecretStatus.ACTIVE);
+    describe("an Ed25519 key, the host pinned by a hybrid key", () => {
+      const BOTH: readonly KeyName[] = ["ed25519", "hybrid"];
+      const HYBRID_ALONE: readonly KeyName[] = ["hybrid"];
+      const ALL = [...USES, "bootstrap"] as const;
 
-        const server = await serve({ hosts: hostKeys, login: "ed25519", host: HOST as string });
-        const { action } = await arrange("render", "ed25519", server, hosts.hybrid.public, false);
-        const { row } = await useOnce(SYSTEM_PATH, "ed25519", action, (run) =>
-          expectVaultError(run, ErrorCode.RENDER_FAILED),
+      /** `use`, a bootstrap among them, once at a server that shows `hostKeys` and is pinned by `pins`: what it answered or threw, its row and the server's connections. */
+      async function useAt(
+        use: (typeof ALL)[number],
+        hostKeys: readonly KeyName[],
+        pins: readonly string[],
+      ) {
+        const host = use === "bootstrap" ? LOOPBACK : addressFor(use);
+        const server = await serve({ hosts: hostKeys, login: "ed25519", host });
+        let expectServed: Arranged["expectServed"] = () => undefined;
+        let action: UseSecretAction;
+        if (use === "bootstrap") {
+          const { port, user } = server;
+          await engine.setInjectionPolicy("secret://password", {
+            command_allowlist: ["ssh"],
+            ssh_bootstrap: {
+              host,
+              port,
+              user,
+              host_keys: [...pins],
+              install_keys: [users.ed25519.public],
+              sudoers: false,
+            },
+          });
+          action = {
+            type: "ssh",
+            operation: "bootstrap",
+            host,
+            port,
+            user,
+            public_key: users.ed25519.public,
+          };
+        } else {
+          ({ action, expectServed } = await arrange(use, "ed25519", server, pins, false));
+        }
+        const secret = use === "bootstrap" ? "password" : "ed25519";
+        const before = new Set(secretUseRows(engine, ids[secret]).map(({ id }) => id));
+        const settled = await withProcessEnv({ PATH: SYSTEM_PATH }, () =>
+          engine.useSecret(`secret://${secret}`, action).catch((err: unknown) => err),
         );
-        expect(row).toMatchObject({
-          success: false,
-          detail: { error: ErrorCode.RENDER_FAILED, reason, written: "no" },
-        });
-      },
-      ROW_TIMEOUT_MS,
-    );
+        const rows = secretUseRows(engine, ids[secret]).filter(({ id }) => !before.has(id));
+        const log = await server.close();
+        return { settled, rows, log, expectServed };
+      }
+
+      it
+        .skipIf(!SYSTEM_CLIENT_LACKS_THE_TYPE)
+        .each(
+          ALL.flatMap((use) => [BOTH, HYBRID_ALONE].map((hostKeys) => [use, hostKeys] as const)),
+        )(
+        "%s, no other pin, a host that shows %j: SSH_CLIENT_UNSUPPORTED in the words for an old client, no connection reaches the server",
+        async (use, hostKeys) => {
+          const { settled, rows, log } = await useAt(use, hostKeys, [hosts.hybrid.public]);
+
+          expect(settled).toMatchObject({
+            code: ErrorCode.SSH_CLIENT_UNSUPPORTED,
+            message: VaultError.sshClientLacksKeyType("read").message,
+          });
+          expect(loggedConnections(log), log).toStrictEqual([]);
+          expect(rows).toHaveLength(1);
+          expect(rows[0]).toMatchObject({
+            success: false,
+            detail: { error: ErrorCode.SSH_CLIENT_UNSUPPORTED },
+          });
+          expect((await engine.getSecretInfo("secret://password")).status).toBe(
+            SecretStatus.ACTIVE,
+          );
+        },
+        ROW_TIMEOUT_MS,
+      );
+
+      // The client passes over the hybrid pin and holds the host against the other one.
+      it
+        .skipIf(!SYSTEM_CLIENT_LACKS_THE_TYPE)
+        .each<
+          [
+            (typeof ALL)[number],
+            readonly KeyName[],
+            ErrorCode | null,
+            Record<string, unknown>,
+            boolean,
+          ]
+        >([
+          ["ssh", BOTH, ErrorCode.SSH_HOST_KEY_MISMATCH, {}, false],
+          ["sftp", BOTH, ErrorCode.SSH_HOST_KEY_MISMATCH, {}, false],
+          ["git", BOTH, ErrorCode.SSH_HOST_KEY_MISMATCH, {}, false],
+          ["render", BOTH, ErrorCode.RENDER_FAILED, { reason: "host_key", written: "no" }, false],
+          ["bootstrap", BOTH, ErrorCode.SSH_HOST_KEY_MISMATCH, {}, false],
+          ["ssh", HYBRID_ALONE, null, { exit_code: 255 }, false],
+          ["sftp", HYBRID_ALONE, ErrorCode.SSH_CONNECT_FAILED, {}, false],
+          ["git", HYBRID_ALONE, null, { exit_code: 128 }, true],
+          [
+            "render",
+            HYBRID_ALONE,
+            ErrorCode.RENDER_FAILED,
+            { reason: "connect", written: "no" },
+            false,
+          ],
+          ["bootstrap", HYBRID_ALONE, ErrorCode.SSH_CONNECT_FAILED, {}, false],
+        ])(
+        "%s, a pin of another type that is not the host's beside it, a host that shows %j: the client is run and the use ends as at a wrong host (%s, %o)",
+        async (use, hostKeys, code, detail, success) => {
+          const { settled, rows, log } = await useAt(use, hostKeys, [
+            hosts.hybrid.public,
+            users.ed25519.public,
+          ]);
+
+          expect(loggedConnections(log), log).toHaveLength(1);
+          expect(settled).toMatchObject(code === null ? detail : { code });
+          // The newest row first: a bootstrap's outcome stands behind the row that began it.
+          expect(rows[0]).toMatchObject({
+            success,
+            detail: { ...detail, ...(code === null ? {} : { error: code }) },
+          });
+          expect((await engine.getSecretInfo("secret://password")).status).toBe(
+            SecretStatus.ACTIVE,
+          );
+        },
+        ROW_TIMEOUT_MS,
+      );
+
+      it.skipIf(!SYSTEM_CLIENT_LACKS_THE_TYPE).each(USES)(
+        "%s, the host's own Ed25519 key pinned beside it: served by the client that passes over the hybrid pin",
+        async (use) => {
+          const { settled, rows, log, expectServed } = await useAt(use, BOTH, [
+            hosts.hybrid.public,
+            hosts.ed25519.public,
+          ]);
+
+          expect(loggedConnections(log), log).toMatchObject([
+            { hostKey: KEY_TYPE.ed25519, login: loginOf("ed25519") },
+          ]);
+          expectServed(settled);
+          expect(rows).toMatchObject([{ success: true }]);
+        },
+        ROW_TIMEOUT_MS,
+      );
+    });
   });
 });

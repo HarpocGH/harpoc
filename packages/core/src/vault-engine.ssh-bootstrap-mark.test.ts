@@ -359,7 +359,7 @@ describe("revokeSecret — the secret's bootstrap mark", () => {
         internals().sshBootstrap = {
           refuseVaultHost: () => undefined,
           refuseOldClient: () => Promise.resolve(),
-          refuseClassicalClient: () => Promise.resolve(),
+          refuseClassicalClient: () => Promise.resolve([]),
           refuseClientWithoutKeyType: () => Promise.resolve(),
           run: () => {
             entered(undefined);

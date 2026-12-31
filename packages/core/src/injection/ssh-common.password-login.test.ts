@@ -36,7 +36,7 @@ function onPlatform<T>(platform: NodeJS.Platform, run: () => T): T {
 
 describe("sshPasswordLoginArgs", () => {
   it("the argv, letter for letter", () => {
-    expect(sshPasswordLoginArgs(KNOWN_HOSTS, SSH_BOOTSTRAP_CONNECT_TIMEOUT_SEC, false)).toEqual([
+    expect(sshPasswordLoginArgs(KNOWN_HOSTS, SSH_BOOTSTRAP_CONNECT_TIMEOUT_SEC, null)).toEqual([
       "-F",
       "none",
       "-o",
@@ -97,7 +97,7 @@ describe("sshPasswordLoginArgs", () => {
       sshPasswordLoginArgs(
         { file: `${SHARE}${BS}known_hosts`, globalFile: `${SHARE}${BS}global_known_hosts` },
         SSH_BOOTSTRAP_CONNECT_TIMEOUT_SEC,
-        false,
+        null,
       ),
     );
 
@@ -112,7 +112,7 @@ describe("sshPasswordLoginArgs", () => {
       'GlobalKnownHostsFile="//srv/share/d/global_known_hosts"',
     ]);
     expect(argv.slice(8)).toEqual(
-      sshPasswordLoginArgs(KNOWN_HOSTS, SSH_BOOTSTRAP_CONNECT_TIMEOUT_SEC, false).slice(8),
+      sshPasswordLoginArgs(KNOWN_HOSTS, SSH_BOOTSTRAP_CONNECT_TIMEOUT_SEC, null).slice(8),
     );
   });
 
@@ -121,7 +121,7 @@ describe("sshPasswordLoginArgs", () => {
       sshPasswordLoginArgs(
         { file: `/t/a${BS}b/known_hosts`, globalFile: `/t/a${BS}b/global_known_hosts` },
         SSH_BOOTSTRAP_CONNECT_TIMEOUT_SEC,
-        false,
+        null,
       ),
     );
 
@@ -135,9 +135,9 @@ describe("sshPasswordLoginArgs", () => {
 
   it("it shares its first four pairs with sshHardeningArgs", () => {
     expect(
-      sshPasswordLoginArgs(KNOWN_HOSTS, SSH_BOOTSTRAP_CONNECT_TIMEOUT_SEC, false).slice(0, 8),
+      sshPasswordLoginArgs(KNOWN_HOSTS, SSH_BOOTSTRAP_CONNECT_TIMEOUT_SEC, null).slice(0, 8),
     ).toEqual(
-      sshHardeningArgs(KNOWN_HOSTS, "/t/harpoc-ssh-id-x/identity.pub", 15, false).slice(0, 8),
+      sshHardeningArgs(KNOWN_HOSTS, "/t/harpoc-ssh-id-x/identity.pub", 15, null).slice(0, 8),
     );
   });
 
@@ -145,7 +145,7 @@ describe("sshPasswordLoginArgs", () => {
     "no word of it is an identity, a batch switch or a null input: %s",
     (word) => {
       expect(
-        sshPasswordLoginArgs(KNOWN_HOSTS, SSH_BOOTSTRAP_CONNECT_TIMEOUT_SEC, false),
+        sshPasswordLoginArgs(KNOWN_HOSTS, SSH_BOOTSTRAP_CONNECT_TIMEOUT_SEC, null),
       ).not.toContain(word);
     },
   );

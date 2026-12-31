@@ -8,10 +8,20 @@ import {
 import type { KeyObject } from "node:crypto";
 import { derChildren } from "@harpoc/shared";
 import type { DerTlv } from "@harpoc/shared";
-import { NODE_CURVE, rsaPartsOfPrimes } from "./openssh-containers.js";
+import {
+  bytesOf,
+  inverse,
+  longerThan,
+  NODE_CURVE,
+  numberOf,
+  primeOf,
+  rsaParts,
+  rsaPartsOfPrimes,
+} from "./openssh-containers.js";
 import type { EcdsaCurve, EcdsaParts, RsaParts } from "./openssh-containers.js";
 
 const OID_RSA_ENCRYPTION = Buffer.from("06092a864886f70d0101010500", "hex");
+const OID_RSASSA_PSS = Buffer.from("06092a864886f70d01010a", "hex");
 const OID_EC_PUBLIC_KEY = Buffer.from("06072a8648ce3d0201", "hex");
 const OID_ED25519 = Buffer.from("06032b6570", "hex");
 const OID_DSA = Buffer.from("06072a8648ce380401", "hex");
@@ -348,8 +358,237 @@ export function rsaPemWithOuterPart(
   );
 }
 
-function rsaPrivateKey({ n, e, d, p, q, iqmp }: RsaParts): Buffer {
-  return sequence(...[V1, n, e, d, p, q, modulo(d, p), modulo(d, q), iqmp].map(integer));
+/** The numbers of an RSAPrivateKey (RFC 8017 § A.1.2), `further` those of each prime behind the second. */
+export interface RsaNumbers extends RsaParts {
+  dP: Buffer;
+  dQ: Buffer;
+  further?: { r: Buffer; d: Buffer; t: Buffer }[];
+  /** The tag over the list of those primes, a SEQUENCE's unless given. */
+  listTag?: number;
+}
+
+function rsaPrivateKey(own: RsaParts): Buffer {
+  return rsaPrivateKeyOf(rsaNumbers(own));
+}
+
+function rsaNumbers(own: RsaParts): RsaNumbers {
+  return { ...own, dP: modulo(own.d, own.p), dQ: modulo(own.d, own.q) };
+}
+
+/** `length` is what zero bytes in front fill each number up to that is shorter. */
+function rsaPrivateKeyOf(key: RsaNumbers, length = 0): Buffer {
+  const written = (magnitude: Buffer): Buffer =>
+    integer(Buffer.concat([Buffer.alloc(Math.max(0, length - magnitude.length)), magnitude]));
+  const { n, e, d, p, q, dP, dQ, iqmp, further, listTag = 0x30 } = key;
+  return sequence(
+    integer(Buffer.from([further ? 1 : 0])),
+    ...[n, e, d, p, q, dP, dQ, iqmp].map(written),
+    ...(further
+      ? [
+          element(
+            listTag,
+            ...further.map((prime) => sequence(...[prime.r, prime.d, prime.t].map(written))),
+          ),
+        ]
+      : []),
+  );
+}
+
+function rsaPkcs8Of(algorithm: Buffer, key: RsaNumbers, length?: number): string {
+  return pkcs8(integer(V1), sequence(algorithm), octets(rsaPrivateKeyOf(key, length)));
+}
+
+/** The PEM forms of an RSA key that give each of its numbers as `key` has it. */
+export const RSA_PEM_FORMS = {
+  "PKCS#1": (key: RsaNumbers, length?: number): string =>
+    pem("RSA PRIVATE KEY", rsaPrivateKeyOf(key, length)),
+  "PKCS#8": (key: RsaNumbers, length?: number): string =>
+    rsaPkcs8Of(OID_RSA_ENCRYPTION, key, length),
+} as const;
+/** An RSA-PSS key's, which the certificate paths take and the SSH loader does not. */
+export const rsaPssPem = (key: RsaNumbers, length?: number): string =>
+  rsaPkcs8Of(OID_RSASSA_PSS, key, length);
+
+/** An algorithm whose length is left open around RSA's identifier and `parameters`. */
+const openRsaAlgorithm = (parameters: Buffer): Buffer =>
+  openElement(0x30, OID_RSA_ENCRYPTION.subarray(0, -2), parameters);
+/** The identifier, the sequence of NULLs and that sequence's end, each a step of the reader's walk. */
+const BESIDE_THE_NULLS = 3;
+/** `bytes` as a string's pieces, `count` of them, all but the first empty. */
+const inPieces = (bytes: Buffer, count: number): Buffer[] => [
+  octets(bytes),
+  Buffer.alloc(2 * (count - 1), Buffer.from([0x04, 0x00])),
+];
+
+/**
+ * An RSA key's PKCS#8 in the forms of BER at which the reader's walk ends: `what` is the last that it
+ * walks, and with `more` of 1 the form has one more, which node reads all the same.
+ */
+export const RSA_FORMS_AT_THE_READERS_LIMIT: {
+  what: string;
+  pemOf: (key: RsaNumbers, more: 0 | 1) => string;
+}[] = [
+  {
+    what: "a string of 4096 pieces",
+    pemOf: (key, more) =>
+      pkcs8(
+        integer(V1),
+        sequence(OID_RSA_ENCRYPTION),
+        element(0x24, ...inPieces(rsaPrivateKeyOf(key), 4096 + more)),
+      ),
+  },
+  {
+    what: "a string of 4096 pieces behind an open length",
+    pemOf: (key, more) =>
+      pkcs8(
+        integer(V1),
+        sequence(OID_RSA_ENCRYPTION),
+        openElement(0x24, ...inPieces(rsaPrivateKeyOf(key), 4096 + more)),
+      ),
+  },
+  {
+    what: "an algorithm of 64 open lengths in one another",
+    pemOf: (key, more) => {
+      const inner = 63 + more;
+      const lengths = [Buffer.alloc(2 * inner, Buffer.from([0x30, 0x80])), Buffer.alloc(2 * inner)];
+      const algorithm = openRsaAlgorithm(Buffer.concat(lengths));
+      return pkcs8(integer(V1), algorithm, octets(rsaPrivateKeyOf(key)));
+    },
+  },
+  {
+    what: "an algorithm of 4096 elements behind an open length",
+    pemOf: (key, more) => {
+      const nulls = Buffer.alloc(2 * (4096 - BESIDE_THE_NULLS + more), Buffer.from([0x05, 0x00]));
+      const algorithm = openRsaAlgorithm(openElement(0x30, nulls));
+      return pkcs8(integer(V1), algorithm, octets(rsaPrivateKeyOf(key)));
+    },
+  },
+];
+
+/** An RSA key's PKCS#8 with `count` further primes of a byte, each of them and their list behind an open length. */
+export function rsaPemOfOpenPrimes(count: number): string {
+  const key = rsaPrivateKey(rsaParts(1024));
+  const [version] = derChildren(key, 0) as [DerTlv];
+  const prime = openElement(0x30, ...[3, 1, 1].map((number) => integer(Buffer.from([number]))));
+  const primes = openElement(0x30, ...Array<Buffer>(count).fill(prime));
+  const numbers = sequence(integer(Buffer.from([1])), key.subarray(version.end), primes);
+  return pkcs8(integer(V1), sequence(OID_RSA_ENCRYPTION), octets(numbers));
+}
+
+/** A SEQUENCE's number without the bit that says it is constructed: node reads a list of further primes under it too. */
+const LIST_OF_A_SEQUENCES_NUMBER = 0x10;
+
+/**
+ * A block of `bytes` bytes that begins as a PKCS#8 of an unknown identifier, its algorithm's length left
+ * open, and holds a sequence where a PKCS#8 has its key's string.
+ */
+export function openAlgorithmWithoutKey(bytes: number): Buffer {
+  const of = (filling: number): Buffer =>
+    sequence(
+      integer(V1),
+      openElement(0x30, Buffer.from("06022b01", "hex")),
+      sequence(octets(Buffer.alloc(filling))),
+    );
+  return of(bytes - (of(bytes - 100).length - (bytes - 100)));
+}
+
+/** A number of `bytes` bytes that is no key's: odd, as OpenSSL needs a modulus to be. */
+function oddNumber(bytes: number): Buffer {
+  const number = randomBytes(bytes);
+  number[0] = (number[0] as number) | 0x80;
+  number[bytes - 1] = (number[bytes - 1] as number) | 0x01;
+  return number;
+}
+
+/**
+ * RSA keys whose primes are together longer than their modulus and one byte for each but the first, the
+ * modulus of 128 bytes. OpenSSL signs with each but the third all the same, by a `d` that is its own.
+ */
+export function rsaKeysOverTheirModulus(): { what: string; key: RsaNumbers }[] {
+  const own = rsaNumbers(rsaParts(1024));
+  const long = (): Buffer => oddNumber(128);
+  return [
+    { what: "two primes a byte longer each", key: { ...own, p: oddNumber(65), q: oddNumber(65) } },
+    { what: "a first prime as long as the modulus", key: { ...own, p: long() } },
+    {
+      what: "every private number as long as the modulus",
+      key: rsaNumbersAsLongAsTheirModulus(own),
+    },
+    {
+      what: "three further primes as long as the modulus",
+      key: withFurtherPrimes(own, 3, 128),
+    },
+    {
+      what: "a list under the tag 0x10 of three further primes as long as the modulus",
+      key: { ...withFurtherPrimes(own, 3, 128), listTag: LIST_OF_A_SEQUENCES_NUMBER },
+    },
+    {
+      what: "a further prime of three bytes, one over the bound",
+      key: withFurtherPrimes(own, 1, 3),
+    },
+  ];
+}
+
+/**
+ * `own` with `count` primes of `bytes` bytes behind its first two, which are no longer its own: beside its
+ * own OpenSSL makes no signature.
+ */
+function withFurtherPrimes(own: RsaNumbers, count: number, bytes: number): RsaNumbers {
+  const further = Array.from({ length: count }, () => ({
+    r: oddNumber(bytes),
+    d: oddNumber(bytes),
+    t: Buffer.from([3]),
+  }));
+  return { ...own, p: oddNumber(own.p.length), q: oddNumber(own.q.length), further };
+}
+
+export function rsaNumbersAsLongAsTheirModulus(own: RsaParts): RsaNumbers {
+  const [d, p, q, dP, dQ, iqmp] = Array.from({ length: 6 }, () => oddNumber(own.n.length));
+  return { n: own.n, e: own.e, d, p, q, dP, dQ, iqmp } as RsaNumbers;
+}
+
+/** RSA keys within that bound, each of which OpenSSL signs with; `length` as {@link RSA_PEM_FORMS} takes it. */
+export function rsaKeysWithinTheirModulus(): { what: string; key: RsaNumbers; length?: number }[] {
+  const own = rsaNumbers(rsaParts(1024));
+  const ofPrimes = (p: number, q: number): RsaNumbers =>
+    rsaNumbers(rsaPartsOfPrimes(primeOf(p), primeOf(q), 65537n));
+  const unequal = ofPrimes(768, 256);
+  return [
+    { what: "a sound key", key: own },
+    { what: "a sound key of primes of 513 bits, at the bound", key: ofPrimes(513, 513) },
+    { what: "a sound key of primes of 768 and 256 bits", key: unequal },
+    { what: "a sound key of three primes", key: rsaNumbersOfThreePrimes() },
+    {
+      what: "a list under the tag 0x10 with a sound key's third prime",
+      key: { ...rsaNumbersOfThreePrimes(), listTag: LIST_OF_A_SEQUENCES_NUMBER },
+    },
+    { what: "a sound key, zero bytes in front of each number", key: own, length: own.n.length },
+    { what: "a first prime a byte longer, at the bound", key: { ...own, p: oddNumber(65) } },
+    {
+      what: "a further prime of two bytes, at the bound",
+      key: withFurtherPrimes(own, 1, 2),
+    },
+    { what: "d itself in place of its two remainders", key: { ...own, dP: own.d, dQ: own.d } },
+    {
+      what: "a coefficient a byte longer than the first of two unequal primes",
+      key: {
+        ...unequal,
+        iqmp: longerThan(8 * unequal.p.length, unequal.iqmp, numberOf(unequal.p)),
+      },
+    },
+  ];
+}
+
+function rsaNumbersOfThreePrimes(): RsaNumbers {
+  const [p, q, r] = [primeOf(344), primeOf(341), primeOf(341)] as [bigint, bigint, bigint];
+  const two = rsaPartsOfPrimes(p, q, 65537n);
+  const d = inverse(65537n, (p - 1n) * (q - 1n) * (r - 1n));
+  const further = [{ r, d: d % (r - 1n), t: inverse(p * q, r) }].map((prime) => ({
+    r: bytesOf(prime.r),
+    d: bytesOf(prime.d),
+    t: bytesOf(prime.t),
+  }));
+  return { ...rsaNumbers({ ...two, n: bytesOf(p * q * r), d: bytesOf(d) }), further };
 }
 
 function modulo(value: Buffer, primeLessOneOf: Buffer): Buffer {
@@ -548,6 +787,33 @@ export function rsaPartsOfTopBit(): RsaParts {
 /** `identifier`, an OBJECT IDENTIFIER of a one-byte length, with that length in two bytes. */
 export function longLength(identifier: Buffer): Buffer {
   return Buffer.concat([identifier.subarray(0, 1), Buffer.from([0x81]), identifier.subarray(1)]);
+}
+
+/** `pkcs8` with its algorithm's identifier replaced; by default its own, its length in two bytes. */
+export function withIdentifier(pkcs8: Buffer, other?: Buffer): Buffer {
+  const children = (der: Buffer): Buffer[] =>
+    (derChildren(der, 0) as DerTlv[]).map(({ start, end }) => der.subarray(start, end));
+  const [version, algorithm, ...others] = children(pkcs8) as [Buffer, Buffer];
+  const [identifier, ...parameters] = children(algorithm) as [Buffer];
+  return sequence(version, sequence(other ?? longLength(identifier), ...parameters), ...others);
+}
+
+/**
+ * PKCS#8 keys of an identifier outside the reader's list: one that names no algorithm, and the two
+ * under which node takes a key with its older reader alone.
+ */
+export function unlistedPkcs8Keys(): { what: string; der: Buffer }[] {
+  const pkcs8Of = (key: KeyObject): Buffer => key.export({ type: "pkcs8", format: "der" });
+  const ec = pkcs8Of(generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey);
+  const rsa = pkcs8Of(generateKeyPairSync("rsa", { modulusLength: 1024 }).privateKey);
+  return [
+    { what: "an unknown algorithm", der: withIdentifier(rsa, Buffer.from("06022b01", "hex")) },
+    {
+      what: "the identifier 2.5.8.1.1",
+      der: withIdentifier(rsa, Buffer.from("060455080101", "hex")),
+    },
+    { what: "SM2's identifier beside another curve", der: withIdentifier(ec, OID_SM2) },
+  ];
 }
 
 function ed25519Fields(version: Buffer, own: Ed25519Parts): Buffer[] {

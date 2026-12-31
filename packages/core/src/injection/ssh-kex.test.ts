@@ -5,14 +5,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   answerSshList,
   CLASSICAL_LIST,
+  COUNTED_LISTS,
   KEX_NAME_UNKNOWN,
   KEX_NOT_AGREED,
-  KEX_OPTION,
+  kexNameUnknown,
+  kexOption,
   PQ_KEX,
+  PQ_KEX_P256,
+  PQ_KEX_P384,
   PQ_LIST,
   SERVER_OFFER,
   sshListCalls,
 } from "./__fixtures__/ssh-kex.js";
+import type { SshPqKex } from "./ssh-common.js";
 import {
   baseSshEnv,
   kexRefusalOf,
@@ -38,7 +43,7 @@ const KNOWN_HOSTS = {
 };
 const IDENTITY = "/t/harpoc-ssh-id-x/identity.pub";
 const CLIENT_TEXT =
-  "A post-quantum key exchange is required, and the ssh client offers none (mlkem768x25519-sha256, OpenSSH 9.9 or later)";
+  "A post-quantum key exchange is required, and the ssh client lists none of those that count: mlkem768x25519-sha256 (OpenSSH 9.9 or later), mlkem768nistp256-sha256, mlkem1024nistp384-sha384";
 const SERVER_TEXT = "A post-quantum key exchange is required, and the server did not agree to one";
 
 const asked = vi.mocked(execFile);
@@ -48,22 +53,47 @@ beforeEach(() => {
 });
 
 describe("the ssh options under pq_key_exchange", () => {
-  it.each<[string, (pqKeyExchange: boolean) => string[]]>([
-    ["sshHardeningArgs", (pq) => sshHardeningArgs(KNOWN_HOSTS, IDENTITY, 15, pq)],
-    ["sshPasswordLoginArgs", (pq) => sshPasswordLoginArgs(KNOWN_HOSTS, 15, pq)],
-    ["sshSftpSubsystemArgs", (pq) => sshSftpSubsystemArgs(KNOWN_HOSTS, IDENTITY, 15, pq)],
-  ])(
-    "-o KexAlgorithms=mlkem768x25519-sha256 stands right behind -F none, and only with the field: %s",
-    (_name, build) => {
-      const without = build(false);
+  const BUILDERS: [string, (pqKex: readonly SshPqKex[] | null) => string[]][] = [
+    ["sshHardeningArgs", (pqKex) => sshHardeningArgs(KNOWN_HOSTS, IDENTITY, 15, pqKex)],
+    ["sshPasswordLoginArgs", (pqKex) => sshPasswordLoginArgs(KNOWN_HOSTS, 15, pqKex)],
+    ["sshSftpSubsystemArgs", (pqKex) => sshSftpSubsystemArgs(KNOWN_HOSTS, IDENTITY, 15, pqKex)],
+  ];
 
-      expect(build(true)).toEqual(["-F", "none", ...KEX_OPTION, ...without.slice(2)]);
+  it.each(BUILDERS)(
+    "-o KexAlgorithms=<the names handed, in their order> stands right behind -F none, and only with the field: %s",
+    (_name, build) => {
+      const without = build(null);
+
+      for (const { names } of COUNTED_LISTS) {
+        expect(build(names)).toEqual(["-F", "none", ...kexOption(names), ...without.slice(2)]);
+      }
       expect(without.filter((word) => /kex/i.test(word))).toEqual([]);
     },
   );
 
-  it("the name is the one the check asks a client for", () => {
-    expect(SSH_PQ_KEX).toBe(PQ_KEX);
+  it.each(BUILDERS)(
+    "an empty list leaves the option without a value, which ssh refuses before it connects, never no option: %s",
+    (_name, build) => {
+      expect(build([]).slice(0, 5)).toEqual(["-F", "none", "-o", "KexAlgorithms=", "-o"]);
+    },
+  );
+
+  it("counted are the three hybrids with ML-KEM, in the vault's order, and the refusal of a client without them names each", () => {
+    expect(SSH_PQ_KEX).toEqual([PQ_KEX, PQ_KEX_P256, PQ_KEX_P384]);
+    const { message } = VaultError.pqKeyExchangeRequired("ssh-client");
+    expect(SSH_PQ_KEX.filter((name) => !message.includes(name))).toEqual([]);
+  });
+
+  it("by its type an option builder takes counted names alone, no boolean, and is not called without them", () => {
+    const refusedByType = [
+      // @ts-expect-error a name that is not counted
+      () => sshHardeningArgs(KNOWN_HOSTS, IDENTITY, 15, ["sntrup761x25519-sha512"]),
+      // @ts-expect-error a boolean names no exchange
+      () => sshHardeningArgs(KNOWN_HOSTS, IDENTITY, 15, true),
+      // @ts-expect-error the parameter is required
+      () => sshHardeningArgs(KNOWN_HOSTS, IDENTITY, 15),
+    ];
+    expect(refusedByType).toHaveLength(3);
   });
 });
 
@@ -122,15 +152,20 @@ describe("readSshList", () => {
 });
 
 describe("refuseClientWithoutPqKex", () => {
-  it("a client that lists the name passes", async () => {
-    asked.mockImplementation(answerSshList(PQ_LIST));
+  it.each(COUNTED_LISTS)(
+    "a client that lists $client passes, answered with the counted names of its list in the vault's order",
+    async ({ list, names }) => {
+      asked.mockImplementation(answerSshList(list));
 
-    await expect(refuseClientWithoutPqKex(SSH, [])).resolves.toBeUndefined();
-  });
+      expect(await refuseClientWithoutPqKex(SSH, [])).toEqual(names);
+
+      expect(asked).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it.each<[string, readonly string[] | null]>([
     ["lists sntrup761 alone", [...CLASSICAL_LIST, "sntrup761x25519-sha512"]],
-    ["lists the other ML-KEM name alone", [...CLASSICAL_LIST, "mlkem768nistp256-sha256"]],
+    ["lists ML-KEM without a curve alone", [...CLASSICAL_LIST, "mlkem768-sha256"]],
     ["lists a longer name alone", [...CLASSICAL_LIST, `${PQ_KEX}@openssh.com`]],
     ["lists no post-quantum exchange", CLASSICAL_LIST],
     ["fails", null],
@@ -185,6 +220,20 @@ describe("kexRefusalOf", () => {
       SERVER_TEXT,
     ],
     ["a name the client does not know", KEX_NAME_UNKNOWN, "ssh-client", CLIENT_TEXT],
+    ["the second name unknown", kexNameUnknown(PQ_KEX_P256), "ssh-client", CLIENT_TEXT],
+    ["the third name unknown", kexNameUnknown(PQ_KEX_P384), "ssh-client", CLIENT_TEXT],
+    [
+      "the second name unknown, the first beside it",
+      kexNameUnknown(PQ_KEX_P256, `${PQ_KEX},${PQ_KEX_P256}`),
+      "ssh-client",
+      CLIENT_TEXT,
+    ],
+    [
+      "the third name unknown, the first two beside it",
+      kexNameUnknown(PQ_KEX_P384, `${PQ_KEX},${PQ_KEX_P256},${PQ_KEX_P384}`),
+      "ssh-client",
+      CLIENT_TEXT,
+    ],
   ])("reads the recorded line, and hands on none of it: %s", (_what, stderr, reason, text) => {
     expect(kexRefusalOf(stderr)).toBe(reason);
 
@@ -213,6 +262,12 @@ describe("kexRefusalOf", () => {
       "another name the client does not know",
       "Unsupported KEX algorithm \"no-such\"\r\ncommand-line line 0: Bad SSH2 KexAlgorithms 'no-such'.\r\n",
     ],
+    ["sntrup761, which no option holds", kexNameUnknown("sntrup761x25519-sha512")],
+    [
+      "a list with a name that is not counted",
+      kexNameUnknown("no-such", `${PQ_KEX},no-such,${PQ_KEX_P256}`),
+    ],
+    ["a longer name", kexNameUnknown(`${PQ_KEX}@openssh.com`)],
     ["a configuration file's line", "/etc/ssh/ssh_config line 3: Bad SSH2 KexAlgorithms 'x'.\r\n"],
   ])("%s is none", (_what, stderr) => {
     expect(kexRefusalOf(stderr)).toBeUndefined();

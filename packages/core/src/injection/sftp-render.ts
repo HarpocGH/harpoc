@@ -22,8 +22,9 @@ import {
   writeIdentityFile,
   writeKnownHosts,
 } from "./ssh-common.js";
-import type { KnownHostsFiles, TempSshFile } from "./ssh-common.js";
-import { parseSshPublicKeys } from "./ssh-common-keys.js";
+import type { KnownHostsFiles, SshPqKex, TempSshFile } from "./ssh-common.js";
+import { hybridKeysAlone, parseSshPublicKeys } from "./ssh-common-keys.js";
+import type { HybridListing } from "./ssh-common-version.js";
 import { refuseClientWithoutKeyType } from "./ssh-common-version.js";
 import { hostKeyFailureSeen, spawnAuditFields } from "./ssh-injector-bootstrap.js";
 import type { SpawnAuditFields } from "./ssh-injector-bootstrap.js";
@@ -50,6 +51,10 @@ export interface RenderPlan {
   redact: string[];
   timeoutMs: number;
   policy: InjectionPolicy;
+  /** The counted key exchanges the client lists, empty where the judgement read none. */
+  pqKex: readonly SshPqKex[];
+  /** What the client's list said of the hybrid type, where the judgement has read it. */
+  hybridListing?: HybridListing;
 }
 
 export type RenderSpawnFields = Pick<
@@ -132,7 +137,13 @@ export async function runRender(plan: RenderPlan, control: RenderControl): Promi
       return notSpawned(err);
     }
     try {
-      await refuseClientWithoutKeyType(plan.sshPath, policy.env_allowlist, agent.keyType);
+      await refuseClientWithoutKeyType(
+        plan.sshPath,
+        policy.env_allowlist,
+        agent.keyType,
+        hybridKeysAlone(hostKeys),
+        plan.hybridListing,
+      );
     } catch (err) {
       if (!(err instanceof VaultError)) throw err;
       return notSpawned(err);
@@ -155,7 +166,7 @@ export async function runRender(plan: RenderPlan, control: RenderControl): Promi
             knownHosts,
             identity.file,
             RENDER_CONNECT_TIMEOUT_SEC,
-            policy.pq_key_exchange,
+            policy.pq_key_exchange ? plan.pqKex : null,
           ),
           "-p",
           String(entry.port),

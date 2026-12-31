@@ -616,7 +616,7 @@ describe("secret allow command — post-quantum key exchange flag", () => {
     const allow = secret.commands.find((c) => c.name() === "allow");
     const help = (flag: string) => allow?.options.find((o) => o.long === flag)?.description;
     expect(help("--pq-key-exchange")).toBe(
-      "Require a post-quantum (hybrid) key exchange at every connection the vault itself opens to a target for this secret (TLS 1.3 with an ML-KEM hybrid group, ssh with mlkem768x25519-sha256 from OpenSSH 9.9 on); a use that cannot have one is refused (cannot stand beside --ssh-agent-socket)",
+      "Require a post-quantum (hybrid) key exchange at every connection the vault itself opens to a target for this secret (TLS 1.3 with an ML-KEM hybrid group, ssh with an ML-KEM hybrid exchange, from OpenSSH 9.9 on); a use that cannot have one is refused (cannot stand beside --ssh-agent-socket)",
     );
     expect(help("--no-pq-key-exchange")).toBe(
       "Remove a stored post-quantum key-exchange requirement",

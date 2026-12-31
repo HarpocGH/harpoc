@@ -25,7 +25,12 @@ import type {
   UseSecretAction,
   UseSecretResponse,
 } from "@harpoc/shared";
-import type { AuditQueryOptions, DecryptedAuditEvent, SecretInfo } from "@harpoc/core";
+import type {
+  AuditQueryOptions,
+  DecryptedAuditEvent,
+  RevokeSecretResult,
+  SecretInfo,
+} from "@harpoc/core";
 import type {
   AuditChainReport,
   CertificateRef,
@@ -141,7 +146,7 @@ export class DirectClient implements VaultClient {
     return this.engine.rotateSecret(handle, newValue);
   }
 
-  async revokeSecret(handle: string): Promise<void> {
+  async revokeSecret(handle: string): Promise<RevokeSecretResult> {
     return this.engine.revokeSecret(handle);
   }
 

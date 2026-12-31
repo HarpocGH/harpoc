@@ -42,6 +42,7 @@ import {
   MAX_MCP_STDERR_BYTES,
   MAX_MCP_WRAPPER_FAILURE_CHARS,
   MAX_NAME_LENGTH,
+  MAX_PEM_TEXT_BYTES,
   MAX_PROCESS_OUTPUT_BYTES,
   MAX_PROXY_INTERCEPT_TUNNELS,
   MAX_PROXY_PASS_DIAL_ADDRESSES,
@@ -547,6 +548,10 @@ describe("certificate key choices", () => {
     expect(CERT_RSA_BITS).toEqual([2048, 3072, 4096]);
     expect(CERT_EC_CURVES).toEqual(["P-256", "P-384"]);
     expect(CERT_ML_DSA_SETS).toEqual([44, 65, 87]);
+  });
+
+  it("the cap of a private key's text and of a certificate_pem is 256 KiB", () => {
+    expect(MAX_PEM_TEXT_BYTES).toBe(262_144);
   });
 
   it("the default is EC P-384, with RSA 3072 and ML-DSA-65 where that algorithm is named", () => {

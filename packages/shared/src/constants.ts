@@ -41,6 +41,8 @@ export const DEFAULT_CERT_KEY = {
   curve: "P-384",
   parameterSet: 65,
 } as const;
+/** 256 KiB in UTF-8: the longest text of a private key that is read, whatever stands beside the key, and the longest `certificate_pem` a caller hands in. */
+export const MAX_PEM_TEXT_BYTES = 262_144;
 
 // -- The Harpoc CA -----------------------------------------------------------
 

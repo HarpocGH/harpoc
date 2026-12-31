@@ -10,7 +10,7 @@
     "directory": "packages/rest-api"
   },
   "engines": {
-    "node": "^24.19.0 || >=26.15.1"
+    "node": "^24.21.0 || >=26.15.1"
   },
   "private": true,
   "type": "module",

@@ -11,7 +11,8 @@ export interface ParsedCertificate {
   sans: string[];
 }
 
-const PEM_CERT_RE = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g;
+const BEGIN_CERTIFICATE = "-----BEGIN CERTIFICATE-----";
+const END_CERTIFICATE = "-----END CERTIFICATE-----";
 
 export function parseCertificate(pem: string): ParsedCertificate {
   let cert: X509Certificate;
@@ -35,12 +36,27 @@ export function parseCertificate(pem: string): ParsedCertificate {
   };
 }
 
+const noCertificateBlock = (): VaultError => VaultError.certInvalid("no certificate block found");
+
+/**
+ * The certificate blocks of a text, each from a BEGIN mark to the first END mark behind it, found in
+ * one pass. Never by a pattern: one that seeks the END mark anew from each BEGIN mark costs the square
+ * of the text's length where none follows, minutes for a text of 4 MiB.
+ */
 export function splitChain(bundlePem: string): { leaf: string; chain: string | null } {
-  const blocks = bundlePem.match(PEM_CERT_RE);
-  if (!blocks || blocks.length === 0) {
-    throw VaultError.certInvalid("no certificate block found");
+  // Code without the types can hand in a Buffer, whose blocks would be stored as bytes.
+  if (typeof bundlePem !== "string") throw noCertificateBlock();
+  const blocks: string[] = [];
+  let begin = bundlePem.indexOf(BEGIN_CERTIFICATE);
+  while (begin !== -1) {
+    const end = bundlePem.indexOf(END_CERTIFICATE, begin + BEGIN_CERTIFICATE.length);
+    if (end === -1) break;
+    const behind = end + END_CERTIFICATE.length;
+    blocks.push(bundlePem.slice(begin, behind));
+    begin = bundlePem.indexOf(BEGIN_CERTIFICATE, behind);
   }
   const [leaf, ...rest] = blocks;
+  if (leaf === undefined) throw noCertificateBlock();
   return { leaf, chain: rest.length > 0 ? rest.join("\n") : null };
 }
 

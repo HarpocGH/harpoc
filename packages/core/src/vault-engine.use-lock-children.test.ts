@@ -323,7 +323,7 @@ describe("a wipe under a use with a child", () => {
           ...at().sshBootstrap,
           refuseVaultHost: () => undefined,
           refuseOldClient: () => Promise.resolve(),
-          refuseClassicalClient: () => Promise.resolve(),
+          refuseClassicalClient: () => Promise.resolve([]),
         };
         pending = quiet(engine.useSecret(HANDLE, BOOT));
         const pid = await childOf(pidFile, pending);

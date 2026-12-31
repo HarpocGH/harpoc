@@ -1,15 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Command } from "commander";
 import { ErrorCode, VaultError } from "@harpoc/shared";
-import type { RestClient } from "@harpoc/sdk";
+import { RestClient } from "@harpoc/sdk";
 import {
   commandPath,
   extractRestModeOptions,
   parseRestUrl,
+  prepareRestMode,
   restModeUnsupported,
   runRestMode,
 } from "./rest-mode.js";
 import { expectVaultError } from "@harpoc/test-utils";
+import { spyCli, type CliSpies } from "../__fixtures__/cli-harness.js";
 
 function root(): Command {
   const program = new Command();
@@ -135,6 +137,21 @@ describe("parseRestUrl", () => {
       "--url must use HTTPS (plain HTTP is allowed for loopback only)",
     ],
     [
+      "a value of blanks alone",
+      "  ",
+      "--url: white space or a control character in the URL is refused; give the server's base URL",
+    ],
+    [
+      "a URL with a blank in its path",
+      "https://vault.example.com/ --pq-key-exchange",
+      "--url: white space or a control character in the URL is refused; give the server's base URL",
+    ],
+    [
+      "a URL with a line feed behind it",
+      "https://vault.example.com\n",
+      "--url: white space or a control character in the URL is refused; give the server's base URL",
+    ],
+    [
       "a URL with credentials",
       "https://admin:hunter2@vault.example.com",
       "--url: credentials in the URL are refused; the bearer is read from --token-file",
@@ -168,6 +185,34 @@ describe("commandPath and restModeUnsupported", () => {
     expect(err).toBeInstanceOf(VaultError);
     expect(err.code).toBe(ErrorCode.REST_MODE_UNSUPPORTED);
     expect(err.message).toBe("auth token has no REST mode; run it on the vault host");
+  });
+});
+
+describe("prepareRestMode", () => {
+  let spies: CliSpies;
+
+  beforeEach(() => {
+    spies = spyCli();
+  });
+
+  afterEach(() => {
+    spies.restore();
+  });
+
+  it("refuses --pq-key-exchange over an http: --url in the very words of RestClient's own refusal", async () => {
+    const base = "http://127.0.0.1:3000";
+    const client = new RestClient({ baseUrl: base, token: "rest-mode.jwt", pqKeyExchange: true });
+    const own = await expectVaultError(
+      () => client.listSecrets(),
+      ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+    );
+
+    const program = root();
+    const lock = program.command("lock");
+    extractRestModeOptions(program, ["--url", base, "--pq-key-exchange", "lock"]);
+    await expect(prepareRestMode(program, lock)).rejects.toThrow("process.exit");
+
+    expect(spies.errorSpy.mock.calls).toEqual([[`Error: [${own.code}] ${own.message}`]]);
   });
 });
 

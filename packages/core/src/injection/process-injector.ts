@@ -48,6 +48,7 @@ export class ProcessInjector {
       network_isolation?: boolean;
       fs_isolation?: boolean;
       strict_tree_exit?: boolean;
+      pq_key_exchange?: boolean;
     },
     secretId?: string,
     attribution?: AuditAttribution,
@@ -65,6 +66,8 @@ export class ProcessInjector {
         pathDirs,
         echoField(action, "command"),
       );
+      // The engine refuses such a use before the decrypt; a caller of the injector alone meets it here.
+      if (policy.pq_key_exchange) throw VaultError.pqKeyExchangeRequired("context");
       resolvedPath = match.resolved;
       // A binary with its own injection context is only in the allowlist so that
       // context can spawn it under vault-authored arguments; running it here,

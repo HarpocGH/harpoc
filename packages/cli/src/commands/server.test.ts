@@ -4071,7 +4071,7 @@ describe("server start", () => {
       };
       const NONE = { state: "none" as const };
       const EXPIRED_LINE =
-        "[harpoc] classical Harpoc CA expired at 2026-11-01T00:00:00.000Z — CONNECT answers 501 to bob until harpoc proxy ca init --classical --force";
+        "[harpoc] classical Harpoc CA expired at 2026-11-01T00:00:00.000Z — CONNECT to its hosts answers 501 to bob until harpoc proxy ca init --classical --force";
       const FOR_BOB = ["--session", "memory", "--proxy", "--proxy-classical", "agent=bob"];
 
       /** The runtime-directory ladder stubbed for one start, the directories real, as the platform hands them on. */

@@ -109,7 +109,7 @@ export function createMockEngine(): MockEngine {
     }),
     getSecretValue: vi.fn().mockResolvedValue(new Uint8Array([72, 101, 108, 108, 111])),
     rotateSecret: vi.fn().mockResolvedValue(undefined),
-    revokeSecret: vi.fn().mockResolvedValue(undefined),
+    revokeSecret: vi.fn().mockResolvedValue({}),
     useSecret: vi.fn().mockResolvedValue({ type: "http", status: 200, body: "ok" }),
     setInjectionPolicy: vi.fn().mockResolvedValue(undefined),
     getInjectionPolicy: vi.fn().mockResolvedValue({

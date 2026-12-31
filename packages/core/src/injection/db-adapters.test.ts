@@ -70,6 +70,7 @@ function opts(overrides: Partial<DbConnectOptions> = {}): DbConnectOptions {
     password: "p",
     database: "app",
     tls: {},
+    pqKeyExchange: false,
     timeoutMs: 1000,
     lookup: LOOKUP,
     ...overrides,
@@ -88,6 +89,17 @@ beforeEach(() => {
   netConnectCalls.length = 0;
   socketConnectCalls.length = 0;
   setNoDelay.mockClear();
+});
+
+describe("DbConnectOptions", () => {
+  it("by its type a connection is not opened without the requirement's member", () => {
+    const unsaid: Omit<DbConnectOptions, "pqKeyExchange"> = opts();
+    const refusedByType = [
+      // @ts-expect-error the member is required
+      () => adapterFor("postgresql").connect(unsaid),
+    ];
+    expect(refusedByType).toHaveLength(1);
+  });
 });
 
 describe("PostgresAdapter connection config", () => {

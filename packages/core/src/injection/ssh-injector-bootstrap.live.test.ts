@@ -148,6 +148,7 @@ describe.skipIf(process.platform === "win32" || SSH === null)(
         sudoers: options.sudoers ?? false,
         password: Buffer.from(password),
         policy: policy(),
+        pqKex: [],
         budgetMs: options.budgetMs ?? BUDGET_MS,
       });
       expectAbsent(serialized(outcome), password, "the outcome, its error's message included");

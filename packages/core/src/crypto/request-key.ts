@@ -1,7 +1,7 @@
 import { createPublicKey } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import { requestPemBody, requestPublicKeyInfo, VaultError } from "@harpoc/shared";
-import { spkiDerOf } from "./public-key.js";
+import { haveSamePublicPart, spkiDerOf } from "./public-key.js";
 
 /**
  * The public key of the first PKCS#10 request in a PEM text, `undefined` where the text holds none
@@ -28,9 +28,7 @@ export function assertRequestOfKey(requestPem: string, privateKey: KeyObject): v
   if (requestKey === undefined) {
     throw VaultError.certInvalid("certificate request PEM is not parseable");
   }
-  // Not KeyObject.equals: between two key types it leaves an OpenSSL error queued, which a later
-  // createPrivateKey of a good key can throw.
-  if (!spkiDerOf(requestKey).equals(spkiDerOf(privateKey))) {
+  if (!haveSamePublicPart(requestKey, privateKey)) {
     throw VaultError.certPrivateKeyMismatch("certificate request");
   }
 }

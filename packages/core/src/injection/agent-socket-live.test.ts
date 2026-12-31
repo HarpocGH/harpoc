@@ -170,7 +170,7 @@ describe.skipIf(SSH === null)(
         ...(viaJump ? [pin(jumpPort, JUMP_HOST_KEY)] : []),
       ]);
       const identity = writeIdentityFile(publicLine(identityFixture));
-      const hardening = sshHardeningArgs(kh, identity.file, 10, false);
+      const hardening = sshHardeningArgs(kh, identity.file, 10, null);
       const config = viaJump
         ? writeTempSshFile("harpoc-ssh-cfg-", "config", hardeningConfig(hardening))
         : undefined;

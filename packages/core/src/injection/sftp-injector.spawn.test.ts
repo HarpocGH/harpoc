@@ -9,6 +9,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -56,6 +57,7 @@ vi.mock("node:fs", async (importOriginal) => {
 preferNativeSsh();
 
 const SFTP = resolveNativeSshClient("sftp");
+const EXE = process.platform === "win32" ? ".exe" : "";
 // Skipped where no native sftp client resolves (an MSYS/Cygwin build reads as absent).
 const describeSftp = describe.skipIf(SFTP === null);
 
@@ -146,6 +148,10 @@ const TRAILING_BACKSLASH = "sftp path must not end with '\\' (would merge with t
 
 const UNREADABLE =
   "the temporary directory's path holds a character the ssh client does not read as written";
+
+function sshBeside(): string {
+  return realpathSync(join(dirname(SFTP as string), `ssh${EXE}`));
+}
 
 /** A path as a quoted known-hosts value holds it: on win32 every `\` written as `/`. */
 function quotedPath(path: string): string {
@@ -267,6 +273,8 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
       "PasswordAuthentication=no",
       "-o",
       "ConnectTimeout=30",
+      "-S",
+      sshBeside(),
       "-oBatchMode=yes",
       "-b",
       batchFile,
@@ -395,6 +403,8 @@ describeSftp("executeSftpAction spawn hardening (sftp resolvable)", () => {
       "PasswordAuthentication=no",
       "-o",
       "ConnectTimeout=30",
+      "-S",
+      sshBeside(),
       "-P",
       "2222",
       "-oBatchMode=yes",
@@ -1192,7 +1202,6 @@ describe.runIf(process.platform === "win32")(
 describe("executeSftpAction under pq_key_exchange", () => {
   const spawnMock = vi.mocked(spawnCaptured);
   const listMock = vi.mocked(execFile);
-  const EXE = process.platform === "win32" ? ".exe" : "";
   const savedPath = process.env.PATH;
   let root: string;
   let sftp: string;
@@ -1251,9 +1260,51 @@ describe("executeSftpAction under pq_key_exchange", () => {
     await use({ pq_key_exchange: false });
 
     const [, args] = spawnMock.mock.calls[0] as [string, string[], unknown];
-    expect(args.filter((word) => /kex/i.test(word))).toEqual([]);
+    expect(args.filter((word) => /kexalgorithms/i.test(word))).toEqual([]);
     expect(listMock).toHaveBeenCalledTimes(0);
   });
+
+  it.each([true, false])(
+    "pq_key_exchange %s: sftp is handed with -S the ssh beside it, the one asked, not the PATH's first",
+    async (field) => {
+      await use({ pq_key_exchange: field });
+
+      const [command, args] = spawnMock.mock.calls[0] as [string, string[], unknown];
+      expect(command).toBe(sftp);
+      expect(args.filter((_word, i) => args[i - 1] === "-S")).toEqual([ssh]);
+      expect(sshListCalls(listMock).map(({ file }) => file)).toEqual(field ? [ssh] : []);
+    },
+  );
+
+  // A link to a file needs a privilege on win32.
+  it.skipIf(process.platform === "win32")(
+    "an sftp that is a link in another directory: asked and handed on is the ssh beside its target, not the one beside the link",
+    async () => {
+      const link = join(root, "other", "sftp");
+      symlinkSync(sftp, link);
+
+      await use({ command_allowlist: [link] });
+
+      const [command, args] = spawnMock.mock.calls[0] as [string, string[], unknown];
+      expect(command).toBe(sftp);
+      expect(args.filter((_word, i) => args[i - 1] === "-S")).toEqual([ssh]);
+      expect(sshListCalls(listMock).map(({ file }) => file)).toEqual([ssh]);
+    },
+  );
+
+  it.each([true, false])(
+    "pq_key_exchange %s: where no ssh stands beside it, sftp is handed none and the transfer runs",
+    async (field) => {
+      rmSync(ssh);
+
+      const { result } = await use({ pq_key_exchange: field });
+
+      expect(result.exit_code).toBe(0);
+      const [command, args] = spawnMock.mock.calls[0] as [string, string[], unknown];
+      expect(command).toBe(sftp);
+      expect(args.includes("-S")).toBe(false);
+    },
+  );
 
   it("where no ssh stands beside it, the option alone decides", async () => {
     rmSync(ssh);

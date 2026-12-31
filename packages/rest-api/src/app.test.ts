@@ -47,7 +47,7 @@ function createMockEngine() {
       rotatedAt: null,
     }),
     getSecretValue: vi.fn().mockResolvedValue(new Uint8Array([1, 2, 3])),
-    revokeSecret: vi.fn().mockResolvedValue(undefined),
+    revokeSecret: vi.fn().mockResolvedValue({}),
     rotateSecret: vi.fn().mockResolvedValue(undefined),
     useSecret: vi.fn().mockResolvedValue({ status: 200 }),
     resolveSecretId: vi.fn().mockResolvedValue("uuid-1"),

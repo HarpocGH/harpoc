@@ -708,6 +708,46 @@ describe("compiled binary smoke: the REST mode without a token", () => {
   }, 60_000);
 });
 
+describe("compiled binary smoke: --url with a blank in it", () => {
+  it("is refused in words that name the option alone, and the server is sent nothing", async () => {
+    const cwd = join(
+      tmpdir(),
+      `harpoc-blankurl-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    );
+    mkdirSync(cwd);
+    let connections = 0;
+    const target = await listenOnLoopback(
+      createTcpServer((socket) => {
+        connections += 1;
+        socket.destroy();
+      }),
+    );
+    try {
+      const tokenFile = join(cwd, "token.jwt");
+      writeFileSync(tokenFile, `${PROXY_ROW_TOKEN}\n`, { encoding: "utf8", mode: 0o600 });
+      const env: NodeJS.ProcessEnv = { ...process.env, HOME: cwd, USERPROFILE: cwd };
+      delete env.HARPOC_TOKEN;
+      const url = `http://127.0.0.1:${String(target.port)}/ --pq-key-exchange`;
+      const result = await spawnNode(
+        [CLI_PATH, "--url", url, "--token-file", tokenFile, "secret", "list"],
+        "harpoc secret list",
+        env,
+        { cwd },
+      );
+      expect({ ...result, connections }).toEqual({
+        code: 1,
+        stdout: "",
+        stderr:
+          "Error: [INVALID_INPUT] --url: white space or a control character in the URL is refused; give the server's base URL\n",
+        connections: 0,
+      });
+    } finally {
+      await target.close();
+      rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  }, 60_000);
+});
+
 describe("compiled binary smoke: --url with --pq-key-exchange", () => {
   it("is refused at a server that offers a classical group alone, which the same command without it is served by", async () => {
     const cwd = join(tmpdir(), `harpoc-pqurl-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -735,8 +775,7 @@ describe("compiled binary smoke: --url with --pq-key-exchange", () => {
       };
       expect(await lockWith("--pq-key-exchange")).toEqual({
         code: 1,
-        stderr:
-          "Error: [PQ_KEY_EXCHANGE_REQUIRED] A post-quantum key exchange is required, and the server did not agree to one\n",
+        stderr: `Error: [PQ_KEY_EXCHANGE_REQUIRED] The connection to the harpoc server at ${url} requires a post-quantum key exchange, and that server did not agree to one; no request was sent\n`,
         requests: 0,
         agreed: 0,
       });
@@ -810,9 +849,10 @@ describe("compiled binary smoke: --url under NODE_USE_ENV_PROXY=1", () => {
 
   it("an http: base URL's request reaches the server itself with the bearer, the proxy receiving nothing", async () => {
     recorder.seen.length = 0;
-    const received: Array<{ method?: string; url?: string; authorization?: string }> = [];
+    const received: unknown[] = [];
     const target = createServer((req, res) => {
-      received.push({ method: req.method, url: req.url, authorization: req.headers.authorization });
+      const { authorization, "user-agent": userAgent } = req.headers;
+      received.push({ method: req.method, url: req.url, authorization, userAgent });
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ data: [] }));
     });
@@ -825,7 +865,12 @@ describe("compiled binary smoke: --url under NODE_USE_ENV_PROXY=1", () => {
 
       expect({ proxy: recorder.seen, code: result.code }).toEqual({ proxy: [], code: 0 });
       expect(received).toEqual([
-        { method: "GET", url: "/api/v1/secrets", authorization: `Bearer ${PROXY_ROW_TOKEN}` },
+        {
+          method: "GET",
+          url: "/api/v1/secrets",
+          authorization: `Bearer ${PROXY_ROW_TOKEN}`,
+          userAgent: `harpoc-sdk/${HARPOC_VERSION}`,
+        },
       ]);
     } finally {
       await new Promise<void>((resolvePromise) => {
@@ -1668,7 +1713,7 @@ describe("compiled binary smoke: the node range", () => {
   const LOADED = "zq-main-loaded\n";
   const LIB_URL = pathToFileURL(resolve(dirname(CLI_PATH), "lib.js")).href;
   const NEED =
-    "Harpoc needs Node.js 24.19 or later on the 24 line, or 26.15.1 or later, with OpenSSL 3.5 or later";
+    "Harpoc needs Node.js 24.21 or later on the 24 line, or 26.15.1 or later, with OpenSSL 3.5 or later";
 
   /** `harpoc --version` under the preloads: its exit code and both streams whole, the build's name cut off the version. */
   async function versionUnder(
@@ -1688,9 +1733,9 @@ describe("compiled binary smoke: the node range", () => {
 
   it.each([
     ["22.24.0", "3.0.17"],
-    ["24.18.0", "3.5.5"],
+    ["24.20.0", "3.5.7"],
     ["26.15.0", "3.5.5"],
-    ["24.19.0", "3.0.15"],
+    ["24.21.0", "3.0.15"],
   ])(
     "node %s on OpenSSL %s: the refusal alone, exit 1, the program not loaded",
     async (node, openssl) => {

@@ -500,7 +500,7 @@ describe("token permission map", () => {
     mockEngine.getSecretValue.mockResolvedValue(new TextEncoder().encode("v"));
     mockEngine.createSecret.mockResolvedValue({ handle: "secret://k" });
     mockEngine.rotateSecret.mockResolvedValue(undefined);
-    mockEngine.revokeSecret.mockResolvedValue(undefined);
+    mockEngine.revokeSecret.mockResolvedValue({});
     mockEngine.getInjectionPolicy.mockResolvedValue({
       url_allowlist: [],
       command_allowlist: [],

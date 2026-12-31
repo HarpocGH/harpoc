@@ -365,11 +365,16 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
     assertPassConnectPq(spec);
   }
   assertOneSpecPerAgent(passSpecs);
-  /** The classical agents as handed, copied: who is recorded here is who is served the classical chain. */
+  const givenClassical = options.classical;
+  /** The classical agents as handed, copied: who is recorded here is who is served the classical chain. A spread would copy own properties alone and lose an accessor of the object's class. */
   const classical: ProxyClassicalOptions | undefined =
-    options.classical === undefined
+    givenClassical === undefined
       ? undefined
-      : { ...options.classical, agents: [...options.classical.agents] };
+      : {
+          agents: [...givenClassical.agents],
+          chain: givenClassical.chain,
+          keyAlgorithm: givenClassical.keyAlgorithm,
+        };
   if (classical !== undefined) assertClassicalAgents(classical, options.ca);
   const limiter = options.rateLimiter ?? new RateLimiter();
   /** The pass bucket of each spec that gives `rate`: a limiter of its own, under the key the handles' limiter would use. */
@@ -1166,7 +1171,9 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
    * host outside the CA's names that the caller's spec admits and does not
    * deny is a blind tunnel instead (`blindTunnel`). Without a CA and without a
    * spec CONNECT answers 501 before authentication; an agent whose classical
-   * chain has expired is answered as without a CA, its 501 behind its gate.
+   * chain has expired is answered by a spec of its own as without a CA, else
+   * 501 for a host among the CA's names, behind its gate, and as beside a live
+   * chain for any other.
    * While it is admitted the client's bytes are held (`holdConnect`) and
    * handed to the tunnel first; a client that reset or half-closed meanwhile
    * gets no tunnel, and one that sent the hold's mark is closed there

@@ -1,5 +1,5 @@
 const NODE_NEED =
-  "Node.js 24.19 or later on the 24 line, or 26.15.1 or later, with OpenSSL 3.5 or later";
+  "Node.js 24.21 or later on the 24 line, or 26.15.1 or later, with OpenSSL 3.5 or later";
 
 /** Whether a node's version, as `process.versions.node` gives it, lies in the manifests' `engines.node`, where semver admits no prerelease. */
 export function inNodeRange(version: string): boolean {
@@ -8,7 +8,7 @@ export function inNodeRange(version: string): boolean {
   const major = parts[0] as number;
   const minor = parts[1] as number;
   const patch = parts[2] as number;
-  if (major === 24) return minor >= 19;
+  if (major === 24) return minor >= 21;
   if (major === 26) return minor > 15 || (minor === 15 && patch >= 1);
   return major > 26;
 }

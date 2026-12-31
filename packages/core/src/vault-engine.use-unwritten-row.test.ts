@@ -171,7 +171,7 @@ describe("the use path reads a row it could not write as a fault, as it read the
       internals<{ sshBootstrap: SshBootstrapSeam }>(engine).sshBootstrap = {
         refuseVaultHost: () => undefined,
         refuseOldClient: () => Promise.resolve(),
-        refuseClassicalClient: () => Promise.resolve(),
+        refuseClassicalClient: () => Promise.resolve([]),
         refuseClientWithoutKeyType: () => Promise.resolve(),
         run: () => Promise.reject(new Error("the claim refuses before the run")),
       };

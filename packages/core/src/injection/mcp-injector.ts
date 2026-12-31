@@ -62,7 +62,11 @@ const MAX_TIMEOUT_MS = 300_000;
  */
 const MAX_STALE_CONNECTIONS = 2;
 
-const PROTOCOL_WORDS: readonly string[] = Object.values(McpProtocolRevision);
+/**
+ * The SDK wraps what a request of its probe threw, undici what its connector answered; one more
+ * stands for a wrapper around them.
+ */
+const MAX_CAUSES = 3;
 
 type McpSdkClientModule = typeof import("@modelcontextprotocol/client");
 
@@ -267,23 +271,14 @@ export class McpInjector {
       } catch (caught) {
         const { failure: err, tls } =
           caught instanceof FailedConnect ? caught : { failure: caught, tls: undefined };
-        // A structured refusal from the outbound-request guards (SSRF, redirect
-        // policy) keeps its own code — flattening it to a generic connect
-        // failure would hide the security decision from the caller and audit.
-        // So does the key exchange's, which the SDK hides in the failed probe
-        // of a pinned revision: it is asked before that is read.
-        const refusal = isRecordedRefusal(err) ? err : tls?.refusal();
+        // A refusal of the vault's own (SSRF, redirect policy, key exchange)
+        // keeps its code — flattening it to a generic connect failure would
+        // hide the security decision from the caller and audit. Under a pinned
+        // revision it comes as a cause of the SDK's failed probe alone.
+        const refusal = refusalIn(err) ?? tls?.refusal();
         if (refusal !== undefined) {
           this.audit(action, secretId, config, { error: refusal.code }, false, attribution, tls);
           throw refusal;
-        }
-        if (err instanceof sdk.SdkError && err.code === sdk.SdkErrorCode.EraNegotiationFailed) {
-          const vaultErr = VaultError.mcpConnectFailed(
-            server,
-            vaultText`protocol ${token(config.protocol, PROTOCOL_WORDS)} is not offered by the downstream server`,
-          );
-          this.audit(action, secretId, config, { error: vaultErr.code }, false, attribution, tls);
-          throw vaultErr;
         }
         const vaultErr = VaultError.mcpConnectFailed(server, connectFailure(err, valueStr));
         this.audit(action, secretId, config, { error: vaultErr.code }, false, attribution, tls);
@@ -714,13 +709,13 @@ export class McpInjector {
         // A slow tool is not a crash: the server stays alive and the agent may retry.
         return VaultError.mcpTimeout(server);
       }
-      return VaultError.mcpProtocolError(server, outside(err.message, [valueStr]));
+      return VaultError.mcpProtocolError(server, toldBy(err, valueStr));
     }
     if (err instanceof sdk.ProtocolError) {
-      return VaultError.mcpProtocolError(server, outside(err.message, [valueStr]));
+      return VaultError.mcpProtocolError(server, toldBy(err, valueStr));
     }
     if (err instanceof VaultError) return err;
-    const detail = err instanceof Error ? outside(err.message, [valueStr]) : undefined;
+    const detail = err instanceof Error ? toldBy(err, valueStr) : undefined;
     return VaultError.mcpProtocolError(server, detail);
   }
 
@@ -813,6 +808,20 @@ function staleKeyExchange(entry: McpConnectionEntry, policy: InjectionPolicy): s
     : undefined;
 }
 
+function withCauses(err: unknown): Error[] {
+  const errors: Error[] = [];
+  let next = err;
+  while (next instanceof Error && errors.length <= MAX_CAUSES) {
+    errors.push(next);
+    next = next.cause;
+  }
+  return errors;
+}
+
+function refusalIn(err: unknown): VaultError | undefined {
+  return withCauses(err).find(isRecordedRefusal);
+}
+
 /**
  * A kept connection's witness never forgets a refusal, an earlier call's or one's that runs beside
  * this, so it counts where undici named the connector's refusal as this call's own `cause`.
@@ -829,6 +838,17 @@ function connectFailure(err: unknown, valueStr: string): VaultText | TextPart | 
   const { code, syscall } = err as NodeJS.ErrnoException;
   if (typeof code === "string" && typeof syscall === "string" && syscall.startsWith("spawn")) {
     return vaultText`spawn failed (${errnoToken(code)})`;
+  }
+  return toldBy(err, valueStr);
+}
+
+/**
+ * A JSON parser quotes a cut piece of the answer it could not read. Of a value that stands across
+ * the cut the redaction finds nothing, so no such message is embedded.
+ */
+function toldBy(err: Error, valueStr: string): VaultText | TextPart {
+  if (withCauses(err).some((cause) => cause.name === "SyntaxError")) {
+    return vaultText`the downstream server's answer was not valid JSON`;
   }
   return outside(err.message, [valueStr]);
 }

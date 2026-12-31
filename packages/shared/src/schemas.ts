@@ -16,6 +16,7 @@ import {
   MAX_IMAP_FETCH_UIDS,
   MAX_KEPT_RESPONSE_HEADER_ENTRIES,
   MAX_NAME_LENGTH,
+  MAX_PEM_TEXT_BYTES,
   MAX_PROCESS_ARGS,
   MAX_PROXY_PATH_PREFIX_CHARS,
   MAX_RENDER_APPROVALS,
@@ -1858,15 +1859,16 @@ export type StartOAuthFlowInput = z.infer<typeof startOAuthFlowInputSchema>;
 // Certificate schemas (v1.1)
 // ---------------------------------------------------------------------------
 
-const pemPattern = z
-  .string()
-  .min(1)
-  .refine((s) => s.startsWith("-----BEGIN "), "Value must be PEM-encoded");
+const beginsAsPem = (text: string): boolean => text.startsWith("-----BEGIN ");
+const NOT_PEM = "Value must be PEM-encoded";
+const pemPattern = z.string().min(1).refine(beginsAsPem, NOT_PEM);
+/** Bounded in front in UTF-16 units: the engine and `CertManager` count the text's bytes, never fewer. */
+const cappedPemPattern = z.string().min(1).max(MAX_PEM_TEXT_BYTES).refine(beginsAsPem, NOT_PEM);
 
 export const certificateImportSchema = z.strictObject({
   name: namePattern,
-  private_key_pem: pemPattern,
-  certificate_pem: pemPattern,
+  private_key_pem: cappedPemPattern,
+  certificate_pem: cappedPemPattern,
   chain_pem: pemPattern.optional(),
   project: namePattern.optional(),
   auto_renew: z.boolean().optional().default(false),
@@ -1885,7 +1887,7 @@ export type CertificateImportRequestInput = z.input<typeof certificateImportSche
 
 /** The attach step of a `cert csr` secret: the issued certificate (and its chain) for the key the vault holds — the two public-material fields of the import request, the key never crossing the wire. */
 export const attachCertificateRequestSchema = z.strictObject({
-  certificate_pem: pemPattern,
+  certificate_pem: cappedPemPattern,
   chain_pem: pemPattern.optional(),
 });
 

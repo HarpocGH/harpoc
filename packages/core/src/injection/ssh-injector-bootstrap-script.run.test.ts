@@ -81,6 +81,28 @@ const CLIENTS_WITHOUT_THE_TYPE: readonly (readonly [string, HostClient])[] = [
   ],
 ];
 
+const CALLED_BY_THE_SCRIPT: readonly string[] = [
+  "umask",
+  "echo",
+  "read",
+  "command",
+  "id",
+  "printf",
+  "sudo",
+  "mkdir",
+  "chmod",
+  "true",
+];
+const CALLED_BY_THE_ROOT_STEP: readonly string[] = [
+  "umask",
+  "read",
+  "rm",
+  "echo",
+  "visudo",
+  "chmod",
+  "mv",
+];
+
 // The rows under bash need one here: Debian, Ubuntu and macOS have it.
 const BASH = "/bin/bash";
 
@@ -131,6 +153,36 @@ describe.skipIf(process.platform === "win32")(
       symlinkSync(BASH, sh);
       return sh;
     };
+    /** bash as `sh`, handed one function by its environment: it logs its call and fails. */
+    const bashAsShWithFunction = (name: string): string => {
+      const launcher = join(s.dir, "with-function");
+      writeFileSync(
+        launcher,
+        [
+          `#!${BASH}`,
+          `${name}() { builtin echo "function ${name}" >>"${s.dir}/log"; return 1; }`,
+          `export -f ${name}`,
+          `exec ${bashAsSh()} "$@"`,
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      chmodSync(launcher, 0o755);
+      return launcher;
+    };
+    /** The stand-in `sudo` starts the root step under `shell` in place of `/bin/sh`. */
+    const rootStepUnder = (shell: string): void => {
+      const sudo = join(s.dir, "bin", "sudo");
+      const parts = readFileSync(sudo, "utf8").split('exec "$4" ');
+      expect(parts).toHaveLength(2);
+      writeFileSync(sudo, parts.join(`exec ${shell} `));
+    };
+    const logOfWritten = (): string[] => [
+      "id -u stdin=0",
+      `sudo read=${String(s.password.length)}`,
+      `visudo -c -f ${s.dir}/sudoers.d/harpoc-1000.tmp stdin=0`,
+      `visudo -c -f ${s.dir}/sudoers stdin=0`,
+    ];
     /** The command on a `PATH` of the two programs a key's step starts and nothing else. */
     const commandWithoutSsh = (): string => {
       const tools = join(s.dir, "tools");
@@ -594,6 +646,67 @@ describe.skipIf(process.platform === "win32")(
           expect(r.stdout).toBe(`\n${PREFIX} ${frame} not_attempted unsupported\n`);
           expect(existsSync(sshDir())).toBe(false);
           expect(r.log).toEqual(client.started ?? ASKED);
+        },
+      );
+
+      it.skipIf(!existsSync(BASH))(
+        "with the flag the drop-in is written and the key installed behind it",
+        async () => {
+          const r = await run(withFlag(), { command: forced(s.command) });
+          expect(r.status).toEqual({ dropIn: "written", key: "installed" });
+          expect(readFileSync(dropIn(), "utf8")).toBe(RULE);
+          expect(readFileSync(keysFile(), "utf8")).toBe(`${key}\n`);
+          expect(r.log).toEqual(logOfWritten());
+        },
+      );
+
+      // It holds the root step's own `set +e` from bash 5.1 on: an older one, the 3.2 of macOS among
+      // them, goes on past the failed read of an absent drop-in without it.
+      it.skipIf(!existsSync(BASH))(
+        "the root step's own shell under it, as where sudo hands the variable on: the drop-in is written",
+        async () => {
+          rootStepUnder(`/usr/bin/env SHELLOPTS=errexit ${bashAsSh()}`);
+          const r = await run(withFlag());
+          expect(r.status).toEqual({ dropIn: "written", key: "installed" });
+          expect(readFileSync(dropIn(), "utf8")).toBe(RULE);
+          expect(r.log).toEqual(logOfWritten());
+        },
+      );
+
+      it.skipIf(!existsSync(BASH))("a sudo that refuses: the status line", async () => {
+        s.set("sudo.mode", "outside-after");
+        const r = await run(withFlag(), { command: forced(s.command) });
+        expect(r.status).toEqual({ dropIn: "refused", key: "not_attempted" });
+        expect(existsSync(sshDir())).toBe(false);
+      });
+
+      it.skipIf(!existsSync(BASH))("a .ssh that is a file: the status line", async () => {
+        writeFileSync(sshDir(), "");
+        const r = await run(bootstrapStdin(frame, key), { command: forced(s.command) });
+        expect(r.status).toEqual({ dropIn: "not_asked", key: "failed" });
+      });
+    });
+
+    describe("a function in the environment of bash as /bin/sh does not answer for a name the script calls (skipped where no /bin/bash stands)", () => {
+      it.skipIf(!existsSync(BASH)).each(CALLED_BY_THE_SCRIPT)("%s", async (name) => {
+        const launcher = bashAsShWithFunction(name);
+        const r = await run(withFlag(), {
+          command: s.command.replace("/bin/sh -c ", `${launcher} -c `),
+        });
+        expect(r.status).toEqual({ dropIn: "written", key: "installed" });
+        expect(readFileSync(keysFile(), "utf8")).toBe(`${key}\n`);
+        expect(r.log).toEqual(logOfWritten());
+      });
+
+      it.skipIf(!existsSync(BASH)).each(CALLED_BY_THE_ROOT_STEP)(
+        "%s, of the root step's shell",
+        async (name) => {
+          rootStepUnder(bashAsShWithFunction(name));
+          writeFileSync(dropIn(), "#1000 ALL=(ALL) ALL\n", { mode: 0o440 });
+          const r = await run(withFlag());
+          expect(r.status).toEqual({ dropIn: "written", key: "installed" });
+          expect(readFileSync(dropIn(), "utf8")).toBe(RULE);
+          expect(r.log).toEqual(logOfWritten());
         },
       );
     });

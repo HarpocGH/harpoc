@@ -4,10 +4,10 @@ import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DatabaseAction, InjectionPolicy } from "@harpoc/shared";
 import { vaultText } from "@harpoc/shared";
+import { httpInjector } from "./__fixtures__/key-exchange.js";
 import { DatabaseInjector } from "./database-injector.js";
 import type { DbEngineAdapter } from "./db-adapters.js";
 import { forceFsIsolationUnavailableForTests } from "./fs-isolation.js";
-import { HttpInjector } from "./http-injector.js";
 import { requireIsolation } from "./isolation.js";
 import { forceNetworkIsolationUnavailableForTests } from "./network-isolation.js";
 import { spawnCaptured } from "./spawn-captured.js";
@@ -81,7 +81,7 @@ describe("request-mediated contexts spawn no child under the isolation flags (MC
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const port = (server.address() as AddressInfo).port;
     try {
-      const result = await new HttpInjector(null).executeWithSecret(
+      const result = await httpInjector(null).executeWithSecret(
         { method: "GET", url: `http://127.0.0.1:${port}/` },
         SECRET,
         { type: "bearer" },

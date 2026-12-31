@@ -11,8 +11,8 @@ import type { KeyObject } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ErrorCode, derChildren, recordOf } from "@harpoc/shared";
-import type { DerTlv, VaultError } from "@harpoc/shared";
+import { ErrorCode, MAX_PEM_TEXT_BYTES, recordOf } from "@harpoc/shared";
+import type { VaultError } from "@harpoc/shared";
 import { allZero, expectAbsent, expectVaultError } from "@harpoc/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MockInstance } from "vitest";
@@ -28,10 +28,14 @@ import {
   CURVES,
   ecdsaContainer,
   ecdsaParts,
+  longerThan,
   NISTP256_POINT,
+  numberOf,
   rsaContainer,
+  rsaExponentsModulus,
   rsaParts,
   rsaPartsOfExponent,
+  rsaPartsOfOnePrimeTwice,
 } from "../__fixtures__/openssh-containers.js";
 import type {
   CompositeSwap,
@@ -63,22 +67,30 @@ import {
   pkcs1Pem,
   pkcs8OfLength,
   LEVELS_AROUND_THE_VALUE,
-  longLength,
   mlDsaPemOfNoKey,
   olderDsaKey,
+  openAlgorithmWithoutKey,
   openEcPkcs8,
+  RSA_FORMS_AT_THE_READERS_LIMIT,
+  RSA_PEM_FORMS,
   RSA_PKCS8_LABELS,
   rsa16384Parts,
+  rsaKeysOverTheirModulus,
+  rsaKeysWithinTheirModulus,
+  rsaNumbersAsLongAsTheirModulus,
   rsaPartsOfTopBit,
   rsaPemWithOuterPart,
   shortOrderParameters,
+  unlistedPkcs8Keys,
   UNREAD_KEY_PEM,
+  withIdentifier,
   withOpenOuterLength,
   x942DhPkcs8,
 } from "../__fixtures__/pem-keys.js";
-import type { Ed25519Parts } from "../__fixtures__/pem-keys.js";
+import type { Ed25519Parts, RsaNumbers } from "../__fixtures__/pem-keys.js";
 import { compositePublicKeyBlob, verifyComposite } from "./composite-key.js";
 import { loadPrivateKey, opensshKeyCipher } from "./key-loader.js";
+import type { LoadedKey } from "./key-loader.js";
 import { KEY_LABELS } from "../../crypto/pem-blocks.js";
 import {
   SshReader,
@@ -218,12 +230,13 @@ describe("loadPrivateKey — rejections (no secret material in messages)", () =>
       () => loadPrivateKey(readFixture("ed25519_enc")),
       ErrorCode.SSH_AGENT_FAILED,
     );
-    expect(err.message).toContain("encrypted private keys are not supported");
-    expect(err.message).toContain("ssh-keygen -p -f <keyfile> -m PKCS8");
-    expect(err.message).toContain(
-      "strip the passphrase with `ssh-keygen -p -f <keyfile> -N ''` (ed25519, ssh-mldsa44-ed25519)",
+    expect(err.message).toBe(
+      "Ephemeral ssh-agent failed: encrypted private keys are not supported; on a copy of the key file, " +
+        "convert with `ssh-keygen -p -m PKCS8 -f <copy>` (RSA, ECDSA, and Ed25519 with OpenSSH 10.3 or later; " +
+        "give the passphrase again as the new one) or, where an Ed25519 key stays in OpenSSH's format and for ssh-mldsa44-ed25519, " +
+        "strip the passphrase with `ssh-keygen -p -f <copy>` and an empty new one at its prompt, which leaves the key in clear in the copy, " +
+        "then re-import the copy via `harpoc secret set --from-file` and delete it — the vault stores the key under its own encryption",
     );
-    expect(err.message).toContain("secret set --from-file");
   });
 
   it("rejects a stored encrypted PKCS#8 key pointing at re-import", async () => {
@@ -285,6 +298,51 @@ describe("loadPrivateKey — rejections (no secret material in messages)", () =>
     expect(err.message).not.toContain("Division");
     expect(err.message).toBe("Ephemeral ssh-agent failed: malformed OpenSSH private key");
     expect(recordOf(err)).toBeDefined();
+  });
+});
+
+describe("loadPrivateKey — the cap of a key's text", () => {
+  const OVER_THE_CAP = "Ephemeral ssh-agent failed: private key text is over 262144 bytes";
+
+  it.each(["ecdsa256_pem", "ed25519_openssh"])(
+    "a text of 262144 bytes, white space behind a sound key or in front of it, loads, and one of a byte more is refused in words that name the limit alone, the text not read: %s",
+    async (name) => {
+      const own = readFixture(name);
+      const pads = [
+        (bytes: number): string => own.padEnd(bytes),
+        (bytes: number): string => own.padStart(bytes),
+      ];
+      for (const pad of pads) {
+        expect(loadPrivateKey(pad(MAX_PEM_TEXT_BYTES)).publicKeyBlob).toEqual(pubBlob(name));
+        vi.mocked(createPrivateKey).mockClear();
+        resetHandedOut();
+
+        const err = await expectVaultError(
+          () => loadPrivateKey(pad(MAX_PEM_TEXT_BYTES + 1)),
+          ErrorCode.SSH_AGENT_FAILED,
+        );
+
+        expect(err.message).toBe(OVER_THE_CAP);
+        expect(recordOf(err)).toBeDefined();
+        expect(handedOut()).toHaveLength(0);
+        expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(0);
+      }
+    },
+  );
+
+  it("counts the bytes of the text in UTF-8, not its characters", async () => {
+    const own = readFixture("ed25519_openssh");
+    const even = own.padEnd(own.length + (own.length % 2));
+    const atCap = even + "é".repeat((MAX_PEM_TEXT_BYTES - even.length) / 2);
+    expect(atCap.length).toBeLessThan(MAX_PEM_TEXT_BYTES);
+
+    expect(loadPrivateKey(atCap).publicKeyBlob).toEqual(pubBlob("ed25519_openssh"));
+    const err = await expectVaultError(
+      () => loadPrivateKey(`${atCap} `),
+      ErrorCode.SSH_AGENT_FAILED,
+    );
+
+    expect(err.message).toBe(OVER_THE_CAP);
   });
 });
 
@@ -445,6 +503,12 @@ function pubKeyObjectFromBlob(blob: Buffer) {
   return createPublicKey({ key: { kty: "EC", crv, x, y }, format: "jwk" });
 }
 
+/** Whether an RSA key's signature holds under the public key it offers. */
+function signsVerifiably(key: LoadedKey): boolean {
+  const { inner } = splitSig(key.sign(CHALLENGE, 4));
+  return cryptoVerify("sha512", CHALLENGE, pubKeyObjectFromBlob(key.publicKeyBlob), inner);
+}
+
 /** The bytes of an `openssh-key-v1` container's armored body. */
 function containerBytes(pem: string): number {
   const body = pem
@@ -486,7 +550,7 @@ describe("the key loader zeroes the container it decodes and each private part i
     { name: "ed25519_openssh", copies: 0 },
     { name: "ecdsa256_openssh", copies: 0 },
     { name: "mldsa44_ed25519_openssh", copies: 0 },
-    { name: "rsa_openssh", copies: 2 },
+    { name: "rsa_openssh", copies: 3 },
   ])(
     "$name: the container and $copies private copies through `ownBytes`, each zero once the key is loaded",
     ({ name, copies }) => {
@@ -1471,6 +1535,22 @@ describe("an OpenSSH RSA or ECDSA key whose container names another public part 
     },
   );
 
+  it.each([
+    { what: "a byte more than", bits: (n: Buffer) => 8 * n.length },
+    {
+      what: "a bit more, and as many bytes as,",
+      bits: (n: Buffer) => numberOf(n).toString(2).length,
+    },
+  ])(
+    "an RSA key whose d has $what its modulus, right all the same, is refused malformed OpenSSH private key before any import, the container and its two private copies zero",
+    async ({ bits }) => {
+      const own = rsaParts(1026);
+      const d = longerThan(bits(own.n), own.d, rsaExponentsModulus(own));
+
+      await expectRefusedBeforeImport(rsaContainer({ ...own, d }), 3);
+    },
+  );
+
   it("an RSA key whose public section and private section name its primes' modulus and its exponent loads and serves that key", () => {
     const own = rsaParts();
 
@@ -1540,20 +1620,6 @@ const LABELED_KEYS = (() => {
     { form: "SM2, SEC1", der: sm2.export({ type: "sec1", format: "der" }) },
   ];
 })();
-
-/** `pkcs8` with its algorithm's identifier replaced; by default its own, its length in two bytes. */
-function withIdentifier(pkcs8: Buffer, other?: Buffer): Buffer {
-  const children = (der: Buffer): Buffer[] =>
-    (derChildren(der, 0) as DerTlv[]).map(({ start, end }) => der.subarray(start, end));
-  const sequence = (...parts: Buffer[]): Buffer => {
-    const length = Buffer.alloc(2);
-    length.writeUInt16BE(parts.reduce((sum, part) => sum + part.length, 0));
-    return Buffer.concat([Buffer.from([0x30, 0x82]), length, ...parts]);
-  };
-  const [version, algorithm, ...others] = children(pkcs8) as [Buffer, Buffer];
-  const [identifier, ...parameters] = children(algorithm) as [Buffer];
-  return sequence(version, sequence(other ?? longLength(identifier), ...parameters), ...others);
-}
 
 const SLH_DSA_TYPES = ["sha2", "shake"].flatMap((hash) =>
   ["128", "192", "256"].flatMap((bits) => [`slh-dsa-${hash}-${bits}s`, `slh-dsa-${hash}-${bits}f`]),
@@ -2161,7 +2227,7 @@ describe("a key stored as PEM is held against OpenSSH's bounds and the public pa
     },
   );
 
-  it("a block whose outer length is left open is refused and node asked nothing, seven of it in front of a sound key: two that node would read header by header, and three sound keys", async () => {
+  it("a block whose outer length is left open is refused and node asked nothing, seven of it in front of a sound key, or as many as the text's cap takes: two that node would read header by header, and three sound keys", async () => {
     const behind = ED25519_FORMS_WITHOUT_PART["as node writes it"](ed25519Parts());
     const [ec, rsa] = [ecdsaParts("nistp256"), rsaParts()];
     const sound = [
@@ -2175,7 +2241,9 @@ describe("a key stored as PEM is held against OpenSSH's bounds and the public pa
 
     for (const { label, der } of [...blocksOfManyPieces(ec, rsa), ...sound]) {
       const block = pemOfBytes(label, withOpenOuterLength(der));
-      for (const pem of [block, block.repeat(7) + behind]) {
+      const most = Math.floor((MAX_PEM_TEXT_BYTES - behind.length) / block.length);
+      expect(most).toBeGreaterThan(1);
+      for (const pem of [block, block.repeat(Math.min(7, most)) + behind]) {
         expect(askedOf(pem)).toEqual({ loads: false, ders: [], texts: 0 });
         resetHandedOut();
         await expectRefused(pem, MALFORMED);
@@ -2282,7 +2350,9 @@ describe("a key stored as PEM is held against OpenSSH's bounds and the public pa
       ders: [...asked(7), 48],
       texts: 1,
     });
-    for (const blocks of [8, MANY]) {
+    const most = Math.floor((MAX_PEM_TEXT_BYTES - own.length) / passed.length);
+    expect(most).toBeGreaterThan(8);
+    for (const blocks of [8, most]) {
       const pem = passed.repeat(blocks) + own;
       expect(askedOf(pem)).toEqual({ loads: false, ders: asked(8), texts: 0 });
       resetHandedOut();
@@ -2594,6 +2664,75 @@ describe("a key stored as PEM is held against OpenSSH's bounds and the public pa
     expectWiped(pem);
   });
 
+  const RSA_FORMS = Object.entries(RSA_PEM_FORMS).map(([form, pemOf]) => ({ form, pemOf }));
+
+  it.each(
+    RSA_FORMS.flatMap((form) => rsaKeysOverTheirModulus().map((made) => ({ ...form, ...made }))),
+  )(
+    "an RSA key with $what is refused, node asked nothing and no signature made, a sound key behind it or not: $form",
+    async ({ pemOf, key }) => {
+      const behind = ED25519_FORMS_WITHOUT_PART["as node writes it"](ed25519Parts());
+
+      for (const pem of [pemOf(key), pemOf(key) + behind]) {
+        vi.mocked(cryptoSign).mockClear();
+        expect(askedOf(pem)).toEqual({ loads: false, ders: [], texts: 0 });
+        expect(vi.mocked(cryptoSign)).toHaveBeenCalledTimes(0);
+        resetHandedOut();
+        await expectRefused(pem, MALFORMED);
+      }
+    },
+  );
+
+  it("an RSA key of 16384 bits with each private number as long as its modulus is refused, node asked nothing and no signature made", async () => {
+    const pem = RSA_PEM_FORMS["PKCS#1"](rsaNumbersAsLongAsTheirModulus(rsa16384Parts()));
+    vi.mocked(cryptoSign).mockClear();
+
+    expect(askedOf(pem)).toEqual({ loads: false, ders: [], texts: 0 });
+    resetHandedOut();
+    await expectRefused(pem, MALFORMED);
+    expect(vi.mocked(cryptoSign)).toHaveBeenCalledTimes(0);
+  });
+
+  it.each(
+    RSA_FORMS.flatMap((form) => rsaKeysWithinTheirModulus().map((made) => ({ ...form, ...made }))),
+  )("an RSA key, $what, loads and signs verifiably: $form", ({ pemOf, key: numbers, length }) => {
+    const key = loadPrivateKey(pemOf(numbers, length));
+
+    expect(key.publicKeyBlob).toEqual(rsaPublicKeyBlob(numbers.e, numbers.n));
+    expect(signsVerifiably(key)).toBe(true);
+  });
+
+  const SOUND_RSA = rsaKeysWithinTheirModulus()[0]?.key as RsaNumbers;
+  const LONG_RSA = rsaKeysOverTheirModulus()[0]?.key as RsaNumbers;
+
+  it.each(
+    RSA_FORMS_AT_THE_READERS_LIMIT.flatMap((form) => [
+      { ...form, whose: "a sound RSA key", key: SOUND_RSA },
+      { ...form, whose: "an RSA key of primes over their modulus", key: LONG_RSA },
+    ]),
+  )(
+    "$whose in $what and one more, which node reads, is refused, node asked nothing and no signature made",
+    async ({ pemOf, key }) => {
+      const pem = pemOf(key, 1);
+      expect(createPrivateKey(pem).asymmetricKeyType).toBe("rsa");
+      vi.mocked(cryptoSign).mockClear();
+
+      expect(askedOf(pem)).toEqual({ loads: false, ders: [], texts: 0 });
+      expect(vi.mocked(cryptoSign)).toHaveBeenCalledTimes(0);
+      resetHandedOut();
+      await expectRefused(pem, MALFORMED);
+    },
+  );
+
+  it.each(RSA_FORMS_AT_THE_READERS_LIMIT)(
+    "in $what a sound RSA key loads and signs verifiably, and one of primes over their modulus is refused, node asked nothing",
+    ({ pemOf }) => {
+      expect(signsVerifiably(loadPrivateKey(pemOf(SOUND_RSA, 0)))).toBe(true);
+
+      expect(askedOf(pemOf(LONG_RSA, 0))).toEqual({ loads: false, ders: [], texts: 0 });
+    },
+  );
+
   it.each(["dsa PRIVATE KEY", "EC PRIVATE KEY", "RSA PRIVATE KEY", "OLD PRIVATE KEY"])(
     "a costly key under %s, a block at which node's decoder ends and a sound key: the text ends at its first block, node asked nothing",
     async (label) => {
@@ -2626,6 +2765,36 @@ describe("a key stored as PEM is held against OpenSSH's bounds and the public pa
       await expectRefused(block(1153) + own, MALFORMED);
     },
   );
+
+  it.each(
+    ["PRIVATE KEY", "RSA PRIVATE KEY", "OLD PRIVATE KEY"].flatMap((label) =>
+      unlistedPkcs8Keys().map((key) => ({ label, ...key })),
+    ),
+  )(
+    "a PKCS#8 of $what under $label is passed over at 1152 bytes of DER in front of a key, and at a byte more ends the text, node asked nothing; behind the key it is not read",
+    async ({ label, der }) => {
+      const own = ED25519_FORMS_WITHOUT_PART["as node writes it"](ed25519Parts());
+      const block = (length: number): string => pemOfBytes(label, pkcs8OfLength(der, length));
+      const read = { loads: true, ders: [48], texts: 1 };
+
+      expect(askedOf(block(1152) + own)).toEqual(read);
+      expect(askedOf(own + block(1153))).toEqual(read);
+      expect(askedOf(block(1153) + own)).toEqual({ loads: false, ders: [], texts: 0 });
+      resetHandedOut();
+      await expectRefused(block(1153) + own, MALFORMED);
+    },
+  );
+
+  it("a block that begins as a PKCS#8 of an unknown algorithm of an open length is held as one, though no key's string stands behind: passed over at 1152 bytes of DER in front of a key, and at a byte more it ends the text, node asked nothing", async () => {
+    const own = ED25519_FORMS_WITHOUT_PART["as node writes it"](ed25519Parts());
+    const block = (bytes: number): string =>
+      pemOfBytes("PRIVATE KEY", openAlgorithmWithoutKey(bytes));
+
+    expect(askedOf(block(1152) + own)).toEqual({ loads: true, ders: [48], texts: 1 });
+    expect(askedOf(block(1153) + own)).toEqual({ loads: false, ders: [], texts: 0 });
+    resetHandedOut();
+    await expectRefused(block(1153) + own, MALFORMED);
+  });
 
   it.each(["RSA PRIVATE KEY", "DSA PRIVATE KEY", "rsa PRIVATE KEY", "ec PRIVATE KEY"])(
     "an EC key by whose whole scalar node would multiply ends the text under %s too; on its curve's name it is passed over",
@@ -2672,4 +2841,111 @@ describe("a key stored as PEM is held against OpenSSH's bounds and the public pa
 
     expect(texts).toEqual([true]);
   });
+});
+
+describe("the coefficient and the public exponent of an RSA key in an OpenSSH container", () => {
+  /** The prime 2^89 − 1. */
+  const SHORT_PRIVATE_EXPONENT = 2n ** 89n - 1n;
+  /** A sound key whose public exponent is as long as its modulus. */
+  function rsaPartsOfLongExponent(bits: number): RsaParts {
+    const own = rsaPartsOfExponent(bits, SHORT_PRIVATE_EXPONENT);
+    return { ...own, e: own.d, d: own.e };
+  }
+
+  beforeEach(() => {
+    vi.mocked(createPrivateKey).mockClear();
+    resetHandedOut();
+  });
+
+  it.each([
+    { what: "another key's coefficient", of: () => rsaParts(1024).iqmp },
+    { what: "a coefficient of zero", of: () => Buffer.alloc(1) },
+    {
+      what: "its own coefficient written a byte longer than its first prime",
+      of: ({ p, iqmp }: RsaParts) => longerThan(8 * p.length, iqmp, numberOf(p)),
+    },
+    {
+      what: "a coefficient longer than its modulus",
+      of: ({ n }: RsaParts) => Buffer.concat([Buffer.from([1]), randomBytes(n.length)]),
+    },
+  ])(
+    "a key whose container names $what loads and signs verifiably, node handed the coefficient of its primes, the container and its private copies zero",
+    ({ of }) => {
+      const own = rsaParts(1024);
+
+      const key = loadPrivateKey(rsaContainer({ ...own, iqmp: of(own) }));
+
+      const [{ key: jwk }] = imports() as [{ key: { qi: string } }];
+      expect(numberOf(Buffer.from(jwk.qi, "base64url")) === numberOf(own.iqmp)).toBe(true);
+      expect(signsVerifiably(key)).toBe(true);
+      expect(handedOut().map(allZero)).toEqual([true, true, true, true]);
+    },
+  );
+
+  it("a key whose two primes are one number, of which no coefficient can be worked out, loads and signs verifiably", () => {
+    const own = rsaPartsOfOnePrimeTwice();
+
+    expect(signsVerifiably(loadPrivateKey(rsaContainer(own)))).toBe(true);
+  });
+
+  it.each([
+    {
+      what: "3074 bits whose public exponent is as long",
+      make: () => rsaPartsOfLongExponent(OVER_3072_BITS),
+      says: "unsupported RSA key: its public exponent is over 64 bits on a modulus over 3072 bits",
+    },
+    {
+      what: "3074 bits whose public exponent has 65",
+      make: () => rsaPartsOfExponent(OVER_3072_BITS, EXPONENT_OF_65_BITS),
+      says: "unsupported RSA key: its public exponent is over 64 bits on a modulus over 3072 bits",
+    },
+    {
+      what: "1024 bits whose public exponent is longer",
+      make: () => withLongerExponent(rsaParts(1024)),
+      says: "unsupported or malformed private key",
+    },
+    {
+      what: "1023 bits whose public exponent is longer",
+      make: () => withLongerExponent(rsaParts(1023)),
+      says: "unsupported RSA key: its modulus is under 1024 bits",
+    },
+  ])(
+    "a key of $what is refused in the words a PEM key has, before any import, in a container and as PEM",
+    async ({ make, says }) => {
+      const own = make();
+      const refusal = async (pem: string): Promise<VaultError> => {
+        const err = await expectVaultError(() => loadPrivateKey(pem), ErrorCode.SSH_AGENT_FAILED);
+        expect(err.message).toBe(`Ephemeral ssh-agent failed: ${says}`);
+        return err;
+      };
+
+      expect(recordOf(await refusal(rsaContainer(own)))).toBeDefined();
+      expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(0);
+      expect(handedOut().map(allZero)).toEqual([true, true, true]);
+      await refusal(pkcs1Pem(own));
+    },
+  );
+
+  it.each([
+    {
+      what: "2048 bits whose public exponent is as long",
+      make: () => rsaPartsOfLongExponent(2048),
+    },
+    {
+      what: "3074 bits whose public exponent has 64",
+      make: () => rsaPartsOfExponent(OVER_3072_BITS, EXPONENT_OF_64_BITS),
+    },
+  ])("a key of $what loads and signs verifiably, in a container and as PEM", ({ make }) => {
+    const own = make();
+
+    for (const pem of [rsaContainer(own), pkcs1Pem(own)]) {
+      const key = loadPrivateKey(pem);
+      expect(key.publicKeyBlob).toEqual(rsaPublicKeyBlob(own.e, own.n));
+      expect(signsVerifiably(key)).toBe(true);
+    }
+  });
+
+  function withLongerExponent(own: RsaParts): RsaParts {
+    return { ...own, e: longerThan(8 * own.n.length, own.e, rsaExponentsModulus(own)) };
+  }
 });

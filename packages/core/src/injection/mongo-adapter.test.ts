@@ -151,6 +151,7 @@ function opts(overrides: Partial<DbConnectOptions> = {}): DbConnectOptions {
     password: "s3cr3t",
     database: "app_db",
     tls: {},
+    pqKeyExchange: false,
     timeoutMs: 1000,
     lookup: LOOKUP,
     ...overrides,

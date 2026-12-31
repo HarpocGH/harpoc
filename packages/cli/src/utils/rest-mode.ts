@@ -1,5 +1,11 @@
 import type { Command } from "commander";
-import { parseHandle, parseRestBaseUrl, type RestBaseUrlRefusal, VaultError } from "@harpoc/shared";
+import {
+  ErrorCode,
+  parseHandle,
+  parseRestBaseUrl,
+  type RestBaseUrlRefusal,
+  VaultError,
+} from "@harpoc/shared";
 import type { RestClient } from "@harpoc/sdk";
 import { handleError } from "./output.js";
 
@@ -153,6 +159,8 @@ export function restModeUnsupported(what: string): VaultError {
 }
 
 const REST_URL_REFUSALS: Readonly<Record<RestBaseUrlRefusal, string>> = {
+  white_space:
+    "--url: white space or a control character in the URL is refused; give the server's base URL",
   flag: "--url: a flag, not a URL",
   not_a_url: "--url: not a URL (give the server's base URL, e.g. http://127.0.0.1:3000)",
   scheme: "--url must use HTTPS (plain HTTP is allowed for loopback only)",
@@ -172,6 +180,17 @@ export function parseRestUrl(value: string): URL {
   throw VaultError.invalidInput(REST_URL_REFUSALS[parsed.reason]);
 }
 
+/**
+ * The words of `RestClient`'s own refusal of an `http:` base URL, written again since no client is
+ * built yet: change the two together.
+ */
+function pqKeyExchangeOverHttp(origin: string): VaultError {
+  return new VaultError(
+    ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+    `The connection to the harpoc server at ${origin} requires a post-quantum key exchange, which a connection over http: cannot give; no request was sent`,
+  );
+}
+
 async function resolveRestMode(
   options: RestModeRootOptions,
   actionCommand: Command,
@@ -188,7 +207,7 @@ async function resolveRestMode(
     );
   }
   const url = parseRestUrl(options.restUrl);
-  if (pqKeyExchange && url.protocol !== "https:") throw VaultError.pqKeyExchangeRequired("context");
+  if (pqKeyExchange && url.protocol !== "https:") throw pqKeyExchangeOverHttp(url.origin);
   if (options.vaultDir !== undefined) {
     throw VaultError.invalidInput(
       "--url and --vault-dir exclude each other: --url sends the command to a server, --vault-dir opens a local vault",

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { MAX_PEM_TEXT_BYTES } from "./constants.js";
 import { renderSchemaIssues } from "./schema-issues.js";
 import {
   attachCertificateRequestSchema,
@@ -442,6 +443,33 @@ describe("certificateImportSchema", () => {
       }),
     ).toThrow();
   });
+
+  it.each(["private_key_pem", "certificate_pem"] as const)(
+    "takes %s of 262144 characters and refuses one more in words that name the limit alone",
+    (field) => {
+      const valid = { name: "my-cert", private_key_pem: validPem, certificate_pem: validCertPem };
+      const atCap = valid[field].padEnd(MAX_PEM_TEXT_BYTES);
+
+      expect(certificateImportSchema.safeParse({ ...valid, [field]: atCap }).success).toBe(true);
+      const over = certificateImportSchema.safeParse({ ...valid, [field]: `${atCap} ` });
+
+      expect(over.success).toBe(false);
+      expect(over.error && renderSchemaIssues(over.error)).toBe(
+        `${field}: Too big: expected string to have <=262144 characters`,
+      );
+    },
+  );
+
+  it("sets chain_pem no cap", () => {
+    expect(
+      certificateImportSchema.safeParse({
+        name: "my-cert",
+        private_key_pem: validPem,
+        certificate_pem: validCertPem,
+        chain_pem: validCertPem.padEnd(MAX_PEM_TEXT_BYTES + 1),
+      }).success,
+    ).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -464,6 +492,23 @@ describe("attachCertificateRequestSchema", () => {
     expect(attachCertificateRequestSchema.parse({ certificate_pem: certPem })).toStrictEqual({
       certificate_pem: certPem,
     });
+  });
+
+  it("takes certificate_pem of 262144 characters and refuses one more in words that name the limit alone, and sets chain_pem no cap", () => {
+    const atCap = certPem.padEnd(MAX_PEM_TEXT_BYTES);
+
+    expect(
+      attachCertificateRequestSchema.safeParse({
+        certificate_pem: atCap,
+        chain_pem: chainPem.padEnd(MAX_PEM_TEXT_BYTES + 1),
+      }).success,
+    ).toBe(true);
+    const over = attachCertificateRequestSchema.safeParse({ certificate_pem: `${atCap} ` });
+
+    expect(over.success).toBe(false);
+    expect(over.error && renderSchemaIssues(over.error)).toBe(
+      "certificate_pem: Too big: expected string to have <=262144 characters",
+    );
   });
 
   it("refuses a missing certificate_pem", () => {

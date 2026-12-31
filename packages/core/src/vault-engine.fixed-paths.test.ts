@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallerContext, InjectionPolicyInput, UseSecretAction } from "@harpoc/shared";
 import {
   ErrorCode,
+  MAX_PEM_TEXT_BYTES,
   PrincipalType,
   SecretStatus,
   VaultError,
@@ -255,7 +256,7 @@ function installSeam(overrides: Partial<SshBootstrapSeam> = {}): void {
   internals<{ sshBootstrap: SshBootstrapSeam }>(engine).sshBootstrap = {
     refuseVaultHost: () => undefined,
     refuseOldClient: () => Promise.resolve(),
-    refuseClassicalClient: () => Promise.resolve(),
+    refuseClassicalClient: () => Promise.resolve([]),
     refuseClientWithoutKeyType: () => Promise.resolve(),
     run: () => Promise.resolve(DONE),
     ...overrides,
@@ -659,6 +660,7 @@ const RENDER_TEXT = {
   locked: "Vault is locked",
   tempFile: "a temporary file of the sftp render could not be prepared",
   malformedKey: "Ephemeral ssh-agent failed: malformed OpenSSH private key",
+  longKey: "Ephemeral ssh-agent failed: private key text is over 262144 bytes",
   agentDir: "Ephemeral ssh-agent failed: the agent's socket directory could not be created",
   bound: "Ephemeral ssh-agent failed: the agent's socket could not be bound (EMFILE)",
   auditFailed: "the audit write failed unexpectedly",
@@ -834,6 +836,16 @@ describe("every text of the render's path is the vault's own", () => {
       },
       code: ErrorCode.SSH_AGENT_FAILED,
       text: RENDER_TEXT.malformedKey,
+    },
+    {
+      site: "the agent: a sound key whose stored text is a byte over the cap",
+      words: ["private", "text"] as const,
+      arrange: async () => {
+        await engine.rotateSecret(KEY, bytes(KEY_PEM.padEnd(MAX_PEM_TEXT_BYTES + 1)));
+        runWith((given) => given);
+      },
+      code: ErrorCode.SSH_AGENT_FAILED,
+      text: RENDER_TEXT.longKey,
     },
     {
       site: "the agent: a socket it cannot bind",

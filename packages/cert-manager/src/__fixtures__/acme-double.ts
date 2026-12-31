@@ -10,6 +10,8 @@ import {
 import type { KeyObject, webcrypto } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
+import type { ServerOptions } from "node:https";
 import {
   derBitString,
   derBoolean,
@@ -24,7 +26,7 @@ import {
 
 /*
  * A local RFC 8555 CA double for the composed issuance and renewal cases:
- * a loopback node:http server speaking the
+ * a loopback server, plain HTTP unless the test hands it TLS options, speaking the
  * subset the in-house AcmeClient uses, and a CA that signs each CSR it is
  * handed with its own P-256 key. Every JWS signature is verified against the
  * account's key, every nonce is single-use and every order is bound to its
@@ -55,12 +57,29 @@ const CSR_HASHES = new Map<string, string>([
 export interface AcmeDoubleRequest {
   method: string;
   path: string;
+  userAgent: string | undefined;
   protectedHeader: Record<string, unknown> | null;
   payload: unknown;
 }
 
+/** Each URL that the client reads from an answer, by what it is for. */
+export type AcmeUrlRole =
+  | "newNonce"
+  | "newAccount"
+  | "newOrder"
+  | "account"
+  | "order"
+  | "authorization"
+  | "challenge"
+  | "finalize"
+  | "certificate";
+
 export interface AcmeDoubleOptions {
   httpPort: number;
+  /** Serves over TLS, its own URLs then `https:`. */
+  tls?: ServerOptions;
+  /** A role's URL as the double answers it, in place of its own. */
+  named?: Partial<Record<AcmeUrlRole, string>>;
   /** A newAccount signed with this `alg` is answered 400 with the ACME error `type`. */
   refuseAccount?: { alg: string; type: string };
 }
@@ -120,14 +139,18 @@ export async function startAcmeDouble(options: AcmeDoubleOptions): Promise<AcmeD
   const problem = (res: ServerResponse, status: number, type: string): void => {
     send(res, status, { type: `urn:ietf:params:acme:error:${type}`, status });
   };
+  const urlOf = (role: AcmeUrlRole, path: string): string =>
+    options.named?.[role] ?? `${origin}${path}`;
   const orderBody = (id: number): Record<string, unknown> => {
     const order = orders[id] as Order;
     return {
       status: order.status,
       identifiers: order.domains.map((value) => ({ type: "dns", value })),
-      authorizations: order.authorizations.map((a) => `${origin}/authz/${a}`),
-      finalize: `${origin}/finalize/${id}`,
-      ...(order.certificate === undefined ? {} : { certificate: `${origin}/cert/${id}` }),
+      authorizations: order.authorizations.map((a) => urlOf("authorization", `/authz/${a}`)),
+      finalize: urlOf("finalize", `/finalize/${id}`),
+      ...(order.certificate === undefined
+        ? {}
+        : { certificate: urlOf("certificate", `/cert/${id}`) }),
     };
   };
   const challengeBody = (id: number): Record<string, unknown> => {
@@ -135,7 +158,7 @@ export async function startAcmeDouble(options: AcmeDoubleOptions): Promise<AcmeD
     const failed = { error: { type: "urn:ietf:params:acme:error:incorrectResponse", status: 403 } };
     return {
       type: "http-01",
-      url: `${origin}/chall/${id}`,
+      url: urlOf("challenge", `/chall/${id}`),
       token: authz.token,
       status: authz.status,
       ...(authz.status === "invalid" ? failed : {}),
@@ -152,17 +175,24 @@ export async function startAcmeDouble(options: AcmeDoubleOptions): Promise<AcmeD
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const path = req.url ?? "/";
+    const userAgent = req.headers["user-agent"];
     const raw = await readBody(req);
     if (req.method !== "POST") {
-      requests.push({ method: req.method ?? "", path, protectedHeader: null, payload: null });
+      requests.push({
+        method: req.method ?? "",
+        path,
+        userAgent,
+        protectedHeader: null,
+        payload: null,
+      });
       if (path === "/new-nonce") return send(res, 200, null);
       if (path !== "/directory") return problem(res, 404, "malformed");
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
         JSON.stringify({
-          newNonce: `${origin}/new-nonce`,
-          newAccount: `${origin}/new-account`,
-          newOrder: `${origin}/new-order`,
+          newNonce: urlOf("newNonce", "/new-nonce"),
+          newAccount: urlOf("newAccount", "/new-account"),
+          newOrder: urlOf("newOrder", "/new-order"),
           revokeCert: `${origin}/revoke-cert`,
           keyChange: `${origin}/key-change`,
         }),
@@ -172,7 +202,7 @@ export async function startAcmeDouble(options: AcmeDoubleOptions): Promise<AcmeD
     const jws = JSON.parse(raw) as { protected: string; payload: string; signature: string };
     const header = decode(jws.protected) as Record<string, unknown>;
     const payload = jws.payload === "" ? "" : decode(jws.payload);
-    requests.push({ method: "POST", path, protectedHeader: header, payload });
+    requests.push({ method: "POST", path, userAgent, protectedHeader: header, payload });
     if (typeof header.nonce !== "string" || !nonces.delete(header.nonce)) {
       return problem(res, 400, "badNonce");
     }
@@ -197,7 +227,7 @@ export async function startAcmeDouble(options: AcmeDoubleOptions): Promise<AcmeD
     if (isNewAccount) {
       const account = `${origin}/acct/${accounts.size + 1}`;
       accounts.set(account, jwk);
-      return send(res, 201, { status: "valid" }, account);
+      return send(res, 201, { status: "valid" }, options.named?.account ?? account);
     }
     const account = String(header.kid);
     const [, kind, segment] = path.split("/");
@@ -211,7 +241,7 @@ export async function startAcmeDouble(options: AcmeDoubleOptions): Promise<AcmeD
         return authorizations.push({ order: orderId, domain, token, status: "pending" }) - 1;
       });
       orders.push({ account, status: "pending", domains, authorizations: ids });
-      return send(res, 201, orderBody(orderId), `${origin}/order/${orderId}`);
+      return send(res, 201, orderBody(orderId), urlOf("order", `/order/${orderId}`));
     }
     const authz =
       kind === "authz" || kind === "chall" || kind === "persist" ? authorizations[id] : undefined;
@@ -272,14 +302,17 @@ export async function startAcmeDouble(options: AcmeDoubleOptions): Promise<AcmeD
     return problem(res, 404, "malformed");
   }
 
-  const server = createServer((req, res) => {
+  const answer = (req: IncomingMessage, res: ServerResponse): void => {
     handle(req, res).catch(() => {
       if (!res.headersSent) problem(res, 500, "serverInternal");
       else res.destroy();
     });
-  });
+  };
+  const { tls } = options;
+  const server = tls === undefined ? createServer(answer) : createHttpsServer(tls, answer);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-  origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const scheme = tls === undefined ? "http" : "https";
+  origin = `${scheme}://127.0.0.1:${(server.address() as { port: number }).port}`;
   return {
     directoryUrl: `${origin}/directory`,
     caCertificate: new X509Certificate(caPem),

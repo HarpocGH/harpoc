@@ -1,10 +1,28 @@
 import { createPrivateKey, X509Certificate } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { AuditEventType, ErrorCode, SecretStatus, VaultError } from "@harpoc/shared";
+import { getCACertificates, setDefaultCACertificates } from "node:tls";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import {
+  AuditEventType,
+  ErrorCode,
+  HARPOC_VERSION,
+  SecretStatus,
+  VaultError,
+} from "@harpoc/shared";
 import { VaultEngine, vaultFetch } from "@harpoc/core";
 import { CertManager } from "../cert-manager.js";
 import { buildCsr } from "../csr-generator.js";
@@ -12,10 +30,31 @@ import { generateCertKeyPair } from "../key-pair.js";
 import { AcmeClient, AcmeProblemError } from "./acme-client.js";
 import { publicJwk } from "./jws.js";
 import { startAcmeDouble } from "../__fixtures__/acme-double.js";
-import type { AcmeDouble, AcmeDoubleOptions } from "../__fixtures__/acme-double.js";
-import { expectAbsent, expectVaultError, storeDbOf, stubbedDerivations } from "@harpoc/test-utils";
+import type { AcmeDouble, AcmeDoubleOptions, AcmeUrlRole } from "../__fixtures__/acme-double.js";
+import {
+  expectAbsent,
+  expectVaultError,
+  listenOnLoopback,
+  pqPeerOptions,
+  storeDbOf,
+  stubbedDerivations,
+} from "@harpoc/test-utils";
 
 const PEM_ARMOR = "PRIVATE KEY";
+const CORE_CERTS = join(
+  import.meta.dirname,
+  "..",
+  "..",
+  "..",
+  "core",
+  "src",
+  "__fixtures__",
+  "certs",
+);
+const TLS_PAIR = {
+  cert: readFileSync(join(CORE_CERTS, "second-ca-cert.pem"), "utf8"),
+  key: readFileSync(join(CORE_CERTS, "second-ca-key.pem"), "utf8"),
+};
 
 vi.mock("../../../core/dist/crypto/argon2.js", async (importOriginal) =>
   (await import("@harpoc/test-utils")).argon2DistStub(importOriginal),
@@ -61,6 +100,10 @@ describe("CertManager against a local ACME CA double", () => {
   let httpPort: number;
   let manager: CertManager;
 
+  const trusted = getCACertificates("default");
+  beforeAll(() => setDefaultCACertificates([...trusted, TLS_PAIR.cert]));
+  afterAll(() => setDefaultCACertificates(trusted));
+
   beforeEach(async () => {
     tempDir = join(
       tmpdir(),
@@ -92,13 +135,15 @@ describe("CertManager against a local ACME CA double", () => {
     algorithm: "ec",
   });
 
-  async function refusingDouble(
-    refuseAccount: NonNullable<AcmeDoubleOptions["refuseAccount"]>,
-  ): Promise<AcmeDouble> {
-    const refusing = await startAcmeDouble({ httpPort, refuseAccount });
-    onTestFinished(refusing.close);
-    return refusing;
+  async function doubleWith(options: Omit<AcmeDoubleOptions, "httpPort">): Promise<AcmeDouble> {
+    const started = await startAcmeDouble({ httpPort, ...options });
+    onTestFinished(started.close);
+    return started;
   }
+
+  const refusingDouble = (
+    refuseAccount: NonNullable<AcmeDoubleOptions["refuseAccount"]>,
+  ): Promise<AcmeDouble> => doubleWith({ refuseAccount });
 
   async function storedAccountKey(secretId: string): Promise<string> {
     const account = JSON.parse((await engine.getAcmeAccount(secretId)) as string) as {
@@ -357,6 +402,155 @@ describe("CertManager against a local ACME CA double", () => {
     await embedded.renewCertificate(issued.secretId, { httpPort });
     expect(foreign.mock.calls.length).toBeGreaterThan(0);
   });
+
+  describe("an answer's URL on a local port of the vault host", () => {
+    /** `asked` is the request that a client of a plain HTTP directory sends there. */
+    const ROLES: { role: AcmeUrlRole; asked: string[]; named: string }[] = [
+      {
+        role: "newNonce",
+        asked: ["HEAD /elsewhere"],
+        named: "the directory response's newNonce member",
+      },
+      {
+        role: "newAccount",
+        asked: ["POST /elsewhere"],
+        named: "the directory response's newAccount member",
+      },
+      {
+        role: "newOrder",
+        asked: ["POST /elsewhere"],
+        named: "the directory response's newOrder member",
+      },
+      { role: "account", asked: [], named: "the newAccount response's Location header" },
+      {
+        role: "order",
+        asked: ["POST /elsewhere"],
+        named: "the newOrder response's Location header",
+      },
+      {
+        role: "authorization",
+        asked: ["POST /elsewhere"],
+        named: "the order response's authorizations entry",
+      },
+      {
+        role: "finalize",
+        asked: ["POST /elsewhere"],
+        named: "the order response's finalize member",
+      },
+      {
+        role: "challenge",
+        asked: ["POST /elsewhere"],
+        named: "the challenge response's url member",
+      },
+      {
+        role: "certificate",
+        asked: ["POST /elsewhere"],
+        named: "the order response's certificate member",
+      },
+    ];
+
+    /** Counts what reaches it: the connections, and each request by its method and path. */
+    async function localPort(): Promise<{ url: string; connections: number; requests: string[] }> {
+      const reached = { url: "", connections: 0, requests: [] as string[] };
+      const server = createHttpServer((req, res) => {
+        reached.requests.push(`${req.method} ${req.url}`);
+        res.writeHead(404);
+        res.end();
+      });
+      server.on("connection", () => {
+        reached.connections += 1;
+      });
+      const { port, close } = await listenOnLoopback(server);
+      onTestFinished(close);
+      reached.url = `http://127.0.0.1:${port}/elsewhere`;
+      return reached;
+    }
+
+    it.each(ROLES)(
+      "under an HTTPS directory $role is refused by its role, and nothing reaches that port",
+      async ({ role, named }) => {
+        const local = await localPort();
+        const ca = await doubleWith({ tls: TLS_PAIR, named: { [role]: local.url } });
+        const overTls = new CertManager(engine, { directoryUrl: ca.directoryUrl });
+
+        const outcome = await overTls
+          .issueWithAcme("acme-live", issueOptions())
+          .catch((err: unknown) => err);
+
+        expect([local.connections, local.requests]).toEqual([0, []]);
+        expect(outcome).toMatchObject({
+          code: ErrorCode.CERT_ACME_FAILED,
+          message: `ACME operation failed: ${named} must use HTTPS (plain HTTP is allowed under a plain HTTP directory only)`,
+        });
+        expect(ca.requests[0]).toMatchObject({ method: "GET", path: "/directory" });
+        expect(engine.listSecrets()).toEqual([]);
+      },
+    );
+
+    it.each(ROLES)(
+      "control: under a plain HTTP directory $role is taken there",
+      async ({ role, asked }) => {
+        const local = await localPort();
+        const ca = await doubleWith({ named: { [role]: local.url } });
+        const plain = new CertManager(engine, { directoryUrl: ca.directoryUrl });
+
+        const err = await expectVaultError(
+          () => plain.issueWithAcme("acme-live", issueOptions()),
+          ErrorCode.CERT_ACME_FAILED,
+        );
+
+        expect(local.requests).toEqual(asked);
+        expect(err.message).toContain("server rejected the ");
+      },
+    );
+  });
+
+  it.each([
+    {
+      what: "the default fetch",
+      managerAt: async () => manager,
+      pqKeyExchange: false,
+      userAgent: `harpoc/${HARPOC_VERSION} undici`,
+    },
+    {
+      what: "a required key exchange",
+      managerAt: async () => {
+        double = await doubleWith({ tls: { ...TLS_PAIR, ...pqPeerOptions("hybrid-only") } });
+        return new CertManager(engine, { directoryUrl: double.directoryUrl });
+      },
+      pqKeyExchange: true,
+      userAgent: `harpoc/${HARPOC_VERSION} undici`,
+    },
+    {
+      what: "an embedder's fetch",
+      managerAt: async () =>
+        new CertManager(engine, {
+          directoryUrl: double.directoryUrl,
+          fetchImpl: (...args) => fetch(...args),
+        }),
+      pqKeyExchange: false,
+      userAgent: `harpoc/${HARPOC_VERSION}`,
+    },
+  ])(
+    "each request of an issuance, a renewal and a re-key names the client to the CA: $what",
+    async ({ managerAt, pqKeyExchange, userAgent }) => {
+      const at = await managerAt();
+      const sent = ({ posts }: { posts: number }): string[] =>
+        ["GET", "HEAD", ...Array.from({ length: posts }, () => "POST")].map(
+          (method) => `${method} ${userAgent}`,
+        );
+
+      const issued = await at.issueWithAcme("acme-live", { ...issueOptions(), pqKeyExchange });
+      await at.renewCertificate(issued.secretId, { httpPort });
+      await at.rekeyCertificate(issued.secretId, { email: "ops@example.com", httpPort });
+
+      expect(double.requests.map((r) => `${r.method} ${r.userAgent}`)).toEqual([
+        ...sent({ posts: 7 }),
+        ...sent({ posts: 6 }),
+        ...sent({ posts: 7 }),
+      ]);
+    },
+  );
 
   it("a renewal ordered before a re-key is refused when it lands after it", async () => {
     const issued = await manager.issueWithAcme("acme-live", issueOptions());

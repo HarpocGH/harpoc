@@ -29,6 +29,7 @@ export type {
 } from "./crypto/key-hierarchy.js";
 export { generateRandomBytes, generateUUIDv7, wipeBuffer } from "./crypto/random.js";
 export { ownBytes, withOwnBytes } from "./crypto/plaintext.js";
+export { assertCertificatePemFits } from "./crypto/pem-text.js";
 export { privateKeyFromPem } from "./crypto/private-key.js";
 
 // Storage
@@ -308,5 +309,6 @@ export type {
   ProxyLease,
   ProxyOutcome,
   ProxyTarget,
+  RevokeSecretResult,
   VaultEngineOptions,
 } from "./vault-engine.js";

@@ -35,6 +35,7 @@ import {
   FormData as UndiciFormData,
 } from "undici";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { NOT_REQUIRED } from "./__fixtures__/key-exchange.js";
 import { vaultFetch } from "./vault-fetch.js";
 
 vi.mock("node:tls", async (importOriginal) => {
@@ -164,7 +165,7 @@ describe("vaultFetch under pqKeyExchange", () => {
     expect(refusal.message).toBe(refusedAs("context"));
     expect(plain.connections).toBe(0);
 
-    const answer = await vaultFetch()(at(plain.port, "http"));
+    const answer = await vaultFetch(NOT_REQUIRED)(at(plain.port, "http"));
     expect([answer.status, await answer.text()]).toEqual([200, "{}"]);
     expect(plain.connections).toBe(1);
   });
@@ -296,7 +297,7 @@ describe("what vaultFetch sends", () => {
 
   it("each body the fetch standard knows arrives byte for byte, a FormData being undici's", async () => {
     const { port, arrived } = await recording("HTTP/1.1");
-    const request = vaultFetch();
+    const request = vaultFetch(NOT_REQUIRED);
     const wide = new Uint8Array(300);
     wide.set(BYTES, 20);
     const stream = new ReadableStream<Uint8Array>({
@@ -357,7 +358,7 @@ describe("what vaultFetch sends", () => {
     const init = { method: "POST", body: body() } as unknown as RequestInit;
 
     const refusal = await expectVaultError(
-      () => vaultFetch()(at(plain.port, "http"), init),
+      () => vaultFetch(NOT_REQUIRED)(at(plain.port, "http"), init),
       ErrorCode.INVALID_INPUT,
     );
 
@@ -377,8 +378,10 @@ describe("what vaultFetch sends", () => {
         },
       }) as unknown as RequestInit;
 
-    await (await vaultFetch()(at(port), answering(TEXT))).text();
-    await (await vaultFetch()(at(port), answering(TEXT, filled(new FormData())))).text();
+    await (await vaultFetch(NOT_REQUIRED)(at(port), answering(TEXT))).text();
+    await (
+      await vaultFetch(NOT_REQUIRED)(at(port), answering(TEXT, filled(new FormData())))
+    ).text();
 
     expect(arrived.map(({ body }) => body.toString())).toEqual([TEXT, TEXT]);
   });
@@ -389,7 +392,7 @@ describe("what vaultFetch sends", () => {
       const plain = await plainServer();
 
       const refusal = await expectVaultError(
-        () => vaultFetch()(at(plain.port, "http"), init as unknown as RequestInit),
+        () => vaultFetch(NOT_REQUIRED)(at(plain.port, "http"), init as unknown as RequestInit),
         ErrorCode.INVALID_INPUT,
       );
 
@@ -402,7 +405,7 @@ describe("what vaultFetch sends", () => {
     const plain = await plainServer();
 
     const refusal = await expectVaultError(
-      () => vaultFetch()(new Request(at(plain.port, "http"))),
+      () => vaultFetch(NOT_REQUIRED)(new Request(at(plain.port, "http"))),
       ErrorCode.INVALID_INPUT,
     );
 
@@ -415,7 +418,7 @@ describe("what vaultFetch sends", () => {
     const member = { method: "POST", headers: { "content-type": "application/x-row" }, body: TEXT };
 
     for (const init of [Object.create(member) as RequestInit, new Request(at(port), member)]) {
-      await (await vaultFetch()(at(port), init)).text();
+      await (await vaultFetch(NOT_REQUIRED)(at(port), init)).text();
     }
 
     const sent = {
@@ -429,9 +432,19 @@ describe("what vaultFetch sends", () => {
 });
 
 describe("vaultFetch, with the requirement or without it", () => {
+  it("by its type a fetch is not made without the requirement's member, nor without the options", () => {
+    const refusedByType = [
+      // @ts-expect-error the member is required
+      () => vaultFetch({}),
+      // @ts-expect-error the argument is required
+      () => vaultFetch(),
+    ];
+    expect(refusedByType).toHaveLength(2);
+  });
+
   it.each([
-    ["no option", undefined, "tls12"],
-    ["pqKeyExchange: false", { pqKeyExchange: false }, "classical-tls13"],
+    ["pqKeyExchange: false, a server of TLS 1.2", NOT_REQUIRED, "tls12"],
+    ["pqKeyExchange: false", NOT_REQUIRED, "classical-tls13"],
     ["pqKeyExchange: true", REQUIRED, "hybrid-only"],
   ] as const)(
     "%s: dials the server itself past the proxy that undici's global dispatcher takes",
@@ -465,7 +478,7 @@ describe("vaultFetch, with the requirement or without it", () => {
 
   it("the requests of one fetch share a connection, those of another make their own", async () => {
     const server = await peer("hybrid-only");
-    const [first, second] = [vaultFetch(), vaultFetch()];
+    const [first, second] = [vaultFetch(NOT_REQUIRED), vaultFetch(NOT_REQUIRED)];
 
     for (const request of [first, first, second]) {
       await (await request(at(server.port))).text();

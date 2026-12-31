@@ -25,13 +25,30 @@ export function validateAcmeUrl(url: string, role = "URL"): void {
   }
 }
 
-function refusedUrl(url: string): URL | undefined {
-  let parsed: URL;
+/**
+ * Any URL but the directory's own. Under an `https:` directory plain HTTP, allowed on a loopback
+ * address alone, would name a port of the vault host itself, at which an answer could aim a signed
+ * request.
+ */
+export function validateUrlUnder(directoryUrl: string, url: string, role: string): void {
+  if (parsedUrl(url).protocol !== "https:" && parsedUrl(directoryUrl).protocol === "https:") {
+    throw VaultError.certAcmeFailed(
+      `${role} must use HTTPS (plain HTTP is allowed under a plain HTTP directory only)`,
+    );
+  }
+  validateAcmeUrl(url, role);
+}
+
+function parsedUrl(url: string): URL {
   try {
-    parsed = new URL(url);
+    return new URL(url);
   } catch {
     throw VaultError.certAcmeFailed("URL is not parseable");
   }
+}
+
+function refusedUrl(url: string): URL | undefined {
+  const parsed = parsedUrl(url);
   if (parsed.protocol === "https:") return undefined;
   // The name `localhost` is left out: the client pins no address, so it would
   // dial whatever the system answers for the name.

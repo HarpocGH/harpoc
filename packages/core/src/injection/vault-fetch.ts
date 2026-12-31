@@ -19,9 +19,9 @@ import { vaultConnector } from "./pq-tls.js";
  * sends cut, and it is not refused. Any other body, a `Request` of node's own in place of the URL
  * and an init that is no object reject with `INVALID_INPUT` before a dial.
  */
-export function vaultFetch(options?: { pqKeyExchange?: boolean }): typeof fetch {
+export function vaultFetch(options: { pqKeyExchange: boolean }): typeof fetch {
   const dispatcher = new Agent({
-    connect: vaultConnector({}, { pqKeyExchange: options?.pqKeyExchange ?? false }),
+    connect: vaultConnector({}, { pqKeyExchange: options.pqKeyExchange }),
   });
   const send = async (
     input: string | URL | UndiciRequest,

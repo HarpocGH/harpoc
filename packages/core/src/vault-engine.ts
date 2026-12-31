@@ -194,8 +194,9 @@ import {
   wrapKekWithUnlockKey,
 } from "./crypto/key-hierarchy.js";
 import { decryptText, encryptText, textOf } from "./crypto/plaintext.js";
+import { assertCertificatePemFits } from "./crypto/pem-text.js";
 import { privateKeyFromPem } from "./crypto/private-key.js";
-import { describePublicKey } from "./crypto/public-key.js";
+import { describeKeyOfUnnamedCurve, describePublicKey } from "./crypto/public-key.js";
 import { assertNever } from "./assert-never.js";
 import { generateRandomBytes, generateUUIDv7, wipeBuffer } from "./crypto/random.js";
 import { assertRequestOfKey, requestPublicKey } from "./crypto/request-key.js";
@@ -261,14 +262,18 @@ import type {
 import { hostsForHostKey } from "./injection/ssh-agent/known-hosts.js";
 import { SshReader } from "./injection/ssh-agent/ssh-wire.js";
 import { parseUserauthRequest } from "./injection/ssh-agent/userauth-request.js";
+import type { SshPqKex } from "./injection/ssh-common.js";
 import type { SshPublicKey } from "./injection/ssh-common-keys.js";
 import {
+  hybridKeysAlone,
   parseSshPublicKey,
   parseSshPublicKeys,
   sameSshKey,
   sshKeyFingerprint,
 } from "./injection/ssh-common-keys.js";
+import type { HybridListing } from "./injection/ssh-common-version.js";
 import {
+  readHybridListing,
   refuseClientWithoutKeyType,
   refuseClientWithoutPqKex,
   refuseUnsupportedSshClient,
@@ -472,6 +477,15 @@ export interface ProxyCaCreated {
   replaced: boolean;
   /** The creation of a primary revoked a stored classical CA with it. */
   classicalRevoked: boolean;
+}
+
+/** What a revoke ended beside the secret it was asked for. */
+export interface RevokeSecretResult {
+  /**
+   * The secret was the primary Harpoc CA and took a classical one with it that was not yet
+   * revoked, expired or not; absent otherwise.
+   */
+  classicalRevoked?: true;
 }
 
 /**
@@ -846,9 +860,10 @@ function parseCaCertificate(ca: ProxyCaKind, pem: string, what: string): X509Cer
 }
 
 /**
- * `createProxyCa`'s pre-write checks, before an existing CA is revoked: both certificates parse,
- * are CAs and are unexpired; the root is self-signed and signed the intermediate; the key is the
- * intermediate's. Refusals name no key material.
+ * `createProxyCa`'s pre-write checks, before an existing CA is revoked: the certificate's text is
+ * within the import's cap; both certificates parse, are CAs and are unexpired; the root is
+ * self-signed and signed the intermediate; the key is the intermediate's. Refusals name no key
+ * material.
  */
 function proxyCaCertificatesOf(
   ca: ProxyCaKind,
@@ -859,6 +874,7 @@ function proxyCaCertificatesOf(
   keyAlgorithm: string;
   keyClass: KeyClass;
 } {
+  assertCertificatePemFits(input.certPem);
   const root = parseCaCertificate(ca, input.rootPem, "root");
   if (!root.checkIssued(root) || !root.verify(root.publicKey)) {
     throw VaultError.certInvalid(`${ca.words}'s root is not self-signed`);
@@ -1683,6 +1699,7 @@ interface BootstrapPlan {
   hostKeys: SshPublicKey[];
   sudoers: boolean;
   sshPath: string;
+  pqKex: readonly SshPqKex[];
   detail: Record<string, unknown>;
 }
 
@@ -1765,6 +1782,7 @@ interface JudgedEntry {
   slots: string[];
   digest: string;
   sshPath: string;
+  hybridPins: boolean;
   row: Record<string, unknown>;
 }
 
@@ -1898,6 +1916,8 @@ class RenderCall {
   private open: boolean;
   private sealed: boolean;
   private answer: VaultError | undefined;
+  private pqKex: readonly SshPqKex[] = [];
+  private hybridListing: HybridListing | undefined;
 
   static hold(engine: RenderEngine, judged: JudgedEntry): HeldRender {
     const { entry } = judged;
@@ -2065,12 +2085,28 @@ class RenderCall {
     return value;
   }
 
-  /** Under a requirement of the key's policy or a slot's, the client's own list, before anything is decrypted for it. */
+  /**
+   * The client's own lists, before anything is decrypted for it: its exchanges under a requirement
+   * of the key's policy or a slot's, its key types where every pin of the entry is a hybrid key.
+   */
   async judgeClient(): Promise<void> {
-    if (!this.handed.pq_key_exchange) return;
     const { s, secret, judged, policy } = this.held;
+    if (!this.handed.pq_key_exchange && !judged.hybridPins) return;
     try {
-      await s.sftpRender.refuseClassicalClient(judged.sshPath, policy.env_allowlist);
+      if (this.handed.pq_key_exchange) {
+        this.pqKex = await s.sftpRender.refuseClassicalClient(judged.sshPath, policy.env_allowlist);
+      }
+      if (judged.hybridPins) {
+        const { sshPath } = judged;
+        this.hybridListing = await readHybridListing(sshPath, policy.env_allowlist);
+        await refuseClientWithoutKeyType(
+          sshPath,
+          policy.env_allowlist,
+          null,
+          true,
+          this.hybridListing,
+        );
+      }
     } catch (err) {
       if (!this.held.holdsCallKeys()) throw VaultError.vaultLocked();
       if (err instanceof VaultError) {
@@ -2172,6 +2208,8 @@ class RenderCall {
           timeoutMs:
             typeof request.timeoutMs === "number" ? request.timeoutMs : DEFAULT_SSH_TIMEOUT_MS,
           policy: this.handed,
+          pqKex: this.pqKex,
+          hybridListing: this.hybridListing,
         },
         this.control,
       );
@@ -2281,8 +2319,8 @@ function certificateKeyStatus(
   row: CertificateRow,
 ): Pick<CertificateStatus, "key_algorithm" | "key_class"> {
   const named = certificateOrRequestKey(row);
-  const descriptor = named === undefined ? null : describePublicKey(named);
-  if (descriptor === null) return { key_algorithm: null, key_class: null };
+  const descriptor = named && (describePublicKey(named) ?? describeKeyOfUnnamedCurve(named));
+  if (!descriptor) return { key_algorithm: null, key_class: null };
   return { key_algorithm: keyAlgorithmLabel(descriptor), key_class: keyClassOf(descriptor) };
 }
 
@@ -3391,8 +3429,8 @@ export class VaultEngine {
     }
   }
 
-  async revokeSecret(handle: string, caller?: CallerContext): Promise<void> {
-    await this.revokeWithClassicalCa(handle, caller);
+  async revokeSecret(handle: string, caller?: CallerContext): Promise<RevokeSecretResult> {
+    return (await this.revokeWithClassicalCa(handle, caller)) ? { classicalRevoked: true } : {};
   }
 
   /**
@@ -3429,7 +3467,13 @@ export class VaultEngine {
           } else if (primaryOnly) {
             throw new VaultError(ErrorCode.DUPLICATE_SECRET, PRIMARY_CA.nameHeld);
           }
-          this.auditRevocation(s, secretId, handle, caller);
+          this.auditRevocation(
+            s,
+            secretId,
+            handle,
+            caller,
+            classicalRevoked ? { classical_revoked: true } : undefined,
+          );
           s.store.clearBootstrapMark(secretId);
         },
         secret,
@@ -5759,8 +5803,9 @@ export class VaultEngine {
   /**
    * Judges an ssh bootstrap, before the decrypt and in its order: the block's four tests, the
    * mark, the Windows vault host, `ssh` on `command_allowlist`, the client's version, under
-   * `pq_key_exchange` its key exchanges and, for a hybrid key, its key types: a client that cannot
-   * use the key later must not spend the password on installing it. Each refusal is a failed
+   * `pq_key_exchange` its key exchanges and, for a hybrid key to install or a host pinned by hybrid
+   * keys alone, its key types: a client that cannot use the key later must not spend the password
+   * on installing it, and one that passes over every pin reaches no host. Each refusal is a failed
    * `secret.use` row of the bootstrap's form `B`, the block's four with a `reason`.
    * The plan carries the block's parsed keys: the action's line only selects one of them.
    */
@@ -5815,17 +5860,19 @@ export class VaultEngine {
     if (refusal !== undefined) throw refusal;
 
     let sshPath: string;
+    let pqKex: readonly SshPqKex[] = [];
     try {
       s.sshBootstrap.refuseVaultHost();
       sshPath = resolveAndMatchCommand("ssh", policy.command_allowlist, controlledPathDirs());
       await s.sshBootstrap.refuseOldClient(sshPath, policy.env_allowlist);
       if (policy.pq_key_exchange) {
-        await s.sshBootstrap.refuseClassicalClient(sshPath, policy.env_allowlist);
+        pqKex = await s.sshBootstrap.refuseClassicalClient(sshPath, policy.env_allowlist);
       }
       await s.sshBootstrap.refuseClientWithoutKeyType(
         sshPath,
         policy.env_allowlist,
         installKey.type,
+        hybridKeysAlone(hostKeys),
       );
     } catch (err) {
       if (!this.holdsCallKeys(s)) throw VaultError.vaultLocked();
@@ -5835,7 +5882,7 @@ export class VaultEngine {
       throw err;
     }
     if (!this.holdsCallKeys(s)) throw VaultError.vaultLocked();
-    return { block, installKey, hostKeys, sudoers, sshPath, detail };
+    return { block, installKey, hostKeys, sudoers, sshPath, pqKex, detail };
   }
 
   /**
@@ -5942,6 +5989,7 @@ export class VaultEngine {
             sudoers: plan.sudoers,
             password: Buffer.from(value.buffer, value.byteOffset, value.byteLength),
             policy,
+            pqKex: plan.pqKex,
             budgetMs: SSH_BOOTSTRAP_TIMEOUT_MS,
           },
           abort.signal,
@@ -6028,7 +6076,8 @@ export class VaultEngine {
     }
     const template = parseRenderTemplate(entry.template, "stored");
     if (template === null) throw VaultError.vaultCorrupted("a render template does not parse");
-    if (parseSshPublicKeys(entry.host_keys, SSH_HOST_KEY_TYPES) === null) {
+    const hostKeys = parseSshPublicKeys(entry.host_keys, SSH_HOST_KEY_TYPES);
+    if (hostKeys === null) {
       throw VaultError.vaultCorrupted("a render host key line does not parse");
     }
     if (!isNormalRemotePath(entry.path)) {
@@ -6062,6 +6111,7 @@ export class VaultEngine {
       slots: distinctRenderSlots(template),
       digest: renderEntryDigest(entry),
       sshPath,
+      hybridPins: hybridKeysAlone(hostKeys),
       row,
     };
   }
@@ -6204,15 +6254,16 @@ export class VaultEngine {
    * An sftp render after the handle's own ladder (steps 2 to 7): the entry's
    * judgement; the hold on its host, port and path; every slot judged before anything is
    * decrypted; the client's key exchanges, where the key's or a slot's policy requires the
-   * post-quantum one; the registration; the key's decrypt and each slot's, bound to the judged ids;
-   * each value's shape and the content in one buffer; the one spawn; then `K` and every `S` in
-   * one transaction. From the registration on exactly one of the call, the call's own seal and
-   * `wipeKeys`' seal writes those rows; after a seal every way out answers `VAULT_LOCKED`. From
-   * the key's decrypt on, every way out is passed once: a recorded error leaves from its record,
-   * any other with its code and one fixed text, since a marker in a text the vault wrote would
-   * show where a value is part of it. The key's own decrypt failure alone leaves as it stands: no
-   * value of the call is in use at that point. It is called before the generic decrypt and
-   * never reaches the dispatch's choke point: its rows, its wipes and its error texts are its own.
+   * post-quantum one, and its key types, where every pin is a hybrid key; the registration; the
+   * key's decrypt and each slot's, bound to the judged ids; each value's shape and the content in
+   * one buffer; the one spawn; then `K` and every `S` in one transaction. From the registration
+   * on exactly one of the call, the call's own seal and `wipeKeys`' seal writes those rows; after
+   * a seal every way out answers `VAULT_LOCKED`. From the key's decrypt on, every way out is
+   * passed once: a recorded error leaves from its record, any other with its code and one fixed
+   * text, since a marker in a text the vault wrote would show where a value is part of it. The
+   * key's own decrypt failure alone leaves as it stands: no value of the call is in use at that
+   * point. It is called before the generic decrypt and never reaches the dispatch's choke point:
+   * its rows, its wipes and its error texts are its own.
    */
   private async runSftpRender(
     s: UnlockedState,
@@ -7165,7 +7216,8 @@ export class VaultEngine {
    * aborted flow's provider row is replaced wholesale with the fresh config
    * and the same secretId proceeds — so re-running `oauth connect` after a
    * cancelled/failed flow works. ACTIVE or non-OAuth collisions stay
-   * DUPLICATE_SECRET.
+   * DUPLICATE_SECRET. A revoke that commits behind the collision frees the
+   * name, so the creation runs once more: a new secret, or what it throws.
    *
    * On the fresh path `caller` is attribution only, exactly as on
    * `createSecret`: `create` is not grantable per secret, so token scope
@@ -7234,7 +7286,7 @@ export class VaultEngine {
     s: UnlockedState,
     name: string,
     providerConfig: OAuthProviderConfig,
-    onResolved: (secretId: string) => void,
+    onResolved: (secretId: string | undefined) => void,
     onDenialAudited: () => void,
     project?: string,
     caller?: CallerContext,
@@ -7314,8 +7366,8 @@ export class VaultEngine {
       };
     };
 
-    let created = { secretId: "", flowMark: "", pqKeyExchange: false };
-    try {
+    const create = async (): Promise<OAuthSecretStart> => {
+      let created = { secretId: "", flowMark: "", pqKeyExchange: false };
       const result = await s.secretManager.createSecret(
         { name, type: SecretType.OAUTH_TOKEN, project },
         (response, id) => {
@@ -7323,25 +7375,31 @@ export class VaultEngine {
         },
       );
       return { handle: result.handle, ...created };
+    };
+    try {
+      return await create();
     } catch (createErr) {
       if (!(createErr instanceof VaultError) || createErr.code !== ErrorCode.DUPLICATE_SECRET) {
         throw createErr;
       }
       const handle = formatHandle(name, project);
-      let existing: Awaited<ReturnType<typeof s.secretManager.resolveHandle>>;
+      let existing: Secret | undefined;
       try {
-        existing = await s.secretManager.resolveHandle(handle);
+        [existing] = await s.secretManager.findByHandle(handle);
       } catch {
         throw createErr;
       }
-      if (!holdsPendingFlow(existing)) throw createErr;
+      // A handle finds revoked secrets only where no live one holds the name.
+      if (existing?.status === SecretStatus.REVOKED) return create();
+      if (!existing || !holdsPendingFlow(existing)) throw createErr;
 
       // Only the resume path has a secret that outlives a rollback, so it is
       // the only one that can attribute a denial row to a secret id. Nothing
-      // below yields: the OAuth manager notes its predecessor superseded in
-      // the microtask drain this return settles in and drops it in silence. An
-      // `await` added here would let that flow reach `completeOAuthFlow`
-      // first, which refuses its mark, but as a failed flow with a row.
+      // below yields ahead of a resume's return: the OAuth manager notes its
+      // predecessor superseded in the microtask drain that return settles in
+      // and drops it in silence. An `await` added there would let that flow
+      // reach `completeOAuthFlow` first, which refuses its mark, but as a
+      // failed flow with a row.
       const existingId = existing.id;
       onResolved(existingId);
       try {
@@ -7366,11 +7424,15 @@ export class VaultEngine {
       }
       const restarted = s.store.transaction(() => {
         // Another process can commit a completion or a revoke since the test above.
-        if (!holdsPendingFlow(s.store.getSecret(existingId))) throw createErr;
+        const found = s.store.getSecret(existingId);
+        if (found?.status === SecretStatus.REVOKED) return "revoked";
+        if (!holdsPendingFlow(found)) throw createErr;
         s.store.deleteOAuthToken(existingId);
         return commitOAuthRow(existingId, handle, true);
       });
-      return { handle, ...restarted };
+      if (restarted !== "revoked") return { handle, ...restarted };
+      onResolved(undefined);
+      return create();
     }
   }
 
@@ -8095,6 +8157,9 @@ export class VaultEngine {
       throw VaultError.invalidInput("pqKeyExchange requires acmeIssued (an ACME issuance)");
     }
 
+    if (o.certificatePem !== undefined && o.acmeIssued !== true) {
+      assertCertificatePemFits(o.certificatePem);
+    }
     const { key: keyObj, descriptor } = namedKeyOf(privateKeyPem, givenKeyUnread);
 
     const csrPem = o.csrPem ?? null;
@@ -8310,6 +8375,8 @@ export class VaultEngine {
       if (isCaOfKind(s.store, ca, secretId)) throw VaultError.invalidInput(ca.noUpdate);
     }
 
+    // An attach's text is a caller's; a renewal's and a re-key's is a CA's answer.
+    if (audit.eventType === AuditEventType.CERT_ISSUE) assertCertificatePemFits(certificatePem);
     let cert: X509Certificate;
     try {
       cert = new X509Certificate(certificatePem);

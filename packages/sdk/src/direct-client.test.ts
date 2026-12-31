@@ -224,8 +224,18 @@ describe("DirectClient", () => {
     const engine = createMockEngine();
     const client = new DirectClient(engine as never);
 
-    await client.revokeSecret("secret://key");
+    expect(await client.revokeSecret("secret://key")).toStrictEqual({});
     expect(engine.revokeSecret).toHaveBeenCalledWith("secret://key");
+  });
+
+  it("revokeSecret hands on the engine's answer that the classical CA went with the secret", async () => {
+    const engine = createMockEngine();
+    engine.revokeSecret.mockResolvedValue({ classicalRevoked: true });
+    const client = new DirectClient(engine as never);
+
+    expect(await client.revokeSecret("secret://harpoc-ca")).toStrictEqual({
+      classicalRevoked: true,
+    });
   });
 
   it("useSecret delegates the action to the engine", async () => {

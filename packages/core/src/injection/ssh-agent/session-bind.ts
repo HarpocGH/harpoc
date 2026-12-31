@@ -1,7 +1,11 @@
 import { createPublicKey, verify as cryptoVerify } from "node:crypto";
 import type { KeyObject } from "node:crypto";
+import { vaultText } from "@harpoc/shared";
+import { assertNever } from "../../assert-never.js";
 import { bitsOf } from "../../crypto/pkcs8.js";
 import { COMPOSITE_KEY_TYPE, verifyComposite } from "./composite-key.js";
+import { P384_COMPOSITE_KEY_TYPE, readSshPublicKey } from "./ssh-public-key.js";
+import type { SshCurve } from "./ssh-public-key.js";
 import { COORDINATE_BYTES, SshReader } from "./ssh-wire.js";
 
 /**
@@ -92,11 +96,11 @@ interface EcdsaCurve {
   size: number;
 }
 
-const ECDSA_CURVES = new Map<string, EcdsaCurve>([
-  ["nistp256", { crv: "P-256", hash: "sha256", size: COORDINATE_BYTES.nistp256 }],
-  ["nistp384", { crv: "P-384", hash: "sha384", size: COORDINATE_BYTES.nistp384 }],
-  ["nistp521", { crv: "P-521", hash: "sha512", size: COORDINATE_BYTES.nistp521 }],
-]);
+const ECDSA_CURVES: Record<SshCurve, EcdsaCurve> = {
+  nistp256: { crv: "P-256", hash: "sha256", size: COORDINATE_BYTES.nistp256 },
+  nistp384: { crv: "P-384", hash: "sha384", size: COORDINATE_BYTES.nistp384 },
+  nistp521: { crv: "P-521", hash: "sha512", size: COORDINATE_BYTES.nistp521 },
+};
 
 const RSA_SIGNATURE_HASHES = new Map<string, string>([
   ["rsa-sha2-256", "sha256"],
@@ -107,74 +111,73 @@ const RSA_SIGNATURE_HASHES = new Map<string, string>([
 const MIN_RSA_MODULUS_BITS = 1024;
 
 function hostPublicKey(blob: Buffer): HostPublicKey | null {
-  const r = new SshReader(blob);
-  const type = r.readCString();
+  const hostKey = readSshPublicKey(blob);
+  if (hostKey === null) return null;
 
-  if (type === "ssh-ed25519") {
-    const a = r.readString();
-    if (r.remaining !== 0 || a.length !== 32) return null;
-    const key = jwkPublicKey({ kty: "OKP", crv: "Ed25519", x: a.toString("base64url") });
-    return {
-      verify: (algorithm, body, data) =>
-        algorithm === type && body.length === 64 && cryptoVerify(null, data, key, body),
-    };
+  switch (hostKey.type) {
+    case "ssh-ed25519": {
+      const x = hostKey.publicPart.toString("base64url");
+      const key = jwkPublicKey({ kty: "OKP", crv: "Ed25519", x });
+      return {
+        verify: (algorithm, body, data) =>
+          algorithm === hostKey.type && body.length === 64 && cryptoVerify(null, data, key, body),
+      };
+    }
+
+    case COMPOSITE_KEY_TYPE:
+      return {
+        verify: (algorithm, body, data) =>
+          algorithm === hostKey.type && verifyComposite(hostKey.publicPart, body, data),
+      };
+
+    case P384_COMPOSITE_KEY_TYPE:
+      return null;
+
+    case "ecdsa-sha2-nistp256":
+    case "ecdsa-sha2-nistp384":
+    case "ecdsa-sha2-nistp521": {
+      const curve = ECDSA_CURVES[hostKey.curve];
+      const key = jwkPublicKey({
+        kty: "EC",
+        crv: curve.crv,
+        x: hostKey.point.subarray(1, 1 + curve.size).toString("base64url"),
+        y: hostKey.point.subarray(1 + curve.size).toString("base64url"),
+      });
+      return {
+        verify: (algorithm, body, data) => {
+          if (algorithm !== hostKey.type) return false;
+          const rs = ecdsaP1363(body, curve.size);
+          return (
+            rs !== null && cryptoVerify(curve.hash, data, { key, dsaEncoding: "ieee-p1363" }, rs)
+          );
+        },
+      };
+    }
+
+    case "ssh-rsa": {
+      // Both are held to OpenSSH's bounds, and the size is read here, since with a key's details node
+      // makes a bigint of its exponent at a cost that grows with the square of its length.
+      const { exponent, modulus } = hostKey;
+      const bits = bitsOf(modulus);
+      if (bits < MIN_RSA_MODULUS_BITS) return null;
+      const key = jwkPublicKey({
+        kty: "RSA",
+        e: exponent.toString("base64url"),
+        n: modulus.toString("base64url"),
+      });
+      const size = Math.ceil(bits / 8);
+      return {
+        verify: (algorithm, body, data) => {
+          const hash = RSA_SIGNATURE_HASHES.get(algorithm);
+          if (hash === undefined || body.length > size) return false;
+          return cryptoVerify(hash, data, key, leftPad(body, size));
+        },
+      };
+    }
+
+    default:
+      return assertNever(hostKey, vaultText`host key type`);
   }
-
-  if (type === COMPOSITE_KEY_TYPE) {
-    const publicPart = r.readString();
-    if (r.remaining !== 0) return null;
-    return {
-      verify: (algorithm, body, data) =>
-        algorithm === type && verifyComposite(publicPart, body, data),
-    };
-  }
-
-  if (type.startsWith("ecdsa-sha2-")) {
-    const curveId = r.readCString();
-    const q = r.readString();
-    const curve = ECDSA_CURVES.get(curveId);
-    if (curve === undefined || type !== `ecdsa-sha2-${curveId}` || r.remaining !== 0) return null;
-    if (q.length !== 1 + 2 * curve.size || q[0] !== 0x04) return null;
-    const key = jwkPublicKey({
-      kty: "EC",
-      crv: curve.crv,
-      x: q.subarray(1, 1 + curve.size).toString("base64url"),
-      y: q.subarray(1 + curve.size).toString("base64url"),
-    });
-    return {
-      verify: (algorithm, body, data) => {
-        if (algorithm !== type) return false;
-        const rs = ecdsaP1363(body, curve.size);
-        return (
-          rs !== null && cryptoVerify(curve.hash, data, { key, dsaEncoding: "ieee-p1363" }, rs)
-        );
-      },
-    };
-  }
-
-  if (type === "ssh-rsa") {
-    // Both are held to OpenSSH's bounds, and the size is read here, since with a key's details node
-    // makes a bigint of its exponent at a cost that grows with the square of its length.
-    const e = r.readMpint();
-    const n = r.readMpint();
-    const bits = bitsOf(n);
-    if (r.remaining !== 0 || bits < MIN_RSA_MODULUS_BITS) return null;
-    const key = jwkPublicKey({
-      kty: "RSA",
-      e: e.toString("base64url"),
-      n: n.toString("base64url"),
-    });
-    const size = Math.ceil(bits / 8);
-    return {
-      verify: (algorithm, body, data) => {
-        const hash = RSA_SIGNATURE_HASHES.get(algorithm);
-        if (hash === undefined || body.length > size) return false;
-        return cryptoVerify(hash, data, key, leftPad(body, size));
-      },
-    };
-  }
-
-  return null;
 }
 
 function jwkPublicKey(jwk: Record<string, string>): KeyObject {

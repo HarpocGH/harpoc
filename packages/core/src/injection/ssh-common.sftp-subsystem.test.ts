@@ -22,7 +22,7 @@ function onPlatform<T>(platform: NodeJS.Platform, run: () => T): T {
 
 describe("sshSftpSubsystemArgs", () => {
   it("the argv, letter for letter", () => {
-    expect(sshSftpSubsystemArgs(KNOWN_HOSTS, IDENTITY, 15, false)).toEqual([
+    expect(sshSftpSubsystemArgs(KNOWN_HOSTS, IDENTITY, 15, null)).toEqual([
       "-F",
       "none",
       "-o",
@@ -66,7 +66,7 @@ describe("sshSftpSubsystemArgs", () => {
         { file: `${SHARE}${BS}known_hosts`, globalFile: `${SHARE}${BS}global_known_hosts` },
         identity,
         15,
-        false,
+        null,
       ),
     );
 
@@ -84,9 +84,7 @@ describe("sshSftpSubsystemArgs", () => {
       "-i",
       identity,
     ]);
-    expect(argv.slice(12)).toEqual(
-      sshSftpSubsystemArgs(KNOWN_HOSTS, IDENTITY, 15, false).slice(12),
-    );
+    expect(argv.slice(12)).toEqual(sshSftpSubsystemArgs(KNOWN_HOSTS, IDENTITY, 15, null).slice(12));
   });
 
   it("off win32 its two known-hosts values are written as they are", () => {
@@ -95,7 +93,7 @@ describe("sshSftpSubsystemArgs", () => {
         { file: `/t/a${BS}b/known_hosts`, globalFile: `/t/a${BS}b/global_known_hosts` },
         IDENTITY,
         15,
-        false,
+        null,
       ),
     );
 
@@ -108,13 +106,13 @@ describe("sshSftpSubsystemArgs", () => {
   });
 
   it("it shares its first 18 words with sshHardeningArgs", () => {
-    const hardening = sshHardeningArgs(KNOWN_HOSTS, IDENTITY, 15, false);
+    const hardening = sshHardeningArgs(KNOWN_HOSTS, IDENTITY, 15, null);
     expect(hardening.length).toBe(18);
-    expect(sshSftpSubsystemArgs(KNOWN_HOSTS, IDENTITY, 15, false).slice(0, 18)).toEqual(hardening);
+    expect(sshSftpSubsystemArgs(KNOWN_HOSTS, IDENTITY, 15, null).slice(0, 18)).toEqual(hardening);
   });
 
   it("no word of it is a password, a terminal or a forwarding switch on", () => {
-    const argv = sshSftpSubsystemArgs(KNOWN_HOSTS, IDENTITY, 15, false);
+    const argv = sshSftpSubsystemArgs(KNOWN_HOSTS, IDENTITY, 15, null);
     for (const word of [
       "PasswordAuthentication=yes",
       "RequestTTY=yes",

@@ -456,7 +456,7 @@ describe("a call acts under the state it began with", () => {
       at().sshBootstrap = {
         refuseVaultHost: () => undefined,
         refuseOldClient: oldClient,
-        refuseClassicalClient: () => Promise.resolve(),
+        refuseClassicalClient: () => Promise.resolve([]),
         refuseClientWithoutKeyType: () => Promise.resolve(),
         run: () => Promise.reject(new Error("the bootstrap must not run")),
       };
@@ -1330,7 +1330,7 @@ describe("a call acts under the state it began with", () => {
             at().sshBootstrap = {
               refuseVaultHost: () => undefined,
               refuseOldClient: () => Promise.resolve(),
-              refuseClassicalClient: () => Promise.resolve(),
+              refuseClassicalClient: () => Promise.resolve([]),
               refuseClientWithoutKeyType: () => Promise.resolve(),
               run: async () => {
                 arrived.resolve(undefined);

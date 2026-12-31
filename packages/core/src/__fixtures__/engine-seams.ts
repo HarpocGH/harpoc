@@ -293,7 +293,7 @@ export function installRenderSeam(
   const calls: { plan: RenderPlan; control: RenderControl }[] = [];
   (engine as unknown as { sftpRender: SftpRenderSeam }).sftpRender = {
     refuseOldClient: () => Promise.resolve(),
-    refuseClassicalClient: () => Promise.resolve(),
+    refuseClassicalClient: () => Promise.resolve([]),
     run: async (plan, control) => {
       calls.push({ plan, control });
       const answer = await script?.(plan, control);

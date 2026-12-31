@@ -171,6 +171,7 @@ const CERT_PEM = readFileSync(CERT_PATH, "utf8");
 
 const BASE = "http://127.0.0.1:3000";
 const SECURE_BASE = "https://vault.example:3000";
+const OVER_HTTP = `Error: [PQ_KEY_EXCHANGE_REQUIRED] The connection to the harpoc server at ${BASE} requires a post-quantum key exchange, which a connection over http: cannot give; no request was sent`;
 const NOT_LOADED_WAY_ROUND =
   "The OpenSSH private key is not stored: the vault cannot load it (malformed or truncated, or of a kind the vault does not take), so no SSH use of it would work. --no-decrypt stores it as it is.";
 const TOKEN = "rest-mode.jwt";
@@ -369,6 +370,7 @@ beforeEach(() => {
   mockEngine.getSecretInfo.mockResolvedValue(INFO);
   mockEngine.getSecretValue.mockResolvedValue(new TextEncoder().encode("s3cret"));
   mockEngine.createSecret.mockResolvedValue(CREATED);
+  mockEngine.revokeSecret.mockResolvedValue({});
   mockEngine.useSecret.mockImplementation(async () => ({ type: "http", status: 200, body: "ok" }));
   mockEngine.getInjectionPolicy.mockResolvedValue(STORED_POLICY);
   mockEngine.getMcpServerConfig.mockResolvedValue(MCP_CONFIG);
@@ -413,6 +415,7 @@ beforeEach(() => {
   mockClient.rotateSecret.mockImplementation(async (_handle: string, value: Uint8Array) => {
     sentValues.push(Buffer.from(value).toString("utf8"));
   });
+  mockClient.revokeSecret.mockResolvedValue({});
   mockClient.useSecret.mockImplementation(async () => ({ type: "http", status: 200, body: "ok" }));
   mockClient.getInjectionPolicy.mockResolvedValue(STORED_POLICY);
   mockClient.getMcpServerConfig.mockResolvedValue(MCP_CONFIG);
@@ -968,6 +971,41 @@ describe("the REST mode of every REST-capable command (--url / --token-file)", (
     } finally {
       process.exitCode = exitCode;
     }
+  });
+
+  describe("secret delete, in-process and over REST", () => {
+    const argv = ["secret", "delete", "secret://harpoc-ca", "--confirm"];
+    const DELETED = "OK: Secret deleted (secret://harpoc-ca)";
+    const PATHS = [
+      { path: "in-process", lead: () => [], answers: mockEngine.revokeSecret },
+      { path: "over REST", lead: () => rest, answers: mockClient.revokeSecret },
+    ];
+
+    it.each(PATHS)(
+      "$path: a classical CA that went with the secret is told on one Warning: line ahead of the OK",
+      async ({ lead, answers }) => {
+        answers.mockResolvedValueOnce({ classicalRevoked: true });
+
+        expect(await capture([...lead(), ...argv])).toEqual({
+          stdout: "",
+          stderr: [
+            "Warning: the classical Harpoc CA (secret://harpoc-ca-classical) is revoked too: it was made beside this Harpoc CA. harpoc proxy ca init makes a new Harpoc CA, and harpoc proxy ca init --classical then a classical one beside it.",
+            DELETED,
+          ].join("\n"),
+          written: "",
+        });
+        expect(answers).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.each(PATHS)("$path: without the member the OK stands alone", async ({ lead, answers }) => {
+      expect(await capture([...lead(), ...argv])).toEqual({
+        stdout: "",
+        stderr: DELETED,
+        written: "",
+      });
+      expect(answers).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("secret mcp-server --delete over REST prints the in-process line when no config was set", async () => {
@@ -2471,6 +2509,16 @@ describe("the REST-mode refusals (the root preAction hook), before any prompt, v
       line: "Error: [INVALID_INPUT] --url and --vault-dir exclude each other: --url sends the command to a server, --vault-dir opens a local vault",
     },
     {
+      label: "a --url with a blank in its path and a flag behind it",
+      args: () => ["--url", `${BASE}/ --json`, "--token-file", tokenFile, "secret", "list"],
+      line: "Error: [INVALID_INPUT] --url: white space or a control character in the URL is refused; give the server's base URL",
+    },
+    {
+      label: "a --url with a line feed behind it",
+      args: () => [`--url=${BASE}\n`, "--token-file", tokenFile, "secret", "list"],
+      line: "Error: [INVALID_INPUT] --url: white space or a control character in the URL is refused; give the server's base URL",
+    },
+    {
       label: "a per-command --token under --url",
       args: () => [...rest, "secret", "list", "--token", "jwt-value"],
       line: "Error: [INVALID_INPUT] --token is the bearer under --url; pass it through --token-file",
@@ -2510,7 +2558,12 @@ describe("the REST-mode refusals (the root preAction hook), before any prompt, v
     {
       label: "--pq-key-exchange with an http: --url",
       args: () => [...rest, "--pq-key-exchange", "secret", "set", "k"],
-      line: "Error: [PQ_KEY_EXCHANGE_REQUIRED] A post-quantum key exchange is required, which this context or a connection without TLS cannot give",
+      line: OVER_HTTP,
+    },
+    {
+      label: "--pq-key-exchange with an http: --url that holds a path, by its origin alone",
+      args: () => ["--url", `${BASE}/prefix`, "--pq-key-exchange", "secret", "set", "k"],
+      line: OVER_HTTP,
     },
   ];
 

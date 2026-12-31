@@ -98,6 +98,7 @@ function opts(): DbConnectOptions {
     password: "pw-fixture",
     database: "app",
     tls: {},
+    pqKeyExchange: false,
     timeoutMs: 1500,
     lookup: createPinnedLookup(new Map()),
   };

@@ -26,6 +26,7 @@ import {
 import type { Mock, MockInstance } from "vitest";
 import {
   ErrorCode,
+  HARPOC_VERSION,
   REST_CONNECT_TIMEOUT_MS,
   VaultError,
   injectionPolicyInputSchema,
@@ -82,6 +83,7 @@ const BASE_URL = "https://localhost:3000";
 /** An `http:` base URL's go over `node:http`, which the suite's mock reaches. */
 const PLAIN_BASE_URL = "http://localhost:3000";
 const TOKEN = "test-jwt-token";
+const USER_AGENT = `harpoc-sdk/${HARPOC_VERSION}`;
 const LF_TOKEN = "lf-bearer-first-half\nlf-bearer-second-half";
 const EDGE_LF_TOKEN = "abc\n";
 const INNER_LF_TOKEN = "a\nb";
@@ -335,6 +337,7 @@ const MEMBERS: MemberRow[] = [
   ),
   member("revokeSecret", [HANDLE], "DELETE", `/api/v1/secrets/${ENCODED}?confirm=true`, {
     data: { revoked: true },
+    returns: {},
   }),
   member("useSecret", [HANDLE, HTTP_ACTION], "POST", `/api/v1/secrets/${ENCODED}/use`, {
     body: { action: HTTP_ACTION },
@@ -969,6 +972,24 @@ describe("RestClient", () => {
       const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toContain("/api/v1/secrets/k?confirm=true");
       expect(call[1].method).toBe("DELETE");
+    });
+
+    it("hands classical_revoked on as classicalRevoked", async () => {
+      mockHttpsAnswer({ revoked: true, classical_revoked: true });
+
+      expect(await client.revokeSecret("secret://harpoc-ca")).toStrictEqual({
+        classicalRevoked: true,
+      });
+    });
+
+    it.each([
+      { what: "an answer without data", data: undefined },
+      { what: "classical_revoked false", data: { revoked: true, classical_revoked: false } },
+      { what: "a word for true", data: { revoked: true, classical_revoked: "true" } },
+    ])("answers no member to $what", async ({ data }) => {
+      mockHttpsAnswer(data);
+
+      expect(await client.revokeSecret("secret://harpoc-ca")).toStrictEqual({});
     });
   });
 
@@ -1605,7 +1626,10 @@ describe("RestClient", () => {
       const call = httpsSpy.mock.calls[0] as [string, StoodInRequest];
       expect(call[0]).toBe(`${BASE_URL}/api/v1/vault/lock`);
       expect(call[1].method).toBe("POST");
-      expect(call[1].headers).toEqual({ authorization: `Bearer ${TOKEN}` });
+      expect(call[1].headers).toEqual({
+        authorization: `Bearer ${TOKEN}`,
+        "user-agent": USER_AGENT,
+      });
       expect(call[1].body).toBeUndefined();
     });
   });
@@ -1969,6 +1993,7 @@ describe("RestClient", () => {
             host: new URL(server.base).host,
             connection: "close",
             authorization: `Bearer ${TOKEN}`,
+            "user-agent": USER_AGENT,
             ...(body === undefined
               ? verb === "POST" || verb === "PUT"
                 ? { "content-length": "0" }
@@ -1998,9 +2023,10 @@ describe("RestClient", () => {
         expect(init.method).toBe(verb);
         expect(init.headers).toEqual(
           body === undefined
-            ? { authorization: `Bearer ${TOKEN}` }
+            ? { authorization: `Bearer ${TOKEN}`, "user-agent": USER_AGENT }
             : {
                 authorization: `Bearer ${TOKEN}`,
+                "user-agent": USER_AGENT,
                 "content-type": "application/json",
                 "content-length": Buffer.byteLength(init.body as string),
               },

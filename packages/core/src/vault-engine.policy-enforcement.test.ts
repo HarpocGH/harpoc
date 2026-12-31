@@ -170,7 +170,7 @@ describe("grant matching", () => {
     await expect(
       engine.rotateSecret("secret://admin-all", new Uint8Array([2]), root),
     ).resolves.toBeUndefined();
-    await expect(engine.revokeSecret("secret://admin-all", root)).resolves.toBeUndefined();
+    await expect(engine.revokeSecret("secret://admin-all", root)).resolves.toEqual({});
   });
 
   it("principal type is load-bearing — a tool grant does not match an agent of the same id", async () => {

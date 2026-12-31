@@ -1,6 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
 import type { Readable } from "node:stream";
-import { VaultError } from "@harpoc/shared";
+import { MAX_PEM_TEXT_BYTES, VaultError } from "@harpoc/shared";
 import {
   analyzeKeyMaterial,
   assertOpensshKeyLoads,
@@ -13,6 +13,7 @@ export const MAX_SECRET_FILE_BYTES = 1024 * 1024; // 1 MiB
 
 const OPENSSH_KEY_NOT_LOADED =
   "The OpenSSH private key is not stored: the vault cannot load it (malformed or truncated, or of a kind the vault does not take), so no SSH use of it would work.";
+const OPENSSH_KEY_OVER_CAP = `The OpenSSH private key is not stored: its text is over ${MAX_PEM_TEXT_BYTES} bytes (white space and other blocks counted), the most the vault loads, so no SSH use of it would work.`;
 const STORE_AS_IT_IS = " --no-decrypt stores it as it is.";
 const GIVE_THE_FILE = " The prompt reads one line: give the key's file with --from-file.";
 
@@ -29,7 +30,8 @@ export interface ResolveSecretValueOptions {
   /**
    * The command has `--from-file` and `--no-decrypt`, so the refusal of an OpenSSH key that does
    * not load names the one that helps: `--no-decrypt` for a file, `--from-file` at the prompt,
-   * where `--no-decrypt` would store the one line the prompt read.
+   * where `--no-decrypt` would store the one line the prompt read. Neither helps a text over the
+   * loader's cap, whose refusal names none.
    */
   hasImportFlags?: boolean;
   /** Prompt shown when reading the value from stdin (default "Secret value: "). */
@@ -123,6 +125,10 @@ export async function resolveSecretValue(options: ResolveSecretValueOptions): Pr
       assertOpensshKeyLoads(text);
     } catch {
       wipeBuffer(value);
+      // The cap is the loader's first check, so a text over it was refused for its length alone.
+      if (Buffer.byteLength(text, "utf8") > MAX_PEM_TEXT_BYTES) {
+        throw VaultError.invalidInput(OPENSSH_KEY_OVER_CAP);
+      }
       const remedy = options.fromFile ? STORE_AS_IT_IS : GIVE_THE_FILE;
       throw VaultError.invalidInput(
         options.hasImportFlags ? `${OPENSSH_KEY_NOT_LOADED}${remedy}` : OPENSSH_KEY_NOT_LOADED,

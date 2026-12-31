@@ -14,6 +14,8 @@ import { controlledPathDirs, matchesHostAllowlist, resolveAndMatchCommand } from
 import { isPortNumber } from "./host-port.js";
 import { spawnCaptured } from "./spawn-captured.js";
 import { EphemeralSshAgent } from "./ssh-agent/index.js";
+import { pinnedByHybridAlone } from "./ssh-agent/known-hosts.js";
+import type { SshPqKex } from "./ssh-common.js";
 import {
   assertNativeWin32SshClient,
   buildSshEnv,
@@ -35,8 +37,9 @@ import { refuseClientWithoutKeyType, refuseClientWithoutPqKex } from "./ssh-comm
  *  - Host target allowlist — fail-safe deny (an empty allowlist blocks SSH).
  *  - Strict host-key verification against the pinned known_hosts (no TOFU).
  *  - Command allowlist: the ssh binary is pinned to a resolved absolute path.
- *  - Under `pq_key_exchange` the post-quantum key exchange alone, asked of a client that lists it.
- *  - A hybrid key is used only by a client that lists its type.
+ *  - Under `pq_key_exchange` the counted key exchanges alone, those the client itself lists.
+ *  - A hybrid key only by a client that lists the type, and a host pinned by hybrid keys alone by none
+ *    whose list lacks it.
  *  - The private key is confined to the ephemeral agent; only signatures leave it.
  *  - Output capture, sanitization and a timeout, as in the process context.
  */
@@ -83,6 +86,7 @@ export class SshInjector {
 
     // Resolve + allowlist the ssh binary (fail-safe deny, absolute-path pinned).
     let sshPath: string;
+    let pqKex: readonly SshPqKex[] | null;
     try {
       sshPath = resolveAndMatchCommand(
         "ssh",
@@ -91,7 +95,7 @@ export class SshInjector {
         vaultText`ssh`,
       );
       assertNativeWin32SshClient(sshPath, [keyPem]);
-      if (pqKeyExchange) await refuseClientWithoutPqKex(sshPath, policy.env_allowlist);
+      pqKex = pqKeyExchange ? await refuseClientWithoutPqKex(sshPath, policy.env_allowlist) : null;
     } catch (err) {
       if (err instanceof VaultError)
         this.audit(action, secretId, { error: err.code }, false, attribution);
@@ -121,7 +125,12 @@ export class SshInjector {
     let identity: import("./ssh-common.js").TempSshFile | null = null;
     try {
       try {
-        await refuseClientWithoutKeyType(sshPath, policy.env_allowlist, agent.keyType);
+        await refuseClientWithoutKeyType(
+          sshPath,
+          policy.env_allowlist,
+          agent.keyType,
+          pinnedByHybridAlone(knownHosts, action.host, action.port),
+        );
         identity = writeIdentityFile(agent.publicKeyOpenssh);
       } catch (err) {
         if (err instanceof VaultError)
@@ -129,12 +138,7 @@ export class SshInjector {
         throw err;
       }
       const args = [
-        ...sshHardeningArgs(
-          kh,
-          identity.file,
-          Math.max(1, Math.ceil(timeoutMs / 1000)),
-          pqKeyExchange,
-        ),
+        ...sshHardeningArgs(kh, identity.file, Math.max(1, Math.ceil(timeoutMs / 1000)), pqKex),
         ...(isPortNumber(action.port) ? ["-p", String(action.port)] : []),
         "-l",
         action.user,

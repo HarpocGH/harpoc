@@ -53,7 +53,7 @@ function mockEngine(overrides: Record<string, unknown> = {}): VaultEngine {
       .fn()
       .mockResolvedValue({ handle: "secret://x", status: "pending", message: "" }),
     rotateSecret: vi.fn().mockResolvedValue(undefined),
-    revokeSecret: vi.fn().mockResolvedValue(undefined),
+    revokeSecret: vi.fn().mockResolvedValue({}),
     resolveSecretId: vi
       .fn()
       .mockImplementation(async (handle: string) =>

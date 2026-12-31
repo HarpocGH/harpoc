@@ -29,6 +29,7 @@ import {
   USE_SECRET_TOOL,
   oauthConnectCommand,
   pendingHint,
+  revokedMessage,
 } from "./tools/definitions.js";
 
 const EXPIRING_SOON_DAYS = 7;
@@ -189,12 +190,8 @@ export function createBridgeServer(options: CreateBridgeServerOptions): McpServe
 
   server.registerTool(REVOKE_SECRET_TOOL.name, REVOKE_SECRET_TOOL.config, async (args) => {
     parseHandle(args.handle);
-    await forward((client) => client.revokeSecret(args.handle));
-    return text({
-      handle: args.handle,
-      status: "revoked",
-      message: "Secret has been permanently revoked",
-    });
+    const revoked = await forward((client) => client.revokeSecret(args.handle));
+    return text({ handle: args.handle, status: "revoked", message: revokedMessage(revoked) });
   });
 
   server.registerTool(

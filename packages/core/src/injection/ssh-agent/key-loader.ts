@@ -2,13 +2,13 @@ import {
   createECDH,
   createPrivateKey,
   createPublicKey,
-  ECDH,
   sign as cryptoSign,
   verify as cryptoVerify,
 } from "node:crypto";
 import type { KeyObject } from "node:crypto";
-import { VaultError, num, token, vaultText } from "@harpoc/shared";
+import { MAX_PEM_TEXT_BYTES, VaultError, num, token, vaultText } from "@harpoc/shared";
 import { MAX_KEY_BYTES, takePemKey } from "../../crypto/pem-key.js";
+import { isOverPemTextCap } from "../../crypto/pem-text.js";
 import {
   bitsOf,
   pkcs8EcScalar,
@@ -19,7 +19,7 @@ import {
 } from "../../crypto/pkcs8.js";
 import type { PrivateKeyForm, RsaPublicPart } from "../../crypto/pkcs8.js";
 import { ownBytes, withOwnBytes } from "../../crypto/plaintext.js";
-import { spkiDerOf } from "../../crypto/public-key.js";
+import { spkiDerOf, uncompressed } from "../../crypto/public-key.js";
 import { wipeBuffer } from "../../crypto/random.js";
 import {
   COMPOSITE_KEY_TYPE,
@@ -161,9 +161,15 @@ export interface LoadedKey {
  * bytes of the loader's own, zeroed once the key is built, never as a string,
  * which its import copies into its shared pool. No third-party crypto, and no
  * secret material in any thrown message. In either form a key is refused whose
- * public part is another key's, and one outside OpenSSH's own bounds.
+ * public part is another key's, and one outside OpenSSH's own bounds. A text over
+ * the cap is refused before anything reads it, a trim among that.
  */
 export function loadPrivateKey(pem: string): LoadedKey {
+  if (isOverPemTextCap(pem)) {
+    throw VaultError.sshAgentFailed(
+      vaultText`private key text is over ${num(MAX_PEM_TEXT_BYTES)} bytes`,
+    );
+  }
   const trimmed = pem.trim();
   return trimmed.includes("BEGIN OPENSSH PRIVATE KEY") ? loadOpenssh(trimmed) : loadPem(trimmed);
 }
@@ -288,10 +294,6 @@ function isPublicPartOf(key: KeyObject, part: Buffer): boolean {
   return uncompressed(own, nodeCurve).equals(uncompressed(part, nodeCurve));
 }
 
-function uncompressed(point: Buffer, curve: string): Buffer {
-  return ECDH.convertKey(point, curve, undefined, undefined, "uncompressed") as Buffer;
-}
-
 function unsupportedKeyType(name: unknown): VaultError {
   return VaultError.sshAgentFailed(
     typeof name === "string" && KNOWN_UNSUPPORTED_KEY_TYPES.has(name)
@@ -349,7 +351,7 @@ function loadOpenssh(pem: string): LoadedKey {
 
       if (cipher !== "none") {
         throw VaultError.sshAgentFailed(
-          vaultText`encrypted private keys are not supported; convert with \`ssh-keygen -p -f <keyfile> -m PKCS8\` (RSA/ECDSA, passphrase kept) or strip the passphrase with \`ssh-keygen -p -f <keyfile> -N ''\` (ed25519, ssh-mldsa44-ed25519), then re-import via \`harpoc secret set --from-file\` — the vault stores the key under its own encryption`,
+          vaultText`encrypted private keys are not supported; on a copy of the key file, convert with \`ssh-keygen -p -m PKCS8 -f <copy>\` (RSA, ECDSA, and Ed25519 with OpenSSH 10.3 or later; give the passphrase again as the new one) or, where an Ed25519 key stays in OpenSSH's format and for ssh-mldsa44-ed25519, strip the passphrase with \`ssh-keygen -p -f <copy>\` and an empty new one at its prompt, which leaves the key in clear in the copy, then re-import the copy via \`harpoc secret set --from-file\` and delete it — the vault stores the key under its own encryption`,
         );
       }
       if (nkeys !== 1) {
@@ -467,7 +469,12 @@ function readContainerEnd(r: SshReader): void {
  * The private JWK of the RSA or EC key `r` reads, refused where `publicBlob` or the private
  * section's public copy is not the public part its private part gives; each private part it copies
  * out of the container goes into `copies`. An RSA key's `e` is held as well as its `n`: a node
- * that takes a foreign `e` builds a key whose signatures do not verify under the key it offers.
+ * that takes a foreign `e` builds a key whose signatures do not verify under the key it offers. Its
+ * `d` is held to its modulus's length here, since not every node's import of a JWK does so.
+ *
+ * Its coefficient is worked out of its primes, as the two remainders are, and the container's own is
+ * not looked at: by a wrong one OpenSSL signs anew with `d`, for five times as long, and by one longer
+ * than its prime it can fail to sign at all.
  */
 function privateJwkFromOpenssh(
   keyType: string,
@@ -479,7 +486,7 @@ function privateJwkFromOpenssh(
     const n = r.readMpint();
     const e = r.readMpint();
     const d = r.readMpint();
-    const iqmp = r.readMpint();
+    r.readMpint();
     const p = r.readMpint();
     const q = r.readMpint();
     readContainerEnd(r);
@@ -492,6 +499,7 @@ function privateJwkFromOpenssh(
     copies.push(dq);
     const ed = toBig(e) * dBig;
     if (
+      bitsOf(d) > bitsOf(n) ||
       pBig * qBig !== toBig(n) ||
       (ed - 1n) % (pBig - 1n) !== 0n ||
       (ed - 1n) % (qBig - 1n) !== 0n ||
@@ -499,6 +507,10 @@ function privateJwkFromOpenssh(
     ) {
       throw VaultError.sshAgentFailed(vaultText`malformed OpenSSH private key`);
     }
+    assertRsaSize(bitsOf(n));
+    assertOpensslVerifies({ n, e });
+    const iqmp = bigToBuf(inverse(qBig, pBig));
+    copies.push(iqmp);
     return {
       kty: "RSA",
       n: b64url(n),
@@ -693,6 +705,18 @@ function padScalar(scalar: Buffer, len: number, copies: Buffer[]): Buffer {
 
 function toBig(buf: Buffer): bigint {
   return buf.length ? BigInt(`0x${buf.toString("hex")}`) : 0n;
+}
+
+/** The number below `modulus` by which `value` is 1 modulo it; where the two share a factor there is none, and it is another below it. */
+function inverse(value: bigint, modulus: bigint): bigint {
+  let [rest, next] = [modulus, value % modulus];
+  let [factor, nextFactor] = [0n, 1n];
+  while (next !== 0n) {
+    const quotient = rest / next;
+    [rest, next] = [next, rest - quotient * next];
+    [factor, nextFactor] = [nextFactor, factor - quotient * nextFactor];
+  }
+  return factor < 0n ? factor + modulus : factor;
 }
 
 function bigToBuf(x: bigint): Buffer {

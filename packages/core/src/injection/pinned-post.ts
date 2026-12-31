@@ -23,7 +23,7 @@ export async function pinnedPost(
   validated: ValidatedUrl,
   request: { headers: Record<string, string>; body: string },
   timeoutMs: number,
-  tls: { pqKeyExchange: boolean; witness?: TlsWitness } = { pqKeyExchange: false },
+  tls: { pqKeyExchange: boolean; witness?: TlsWitness },
 ): Promise<PinnedAnswer> {
   const pins = new Map<string, string[]>();
   if (validated.resolvedAddresses) {

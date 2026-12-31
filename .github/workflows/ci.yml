@@ -62,7 +62,7 @@ jobs:
         include:
           - { os: ubuntu-latest, node-version: 24, userns: sysctl, openssh: pq }
           - { os: ubuntu-latest, node-version: 26, userns: apparmor }
-          - { os: ubuntu-latest, node-version: 24.19.0, userns: apparmor, floor: true }
+          - { os: ubuntu-latest, node-version: 24.21.0, userns: apparmor, floor: true }
           - { os: ubuntu-latest, node-version: 26.15.1, userns: sysctl, floor: true }
     steps:
       - uses: actions/checkout@v7
@@ -289,8 +289,9 @@ jobs:
           HARPOC_RUN_README_UNLOCK_KEY_BLOCK: "1"
         run: dbus-run-session -- sh -c 'echo harpoc-ci | gnome-keyring-daemon --unlock; keyctl link @u @s || true; pnpm test'
       - run: pnpm format:check
-  # Two nodes outside engines.node: undici does not load on the first and does on the second, and the
-  # refusal must not depend on that.
+  # Three nodes outside engines.node: undici does not load on the first and does on the others, and the
+  # refusal must not depend on that. The libraries refuse no node, so core's guards of an EC key still
+  # have to hold on 24.19.0.
   below-floor:
     needs: scope
     if: needs.scope.outputs.suites != 'skip'
@@ -299,7 +300,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: [22.14.0, 24.18.0]
+        node-version: [22.14.0, 24.19.0, 24.20.0]
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -309,6 +310,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - name: Run the rows of the two EC key guards on the node that ends its process where one is missing
+        if: matrix.node-version == '24.19.0'
+        run: pnpm --filter @harpoc/core test src/crypto/pkcs8.test.ts src/crypto/private-key.test.ts src/crypto/public-key.test.ts src/crypto/request-key.test.ts src/injection/ssh-agent/key-descriptor.test.ts src/injection/ssh-agent/key-import.test.ts src/injection/ssh-agent/key-loader.test.ts
       - name: Compare the exit code and both streams of the two binaries with the refusal
         run: |
           node --input-type=module -e '
@@ -330,7 +334,7 @@ jobs:
             console.log(`${pkg} ${args.join(" ")}\n${JSON.stringify(result, null, 2)}`);
             return result;
           };
-          const need = "Error: Harpoc needs Node.js 24.19 or later on the 24 line, or 26.15.1 or later, with OpenSSL 3.5 or later; this is";
+          const need = "Error: Harpoc needs Node.js 24.21 or later on the 24 line, or 26.15.1 or later, with OpenSSL 3.5 or later; this is";
           const refused = {
             code: 1,
             stdout: "",

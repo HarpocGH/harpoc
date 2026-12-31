@@ -8,6 +8,7 @@ import { Agent, EnvHttpProxyAgent, getGlobalDispatcher, setGlobalDispatcher } fr
 import type { MockInstance } from "vitest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { withProcessEnv } from "./__fixtures__/git-suite.js";
+import { NOT_REQUIRED } from "./__fixtures__/key-exchange.js";
 import { answerObject, answerSeconds, pinnedPost } from "./pinned-post.js";
 import type { ValidatedUrl } from "../index.js";
 
@@ -124,7 +125,12 @@ beforeEach(() => {
 
 describe("pinnedPost: the pin", () => {
   it("a name that resolves nowhere reaches the server at its pinned address: POST, the headers and the body as handed, the Host header kept", async () => {
-    const answered = await pinnedPost(pinnedTo("token.pinned.test"), FORM, DEADLINE_MS);
+    const answered = await pinnedPost(
+      pinnedTo("token.pinned.test"),
+      FORM,
+      DEADLINE_MS,
+      NOT_REQUIRED,
+    );
 
     expect(answered).toStrictEqual({ status: 200, text: OBJECT_TEXT });
     expect(seen).toHaveLength(1);
@@ -147,14 +153,14 @@ describe("pinnedPost: the pin", () => {
       resolvedAddresses: ["127.0.0.1"],
     };
 
-    const answered = await pinnedPost(validated, FORM, DEADLINE_MS);
+    const answered = await pinnedPost(validated, FORM, DEADLINE_MS, NOT_REQUIRED);
 
     expect(answered).toStrictEqual({ status: 200, text: OBJECT_TEXT });
     expect(seen.map((request) => request.headers.host)).toEqual([`token.pinned.test.:${port}`]);
   });
 
   it("a loopback literal without addresses reaches the server", async () => {
-    const answered = await pinnedPost(loopbackLiteral("/"), FORM, DEADLINE_MS);
+    const answered = await pinnedPost(loopbackLiteral("/"), FORM, DEADLINE_MS, NOT_REQUIRED);
 
     expect(answered).toStrictEqual({ status: 200, text: OBJECT_TEXT });
     expect(seen.map((request) => request.headers.host)).toEqual([`127.0.0.1:${port}`]);
@@ -167,6 +173,7 @@ describe("pinnedPost: the pin", () => {
         { url: new URL(`http://localhost:${port}/`), resolvedAddresses: [] },
         FORM,
         DEADLINE_MS,
+        NOT_REQUIRED,
       );
     } catch (err) {
       thrown = err;
@@ -177,7 +184,7 @@ describe("pinnedPost: the pin", () => {
   });
 
   it("the request's user-agent is undici's own: undici", async () => {
-    await pinnedPost(loopbackLiteral("/"), FORM, DEADLINE_MS);
+    await pinnedPost(loopbackLiteral("/"), FORM, DEADLINE_MS, NOT_REQUIRED);
 
     expect(seen[0]?.headers["user-agent"]).toBe("undici");
   });
@@ -206,7 +213,7 @@ describe("pinnedPost: the pin", () => {
           const envAgent = new EnvHttpProxyAgent();
           setGlobalDispatcher(envAgent);
           try {
-            return await pinnedPost(pinnedTo("token.pinned.test"), FORM, DEADLINE_MS);
+            return await pinnedPost(pinnedTo("token.pinned.test"), FORM, DEADLINE_MS, NOT_REQUIRED);
           } finally {
             setGlobalDispatcher(previous);
             await envAgent.close();
@@ -229,7 +236,12 @@ describe("pinnedPost: the pin", () => {
 describe("pinnedPost: the answer", () => {
   it("a 302 whose body never ends answers its status without a text, well inside the deadline, and is not followed", async () => {
     const started = performance.now();
-    const answered = await pinnedPost(loopbackLiteral("/redirect"), FORM, DEADLINE_MS);
+    const answered = await pinnedPost(
+      loopbackLiteral("/redirect"),
+      FORM,
+      DEADLINE_MS,
+      NOT_REQUIRED,
+    );
     const elapsed = performance.now() - started;
 
     expect(answered).toStrictEqual({ status: 302, text: undefined });
@@ -238,7 +250,7 @@ describe("pinnedPost: the answer", () => {
   });
 
   it("a 200 answers its text", async () => {
-    const answered = await pinnedPost(loopbackLiteral("/"), FORM, DEADLINE_MS);
+    const answered = await pinnedPost(loopbackLiteral("/"), FORM, DEADLINE_MS, NOT_REQUIRED);
 
     expect(answered).toStrictEqual({ status: 200, text: OBJECT_TEXT });
   });
@@ -251,7 +263,7 @@ describe("pinnedPost: the answer", () => {
     async ({ path, length }) => {
       vi.mocked(readBodyCapped).mockClear();
 
-      const answered = await pinnedPost(loopbackLiteral(path), FORM, DEADLINE_MS);
+      const answered = await pinnedPost(loopbackLiteral(path), FORM, DEADLINE_MS, NOT_REQUIRED);
 
       expect(answered).toStrictEqual({ status: 200, text: OBJECT_TEXT });
       const reads = vi.mocked(readBodyCapped).mock.results;
@@ -267,7 +279,7 @@ describe("pinnedPost: the answer", () => {
   it("the answer's body is read under zeroChunks, so each chunk undici handed is zeroed once copied", async () => {
     vi.mocked(readBodyCapped).mockClear();
 
-    const answered = await pinnedPost(loopbackLiteral("/"), FORM, DEADLINE_MS);
+    const answered = await pinnedPost(loopbackLiteral("/"), FORM, DEADLINE_MS, NOT_REQUIRED);
 
     expect(answered).toStrictEqual({ status: 200, text: OBJECT_TEXT });
     expect(vi.mocked(readBodyCapped).mock.calls.map((args) => args[2])).toEqual([
@@ -276,35 +288,40 @@ describe("pinnedPost: the answer", () => {
   });
 
   it("a body that begins with a byte order mark answers the text without it, which answerObject reads as the object", async () => {
-    const answered = await pinnedPost(loopbackLiteral("/bom"), FORM, DEADLINE_MS);
+    const answered = await pinnedPost(loopbackLiteral("/bom"), FORM, DEADLINE_MS, NOT_REQUIRED);
 
     expect(answered).toStrictEqual({ status: 200, text: OBJECT_TEXT });
     expect(answerObject(answered.text)).toStrictEqual({ token_type: "bearer", expires_in: 3600 });
   });
 
   it("a body with white space around the object answers it as sent, which answerObject reads as the object", async () => {
-    const answered = await pinnedPost(loopbackLiteral("/spaced"), FORM, DEADLINE_MS);
+    const answered = await pinnedPost(loopbackLiteral("/spaced"), FORM, DEADLINE_MS, NOT_REQUIRED);
 
     expect(answered).toStrictEqual({ status: 200, text: SPACED_TEXT });
     expect(answerObject(answered.text)).toStrictEqual({ token_type: "bearer", expires_in: 3600 });
   });
 
   it("an empty body answers an empty text, which answerObject reads as no object", async () => {
-    const answered = await pinnedPost(loopbackLiteral("/empty"), FORM, DEADLINE_MS);
+    const answered = await pinnedPost(loopbackLiteral("/empty"), FORM, DEADLINE_MS, NOT_REQUIRED);
 
     expect(answered).toStrictEqual({ status: 200, text: "" });
     expect(answerObject(answered.text)).toBeUndefined();
   });
 
   it("a body of MAX_HTTP_RESPONSE_BYTES answers its text", async () => {
-    const answered = await pinnedPost(loopbackLiteral("/at-cap"), FORM, DEADLINE_MS);
+    const answered = await pinnedPost(loopbackLiteral("/at-cap"), FORM, DEADLINE_MS, NOT_REQUIRED);
 
     expect(answered.status).toBe(200);
     expect(answered.text?.length).toBe(MAX_HTTP_RESPONSE_BYTES);
   });
 
   it("a body one byte over MAX_HTTP_RESPONSE_BYTES answers no text, the status kept", async () => {
-    const answered = await pinnedPost(loopbackLiteral("/over-cap"), FORM, DEADLINE_MS);
+    const answered = await pinnedPost(
+      loopbackLiteral("/over-cap"),
+      FORM,
+      DEADLINE_MS,
+      NOT_REQUIRED,
+    );
 
     expect(answered.status).toBe(200);
     expect("text" in answered).toBe(true);
@@ -312,14 +329,19 @@ describe("pinnedPost: the answer", () => {
   });
 
   it("a socket closed inside the body answers no text, the status kept", async () => {
-    const answered = await pinnedPost(loopbackLiteral("/cut"), FORM, DEADLINE_MS);
+    const answered = await pinnedPost(loopbackLiteral("/cut"), FORM, DEADLINE_MS, NOT_REQUIRED);
 
     expect(answered).toStrictEqual({ status: 200, text: undefined });
   });
 
   it("a 200 whose body stalls answers no text at timeoutMs, the status kept", async () => {
     const started = performance.now();
-    const answered = await pinnedPost(loopbackLiteral("/stall"), FORM, SILENT_DEADLINE_MS);
+    const answered = await pinnedPost(
+      loopbackLiteral("/stall"),
+      FORM,
+      SILENT_DEADLINE_MS,
+      NOT_REQUIRED,
+    );
     const elapsed = performance.now() - started;
 
     expect(answered).toStrictEqual({ status: 200, text: undefined });
@@ -332,7 +354,7 @@ describe("pinnedPost: the failures", () => {
   it("a refused port rejects with the failure whose cause names ECONNREFUSED", async () => {
     let thrown: unknown;
     try {
-      await pinnedPost(loopbackLiteral("/", refusedPort), FORM, DEADLINE_MS);
+      await pinnedPost(loopbackLiteral("/", refusedPort), FORM, DEADLINE_MS, NOT_REQUIRED);
     } catch (err) {
       thrown = err;
     }
@@ -346,7 +368,7 @@ describe("pinnedPost: the failures", () => {
     let thrown: unknown;
     const started = performance.now();
     try {
-      await pinnedPost(loopbackLiteral("/silent"), FORM, SILENT_DEADLINE_MS);
+      await pinnedPost(loopbackLiteral("/silent"), FORM, SILENT_DEADLINE_MS, NOT_REQUIRED);
     } catch (err) {
       thrown = err;
     }
@@ -382,14 +404,19 @@ describe("pinnedPost: the dispatcher", () => {
   }
 
   it("is destroyed after a success", async () => {
-    const answered = await pinnedPost(loopbackLiteral("/"), FORM, DEADLINE_MS);
+    const answered = await pinnedPost(loopbackLiteral("/"), FORM, DEADLINE_MS, NOT_REQUIRED);
 
     expect(answered.status).toBe(200);
     expectOneDestroyedAgent();
   });
 
   it("is destroyed after a 302", async () => {
-    const answered = await pinnedPost(loopbackLiteral("/redirect"), FORM, DEADLINE_MS);
+    const answered = await pinnedPost(
+      loopbackLiteral("/redirect"),
+      FORM,
+      DEADLINE_MS,
+      NOT_REQUIRED,
+    );
 
     expect(answered.status).toBe(302);
     expectOneDestroyedAgent();
@@ -398,7 +425,7 @@ describe("pinnedPost: the dispatcher", () => {
   it("is destroyed after a rejection", async () => {
     let thrown: unknown;
     try {
-      await pinnedPost(loopbackLiteral("/", refusedPort), FORM, DEADLINE_MS);
+      await pinnedPost(loopbackLiteral("/", refusedPort), FORM, DEADLINE_MS, NOT_REQUIRED);
     } catch (err) {
       thrown = err;
     }

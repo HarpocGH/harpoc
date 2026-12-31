@@ -29,11 +29,13 @@ import type { NetworkIsolationMechanism } from "./network-isolation.js";
 import type { SpawnCapturedResult } from "./spawn-captured.js";
 import { spawnCaptured } from "./spawn-captured.js";
 import { EphemeralSshAgent } from "./ssh-agent/index.js";
+import { pinnedByHybridAlone } from "./ssh-agent/known-hosts.js";
 import {
   assertNativeWin32SshClient,
   buildSshEnv,
   isHostKeyFailure,
   kexRefusalOf,
+  SSH_PQ_KEX,
   sshHardeningArgs,
   sshTargetRefusal,
   startsWithDash,
@@ -41,7 +43,7 @@ import {
   writeKnownHosts,
   writeTempSshFile,
 } from "./ssh-common.js";
-import type { TempSshFile } from "./ssh-common.js";
+import type { SshPqKex, TempSshFile } from "./ssh-common.js";
 import { refuseClientWithoutKeyType, refuseClientWithoutPqKex } from "./ssh-common-version.js";
 import type { TreeKillMechanism } from "./win32-job-wrapper.js";
 
@@ -293,10 +295,11 @@ function toSftpResult(r: SpawnCapturedResult, host: TextPart, kexOpen: boolean):
  * ephemeral in-process ssh-agent — the same agent lifecycle the SSH context
  * uses verbatim (thesis §4.5.7): host allowlist (fail-safe deny), strict
  * host-key verification against the pinned known_hosts (no TOFU), the sftp
- * binary pinned to a resolved absolute path in the command allowlist, and the
- * single scripted operation carried in a vault-authored 0600 batch file
- * rather than sftp argv (sftp has no per-path CLI flags of its own — the
- * batch file is the only way to script `put`/`get`/`ls` non-interactively).
+ * binary pinned to a resolved absolute path in the command allowlist and handed
+ * the ssh of its own directory where one stands there, and the single scripted
+ * operation carried in a vault-authored 0600 batch file rather than sftp argv
+ * (sftp has no per-path CLI flags of its own — the batch file is the only way
+ * to script `put`/`get`/`ls` non-interactively).
  */
 export async function executeSftpAction(
   action: SftpAction,
@@ -337,12 +340,16 @@ export async function executeSftpAction(
     vaultText`sftp`,
   );
   assertNativeWin32SshClient(sftpPath, [keyPem]);
-  // Asked in place of the ssh that sftp starts, whose path is compiled into sftp and can be another.
+  // Asked for its lists and handed on with -S: by itself sftp starts the ssh of a compiled-in path.
   const sshPath = resolveExecutable("ssh", [dirname(sftpPath)]);
   const pqKeyExchange = policy.pq_key_exchange;
-  // Where none stands beside it, the client that sftp starts refuses an exchange it does not know.
+  let pqKex: readonly SshPqKex[] | null = null;
   if (pqKeyExchange && sshPath !== null) {
-    await refuseClientWithoutPqKex(sshPath, policy.env_allowlist);
+    pqKex = await refuseClientWithoutPqKex(sshPath, policy.env_allowlist);
+  } else if (pqKeyExchange) {
+    // No list tells what the client that sftp then starts knows, and a second name it does not
+    // know would cost it the first: the one is passed alone, and a client without it refuses it.
+    pqKex = [SSH_PQ_KEX[0]];
   }
 
   const resolvedLocal =
@@ -377,17 +384,18 @@ export async function executeSftpAction(
   let identity: TempSshFile | null = null;
   let batch: TempSshFile | null = null;
   try {
-    await refuseClientWithoutKeyType(sshPath, policy.env_allowlist, agent.keyType);
+    await refuseClientWithoutKeyType(
+      sshPath,
+      policy.env_allowlist,
+      agent.keyType,
+      pinnedByHybridAlone(knownHosts, action.host, action.port),
+    );
     identity = writeIdentityFile(agent.publicKeyOpenssh);
     batch = writeBatchFile(batchCommand);
 
     const args = [
-      ...sshHardeningArgs(
-        kh,
-        identity.file,
-        Math.max(1, Math.ceil(timeoutMs / 1000)),
-        pqKeyExchange,
-      ),
+      ...sshHardeningArgs(kh, identity.file, Math.max(1, Math.ceil(timeoutMs / 1000)), pqKex),
+      ...(sshPath === null ? [] : ["-S", sshPath]),
       ...(isPortNumber(action.port) ? ["-P", String(action.port)] : []),
       "-oBatchMode=yes",
       "-b",

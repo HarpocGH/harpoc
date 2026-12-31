@@ -10,7 +10,7 @@ import {
 } from "./ssh-injector-bootstrap-script.js";
 import { drawKeyLine } from "./__fixtures__/bootstrap-standins.js";
 
-const DIGEST = "0cb67e2836c9a5aeaf68b8ae8926f9c5faba9f0b7916ce2951b45c948c922b00";
+const DIGEST = "aeb0534297f614963074433aaffb05acdc8dc4849f814ef2a3ae600acf350342";
 const PREFIX = "harpoc-bootstrap-v1";
 
 const PASSWORD_E = "e";
@@ -69,7 +69,7 @@ describe("BOOTSTRAP_REMOTE_COMMAND", () => {
   it("the remote command is the pinned text", () => {
     const command = BOOTSTRAP_REMOTE_COMMAND;
     expect(createHash("sha256").update(command).digest("hex")).toBe(DIGEST);
-    expect(command.length).toBe(2890);
+    expect(command.length).toBe(3017);
     expect(command.startsWith("/bin/sh -c '")).toBe(true);
     expect(command.endsWith("'")).toBe(true);
     expect(count(command, "'")).toBe(4);

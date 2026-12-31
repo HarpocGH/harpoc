@@ -961,8 +961,8 @@ const TOOL_ARGS: Readonly<Record<string, Record<string, unknown>>> = {
   renew_certificate: { handle: "secret://my-key" },
 };
 
-/** rotate_secret refuses before any call; revoke_secret answers its own words, the client's answer unread. */
-const READS_NO_ANSWER: ReadonlySet<string> = new Set(["rotate_secret", "revoke_secret"]);
+/** rotate_secret refuses before any call. */
+const READS_NO_ANSWER: ReadonlySet<string> = new Set(["rotate_secret"]);
 
 /** An answer of the wrong shape: no array and no field, every read of one throws a plain Error with the marker. */
 function wrongShape(): unknown {
@@ -1041,6 +1041,36 @@ describe("the bridge's handler net", () => {
       expect(listRefusal).toMatchObject({ code: -32603, message: FAILED });
     } finally {
       await lister.close();
+      await bridge.close();
+    }
+  });
+
+  it("revoke_secret over an embedder's client that resolves nothing answers the fixed words: the secret is revoked, no classical CA told of", async () => {
+    const revoked: string[] = [];
+    const client = {
+      revokeSecret: async (handle: string) => {
+        revoked.push(handle);
+      },
+    } as unknown as VaultClient;
+    const bridge = await connectInMemoryClient(
+      createBridgeServer({ client: () => client, baseUrl: BASE_URL }),
+    );
+    try {
+      const result = await bridge.callTool("revoke_secret", { handle: "secret://my-key" });
+      expect(revoked).toEqual(["secret://my-key"]);
+      expect(text(result)).toBe(
+        JSON.stringify(
+          {
+            handle: "secret://my-key",
+            status: "revoked",
+            message: "Secret has been permanently revoked",
+          },
+          null,
+          2,
+        ),
+      );
+      expect(result.isError).toBeUndefined();
+    } finally {
       await bridge.close();
     }
   });
@@ -1191,6 +1221,7 @@ describe("the bridge against a REST app on a loopback port (round trip)", () => 
     getExpiringOAuthTokenStatuses: vi.fn().mockReturnValue(OAUTH),
     getExpiringCertificateStatuses: vi.fn().mockReturnValue([]),
     useSecret: vi.fn().mockResolvedValue(RESPONSE),
+    revokeSecret: vi.fn().mockResolvedValue({}),
     queryAudit: vi.fn().mockReturnValue(MARKED_AUDIT),
   };
   let server: Awaited<ReturnType<typeof startServer>>;
@@ -1233,6 +1264,33 @@ describe("the bridge against a REST app on a loopback port (round trip)", () => 
       expect(result.isError).toBeUndefined();
       expect(JSON.parse(text(result))).toEqual(RESPONSE);
       expect(engine.useSecret).toHaveBeenCalledWith("secret://test-key", ACTION, CALLER);
+    } finally {
+      await bridge.close();
+    }
+  });
+
+  it.each([
+    [
+      "the fixed words alone where no classical CA went with the secret",
+      {},
+      "Secret has been permanently revoked",
+    ],
+    [
+      "the in-process tool's sentence more where the classical CA went with the secret",
+      { classicalRevoked: true },
+      "Secret has been permanently revoked. The classical Harpoc CA (secret://harpoc-ca-classical) is revoked too.",
+    ],
+  ])("revoke_secret through DELETE /secrets/:handle: %s", async (_label, answer, message) => {
+    engine.revokeSecret.mockResolvedValueOnce(answer);
+    const bridge = await bridgeWith("auditor.jwt");
+    try {
+      const result = await bridge.callTool("revoke_secret", { handle: "secret://harpoc-ca" });
+      expect(result.isError).toBeUndefined();
+      expect(JSON.parse(text(result))).toEqual({
+        handle: "secret://harpoc-ca",
+        status: "revoked",
+        message,
+      });
     } finally {
       await bridge.close();
     }

@@ -23,8 +23,11 @@ import { approval, ENTRY_ONE, keyPolicy } from "./injection/__fixtures__/render-
 import {
   answerSshList,
   CLASSICAL_LIST,
+  COUNTED_LISTS,
   KEX_NOT_AGREED,
   KEX_OPTION,
+  kexOption,
+  PQ_KEX,
   PQ_LIST,
 } from "./injection/__fixtures__/ssh-kex.js";
 import { BLOCK, BOOT, HOST_KEY } from "./injection/__fixtures__/ssh-public-keys.js";
@@ -311,6 +314,20 @@ describeUses("the uses that run ssh, under pq_key_exchange", () => {
     },
   );
 
+  it.each(USES.flatMap((use) => COUNTED_LISTS.map((listing) => ({ ...use, ...listing }))))(
+    "$use, a client that lists $client: the option holds the counted names of that list and no other, the vault's order",
+    async ({ list, names, ...use }) => {
+      await arrange(use, true);
+      vi.mocked(execFile).mockImplementation(answerSshList(list));
+
+      await expectVaultError(() => engine.useSecret(use.handle, use.action), use.refused.code);
+
+      expect(spawned).toHaveLength(1);
+      expect(spawned[0]).toContain(`-F none ${kexOption(names).join(" ")} `);
+      expect(vi.mocked(execFile)).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it.each(USES)(
     "$use: a client without the name is refused, no spawn, one failed row with the flag",
     async (use) => {
@@ -382,7 +399,7 @@ describeUses("the uses that run ssh, under pq_key_exchange", () => {
         expect((settled as VaultError).code === ErrorCode.PQ_KEY_EXCHANGE_REQUIRED).toBe(false);
       }
       expect(spawned).toHaveLength(1);
-      expect(/kex/i.test(spawned[0] as string)).toBe(false);
+      expect(/kexalgorithms/i.test(spawned[0] as string)).toBe(false);
       expect(vi.mocked(execFile)).toHaveBeenCalledTimes(0);
       expect(rows(use.handle).some((row) => "pq_key_exchange" in (row.detail as object))).toBe(
         false,
@@ -520,6 +537,7 @@ describeUses("a policy no schema has parsed, its pq_key_exchange truthy and not 
             redact: [],
             timeoutMs: 1_000,
             policy: POLICY,
+            pqKex: [PQ_KEX],
           },
           { signal: new AbortController().signal, written: "no" },
         ),
@@ -538,6 +556,7 @@ describeUses("a policy no schema has parsed, its pq_key_exchange truthy and not 
           sudoers: false,
           password: Buffer.from(randomBytes(18).toString("base64url")),
           policy: POLICY,
+          pqKex: [PQ_KEX],
           budgetMs: 1_000,
         }),
     },

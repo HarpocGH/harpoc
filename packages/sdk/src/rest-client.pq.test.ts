@@ -38,8 +38,18 @@ const BEARER = `pq-row-bearer.${"b".repeat(8_000)}`;
 const HANDLE = "secret://k";
 const ACTION: UseSecretAction = { type: "process", command: "gh", env_var: "GH_TOKEN" };
 const NODE_TEXT = "Failed to set ECDH curve";
+const BASE_PATH = "base-path-needle";
+const BASE_QUERY = "base-query-needle";
+const URL_PASSWORD = "base-url-password";
 
-const REFUSED = VaultError.pqKeyExchangeRequired("refused").message;
+const REQUIRES = (base: string): string =>
+  `The connection to the harpoc server at ${base} requires a post-quantum key exchange`;
+const REFUSED = (base: string): string =>
+  `${REQUIRES(base)}, and that server did not agree to one; no request was sent`;
+const OVER_HTTP = (base: string): string =>
+  `${REQUIRES(base)}, which a connection over http: cannot give; no request was sent`;
+const NO_GROUPS = (base: string): string =>
+  `${REQUIRES(base)}, and this Node.js offers none (it needs OpenSSL 3.5 or later); no request was sent`;
 const USE_ENDED = (base: string): string =>
   `The connection to the harpoc server at ${base} ended before its answer; the server may have carried the use out, and the audit trail shows whether it did`;
 const REQUEST_ENDED = (base: string): string =>
@@ -138,6 +148,41 @@ async function startLateAlert(): Promise<{ port: number; requests: number }> {
   return state;
 }
 
+const VAULT_REASONS = ["context", "ssh-client", "node", "refused"] as const;
+
+async function startRelayingServer(): Promise<{ port: number; requests: number }> {
+  const state = { port: 0, requests: 0 };
+  const server = createHttpsServer({ ...PAIR, ...pqPeerOptions("hybrid-only") }, (_req, res) => {
+    const reason = VAULT_REASONS[state.requests % VAULT_REASONS.length] ?? "refused";
+    const { code, message, statusCode } = VaultError.pqKeyExchangeRequired(reason);
+    state.requests += 1;
+    res.writeHead(statusCode, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: code, message }));
+  });
+  const { port, close } = await listenOnLoopback(server);
+  closers.push(close);
+  state.port = port;
+  return state;
+}
+
+function socketsNameX25519(): void {
+  vi.spyOn(tls.TLSSocket.prototype, "getEphemeralKeyInfo").mockReturnValue({
+    type: "ECDH",
+    name: "X25519",
+    size: 253,
+  });
+}
+
+function nodeWithoutGroupsOnce(): void {
+  vi.mocked(tls.createSecureContext).mockImplementationOnce(() => {
+    throw Object.assign(new Error(NODE_TEXT), { code: "ERR_CRYPTO_OPERATION_FAILED" });
+  });
+}
+
+async function refusalText(use: () => Promise<unknown>): Promise<string> {
+  return (await expectVaultError(use, ErrorCode.PQ_KEY_EXCHANGE_REQUIRED)).message;
+}
+
 describe.each(CALLS)("RestClient's pqKeyExchange: $member", ({ call, endedLate }) => {
   pqPeerRows({
     start: (peer) => startPqHttpsServer(peer, PAIR),
@@ -149,11 +194,7 @@ describe.each(CALLS)("RestClient's pqKeyExchange: $member", ({ call, endedLate }
 
   it("a group off the list ends the request before the bearer is written", async () => {
     const server = await startReadingServer();
-    vi.spyOn(tls.TLSSocket.prototype, "getEphemeralKeyInfo").mockReturnValue({
-      type: "ECDH",
-      name: "X25519",
-      size: 253,
-    });
+    socketsNameX25519();
     let thrown: unknown;
     try {
       await call(requiring(httpsBase(server.port)));
@@ -164,7 +205,10 @@ describe.each(CALLS)("RestClient's pqKeyExchange: $member", ({ call, endedLate }
     expect({ agreed: server.agreed, read: server.read }).toEqual({ agreed: 1, read: 0 });
     expect(wire).toBeGreaterThan(0);
     expect(wire).toBeLessThan(BEARER.length);
-    expect(thrown).toMatchObject({ code: ErrorCode.PQ_KEY_EXCHANGE_REQUIRED, message: REFUSED });
+    expect(thrown).toMatchObject({
+      code: ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
+      message: REFUSED(httpsBase(server.port)),
+    });
   });
 
   it("an http: base URL is refused before a lookup, as a connection without TLS", async () => {
@@ -178,15 +222,13 @@ describe.each(CALLS)("RestClient's pqKeyExchange: $member", ({ call, endedLate }
       () => call(requiring("http://localhost:3000")),
       ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
     );
-    expect(refusal.message).toBe(VaultError.pqKeyExchangeRequired("context").message);
+    expect(refusal.message).toBe(OVER_HTTP("http://localhost:3000"));
     expect(lookup).toHaveBeenCalledTimes(0);
     expect(connect).toHaveBeenCalledTimes(0);
   });
 
   it("a Node without the groups is refused before a connection, in a text of its own", async () => {
-    vi.mocked(tls.createSecureContext).mockImplementationOnce(() => {
-      throw Object.assign(new Error(NODE_TEXT), { code: "ERR_CRYPTO_OPERATION_FAILED" });
-    });
+    nodeWithoutGroupsOnce();
     const connect = vi.spyOn(Socket.prototype, "connect").mockImplementation(() => {
       throw new Error("the row opens no connection");
     });
@@ -195,7 +237,7 @@ describe.each(CALLS)("RestClient's pqKeyExchange: $member", ({ call, endedLate }
       ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
     );
     expectAbsent(refusal.message, NODE_TEXT);
-    expect(refusal.message).toBe(VaultError.pqKeyExchangeRequired("node").message);
+    expect(refusal.message).toBe(NO_GROUPS("https://127.0.0.1:3000"));
     expect(connect).toHaveBeenCalledTimes(0);
   });
 
@@ -206,8 +248,71 @@ describe.each(CALLS)("RestClient's pqKeyExchange: $member", ({ call, endedLate }
       () => call(requiring(httpsBase(server.port))),
       ErrorCode.PQ_KEY_EXCHANGE_REQUIRED,
     );
-    expect(refusal.message).toBe(REFUSED);
+    expect(refusal.message).toBe(REFUSED(httpsBase(server.port)));
     expect(server.hellos).toBe(1);
+  });
+
+  it("one client tells its own refusals from the vault's, which the server hands on under the same code: no text is both", async () => {
+    const server = await startRelayingServer();
+    const base = httpsBase(server.port);
+    const client = requiring(base);
+    const relayed: string[] = [];
+    for (let i = 0; i < VAULT_REASONS.length; i += 1) {
+      relayed.push(await refusalText(() => call(client)));
+    }
+    socketsNameX25519();
+    const own = [await refusalText(() => call(client))];
+    nodeWithoutGroupsOnce();
+    own.push(await refusalText(() => call(client)));
+    expect({ relayed, own, requests: server.requests }).toEqual({
+      relayed: VAULT_REASONS.map((reason) => VaultError.pqKeyExchangeRequired(reason).message),
+      own: [REFUSED(base), NO_GROUPS(base)],
+      requests: VAULT_REASONS.length,
+    });
+    expect(own.filter((text) => relayed.includes(text))).toEqual([]);
+  });
+
+  it("each of its own refusals names the base URL's origin alone, neither its path, its query nor the token", async () => {
+    const server = await startPqHttpsServer("classical-tls13", PAIR);
+    closers.push(server.close);
+    const refusing = httpsBase(server.port);
+    const judged = httpsBase((await startReadingServer()).port);
+    const plain = "http://localhost:3000";
+    const texts: string[] = [];
+    const refusedAt = async (base: string): Promise<void> => {
+      const client = requiring(`${base}/${BASE_PATH}?${BASE_QUERY}`);
+      texts.push(await refusalText(() => call(client)));
+    };
+    await refusedAt(refusing);
+    socketsNameX25519();
+    await refusedAt(judged);
+    nodeWithoutGroupsOnce();
+    await refusedAt(judged);
+    await refusedAt(plain);
+    for (const text of texts) {
+      expectAbsent(text, BASE_PATH);
+      expectAbsent(text, BASE_QUERY);
+      expectAbsent(text, BEARER);
+    }
+    expect(texts).toEqual([
+      REFUSED(refusing),
+      REFUSED(judged),
+      NO_GROUPS(judged),
+      OVER_HTTP(plain),
+    ]);
+  });
+
+  it("a base URL with credentials is refused ahead of the requirement, as unreachable and by its origin alone", async () => {
+    const connect = vi.spyOn(Socket.prototype, "connect").mockImplementation(() => {
+      throw new Error("the row opens no connection");
+    });
+    for (const base of ["https://127.0.0.1:3000", "http://localhost:3000"]) {
+      const credentialed = requiring(base.replace("://", `://harpoc:${URL_PASSWORD}@`));
+      const err = await expectVaultError(() => call(credentialed), ErrorCode.CONNECTION_REFUSED);
+      expectAbsent(err.message, URL_PASSWORD);
+      expect(err.message).toBe(UNREACHABLE(base));
+    }
+    expect(connect).toHaveBeenCalledTimes(0);
   });
 
   it("without the option a server that offers TLS 1.1 alone is CONNECTION_REFUSED, not the refusal", async () => {

@@ -154,11 +154,12 @@ export function createConnectPath(state: ConnectPathState): ConnectPath {
       };
       const chain = chainOf(auth.caller);
       const chainExpired = chain === "classical" && classical?.expired === true;
-      const ca = chainExpired ? undefined : listener.ca;
-      if (ca === undefined || !hostPermitted({ hosts: ca.hosts }, target.host)) {
+      const { ca } = listener;
+      const named = ca !== undefined && hostPermitted({ hosts: ca.hosts }, target.host);
+      if (!named || chainExpired) {
         const spec = passConnectSpec(passSpecs, auth.caller);
         if (spec === undefined) {
-          if (chainExpired) {
+          if (named) {
             return refused({
               status: 501,
               error: VaultError.invalidInput(CLASSICAL_EXPIRED_MESSAGE),

@@ -1592,8 +1592,21 @@ describe("no third-party crypto library beside argon2", () => {
   });
 });
 
-/** The node range every manifest declares: from the first 24 that names the TLS group of a hybrid key exchange, and from the first 26 without the `JSON.parse` flaw (CVE-2026-143945). */
-const NODE_RANGE = "^24.19.0 || >=26.15.1";
+describe("the web UI builds without the preact preset", () => {
+  it("no manifest declares @preact/preset-vite, and the lock holds neither domutils nor css-what", () => {
+    const locked = readFileSync(resolve(monorepoRoot, "pnpm-lock.yaml"), "utf-8")
+      .split(/\r?\n/)
+      .flatMap((line) => /^ {2}'?((?:@[^/\s]+\/)?[^@/\s']+)@\S+:/.exec(line)?.[1] ?? []);
+    expect(locked).toContain("preact");
+    expect({
+      declared: declarationsOf("@preact/preset-vite"),
+      locked: locked.filter((name) => ["domutils", "css-what"].includes(name)),
+    }).toEqual({ declared: [], locked: [] });
+  });
+});
+
+/** The node range every manifest declares: from the first release of the 24 line, of those run from 24.19.0 on, on which nothing asked about a malformed EC key ended the process, for the keys and questions tried, and from the first 26 without the `JSON.parse` flaw (CVE-2026-143945). */
+const NODE_RANGE = "^24.21.0 || >=26.15.1";
 
 type Manifest = {
   name: string;
@@ -1743,7 +1756,7 @@ describe("the node floor", () => {
     expect(include.map((leg) => [leg["os"], leg["node-version"], leg["userns"]])).toEqual([
       ["ubuntu-latest", "24", "sysctl"],
       ["ubuntu-latest", "26", "apparmor"],
-      ["ubuntu-latest", "24.19.0", "apparmor"],
+      ["ubuntu-latest", "24.21.0", "apparmor"],
       ["ubuntu-latest", "26.15.1", "sysctl"],
     ]);
     expect(
@@ -1808,9 +1821,9 @@ const BINARY_PACKAGES = ["cli", "mcp-server"] as const;
 const NODE_VERSIONS: Array<[version: string, inRange: boolean]> = [
   ["18.20.0", false],
   ["22.24.0", false],
-  ["24.18.0", false],
-  ["24.19.0-rc.1", false],
-  ["24.19.0", true],
+  ["24.20.0", false],
+  ["24.21.0-rc.1", false],
+  ["24.21.0", true],
   ["24.24.0", true],
   ["25.9.0", false],
   ["26.0.0", false],
@@ -1836,7 +1849,7 @@ const OPENSSL_VERSIONS: Array<[version: string | undefined, enough: boolean]> = 
   ["4.0.0", true],
 ];
 const NEED =
-  "Harpoc needs Node.js 24.19 or later on the 24 line, or 26.15.1 or later, with OpenSSL 3.5 or later";
+  "Harpoc needs Node.js 24.21 or later on the 24 line, or 26.15.1 or later, with OpenSSL 3.5 or later";
 const STATIC_IMPORT = /^\s*(?:(?:import|export)\b[^;(]*?\bfrom\s*|import\s*)"([^"]+)"/gm;
 /** Syntax a node far below the range does not parse: in a stub it would come before the refusal. A stub has no use for an `await`, so none is allowed, top-level or not. */
 const NEWER_THAN_THE_STUB: Array<[label: string, pattern: RegExp]> = [
@@ -1848,6 +1861,17 @@ const NEWER_THAN_THE_STUB: Array<[label: string, pattern: RegExp]> = [
 function packageText(pkg: string, path: string): string {
   return readFileSync(resolve(monorepoRoot, "packages", pkg, path), "utf8");
 }
+
+/** The suites, by their path in core, of its two guards of an EC key (`withPkcs8`, `ecPublicKeyOf`) and of what asks node about one behind them. */
+const EC_KEY_GUARD_SUITES = [
+  "src/crypto/pkcs8.test.ts",
+  "src/crypto/private-key.test.ts",
+  "src/crypto/public-key.test.ts",
+  "src/crypto/request-key.test.ts",
+  "src/injection/ssh-agent/key-descriptor.test.ts",
+  "src/injection/ssh-agent/key-import.test.ts",
+  "src/injection/ssh-agent/key-loader.test.ts",
+];
 
 /** The nodes of ci.yml's `below-floor` job, the arguments of each `run(…)` its step makes, the names it holds equal to `refused` and the job's lines; all empty where the job is not where it stands. */
 function belowFloorJob(): { nodes: string[]; runs: string[]; compared: string[]; lines: string[] } {
@@ -1890,15 +1914,15 @@ describe("the binaries' node range", () => {
         nodeRefusal: (node: string, openssl: string | undefined) => string | null;
       };
       expect(OPENSSL_VERSIONS.map(([v]) => [v, hasOpenSsl35(v)])).toEqual(OPENSSL_VERSIONS);
-      expect(nodeRefusal("24.19.0", "3.5.0")).toBeNull();
-      expect(nodeRefusal("24.18.0", "3.5.5")).toBe(
-        `Error: ${NEED}; this is v24.18.0 with OpenSSL 3.5.5\n`,
+      expect(nodeRefusal("24.21.0", "3.5.0")).toBeNull();
+      expect(nodeRefusal("24.20.0", "3.5.7")).toBe(
+        `Error: ${NEED}; this is v24.20.0 with OpenSSL 3.5.7\n`,
       );
-      expect(nodeRefusal("24.19.0", "3.0.15")).toBe(
-        `Error: ${NEED}; this is v24.19.0 with OpenSSL 3.0.15\n`,
+      expect(nodeRefusal("24.21.0", "3.0.15")).toBe(
+        `Error: ${NEED}; this is v24.21.0 with OpenSSL 3.0.15\n`,
       );
-      expect(nodeRefusal("24.19.0", undefined)).toBe(
-        `Error: ${NEED}; this is v24.19.0 without OpenSSL\n`,
+      expect(nodeRefusal("24.21.0", undefined)).toBe(
+        `Error: ${NEED}; this is v24.21.0 without OpenSSL\n`,
       );
       expect(nodeRefusal("27.0.0-alpha.0.3.0", "3.5.5")).toBe(
         `Error: ${NEED}; this is v27.0.0-alpha.0.3.0 with OpenSSL 3.5.5\n`,
@@ -1923,12 +1947,12 @@ describe("the binaries' node range", () => {
     },
   );
 
-  it("ci.yml's below-floor job runs both binaries on two nodes outside the range and holds the refusal's words", async () => {
+  it("ci.yml's below-floor job runs both binaries on three nodes outside the range and holds the refusal's words", async () => {
     const { nodeRefusal } = (await import(
       pathToFileURL(resolve(monorepoRoot, "packages", "cli", "src", "node-range.ts")).href
     )) as { nodeRefusal: (node: string, openssl: string | undefined) => string | null };
     const { nodes, runs, compared, lines } = belowFloorJob();
-    expect(nodes).toEqual(["22.14.0", "24.18.0"]);
+    expect(nodes).toEqual(["22.14.0", "24.19.0", "24.20.0"]);
     expect(nodes.filter((version) => satisfies(version, NODE_RANGE))).toEqual([]);
     expect(runs).toEqual([
       '"cli", "--version"',
@@ -1946,6 +1970,23 @@ describe("the binaries' node range", () => {
       "            stderr: `${need} ${process.version} with OpenSSL ${process.versions.openssl}\\n`,",
       "          };",
     ]);
+  });
+
+  it("ci.yml's below-floor job runs core's suites of the EC key guards on 24.19.0 alone, between the build and the comparison, each a file that exists", () => {
+    const steps = jobStepLines(ciJobLines("below-floor"));
+    const builtAt = steps.indexOf("      - run: pnpm build");
+    expect(builtAt).toBeGreaterThan(-1);
+    expect(steps.slice(builtAt + 1, builtAt + 5)).toEqual([
+      "      - name: Run the rows of the two EC key guards on the node that ends its process where one is missing",
+      "        if: matrix.node-version == '24.19.0'",
+      `        run: pnpm --filter @harpoc/core test ${EC_KEY_GUARD_SUITES.join(" ")}`,
+      "      - name: Compare the exit code and both streams of the two binaries with the refusal",
+    ]);
+    expect(
+      EC_KEY_GUARD_SUITES.filter(
+        (path) => !existsSync(resolve(monorepoRoot, "packages", "core", path)),
+      ),
+    ).toEqual([]);
   });
 });
 
@@ -2021,8 +2062,10 @@ const KEY_NAMED_AT: Record<string, string[]> = {
   "packages/egress-proxy/src/ca.ts": [
     'const postQuantum = keyClassOf(publicKeyDescriptorOf(signer.key)) === "post-quantum";',
   ],
-  // The guard itself: an EC key behind `ecPublicKeyOf`, and a type neither EC nor RSA.
+  // The guard itself: an EC key behind `ecPublicKeyOf`, two such keys in the comparison beside it, and
+  // a type neither EC nor RSA.
   "packages/core/src/crypto/public-key.ts": [
+    "const [curve, other] = keys.map((key) => key.asymmetricKeyDetails?.namedCurve);",
     'if (type === "ec") return publicKeyDescriptorOf(ecPublicKeyOf(key));',
     "return publicKeyDescriptorOf(key);",
   ],
@@ -2810,12 +2853,7 @@ const ERROR_TEXT_READS: Record<string, readonly string[]> = {
     'const causeMessage = cause?.message?.toLowerCase() ?? "";',
   ],
   "packages/core/src/injection/mail/smtp-client.ts": ["channel.write(dotStuff(opts.message));"],
-  "packages/core/src/injection/mcp-injector.ts": [
-    "return VaultError.mcpProtocolError(server, outside(err.message, [valueStr]));",
-    "return VaultError.mcpProtocolError(server, outside(err.message, [valueStr]));",
-    "const detail = err instanceof Error ? outside(err.message, [valueStr]) : undefined;",
-    "return outside(err.message, [valueStr]);",
-  ],
+  "packages/core/src/injection/mcp-injector.ts": ["return outside(err.message, [valueStr]);"],
   "packages/core/src/injection/mcp-stdio-transport.ts": [
     "this.onerror?.(err instanceof Error ? err : new Error(String(err)));",
   ],

@@ -1,4 +1,4 @@
-import { createPrivateKey, createPublicKey } from "node:crypto";
+import { createPrivateKey, createPublicKey, ECDH, generateKeyPairSync } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -7,6 +7,9 @@ import { describe, expect, it } from "vitest";
 import { ErrorCode } from "@harpoc/shared";
 import { atInfinity, expectVaultError, overPublicKey } from "@harpoc/test-utils";
 
+import { ecKeyDer, ecParametersOf } from "../injection/__fixtures__/pem-keys.js";
+import { pkcs8EcScalar, spkiPublicPart } from "./pkcs8.js";
+import { spkiDerOf } from "./public-key.js";
 import { assertRequestOfKey, requestPublicKey } from "./request-key.js";
 
 /*
@@ -33,6 +36,33 @@ const relabelled = (pem: string, from: string, to: string): string => pem.replac
 
 /** DER of a request's shape, its key an empty sequence. */
 const NO_KEY = "MBAwCQIBADAAMACgADAAAwEA";
+
+const EC_KEY = createPrivateKey(fx("ec-key.pem"));
+const P256 = ecParametersOf("nistp256");
+/** The identifier of brainpoolP256r1, a curve of which node writes no JWK. */
+const BRAINPOOL_P256 = Buffer.from("06092b2403030208010107", "hex");
+const COMPRESSED_P256_BYTES = 33;
+
+/** An EC key as node reads it from a text that has `parameters` for its curve and names its point in `form`. */
+function ecKeyWritten(
+  key: KeyObject,
+  parameters: Buffer,
+  form: "compressed" | "hybrid" | "uncompressed",
+): KeyObject {
+  const curve = key.asymmetricKeyDetails?.namedCurve as string;
+  const der = ecKeyDer({
+    scalar: pkcs8EcScalar(key.export({ type: "pkcs8", format: "der" })),
+    point: ECDH.convertKey(
+      spkiPublicPart(spkiDerOf(key)),
+      curve,
+      undefined,
+      undefined,
+      form,
+    ) as Buffer,
+    outside: parameters,
+  });
+  return createPrivateKey({ key: der, format: "der", type: "pkcs8" });
+}
 
 describe("requestPublicKey", () => {
   it.each([
@@ -93,6 +123,68 @@ describe("assertRequestOfKey", () => {
   ])("refuses the request of %s", async (_label, request, key) => {
     const err = await expectVaultError(
       () => assertRequestOfKey(fx(request), createPrivateKey(fx(key))),
+      ErrorCode.CERT_PRIVATE_KEY_MISMATCH,
+    );
+    expect(err.message).toBe("Private key does not match certificate request");
+  });
+
+  it.each(["compressed", "hybrid"] as const)(
+    "takes the request of ec-key.pem over that key's point in another form: %s",
+    (form) => {
+      const written = spkiDerOf(ecKeyWritten(EC_KEY, P256.named, form));
+      expect(written.equals(spkiDerOf(EC_KEY))).toBe(false);
+
+      expect(() => assertRequestOfKey(overPublicKey(REQUEST, written), EC_KEY)).not.toThrow();
+    },
+  );
+
+  it("takes the request of a key whose own text names its point compressed", () => {
+    const key = ecKeyWritten(EC_KEY, P256.named, "compressed");
+    expect(spkiDerOf(key).equals(spkiDerOf(EC_KEY))).toBe(false);
+
+    expect(() => assertRequestOfKey(REQUEST, key)).not.toThrow();
+  });
+
+  it("takes the request over a compressed point on a curve of which node writes no JWK", () => {
+    const { privateKey } = generateKeyPairSync("ec", { namedCurve: "brainpoolP256r1" });
+    expect(() => privateKey.export({ format: "jwk" })).toThrow();
+    const written = spkiDerOf(ecKeyWritten(privateKey, BRAINPOOL_P256, "compressed"));
+    expect(written.equals(spkiDerOf(privateKey))).toBe(false);
+
+    expect(() => assertRequestOfKey(overPublicKey(REQUEST, written), privateKey)).not.toThrow();
+  });
+
+  it.each([
+    {
+      what: "the compressed point of another key on the curve",
+      written: () => {
+        const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+        return spkiDerOf(ecKeyWritten(privateKey, P256.named, "compressed"));
+      },
+    },
+    {
+      what: "the uncompressed point of another key on the curve",
+      written: () => spkiDerOf(generateKeyPairSync("ec", { namedCurve: "P-256" }).publicKey),
+    },
+    {
+      what: "the other point of the key's own x",
+      written: () => {
+        const own = spkiDerOf(ecKeyWritten(EC_KEY, P256.named, "compressed"));
+        const sign = own.length - COMPRESSED_P256_BYTES;
+        own.writeUInt8(own.readUInt8(sign) ^ 1, sign);
+        return own;
+      },
+    },
+    {
+      what: "the key's own point under its curve's parameters in full",
+      written: () => spkiDerOf(ecKeyWritten(EC_KEY, P256.explicit, "uncompressed")),
+    },
+  ])("refuses the request over $what as another key's", async ({ written }) => {
+    const request = overPublicKey(REQUEST, written());
+    expect(requestPublicKey(request)?.asymmetricKeyType).toBe("ec");
+
+    const err = await expectVaultError(
+      () => assertRequestOfKey(request, EC_KEY),
       ErrorCode.CERT_PRIVATE_KEY_MISMATCH,
     );
     expect(err.message).toBe("Private key does not match certificate request");
